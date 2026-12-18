@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 pub mod autoupdate;
 pub mod check;
+pub mod http_guard;
 pub mod install;
 pub mod installs;
 pub mod launch;

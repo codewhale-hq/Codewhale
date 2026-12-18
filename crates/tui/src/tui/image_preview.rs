@@ -5,8 +5,7 @@
 //! foreground and the lower as background. Every truecolor terminal can do
 //! that - Windows Terminal, iTerm2, Terminal.app, GNOME Terminal, Konsole,
 //! WezTerm - while kitty graphics and sixel cannot be assumed (and are not
-//! available at all in Windows Terminal). `pet_watch::graphics` owns the
-//! kitty path for the animation; this module is the portable one.
+//! available at all in Windows Terminal).
 //!
 //! Decoding is off-thread. A screenshot is megabytes of compressed data and
 //! tens of milliseconds of CPU; doing that inline would stall the frame that
@@ -203,17 +202,18 @@ impl ThumbnailCache {
         if self.pending.len() >= MAX_CONCURRENT_DECODES {
             return;
         }
-        if !self.pending.insert(path.to_path_buf()) {
+        let path_key = path.to_path_buf();
+        if !self.pending.insert(path_key.clone()) {
             return;
         }
-        let path = path.to_path_buf();
+        let path = path_key.clone();
         let tx = self.tx.clone();
         // A fresh thread per decode keeps the frame loop free and dies with
         // the request; there is never more than one per attached image. The
         // stat lives inside this closure on purpose: `request` is reached from
         // the paint path, and the blocking-calls gate only exempts calls that
         // sit inside the dedicated thread (#6149).
-        let _ = std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("image-preview-decode".to_string())
             .spawn(move || {
                 let published = std::fs::metadata(&path).ok().and_then(|metadata| {
@@ -236,7 +236,15 @@ impl ThumbnailCache {
                         let _ = tx.send((path, (SystemTime::UNIX_EPOCH, 0), None));
                     }
                 }
-            });
+            })
+        {
+            self.pending.remove(&path_key);
+            tracing::debug!(
+                path = %path_key.display(),
+                %error,
+                "failed to spawn image preview decode thread"
+            );
+        }
     }
 
     /// Keep the cache in step with what the composer shows, without touching

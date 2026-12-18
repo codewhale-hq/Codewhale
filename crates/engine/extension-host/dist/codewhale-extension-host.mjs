@@ -19,7 +19,7 @@ var __export = (target, all) => {
 var define_BUILTIN_MODULE_DIGESTS_default;
 var init_define_BUILTIN_MODULE_DIGESTS = __esm({
   "<define:__BUILTIN_MODULE_DIGESTS__>"() {
-    define_BUILTIN_MODULE_DIGESTS_default = { creator: "dacda4ed3211feffbd92c2a569edac113037a2384202d1b577904b1dc4c5c2df", harness: "7e93989b2ff84394ab841e28577f6661ea2f01f1b30905ea6ce54857ef7f5e34", mcp: "f9735707e49e349ee38f791fa3c6f3379fde43cad5044f381f8e313286ea3d39" };
+    define_BUILTIN_MODULE_DIGESTS_default = { creator: "6035ac7b20b16f39d671d9f136cd291e3613f320bc8e71344e524727287ea61e", harness: "752ee45d5233098b7acfd960358ac9a87b9275b7d3a27ab08d0e5ffb989575e1", mcp: "d413f71aa252a3a47ff9bf843ce15bb05619fa4ab5b8234c9a3921cd198999c2" };
   }
 });
 
@@ -961,8 +961,8 @@ var init_lib2 = __esm({
         let inFlight;
         let removeWrapper = () => false;
         const waitForSetup = () => {
-          setupBarrier ??= new Promise((resolve6, reject) => {
-            resolveSetup = resolve6;
+          setupBarrier ??= new Promise((resolve8, reject) => {
+            resolveSetup = resolve8;
             rejectSetup = reject;
           });
           return setupBarrier;
@@ -1152,7 +1152,7 @@ var init_lib2 = __esm({
         });
       }
       async _unload() {
-        while ([...this.provisions].some((impl) => impl.dependents.size)) await new Promise((resolve6) => this._release = resolve6);
+        while ([...this.provisions].some((impl) => impl.dependents.size)) await new Promise((resolve8) => this._release = resolve8);
         this._release = void 0;
         await Promise.all(this._disposables.clear().map(async (dispose) => {
           try {
@@ -1817,9 +1817,9 @@ var init_lib2 = __esm({
           return async () => {
             if (this.store[impl.isolate] === impl) delete this.store[impl.isolate];
             this.ctx.isolate(name, impl.isolate).reflect.notify([name]);
-            await new Promise((resolve6) => {
-              impl.release = resolve6;
-              if (!impl.dependents.size) resolve6();
+            await new Promise((resolve8) => {
+              impl.release = resolve8;
+              if (!impl.dependents.size) resolve8();
             });
             impl.release = void 0;
             this.ctx.fiber.provisions.delete(impl);
@@ -1927,16 +1927,16 @@ var init_lib2 = __esm({
       }
     };
     (function(Inject3) {
-      function resolve6(inject, result = /* @__PURE__ */ Object.create(null)) {
+      function resolve8(inject, result = /* @__PURE__ */ Object.create(null)) {
         if (!inject) return result;
         if (Array.isArray(inject)) for (const name of inject) result[name] = null;
         else if (Reflect.has(inject, symbols.checkProto)) {
-          Object.assign(result, resolve6(Object.getPrototypeOf(inject)));
+          Object.assign(result, resolve8(Object.getPrototypeOf(inject)));
           for (const name of Object.keys(inject)) result[name] = inject[name] ?? null;
         } else for (const name of Object.keys(inject)) result[name] = inject[name] ?? null;
         return result;
       }
-      Inject3.resolve = resolve6;
+      Inject3.resolve = resolve8;
     })(Inject || (Inject = {}));
     RegistryService = class {
       ctx;
@@ -2594,8 +2594,8 @@ var init_lib3 = __esm({
     };
     resolvers = {};
     checkedVolatile = /* @__PURE__ */ Symbol("checked-volatile-schema");
-    Schema.extend = function extend(type2, resolve6) {
-      resolvers[type2] = resolve6;
+    Schema.extend = function extend(type2, resolve8) {
+      resolvers[type2] = resolve8;
     };
     Schema.resolve = function resolve(data2, schema3, options = {}, strict = false) {
       if (!schema3) return [data2];
@@ -3762,6 +3762,196 @@ var init_lib4 = __esm({
   }
 });
 
+// src/dsh/dsh-message-compat.js
+function brandString(value) {
+  return value;
+}
+function randomUUID() {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const hex = Array.from(bytes, (byte, index) => {
+    return (index === 6 ? byte & 15 | 64 : index === 8 ? byte & 63 | 128 : byte).toString(16).padStart(2, "0");
+  }).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+function createMessage(input) {
+  return deepFreeze(structuredClone({
+    ...input,
+    id: brandString(randomUUID())
+  }));
+}
+function createUserMessage(input) {
+  return createMessage({
+    ...input,
+    role: "user"
+  });
+}
+function createAssistantMessage(input) {
+  return createMessage({
+    ...input,
+    role: "assistant"
+  });
+}
+function createSystemMessage(input) {
+  return createMessage({
+    ...input,
+    role: "system"
+  });
+}
+function createToolResultMessage(input) {
+  return createMessage({
+    ...input,
+    role: "tool"
+  });
+}
+function freezeMessage(message) {
+  return deepFreeze(structuredClone(message));
+}
+function contentHasImage(content) {
+  if (!Array.isArray(content)) return false;
+  return content.some((block) => block !== null && typeof block === "object" && (block.type === "image" || block.type === "image_ref"));
+}
+function ReasoningEffortId(id) {
+  return brandString(id);
+}
+function MessageId(id) {
+  return brandString(id);
+}
+function ToolCallId(id) {
+  return brandString(id);
+}
+function isAgentLoopRequest(request) {
+  return Boolean(request && typeof request === "object" && Array.isArray(request.messages));
+}
+function resolveRetryPolicy(policy) {
+  const base = policy && typeof policy === "object" ? policy : {};
+  return Object.freeze({
+    maxRetries: typeof base.maxRetries === "number" && Number.isInteger(base.maxRetries) && base.maxRetries >= 0 ? base.maxRetries : 3,
+    initialDelayMs: typeof base.initialDelayMs === "number" && base.initialDelayMs >= 0 ? base.initialDelayMs : 500,
+    maxDelayMs: typeof base.maxDelayMs === "number" && base.maxDelayMs >= 0 ? base.maxDelayMs : 15e3
+  });
+}
+function boundContextSummary(summary, maxChars = 4e3) {
+  if (typeof summary !== "string") return "";
+  if (summary.length <= maxChars) return summary;
+  return `${summary.slice(0, Math.max(0, maxChars - 1))}…`;
+}
+function SessionId(id) {
+  return brandString(id);
+}
+function deriveEventMessage(event) {
+  if (!event || typeof event !== "object") return void 0;
+  if (event.message && typeof event.message === "object") {
+    return event.message;
+  }
+  if (event.payload && typeof event.payload === "object" && event.payload.message && typeof event.payload.message === "object") {
+    return event.payload.message;
+  }
+  const type2 = event.type;
+  if (type2 === "message/user" || type2 === "message/assistant" || type2 === "message/system" || type2 === "message/tool") {
+    const role2 = type2.slice("message/".length);
+    const content = Array.isArray(event.content) ? event.content : Array.isArray(event.payload?.content) ? event.payload.content : typeof event.text === "string" ? [{ type: "text", text: event.text }] : [];
+    return deepFreeze(structuredClone({
+      id: typeof event.id === "string" ? event.id : brandString(randomUUID()),
+      role: role2,
+      content
+    }));
+  }
+  return void 0;
+}
+var BlockAssembler, LlmAdapter, SESSION_FORMAT_VERSION, KNOWN_SESSION_EVENT_TYPES, PERSONA_PREFIX_SECTION, HarnessError, LlmError, UserQuestionError;
+var init_dsh_message_compat = __esm({
+  "src/dsh/dsh-message-compat.js"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib4();
+    BlockAssembler = class {
+      constructor() {
+        this._blocks = [];
+      }
+      push(delta) {
+        if (!delta || typeof delta !== "object") return;
+        if (delta.type === "text_delta" && typeof delta.text === "string") {
+          const last = this._blocks[this._blocks.length - 1];
+          if (last && last.type === "text") {
+            last.text += delta.text;
+          } else {
+            this._blocks.push({ type: "text", text: delta.text });
+          }
+          return;
+        }
+        if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
+          const last = this._blocks[this._blocks.length - 1];
+          if (last && last.type === "thinking") {
+            last.thinking += delta.thinking;
+          } else {
+            this._blocks.push({ type: "thinking", thinking: delta.thinking });
+          }
+          return;
+        }
+        if (delta.type === "text" || delta.type === "thinking" || delta.type === "tool_use" || delta.type === "image") {
+          this._blocks.push(structuredClone(delta));
+        }
+      }
+      snapshot() {
+        return structuredClone(this._blocks);
+      }
+      finish() {
+        return deepFreeze(structuredClone(this._blocks));
+      }
+      reset() {
+        this._blocks = [];
+      }
+    };
+    LlmAdapter = class {
+      constructor(name = "adapter") {
+        this.name = name;
+      }
+    };
+    SESSION_FORMAT_VERSION = 1;
+    KNOWN_SESSION_EVENT_TYPES = /* @__PURE__ */ new Set([
+      "session/start",
+      "session/end",
+      "session/metadata",
+      "turn/start",
+      "turn/end",
+      "message/user",
+      "message/assistant",
+      "message/system",
+      "message/tool",
+      "tool/call",
+      "tool/result",
+      "compaction",
+      "error",
+      "subagent/start",
+      "subagent/end"
+    ]);
+    PERSONA_PREFIX_SECTION = "deployment:persona-prefix";
+    HarnessError = class extends Error {
+      code;
+      constructor(message, code, options) {
+        super(message, options);
+        this.code = code;
+        this.name = new.target.name;
+      }
+    };
+    LlmError = class extends HarnessError {
+      constructor(message, code, options) {
+        super(message, code, options);
+        this.name = "LlmError";
+      }
+    };
+    UserQuestionError = class extends HarnessError {
+      constructor(message, code, options) {
+        super(message, code, options);
+        this.name = "UserQuestionError";
+      }
+    };
+    Object.defineProperty(HarnessError, "name", { value: "HarnessError" });
+    Object.defineProperty(LlmError, "name", { value: "LlmError" });
+    Object.defineProperty(UserQuestionError, "name", { value: "UserQuestionError" });
+  }
+});
+
 // src/dsh/dsh-tools-compat.js
 var dsh_tools_compat_exports = {};
 __export(dsh_tools_compat_exports, {
@@ -4128,10 +4318,10 @@ function checkValue(schema3, value, path2) {
           const violations = [];
           const required = Object.hasOwn(frame.node, "required") ? frame.node.required ?? [] : [];
           for (const key of required) if (!Object.hasOwn(frame.value, key) || frame.value[key] === void 0) violations.push(`missing required property "${propertyPath(frame.path, key)}"`);
-          const children = [];
+          const children2 = [];
           for (const [key, child] of Object.entries(properties)) {
             if (!Object.hasOwn(frame.value, key) || frame.value[key] === void 0) continue;
-            children.push({
+            children2.push({
               node: child,
               value: frame.value[key],
               path: propertyPath(frame.path, key)
@@ -4142,7 +4332,7 @@ function checkValue(schema3, value, path2) {
             for (const key of Object.keys(frame.value)) if (!Object.hasOwn(properties, key)) tailViolations.push(`"${propertyPath(frame.path, key)}" is not a declared property (additionalProperties: false)`);
           }
           frame.kind = "object";
-          frame.children = children;
+          frame.children = children2;
           frame.childIndex = 0;
           frame.violations = violations;
           frame.tailViolations = tailViolations;
@@ -4155,13 +4345,13 @@ function checkValue(schema3, value, path2) {
             break;
           }
           const items = Object.hasOwn(frame.node, "items") ? frame.node.items : void 0;
-          const children = items === void 0 ? [] : frame.value.flatMap((entry, index) => [{
+          const children2 = items === void 0 ? [] : frame.value.flatMap((entry, index) => [{
             node: items,
             value: entry,
             path: `${frame.path}[${index}]`
           }]);
           frame.kind = "array";
-          frame.children = children;
+          frame.children = children2;
           frame.childIndex = 0;
           frame.violations = [];
           frame.phase = "children";
@@ -4498,20 +4688,13 @@ function defineTool(options) {
   };
   return tool;
 }
-var HarnessError, JsonSchemaError, CONSTRAINT_KEYWORDS, ANNOTATION_KEYWORDS, SCHEMA_TYPES, ONE_OF_SIBLING_KEYWORDS, ANNOTATION_KEYS, ToolArgsError, TOOL_ABORTED, TOOL_ABORTED_BEFORE_DISPATCH, ToolNotFoundError, ToolOutputError;
+var JsonSchemaError, CONSTRAINT_KEYWORDS, ANNOTATION_KEYWORDS, SCHEMA_TYPES, ONE_OF_SIBLING_KEYWORDS, ANNOTATION_KEYS, ToolArgsError, TOOL_ABORTED, TOOL_ABORTED_BEFORE_DISPATCH, ToolNotFoundError, ToolOutputError;
 var init_dsh_tools_compat = __esm({
   "src/dsh/dsh-tools-compat.js"() {
     "use strict";
     init_define_BUILTIN_MODULE_DIGESTS();
     init_lib4();
-    HarnessError = class extends Error {
-      code;
-      constructor(message, code, options) {
-        super(message, options);
-        this.code = code;
-        this.name = new.target.name;
-      }
-    };
+    init_dsh_message_compat();
     JsonSchemaError = class extends HarnessError {
       /** Individual schema violations in walk order. */
       violations;
@@ -4592,58 +4775,6 @@ var init_dsh_tools_compat = __esm({
         this.violations = violations;
       }
     };
-  }
-});
-
-// src/dsh/dsh-message-compat.js
-function brandString(value) {
-  return value;
-}
-function randomUUID() {
-  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
-  const hex = Array.from(bytes, (byte, index) => {
-    return (index === 6 ? byte & 15 | 64 : index === 8 ? byte & 63 | 128 : byte).toString(16).padStart(2, "0");
-  }).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-function createMessage(input) {
-  return deepFreeze(structuredClone({
-    ...input,
-    id: brandString(randomUUID())
-  }));
-}
-function createUserMessage(input) {
-  return createMessage({
-    ...input,
-    role: "user"
-  });
-}
-function SessionId(id) {
-  return brandString(id);
-}
-var PERSONA_PREFIX_SECTION, HarnessError2, UserQuestionError;
-var init_dsh_message_compat = __esm({
-  "src/dsh/dsh-message-compat.js"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_lib4();
-    PERSONA_PREFIX_SECTION = "deployment:persona-prefix";
-    HarnessError2 = class extends Error {
-      code;
-      constructor(message, code, options) {
-        super(message, options);
-        this.code = code;
-        this.name = new.target.name;
-      }
-    };
-    UserQuestionError = class extends HarnessError2 {
-      constructor(message, code, options) {
-        super(message, code, options);
-        this.name = "UserQuestionError";
-      }
-    };
-    Object.defineProperty(HarnessError2, "name", { value: "HarnessError" });
-    Object.defineProperty(UserQuestionError, "name", { value: "UserQuestionError" });
   }
 });
 
@@ -9389,7 +9520,7 @@ function defineMcpService(host2) {
     }
     registerServer(definition) {
       const owner = host2.ownerOf(this.ctx);
-      if (!owner) throw new Error("MCP proposal is outside an extension owner");
+      if (!owner) throw new Error("MCP proposal is outside a plugin owner");
       const normalized = normalizeMcp(definition);
       return this.ctx.effect(() => host2.definitions.register(owner, normalized), `mcp.registerServer(${JSON.stringify(normalized.serverName)})`);
     }
@@ -9488,7 +9619,7 @@ function defineSkillsService(host2) {
     registerRoot(definition) {
       const ctx = this.ctx;
       const owner = host2.ownerOf(ctx);
-      if (!owner) throw new Error("skills.registerRoot called outside an extension owner");
+      if (!owner) throw new Error("skills.registerRoot called outside a plugin owner");
       const root = normalizeSkillRoot(definition);
       return ctx.effect(() => host2.skillRoots.register(owner, root), `skills.registerRoot(${JSON.stringify(root.path)})`);
     }
@@ -9815,7 +9946,7 @@ var init_shell_hooks = __esm({
 import * as nodeModule from "node:module";
 import * as vm from "node:vm";
 function refuse(what) {
-  throw new Error(`${what} is not available to extensions`);
+  throw new Error(`${what} is not available to plugins`);
 }
 function applyMemoryLimit() {
   const requested = Number(process.env[LIMIT_REQUEST] ?? "");
@@ -9951,7 +10082,7 @@ async function verifyBunLockdown(locked) {
       () => "reachable",
       (error) => String(error?.message ?? error)
     );
-    if (outcome !== `${what} is not available to extensions`) {
+    if (outcome !== `${what} is not available to plugins`) {
       throw new Error(`native-code lockdown does not hold on Bun ${RUNTIME.version}: ${what} (${outcome})`);
     }
   }
@@ -15770,6 +15901,4224 @@ var init_bun_closure = __esm({
   }
 });
 
+// src/protocol.generated.ts
+var PROTOCOL_VERSION, MAGIC_ASCII, HEADER_LEN, MAX_FRAME, MAX_INFLIGHT, IMAGE_LIMITS, ErrorCode, METHODS, SHAPES;
+var init_protocol_generated = __esm({
+  "src/protocol.generated.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    PROTOCOL_VERSION = 1;
+    MAGIC_ASCII = "CWX1";
+    HEADER_LEN = 8;
+    MAX_FRAME = 33554432;
+    MAX_INFLIGHT = 256;
+    IMAGE_LIMITS = {
+      maxImageBytes: 5242880,
+      maxImagesPerMessage: 1,
+      maxMessageImageBytes: 5242880,
+      maxImagePixels: 33554432,
+      maxImageDimension: 8192,
+      mediaTypes: ["image/png", "image/jpeg", "image/webp", "image/gif"]
+    };
+    ErrorCode = {
+      ParseError: -32700,
+      InvalidRequest: -32600,
+      MethodNotFound: -32601,
+      InvalidParams: -32602,
+      Internal: -32603,
+      ExecutionFailed: -32e3,
+      NotAvailable: -32001,
+      Refused: -32002,
+      Denied: -32003,
+      Cancelled: -32800
+    };
+    METHODS = [
+      { name: "host/initialize", direction: "core_to_host", request: true, params: "InitializeParams", tiers: ["plugin", "builtin"] },
+      { name: "host/ping", direction: "core_to_host", request: true, params: "EmptyParams", tiers: ["plugin", "builtin"] },
+      { name: "host/shutdown", direction: "core_to_host", request: true, params: "EmptyParams", tiers: ["plugin", "builtin"] },
+      { name: "ext/activate", direction: "core_to_host", request: true, params: "ActivateParams", tiers: ["plugin", "builtin"] },
+      { name: "ext/deactivate", direction: "core_to_host", request: true, params: "DeactivateParams", tiers: ["plugin", "builtin"] },
+      { name: "tool/call", direction: "core_to_host", request: true, params: "ToolCallParams", tiers: ["plugin", "builtin"] },
+      { name: "command/run", direction: "core_to_host", request: true, params: "CommandRunParams", tiers: ["plugin", "builtin"] },
+      { name: "hook/evaluate", direction: "core_to_host", request: true, params: "HookEvaluateParams", tiers: ["plugin", "builtin"] },
+      { name: "plugin_route/dispatch", direction: "core_to_host", request: true, params: "PluginRouteDispatchParams", tiers: ["plugin", "builtin"] },
+      { name: "mcp/open", direction: "core_to_host", request: true, params: "McpOpenParams", tiers: ["builtin"] },
+      { name: "mcp/request", direction: "core_to_host", request: true, params: "McpRequestParams", tiers: ["builtin"] },
+      { name: "mcp/close", direction: "core_to_host", request: true, params: "McpCloseParams", tiers: ["builtin"] },
+      { name: "harness/run", direction: "core_to_host", request: true, params: "HarnessRunParams", tiers: ["builtin"] },
+      { name: "$/cancel", direction: "core_to_host", request: false, params: "CancelParams", tiers: ["plugin", "builtin"] },
+      { name: "host/hello", direction: "host_to_core", request: false, params: "HelloParams", tiers: ["plugin", "builtin"] },
+      { name: "host/ready", direction: "host_to_core", request: false, params: "EmptyParams", tiers: ["plugin", "builtin"] },
+      { name: "registry/register", direction: "host_to_core", request: true, params: "RegisterParams", tiers: ["plugin", "builtin"] },
+      { name: "registry/unregister", direction: "host_to_core", request: true, params: "UnregisterParams", tiers: ["plugin", "builtin"] },
+      { name: "core/call", direction: "host_to_core", request: true, params: "CoreCallParams", tiers: ["plugin", "builtin"] },
+      { name: "session/checkpoint", direction: "host_to_core", request: true, params: "SessionCheckpointParams", tiers: ["plugin", "builtin"] },
+      { name: "user-questions/ask", direction: "host_to_core", request: true, params: "UserQuestionParams", tiers: ["plugin", "builtin"] },
+      { name: "subagent/start", direction: "host_to_core", request: true, params: "SubagentStartParams", tiers: ["plugin", "builtin"] },
+      { name: "subagent/result", direction: "host_to_core", request: true, params: "SubagentHandleParams", tiers: ["plugin", "builtin"] },
+      { name: "subagent/dispose", direction: "host_to_core", request: true, params: "SubagentHandleParams", tiers: ["plugin", "builtin"] },
+      { name: "subagent/prompt", direction: "host_to_core", request: true, params: "SubagentPromptParams", tiers: ["plugin", "builtin"] },
+      { name: "dsh/broker", direction: "host_to_core", request: true, params: "DshBrokerParams", tiers: ["plugin", "builtin"] },
+      { name: "proc/launch", direction: "host_to_core", request: true, params: "ProcLaunchParams", tiers: ["builtin"] },
+      { name: "proc/read", direction: "host_to_core", request: true, params: "ProcSessionParams", tiers: ["builtin"] },
+      { name: "proc/write", direction: "host_to_core", request: true, params: "ProcWriteParams", tiers: ["builtin"] },
+      { name: "proc/close", direction: "host_to_core", request: true, params: "ProcSessionParams", tiers: ["builtin"] },
+      { name: "net/start", direction: "host_to_core", request: true, params: "ProcLaunchParams", tiers: ["builtin"] },
+      { name: "net/fetch", direction: "host_to_core", request: true, params: "NetFetchParams", tiers: ["builtin"] },
+      { name: "net/read", direction: "host_to_core", request: true, params: "NetReadParams", tiers: ["builtin"] },
+      { name: "net/release", direction: "host_to_core", request: true, params: "NetReadParams", tiers: ["builtin"] },
+      { name: "net/close", direction: "host_to_core", request: true, params: "ProcSessionParams", tiers: ["builtin"] },
+      { name: "exec/redeem", direction: "host_to_core", request: true, params: "ExecutionRedeemParams", tiers: ["builtin"] },
+      { name: "ext/faulted", direction: "host_to_core", request: false, params: "FaultedParams", tiers: ["plugin", "builtin"] },
+      { name: "log", direction: "host_to_core", request: false, params: "LogParams", tiers: ["plugin", "builtin"] },
+      { name: "$/cancel", direction: "host_to_core", request: false, params: "CancelParams", tiers: ["plugin", "builtin"] }
+    ];
+    SHAPES = {
+      ActivateParams: {
+        strict: false,
+        required: { owner: { ref: "OwnerRef" }, plugin_name: "string", entry: { ref: "EntryRef" } },
+        optional: { scope: { ref: "EntryRef" }, config: "json", data_dir: "string", bundled_first_party: "boolean" }
+      },
+      CancelParams: {
+        strict: true,
+        required: { id: "uint" },
+        optional: {}
+      },
+      CommandRunParams: {
+        strict: false,
+        required: { handle: "uint", command_id: "string", raw_input: "string", deadline_ms: "uint" },
+        optional: { workspace: "string", session_id: "string", agent_id: "string", origin_turn_id: "string" }
+      },
+      CoreCallParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, ticket: "string", name: "string", input: "json" },
+        optional: {}
+      },
+      DeactivateParams: {
+        strict: false,
+        required: { owner: { ref: "OwnerRef" } },
+        optional: { entry: { ref: "EntryRef" } }
+      },
+      DshBrokerParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, ticket: "string", service: "string", method: "string", input: "json" },
+        optional: {}
+      },
+      DshBrokerTicketWire: {
+        strict: true,
+        required: { service: "string", ticket: "string" },
+        optional: {}
+      },
+      EmptyParams: {
+        strict: true,
+        required: {},
+        optional: {}
+      },
+      EntryRef: {
+        strict: false,
+        required: { path: "string", sha256: "string" },
+        optional: {}
+      },
+      ExecutionRedeemParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, execution_id: "string", ticket: "string" },
+        optional: {}
+      },
+      FaultedParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, error: "string" },
+        optional: {}
+      },
+      HarnessRunParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, execution_id: "string", ticket: "string", deadline_ms: "uint" },
+        optional: { hook: { ref: "HookDispatchWire" } }
+      },
+      HelloParams: {
+        strict: true,
+        required: { protocol: { ref: "ProtocolRange" }, host_version: "string", bundle_sha256: "string", runtime: { ref: "HelloRuntime" }, tier: { enum: ["builtin", "plugin"] }, builtin_modules: { items: { ref: "ModuleDigestWire" } } },
+        optional: { memory_limit_mib: "uint" }
+      },
+      HelloRuntime: {
+        strict: true,
+        required: { name: "string", version: "string" },
+        optional: {}
+      },
+      HookCallPayload: {
+        strict: true,
+        required: { name: "string", call_id: "string", input: "json", mode: "string", workspace: "string", model: "string" },
+        optional: {}
+      },
+      HookDispatchWire: {
+        strict: true,
+        required: { event: "string", dialect: "string", point: "string", query: "string" },
+        optional: { matcher: "string" }
+      },
+      HookEvaluateParams: {
+        strict: true,
+        required: { handle: "uint", event: "string", payload: { ref: "HookCallPayload" }, deadline_ms: "uint" },
+        optional: {}
+      },
+      HostLimits: {
+        strict: false,
+        required: { max_frame: "uint", max_inflight: "uint", dispose_deadline_ms: "uint", activate_deadline_ms: "uint" },
+        optional: {}
+      },
+      InitializeParams: {
+        strict: false,
+        required: { protocol: "uint", limits: { ref: "HostLimits" } },
+        optional: {}
+      },
+      LogParams: {
+        strict: true,
+        required: { level: "string", msg: "string" },
+        optional: { plugin_id: "string" }
+      },
+      McpCloseParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, session_id: "string", deadline_ms: "uint" },
+        optional: {}
+      },
+      McpHttpHeaders: {
+        strict: true,
+        required: {},
+        optional: { accept: "string", content_type: "string", mcp_session_id: "string", mcp_protocol_version: "string", mcp_method: "string", mcp_name: "string" }
+      },
+      McpOpenParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, session_id: "string", launch_ticket: "string", transport: "string", initialize_grant: { ref: "McpOperationGrant" }, initialized_grant: { ref: "McpOperationGrant" }, client_version: "string", deadline_ms: "uint" },
+        optional: { discover_grant: { ref: "McpOperationGrant" } }
+      },
+      McpOperationGrant: {
+        strict: true,
+        required: { ticket: "string", operation_id: "string", method: "string", params: "json" },
+        optional: { wire_id: "string" }
+      },
+      McpRequestParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, session_id: "string", grant: { ref: "McpOperationGrant" }, deadline_ms: "uint" },
+        optional: {}
+      },
+      ModuleDigestWire: {
+        strict: true,
+        required: { id: "string", sha256: "string" },
+        optional: {}
+      },
+      NetFetchParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, session_id: "string", url: "string", method: "string", headers: { ref: "McpHttpHeaders" } },
+        optional: { frame: "json", ticket: "string", operation_id: "string" }
+      },
+      NetReadParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, session_id: "string", response_id: "string" },
+        optional: {}
+      },
+      OwnerRef: {
+        strict: true,
+        required: { plugin_id: "string", generation: "uint", owner_token: "string" },
+        optional: {}
+      },
+      PluginRouteDispatchParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, method: "string", path: "string", headers: { items: { ref: "PluginRouteHeaderWire" } }, deadline_ms: "uint" },
+        optional: { model: "string", team_active_members: { items: "string" }, query: "string", session_id: "string", workspace: "string", body_base64: "string" }
+      },
+      PluginRouteHeaderWire: {
+        strict: true,
+        required: { name: "string", value: "string" },
+        optional: {}
+      },
+      ProcLaunchParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, session_id: "string", ticket: "string" },
+        optional: {}
+      },
+      ProcSessionParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, session_id: "string" },
+        optional: {}
+      },
+      ProcWriteParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, session_id: "string", frame: "json" },
+        optional: { ticket: "string", operation_id: "string" }
+      },
+      ProtocolRange: {
+        strict: true,
+        required: { min: "uint", max: "uint" },
+        optional: {}
+      },
+      RegisterParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, kind: { enum: ["tool", "command", "hook", "prompt_section", "prompt_template", "skill_root", "avatar_pack", "shell_hook", "mcp_server"] }, spec: { ref: "RegisterSpecWire" } },
+        optional: { scope: { ref: "EntryRef" } }
+      },
+      RegisterSpecWire: {
+        strict: true,
+        required: { name: "string", description: "string" },
+        optional: { input_schema: "object", argument_hint: "string" }
+      },
+      RpcErrorWire: {
+        strict: true,
+        required: { code: "integer", message: "string" },
+        optional: { data: "json" }
+      },
+      SessionCheckpointParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, ticket: "string" },
+        optional: {}
+      },
+      SubagentHandleParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, ticket: "string", child_id: "string" },
+        optional: {}
+      },
+      SubagentPromptParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, ticket: "string", child_id: "string", prompt: "string", mode: "string" },
+        optional: {}
+      },
+      SubagentStartParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, ticket: "string", child_id: "string", prompt: "string", delivery: "string" },
+        optional: { model: "string", member_name: "string", persona: "string", denied_tools: { items: "string" } }
+      },
+      ToolCallParams: {
+        strict: false,
+        required: { handle: "uint", call_id: "string", input: "json", deadline_ms: "uint" },
+        optional: { workspace: "string", ticket: "string", checkpoint_ticket: "string", question_ticket: "string", subagent_ticket: "string", broker_tickets: { items: { ref: "DshBrokerTicketWire" } }, caller_tools: { items: "string" }, model: "string", team_active_members: { items: "string" }, team_roster_approved: "boolean", session_id: "string", agent_id: "string", origin_turn_id: "string" }
+      },
+      UnregisterParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, handle: "uint" },
+        optional: {}
+      },
+      UserInputIntent: {
+        strict: false,
+        required: { approve: "string", kind: { enum: ["plan-review"] } },
+        optional: { call_id: "string" }
+      },
+      UserInputOption: {
+        strict: false,
+        required: { label: "string" },
+        optional: { description: "string" }
+      },
+      UserInputQuestion: {
+        strict: false,
+        required: { id: "string", question: "string" },
+        optional: { header: "string", detail: "string", intent: { ref: "UserInputIntent" }, options: { items: { ref: "UserInputOption" } }, allow_free_text: "boolean", multi_select: "boolean" }
+      },
+      UserQuestionParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, ticket: "string", questions: { items: { ref: "UserInputQuestion" } } },
+        optional: {}
+      }
+    };
+  }
+});
+
+// src/protocol.ts
+function encodeFrame(message) {
+  const payload = Buffer.from(JSON.stringify(message), "utf8");
+  if (payload.length > MAX_FRAME) {
+    throw new FrameError(`frame of ${payload.length} bytes exceeds MAX_FRAME ${MAX_FRAME}`);
+  }
+  const header = Buffer.alloc(HEADER_LEN);
+  MAGIC.copy(header, 0);
+  header.writeUInt32LE(payload.length, 4);
+  return Buffer.concat([header, payload]);
+}
+function isObject2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function checkShape(where, value, shape) {
+  if (!isObject2(value)) throw new ProtocolError(`${where}: expected an object`);
+  for (const [key, kind] of Object.entries(shape.required)) {
+    if (!(key in value)) throw new ProtocolError(`${where}: missing field \`${key}\``);
+    checkKind(`${where}.${key}`, value[key], kind);
+  }
+  for (const [key, kind] of Object.entries(shape.optional)) {
+    if (value[key] !== void 0 && value[key] !== null) checkKind(`${where}.${key}`, value[key], kind);
+  }
+  if (shape.strict) {
+    for (const key of Object.keys(value)) {
+      if (!(key in shape.required) && !(key in shape.optional)) {
+        throw new ProtocolError(`${where}: unknown field \`${key}\``);
+      }
+    }
+  }
+}
+function checkKind(where, value, kind) {
+  if (typeof kind === "object") {
+    if ("ref" in kind) return checkShape(where, value, SHAPES[kind.ref]);
+    if ("enum" in kind) {
+      if (typeof value !== "string" || !kind.enum.includes(value)) {
+        throw new ProtocolError(`${where}: expected one of ${kind.enum.map((v) => `\`${v}\``).join(", ")}`);
+      }
+      return;
+    }
+    if (!Array.isArray(value)) throw new ProtocolError(`${where}: expected an array`);
+    value.forEach((item, index) => checkKind(`${where}[${index}]`, item, kind.items));
+    return;
+  }
+  switch (kind) {
+    case "string":
+      if (typeof value !== "string") throw new ProtocolError(`${where}: expected a string`);
+      return;
+    case "uint":
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+        throw new ProtocolError(`${where}: expected an unsigned integer`);
+      }
+      return;
+    case "integer":
+      if (typeof value !== "number" || !Number.isSafeInteger(value)) throw new ProtocolError(`${where}: expected an integer`);
+      return;
+    case "boolean":
+      if (typeof value !== "boolean") throw new ProtocolError(`${where}: expected a boolean`);
+      return;
+    case "object":
+      if (!isObject2(value)) throw new ProtocolError(`${where}: expected an object`);
+      return;
+    case "json":
+      return;
+  }
+}
+function validateMessage(value, direction, tier, methods = METHODS) {
+  const strict = direction === "host_to_core";
+  if (!isObject2(value)) throw new ProtocolError("message: expected an object");
+  if (value.jsonrpc !== "2.0") throw new ProtocolError('message: jsonrpc must be "2.0"');
+  const hasId = "id" in value;
+  if (hasId) checkKind("message.id", value.id, "uint");
+  if ("method" in value) {
+    checkShape("message", value, { strict, required: { jsonrpc: "string", method: "string" }, optional: { id: "uint", params: "json" } });
+    const method = value.method;
+    const spec = methods.find((entry) => entry.name === method && entry.direction === direction);
+    if (!spec) throw new ProtocolError(`unknown ${direction} method \`${method}\``);
+    if (!spec.tiers.includes(tier)) throw new ProtocolError(`\`${method}\` is not allowed on the ${tier} tier`);
+    if (spec.request !== hasId) {
+      throw new ProtocolError(`\`${method}\` must be ${spec.request ? "a request (with id)" : "a notification (no id)"}`);
+    }
+    const params = "params" in value ? value.params : {};
+    checkShape(method, params, SHAPES[spec.params]);
+    if (method === "host/hello" && params.runtime.name !== "bun" && params.runtime.name !== "node") {
+      throw new ProtocolError(`host/hello.runtime.name: unknown runtime \`${params.runtime.name}\``);
+    }
+    if (method === "registry/register") {
+      const { kind, spec: spec2 } = params;
+      const reason = kind === "tool" && spec2.input_schema == null ? "a tool registration needs `spec.input_schema`" : kind === "tool" && spec2.argument_hint != null ? "a tool registration has no `spec.argument_hint`" : kind === "command" && spec2.input_schema != null ? "a command registration has no `spec.input_schema`" : (kind === "hook" || kind === "prompt_section" || kind === "prompt_template" || kind === "skill_root" || kind === "avatar_pack" || kind === "shell_hook" || kind === "mcp_server") && (spec2.input_schema != null || spec2.argument_hint != null) ? "a hook, prompt or skill root registration has no input schema or argument hint" : void 0;
+      if (reason !== void 0) throw new ProtocolError(`${method}: ${reason}`);
+    }
+    return value;
+  }
+  if (!hasId) throw new ProtocolError("response: missing id");
+  if ("error" in value) {
+    checkShape("message", value, { strict, required: { jsonrpc: "string", id: "uint", error: { ref: "RpcErrorWire" } }, optional: {} });
+    return value;
+  }
+  if (!("result" in value)) throw new ProtocolError("response: needs result or error");
+  checkShape("message", value, { strict, required: { jsonrpc: "string", id: "uint", result: "json" }, optional: {} });
+  return value;
+}
+var MAGIC, FrameError, ProtocolError, FrameDecoder;
+var init_protocol = __esm({
+  "src/protocol.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_protocol_generated();
+    init_protocol_generated();
+    MAGIC = Buffer.from(MAGIC_ASCII, "ascii");
+    FrameError = class extends Error {
+      constructor(message) {
+        super(message);
+        this.name = "FrameError";
+      }
+    };
+    ProtocolError = class extends Error {
+      constructor(message) {
+        super(message);
+        this.name = "ProtocolError";
+      }
+    };
+    FrameDecoder = class {
+      buffer = Buffer.alloc(0);
+      push(chunk) {
+        this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
+        const out = [];
+        while (this.buffer.length >= HEADER_LEN) {
+          if (!this.buffer.subarray(0, 4).equals(MAGIC)) {
+            throw new FrameError("bad frame magic");
+          }
+          const length = this.buffer.readUInt32LE(4);
+          if (length > MAX_FRAME) throw new FrameError(`frame length ${length} exceeds MAX_FRAME`);
+          if (this.buffer.length < HEADER_LEN + length) break;
+          const payload = this.buffer.subarray(HEADER_LEN, HEADER_LEN + length);
+          this.buffer = this.buffer.subarray(HEADER_LEN + length);
+          let value;
+          try {
+            value = JSON.parse(payload.toString("utf8"));
+          } catch (error) {
+            throw new FrameError(`frame payload is not JSON: ${error.message}`);
+          }
+          out.push(value);
+        }
+        return out;
+      }
+    };
+  }
+});
+
+// src/shims/prompt.ts
+function normalizePromptSection(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("prompt section must be an object with id and text");
+  }
+  if (Object.keys(value).some((key) => key !== "id" && key !== "text" && key !== "interpolate")) {
+    throw new TypeError("prompt section supports only id and text, plus optional model-cwd interpolation");
+  }
+  const { id, text: text3, interpolate: interpolate2 } = value;
+  if (typeof id !== "string" || !SECTION_ID.test(id)) {
+    throw new TypeError("prompt section id must be lower case, start with a letter, and use a-z, 0-9, _ or - (at most 64 characters)");
+  }
+  if (typeof text3 !== "string" || text3.trim().length === 0) {
+    throw new TypeError(`prompt section "${id}" needs non-empty text`);
+  }
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(text3)) {
+    throw new TypeError(`prompt section "${id}" text contains control characters`);
+  }
+  if (Buffer.byteLength(text3, "utf8") > MAX_PROMPT_SECTION_BYTES) {
+    throw new RangeError(`prompt section "${id}" exceeds ${MAX_PROMPT_SECTION_BYTES} UTF-8 bytes`);
+  }
+  if (interpolate2 !== void 0 && interpolate2 !== "model-cwd") throw new TypeError("prompt interpolation supports only model-cwd");
+  if (interpolate2 !== void 0) validatePromptTemplate(text3);
+  return Object.freeze({ id, text: text3, ...interpolate2 === void 0 ? {} : { interpolate: interpolate2 } });
+}
+function validatePromptTemplate(text3) {
+  for (let open2 = text3.indexOf("{{"); open2 >= 0; ) {
+    const group = /^\{\{([^{}]*)\}\}/u.exec(text3.slice(open2));
+    if (!group) {
+      if (text3.indexOf("}}", open2 + 2) >= 0) throw new TypeError("malformed prompt variable reference");
+      open2 = text3.indexOf("{{", open2 + 2);
+      continue;
+    }
+    if (!/^[a-z][a-z0-9_]*$/u.test(group[1])) throw new TypeError("malformed prompt variable reference");
+    if (group[1] !== "model" && group[1] !== "cwd") throw new TypeError(`unknown Core prompt variable "{{${group[1]}}}"; supported variables: model, cwd`);
+    open2 = text3.indexOf("{{", open2 + group[0].length);
+  }
+}
+function definePromptService(host2) {
+  class PromptShim extends Service {
+    constructor(ctx) {
+      super(ctx, "prompt");
+    }
+    registerSection(definition) {
+      const ctx = this.ctx;
+      const owner = host2.ownerOf(ctx);
+      if (!owner) throw new Error("prompt.registerSection called outside a plugin owner");
+      const section = normalizePromptSection(definition);
+      return ctx.effect(() => host2.promptSections.register(owner, section), `prompt.registerSection(${JSON.stringify(section.id)})`);
+    }
+  }
+  Object.freeze(PromptShim.prototype);
+  return PromptShim;
+}
+var MAX_PROMPT_SECTION_BYTES, MAX_PROMPT_OWNER_BYTES, MAX_PROMPT_HOST_BYTES, MAX_PROMPT_SECTIONS_PER_OWNER, MAX_PROMPT_SECTIONS_PER_HOST, SECTION_ID, PromptSections;
+var init_prompt = __esm({
+  "src/shims/prompt.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib2();
+    init_owned();
+    MAX_PROMPT_SECTION_BYTES = 4 * 1024;
+    MAX_PROMPT_OWNER_BYTES = 32 * 1024;
+    MAX_PROMPT_HOST_BYTES = 128 * 1024;
+    MAX_PROMPT_SECTIONS_PER_OWNER = 128;
+    MAX_PROMPT_SECTIONS_PER_HOST = 1024;
+    SECTION_ID = /^[a-z][a-z0-9_-]{0,63}$/u;
+    PromptSections = class {
+      registrations;
+      templates;
+      owners = /* @__PURE__ */ new Map();
+      bytes = 0;
+      count = 0;
+      constructor(rpc2, ownedBy, warn) {
+        this.registrations = new OwnedRegistrations(rpc2, "prompt_section", ownedBy, warn);
+        this.templates = new OwnedRegistrations(rpc2, "prompt_template", ownedBy, warn);
+      }
+      register(owner, definition) {
+        if (owner.state !== "activating" && owner.state !== "active") throw new Error("prompt owner is not live");
+        const section = normalizePromptSection(definition);
+        const sections = this.owners.get(owner) ?? /* @__PURE__ */ new Map();
+        if (sections.has(section.id)) throw new Error(`prompt section "${section.id}" is already registered; dispose it before registering it again`);
+        const bytes = Buffer.byteLength(section.text, "utf8");
+        const ownerBytes = [...sections.values()].reduce((sum, item) => sum + item.bytes, 0);
+        if (ownerBytes + bytes > MAX_PROMPT_OWNER_BYTES || this.bytes + bytes > MAX_PROMPT_HOST_BYTES) {
+          throw new RangeError("prompt section owner or host UTF-8 byte limit reached");
+        }
+        if (sections.size >= MAX_PROMPT_SECTIONS_PER_OWNER || this.count >= MAX_PROMPT_SECTIONS_PER_HOST) {
+          throw new RangeError("prompt section owner or host registration limit reached");
+        }
+        const entry = { owner, name: section.id, definition: section, disposed: false };
+        const undo = (section.interpolate === void 0 ? this.registrations : this.templates).add(entry, { name: section.id, description: section.text });
+        const record4 = { entry, bytes, dispose: () => {
+          if (sections.get(section.id) !== record4) return;
+          sections.delete(section.id);
+          this.bytes -= bytes;
+          this.count -= 1;
+          if (sections.size === 0) this.owners.delete(owner);
+          undo();
+        } };
+        sections.set(section.id, record4);
+        this.owners.set(owner, sections);
+        this.bytes += bytes;
+        this.count += 1;
+        return record4.dispose;
+      }
+      /** Release reservations even after a plugin fails or times out during teardown. */
+      forget(owner) {
+        for (const record4 of [...this.owners.get(owner)?.values() ?? []]) record4.dispose();
+        this.registrations.forget(owner);
+        this.templates.forget(owner);
+      }
+    };
+  }
+});
+
+// src/dsh/persona.ts
+function normalizePersonaConfig(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new TypeError("persona config must be plain data");
+  const config = value;
+  if (Object.keys(config).some((key) => !["prefix", "suffix", "complete", "includeRuntimeContext"].includes(key))) throw new TypeError("persona config has an unsupported field");
+  if (config.complete !== void 0 && config.complete !== false) throw new TypeError("persona replacement belongs to the Core prompt and cannot be imported");
+  if (config.includeRuntimeContext !== void 0 && config.includeRuntimeContext !== true) throw new TypeError("persona runtime-context suppression belongs to the Core prompt and cannot be imported");
+  if (typeof config.prefix !== "string" || config.suffix !== void 0 && typeof config.suffix !== "string") throw new TypeError("persona prefix and suffix must be text");
+  const result = { prefix: config.prefix, suffix: config.suffix ?? "" };
+  for (const [position, text3] of Object.entries(result)) {
+    if (Buffer.byteLength(text3, "utf8") > MAX_PROMPT_SECTION_BYTES) throw new RangeError("persona text exceeds 4096 UTF-8 bytes");
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(text3)) throw new TypeError("persona text contains control characters");
+    validatePromptTemplate(text3);
+    if (text3.trim().length > 0) normalizePromptSection({ id: `persona-${position}`, text: text3, interpolate: "model-cwd" });
+  }
+  return Object.freeze(result);
+}
+var PERSONA, reviewedPersonaModule;
+var init_persona = __esm({
+  "src/dsh/persona.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_prompt();
+    init_root();
+    PERSONA = "@deepseek-ai/dsh-persona";
+    reviewedPersonaModule = Object.freeze({
+      name: "persona",
+      inject: ["prompt"],
+      apply(ctx, value) {
+        if (!ownerStorage.getStore()?.scope) throw new Error("persona requires an exact Core-selected entry scope");
+        const config = normalizePersonaConfig(value);
+        for (const [position, text3] of Object.entries(config)) {
+          if (text3.trim().length > 0) ctx.prompt.registerSection({ id: `persona-${position}`, text: text3, interpolate: "model-cwd" });
+        }
+      }
+    });
+  }
+});
+
+// src/dsh/upstream/agent-presets/metadata.ts
+var init_metadata = __esm({
+  "src/dsh/upstream/agent-presets/metadata.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_js_yaml();
+  }
+});
+
+// src/dsh/upstream/agent-presets/preset.ts
+var init_preset = __esm({
+  "src/dsh/upstream/agent-presets/preset.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+  }
+});
+
+// src/dsh/upstream/agent-presets/specifier.ts
+var init_specifier = __esm({
+  "src/dsh/upstream/agent-presets/specifier.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+  }
+});
+
+// src/dsh/upstream/agent-presets/discovery.ts
+import { fileURLToPath as fileURLToPath2, pathToFileURL as pathToFileURL3 } from "node:url";
+var SHIPPED_PRESET_ROOT;
+var init_discovery = __esm({
+  "src/dsh/upstream/agent-presets/discovery.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_js_yaml();
+    init_src2();
+    init_metadata();
+    init_preset();
+    init_specifier();
+    SHIPPED_PRESET_ROOT = fileURLToPath2(new URL("../presets/", import.meta.url));
+  }
+});
+
+// src/dsh/upstream/agent-presets/composition-inventory.ts
+function mountedCompositionRows(tree) {
+  const found = [];
+  for (const entry of tree.entries()) {
+    if (entry.options.group) continue;
+    found.push({
+      entryId: entry.id,
+      moduleName: entry.options.name,
+      enabled: !entry.disabled,
+      ...isJsExpr(entry.options.disabled) ? { condition: entry.options.disabled.__jsExpr } : {},
+      ...entry.fiber === void 0 ? {} : { fiberState: entry.fiber.state }
+    });
+  }
+  return found;
+}
+var init_composition_inventory = __esm({
+  "src/dsh/upstream/agent-presets/composition-inventory.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_js_yaml();
+    init_src();
+    init_src2();
+    init_discovery();
+  }
+});
+
+// src/dsh/agent-presets.ts
+import { createHash as createHash2, randomBytes } from "node:crypto";
+import { fileURLToPath as fileURLToPath3, pathToFileURL as pathToFileURL4 } from "node:url";
+function fail(message) {
+  throw new Error(`agent-presets: ${message}`);
+}
+function issuePresetReceipt(snapshot3) {
+  const payload = JSON.stringify(snapshot3);
+  const receipt = createHash2("sha256").update(randomBytes(32)).update(payload).digest("hex");
+  activePresetReceipts.set(receipt, payload);
+  return receipt;
+}
+function revokePresetReceipt(receipt) {
+  activePresetReceipts.delete(receipt);
+}
+function defineReviewedAgentPresets(mount) {
+  class ReviewedAgentPresets extends Service {
+    static inject = ["loader"];
+    snapshot;
+    selfCtx;
+    constructor(ctx, config) {
+      super(ctx, "agentPresets");
+      this.selfCtx = ctx;
+      if (config?.codewhale_reviewed !== void 0 || config?.codewhale_receipt !== void 0) {
+        const snapshot3 = config.codewhale_reviewed;
+        const receipt = typeof config.codewhale_receipt === "string" ? config.codewhale_receipt : "";
+        const expected = receipt ? activePresetReceipts.get(receipt) : void 0;
+        activePresetReceipts.delete(receipt);
+        if (!snapshot3 || !expected || expected !== JSON.stringify(snapshot3) || snapshot3.catalog?.version !== 1 || !snapshot3.catalog.presets.some((p) => p.id === snapshot3.selected?.metadata.id && !p.broken)) fail("raw roster needs an installer-minted preset receipt");
+        this.snapshot = structuredClone(snapshot3);
+      }
+    }
+    mounting;
+    mounted;
+    mountSelected() {
+      const snapshot3 = this.snapshot;
+      if (!snapshot3) return Promise.resolve(void 0);
+      return this.mounting ??= mount(this.selfCtx, snapshot3.base_url, snapshot3.selected.composition).then((result) => this.mounted = result);
+    }
+    async list() {
+      const snapshot3 = this.snapshot;
+      if (!snapshot3) return [];
+      return snapshot3.catalog.presets.map((row) => ({ ...structuredClone(row), path: fileURLToPath3(new URL(snapshot3.catalog.inventory[row.id].path, snapshot3.base_url)) }));
+    }
+    async remoteExportList() {
+      const snapshot3 = this.snapshot;
+      if (!snapshot3) return { presets: [], authorable: false, defaultId: void 0, modeSelectionEnabled: false };
+      return { presets: snapshot3.catalog.presets.map(({ is_default, entry, ...row }) => ({ ...structuredClone(row), isDefault: is_default })), authorable: false, defaultId: this.defaultId, modeSelectionEnabled: snapshot3.catalog.mode_selection_enabled };
+    }
+    get defaultId() {
+      return this.snapshot?.catalog.default;
+    }
+    get authorable() {
+      return false;
+    }
+    async resolve(id = this.defaultId) {
+      const row = (await this.list()).find((p) => p.id === id);
+      if (!row) fail("preset not found");
+      return row;
+    }
+    composedPreset() {
+      return this.snapshot?.selected.metadata.id;
+    }
+    async compositionInventory() {
+      const snapshot3 = this.snapshot;
+      if (!snapshot3) return [];
+      return snapshot3.catalog.presets.map((row) => {
+        const identity = { id: row.id, trust: row.trust, ...row.name === void 0 ? {} : { name: row.name }, isDefault: row.id === this.defaultId };
+        if (row.id === this.composedPreset() && this.mounted) return { ...identity, rows: mountedCompositionRows(this.mounted.tree) };
+        const read = snapshot3.catalog.inventory[row.id];
+        if (row.broken || "broken" in read) return { ...identity, broken: row.broken ?? ("broken" in read ? read.broken : void 0), rows: [] };
+        return { ...identity, rows: structuredClone(read.rows) };
+      });
+    }
+    async readDocument(id) {
+      const snapshot3 = this.snapshot;
+      if (!snapshot3 || id !== this.composedPreset()) fail("read another preset through Core file authority");
+      return { agentPreset: id, trust: snapshot3.selected.metadata.trust, content: snapshot3.selected.source };
+    }
+    select() {
+      fail("select through Core AgentProfile/native preset selection before a turn");
+    }
+    recompose() {
+      fail("Core owns the captured agent selection and blank-session check");
+    }
+    copy() {
+      fail("copy through Core file/install/review/reload authority");
+    }
+    remove() {
+      fail("delete through Core file/install/review/reload authority");
+    }
+  }
+  Object.defineProperty(ReviewedAgentPresets.prototype, REVIEWED_AGENT_PRESETS_BRAND, { value: true });
+  return ReviewedAgentPresets;
+}
+var AGENT_PRESETS, activePresetReceipts, REVIEWED_AGENT_PRESETS_BRAND;
+var init_agent_presets = __esm({
+  "src/dsh/agent-presets.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_persona();
+    init_lib2();
+    init_discovery();
+    init_preset();
+    init_specifier();
+    init_composition_inventory();
+    init_src();
+    AGENT_PRESETS = "@deepseek-ai/dsh-agent-presets";
+    activePresetReceipts = /* @__PURE__ */ new Map();
+    REVIEWED_AGENT_PRESETS_BRAND = /* @__PURE__ */ Symbol("codewhale.reviewedAgentPresets");
+  }
+});
+
+// src/rpc.ts
+function toRpcError(error, signal) {
+  if (error instanceof RpcError) return error;
+  if (signal?.aborted) return new RpcError(ErrorCode.Cancelled, "cancelled");
+  const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  return new RpcError(ErrorCode.ExecutionFailed, message.slice(0, 4096));
+}
+var RpcError, RpcPeer;
+var init_rpc = __esm({
+  "src/rpc.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_protocol();
+    RpcError = class extends Error {
+      constructor(code, message, data2) {
+        super(message);
+        this.code = code;
+        this.data = data2;
+        this.name = "RpcError";
+      }
+      code;
+      data;
+      toWire() {
+        return this.data === void 0 ? { code: this.code, message: this.message } : { code: this.code, message: this.message, data: this.data };
+      }
+    };
+    RpcPeer = class {
+      constructor(send, tier) {
+        this.send = send;
+        this.tier = tier;
+      }
+      send;
+      tier;
+      nextId = 1;
+      pending = /* @__PURE__ */ new Map();
+      inbound = /* @__PURE__ */ new Map();
+      requestHandlers = /* @__PURE__ */ new Map();
+      notificationHandlers = /* @__PURE__ */ new Map();
+      closed = false;
+      onRequest(method, handler) {
+        this.requestHandlers.set(method, handler);
+      }
+      onNotification(method, handler) {
+        this.notificationHandlers.set(method, handler);
+      }
+      /**
+       * Send a host→core request. Outbound messages are validated strictly first.
+       * When `signal` aborts before the answer, the core is sent `$/cancel` for it
+       * and the promise rejects as cancelled at once; an answer that still arrives
+       * is dropped (the core drops its own after a cancel as well).
+       */
+      request(method, params, signal) {
+        if (this.closed) return Promise.reject(new RpcError(ErrorCode.NotAvailable, "channel closed"));
+        if (signal?.aborted) return Promise.reject(new RpcError(ErrorCode.Cancelled, "cancelled"));
+        if (this.pending.size >= MAX_INFLIGHT) {
+          return Promise.reject(new RpcError(ErrorCode.Internal, `more than ${MAX_INFLIGHT} requests in flight`));
+        }
+        const id = this.nextId++;
+        const message = { jsonrpc: "2.0", id, method, params };
+        validateMessage(message, "host_to_core", this.tier);
+        return new Promise((resolve8, reject) => {
+          const onAbort = () => {
+            if (!this.pending.delete(id)) return;
+            this.notify("$/cancel", { id });
+            reject(new RpcError(ErrorCode.Cancelled, "cancelled"));
+          };
+          this.pending.set(id, {
+            resolve: (value) => {
+              signal?.removeEventListener("abort", onAbort);
+              resolve8(value);
+            },
+            reject: (error) => {
+              signal?.removeEventListener("abort", onAbort);
+              reject(error);
+            }
+          });
+          signal?.addEventListener("abort", onAbort, { once: true });
+          this.send(message);
+        });
+      }
+      notify(method, params) {
+        if (this.closed) return;
+        const message = { jsonrpc: "2.0", method, params };
+        validateMessage(message, "host_to_core", this.tier);
+        this.send(message);
+      }
+      /** Dispatch one decoded core→host message. Throws `ProtocolError` for malformed input. */
+      handle(raw) {
+        const message = validateMessage(raw, "core_to_host", this.tier);
+        if ("method" in message) {
+          if (message.method === "$/cancel") {
+            this.inbound.get(message.params.id)?.abort();
+            return;
+          }
+          if ("id" in message) {
+            void this.dispatchRequest(message.id, message.method, message.params ?? {});
+            return;
+          }
+          this.notificationHandlers.get(message.method)?.(message.params ?? {});
+          return;
+        }
+        const waiter = this.pending.get(message.id);
+        if (!waiter) return;
+        this.pending.delete(message.id);
+        if ("error" in message) {
+          waiter.reject(new RpcError(message.error.code, message.error.message, message.error.data));
+        } else {
+          waiter.resolve(message.result);
+        }
+      }
+      /** Fail every outbound request; used when the channel closes. */
+      close(reason) {
+        this.closed = true;
+        for (const [, waiter] of this.pending) waiter.reject(new RpcError(ErrorCode.NotAvailable, reason));
+        this.pending.clear();
+        for (const [, controller] of this.inbound) controller.abort();
+      }
+      async dispatchRequest(id, method, params) {
+        const handler = this.requestHandlers.get(method);
+        if (!handler) {
+          this.reply(id, void 0, new RpcError(ErrorCode.MethodNotFound, `no handler for \`${method}\``));
+          return;
+        }
+        const controller = new AbortController();
+        this.inbound.set(id, controller);
+        try {
+          const result = await handler(params, { id, signal: controller.signal });
+          this.reply(id, result ?? {});
+        } catch (error) {
+          this.reply(id, void 0, toRpcError(error, controller.signal));
+        } finally {
+          this.inbound.delete(id);
+        }
+      }
+      reply(id, result, error) {
+        if (this.closed) return;
+        this.send(error ? { jsonrpc: "2.0", id, error: error.toWire() } : { jsonrpc: "2.0", id, result });
+      }
+    };
+  }
+});
+
+// src/dsh/session-prompt.ts
+function checkpointCall(host2, ctx, session2) {
+  const invocation = host2.liveInvocation(ctx);
+  const ticket = invocation?.ticket;
+  return invocation !== void 0 && typeof ticket === "string" && ticket.length > 0 && session2 !== void 0 && session2 === invocation.session ? invocation : void 0;
+}
+function createBundledSystemPromptView(host2, ctx) {
+  return {
+    getSectionOrder() {
+      return 117;
+    },
+    section(definition) {
+      if (definition === null || typeof definition !== "object" || Array.isArray(definition)) {
+        throw new RpcError(ErrorCode.InvalidParams, "expected a system prompt section object");
+      }
+      const { name, text: text3 } = definition;
+      if (typeof name !== "string" || name.length === 0) {
+        throw new RpcError(ErrorCode.InvalidParams, "system prompt section name must be a non-empty string");
+      }
+      let rawText = typeof text3 === "function" ? text3({ agent: void 0 }) : text3;
+      if (typeof rawText !== "string" || rawText.trim().length === 0) {
+        throw new RpcError(ErrorCode.InvalidParams, "system prompt section text must be a non-empty string");
+      }
+      if (name === "agent-teams:usage") {
+        rawText += '\nIn Codewhale, always stage first and wait for the user to send the explicit approval from Approve & Run. Only then call agent_teams_approve. Use the session model. After a member finishes or fails, call agent_teams_status once to collect reports and schedule ready tasks. Do not poll. Team state is private to the plugin. Use team tools to inspect it. After the user stops the team, never resume it yourself: agent_teams_resume and create_task with resume work only in a turn where the user sends exactly "I approve resuming the stopped Agent Teams work." After launch, describe any roster change first: agent_teams_add_member or agent_teams_remove_member works only in a turn where the user sends exactly "I approve the changed Agent Teams roster."';
+      }
+      const baseId = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^[^a-z]+/, "s_").slice(0, 56) || "section";
+      const register = host2.registerPromptSection;
+      if (!register) throw new RpcError(ErrorCode.NotAvailable, "prompt section registration is unavailable");
+      const disposers = [];
+      const bytes = Buffer.byteLength(rawText, "utf8");
+      if (bytes <= 4096) {
+        disposers.push(register(ctx, { id: baseId, text: rawText }));
+      } else {
+        const lines = rawText.split("\n");
+        let chunk = "";
+        let part = 1;
+        for (const line of lines) {
+          const candidate = chunk.length === 0 ? line : `${chunk}
+${line}`;
+          if (Buffer.byteLength(candidate, "utf8") > 4096 && chunk.length > 0) {
+            disposers.push(register(ctx, { id: `${baseId}_${part++}`, text: chunk }));
+            chunk = line;
+          } else {
+            chunk = candidate;
+          }
+        }
+        if (chunk.length > 0) {
+          disposers.push(register(ctx, { id: `${baseId}_${part}`, text: chunk }));
+        }
+      }
+      return () => {
+        for (const dispose of disposers) dispose();
+      };
+    }
+  };
+}
+var CHILD_ONLY, sessionsAdapter, systemPromptAdapter;
+var init_session_prompt = __esm({
+  "src/dsh/session-prompt.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib2();
+    init_protocol();
+    init_rpc();
+    CHILD_ONLY = "system prompt sections are only available on a child agent's agent/created context";
+    sessionsAdapter = {
+      service: "sessions",
+      define(host2) {
+        class SessionsService extends Service {
+          constructor(ctx) {
+            super(ctx, "sessions");
+          }
+          async flush(session2) {
+            const ctx = this.ctx;
+            const call = checkpointCall(host2, ctx, session2);
+            if (call === void 0) throw new RpcError(ErrorCode.NotAvailable, "sessions.flush requires this live tool invocation’s session");
+            const owner = call.owner;
+            const live = () => checkpointCall(host2, ctx, session2) === call && !call.signal.aborted;
+            const run = async () => {
+              if (!live()) throw new RpcError(ErrorCode.NotAvailable, "session checkpoint invocation ended");
+              const result2 = await host2.rpc.request("session/checkpoint", { owner: owner.ref, ticket: call.ticket }, call.signal);
+              if (!live()) throw new RpcError(ErrorCode.NotAvailable, "session checkpoint invocation ended");
+              if (typeof result2 !== "boolean") throw new RpcError(ErrorCode.Internal, "invalid session checkpoint receipt");
+              return result2;
+            };
+            const result = call.pending.then(run);
+            call.pending = result.then(() => void 0, () => void 0);
+            return result;
+          }
+        }
+        Object.freeze(SessionsService.prototype);
+        return SessionsService;
+      }
+    };
+    systemPromptAdapter = {
+      service: "systemPrompt",
+      define() {
+        class SystemPromptService extends Service {
+          constructor(ctx) {
+            super(ctx, "systemPrompt");
+          }
+          section() {
+            throw new RpcError(ErrorCode.NotAvailable, CHILD_ONLY);
+          }
+          getSectionOrder() {
+            throw new RpcError(ErrorCode.NotAvailable, CHILD_ONLY);
+          }
+        }
+        Object.freeze(SystemPromptService.prototype);
+        return SystemPromptService;
+      }
+    };
+  }
+});
+
+// src/dsh/webserver.ts
+import { AsyncLocalStorage } from "node:async_hooks";
+import { EventEmitter } from "node:events";
+import { isAbsolute as isAbsolute2, resolve as resolve3 } from "node:path";
+function normalizePath(raw) {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 1024 || /[\x00-\x1f\x7f]/.test(raw)) {
+    throw new RpcError(ErrorCode.InvalidParams, "route path must be a non-empty single-line string");
+  }
+  const withSlash = raw.startsWith("/") ? raw : `/${raw}`;
+  if (withSlash.length > 1 && withSlash.endsWith("/")) {
+    return withSlash.slice(0, -1);
+  }
+  return withSlash;
+}
+function normalizeMethods(method, methods) {
+  const list2 = [];
+  if (typeof method === "string" && method.trim() !== "") {
+    list2.push(method.trim().toUpperCase());
+  }
+  if (Array.isArray(methods)) {
+    for (const item of methods) {
+      if (typeof item === "string" && item.trim() !== "") {
+        list2.push(item.trim().toUpperCase());
+      }
+    }
+  }
+  return list2.length > 0 ? new Set(list2) : void 0;
+}
+function addOwnerRoute(owner, route) {
+  const ownerToken = owner.ref.owner_token;
+  let list2 = routesByOwner.get(ownerToken);
+  if (!list2) {
+    list2 = [];
+    routesByOwner.set(ownerToken, list2);
+  }
+  if (list2.length >= MAX_ROUTES_PER_OWNER) {
+    throw new RpcError(ErrorCode.Refused, `owner exceeded ${MAX_ROUTES_PER_OWNER} registered routes`);
+  }
+  const stored = { ...route, id: nextRouteId++, owner };
+  list2.push(stored);
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    const current2 = routesByOwner.get(ownerToken);
+    if (!current2) return;
+    const index = current2.findIndex((entry) => entry.id === stored.id);
+    if (index >= 0) current2.splice(index, 1);
+    if (current2.length === 0) routesByOwner.delete(ownerToken);
+  };
+}
+function isLoopbackHostHeader(raw) {
+  if (!raw) return true;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === "") return true;
+  let host2 = trimmed;
+  if (host2.startsWith("[")) {
+    const close = host2.indexOf("]");
+    if (close < 0) return false;
+    host2 = host2.slice(1, close);
+  } else {
+    const colon = host2.indexOf(":");
+    if (colon >= 0) host2 = host2.slice(0, colon);
+  }
+  if (host2 === "localhost" || host2.endsWith(".localhost") || host2 === "::1") return true;
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host2);
+  if (!match) return false;
+  const octets = match.slice(1).map(Number);
+  return octets[0] === 127 && octets.every((n) => n >= 0 && n <= 255);
+}
+function checkRequestRejection(req) {
+  if (!req || !req.headers) return null;
+  const hostHeader = req.headers.host;
+  const host2 = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+  if (!isLoopbackHostHeader(host2)) {
+    return { status: 403, message: "forbidden: host is not loopback" };
+  }
+  const fetchSiteHeader = req.headers["sec-fetch-site"];
+  const fetchSite = Array.isArray(fetchSiteHeader) ? fetchSiteHeader[0] : fetchSiteHeader;
+  if (typeof fetchSite === "string" && fetchSite.toLowerCase() === "cross-site") {
+    return { status: 403, message: "forbidden: cross-site request rejected" };
+  }
+  return null;
+}
+function createNodeRequest(method, url, headers, body) {
+  const emitter = new EventEmitter();
+  emitter.method = method;
+  emitter.url = url;
+  emitter.headers = { host: "127.0.0.1", ...headers };
+  emitter.httpVersion = "1.1";
+  emitter.socket = { remoteAddress: "127.0.0.1" };
+  emitter.connection = emitter.socket;
+  emitter.readableEnded = false;
+  emitter.destroyed = false;
+  let streamed = false;
+  const emitBody = () => {
+    if (streamed || emitter.destroyed) return;
+    streamed = true;
+    queueMicrotask(() => {
+      if (emitter.destroyed) return;
+      if (body.length > 0) emitter.emit("data", body);
+      emitter.readableEnded = true;
+      emitter.emit("end");
+    });
+  };
+  const origOn = emitter.on.bind(emitter);
+  emitter.on = ((event, listener) => {
+    origOn(event, listener);
+    if (event === "data" || event === "end") emitBody();
+    return emitter;
+  });
+  emitter.destroy = () => {
+    emitter.destroyed = true;
+    return emitter;
+  };
+  emitter[Symbol.asyncIterator] = async function* () {
+    streamed = true;
+    if (body.length > 0 && !emitter.destroyed) {
+      yield body;
+    }
+    emitter.readableEnded = true;
+  };
+  return emitter;
+}
+function createNodeResponse(onFinish) {
+  const emitter = new EventEmitter();
+  const headerMap = /* @__PURE__ */ new Map();
+  const chunks = [];
+  let totalBytes = 0;
+  const setOneHeader = (name, value) => {
+    const key = String(name).trim().toLowerCase();
+    if (!key) return;
+    if (Array.isArray(value)) {
+      headerMap.set(key, value.map((v) => String(v)));
+    } else {
+      headerMap.set(key, [String(value)]);
+    }
+  };
+  const appendChunk = (chunk, encoding) => {
+    const buf = Buffer.isBuffer(chunk) ? chunk : typeof chunk === "string" ? Buffer.from(chunk, encoding ?? "utf8") : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > MAX_RESPONSE_BODY_BYTES) {
+      throw new RpcError(ErrorCode.ExecutionFailed, `plugin route response exceeded ${MAX_RESPONSE_BODY_BYTES} bytes`);
+    }
+    if (buf.length > 0) chunks.push(buf);
+  };
+  emitter.statusCode = 200;
+  emitter.statusMessage = "OK";
+  emitter.headersSent = false;
+  emitter.writableEnded = false;
+  emitter.finished = false;
+  emitter.setHeader = (name, value) => {
+    setOneHeader(name, value);
+    return emitter;
+  };
+  emitter.getHeader = (name) => {
+    const values = headerMap.get(String(name).toLowerCase());
+    if (!values) return void 0;
+    return values.length === 1 ? values[0] : [...values];
+  };
+  emitter.getHeaders = () => {
+    const out = {};
+    for (const [k, v] of headerMap) out[k] = v.length === 1 ? v[0] : [...v];
+    return out;
+  };
+  emitter.hasHeader = (name) => headerMap.has(String(name).toLowerCase());
+  emitter.removeHeader = (name) => {
+    headerMap.delete(String(name).toLowerCase());
+  };
+  emitter.writeHead = (statusCode, statusMessageOrHeaders, maybeHeaders) => {
+    emitter.statusCode = statusCode;
+    let headersObj;
+    if (typeof statusMessageOrHeaders === "string") {
+      emitter.statusMessage = statusMessageOrHeaders;
+      headersObj = maybeHeaders;
+    } else {
+      headersObj = statusMessageOrHeaders;
+    }
+    if (headersObj && typeof headersObj === "object") {
+      for (const [k, v] of Object.entries(headersObj)) {
+        if (v !== void 0) setOneHeader(k, v);
+      }
+    }
+    emitter.headersSent = true;
+    return emitter;
+  };
+  emitter.flushHeaders = () => {
+    emitter.headersSent = true;
+  };
+  emitter.write = (chunk, encoding, cb) => {
+    if (emitter.writableEnded) return false;
+    emitter.headersSent = true;
+    appendChunk(chunk, encoding);
+    cb?.();
+    return true;
+  };
+  emitter.end = (chunk, encoding, cb) => {
+    if (emitter.writableEnded) return emitter;
+    let callback = cb;
+    if (typeof chunk === "function") {
+      callback = chunk;
+    } else if (chunk !== void 0) {
+      const enc = typeof encoding === "function" ? void 0 : encoding;
+      if (typeof encoding === "function") callback = encoding;
+      appendChunk(chunk, enc);
+    }
+    emitter.headersSent = true;
+    emitter.writableEnded = true;
+    emitter.finished = true;
+    callback?.();
+    emitter.emit("finish");
+    onFinish();
+    return emitter;
+  };
+  return {
+    res: emitter,
+    result: () => {
+      const headers = [];
+      for (const [name, values] of headerMap) {
+        for (const value of values) {
+          headers.push({ name, value });
+        }
+      }
+      return {
+        status: emitter.statusCode,
+        headers,
+        body: Buffer.concat(chunks, totalBytes)
+      };
+    }
+  };
+}
+function matchRoute(ownerToken, method, path2) {
+  const routes = routesByOwner.get(ownerToken);
+  if (!routes || routes.length === 0) return void 0;
+  const upperMethod = method.toUpperCase();
+  const methodMatches = (route) => !route.methods || route.methods.has(upperMethod);
+  for (const route of routes) {
+    if (route.kind === "exact" && route.path === path2 && methodMatches(route)) {
+      return route;
+    }
+  }
+  let bestPrefix;
+  for (const route of routes) {
+    if (route.kind !== "prefix" || !methodMatches(route)) continue;
+    const matches = route.path === "/" || path2 === route.path || path2.startsWith(`${route.path}/`);
+    if (matches && (!bestPrefix || route.path.length > bestPrefix.path.length)) {
+      bestPrefix = route;
+    }
+  }
+  return bestPrefix;
+}
+async function readBoundedResponseBody(response) {
+  if (!response.body) return Buffer.alloc(0);
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BODY_BYTES) {
+        await reader.cancel().catch(() => void 0);
+        throw new RpcError(ErrorCode.ExecutionFailed, `plugin route response exceeded ${MAX_RESPONSE_BODY_BYTES} bytes`);
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    reader.releaseLock();
+  }
+}
+async function runFetchRoute(route, method, urlPath, headers, body, signal) {
+  const init = {
+    method,
+    headers,
+    signal,
+    ...method !== "GET" && method !== "HEAD" && body.length > 0 ? { body: new Uint8Array(body) } : {}
+  };
+  const request = new Request(`http://127.0.0.1${urlPath}`, init);
+  const response = await route.fetchHandler(request);
+  const bytes = await readBoundedResponseBody(response);
+  const outHeaders = [];
+  response.headers.forEach((value, name) => {
+    outHeaders.push({ name, value });
+  });
+  return {
+    matched: true,
+    status: response.status,
+    headers: outHeaders,
+    ...bytes.length > 0 ? { body_base64: bytes.toString("base64") } : {}
+  };
+}
+async function runRpcRoute(route, path2, body) {
+  let parsed = {};
+  if (body.length > 0) {
+    try {
+      parsed = JSON.parse(body.toString("utf8"));
+    } catch {
+      const errBody = Buffer.from(JSON.stringify({ error: "invalid JSON RPC payload" }), "utf8");
+      return {
+        matched: true,
+        status: 400,
+        headers: [{ name: "content-type", value: "application/json; charset=utf-8" }],
+        body_base64: errBody.toString("base64")
+      };
+    }
+  }
+  const suffix = path2.length > route.path.length ? path2.slice(route.path.length + 1) : "";
+  const endpoint = suffix || (typeof parsed?.endpoint === "string" ? parsed.endpoint : "");
+  const payload = suffix ? parsed : parsed?.payload ?? {};
+  const result = await route.rpcHandler(endpoint, payload);
+  const outBuf = Buffer.from(JSON.stringify(result === void 0 ? null : result), "utf8");
+  if (outBuf.length > MAX_RESPONSE_BODY_BYTES) {
+    throw new RpcError(ErrorCode.ExecutionFailed, `plugin RPC response exceeded ${MAX_RESPONSE_BODY_BYTES} bytes`);
+  }
+  return {
+    matched: true,
+    status: 200,
+    headers: [{ name: "content-type", value: "application/json; charset=utf-8" }],
+    body_base64: outBuf.toString("base64")
+  };
+}
+function teamStateRequest(owner) {
+  const request = stateRequests.getStore();
+  if (!request || owner !== request.owner || owner.state !== "active" || owner.disposing || request.signal.aborted) return void 0;
+  return request;
+}
+function teamControlError(status, error, code) {
+  return {
+    matched: true,
+    status,
+    headers: [{ name: "content-type", value: "application/json; charset=utf-8" }, { name: "cache-control", value: "no-store" }],
+    body_base64: Buffer.from(JSON.stringify({ error, code })).toString("base64")
+  };
+}
+async function dispatchPluginRoute(host2, params, signal, runWithOwner = (_owner, fn) => fn()) {
+  const owner = host2.owners.get(params.owner.owner_token);
+  if (!owner || owner.state !== "active" || owner.disposing || owner.ref.plugin_id !== params.owner.plugin_id || owner.ref.generation !== params.owner.generation) {
+    throw new RpcError(ErrorCode.NotAvailable, `plugin owner ${params.owner.plugin_id} is not active`);
+  }
+  const method = params.method.toUpperCase();
+  if (!ALLOWED_METHODS.has(method)) {
+    throw new RpcError(ErrorCode.InvalidParams, `unsupported HTTP method ${params.method}`);
+  }
+  const normalizedPath = normalizePath(params.path);
+  if (params.body_base64 && params.body_base64.length > Math.ceil(MAX_REQUEST_BODY_BYTES / 3) * 4 + 4) {
+    throw new RpcError(ErrorCode.InvalidParams, `request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`);
+  }
+  const body = params.body_base64 ? Buffer.from(params.body_base64, "base64") : Buffer.alloc(0);
+  if (body.length > MAX_REQUEST_BODY_BYTES) {
+    throw new RpcError(ErrorCode.InvalidParams, `request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`);
+  }
+  const route = matchRoute(owner.ref.owner_token, method, normalizedPath);
+  if (!route) {
+    return { matched: false, status: 404, headers: [] };
+  }
+  if (route.owner.state !== "active" || route.owner.disposing || owner !== route.owner && !Array.from(owner.views?.values() ?? []).includes(route.owner)) {
+    throw new RpcError(ErrorCode.NotAvailable, "plugin route was withdrawn");
+  }
+  const stateRead = route.owner.bundledFirstParty && normalizedPath === "/plugins/dsh-agent-teams/state";
+  const urlPath = params.query ? `${normalizedPath}?${params.query}` : normalizedPath;
+  if (stateRead) {
+    const sessions = new URL(urlPath, "http://127.0.0.1").searchParams.getAll("session");
+    if (method !== "GET" || !params.workspace || !isAbsolute2(params.workspace) || !params.session_id || params.session_id.trim() !== params.session_id || sessions.length !== 1 || sessions[0] !== params.session_id) {
+      throw new RpcError(ErrorCode.Refused, "Agent Teams state requires the active conversation and workspace");
+    }
+  }
+  const headers = {};
+  for (const h of params.headers) {
+    const key = h.name.trim().toLowerCase();
+    if (!key) continue;
+    headers[key] = key in headers ? `${headers[key]}, ${h.value}` : h.value;
+  }
+  let control;
+  const halt = normalizedPath === "/plugins/dsh-agent-teams/halt";
+  if (route.owner.bundledFirstParty && (halt || normalizedPath === "/plugins/dsh-agent-teams/plan")) {
+    const refusal = checkRequestRejection({ headers });
+    if (refusal) return teamControlError(refusal.status, refusal.message);
+    if (method !== "POST") return teamControlError(405, "Use POST for team controls");
+    if (body.length > 1e6) return teamControlError(413, "Request body is too large");
+    let payload;
+    try {
+      payload = JSON.parse(body.toString("utf8"));
+    } catch {
+      return teamControlError(400, "Invalid JSON request body");
+    }
+    const { session_id: sessionId, workspace, model } = params;
+    if (!workspace || !isAbsolute2(workspace) || !sessionId || sessionId.trim() !== sessionId || !payload || typeof payload !== "object" || !("sessionId" in payload) || payload.sessionId !== sessionId || !("teamId" in payload) || typeof payload.teamId !== "string" || !payload.teamId.trim()) {
+      return teamControlError(403, "A team control requires the active conversation and workspace");
+    }
+    const action = halt ? "halt" : "action" in payload ? payload.action : void 0;
+    if (action === "approve") return teamControlError(409, "Approve this plan explicitly in the captain chat to start the team.", "team_approval_turn_required");
+    if (action === "continue") return teamControlError(409, "Tell the captain what to change in the chat to continue planning.", "team_feedback_turn_required");
+    if (typeof action !== "string" || !halt && !["discard", "update_member", "update_task", "add_task", "remove_task"].includes(action)) {
+      return teamControlError(400, "Unknown team plan action");
+    }
+    control = { action, sessionId, workspace, model };
+  }
+  const deadlineMs = Math.min(Math.max(params.deadline_ms || MAX_ROUTE_DEADLINE_MS, 100), MAX_ROUTE_DEADLINE_MS);
+  const timeoutController = new AbortController();
+  const timer = setTimeout(() => timeoutController.abort(), deadlineMs);
+  timer.unref?.();
+  const combinedSignal = AbortSignal.any([signal, timeoutController.signal]);
+  let onOuterAbort;
+  try {
+    const run = runWithOwner(route.owner, async () => {
+      if (route.mode === "fetch") {
+        return runFetchRoute(route, method, urlPath, headers, body, combinedSignal);
+      }
+      if (route.mode === "rpc") {
+        return runRpcRoute(route, normalizedPath, body);
+      }
+      let resolveDone;
+      const donePromise = new Promise((resolve8) => {
+        resolveDone = resolve8;
+      });
+      const req = createNodeRequest(method, urlPath, headers, body);
+      const { res, result } = createNodeResponse(resolveDone);
+      const dispatch = () => route.nodeHandler(req, res);
+      if (control) {
+        await host2.runTeamControl(route.owner, control, combinedSignal, async () => {
+          await dispatch();
+          return res.statusCode;
+        });
+      } else if (stateRead && params.workspace && params.session_id) {
+        await stateRequests.run({
+          owner: route.owner,
+          workspace: params.workspace,
+          captain: params.session_id,
+          active: new Set(params.team_active_members),
+          signal: combinedSignal
+        }, dispatch);
+      } else {
+        await dispatch();
+      }
+      if (!res.writableEnded) {
+        let onInnerAbort;
+        try {
+          await Promise.race([
+            donePromise,
+            new Promise((_, reject) => {
+              onInnerAbort = () => reject(new RpcError(ErrorCode.Cancelled, "plugin route timed out or cancelled"));
+              if (combinedSignal.aborted) onInnerAbort();
+              else combinedSignal.addEventListener("abort", onInnerAbort, { once: true });
+            })
+          ]);
+        } finally {
+          if (onInnerAbort) combinedSignal.removeEventListener("abort", onInnerAbort);
+        }
+      }
+      const out = result();
+      return {
+        matched: true,
+        status: out.status,
+        headers: out.headers,
+        ...out.body.length > 0 ? { body_base64: out.body.toString("base64") } : {}
+      };
+    });
+    const aborted = new Promise((_, reject) => {
+      onOuterAbort = () => reject(new RpcError(ErrorCode.Cancelled, "plugin route timed out or cancelled"));
+      if (combinedSignal.aborted) onOuterAbort();
+      else combinedSignal.addEventListener("abort", onOuterAbort, { once: true });
+    });
+    return await Promise.race([run, aborted]);
+  } finally {
+    if (onOuterAbort) combinedSignal.removeEventListener("abort", onOuterAbort);
+    clearTimeout(timer);
+    if (stateRead || control) timeoutController.abort();
+  }
+}
+function extractSessionId(session2) {
+  if (typeof session2 === "string" && session2.trim() !== "") return session2.trim();
+  if (!session2 || typeof session2 !== "object") return void 0;
+  const obj = session2;
+  if (typeof obj.id === "string" && obj.id.trim() !== "") return obj.id.trim();
+  if (typeof obj.sessionId === "string" && obj.sessionId.trim() !== "") return obj.sessionId.trim();
+  const header = obj.header;
+  if (header && typeof header === "object" && typeof header.id === "string") {
+    const id = header.id.trim();
+    if (id !== "") return id;
+  }
+  return void 0;
+}
+var MAX_REQUEST_BODY_BYTES, MAX_RESPONSE_BODY_BYTES, MAX_ROUTE_DEADLINE_MS, MAX_ROUTES_PER_OWNER, MAX_SESSION_TITLES, ALLOWED_METHODS, nextRouteId, routesByOwner, stateRequests, webServerAdapter, connectionAdapter, sessionTitleAdapter, profileContextAdapter, DSH_WEBSERVER_ADAPTERS;
+var init_webserver = __esm({
+  "src/dsh/webserver.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib2();
+    init_protocol();
+    init_rpc();
+    MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
+    MAX_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
+    MAX_ROUTE_DEADLINE_MS = 15e3;
+    MAX_ROUTES_PER_OWNER = 256;
+    MAX_SESSION_TITLES = 1024;
+    ALLOWED_METHODS = /* @__PURE__ */ new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
+    nextRouteId = 1;
+    routesByOwner = /* @__PURE__ */ new Map();
+    stateRequests = new AsyncLocalStorage();
+    webServerAdapter = {
+      service: "webServer",
+      define(host2) {
+        class WebServerService extends Service {
+          host = "127.0.0.1";
+          port = 0;
+          basePath = "";
+          constructor(ctx) {
+            super(ctx, "webServer");
+          }
+          getOrigin() {
+            return "http://127.0.0.1";
+          }
+          register(route) {
+            const owner = host2.ownerOf(this.ctx);
+            if (!owner) throw new Error("webServer.register called outside a plugin owner");
+            if (!route || typeof route !== "object" || typeof route.handler !== "function") {
+              throw new RpcError(ErrorCode.InvalidParams, "webServer.register requires { path, handler }");
+            }
+            const kind = route.kind === "prefix" ? "prefix" : "exact";
+            const path2 = normalizePath(route.path);
+            const methods = normalizeMethods(route.method, route.methods);
+            return this.ctx.effect(
+              () => addOwnerRoute(owner, { kind, path: path2, methods, mode: "node", nodeHandler: route.handler }),
+              `webServer.register(${kind}:${path2})`
+            );
+          }
+          registerRoute(route) {
+            return this.register(route);
+          }
+          route(path2, handler) {
+            return this.register({ kind: "exact", path: path2, handler });
+          }
+          get(path2, handler) {
+            return this.register({ kind: "exact", path: path2, method: "GET", handler });
+          }
+          post(path2, handler) {
+            return this.register({ kind: "exact", path: path2, method: "POST", handler });
+          }
+          put(path2, handler) {
+            return this.register({ kind: "exact", path: path2, method: "PUT", handler });
+          }
+          patch(path2, handler) {
+            return this.register({ kind: "exact", path: path2, method: "PATCH", handler });
+          }
+          delete(path2, handler) {
+            return this.register({ kind: "exact", path: path2, method: "DELETE", handler });
+          }
+          use(pathOrHandler, maybeHandler) {
+            if (typeof pathOrHandler === "function") {
+              return this.register({ kind: "prefix", path: "/", handler: pathOrHandler });
+            }
+            if (typeof maybeHandler !== "function") {
+              throw new RpcError(ErrorCode.InvalidParams, "webServer.use requires a handler function");
+            }
+            return this.register({ kind: "prefix", path: pathOrHandler, handler: maybeHandler });
+          }
+          registerUpgrade(_spec) {
+            return () => {
+            };
+          }
+          tapIndex(_fn) {
+            return () => {
+            };
+          }
+        }
+        Object.freeze(WebServerService.prototype);
+        return WebServerService;
+      }
+    };
+    connectionAdapter = {
+      service: "connection",
+      define(host2) {
+        class ConnectionService extends Service {
+          isLoopback = true;
+          connected = true;
+          baseUrl = "http://127.0.0.1";
+          constructor(ctx) {
+            super(ctx, "connection");
+          }
+          requestRejection(req) {
+            const refusal = checkRequestRejection(req);
+            return host2.ownerOf(this.ctx)?.bundledFirstParty ? refusal?.status : refusal;
+          }
+          get fetch() {
+            const ctx = this.ctx;
+            return {
+              register: (route) => {
+                const owner = host2.ownerOf(ctx);
+                if (!owner) throw new Error("connection.fetch.register called outside a plugin owner");
+                if (!route || typeof route !== "object" || typeof route.fetch !== "function") {
+                  throw new RpcError(ErrorCode.InvalidParams, "connection.fetch.register requires { path, fetch }");
+                }
+                const path2 = normalizePath(route.path);
+                const methods = normalizeMethods(void 0, route.methods);
+                return ctx.effect(
+                  () => addOwnerRoute(owner, { kind: "prefix", path: path2, methods, mode: "fetch", fetchHandler: route.fetch }),
+                  `connection.fetch.register(${path2})`
+                );
+              }
+            };
+          }
+          get rpc() {
+            const ctx = this.ctx;
+            return {
+              handle: (channel, handler, _options) => {
+                const owner = host2.ownerOf(ctx);
+                if (!owner) throw new Error("connection.rpc.handle called outside a plugin owner");
+                if (typeof handler !== "function") {
+                  throw new RpcError(ErrorCode.InvalidParams, "connection.rpc.handle requires a handler function");
+                }
+                const path2 = normalizePath(channel);
+                return ctx.effect(
+                  () => addOwnerRoute(owner, { kind: "prefix", path: path2, methods: /* @__PURE__ */ new Set(["POST"]), mode: "rpc", rpcHandler: handler }),
+                  `connection.rpc.handle(${path2})`
+                );
+              }
+            };
+          }
+          onReady(cb) {
+            if (typeof cb === "function") queueMicrotask(cb);
+            return () => {
+            };
+          }
+          onNotification(_cb) {
+            return () => {
+            };
+          }
+        }
+        Object.freeze(ConnectionService.prototype);
+        return ConnectionService;
+      }
+    };
+    sessionTitleAdapter = {
+      service: "sessionTitle",
+      define(host2) {
+        const titlesByOwner = /* @__PURE__ */ new Map();
+        const listenersByOwner = /* @__PURE__ */ new Map();
+        const requireOwnerToken = (ctx) => {
+          const owner = host2.ownerOf(ctx);
+          if (!owner || owner.state === "disposed" || owner.disposing) {
+            throw new RpcError(ErrorCode.NotAvailable, "sessionTitle requires an active plugin owner");
+          }
+          return owner.ref.owner_token;
+        };
+        class SessionTitleService extends Service {
+          constructor(ctx) {
+            super(ctx, "sessionTitle");
+          }
+          get(session2) {
+            const ownerToken = requireOwnerToken(this.ctx);
+            const id = extractSessionId(session2);
+            return id ? titlesByOwner.get(ownerToken)?.get(id) : void 0;
+          }
+          rename(session2, title) {
+            const ownerToken = requireOwnerToken(this.ctx);
+            const id = extractSessionId(session2);
+            if (!id) throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.rename requires a session or session id");
+            if (typeof title !== "string") throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.rename requires a string title");
+            const cleaned = title.replace(/[\r\n\t]+/g, " ").trim().slice(0, 256);
+            if (!cleaned) throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.rename requires a non-empty title");
+            let titles = titlesByOwner.get(ownerToken);
+            if (!titles) {
+              titles = /* @__PURE__ */ new Map();
+              titlesByOwner.set(ownerToken, titles);
+            }
+            if (!titles.has(id) && titles.size >= MAX_SESSION_TITLES) {
+              const oldest = titles.keys().next().value;
+              if (oldest !== void 0) titles.delete(oldest);
+            }
+            titles.set(id, cleaned);
+            const listeners = listenersByOwner.get(ownerToken);
+            if (listeners) {
+              for (const listener of listeners) {
+                try {
+                  listener(id, cleaned);
+                } catch {
+                }
+              }
+            }
+            return cleaned;
+          }
+          register(listener) {
+            const ownerToken = requireOwnerToken(this.ctx);
+            if (typeof listener !== "function") {
+              throw new RpcError(ErrorCode.InvalidParams, "sessionTitle.register requires a function");
+            }
+            return this.ctx.effect(() => {
+              let listeners = listenersByOwner.get(ownerToken);
+              if (!listeners) {
+                listeners = /* @__PURE__ */ new Set();
+                listenersByOwner.set(ownerToken, listeners);
+              }
+              listeners.add(listener);
+              return () => {
+                const current2 = listenersByOwner.get(ownerToken);
+                if (!current2) return;
+                current2.delete(listener);
+                if (current2.size === 0) listenersByOwner.delete(ownerToken);
+              };
+            }, "sessionTitle.register");
+          }
+        }
+        Object.freeze(SessionTitleService.prototype);
+        return SessionTitleService;
+      }
+    };
+    profileContextAdapter = {
+      service: "profileContext",
+      define(host2) {
+        class ProfileContextService extends Service {
+          name = "codewhale";
+          packageManager = "npm";
+          constructor(ctx) {
+            super(ctx, "profileContext");
+          }
+          get dir() {
+            const owner = host2.ownerOf(this.ctx);
+            if (!owner?.dataDir || !isAbsolute2(owner.dataDir)) {
+              throw new RpcError(ErrorCode.NotAvailable, "profileContext requires an active owner with a scoped dataDir");
+            }
+            return resolve3(owner.dataDir);
+          }
+          get installAnchor() {
+            return this.dir;
+          }
+        }
+        Object.freeze(ProfileContextService.prototype);
+        return ProfileContextService;
+      }
+    };
+    DSH_WEBSERVER_ADAPTERS = [
+      webServerAdapter,
+      connectionAdapter,
+      sessionTitleAdapter,
+      profileContextAdapter
+    ];
+  }
+});
+
+// src/dsh/agents.ts
+import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
+import { mkdirSync, readFileSync as readFileSync2, rmSync, writeFileSync } from "node:fs";
+import { isAbsolute as isAbsolute3, join as join2 } from "node:path";
+function teamStorageWorkspace(owner, workspace) {
+  if (!owner.bundledFirstParty || !owner.dataDir || !isAbsolute3(owner.dataDir) || !isAbsolute3(workspace)) {
+    throw new RpcError(ErrorCode.NotAvailable, "Agent Teams requires a private data directory and an absolute workspace");
+  }
+  return join2(owner.dataDir, "workspaces", createHash3("sha256").update(workspace).digest("hex"));
+}
+function memberRecordPath(owner, id) {
+  if (!owner.bundledFirstParty || !owner.dataDir || !isAbsolute3(owner.dataDir)) return void 0;
+  return join2(owner.dataDir, "members", `${createHash3("sha256").update(id).digest("hex")}.json`);
+}
+function rememberMember(owner, id, session2, label2, denied2) {
+  const path2 = memberRecordPath(owner, id);
+  if (!path2) return;
+  mkdirSync(join2(path2, ".."), { recursive: true });
+  writeFileSync(path2, JSON.stringify({ id, label: label2, denied: [...denied2], parentSession: session2.header.parentSession, cwd: session2.header.cwd }));
+}
+function forgetMember(owner, id) {
+  const path2 = memberRecordPath(owner, id);
+  if (path2) rmSync(path2, { force: true });
+}
+function rememberedMember(owner, id, parent) {
+  const path2 = memberRecordPath(owner, id);
+  if (!path2) return void 0;
+  let record4;
+  try {
+    record4 = JSON.parse(readFileSync2(path2, "utf8"));
+  } catch {
+    return void 0;
+  }
+  if (!record4 || record4.id !== id || typeof record4.label !== "string" || !MEMBER_LABEL.test(record4.label) || record4.parentSession !== parent?.id || record4.cwd !== parent?.session?.header?.cwd) return void 0;
+  if (record4.denied !== void 0 && (!Array.isArray(record4.denied) || record4.denied.some((tool) => typeof tool !== "string" || !tool))) {
+    throw new RpcError(ErrorCode.NotAvailable, "Cannot restore the saved team member permissions");
+  }
+  return { label: record4.label, denied: record4.denied ?? [] };
+}
+function plain(value, allowed, what) {
+  if (value === null || typeof value !== "object" || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new RpcError(ErrorCode.InvalidParams, `expected a plain ${what} object`);
+  const result = /* @__PURE__ */ Object.create(null);
+  for (const key of Reflect.ownKeys(value)) {
+    const descriptor2 = Object.getOwnPropertyDescriptor(value, key);
+    if (typeof key !== "string" || !allowed.includes(key) || !("value" in descriptor2)) throw new RpcError(ErrorCode.NotAvailable, `unsupported ${what} property ${String(key)}`);
+    if (descriptor2.value !== void 0) result[key] = descriptor2.value;
+  }
+  return result;
+}
+function promptText(content) {
+  if (typeof content === "string") {
+    if (content.trim().length === 0) throw new RpcError(ErrorCode.InvalidParams, "prompt must be non-empty text");
+    return content;
+  }
+  if (!Array.isArray(content) || content.length === 0) throw new RpcError(ErrorCode.InvalidParams, "prompt must be a non-empty content array");
+  return content.map((block) => {
+    const item = plain(block, ["type", "text"], "prompt block");
+    if (item.type !== "text" || typeof item.text !== "string") throw new RpcError(ErrorCode.NotAvailable, "only text prompt blocks are supported");
+    return item.text;
+  }).join("");
+}
+function checkChildId(childId) {
+  if (typeof childId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(childId)) {
+    throw new RpcError(ErrorCode.InvalidParams, "childId must be 1-128 letters, digits, or _.:-");
+  }
+  return childId;
+}
+async function deliverSubagentPrompt(host2, ctx, parent, childId, content, mode, signal, restart) {
+  const owner = host2.ownerOf(ctx);
+  const id = checkChildId(childId);
+  const prompt = promptText(content);
+  if (signal !== void 0 && !(signal instanceof AbortSignal)) {
+    throw new RpcError(ErrorCode.InvalidParams, "signal must be an AbortSignal");
+  }
+  const invocation = host2.liveInvocation(ctx);
+  if (!invocation || invocation.agent === void 0 || parent !== void 0 && parent !== invocation.agent) {
+    throw new RpcError(ErrorCode.NotAvailable, "subagent delivery requires the exact live calling agent as parent");
+  }
+  if (invocation.owner !== owner) throw new RpcError(ErrorCode.NotAvailable, "subagents service owner is no longer current");
+  if (invocation.delegated || invocation.subagentTicket === void 0) {
+    throw new RpcError(ErrorCode.NotAvailable, "child delivery is only available to a root tool invocation");
+  }
+  assertChildParent(invocation, id);
+  const child = children.get(invocation.owner)?.get(id);
+  const assignment = child && assignmentId(prompt);
+  if (assignment && child?.openAttempt) {
+    throw new RpcError(ErrorCode.Refused, "Reassign the unfinished task before starting another attempt");
+  }
+  const combined = signal === void 0 ? invocation.signal : AbortSignal.any([invocation.signal, signal]);
+  combined.throwIfAborted();
+  const saved = !child && restart ? rememberedMember(invocation.owner, id, invocation.agent) : void 0;
+  if (saved && restart) {
+    const activation = await restart({
+      provider: "spawn",
+      label: saved.label,
+      childId: id,
+      delivery: "parent",
+      request: { parent: invocation.agent, prompt: content },
+      ...signal === void 0 ? {} : { signal }
+    }, saved.denied);
+    return activation.messageId;
+  }
+  const receipt = await host2.rpc.request("subagent/prompt", {
+    owner: invocation.owner.ref,
+    ticket: invocation.subagentTicket,
+    child_id: id,
+    prompt,
+    mode
+  }, combined);
+  if (receipt === null || typeof receipt !== "object" || typeof receipt.message_id !== "string") {
+    throw new RpcError(ErrorCode.Internal, "invalid subagent prompt receipt");
+  }
+  if (child) child.stopped = false;
+  if (child && assignment) child.openAttempt = assignment;
+  if (child) trackTeamMail(child, prompt);
+  activeFor(invocation).add(id);
+  return receipt.message_id;
+}
+function assignmentId(prompt) {
+  if (!prompt.startsWith("AgentTeams automatic task assignment from the shared task list.")) return void 0;
+  const id = [...prompt.matchAll(/^Attempt id: (\S+)$/gm)].at(-1)?.[1];
+  if (!id) throw new RpcError(ErrorCode.InvalidParams, "Team task is missing its attempt ID");
+  return id;
+}
+function recordTeamAttempt(owner, id, result) {
+  const child = children.get(owner)?.get(id);
+  if (!child || child.stopped || !result || typeof result !== "object" || !("status" in result) || !("attempt_id" in result) || typeof result.attempt_id !== "string") return;
+  if (result.status === "claimed" || result.status === "in_progress") {
+    child.openAttempt = result.attempt_id;
+  } else if (result.attempt_id === child.openAttempt && (result.status === "completed" || result.status === "failed" || result.status === "cancelled")) {
+    child.openAttempt = void 0;
+  }
+}
+function trackTeamMail(child, prompt) {
+  if (prompt.startsWith("AgentTeams inbox receipt: ")) child.mail.add(prompt);
+}
+function teamMailForStep(owner, id) {
+  const child = children.get(owner)?.get(id);
+  if (!child?.mail.size) return void 0;
+  const mail = [...child.mail];
+  const messages = mail.map((text3) => ({
+    role: "user",
+    source: { kind: "agent-teams" },
+    content: [{ type: "text", text: text3 }]
+  }));
+  return {
+    messages,
+    discard() {
+      for (const prompt of mail) child.mail.delete(prompt);
+    },
+    acknowledgeStatus(value) {
+      if (!value || typeof value !== "object" || !("member_inbox" in value) || !Array.isArray(value.member_inbox)) return;
+      for (const message of value.member_inbox) {
+        if (!message || typeof message.from !== "string" || typeof message.content !== "string") continue;
+        const match = mail.find((prompt) => {
+          if (!child.mail.has(prompt)) return false;
+          const body = prompt.slice(prompt.indexOf("\n\n") + 2);
+          const sender = "AgentTeams message from " + message.from;
+          const split = body.indexOf("\n\n");
+          return (body.startsWith(sender + ":") || body.startsWith(sender + " for task ")) && split >= 0 && body.slice(split + 2) === message.content;
+        });
+        if (match) child.mail.delete(match);
+      }
+    },
+    admitted(decision) {
+      if (decision.length !== mail.length) return false;
+      if (!messages.every((message, i2) => {
+        if (decision[i2] === message) return false;
+        const body = decision[i2]?.content;
+        const prompt = mail[i2];
+        const separator = prompt.indexOf("\n\n");
+        return separator >= 0 && body?.length === 1 && body[0]?.type === "text" && body[0].text === prompt.slice(separator + 2);
+      })) return false;
+      this.discard();
+      return true;
+    }
+  };
+}
+function activeFor(invocation) {
+  let active = activeMembers.get(invocation);
+  if (!active) {
+    active = new Set(invocation.teamActiveMembers);
+    activeMembers.set(invocation, active);
+  }
+  return active;
+}
+function memberSession(parent, id, label2) {
+  const { cwd, version: version2 } = parent.session.header;
+  const config = Object.freeze({ ...parent.options });
+  const data2 = Object.freeze({ mode: "continuable", label: label2, agentProvider: config.provider, agentModel: config.model });
+  const events = Object.freeze([Object.freeze({ type: "subagent/start", data: data2 })]);
+  const header = Object.freeze({ id, parentSession: parent.id, origin: "subagent", delegationDepth: 1, cwd, version: version2 });
+  return Object.freeze({ id, header, events, ownEvents: () => events, requestHeader: () => ({ ...header, config }) });
+}
+function bundledChildSession(owner, id) {
+  return children.get(owner)?.get(id)?.session;
+}
+function assertChildParent(invocation, id) {
+  const session2 = bundledChildSession(invocation.owner, id);
+  const parent = invocation.agent;
+  if (session2 && (session2.header.parentSession !== parent.id || session2.header.cwd !== parent.session.header.cwd)) {
+    throw new RpcError(ErrorCode.NotAvailable, "team member belongs to another captain or workspace");
+  }
+}
+async function runBundledPreStep(owner, payload, next) {
+  const child = children.get(owner)?.get(payload.agent.id);
+  if (!child || child.steps.size === 0) return { kind: "reject" };
+  const steps = child.steps.values();
+  async function advance2() {
+    payload.signal.throwIfAborted();
+    if (children.get(owner)?.get(payload.agent.id) !== child) return { kind: "reject" };
+    const step = steps.next();
+    return step.done ? next() : step.value(payload, advance2);
+  }
+  return advance2();
+}
+function retireChild(owner, id, forget = true) {
+  if (forget) forgetMember(owner, id);
+  const child = children.get(owner)?.get(id);
+  if (!child) return;
+  children.get(owner).delete(id);
+  for (const dispose of child.disposers) dispose();
+}
+function clearCaptainChildrenState(owner, captain, cwd) {
+  const records = children.get(owner);
+  if (!records) return;
+  for (const child of records.values()) {
+    if (child.session.header.parentSession === captain && child.session.header.cwd === cwd) {
+      child.stopped = true;
+      child.openAttempt = void 0;
+      child.mail.clear();
+    }
+  }
+}
+function retireCaptainChildren(owner, captain, cwd) {
+  const records = children.get(owner);
+  if (!records) return;
+  for (const [id, child] of [...records.entries()]) {
+    if (child.session.header.parentSession === captain && child.session.header.cwd === cwd) {
+      retireChild(owner, id);
+    }
+  }
+}
+function createBundledSubagentsView(host2, base, ctx) {
+  const setups = /* @__PURE__ */ new Set();
+  const startActivation = (request, denied2) => base.startActivation.call({ ctx, [BUNDLED_SETUP]: setups }, request, denied2);
+  const provider = Object.freeze({ ...SPAWN_PROVIDER, prepareContinuable: startActivation });
+  const providers = Object.freeze(["spawn"]);
+  return {
+    getProvider(name) {
+      return name === "spawn" ? provider : void 0;
+    },
+    listProviders() {
+      return providers;
+    },
+    list() {
+      return providers;
+    },
+    startActivation,
+    async followup(parent, childId, content, options) {
+      return deliverSubagentPrompt(host2, ctx, parent, childId, content, "followup", options?.signal, startActivation);
+    },
+    async sendMessage(sender, targetId, content, options) {
+      return deliverSubagentPrompt(host2, ctx, sender, targetId, content, "message", options?.signal, startActivation);
+    },
+    async [HOST_PROMPT_QUEUE](parent, childId, content, _source, signal) {
+      return deliverSubagentPrompt(host2, ctx, parent, childId, content, "queue", signal, startActivation);
+    },
+    async [HOST_PROMPT_DELIVER](parent, childId, content, _source, signal, delivery) {
+      const mode = delivery === "steer" ? "steer" : "queue";
+      return deliverSubagentPrompt(host2, ctx, parent, childId, content, mode, signal, startActivation);
+    },
+    registerContinuableSetup(setup) {
+      const owner = host2.ownerOf(ctx);
+      if (!owner?.bundledFirstParty) throw new RpcError(ErrorCode.NotAvailable, "registerContinuableSetup requires a bundled plugin owner");
+      if (typeof setup !== "function") throw new RpcError(ErrorCode.InvalidParams, "expected a continuable setup function");
+      setups.add(setup);
+      return () => {
+        setups.delete(setup);
+        for (const id of [...children.get(owner)?.keys() ?? []]) retireChild(owner, id, false);
+      };
+    },
+    async drainChildren(parent, ids) {
+      const owner = host2.ownerOf(ctx);
+      const invocation = host2.liveInvocation(ctx);
+      if (!invocation || invocation.agent === void 0 || parent !== void 0 && parent !== invocation.agent) {
+        throw new RpcError(ErrorCode.NotAvailable, "drainChildren requires the exact live calling agent as parent");
+      }
+      if (invocation.owner !== owner) throw new RpcError(ErrorCode.NotAvailable, "subagents service owner is no longer current");
+      if (invocation.teamControl?.action === "halt" && parent === invocation.agent && Array.isArray(ids)) {
+        const checked = ids.map(checkChildId);
+        invocation.teamControl.drain(checked);
+        for (const childId of checked) {
+          const child = children.get(invocation.owner)?.get(childId);
+          if (child) {
+            child.stopped = true;
+            child.openAttempt = void 0;
+            child.mail.clear();
+          }
+        }
+        return;
+      }
+      if (invocation.delegated || invocation.subagentTicket === void 0) {
+        throw new RpcError(ErrorCode.NotAvailable, "drainChildren is only available to a root tool invocation");
+      }
+      if (!Array.isArray(ids)) throw new RpcError(ErrorCode.InvalidParams, "ids must be an array");
+      for (const rawId of ids) {
+        const childId = checkChildId(rawId);
+        assertChildParent(invocation, childId);
+        const receipt = await host2.rpc.request("subagent/dispose", {
+          owner: invocation.owner.ref,
+          ticket: invocation.subagentTicket,
+          child_id: childId
+        }, invocation.signal);
+        activeFor(invocation).delete(childId);
+        const child = children.get(invocation.owner)?.get(childId);
+        if (!receipt?.retained) retireChild(invocation.owner, childId);
+        else if (child) {
+          child.openAttempt = void 0;
+          child.mail.clear();
+        }
+      }
+    },
+    drainContinuableChildren(parent, ids) {
+      return this.drainChildren(parent, ids);
+    }
+  };
+}
+function defineSubagents(host2) {
+  class SubagentsShim extends Service {
+    constructor(ctx) {
+      super(ctx, "subagents");
+    }
+    getProvider(name) {
+      if (name === "spawn") return SPAWN_PROVIDER;
+      if (name === "fork") return FORK_PROVIDER;
+      return void 0;
+    }
+    listProviders() {
+      return Object.freeze(["spawn", "fork"]);
+    }
+    async startActivation(request, savedDenied) {
+      const owner = host2.ownerOf(this.ctx);
+      const input = plain(request, ["provider", "label", "childId", "request", "signal", "delivery"], "activation");
+      if (input.provider !== "spawn" && input.provider !== "fork") throw new RpcError(ErrorCode.NotAvailable, "only the spawn and fork providers are available");
+      const spawn = plain(input.request, ["parent", "prompt", "agentOptions"], "spawn request");
+      const setups = this[BUNDLED_SETUP];
+      const options = spawn.agentOptions === void 0 ? {} : plain(spawn.agentOptions, setups ? ["model", "provider", "reasoningEffort"] : ["model"], "agentOptions");
+      if (options.model !== void 0 && typeof options.model !== "string") throw new RpcError(ErrorCode.InvalidParams, "agentOptions.model must be a string");
+      const delivery = input.delivery === void 0 ? "parent" : input.delivery;
+      if (delivery !== "caller" && delivery !== "parent") throw new RpcError(ErrorCode.InvalidParams, "delivery must be caller or parent");
+      const childId = checkChildId(setups && input.childId === void 0 ? randomUUID2() : input.childId);
+      const prompt = promptText(spawn.prompt);
+      if (input.signal !== void 0 && !(input.signal instanceof AbortSignal)) throw new RpcError(ErrorCode.InvalidParams, "signal must be an AbortSignal");
+      const invocation = host2.liveInvocation(this.ctx);
+      if (!invocation || invocation.agent === void 0 || spawn.parent !== invocation.agent) {
+        throw new RpcError(ErrorCode.NotAvailable, "startActivation requires the exact live calling agent as parent");
+      }
+      if (invocation.owner !== owner) throw new RpcError(ErrorCode.NotAvailable, "subagents service owner is no longer current");
+      if (invocation.delegated || invocation.subagentTicket === void 0) throw new RpcError(ErrorCode.NotAvailable, "child agents are only available to a root tool invocation");
+      const signal = input.signal === void 0 ? invocation.signal : AbortSignal.any([invocation.signal, input.signal]);
+      signal.throwIfAborted();
+      let member;
+      if (setups) {
+        const parent = invocation.agent;
+        if (!owner?.bundledFirstParty || input.provider !== "spawn" || delivery !== "parent" || typeof input.label !== "string" || !MEMBER_LABEL.test(input.label)) {
+          throw new RpcError(ErrorCode.NotAvailable, "expected a bundled Agent Teams spawn with parent delivery");
+        }
+        if (Object.keys(options).some((key) => options[key] !== parent.options?.[key])) {
+          throw new RpcError(ErrorCode.NotAvailable, "team members must use the approved parent model route");
+        }
+        if (children.get(owner)?.has(childId)) throw new RpcError(ErrorCode.InvalidParams, "member already exists");
+        member = { mail: /* @__PURE__ */ new Set(), stopped: false, openAttempt: assignmentId(prompt), session: memberSession(parent, childId, input.label), steps: /* @__PURE__ */ new Set(), disposers: /* @__PURE__ */ new Set() };
+        trackTeamMail(member, prompt);
+      }
+      let persona;
+      const denied2 = /* @__PURE__ */ new Set();
+      let open2 = true;
+      const sealed = () => {
+        if (!open2) throw new RpcError(ErrorCode.NotAvailable, "the child creation window has closed");
+      };
+      const child = Object.freeze({
+        id: childId,
+        ...member && { session: member.session },
+        ctx: Object.freeze({
+          ...member && {
+            on(name, callback) {
+              sealed();
+              if (name !== "agent/pre-step") {
+                if (["agent/error", "agent/request-error", "session/event"].includes(name)) return () => void 0;
+                throw new RpcError(ErrorCode.NotAvailable, "unsupported child lifecycle event");
+              }
+              member.steps.add(callback);
+              return () => member.steps.delete(callback);
+            }
+          },
+          systemPrompt: Object.freeze({
+            getSectionOrder(name) {
+              sealed();
+              if (name !== "DEPLOYMENT_PERSONA_PREFIX") throw new RpcError(ErrorCode.NotAvailable, "only the deployment persona slot is available");
+              return PERSONA_ORDER;
+            },
+            section(section) {
+              sealed();
+              const value = plain(section, ["name", "order", "text"], "system prompt section");
+              if (value.name !== PERSONA_PREFIX_SECTION || value.order !== PERSONA_ORDER || typeof value.text !== "string") {
+                throw new RpcError(ErrorCode.NotAvailable, "only the child deployment persona section is supported");
+              }
+              if (persona !== void 0) throw new RpcError(ErrorCode.InvalidParams, "the child persona is already set");
+              if (Buffer.byteLength(value.text) > 32 * 1024) throw new RpcError(ErrorCode.InvalidParams, "child persona exceeds 32768 bytes");
+              persona = value.text;
+              return () => void 0;
+            }
+          }),
+          tools: Object.freeze({
+            restrict(filter) {
+              sealed();
+              const value = plain(filter, ["deny"], "tool filter");
+              if (!Array.isArray(value.deny) || value.deny.some((name) => typeof name !== "string" || name === "")) throw new RpcError(ErrorCode.InvalidParams, "deny must be a list of tool names");
+              for (const name of value.deny) denied2.add(name);
+              return () => void 0;
+            },
+            guard() {
+              sealed();
+              throw new RpcError(ErrorCode.NotAvailable, "child tools.guard is not supported; use child.ctx.tools.restrict({ deny }) or root ctx.tools.guard");
+            }
+          })
+        })
+      });
+      const listeners = (this.ctx.root?.events?._hooks?.["agent/created"] ?? []).filter((hook) => !hook.global && hook.ctx !== void 0 && host2.ownerOf(hook.ctx) === owner).map((hook) => hook.callback);
+      const call = invocation;
+      const rpc2 = (method, params, abort) => host2.rpc.request(method, { owner: call.owner.ref, ticket: call.subagentTicket, child_id: childId, ...params }, abort);
+      let started;
+      try {
+        if (member && setups) {
+          const records = children.get(call.owner) ?? /* @__PURE__ */ new Map();
+          children.set(call.owner, records);
+          records.set(childId, member);
+          const childCtx = Object.create(child.ctx, { agent: { value: child, enumerable: true } });
+          for (const setup of setups) member.disposers.add(setup(childCtx));
+          if (!persona || !denied2.size || !member.steps.size) {
+            throw new RpcError(ErrorCode.NotAvailable, "Agent Teams did not install the required member policy");
+          }
+          for (const tool of savedDenied ?? []) denied2.add(tool);
+          denied2.add("agent");
+        }
+        await Promise.all(listeners.map(async (callback) => callback({ agent: child })));
+        open2 = false;
+        signal.throwIfAborted();
+        const memberName = member ? input.label.replace(/^agent-teams:[^:]+:/, "").trim() : "";
+        started = await rpc2("subagent/start", {
+          prompt,
+          ...memberName && Buffer.byteLength(memberName) <= 256 && !new RegExp("\\p{Cc}", "u").test(memberName) && { member_name: memberName },
+          ...member || options.model === void 0 ? {} : { model: options.model },
+          ...persona === void 0 ? {} : { persona },
+          denied_tools: [...denied2],
+          delivery
+        }, signal);
+        if (started === null || typeof started !== "object" || started.child_id !== childId || typeof started.message_id !== "string") {
+          throw new RpcError(ErrorCode.Internal, "invalid child activation receipt");
+        }
+      } catch (error) {
+        if (member) retireChild(call.owner, childId, false);
+        throw error;
+      } finally {
+        open2 = false;
+      }
+      if (member) {
+        rememberMember(call.owner, childId, member.session, input.label, denied2);
+        activeFor(call).add(childId);
+      }
+      let result;
+      let disposed;
+      return Object.freeze({
+        childId,
+        messageId: started.message_id,
+        get result() {
+          result ??= rpc2("subagent/result", {}, call.signal).then((value) => {
+            if (value === null || typeof value !== "object" || typeof value.stop_reason !== "string" || !Array.isArray(value.output)) {
+              throw new RpcError(ErrorCode.Internal, "invalid child result receipt");
+            }
+            return Object.freeze({
+              stopReason: value.stop_reason,
+              output: Object.freeze(value.output.map((block) => Object.freeze({ type: "text", text: String(block.text) }))),
+              ...value.omitted_blocks > 0 ? { diagnostic: `${value.omitted_blocks} non-text output block(s) are not supported` } : {}
+            });
+          });
+          return result;
+        },
+        dispose() {
+          disposed ??= rpc2("subagent/dispose", {}, call.signal).then(() => {
+            if (member) retireChild(call.owner, childId);
+          });
+          return disposed;
+        }
+      });
+    }
+  }
+  Object.freeze(SubagentsShim.prototype);
+  return SubagentsShim;
+}
+function defineAgents(host2) {
+  class AgentsShim extends Service {
+    constructor(ctx) {
+      super(ctx, "agents");
+    }
+    list() {
+      const invocation = host2.liveInvocation(this.ctx);
+      return invocation?.agent ? [invocation.agent] : [];
+    }
+    get(id) {
+      const invocation = host2.liveInvocation(this.ctx);
+      if (typeof id !== "string") return void 0;
+      if (!invocation?.agent) {
+        const request = teamStateRequest(host2.ownerOf(this.ctx));
+        if (!request?.active.has(id)) return void 0;
+        const member = bundledChildSession(request.owner, id);
+        if (member?.header.parentSession === request.captain && member.header.cwd === teamStorageWorkspace(request.owner, request.workspace)) {
+          return Object.freeze({ id, status: "running" });
+        }
+        return void 0;
+      }
+      const agent = invocation.agent;
+      if (agent.id === id) return invocation.agent;
+      if (!invocation.delegated && invocation.owner.bundledFirstParty && activeFor(invocation).has(id)) {
+        const session2 = bundledChildSession(invocation.owner, id);
+        if (session2?.header.parentSession === agent.id && session2?.header.cwd === agent.session.header.cwd) {
+          return Object.freeze({ id, session: session2, status: "running" });
+        }
+      }
+      return void 0;
+    }
+  }
+  Object.freeze(AgentsShim.prototype);
+  return AgentsShim;
+}
+var MEMBER_LABEL, HOST_PROMPT_QUEUE, HOST_PROMPT_DELIVER, SPAWN_PROVIDER, FORK_PROVIDER, PERSONA_ORDER, children, BUNDLED_SETUP, activeMembers, DSH_AGENT_ADAPTERS;
+var init_agents = __esm({
+  "src/dsh/agents.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_webserver();
+    init_lib2();
+    init_protocol();
+    init_rpc();
+    init_dsh_message_compat();
+    MEMBER_LABEL = /^agent-teams:[^:]+:.+$/;
+    HOST_PROMPT_QUEUE = /* @__PURE__ */ Symbol.for("dsh.subagent.queuePrompt");
+    HOST_PROMPT_DELIVER = /* @__PURE__ */ Symbol.for("dsh.subagent.deliverPrompt");
+    SPAWN_PROVIDER = Object.freeze({
+      name: "spawn",
+      inheritsParentContext: false,
+      capabilities: Object.freeze({ persona: true, toolFilter: true, agentOptions: true, depthLimit: true })
+    });
+    FORK_PROVIDER = Object.freeze({
+      name: "fork",
+      inheritsParentContext: true,
+      capabilities: Object.freeze({ persona: true, toolFilter: true, agentOptions: true, depthLimit: true })
+    });
+    PERSONA_ORDER = 0;
+    children = /* @__PURE__ */ new WeakMap();
+    BUNDLED_SETUP = /* @__PURE__ */ Symbol("bundledSetup");
+    activeMembers = /* @__PURE__ */ new WeakMap();
+    DSH_AGENT_ADAPTERS = Object.freeze([
+      { service: "subagents", define: defineSubagents },
+      { service: "agents", define: defineAgents }
+    ]);
+  }
+});
+
+// src/dsh/remote.ts
+function label(value) {
+  if (value === void 0) return void 0;
+  if (typeof value !== "string") throw new RpcError(ErrorCode.InvalidParams, "remote.pair label must be a string");
+  return value;
+}
+function grant(value) {
+  if (typeof value !== "string" || value.length === 0 || value.length > 128) throw new RpcError(ErrorCode.InvalidParams, "remote.revoke needs the grant id remote.pair returned");
+  return value;
+}
+var remoteAdapter;
+var init_remote = __esm({
+  "src/dsh/remote.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib2();
+    init_protocol();
+    init_rpc();
+    remoteAdapter = {
+      service: "remote",
+      define(host2) {
+        class RemoteService extends Service {
+          constructor(ctx) {
+            super(ctx, "remote");
+          }
+          status() {
+            return host2.broker(this.ctx, "remote", "status", {});
+          }
+          pair(options) {
+            const value = label(options?.label);
+            return host2.broker(this.ctx, "remote", "pair", value === void 0 ? {} : { label: value });
+          }
+          clients() {
+            return host2.broker(this.ctx, "remote", "clients", {});
+          }
+          revoke(id) {
+            return host2.broker(this.ctx, "remote", "revoke", { grant: grant(id) });
+          }
+        }
+        Object.freeze(RemoteService.prototype);
+        return RemoteService;
+      }
+    };
+  }
+});
+
+// src/dsh/workspace.ts
+function invalid(message) {
+  throw new RpcError(ErrorCode.InvalidParams, message);
+}
+function path(value) {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_PATH || value.trim() !== value || /[\x00-\x1f\x7f]/.test(value)) {
+    invalid(`a path is 1 to ${MAX_PATH} characters on one line with no surrounding spaces`);
+  }
+  return value;
+}
+function bounded(value, what, min, max) {
+  if (value === void 0) return void 0;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) invalid(`${what} is an integer between ${min} and ${max}`);
+  return value;
+}
+function argv(value) {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ARGV || value.some((arg) => typeof arg !== "string" || arg.length > MAX_ARG || /[\x00-\x1f\x7f]/.test(arg))) {
+    invalid(`argv is 1 to ${MAX_ARGV} strings of at most ${MAX_ARG} characters`);
+  }
+  return [...value];
+}
+function compact(input) {
+  return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== void 0));
+}
+var MAX_PATH, MAX_WRITE, MAX_ARGV, MAX_ARG, workspaceAdapter;
+var init_workspace = __esm({
+  "src/dsh/workspace.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib2();
+    init_protocol();
+    init_rpc();
+    MAX_PATH = 512;
+    MAX_WRITE = 1024 * 1024;
+    MAX_ARGV = 9;
+    MAX_ARG = 1024;
+    workspaceAdapter = {
+      service: "workspace",
+      define(host2) {
+        class WorkspaceService extends Service {
+          constructor(ctx) {
+            super(ctx, "workspace");
+          }
+          read(file, options) {
+            return host2.broker(this.ctx, "workspace", "read", compact({
+              path: path(file),
+              start_line: bounded(options?.startLine, "startLine", 1, Number.MAX_SAFE_INTEGER),
+              max_lines: bounded(options?.maxLines, "maxLines", 1, 1e4)
+            }));
+          }
+          list(dir) {
+            return host2.broker(this.ctx, "workspace", "list", compact({ path: dir === void 0 ? void 0 : path(dir) }));
+          }
+          write(file, content, options) {
+            if (typeof content !== "string" || Buffer.byteLength(content) > MAX_WRITE) invalid(`content is a string of at most ${MAX_WRITE} bytes`);
+            const hash = options?.expectedHash;
+            if (hash !== void 0 && (typeof hash !== "string" || hash.length === 0 || hash.length > 128)) invalid("expectedHash is 1 to 128 characters");
+            return host2.broker(this.ctx, "workspace", "write", compact({ path: path(file), content, expected_hash: hash }));
+          }
+          exec(command, options) {
+            return host2.broker(this.ctx, "workspace", "exec", compact({
+              argv: argv(command),
+              cwd: options?.cwd === void 0 ? void 0 : path(options.cwd)
+            }));
+          }
+        }
+        Object.freeze(WorkspaceService.prototype);
+        return WorkspaceService;
+      }
+    };
+  }
+});
+
+// src/dsh/llm.ts
+function catalogOf(value) {
+  const catalog = value;
+  if (catalog === null || typeof catalog !== "object" || !Array.isArray(catalog.providers) || !Array.isArray(catalog.models) || catalog.models.some((model) => model === null || typeof model !== "object" || typeof model.id !== "string" || typeof model.provider !== "string")) {
+    throw new RpcError(ErrorCode.Internal, "invalid llm broker catalog");
+  }
+  return catalog;
+}
+function completionOf(value) {
+  const completion = value;
+  if (completion === null || typeof completion !== "object" || typeof completion.text !== "string" || typeof completion.finish !== "string" || completion.finish.length === 0 || completion.usage === null || typeof completion.usage !== "object" || typeof completion.usage.coverage !== "string") {
+    throw new RpcError(ErrorCode.Internal, "invalid llm broker completion");
+  }
+  return completion;
+}
+function textOf(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) throw invalid2("the llm broker takes text message content");
+  return content.map((block) => {
+    if (block === null || typeof block !== "object" || block.type !== "text" || typeof block.text !== "string") {
+      throw invalid2("the llm broker takes text blocks only; images, files and tool calls are not brokered");
+    }
+    return block.text;
+  }).join("");
+}
+function promptOf(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) throw invalid2("the llm broker needs at least one message");
+  const turns = messages.map((message) => {
+    if (message === null || typeof message !== "object" || typeof message.role !== "string") throw invalid2("each message has a role and content");
+    if (message.role === "tool") throw invalid2("tool results are not brokered");
+    return { role: message.role, text: textOf(message.content) };
+  });
+  const only = turns.length === 1 ? turns[0] : void 0;
+  if (only !== void 0 && only.role === "user") return only.text;
+  return turns.map((turn) => `${turn.role}: ${turn.text}`).join("\n\n");
+}
+function modelInfo(model) {
+  return {
+    provider: model.provider,
+    id: model.id,
+    name: model.name,
+    inputModalities: ["text"],
+    ...typeof model.context_window === "number" ? { context: { contextWindow: model.context_window } } : {},
+    defaultMaxTokens: model.default_max_output_tokens
+  };
+}
+function usageChunk(usage) {
+  if (usage.coverage !== "reported" || typeof usage.input_tokens !== "number" || typeof usage.output_tokens !== "number") return void 0;
+  return {
+    type: "usage",
+    usage: {
+      inputTokens: usage.input_tokens,
+      outputTokens: usage.output_tokens,
+      totalTokens: usage.input_tokens + usage.output_tokens,
+      ...typeof usage.cache_read_tokens === "number" ? { cacheReadTokens: usage.cache_read_tokens } : {},
+      ...typeof usage.cache_write_tokens === "number" ? { cacheWriteTokens: usage.cache_write_tokens } : {},
+      ...typeof usage.reasoning_tokens === "number" ? { reasoningTokens: usage.reasoning_tokens } : {}
+    }
+  };
+}
+var SESSION_PROVIDER, invalid2, notBrokered, llmAdapter;
+var init_llm = __esm({
+  "src/dsh/llm.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib2();
+    init_protocol();
+    init_rpc();
+    SESSION_PROVIDER = "session";
+    invalid2 = (message) => new RpcError(ErrorCode.InvalidParams, message);
+    notBrokered = (method) => {
+      throw new RpcError(ErrorCode.NotAvailable, `llm.${method} is not available: Codewhale brokers model calls on the session's approved route and registers no plugin adapters, providers or keys`);
+    };
+    llmAdapter = {
+      service: "llm",
+      define(host2) {
+        function captainModel(ctx) {
+          const invocation = host2.liveInvocation(ctx);
+          return invocation?.owner.bundledFirstParty && !invocation.delegated ? invocation.model : void 0;
+        }
+        class LlmService extends Service {
+          constructor(ctx) {
+            super(ctx, "llm");
+          }
+          async catalog() {
+            return catalogOf(await host2.broker(this.ctx, "llm", "catalog", {}));
+          }
+          async complete(input) {
+            if (input === null || typeof input !== "object" || typeof input.prompt !== "string") throw invalid2("llm.complete takes { prompt }");
+            if (input.system !== void 0 && typeof input.system !== "string") throw invalid2("system must be a string");
+            if (input.provider !== void 0 && typeof input.provider !== "string") throw invalid2("provider must be a string");
+            if (input.model !== void 0 && typeof input.model !== "string") throw invalid2("model must be a string");
+            if (input.maxTokens !== void 0 && (typeof input.maxTokens !== "number" || !Number.isInteger(input.maxTokens) || input.maxTokens <= 0 || input.maxTokens > 4294967295)) {
+              throw invalid2("maxTokens must be a positive integer");
+            }
+            if (input.timeoutMs !== void 0 && (typeof input.timeoutMs !== "number" || !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs <= 0)) {
+              throw invalid2("timeoutMs must be a positive integer");
+            }
+            return completionOf(await host2.broker(this.ctx, "llm", "complete", {
+              prompt: input.prompt,
+              ...input.system !== void 0 ? { system: input.system } : {},
+              ...input.provider !== void 0 ? { provider: input.provider } : {},
+              ...input.model !== void 0 ? { model: input.model } : {},
+              ...input.maxTokens !== void 0 ? { max_output_tokens: input.maxTokens } : {},
+              ...input.timeoutMs !== void 0 ? { timeout_ms: input.timeoutMs } : {}
+            }));
+          }
+          async listModels(provider) {
+            const model = captainModel(this.ctx);
+            if (model) return provider === SESSION_PROVIDER ? [{ provider, id: model, name: model }] : [];
+            const catalog = await this.catalog();
+            return catalog.models.filter((model2) => model2.provider === provider).map(modelInfo);
+          }
+          async resolveModelInfo(provider, model) {
+            const found = (await this.catalog()).models.find((candidate) => candidate.provider === provider && candidate.id === model);
+            if (found === void 0) throw new RpcError(ErrorCode.NotAvailable, "the llm broker serves only the models in its catalog");
+            return modelInfo(found);
+          }
+          async *stream(options) {
+            if (options === null || typeof options !== "object") throw invalid2("llm.stream takes generate options");
+            if (options.tools !== void 0 && (!Array.isArray(options.tools) || options.tools.length > 0) || options.toolHistory !== void 0) throw invalid2("the llm broker runs text completions without tools");
+            const prompt = promptOf(options.messages);
+            if (options.system !== void 0 && typeof options.system !== "string") throw invalid2("system must be a string");
+            if (options.provider !== void 0 && typeof options.provider !== "string") throw invalid2("provider must be a string");
+            if (options.model !== void 0 && typeof options.model !== "string") throw invalid2("model must be a string");
+            if (options.maxTokens !== void 0 && (typeof options.maxTokens !== "number" || !Number.isInteger(options.maxTokens) || options.maxTokens <= 0 || options.maxTokens > 4294967295)) {
+              throw invalid2("maxTokens must be a positive integer");
+            }
+            const isAborted = () => options.signal?.aborted === true;
+            const aborted = () => ({ type: "finish", reason: { kind: "aborted", failure: { message: "the model call was aborted", code: "ABORTED" } } });
+            if (isAborted()) {
+              yield aborted();
+              return;
+            }
+            let completion;
+            try {
+              completion = await this.complete({
+                prompt,
+                ...options.system !== void 0 ? { system: options.system } : {},
+                ...options.provider !== void 0 ? { provider: options.provider } : {},
+                ...options.model !== void 0 ? { model: options.model } : {},
+                ...options.maxTokens !== void 0 ? { maxTokens: options.maxTokens } : {}
+              });
+            } catch (error) {
+              if (isAborted()) {
+                yield aborted();
+                return;
+              }
+              const message = error instanceof Error ? error.message : "the model call did not complete";
+              yield { type: "finish", reason: { kind: "error", failure: { message, code: "BROKER_REFUSED" } } };
+              return;
+            }
+            if (isAborted()) {
+              yield aborted();
+              return;
+            }
+            yield { type: "block-start", index: 0, blockType: "text" };
+            yield { type: "text-delta", index: 0, text: completion.text };
+            yield { type: "block-end", index: 0, block: { type: "text", text: completion.text } };
+            const usage = usageChunk(completion.usage);
+            if (usage !== void 0) yield usage;
+            yield { type: "finish", reason: { kind: "stop" } };
+          }
+          listProviders() {
+            if (!captainModel(this.ctx)) return notBrokered("listProviders");
+            return [{ id: SESSION_PROVIDER, name: "Session" }];
+          }
+          registerAdapter() {
+            return notBrokered("registerAdapter");
+          }
+          registerConfigurableProviders() {
+            return notBrokered("registerConfigurableProviders");
+          }
+          listConfigurableProviders() {
+            return notBrokered("listConfigurableProviders");
+          }
+          registerModelDiscovery() {
+            return notBrokered("registerModelDiscovery");
+          }
+          discoverModels() {
+            return notBrokered("discoverModels");
+          }
+          prepareCall() {
+            return notBrokered("prepareCall");
+          }
+          resolveCallConfig(input, signal) {
+            const model = captainModel(this.ctx);
+            if (!model) return notBrokered("resolveCallConfig");
+            signal?.throwIfAborted();
+            if (!input || typeof input !== "object" || !("provider" in input) || input.provider !== SESSION_PROVIDER || !("model" in input) || input.model !== model || Object.keys(input).some((key) => key !== "provider" && key !== "model")) {
+              throw invalid2("Agent Teams members must use the approved session provider and model without overrides");
+            }
+            return { provider: SESSION_PROVIDER, model };
+          }
+        }
+        Object.freeze(LlmService.prototype);
+        return LlmService;
+      }
+    };
+  }
+});
+
+// src/dsh/network.ts
+function credentialRef(ref2) {
+  if (typeof ref2 !== "string" || ref2.length === 0) throw new RpcError(ErrorCode.InvalidParams, "a credential ref is a non-empty string");
+  return ref2;
+}
+function credentialSite(site) {
+  let url;
+  try {
+    url = new URL(String(site));
+  } catch {
+    throw new RpcError(ErrorCode.InvalidParams, "a credential is stored for one https site, such as https://api.example.com");
+  }
+  if (typeof site !== "string" || url.protocol !== "https:" || url.username !== "" || url.password !== "" || url.pathname !== "/" || url.search !== "" || url.hash !== "") {
+    throw new RpcError(ErrorCode.InvalidParams, "a credential is stored for one https site, such as https://api.example.com");
+  }
+  return url.origin;
+}
+function brokered(value) {
+  const response = value;
+  if (response === null || typeof response !== "object" || typeof response.status !== "number" || typeof response.url !== "string" || typeof response.body_base64 !== "string" || !Array.isArray(response.headers)) {
+    throw new RpcError(ErrorCode.Internal, "invalid network broker response");
+  }
+  return response;
+}
+async function requestBody(body) {
+  if (body === void 0 || body === null) return void 0;
+  if (typeof body === "string") return Buffer.from(body, "utf8").toString("base64");
+  if (body instanceof ArrayBuffer) return Buffer.from(body).toString("base64");
+  if (ArrayBuffer.isView(body)) return Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString("base64");
+  if (body instanceof URLSearchParams) return Buffer.from(body.toString(), "utf8").toString("base64");
+  if (body instanceof Blob) return Buffer.from(await body.arrayBuffer()).toString("base64");
+  throw new RpcError(ErrorCode.InvalidParams, "the network broker sends string, binary, URLSearchParams or Blob bodies");
+}
+async function brokeredFetch(host2, ctx, input, init = {}) {
+  const request = input instanceof Request ? input : void 0;
+  const url = request?.url ?? String(input);
+  const headers = new Headers(request?.headers);
+  new Headers(init.headers).forEach((value, name) => headers.set(name, value));
+  const body = init.body !== void 0 ? init.body : request !== void 0 && request.body !== null ? await request.arrayBuffer() : void 0;
+  const result = brokered(await host2.broker(ctx, "network", "fetch", {
+    url,
+    method: init.method ?? request?.method ?? "GET",
+    headers: [...headers.entries()],
+    body_base64: await requestBody(body)
+  }));
+  const bytes = Buffer.from(result.body_base64, "base64");
+  const nullBody = [101, 204, 205, 304].includes(result.status);
+  const response = new Response(nullBody ? null : bytes, { status: result.status, headers: result.headers });
+  Object.defineProperty(response, "url", { value: result.url });
+  Object.defineProperty(response, "redirected", { value: result.redirected === true });
+  return response;
+}
+var CREDENTIAL_HANDLE_PREFIX, credentialsAdapter;
+var init_network = __esm({
+  "src/dsh/network.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib2();
+    init_protocol();
+    init_rpc();
+    CREDENTIAL_HANDLE_PREFIX = "codewhale-credential:";
+    credentialsAdapter = {
+      service: "credentials",
+      define(host2) {
+        class CredentialsService extends Service {
+          constructor(ctx) {
+            super(ctx, "credentials");
+          }
+          async resolve(ref2) {
+            const result = await host2.broker(this.ctx, "network", "credentials.resolve", { ref: credentialRef(ref2) });
+            const value = result?.value;
+            if (value === null || value === void 0) return void 0;
+            if (typeof value !== "string" || !value.startsWith(CREDENTIAL_HANDLE_PREFIX)) throw new RpcError(ErrorCode.Internal, "invalid credential handle");
+            return { value };
+          }
+          async describe(ref2) {
+            const result = await host2.broker(this.ctx, "network", "credentials.describe", { ref: credentialRef(ref2) });
+            if (result === null || typeof result !== "object" || typeof result.set !== "boolean") throw new RpcError(ErrorCode.Internal, "invalid credential description");
+            return typeof result.site === "string" ? { ref: credentialRef(ref2), set: result.set, site: result.site } : { ref: credentialRef(ref2), set: result.set };
+          }
+          async set(ref2, value, site) {
+            if (typeof value !== "string" || value.length === 0) throw new RpcError(ErrorCode.InvalidParams, "a credential value is a non-empty string");
+            await host2.broker(this.ctx, "network", "credentials.set", { ref: credentialRef(ref2), value, site: credentialSite(site) });
+          }
+          fetch(input, init) {
+            return brokeredFetch(host2, this.ctx, input, init);
+          }
+        }
+        Object.freeze(CredentialsService.prototype);
+        return CredentialsService;
+      }
+    };
+  }
+});
+
+// src/dsh/settings.ts
+function plain2(value, what) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new RpcError(ErrorCode.InvalidParams, `${what} is a plain object`);
+  return value;
+}
+function revision(value) {
+  if (value === void 0) return void 0;
+  if (typeof value !== "string" || value.length === 0) throw new RpcError(ErrorCode.InvalidParams, "an expected revision is the revision string describe returned");
+  return value;
+}
+function descriptor(value) {
+  const row = value;
+  if (row === null || typeof row !== "object" || typeof row.ns !== "string" || typeof row.revision !== "string" || typeof row.writable !== "boolean" || !Array.isArray(row.roots) || typeof row.value !== "object" || row.value === null || row.applies !== "reload") {
+    throw new RpcError(ErrorCode.Internal, "invalid settings broker response");
+  }
+  return { ns: row.ns, writable: row.writable, roots: row.roots.map(String), value: row.value, revision: row.revision, applied: typeof row.applied === "boolean" ? row.applied : null, applies: "reload" };
+}
+function hostLocalePreference() {
+  const fromIntl = (() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().locale;
+    } catch {
+      return void 0;
+    }
+  })();
+  const raw = fromIntl || process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || "en";
+  const cleaned = String(raw).split(".")[0].replaceAll("_", "-").trim();
+  return cleaned.length > 0 ? cleaned : "en";
+}
+function localeDescriptor() {
+  return Object.freeze({
+    ns: "locale",
+    writable: false,
+    roots: Object.freeze([]),
+    value: Object.freeze({ preference: hostLocalePreference() }),
+    revision: "host-locale",
+    applied: true,
+    applies: "reload"
+  });
+}
+var SettingsConflictError, settingsAdapter;
+var init_settings = __esm({
+  "src/dsh/settings.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib2();
+    init_protocol();
+    init_rpc();
+    SettingsConflictError = class extends Error {
+      constructor(ns, expected, actual) {
+        super(`settings namespace "${ns}" changed since it was read`);
+        this.ns = ns;
+        this.expected = expected;
+        this.actual = actual;
+        this.name = "SettingsConflictError";
+      }
+      ns;
+      expected;
+      actual;
+      code = "SETTINGS_CONFLICT";
+    };
+    settingsAdapter = {
+      service: "settings",
+      define(host2) {
+        class SettingsService extends Service {
+          constructor(ctx) {
+            super(ctx, "settings");
+          }
+          get locale() {
+            return Object.freeze({ preference: hostLocalePreference() });
+          }
+          describe() {
+            try {
+              host2.brokerTicket(this.ctx, "settings");
+            } catch {
+              const forms = [localeDescriptor()];
+              Object.defineProperty(forms, "then", {
+                value(onFulfilled, onRejected) {
+                  return Promise.resolve([localeDescriptor()]).then(onFulfilled, onRejected);
+                }
+              });
+              return forms;
+            }
+            return host2.broker(this.ctx, "settings", "describe", {}).then((row) => {
+              const desc = descriptor(row);
+              return desc.ns === "locale" ? [desc] : [desc, localeDescriptor()];
+            });
+          }
+          async update(ns, patch, expectedRevision) {
+            return this.write(ns, "update", { patch: plain2(patch, "a settings patch") }, expectedRevision);
+          }
+          async replace(ns, section, expectedRevision) {
+            return this.write(ns, "replace", { value: plain2(section, "a settings section") }, expectedRevision);
+          }
+          async mutate(ns, ops, expectedRevision) {
+            if (!Array.isArray(ops)) throw new RpcError(ErrorCode.InvalidParams, "settings edits are an array of path operations");
+            return this.write(ns, "mutate", { ops }, expectedRevision);
+          }
+          async write(ns, method, input, expectedRevision) {
+            if (typeof ns !== "string" || ns.length === 0) throw new RpcError(ErrorCode.InvalidParams, "a settings namespace is a non-empty string");
+            const owner = host2.ownerOf(this.ctx);
+            if (owner === void 0 || ns !== owner.pluginName) throw new RpcError(ErrorCode.Refused, "a plugin may edit only its own settings namespace");
+            const expected = revision(expectedRevision);
+            const result = await host2.broker(this.ctx, "settings", method, expected === void 0 ? input : { ...input, expected_revision: expected });
+            if (result === null || typeof result !== "object" || typeof result.written !== "boolean" || typeof result.revision !== "string") throw new RpcError(ErrorCode.Internal, "invalid settings broker response");
+            if (result.conflict === true) throw new SettingsConflictError(ns, expected, result.revision);
+            return { written: result.written, revision: result.revision, applies: "reload" };
+          }
+        }
+        Object.freeze(SettingsService.prototype);
+        return SettingsService;
+      }
+    };
+  }
+});
+
+// src/dsh/catalog.ts
+function invalid3(what) {
+  return new RpcError(ErrorCode.Internal, `invalid catalog broker ${what}`);
+}
+function record2(value, what) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw invalid3(what);
+  return value;
+}
+function text(value, what) {
+  if (typeof value !== "string" || value.length === 0) throw invalid3(what);
+  return value;
+}
+function named(value, what) {
+  if (typeof value !== "string" || value.length === 0) throw new RpcError(ErrorCode.InvalidParams, `${what} is a non-empty string`);
+  return value;
+}
+async function accountBalance(host2, ctx) {
+  const answer = record2(await host2.broker(ctx, "catalog", "balance", {}), "balance");
+  const status = answer.status;
+  if (status === "unknown" || status === "absent") return { status };
+  const toppedUp = answer.topped_up;
+  const granted = answer.granted;
+  if (status !== "known" || typeof toppedUp !== "string" || typeof granted !== "string") throw invalid3("balance");
+  return { status, currency: text(answer.currency, "balance"), total: text(answer.total, "balance"), topped_up: toppedUp, granted };
+}
+async function planInstall(host2, ctx, spec, registry) {
+  const exact = typeof spec === "string" ? spec.lastIndexOf("@") : -1;
+  if (typeof spec !== "string" || exact <= 0 || exact === spec.length - 1) throw new RpcError(ErrorCode.InvalidParams, EXACT_VERSION_ONLY);
+  const request = { package: spec.slice(0, exact), version: spec.slice(exact + 1) };
+  const input = registry === void 0 || registry === null ? request : { ...request, registry: named(registry, "a registry URL") };
+  const plan = record2(await host2.broker(ctx, "catalog", "install.plan", input), "install plan");
+  const status = plan.status;
+  const planned = plan.spec;
+  if (status !== "review_required" && status !== "already_present" || planned !== void 0 && typeof planned !== "string") throw invalid3("install plan");
+  return {
+    status,
+    package: text(plan.package, "install plan"),
+    version: text(plan.version, "install plan"),
+    plugin: text(plan.plugin, "install plan"),
+    ...planned === void 0 ? {} : { spec: planned },
+    command: text(plan.command, "install plan"),
+    message: text(plan.message, "install plan")
+  };
+}
+function notChanged(stage, target, code, diagnostic) {
+  return { changed: false, application: "failed", stage, target: typeof target === "string" ? target : "", error: { code, diagnostic, message: diagnostic } };
+}
+function declined(error) {
+  if (!(error instanceof Error)) return void 0;
+  if (error instanceof RpcError && error.code === ErrorCode.InvalidParams && error.data === void 0) return error.message;
+  const refusal = error.data?.dsh_refusal;
+  return refusal === "refused" || refusal === "invalid_input" ? error.message : void 0;
+}
+var EXACT_VERSION_ONLY, REMOVE_IN_CODEWHALE, WITHHELD_ACCOUNT_METHODS, pluginManagerAdapter, deepseekAccountAdapter;
+var init_catalog = __esm({
+  "src/dsh/catalog.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib2();
+    init_protocol();
+    init_rpc();
+    EXACT_VERSION_ONLY = "Codewhale plans a plugin install only for one exact npm version, written name@1.2.3";
+    REMOVE_IN_CODEWHALE = "Codewhale removes a plugin only from its own plugin manager, after you disable it: /plugin uninstall";
+    WITHHELD_ACCOUNT_METHODS = [
+      "getState",
+      "getProfile",
+      "getUnnotifiedBonuses",
+      "ackBonusNotified",
+      "startSignIn",
+      "cancelSignIn",
+      "signOut",
+      "watch",
+      "resolveToken",
+      "rejectToken",
+      "getPlatformSession",
+      "getDeviceIdentity",
+      "getNotifications",
+      "getNotificationContent",
+      "reportNotificationEvent",
+      "resolveRequestCredential",
+      "registerRunningTaskReport",
+      "hasRunningAccountTasks"
+    ];
+    pluginManagerAdapter = {
+      service: "pluginManager",
+      define(host2) {
+        class PluginManagerService extends Service {
+          constructor(ctx) {
+            super(ctx, "pluginManager");
+          }
+          async installBundle(spec, options) {
+            try {
+              const plan = await planInstall(host2, this.ctx, spec, options?.registry);
+              return notChanged("install", spec, plan.status === "already_present" ? "already-installed" : "management-required", plan.message);
+            } catch (error) {
+              const diagnostic = declined(error);
+              if (diagnostic === void 0) throw error;
+              return notChanged("install", spec, "invalid-spec", diagnostic);
+            }
+          }
+          async removeBundle(target) {
+            return notChanged("remove", target, "management-required", REMOVE_IN_CODEWHALE);
+          }
+          async cancelInstall() {
+            return { status: "not-running" };
+          }
+        }
+        Object.freeze(PluginManagerService.prototype);
+        return PluginManagerService;
+      }
+    };
+    deepseekAccountAdapter = {
+      service: "deepseekAccount",
+      define(host2) {
+        class DeepSeekAccountService extends Service {
+          constructor(ctx) {
+            super(ctx, "deepseekAccount");
+          }
+          async getBalance() {
+            const answer = await accountBalance(host2, this.ctx);
+            if (answer.status === "absent") return null;
+            if (answer.status === "unknown") return { status: "failed" };
+            const { currency, total, topped_up: toppedUp, granted } = answer;
+            const wallet = (balance) => balance.length > 0 ? [{ currency, balance }] : [];
+            return { status: "ready", value: wallet(toppedUp.length > 0 ? toppedUp : total), bonusWallets: wallet(granted) };
+          }
+        }
+        for (const method of WITHHELD_ACCOUNT_METHODS) {
+          Object.defineProperty(DeepSeekAccountService.prototype, method, {
+            value() {
+              throw new RpcError(ErrorCode.NotAvailable, `deepseekAccount.${method} is not provided: Codewhale answers a read-only balance and never gives a plugin an account credential or a sign-in`);
+            }
+          });
+        }
+        Object.freeze(DeepSeekAccountService.prototype);
+        return DeepSeekAccountService;
+      }
+    };
+  }
+});
+
+// src/dsh/terminal.ts
+function invalid4(message) {
+  throw new RpcError(ErrorCode.InvalidParams, message);
+}
+function session(value) {
+  if (typeof value !== "string" || !SESSION.test(value)) invalid4("a terminal name is 1 to 64 letters, digits, `_`, `-` or `.`");
+  return value;
+}
+function text2(value, what) {
+  if (typeof value !== "string" || value.length === 0) invalid4(`${what} is a non-empty string`);
+  return value;
+}
+function bounded2(value, what, min, max) {
+  if (value === void 0) return void 0;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) invalid4(`${what} is an integer between ${min} and ${max}`);
+  return value;
+}
+function compact2(input) {
+  return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== void 0));
+}
+var SESSION, terminalAdapter;
+var init_terminal = __esm({
+  "src/dsh/terminal.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib2();
+    init_protocol();
+    init_rpc();
+    SESSION = /^[A-Za-z0-9._-]{1,64}$/;
+    terminalAdapter = {
+      service: "terminal",
+      define(host2) {
+        class TerminalService extends Service {
+          constructor(ctx) {
+            super(ctx, "terminal");
+          }
+          list() {
+            return host2.broker(this.ctx, "terminal", "list", {});
+          }
+          run(command, options) {
+            return host2.broker(this.ctx, "terminal", "run", compact2({
+              command: text2(command, "a command"),
+              session: options?.session === void 0 ? void 0 : session(options.session),
+              timeout_secs: bounded2(options?.timeoutSecs, "timeoutSecs", 1, 600)
+            }));
+          }
+          send(name, input, options) {
+            return host2.broker(this.ctx, "terminal", "send", compact2({
+              session: session(name),
+              text: text2(input, "terminal input"),
+              wait_ms: bounded2(options?.waitMs, "waitMs", 0, 6e4)
+            }));
+          }
+          wait(name, options) {
+            return host2.broker(this.ctx, "terminal", "wait", compact2({
+              session: session(name),
+              timeout_secs: bounded2(options?.timeoutSecs, "timeoutSecs", 1, 600)
+            }));
+          }
+          cancel(name) {
+            return host2.broker(this.ctx, "terminal", "cancel", { session: session(name) });
+          }
+          reset(name) {
+            return host2.broker(this.ctx, "terminal", "reset", { session: session(name) });
+          }
+        }
+        Object.freeze(TerminalService.prototype);
+        return TerminalService;
+      }
+    };
+  }
+});
+
+// src/dsh/attachments.ts
+function invalid5(message) {
+  throw new RpcError(ErrorCode.InvalidParams, message);
+}
+function isPlainRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) && !ArrayBuffer.isView(value);
+}
+function checkAllowedKeys(value, allowed, label2) {
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) invalid5(`${label2} contains unsupported field \`${key}\``);
+  }
+}
+function validateSignal(signal) {
+  if (signal === void 0) return void 0;
+  if (!(signal instanceof AbortSignal)) {
+    invalid5("signal must be an AbortSignal");
+  }
+  return signal;
+}
+function checkAborted(signal) {
+  if (signal?.aborted === true) {
+    throw new AttachmentError("CANCELLED", "the attachment operation was aborted");
+  }
+}
+function validateName(name) {
+  if (name === void 0) return void 0;
+  if (typeof name !== "string" || name.length === 0 || name.length > MAX_NAME_LEN || name.startsWith(".") || name.includes("/") || name.includes("\\") || name.includes("..") || name.includes(":") || /[\x00-\x1f\x7f]/.test(name)) {
+    invalid5("attachment name must be a non-empty basename with no path separators or control characters");
+  }
+  return name;
+}
+function serializeImageBytesInput(input) {
+  if (!isPlainRecord(input)) invalid5("image input must be an object");
+  checkAllowedKeys(input, IMAGE_INPUT_KEYS, "image input");
+  const { data: data2, mediaType } = input;
+  if (!(data2 instanceof Uint8Array)) invalid5("image data must be a Uint8Array");
+  if (typeof mediaType !== "string" || mediaType.length === 0) invalid5("mediaType must be a non-empty string");
+  if (!ALLOWED_MEDIA_TYPES.has(mediaType)) {
+    throw new AttachmentError("UNSUPPORTED_IMAGE_TYPE", `unsupported image media type: ${mediaType}`);
+  }
+  const byteLength = data2.byteLength;
+  if (byteLength === 0) {
+    throw new AttachmentError("INVALID_IMAGE", "image payload is empty");
+  }
+  if (byteLength > ATTACHMENT_IMAGE_LIMITS.maxImageBytes) {
+    throw new AttachmentError("IMAGE_TOO_LARGE", `image exceeds the ${ATTACHMENT_IMAGE_LIMITS.maxImageBytes} byte limit`);
+  }
+  const name = validateName(input.name);
+  const data_base64 = Buffer.from(data2.buffer, data2.byteOffset, byteLength).toString("base64");
+  return name === void 0 ? { data_base64, media_type: mediaType } : { data_base64, media_type: mediaType, name };
+}
+function positiveU32(value, label2) {
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0 || value > 4294967295) {
+    invalid5(`${label2} must be a positive integer`);
+  }
+  return value;
+}
+function positiveSafeInt(value, label2) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
+    invalid5(`${label2} must be a positive integer`);
+  }
+  return value;
+}
+function serializeRef(ref2) {
+  if (!isPlainRecord(ref2)) invalid5("attachment reference must be an object");
+  checkAllowedKeys(ref2, REF_KEYS, "attachment reference");
+  if (typeof ref2.attachmentId !== "string" || !ATTACHMENT_ID.test(ref2.attachmentId)) {
+    throw new AttachmentError("INVALID_ATTACHMENT_REF", "invalid attachment id");
+  }
+  const wire = { attachment_id: ref2.attachmentId };
+  if (ref2.mediaType !== void 0) {
+    if (typeof ref2.mediaType !== "string" || ref2.mediaType.length === 0) invalid5("attachment mediaType must be a string");
+    wire.media_type = ref2.mediaType;
+  }
+  if (ref2.bytes !== void 0) wire.bytes = positiveSafeInt(ref2.bytes, "attachment bytes");
+  if (ref2.width !== void 0) wire.width = positiveU32(ref2.width, "attachment width");
+  if (ref2.height !== void 0) wire.height = positiveU32(ref2.height, "attachment height");
+  return wire;
+}
+function serializeRequestTarget(target) {
+  if (target === void 0) return {};
+  if (!isPlainRecord(target)) invalid5("readImageRequest target must be an object");
+  checkAllowedKeys(target, REQUEST_TARGET_KEYS, "readImageRequest target");
+  const wire = {};
+  if (target.width !== void 0) {
+    const width = positiveU32(target.width, "width");
+    if (width > ATTACHMENT_IMAGE_LIMITS.maxImageDimension) {
+      throw new AttachmentError("IMAGE_DIMENSION_TOO_LARGE", `requested width exceeds the ${ATTACHMENT_IMAGE_LIMITS.maxImageDimension}px limit`);
+    }
+    wire.width = width;
+  }
+  if (target.height !== void 0) {
+    const height = positiveU32(target.height, "height");
+    if (height > ATTACHMENT_IMAGE_LIMITS.maxImageDimension) {
+      throw new AttachmentError("IMAGE_DIMENSION_TOO_LARGE", `requested height exceeds the ${ATTACHMENT_IMAGE_LIMITS.maxImageDimension}px limit`);
+    }
+    wire.height = height;
+  }
+  if (target.maxBytes !== void 0) {
+    const maxBytes = positiveSafeInt(target.maxBytes, "maxBytes");
+    if (maxBytes > ATTACHMENT_IMAGE_LIMITS.maxImageBytes) {
+      throw new AttachmentError("IMAGE_TOO_LARGE", `requested maxBytes exceeds the ${ATTACHMENT_IMAGE_LIMITS.maxImageBytes} byte limit`);
+    }
+    wire.max_bytes = maxBytes;
+  }
+  return wire;
+}
+function parseRefWire(value, what) {
+  if (!isPlainRecord(value) || typeof value.attachment_id !== "string" || !ATTACHMENT_ID.test(value.attachment_id) || typeof value.media_type !== "string" || !ALLOWED_MEDIA_TYPES.has(value.media_type) || typeof value.bytes !== "number" || !Number.isSafeInteger(value.bytes) || value.bytes <= 0 || typeof value.width !== "number" || !Number.isInteger(value.width) || value.width <= 0 || typeof value.height !== "number" || !Number.isInteger(value.height) || value.height <= 0) {
+    throw new RpcError(ErrorCode.Internal, `invalid ${what}`);
+  }
+  return {
+    attachmentId: value.attachment_id,
+    mediaType: value.media_type,
+    bytes: value.bytes,
+    width: value.width,
+    height: value.height
+  };
+}
+function mapBrokerError(error) {
+  if (error instanceof Error && error.name === "AbortError") {
+    return new AttachmentError("CANCELLED", error.message || "the attachment operation was aborted");
+  }
+  if (error !== null && typeof error === "object") {
+    const code = error.code;
+    const message = error.message;
+    if (code === ErrorCode.Cancelled) {
+      return new AttachmentError("CANCELLED", typeof message === "string" && message.length > 0 ? message : "the attachments broker call was cancelled");
+    }
+    if (code === ErrorCode.Refused && typeof message === "string") {
+      const match = /^\[([A-Z0-9_]+)\]\s*(.+)$/s.exec(message);
+      if (match !== null) {
+        return new AttachmentError(match[1], match[2]);
+      }
+    }
+  }
+  return error;
+}
+async function callBroker(host2, ctx, method, input, signal) {
+  const checkedSignal = validateSignal(signal);
+  checkAborted(checkedSignal);
+  const settled = host2.broker(ctx, "attachments", method, input, checkedSignal).catch((error) => {
+    throw mapBrokerError(error);
+  });
+  settled.catch(() => void 0);
+  if (checkedSignal === void 0) {
+    return await settled;
+  }
+  let onAbort;
+  try {
+    const aborted = new Promise((_, reject) => {
+      onAbort = () => reject(new AttachmentError("CANCELLED", "the attachment operation was aborted"));
+      checkedSignal.addEventListener("abort", onAbort, { once: true });
+    });
+    const result = await Promise.race([settled, aborted]);
+    checkAborted(checkedSignal);
+    return result;
+  } finally {
+    if (onAbort !== void 0) checkedSignal.removeEventListener("abort", onAbort);
+  }
+}
+function notAvailable(method) {
+  throw new RpcError(
+    ErrorCode.NotAvailable,
+    `attachments.${method} is not available: Codewhale brokers conversation images only and exposes no generic file store`
+  );
+}
+var ATTACHMENT_ID, IMAGE_INPUT_KEYS, REF_KEYS, REQUEST_TARGET_KEYS, MAX_NAME_LEN, FROZEN_MEDIA_TYPES, ALLOWED_MEDIA_TYPES, ATTACHMENT_IMAGE_LIMITS, AttachmentError, attachmentsAdapter;
+var init_attachments = __esm({
+  "src/dsh/attachments.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib2();
+    init_protocol();
+    init_protocol_generated();
+    init_rpc();
+    init_dsh_message_compat();
+    ATTACHMENT_ID = /^sha256:[0-9a-f]{64}$/;
+    IMAGE_INPUT_KEYS = /* @__PURE__ */ new Set(["data", "mediaType", "name"]);
+    REF_KEYS = /* @__PURE__ */ new Set(["attachmentId", "mediaType", "bytes", "width", "height"]);
+    REQUEST_TARGET_KEYS = /* @__PURE__ */ new Set(["width", "height", "maxBytes"]);
+    MAX_NAME_LEN = 128;
+    FROZEN_MEDIA_TYPES = Object.freeze([...IMAGE_LIMITS.mediaTypes]);
+    ALLOWED_MEDIA_TYPES = new Set(FROZEN_MEDIA_TYPES);
+    ATTACHMENT_IMAGE_LIMITS = Object.freeze({
+      maxImageBytes: IMAGE_LIMITS.maxImageBytes,
+      maxImagesPerMessage: IMAGE_LIMITS.maxImagesPerMessage,
+      maxMessageImageBytes: IMAGE_LIMITS.maxMessageImageBytes,
+      maxImagePixels: IMAGE_LIMITS.maxImagePixels,
+      maxImageDimension: IMAGE_LIMITS.maxImageDimension,
+      mediaTypes: FROZEN_MEDIA_TYPES
+    });
+    AttachmentError = class extends HarnessError {
+      constructor(code, message, options) {
+        super(message, code, options);
+        this.name = "AttachmentError";
+      }
+    };
+    attachmentsAdapter = {
+      service: "attachments",
+      define(host2) {
+        class AttachmentsService extends Service {
+          constructor(ctx) {
+            super(ctx, "attachments");
+          }
+          get imageLimits() {
+            return ATTACHMENT_IMAGE_LIMITS;
+          }
+          imageHostPath(_ref, signal) {
+            const checkedSignal = validateSignal(signal);
+            checkAborted(checkedSignal);
+            return void 0;
+          }
+          async validateImage(input, signal) {
+            const wire = serializeImageBytesInput(input);
+            const res = await callBroker(host2, this.ctx, "validate", wire, signal);
+            if (!isPlainRecord(res) || res.ok !== true || typeof res.media_type !== "string" || !ALLOWED_MEDIA_TYPES.has(res.media_type) || typeof res.bytes !== "number" || !Number.isSafeInteger(res.bytes) || res.bytes <= 0 || typeof res.width !== "number" || !Number.isInteger(res.width) || res.width <= 0 || typeof res.height !== "number" || !Number.isInteger(res.height) || res.height <= 0) {
+              throw new RpcError(ErrorCode.Internal, "invalid attachments.validate broker response");
+            }
+            return {
+              ok: true,
+              mediaType: res.media_type,
+              bytes: res.bytes,
+              width: res.width,
+              height: res.height
+            };
+          }
+          async saveImage(input, signal) {
+            const wire = serializeImageBytesInput(input);
+            const res = await callBroker(host2, this.ctx, "save", wire, signal);
+            if (!isPlainRecord(res)) throw new RpcError(ErrorCode.Internal, "invalid attachments.save broker response");
+            return parseRefWire(res.attachment, "attachments.save attachment reference");
+          }
+          async readImage(ref2, signal) {
+            const attachment = serializeRef(ref2);
+            const res = await callBroker(host2, this.ctx, "read", { attachment }, signal);
+            if (!isPlainRecord(res) || typeof res.data_base64 !== "string") {
+              throw new RpcError(ErrorCode.Internal, "invalid attachments.read broker response");
+            }
+            return {
+              data: Buffer.from(res.data_base64, "base64"),
+              ref: parseRefWire(res.attachment, "attachments.read attachment reference")
+            };
+          }
+          async readImageRequest(ref2, target, signal) {
+            const attachment = serializeRef(ref2);
+            const sizing = serializeRequestTarget(target);
+            const res = await callBroker(host2, this.ctx, "read_request", { attachment, ...sizing }, signal);
+            if (!isPlainRecord(res) || typeof res.variant_id !== "string" || !ATTACHMENT_ID.test(res.variant_id) || typeof res.data_base64 !== "string" || typeof res.media_type !== "string" || !ALLOWED_MEDIA_TYPES.has(res.media_type)) {
+              throw new RpcError(ErrorCode.Internal, "invalid attachments.read_request broker response");
+            }
+            return {
+              variantId: res.variant_id,
+              data: Buffer.from(res.data_base64, "base64"),
+              mediaType: res.media_type
+            };
+          }
+          saveFile() {
+            return notAvailable("saveFile");
+          }
+          admitEncodedFile() {
+            return notAvailable("admitEncodedFile");
+          }
+          saveFileStream() {
+            return notAvailable("saveFileStream");
+          }
+          readFileStream() {
+            return notAvailable("readFileStream");
+          }
+          readFile() {
+            return notAvailable("readFile");
+          }
+          fileHostPath() {
+            return notAvailable("fileHostPath");
+          }
+        }
+        Object.freeze(AttachmentsService.prototype);
+        return AttachmentsService;
+      }
+    };
+  }
+});
+
+// src/dsh/host-services.ts
+import { serialize as v8Serialize } from "node:v8";
+var agentPresetsAdapter, agentDefaultModelAdapter, sessionProjectionsAdapter, workspaceRegistryAdapter, typertGatewayAdapter, webAdapter, MAX_STORAGE_DOMAINS_PER_OWNER, MAX_STORAGE_TABLES_PER_DOMAIN, MAX_STORAGE_ENTRIES_PER_TABLE, MAX_STORAGE_VALUE_BYTES, MAX_INVARIANTS_PER_OWNER, sessionPersistenceAdapter, storageDomainAdapter, invariantsAdapter, READONLY_PERMISSION_PRESET_NAMES, READONLY_PERMISSION_PRESETS, permissionPresetsAdapter, DSH_HOST_SERVICE_ADAPTERS;
+var init_host_services = __esm({
+  "src/dsh/host-services.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib2();
+    init_protocol();
+    init_rpc();
+    init_network();
+    init_agents();
+    init_webserver();
+    agentPresetsAdapter = {
+      service: "agentPresets",
+      define(host2) {
+        const ownerPresets = /* @__PURE__ */ new Map();
+        class AgentPresetsService extends Service {
+          constructor(ctx) {
+            super(ctx, "agentPresets");
+          }
+          get defaultId() {
+            return void 0;
+          }
+          get authorable() {
+            return false;
+          }
+          composedPreset() {
+            return void 0;
+          }
+          async list() {
+            const owner = host2.ownerOf(this.ctx);
+            const table = owner ? ownerPresets.get(owner.ref.owner_token) : void 0;
+            return table ? [...table.values()].map((row) => structuredClone(row)) : [];
+          }
+          async get(id) {
+            if (typeof id !== "string" || id.length === 0) return void 0;
+            const rows = await this.list();
+            return rows.find((row) => row.id === id);
+          }
+          async resolve(id) {
+            const found = await this.get(id ?? this.defaultId);
+            if (!found) throw new RpcError(ErrorCode.NotAvailable, "preset not found");
+            return found;
+          }
+          async remoteExportList() {
+            const presets = await this.list();
+            return { presets, authorable: false, defaultId: void 0, modeSelectionEnabled: false };
+          }
+          async compositionInventory() {
+            return [];
+          }
+          register(preset) {
+            const owner = host2.ownerOf(this.ctx);
+            if (!owner) throw new RpcError(ErrorCode.NotAvailable, "agentPresets.register requires an active owner");
+            if (!preset || typeof preset !== "object" || Array.isArray(preset)) {
+              throw new RpcError(ErrorCode.InvalidParams, "preset must be an object");
+            }
+            const record4 = preset;
+            const id = typeof record4.id === "string" && record4.id.trim().length > 0 ? record4.id.trim() : void 0;
+            if (!id) throw new RpcError(ErrorCode.InvalidParams, "preset.id must be a non-empty string");
+            const token = owner.ref.owner_token;
+            return this.ctx.effect(() => {
+              let table = ownerPresets.get(token);
+              if (!table) {
+                table = /* @__PURE__ */ new Map();
+                ownerPresets.set(token, table);
+              }
+              table.set(id, structuredClone(record4));
+              return () => {
+                const current2 = ownerPresets.get(token);
+                current2?.delete(id);
+                if (current2 && current2.size === 0) ownerPresets.delete(token);
+              };
+            }, `agentPresets.register(${JSON.stringify(id)})`);
+          }
+          mount() {
+            throw new RpcError(ErrorCode.NotAvailable, "select or mount presets through Core agent preset selection");
+          }
+          select() {
+            throw new RpcError(ErrorCode.NotAvailable, "select through Core AgentProfile/native preset selection before a turn");
+          }
+        }
+        Object.freeze(AgentPresetsService.prototype);
+        return AgentPresetsService;
+      }
+    };
+    agentDefaultModelAdapter = {
+      service: "agentDefaultModel",
+      define(host2) {
+        class AgentDefaultModelService extends Service {
+          constructor(ctx) {
+            super(ctx, "agentDefaultModel");
+          }
+          currentSelection() {
+            const invocation = host2.liveInvocation(this.ctx);
+            if (!invocation) return void 0;
+            return Object.freeze({ provider: "default", model: "default" });
+          }
+        }
+        Object.freeze(AgentDefaultModelService.prototype);
+        return AgentDefaultModelService;
+      }
+    };
+    sessionProjectionsAdapter = {
+      service: "sessionProjections",
+      define(host2) {
+        class SessionProjectionsService extends Service {
+          constructor(ctx) {
+            super(ctx, "sessionProjections");
+          }
+          get(sessionId) {
+            const invocation = host2.liveInvocation(this.ctx);
+            const activeId = invocation?.agent?.session?.id ?? invocation?.agent?.id;
+            if (!activeId) return void 0;
+            if (sessionId !== void 0 && sessionId !== activeId) return void 0;
+            return Object.freeze({
+              sessionId: activeId,
+              messages: Object.freeze([]),
+              events: Object.freeze([])
+            });
+          }
+          list() {
+            const current2 = this.get();
+            return current2 ? Object.freeze([current2]) : Object.freeze([]);
+          }
+          messages(sessionId) {
+            return this.get(sessionId)?.messages ?? Object.freeze([]);
+          }
+          events(sessionId) {
+            return this.get(sessionId)?.events ?? Object.freeze([]);
+          }
+        }
+        Object.freeze(SessionProjectionsService.prototype);
+        return SessionProjectionsService;
+      }
+    };
+    workspaceRegistryAdapter = {
+      service: "workspaceRegistry",
+      define(host2) {
+        function currentWorkspace(ctx) {
+          const invocation = host2.liveInvocation(ctx);
+          const owner = host2.ownerOf(ctx);
+          const requested = teamStateRequest(owner)?.workspace;
+          const cwd = requested && owner ? teamStorageWorkspace(owner, requested) : invocation?.session?.header?.cwd;
+          if (!cwd) return void 0;
+          return Object.freeze({
+            id: cwd,
+            path: cwd,
+            title: requested ?? cwd,
+            status: async () => "available"
+          });
+        }
+        class WorkspaceRegistryService extends Service {
+          constructor(ctx) {
+            super(ctx, "workspaceRegistry");
+          }
+          get state() {
+            return Object.freeze({ archivedSessionIds: Object.freeze([]) });
+          }
+          list() {
+            const ws = currentWorkspace(this.ctx);
+            return ws ? Object.freeze([ws]) : Object.freeze([]);
+          }
+          get(id) {
+            const ws = currentWorkspace(this.ctx);
+            if (!ws || typeof id !== "string") return void 0;
+            return ws.id === id || ws.path === id ? ws : void 0;
+          }
+          resolveByPath(path2) {
+            const ws = currentWorkspace(this.ctx);
+            if (!ws || typeof path2 !== "string") return void 0;
+            return ws.path === path2 ? ws : void 0;
+          }
+          create() {
+            throw new RpcError(ErrorCode.Refused, "workspaceRegistry is read-only in Codewhale");
+          }
+          delete() {
+            throw new RpcError(ErrorCode.Refused, "workspaceRegistry is read-only in Codewhale");
+          }
+          enqueueOperation() {
+            throw new RpcError(ErrorCode.Refused, "workspaceRegistry mutations are refused in Codewhale");
+          }
+        }
+        Object.freeze(WorkspaceRegistryService.prototype);
+        return WorkspaceRegistryService;
+      }
+    };
+    typertGatewayAdapter = {
+      service: "typertGateway",
+      define(host2) {
+        const ownerServices = /* @__PURE__ */ new Map();
+        class TypertGatewayService extends Service {
+          constructor(ctx) {
+            super(ctx, "typertGateway");
+          }
+          register(name, service, descriptors = []) {
+            const owner = host2.ownerOf(this.ctx);
+            if (!owner) throw new RpcError(ErrorCode.NotAvailable, "typertGateway.register requires an active owner");
+            if (typeof name !== "string" || name.trim().length === 0 || name.length > 128) {
+              throw new RpcError(ErrorCode.InvalidParams, "typertGateway service name must be a non-empty string");
+            }
+            const key = name.trim();
+            const token = owner.ref.owner_token;
+            const frozenDescriptors = Object.freeze(Array.isArray(descriptors) ? [...descriptors] : []);
+            return this.ctx.effect(() => {
+              let table = ownerServices.get(token);
+              if (!table) {
+                table = /* @__PURE__ */ new Map();
+                ownerServices.set(token, table);
+              }
+              table.set(key, { service, descriptors: frozenDescriptors });
+              return () => {
+                const current2 = ownerServices.get(token);
+                current2?.delete(key);
+                if (current2 && current2.size === 0) ownerServices.delete(token);
+              };
+            }, `typertGateway.register(${JSON.stringify(key)})`);
+          }
+          list() {
+            const owner = host2.ownerOf(this.ctx);
+            const table = owner ? ownerServices.get(owner.ref.owner_token) : void 0;
+            return Object.freeze(table ? [...table.keys()] : []);
+          }
+          get(name) {
+            if (typeof name !== "string") return void 0;
+            const owner = host2.ownerOf(this.ctx);
+            const table = owner ? ownerServices.get(owner.ref.owner_token) : void 0;
+            return table?.get(name);
+          }
+        }
+        Object.freeze(TypertGatewayService.prototype);
+        return TypertGatewayService;
+      }
+    };
+    webAdapter = {
+      service: "web",
+      define(host2) {
+        const ownerProviders = /* @__PURE__ */ new Map();
+        class WebService extends Service {
+          constructor(ctx) {
+            super(ctx, "web");
+          }
+          fetch(input, init) {
+            return brokeredFetch(host2, this.ctx, input, init);
+          }
+          registerSearchProvider(provider) {
+            const owner = host2.ownerOf(this.ctx);
+            if (!owner) throw new RpcError(ErrorCode.NotAvailable, "web.registerSearchProvider requires an active owner");
+            if (!provider || typeof provider !== "object" || Array.isArray(provider)) {
+              throw new RpcError(ErrorCode.InvalidParams, "search provider must be an object");
+            }
+            const row = provider;
+            const id = typeof row.id === "string" && row.id.trim().length > 0 ? row.id.trim() : typeof row.name === "string" && row.name.trim().length > 0 ? row.name.trim() : void 0;
+            if (!id) throw new RpcError(ErrorCode.InvalidParams, "search provider requires a non-empty id or name");
+            const token = owner.ref.owner_token;
+            const entry = Object.freeze({
+              id,
+              name: typeof row.name === "string" && row.name.trim().length > 0 ? row.name.trim() : id,
+              ...typeof row.search === "function" ? { search: row.search } : {}
+            });
+            return this.ctx.effect(() => {
+              let table = ownerProviders.get(token);
+              if (!table) {
+                table = /* @__PURE__ */ new Map();
+                ownerProviders.set(token, table);
+              }
+              table.set(id, entry);
+              return () => {
+                const current2 = ownerProviders.get(token);
+                current2?.delete(id);
+                if (current2 && current2.size === 0) ownerProviders.delete(token);
+              };
+            }, `web.registerSearchProvider(${JSON.stringify(id)})`);
+          }
+          listSearchProviders() {
+            const owner = host2.ownerOf(this.ctx);
+            const table = owner ? ownerProviders.get(owner.ref.owner_token) : void 0;
+            return Object.freeze(table ? [...table.values()] : []);
+          }
+        }
+        Object.freeze(WebService.prototype);
+        return WebService;
+      }
+    };
+    MAX_STORAGE_DOMAINS_PER_OWNER = 16;
+    MAX_STORAGE_TABLES_PER_DOMAIN = 32;
+    MAX_STORAGE_ENTRIES_PER_TABLE = 512;
+    MAX_STORAGE_VALUE_BYTES = 64 * 1024;
+    MAX_INVARIANTS_PER_OWNER = 64;
+    sessionPersistenceAdapter = {
+      service: "sessionPersistence",
+      define() {
+        class SessionPersistenceService extends Service {
+          constructor(ctx) {
+            super(ctx, "sessionPersistence");
+          }
+          async findLog(_id) {
+            return void 0;
+          }
+          async listLogs() {
+            return Object.freeze([]);
+          }
+          async readLog(_id) {
+            return void 0;
+          }
+          artifactDirectory(_headerOrId) {
+            return void 0;
+          }
+          async deleteLog() {
+            throw new RpcError(ErrorCode.Refused, "sessionPersistence mutations are refused in Codewhale");
+          }
+          async removeLog() {
+            throw new RpcError(ErrorCode.Refused, "sessionPersistence mutations are refused in Codewhale");
+          }
+          async writeLog() {
+            throw new RpcError(ErrorCode.Refused, "sessionPersistence mutations are refused in Codewhale");
+          }
+        }
+        Object.freeze(SessionPersistenceService.prototype);
+        return SessionPersistenceService;
+      }
+    };
+    storageDomainAdapter = {
+      service: "storageDomain",
+      define(host2) {
+        const ownerDomains = /* @__PURE__ */ new Map();
+        function makeDomainHandle(token, domainName, tables) {
+          let closed = false;
+          const ensureOpen = () => {
+            if (closed || ownerDomains.get(token)?.get(domainName) !== tables) {
+              throw new RpcError(ErrorCode.NotAvailable, `storageDomain \`${domainName}\` is closed`);
+            }
+          };
+          return Object.freeze({
+            name: domainName,
+            table(tableName) {
+              ensureOpen();
+              if (typeof tableName !== "string" || tableName.trim().length === 0 || tableName.length > 128) {
+                throw new RpcError(ErrorCode.InvalidParams, "storageDomain table name must be a non-empty string");
+              }
+              const key = tableName.trim();
+              let rows = tables.get(key);
+              if (!rows) {
+                if (tables.size >= MAX_STORAGE_TABLES_PER_DOMAIN) {
+                  throw new RpcError(ErrorCode.Refused, "storageDomain table limit reached");
+                }
+                rows = /* @__PURE__ */ new Map();
+                tables.set(key, rows);
+              }
+              const store = rows;
+              return Object.freeze({
+                async get(rowKey) {
+                  ensureOpen();
+                  if (typeof rowKey !== "string") return void 0;
+                  const val = store.get(rowKey);
+                  return val === void 0 ? void 0 : structuredClone(val);
+                },
+                async set(rowKey, value) {
+                  ensureOpen();
+                  if (typeof rowKey !== "string" || rowKey.length === 0 || rowKey.length > 256) {
+                    throw new RpcError(ErrorCode.InvalidParams, "storageDomain row key must be a non-empty string");
+                  }
+                  if (!store.has(rowKey) && store.size >= MAX_STORAGE_ENTRIES_PER_TABLE) {
+                    throw new RpcError(ErrorCode.Refused, "storageDomain table entry limit reached");
+                  }
+                  let serialized;
+                  try {
+                    serialized = JSON.stringify(value);
+                  } catch {
+                    throw new RpcError(ErrorCode.InvalidParams, "storageDomain value must be JSON-serializable");
+                  }
+                  if (serialized === void 0) {
+                    throw new RpcError(ErrorCode.InvalidParams, "storageDomain value must be JSON-serializable");
+                  }
+                  if (Buffer.byteLength(serialized, "utf8") > MAX_STORAGE_VALUE_BYTES) {
+                    throw new RpcError(ErrorCode.InvalidParams, "storageDomain value exceeds size limit");
+                  }
+                  try {
+                    if (v8Serialize(value).byteLength > MAX_STORAGE_VALUE_BYTES) {
+                      throw new RpcError(ErrorCode.InvalidParams, "storageDomain value exceeds size limit");
+                    }
+                  } catch (err) {
+                    if (err instanceof RpcError) throw err;
+                    throw new RpcError(ErrorCode.InvalidParams, "storageDomain value must be JSON-serializable");
+                  }
+                  store.set(rowKey, JSON.parse(serialized));
+                },
+                async delete(rowKey) {
+                  ensureOpen();
+                  return typeof rowKey === "string" ? store.delete(rowKey) : false;
+                },
+                async has(rowKey) {
+                  ensureOpen();
+                  return typeof rowKey === "string" && store.has(rowKey);
+                },
+                async keys() {
+                  ensureOpen();
+                  return Object.freeze([...store.keys()]);
+                },
+                async list() {
+                  ensureOpen();
+                  return Object.freeze([...store.values()].map((v) => structuredClone(v)));
+                },
+                async entries() {
+                  ensureOpen();
+                  return Object.freeze([...store.entries()].map(([k, v]) => [k, structuredClone(v)]));
+                },
+                async clear() {
+                  ensureOpen();
+                  store.clear();
+                }
+              });
+            },
+            async close() {
+              closed = true;
+              const domains = ownerDomains.get(token);
+              if (domains?.get(domainName) === tables) {
+                domains.delete(domainName);
+                if (domains.size === 0) ownerDomains.delete(token);
+              }
+            }
+          });
+        }
+        class StorageDomainService extends Service {
+          constructor(ctx) {
+            super(ctx, "storageDomain");
+          }
+          async open(spec) {
+            const owner = host2.ownerOf(this.ctx);
+            if (!owner) throw new RpcError(ErrorCode.NotAvailable, "storageDomain.open requires an active owner");
+            const rawName = typeof spec === "string" ? spec : spec && typeof spec === "object" && !Array.isArray(spec) ? spec.name ?? spec.id : void 0;
+            if (typeof rawName !== "string" || rawName.trim().length === 0 || rawName.length > 128) {
+              throw new RpcError(ErrorCode.InvalidParams, "storageDomain spec requires a non-empty name");
+            }
+            const domainName = rawName.trim();
+            const token = owner.ref.owner_token;
+            let domains = ownerDomains.get(token);
+            if (!domains) {
+              domains = /* @__PURE__ */ new Map();
+              ownerDomains.set(token, domains);
+            }
+            let tables = domains.get(domainName);
+            if (!tables) {
+              if (domains.size >= MAX_STORAGE_DOMAINS_PER_OWNER) {
+                throw new RpcError(ErrorCode.Refused, "storageDomain owner domain limit reached");
+              }
+              tables = /* @__PURE__ */ new Map();
+              domains.set(domainName, tables);
+              const ownedTables = tables;
+              this.ctx.effect(() => () => {
+                const current2 = ownerDomains.get(token);
+                if (current2?.get(domainName) === ownedTables) {
+                  current2.delete(domainName);
+                  if (current2.size === 0) ownerDomains.delete(token);
+                }
+              }, `storageDomain.open(${JSON.stringify(domainName)})`);
+            }
+            return makeDomainHandle(token, domainName, tables);
+          }
+          get(name) {
+            if (typeof name !== "string" || name.trim().length === 0) return void 0;
+            const owner = host2.ownerOf(this.ctx);
+            if (!owner) return void 0;
+            const token = owner.ref.owner_token;
+            const tables = ownerDomains.get(token)?.get(name.trim());
+            return tables ? makeDomainHandle(token, name.trim(), tables) : void 0;
+          }
+          list() {
+            const owner = host2.ownerOf(this.ctx);
+            const domains = owner ? ownerDomains.get(owner.ref.owner_token) : void 0;
+            return Object.freeze(domains ? [...domains.keys()] : []);
+          }
+        }
+        Object.freeze(StorageDomainService.prototype);
+        return StorageDomainService;
+      }
+    };
+    invariantsAdapter = {
+      service: "invariants",
+      define(host2) {
+        const ownerInvariants = /* @__PURE__ */ new Map();
+        class InvariantsService extends Service {
+          constructor(ctx) {
+            super(ctx, "invariants");
+          }
+          register(name, _install) {
+            const owner = host2.ownerOf(this.ctx);
+            if (!owner) throw new RpcError(ErrorCode.NotAvailable, "invariants.register requires an active owner");
+            if (typeof name !== "string" || name.trim().length === 0 || name.length > 128) {
+              throw new RpcError(ErrorCode.InvalidParams, "invariant name must be a non-empty string");
+            }
+            const key = name.trim();
+            const token = owner.ref.owner_token;
+            const existing = ownerInvariants.get(token);
+            if (existing && !existing.has(key) && existing.size >= MAX_INVARIANTS_PER_OWNER) {
+              throw new RpcError(ErrorCode.Refused, "invariants owner limit reached");
+            }
+            return this.ctx.effect(() => {
+              let names = ownerInvariants.get(token);
+              if (!names) {
+                names = /* @__PURE__ */ new Set();
+                ownerInvariants.set(token, names);
+              }
+              if (!names.has(key) && names.size >= MAX_INVARIANTS_PER_OWNER) {
+                throw new RpcError(ErrorCode.Refused, "invariants owner limit reached");
+              }
+              names.add(key);
+              return () => {
+                const current2 = ownerInvariants.get(token);
+                current2?.delete(key);
+                if (current2 && current2.size === 0) ownerInvariants.delete(token);
+              };
+            }, `invariants.register(${JSON.stringify(key)})`);
+          }
+          list() {
+            const owner = host2.ownerOf(this.ctx);
+            const names = owner ? ownerInvariants.get(owner.ref.owner_token) : void 0;
+            return Object.freeze(names ? [...names] : []);
+          }
+        }
+        Object.freeze(InvariantsService.prototype);
+        return InvariantsService;
+      }
+    };
+    READONLY_PERMISSION_PRESET_NAMES = Object.freeze(["ask", "accept-edits", "auto-review", "full-access"]);
+    READONLY_PERMISSION_PRESETS = Object.freeze(
+      READONLY_PERMISSION_PRESET_NAMES.map((name) => Object.freeze({ name, readonly: true }))
+    );
+    permissionPresetsAdapter = {
+      service: "permissionPresets",
+      define() {
+        class PermissionPresetsService extends Service {
+          constructor(ctx) {
+            super(ctx, "permissionPresets");
+          }
+          get availability() {
+            return "readonly";
+          }
+          get defaultPreset() {
+            return "ask";
+          }
+          get names() {
+            return READONLY_PERMISSION_PRESET_NAMES;
+          }
+          list() {
+            return READONLY_PERMISSION_PRESETS;
+          }
+          get(name) {
+            if (typeof name !== "string") return void 0;
+            return READONLY_PERMISSION_PRESETS.find((preset) => preset.name === name);
+          }
+          apply() {
+            throw new RpcError(ErrorCode.Refused, "permissionPresets is read-only in Codewhale; Core owns approval posture");
+          }
+          set() {
+            throw new RpcError(ErrorCode.Refused, "permissionPresets is read-only in Codewhale; Core owns approval posture");
+          }
+          register() {
+            throw new RpcError(ErrorCode.Refused, "permissionPresets is read-only in Codewhale; Core owns approval posture");
+          }
+        }
+        Object.freeze(PermissionPresetsService.prototype);
+        return PermissionPresetsService;
+      }
+    };
+    DSH_HOST_SERVICE_ADAPTERS = Object.freeze([
+      agentPresetsAdapter,
+      agentDefaultModelAdapter,
+      sessionProjectionsAdapter,
+      workspaceRegistryAdapter,
+      typertGatewayAdapter,
+      webAdapter,
+      sessionPersistenceAdapter,
+      storageDomainAdapter,
+      invariantsAdapter,
+      permissionPresetsAdapter
+    ]);
+  }
+});
+
+// src/dsh/plugin-manager.ts
+function invalid6(what) {
+  return new RpcError(ErrorCode.Internal, `invalid plugins broker ${what}`);
+}
+function record3(value, what) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw invalid6(what);
+  return value;
+}
+function named2(value, what) {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new RpcError(ErrorCode.InvalidParams, `${what} must be a non-empty string`);
+  }
+  return value;
+}
+function booleanFlag(value, what) {
+  if (typeof value !== "boolean") {
+    throw new RpcError(ErrorCode.InvalidParams, `${what} must be a boolean`);
+  }
+  return value;
+}
+function changeResult(value, what) {
+  const row = record3(value, what);
+  if (typeof row.changed !== "boolean" || typeof row.application !== "string" || !APPLICATIONS.has(row.application)) {
+    throw invalid6(what);
+  }
+  return row;
+}
+function requireCreator(host2, ctx, service) {
+  if (host2.tier !== "builtin" || host2.ownerOf(ctx)?.ref.plugin_id !== "host:creator") {
+    throw new RpcError(ErrorCode.Refused, `${service} is only available to the built-in creator module`);
+  }
+  if (host2.liveInvocation(ctx) === void 0) {
+    throw new RpcError(ErrorCode.Refused, `${service} requires a live tool invocation`);
+  }
+}
+var EXEMPTIONS_DISABLED, APPLICATIONS, builtinPluginManagerAdapter, builtinSandboxPolicyAdapter, builtinApprovalAdapter, BUILTIN_DSH_ADAPTERS;
+var init_plugin_manager = __esm({
+  "src/dsh/plugin-manager.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib2();
+    init_protocol();
+    init_rpc();
+    EXEMPTIONS_DISABLED = "Codewhale does not exempt plugins from the host compatibility contract.";
+    APPLICATIONS = /* @__PURE__ */ new Set(["applied", "cancelled", "overridden", "restart-required", "failed"]);
+    builtinPluginManagerAdapter = {
+      service: "pluginManager",
+      define(host2) {
+        class BuiltinPluginManagerService extends Service {
+          constructor(ctx) {
+            super(ctx, "pluginManager");
+          }
+          async listBundles() {
+            requireCreator(host2, this.ctx, "pluginManager");
+            const answer = record3(await host2.broker(this.ctx, "plugins", "list", {}), "list");
+            if (!Array.isArray(answer.entries)) throw invalid6("list");
+            return answer.entries;
+          }
+          async listPlugins(signal) {
+            requireCreator(host2, this.ctx, "pluginManager");
+            const answer = record3(await host2.broker(this.ctx, "plugins", "status", {}, signal), "status");
+            if (!Array.isArray(answer.entries)) throw invalid6("status");
+            return answer.entries;
+          }
+          async listTools(signal) {
+            requireCreator(host2, this.ctx, "pluginManager");
+            const answer = record3(await host2.broker(this.ctx, "plugins", "tools", {}, signal), "tools");
+            const list2 = answer.names ?? answer.tools;
+            if (!Array.isArray(list2)) throw invalid6("tools");
+            return list2.map((item) => String(item));
+          }
+          async setPluginEnabled(target, enabled) {
+            requireCreator(host2, this.ctx, "pluginManager");
+            const entry = named2(target, "target");
+            const method = booleanFlag(enabled, "enabled") ? "enable" : "disable";
+            return changeResult(await host2.broker(this.ctx, "plugins", method, { target: entry, row: entry }), method);
+          }
+          async setBundleEnabled(target, enabled) {
+            requireCreator(host2, this.ctx, "pluginManager");
+            const bundle = named2(target, "target");
+            const method = booleanFlag(enabled, "enabled") ? "enable" : "disable";
+            return changeResult(await host2.broker(this.ctx, "plugins", method, { target: bundle }), method);
+          }
+          async installBundle(target, options) {
+            requireCreator(host2, this.ctx, "pluginManager");
+            const spec = named2(target, "target");
+            if (options !== void 0 && options !== null && (typeof options !== "object" || Array.isArray(options))) {
+              throw new RpcError(ErrorCode.InvalidParams, "options must be an object");
+            }
+            const payload = { target: spec };
+            if (options?.enabled !== void 0) payload.enabled = booleanFlag(options.enabled, "enabled");
+            if (options?.approvedBuilds !== void 0) {
+              if (!Array.isArray(options.approvedBuilds) || options.approvedBuilds.some((name) => typeof name !== "string" || name.length === 0)) {
+                throw new RpcError(ErrorCode.InvalidParams, "approvedBuilds must be an array of non-empty strings");
+              }
+              payload.approved_builds = [...options.approvedBuilds];
+            }
+            if (options?.registry !== void 0 && options.registry !== null) {
+              payload.registry = named2(options.registry, "registry");
+            }
+            return changeResult(await host2.broker(this.ctx, "plugins", "install", payload), "install");
+          }
+          async removeBundle(target) {
+            requireCreator(host2, this.ctx, "pluginManager");
+            const bundle = named2(target, "target");
+            return changeResult(await host2.broker(this.ctx, "plugins", "remove", { target: bundle }), "remove");
+          }
+          listVersionExemptions() {
+            requireCreator(host2, this.ctx, "pluginManager");
+            return { exemptions: [], warnings: [EXEMPTIONS_DISABLED] };
+          }
+          async setVersionExemption(target, runtimeVersion, enabled, _acceptRisk) {
+            requireCreator(host2, this.ctx, "pluginManager");
+            named2(target, "target");
+            named2(runtimeVersion, "runtimeVersion");
+            booleanFlag(enabled, "enabled");
+            return {
+              changed: false,
+              application: "failed",
+              stage: "install",
+              target: String(target),
+              error: {
+                code: "incompatible-version",
+                diagnostic: EXEMPTIONS_DISABLED,
+                message: EXEMPTIONS_DISABLED
+              }
+            };
+          }
+          async cancelInstall() {
+            requireCreator(host2, this.ctx, "pluginManager");
+            return { status: "not-running" };
+          }
+        }
+        Object.freeze(BuiltinPluginManagerService.prototype);
+        return BuiltinPluginManagerService;
+      }
+    };
+    builtinSandboxPolicyAdapter = {
+      service: "sandboxPolicy",
+      define(host2) {
+        class BuiltinSandboxPolicyService extends Service {
+          constructor(ctx) {
+            super(ctx, "sandboxPolicy");
+          }
+          resolve(_query) {
+            requireCreator(host2, this.ctx, "sandboxPolicy");
+            return { mode: "read-only" };
+          }
+        }
+        Object.freeze(BuiltinSandboxPolicyService.prototype);
+        return BuiltinSandboxPolicyService;
+      }
+    };
+    builtinApprovalAdapter = {
+      service: "approval",
+      define(host2) {
+        class BuiltinApprovalService extends Service {
+          constructor(ctx) {
+            super(ctx, "approval");
+          }
+          async request(req) {
+            if (host2.tier !== "builtin") return "unavailable";
+            if (host2.ownerOf(this.ctx)?.ref.plugin_id !== "host:creator") return "unavailable";
+            const invocation = host2.liveInvocation(this.ctx);
+            if (invocation === void 0) return "unavailable";
+            if (req === null || typeof req !== "object" || Array.isArray(req)) return "unavailable";
+            const candidate = req;
+            const signal = candidate.signal;
+            if (signal !== void 0 && !(signal instanceof AbortSignal)) return "unavailable";
+            if (signal?.aborted || invocation.signal.aborted) return "cancelled";
+            if (invocation.agent === void 0 || candidate.agent !== invocation.agent || candidate.callId !== invocation.callId) {
+              return "unavailable";
+            }
+            try {
+              const answer = record3(await host2.broker(this.ctx, "plugins", "posture", {}, signal), "posture");
+              const mode = answer.mode;
+              if (mode === "read-only") return "rejected";
+              if (mode === "workspace-write" || mode === "danger-full-access") return "allowed-once";
+              return "unavailable";
+            } catch (error) {
+              if (signal?.aborted || invocation.signal.aborted) return "cancelled";
+              if (error instanceof RpcError && error.code === ErrorCode.Cancelled) return "cancelled";
+              return "unavailable";
+            }
+          }
+        }
+        Object.freeze(BuiltinApprovalService.prototype);
+        return BuiltinApprovalService;
+      }
+    };
+    BUILTIN_DSH_ADAPTERS = [
+      builtinPluginManagerAdapter,
+      builtinSandboxPolicyAdapter,
+      builtinApprovalAdapter
+    ];
+  }
+});
+
+// src/dsh/adapters.ts
+var DSH_ADAPTERS;
+var init_adapters = __esm({
+  "src/dsh/adapters.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_session_prompt();
+    init_agents();
+    init_remote();
+    init_workspace();
+    init_llm();
+    init_network();
+    init_settings();
+    init_catalog();
+    init_terminal();
+    init_attachments();
+    init_host_services();
+    init_webserver();
+    init_plugin_manager();
+    DSH_ADAPTERS = [
+      sessionsAdapter,
+      systemPromptAdapter,
+      ...DSH_AGENT_ADAPTERS,
+      remoteAdapter,
+      workspaceAdapter,
+      llmAdapter,
+      credentialsAdapter,
+      settingsAdapter,
+      pluginManagerAdapter,
+      deepseekAccountAdapter,
+      terminalAdapter,
+      attachmentsAdapter,
+      ...DSH_HOST_SERVICE_ADAPTERS,
+      ...DSH_WEBSERVER_ADAPTERS
+    ];
+  }
+});
+
 // src/dsh/compatibility.json
 var compatibility_default;
 var init_compatibility = __esm({
@@ -15793,7 +20142,22 @@ var init_compatibility = __esm({
           "settings",
           "pluginManager",
           "deepseekAccount",
-          "terminal"
+          "terminal",
+          "attachments",
+          "agentPresets",
+          "agentDefaultModel",
+          "sessionProjections",
+          "workspaceRegistry",
+          "typertGateway",
+          "web",
+          "webServer",
+          "connection",
+          "sessionTitle",
+          "profileContext",
+          "sessionPersistence",
+          "storageDomain",
+          "invariants",
+          "permissionPresets"
         ],
         cordis: [
           "logger",
@@ -15838,7 +20202,22 @@ var init_compatibility = __esm({
         "settings",
         "pluginManager",
         "deepseekAccount",
-        "terminal"
+        "terminal",
+        "attachments",
+        "agentPresets",
+        "agentDefaultModel",
+        "sessionProjections",
+        "workspaceRegistry",
+        "typertGateway",
+        "web",
+        "webServer",
+        "connection",
+        "sessionTitle",
+        "profileContext",
+        "sessionPersistence",
+        "storageDomain",
+        "invariants",
+        "permissionPresets"
       ],
       row_bridges: {
         "@deepseek-ai/dsh-mcp-client": "mcp",
@@ -15866,12 +20245,24 @@ var init_compatibility = __esm({
         "@deepseek-ai/cosmokit": "cosmokit",
         cosmokit: "cosmokit",
         "@deepseek-ai/dsh-tools": "dsh-tools",
+        "@deepseek-ai/dsh-error": "dsh-error",
         "@deepseek-ai/dsh-util-values": "dsh-util-values",
         "@deepseek-ai/dsh-commands/brand": "dsh-commands-brand",
         "@deepseek-ai/dsh-llm": "dsh-llm-values",
         "@deepseek-ai/dsh-session": "dsh-session-values",
+        "@deepseek-ai/dsh-session/surface": "dsh-session-surface",
         "@deepseek-ai/dsh-system-prompt": "dsh-system-prompt-values",
-        "@deepseek-ai/dsh-user-questions": "dsh-user-questions-values"
+        "@deepseek-ai/dsh-user-questions": "dsh-user-questions-values",
+        "@deepseek-ai/dsh-credentials": "dsh-credentials",
+        "@deepseek-ai/dsh-settings": "dsh-settings",
+        "@deepseek-ai/dsh-home-paths": "dsh-home-paths",
+        "@deepseek-ai/dsh-atomic-write": "dsh-atomic-write",
+        "@deepseek-ai/dsh-skill": "dsh-skill",
+        "@deepseek-ai/dsh-typert-protocol": "dsh-typert-protocol",
+        "@deepseek-ai/dsh-workspace": "dsh-workspace",
+        "@deepseek-ai/dsh-subagent": "dsh-subagent",
+        "@deepseek-ai/dsh-agent": "dsh-agent",
+        "@deepseek-ai/dsh-app-boot": "dsh-app-boot"
       },
       definition_api: {
         package: "@deepseek-ai/dsh-tools",
@@ -15917,14 +20308,31 @@ var init_compatibility = __esm({
       command_followup: "one-text-message-submit-on-success",
       pure_api: {
         file: "src/dsh/dsh-message-compat.js",
-        source_sha256: "aac208e72eac3601b02c5a4ce95bfeb82f1bb3ba0d1e906d786d1e25609e9857",
+        source_sha256: "018236676c31a588543e69d09821c53bc1138d14f4520b92ceba0e122cc8de78",
         exports: {
           "@deepseek-ai/dsh-llm": [
             "createUserMessage",
+            "createAssistantMessage",
+            "createSystemMessage",
+            "createToolResultMessage",
+            "freezeMessage",
+            "contentHasImage",
+            "ReasoningEffortId",
+            "MessageId",
+            "ToolCallId",
+            "isAgentLoopRequest",
+            "resolveRetryPolicy",
+            "boundContextSummary",
+            "BlockAssembler",
+            "LlmAdapter",
+            "LlmError",
             "HarnessError"
           ],
           "@deepseek-ai/dsh-session": [
-            "SessionId"
+            "SessionId",
+            "SESSION_FORMAT_VERSION",
+            "KNOWN_SESSION_EVENT_TYPES",
+            "deriveEventMessage"
           ],
           "@deepseek-ai/dsh-system-prompt": [
             "PERSONA_PREFIX_SECTION"
@@ -16160,257 +20568,6 @@ var init_compatibility = __esm({
   }
 });
 
-// src/dsh/resolve-hooks.ts
-import * as nodeModule2 from "node:module";
-import { createHash as createHash2 } from "node:crypto";
-import { fileURLToPath as fileURLToPath2, pathToFileURL as pathToFileURL3 } from "node:url";
-import { resolve as resolve3, isAbsolute as isAbsolute2, dirname as dirname2 } from "node:path";
-import { readFileSync as readFileSync2 } from "node:fs";
-function packageName(specifier) {
-  const parts = specifier.split("/");
-  return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
-}
-function classifySpecifier(specifier) {
-  if (specifier.startsWith(".") || specifier.startsWith("/") || specifier.includes(":")) return null;
-  if (Object.hasOwn(SINGLETONS, specifier)) return SINGLETONS[specifier];
-  const name = packageName(specifier);
-  if (Object.hasOwn(SINGLETONS, name)) {
-    if (specifier !== name) throw new UnsupportedPeerError(specifier);
-    return SINGLETONS[name];
-  }
-  if (name.startsWith("@deepseek-ai/dsh-") || name.startsWith("@deepseek-ai/cordis-")) {
-    throw new UnsupportedPeerError(name);
-  }
-  return null;
-}
-function virtualSource(key, namespace) {
-  const lines = [`const ns = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY.description)})][${JSON.stringify(key)}];`];
-  for (const name of Object.keys(namespace)) {
-    if (name === "default") continue;
-    if (!/^[A-Za-z_$][\w$]*$/.test(name)) continue;
-    lines.push(`export const ${name} = ns[${JSON.stringify(name)}];`);
-  }
-  if ("default" in namespace) lines.push("export default ns.default;");
-  return lines.join("\n");
-}
-function explainImportError(error) {
-  const match = error instanceof Error ? /Cannot find package '([^']+)'/.exec(error.message) : null;
-  if (!match) return error;
-  try {
-    classifySpecifier(match[1]);
-  } catch (unsupported) {
-    return unsupported;
-  }
-  return error;
-}
-function installBunResolver(modules) {
-  const bun = globalThis.Bun;
-  Object.defineProperty(globalThis, REVIEWED_IMPORT, { value: async (specifier, caller, options) => {
-    if (typeof specifier === "symbol") throw new TypeError("composition import specifier cannot be a symbol");
-    const name = String(specifier);
-    const closure = closureAt(caller);
-    if (!closure) throw new Error("composition module closure is no longer admitted");
-    const target = checkedBunSpecifier(name, closure.receipt, caller, false);
-    const singleton = classifySpecifier(target);
-    if (singleton !== null) return modules[singleton];
-    return import(target, options);
-  }, writable: false, configurable: false });
-  bun.plugin({
-    name: "codewhale-host-modules",
-    setup(build) {
-      for (const [specifier, key] of Object.entries(SINGLETONS)) {
-        if (key in modules) build.module(specifier, () => ({ exports: modules[key], loader: "object" }));
-      }
-      build.onResolve({ filter: /^[^./]/ }, (args) => {
-        const key = classifySpecifier(args.path);
-        if (key !== null && !(key in modules)) throw new UnsupportedPeerError(args.path);
-        return void 0;
-      });
-      build.onLoad({ filter: new RegExp(`${PEER_PATH.source}|\\.(?:mjs|js|cjs|mts|cts|ts|tsx|jsx|json)$`) }, (args) => {
-        const match = PEER_PATH.exec(args.path);
-        if (match) throw new UnsupportedPeerError(match[1].replaceAll("\\", "/"));
-        const closure = closureAt(pathToFileURL3(args.path).href);
-        if (!closure) {
-          const extension = args.path.split(".").at(-1);
-          if (extension === "json") return { contents: `export default JSON.parse(${JSON.stringify(readFileSync2(args.path, "utf8"))});`, loader: "js" };
-          const loader2 = extension === "tsx" ? "tsx" : extension === "ts" || extension === "mts" || extension === "cts" ? "ts" : extension === "jsx" || extension === "js" ? "jsx" : "js";
-          return { contents: readFileSync2(args.path, "utf8"), loader: loader2 };
-        }
-        if (!(closure.path in closure.receipt.files) || !unlinkedInside(closure.receipt, closure.path, args.path)) throw new Error("module was absent from reviewed composition closure or contains a symbolic link");
-        const bytes = readFileSync2(args.path);
-        if (bytes.length > 256 * 1024 * 1024 || createHash2("sha256").update(bytes).digest("hex") !== closure.receipt.files[closure.path]) throw new Error("composition module bytes changed after review");
-        if (closure.path.endsWith(".json")) return { contents: `export default JSON.parse(${JSON.stringify(bytes.toString("utf8"))});`, loader: "js" };
-        let source;
-        try {
-          source = prepareBunSource(bytes.toString("utf8"), args.path, (specifier, require3) => checkedBunSpecifier(specifier, closure.receipt, pathToFileURL3(args.path).href, require3));
-        } catch (error) {
-          if (error instanceof SyntaxError) throw new Error("reviewed composition module has unsupported JavaScript syntax");
-          throw error;
-        }
-        return { contents: source, loader: "js" };
-      });
-    }
-  });
-}
-function checkedBunSpecifier(specifier, closure, caller, require3) {
-  const key = classifySpecifier(specifier);
-  if (key !== null) {
-    if (!(key in globalThis[REGISTRY_KEY])) throw new UnsupportedPeerError(specifier);
-    return specifier;
-  }
-  if (nodeModule2.isBuiltin(specifier)) return specifier.startsWith("node:") ? specifier : `node:${specifier}`;
-  const callerPath = fileURLToPath2(caller);
-  const file = specifier.startsWith("file:") || specifier.startsWith(".") || isAbsolute2(specifier) ? new URL(specifier, caller) : void 0;
-  if (file?.search || file?.hash) throw new Error('Bun does not preserve reviewed module query or fragment identity; select [extension_host] runtime = "node" for this composition');
-  let path2;
-  if (file) path2 = require3 && !specifier.startsWith("file:") ? resolve3(dirname2(callerPath), specifier) : resolve3(fileURLToPath2(file));
-  else if (require3) path2 = nodeModule2.createRequire(caller).resolve(specifier);
-  else path2 = bunResolve(specifier, dirname2(callerPath), caller);
-  const inside = keyIn(closure, path2);
-  if (inside === void 0 || !(inside in closure.files) || !unlinkedInside(closure, inside, path2)) throw new Error("composition import escapes the reviewed file closure");
-  return require3 ? path2 : file ? file.href : pathToFileURL3(path2).href;
-}
-function bunResolve(specifier, from2, caller) {
-  const bun = globalThis.Bun;
-  if (typeof bun?.resolveSync === "function") {
-    try {
-      return bun.resolveSync(specifier, from2);
-    } catch {
-    }
-  }
-  return nodeModule2.createRequire(caller).resolve(specifier);
-}
-function keyIn(closure, path2) {
-  const canonical = insideKey(closure.canonicalRoot, path2);
-  if (canonical !== void 0) return canonical;
-  for (const root of closure.rawRoots) {
-    const raw = insideKey(root, path2);
-    if (raw !== void 0) return raw;
-  }
-}
-function unlinkedInside(closure, key, path2) {
-  let canonical;
-  try {
-    canonical = canonicalPath(path2);
-  } catch {
-    return false;
-  }
-  return unlinkedKeyMatches(closure.canonicalRoot, key, canonical);
-}
-function admitReviewedClosure(baseUrl, files) {
-  const rawRoot = resolve3(fileURLToPath2(baseUrl));
-  const canonicalRoot = canonicalPath(rawRoot);
-  const id = pathKey(canonicalRoot);
-  const accepted = /* @__PURE__ */ Object.create(null);
-  const keys = Object.keys(files);
-  if (keys.length > 16384) throw new Error("reviewed composition closure exceeds its file limit");
-  for (const key of keys) {
-    if (!key || key.split("/").some((part) => !part || part === "." || part === "..") || key.includes("\\") || key.includes(":") || isAbsolute2(key) || !/^[a-f0-9]{64}$/.test(files[key])) throw new Error("invalid reviewed composition closure file");
-    accepted[key] = files[key];
-  }
-  const existing = reviewedClosures.get(id);
-  if (existing) {
-    if (Object.keys(existing.files).length !== keys.length || keys.some((key) => existing.files[key] !== accepted[key])) throw new Error("the same composition root carries different file receipts");
-    existing.refs++;
-    existing.rawRoots.add(rawRoot);
-  } else reviewedClosures.set(id, { files: Object.freeze(accepted), refs: 1, canonicalRoot, rawRoots: /* @__PURE__ */ new Set([rawRoot]) });
-  let disposed = false;
-  return () => {
-    if (disposed) return;
-    disposed = true;
-    const current2 = reviewedClosures.get(id);
-    if (current2 && --current2.refs === 0) reviewedClosures.delete(id);
-  };
-}
-async function importReviewedModule(baseUrl, path2) {
-  const rawRoot = resolve3(fileURLToPath2(baseUrl));
-  const id = pathKey(canonicalPath(rawRoot));
-  const receipt = reviewedClosures.get(id);
-  if (!receipt) throw new Error("composition module closure is no longer admitted");
-  const entry = resolve3(rawRoot, path2);
-  const admitted = closureAt(pathToFileURL3(entry).href);
-  if (!admitted || admitted.root !== id || !(admitted.path in receipt.files)) throw new Error("composition module is absent from reviewed closure");
-  return import(pathToFileURL3(entry).href);
-}
-function closureAt(url) {
-  if (!url?.startsWith("file:")) return;
-  const path2 = resolve3(fileURLToPath2(url));
-  for (const [root, receipt] of reviewedClosures) {
-    const inside = keyIn(receipt, path2);
-    if (inside !== void 0) return { root, receipt, path: inside };
-  }
-}
-function installResolveHooks(modules) {
-  if (installed) return;
-  installed = true;
-  globalThis[REGISTRY_KEY] = modules;
-  if (RUNTIME.name === "bun") {
-    installBunResolver(modules);
-    return;
-  }
-  nodeModule2.registerHooks({
-    resolve(specifier, context, nextResolve) {
-      const key = classifySpecifier(specifier);
-      if (key !== null) {
-        if (!(key in modules)) throw new UnsupportedPeerError(specifier);
-        return { url: `${SCHEME}${key}`, format: "module", shortCircuit: true };
-      }
-      const caller = closureAt(context.parentURL);
-      const bare = !nodeModule2.isBuiltin(specifier) && !specifier.startsWith(".") && !specifier.startsWith("/") && !specifier.startsWith("file:");
-      const result = nextResolve(specifier, context);
-      if (caller) {
-        if (result.url.startsWith("file:")) {
-          const target = closureAt(result.url);
-          if (!target || target.root !== caller.root || !(target.path in caller.receipt.files) || !unlinkedInside(caller.receipt, target.path, fileURLToPath2(result.url))) throw new Error("composition import escapes the reviewed file closure");
-        } else if (bare) {
-          throw new Error("composition import escapes the reviewed file closure");
-        }
-      }
-      return result;
-    },
-    load(url, context, nextLoad) {
-      if (url.startsWith(SCHEME)) {
-        const key = url.slice(SCHEME.length);
-        return { format: "module", source: virtualSource(key, modules[key]), shortCircuit: true };
-      }
-      const result = nextLoad(url, context);
-      const closure = closureAt(url);
-      if (closure) {
-        if (!(closure.path in closure.receipt.files) || result.source === void 0 || result.source === null) throw new Error("module was absent from reviewed composition closure");
-        if (!unlinkedInside(closure.receipt, closure.path, fileURLToPath2(url))) throw new Error("module was absent from reviewed composition closure or contains a symbolic link");
-        const source = typeof result.source === "string" ? Buffer.from(result.source) : Buffer.from(result.source);
-        if (source.length > 256 * 1024 * 1024 || createHash2("sha256").update(source).digest("hex") !== closure.receipt.files[closure.path]) throw new Error("composition module bytes changed after review");
-      }
-      return result;
-    }
-  });
-}
-var SCHEME, REGISTRY_KEY, SINGLETONS, UnsupportedPeerError, PEER_PATH, reviewedClosures, installed;
-var init_resolve_hooks = __esm({
-  "src/dsh/resolve-hooks.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_canonical_path();
-    init_runtime();
-    init_bun_closure();
-    init_compatibility();
-    SCHEME = "codewhale-host:";
-    REGISTRY_KEY = /* @__PURE__ */ Symbol.for("codewhale.extension-host.modules");
-    SINGLETONS = compatibility_default.module_singletons;
-    UnsupportedPeerError = class extends Error {
-      constructor(specifier) {
-        super(`requires \`${specifier}\`, which the Codewhale extension host does not provide`);
-        this.specifier = specifier;
-        this.name = "UnsupportedPeerError";
-      }
-      specifier;
-    };
-    PEER_PATH = /[\\/]node_modules[\\/]((?:@deepseek-ai[\\/](?:dsh-[^\\/]+|cordis(?:-[^\\/]+)?|schemastery|cosmokit))|cosmokit)[\\/]/;
-    reviewedClosures = /* @__PURE__ */ new Map();
-    installed = false;
-  }
-});
-
 // src/dsh/missing-services.ts
 function describeMissingServices(names, { scoped: classifyScoped = true } = {}) {
   const absent = names.filter((name) => !classifyScoped || !PROVIDED_SERVICES.has(name));
@@ -16419,7 +20576,7 @@ function describeMissingServices(names, { scoped: classifyScoped = true } = {}) 
   if (absent.length > 0) {
     const owned = absent.filter((name) => REFUSED_SERVICES.has(name));
     const reasons = [...new Set(absent.flatMap((name) => UNPROVIDED_REASONS.filter(([matches]) => matches(name)).map(([, reason]) => reason)))];
-    parts.push(`${quoted(absent)}, not provided by the Codewhale extension host in this phase` + (reasons.length > 0 ? ` (${reasons.join("; ")})` : "") + (owned.length > 0 ? `; ${quoted(owned)} belong${owned.length === 1 ? "s" : ""} to the Codewhale core and no reviewed bridge exposes ${owned.length === 1 ? "it" : "them"} yet` : ""));
+    parts.push(`${quoted(absent)}, not provided by the Codewhale plugin host in this phase` + (reasons.length > 0 ? ` (${reasons.join("; ")})` : "") + (owned.length > 0 ? `; ${quoted(owned)} belong${owned.length === 1 ? "s" : ""} to the Codewhale core and no reviewed bridge exposes ${owned.length === 1 ? "it" : "them"} yet` : ""));
   }
   if (scoped.length > 0) parts.push(`${quoted(scoped)}, provided by the host but unavailable in this scope`);
   return parts.join("; ");
@@ -16433,1854 +20590,9 @@ var init_missing_services = __esm({
     REFUSED_SERVICES = new Set(compatibility_default.refused_services);
     PROVIDED_SERVICES = new Set(Object.values(compatibility_default.provided_services).flat());
     UNPROVIDED_REASONS = [
-      [(name) => name === "webServer" || name === "connection", "DSH Web UI services; Codewhale has no plugin web server"],
-      [(name) => name === "agentPresets", "the DSH 0.2.2 agent-preset registry is not adopted"],
       [(name) => name.startsWith("@deepseek-ai/dsh-client-"), "DSH client UI services"]
     ];
     quoted = (names) => names.map((name) => `\`${name}\``).join(", ");
-  }
-});
-
-// src/shims/prompt.ts
-function normalizePromptSection(value) {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("prompt section must be an object with id and text");
-  }
-  if (Object.keys(value).some((key) => key !== "id" && key !== "text" && key !== "interpolate")) {
-    throw new TypeError("prompt section supports only id and text, plus optional model-cwd interpolation");
-  }
-  const { id, text: text3, interpolate: interpolate2 } = value;
-  if (typeof id !== "string" || !SECTION_ID.test(id)) {
-    throw new TypeError("prompt section id must be lower case, start with a letter, and use a-z, 0-9, _ or - (at most 64 characters)");
-  }
-  if (typeof text3 !== "string" || text3.trim().length === 0) {
-    throw new TypeError(`prompt section "${id}" needs non-empty text`);
-  }
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(text3)) {
-    throw new TypeError(`prompt section "${id}" text contains control characters`);
-  }
-  if (Buffer.byteLength(text3, "utf8") > MAX_PROMPT_SECTION_BYTES) {
-    throw new RangeError(`prompt section "${id}" exceeds ${MAX_PROMPT_SECTION_BYTES} UTF-8 bytes`);
-  }
-  if (interpolate2 !== void 0 && interpolate2 !== "model-cwd") throw new TypeError("prompt interpolation supports only model-cwd");
-  if (interpolate2 !== void 0) validatePromptTemplate(text3);
-  return Object.freeze({ id, text: text3, ...interpolate2 === void 0 ? {} : { interpolate: interpolate2 } });
-}
-function validatePromptTemplate(text3) {
-  for (let open2 = text3.indexOf("{{"); open2 >= 0; ) {
-    const group = /^\{\{([^{}]*)\}\}/u.exec(text3.slice(open2));
-    if (!group) {
-      if (text3.indexOf("}}", open2 + 2) >= 0) throw new TypeError("malformed prompt variable reference");
-      open2 = text3.indexOf("{{", open2 + 2);
-      continue;
-    }
-    if (!/^[a-z][a-z0-9_]*$/u.test(group[1])) throw new TypeError("malformed prompt variable reference");
-    if (group[1] !== "model" && group[1] !== "cwd") throw new TypeError(`unknown Core prompt variable "{{${group[1]}}}"; supported variables: model, cwd`);
-    open2 = text3.indexOf("{{", open2 + group[0].length);
-  }
-}
-function definePromptService(host2) {
-  class PromptShim extends Service {
-    constructor(ctx) {
-      super(ctx, "prompt");
-    }
-    registerSection(definition) {
-      const ctx = this.ctx;
-      const owner = host2.ownerOf(ctx);
-      if (!owner) throw new Error("prompt.registerSection called outside an extension owner");
-      const section = normalizePromptSection(definition);
-      return ctx.effect(() => host2.promptSections.register(owner, section), `prompt.registerSection(${JSON.stringify(section.id)})`);
-    }
-  }
-  Object.freeze(PromptShim.prototype);
-  return PromptShim;
-}
-var MAX_PROMPT_SECTION_BYTES, MAX_PROMPT_OWNER_BYTES, MAX_PROMPT_HOST_BYTES, MAX_PROMPT_SECTIONS_PER_OWNER, MAX_PROMPT_SECTIONS_PER_HOST, SECTION_ID, PromptSections;
-var init_prompt = __esm({
-  "src/shims/prompt.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_lib2();
-    init_owned();
-    MAX_PROMPT_SECTION_BYTES = 4 * 1024;
-    MAX_PROMPT_OWNER_BYTES = 32 * 1024;
-    MAX_PROMPT_HOST_BYTES = 128 * 1024;
-    MAX_PROMPT_SECTIONS_PER_OWNER = 128;
-    MAX_PROMPT_SECTIONS_PER_HOST = 1024;
-    SECTION_ID = /^[a-z][a-z0-9_-]{0,63}$/u;
-    PromptSections = class {
-      registrations;
-      templates;
-      owners = /* @__PURE__ */ new Map();
-      bytes = 0;
-      count = 0;
-      constructor(rpc2, ownedBy, warn) {
-        this.registrations = new OwnedRegistrations(rpc2, "prompt_section", ownedBy, warn);
-        this.templates = new OwnedRegistrations(rpc2, "prompt_template", ownedBy, warn);
-      }
-      register(owner, definition) {
-        if (owner.state !== "activating" && owner.state !== "active") throw new Error("prompt owner is not live");
-        const section = normalizePromptSection(definition);
-        const sections = this.owners.get(owner) ?? /* @__PURE__ */ new Map();
-        if (sections.has(section.id)) throw new Error(`prompt section "${section.id}" is already registered; dispose it before registering it again`);
-        const bytes = Buffer.byteLength(section.text, "utf8");
-        const ownerBytes = [...sections.values()].reduce((sum, item) => sum + item.bytes, 0);
-        if (ownerBytes + bytes > MAX_PROMPT_OWNER_BYTES || this.bytes + bytes > MAX_PROMPT_HOST_BYTES) {
-          throw new RangeError("prompt section owner or host UTF-8 byte limit reached");
-        }
-        if (sections.size >= MAX_PROMPT_SECTIONS_PER_OWNER || this.count >= MAX_PROMPT_SECTIONS_PER_HOST) {
-          throw new RangeError("prompt section owner or host registration limit reached");
-        }
-        const entry = { owner, name: section.id, definition: section, disposed: false };
-        const undo = (section.interpolate === void 0 ? this.registrations : this.templates).add(entry, { name: section.id, description: section.text });
-        const record4 = { entry, bytes, dispose: () => {
-          if (sections.get(section.id) !== record4) return;
-          sections.delete(section.id);
-          this.bytes -= bytes;
-          this.count -= 1;
-          if (sections.size === 0) this.owners.delete(owner);
-          undo();
-        } };
-        sections.set(section.id, record4);
-        this.owners.set(owner, sections);
-        this.bytes += bytes;
-        this.count += 1;
-        return record4.dispose;
-      }
-      /** Release reservations even after a plugin fails or times out during teardown. */
-      forget(owner) {
-        for (const record4 of [...this.owners.get(owner)?.values() ?? []]) record4.dispose();
-        this.registrations.forget(owner);
-        this.templates.forget(owner);
-      }
-    };
-  }
-});
-
-// src/protocol.generated.ts
-var PROTOCOL_VERSION, MAGIC_ASCII, HEADER_LEN, MAX_FRAME, MAX_INFLIGHT, ErrorCode, METHODS, SHAPES;
-var init_protocol_generated = __esm({
-  "src/protocol.generated.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    PROTOCOL_VERSION = 1;
-    MAGIC_ASCII = "CWX1";
-    HEADER_LEN = 8;
-    MAX_FRAME = 33554432;
-    MAX_INFLIGHT = 256;
-    ErrorCode = {
-      ParseError: -32700,
-      InvalidRequest: -32600,
-      MethodNotFound: -32601,
-      InvalidParams: -32602,
-      Internal: -32603,
-      ExecutionFailed: -32e3,
-      NotAvailable: -32001,
-      Refused: -32002,
-      Denied: -32003,
-      Cancelled: -32800
-    };
-    METHODS = [
-      { name: "host/initialize", direction: "core_to_host", request: true, params: "InitializeParams", tiers: ["plugin", "builtin"] },
-      { name: "host/ping", direction: "core_to_host", request: true, params: "EmptyParams", tiers: ["plugin", "builtin"] },
-      { name: "host/shutdown", direction: "core_to_host", request: true, params: "EmptyParams", tiers: ["plugin", "builtin"] },
-      { name: "ext/activate", direction: "core_to_host", request: true, params: "ActivateParams", tiers: ["plugin", "builtin"] },
-      { name: "ext/deactivate", direction: "core_to_host", request: true, params: "DeactivateParams", tiers: ["plugin", "builtin"] },
-      { name: "tool/call", direction: "core_to_host", request: true, params: "ToolCallParams", tiers: ["plugin", "builtin"] },
-      { name: "command/run", direction: "core_to_host", request: true, params: "CommandRunParams", tiers: ["plugin", "builtin"] },
-      { name: "hook/evaluate", direction: "core_to_host", request: true, params: "HookEvaluateParams", tiers: ["plugin", "builtin"] },
-      { name: "mcp/open", direction: "core_to_host", request: true, params: "McpOpenParams", tiers: ["builtin"] },
-      { name: "mcp/request", direction: "core_to_host", request: true, params: "McpRequestParams", tiers: ["builtin"] },
-      { name: "mcp/close", direction: "core_to_host", request: true, params: "McpCloseParams", tiers: ["builtin"] },
-      { name: "harness/run", direction: "core_to_host", request: true, params: "HarnessRunParams", tiers: ["builtin"] },
-      { name: "$/cancel", direction: "core_to_host", request: false, params: "CancelParams", tiers: ["plugin", "builtin"] },
-      { name: "host/hello", direction: "host_to_core", request: false, params: "HelloParams", tiers: ["plugin", "builtin"] },
-      { name: "host/ready", direction: "host_to_core", request: false, params: "EmptyParams", tiers: ["plugin", "builtin"] },
-      { name: "registry/register", direction: "host_to_core", request: true, params: "RegisterParams", tiers: ["plugin", "builtin"] },
-      { name: "registry/unregister", direction: "host_to_core", request: true, params: "UnregisterParams", tiers: ["plugin", "builtin"] },
-      { name: "core/call", direction: "host_to_core", request: true, params: "CoreCallParams", tiers: ["plugin", "builtin"] },
-      { name: "session/checkpoint", direction: "host_to_core", request: true, params: "SessionCheckpointParams", tiers: ["plugin", "builtin"] },
-      { name: "user-questions/ask", direction: "host_to_core", request: true, params: "UserQuestionParams", tiers: ["plugin", "builtin"] },
-      { name: "subagent/start", direction: "host_to_core", request: true, params: "SubagentStartParams", tiers: ["plugin", "builtin"] },
-      { name: "subagent/result", direction: "host_to_core", request: true, params: "SubagentHandleParams", tiers: ["plugin", "builtin"] },
-      { name: "subagent/dispose", direction: "host_to_core", request: true, params: "SubagentHandleParams", tiers: ["plugin", "builtin"] },
-      { name: "dsh/broker", direction: "host_to_core", request: true, params: "DshBrokerParams", tiers: ["plugin", "builtin"] },
-      { name: "proc/launch", direction: "host_to_core", request: true, params: "ProcLaunchParams", tiers: ["builtin"] },
-      { name: "proc/read", direction: "host_to_core", request: true, params: "ProcSessionParams", tiers: ["builtin"] },
-      { name: "proc/write", direction: "host_to_core", request: true, params: "ProcWriteParams", tiers: ["builtin"] },
-      { name: "proc/close", direction: "host_to_core", request: true, params: "ProcSessionParams", tiers: ["builtin"] },
-      { name: "net/start", direction: "host_to_core", request: true, params: "ProcLaunchParams", tiers: ["builtin"] },
-      { name: "net/fetch", direction: "host_to_core", request: true, params: "NetFetchParams", tiers: ["builtin"] },
-      { name: "net/read", direction: "host_to_core", request: true, params: "NetReadParams", tiers: ["builtin"] },
-      { name: "net/release", direction: "host_to_core", request: true, params: "NetReadParams", tiers: ["builtin"] },
-      { name: "net/close", direction: "host_to_core", request: true, params: "ProcSessionParams", tiers: ["builtin"] },
-      { name: "exec/redeem", direction: "host_to_core", request: true, params: "ExecutionRedeemParams", tiers: ["builtin"] },
-      { name: "ext/faulted", direction: "host_to_core", request: false, params: "FaultedParams", tiers: ["plugin", "builtin"] },
-      { name: "log", direction: "host_to_core", request: false, params: "LogParams", tiers: ["plugin", "builtin"] },
-      { name: "$/cancel", direction: "host_to_core", request: false, params: "CancelParams", tiers: ["plugin", "builtin"] }
-    ];
-    SHAPES = {
-      ActivateParams: {
-        strict: false,
-        required: { owner: { ref: "OwnerRef" }, plugin_name: "string", entry: { ref: "EntryRef" } },
-        optional: { scope: { ref: "EntryRef" }, config: "json", data_dir: "string" }
-      },
-      CancelParams: {
-        strict: true,
-        required: { id: "uint" },
-        optional: {}
-      },
-      CommandRunParams: {
-        strict: false,
-        required: { handle: "uint", command_id: "string", raw_input: "string", deadline_ms: "uint" },
-        optional: { workspace: "string", session_id: "string", agent_id: "string", origin_turn_id: "string" }
-      },
-      CoreCallParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, ticket: "string", name: "string", input: "json" },
-        optional: {}
-      },
-      DeactivateParams: {
-        strict: false,
-        required: { owner: { ref: "OwnerRef" } },
-        optional: { entry: { ref: "EntryRef" } }
-      },
-      DshBrokerParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, ticket: "string", service: "string", method: "string", input: "json" },
-        optional: {}
-      },
-      DshBrokerTicketWire: {
-        strict: true,
-        required: { service: "string", ticket: "string" },
-        optional: {}
-      },
-      EmptyParams: {
-        strict: true,
-        required: {},
-        optional: {}
-      },
-      EntryRef: {
-        strict: false,
-        required: { path: "string", sha256: "string" },
-        optional: {}
-      },
-      ExecutionRedeemParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, execution_id: "string", ticket: "string" },
-        optional: {}
-      },
-      FaultedParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, error: "string" },
-        optional: {}
-      },
-      HarnessRunParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, execution_id: "string", ticket: "string", deadline_ms: "uint" },
-        optional: { hook: { ref: "HookDispatchWire" } }
-      },
-      HelloParams: {
-        strict: true,
-        required: { protocol: { ref: "ProtocolRange" }, host_version: "string", bundle_sha256: "string", runtime: { ref: "HelloRuntime" }, tier: { enum: ["builtin", "plugin"] }, builtin_modules: { items: { ref: "ModuleDigestWire" } } },
-        optional: { memory_limit_mib: "uint" }
-      },
-      HelloRuntime: {
-        strict: true,
-        required: { name: "string", version: "string" },
-        optional: {}
-      },
-      HookCallPayload: {
-        strict: true,
-        required: { name: "string", call_id: "string", input: "json", mode: "string", workspace: "string", model: "string" },
-        optional: {}
-      },
-      HookDispatchWire: {
-        strict: true,
-        required: { event: "string", dialect: "string", point: "string", query: "string" },
-        optional: { matcher: "string" }
-      },
-      HookEvaluateParams: {
-        strict: true,
-        required: { handle: "uint", event: "string", payload: { ref: "HookCallPayload" }, deadline_ms: "uint" },
-        optional: {}
-      },
-      HostLimits: {
-        strict: false,
-        required: { max_frame: "uint", max_inflight: "uint", dispose_deadline_ms: "uint", activate_deadline_ms: "uint" },
-        optional: {}
-      },
-      InitializeParams: {
-        strict: false,
-        required: { protocol: "uint", limits: { ref: "HostLimits" } },
-        optional: {}
-      },
-      LogParams: {
-        strict: true,
-        required: { level: "string", msg: "string" },
-        optional: { plugin_id: "string" }
-      },
-      McpCloseParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, session_id: "string", deadline_ms: "uint" },
-        optional: {}
-      },
-      McpHttpHeaders: {
-        strict: true,
-        required: {},
-        optional: { accept: "string", content_type: "string", mcp_session_id: "string", mcp_protocol_version: "string", mcp_method: "string", mcp_name: "string" }
-      },
-      McpOpenParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, session_id: "string", launch_ticket: "string", transport: "string", initialize_grant: { ref: "McpOperationGrant" }, initialized_grant: { ref: "McpOperationGrant" }, client_version: "string", deadline_ms: "uint" },
-        optional: { discover_grant: { ref: "McpOperationGrant" } }
-      },
-      McpOperationGrant: {
-        strict: true,
-        required: { ticket: "string", operation_id: "string", method: "string", params: "json" },
-        optional: { wire_id: "string" }
-      },
-      McpRequestParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, session_id: "string", grant: { ref: "McpOperationGrant" }, deadline_ms: "uint" },
-        optional: {}
-      },
-      ModuleDigestWire: {
-        strict: true,
-        required: { id: "string", sha256: "string" },
-        optional: {}
-      },
-      NetFetchParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, session_id: "string", url: "string", method: "string", headers: { ref: "McpHttpHeaders" } },
-        optional: { frame: "json", ticket: "string", operation_id: "string" }
-      },
-      NetReadParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, session_id: "string", response_id: "string" },
-        optional: {}
-      },
-      OwnerRef: {
-        strict: true,
-        required: { plugin_id: "string", generation: "uint", owner_token: "string" },
-        optional: {}
-      },
-      ProcLaunchParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, session_id: "string", ticket: "string" },
-        optional: {}
-      },
-      ProcSessionParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, session_id: "string" },
-        optional: {}
-      },
-      ProcWriteParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, session_id: "string", frame: "json" },
-        optional: { ticket: "string", operation_id: "string" }
-      },
-      ProtocolRange: {
-        strict: true,
-        required: { min: "uint", max: "uint" },
-        optional: {}
-      },
-      RegisterParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, kind: { enum: ["tool", "command", "hook", "prompt_section", "prompt_template", "skill_root", "avatar_pack", "shell_hook", "mcp_server"] }, spec: { ref: "RegisterSpecWire" } },
-        optional: { scope: { ref: "EntryRef" } }
-      },
-      RegisterSpecWire: {
-        strict: true,
-        required: { name: "string", description: "string" },
-        optional: { input_schema: "object", argument_hint: "string" }
-      },
-      RpcErrorWire: {
-        strict: true,
-        required: { code: "integer", message: "string" },
-        optional: { data: "json" }
-      },
-      SessionCheckpointParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, ticket: "string" },
-        optional: {}
-      },
-      SubagentHandleParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, ticket: "string", child_id: "string" },
-        optional: {}
-      },
-      SubagentStartParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, ticket: "string", child_id: "string", prompt: "string", delivery: "string" },
-        optional: { model: "string", persona: "string", denied_tools: { items: "string" } }
-      },
-      ToolCallParams: {
-        strict: false,
-        required: { handle: "uint", call_id: "string", input: "json", deadline_ms: "uint" },
-        optional: { workspace: "string", ticket: "string", checkpoint_ticket: "string", question_ticket: "string", subagent_ticket: "string", broker_tickets: { items: { ref: "DshBrokerTicketWire" } }, caller_tools: { items: "string" }, session_id: "string", agent_id: "string", origin_turn_id: "string" }
-      },
-      UnregisterParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, handle: "uint" },
-        optional: {}
-      },
-      UserInputIntent: {
-        strict: false,
-        required: { approve: "string", kind: { enum: ["plan-review"] } },
-        optional: { call_id: "string" }
-      },
-      UserInputOption: {
-        strict: false,
-        required: { label: "string" },
-        optional: { description: "string" }
-      },
-      UserInputQuestion: {
-        strict: false,
-        required: { id: "string", question: "string" },
-        optional: { header: "string", detail: "string", intent: { ref: "UserInputIntent" }, options: { items: { ref: "UserInputOption" } }, allow_free_text: "boolean", multi_select: "boolean" }
-      },
-      UserQuestionParams: {
-        strict: true,
-        required: { owner: { ref: "OwnerRef" }, ticket: "string", questions: { items: { ref: "UserInputQuestion" } } },
-        optional: {}
-      }
-    };
-  }
-});
-
-// src/protocol.ts
-function encodeFrame(message) {
-  const payload = Buffer.from(JSON.stringify(message), "utf8");
-  if (payload.length > MAX_FRAME) {
-    throw new FrameError(`frame of ${payload.length} bytes exceeds MAX_FRAME ${MAX_FRAME}`);
-  }
-  const header = Buffer.alloc(HEADER_LEN);
-  MAGIC.copy(header, 0);
-  header.writeUInt32LE(payload.length, 4);
-  return Buffer.concat([header, payload]);
-}
-function isObject2(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function checkShape(where, value, shape) {
-  if (!isObject2(value)) throw new ProtocolError(`${where}: expected an object`);
-  for (const [key, kind] of Object.entries(shape.required)) {
-    if (!(key in value)) throw new ProtocolError(`${where}: missing field \`${key}\``);
-    checkKind(`${where}.${key}`, value[key], kind);
-  }
-  for (const [key, kind] of Object.entries(shape.optional)) {
-    if (value[key] !== void 0 && value[key] !== null) checkKind(`${where}.${key}`, value[key], kind);
-  }
-  if (shape.strict) {
-    for (const key of Object.keys(value)) {
-      if (!(key in shape.required) && !(key in shape.optional)) {
-        throw new ProtocolError(`${where}: unknown field \`${key}\``);
-      }
-    }
-  }
-}
-function checkKind(where, value, kind) {
-  if (typeof kind === "object") {
-    if ("ref" in kind) return checkShape(where, value, SHAPES[kind.ref]);
-    if ("enum" in kind) {
-      if (typeof value !== "string" || !kind.enum.includes(value)) {
-        throw new ProtocolError(`${where}: expected one of ${kind.enum.map((v) => `\`${v}\``).join(", ")}`);
-      }
-      return;
-    }
-    if (!Array.isArray(value)) throw new ProtocolError(`${where}: expected an array`);
-    value.forEach((item, index) => checkKind(`${where}[${index}]`, item, kind.items));
-    return;
-  }
-  switch (kind) {
-    case "string":
-      if (typeof value !== "string") throw new ProtocolError(`${where}: expected a string`);
-      return;
-    case "uint":
-      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-        throw new ProtocolError(`${where}: expected an unsigned integer`);
-      }
-      return;
-    case "integer":
-      if (typeof value !== "number" || !Number.isSafeInteger(value)) throw new ProtocolError(`${where}: expected an integer`);
-      return;
-    case "boolean":
-      if (typeof value !== "boolean") throw new ProtocolError(`${where}: expected a boolean`);
-      return;
-    case "object":
-      if (!isObject2(value)) throw new ProtocolError(`${where}: expected an object`);
-      return;
-    case "json":
-      return;
-  }
-}
-function validateMessage(value, direction, tier, methods = METHODS) {
-  const strict = direction === "host_to_core";
-  if (!isObject2(value)) throw new ProtocolError("message: expected an object");
-  if (value.jsonrpc !== "2.0") throw new ProtocolError('message: jsonrpc must be "2.0"');
-  const hasId = "id" in value;
-  if (hasId) checkKind("message.id", value.id, "uint");
-  if ("method" in value) {
-    checkShape("message", value, { strict, required: { jsonrpc: "string", method: "string" }, optional: { id: "uint", params: "json" } });
-    const method = value.method;
-    const spec = methods.find((entry) => entry.name === method && entry.direction === direction);
-    if (!spec) throw new ProtocolError(`unknown ${direction} method \`${method}\``);
-    if (!spec.tiers.includes(tier)) throw new ProtocolError(`\`${method}\` is not allowed on the ${tier} tier`);
-    if (spec.request !== hasId) {
-      throw new ProtocolError(`\`${method}\` must be ${spec.request ? "a request (with id)" : "a notification (no id)"}`);
-    }
-    const params = "params" in value ? value.params : {};
-    checkShape(method, params, SHAPES[spec.params]);
-    if (method === "host/hello" && params.runtime.name !== "bun" && params.runtime.name !== "node") {
-      throw new ProtocolError(`host/hello.runtime.name: unknown runtime \`${params.runtime.name}\``);
-    }
-    if (method === "registry/register") {
-      const { kind, spec: spec2 } = params;
-      const reason = kind === "tool" && spec2.input_schema == null ? "a tool registration needs `spec.input_schema`" : kind === "tool" && spec2.argument_hint != null ? "a tool registration has no `spec.argument_hint`" : kind === "command" && spec2.input_schema != null ? "a command registration has no `spec.input_schema`" : (kind === "hook" || kind === "prompt_section" || kind === "prompt_template" || kind === "skill_root" || kind === "avatar_pack" || kind === "shell_hook" || kind === "mcp_server") && (spec2.input_schema != null || spec2.argument_hint != null) ? "a hook, prompt or skill root registration has no input schema or argument hint" : void 0;
-      if (reason !== void 0) throw new ProtocolError(`${method}: ${reason}`);
-    }
-    return value;
-  }
-  if (!hasId) throw new ProtocolError("response: missing id");
-  if ("error" in value) {
-    checkShape("message", value, { strict, required: { jsonrpc: "string", id: "uint", error: { ref: "RpcErrorWire" } }, optional: {} });
-    return value;
-  }
-  if (!("result" in value)) throw new ProtocolError("response: needs result or error");
-  checkShape("message", value, { strict, required: { jsonrpc: "string", id: "uint", result: "json" }, optional: {} });
-  return value;
-}
-var MAGIC, FrameError, ProtocolError, FrameDecoder;
-var init_protocol = __esm({
-  "src/protocol.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_protocol_generated();
-    init_protocol_generated();
-    MAGIC = Buffer.from(MAGIC_ASCII, "ascii");
-    FrameError = class extends Error {
-      constructor(message) {
-        super(message);
-        this.name = "FrameError";
-      }
-    };
-    ProtocolError = class extends Error {
-      constructor(message) {
-        super(message);
-        this.name = "ProtocolError";
-      }
-    };
-    FrameDecoder = class {
-      buffer = Buffer.alloc(0);
-      push(chunk) {
-        this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
-        const out = [];
-        while (this.buffer.length >= HEADER_LEN) {
-          if (!this.buffer.subarray(0, 4).equals(MAGIC)) {
-            throw new FrameError("bad frame magic");
-          }
-          const length = this.buffer.readUInt32LE(4);
-          if (length > MAX_FRAME) throw new FrameError(`frame length ${length} exceeds MAX_FRAME`);
-          if (this.buffer.length < HEADER_LEN + length) break;
-          const payload = this.buffer.subarray(HEADER_LEN, HEADER_LEN + length);
-          this.buffer = this.buffer.subarray(HEADER_LEN + length);
-          let value;
-          try {
-            value = JSON.parse(payload.toString("utf8"));
-          } catch (error) {
-            throw new FrameError(`frame payload is not JSON: ${error.message}`);
-          }
-          out.push(value);
-        }
-        return out;
-      }
-    };
-  }
-});
-
-// src/rpc.ts
-function toRpcError(error, signal) {
-  if (error instanceof RpcError) return error;
-  if (signal?.aborted) return new RpcError(ErrorCode.Cancelled, "cancelled");
-  const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-  return new RpcError(ErrorCode.ExecutionFailed, message.slice(0, 4096));
-}
-var RpcError, RpcPeer;
-var init_rpc = __esm({
-  "src/rpc.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_protocol();
-    RpcError = class extends Error {
-      constructor(code, message, data2) {
-        super(message);
-        this.code = code;
-        this.data = data2;
-        this.name = "RpcError";
-      }
-      code;
-      data;
-      toWire() {
-        return this.data === void 0 ? { code: this.code, message: this.message } : { code: this.code, message: this.message, data: this.data };
-      }
-    };
-    RpcPeer = class {
-      constructor(send, tier) {
-        this.send = send;
-        this.tier = tier;
-      }
-      send;
-      tier;
-      nextId = 1;
-      pending = /* @__PURE__ */ new Map();
-      inbound = /* @__PURE__ */ new Map();
-      requestHandlers = /* @__PURE__ */ new Map();
-      notificationHandlers = /* @__PURE__ */ new Map();
-      closed = false;
-      onRequest(method, handler) {
-        this.requestHandlers.set(method, handler);
-      }
-      onNotification(method, handler) {
-        this.notificationHandlers.set(method, handler);
-      }
-      /**
-       * Send a host→core request. Outbound messages are validated strictly first.
-       * When `signal` aborts before the answer, the core is sent `$/cancel` for it
-       * and the promise rejects as cancelled at once; an answer that still arrives
-       * is dropped (the core drops its own after a cancel as well).
-       */
-      request(method, params, signal) {
-        if (this.closed) return Promise.reject(new RpcError(ErrorCode.NotAvailable, "channel closed"));
-        if (signal?.aborted) return Promise.reject(new RpcError(ErrorCode.Cancelled, "cancelled"));
-        if (this.pending.size >= MAX_INFLIGHT) {
-          return Promise.reject(new RpcError(ErrorCode.Internal, `more than ${MAX_INFLIGHT} requests in flight`));
-        }
-        const id = this.nextId++;
-        const message = { jsonrpc: "2.0", id, method, params };
-        validateMessage(message, "host_to_core", this.tier);
-        return new Promise((resolve6, reject) => {
-          const onAbort = () => {
-            if (!this.pending.delete(id)) return;
-            this.notify("$/cancel", { id });
-            reject(new RpcError(ErrorCode.Cancelled, "cancelled"));
-          };
-          this.pending.set(id, {
-            resolve: (value) => {
-              signal?.removeEventListener("abort", onAbort);
-              resolve6(value);
-            },
-            reject: (error) => {
-              signal?.removeEventListener("abort", onAbort);
-              reject(error);
-            }
-          });
-          signal?.addEventListener("abort", onAbort, { once: true });
-          this.send(message);
-        });
-      }
-      notify(method, params) {
-        if (this.closed) return;
-        const message = { jsonrpc: "2.0", method, params };
-        validateMessage(message, "host_to_core", this.tier);
-        this.send(message);
-      }
-      /** Dispatch one decoded core→host message. Throws `ProtocolError` for malformed input. */
-      handle(raw) {
-        const message = validateMessage(raw, "core_to_host", this.tier);
-        if ("method" in message) {
-          if (message.method === "$/cancel") {
-            this.inbound.get(message.params.id)?.abort();
-            return;
-          }
-          if ("id" in message) {
-            void this.dispatchRequest(message.id, message.method, message.params ?? {});
-            return;
-          }
-          this.notificationHandlers.get(message.method)?.(message.params ?? {});
-          return;
-        }
-        const waiter = this.pending.get(message.id);
-        if (!waiter) return;
-        this.pending.delete(message.id);
-        if ("error" in message) {
-          waiter.reject(new RpcError(message.error.code, message.error.message, message.error.data));
-        } else {
-          waiter.resolve(message.result);
-        }
-      }
-      /** Fail every outbound request; used when the channel closes. */
-      close(reason) {
-        this.closed = true;
-        for (const [, waiter] of this.pending) waiter.reject(new RpcError(ErrorCode.NotAvailable, reason));
-        this.pending.clear();
-        for (const [, controller] of this.inbound) controller.abort();
-      }
-      async dispatchRequest(id, method, params) {
-        const handler = this.requestHandlers.get(method);
-        if (!handler) {
-          this.reply(id, void 0, new RpcError(ErrorCode.MethodNotFound, `no handler for \`${method}\``));
-          return;
-        }
-        const controller = new AbortController();
-        this.inbound.set(id, controller);
-        try {
-          const result = await handler(params, { id, signal: controller.signal });
-          this.reply(id, result ?? {});
-        } catch (error) {
-          this.reply(id, void 0, toRpcError(error, controller.signal));
-        } finally {
-          this.inbound.delete(id);
-        }
-      }
-      reply(id, result, error) {
-        if (this.closed) return;
-        this.send(error ? { jsonrpc: "2.0", id, error: error.toWire() } : { jsonrpc: "2.0", id, result });
-      }
-    };
-  }
-});
-
-// src/dsh/session-prompt.ts
-function checkpointCall(host2, ctx, session2) {
-  const invocation = host2.liveInvocation(ctx);
-  const ticket = invocation?.ticket;
-  return invocation !== void 0 && typeof ticket === "string" && ticket.length > 0 && session2 !== void 0 && session2 === invocation.session ? invocation : void 0;
-}
-var CHILD_ONLY, sessionsAdapter, systemPromptAdapter;
-var init_session_prompt = __esm({
-  "src/dsh/session-prompt.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_lib2();
-    init_protocol();
-    init_rpc();
-    CHILD_ONLY = "system prompt sections are only available on a child agent's agent/created context";
-    sessionsAdapter = {
-      service: "sessions",
-      define(host2) {
-        class SessionsService extends Service {
-          constructor(ctx) {
-            super(ctx, "sessions");
-          }
-          async flush(session2) {
-            const ctx = this.ctx;
-            const call = checkpointCall(host2, ctx, session2);
-            if (call === void 0) throw new RpcError(ErrorCode.NotAvailable, "sessions.flush requires this live tool invocation’s session");
-            const owner = call.owner;
-            const live = () => checkpointCall(host2, ctx, session2) === call && !call.signal.aborted;
-            const run = async () => {
-              if (!live()) throw new RpcError(ErrorCode.NotAvailable, "session checkpoint invocation ended");
-              const result2 = await host2.rpc.request("session/checkpoint", { owner: owner.ref, ticket: call.ticket }, call.signal);
-              if (!live()) throw new RpcError(ErrorCode.NotAvailable, "session checkpoint invocation ended");
-              if (typeof result2 !== "boolean") throw new RpcError(ErrorCode.Internal, "invalid session checkpoint receipt");
-              return result2;
-            };
-            const result = call.pending.then(run);
-            call.pending = result.then(() => void 0, () => void 0);
-            return result;
-          }
-        }
-        Object.freeze(SessionsService.prototype);
-        return SessionsService;
-      }
-    };
-    systemPromptAdapter = {
-      service: "systemPrompt",
-      define() {
-        class SystemPromptService extends Service {
-          constructor(ctx) {
-            super(ctx, "systemPrompt");
-          }
-          section() {
-            throw new RpcError(ErrorCode.NotAvailable, CHILD_ONLY);
-          }
-          getSectionOrder() {
-            throw new RpcError(ErrorCode.NotAvailable, CHILD_ONLY);
-          }
-        }
-        Object.freeze(SystemPromptService.prototype);
-        return SystemPromptService;
-      }
-    };
-  }
-});
-
-// src/dsh/agents.ts
-function plain(value, allowed, what) {
-  if (value === null || typeof value !== "object" || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new RpcError(ErrorCode.InvalidParams, `expected a plain ${what} object`);
-  const result = /* @__PURE__ */ Object.create(null);
-  for (const key of Reflect.ownKeys(value)) {
-    const descriptor2 = Object.getOwnPropertyDescriptor(value, key);
-    if (typeof key !== "string" || !allowed.includes(key) || !("value" in descriptor2)) throw new RpcError(ErrorCode.NotAvailable, `unsupported ${what} property ${String(key)}`);
-    if (descriptor2.value !== void 0) result[key] = descriptor2.value;
-  }
-  return result;
-}
-function defineSubagents(host2) {
-  class SubagentsShim extends Service {
-    constructor(ctx) {
-      super(ctx, "subagents");
-    }
-    getProvider(name) {
-      return name === "spawn" ? SPAWN_PROVIDER : void 0;
-    }
-    async startActivation(request) {
-      const owner = host2.ownerOf(this.ctx);
-      const input = plain(request, ["provider", "label", "childId", "request", "signal", "delivery"], "activation");
-      if (input.provider !== "spawn") throw new RpcError(ErrorCode.NotAvailable, "only the spawn provider is available");
-      const spawn = plain(input.request, ["parent", "prompt", "agentOptions"], "spawn request");
-      const options = spawn.agentOptions === void 0 ? {} : plain(spawn.agentOptions, ["model"], "agentOptions");
-      if (options.model !== void 0 && typeof options.model !== "string") throw new RpcError(ErrorCode.InvalidParams, "agentOptions.model must be a string");
-      const delivery = input.delivery === void 0 ? "parent" : input.delivery;
-      if (delivery !== "caller" && delivery !== "parent") throw new RpcError(ErrorCode.InvalidParams, "delivery must be caller or parent");
-      const childId = input.childId;
-      if (typeof childId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(childId)) throw new RpcError(ErrorCode.InvalidParams, "childId must be 1-128 letters, digits, or _.:-");
-      if (!Array.isArray(spawn.prompt) || spawn.prompt.length === 0) throw new RpcError(ErrorCode.InvalidParams, "prompt must be a non-empty content array");
-      const prompt = spawn.prompt.map((block) => {
-        const item = plain(block, ["type", "text"], "prompt block");
-        if (item.type !== "text" || typeof item.text !== "string") throw new RpcError(ErrorCode.NotAvailable, "only text prompt blocks are supported");
-        return item.text;
-      }).join("");
-      if (input.signal !== void 0 && !(input.signal instanceof AbortSignal)) throw new RpcError(ErrorCode.InvalidParams, "signal must be an AbortSignal");
-      const invocation = host2.liveInvocation(this.ctx);
-      if (!invocation || invocation.agent === void 0 || spawn.parent !== invocation.agent) {
-        throw new RpcError(ErrorCode.NotAvailable, "startActivation requires the exact live calling agent as parent");
-      }
-      if (invocation.owner !== owner) throw new RpcError(ErrorCode.NotAvailable, "subagents service owner is no longer current");
-      if (invocation.delegated || invocation.subagentTicket === void 0) throw new RpcError(ErrorCode.NotAvailable, "child agents are only available to a root tool invocation");
-      const signal = input.signal === void 0 ? invocation.signal : AbortSignal.any([invocation.signal, input.signal]);
-      signal.throwIfAborted();
-      let persona;
-      const denied2 = /* @__PURE__ */ new Set();
-      let open2 = true;
-      const sealed = () => {
-        if (!open2) throw new RpcError(ErrorCode.NotAvailable, "the child creation window has closed");
-      };
-      const child = Object.freeze({
-        id: childId,
-        ctx: Object.freeze({
-          systemPrompt: Object.freeze({
-            getSectionOrder(name) {
-              sealed();
-              if (name !== "DEPLOYMENT_PERSONA_PREFIX") throw new RpcError(ErrorCode.NotAvailable, "only the deployment persona slot is available");
-              return PERSONA_ORDER;
-            },
-            section(section) {
-              sealed();
-              const value = plain(section, ["name", "order", "text"], "system prompt section");
-              if (value.name !== PERSONA_PREFIX_SECTION || value.order !== PERSONA_ORDER || typeof value.text !== "string") {
-                throw new RpcError(ErrorCode.NotAvailable, "only the child deployment persona section is supported");
-              }
-              if (persona !== void 0) throw new RpcError(ErrorCode.InvalidParams, "the child persona is already set");
-              if (Buffer.byteLength(value.text) > 32 * 1024) throw new RpcError(ErrorCode.InvalidParams, "child persona exceeds 32768 bytes");
-              persona = value.text;
-              return () => void 0;
-            }
-          }),
-          tools: Object.freeze({
-            restrict(filter) {
-              sealed();
-              const value = plain(filter, ["deny"], "tool filter");
-              if (!Array.isArray(value.deny) || value.deny.some((name) => typeof name !== "string" || name === "")) throw new RpcError(ErrorCode.InvalidParams, "deny must be a list of tool names");
-              for (const name of value.deny) denied2.add(name);
-              return () => void 0;
-            }
-          })
-        })
-      });
-      const listeners = (this.ctx.root?.events?._hooks?.["agent/created"] ?? []).filter((hook) => !hook.global && hook.ctx !== void 0 && host2.ownerOf(hook.ctx) === owner).map((hook) => hook.callback);
-      try {
-        await Promise.all(listeners.map(async (callback) => callback({ agent: child })));
-      } finally {
-        open2 = false;
-      }
-      signal.throwIfAborted();
-      const call = invocation;
-      const rpc2 = (method, params, abort) => host2.rpc.request(method, { owner: call.owner.ref, ticket: call.subagentTicket, child_id: childId, ...params }, abort);
-      const started = await rpc2("subagent/start", {
-        prompt,
-        ...options.model === void 0 ? {} : { model: options.model },
-        ...persona === void 0 ? {} : { persona },
-        denied_tools: [...denied2],
-        delivery
-      }, signal);
-      if (started === null || typeof started !== "object" || started.child_id !== childId || typeof started.message_id !== "string") {
-        throw new RpcError(ErrorCode.Internal, "invalid child activation receipt");
-      }
-      let result;
-      let disposed;
-      return Object.freeze({
-        childId,
-        messageId: started.message_id,
-        get result() {
-          result ??= rpc2("subagent/result", {}, call.signal).then((value) => {
-            if (value === null || typeof value !== "object" || typeof value.stop_reason !== "string" || !Array.isArray(value.output)) {
-              throw new RpcError(ErrorCode.Internal, "invalid child result receipt");
-            }
-            return Object.freeze({
-              stopReason: value.stop_reason,
-              output: Object.freeze(value.output.map((block) => Object.freeze({ type: "text", text: String(block.text) }))),
-              ...value.omitted_blocks > 0 ? { diagnostic: `${value.omitted_blocks} non-text output block(s) are not supported` } : {}
-            });
-          });
-          return result;
-        },
-        dispose() {
-          disposed ??= rpc2("subagent/dispose", {}, call.signal).then(() => void 0);
-          return disposed;
-        }
-      });
-    }
-  }
-  Object.freeze(SubagentsShim.prototype);
-  return SubagentsShim;
-}
-function defineAgents() {
-  class AgentsShim extends Service {
-    constructor(ctx) {
-      super(ctx, "agents");
-    }
-  }
-  Object.freeze(AgentsShim.prototype);
-  return AgentsShim;
-}
-var SPAWN_PROVIDER, PERSONA_ORDER, DSH_AGENT_ADAPTERS;
-var init_agents = __esm({
-  "src/dsh/agents.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_lib2();
-    init_protocol();
-    init_rpc();
-    init_dsh_message_compat();
-    SPAWN_PROVIDER = Object.freeze({
-      name: "spawn",
-      inheritsParentContext: false,
-      capabilities: Object.freeze({ persona: true, toolFilter: true, agentOptions: true })
-    });
-    PERSONA_ORDER = 0;
-    DSH_AGENT_ADAPTERS = Object.freeze([
-      { service: "subagents", define: defineSubagents },
-      { service: "agents", define: defineAgents }
-    ]);
-  }
-});
-
-// src/dsh/remote.ts
-function label(value) {
-  if (value === void 0) return void 0;
-  if (typeof value !== "string") throw new RpcError(ErrorCode.InvalidParams, "remote.pair label must be a string");
-  return value;
-}
-function grant(value) {
-  if (typeof value !== "string" || value.length === 0 || value.length > 128) throw new RpcError(ErrorCode.InvalidParams, "remote.revoke needs the grant id remote.pair returned");
-  return value;
-}
-var remoteAdapter;
-var init_remote = __esm({
-  "src/dsh/remote.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_lib2();
-    init_protocol();
-    init_rpc();
-    remoteAdapter = {
-      service: "remote",
-      define(host2) {
-        class RemoteService extends Service {
-          constructor(ctx) {
-            super(ctx, "remote");
-          }
-          status() {
-            return host2.broker(this.ctx, "remote", "status", {});
-          }
-          pair(options) {
-            const value = label(options?.label);
-            return host2.broker(this.ctx, "remote", "pair", value === void 0 ? {} : { label: value });
-          }
-          clients() {
-            return host2.broker(this.ctx, "remote", "clients", {});
-          }
-          revoke(id) {
-            return host2.broker(this.ctx, "remote", "revoke", { grant: grant(id) });
-          }
-        }
-        Object.freeze(RemoteService.prototype);
-        return RemoteService;
-      }
-    };
-  }
-});
-
-// src/dsh/workspace.ts
-function invalid(message) {
-  throw new RpcError(ErrorCode.InvalidParams, message);
-}
-function path(value) {
-  if (typeof value !== "string" || value.length === 0 || value.length > MAX_PATH || value.trim() !== value || /[\x00-\x1f\x7f]/.test(value)) {
-    invalid(`a path is 1 to ${MAX_PATH} characters on one line with no surrounding spaces`);
-  }
-  return value;
-}
-function bounded(value, what, min, max) {
-  if (value === void 0) return void 0;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) invalid(`${what} is an integer between ${min} and ${max}`);
-  return value;
-}
-function argv(value) {
-  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ARGV || value.some((arg) => typeof arg !== "string" || arg.length > MAX_ARG || /[\x00-\x1f\x7f]/.test(arg))) {
-    invalid(`argv is 1 to ${MAX_ARGV} strings of at most ${MAX_ARG} characters`);
-  }
-  return [...value];
-}
-function compact(input) {
-  return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== void 0));
-}
-var MAX_PATH, MAX_WRITE, MAX_ARGV, MAX_ARG, workspaceAdapter;
-var init_workspace = __esm({
-  "src/dsh/workspace.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_lib2();
-    init_protocol();
-    init_rpc();
-    MAX_PATH = 512;
-    MAX_WRITE = 1024 * 1024;
-    MAX_ARGV = 9;
-    MAX_ARG = 1024;
-    workspaceAdapter = {
-      service: "workspace",
-      define(host2) {
-        class WorkspaceService extends Service {
-          constructor(ctx) {
-            super(ctx, "workspace");
-          }
-          read(file, options) {
-            return host2.broker(this.ctx, "workspace", "read", compact({
-              path: path(file),
-              start_line: bounded(options?.startLine, "startLine", 1, Number.MAX_SAFE_INTEGER),
-              max_lines: bounded(options?.maxLines, "maxLines", 1, 1e4)
-            }));
-          }
-          list(dir) {
-            return host2.broker(this.ctx, "workspace", "list", compact({ path: dir === void 0 ? void 0 : path(dir) }));
-          }
-          write(file, content, options) {
-            if (typeof content !== "string" || Buffer.byteLength(content) > MAX_WRITE) invalid(`content is a string of at most ${MAX_WRITE} bytes`);
-            const hash = options?.expectedHash;
-            if (hash !== void 0 && (typeof hash !== "string" || hash.length === 0 || hash.length > 128)) invalid("expectedHash is 1 to 128 characters");
-            return host2.broker(this.ctx, "workspace", "write", compact({ path: path(file), content, expected_hash: hash }));
-          }
-          exec(command, options) {
-            return host2.broker(this.ctx, "workspace", "exec", compact({
-              argv: argv(command),
-              cwd: options?.cwd === void 0 ? void 0 : path(options.cwd)
-            }));
-          }
-        }
-        Object.freeze(WorkspaceService.prototype);
-        return WorkspaceService;
-      }
-    };
-  }
-});
-
-// src/dsh/llm.ts
-function catalogOf(value) {
-  const catalog = value;
-  if (catalog === null || typeof catalog !== "object" || !Array.isArray(catalog.providers) || !Array.isArray(catalog.models) || catalog.models.some((model) => model === null || typeof model !== "object" || typeof model.id !== "string" || typeof model.provider !== "string")) {
-    throw new RpcError(ErrorCode.Internal, "invalid llm broker catalog");
-  }
-  return catalog;
-}
-function completionOf(value) {
-  const completion = value;
-  if (completion === null || typeof completion !== "object" || typeof completion.text !== "string" || typeof completion.finish !== "string" || completion.finish.length === 0 || completion.usage === null || typeof completion.usage !== "object" || typeof completion.usage.coverage !== "string") {
-    throw new RpcError(ErrorCode.Internal, "invalid llm broker completion");
-  }
-  return completion;
-}
-function textOf(content) {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) throw invalid2("the llm broker takes text message content");
-  return content.map((block) => {
-    if (block === null || typeof block !== "object" || block.type !== "text" || typeof block.text !== "string") {
-      throw invalid2("the llm broker takes text blocks only; images, files and tool calls are not brokered");
-    }
-    return block.text;
-  }).join("");
-}
-function promptOf(messages) {
-  if (!Array.isArray(messages) || messages.length === 0) throw invalid2("the llm broker needs at least one message");
-  const turns = messages.map((message) => {
-    if (message === null || typeof message !== "object" || typeof message.role !== "string") throw invalid2("each message has a role and content");
-    if (message.role === "tool") throw invalid2("tool results are not brokered");
-    return { role: message.role, text: textOf(message.content) };
-  });
-  const only = turns.length === 1 ? turns[0] : void 0;
-  if (only !== void 0 && only.role === "user") return only.text;
-  return turns.map((turn) => `${turn.role}: ${turn.text}`).join("\n\n");
-}
-function modelInfo(model) {
-  return {
-    provider: model.provider,
-    id: model.id,
-    name: model.name,
-    inputModalities: ["text"],
-    ...typeof model.context_window === "number" ? { context: { contextWindow: model.context_window } } : {},
-    defaultMaxTokens: model.default_max_output_tokens
-  };
-}
-function usageChunk(usage) {
-  if (usage.coverage !== "reported" || typeof usage.input_tokens !== "number" || typeof usage.output_tokens !== "number") return void 0;
-  return {
-    type: "usage",
-    usage: {
-      inputTokens: usage.input_tokens,
-      outputTokens: usage.output_tokens,
-      totalTokens: usage.input_tokens + usage.output_tokens,
-      ...typeof usage.cache_read_tokens === "number" ? { cacheReadTokens: usage.cache_read_tokens } : {},
-      ...typeof usage.cache_write_tokens === "number" ? { cacheWriteTokens: usage.cache_write_tokens } : {},
-      ...typeof usage.reasoning_tokens === "number" ? { reasoningTokens: usage.reasoning_tokens } : {}
-    }
-  };
-}
-var invalid2, notBrokered, llmAdapter;
-var init_llm = __esm({
-  "src/dsh/llm.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_lib2();
-    init_protocol();
-    init_rpc();
-    invalid2 = (message) => new RpcError(ErrorCode.InvalidParams, message);
-    notBrokered = (method) => {
-      throw new RpcError(ErrorCode.NotAvailable, `llm.${method} is not available: Codewhale brokers model calls on the session's approved route and registers no plugin adapters, providers or keys`);
-    };
-    llmAdapter = {
-      service: "llm",
-      define(host2) {
-        class LlmService extends Service {
-          constructor(ctx) {
-            super(ctx, "llm");
-          }
-          async catalog() {
-            return catalogOf(await host2.broker(this.ctx, "llm", "catalog", {}));
-          }
-          async complete(input) {
-            if (input === null || typeof input !== "object" || typeof input.prompt !== "string") throw invalid2("llm.complete takes { prompt }");
-            if (input.system !== void 0 && typeof input.system !== "string") throw invalid2("system must be a string");
-            if (input.provider !== void 0 && typeof input.provider !== "string") throw invalid2("provider must be a string");
-            if (input.model !== void 0 && typeof input.model !== "string") throw invalid2("model must be a string");
-            if (input.maxTokens !== void 0 && (typeof input.maxTokens !== "number" || !Number.isInteger(input.maxTokens) || input.maxTokens <= 0 || input.maxTokens > 4294967295)) {
-              throw invalid2("maxTokens must be a positive integer");
-            }
-            if (input.timeoutMs !== void 0 && (typeof input.timeoutMs !== "number" || !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs <= 0)) {
-              throw invalid2("timeoutMs must be a positive integer");
-            }
-            return completionOf(await host2.broker(this.ctx, "llm", "complete", {
-              prompt: input.prompt,
-              ...input.system !== void 0 ? { system: input.system } : {},
-              ...input.provider !== void 0 ? { provider: input.provider } : {},
-              ...input.model !== void 0 ? { model: input.model } : {},
-              ...input.maxTokens !== void 0 ? { max_output_tokens: input.maxTokens } : {},
-              ...input.timeoutMs !== void 0 ? { timeout_ms: input.timeoutMs } : {}
-            }));
-          }
-          async listModels(provider) {
-            const catalog = await this.catalog();
-            return catalog.models.filter((model) => model.provider === provider).map(modelInfo);
-          }
-          async resolveModelInfo(provider, model) {
-            const found = (await this.catalog()).models.find((candidate) => candidate.provider === provider && candidate.id === model);
-            if (found === void 0) throw new RpcError(ErrorCode.NotAvailable, "the llm broker serves only the models in its catalog");
-            return modelInfo(found);
-          }
-          async *stream(options) {
-            if (options === null || typeof options !== "object") throw invalid2("llm.stream takes generate options");
-            if (options.tools !== void 0 && (!Array.isArray(options.tools) || options.tools.length > 0) || options.toolHistory !== void 0) throw invalid2("the llm broker runs text completions without tools");
-            const prompt = promptOf(options.messages);
-            if (options.system !== void 0 && typeof options.system !== "string") throw invalid2("system must be a string");
-            if (options.provider !== void 0 && typeof options.provider !== "string") throw invalid2("provider must be a string");
-            if (options.model !== void 0 && typeof options.model !== "string") throw invalid2("model must be a string");
-            if (options.maxTokens !== void 0 && (typeof options.maxTokens !== "number" || !Number.isInteger(options.maxTokens) || options.maxTokens <= 0 || options.maxTokens > 4294967295)) {
-              throw invalid2("maxTokens must be a positive integer");
-            }
-            const isAborted = () => options.signal?.aborted === true;
-            const aborted = () => ({ type: "finish", reason: { kind: "aborted", failure: { message: "the model call was aborted", code: "ABORTED" } } });
-            if (isAborted()) {
-              yield aborted();
-              return;
-            }
-            let completion;
-            try {
-              completion = await this.complete({
-                prompt,
-                ...options.system !== void 0 ? { system: options.system } : {},
-                ...options.provider !== void 0 ? { provider: options.provider } : {},
-                ...options.model !== void 0 ? { model: options.model } : {},
-                ...options.maxTokens !== void 0 ? { maxTokens: options.maxTokens } : {}
-              });
-            } catch (error) {
-              if (isAborted()) {
-                yield aborted();
-                return;
-              }
-              const message = error instanceof Error ? error.message : "the model call did not complete";
-              yield { type: "finish", reason: { kind: "error", failure: { message, code: "BROKER_REFUSED" } } };
-              return;
-            }
-            if (isAborted()) {
-              yield aborted();
-              return;
-            }
-            yield { type: "block-start", index: 0, blockType: "text" };
-            yield { type: "text-delta", index: 0, text: completion.text };
-            yield { type: "block-end", index: 0, block: { type: "text", text: completion.text } };
-            const usage = usageChunk(completion.usage);
-            if (usage !== void 0) yield usage;
-            yield { type: "finish", reason: { kind: "stop" } };
-          }
-          listProviders() {
-            return notBrokered("listProviders");
-          }
-          registerAdapter() {
-            return notBrokered("registerAdapter");
-          }
-          registerConfigurableProviders() {
-            return notBrokered("registerConfigurableProviders");
-          }
-          listConfigurableProviders() {
-            return notBrokered("listConfigurableProviders");
-          }
-          registerModelDiscovery() {
-            return notBrokered("registerModelDiscovery");
-          }
-          discoverModels() {
-            return notBrokered("discoverModels");
-          }
-          prepareCall() {
-            return notBrokered("prepareCall");
-          }
-          resolveCallConfig() {
-            return notBrokered("resolveCallConfig");
-          }
-        }
-        Object.freeze(LlmService.prototype);
-        return LlmService;
-      }
-    };
-  }
-});
-
-// src/dsh/network.ts
-function credentialRef(ref2) {
-  if (typeof ref2 !== "string" || ref2.length === 0) throw new RpcError(ErrorCode.InvalidParams, "a credential ref is a non-empty string");
-  return ref2;
-}
-function credentialSite(site) {
-  let url;
-  try {
-    url = new URL(String(site));
-  } catch {
-    throw new RpcError(ErrorCode.InvalidParams, "a credential is stored for one https site, such as https://api.example.com");
-  }
-  if (typeof site !== "string" || url.protocol !== "https:" || url.username !== "" || url.password !== "" || url.pathname !== "/" || url.search !== "" || url.hash !== "") {
-    throw new RpcError(ErrorCode.InvalidParams, "a credential is stored for one https site, such as https://api.example.com");
-  }
-  return url.origin;
-}
-function brokered(value) {
-  const response = value;
-  if (response === null || typeof response !== "object" || typeof response.status !== "number" || typeof response.url !== "string" || typeof response.body_base64 !== "string" || !Array.isArray(response.headers)) {
-    throw new RpcError(ErrorCode.Internal, "invalid network broker response");
-  }
-  return response;
-}
-async function requestBody(body) {
-  if (body === void 0 || body === null) return void 0;
-  if (typeof body === "string") return Buffer.from(body, "utf8").toString("base64");
-  if (body instanceof ArrayBuffer) return Buffer.from(body).toString("base64");
-  if (ArrayBuffer.isView(body)) return Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString("base64");
-  if (body instanceof URLSearchParams) return Buffer.from(body.toString(), "utf8").toString("base64");
-  if (body instanceof Blob) return Buffer.from(await body.arrayBuffer()).toString("base64");
-  throw new RpcError(ErrorCode.InvalidParams, "the network broker sends string, binary, URLSearchParams or Blob bodies");
-}
-async function brokeredFetch(host2, ctx, input, init = {}) {
-  const request = input instanceof Request ? input : void 0;
-  const url = request?.url ?? String(input);
-  const headers = new Headers(request?.headers);
-  new Headers(init.headers).forEach((value, name) => headers.set(name, value));
-  const body = init.body !== void 0 ? init.body : request !== void 0 && request.body !== null ? await request.arrayBuffer() : void 0;
-  const result = brokered(await host2.broker(ctx, "network", "fetch", {
-    url,
-    method: init.method ?? request?.method ?? "GET",
-    headers: [...headers.entries()],
-    body_base64: await requestBody(body)
-  }));
-  const bytes = Buffer.from(result.body_base64, "base64");
-  const nullBody = [101, 204, 205, 304].includes(result.status);
-  const response = new Response(nullBody ? null : bytes, { status: result.status, headers: result.headers });
-  Object.defineProperty(response, "url", { value: result.url });
-  Object.defineProperty(response, "redirected", { value: result.redirected === true });
-  return response;
-}
-var CREDENTIAL_HANDLE_PREFIX, credentialsAdapter;
-var init_network = __esm({
-  "src/dsh/network.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_lib2();
-    init_protocol();
-    init_rpc();
-    CREDENTIAL_HANDLE_PREFIX = "codewhale-credential:";
-    credentialsAdapter = {
-      service: "credentials",
-      define(host2) {
-        class CredentialsService extends Service {
-          constructor(ctx) {
-            super(ctx, "credentials");
-          }
-          async resolve(ref2) {
-            const result = await host2.broker(this.ctx, "network", "credentials.resolve", { ref: credentialRef(ref2) });
-            const value = result?.value;
-            if (value === null || value === void 0) return void 0;
-            if (typeof value !== "string" || !value.startsWith(CREDENTIAL_HANDLE_PREFIX)) throw new RpcError(ErrorCode.Internal, "invalid credential handle");
-            return { value };
-          }
-          async describe(ref2) {
-            const result = await host2.broker(this.ctx, "network", "credentials.describe", { ref: credentialRef(ref2) });
-            if (result === null || typeof result !== "object" || typeof result.set !== "boolean") throw new RpcError(ErrorCode.Internal, "invalid credential description");
-            return typeof result.site === "string" ? { ref: credentialRef(ref2), set: result.set, site: result.site } : { ref: credentialRef(ref2), set: result.set };
-          }
-          async set(ref2, value, site) {
-            if (typeof value !== "string" || value.length === 0) throw new RpcError(ErrorCode.InvalidParams, "a credential value is a non-empty string");
-            await host2.broker(this.ctx, "network", "credentials.set", { ref: credentialRef(ref2), value, site: credentialSite(site) });
-          }
-          fetch(input, init) {
-            return brokeredFetch(host2, this.ctx, input, init);
-          }
-        }
-        Object.freeze(CredentialsService.prototype);
-        return CredentialsService;
-      }
-    };
-  }
-});
-
-// src/dsh/settings.ts
-function plain2(value, what) {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new RpcError(ErrorCode.InvalidParams, `${what} is a plain object`);
-  return value;
-}
-function revision(value) {
-  if (value === void 0) return void 0;
-  if (typeof value !== "string" || value.length === 0) throw new RpcError(ErrorCode.InvalidParams, "an expected revision is the revision string describe returned");
-  return value;
-}
-function descriptor(value) {
-  const row = value;
-  if (row === null || typeof row !== "object" || typeof row.ns !== "string" || typeof row.revision !== "string" || typeof row.writable !== "boolean" || !Array.isArray(row.roots) || typeof row.value !== "object" || row.value === null || row.applies !== "reload") {
-    throw new RpcError(ErrorCode.Internal, "invalid settings broker response");
-  }
-  return { ns: row.ns, writable: row.writable, roots: row.roots.map(String), value: row.value, revision: row.revision, applied: typeof row.applied === "boolean" ? row.applied : null, applies: "reload" };
-}
-var SettingsConflictError, settingsAdapter;
-var init_settings = __esm({
-  "src/dsh/settings.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_lib2();
-    init_protocol();
-    init_rpc();
-    SettingsConflictError = class extends Error {
-      constructor(ns, expected, actual) {
-        super(`settings namespace "${ns}" changed since it was read`);
-        this.ns = ns;
-        this.expected = expected;
-        this.actual = actual;
-        this.name = "SettingsConflictError";
-      }
-      ns;
-      expected;
-      actual;
-      code = "SETTINGS_CONFLICT";
-    };
-    settingsAdapter = {
-      service: "settings",
-      define(host2) {
-        class SettingsService extends Service {
-          constructor(ctx) {
-            super(ctx, "settings");
-          }
-          describe() {
-            host2.brokerTicket(this.ctx, "settings");
-            return host2.broker(this.ctx, "settings", "describe", {}).then((row) => [descriptor(row)]);
-          }
-          async update(ns, patch, expectedRevision) {
-            return this.write(ns, "update", { patch: plain2(patch, "a settings patch") }, expectedRevision);
-          }
-          async replace(ns, section, expectedRevision) {
-            return this.write(ns, "replace", { value: plain2(section, "a settings section") }, expectedRevision);
-          }
-          async mutate(ns, ops, expectedRevision) {
-            if (!Array.isArray(ops)) throw new RpcError(ErrorCode.InvalidParams, "settings edits are an array of path operations");
-            return this.write(ns, "mutate", { ops }, expectedRevision);
-          }
-          async write(ns, method, input, expectedRevision) {
-            if (typeof ns !== "string" || ns.length === 0) throw new RpcError(ErrorCode.InvalidParams, "a settings namespace is a non-empty string");
-            const owner = host2.ownerOf(this.ctx);
-            if (owner === void 0 || ns !== owner.pluginName) throw new RpcError(ErrorCode.Refused, "a plugin may edit only its own settings namespace");
-            const expected = revision(expectedRevision);
-            const result = await host2.broker(this.ctx, "settings", method, expected === void 0 ? input : { ...input, expected_revision: expected });
-            if (result === null || typeof result !== "object" || typeof result.written !== "boolean" || typeof result.revision !== "string") throw new RpcError(ErrorCode.Internal, "invalid settings broker response");
-            if (result.conflict === true) throw new SettingsConflictError(ns, expected, result.revision);
-            return { written: result.written, revision: result.revision, applies: "reload" };
-          }
-        }
-        Object.freeze(SettingsService.prototype);
-        return SettingsService;
-      }
-    };
-  }
-});
-
-// src/dsh/catalog.ts
-function invalid3(what) {
-  return new RpcError(ErrorCode.Internal, `invalid catalog broker ${what}`);
-}
-function record2(value, what) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) throw invalid3(what);
-  return value;
-}
-function text(value, what) {
-  if (typeof value !== "string" || value.length === 0) throw invalid3(what);
-  return value;
-}
-function named(value, what) {
-  if (typeof value !== "string" || value.length === 0) throw new RpcError(ErrorCode.InvalidParams, `${what} is a non-empty string`);
-  return value;
-}
-async function accountBalance(host2, ctx) {
-  const answer = record2(await host2.broker(ctx, "catalog", "balance", {}), "balance");
-  const status = answer.status;
-  if (status === "unknown" || status === "absent") return { status };
-  const toppedUp = answer.topped_up;
-  const granted = answer.granted;
-  if (status !== "known" || typeof toppedUp !== "string" || typeof granted !== "string") throw invalid3("balance");
-  return { status, currency: text(answer.currency, "balance"), total: text(answer.total, "balance"), topped_up: toppedUp, granted };
-}
-async function planInstall(host2, ctx, spec, registry) {
-  const exact = typeof spec === "string" ? spec.lastIndexOf("@") : -1;
-  if (typeof spec !== "string" || exact <= 0 || exact === spec.length - 1) throw new RpcError(ErrorCode.InvalidParams, EXACT_VERSION_ONLY);
-  const request = { package: spec.slice(0, exact), version: spec.slice(exact + 1) };
-  const input = registry === void 0 || registry === null ? request : { ...request, registry: named(registry, "a registry URL") };
-  const plan = record2(await host2.broker(ctx, "catalog", "install.plan", input), "install plan");
-  const status = plan.status;
-  const planned = plan.spec;
-  if (status !== "review_required" && status !== "already_present" || planned !== void 0 && typeof planned !== "string") throw invalid3("install plan");
-  return {
-    status,
-    package: text(plan.package, "install plan"),
-    version: text(plan.version, "install plan"),
-    plugin: text(plan.plugin, "install plan"),
-    ...planned === void 0 ? {} : { spec: planned },
-    command: text(plan.command, "install plan"),
-    message: text(plan.message, "install plan")
-  };
-}
-function notChanged(stage, target, code, diagnostic) {
-  return { changed: false, application: "failed", stage, target: typeof target === "string" ? target : "", error: { code, diagnostic, message: diagnostic } };
-}
-function declined(error) {
-  if (!(error instanceof Error)) return void 0;
-  if (error instanceof RpcError && error.code === ErrorCode.InvalidParams && error.data === void 0) return error.message;
-  const refusal = error.data?.dsh_refusal;
-  return refusal === "refused" || refusal === "invalid_input" ? error.message : void 0;
-}
-var EXACT_VERSION_ONLY, REMOVE_IN_CODEWHALE, WITHHELD_ACCOUNT_METHODS, pluginManagerAdapter, deepseekAccountAdapter;
-var init_catalog = __esm({
-  "src/dsh/catalog.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_lib2();
-    init_protocol();
-    init_rpc();
-    EXACT_VERSION_ONLY = "Codewhale plans a plugin install only for one exact npm version, written name@1.2.3";
-    REMOVE_IN_CODEWHALE = "Codewhale removes a plugin only from its own plugin manager, after you disable it: /plugin uninstall";
-    WITHHELD_ACCOUNT_METHODS = [
-      "getState",
-      "getProfile",
-      "getUnnotifiedBonuses",
-      "ackBonusNotified",
-      "startSignIn",
-      "cancelSignIn",
-      "signOut",
-      "watch",
-      "resolveToken",
-      "rejectToken",
-      "getPlatformSession",
-      "getDeviceIdentity"
-    ];
-    pluginManagerAdapter = {
-      service: "pluginManager",
-      define(host2) {
-        class PluginManagerService extends Service {
-          constructor(ctx) {
-            super(ctx, "pluginManager");
-          }
-          async installBundle(spec, options) {
-            try {
-              const plan = await planInstall(host2, this.ctx, spec, options?.registry);
-              return notChanged("install", spec, plan.status === "already_present" ? "already-installed" : "management-required", plan.message);
-            } catch (error) {
-              const diagnostic = declined(error);
-              if (diagnostic === void 0) throw error;
-              return notChanged("install", spec, "invalid-spec", diagnostic);
-            }
-          }
-          async removeBundle(target) {
-            return notChanged("remove", target, "management-required", REMOVE_IN_CODEWHALE);
-          }
-          async cancelInstall() {
-            return { status: "not-running" };
-          }
-        }
-        Object.freeze(PluginManagerService.prototype);
-        return PluginManagerService;
-      }
-    };
-    deepseekAccountAdapter = {
-      service: "deepseekAccount",
-      define(host2) {
-        class DeepSeekAccountService extends Service {
-          constructor(ctx) {
-            super(ctx, "deepseekAccount");
-          }
-          async getBalance() {
-            const answer = await accountBalance(host2, this.ctx);
-            if (answer.status === "absent") return null;
-            if (answer.status === "unknown") return { status: "failed" };
-            const { currency, total, topped_up: toppedUp, granted } = answer;
-            const wallet = (balance) => balance.length > 0 ? [{ currency, balance }] : [];
-            return { status: "ready", value: wallet(toppedUp.length > 0 ? toppedUp : total), bonusWallets: wallet(granted) };
-          }
-        }
-        for (const method of WITHHELD_ACCOUNT_METHODS) {
-          Object.defineProperty(DeepSeekAccountService.prototype, method, {
-            value() {
-              throw new RpcError(ErrorCode.NotAvailable, `deepseekAccount.${method} is not provided: Codewhale answers a read-only balance and never gives a plugin an account credential or a sign-in`);
-            }
-          });
-        }
-        Object.freeze(DeepSeekAccountService.prototype);
-        return DeepSeekAccountService;
-      }
-    };
-  }
-});
-
-// src/dsh/terminal.ts
-function invalid4(message) {
-  throw new RpcError(ErrorCode.InvalidParams, message);
-}
-function session(value) {
-  if (typeof value !== "string" || !SESSION.test(value)) invalid4("a terminal name is 1 to 64 letters, digits, `_`, `-` or `.`");
-  return value;
-}
-function text2(value, what) {
-  if (typeof value !== "string" || value.length === 0) invalid4(`${what} is a non-empty string`);
-  return value;
-}
-function bounded2(value, what, min, max) {
-  if (value === void 0) return void 0;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) invalid4(`${what} is an integer between ${min} and ${max}`);
-  return value;
-}
-function compact2(input) {
-  return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== void 0));
-}
-var SESSION, terminalAdapter;
-var init_terminal = __esm({
-  "src/dsh/terminal.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_lib2();
-    init_protocol();
-    init_rpc();
-    SESSION = /^[A-Za-z0-9._-]{1,64}$/;
-    terminalAdapter = {
-      service: "terminal",
-      define(host2) {
-        class TerminalService extends Service {
-          constructor(ctx) {
-            super(ctx, "terminal");
-          }
-          list() {
-            return host2.broker(this.ctx, "terminal", "list", {});
-          }
-          run(command, options) {
-            return host2.broker(this.ctx, "terminal", "run", compact2({
-              command: text2(command, "a command"),
-              session: options?.session === void 0 ? void 0 : session(options.session),
-              timeout_secs: bounded2(options?.timeoutSecs, "timeoutSecs", 1, 600)
-            }));
-          }
-          send(name, input, options) {
-            return host2.broker(this.ctx, "terminal", "send", compact2({
-              session: session(name),
-              text: text2(input, "terminal input"),
-              wait_ms: bounded2(options?.waitMs, "waitMs", 0, 6e4)
-            }));
-          }
-          wait(name, options) {
-            return host2.broker(this.ctx, "terminal", "wait", compact2({
-              session: session(name),
-              timeout_secs: bounded2(options?.timeoutSecs, "timeoutSecs", 1, 600)
-            }));
-          }
-          cancel(name) {
-            return host2.broker(this.ctx, "terminal", "cancel", { session: session(name) });
-          }
-          reset(name) {
-            return host2.broker(this.ctx, "terminal", "reset", { session: session(name) });
-          }
-        }
-        Object.freeze(TerminalService.prototype);
-        return TerminalService;
-      }
-    };
-  }
-});
-
-// src/dsh/plugin-manager.ts
-function invalid5(what) {
-  return new RpcError(ErrorCode.Internal, `invalid plugins broker ${what}`);
-}
-function record3(value, what) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) throw invalid5(what);
-  return value;
-}
-function named2(value, what) {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new RpcError(ErrorCode.InvalidParams, `${what} must be a non-empty string`);
-  }
-  return value;
-}
-function booleanFlag(value, what) {
-  if (typeof value !== "boolean") {
-    throw new RpcError(ErrorCode.InvalidParams, `${what} must be a boolean`);
-  }
-  return value;
-}
-function changeResult(value, what) {
-  const row = record3(value, what);
-  if (typeof row.changed !== "boolean" || typeof row.application !== "string" || !APPLICATIONS.has(row.application)) {
-    throw invalid5(what);
-  }
-  return row;
-}
-function requireCreator(host2, ctx, service) {
-  if (host2.tier !== "builtin" || host2.ownerOf(ctx)?.ref.plugin_id !== "host:creator") {
-    throw new RpcError(ErrorCode.Refused, `${service} is only available to the built-in creator module`);
-  }
-  if (host2.liveInvocation(ctx) === void 0) {
-    throw new RpcError(ErrorCode.Refused, `${service} requires a live tool invocation`);
-  }
-}
-var EXEMPTIONS_DISABLED, APPLICATIONS, builtinPluginManagerAdapter, builtinSandboxPolicyAdapter, builtinApprovalAdapter, BUILTIN_DSH_ADAPTERS;
-var init_plugin_manager = __esm({
-  "src/dsh/plugin-manager.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_lib2();
-    init_protocol();
-    init_rpc();
-    EXEMPTIONS_DISABLED = "Codewhale does not exempt plugins from the host compatibility contract.";
-    APPLICATIONS = /* @__PURE__ */ new Set(["applied", "cancelled", "overridden", "restart-required", "failed"]);
-    builtinPluginManagerAdapter = {
-      service: "pluginManager",
-      define(host2) {
-        class BuiltinPluginManagerService extends Service {
-          constructor(ctx) {
-            super(ctx, "pluginManager");
-          }
-          async listBundles() {
-            requireCreator(host2, this.ctx, "pluginManager");
-            const answer = record3(await host2.broker(this.ctx, "plugins", "list", {}), "list");
-            if (!Array.isArray(answer.entries)) throw invalid5("list");
-            return answer.entries;
-          }
-          async listPlugins(signal) {
-            requireCreator(host2, this.ctx, "pluginManager");
-            const answer = record3(await host2.broker(this.ctx, "plugins", "status", {}, signal), "status");
-            if (!Array.isArray(answer.entries)) throw invalid5("status");
-            return answer.entries;
-          }
-          async listTools(signal) {
-            requireCreator(host2, this.ctx, "pluginManager");
-            const answer = record3(await host2.broker(this.ctx, "plugins", "tools", {}, signal), "tools");
-            const list2 = answer.names ?? answer.tools;
-            if (!Array.isArray(list2)) throw invalid5("tools");
-            return list2.map((item) => String(item));
-          }
-          async setPluginEnabled(target, enabled) {
-            requireCreator(host2, this.ctx, "pluginManager");
-            const entry = named2(target, "target");
-            const method = booleanFlag(enabled, "enabled") ? "enable" : "disable";
-            return changeResult(await host2.broker(this.ctx, "plugins", method, { target: entry, row: entry }), method);
-          }
-          async setBundleEnabled(target, enabled) {
-            requireCreator(host2, this.ctx, "pluginManager");
-            const bundle = named2(target, "target");
-            const method = booleanFlag(enabled, "enabled") ? "enable" : "disable";
-            return changeResult(await host2.broker(this.ctx, "plugins", method, { target: bundle }), method);
-          }
-          async installBundle(target, options) {
-            requireCreator(host2, this.ctx, "pluginManager");
-            const spec = named2(target, "target");
-            if (options !== void 0 && options !== null && (typeof options !== "object" || Array.isArray(options))) {
-              throw new RpcError(ErrorCode.InvalidParams, "options must be an object");
-            }
-            const payload = { target: spec };
-            if (options?.enabled !== void 0) payload.enabled = booleanFlag(options.enabled, "enabled");
-            if (options?.approvedBuilds !== void 0) {
-              if (!Array.isArray(options.approvedBuilds) || options.approvedBuilds.some((name) => typeof name !== "string" || name.length === 0)) {
-                throw new RpcError(ErrorCode.InvalidParams, "approvedBuilds must be an array of non-empty strings");
-              }
-              payload.approved_builds = [...options.approvedBuilds];
-            }
-            if (options?.registry !== void 0 && options.registry !== null) {
-              payload.registry = named2(options.registry, "registry");
-            }
-            return changeResult(await host2.broker(this.ctx, "plugins", "install", payload), "install");
-          }
-          async removeBundle(target) {
-            requireCreator(host2, this.ctx, "pluginManager");
-            const bundle = named2(target, "target");
-            return changeResult(await host2.broker(this.ctx, "plugins", "remove", { target: bundle }), "remove");
-          }
-          listVersionExemptions() {
-            requireCreator(host2, this.ctx, "pluginManager");
-            return { exemptions: [], warnings: [EXEMPTIONS_DISABLED] };
-          }
-          async setVersionExemption(target, runtimeVersion, enabled, _acceptRisk) {
-            requireCreator(host2, this.ctx, "pluginManager");
-            named2(target, "target");
-            named2(runtimeVersion, "runtimeVersion");
-            booleanFlag(enabled, "enabled");
-            return {
-              changed: false,
-              application: "failed",
-              stage: "install",
-              target: String(target),
-              error: {
-                code: "incompatible-version",
-                diagnostic: EXEMPTIONS_DISABLED,
-                message: EXEMPTIONS_DISABLED
-              }
-            };
-          }
-          async cancelInstall() {
-            requireCreator(host2, this.ctx, "pluginManager");
-            return { status: "not-running" };
-          }
-        }
-        Object.freeze(BuiltinPluginManagerService.prototype);
-        return BuiltinPluginManagerService;
-      }
-    };
-    builtinSandboxPolicyAdapter = {
-      service: "sandboxPolicy",
-      define(host2) {
-        class BuiltinSandboxPolicyService extends Service {
-          constructor(ctx) {
-            super(ctx, "sandboxPolicy");
-          }
-          resolve(_query) {
-            requireCreator(host2, this.ctx, "sandboxPolicy");
-            return { mode: "read-only" };
-          }
-        }
-        Object.freeze(BuiltinSandboxPolicyService.prototype);
-        return BuiltinSandboxPolicyService;
-      }
-    };
-    builtinApprovalAdapter = {
-      service: "approval",
-      define(host2) {
-        class BuiltinApprovalService extends Service {
-          constructor(ctx) {
-            super(ctx, "approval");
-          }
-          async request(req) {
-            if (host2.tier !== "builtin") return "unavailable";
-            if (host2.ownerOf(this.ctx)?.ref.plugin_id !== "host:creator") return "unavailable";
-            const invocation = host2.liveInvocation(this.ctx);
-            if (invocation === void 0) return "unavailable";
-            if (req === null || typeof req !== "object" || Array.isArray(req)) return "unavailable";
-            const candidate = req;
-            const signal = candidate.signal;
-            if (signal !== void 0 && !(signal instanceof AbortSignal)) return "unavailable";
-            if (signal?.aborted || invocation.signal.aborted) return "cancelled";
-            if (invocation.agent === void 0 || candidate.agent !== invocation.agent || candidate.callId !== invocation.callId) {
-              return "unavailable";
-            }
-            try {
-              const answer = record3(await host2.broker(this.ctx, "plugins", "posture", {}, signal), "posture");
-              const mode = answer.mode;
-              if (mode === "read-only") return "rejected";
-              if (mode === "workspace-write" || mode === "danger-full-access") return "allowed-once";
-              return "unavailable";
-            } catch (error) {
-              if (signal?.aborted || invocation.signal.aborted) return "cancelled";
-              if (error instanceof RpcError && error.code === ErrorCode.Cancelled) return "cancelled";
-              return "unavailable";
-            }
-          }
-        }
-        Object.freeze(BuiltinApprovalService.prototype);
-        return BuiltinApprovalService;
-      }
-    };
-    BUILTIN_DSH_ADAPTERS = [
-      builtinPluginManagerAdapter,
-      builtinSandboxPolicyAdapter,
-      builtinApprovalAdapter
-    ];
-  }
-});
-
-// src/dsh/adapters.ts
-var DSH_ADAPTERS;
-var init_adapters = __esm({
-  "src/dsh/adapters.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_session_prompt();
-    init_agents();
-    init_remote();
-    init_workspace();
-    init_llm();
-    init_network();
-    init_settings();
-    init_catalog();
-    init_terminal();
-    init_plugin_manager();
-    DSH_ADAPTERS = [
-      sessionsAdapter,
-      systemPromptAdapter,
-      ...DSH_AGENT_ADAPTERS,
-      remoteAdapter,
-      workspaceAdapter,
-      llmAdapter,
-      credentialsAdapter,
-      settingsAdapter,
-      pluginManagerAdapter,
-      deepseekAccountAdapter,
-      terminalAdapter
-    ];
   }
 });
 
@@ -18349,7 +20661,7 @@ var init_core = __esm({
 
 // src/shims/git.ts
 import childProcess from "node:child_process";
-import { AsyncLocalStorage } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
 import { syncBuiltinESMExports as syncBuiltinESMExports2 } from "node:module";
 import { resolve as resolve4 } from "node:path";
 import { PassThrough } from "node:stream";
@@ -18372,8 +20684,8 @@ function queryFor(args) {
   throw new Error("Only read-only Git review metadata is available through the Engine");
 }
 function installGitAdapter(inPluginContext) {
-  if (installed2) return;
-  installed2 = true;
+  if (installed) return;
+  installed = true;
   const original = childProcess.execFile;
   const adapter = function(...raw) {
     if (raw[0] !== "git" || !gitInvocations.getStore() && !inPluginContext()) return Reflect.apply(original, childProcess, raw);
@@ -18395,7 +20707,7 @@ function installGitAdapter(inPluginContext) {
     let userSignal;
     let gitExit = false;
     const run = async () => {
-      if (!invocation || !invocation.live() || invocation.signal.aborted) throw new Error("Git review metadata requires a live extension tool invocation");
+      if (!invocation || !invocation.live() || invocation.signal.aborted) throw new Error("Git review metadata requires a live plugin tool invocation");
       if (typeof options !== "object" || options === null || Array.isArray(options)) throw new TypeError("Invalid Git metadata options");
       const opts = options;
       if (Object.keys(opts).some((key) => !["cwd", "signal", "encoding", "maxBuffer", "timeout", "windowsHide", "env"].includes(key))) throw new TypeError("Unsupported Git metadata option");
@@ -18480,13 +20792,13 @@ function installGitAdapter(inPluginContext) {
   childProcess.execFile = adapter;
   syncBuiltinESMExports2();
 }
-var gitInvocations, installed2;
+var gitInvocations, installed;
 var init_git = __esm({
   "src/shims/git.ts"() {
     "use strict";
     init_define_BUILTIN_MODULE_DIGESTS();
-    gitInvocations = new AsyncLocalStorage();
-    installed2 = false;
+    gitInvocations = new AsyncLocalStorage2();
+    installed = false;
   }
 });
 
@@ -18576,8 +20888,8 @@ var init_hooks = __esm({
 // src/shims/storage.ts
 import { constants as constants2 } from "node:fs";
 import { lstat, mkdir, open, readdir, rename as rename2, unlink } from "node:fs/promises";
-import { isAbsolute as isAbsolute3, join as join2 } from "node:path";
-import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
+import { isAbsolute as isAbsolute4, join as join3 } from "node:path";
+import { createHash as createHash4, randomUUID as randomUUID3 } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 function checkKey(key) {
   if (typeof key !== "string" || !key.length || key.includes("\0") || Buffer.byteLength(key) > STORAGE_LIMITS.keyBytes) {
@@ -18591,7 +20903,7 @@ function snapshot2(value) {
   return JSON.parse(encoded);
 }
 function recordName(key) {
-  return `${createHash3("sha256").update(key).digest("hex")}.json`;
+  return `${createHash4("sha256").update(key).digest("hex")}.json`;
 }
 function fsCode(error) {
   return error?.code;
@@ -18608,7 +20920,7 @@ async function retryWindowsSharing(operation, beforeRetry) {
   }
 }
 async function readRecordOnce(directory, name) {
-  const path2 = join2(directory, name);
+  const path2 = join3(directory, name);
   let file;
   try {
     const before = await lstat(path2);
@@ -18644,7 +20956,7 @@ async function readRecordOnce(directory, name) {
   }
 }
 function createStorage({ dataDir, isActive, onWarning }) {
-  if (typeof dataDir !== "string" || !isAbsolute3(dataDir)) throw new StorageError("invalid", "plugin storage needs its assigned absolute dataDir");
+  if (typeof dataDir !== "string" || !isAbsolute4(dataDir)) throw new StorageError("invalid", "plugin storage needs its assigned absolute dataDir");
   function active() {
     if (!isActive()) throw new StorageError("not_available", "plugin storage owner is no longer active");
   }
@@ -18654,7 +20966,7 @@ function createStorage({ dataDir, isActive, onWarning }) {
   async function directory() {
     const stat = await lstat(dataDir);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new StorageError("invalid", "plugin storage dataDir must be a real directory");
-    return join2(canonicalPath(dataDir), "storage-v1");
+    return join3(canonicalPath(dataDir), "storage-v1");
   }
   async function prepare(directory2) {
     await mkdir(directory2, { mode: 448 }).catch((error) => {
@@ -18696,7 +21008,7 @@ function createStorage({ dataDir, isActive, onWarning }) {
     const encoded = JSON.stringify({ version: 1, key, value }) + "\n";
     await readRecord(directory2, name);
     await checkQuota(directory2, name, Buffer.byteLength(encoded));
-    const temporary = join2(directory2, `.pending-${randomUUID2()}.tmp`);
+    const temporary = join3(directory2, `.pending-${randomUUID3()}.tmp`);
     let file;
     let published = false;
     try {
@@ -18709,7 +21021,7 @@ function createStorage({ dataDir, isActive, onWarning }) {
         active();
         await readRecordOnce(directory2, name);
         active();
-        await rename2(temporary, join2(directory2, name));
+        await rename2(temporary, join3(directory2, name));
       });
       published = true;
       await syncDirectory(directory2);
@@ -18763,7 +21075,7 @@ function createStorage({ dataDir, isActive, onWarning }) {
     delete(key) {
       return queue(async (dir) => {
         checkKey(key);
-        const path2 = join2(dir, recordName(key));
+        const path2 = join3(dir, recordName(key));
         const stat = await lstat(path2).catch((error) => {
           if (fsCode(error) !== "ENOENT") throw error;
           return void 0;
@@ -18817,7 +21129,7 @@ function defineAvatarsService(host2) {
     registerPack(definition) {
       const ctx = this.ctx;
       const owner = host2.ownerOf(ctx);
-      if (!owner) throw new Error("avatars.registerPack called outside an extension owner");
+      if (!owner) throw new Error("avatars.registerPack called outside a plugin owner");
       const root = normalizeAvatarPack(definition);
       return ctx.effect(() => host2.avatarPacks.register(owner, root), `avatars.registerPack(${JSON.stringify(root.path)})`);
     }
@@ -18917,7 +21229,7 @@ function normalizeCommand(definition) {
       throw new TypeError(`command "${name}" input hint must be a string`);
     }
     if (input.attachments === true) {
-      throw new TypeError(`command "${name}": attachments are not supported by the Codewhale extension host`);
+      throw new TypeError(`command "${name}": attachments are not supported by the Codewhale plugin host`);
     }
     hint ??= input.hint;
   }
@@ -18954,6 +21266,13 @@ function makeInvocation(command, args, commandId, signal, context = {}) {
   };
   const agent = context.sessionId?.trim() ? Object.freeze({
     id: context.agentId ?? context.sessionId,
+    session: Object.freeze({
+      id: context.sessionId,
+      header: Object.freeze({
+        id: context.sessionId,
+        ...context.workspace === void 0 ? {} : { cwd: context.workspace }
+      })
+    }),
     followup(message) {
       if (!open2 || signal.aborted) reject("is unavailable after command settlement or cancellation");
       if (failure) throw failure;
@@ -19031,7 +21350,7 @@ function defineCommandsService(host2) {
     register(definition) {
       const ctx = this.ctx;
       const owner = host2.ownerOf(ctx);
-      if (!owner) throw new Error("commands.register called outside an extension owner");
+      if (!owner) throw new Error("commands.register called outside a plugin owner");
       const command = normalizeCommand(definition);
       return ctx.effect(() => host2.addCommand(owner, command), `commands.register(${JSON.stringify(command.name)})`);
     }
@@ -19052,10 +21371,10 @@ var init_commands = __esm({
 });
 
 // src/root.ts
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 import { readFile as readFile2 } from "node:fs/promises";
-import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
-import { pathToFileURL as pathToFileURL4 } from "node:url";
+import { AsyncLocalStorage as AsyncLocalStorage3 } from "node:async_hooks";
+import { pathToFileURL as pathToFileURL5 } from "node:url";
 function describeError2(error) {
   if (error instanceof Error) return `${error.name}: ${error.message}`;
   return String(error);
@@ -19067,6 +21386,20 @@ function withDeadline(promise, ms, label2) {
     timer.unref();
   });
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+function bundledAgent(owner, id, workspace, model, delegated, tools) {
+  const options = Object.freeze({ provider: SESSION_PROVIDER, model });
+  const cwd = teamStorageWorkspace(owner, workspace);
+  const header = Object.freeze({ id, cwd, version: 4 });
+  const session2 = delegated ? bundledChildSession(owner, id) : Object.freeze({
+    id,
+    header,
+    ownEvents: () => [],
+    requestHeader: () => Object.freeze({ ...header, config: options })
+  });
+  if (!session2 || session2.header.cwd !== cwd) throw new RpcError(ErrorCode.NotAvailable, "Agent Teams member is not attached to this workspace");
+  const ctx = tools && Object.freeze({ tools: Object.freeze({ view: () => ({ restrictableNames: new Set(tools) }) }) });
+  return Object.freeze({ id, session: session2, options, ctx });
 }
 function callContext(owner, workspace, identity) {
   return {
@@ -19148,8 +21481,11 @@ function validateDefinition(definition) {
     }
     assertSupportedJsonSchema(definition.output.schema);
   }
-  for (const field of ["when", "projectContent", "finalizeContent", "timeoutMs"]) {
+  for (const field of ["when", "projectContent", "finalizeContent"]) {
     if (definition[field] !== void 0) throw new TypeError(`tool \`${definition.name}\` requires unsupported DSH execution field \`${field}\``);
+  }
+  if (definition.timeoutMs !== void 0 && (typeof definition.timeoutMs !== "number" || !Number.isFinite(definition.timeoutMs) || definition.timeoutMs <= 0)) {
+    throw new TypeError(`tool \`${definition.name}\` timeoutMs must be a finite positive number`);
   }
   if (definition.deferLoading !== void 0 && typeof definition.deferLoading !== "boolean") throw new TypeError(`tool \`${definition.name}\` deferLoading must be boolean`);
 }
@@ -19186,7 +21522,11 @@ var init_root = __esm({
     "use strict";
     init_define_BUILTIN_MODULE_DIGESTS();
     init_composition();
+    init_agent_presets();
     init_adapters();
+    init_agents();
+    init_llm();
+    init_session_prompt();
     init_lib2();
     init_protocol();
     init_rpc();
@@ -19213,7 +21553,7 @@ var init_root = __esm({
     CREATOR_SERVICES = /* @__PURE__ */ new Set(["pluginManager", "sandboxPolicy", "approval"]);
     ACTIVATE_DEADLINE_MS = 5e3;
     DISPOSE_DEADLINE_MS = 2e3;
-    ownerStorage = new AsyncLocalStorage2();
+    ownerStorage = new AsyncLocalStorage3();
     HostRoot = class {
       constructor(rpc2, tier, adapters = DSH_ADAPTERS) {
         this.rpc = rpc2;
@@ -19257,19 +21597,25 @@ var init_root = __esm({
           "agent/pre-step",
           "agent/turn-stopping",
           "subagent/start",
-          "subagent/end"
+          "subagent/end",
+          "approval/request"
         ]);
         root.on("internal/listener", function(name, callback, options) {
-          if (this[OWNER] && unsupportedDshLifecycle.has(name)) throw new Error(`DSH lifecycle ${name} is not projected by this host checkpoint`);
-          if (name === "agent/created" && options?.global) throw new Error("agent/created listeners are owner-scoped; global is unsupported");
-          if (name !== "tools/pre-execute" && name !== "tools/post-execute") return;
           const owner = this[OWNER];
-          if (!owner) throw new Error(`${name} listener registered outside an extension owner`);
+          if (owner && unsupportedDshLifecycle.has(name)) {
+            if (!(owner.bundledFirstParty && name === "agent/pre-step")) {
+              throw new Error(`DSH lifecycle ${name} is not projected by this host checkpoint`);
+            }
+          }
+          if (name === "agent/created" && options?.global) throw new Error("agent/created listeners are owner-scoped; global is unsupported");
+          if (name !== "tools/pre-execute" && name !== "tools/post-execute" && name !== "tools/result" && !(owner?.bundledFirstParty && name === "agent/pre-step")) return;
+          if (!owner) throw new Error(`${name} listener registered outside a plugin owner`);
           if (options?.prepend || options?.global) throw new Error(`${name} listeners use core registration order; prepend/global are unsupported`);
-          const description = name === "tools/pre-execute" ? "Programmable tool admission listener" : "Read-only tool outcome observer";
+          const hookEvent = name === "tools/result" ? "tools/post-execute" : name;
+          const description = hookEvent === "tools/pre-execute" ? "Programmable tool admission listener" : hookEvent === "agent/pre-step" ? "Bundled agent pre-step admission listener" : "Read-only tool outcome observer";
           return this.effect(() => host2.hookRegistrations.add(
-            { owner, name, callback, disposed: false },
-            { name, description }
+            { owner, name: hookEvent, callback, disposed: false },
+            { name: hookEvent, description }
           ), `ctx.on("${name}")`);
         });
         const shimClasses = /* @__PURE__ */ new Map();
@@ -19280,10 +21626,11 @@ var init_root = __esm({
           if (REFUSED_SERVICES.has(name)) {
             const shim = shimClasses.get(name);
             const hostShim = shim !== void 0 && !shimsProvided.has(name) && value instanceof shim;
-            if (!hostShim) {
-              throw new Error(`extension may not provide core service \`${name}\`: the Codewhale core owns it`);
+            const reviewedPreset = name === "agentPresets" && value !== null && typeof value === "object" && value[REVIEWED_AGENT_PRESETS_BRAND] === true;
+            if (!hostShim && !reviewedPreset) {
+              throw new Error(`plugin may not provide core service \`${name}\`: the Codewhale core owns it`);
             }
-            shimsProvided.add(name);
+            if (hostShim) shimsProvided.add(name);
           }
           return originalProvide.call(this, name, value, ...rest);
         };
@@ -19305,11 +21652,36 @@ var init_root = __esm({
             if (typeof name !== "string" || !invocation || !invocation.active || invocation.agent === void 0 || agent !== invocation.agent) return void 0;
             return invocation.callerTools.includes(name) ? Object.freeze({ name }) : void 0;
           }
+          /** DSH `ctx.tools.guard(fn)`: deny-only guard registered on tools/pre-execute; never auto-approves. */
+          guard(guardFn) {
+            const ctx = this.ctx;
+            const owner = ctx[OWNER];
+            if (!owner) throw new Error("tools.guard called outside a plugin owner");
+            if (typeof guardFn !== "function") throw new TypeError("tools.guard requires a guard function");
+            const wrapped = async (exec) => {
+              const verdict = await guardFn(exec);
+              if (typeof verdict === "string" && verdict.trim().length > 0) {
+                return { kind: "deny", reason: verdict.trim() };
+              }
+              if (verdict && typeof verdict === "object") {
+                const kind = verdict.kind;
+                const reason = verdict.reason;
+                if ((kind === void 0 || kind === "deny") && typeof reason === "string" && reason.trim().length > 0) {
+                  return { kind: "deny", reason: reason.trim() };
+                }
+              }
+              return { kind: "abstain" };
+            };
+            return ctx.effect(() => host2.hookRegistrations.add(
+              { owner, name: "tools/pre-execute", callback: wrapped, disposed: false },
+              { name: "tools/pre-execute", description: "Read-only deny-only tool guard" }
+            ), "tools.guard()");
+          }
           /** DSH `ctx.tools.register(defineTool(...))`: returns an idempotent disposer. */
           register(definition, options) {
             const ctx = this.ctx;
             const owner = ctx[OWNER];
-            if (!owner) throw new Error("tools.register called outside an extension owner");
+            if (!owner) throw new Error("tools.register called outside a plugin owner");
             if (options !== void 0 && (!options || typeof options !== "object" || Array.isArray(options) || Reflect.ownKeys(options).length !== 0)) {
               throw new TypeError(`tools.register options are unsupported by the Codewhale DSH ${compatibility_default.target_dsh_version} definition adapter`);
             }
@@ -19336,7 +21708,7 @@ var init_root = __esm({
           }
           api() {
             const owner = this.ctx[OWNER];
-            if (!owner || !owner.dataDir) throw new Error("storage requires an active extension owner and data directory");
+            if (!owner || !owner.dataDir) throw new Error("storage requires an active plugin owner and data directory");
             owner.storage ??= createStorage({
               dataDir: owner.dataDir,
               isActive: () => (owner.state === "activating" || owner.state === "active") && !owner.disposing
@@ -19496,8 +21868,15 @@ var init_root = __esm({
             const { invocation, ticket } = adapterHost.brokerTicket(ctx, service);
             const combined = signal === void 0 ? invocation.signal : AbortSignal.any([invocation.signal, signal]);
             return rpc2.request("dsh/broker", { owner: invocation.owner.ref, ticket, service, method, input }, combined);
+          },
+          registerPromptSection: (ctx, definition) => {
+            const owner = ctx[OWNER];
+            if (!owner) throw new Error("systemPrompt.section called outside a plugin owner");
+            const section = normalizePromptSection(definition);
+            return ctx.effect(() => host2.promptSections.register(owner, section), `systemPrompt.section(${JSON.stringify(section.id)})`);
           }
         };
+        this.adapterHost = adapterHost;
         const shims = /* @__PURE__ */ new Map([
           ["tools", ToolsShim],
           ["commands", CommandsShim],
@@ -19539,7 +21918,7 @@ var init_root = __esm({
       rpc;
       tier;
       root;
-      toolInvocations = new AsyncLocalStorage2();
+      toolInvocations = new AsyncLocalStorage3();
       owners = /* @__PURE__ */ new Map();
       toolRegistrations;
       commandRegistrations;
@@ -19549,6 +21928,18 @@ var init_root = __esm({
       skillRoots;
       avatarPacks;
       mcpDefinitions;
+      adapterHost;
+      activateDeadlineMs = ACTIVATE_DEADLINE_MS;
+      disposeDeadlineMs = DISPOSE_DEADLINE_MS;
+      configureLimits(limits) {
+        if (!limits || typeof limits !== "object") return;
+        if (typeof limits.activate_deadline_ms === "number" && Number.isFinite(limits.activate_deadline_ms) && limits.activate_deadline_ms > 0) {
+          this.activateDeadlineMs = Math.floor(limits.activate_deadline_ms);
+        }
+        if (typeof limits.dispose_deadline_ms === "number" && Number.isFinite(limits.dispose_deadline_ms) && limits.dispose_deadline_ms > 0) {
+          this.disposeDeadlineMs = Math.floor(limits.dispose_deadline_ms);
+        }
+      }
       log(level, msg, owner) {
         const params = { level, msg: msg.slice(0, 8192) };
         if (owner) params.plugin_id = owner.ref.plugin_id;
@@ -19631,11 +22022,11 @@ var init_root = __esm({
         owner.entries.add(params.entry.path);
         try {
           const bytes = await readFile2(params.entry.path);
-          const digest2 = createHash4("sha256").update(bytes).digest("hex");
+          const digest2 = createHash5("sha256").update(bytes).digest("hex");
           if (digest2 !== params.entry.sha256) {
             throw new Error(`entry ${params.entry.path} changed after review (sha256 ${digest2.slice(0, 12)}…)`);
           }
-          const module = await ownerStorage.run(owner, () => import(pathToFileURL4(params.entry.path).href)).catch((error) => {
+          const module = await ownerStorage.run(owner, () => import(pathToFileURL5(params.entry.path).href)).catch((error) => {
             throw explainImportError(error);
           });
           if (this.tier === "builtin" && owner.ref.plugin_id === "host:harness") {
@@ -19655,10 +22046,27 @@ var init_root = __esm({
           const creatorRestricted = this.tier === "builtin" && !creatorAllowed;
           const missing = Object.keys(Inject.resolve(plugin.inject)).filter((name) => (!PROVIDED_SERVICES.has(name) || creatorRestricted && CREATOR_SERVICES.has(name)) && !(creatorAllowed && CREATOR_SERVICES.has(name)));
           if (missing.length > 0) throw new Error(`requires ${describeMissingServices(missing, { scoped: false })}`);
+          if (params.bundled_first_party) owner.bundledFirstParty = true;
           const ownerCtx = this.root.extend({ [OWNER]: owner });
+          if (owner.bundledFirstParty) {
+            Object.defineProperty(ownerCtx, "subagents", {
+              configurable: true,
+              get: () => {
+                owner.subagentsView ??= createBundledSubagentsView(this.adapterHost, this.root.subagents, ownerCtx);
+                return owner.subagentsView;
+              }
+            });
+            Object.defineProperty(ownerCtx, "systemPrompt", {
+              configurable: true,
+              get: () => {
+                owner.systemPromptView ??= createBundledSystemPromptView(this.adapterHost, ownerCtx);
+                return owner.systemPromptView;
+              }
+            });
+          }
           const fiber = ownerStorage.run(owner, () => ownerCtx.plugin(plugin, params.config ?? {}));
           owner.fibers.push(fiber);
-          await withDeadline(Promise.resolve(fiber.await()), ACTIVATE_DEADLINE_MS, "activation");
+          await withDeadline(Promise.resolve(fiber.await()), this.activateDeadlineMs, "activation");
           const pending = pendingFibers(fiber);
           if (pending.length > 0) {
             throw new Error(`plugin fibers are waiting on services the host does not provide: ${pending.join(", ")}`);
@@ -19747,7 +22155,7 @@ var init_root = __esm({
         if (!owner) return { disposed: true, leaked: [] };
         let disposed = true;
         try {
-          await withDeadline(this.disposeOwner(owner), DISPOSE_DEADLINE_MS, "dispose");
+          await withDeadline(this.disposeOwner(owner), this.disposeDeadlineMs, "dispose");
         } catch {
           disposed = false;
         }
@@ -19783,6 +22191,64 @@ var init_root = __esm({
           "shutdown"
         ).catch(() => void 0);
       }
+      async runTeamControl(owner, request, signal, dispatch) {
+        if (!owner.bundledFirstParty || owner.state !== "active" || owner.disposing) {
+          throw new RpcError(ErrorCode.NotAvailable, "Agent Teams owner is not active");
+        }
+        signal.throwIfAborted();
+        const { action, sessionId, workspace, model } = request;
+        const stopping = action === "halt" || action === "discard";
+        let cancelRequested = false;
+        const agent = Object.freeze({
+          ...bundledAgent(owner, sessionId, workspace, model, false),
+          ...stopping && { cancel() {
+            signal.throwIfAborted();
+            cancelRequested = true;
+          } }
+        });
+        const invocation = {
+          owner,
+          agent,
+          session: agent.session,
+          signal,
+          callId: `agent-teams/${action}`,
+          questionTicket: void 0,
+          subagentTicket: void 0,
+          ticket: void 0,
+          brokerTickets: /* @__PURE__ */ new Map(),
+          callerTools: [],
+          delegated: false,
+          active: true,
+          pending: Promise.resolve(),
+          ...model ? { model } : {},
+          ...action === "halt" && { teamControl: {
+            action,
+            drain(ids) {
+              signal.throwIfAborted();
+              if (!cancelRequested) throw new RpcError(ErrorCode.Refused, "Agent Teams cancellation must precede member drain");
+              for (const id of ids) {
+                const member = bundledChildSession(owner, id);
+                if (member && (member.header.parentSession !== sessionId || member.header.cwd !== agent.session.header.cwd)) {
+                  throw new RpcError(ErrorCode.Refused, "Agent Teams cannot stop a member of another conversation");
+                }
+              }
+            }
+          } }
+        };
+        try {
+          const status = await this.toolInvocations.run(invocation, dispatch);
+          signal.throwIfAborted();
+          if (stopping && status >= 200 && status < 300 && !cancelRequested) {
+            throw new RpcError(ErrorCode.ExecutionFailed, "Agent Teams did not request cancellation");
+          }
+          if (status >= 200 && status < 300) {
+            if (action === "halt") clearCaptainChildrenState(owner, sessionId, agent.session.header.cwd);
+            else if (action === "discard") retireCaptainChildren(owner, sessionId, agent.session.header.cwd);
+          }
+        } finally {
+          invocation.active = false;
+        }
+      }
       async callTool(handle, input, callId, signal, workspace, ticket, identity) {
         const local = this.toolRegistrations.byHandle.get(handle);
         if (!local || local.disposed || local.owner.state !== "active") {
@@ -19790,11 +22256,18 @@ var init_root = __esm({
         }
         const definition = local.definition;
         const core2 = ticket === void 0 ? {} : { core: makeCoreApi(this.rpc, local.owner.ref, ticket, signal) };
-        const agent = workspace && identity?.session_id ? Object.freeze({
-          id: identity.agent_id ?? identity.session_id,
-          session: Object.freeze({ header: Object.freeze({ cwd: workspace }) })
-        }) : void 0;
-        const exec = Object.freeze({ signal, callId, args: input, ...callContext(local.owner, workspace, identity), ...core2, ...agent === void 0 ? {} : { agent } });
+        const delegated = identity?.agent_id !== void 0;
+        const id = identity?.agent_id ?? identity?.session_id;
+        const agent = workspace && identity?.session_id && id ? local.owner.bundledFirstParty ? bundledAgent(local.owner, id, workspace, identity.model, delegated, identity.caller_tools) : Object.freeze({ id, session: Object.freeze({ header: Object.freeze({ cwd: workspace }) }) }) : void 0;
+        const exec = Object.freeze({
+          signal,
+          callId,
+          args: input,
+          ...callContext(local.owner, workspace, identity),
+          ...core2,
+          ...agent === void 0 ? {} : { agent },
+          ...local.owner.bundledFirstParty && !delegated && identity?.team_roster_approved === true ? { teamRosterApproved: true } : {}
+        });
         const closed = new AbortController();
         const invocation = {
           owner: local.owner,
@@ -19805,7 +22278,9 @@ var init_root = __esm({
           subagentTicket: identity?.subagent_ticket,
           brokerTickets: new Map((identity?.broker_tickets ?? []).map(({ service, ticket: ticket2 }) => [service, ticket2])),
           callerTools: Object.freeze([...identity?.caller_tools ?? []]),
-          delegated: identity?.agent_id !== void 0,
+          ...identity?.model ? { model: identity.model } : {},
+          ...local.owner.bundledFirstParty && !delegated && identity?.team_active_members ? { teamActiveMembers: Object.freeze([...identity.team_active_members]) } : {},
+          delegated,
           ticket: identity?.checkpoint_ticket,
           signal: AbortSignal.any([signal, closed.signal]),
           active: true,
@@ -19818,7 +22293,12 @@ var init_root = __esm({
           live: () => invocation.active && local.owner.state === "active" && !local.owner.disposing
         } : void 0;
         const run = ownerStorage.run(local.owner, () => this.toolInvocations.run(invocation, () => gitInvocations.run(gitInvocation, async () => {
+          const mail = local.owner.bundledFirstParty && identity?.agent_id && definition.name === "agent_teams_status" ? teamMailForStep(local.owner, identity.agent_id) : void 0;
           const value = await definition.execute(input, exec);
+          mail?.acknowledgeStatus(value);
+          if (local.owner.bundledFirstParty && identity?.agent_id && (definition.name === "agent_teams_claim_task" || definition.name === "agent_teams_update_task")) {
+            recordTeamAttempt(local.owner, identity.agent_id, value);
+          }
           return renderResult(definition, input, value);
         })));
         try {
@@ -19855,6 +22335,38 @@ var init_root = __esm({
         if (!local || local.disposed || local.owner.state !== "active" || params.event !== local.name) {
           throw new RpcError(ErrorCode.NotAvailable, "hook handle is not live for this event");
         }
+        if (params.event === "agent/pre-step") {
+          const { input, name, workspace, model, call_id: turn } = params.payload;
+          if (!local.owner.bundledFirstParty || !input || typeof input !== "object" || Array.isArray(input) || !Array.isArray(input.messages) || !name || !workspace) {
+            throw new RpcError(ErrorCode.InvalidParams, "expected a bundled agent step with a session, workspace and messages");
+          }
+          const delegated = input.delegated === true;
+          const agent = bundledAgent(local.owner, name, workspace, model, delegated);
+          const mail = delegated && !input.messages.length ? teamMailForStep(local.owner, name) : void 0;
+          const messages = mail?.messages ?? input.messages;
+          const step = { agent, messages, turn, signal };
+          const run2 = ownerStorage.run(local.owner, async () => {
+            const next = async () => ({ kind: "enter", messages });
+            const evaluate2 = async () => local.callback(step, next);
+            const decision = delegated && [...local.owner.hooks.values()].find((h) => h.name === params.event) === local ? await runBundledPreStep(local.owner, step, evaluate2) : await evaluate2();
+            if (decision?.kind === "skip" || decision?.kind === "reject") {
+              mail?.discard();
+              return { kind: "deny", reason: "Agent Teams refused this step" };
+            }
+            if (decision?.kind !== "enter" || !Array.isArray(decision.messages) || messages.some((message, i2) => decision.messages[i2] !== message) && !mail?.admitted(decision.messages)) {
+              mail?.discard();
+              throw new RpcError(ErrorCode.InvalidParams, "Agent Teams cannot replace the current input");
+            }
+            const text3 = decision.messages.slice(messages.length).flatMap((message) => message.content.map((block) => {
+              if (block.type !== "text" || typeof block.text !== "string") {
+                throw new RpcError(ErrorCode.InvalidParams, "expected text in the Agent Teams directive");
+              }
+              return block.text;
+            })).join("\n");
+            return text3 ? { kind: "annotate", text: text3 } : { kind: "abstain" };
+          });
+          return Promise.race([run2, abortedBy(signal)]);
+        }
         const exec = hookExecution(params.payload, signal);
         if (params.event === "tools/post-execute") {
           const run2 = ownerStorage.run(local.owner, async () => {
@@ -19881,219 +22393,650 @@ var init_root = __esm({
   }
 });
 
-// src/dsh/persona.ts
-function normalizePersonaConfig(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new TypeError("persona config must be plain data");
-  const config = value;
-  if (Object.keys(config).some((key) => !["prefix", "suffix", "complete", "includeRuntimeContext"].includes(key))) throw new TypeError("persona config has an unsupported field");
-  if (config.complete !== void 0 && config.complete !== false) throw new TypeError("persona replacement belongs to the Core prompt and cannot be imported");
-  if (config.includeRuntimeContext !== void 0 && config.includeRuntimeContext !== true) throw new TypeError("persona runtime-context suppression belongs to the Core prompt and cannot be imported");
-  if (typeof config.prefix !== "string" || config.suffix !== void 0 && typeof config.suffix !== "string") throw new TypeError("persona prefix and suffix must be text");
-  const result = { prefix: config.prefix, suffix: config.suffix ?? "" };
-  for (const [position, text3] of Object.entries(result)) {
-    if (Buffer.byteLength(text3, "utf8") > MAX_PROMPT_SECTION_BYTES) throw new RangeError("persona text exceeds 4096 UTF-8 bytes");
-    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(text3)) throw new TypeError("persona text contains control characters");
-    validatePromptTemplate(text3);
-    if (text3.trim().length > 0) normalizePromptSection({ id: `persona-${position}`, text: text3, interpolate: "model-cwd" });
+// src/dsh/dsh-shims.ts
+import { randomBytes as randomBytes2 } from "node:crypto";
+import { lstat as lstat2, mkdir as mkdir2, rename as rename3, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
+import { dirname as dirname2, isAbsolute as isAbsolute5, join as join4, resolve as resolve5 } from "node:path";
+function activeDataDir(operation) {
+  const owner = ownerStorage.getStore();
+  if (!owner || typeof owner.dataDir !== "string" || owner.dataDir.length === 0) {
+    throw new Error(`${operation} requires an active plugin owner with a scoped dataDir`);
   }
-  return Object.freeze(result);
+  return canonicalPath(owner.dataDir);
 }
-var PERSONA, reviewedPersonaModule;
-var init_persona = __esm({
-  "src/dsh/persona.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_prompt();
-    init_root();
-    PERSONA = "@deepseek-ai/dsh-persona";
-    reviewedPersonaModule = Object.freeze({
-      name: "persona",
-      inject: ["prompt"],
-      apply(ctx, value) {
-        if (!ownerStorage.getStore()?.scope) throw new Error("persona requires an exact Core-selected entry scope");
-        const config = normalizePersonaConfig(value);
-        for (const [position, text3] of Object.entries(config)) {
-          if (text3.trim().length > 0) ctx.prompt.registerSection({ id: `persona-${position}`, text: text3, interpolate: "model-cwd" });
+function assertNoEscapingAncestor(dataRoot, target, operation) {
+  let current2 = target;
+  while (current2.length >= dataRoot.length) {
+    if (current2 === dataRoot) break;
+    try {
+      const canonical = canonicalPath(current2);
+      const key = insideKey(dataRoot, current2);
+      if (key === void 0 || key === "") {
+        if (canonical !== dataRoot) {
+          throw new Error(`${operation} refused symlink escaping plugin dataDir`);
         }
+        break;
+      }
+      if (!unlinkedKeyMatches(dataRoot, key, canonical)) {
+        throw new Error(`${operation} refused symlink escaping plugin dataDir`);
+      }
+      break;
+    } catch (error) {
+      if (error?.code === "ENOENT") {
+        const next = dirname2(current2);
+        if (next === current2) break;
+        current2 = next;
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+function confinePathToDataDir(targetPath, operation) {
+  if (typeof targetPath !== "string" || targetPath.length === 0 || /[\x00-\x1f\x7f]/.test(targetPath)) {
+    throw new TypeError(`${operation} requires a valid file path string`);
+  }
+  const dataRoot = activeDataDir(operation);
+  const resolved = isAbsolute5(targetPath) ? resolve5(targetPath) : resolve5(dataRoot, targetPath);
+  const rel = insideKey(dataRoot, resolved);
+  if (rel === void 0 || rel === "") {
+    throw new Error(`${operation} refused path outside plugin dataDir`);
+  }
+  assertNoEscapingAncestor(dataRoot, dirname2(resolved), operation);
+  return resolved;
+}
+function credentialRef2(value) {
+  if (typeof value !== "string") {
+    throw new TypeError("credentialRef requires a non-empty string");
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_CREDENTIAL_REF_LEN || /[\x00-\x1f\x7f]/.test(trimmed)) {
+    throw new TypeError("credentialRef requires a bounded printable string");
+  }
+  return trimmed;
+}
+async function resolveCredential(ctx, ref2) {
+  if (!ctx?.credentials || typeof ctx.credentials.resolve !== "function") return void 0;
+  return ctx.credentials.resolve(credentialRef2(ref2));
+}
+async function describeCredential(ctx, ref2) {
+  if (!ctx?.credentials || typeof ctx.credentials.describe !== "function") return void 0;
+  return ctx.credentials.describe(credentialRef2(ref2));
+}
+function settingsNamespace(name) {
+  if (typeof name !== "string" || name.trim().length === 0 || name.length > 128) {
+    throw new TypeError("settingsNamespace requires a non-empty string");
+  }
+  return name.trim();
+}
+function installSettingsSection(ctx, ns, _section) {
+  settingsNamespace(ns);
+  void ctx?.settings;
+  return () => void 0;
+}
+function resolveDshHome(...segments) {
+  const dataRoot = activeDataDir("resolveDshHome");
+  if (segments.length === 0) return dataRoot;
+  for (const seg of segments) {
+    if (typeof seg !== "string" || seg.includes("\0") || isAbsolute5(seg)) {
+      throw new Error("resolveDshHome refused absolute or invalid path segment");
+    }
+  }
+  const target = resolve5(dataRoot, ...segments);
+  const rel = insideKey(dataRoot, target);
+  if (rel === void 0) {
+    throw new Error("resolveDshHome refused path escaping plugin dataDir");
+  }
+  if (rel !== "") {
+    assertNoEscapingAncestor(dataRoot, target, "resolveDshHome");
+  }
+  return target;
+}
+async function withFileLock(targetPath, fn) {
+  const confined = confinePathToDataDir(targetPath, "withFileLock");
+  const prev = fileLocks.get(confined) ?? Promise.resolve();
+  let release;
+  const current2 = new Promise((res) => {
+    release = res;
+  });
+  const chain = prev.then(() => current2);
+  fileLocks.set(confined, chain);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (fileLocks.get(confined) === chain) {
+      fileLocks.delete(confined);
+    }
+  }
+}
+async function writeFileAtomic(targetPath, data2, options) {
+  const dataRoot = activeDataDir("writeFileAtomic");
+  const confined = confinePathToDataDir(targetPath, "writeFileAtomic");
+  const bytes = typeof data2 === "string" ? Buffer.from(data2, options?.encoding ?? "utf8") : Buffer.from(data2.buffer, data2.byteOffset, data2.byteLength);
+  if (bytes.byteLength > MAX_ATOMIC_WRITE_BYTES) {
+    throw new RangeError(`writeFileAtomic exceeds the ${MAX_ATOMIC_WRITE_BYTES} byte limit`);
+  }
+  try {
+    const existing = await lstat2(confined);
+    if (existing.isSymbolicLink()) {
+      throw new Error("writeFileAtomic refused symlink target");
+    }
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  const parent = dirname2(confined);
+  await mkdir2(parent, { recursive: true });
+  const canonicalParent = canonicalPath(parent);
+  const parentKey = insideKey(dataRoot, parent);
+  if (parentKey === void 0 || (parentKey === "" ? canonicalParent !== dataRoot : !unlinkedKeyMatches(dataRoot, parentKey, canonicalParent))) {
+    throw new Error("writeFileAtomic refused symlink escaping plugin dataDir");
+  }
+  const tmpPath = join4(canonicalParent, `.cw-atomic-${process.pid}-${randomBytes2(8).toString("hex")}.tmp`);
+  try {
+    await writeFile2(tmpPath, bytes, {
+      flag: "wx",
+      ...options?.mode !== void 0 ? { mode: options.mode } : {}
+    });
+    await rename3(tmpPath, confined);
+  } catch (error) {
+    await rm2(tmpPath, { force: true }).catch(() => void 0);
+    throw error;
+  }
+}
+function isModelInvocable(skill) {
+  if (!skill || typeof skill !== "object") return false;
+  const s = skill;
+  if (s.disableModelInvocation === true || s.modelInvocable === false) return false;
+  return true;
+}
+function isUserInvocable(skill) {
+  if (!skill || typeof skill !== "object") return false;
+  const s = skill;
+  if (s.userInvocable === false) return false;
+  return true;
+}
+function parseSkillFrontmatter(markdown) {
+  if (typeof markdown !== "string") return { frontmatter: {}, body: "" };
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(markdown);
+  if (!match) return { frontmatter: {}, body: markdown };
+  const frontmatter = {};
+  for (const line of match[1].split(/\r?\n/)) {
+    const idx = line.indexOf(":");
+    if (idx <= 0) continue;
+    const key = line.slice(0, idx).trim();
+    const val = line.slice(idx + 1).trim().replace(/^["']|["']$/g, "");
+    if (key) frontmatter[key] = val;
+  }
+  return { frontmatter, body: match[2] };
+}
+function renderSkillContent(skill, args) {
+  const raw = typeof skill === "string" ? skill : skill && typeof skill === "object" && typeof skill.content === "string" ? skill.content : "";
+  const { body } = parseSkillFrontmatter(raw);
+  if (typeof args !== "string" || args.length === 0) return body;
+  return body.replaceAll("$ARGUMENTS", args);
+}
+function WorkspaceId(id) {
+  return id;
+}
+function isSurfaceEligibleType(type2) {
+  return typeof type2 === "string" && (type2 === "message/user" || type2 === "message/assistant" || type2 === "tool/call" || type2 === "tool/result");
+}
+function foldSurface(events) {
+  if (!Array.isArray(events)) return [];
+  return events.filter((event) => event && typeof event === "object" && isSurfaceEligibleType(event.type));
+}
+function foldSubagentDescriptor(events) {
+  const out = { status: "idle", count: 0 };
+  if (!Array.isArray(events)) return out;
+  for (const ev of events) {
+    if (!ev || typeof ev !== "object") continue;
+    if (ev.type === "subagent/start") {
+      if (ev.data?.mode === "continuable" && typeof ev.data.label === "string") {
+        out.mode = ev.data.mode;
+        out.label = ev.data.label;
+        out.agentProvider = ev.data.agentProvider;
+        out.agentModel = ev.data.agentModel;
+      }
+      out.status = "running";
+      out.count = out.count + 1;
+    } else if (ev.type === "subagent/end") {
+      out.status = "completed";
+    }
+  }
+  return out;
+}
+function snapshotSubagentDescriptor(descriptor2) {
+  if (!descriptor2 || typeof descriptor2 !== "object") return { status: "idle" };
+  return structuredClone(descriptor2);
+}
+function assembleContextFor(messages = []) {
+  return Array.isArray(messages) ? [...messages] : [];
+}
+function installModelSelection(_ctx, _options) {
+  return () => void 0;
+}
+function getDshRuntimeVersion() {
+  return compatibility_default.target_dsh_version;
+}
+function loadProfileDirectory() {
+  throw new RpcError(ErrorCode.NotAvailable, "dsh-app-boot profile directory loading is not available in Codewhale");
+}
+function resolveBundleDir() {
+  throw new RpcError(ErrorCode.NotAvailable, "dsh-app-boot bundle resolution is not available in Codewhale");
+}
+async function createRuntimeResolution() {
+  throw new RpcError(ErrorCode.NotAvailable, "dsh-app-boot runtime resolution is not available in Codewhale");
+}
+var MAX_CREDENTIAL_REF_LEN, MAX_ATOMIC_WRITE_BYTES, dshCredentialsModule, dshSettingsModule, dshHomePathsModule, fileLocks, dshAtomicWriteModule, BUNDLED_SKILL_RANK, dshSkillModule, Remote, TypertRemoteService, dshTypertProtocolModule, dshWorkspaceModule, dshSessionSurfaceModule, SubagentError, dshSubagentModule, dshAgentModule, dshAppBootModule;
+var init_dsh_shims = __esm({
+  "src/dsh/dsh-shims.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib2();
+    init_protocol();
+    init_root();
+    init_rpc();
+    init_canonical_path();
+    init_compatibility();
+    init_settings();
+    init_dsh_message_compat();
+    MAX_CREDENTIAL_REF_LEN = 256;
+    MAX_ATOMIC_WRITE_BYTES = 16 * 1024 * 1024;
+    dshCredentialsModule = Object.freeze({
+      credentialRef: credentialRef2,
+      resolveCredential,
+      describeCredential
+    });
+    dshSettingsModule = Object.freeze({
+      SettingsConflictError,
+      settingsNamespace,
+      installSettingsSection,
+      default: Object.freeze({
+        SettingsConflictError,
+        settingsNamespace,
+        installSettingsSection
+      })
+    });
+    dshHomePathsModule = Object.freeze({
+      resolveDshHome,
+      resolveDshPath: resolveDshHome
+    });
+    fileLocks = /* @__PURE__ */ new Map();
+    dshAtomicWriteModule = Object.freeze({
+      writeFileAtomic,
+      withFileLock
+    });
+    BUNDLED_SKILL_RANK = 100;
+    dshSkillModule = Object.freeze({
+      BUNDLED_SKILL_RANK,
+      isModelInvocable,
+      isUserInvocable,
+      parseSkillFrontmatter,
+      renderSkillContent
+    });
+    Remote = Object.freeze({
+      strictCodec(typeSymbol, schema3) {
+        return Object.freeze({
+          mode: "strict",
+          typeSymbol,
+          create: () => schema3,
+          schema: schema3
+        });
+      },
+      jsonParameter(name, typeSymbol, schema3, acceptsUndefined = false) {
+        return Object.freeze({
+          name,
+          wire: name,
+          source: "json",
+          codec: Remote.strictCodec(typeSymbol, schema3),
+          ...acceptsUndefined ? { acceptsUndefined: true } : {}
+        });
+      },
+      descriptor(def) {
+        return Object.freeze({ ...def });
       }
     });
-  }
-});
-
-// src/dsh/upstream/agent-presets/metadata.ts
-var init_metadata = __esm({
-  "src/dsh/upstream/agent-presets/metadata.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_js_yaml();
-  }
-});
-
-// src/dsh/upstream/agent-presets/preset.ts
-var init_preset = __esm({
-  "src/dsh/upstream/agent-presets/preset.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-  }
-});
-
-// src/dsh/upstream/agent-presets/specifier.ts
-var init_specifier = __esm({
-  "src/dsh/upstream/agent-presets/specifier.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-  }
-});
-
-// src/dsh/upstream/agent-presets/discovery.ts
-import { fileURLToPath as fileURLToPath3, pathToFileURL as pathToFileURL5 } from "node:url";
-var SHIPPED_PRESET_ROOT;
-var init_discovery = __esm({
-  "src/dsh/upstream/agent-presets/discovery.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_js_yaml();
-    init_src2();
-    init_metadata();
-    init_preset();
-    init_specifier();
-    SHIPPED_PRESET_ROOT = fileURLToPath3(new URL("../presets/", import.meta.url));
-  }
-});
-
-// src/dsh/upstream/agent-presets/composition-inventory.ts
-function mountedCompositionRows(tree) {
-  const found = [];
-  for (const entry of tree.entries()) {
-    if (entry.options.group) continue;
-    found.push({
-      entryId: entry.id,
-      moduleName: entry.options.name,
-      enabled: !entry.disabled,
-      ...isJsExpr(entry.options.disabled) ? { condition: entry.options.disabled.__jsExpr } : {},
-      ...entry.fiber === void 0 ? {} : { fiberState: entry.fiber.state }
+    TypertRemoteService = class extends Service {
+      descriptors;
+      constructor(ctx, name, descriptors = []) {
+        super(ctx, name);
+        this.descriptors = Object.freeze([...descriptors]);
+      }
+      getDescriptors() {
+        return this.descriptors;
+      }
+    };
+    dshTypertProtocolModule = Object.freeze({
+      Remote,
+      TypertRemoteService
+    });
+    dshWorkspaceModule = Object.freeze({
+      WorkspaceId
+    });
+    dshSessionSurfaceModule = Object.freeze({
+      foldSurface,
+      isSurfaceEligibleType
+    });
+    SubagentError = class extends HarnessError {
+      constructor(message, code = "SUBAGENT_ERROR", options) {
+        super(message, code, options);
+        this.name = "SubagentError";
+      }
+    };
+    dshSubagentModule = Object.freeze({
+      SubagentError,
+      foldSubagentDescriptor,
+      snapshotSubagentDescriptor
+    });
+    dshAgentModule = Object.freeze({
+      assembleContextFor,
+      installModelSelection
+    });
+    dshAppBootModule = Object.freeze({
+      getDshRuntimeVersion,
+      loadProfileDirectory,
+      resolveBundleDir,
+      createRuntimeResolution
     });
   }
-  return found;
-}
-var init_composition_inventory = __esm({
-  "src/dsh/upstream/agent-presets/composition-inventory.ts"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_js_yaml();
-    init_src();
-    init_src2();
-    init_discovery();
-  }
 });
 
-// src/dsh/agent-presets.ts
-import { createHash as createHash5, randomBytes } from "node:crypto";
+// src/dsh/resolve-hooks.ts
+import * as nodeModule2 from "node:module";
+import { createHash as createHash6 } from "node:crypto";
 import { fileURLToPath as fileURLToPath4, pathToFileURL as pathToFileURL6 } from "node:url";
-function fail(message) {
-  throw new Error(`agent-presets: ${message}`);
+import { resolve as resolve6, isAbsolute as isAbsolute6, dirname as dirname3 } from "node:path";
+import { readFileSync as readFileSync3 } from "node:fs";
+function packageName(specifier) {
+  const parts = specifier.split("/");
+  return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
 }
-function issuePresetReceipt(snapshot3) {
-  const payload = JSON.stringify(snapshot3);
-  const receipt = createHash5("sha256").update(randomBytes(32)).update(payload).digest("hex");
-  activePresetReceipts.set(receipt, payload);
-  return receipt;
+function classifySpecifier(specifier) {
+  if (specifier.startsWith(".") || specifier.startsWith("/") || specifier.includes(":")) return null;
+  if (Object.hasOwn(SINGLETONS, specifier)) return SINGLETONS[specifier];
+  const name = packageName(specifier);
+  if (Object.hasOwn(SINGLETONS, name)) {
+    if (specifier !== name) throw new UnsupportedPeerError(specifier);
+    return SINGLETONS[name];
+  }
+  if (name.startsWith("@deepseek-ai/dsh-") || name.startsWith("@deepseek-ai/cordis-")) {
+    throw new UnsupportedPeerError(name);
+  }
+  return null;
 }
-function revokePresetReceipt(receipt) {
-  activePresetReceipts.delete(receipt);
+function virtualSource(key, namespace) {
+  const lines = [`const ns = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY.description)})][${JSON.stringify(key)}];`];
+  for (const name of Object.keys(namespace)) {
+    if (name === "default") continue;
+    if (!/^[A-Za-z_$][\w$]*$/.test(name)) continue;
+    lines.push(`export const ${name} = ns[${JSON.stringify(name)}];`);
+  }
+  if ("default" in namespace) lines.push("export default ns.default;");
+  return lines.join("\n");
 }
-function defineReviewedAgentPresets(mount) {
-  return class ReviewedAgentPresets extends Service {
-    static inject = ["loader"];
-    snapshot;
-    selfCtx;
-    constructor(ctx, config) {
-      super(ctx, "agentPresets");
-      this.selfCtx = ctx;
-      if (config?.codewhale_reviewed !== void 0 || config?.codewhale_receipt !== void 0) {
-        const snapshot3 = config.codewhale_reviewed;
-        const receipt = typeof config.codewhale_receipt === "string" ? config.codewhale_receipt : "";
-        const expected = receipt ? activePresetReceipts.get(receipt) : void 0;
-        activePresetReceipts.delete(receipt);
-        if (!snapshot3 || !expected || expected !== JSON.stringify(snapshot3) || snapshot3.catalog?.version !== 1 || !snapshot3.catalog.presets.some((p) => p.id === snapshot3.selected?.metadata.id && !p.broken)) fail("raw roster needs an installer-minted preset receipt");
-        this.snapshot = structuredClone(snapshot3);
+function explainImportError(error) {
+  const match = error instanceof Error ? /Cannot find package '([^']+)'/.exec(error.message) : null;
+  if (!match) return error;
+  try {
+    classifySpecifier(match[1]);
+  } catch (unsupported) {
+    return unsupported;
+  }
+  return error;
+}
+function installBunResolver(modules) {
+  const bun = globalThis.Bun;
+  Object.defineProperty(globalThis, REVIEWED_IMPORT, { value: async (specifier, caller, options) => {
+    if (typeof specifier === "symbol") throw new TypeError("composition import specifier cannot be a symbol");
+    const name = String(specifier);
+    const closure = closureAt(caller);
+    if (!closure) throw new Error("composition module closure is no longer admitted");
+    const target = checkedBunSpecifier(name, closure.receipt, caller, false);
+    const singleton = classifySpecifier(target);
+    if (singleton !== null) return modules[singleton];
+    return import(target, options);
+  }, writable: false, configurable: false });
+  bun.plugin({
+    name: "codewhale-host-modules",
+    setup(build) {
+      for (const [specifier, key] of Object.entries(SINGLETONS)) {
+        if (key in modules) build.module(specifier, () => ({ exports: modules[key], loader: "object" }));
       }
-    }
-    mounting;
-    mounted;
-    mountSelected() {
-      const snapshot3 = this.snapshot;
-      if (!snapshot3) return Promise.resolve(void 0);
-      return this.mounting ??= mount(this.selfCtx, snapshot3.base_url, snapshot3.selected.composition).then((result) => this.mounted = result);
-    }
-    async list() {
-      const snapshot3 = this.snapshot;
-      if (!snapshot3) return [];
-      return snapshot3.catalog.presets.map((row) => ({ ...structuredClone(row), path: fileURLToPath4(new URL(snapshot3.catalog.inventory[row.id].path, snapshot3.base_url)) }));
-    }
-    async remoteExportList() {
-      const snapshot3 = this.snapshot;
-      if (!snapshot3) return { presets: [], authorable: false, defaultId: void 0, modeSelectionEnabled: false };
-      return { presets: snapshot3.catalog.presets.map(({ is_default, entry, ...row }) => ({ ...structuredClone(row), isDefault: is_default })), authorable: false, defaultId: this.defaultId, modeSelectionEnabled: snapshot3.catalog.mode_selection_enabled };
-    }
-    get defaultId() {
-      return this.snapshot?.catalog.default;
-    }
-    get authorable() {
-      return false;
-    }
-    async resolve(id = this.defaultId) {
-      const row = (await this.list()).find((p) => p.id === id);
-      if (!row) fail("preset not found");
-      return row;
-    }
-    composedPreset() {
-      return this.snapshot?.selected.metadata.id;
-    }
-    async compositionInventory() {
-      const snapshot3 = this.snapshot;
-      if (!snapshot3) return [];
-      return snapshot3.catalog.presets.map((row) => {
-        const identity = { id: row.id, trust: row.trust, ...row.name === void 0 ? {} : { name: row.name }, isDefault: row.id === this.defaultId };
-        if (row.id === this.composedPreset() && this.mounted) return { ...identity, rows: mountedCompositionRows(this.mounted.tree) };
-        const read = snapshot3.catalog.inventory[row.id];
-        if (row.broken || "broken" in read) return { ...identity, broken: row.broken ?? ("broken" in read ? read.broken : void 0), rows: [] };
-        return { ...identity, rows: structuredClone(read.rows) };
+      build.onResolve({ filter: /^[^./]/ }, (args) => {
+        const key = classifySpecifier(args.path);
+        if (key !== null && !(key in modules)) throw new UnsupportedPeerError(args.path);
+        return void 0;
+      });
+      build.onLoad({ filter: new RegExp(`${PEER_PATH.source}|\\.(?:mjs|js|cjs|mts|cts|ts|tsx|jsx|json)$`) }, (args) => {
+        const match = PEER_PATH.exec(args.path);
+        if (match) throw new UnsupportedPeerError(match[1].replaceAll("\\", "/"));
+        const closure = closureAt(pathToFileURL6(args.path).href);
+        if (!closure) {
+          const extension = args.path.split(".").at(-1);
+          if (extension === "json") return { contents: `export default JSON.parse(${JSON.stringify(readFileSync3(args.path, "utf8"))});`, loader: "js" };
+          const loader2 = extension === "tsx" ? "tsx" : extension === "ts" || extension === "mts" || extension === "cts" ? "ts" : extension === "jsx" || extension === "js" ? "jsx" : "js";
+          return { contents: readFileSync3(args.path, "utf8"), loader: loader2 };
+        }
+        if (!(closure.path in closure.receipt.files) || !unlinkedInside(closure.receipt, closure.path, args.path)) throw new Error("module was absent from reviewed composition closure or contains a symbolic link");
+        const bytes = readFileSync3(args.path);
+        if (bytes.length > 256 * 1024 * 1024 || createHash6("sha256").update(bytes).digest("hex") !== closure.receipt.files[closure.path]) throw new Error("composition module bytes changed after review");
+        if (closure.path.endsWith(".json")) return { contents: `export default JSON.parse(${JSON.stringify(bytes.toString("utf8"))});`, loader: "js" };
+        let source;
+        try {
+          source = prepareBunSource(bytes.toString("utf8"), args.path, (specifier, require3) => checkedBunSpecifier(specifier, closure.receipt, pathToFileURL6(args.path).href, require3));
+        } catch (error) {
+          if (error instanceof SyntaxError) throw new Error("reviewed composition module has unsupported JavaScript syntax");
+          throw error;
+        }
+        return { contents: source, loader: "js" };
       });
     }
-    async readDocument(id) {
-      const snapshot3 = this.snapshot;
-      if (!snapshot3 || id !== this.composedPreset()) fail("read another preset through Core file authority");
-      return { agentPreset: id, trust: snapshot3.selected.metadata.trust, content: snapshot3.selected.source };
+  });
+}
+function checkedBunSpecifier(specifier, closure, caller, require3) {
+  const key = classifySpecifier(specifier);
+  if (key !== null) {
+    if (!(key in globalThis[REGISTRY_KEY])) throw new UnsupportedPeerError(specifier);
+    return specifier;
+  }
+  if (nodeModule2.isBuiltin(specifier)) return specifier.startsWith("node:") ? specifier : `node:${specifier}`;
+  const callerPath = fileURLToPath4(caller);
+  const file = specifier.startsWith("file:") || specifier.startsWith(".") || isAbsolute6(specifier) ? new URL(specifier, caller) : void 0;
+  if (file?.search || file?.hash) throw new Error('Bun does not preserve reviewed module query or fragment identity; select [extension_host] runtime = "node" for this composition');
+  let path2;
+  if (file) path2 = require3 && !specifier.startsWith("file:") ? resolve6(dirname3(callerPath), specifier) : resolve6(fileURLToPath4(file));
+  else if (require3) path2 = nodeModule2.createRequire(caller).resolve(specifier);
+  else path2 = bunResolve(specifier, dirname3(callerPath), caller);
+  const inside = keyIn(closure, path2);
+  if (inside === void 0 || !(inside in closure.files) || !unlinkedInside(closure, inside, path2)) throw new Error("composition import escapes the reviewed file closure");
+  return require3 ? path2 : file ? file.href : pathToFileURL6(path2).href;
+}
+function bunResolve(specifier, from2, caller) {
+  const bun = globalThis.Bun;
+  if (typeof bun?.resolveSync === "function") {
+    try {
+      return bun.resolveSync(specifier, from2);
+    } catch {
     }
-    select() {
-      fail("select through Core AgentProfile/native preset selection before a turn");
-    }
-    recompose() {
-      fail("Core owns the captured agent selection and blank-session check");
-    }
-    copy() {
-      fail("copy through Core file/install/review/reload authority");
-    }
-    remove() {
-      fail("delete through Core file/install/review/reload authority");
-    }
+  }
+  return nodeModule2.createRequire(caller).resolve(specifier);
+}
+function keyIn(closure, path2) {
+  const canonical = insideKey(closure.canonicalRoot, path2);
+  if (canonical !== void 0) return canonical;
+  for (const root of closure.rawRoots) {
+    const raw = insideKey(root, path2);
+    if (raw !== void 0) return raw;
+  }
+}
+function unlinkedInside(closure, key, path2) {
+  let canonical;
+  try {
+    canonical = canonicalPath(path2);
+  } catch {
+    return false;
+  }
+  return unlinkedKeyMatches(closure.canonicalRoot, key, canonical);
+}
+function admitReviewedClosure(baseUrl, files) {
+  const rawRoot = resolve6(fileURLToPath4(baseUrl));
+  const canonicalRoot = canonicalPath(rawRoot);
+  const id = pathKey(canonicalRoot);
+  const accepted = /* @__PURE__ */ Object.create(null);
+  const keys = Object.keys(files);
+  if (keys.length > 16384) throw new Error("reviewed composition closure exceeds its file limit");
+  for (const key of keys) {
+    if (!key || key.split("/").some((part) => !part || part === "." || part === "..") || key.includes("\\") || key.includes(":") || isAbsolute6(key) || !/^[a-f0-9]{64}$/.test(files[key])) throw new Error("invalid reviewed composition closure file");
+    accepted[key] = files[key];
+  }
+  const existing = reviewedClosures.get(id);
+  if (existing) {
+    if (Object.keys(existing.files).length !== keys.length || keys.some((key) => existing.files[key] !== accepted[key])) throw new Error("the same composition root carries different file receipts");
+    existing.refs++;
+    existing.rawRoots.add(rawRoot);
+  } else reviewedClosures.set(id, { files: Object.freeze(accepted), refs: 1, canonicalRoot, rawRoots: /* @__PURE__ */ new Set([rawRoot]) });
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    const current2 = reviewedClosures.get(id);
+    if (current2 && --current2.refs === 0) reviewedClosures.delete(id);
   };
 }
-var AGENT_PRESETS, activePresetReceipts;
-var init_agent_presets = __esm({
-  "src/dsh/agent-presets.ts"() {
+async function importReviewedModule(baseUrl, path2) {
+  const rawRoot = resolve6(fileURLToPath4(baseUrl));
+  const id = pathKey(canonicalPath(rawRoot));
+  const receipt = reviewedClosures.get(id);
+  if (!receipt) throw new Error("composition module closure is no longer admitted");
+  const entry = resolve6(rawRoot, path2);
+  const admitted = closureAt(pathToFileURL6(entry).href);
+  if (!admitted || admitted.root !== id || !(admitted.path in receipt.files)) throw new Error("composition module is absent from reviewed closure");
+  return import(pathToFileURL6(entry).href);
+}
+function closureAt(url) {
+  if (!url?.startsWith("file:")) return;
+  const path2 = resolve6(fileURLToPath4(url));
+  for (const [root, receipt] of reviewedClosures) {
+    const inside = keyIn(receipt, path2);
+    if (inside !== void 0) return { root, receipt, path: inside };
+  }
+}
+function withDefaultDshModules(modules) {
+  const llmDefaults = {
+    createUserMessage,
+    createAssistantMessage,
+    createSystemMessage,
+    createToolResultMessage,
+    freezeMessage,
+    contentHasImage,
+    ReasoningEffortId,
+    MessageId,
+    ToolCallId,
+    isAgentLoopRequest,
+    resolveRetryPolicy,
+    boundContextSummary,
+    BlockAssembler,
+    LlmAdapter,
+    LlmError,
+    HarnessError
+  };
+  const sessionDefaults = {
+    SessionId,
+    SESSION_FORMAT_VERSION,
+    KNOWN_SESSION_EVENT_TYPES,
+    deriveEventMessage
+  };
+  return {
+    "dsh-error": { HarnessError },
+    "dsh-credentials": dshCredentialsModule,
+    "dsh-settings": dshSettingsModule,
+    "dsh-home-paths": dshHomePathsModule,
+    "dsh-atomic-write": dshAtomicWriteModule,
+    "dsh-skill": dshSkillModule,
+    "dsh-typert-protocol": dshTypertProtocolModule,
+    "dsh-workspace": dshWorkspaceModule,
+    "dsh-session-surface": dshSessionSurfaceModule,
+    "dsh-subagent": dshSubagentModule,
+    "dsh-agent": dshAgentModule,
+    "dsh-app-boot": dshAppBootModule,
+    ...modules,
+    "dsh-llm-values": { ...llmDefaults, ...modules["dsh-llm-values"] ?? {} },
+    "dsh-session-values": { ...sessionDefaults, ...modules["dsh-session-values"] ?? {} }
+  };
+}
+function installResolveHooks(modules) {
+  if (installed2) return;
+  installed2 = true;
+  const merged = withDefaultDshModules(modules);
+  globalThis[REGISTRY_KEY] = merged;
+  if (RUNTIME.name === "bun") {
+    installBunResolver(merged);
+    return;
+  }
+  nodeModule2.registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const key = classifySpecifier(specifier);
+      if (key !== null) {
+        if (!(key in merged)) throw new UnsupportedPeerError(specifier);
+        return { url: `${SCHEME}${key}`, format: "module", shortCircuit: true };
+      }
+      const caller = closureAt(context.parentURL);
+      const bare = !nodeModule2.isBuiltin(specifier) && !specifier.startsWith(".") && !specifier.startsWith("/") && !specifier.startsWith("file:");
+      const result = nextResolve(specifier, context);
+      if (caller) {
+        if (result.url.startsWith("file:")) {
+          const target = closureAt(result.url);
+          if (!target || target.root !== caller.root || !(target.path in caller.receipt.files) || !unlinkedInside(caller.receipt, target.path, fileURLToPath4(result.url))) throw new Error("composition import escapes the reviewed file closure");
+        } else if (bare) {
+          throw new Error("composition import escapes the reviewed file closure");
+        }
+      }
+      return result;
+    },
+    load(url, context, nextLoad) {
+      if (url.startsWith(SCHEME)) {
+        const key = url.slice(SCHEME.length);
+        return { format: "module", source: virtualSource(key, merged[key]), shortCircuit: true };
+      }
+      const result = nextLoad(url, context);
+      const closure = closureAt(url);
+      if (closure) {
+        if (!(closure.path in closure.receipt.files) || result.source === void 0 || result.source === null) throw new Error("module was absent from reviewed composition closure");
+        if (!unlinkedInside(closure.receipt, closure.path, fileURLToPath4(url))) throw new Error("module was absent from reviewed composition closure or contains a symbolic link");
+        const source = typeof result.source === "string" ? Buffer.from(result.source) : Buffer.from(result.source);
+        if (source.length > 256 * 1024 * 1024 || createHash6("sha256").update(source).digest("hex") !== closure.receipt.files[closure.path]) throw new Error("composition module bytes changed after review");
+      }
+      return result;
+    }
+  });
+}
+var SCHEME, REGISTRY_KEY, SINGLETONS, UnsupportedPeerError, PEER_PATH, reviewedClosures, installed2;
+var init_resolve_hooks = __esm({
+  "src/dsh/resolve-hooks.ts"() {
     "use strict";
     init_define_BUILTIN_MODULE_DIGESTS();
-    init_persona();
-    init_lib2();
-    init_discovery();
-    init_preset();
-    init_specifier();
-    init_composition_inventory();
-    init_src();
-    AGENT_PRESETS = "@deepseek-ai/dsh-agent-presets";
-    activePresetReceipts = /* @__PURE__ */ new Map();
+    init_canonical_path();
+    init_runtime();
+    init_bun_closure();
+    init_dsh_message_compat();
+    init_dsh_shims();
+    init_compatibility();
+    SCHEME = "codewhale-host:";
+    REGISTRY_KEY = /* @__PURE__ */ Symbol.for("codewhale.extension-host.modules");
+    SINGLETONS = compatibility_default.module_singletons;
+    UnsupportedPeerError = class extends Error {
+      constructor(specifier) {
+        super(`requires \`${specifier}\`, which the Codewhale plugin host does not provide`);
+        this.specifier = specifier;
+        this.name = "UnsupportedPeerError";
+      }
+      specifier;
+    };
+    PEER_PATH = /[\\/]node_modules[\\/]((?:@deepseek-ai[\\/](?:dsh-[^\\/]+|cordis(?:-[^\\/]+)?|schemastery|cosmokit))|cosmokit)[\\/]/;
+    reviewedClosures = /* @__PURE__ */ new Map();
+    installed2 = false;
   }
 });
 
@@ -20161,7 +23104,7 @@ function raceWithSignal(promise, signal) {
     });
     return Promise.reject(signal.reason);
   }
-  return new Promise((resolve6, reject) => {
+  return new Promise((resolve8, reject) => {
     let settled = false;
     const onAbort = () => {
       if (settled) return;
@@ -20176,7 +23119,7 @@ function raceWithSignal(promise, signal) {
         if (settled) return;
         settled = true;
         signal.removeEventListener("abort", onAbort);
-        resolve6(value);
+        resolve8(value);
       },
       (error) => {
         if (settled) return;
@@ -20598,15 +23541,15 @@ __export(composition_exports, {
   parsePresetComposition: () => parsePresetComposition,
   reviewComposition: () => reviewComposition
 });
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import { readFile as readFile3 } from "node:fs/promises";
-import { isAbsolute as isAbsolute4, relative as relative2, resolve as resolve5, sep as sep2 } from "node:path";
+import { isAbsolute as isAbsolute7, relative as relative2, resolve as resolve7, sep as sep2 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 function digest(bytes) {
-  return createHash6("sha256").update(bytes).digest("hex");
+  return createHash7("sha256").update(bytes).digest("hex");
 }
 function plainRelative(path2) {
-  return typeof path2 === "string" && path2.length > 0 && path2.length <= 4096 && !isAbsolute4(path2) && !path2.startsWith("/") && !/[\\:\u0000-\u001f\u007f]/u.test(path2) && path2.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+  return typeof path2 === "string" && path2.length > 0 && path2.length <= 4096 && !isAbsolute7(path2) && !path2.startsWith("/") && !/[\\:\u0000-\u001f\u007f]/u.test(path2) && path2.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 function boundData(root) {
   let nodes = 0;
@@ -20921,9 +23864,9 @@ var init_composition = __esm({
       }
       async importReviewed(module) {
         const root = fileURLToPath5(this.base);
-        const path2 = resolve5(root, module.path);
+        const path2 = resolve7(root, module.path);
         const inside = relative2(root, path2);
-        if (inside.startsWith(`..${sep2}`) || inside === ".." || isAbsolute4(inside)) throw new Error("module escapes reviewed bundle");
+        if (inside.startsWith(`..${sep2}`) || inside === ".." || isAbsolute7(inside)) throw new Error("module escapes reviewed bundle");
         if (this.spec.files[module.path] !== module.sha256 || digest(await readFile3(path2)) !== module.sha256) throw new Error("module changed after review");
         return importReviewedModule(this.base, module.path);
       }
@@ -21001,13 +23944,14 @@ init_composition();
 init_src();
 init_src2();
 init_resolve_hooks();
+init_webserver();
 init_protocol();
 init_rpc();
 init_root();
 init_runtime();
 init_tier();
-import { createHash as createHash7 } from "node:crypto";
-import { readFileSync as readFileSync3 } from "node:fs";
+import { createHash as createHash8 } from "node:crypto";
+import { readFileSync as readFileSync4 } from "node:fs";
 import { createRequire as createRequire4 } from "node:module";
 import { fileURLToPath as fileURLToPath6 } from "node:url";
 
@@ -21039,7 +23983,7 @@ async function windowsSandboxProbe(env = process.env) {
   for (const path2 of reads) {
     if (!denied(() => fs.readFileSync(path2))) throw new Error("sandbox allowed an outside credential read");
   }
-  await new Promise((resolve6, reject) => {
+  await new Promise((resolve8, reject) => {
     const socket = net.connect({ host: "127.0.0.1", port });
     const timer = setTimeout(() => {
       socket.destroy();
@@ -21053,7 +23997,7 @@ async function windowsSandboxProbe(env = process.env) {
     socket.once("error", (error) => {
       clearTimeout(timer);
       socket.destroy();
-      if (error.code === "EACCES" || error.code === "EPERM") resolve6();
+      if (error.code === "EACCES" || error.code === "EPERM") resolve8();
       else reject(new Error(`network probe failed without an access denial: ${error.code}`));
     });
   });
@@ -21064,7 +24008,7 @@ async function windowsSandboxProbe(env = process.env) {
     const outputPath = `${inside}.receipt`;
     const fd = fs.openSync(outputPath, "wx+");
     try {
-      await new Promise((resolve6, reject) => {
+      await new Promise((resolve8, reject) => {
         let child, timer, poll, closeTimer, failure, settled = false;
         const finish = (error) => {
           if (settled) return;
@@ -21073,7 +24017,7 @@ async function windowsSandboxProbe(env = process.env) {
           clearInterval(poll);
           clearTimeout(closeTimer);
           if (error) reject(error);
-          else resolve6();
+          else resolve8();
         };
         const fail2 = (error) => {
           if (settled || failure) return;
@@ -21172,10 +24116,10 @@ for (const method of ["log", "info", "debug", "trace", "dir"]) {
 }
 var realExit = process.exit.bind(process);
 process.exit = ((code) => {
-  throw new Error(`process.exit(${code ?? ""}) is not available to extensions`);
+  throw new Error(`process.exit(${code ?? ""}) is not available to plugins`);
 });
 process.abort = (() => {
-  throw new Error("process.abort() is not available to extensions");
+  throw new Error("process.abort() is not available to plugins");
 });
 installResolveHooks({
   cordis: lib_exports2,
@@ -21183,7 +24127,7 @@ installResolveHooks({
   cosmokit: lib_exports,
   "dsh-util-values": lib_exports4,
   "dsh-tools": dsh_tools_compat_exports,
-  "dsh-llm-values": { createUserMessage, HarnessError: HarnessError2 },
+  "dsh-llm-values": { createUserMessage, HarnessError },
   "dsh-user-questions-values": { UserQuestionError },
   "dsh-session-values": { SessionId },
   "dsh-system-prompt-values": { PERSONA_PREFIX_SECTION },
@@ -21197,7 +24141,7 @@ installResolveHooks({
 function bundleDigest() {
   if (typeof CODEWHALE_COMPILED_BUNDLE_SHA256 === "string") return CODEWHALE_COMPILED_BUNDLE_SHA256;
   try {
-    return createHash7("sha256").update(readFileSync3(fileURLToPath6(import.meta.url))).digest("hex");
+    return createHash8("sha256").update(readFileSync4(fileURLToPath6(import.meta.url))).digest("hex");
   } catch {
     return "unknown";
   }
@@ -21245,6 +24189,7 @@ rpc.onRequest("host/initialize", (params) => {
     setImmediate(() => realExit(78));
     throw new RpcError(ErrorCode.InvalidParams, `unsupported protocol ${params.protocol}`);
   }
+  host.configureLimits(params.limits);
   initialized = true;
   setImmediate(() => rpc.notify("host/ready", {}));
   return {};
@@ -21276,6 +24221,10 @@ rpc.onRequest("hook/evaluate", async (params, cx) => {
   requireInitialized();
   return host.evaluateHook(params, cx.signal);
 });
+rpc.onRequest("plugin_route/dispatch", async (params, cx) => {
+  requireInitialized();
+  return dispatchPluginRoute(host, params, cx.signal, (owner, fn) => ownerStorage.run(owner, fn));
+});
 rpc.onRequest("harness/run", async (params, cx) => {
   requireInitialized();
   return host.harnessRun(params, cx.signal);
@@ -21304,7 +24253,7 @@ function onFault(error) {
     rpc.notify("ext/faulted", { owner: owner.ref, error: text3.slice(0, 4096) });
     void host.disposeOwner(owner).catch(() => void 0);
   } else {
-    host.log("error", `unattributed extension fault: ${text3}`);
+    host.log("error", `unattributed plugin fault: ${text3}`);
   }
 }
 process.on("uncaughtException", onFault);

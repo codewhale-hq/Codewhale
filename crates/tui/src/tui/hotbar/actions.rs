@@ -1,3 +1,4 @@
+use crate::tui::app::StatusToastLevel;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -50,8 +51,8 @@ impl HotbarActionCategory {
         }
     }
 
+    #[cfg(test)]
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "app" => Some(Self::App),
@@ -307,7 +308,6 @@ pub trait HotbarActionSource {
 }
 
 /// Uniform interface for actions that can be bound to a hotbar slot.
-#[cfg_attr(not(test), expect(dead_code))]
 pub trait HotbarAction: Send + Sync {
     /// Stable action id used in config and dispatch.
     fn id(&self) -> &str;
@@ -317,6 +317,7 @@ pub trait HotbarAction: Send + Sync {
     fn metadata(&self, locale: Locale) -> HotbarActionMetadata;
 
     /// Compact cell label. Built-ins keep this at seven characters or less.
+    #[cfg(test)]
     fn short_label(&self) -> &str;
 
     /// Source category, such as `app`, `route`, `slash`, `mcp`, `skill`, or
@@ -324,6 +325,7 @@ pub trait HotbarAction: Send + Sync {
     fn category(&self) -> &str;
 
     /// Whether the action is currently active in the supplied app state.
+    #[cfg(test)]
     fn is_active(&self, app: &App) -> bool;
 
     /// Dynamic unavailable reason. `None` means the action is dispatchable
@@ -782,17 +784,11 @@ impl HotbarActionRegistry {
         self.actions.len()
     }
 
-    #[expect(dead_code)]
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.actions.is_empty()
-    }
-
     pub fn iter(&self) -> impl Iterator<Item = &dyn HotbarAction> {
         self.actions.values().map(Arc::as_ref)
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
     #[must_use]
     pub fn metadata(&self, locale: Locale) -> Vec<HotbarActionMetadata> {
         self.iter().map(|action| action.metadata(locale)).collect()
@@ -834,7 +830,16 @@ impl HotbarActionRegistry {
 }
 
 fn dispatch_command_result(app: &mut App, result: CommandResult) -> HotbarDispatch {
-    app.status_message = result.message;
+    if let Some(message) = result.message {
+        app.show_command_result(
+            message,
+            if result.is_error {
+                StatusToastLevel::Error
+            } else {
+                StatusToastLevel::Info
+            },
+        );
+    }
     result
         .action
         .map_or(HotbarDispatch::Handled, HotbarDispatch::AppAction)
@@ -961,6 +966,7 @@ impl HotbarAction for AppHotbarAction {
         }
     }
 
+    #[cfg(test)]
     fn short_label(&self) -> &str {
         self.short_label
     }
@@ -969,6 +975,7 @@ impl HotbarAction for AppHotbarAction {
         "app"
     }
 
+    #[cfg(test)]
     fn is_active(&self, app: &App) -> bool {
         match self.kind {
             AppHotbarKind::VoiceToggle => app.voice_enabled,
@@ -1024,25 +1031,20 @@ impl HotbarAction for AppHotbarAction {
                 {
                     app.work_surface.placement =
                         crate::tui::work_surface::WorkSurfacePlacement::Bottom;
-                    app.status_message = Some("Workbar: bottom placement".to_string());
+                    app.show_command_result(
+                        "Workbar: bottom placement".to_string(),
+                        StatusToastLevel::Info,
+                    );
                 } else {
                     app.work_surface.placement =
                         crate::tui::work_surface::WorkSurfacePlacement::Off;
-                    app.status_message = Some("Workbar is off".to_string());
+                    app.show_command_result("Workbar is off".to_string(), StatusToastLevel::Info);
                 }
                 app.needs_redraw = true;
                 Ok(HotbarDispatch::Handled)
             }
             AppHotbarKind::FileTreeToggle => {
-                if app.file_tree.is_some() {
-                    app.file_tree = None;
-                    app.status_message = Some("File tree closed".to_string());
-                } else {
-                    app.file_tree = Some(crate::tui::file_tree::FileTreeState::new(&app.workspace));
-                    app.status_message =
-                        Some("File tree: ↑/↓ navigate  Enter select  Esc close".to_string());
-                }
-                app.needs_redraw = true;
+                crate::tui::key_actions::toggle_file_tree(app);
                 Ok(HotbarDispatch::Handled)
             }
             AppHotbarKind::PaletteOpen => {
@@ -1062,11 +1064,14 @@ impl HotbarAction for AppHotbarAction {
             }
             AppHotbarKind::TrustToggle => {
                 app.trust_mode = !app.trust_mode;
-                app.status_message = Some(if app.trust_mode {
-                    "Workspace trust mode enabled.".to_string()
-                } else {
-                    "Workspace trust mode disabled.".to_string()
-                });
+                app.show_command_result(
+                    if app.trust_mode {
+                        "Workspace trust mode enabled.".to_string()
+                    } else {
+                        "Workspace trust mode disabled.".to_string()
+                    },
+                    StatusToastLevel::Info,
+                );
                 Ok(HotbarDispatch::Handled)
             }
         }
@@ -1098,10 +1103,10 @@ impl SlashHotbarAction {
         app.cursor_position = app.input.chars().count();
         app.slash_menu_hidden = false;
         app.needs_redraw = true;
-        app.status_message = Some(format!(
-            "Command needs arguments; complete {}",
-            app.input.trim_end()
-        ));
+        app.show_command_result(
+            format!("Command needs arguments; complete {}", app.input.trim_end()),
+            StatusToastLevel::Info,
+        );
     }
 }
 
@@ -1138,6 +1143,7 @@ impl HotbarAction for SlashHotbarAction {
         }
     }
 
+    #[cfg(test)]
     fn short_label(&self) -> &str {
         &self.short_label
     }
@@ -1146,6 +1152,7 @@ impl HotbarAction for SlashHotbarAction {
         "slash"
     }
 
+    #[cfg(test)]
     fn is_active(&self, _app: &App) -> bool {
         false
     }
@@ -1215,6 +1222,7 @@ impl HotbarAction for RouteHotbarAction {
         }
     }
 
+    #[cfg(test)]
     fn short_label(&self) -> &str {
         &self.short_label
     }
@@ -1223,6 +1231,7 @@ impl HotbarAction for RouteHotbarAction {
         "route"
     }
 
+    #[cfg(test)]
     fn is_active(&self, app: &App) -> bool {
         !app.auto_model
             && app.provider_identity.as_ref() == Some(&self.identity)
@@ -1286,6 +1295,7 @@ impl HotbarAction for SkillHotbarAction {
         }
     }
 
+    #[cfg(test)]
     fn short_label(&self) -> &str {
         &self.short_label
     }
@@ -1294,6 +1304,7 @@ impl HotbarAction for SkillHotbarAction {
         "skill"
     }
 
+    #[cfg(test)]
     fn is_active(&self, app: &App) -> bool {
         // `activate_skill` stores the full instruction block; the heading line
         // inside it is the stable marker for which skill is armed.
@@ -1341,10 +1352,13 @@ impl McpToolHotbarAction {
         app.input = format!("{} ", self.model_name);
         app.cursor_position = app.input.chars().count();
         app.needs_redraw = true;
-        app.status_message = Some(format!(
-            "MCP tool needs a request; complete {}",
-            app.input.trim_end()
-        ));
+        app.show_command_result(
+            format!(
+                "MCP tool needs a request; complete {}",
+                app.input.trim_end()
+            ),
+            StatusToastLevel::Info,
+        );
     }
 }
 
@@ -1376,6 +1390,7 @@ impl HotbarAction for McpToolHotbarAction {
         }
     }
 
+    #[cfg(test)]
     fn short_label(&self) -> &str {
         &self.short_label
     }
@@ -1384,6 +1399,7 @@ impl HotbarAction for McpToolHotbarAction {
         "mcp"
     }
 
+    #[cfg(test)]
     fn is_active(&self, _app: &App) -> bool {
         false
     }
@@ -2238,7 +2254,7 @@ mod tests {
         assert_eq!(app.cursor_position, app.input.chars().count());
         assert_eq!(app.clear_undo_buffer.as_deref(), Some("draft"));
         assert_eq!(
-            app.status_message.as_deref(),
+            app.visible_notice_text().as_deref(),
             Some("Command needs arguments; complete /rename")
         );
     }
@@ -2332,7 +2348,7 @@ mod tests {
         assert!(app.active_skill.is_some());
         assert!(action.is_active(&app));
         assert!(
-            app.status_message
+            app.visible_notice_text()
                 .as_deref()
                 .is_some_and(|message| message.contains("activated"))
         );
@@ -2364,7 +2380,7 @@ mod tests {
         );
         assert!(app.active_skill.is_none());
         assert!(
-            app.status_message
+            app.visible_notice_text()
                 .as_deref()
                 .is_some_and(|message| message.contains("Unknown skill"))
         );
@@ -2417,7 +2433,7 @@ mod tests {
         assert_eq!(app.cursor_position, app.input.chars().count());
         assert_eq!(app.clear_undo_buffer.as_deref(), Some("draft"));
         assert!(
-            app.status_message
+            app.visible_notice_text()
                 .as_deref()
                 .is_some_and(|message| message.contains("mcp_search_web_search"))
         );
@@ -2502,7 +2518,10 @@ mod tests {
         ));
         assert_eq!(app.reasoning_effort, ReasoningEffort::Low);
         assert!(reasoning.is_active(&app));
-        assert_eq!(app.status_message.as_deref(), Some("Reasoning effort: low"));
+        assert_eq!(
+            app.status_toasts.back().map(|notice| notice.text.as_str()),
+            Some("Reasoning effort: low")
+        );
 
         app.auto_model = true;
         assert!(reasoning.is_active(&app));
@@ -2594,7 +2613,7 @@ mod tests {
             assert_eq!(app.reasoning_effort, expected_effort);
             let expected_message = format!("Reasoning effort: {expected_label}");
             assert_eq!(
-                app.status_message.as_deref(),
+                app.status_toasts.back().map(|notice| notice.text.as_str()),
                 Some(expected_message.as_str())
             );
         }
@@ -2708,10 +2727,10 @@ mod tests {
         let result = voice
             .dispatch(&mut app, &Config::default())
             .expect("dispatch voice");
-        assert!(app.status_message.is_some());
+        assert!(app.visible_notice_text().is_some());
         // The old placeholder message must be gone — voice is implemented.
         assert_ne!(
-            app.status_message.as_deref(),
+            app.visible_notice_text().as_deref(),
             Some("Voice input is not available in this terminal session yet.")
         );
         if app.voice_enabled {

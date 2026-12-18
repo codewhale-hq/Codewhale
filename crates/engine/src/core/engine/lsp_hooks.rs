@@ -16,6 +16,9 @@ use super::*;
 /// three known edit tools — adding more (e.g. specialized refactor tools)
 /// is a one-line change here.
 pub(super) fn edited_paths_for_tool(tool_name: &str, input: &serde_json::Value) -> Vec<PathBuf> {
+    if super::turn_loop::is_file_dry_run(tool_name, input) {
+        return Vec::new();
+    }
     let semantic = codewhale_execpolicy::canonical_action::canonical_action_alias(tool_name, input);
     match semantic {
         "edit_file" | "write_file" => {
@@ -75,6 +78,9 @@ impl Engine {
                 self.pending_lsp_blocks.push(block);
             }
         }
+        for notice in self.lsp_manager.take_refusal_notices() {
+            let _ = self.send_event(Event::status(notice)).await;
+        }
         if found > 0 {
             let _ = self
                 .send_event(Event::LspRepairUpdate {
@@ -121,6 +127,19 @@ impl Engine {
 mod primitive_name_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn lowercase_file_dry_runs_do_not_trigger_edit_diagnostics() {
+        for name in ["write", "edit"] {
+            let mut input = json!({"path": "src/lib.rs", "dry_run": true});
+            assert!(edited_paths_for_tool(name, &input).is_empty());
+            input["dry_run"] = json!(false);
+            assert_eq!(
+                edited_paths_for_tool(name, &input),
+                vec![PathBuf::from("src/lib.rs")]
+            );
+        }
+    }
 
     #[test]
     fn lowercase_file_mutations_reach_the_lsp_hook() {

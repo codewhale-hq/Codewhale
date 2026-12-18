@@ -497,7 +497,8 @@ export class ChatView implements vscode.WebviewViewProvider {
       case "item.completed":
       case "item.failed":
       case "item.interrupted":
-      case "item.canceled": {
+      case "item.canceled":
+      case "tool.execution_started": {
         const payloadItem = readPayloadItem(event.payload);
         const itemId = event.itemId ?? payloadItem?.id;
         if (!itemId) {

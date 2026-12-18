@@ -461,13 +461,16 @@ where
     if disallow_ambient_proxy {
         return Ok(None);
     }
-    let proxy_url = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
-        .into_iter()
-        .find_map(|key| {
-            read_environment(key)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        });
+    let env_keys: &[&str] = match url.scheme() {
+        "https" => &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"],
+        "http" => &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"],
+        _ => &["ALL_PROXY", "all_proxy"],
+    };
+    let proxy_url = env_keys.iter().find_map(|key| {
+        read_environment(key)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    });
     let Some(proxy_url) = proxy_url else {
         return Ok(None);
     };
@@ -493,7 +496,14 @@ where
         .all(normalized.as_str())
         .no(no_proxy)
         .build();
-    let destination: http::Uri = url.as_str().parse()?;
+    let Some(host) = url.host_str() else {
+        return Ok(None);
+    };
+    let port = url
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    let destination: http::Uri = format!("{}://{}{}", url.scheme(), host, port).parse()?;
     let Some(route) = matcher.intercept(&destination) else {
         return Ok(None);
     };
@@ -1065,5 +1075,35 @@ mod tests {
             assert_eq!(redacted, "<invalid proxy URL>", "{host:?}");
             assert!(!redacted.contains(placeholder_pass));
         }
+    }
+
+    #[test]
+    fn configured_mcp_proxy_respects_scheme_and_handles_url_fragments() {
+        let https_with_fragment =
+            reqwest::Url::parse("https://example.com/docs/page#section-1").unwrap();
+        let proxy = configured_mcp_proxy(&https_with_fragment, false, |name| match name {
+            "HTTPS_PROXY" => Ok("http://127.0.0.1:8443".to_string()),
+            _ => Err(std::env::VarError::NotPresent),
+        })
+        .expect("fragment url must not fail uri parsing");
+        assert!(proxy.is_some());
+
+        let http_target = reqwest::Url::parse("http://example.com/plain#top").unwrap();
+        let https_only = configured_mcp_proxy(&http_target, false, |name| match name {
+            "HTTPS_PROXY" => Ok("http://127.0.0.1:8443".to_string()),
+            _ => Err(std::env::VarError::NotPresent),
+        })
+        .expect("http target with only HTTPS_PROXY");
+        assert!(
+            https_only.is_none(),
+            "HTTPS_PROXY must not intercept plain http requests"
+        );
+
+        let all_proxy = configured_mcp_proxy(&http_target, false, |name| match name {
+            "ALL_PROXY" => Ok("socks5://127.0.0.1:1080".to_string()),
+            _ => Err(std::env::VarError::NotPresent),
+        })
+        .expect("ALL_PROXY fallback");
+        assert!(all_proxy.is_some());
     }
 }

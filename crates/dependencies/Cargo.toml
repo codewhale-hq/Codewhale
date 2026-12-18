@@ -15,17 +15,18 @@ test-support = []
 
 [dependencies]
 anyhow.workspace = true
-codewhale-config = { path = "../config", version = "0.10.4" }
-codewhale-paths = { path = "../paths", version = "0.10.4" }
-codewhale-runtime = { path = "../runtime", version = "0.10.4" }
-codewhale-util = { path = "../util", version = "0.10.4" }
+codewhale-config = { path = "../config", version = "0.10.6" }
+codewhale-paths = { path = "../paths", version = "0.10.6" }
+codewhale-runtime = { path = "../runtime", version = "0.10.6" }
+codewhale-util = { path = "../util", version = "0.10.6" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+toml.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 wait-timeout = "0.2"
 
 [dev-dependencies]
-codewhale-runtime = { path = "../runtime", version = "0.10.4", features = ["test-support"] }
+codewhale-runtime = { path = "../runtime", version = "0.10.6", features = ["test-support"] }

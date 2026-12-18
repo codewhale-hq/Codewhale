@@ -8,6 +8,7 @@
  * routed locale gets the identical route shape. Locale-swap parity is a
  * unit test (`docs-ia.test.ts`) instead of a string scrape over the TSX.
  */
+import { DESKTOP_RELEASE, desktopDownloads } from "../desktop-release";
 import type { ChromeDict } from "./dictionaries/types";
 
 export const REPO_URL = "https://github.com/codewhale-hq/CodeWhale";
@@ -28,7 +29,7 @@ export interface ChromeLink {
   label: string;
 }
 
-export const SECURITY_POLICY_URL = `${REPO_URL}/blob/main/SECURITY.md`;
+export const SECURITY_POLICY_URL = `${REPO_URL}/blob/main/.github/SECURITY.md`;
 
 export function navLinks(locale: string, chrome: ChromeDict): ChromeLink[] {
   return [
@@ -36,6 +37,7 @@ export function navLinks(locale: string, chrome: ChromeDict): ChromeLink[] {
     { href: `/${locale}/models`, label: chrome.navModels },
     { href: `/${locale}/plugins`, label: chrome.navPlugins },
     { href: `/${locale}/app`, label: chrome.navDesktop },
+    { href: `/${locale}/changelog`, label: chrome.footerChangelog },
     { href: `/${locale}/contribute`, label: chrome.navContribute },
   ];
 }
@@ -47,6 +49,7 @@ export function signInLink(locale: string, chrome: ChromeDict): ChromeLink {
 /** Footer "Product" column: what it is and where to get it. */
 export function footerProductLinks(locale: string, chrome: ChromeDict): ChromeLink[] {
   return [
+    ...(desktopDownloads(DESKTOP_RELEASE).length > 0 ? [{ href: `/${locale}/app`, label: chrome.navDesktop }] : []),
     { href: `/${locale}/install`, label: chrome.footerInstall },
     { href: `/${locale}/models`, label: chrome.footerModels },
     { href: `/${locale}/plugins`, label: chrome.navPlugins },

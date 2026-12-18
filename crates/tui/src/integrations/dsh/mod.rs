@@ -955,6 +955,7 @@ pub(crate) fn codewhale_route_identity(
         codewhale_config::provider::WireFormat::AnthropicMessages => {
             WireProtocol::AnthropicMessages
         }
+        codewhale_config::provider::WireFormat::GenerateContent => WireProtocol::GenerateContent,
     };
     let keyless_local =
         codewhale_runtime::config::provider_route_is_keyless_self_hosted(provider, &base_url);

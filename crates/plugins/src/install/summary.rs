@@ -191,7 +191,7 @@ impl Capabilities {
         count(self.agents, "agent profile", "agent profiles");
         count(self.hooks, "hook", "hooks");
         count(self.lsp, "language server", "language servers");
-        count(self.native, "native extension", "native extensions");
+        count(self.native, "native plugin", "native plugins");
         count(self.providers, "provider", "providers");
         count(self.panels, "panel", "panels");
         if !self.filesystem_roots.is_empty() {
@@ -363,7 +363,7 @@ pub fn build_summary(input: &SummaryInput<'_>) -> PluginSummary {
         push(
             &mut clauses,
             MSG_NEEDS_EXTENSION_HOST,
-            "needs the extension host (off)".to_string(),
+            "needs the plugin host (off)".to_string(),
         );
     }
 
@@ -678,13 +678,9 @@ mod tests {
         let off = build_summary(&request);
         assert_eq!(
             text_of(&off, MSG_NEEDS_EXTENSION_HOST).unwrap(),
-            "needs the extension host (off)"
+            "needs the plugin host (off)"
         );
-        assert!(
-            text_of(&off, MSG_ADDS)
-                .unwrap()
-                .contains("1 native extension")
-        );
+        assert!(text_of(&off, MSG_ADDS).unwrap().contains("1 native plugin"));
         request.extension_host_on = true;
         assert!(text_of(&build_summary(&request), MSG_NEEDS_EXTENSION_HOST).is_none());
     }

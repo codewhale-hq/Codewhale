@@ -89,7 +89,6 @@ pub struct KeybindingEntry {
     pub section: KeybindingSection,
 }
 
-pub const PROVIDER_OFFER_CHORD: &str = "F7";
 pub const EXTERNAL_EDITOR_CHORD: &str = "Ctrl+Shift+O / F4";
 
 /// Canonical list of keybindings shown in the help overlay.
@@ -122,13 +121,8 @@ pub const KEYBINDINGS: &[KeybindingEntry] = &[
         section: KeybindingSection::Navigation,
     },
     KeybindingEntry {
-        chord: "Ctrl+Home / Ctrl+End",
+        chord: "Ctrl+Home / Ctrl+End / Alt+G / Alt+Shift+G",
         description_id: codewhale_localization::MessageId::KbJumpTopBottom,
-        section: KeybindingSection::Navigation,
-    },
-    KeybindingEntry {
-        chord: "Alt+G / Alt+Shift+G",
-        description_id: codewhale_localization::MessageId::KbJumpTopBottomEmpty,
         section: KeybindingSection::Navigation,
     },
     KeybindingEntry {
@@ -245,13 +239,13 @@ pub const KEYBINDINGS: &[KeybindingEntry] = &[
         section: KeybindingSection::Submission,
     },
     KeybindingEntry {
-        chord: "F2",
-        description_id: codewhale_localization::MessageId::KbSettings,
+        chord: "Ctrl+\\",
+        description_id: codewhale_localization::MessageId::CmdDashboardDescription,
         section: KeybindingSection::Submission,
     },
     KeybindingEntry {
-        chord: PROVIDER_OFFER_CHORD,
-        description_id: codewhale_localization::MessageId::OrcaRouterOfferAction,
+        chord: "F2",
+        description_id: codewhale_localization::MessageId::KbSettings,
         section: KeybindingSection::Submission,
     },
     KeybindingEntry {
@@ -338,13 +332,18 @@ pub const KEYBINDINGS: &[KeybindingEntry] = &[
         section: KeybindingSection::Modes,
     },
     KeybindingEntry {
-        chord: "Alt+P / Alt+A / Alt+Y",
+        chord: "Alt+P / Alt+A",
         description_id: codewhale_localization::MessageId::KbAltJumpPlanAgentYolo,
         section: KeybindingSection::Modes,
     },
     KeybindingEntry {
-        chord: "Alt+! / Alt+@ / Alt+# / Alt+$ / Alt+0 / Ctrl+Alt+0",
+        chord: "Alt+! / Alt+@ / Alt+# / Alt+$",
         description_id: codewhale_localization::MessageId::KbFocusSidebar,
+        section: KeybindingSection::Modes,
+    },
+    KeybindingEntry {
+        chord: "Ctrl+Alt+0",
+        description_id: codewhale_localization::MessageId::HotbarActionSidebarToggleName,
         section: KeybindingSection::Modes,
     },
     // --- Sessions ---
@@ -579,7 +578,12 @@ mod tests {
                 "stale handler-free chord remains documented: {stale}"
             );
         }
-        for wired in ["Alt+G / Alt+Shift+G", "Alt+[ / Alt+]", "Alt+L", "Alt+V"] {
+        for wired in [
+            "Ctrl+Home / Ctrl+End / Alt+G / Alt+Shift+G",
+            "Alt+[ / Alt+]",
+            "Alt+L",
+            "Alt+V",
+        ] {
             assert!(
                 KEYBINDINGS.iter().any(|entry| entry.chord == wired),
                 "wired transcript shortcut missing from help: {wired}"

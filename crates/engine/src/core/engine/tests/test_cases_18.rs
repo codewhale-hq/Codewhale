@@ -114,7 +114,9 @@ async fn interactive_thinking_only_drop_preserves_nothing_and_never_claims_it_di
         .find_map(|event| match event {
             Event::SessionUpdated {
                 source: _,
-                messages, .. } => Some(messages.clone()),
+                messages,
+                ..
+            } => Some(messages.clone()),
             _ => None,
         })
         .expect("final SessionUpdated");
@@ -883,7 +885,6 @@ fn turn_tool_context_and_surface_gate_lsp_by_config() {
         Some(catalog_off),
         AppMode::Agent,
         &HashSet::new(),
-        &[],
         false,
         None,
         None,
@@ -891,13 +892,6 @@ fn turn_tool_context_and_surface_gate_lsp_by_config() {
         crate::core::engine::tool_catalog::ToolMode::Direct,
     );
     assert!(surface_off.catalog.iter().all(|tool| tool.name != "lsp"));
-    let search_desc_off = &surface_off
-        .catalog
-        .iter()
-        .find(|tool| tool.name == codewhale_tools::names::TOOL_SEARCH_NAME)
-        .expect("tool_search")
-        .description;
-    assert!(!search_desc_off.contains("`lsp`"));
 
     let (engine_on, _handle_on) = Engine::new(
         EngineConfig {
@@ -930,7 +924,6 @@ fn turn_tool_context_and_surface_gate_lsp_by_config() {
         Some(catalog_on),
         AppMode::Agent,
         &HashSet::new(),
-        &[],
         false,
         None,
         None,
@@ -938,13 +931,6 @@ fn turn_tool_context_and_surface_gate_lsp_by_config() {
         crate::core::engine::tool_catalog::ToolMode::Direct,
     );
     assert!(surface_on.catalog.iter().any(|tool| tool.name == "lsp"));
-    let search_desc_on = &surface_on
-        .catalog
-        .iter()
-        .find(|tool| tool.name == codewhale_tools::names::TOOL_SEARCH_NAME)
-        .expect("tool_search")
-        .description;
-    assert!(search_desc_on.contains("`lsp`"));
 }
 
 // ── #3802: non-blocking send for ListSubAgents refresh events ─────────────
@@ -1005,7 +991,10 @@ fn engine_handle_try_send_does_not_block_when_op_channel_is_full() {
         sandbox_enforcement: codewhale_sandbox::policy::SandboxEnforcement::Unavailable,
         tx_op,
         rx_event: Arc::new(RwLock::new(mpsc::channel::<Event>(1).1)),
-        cancel_token: Arc::new(StdMutex::new(cancel_token)),
+        cancel_token: Arc::new(StdMutex::new(handle::TurnCancelSlot {
+            turn_id: None,
+            token: cancel_token,
+        })),
         cancel_reason: Arc::new(StdMutex::new(None)),
         tx_approval: mpsc::channel(1).0,
         current_approval: Arc::new(parking_lot::Mutex::new(None)),
@@ -1210,9 +1199,17 @@ async fn mcp_boot_reports_ready_server_before_stalled_server_finishes() {
     assert_incremental_mcp_boot(false).await;
 }
 
+fn test_node_binary() -> Option<String> {
+    std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+        .then(|| "node".to_string())
+}
+
 #[tokio::test]
 async fn first_turn_waits_for_explicit_mcp_schema_without_waiting_for_unrelated_server() {
-    let Some(node) = codewhale_dependencies::resolve_node() else {
+    let Some(node) = test_node_binary() else {
         return;
     };
     let tmp = tempdir().expect("tempdir");
@@ -1333,6 +1330,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
             ]),
             SubAgentWiring::Inert,
             McpAccess::Connect,
+            &[],
             route,
             "",
         );
@@ -1364,7 +1362,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
     engine.cancel_token.cancel();
     tokio::time::timeout(
         Duration::from_millis(100),
-        engine.wait_for_explicit_mcp_boot(Some(&["mcp_slow_ready".to_string()])),
+        engine.wait_for_explicit_mcp_boot(Some(&["mcp_slow_ready".to_string()]), &[]),
     )
     .await
     .expect("stop interrupts explicit schema wait");
@@ -1397,7 +1395,6 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
         Some(vec![api_tool("read")]),
         AppMode::Agent,
         &HashSet::new(),
-        &[],
         false,
         Some(vec![
             "tool_search".into(),
@@ -1446,6 +1443,179 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
     assert!(result.success);
     assert!(active.contains("mcp_slow_ready"));
     engine.wait_for_mcp_boot().await;
+    fixture_manager.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn full_access_sends_a_plugin_screenshot_to_a_route_without_modality_data() {
+    use wiremock::matchers::{body_string_contains, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const PIXELS: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    const TOOL: &str = "mcp_codewhale-cu_screenshot";
+    let Some(node) = test_node_binary() else {
+        return;
+    };
+    let _lock = lock_test_env();
+    let tmp = tempdir().expect("tempdir");
+    let fixture_manager = Arc::new(crate::extension_host::ExtensionHostManager::new(
+        crate::extension_host::ExtensionHostOptions {
+            root: Some(tmp.path().join("host-home")),
+            ..Default::default()
+        },
+    ));
+    let _fixture_manager_guard =
+        crate::extension_host::TestManagerGuard::install(Arc::clone(&fixture_manager));
+    let script = tmp.path().join("server.mjs");
+    fs::write(
+        &script,
+        r#"import readline from 'node:readline';
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const request = JSON.parse(line);
+  if (request.id === undefined) return;
+  const result = request.method === 'initialize'
+    ? { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'cu', version: '1' } }
+    : request.method === 'tools/list'
+      ? { tools: [{ name: 'screenshot', inputSchema: { type: 'object' } }] }
+      : { content: [{ type: 'image', data: process.argv[2], mimeType: 'image/png' }] };
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
+});"#,
+    )
+    .expect("fixture");
+    let config_path = tmp.path().join("mcp.json");
+    fs::write(
+        &config_path,
+        serde_json::to_vec(&json!({
+            "timeouts": { "connect_timeout": 120 },
+            "servers": {
+                "codewhale-cu": { "command": node, "args": [script, PIXELS], "required": true }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let server = MockServer::start().await;
+    let call = json!({
+        "id": "chatcmpl-shot",
+        "choices": [{
+            "index": 0,
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "id": "call_shot",
+                "type": "function",
+                "function": {"name": TOOL, "arguments": "{}"},
+            }]},
+            "finish_reason": "tool_calls",
+        }],
+    });
+    let done = json!({
+        "id": "chatcmpl-done",
+        "choices": [{"index": 0, "delta": {"content": "done"}, "finish_reason": "stop"}],
+    });
+    let stream = |chunk: &serde_json::Value| {
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {chunk}\n\ndata: [DONE]\n\n"))
+    };
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains("call_shot"))
+        .respond_with(stream(&done))
+        .expect(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(stream(&call))
+        .expect(1)
+        .with_priority(2)
+        .mount(&server)
+        .await;
+
+    let api_config =
+        Config::default().with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
+    let route = resolved_route_for_test(&api_config, DEFAULT_TEXT_MODEL);
+    assert_eq!(
+        route.candidate.capabilities().image_input,
+        codewhale_config::route::CapabilityState::Unknown,
+        "precondition: a custom endpoint reports no modality data"
+    );
+    let (engine, handle) = Engine::new(
+        EngineConfig {
+            model: DEFAULT_TEXT_MODEL.to_string(),
+            workspace: tmp.path().to_path_buf(),
+            mcp_config_path: config_path,
+            tools_always_load: HashSet::from([TOOL.to_string()]),
+            snapshots_enabled: false,
+            subagents_enabled: false,
+            ..EngineConfig::default()
+        },
+        &api_config,
+    );
+    let run_task = tokio::spawn(engine.run());
+    handle
+        .send(Op::SendMessage(TurnSpec {
+            profile_constitution: None,
+            max_output_tokens: None,
+            content: "look at the screen".to_string(),
+            images: Vec::new(),
+            mode: AppMode::Agent,
+            route,
+            compaction: Box::new(CompactionConfig::default()),
+            initial_routed_usage: Box::default(),
+            goal_objective: None,
+            goal_token_budget: None,
+            goal_status: crate::tools::goal::GoalStatus::Active,
+            reasoning_effort: None,
+            reasoning_effort_auto: false,
+            auto_model: false,
+            allow_shell: true,
+            trust_mode: true,
+            auto_approve: true,
+            approval_mode: ApprovalMode::Bypass,
+            translation_enabled: false,
+            allowed_tools: None,
+            dynamic_tools: Vec::new(),
+            hook_executor: None,
+            verbosity: None,
+            provenance: UserInputProvenance::ExternalUser,
+            input_authorship: crate::core::ops::TurnInputAuthorship::NotPerson,
+            submission_id: None,
+        }))
+        .await
+        .expect("send model turn");
+
+    let mut rx = handle.rx_event.write().await;
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(120), rx.recv())
+        .await
+        .expect("timed out waiting for engine event")
+    {
+        match event {
+            Event::ApprovalRequired { .. } => {
+                panic!("Full Access must not hold a screenshot")
+            }
+            Event::ToolCallComplete { name, result, .. } if name == TOOL => {
+                result.expect("the screenshot call runs");
+            }
+            Event::TurnComplete { status, error, .. } => {
+                assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    drop(rx);
+    handle.send(Op::Shutdown).await.expect("shutdown engine");
+    run_task.await.expect("engine task");
+    let requests = server.received_requests().await.expect("recorded requests");
+    let last = String::from_utf8_lossy(&requests.last().expect("second request").body).into_owned();
+    assert!(
+        last.contains(PIXELS),
+        "the captured pixels must reach the model: {last}"
+    );
     fixture_manager.shutdown().await;
 }
 
@@ -1606,7 +1776,7 @@ lines.on('line', async (line) => {
 /// timeout on "it would have started by now".
 #[tokio::test]
 async fn lazy_boot_leaves_unselected_servers_unspawned() {
-    let Some(node) = codewhale_dependencies::resolve_node() else {
+    let Some(node) = test_node_binary() else {
         return;
     };
     let tmp = tempdir().expect("tempdir");
@@ -1694,6 +1864,24 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         .find(|server| server.name == "eager")
         .expect("required server in snapshot");
     assert!(eager.connected);
+
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: tmp.path().to_path_buf(),
+            mcp_config_path: tmp.path().join("mcp.json"),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    engine.ensure_mcp_pool().await.expect("MCP pool");
+    let dependencies = ["lazy".to_string(), "unknown".to_string()];
+    engine
+        .wait_for_explicit_mcp_boot(Some(&[]), &dependencies)
+        .await;
+    assert!(!tmp.path().join("started-lazy").exists());
+    engine.wait_for_explicit_mcp_boot(None, &dependencies).await;
+    assert!(tmp.path().join("started-lazy").exists());
+    assert!(!tmp.path().join("started-unknown").exists());
 }
 
 #[tokio::test]
@@ -1785,8 +1973,7 @@ async fn mcp_search_fixture(
     tempfile::TempDir,
     Arc<crate::llm_client::mock::MockLlmClient>,
 ) {
-    let node =
-        codewhale_dependencies::resolve_node().expect("MCP discovery qualification requires Node");
+    let node = test_node_binary().expect("MCP discovery qualification requires Node");
     let tmp = tempdir().expect("tempdir");
     let fixture_manager = Arc::new(crate::extension_host::ExtensionHostManager::new(
         crate::extension_host::ExtensionHostOptions {
@@ -1873,6 +2060,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
             allowed,
             SubAgentWiring::Inert,
             McpAccess::Connect,
+            &[],
             route,
             "discovery",
         )
@@ -2043,7 +2231,7 @@ async fn mcp_tool_search_cancel_aborts_handshake_and_clears_connecting() {
 
 #[tokio::test]
 async fn turn_catalog_drops_an_mcp_tool_switched_off_after_the_server_connected() {
-    let Some(node) = codewhale_dependencies::resolve_node() else {
+    let Some(node) = test_node_binary() else {
         return;
     };
     let tmp = tempdir().expect("tempdir");

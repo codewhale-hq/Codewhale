@@ -143,7 +143,12 @@ impl ChildAuthority {
         owner_agent_name: String,
         explicit_allowed_tools: Option<Vec<String>>,
     ) -> Arc<Self> {
-        let parent_shell = if tool_denied(Some(&runtime.context.disallowed_tools), "bash") {
+        let parent_shell = if !runtime
+            .context
+            .features
+            .enabled(codewhale_runtime::features::Feature::ShellTool)
+            || tool_denied(Some(&runtime.context.disallowed_tools), "bash")
+        {
             ShellPolicy::None
         } else {
             ShellPolicy::from_legacy_allow_shell(runtime.allow_shell)
@@ -183,7 +188,6 @@ impl ChildAuthority {
         &self,
         runtime: SubAgentRuntime,
         todos: SharedTodoList,
-        plan: SharedPlanState,
     ) -> ToolRegistryBuilder {
         ToolRegistryBuilder::new().with_full_agent_surface_options(
             Some(runtime.client.clone()),
@@ -192,7 +196,6 @@ impl ChildAuthority {
             runtime.clone(),
             runtime.agent_tool_surface_options.clone(),
             todos,
-            plan,
         )
     }
     pub fn accounting_projection(&self) -> ChildAccountingProjection {
@@ -329,18 +332,36 @@ impl ChildAuthority {
                 "Tool Web is limited to search/fetch in the read-only evidence profile",
             ));
         }
-        // Catalog shaping is not authority. `agent` clears both name-keyed
-        // gates below by design, so the per-action gate has to be repeated
-        // here or a hand-written call would reach an action the role's own
-        // catalog withheld.
-        if name == "agent"
-            && matches!(parse_agent_tool_action(input), Ok(AgentToolAction::Claim))
-            && !self.agent_action_permitted("claim")
-        {
-            return Err(admission_denied(format!(
-                "agent action=claim widens an enforced write scope, and the Fleet role `{role}` has no write authority to widen. Use an `implement` or `general` role.",
-                role = self.agent_type.as_str()
-            )));
+        if name == "agent" {
+            match parse_agent_tool_action(input) {
+                Ok(parsed_action) => {
+                    let action_name = parsed_action.canonical_name();
+                    if !self.agent_action_permitted(action_name) {
+                        if matches!(parsed_action, AgentToolAction::Claim) {
+                            return Err(admission_denied(format!(
+                                "agent action=claim widens an enforced write scope, and the Fleet role `{role}` has no write authority to widen. Use an `implement` or `general` role.",
+                                role = self.agent_type.as_str()
+                            )));
+                        }
+                        if matches!(parsed_action, AgentToolAction::Release) {
+                            return Err(admission_denied(format!(
+                                "agent action=release requires write authority, and the Fleet role `{role}` has no write authority. Use an `implement` or `general` role.",
+                                role = self.agent_type.as_str()
+                            )));
+                        }
+                        return Err(admission_denied(format!(
+                            "agent action={action_name} is not permitted for this sub-agent role `{role}`.",
+                            role = self.agent_type.as_str()
+                        )));
+                    }
+                }
+                Err(_) if !self.grant.spawn && !self.runtime.fleet_coordination => {
+                    return Err(admission_denied(
+                        "Tool agent not allowed for this sub-agent; report the blocked probe to the parent instead of working around it",
+                    ));
+                }
+                Err(_) => {}
+            }
         }
         let family_action_allowed = if !Self::ACTION_ALIASES
             .iter()
@@ -441,7 +462,8 @@ impl ChildAuthority {
                 input,
                 spec.as_ref(),
                 self.execution_envelope(),
-                self.bounded_readonly_bash_evidence(name, input),
+                self.bounded_readonly_bash_evidence(name, input)
+                    || self.member_coordination(spec.as_ref()),
             )
             .map_err(admission_denied)?;
         }
@@ -479,6 +501,7 @@ impl ChildAuthority {
             // The typed read-only boundary above already rejected mutation.
             && !self.write_is_denied()
             && !is_internal_coordination_state_tool(name)
+            && !registry.get(name).is_some_and(|spec| self.member_coordination(spec.as_ref()))
             // Shell runs are governed by the execution envelope, sandbox and
             // approval posture. The write claim coordinates bounded file
             // tools; it no longer denies a child its shell while a peer writes.
@@ -505,22 +528,64 @@ impl ChildAuthority {
         {
             let held = self.coordination_manager.clone().read_owned().await;
             let owner = self.owner_agent_id.clone();
-            let blocking_peers = codewhale_runtime::runtime_control::owner_work(move || {
-                // A peer-free checkout still requires the exact held origin.
-                // The file/root checks stay on the bounded owner worker.
-                if let Some(claim) = held.shared_write_claim(&owner) {
-                    held.validate_coordination_claim_root(&owner, claim)
-                        .map_err(anyhow::Error::msg)?;
-                    Ok(held.live_peer_shared_write_claim_owners(&owner))
-                } else {
-                    Ok(Vec::new())
+            let (blocking_peers, same_worktree) =
+                codewhale_runtime::runtime_control::owner_work(move || {
+                    // A peer-free checkout still requires the exact held origin.
+                    // The file/root checks stay on the bounded owner worker.
+                    if let Some(claim) = held.shared_write_claim(&owner) {
+                        held.validate_coordination_claim_root(&owner, claim)
+                            .map_err(anyhow::Error::msg)?;
+                        Ok((held.live_peer_shared_write_claim_owners(&owner), false))
+                    } else {
+                        // The isolated lane carries the same premise: admission
+                        // lets several unrelated writers share one worktree on
+                        // disjoint claims, and an unbounded command cannot prove
+                        // it stays inside the owner's share, so a live
+                        // same-worktree peer (ancestor chain exempt, exactly as
+                        // at admission) blocks it too.
+                        let peers = held.live_peer_same_worktree_claim_owners(&owner);
+                        let same_worktree = !peers.is_empty();
+                        Ok((peers, same_worktree))
+                    }
+                })
+                .await
+                .map_err(|error| admission_denied(error.to_string()))?;
+            if !blocking_peers.is_empty() {
+                if same_worktree {
+                    return Err(admission_denied(format!(
+                        "Tool {name} cannot prove a bounded file target while another agent holds a write claim in this same worktree (blocking peers: {}). Use a bounded write tool, wait for the peer to settle, or relaunch the peers with separate worktrees. Disjoint write_roots alone do not constrain arbitrary code.",
+                        blocking_peers.join(", ")
+                    )));
                 }
+                return Err(admission_denied(format!(
+                    "Tool {name} cannot prove a bounded file target while peers are writing in this shared checkout (blocking peers: {}). Use a bounded write tool, or run executable work that needs writes in an isolated worktree. Disjoint write_roots alone do not constrain arbitrary code.",
+                    blocking_peers.join(", ")
+                )));
+            }
+        } else if self.enforce_write_claim
+            && !self.write_is_denied()
+            && !is_internal_coordination_state_tool(name)
+            // Unbounded shell in the isolated lane: admission lets several
+            // unrelated writers share one worktree on disjoint claims, and a
+            // shell command cannot prove it stays inside the owner's share —
+            // so a live same-worktree peer (ancestor chain exempt, the same
+            // exemptions claim admission consults) blocks it, exactly as the
+            // bounded-tool gate above does in both lanes. The shared checkout
+            // keeps its documented rule: shell runs there are governed by the
+            // execution envelope, sandbox and approval posture, and a shared
+            // peer's claim no longer denies a child its shell.
+            && is_unbounded_shell_run(name, input)
+        {
+            let held = self.coordination_manager.clone().read_owned().await;
+            let owner = self.owner_agent_id.clone();
+            let blocking_peers = codewhale_runtime::runtime_control::owner_work(move || {
+                Ok(held.live_peer_same_worktree_claim_owners(&owner))
             })
             .await
             .map_err(|error| admission_denied(error.to_string()))?;
             if !blocking_peers.is_empty() {
                 return Err(admission_denied(format!(
-                    "Tool {name} cannot prove a bounded file target while peers are writing in this shared checkout (blocking peers: {}). Use a bounded write tool, or run executable work that needs writes in an isolated worktree. Disjoint write_roots alone do not constrain arbitrary code.",
+                    "Tool {name} cannot prove a bounded file target while another agent holds a write claim in this same worktree (blocking peers: {}). Use a bounded write tool, wait for the peer to settle, or relaunch the peers with separate worktrees. Disjoint write_roots alone do not constrain arbitrary code.",
                     blocking_peers.join(", ")
                 )));
             }
@@ -596,6 +661,10 @@ impl ChildAuthority {
         )
     }
 
+    fn member_coordination(&self, spec: &dyn crate::tools::spec::ToolSpec) -> bool {
+        spec.allows_team_member(&self.owner_agent_id, &self.runtime.context.workspace)
+    }
+
     pub fn posture_permits_tool(
         &self,
         registry: &ToolRegistry,
@@ -618,6 +687,7 @@ impl ChildAuthority {
                 && input.is_none_or(|input| grant.permits_arguments(input));
         }
         match registry.get(name) {
+            Some(spec) if self.member_coordination(spec.as_ref()) => true,
             Some(spec) => match input.map_or_else(
                 || spec.approval_requirement(),
                 |input| spec.approval_requirement_for(input),
@@ -715,7 +785,7 @@ impl ChildAuthority {
     }
 
     pub fn is_tool_allowed(&self, name: &str) -> bool {
-        if name == "agent" && !self.grant.spawn {
+        if name == "agent" && !self.grant.spawn && !self.runtime.fleet_coordination {
             return false;
         }
         if self.is_tool_denied(name) && !self.allows_bounded_readonly_bash(name) {
@@ -757,6 +827,9 @@ impl ChildAuthority {
         if self.grant.surface == codewhale_agent_contract::worker_profile::ToolSurface::Evidence
             && lower != "agent"
             && !evidence_tool
+            && !registry
+                .get(name)
+                .is_some_and(|spec| self.member_coordination(spec.as_ref()))
         {
             return true;
         }
@@ -810,7 +883,8 @@ impl ChildAuthority {
                 input,
                 spec.as_ref(),
                 envelope,
-                self.bounded_readonly_bash_evidence(name, input),
+                self.bounded_readonly_bash_evidence(name, input)
+                    || self.member_coordination(spec.as_ref()),
             )
             .is_ok(),
             None => true,
@@ -823,14 +897,15 @@ impl ChildAuthority {
     }
 
     pub fn agent_action_permitted(&self, action: &str) -> bool {
-        // `release` (#5906) carried the same `agents/coordinate` authority as
-        // `claim` and is gated identically: a read-only role has no write
-        // scope, so no contention refusal to remediate.
-        if !matches!(action, "claim" | "release") {
-            return true;
+        match action {
+            "read_board" | "post_board" | "wait_board" => self.runtime.fleet_coordination,
+            "status" | "roster" => self.grant.spawn || self.runtime.fleet_coordination,
+            "claim" | "release" => {
+                self.grant.files == codewhale_agent_contract::worker_profile::FileGrant::Write
+                    && !self.is_tool_denied("agents/coordinate")
+            }
+            _ => self.grant.spawn,
         }
-        self.grant.files == codewhale_agent_contract::worker_profile::FileGrant::Write
-            && !self.is_tool_denied("agents/coordinate")
     }
 
     pub fn visibility_representative_input(&self, name: &str) -> Option<Value> {
@@ -842,7 +917,6 @@ impl ChildAuthority {
         }
         match name {
             "bash" => Some(json!({"command": "pwd"})),
-            "Bash" => Some(json!({"action": "run", "command": "pwd"})),
             _ => None,
         }
     }
@@ -928,15 +1002,16 @@ impl ChildAuthority {
         };
         let mut tools = filtered
             .into_iter()
-            .filter(|tool| tool.name != "agent" || self.grant.spawn)
+            .filter(|tool| {
+                tool.name != "agent" || self.grant.spawn || self.runtime.fleet_coordination
+            })
             .filter(|tool| {
                 !self.is_tool_denied(&tool.name) || self.allows_bounded_readonly_bash(&tool.name)
             })
             .filter(|tool| !self.grant_blocks_tool(registry, &tool.name))
             .filter(|tool| {
                 let representative = self.visibility_representative_input(&tool.name);
-                tool.name == "File"
-                    || self.posture_permits_tool(registry, &tool.name, representative.as_ref())
+                self.posture_permits_tool(registry, &tool.name, representative.as_ref())
             })
             .filter(|tool| {
                 if is_action_family(&tool.name) {
@@ -974,10 +1049,6 @@ impl ChildAuthority {
                 let Some(action) = action.as_str() else {
                     return false;
                 };
-                let posture_allows = tool.name != "File"
-                    || self.grant.files
-                        == codewhale_agent_contract::worker_profile::FileGrant::Write
-                    || matches!(action, "read" | "list" | "search_name" | "search_content");
                 let evidence_action = self.grant.surface
                     != codewhale_agent_contract::worker_profile::ToolSurface::Evidence
                     || tool.name != "Web"
@@ -986,8 +1057,7 @@ impl ChildAuthority {
                     .visibility_representative_input(&tool.name)
                     .unwrap_or_else(|| json!({}));
                 representative["action"] = json!(action);
-                posture_allows
-                    && evidence_action
+                evidence_action
                     && self.is_action_allowed(&tool.name, action)
                     && self.envelope_permits(registry, &tool.name, &representative)
             });
@@ -1039,7 +1109,7 @@ pub struct ChildJob {
     initial_submission_assigned: std::sync::atomic::AtomicBool,
     response_received: std::sync::atomic::AtomicBool,
     selected_model: std::sync::Mutex<String>,
-    stop_reason: std::sync::Mutex<Option<String>>,
+    stop_reason: std::sync::Mutex<Option<(String, AgentLimitKind)>>,
     activation_provider_stop: std::sync::Mutex<Option<String>>,
     activation_admission_index: std::sync::Mutex<Option<usize>>,
     activation_terminal_stop:
@@ -1264,18 +1334,22 @@ impl ChildJob {
         }
         Ok(())
     }
-    pub fn stop_for_budget(&self, reason: &str) {
-        let mut slot = self
-            .stop_reason
+    pub(crate) fn stop_for_limit(&self, kind: AgentLimitKind) {
+        let reason = match kind {
+            AgentLimitKind::Step => "child model-step work budget exhausted",
+            AgentLimitKind::WallTime => "child wall-time work budget exhausted",
+        };
+        self.stop_reason
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        slot.get_or_insert_with(|| reason.to_owned());
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(|| (reason.to_owned(), kind));
     }
     pub fn budget_reason(&self) -> Option<String> {
         self.stop_reason
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .as_ref()
+            .map(|(reason, _)| reason.clone())
     }
     pub fn steps(&self) -> u32 {
         self.logical_steps
@@ -1479,6 +1553,10 @@ impl ChildJob {
         self.response_received
             .store(true, std::sync::atomic::Ordering::Release);
     }
+    /// Report a settled sub-agent LLM response to the fleet's rate-limit
+    /// governor. Successes are fleet-wide: every successful provider
+    /// response advances the additive-increase streak, regardless of which
+    /// child produced it.
     pub fn response_settled(&self, success: bool) {
         if success && let Some(governor) = self.authority.runtime.governor.as_ref() {
             governor.record_success(Instant::now());
@@ -1535,6 +1613,27 @@ impl ChildJob {
             )
             .await);
         }
+        let partial = (status == SubAgentStatus::BudgetExhausted).then(|| {
+            budget_handback::partial_text(
+                messages,
+                &self.authority.owner_agent_id,
+                self.fork_context,
+                text.as_deref(),
+                |text| self.authority.runtime.client.redact_model_bound_text(text),
+            )
+        });
+        let repaired_messages;
+        let messages = if status == SubAgentStatus::BudgetExhausted {
+            let mut cloned = messages.to_vec();
+            budget_handback::repair_stopped_tool_calls(
+                &mut cloned,
+                reason.unwrap_or("child work budget exhausted"),
+            );
+            repaired_messages = cloned;
+            repaired_messages.as_slice()
+        } else {
+            messages
+        };
         let checkpoint = build_subagent_checkpoint(
             &self.authority.owner_agent_id,
             reason.unwrap_or_else(|| subagent_status_name(&status)),
@@ -1552,7 +1651,7 @@ impl ChildJob {
             &self.authority.agent_type,
             &self.assignment,
             &status,
-            text.as_ref(),
+            partial.as_ref().or(text.as_ref()),
             Some(&checkpoint),
             artifact_metadata,
             messages,
@@ -1594,12 +1693,8 @@ impl ChildJob {
             .worker_records
             .get(&self.authority.owner_agent_id)
             .map(|record| record.usage.clone());
-        if result.status == SubAgentStatus::BudgetExhausted {
+        if let Some(partial) = partial {
             let cause = reason.unwrap_or("child work budget exhausted");
-            let partial = result
-                .result
-                .take()
-                .unwrap_or_else(|| budget_handback::fallback_partial_text(messages));
             let preservation_note = budget_work_preservation_note(
                 &self.authority.runtime.manager,
                 &self.authority.owner_agent_id,
@@ -1627,7 +1722,13 @@ impl ChildJob {
                 handback_note.push(' ');
                 handback_note.push_str(&note);
             }
-            result = budget_partial_result_with_note(result, cause, &handback_note, &partial);
+            let kind = self
+                .stop_reason
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .map(|(_, kind)| *kind);
+            result = budget_partial_result_with_note(result, kind, cause, &handback_note, &partial);
         }
         release_resident_leases_for(&self.authority.owner_agent_id);
         Ok(result)
@@ -1832,6 +1933,17 @@ pub(super) async fn run_child_agent(
     }
     let mut system =
         build_subagent_system_prompt_with_memory(&agent_type, &assignment, &runtime.context);
+    if runtime.fleet_coordination {
+        system.push_str(&format!(
+            "\n\n## Shared Fleet Board\n\
+             Your roster handle on the shared Fleet board is `@{owner_agent_name}`.\n\
+             Use `agent` with:\n\
+             - `action=\"read_board\"` (optionally `since`, `channel`, `include_status: true`) to read peer briefs, findings, blockers, and the live roster.\n\
+             - `action=\"post_board\"` (`body`, optional `channel`) to broadcast concise progress, coordinate directly with peers via `@<name>` (or `@all`), raise blockers, or post a final `[done]` summary mentioning `@coordinator`.\n\
+             - `action=\"wait_board\"` (`since`, `mentions_only: true`) to park at zero cost until a matching `@mention` or board post arrives instead of polling.\n\
+             Keep board updates factual, brief, and backed by verification evidence."
+        ));
+    }
     if let Some(persona) = runtime
         .activation
         .as_ref()
@@ -1954,11 +2066,14 @@ pub(super) async fn run_child_agent(
         stream_retry_limits: api.stream_retry_limits(),
         stream_open_timeout: api.stream_open_timeout(),
         auto_review_policy: runtime.auto_review_policy.as_ref().clone(),
+        tools: api.tools.clone(),
         tools_always_load: allowed_tools.iter().flatten().cloned().collect(),
         reasoning_only_max_reprompts: api.reasoning_only_max_reprompts(),
         reasoning_only_on_output_limit: api.reasoning_only_on_output_limit(),
         reasoning_only_reprompt_message: Some(api.reasoning_only_reprompt_message().to_string()),
         locale_tag: runtime.locale_tag.clone(),
+        search_third_party: api.search.as_ref().and_then(|search| search.third_party),
+        search_consent_implied: api.search_consent_implied(),
         ..Default::default()
     };
     let (mut core, handle) = crate::core::engine::Engine::new_child_admitted(
@@ -2588,6 +2703,7 @@ pub fn approved_first_request_replacement(
         .collect();
         let mut next = current.clone();
         parent.install(&mut next);
+        next.check_worker_pool()?;
         next.route_origin = Some(Arc::new(spawn_route_origin(
             SpawnRouteSource::SessionFallback,
             current.worker_profile.role.as_str(),
@@ -2609,7 +2725,11 @@ pub fn approved_first_request_replacement(
             route.provider.as_deref().unwrap_or_default(),
             route.model
         );
-        match replacement_route_runtime(original, route) {
+        match replacement_route_runtime(original, route).and_then(|next| {
+            next.check_worker_pool()
+                .map_err(|error| error.to_string())?;
+            Ok(next)
+        }) {
             Ok(mut next) => {
                 let from = format!(
                     "{}/{}",

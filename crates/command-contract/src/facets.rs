@@ -9,6 +9,12 @@ pub use crate::config_policy::{CommandConfigStatusContext, CommandPermissionsCon
 
 use std::path::{Path, PathBuf};
 
+mod composer;
+pub use composer::*;
+
+mod background;
+pub use background::*;
+
 mod session_structcopy;
 pub use session_structcopy::*;
 
@@ -75,16 +81,12 @@ pub trait CommandModePolicyContext {
     /// Apply a mode selection the way `/mode` does, reporting which of the
     /// three outcomes occurred (changed, same-but-persisted, refused).
     fn select_mode(&mut self, mode: CommandMode) -> CommandModeSelection;
-    /// Apply the legacy YOLO alias (invisible Act + full access).
-    fn select_yolo_compat(&mut self) -> CommandModeSelection;
     /// The receipt shown when the same mode was persisted as the default.
     fn mode_startup_default_receipt(&self, mode: CommandMode) -> String;
     /// The refusal text when a locked policy blocks the change.
     fn setting_locked_mode_message(&self) -> String;
     /// Localized display name for a mode (e.g. `Work`, `Plan`).
     fn mode_label(&self, mode: CommandMode) -> String;
-    /// Localized label for the legacy YOLO alias (`Full Access (Work)`).
-    fn yolo_compat_label(&self) -> String;
 }
 
 /// Outcome of a `/mode` selection (mirrors the host `SettingSelection`).
@@ -529,7 +531,7 @@ pub struct ProjectGoalState {
 /// Host project data for the project command group (FEAT-021 D1).
 ///
 /// Exposes the typed, exact-minimum operations the live project handlers
-/// consume: `/lsp` status/set state, `/share` session payload data, and
+/// consume: `/lsp` status, approve and revoke, `/share` session payload data, and
 /// `/goal` goal state including the session-derived effective values.
 /// `/init` host data flows through the existing `WORKSPACE` facet (D2), so
 /// `/init` destructures exactly `WORKSPACE` (D4) and consumes no
@@ -537,10 +539,9 @@ pub struct ProjectGoalState {
 /// errors cross as safe text. The TUI adapter is the only place that touches
 /// `App`, `config::config`, the goal service, or the session manager.
 pub trait CommandProjectContext {
-    /// `/lsp` status: whether LSP diagnostics are enabled.
-    fn lsp_enabled(&self) -> bool;
-    /// `/lsp` set: enable or disable LSP diagnostics.
-    fn lsp_set(&mut self, enabled: bool) -> Result<(), String>;
+    fn lsp_status(&self) -> String;
+    fn lsp_approve(&mut self, names: &[&str]) -> Result<String, String>;
+    fn lsp_revoke(&mut self, names: &[&str]) -> Result<String, String>;
     /// `/goal` projection: visible and effective goal state.
     fn goal_state(&self) -> ProjectGoalState;
 }

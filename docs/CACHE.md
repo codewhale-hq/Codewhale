@@ -31,6 +31,17 @@ Concretely:
   still extends. The pinned system prompt tells the model once that updates
   arrive this way. Each delta is delivered exactly once (`/cache stats` shows
   `Context updates: N`).
+- **Tool steps end on the tool result.** The Engine adds no status text between a
+  tool result and the next model step. The context figure arrives once per user
+  turn in `<turn_meta>`. A `[harness]` notice is an ordinary history append. One
+  is sent when the active provider starts rate limiting. It states when it
+  expires, and another follows only if the limits outlast that time. One is sent
+  when context first passes half the window. Chats without tools get neither.
+  One exception is not saved: after a reply that holds only reasoning, a retry
+  can carry a short nudge. It rides that request alone and is logged as a
+  request receipt. Version 0.10.5 instead added a `[harness]` line to every
+  request and left it out of history, so the model saw new user text at every
+  step and each request stopped matching the previous one at that line (#7812).
 - Every miss is **attributable**. `PrefixStabilityManager` (`prefix_cache.rs`)
   records each change with a reason and reports it through `/cache stats`.
 
@@ -51,7 +62,7 @@ make that cost small or prove a provider cache miss:
 | Session construction | `initial` |
 
 History resets that legitimately invalidate the tail (not the header) are
-logged as `reset:<what>` — `reset:compaction`, `reset:clear`, and
+logged as `reset:<what>` — `reset:compaction`, `reset:clear`, `reset:prune`, and
 `reset:image_window` when a provider's per-request image limit moves the
 request image window (the oldest images go as fixed text notes).
 
@@ -79,6 +90,43 @@ Tool-result redaction (`prepare_model_bound_request`) is content-preserving
 when no secret is configured (the common case), so it does not move the prefix.
 When a configured secret appears in a tool result, redacting it is a security
 requirement that correctly overrides cache stability for that one message.
+
+## What `prune_context` costs
+
+`prune_context` is the one tool that lets the model rewrite earlier history. An
+`offload` or `remove` changes the message list at the earliest message it
+touches, so the next request resends everything after that message without
+provider cache reuse. On a route where cached input is much cheaper than fresh
+input, pruning an early message can cost more than it saves unless many more
+requests follow.
+
+- `inspect` is free of that cost. It lists message sizes and estimates, for each
+  suggested offload, the tokens freed and the later tokens that would be resent.
+- `apply` reports the same resent estimate and is logged as `reset:prune`.
+- The estimates are local. They do not prove a provider cache miss or a price.
+- The Engine never loads the tool by itself. Version 0.10.5 added it to the live
+  tool list when context passed half the window, which re-pinned the whole
+  prefix even when nothing was pruned (#7810).
+- The model hears about the tool from tool discovery and from one `[harness]`
+  notice when context first passes half the window. The base prompt does not
+  mention it.
+
+To guarantee that the model cannot rewrite history, turn the tool off. This also
+removes the notice. See [Turn off `prune_context`](CONFIGURATION.md#turn-off-prune_context).
+
+## Compaction summary requests
+
+A compaction summary request is the turn's request plus one trailing
+instruction: the same model, system prompt, tools and reasoning tier, then the
+selected older history in order. A manual `/compact` sends the tools the last
+turn sent (reconstructing active tools after `/resume` when no turn has run
+yet); automatic and overflow-recovery passes send the tools the next request
+will carry. Across all providers the summary also sends the turn's own
+`tool_choice` (`auto`), because sending `none` when ordinary turns send `auto`
+moves the cached prefix (#7564); a reply that calls a tool is rejected as an
+unusable summary and retried once with `tool_choice: "none"`. Image capping
+runs over the full conversation before slicing off the retained tail so the
+prefix stays byte-identical to the turn before it.
 
 ## Per-request receipts
 

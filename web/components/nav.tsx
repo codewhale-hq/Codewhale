@@ -1,9 +1,11 @@
 import Link from "next/link";
 import type { Locale } from "@/lib/i18n/config";
 import { getChrome } from "@/lib/i18n/dictionaries";
+import { FOUNDER_SWITCH_VALUES } from "@/lib/founder-switches";
 import { navLinks, signInLink, REPO_URL } from "@/lib/i18n/links";
 import { formatStars, readRepoStatsSnapshot } from "@/lib/github";
 import { PROJECT_COPY } from "@/lib/content/project";
+import type { RepoStats } from "@/lib/types";
 import { fill, pickText } from "@/lib/i18n/dictionaries";
 import { Icon } from "./icon";
 import { LocaleSwitcher } from "./locale-switcher";
@@ -17,11 +19,10 @@ import { ArrowLabel } from "./arrow-label";
  * controls: the mark and the wordmark, the page links, quiet icon controls
  * with accessible names and the one primary action, Install.
  */
-export function Nav({ locale = "en" }: { locale?: Locale }) {
+export function Nav({ locale = "en", stats = readRepoStatsSnapshot() }: { locale?: Locale; stats?: RepoStats }) {
   const chrome = getChrome(locale);
   const links = navLinks(locale, chrome);
-  const signIn = signInLink(locale, chrome);
-  const stats = readRepoStatsSnapshot();
+  const signIn = FOUNDER_SWITCH_VALUES.accountSignInOffered ? signInLink(locale, chrome) : null;
   const stars = stats.stars === null ? null : formatStars(stats.stars);
   const asOf = stats.fetchedAt
     ? fill(chrome.numbersAsOf, {
@@ -65,9 +66,11 @@ export function Nav({ locale = "en" }: { locale?: Locale }) {
             <Icon name="github" className="nav-icon" />
             {stars !== null && <span className="tabular text-sm">{stars}</span>}
           </Link>
-          <Link href={signIn.href} className="nav-link site-signin-link hidden lg:inline-flex px-2">
-            {signIn.label}
-          </Link>
+          {signIn ? (
+            <Link href={signIn.href} className="nav-link site-signin-link hidden lg:inline-flex px-2">
+              {signIn.label}
+            </Link>
+          ) : null}
           <Link
             href={`/${locale}/install`}
             className="paper-install-cta hidden lg:inline-flex"

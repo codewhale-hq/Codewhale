@@ -25,10 +25,11 @@ const catalog = {
 const reported = { coverage: 'reported', input_tokens: 5, output_tokens: 3, cache_read_tokens: null, cache_write_tokens: null, reasoning_tokens: null }
 const completion = (usage) => ({ text: 'hello', finish: 'stop', route: { provider: 'p', model: 'm-1' }, usage, receipt: { requests: 1, duration_ms: 2 } })
 
-function service(answers) {
+function service(answers, invocation) {
   const calls = []
   const host = {
     tier: 'plugin',
+    liveInvocation: () => invocation,
     broker: async (ctx, name, method, input) => {
       calls.push({ name, method, input })
       const answer = answers[method]
@@ -114,4 +115,24 @@ test('the catalog is read-only and adapter, provider and key registration are na
   }
   await assert.rejects(service({ catalog: { providers: [] } }).llm.catalog(), /invalid llm broker catalog/)
   await assert.rejects(service({ complete: { ...completion(reported), finish: '' } }).llm.complete({ prompt: 'hi' }), /invalid llm broker completion/)
+})
+
+test('only a live bundled captain resolves the session model without changing the route', async () => {
+  const invocation = { owner: { bundledFirstParty: true }, delegated: false, model: 'approved-model' }
+  const { llm, calls } = service({}, invocation)
+  const route = { provider: 'session', model: 'approved-model' }
+  assert.deepEqual(llm.listProviders().map(provider => provider.id), ['session'])
+  assert.deepEqual((await llm.listModels('session')).map(model => model.id), [route.model])
+  assert.deepEqual(await llm.listModels('foreign'), [])
+  assert.deepEqual(llm.resolveCallConfig(route), route)
+  for (const patch of [{ model: 'other' }, { provider: 'outside' }, { reasoningEffort: 'high' }]) {
+    assert.throws(() => llm.resolveCallConfig({ ...route, ...patch }), /approved session/)
+  }
+  assert.throws(() => llm.resolveCallConfig(route, AbortSignal.abort()), /abort/i)
+  invocation.delegated = true
+  assert.throws(() => llm.resolveCallConfig(route), /not available/)
+  invocation.delegated = false
+  invocation.owner.bundledFirstParty = false
+  assert.throws(() => llm.resolveCallConfig(route), /not available/)
+  assert.deepEqual(calls, [])
 })

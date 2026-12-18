@@ -105,6 +105,7 @@ pub(super) fn ensure_active_entry(app: &mut App) -> usize {
         duration_secs: None,
     });
     app.streaming_thinking_active_entry = Some(entry_idx);
+    app.thinking_read_window = Default::default();
     // A card that opens after a tool still needs a start time, or its duration
     // reads as unknown. `start_block` sets one before calling here, so this only
     // fills the gap a resumed card would otherwise leave.
@@ -142,14 +143,41 @@ pub(super) fn append(app: &mut App, entry_idx: usize, text: &str) {
 
 /// `append` with an injectable clock so the debounce can be tested
 /// deterministically.
-fn append_at(app: &mut App, entry_idx: usize, text: &str, now: Instant) {
+pub(super) fn append_at(app: &mut App, entry_idx: usize, text: &str, now: Instant) {
     if text.is_empty() {
         return;
     }
+    let following = app.viewport.transcript_scroll.is_at_tail();
+    let animate = following && !app.effective_low_motion_for_status();
     let mutated = if let Some(active) = app.active_cell.as_mut()
         && let Some(HistoryCell::Thinking { content, .. }) = active.entry_mut(entry_idx)
     {
+        let start = content.len();
         content.push_str(text);
+        if app.show_thinking
+            && !app.translation_enabled
+            && let Some(area) = app.viewport.last_transcript_area
+        {
+            let width = app
+                .prose_measure
+                .map_or(area.width, |limit| area.width.min(limit))
+                .saturating_sub(4);
+            let previous = app.thinking_read_window.projection().excerpts[1];
+            app.thinking_read_window.append(
+                content,
+                start,
+                now,
+                usize::from(width),
+                usize::from(area.height),
+                following,
+            );
+            let newest = app.thinking_read_window.projection().excerpts[1];
+            if animate && newest.is_some() && newest != previous {
+                app.thinking_read_window.start_settling(now);
+            }
+        } else {
+            app.thinking_read_window.skip_to(content.len());
+        }
         true
     } else {
         false
@@ -183,6 +211,7 @@ pub(super) fn translation_placeholder_frame(app: &App) -> String {
 /// If the given entry is empty or still showing the translation
 /// placeholder prefix, replace it with the latest animated frame.
 pub(super) fn set_placeholder(app: &mut App, entry_idx: usize) {
+    app.thinking_read_window = Default::default();
     let base = codewhale_localization::thinking_translation_placeholder(app.ui_locale);
     let next = translation_placeholder_frame(app);
     let mutated = if let Some(active) = app.active_cell.as_mut()
@@ -429,6 +458,7 @@ pub(super) fn finalize_active_entry(app: &mut App, duration: Option<f32>, remain
     // is fully rendered even if the last appended chunk was throttled. Reset
     // the debounce window so the next thinking block's first chunk renders
     // immediately rather than being coalesced into a stale window.
+    app.thinking_read_window = Default::default();
     app.thinking_revision_last_bump_at = None;
     app.thinking_revision_owed = false;
     app.bump_active_cell_revision();
@@ -460,6 +490,74 @@ mod tests {
             Some(HistoryCell::Thinking { content, .. }) => content.clone(),
             other => panic!("expected a Thinking entry at {entry_idx}, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn burst_frame_keeps_checkpoints_live_tail_and_expanded_source() {
+        use crate::tui::history::{CellFoldAction, TranscriptFold};
+        use crate::tui::ui::frame::commit_streaming_display_tick;
+        use codewhale_tui_kit::streaming::StreamDisplayClock;
+
+        let mut app = test_app();
+        app.show_thinking = true;
+        app.low_motion = true;
+        app.thinking_default_expanded = false;
+        app.verbose_transcript = false;
+        app.viewport.last_transcript_area = Some(ratatui::layout::Rect::new(0, 0, 60, 12));
+        let mut clock = StreamDisplayClock::new(Duration::from_millis(16));
+        let now = Instant::now();
+        let entry = ensure_active_entry(&mut app);
+        app.streaming_state.start_thinking(0);
+        let trace = format!(
+            "Lookup starts in config.rs. Read the path.\n{}\nThe fallback is relative. Keep its original path.\n\nChecking spaces",
+            "source detail\n".repeat(30)
+        );
+        app.streaming_state.push_content(0, &trace);
+        clock.note_delta(now);
+        assert!(commit_streaming_display_tick(&mut app, &mut clock, now));
+        assert_eq!(app.streaming_state.pending_len(0), 0);
+        assert_eq!(thinking_content(&app, entry), trace);
+        assert!(!app.thinking_read_window.is_settling());
+
+        let cell = &app.active_cell.as_ref().unwrap().entries()[entry];
+        let options = app.transcript_render_options();
+        let (lines, action) = cell.lines_with_options_folded(60, options, None);
+        let rows: Vec<_> = lines.iter().map(ToString::to_string).collect();
+        assert_eq!(action, Some(CellFoldAction::Expand));
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("› Lookup starts in config.rs."))
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("› The fallback is relative."))
+        );
+        assert!(rows.last().unwrap().contains("Checking spaces"));
+        assert!(rows.iter().all(|row| !row.contains("source detail")));
+
+        let (expanded, action) =
+            cell.lines_with_options_folded(60, options, Some(TranscriptFold::Expanded));
+        assert_eq!(action, Some(CellFoldAction::Collapse));
+        assert_eq!(
+            expanded
+                .iter()
+                .filter(|row| row.to_string().contains("source detail"))
+                .count(),
+            30
+        );
+        let (hidden, _) = cell.lines_with_options_folded(
+            60,
+            crate::tui::history::TranscriptRenderOptions {
+                show_thinking: false,
+                ..options
+            },
+            None,
+        );
+        assert!(
+            hidden
+                .iter()
+                .all(|row| !row.to_string().contains("config.rs"))
+        );
     }
 
     #[test]

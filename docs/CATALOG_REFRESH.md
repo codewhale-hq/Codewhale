@@ -82,9 +82,9 @@ Key code:
 | Provider lake merge | `crates/engine/src/provider_lake.rs` | Shared catalog projection with exact route-scoped provider authority |
 | Offline seed asset | `crates/config/assets/models_dev.bundled.json` | Compact offline fallback only (`_meta.role` says so) |
 | Codewhale corrections | `crates/config/assets/catalog_corrections.json` | Field patches applied to every Models.dev row (`crates/config/src/catalog/corrections.rs`) |
-| Validation and generator script | `scripts/catalog_models_dev.py` | Secret-free fetch/validate, seed lock/render/age and `seed discover` (#4117) |
+| Validation and generator script | `scripts/catalog/catalog_models_dev.py` | Secret-free fetch/validate, seed lock/render/age and `seed discover` (#4117) |
 | Scheduled refresh | `.github/workflows/catalog-refresh.yml` | Daily PR that re-locks, discovers new models and regenerates the web facts |
-| Script tests | `scripts/catalog_models_dev_test.py` | Offline shape/scrub checks |
+| Script tests | `scripts/catalog/catalog_models_dev_test.py` | Offline shape/scrub checks |
 
 ---
 
@@ -177,7 +177,7 @@ These stay hand-maintained or release-lane work. The scheduled PR below refreshe
 |---|---|
 | `models_dev.bundled.json` | Offline seed, generated from a reviewed spec and a pinned lock (see below); refreshed by the scheduled PR or a maintainer slice, never at runtime |
 | `provider_descriptors.json` default model IDs | Product choice, not pure catalog dump; constant projections are generated |
-| `catalog_corrections.json` `reviewed` | Intrinsic/selector/transport compatibility facts with exact source receipts; generated into the same seed |
+| `catalog_corrections.json` `reviewed` | Intrinsic/selector/transport compatibility facts with exact source receipts; the only reviewed-facts table, read alongside the seed |
 | Rust pricing policy | Vendor billing windows, independent USD/CNY rates, withheld/tiered behavior; pure reference observations live in the reviewed supplement |
 | New `ProviderKind` / wire dialect | Needs code, not only JSON |
 
@@ -202,7 +202,7 @@ and a stale *default* breaks the request. Two mechanisms now carry the duty:
   descriptor `default_model` against the seed default and refuse to write when
   they disagree (`--descriptors` to point at another asset). A deliberate,
   explained disagreement goes in `SEED_DEFAULT_EXCEPTIONS` in
-  `scripts/catalog_models_dev.py`; an unexplained one fails the run.
+  `scripts/catalog/catalog_models_dev.py`; an unexplained one fails the run.
 - **Review-time freshness report.** `seed lock --dry-run` prints which
   providers have newer upstream ids than the seed default, plus rows in the
   lock the spec no longer references. Nothing offline can know a model
@@ -246,19 +246,19 @@ renamed wire ID. Other removed non-default rows are no longer seeded.
 
 ```bash
 # Fetch Models.dev + print counts (never writes disk)
-python3 scripts/catalog_models_dev.py refresh
+python3 scripts/catalog/catalog_models_dev.py refresh
 
 # Validate the committed offline seed still parses as Models.dev-shaped JSON
-python3 scripts/catalog_models_dev.py snapshot --check \
+python3 scripts/catalog/catalog_models_dev.py snapshot --check \
   crates/config/assets/models_dev.bundled.json
 
 # OpenRouter public /models listing (no API key), dry-run only
-python3 scripts/catalog_models_dev.py refresh --provider openrouter \
+python3 scripts/catalog/catalog_models_dev.py refresh --provider openrouter \
   --sort newest --limit 100
 
 # Drift report against the committed seed: field changes, defaults that a
 # newer upstream id has overtaken, and lock rows no longer referenced
-python3 scripts/catalog_models_dev.py seed lock --dry-run
+python3 scripts/catalog/catalog_models_dev.py seed lock --dry-run
 ```
 
 Design constraints of the script (intentional):
@@ -280,7 +280,7 @@ hand: CI runs `seed render --check` and fails on any difference.
 | `scripts/catalog/models_dev_seed.lock.json` | The referenced upstream rows, allowlisted, plus the source URL, fetch time and sha256 | `seed lock` only |
 | `crates/config/assets/catalog_corrections.json` | Deliberate holds: withheld prices, clamped limits, reasoning controls | Hand, reviewed; applies online too |
 | `crates/config/assets/catalog_corrections.json` `reviewed` | Source-preserved intrinsic facts, completion references, public labels/source-support dates, pure route facts and reference prices (per-provider model naming rules live in `provider_descriptors.json`; see [`MODELS_AND_PROVIDERS.md`](./MODELS_AND_PROVIDERS.md)) | Hand, reviewed; source receipts retained |
-| `crates/config/assets/models_dev.bundled.json` | The rendered seed including the reviewed supplement | `seed render` only |
+| `crates/config/assets/models_dev.bundled.json` | The rendered seed (no reviewed facts; those stay in `catalog_corrections.json`) | `seed render` only |
 
 The spec selects and maps; it cannot state a value that disagrees with
 upstream (unknown keys are refused). If an upstream value is wrong for a
@@ -288,7 +288,7 @@ Codewhale route, add a correction instead. Corrections apply to both the seed
 and live rows; a hold made only by hand-editing the seed would vanish on the
 first live refresh.
 
-1. `python3 scripts/catalog_models_dev.py seed lock --dry-run` prints the
+1. `python3 scripts/catalog/catalog_models_dev.py seed lock --dry-run` prints the
    review report: field changes per row, corrections that upstream now
    agrees with (delete them), upstream models not carried, a
    **default freshness** block (providers whose default is older than a
@@ -297,11 +297,11 @@ first live refresh.
    when a curated row now exists upstream (switch it to a derived row), or
    when a descriptor default disagrees with the seed default.
 2. Edit the spec or the corrections as the report requires.
-3. `python3 scripts/catalog_models_dev.py seed lock` writes the lock.
-4. `python3 scripts/catalog_models_dev.py seed render` writes the seed.
+3. `python3 scripts/catalog/catalog_models_dev.py seed lock` writes the lock.
+4. `python3 scripts/catalog/catalog_models_dev.py seed render` writes the seed.
 5. Check that default wire IDs still match `DEFAULT_*_MODEL`, run the
    catalog checks, and land the verified slice on main with its report in the commit.
-6. `python3 scripts/catalog_models_dev.py seed age --max-days 30` is what turns
+6. `python3 scripts/catalog/catalog_models_dev.py seed age --max-days 30` is what turns
    the above from a habit into a cadence: it fails, locally and in CI, when
    `source.fetched_at` in the lock is older than the limit. It is offline and
    reads only the lock, so it cannot excuse a stale pin either way — the fix is
@@ -333,9 +333,9 @@ cron or dispatch
 
 The PR is created with a GitHub App installation token minted from
 `vars.CODEWHALE_APP_ID` and `secrets.CODEWHALE_APP_PRIVATE_KEY`, the same
-credentials `codewhale-review.yml` uses, so CI runs on it (a PR opened with the
-default `GITHUB_TOKEN` does not trigger workflows). The token is limited to
-contents and pull-request write. The workflow runs only from `schedule` and
+credentials `codewhale-review.yml` uses. The token is limited to contents and
+pull-request write. The test suite does not run on the PR: dispatch `ci.yml` on
+the `catalog-refresh` branch head, then fast-forward that commit to `main`. The workflow runs only from `schedule` and
 `workflow_dispatch`, never `pull_request_target`, and does not run on forks.
 If a check fails after the rows were generated, the PR is opened or switched to
 a draft and the job log shows the failure; a later passing run marks it ready.
@@ -349,8 +349,8 @@ job fails and nothing is opened.
 ### `seed discover`
 
 ```bash
-python3 scripts/catalog_models_dev.py seed discover            # report only
-python3 scripts/catalog_models_dev.py seed discover --write    # add the rows
+python3 scripts/catalog/catalog_models_dev.py seed discover            # report only
+python3 scripts/catalog/catalog_models_dev.py seed discover --write    # add the rows
 ```
 
 It lists models released inside a window (`[discover].since_days` in the seed
@@ -393,8 +393,8 @@ in it, the id to that provider's `models` list. A vendor without a seed provider
   selection, reference prices, a Rust pricing decision, a billing policy for a
   fast mode) are not generated.
 - A newly listed model can overtake a provider default under the same-line
-  rule. That is flagged by the existing descriptor/seed default check and shows
-  up as a failed check on the draft PR, to be settled by a human.
+  rule. That is flagged by the existing descriptor/seed default check, which fails
+  the dispatched `ci.yml` run, to be settled by a human.
 - It only adds. A model that models.dev removes or deprecates stays listed
   until someone edits the spec and corrections by hand.
 - The public list reflects the catalog on `main`, not the live picker on a

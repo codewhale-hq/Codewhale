@@ -40,6 +40,7 @@ pub enum ToolCapability {
     Sandboxable,
     /// Tool requires user approval before execution.
     RequiresApproval,
+    StartsWorkspaceProgram,
 }
 
 /// Approval requirement for a tool.
@@ -598,8 +599,8 @@ impl Default for ToolCallRuntime {
 
 #[derive(Debug)]
 enum ToolExecutionGuard {
-    Parallel(#[allow(dead_code)] OwnedRwLockReadGuard<()>),
-    Serial(#[allow(dead_code)] OwnedRwLockWriteGuard<()>),
+    Parallel { _guard: OwnedRwLockReadGuard<()> },
+    Serial { _guard: OwnedRwLockWriteGuard<()> },
     Reentrant,
 }
 
@@ -610,9 +611,13 @@ impl ToolCallRuntime {
         }
 
         if supports_parallel {
-            ToolExecutionGuard::Parallel(self.execution_lock.clone().read_owned().await)
+            ToolExecutionGuard::Parallel {
+                _guard: self.execution_lock.clone().read_owned().await,
+            }
         } else {
-            ToolExecutionGuard::Serial(self.execution_lock.clone().write_owned().await)
+            ToolExecutionGuard::Serial {
+                _guard: self.execution_lock.clone().write_owned().await,
+            }
         }
     }
 }

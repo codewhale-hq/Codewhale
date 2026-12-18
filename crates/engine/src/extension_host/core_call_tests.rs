@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use codewhale_workflow_js::ToolCallResponse;
+use codewhale_workflow_py::ToolCallResponse;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 
@@ -341,7 +341,6 @@ async fn every_refusal_is_refused_through_the_real_host_before_the_gate_is_asked
         "execute_tools",
         "EXECUTE_TOOLS",
         "code_execution",
-        "js_execution",
         "agent",
         "Agent",
         "workflow",
@@ -1657,8 +1656,6 @@ fn the_auto_table_is_registered_read_only_tools_and_shell_and_network_force_a_pr
         "WEB.RUN",
         "git_fetch",
         "run_tests",
-        "verify",
-        "finance",
     ] {
         assert_eq!(
             origin_approval(name, &input, false, None),
@@ -1712,14 +1709,13 @@ fn action_families_and_registered_process_or_network_tools_always_force_a_prompt
             "{name}/{action}"
         );
     }
-    // The same family preserves safe workspace reads.
-    let file = registry.get("File").expect("registered File family");
+    let read = registry.get("read").expect("registered read tool");
     assert_eq!(
         origin_approval(
-            "File",
-            &json!({"action": "read", "path": "note.txt"}),
+            "read",
+            &json!({"path": "note.txt"}),
             false,
-            Some(file.as_ref())
+            Some(read.as_ref())
         ),
         OriginApproval::Unchanged
     );
@@ -2299,12 +2295,7 @@ async fn dsh_broker_services_are_granted_by_one_check_and_an_ungranted_service_i
     f.in_session("grant-session");
     let echo = every_service(echo_arm);
 
-    assert!(
-        DshService::ALL
-            .into_iter()
-            .all(|service| (service == DshService::Attachments)
-                ^ super::dsh_broker::offered(service))
-    );
+    assert!(DshService::ALL.into_iter().all(super::dsh_broker::offered));
     assert!(f.manager.shared.broker_services(&f.owner).is_empty());
     let none = f.begin(7, &f.owner);
     assert!(
@@ -3471,7 +3462,7 @@ async fn dsh_terminal_ends_plugin_shells_when_disabled_or_revoked_while_keeping_
     f.manager = ExtensionHostManager::with_builtin_modules(ExtensionHostOptions::default(), &[]);
     {
         let mut registry = f.manager.shared.registry.lock().unwrap();
-        for id in ["a", "b"] {
+        for id in ["revoke-a", "revoke-b"] {
             let owner = registry
                 .begin_owner(
                     HostCohort::reviewed(),
@@ -3482,7 +3473,7 @@ async fn dsh_terminal_ends_plugin_shells_when_disabled_or_revoked_while_keeping_
                 )
                 .unwrap();
             registry.mark_active(&owner);
-            if id == "a" {
+            if id == "revoke-a" {
                 f.owner = owner;
             } else {
                 f.other = owner;
@@ -3495,7 +3486,14 @@ async fn dsh_terminal_ends_plugin_shells_when_disabled_or_revoked_while_keeping_
         .with_terminal_tools()
         .build(ToolContext::new(&workspace))
         .all();
-    f.gate = f.gate.clone().for_extension(f.caller(), specs);
+    f.gate = f.gate.clone().for_extension(
+        ExtensionCaller {
+            origin: "extension:revoke-a".into(),
+            tool: "revoke_a_tool".into(),
+            scope: "ext:revoke-a@hash".into(),
+        },
+        specs,
+    );
     f.context.elevated_sandbox_policy = Some(SandboxPolicy::DangerFullAccess);
     f.context.state_namespace = "thread-revoke".into();
     f.in_session("terminal-session-revoke");
@@ -3510,7 +3508,7 @@ async fn dsh_terminal_ends_plugin_shells_when_disabled_or_revoked_while_keeping_
     .unwrap();
     let colliding = terminal_session::get_or_create(
         "thread-revoke",
-        "dsh:a:b:x",
+        "dsh:revoke-a:b:x",
         &workspace,
         SandboxPolicy::DangerFullAccess,
         &f.context.shell_manager,
@@ -3562,11 +3560,11 @@ async fn dsh_terminal_ends_plugin_shells_when_disabled_or_revoked_while_keeping_
             json!({"command": "printf 'cmd-started\\n'; sleep 30", "session": "work", "timeout_secs": 2}),
         ),
         async {
-            until("dsh:a:work command running", || {
+            until("dsh:revoke-a:work command running", || {
                 terminal_session::owned_sessions(&workspace, "thread-revoke")
                     .is_ok_and(|entries| {
                         entries.iter().any(|info| {
-                            info.name == "dsh:a:work"
+                            info.name == "dsh:revoke-a:work"
                                 && terminal_session::lookup(
                                     &workspace,
                                     Some("thread-revoke"),
@@ -3615,13 +3613,13 @@ async fn dsh_terminal_ends_plugin_shells_when_disabled_or_revoked_while_keeping_
         "thread's own term-1 must remain: {remaining:?}"
     );
     assert!(
-        remaining.contains(&"dsh:a:b:x".to_string()),
+        remaining.contains(&"dsh:revoke-a:b:x".to_string()),
         "non-plugin-matching name must remain: {remaining:?}"
     );
     assert!(
         !remaining
             .iter()
-            .any(|name| name == "dsh:a:idle" || name == "dsh:a:work"),
+            .any(|name| name == "dsh:revoke-a:idle" || name == "dsh:revoke-a:work"),
         "plugin shells must be gone: {remaining:?}"
     );
     assert!(
@@ -5088,7 +5086,7 @@ async fn a_tool_that_failed_after_an_act_returns_the_record_on_a_failed_result()
     let receipts = guard.receipts();
 
     let failed = super::tool::failed_with_acts(
-        ToolError::execution_failed("extension tool `t` failed: boom"),
+        ToolError::execution_failed("plugin tool `t` failed: boom"),
         receipts.as_ref(),
     )
     .expect("a failed result, not a bare error");
@@ -5118,8 +5116,8 @@ async fn a_tool_that_failed_after_an_act_returns_the_record_on_a_failed_result()
     };
     assert!(text.contains("withdrawn"), "{text}");
     for error in [
-        ToolError::not_available("extension tool `t` is no longer available"),
-        ToolError::execution_failed("extension tool `t` returned a malformed result: x"),
+        ToolError::not_available("plugin tool `t` is no longer available"),
+        ToolError::execution_failed("plugin tool `t` returned a malformed result: x"),
         ToolError::Timeout { seconds: 1 },
     ] {
         let failed = super::tool::failed_with_acts(error, receipts.as_ref())
@@ -5590,6 +5588,7 @@ async fn dsh_llm_arm_dispatches_through_the_engine_and_refuses_foreign_tickets_a
     let _grants = super::dsh_broker::TestGrants::only(&[DshService::Workspace, DshService::Llm]);
     let mock = Arc::new(crate::llm_client::mock::MockLlmClient::new(Vec::new()));
     mock.push_message_response(codewhale_models::MessageResponse {
+        tool_projection_warning: None,
         id: "mock_msg".to_string(),
         r#type: "message".to_string(),
         role: "assistant".to_string(),
@@ -5790,6 +5789,7 @@ async fn a_completion_is_recorded_on_the_tool_result_without_its_text() {
     let _grants = super::dsh_broker::TestGrants::only(&[DshService::Workspace, DshService::Llm]);
     let mock = Arc::new(crate::llm_client::mock::MockLlmClient::new(Vec::new()));
     mock.push_message_response(codewhale_models::MessageResponse {
+        tool_projection_warning: None,
         id: "mock_msg".to_string(),
         r#type: "message".to_string(),
         role: "assistant".to_string(),

@@ -105,6 +105,12 @@ pub struct RuntimeCapabilities {
     pub session_provider_keys: bool,
     pub threads: bool,
     #[serde(default)]
+    pub thread_graph: bool,
+    #[serde(default)]
+    pub thread_child_outcomes: bool,
+    #[serde(default)]
+    pub thread_pull_request_refs: bool,
+    #[serde(default)]
     pub thread_create_idempotency: bool,
     #[serde(default)]
     pub exact_route_thread_create: bool,
@@ -113,11 +119,17 @@ pub struct RuntimeCapabilities {
     #[serde(default)]
     pub thread_patch_undo_turn_id: bool,
     #[serde(default)]
+    pub thread_model_hotswitch: bool,
+    #[serde(default)]
     pub thread_scoped_reads: bool,
     /// Git stage, unstage, discard, commit, push and branch accept
     /// `?thread_id=` and act on that thread's workspace.
     #[serde(default)]
     pub thread_scoped_git_writes: bool,
+    /// `PUT /v1/workspace/files` accepts `?thread_id=` and writes into that
+    /// thread's workspace with the same confinement and revision rules.
+    #[serde(default)]
+    pub thread_scoped_file_writes: bool,
     /// `GET /v1/snapshots` and `POST /v1/snapshots/{id}/restore` accept
     /// `?thread_id=` and act on that thread's workspace.
     #[serde(default)]
@@ -138,6 +150,8 @@ pub struct RuntimeCapabilities {
     pub thread_shell_consent: bool,
     #[serde(default)]
     pub thread_standing_context: bool,
+    #[serde(default)]
+    pub workspace_customizations: bool,
     pub turns: bool,
     /// `POST /v1/threads/{id}/turns` accepts a durable, thread-scoped
     /// `operation_key` and returns the original turn for exact retries.
@@ -176,6 +190,12 @@ pub struct RuntimeCapabilities {
     #[serde(default)]
     pub fleet_run_create: bool,
     #[serde(default)]
+    pub fleet_worker_provider_pins: bool,
+    #[serde(default)]
+    pub fleet_mission_board: bool,
+    #[serde(default)]
+    pub fleet_worker_model_pool: bool,
+    #[serde(default)]
     pub thread_fleet_members: bool,
     /// Member starts are durable per `(store, thread, operation_key)`;
     /// `GET /v1/threads/{id}/members/operations/{operation_key}` reads them.
@@ -189,6 +209,8 @@ pub struct RuntimeCapabilities {
     pub fleet_event_stream: bool,
     #[serde(default)]
     pub fleet_local_target: bool,
+    #[serde(default)]
+    pub fleet_worker_thread_executor: bool,
     /// `GET/PUT/DELETE /v1/threads/{id}/goal` and the `complete`/`block`
     /// lifecycle actions are available.
     #[serde(default)]
@@ -241,6 +263,21 @@ pub struct RuntimeCapabilities {
     /// threads.
     #[serde(default)]
     pub approval_grants_list: bool,
+    #[serde(default)]
+    pub search_consent: bool,
+    #[serde(default)]
+    pub worker_wake_and_revive: bool,
+    #[serde(default)]
+    pub fleet_worker_model_hotswitch: bool,
+    #[serde(default)]
+    pub fleet_saved_whale_revision_check: bool,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalKind {
+    ThirdPartySearch,
 }
 
 /// Experimental opt-in flags advertised by `GET /v1/runtime/info`.
@@ -545,18 +582,24 @@ mod tests {
             account_model_owner: false,
             session_provider_keys: false,
             threads: true,
+            thread_graph: true,
+            thread_child_outcomes: true,
+            thread_pull_request_refs: true,
             thread_create_idempotency: true,
             exact_route_thread_create: true,
             thread_idle_precondition: true,
             thread_patch_undo_turn_id: true,
+            thread_model_hotswitch: true,
             thread_scoped_reads: true,
             thread_scoped_git_writes: true,
+            thread_scoped_file_writes: true,
             thread_scoped_snapshots: true,
             thread_scoped_terminals: true,
             worktrees: true,
             job_operations: true,
             thread_shell_consent: true,
             thread_standing_context: true,
+            workspace_customizations: true,
             turns: true,
             turn_operation_idempotency: true,
             turn_operation_lookup: true,
@@ -572,12 +615,16 @@ mod tests {
             environments: false,
             worker_runtime: false,
             fleet_run_create: true,
+            fleet_worker_provider_pins: true,
+            fleet_mission_board: true,
+            fleet_worker_model_pool: true,
             thread_fleet_members: true,
             thread_fleet_member_durable_operations_v1: true,
             fleet_run_start: true,
             fleet_event_replay: true,
             fleet_event_stream: true,
             fleet_local_target: true,
+            fleet_worker_thread_executor: true,
             thread_goals: true,
             memory: true,
             mcp_server_management: false,
@@ -589,6 +636,10 @@ mod tests {
             permission_rules: true,
             approval_remember_workspace: true,
             approval_grants_list: true,
+            search_consent: true,
+            worker_wake_and_revive: true,
+            fleet_worker_model_hotswitch: true,
+            fleet_saved_whale_revision_check: true,
         };
         let value = serde_json::to_value(&caps).unwrap();
         let obj = value.as_object().unwrap();
@@ -669,6 +720,17 @@ mod tests {
         assert_eq!(obj.get("fleet_run_create").unwrap(), &json!(true));
         assert_eq!(obj.get("fleet_event_stream").unwrap(), &json!(true));
         assert_eq!(obj.get("thread_goals").unwrap(), &json!(true));
+        assert_eq!(obj.get("thread_scoped_file_writes"), Some(&json!(true)));
+        let mut legacy_file_writes = value.clone();
+        legacy_file_writes
+            .as_object_mut()
+            .unwrap()
+            .remove("thread_scoped_file_writes");
+        assert!(
+            !serde_json::from_value::<RuntimeCapabilities>(legacy_file_writes)
+                .unwrap()
+                .thread_scoped_file_writes
+        );
         assert_eq!(obj.get("memory").unwrap(), &json!(true));
         assert_eq!(obj.get("plugin_management").unwrap(), &json!(false));
         assert_eq!(obj.get("agent_mail").unwrap(), &json!(true));

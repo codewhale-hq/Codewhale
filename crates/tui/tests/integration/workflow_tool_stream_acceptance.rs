@@ -95,7 +95,7 @@ provider = "anthropic"
             "--approval-source",
             "explicit-workflow-command",
             "--input-json",
-            r#"{"action":"run","script":"phase('offline'); return { ok: true };"}"#,
+            r#"{"action":"run","script":"phase('offline')\nreturn {'ok': True}"}"#,
         ])
         .env("CODEWHALE_HOME", dir.path().join("codewhale-home"))
         .env("DEEPSEEK_API_KEY_SOURCE", "cli")

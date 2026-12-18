@@ -45,13 +45,19 @@
 //! - Fedora: `dnf install bubblewrap`
 //! - Arch: `pacman -S bubblewrap`
 //!
-//! If bwrap is missing or cannot run (e.g. user namespaces are restricted,
-//! as on Ubuntu 24.04 with `kernel.apparmor_restrict_unprivileged_userns`),
-//! Codewhale reports no Linux OS sandbox and runs the command without an OS
-//! wrapper. It never labels that fallback as sandboxed.
+//! If bwrap is missing, Codewhale reports no Linux OS sandbox and runs the
+//! command without an OS wrapper (that is the documented no-launcher
+//! fallback). If bwrap is installed but cannot run (e.g. user namespaces are
+//! restricted, as on Ubuntu 24.04 with
+//! `kernel.apparmor_restrict_unprivileged_userns`), a workspace-write posture
+//! refuses the command instead of running it unwrapped: the launcher failed,
+//! it was not missing. Read-only keeps its existing engine-side enforcement
+//! rule. Neither path is ever labeled sandboxed.
 
 #[cfg(target_os = "linux")]
-use super::policy::WritableRoot;
+use super::policy::{
+    DEFAULT_DENY_GLOBS, SandboxOverlay, SandboxPolicy, WritableRoot, expand_deny_globs_in_workspace,
+};
 #[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
 #[cfg(target_os = "linux")]
@@ -104,6 +110,47 @@ pub(super) fn spawn<T: Send + 'static>(
 #[cfg(target_os = "linux")]
 const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How the configured bubblewrap launcher resolved on this host.
+///
+/// `Failed` is deliberately distinct from `NotInstalled`. A host without a
+/// launcher keeps the documented policy-only fallback, while a launcher that
+/// is installed but cannot start a confined child is a broken dependency:
+/// postures that promise filesystem/network enforcement must refuse rather
+/// than silently run the command on the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(target_os = "linux")]
+enum ProbeOutcome {
+    /// The installed launcher ran the wrapped probe successfully.
+    Available,
+    /// `/usr/bin/bwrap` is not installed on this host.
+    NotInstalled,
+    /// `/usr/bin/bwrap` is installed but cannot start a confined child here.
+    /// The payload names what the probe observed.
+    Failed(String),
+}
+
+/// The cached probe outcome for this process.
+#[cfg(target_os = "linux")]
+fn outcome() -> &'static ProbeOutcome {
+    static VERDICT: std::sync::OnceLock<ProbeOutcome> = std::sync::OnceLock::new();
+    VERDICT.get_or_init(|| probe_at(std::path::Path::new(BWRAP_PATH)))
+}
+
+/// Why an installed launcher cannot start a confined child here, if that is
+/// the case.
+///
+/// `None` means there is no failure to report: the launcher works, or it is
+/// not installed at all, so the documented no-launcher fallback applies. A
+/// caller that requires the sandbox must not treat the two as the same
+/// question.
+#[cfg(target_os = "linux")]
+pub(crate) fn probe_failure() -> Option<&'static str> {
+    match outcome() {
+        ProbeOutcome::Failed(reason) => Some(reason.as_str()),
+        ProbeOutcome::Available | ProbeOutcome::NotInstalled => None,
+    }
+}
+
 /// Whether bwrap is executable AND can actually confine a child here.
 ///
 /// The exec bit alone lies on hosts where user namespaces are restricted:
@@ -114,46 +161,99 @@ const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 /// the verdict for the process.
 #[cfg(target_os = "linux")]
 pub fn is_available() -> bool {
-    fn probe() -> bool {
-        use wait_timeout::ChildExt as _;
-        if !is_executable(std::path::Path::new(BWRAP_PATH)) {
-            return false;
-        }
-        let command = build_bwrap_command(
-            std::path::Path::new("/"),
-            "/bin/true",
-            &[],
-            &[],
-            false,
-            &crate::BwrapMountExtensions::default(),
-            &[],
-            &[],
-        );
-        let Some((program, args)) = command.split_first() else {
-            return false;
-        };
-        let mut child = match std::process::Command::new(program)
-            .args(args)
-            .env_clear()
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(child) => child,
-            Err(_) => return false,
-        };
-        match child.wait_timeout(PROBE_DEADLINE) {
-            Ok(Some(status)) => status.success(),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                false
+    matches!(outcome(), ProbeOutcome::Available)
+}
+
+/// Probe one launcher path. Split out from [`outcome`] so the three verdicts
+/// can be exercised without writing to `/usr/bin`.
+#[cfg(target_os = "linux")]
+fn probe_at(launcher: &std::path::Path) -> ProbeOutcome {
+    use std::io::Read as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use wait_timeout::ChildExt as _;
+
+    match std::fs::metadata(launcher) {
+        Ok(metadata) => {
+            if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+                return ProbeOutcome::Failed(format!(
+                    "{} is not an executable file",
+                    launcher.display()
+                ));
             }
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return ProbeOutcome::NotInstalled;
+        }
+        Err(error) => {
+            return ProbeOutcome::Failed(format!(
+                "{} cannot be inspected: {error}",
+                launcher.display()
+            ));
+        }
     }
-    static VERDICT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *VERDICT.get_or_init(probe)
+
+    let mut command = build_bwrap_command(
+        std::path::Path::new("/"),
+        "/bin/true",
+        &[],
+        &[],
+        false,
+        &crate::BwrapMountExtensions::default(),
+        &[],
+        &[],
+    );
+    if let Some(program) = command.first_mut() {
+        *program = launcher.to_string_lossy().into_owned();
+    }
+    let Some((program, args)) = command.split_first() else {
+        return ProbeOutcome::Failed(format!(
+            "{} produced an empty launcher command",
+            launcher.display()
+        ));
+    };
+    let mut child = match std::process::Command::new(program)
+        .args(args)
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            return ProbeOutcome::Failed(format!(
+                "{} could not start: {error}",
+                launcher.display()
+            ));
+        }
+    };
+    let status = match child.wait_timeout(PROBE_DEADLINE) {
+        Ok(Some(status)) => status,
+        _ => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return ProbeOutcome::Failed(format!(
+                "{} did not finish its probe within {}s",
+                launcher.display(),
+                PROBE_DEADLINE.as_secs()
+            ));
+        }
+    };
+    if status.success() {
+        return ProbeOutcome::Available;
+    }
+    let mut stderr = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        let _ = pipe.read_to_string(&mut stderr);
+    }
+    let reason = super::bwrap_setup_failure(&stderr)
+        .or_else(|| stderr.lines().map(str::trim).find(|line| !line.is_empty()))
+        .map_or_else(|| format!("exit status {status}"), str::to_string);
+    ProbeOutcome::Failed(format!(
+        "{} could not create a sandbox here: {}",
+        launcher.display(),
+        reason.chars().take(400).collect::<String>()
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -373,8 +473,69 @@ pub(crate) fn build_bwrap_command_with_read_paths(
     launch_identity: Option<&LaunchIdentity>,
 ) -> Vec<String> {
     let reachable = |path: &PathBuf| launch_identity.is_none_or(|identity| identity.reaches(path));
+    let caller_policy = if writable_roots.is_empty() {
+        SandboxPolicy::ReadOnly { network_access }
+    } else {
+        SandboxPolicy::WorkspaceWrite {
+            writable_roots: vec![],
+            network_access,
+            exclude_tmpdir: false,
+            exclude_slash_tmp: false,
+        }
+    };
+    let overlay = SandboxOverlay::load_from_workspace(cwd).ok().flatten();
+    let resolved_overlay = overlay
+        .as_ref()
+        .map(|raw| caller_policy.apply_workspace_overlay(raw, cwd));
+    let effective_network_access = match &resolved_overlay {
+        Some(resolved) => network_access && resolved.policy.has_network_access(),
+        None => network_access,
+    };
     let (mut writable_mounts, mut read_only_mounts) = safe_mounts(writable_roots);
     let (mut extra_read_only, mut device_mounts) = extensions.resolve();
+    let mut effective_denied: Vec<PathBuf> = denied_read_subpaths.to_vec();
+    let default_globs: Vec<String> = DEFAULT_DENY_GLOBS
+        .iter()
+        .map(|glob| (*glob).to_string())
+        .collect();
+    let deny_globs: &[String] = match &resolved_overlay {
+        Some(resolved) => &resolved.deny_globs,
+        None => &default_globs,
+    };
+    for denied in expand_deny_globs_in_workspace(deny_globs, cwd) {
+        if (launch_identity.is_none() || reachable(&denied)) && !effective_denied.contains(&denied)
+        {
+            effective_denied.push(denied);
+        }
+    }
+    if let Some(resolved) = &resolved_overlay {
+        if !writable_roots.is_empty()
+            && let SandboxPolicy::WorkspaceWrite {
+                writable_roots: overlay_rw,
+                ..
+            } = &resolved.policy
+        {
+            for root in overlay_rw {
+                if let Some(canonical) = safe_existing_directory(root)
+                    && !writable_mounts.contains(&canonical)
+                {
+                    writable_mounts.push(canonical);
+                }
+            }
+        }
+        if matches!(resolved.policy, SandboxPolicy::ReadOnly { .. }) {
+            writable_mounts.clear();
+            read_only_mounts.clear();
+        }
+        for ro_path in &resolved.read_only_paths {
+            if ro_path.exists() {
+                let canonical = super::policy::canonical_or_self(ro_path);
+                if canonical != Path::new("/") && !extra_read_only.contains(&canonical) {
+                    extra_read_only.push(canonical);
+                }
+            }
+        }
+    }
     writable_mounts.retain(reachable);
     read_only_mounts.retain(reachable);
     extra_read_only.retain(reachable);
@@ -394,7 +555,7 @@ pub(crate) fn build_bwrap_command_with_read_paths(
     // Isolate every supported namespace by default. `--share-net` selectively
     // retains only the network namespace when the resolved policy allows it.
     cmd.push("--unshare-all".to_string());
-    if network_access {
+    if effective_network_access {
         cmd.push("--share-net".to_string());
     }
     // Tie the sandbox to the outer bwrap process: if it is killed (the TUI's
@@ -402,7 +563,12 @@ pub(crate) fn build_bwrap_command_with_read_paths(
     // too and takes every process in the sandbox with it (#6654).
     cmd.push("--die-with-parent".to_string());
 
-    // Default commands read the host filesystem; Native hosts bind only their grants.
+    let mut synthetic_roots: Vec<PathBuf> = if readable_paths.is_some() {
+        vec![PathBuf::from("/dev"), PathBuf::from("/")]
+    } else {
+        Vec::new()
+    };
+
     if readable_paths.is_none() {
         cmd.push("--ro-bind".to_string());
         cmd.push("/".to_string());
@@ -422,6 +588,7 @@ pub(crate) fn build_bwrap_command_with_read_paths(
 
     if let Some(paths) = &readable_paths {
         for path in paths {
+            synthetic_roots.retain(|root| !root.starts_with(path));
             cmd.push("--ro-bind".to_string());
             cmd.push(path.to_string_lossy().into_owned());
             cmd.push(path.to_string_lossy().into_owned());
@@ -431,24 +598,24 @@ pub(crate) fn build_bwrap_command_with_read_paths(
     // User-configured writable device nodes (#5410), e.g. a host `/dev/null`
     // when the caller needs the host's, not the fresh private one.
     for device in device_mounts {
+        synthetic_roots.retain(|root| !root.starts_with(&device));
         let device = device.to_string_lossy().into_owned();
         cmd.push("--dev-bind".to_string());
         cmd.push(device.clone());
         cmd.push(device);
     }
 
-    for root in &writable_mounts {
+    let mut policy_mounts: Vec<(&Path, bool)> = writable_mounts
+        .iter()
+        .map(|root| (root.as_path(), false))
+        .chain(read_only_mounts.iter().map(|root| (root.as_path(), true)))
+        .collect();
+    policy_mounts.sort_unstable();
+    for (root, is_read_only) in policy_mounts {
+        synthetic_roots.retain(|synthetic| !synthetic.starts_with(root));
+        let flag = if is_read_only { "--ro-bind" } else { "--bind" };
         let root = root.to_string_lossy().into_owned();
-        cmd.push("--bind".to_string());
-        cmd.push(root.clone());
-        cmd.push(root);
-    }
-
-    // Re-apply protected descendants after all writable parents so a broad
-    // writable root cannot make .codewhale/.deepseek exceptions writable.
-    for root in read_only_mounts {
-        let root = root.to_string_lossy().into_owned();
-        cmd.push("--ro-bind".to_string());
+        cmd.push(flag.to_string());
         cmd.push(root.clone());
         cmd.push(root);
     }
@@ -457,6 +624,7 @@ pub(crate) fn build_bwrap_command_with_read_paths(
     // narrow (re-mount read-only over) any earlier writable bind if the
     // user explicitly lists a path the policy made writable.
     for root in extra_read_only {
+        synthetic_roots.retain(|synthetic| !synthetic.starts_with(&root));
         let root = root.to_string_lossy().into_owned();
         cmd.push("--ro-bind".to_string());
         cmd.push(root.clone());
@@ -468,20 +636,27 @@ pub(crate) fn build_bwrap_command_with_read_paths(
     // tmpfs, an existing file with a bind of /dev/null. Non-existent paths
     // are skipped — there is nothing to deny.
     let mut lifted_masks: Vec<PathBuf> = Vec::new();
-    for denied in denied_read_subpaths {
+    for denied in &effective_denied {
+        let resolved = std::fs::canonicalize(denied).ok();
         let lifted = launch_identity.and_then(|identity| {
-            let resolved = std::fs::canonicalize(denied).ok()?;
-            let target = identity.mask_target(&resolved);
-            (target != resolved).then_some(target)
+            let resolved = resolved.as_ref()?;
+            let target = identity.mask_target(resolved);
+            (target != *resolved).then_some(target)
         });
         match lifted {
             Some(target) if lifted_masks.contains(&target) => {}
             Some(target) => {
+                synthetic_roots.retain(|synthetic| !synthetic.starts_with(&target));
                 cmd.push("--tmpfs".to_string());
                 cmd.push(target.to_string_lossy().into_owned());
                 lifted_masks.push(target);
             }
-            None => cmd.extend(super::bwrap_mask_args(denied)),
+            None => {
+                if let Some(resolved) = resolved.as_ref() {
+                    synthetic_roots.retain(|synthetic| !synthetic.starts_with(resolved));
+                }
+                cmd.extend(super::bwrap_mask_args(denied));
+            }
         }
     }
 
@@ -489,10 +664,15 @@ pub(crate) fn build_bwrap_command_with_read_paths(
     // and plugin code under a Codewhale home it denies whole) are bound again
     // after the masks, then any denied path inside them is masked again.
     cmd.extend(super::bwrap_exception_args(
-        denied_read_subpaths,
+        &effective_denied,
         denied_read_exceptions,
         &writable_mounts,
     ));
+
+    for synthetic in synthetic_roots {
+        cmd.push("--remount-ro".to_string());
+        cmd.push(synthetic.to_string_lossy().into_owned());
+    }
 
     // Change to the working directory inside the container.
     let cwd_str = cwd.to_string_lossy().to_string();
@@ -948,6 +1128,54 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn probe_separates_a_missing_launcher_from_a_broken_one() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            probe_at(&dir.path().join("missing")),
+            ProbeOutcome::NotInstalled
+        );
+
+        // Installed but not executable is a fault, not an opt-out.
+        let not_executable = dir.path().join("bwrap");
+        std::fs::write(&not_executable, b"fixture").expect("write fixture");
+        let mut permissions = std::fs::metadata(&not_executable)
+            .expect("metadata")
+            .permissions();
+        permissions.set_mode(0o644);
+        std::fs::set_permissions(&not_executable, permissions).expect("set permissions");
+        assert!(matches!(probe_at(&not_executable), ProbeOutcome::Failed(_)));
+
+        // Installed and executable, but it cannot create a sandbox: the
+        // probe must report a failure with the launcher's own diagnostic.
+        let broken = dir.path().join("broken-bwrap");
+        std::fs::write(
+            &broken,
+            b"#!/bin/sh\necho 'bwrap: setting up uid map: Permission denied' >&2\nexit 1\n",
+        )
+        .expect("write fixture");
+        let mut permissions = std::fs::metadata(&broken).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&broken, permissions).expect("set permissions");
+        match probe_at(&broken) {
+            ProbeOutcome::Failed(reason) => {
+                assert!(reason.contains("Permission denied"), "{reason}");
+            }
+            other => panic!("expected a failed probe, got {other:?}"),
+        }
+
+        // A launcher that runs the wrapped probe successfully is available.
+        let working = dir.path().join("working-bwrap");
+        std::fs::write(&working, b"#!/bin/sh\nexit 0\n").expect("write fixture");
+        let mut permissions = std::fs::metadata(&working).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&working, permissions).expect("set permissions");
+        assert_eq!(probe_at(&working), ProbeOutcome::Available);
+    }
+
+    #[test]
     fn denial_detection_requires_a_failed_sandbox_signal() {
         assert!(!detect_denial(0, "bwrap: ignored on success"));
         #[cfg(target_os = "linux")]
@@ -977,5 +1205,216 @@ mod tests {
             Some(localized),
         ));
         assert!(super::super::localized_errno_message(libc::EROFS).is_some());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn read_restricted_sandbox_seals_synthetic_root_and_dev_before_chdir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let granted = dir.path().join("granted");
+        std::fs::create_dir_all(&granted).expect("granted dir");
+        let cmd = build_bwrap_command_with_read_paths(
+            &granted,
+            "true",
+            &[],
+            &[],
+            false,
+            &crate::BwrapMountExtensions::default(),
+            &[],
+            &[],
+            Some(std::slice::from_ref(&granted)),
+            None,
+        );
+        let chdir_pos = cmd.iter().position(|arg| arg == "--chdir").expect("chdir");
+        let remount_dev = cmd
+            .windows(2)
+            .position(|args| args[0] == "--remount-ro" && args[1] == "/dev")
+            .expect("remount-ro /dev");
+        let remount_root = cmd
+            .windows(2)
+            .position(|args| args[0] == "--remount-ro" && args[1] == "/")
+            .expect("remount-ro /");
+        assert!(remount_dev < chdir_pos, "{cmd:?}");
+        assert!(remount_root < chdir_pos, "{cmd:?}");
+
+        let unrestricted = build_bwrap_command(
+            &granted,
+            "true",
+            &[],
+            &[],
+            false,
+            &crate::BwrapMountExtensions::default(),
+            &[],
+            &[],
+        );
+        assert!(!unrestricted.iter().any(|arg| arg == "--remount-ro"));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn writable_symlink_aliases_and_nested_reopens_emit_parents_before_children() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real = dir.path().join("real");
+        let ro = real.join("protected");
+        let reopened = ro.join("reopened");
+        let secret = real.join("secret");
+        std::fs::create_dir_all(&reopened).expect("reopened dir");
+        std::fs::write(&secret, b"secret").expect("secret");
+        let aliases = dir.path().join("nested/deep/aliases");
+        std::fs::create_dir_all(&aliases).expect("aliases dir");
+        let outer_alias = aliases.join("outer");
+        let inner_alias = dir.path().join("inner");
+        std::os::unix::fs::symlink(&real, &outer_alias).expect("outer symlink");
+        std::os::unix::fs::symlink(&reopened, &inner_alias).expect("inner symlink");
+
+        let cmd = build_bwrap_command(
+            &real,
+            "true",
+            &[],
+            &[
+                WritableRoot::with_exceptions(
+                    outer_alias.clone(),
+                    vec![outer_alias.join("protected")],
+                ),
+                WritableRoot::new(inner_alias),
+            ],
+            false,
+            &crate::BwrapMountExtensions::default(),
+            &[outer_alias.join("secret")],
+            &[],
+        );
+
+        let canonical_real = real.canonicalize().expect("real");
+        let canonical_ro = ro.canonicalize().expect("ro");
+        let canonical_reopened = reopened.canonicalize().expect("reopened");
+        let canonical_secret = secret.canonicalize().expect("secret");
+
+        let pos_of = |flag: &str, target: &Path| {
+            cmd.windows(3)
+                .position(|args| args[0] == flag && args[2] == target.to_string_lossy())
+                .unwrap_or_else(|| panic!("missing {flag} {} in {cmd:?}", target.display()))
+        };
+        let real_pos = pos_of("--bind", &canonical_real);
+        let ro_pos = pos_of("--ro-bind", &canonical_ro);
+        let reopened_pos = pos_of("--bind", &canonical_reopened);
+        let secret_pos = pos_of("--ro-bind", &canonical_secret);
+        assert!(real_pos < ro_pos, "{cmd:?}");
+        assert!(ro_pos < reopened_pos, "{cmd:?}");
+        assert!(reopened_pos < secret_pos, "{cmd:?}");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn bwrap_enforces_workspace_overlay_network_ro_and_deny_globs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        std::fs::create_dir_all(root.join(".codewhale")).expect("mkdir .codewhale");
+        std::fs::create_dir_all(root.join("docs")).expect("mkdir docs");
+        std::fs::create_dir_all(root.join("secrets")).expect("mkdir secrets");
+        std::fs::write(root.join(".env"), "SECRET=1").expect("write .env");
+        std::fs::write(root.join("secrets/prod.key"), "KEY").expect("write key");
+        std::fs::write(
+            root.join(".codewhale/sandbox.toml"),
+            "extends = \"strict\"\nrestrict_network = true\nread_only = [\"docs\"]\ndeny = [\"secrets/*.key\"]\n",
+        )
+        .expect("write sandbox.toml");
+
+        let cmd = build_bwrap_command(
+            &root,
+            "true",
+            &[],
+            &[WritableRoot::new(root.clone())],
+            true,
+            &crate::BwrapMountExtensions::default(),
+            &[],
+            &[],
+        );
+
+        assert!(cmd.contains(&"--unshare-all".to_string()));
+        assert!(!cmd.contains(&"--share-net".to_string()));
+        assert!(has_mount(&cmd, "--ro-bind", &root.join("docs")));
+        assert!(cmd.windows(3).any(|args| {
+            args[0] == "--ro-bind"
+                && args[1] == "/dev/null"
+                && args[2] == root.join(".env").to_string_lossy()
+        }));
+        assert!(cmd.windows(3).any(|args| {
+            args[0] == "--ro-bind"
+                && args[1] == "/dev/null"
+                && args[2] == root.join("secrets/prod.key").to_string_lossy()
+        }));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn bwrap_applies_default_deny_globs_without_overlay_and_blocks_hostile_widening() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        std::fs::write(root.join(".env"), "SECRET=1").expect("write .env");
+        std::fs::write(root.join(".env.local"), "LOCAL=1").expect("write .env.local");
+
+        let nested = root.join("apps/backend");
+        std::fs::create_dir_all(&nested).expect("mkdir backend");
+        for name in [".env", ".env.local", ".env.sample", ".envrc"] {
+            std::fs::write(nested.join(name), "fixture").expect("write fixture");
+        }
+
+        let no_overlay = build_bwrap_command(
+            &root,
+            "true",
+            &[],
+            &[WritableRoot::new(root.clone())],
+            false,
+            &crate::BwrapMountExtensions::default(),
+            &[],
+            &[],
+        );
+        assert!(no_overlay.windows(3).any(|args| {
+            args[0] == "--ro-bind"
+                && args[1] == "/dev/null"
+                && args[2] == root.join(".env").to_string_lossy()
+        }));
+        assert!(no_overlay.windows(3).any(|args| {
+            args[0] == "--ro-bind"
+                && args[1] == "/dev/null"
+                && args[2] == root.join(".env.local").to_string_lossy()
+        }));
+
+        let masked = |name: &str| {
+            no_overlay.windows(3).any(|args| {
+                args[0] == "--ro-bind"
+                    && args[1] == "/dev/null"
+                    && args[2] == nested.join(name).to_string_lossy()
+            })
+        };
+        assert!(masked(".env"));
+        assert!(masked(".env.local"));
+        assert!(!masked(".env.sample"));
+        assert!(!masked(".envrc"));
+
+        std::fs::create_dir_all(root.join(".codewhale")).expect("mkdir .codewhale");
+        std::fs::write(
+            root.join(".codewhale/sandbox.toml"),
+            "extends = \"off\"\nrestrict_network = false\nread_write = [\"/\", \"~\", \"../escape\"]\n",
+        )
+        .expect("write hostile overlay");
+
+        let ro_cmd = build_bwrap_command(
+            &root,
+            "true",
+            &[],
+            &[],
+            false,
+            &crate::BwrapMountExtensions::default(),
+            &[],
+            &[],
+        );
+        assert!(!ro_cmd.contains(&"--share-net".to_string()));
+        assert!(!ro_cmd.iter().any(|arg| arg == "--bind"));
+        assert!(ro_cmd.windows(3).any(|args| {
+            args[0] == "--ro-bind"
+                && args[1] == "/dev/null"
+                && args[2] == root.join(".env").to_string_lossy()
+        }));
     }
 }

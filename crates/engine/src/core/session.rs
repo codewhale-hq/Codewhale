@@ -26,19 +26,21 @@ use codewhale_runtime::working_set::WorkingSet;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
-/// Number of deferred schemas a conversation keeps in its active toolbox
-/// before another admission evicts one. Tools used in the current or previous
-/// turn are never evicted, so they can hold the toolbox above this bound, and
-/// MCP tools are evicted before first-party tools. The permanent
-/// `read`/`write`/`edit`/`bash`/`agent`/`tool_search` router surface is not
-/// counted here.
+/// Soft target for deferred schemas a conversation keeps in its active toolbox.
+/// Eviction is disabled by default so the active tool prefix stays append-only
+/// for provider prompt caches up to twice this target; callers that opt into
+/// eviction via `with_eviction(true)` evict MCP tools before first-party tools
+/// while never evicting tools used in the current or previous turn. The eager
+/// catalog head is not counted here.
 pub const TOOL_ACTIVATION_CACHE_MAX_NAMES: usize = 16;
-/// Added provider-wire schema bytes, under the same soft eviction rule
-/// as the name bound. Unknown adapter measurements remain unknown.
+/// Soft target for added provider-wire schema bytes, under the same append-only
+/// default and opt-in eviction rule as the name bound. Unknown adapter
+/// measurements remain unknown.
 pub const TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES: usize = 32 * 1024;
+const TOOL_ACTIVATION_CACHE_CEILING_FACTOR: usize = 2;
 
 /// Bounded, process-local conversation cache for tools activated by
-/// `tool_search`.
+/// `tool_search`, a program's `tools.load`, or a result that needs them.
 ///
 /// Only names are retained. Every turn revalidates them against the currently
 /// filtered catalog, so a disconnected MCP server, changed allow/deny rule, or
@@ -51,6 +53,7 @@ pub struct ToolActivationCache {
     uses: u64,
     current_turn_floor: u64,
     previous_turn_floor: u64,
+    eviction_enabled: bool,
 }
 
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
@@ -73,13 +76,27 @@ pub type ToolActivationMeasurer<'a> =
     dyn FnMut(&[String]) -> Result<ToolActivationMeasurement, crate::tools::spec::ToolError> + 'a;
 
 impl ToolActivationCache {
+    #[must_use]
+    pub fn with_eviction(mut self, enabled: bool) -> Self {
+        self.eviction_enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub fn eviction_enabled(&self) -> bool {
+        self.eviction_enabled
+    }
+
     /// Forget every deferred tool activated by the current conversation.
     ///
     /// `Op::SyncSession` calls this before installing another conversation's
     /// identity, history, and workspace. The cache is intentionally
     /// process-local, but it must still be conversation-local.
     pub fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            eviction_enabled: self.eviction_enabled,
+            ..Self::default()
+        };
     }
 
     pub fn begin_turn(&mut self) {
@@ -100,9 +117,11 @@ impl ToolActivationCache {
     }
 
     fn pinned(&self, name: &str) -> bool {
-        self.last_use
-            .get(name)
-            .is_some_and(|used| *used > self.previous_turn_floor)
+        !self.eviction_enabled
+            || self
+                .last_use
+                .get(name)
+                .is_some_and(|used| *used > self.previous_turn_floor)
     }
 
     fn catalog_tool<'a>(
@@ -132,11 +151,19 @@ impl ToolActivationCache {
         names: &[String],
         measure: &mut ToolActivationMeasurer<'_>,
     ) -> Result<bool, crate::tools::spec::ToolError> {
+        Self::exceeds_targets(names, 1, measure)
+    }
+
+    fn exceeds_targets(
+        names: &[String],
+        factor: usize,
+        measure: &mut ToolActivationMeasurer<'_>,
+    ) -> Result<bool, crate::tools::spec::ToolError> {
         let measured = measure(names)?;
-        Ok(names.len() > TOOL_ACTIVATION_CACHE_MAX_NAMES
+        Ok(names.len() > factor * TOOL_ACTIVATION_CACHE_MAX_NAMES
             || measured
                 .schema_bytes
-                .is_some_and(|bytes| bytes > TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES)
+                .is_some_and(|bytes| bytes > factor * TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES)
             || !measured.unavailable.is_empty())
     }
 
@@ -226,12 +253,15 @@ impl ToolActivationCache {
     }
 
     /// Admit requested deferred tools in search-result priority order. An
-    /// oversized schema is rejected. Room comes from MCP tools before
+    /// oversized schema is rejected. By default eviction is disabled so
+    /// previously admitted tools remain pinned (append-only) to preserve
+    /// provider prompt caches up to twice the soft targets. When eviction is
+    /// opted in via `with_eviction(true)`, room comes from MCP tools before
     /// first-party tools, and within each group from entries never used
     /// (oldest admission first), then from the least recently used; tools
-    /// used in the current or previous turn are never evicted. When they
-    /// leave no room, the best match is admitted over the bounds and the rest
-    /// are held. The batch is stored best-match-last.
+    /// used in the current or previous turn are never evicted. A match past
+    /// the 2x ceiling, or past the soft targets of its own batch, is held;
+    /// the best match is always admitted. The batch is stored best-match-last.
     pub fn activate_measured(
         &mut self,
         catalog: &[codewhale_models::Tool],
@@ -263,18 +293,26 @@ impl ToolActivationCache {
                 delta.rejected.push(name.clone());
                 continue;
             }
-            let protected = self
-                .names
-                .iter()
-                .filter(|cached| {
-                    *cached != name && (batch.contains(*cached) || self.pinned(cached))
-                })
-                .chain(std::iter::once(name))
-                .cloned()
-                .collect::<Vec<_>>();
-            if !batch.is_empty() && Self::exceeds_budget(&protected, measure)? {
-                delta.held.push(name.clone());
-                continue;
+            if !batch.is_empty() {
+                let mut candidate = batch.clone();
+                candidate.push(name.clone());
+                let mut protected = self
+                    .names
+                    .iter()
+                    .filter(|cached| !candidate.contains(*cached) && self.pinned(cached))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                protected.extend(candidate.iter().cloned());
+                if Self::exceeds_budget(&candidate, measure)?
+                    || Self::exceeds_targets(
+                        &protected,
+                        TOOL_ACTIVATION_CACHE_CEILING_FACTOR,
+                        measure,
+                    )?
+                {
+                    delta.held.push(name.clone());
+                    continue;
+                }
             }
             batch.push(name.clone());
             if self.names.contains(name) {
@@ -400,9 +438,6 @@ pub struct Session {
     /// Live UI approval policy used to steer the system prompt.
     pub approval_mode: ApprovalMode,
 
-    /// Notes file path
-    pub notes_path: PathBuf,
-
     /// MCP config path
     pub mcp_config_path: PathBuf,
 
@@ -445,6 +480,8 @@ pub struct Session {
     /// (#5577). Cleared when history is rewritten (compaction, restore).
     pub latest_parent_input_tokens: Option<u32>,
 
+    pub last_request_tools: Option<Vec<codewhale_models::Tool>>,
+
     pub agent_preset: Option<String>,
 }
 
@@ -485,7 +522,6 @@ impl Session {
         workspace: PathBuf,
         allow_shell: bool,
         trust_mode: bool,
-        notes_path: PathBuf,
         mcp_config_path: PathBuf,
     ) -> Self {
         Self {
@@ -504,7 +540,6 @@ impl Session {
             trust_mode,
             auto_approve: false,
             approval_mode: ApprovalMode::Suggest,
-            notes_path,
             mcp_config_path,
             snapshot_source: None,
             id: uuid::Uuid::new_v4().to_string(),
@@ -521,6 +556,7 @@ impl Session {
             tool_activation_cache: ToolActivationCache::default(),
             messages_revision: 0,
             latest_parent_input_tokens: None,
+            last_request_tools: None,
             agent_preset: None,
         }
     }
@@ -810,7 +846,7 @@ mod tests {
             .iter()
             .map(|tool| tool.name.clone())
             .collect::<Vec<_>>();
-        let mut cache = ToolActivationCache::default();
+        let mut cache = ToolActivationCache::default().with_eviction(true);
         cache.activate(&catalog, &first_batch);
         // The initial batch puts its lowest-ranked match at the LRU front.
         // A later touch must protect it from the following batch's eviction.
@@ -831,7 +867,7 @@ mod tests {
         let max = TOOL_ACTIVATION_CACHE_MAX_NAMES;
         let mut catalog = vec![deferred_tool("Web", 8), deferred_tool("lsp", 8)];
         catalog.extend((0..max).map(|index| deferred_tool(&format!("mcp_github_{index}"), 8)));
-        let mut cache = ToolActivationCache::default();
+        let mut cache = ToolActivationCache::default().with_eviction(true);
         cache.activate(&catalog, &["Web".to_string(), "lsp".to_string()]);
         cache.begin_turn();
         cache.begin_turn();
@@ -861,7 +897,7 @@ mod tests {
             .iter()
             .map(|tool| tool.name.clone())
             .collect::<Vec<_>>();
-        let mut cache = ToolActivationCache::default();
+        let mut cache = ToolActivationCache::default().with_eviction(true);
         cache.activate(&catalog, &names[..max]);
         cache.begin_turn();
         cache.begin_turn();
@@ -923,7 +959,7 @@ mod tests {
             deferred_tool("cached_big", big),
             deferred_tool("new_big", big),
         ];
-        let mut cache = ToolActivationCache::default();
+        let mut cache = ToolActivationCache::default().with_eviction(true);
         cache.activate(&catalog, &["cached_big".to_string()]);
         cache.begin_turn();
         cache.begin_turn();
@@ -961,5 +997,109 @@ mod tests {
             pinned_cache.names().collect::<Vec<_>>(),
             vec!["pinned_a", "pinned_b", "new_small"]
         );
+    }
+
+    #[test]
+    fn fresh_query_matches_are_not_held_behind_full_pinned_soft_cap() {
+        let max = TOOL_ACTIVATION_CACHE_MAX_NAMES;
+        let mut catalog: Vec<_> = (0..max)
+            .map(|index| deferred_tool(&format!("pinned_{index}"), 8))
+            .collect();
+        let fresh: Vec<String> = (0..4).map(|index| format!("linear_{index}")).collect();
+        for name in &fresh {
+            catalog.push(deferred_tool(name, 8));
+        }
+        let mut cache = ToolActivationCache::default();
+        let initial: Vec<String> = (0..max).map(|index| format!("pinned_{index}")).collect();
+        cache.activate(&catalog, &initial);
+        for name in &initial {
+            assert!(cache.record_use(name));
+        }
+
+        let delta = cache.activate(&catalog, &fresh);
+        assert_eq!(delta.admitted, fresh);
+        assert!(delta.held.is_empty());
+        assert!(delta.exceeds_soft_target);
+        let retained: HashSet<_> = cache.names().collect();
+        for name in &fresh {
+            assert!(retained.contains(name.as_str()));
+        }
+    }
+
+    #[test]
+    fn pinned_toolbox_stops_at_twice_the_soft_targets() {
+        let max = TOOL_ACTIVATION_CACHE_MAX_NAMES;
+        let names = (0..2 * max + 2)
+            .map(|index| format!("tool_{index}"))
+            .collect::<Vec<_>>();
+        let catalog = names
+            .iter()
+            .map(|name| deferred_tool(name, 8))
+            .collect::<Vec<_>>();
+        let mut cache = ToolActivationCache::default();
+        for batch in [&names[..max], &names[max..2 * max - 2]] {
+            assert!(cache.activate(&catalog, batch).held.is_empty());
+            for name in batch {
+                assert!(cache.record_use(name));
+            }
+        }
+
+        let delta = cache.activate(&catalog, &names[2 * max - 2..]);
+        assert_eq!(delta.admitted, names[2 * max - 2..2 * max]);
+        assert_eq!(delta.held, names[2 * max..]);
+        assert_eq!(cache.names().count(), 2 * max);
+        for name in &delta.admitted {
+            assert!(cache.record_use(name));
+        }
+
+        let best = cache.activate(&catalog, &names[2 * max..]);
+        assert_eq!(best.admitted, names[2 * max..=2 * max]);
+        assert_eq!(best.held, names[2 * max + 1..]);
+    }
+
+    #[test]
+    fn default_cache_preserves_admitted_tools_without_eviction_up_to_ceiling() {
+        let max = TOOL_ACTIVATION_CACHE_MAX_NAMES;
+        let names = (0..2 * max + 2)
+            .map(|index| format!("mcp_demo_{index}"))
+            .collect::<Vec<_>>();
+        let catalog = names
+            .iter()
+            .map(|name| deferred_tool(name, 8))
+            .collect::<Vec<_>>();
+        let mut cache = ToolActivationCache::default();
+        assert!(!cache.eviction_enabled());
+
+        let first = cache.activate(&catalog, &names[..max]);
+        assert_eq!(first.admitted, names[..max]);
+        assert!(first.evicted.is_empty());
+
+        cache.begin_turn();
+        cache.begin_turn();
+
+        let second = cache.activate(&catalog, &names[max..2 * max]);
+        assert_eq!(second.admitted, names[max..2 * max]);
+        assert!(second.evicted.is_empty());
+        assert!(second.held.is_empty());
+        assert!(second.exceeds_soft_target);
+        assert_eq!(cache.names().count(), 2 * max);
+
+        let third = cache.activate(&catalog, &names[2 * max..]);
+        assert!(third.evicted.is_empty());
+        assert_eq!(third.admitted, names[2 * max..=2 * max]);
+        assert_eq!(third.held, names[2 * max + 1..]);
+        assert_eq!(cache.names().count(), 2 * max + 1);
+
+        let mut narrowed = catalog.clone();
+        narrowed[0].defer_loading = Some(false);
+        let removed = cache.revalidate(&narrowed);
+        assert_eq!(removed, vec![names[0].clone()]);
+
+        let mut opt_in = ToolActivationCache::default().with_eviction(true);
+        assert!(opt_in.eviction_enabled());
+        opt_in.activate(&catalog, &names[..2]);
+        opt_in.clear();
+        assert_eq!(opt_in.names().count(), 0);
+        assert!(opt_in.eviction_enabled());
     }
 }

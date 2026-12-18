@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::cargo_failure_summary::summarize_cargo_failure;
-use super::shell::{SharedShellManager, ShellManager, ShellResult, ShellStatus};
+use super::shell::{
+    SharedShellManager, ShellLaunchNotStarted, ShellManager, ShellResult, ShellStatus,
+};
 use super::spec::{
     ApprovalRequirement, ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec,
     optional_bool, optional_str,
@@ -20,9 +22,9 @@ use super::spec::{
 
 use codewhale_dependencies::ExternalTool;
 
-const DEFAULT_AUTO_BACKGROUND_TIMEOUT_MS: u64 = 30_000;
+pub(super) const DEFAULT_AUTO_BACKGROUND_TIMEOUT_MS: u64 = 30_000;
 const MAX_RUN_TESTS_TIMEOUT_MS: u64 = 30 * 60 * 1_000;
-const BACKGROUND_TESTS_TIMEOUT_MS: u64 = 600_000;
+const BACKGROUND_JOB_TIMEOUT_MS: u64 = 600_000;
 const FOREGROUND_POLL_INITIAL_MS: u64 = 5;
 const FOREGROUND_POLL_MAX_MS: u64 = 100;
 
@@ -348,19 +350,36 @@ fn spawn_cargo_in_shell_manager(
     args: &[String],
     context: &ToolContext,
 ) -> Result<String, ToolError> {
-    if context.sandbox_backend.is_some() {
-        return Err(ToolError::not_available(
-            "this tool starts a local process, and this session runs commands in an external sandbox; run the command through the shell tool instead",
-        ));
-    }
     let Some(cargo) = codewhale_dependencies::Cargo::resolve() else {
         return Err(ToolError::not_available(
             "cargo is not installed or not in PATH",
         ));
     };
-    let command = format!("{cargo} {args:?}");
-    let cwd = workspace.display().to_string();
-    let mut env = HashMap::new();
+    spawn_runner_job(
+        &cargo,
+        args,
+        workspace,
+        HashMap::new(),
+        format!("cargo {}", args.join(" ")),
+        context,
+    )
+}
+
+pub(super) fn spawn_runner_job(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    mut env: HashMap<String, String>,
+    description: String,
+    context: &ToolContext,
+) -> Result<String, ToolError> {
+    if context.sandbox_backend.is_some() {
+        return Err(ToolError::not_available(
+            "this tool starts a local process, and this session runs commands in an external sandbox; run the command through the shell tool instead",
+        ));
+    }
+    let command = format!("{program} {args:?}");
+    let cwd = cwd.display().to_string();
     crate::tools::shell::insert_agent_mark_env(&mut env, context);
     let mut manager = context
         .shell_manager
@@ -369,9 +388,9 @@ fn spawn_cargo_in_shell_manager(
     let spawned = manager
         .execute_with_options_env_for_owner_and_work(
             &command,
-            Some((&cargo, args)),
+            Some((program, args)),
             Some(&cwd),
-            BACKGROUND_TESTS_TIMEOUT_MS,
+            BACKGROUND_JOB_TIMEOUT_MS,
             true,
             None,
             false,
@@ -384,34 +403,41 @@ fn spawn_cargo_in_shell_manager(
             super::shell::shell_work_lifecycle_from_context(context),
             None,
             false,
-            (1_000, BACKGROUND_TESTS_TIMEOUT_MS),
+            (1_000, BACKGROUND_JOB_TIMEOUT_MS),
         )
-        .map_err(|err| ToolError::execution_failed(format!("Failed to start cargo test: {err}")))?;
-    let task_id = spawned
-        .task_id
-        .ok_or_else(|| ToolError::execution_failed("cargo test did not return a task_id"))?;
+        .map_err(|err| {
+            if err.downcast_ref::<ShellLaunchNotStarted>().is_some() {
+                ToolError::not_available(err.to_string())
+            } else if err.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            }) {
+                ToolError::not_available(format!("{program} is not installed or not in PATH"))
+            } else {
+                ToolError::execution_failed(format!("Failed to start {program}: {err:#}"))
+            }
+        })?;
+    let task_id = spawned.task_id.ok_or_else(|| {
+        ToolError::execution_failed(format!("{program} did not return a task_id"))
+    })?;
     let _ = manager.write_stdin(&task_id, "", true);
-    let _ = manager.tag_description(&task_id, Some(format!("cargo {}", args.join(" "))));
+    let _ = manager.tag_description(&task_id, Some(description));
     if let Some(active_task_id) = context.runtime.active_task_id.clone() {
         let _ = manager.tag_linked_task(&task_id, Some(active_task_id));
     }
     Ok(task_id)
 }
 
-fn background_tests_tool_result(
-    output: RunTestsOutput,
+pub(super) fn background_job_metadata(
     context: &ToolContext,
+    task_ids: &[String],
     detached_start: bool,
-) -> Result<ToolResult, ToolError> {
-    let task_id = output.task_id.clone();
-    let task_ids: Vec<String> = task_id.clone().into_iter().collect();
+) -> Value {
     let child_owned = context.owner_agent_id.is_some();
-    let tool_result =
-        ToolResult::json(&output).map_err(|e| ToolError::execution_failed(e.to_string()))?;
-    Ok(tool_result.with_metadata(json!({
+    json!({
         "backgrounded": true,
         "detached_start": detached_start,
-        "task_id": task_id,
         "task_ids": task_ids,
         "auto_resume_on_completion": !child_owned,
         "completion_surface": if child_owned {
@@ -421,7 +447,20 @@ fn background_tests_tool_result(
         },
         "background_policy": "nonblocking",
         "poll_with": ["task_shell_wait"],
-    })))
+    })
+}
+
+fn background_tests_tool_result(
+    output: RunTestsOutput,
+    context: &ToolContext,
+    detached_start: bool,
+) -> Result<ToolResult, ToolError> {
+    let task_ids: Vec<String> = output.task_id.clone().into_iter().collect();
+    let mut metadata = background_job_metadata(context, &task_ids, detached_start);
+    metadata["task_id"] = json!(output.task_id);
+    let tool_result =
+        ToolResult::json(&output).map_err(|e| ToolError::execution_failed(e.to_string()))?;
+    Ok(tool_result.with_metadata(metadata))
 }
 
 fn start_background_cargo(
@@ -459,36 +498,96 @@ fn start_background_cargo(
     )
 }
 
-struct ForegroundTestGuard {
+pub(super) struct ForegroundJobGuard {
     manager: SharedShellManager,
-    task_id: String,
-    armed: bool,
+    task_ids: Vec<String>,
 }
 
-impl ForegroundTestGuard {
-    fn cancel(mut self) -> Result<(), ToolError> {
+impl ForegroundJobGuard {
+    pub(super) fn new(context: &ToolContext) -> Self {
+        Self {
+            manager: context.shell_manager.clone(),
+            task_ids: Vec::new(),
+        }
+    }
+
+    pub(super) fn track(&mut self, task_id: String) {
+        self.task_ids.push(task_id);
+    }
+
+    pub(super) fn hand_over(mut self) {
+        self.task_ids.clear();
+    }
+
+    pub(super) async fn cancel(self) -> Result<(), ToolError> {
+        tokio::task::spawn_blocking(move || self.cancel_blocking())
+            .await
+            .map_err(|err| ToolError::execution_failed(err.to_string()))?
+    }
+
+    fn cancel_blocking(mut self) -> Result<(), ToolError> {
         let mut manager = self
             .manager
             .lock()
             .map_err(|_| ToolError::execution_failed("shell manager lock poisoned"))?;
-        cancel_cargo_job(&mut manager, &self.task_id);
-        self.armed = false;
+        cancel_runner_jobs(&mut manager, &self.task_ids);
+        drop(manager);
+        self.task_ids.clear();
         Ok(())
+    }
+
+    pub(super) async fn wait_unless_cancelled(
+        &self,
+        cancel_token: Option<&tokio_util::sync::CancellationToken>,
+        wait: Duration,
+    ) -> Result<bool, ToolError> {
+        let deadline = Instant::now() + wait;
+        let mut poll_ms = FOREGROUND_POLL_INITIAL_MS;
+        loop {
+            if cancel_token.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+                return Ok(false);
+            }
+
+            let manager = self.manager.clone();
+            let task_ids = self.task_ids.clone();
+            let running = tokio::task::spawn_blocking(move || {
+                let mut manager = manager
+                    .lock()
+                    .map_err(|_| ToolError::execution_failed("shell manager lock poisoned"))?;
+                let mut running = false;
+                for task_id in &task_ids {
+                    let status = manager
+                        .poll_status(task_id)
+                        .map_err(|err| ToolError::execution_failed(err.to_string()))?;
+                    running |= status == ShellStatus::Running;
+                }
+                Ok::<_, ToolError>(running)
+            })
+            .await
+            .map_err(|err| ToolError::execution_failed(err.to_string()))??;
+
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if !running || remaining.is_zero() {
+                return Ok(true);
+            }
+            tokio::time::sleep(remaining.min(Duration::from_millis(poll_ms))).await;
+            poll_ms = (poll_ms * 2).min(FOREGROUND_POLL_MAX_MS);
+        }
     }
 }
 
-impl Drop for ForegroundTestGuard {
+impl Drop for ForegroundJobGuard {
     fn drop(&mut self) {
-        if !self.armed {
+        if self.task_ids.is_empty() {
             return;
         }
         let manager = self.manager.clone();
-        let task_id = self.task_id.clone();
+        let task_ids = std::mem::take(&mut self.task_ids);
         let cleanup = move || {
             let mut manager = manager
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            cancel_cargo_job(&mut manager, &task_id);
+            cancel_runner_jobs(&mut manager, &task_ids);
         };
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn_blocking(cleanup);
@@ -498,9 +597,11 @@ impl Drop for ForegroundTestGuard {
     }
 }
 
-fn cancel_cargo_job(manager: &mut ShellManager, task_id: &str) {
-    if let Ok(killed) = manager.kill(task_id) {
-        manager.mark_cancel_reported(&killed);
+fn cancel_runner_jobs(manager: &mut ShellManager, task_ids: &[String]) {
+    for task_id in task_ids {
+        if let Ok(killed) = manager.kill(task_id) {
+            manager.mark_cancel_reported(&killed);
+        }
     }
 }
 
@@ -513,126 +614,96 @@ async fn run_cargo_with_auto_background(
     filtered: bool,
 ) -> Result<ToolResult, ToolError> {
     let task_id = spawn_cargo_in_shell_manager(workspace, args, context)?;
-    let mut guard = ForegroundTestGuard {
-        manager: context.shell_manager.clone(),
-        task_id: task_id.clone(),
-        armed: true,
-    };
-    let deadline = Instant::now() + foreground_wait;
-    let mut poll_ms = FOREGROUND_POLL_INITIAL_MS;
+    let mut guard = ForegroundJobGuard::new(context);
+    guard.track(task_id.clone());
+    if !guard
+        .wait_unless_cancelled(context.cancel_token.as_ref(), foreground_wait)
+        .await?
+    {
+        guard.cancel().await?;
+        return Err(ToolError::cancelled("cargo test cancelled"));
+    }
+    guard.hand_over();
 
-    loop {
-        if context
-            .cancel_token
-            .as_ref()
-            .is_some_and(|token| token.is_cancelled())
-        {
-            tokio::task::spawn_blocking(move || guard.cancel())
-                .await
-                .map_err(|err| ToolError::execution_failed(err.to_string()))??;
-            return Err(ToolError::cancelled("cargo test cancelled"));
-        }
-
-        let manager = context.shell_manager.clone();
-        let poll_task_id = task_id.clone();
-        let status = tokio::task::spawn_blocking(move || {
-            manager
+    let manager = context.shell_manager.clone();
+    let output_task_id = task_id.clone();
+    let session_id = context.state_namespace.clone();
+    let (snapshot, metadata, last_output_age_ms, progress) =
+        tokio::task::spawn_blocking(move || {
+            let mut manager = manager
                 .lock()
-                .map_err(|_| ToolError::execution_failed("shell manager lock poisoned"))?
-                .poll_status(&poll_task_id)
-                .map_err(|err| ToolError::execution_failed(err.to_string()))
+                .map_err(|_| ToolError::execution_failed("shell manager lock poisoned"))?;
+            let (snapshot, metadata) = manager
+                .test_output(&output_task_id, &session_id)
+                .map_err(|err| ToolError::execution_failed(format!(
+                    "Failed to collect test output for task_id={output_task_id}: {err}; output remains available for retry with task_shell_wait"
+                )))?;
+            let age = manager.last_output_age_ms(&output_task_id);
+            let progress = manager.running_progress(&output_task_id);
+            Ok::<_, ToolError>((snapshot, metadata, age, progress))
         })
         .await
         .map_err(|err| ToolError::execution_failed(err.to_string()))??;
-
-        if status != ShellStatus::Running || Instant::now() >= deadline {
-            guard.armed = false;
-            let manager = context.shell_manager.clone();
-            let output_task_id = task_id.clone();
-            let session_id = context.state_namespace.clone();
-            let (snapshot, metadata, last_output_age_ms, progress) =
-                tokio::task::spawn_blocking(move || {
-                    let mut manager = manager
-                        .lock()
-                        .map_err(|_| ToolError::execution_failed("shell manager lock poisoned"))?;
-                    let (snapshot, metadata) = manager
-                        .test_output(&output_task_id, &session_id)
-                        .map_err(|err| ToolError::execution_failed(format!(
-                            "Failed to collect test output for task_id={output_task_id}: {err}; output remains available for retry with task_shell_wait"
-                        )))?;
-                    let age = manager.last_output_age_ms(&output_task_id);
-                    let progress = manager.running_progress(&output_task_id);
-                    Ok::<_, ToolError>((snapshot, metadata, age, progress))
-                })
-                .await
-                .map_err(|err| ToolError::execution_failed(err.to_string()))??;
-            let capture = TestCapture::from(&snapshot);
-            if snapshot.status != ShellStatus::Running {
-                let mut result = finish_completed_tests(
-                    RunTestsOutput {
-                        success: snapshot.status == ShellStatus::Completed
-                            && snapshot.exit_code == Some(0),
-                        exit_code: Some(
-                            snapshot
-                                .exit_code
-                                .and_then(|code| i32::try_from(code).ok())
-                                .unwrap_or(-1),
-                        ),
-                        stdout: snapshot.stdout,
-                        stderr: snapshot.stderr,
-                        command: command_str.to_string(),
-                        timed_out: snapshot.status == ShellStatus::TimedOut,
-                        capture: Some(capture),
-                        ..Default::default()
-                    },
-                    filtered,
-                )?;
-                result
-                    .metadata
-                    .get_or_insert_with(|| json!({}))
-                    .as_object_mut()
-                    .unwrap()
-                    .extend(metadata.as_object().unwrap().clone());
-                context
-                    .shell_manager
-                    .lock()
-                    .map_err(|_| ToolError::execution_failed("shell manager lock poisoned"))?
-                    .acknowledge_foreground_completion(&task_id);
-                return Ok(result);
-            }
-            let summary = format!(
-                "cargo test is still running after {}ms and moved to the background (task_id: {task_id}). Call `task_shell_wait` with this task_id to read output, wait for completion, or cancel.",
-                foreground_wait.as_millis()
-            );
-            return background_tests_tool_result(
-                RunTestsOutput {
-                    capture: Some(capture),
-                    success: true,
-                    exit_code: None,
-                    stdout: snapshot.stdout,
-                    stderr: snapshot.stderr,
-                    command: command_str.to_string(),
-                    timed_out: false,
-                    backgrounded: true,
-                    status: Some("running".to_string()),
-                    task_id: Some(task_id),
-                    last_output_age_ms,
-                    progress,
-                    zero_tests_matched: false,
-                    tests_executed: None,
-                    tests_filtered_out: None,
-                    warning: None,
-                    summary: Some(summary),
-                },
-                context,
-                false,
-            );
-        }
-
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        tokio::time::sleep(remaining.min(Duration::from_millis(poll_ms))).await;
-        poll_ms = (poll_ms * 2).min(FOREGROUND_POLL_MAX_MS);
+    let capture = TestCapture::from(&snapshot);
+    if snapshot.status != ShellStatus::Running {
+        let mut result = finish_completed_tests(
+            RunTestsOutput {
+                success: snapshot.status == ShellStatus::Completed && snapshot.exit_code == Some(0),
+                exit_code: Some(
+                    snapshot
+                        .exit_code
+                        .and_then(|code| i32::try_from(code).ok())
+                        .unwrap_or(-1),
+                ),
+                stdout: snapshot.stdout,
+                stderr: snapshot.stderr,
+                command: command_str.to_string(),
+                timed_out: snapshot.status == ShellStatus::TimedOut,
+                capture: Some(capture),
+                ..Default::default()
+            },
+            filtered,
+        )?;
+        result
+            .metadata
+            .get_or_insert_with(|| json!({}))
+            .as_object_mut()
+            .unwrap()
+            .extend(metadata.as_object().unwrap().clone());
+        context
+            .shell_manager
+            .lock()
+            .map_err(|_| ToolError::execution_failed("shell manager lock poisoned"))?
+            .acknowledge_foreground_completion(&task_id);
+        return Ok(result);
     }
+    let summary = format!(
+        "cargo test is still running after {}ms and moved to the background (task_id: {task_id}). Call `task_shell_wait` with this task_id to read output, wait for completion, or cancel.",
+        foreground_wait.as_millis()
+    );
+    background_tests_tool_result(
+        RunTestsOutput {
+            capture: Some(capture),
+            success: true,
+            exit_code: None,
+            stdout: snapshot.stdout,
+            stderr: snapshot.stderr,
+            command: command_str.to_string(),
+            timed_out: false,
+            backgrounded: true,
+            status: Some("running".to_string()),
+            task_id: Some(task_id),
+            last_output_age_ms,
+            progress,
+            zero_tests_matched: false,
+            tests_executed: None,
+            tests_filtered_out: None,
+            warning: None,
+            summary: Some(summary),
+        },
+        context,
+        false,
+    )
 }
 
 pub(crate) fn has_test_filter_args(extra_tokens: &[String]) -> bool {

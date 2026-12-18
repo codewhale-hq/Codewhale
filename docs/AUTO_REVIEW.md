@@ -132,14 +132,13 @@ Every block names the rule and the reason. Codewhale then either takes
 another route or, in an interactive session with you present, offers a
 one-use approval of that exact call:
 
-- press `r` in an empty composer on the block receipt,
-- run `/permissions blocked`, or
+- run `/permissions blocked approve` (latest) or `/permissions blocked approve <receipt-id>`, or
 - call the Runtime API: `POST /v1/threads/{id}/auto-review/approve`.
 
 A retry grant is bound to the exact `(tool_name, call_digest)`, is used up by
 one retry, and still passes every other gate: hooks, typed permissions,
 repository rules, the deterministic floor and the sandbox. It never extends to
-sub-agents or extension calls, and it is cleared when you leave Auto-Review or
+sub-agents or plugin calls, and it is cleared when you leave Auto-Review or
 reset the conversation.
 
 ## Repeated blocks
@@ -187,7 +186,7 @@ applies the deterministic unattended rules to destructive work.
 **ACP** turns use the deterministic rules only and refuse a call that only
 the reviewer could decide. See [Runtime API: ACP stdio adapter](RUNTIME_API.md#acp-stdio-adapter-codewhale-serve---acp).
 
-**Extension calls** that are held go to the reviewer with their host-minted
+**Plugin calls** that are held go to the reviewer with their host-minted
 plugin identity. They are never cleared by routine tiers or allow rules.
 Independent typed rules, hook holds and safety-floor blocks still apply.
 

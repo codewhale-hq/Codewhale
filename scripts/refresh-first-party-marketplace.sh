@@ -39,32 +39,13 @@ fi
 head_rev="$(git -C "${checkout}" rev-parse HEAD)"
 
 if [[ "${mode}" == refresh ]]; then
-  validate="$(cat <<'PY'
-import json, re, sys
-catalog = json.load(sys.stdin)
-problems = []
-for plugin in catalog["plugins"]:
-    name, source = plugin["name"], plugin["source"]
-    if source.startswith("path:") or re.fullmatch(r"github:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", source):
-        continue
-    if "/latest/" in source:
-        problems.append(f"{name}: follows a floating release ({source})")
-    if not isinstance(plugin.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", plugin["sha256"]):
-        problems.append(f"{name}: remote source has no sha256")
-    for field in ("version", "platforms"):
-        if not plugin.get(field):
-            problems.append(f"{name}: remote source has no {field}")
-if problems:
-    sys.exit("marketplace head is not publishable as a snapshot:\n  " + "\n  ".join(problems))
-PY
-)"
-  git -C "${checkout}" show HEAD:marketplace.json | python3 -c "${validate}"
   python3 "${root}/scripts/sync-marketplace.py" --marketplace "${checkout}"
   exit 0
 fi
 
 snapshot_rev="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["revision"])' "${snapshot}")"
 if [[ "${snapshot_rev}" == "${head_rev}" ]]; then
+  python3 "${root}/scripts/sync-marketplace.py" --marketplace "${checkout}" --check
   echo "First-party catalog snapshot is at the marketplace head ${head_rev}."
   exit 0
 fi

@@ -19,11 +19,69 @@ pub fn base_url_host(base_url: &str) -> Option<&str> {
     let without_scheme = base_url
         .split_once("://")
         .map_or(base_url, |(_, rest)| rest);
-    let authority = without_scheme.split('/').next()?.rsplit('@').next()?;
+    let authority = without_scheme.split(['/', '?', '#']).next()?;
+    if authority.contains('\\') {
+        return None;
+    }
+    let authority = authority.rsplit('@').next()?;
     if let Some(rest) = authority.strip_prefix('[') {
         return rest.split_once(']').map(|(host, _)| host);
     }
     authority.split(':').next().filter(|host| !host.is_empty())
+}
+
+#[cfg(test)]
+mod base_url_host_tests {
+    use super::{base_url_host, base_url_uses_local_host};
+
+    #[test]
+    fn base_url_host_extraction_covers_userinfo_port_ipv6_and_case() {
+        assert_eq!(base_url_host("http://localhost:8080/v1"), Some("localhost"));
+        assert_eq!(base_url_host("http://me@localhost/v1"), Some("localhost"));
+        assert_eq!(
+            base_url_host("http://me:pass@localhost:8080/v1"),
+            Some("localhost")
+        );
+        assert_eq!(base_url_host("http://[::1]:9000/v1"), Some("::1"));
+        assert_eq!(base_url_host("http://localhost/"), Some("localhost"));
+        assert_eq!(base_url_host("HTTP://LOCALHOST:8080"), Some("LOCALHOST"));
+        assert_eq!(base_url_host("http://"), None);
+        assert_eq!(base_url_host("localhost:8080"), Some("localhost"));
+    }
+
+    #[test]
+    fn base_url_uses_local_host_folds_case_for_admission() {
+        assert!(base_url_uses_local_host("HTTP://LOCALHOST:8080"));
+        assert!(base_url_uses_local_host("http://LocalHost"));
+        assert!(!base_url_uses_local_host("HTTP://LOCALHOST.EVIL.COM"));
+    }
+
+    #[test]
+    fn base_url_host_extraction_ends_authority_at_query_and_fragment() {
+        assert!(!base_url_uses_local_host("http://x#@localhost"));
+        assert!(!base_url_uses_local_host("http://x?@localhost"));
+        assert!(!base_url_uses_local_host("http://x:80#y@localhost"));
+        assert!(!base_url_uses_local_host("HTTP://X#@LOCALHOST"));
+        assert!(!base_url_uses_local_host("http://x#@127.0.0.1"));
+        assert!(base_url_uses_local_host("http://127.0.0.1#@localhost"));
+        assert!(base_url_uses_local_host("http://localhost#/whatever"));
+        assert!(base_url_uses_local_host("http://localhost?x=1"));
+    }
+
+    #[test]
+    fn base_url_host_extraction_refuses_backslash_authorities() {
+        assert!(base_url_uses_local_host("http://localhost:8080"));
+        assert!(base_url_uses_local_host("http://me@localhost"));
+        assert!(base_url_uses_local_host("http://[::1]:9000"));
+        assert!(base_url_uses_local_host("http://evil.com@localhost"));
+        assert!(!base_url_uses_local_host("http://localhost.evil.com"));
+        assert!(!base_url_uses_local_host("http://evil.com\\@localhost"));
+        assert!(!base_url_uses_local_host("http://evil.com\\\\@localhost"));
+        assert!(!base_url_uses_local_host("http://localhost\\@evil.com"));
+        assert!(!base_url_uses_local_host("HTTP://LOCALHOST.attacker.com"));
+        assert!(base_url_uses_local_host("http://localhost/%5C@evil.com"));
+        assert!(base_url_uses_local_host("http://localhost/\\@evil.com"));
+    }
 }
 
 #[derive(Debug, Clone, Default)]

@@ -3,7 +3,7 @@
  *
  * This module is the single source of truth for the exact product nouns a new
  * user meets on the site: the Fleet/Workflow/Lane/Runtime execution nouns,
- * the source-candidate Plan/Work and permission-posture vocabulary, the
+ * the Plan/Work and permission-posture vocabulary, the
  * public Advisor role, and the fields that make route provenance legible.
  *
  * TRUTH CONTRACT:
@@ -145,7 +145,7 @@ export const RELEASED_PERMISSION_POSTURES: ControlTerm[] = [
   },
 ];
 
-/** Source-candidate TUI modes; Shift+Tab steps the permission dial. */
+/** TUI modes; Shift+Tab steps the permission dial. */
 export const CONTROL_MODES: ControlTerm[] = [
   {
     term: "Plan",
@@ -159,14 +159,14 @@ export const CONTROL_MODES: ControlTerm[] = [
     term: "Work",
     kind: "mode",
     description: {
-      en: "Work uses tools across multiple steps under the active permissions, sandbox and repository rules.",
-      zh: "Work 在当前权限、沙箱和仓库规则下分多步使用工具。",
+      en: "Work uses tools across multiple steps under the active permissions, sandbox and repository rules. The retired Operate mode is accepted as an alias for Work.",
+      zh: "Work 在当前权限、沙箱和仓库规则下分多步使用工具。已退役的 Operate 模式仍作为 Work 的别名被接受。",
     },
   },
 
 ];
 
-/** Source-candidate permission postures; Plan is a separate stop on the dial. */
+/** Permission postures; Plan is a separate stop on the dial. */
 export const PERMISSION_POSTURES: ControlTerm[] = [
   {
     term: "Ask",
@@ -180,8 +180,8 @@ export const PERMISSION_POSTURES: ControlTerm[] = [
     term: "Accept Edits",
     kind: "permission-posture",
     description: {
-      en: "Ordinary edits inside a git workspace can run without a prompt; commands and sensitive-file edits still ask. In source, new installs use this posture unless a saved choice or managed policy applies.",
-      zh: "Git 工作区内的普通修改可以不经提示执行；命令和敏感文件修改仍会询问。在源码中，除非已有保存的选择或托管策略，新安装使用此权限设置。",
+      en: "Ordinary edits inside a git workspace can run without a prompt; commands and sensitive-file edits still ask. New installs use this posture unless a saved choice or managed policy applies.",
+      zh: "Git 工作区内的普通修改可以不经提示执行；命令和敏感文件修改仍会询问。除非已有保存的选择或托管策略，新安装使用此权限设置。",
     },
   },
   {

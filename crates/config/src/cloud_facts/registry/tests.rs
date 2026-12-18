@@ -371,8 +371,8 @@ fn automation_signed_registry_with_not_after_verifies_and_resolves_models_offeri
             {
                 "id": "google",
                 "kind": "Google",
-                "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
-                "wire_policy": "chat_completions",
+                "base_url": "https://generativelanguage.googleapis.com/v1beta",
+                "wire_policy": "generate_content",
                 "models": {
                     "ids": "catalog",
                     "strip_prefixes": ["models/"],
@@ -498,7 +498,7 @@ fn automation_signed_registry_with_not_after_verifies_and_resolves_models_offeri
         assert_eq!(candidate.wire_model_id().as_str(), "gemini-4.9-pulled");
         assert_eq!(
             candidate.endpoint().base_url,
-            "https://generativelanguage.googleapis.com/v1beta/openai/"
+            "https://generativelanguage.googleapis.com/v1beta"
         );
         assert_eq!(candidate.limits().context_tokens, Some(512_000));
         assert_eq!(candidate.limits().output_tokens, Some(131_072));

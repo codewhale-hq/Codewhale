@@ -1,8 +1,9 @@
 # DeepSeek Harness Plugin Compatibility
 
 Codewhale runs reviewed DeepSeek Harness (DSH) plugins in its experimental
-Native extension host ([EXTENSIONS.md](EXTENSIONS.md)). The target is DSH
-**0.2.2-rc.1** with Cordis **4.1.0**, pinned in `crates/engine/extension-host/src/dsh/compatibility.json`.
+Native plugin host ([EXTENSIONS.md](EXTENSIONS.md)). The pinned target is DSH
+**0.2.2-rc.1** (accepting Cordis 4.1.0-compatible **0.2.1-rc.5** and **0.2.2-rc.1..rc.5**
+bundles) with Cordis **4.1.0**, pinned in `crates/engine/extension-host/src/dsh/compatibility.json`.
 The Rust Engine keeps turns, sessions, approvals, credentials and receipts; a
 DSH service is offered only where it maps onto one of those existing owners.
 Everything else is refused by name when the plugin activates, never faked.
@@ -26,7 +27,7 @@ activate in this version.
 | Trust covers the bytes and the compatibility table | changing either invalidates earlier trust | Verified by focused Engine tests |
 | Bytes changed after review | install refused with a 409 conflict, nothing installed | Verified by focused Engine tests (`17ebeb5f61`) |
 | Update and rollback walkthrough | existing update/revoke/remove paths | Not verified |
-| Desktop app preview → install → trust → enable | App plugin settings | Built; not walked through live |
+| Desktop app preview → install → trust → enable | App plugin settings | Built and verified for bundled Agent Teams |
 
 ## What a plugin may inject, and what it may never provide
 
@@ -98,10 +99,15 @@ walkthroughs below.
 | `subagents.start` (older DSH form) | refused | Not implemented |
 | `tools.get(name, agent)` | read-only lookup in the calling tool's catalog | Verified with the child-agent probe |
 | `tools.restrict` outside a child's `agent/created` handler | absent: the root `tools` service has no `restrict` method, so a call fails as not a function | Not implemented |
-| `tools.guard`, `agent.ctx.tools.guard`, and the other upstream `ToolsService` methods (`view`, `executable`, `resolve`, `definitions`, `schemas`, `setExecutor`, `selectExecutor`, `execute`, `checkGuards`) | absent, so plugins that test for them can carry on without them; a plugin that calls one fails activation as not a function | Not implemented |
-| `subagents.getProvider('fork')`, `inheritsParentContext`, command `invocation.agent.session` | not provided | Not implemented |
+| `tools.guard` | deny-only tool guard on `tools/pre-execute`; accepts a non-empty string or `{ kind?: 'deny', reason }`, never auto-approves; `agent.ctx.tools.guard` remains refused | Verified by focused plugin-host tests (`dsh-compat-022.test.mjs`) |
+| Other upstream `ToolsService` methods (`view`, `executable`, `resolve`, `definitions`, `schemas`, `setExecutor`, `selectExecutor`, `execute`, `checkGuards`) | absent, so plugins that test for them can carry on without them; a plugin that calls one fails activation as not a function | Not implemented |
+| `subagents.getProvider('fork')` | supported (`inheritsParentContext: true`, `capabilities.depthLimit: true`); command `invocation.agent.session` remains not provided | Verified by focused plugin-host tests (`dsh-compat-022.test.mjs`) |
+| `@deepseek-ai/dsh-error` | module singleton exporting the unified `HarnessError` shared with `@deepseek-ai/dsh-llm`, `@deepseek-ai/dsh-tools`, and `AttachmentError` | Verified by focused plugin-host tests (`dsh-compat-022.test.mjs`) |
 | `agents`, `systemPrompt` | injectable so plugins that name them activate; `agents` offers nothing and `systemPrompt` methods refuse outside a child's `agent/created` context | Verified with the child-agent probe |
 | `llm`, `credentials` | grant-gated brokered host services in `compatibility.json` v3 | Grant-gated brokered |
+| `sessionPersistence`, `storageDomain`, `invariants`, `permissionPresets` | read-only / owner-scoped `0.10.5` P1/P2 host services (bounded JSON-serializable `storageDomain` values at 64 KiB, 64-entry per-owner `invariants` cap, fail-closed on mutating/escalation paths; all 4 in `refused_services` so plugins cannot override them) | Verified by focused plugin-host tests (`e42ec6f09f0`, `e5571935a95`) |
+| `@deepseek-ai/dsh-agent`, `@deepseek-ai/dsh-app-boot` | `0.10.5` P1/P2 module singletons (`assembleContextFor`, `installModelSelection`, `getDshRuntimeVersion`; fail-closed `loadProfileDirectory`, `resolveBundleDir`, `createRuntimeResolution`) | Verified by focused plugin-host tests (`e42ec6f09f0`) |
+| `agentPresets`, `agentDefaultModel`, `sessionProjections`, `workspaceRegistry`, `typertGateway`, `web` | `0.10.5` read-only/scoped adapters plus pure-API module exports (`ReasoningEffortId`, `deriveEventMessage`, `KNOWN_SESSION_EVENT_TYPES`, `credentialRef`, `settingsNamespace`, `resolveDshHome`, `writeFileAtomic`, `Remote`, `TypertRemoteService`) | Verified by focused plugin-host tests and `0.10.5` 36-tarball cold-activate survey (15/36 pass) |
 | `approval`, `fs`, `subprocess` | refused by design until each maps to Engine authority | Not implemented |
 | Rich or media tool output | dropped | Not implemented |
 | Git review scopes | Bounded `execFile` metadata requests use the Engine Git tool and its approval path; the Native host still cannot read the repository directly | Current-source qualification pending |
@@ -110,11 +116,13 @@ walkthroughs below.
 
 The same DSH-format probe plugin (a tool that saves the session and asks one
 question, plus two commands), run against a local fake model provider on
-macOS with no account or spend:
+macOS with no account or spend, plus the `0.10.5` loopback `codewhale web`
+dist check (`6f093967ae3`):
 
 | Surface | What was seen | Status |
 | --- | --- | --- |
-| Runtime API | preview → exact-hash install → review → trust → enable; first-turn tool; approval; question answered through `POST /v1/user-input`; command result | Verified |
+| Runtime API | preview → exact-hash install → review → trust → enable; first-turn tool; approval; question answered through `POST /v1/user-input`; command result; plus `0.10.5` pinned 33-row lifecycle (`13` full local lifecycle pass, `3` pinned `BLOCKED`, `17` npm-approval gated) | Verified |
+| `codewhale web` (`CODEWHALE_WEB_DIST`) | `GET /` HTTP 200 (byte-for-byte match with `codewhale-app/apps/web/dist/index.html`) and `GET /v1/apps/plugins` HTTP 200 on loopback (`6f093967ae3`) | Verified |
 | `codewhale exec --auto` | first-turn tool runs and saves the session; the plugin's question is refused with `NO_PROVIDER` because no person is present to answer | Verified |
 | Desktop app | the tool's approval card; the plugin's question rendered as a native card (option descriptions, your own answer, Skip, Send answers); the answer reaches the plugin; `/probe-count` in the command palette with plugin attribution | Verified (plugin installed through the Runtime API, not the app's own settings flow) |
 | Terminal UI (interactive) | — | Not walked through; its question and approval code is covered by focused tests only |
@@ -154,15 +162,22 @@ An imported DSH plugin's client UI is served, on the seats the Engine admits.
 The importer retains the reviewed client closure; at serve time the Engine
 re-verifies it byte for byte against the reviewed hashes, maps each declared
 slot key to a seat, and loads one Engine-generated bootstrap built from those
-bytes. A native client is admitted only on `customize.plugins.detail`. A slot
-key with no seat answers `plugin_ui_seat_unsupported`; several keys on one seat
+bytes. A native client is admitted only on `customize.plugins.detail`. In `0.10.5`,
+`DSH_FRAME_MODULES` admits `@deepseek-ai/dsh-settings`,
+`@deepseek-ai/dsh-tools`, and `@deepseek-ai/dsh-credentials`, and
+`DSH_SEAT_TABLE` is synced to 41 entries matching desktop `DSH_SLOT_ALIASES`
+(`5cdf092bc77`). A slot key with no seat answers `plugin_ui_seat_unsupported`; several keys on one seat
 need the caller to name one (`plugin_ui_dsh_slot_required`). A closure that needs
 a host module the frame does not provide, uses ES module syntax or is not valid
 JSON answers `plugin_ui_unsupported`. Code Review 1.0.8's client decorates
 global command candidates through DSH services that the current detail-slot
 renderer does not provide, so it is not qualified.
-The route that forwards a client's requests to a plugin web server answers
-`plugin_route_not_served` (501): no plugin web server exists yet.
+The route that forwards a client's requests to a plugin web server is served
+by the Engine (`plugin_route_bridge` in
+`crates/app-server/src/runtime_api/plugins.rs`, dispatching through
+`dispatch_plugin_route`). It answers `plugin_route_not_found` when the plugin
+registered no handler for the path. Bundled Agent Teams (`0.1.29`) serves its
+panel routes and state endpoint (`200`) once activated.
 
 The selected Electron host's reviewed asset transport and isolated frame do
 not establish compatibility with those services. Its real network containment
@@ -186,8 +201,8 @@ them. See [Host services](EXTENSIONS.md#host-services).
 | Turned off, revoked or reviewed again | Grant withdrawn at once, including a call in flight; verified by focused Engine tests |
 | Services offered by this build | Grant-gated host services (`workspace`, `llm`, `credentials`, `settings`, `pluginManager`, `deepseekAccount`, `terminal`, `remote`) and reviewed compatibility adapters |
 | Reasoning-translation bridge (`cot-translation`, anonymous Bing/Google over network broker) | Bridge built and verified with mocked broker responses; not offered in this build (paid DeepSeek routes unavailable) |
-| `attachments` (`validate`, `save`, `read`, `read_request`, `imageLimits`, single-image tool-result projection) | Built and verified by focused Engine, adapter, and consumer-shaped real-host fixture tests on Linux; not offered or registered in this build |
-| `settings.describe()` | outside a live tool call holding a settings grant it throws the refusal at once, so a plugin can catch it while it loads; inside one it returns a Promise of the plugin's own namespace and never a host row such as `locale` | Verified by focused extension-host tests (CW-8369) |
+| `attachments` (`validate`, `save`, `read`, `read_request`, `imageLimits`, single-image tool-result projection) | Built and verified by focused Engine, adapter, and consumer-shaped real-host fixture tests on Linux; listed in `provided_services` of `crates/plugins/assets/dsh-compatibility.json` |
+| `settings.describe()` | outside a live tool call holding a settings grant it returns the read-only host `locale` descriptor (as a thenable array); inside one it returns a Promise of the plugin's own namespace alongside the read-only `locale` descriptor | Verified by focused plugin-host tests |
 | A real plugin using a granted service end to end | Not verified |
 
 ## Containment
@@ -216,7 +231,7 @@ model. Version 1.0.9 activates unmodified in the terminal, and in one terminal
 turn against a scripted local model its `dsh_code_review` tool started its
 reviewer sub-agent and returned the report ([DSH compatibility](DSH_COMPATIBILITY.md)).
 
-## Reviewed client module map (CW-8288)
+## Reviewed client module map
 
 The CommonJS client bootstrap consumes the import edges recorded by the existing
 conversion resolver in `CONVERSION.json`. That report and the source files remain
@@ -246,12 +261,12 @@ it does not erase JavaScript already delivered to a frame.
 
 This Engine-only change does not establish installed compatibility.
 
-- **CW-8014:** record exact installed Engine SHA and activation policy; install a
+- **Engine receipt:** record exact installed Engine SHA and activation policy; install a
   fixture, review and enable it, invoke its actual command/tool, then revoke and
   capture denied subsequent calls. Include root/nested imports, cycles, JSON,
   contained export conditions, boundary refusals, changed bundle digest and
   unsupported dynamic requests. Record each result and any skipped case.
-- **CW-8019:** additionally record exact installed App SHA; mount and use the
+- **App receipt:** additionally record exact installed App SHA; mount and use the
   fixture panel through the App, verify its imports and declared host modules,
   then capture post-revocation UI asset and bridge denials. A Node bootstrap test
   or a visible panel entry alone does not prove this journey.

@@ -1,7 +1,7 @@
 use super::*;
 use ratatui::text::Span;
 
-fn dot_cameo(area: Rect, age: u128, activity: AmbientActivity) -> (Buffer, AmbientFrameStats) {
+fn solid_cameo(area: Rect, age: u128, activity: AmbientActivity) -> (Buffer, AmbientFrameStats) {
     let mut buf = Buffer::empty(area);
     let mut stats = AmbientFrameStats::default();
     pet_cameo::paint(
@@ -22,28 +22,34 @@ fn dot_cameo(area: Rect, age: u128, activity: AmbientActivity) -> (Buffer, Ambie
 }
 
 #[test]
-fn dot_cameo_is_bounded_and_independent_of_draw_history() {
+fn solid_cameo_is_bounded_and_independent_of_draw_history() {
     let area = Rect::new(7, 11, 80, 24);
-    let (first, stats) = dot_cameo(area, 500, AmbientActivity::Baseline);
+    let (first, stats) = solid_cameo(area, 500, AmbientActivity::Baseline);
     assert!(stats.marks_painted > 0);
-    dot_cameo(area, 1_900, AmbientActivity::Subagents);
-    dot_cameo(Rect::new(0, 0, 140, 40), 100, AmbientActivity::Baseline);
-    assert_eq!(first, dot_cameo(area, 500, AmbientActivity::Baseline).0);
-    assert_ne!(first, dot_cameo(area, 900, AmbientActivity::Baseline).0);
+    assert!(first.content.iter().any(|c| c.symbol() == "█"));
+    assert!(!first.content.iter().any(|c| {
+        c.symbol()
+            .chars()
+            .any(|ch| ('\u{2800}'..='\u{28ff}').contains(&ch))
+    }));
+    solid_cameo(area, 1_900, AmbientActivity::Subagents);
+    solid_cameo(Rect::new(0, 0, 140, 40), 100, AmbientActivity::Baseline);
+    assert_eq!(first, solid_cameo(area, 500, AmbientActivity::Baseline).0);
+    assert_ne!(first, solid_cameo(area, 900, AmbientActivity::Baseline).0);
     assert_eq!(
-        dot_cameo(area, 2_400, AmbientActivity::Baseline).1,
+        solid_cameo(area, 2_400, AmbientActivity::Baseline).1,
         AmbientFrameStats::default()
     );
     assert_eq!(
-        dot_cameo(area, u128::MAX, AmbientActivity::Subagents).1,
+        solid_cameo(area, u128::MAX, AmbientActivity::Subagents).1,
         AmbientFrameStats::default()
     );
 }
 
 #[test]
-fn dot_cameo_withholds_whole_body_when_label_touches_wide_text() {
+fn solid_cameo_withholds_whole_body_when_label_touches_wide_text() {
     let area = Rect::new(7, 11, 80, 24);
-    let (clear, clear_stats) = dot_cameo(area, 500, AmbientActivity::Baseline);
+    let (clear, clear_stats) = solid_cameo(area, 500, AmbientActivity::Baseline);
     let label_cell = clear
         .content
         .iter()
@@ -84,7 +90,7 @@ fn dot_cameo_withholds_whole_body_when_label_touches_wide_text() {
 #[test]
 fn narrow_pod_members_are_withheld_instead_of_stacked() {
     let area = Rect::new(0, 0, 40, 12);
-    let (buf, stats) = dot_cameo(area, 500, AmbientActivity::Subagents);
+    let (buf, stats) = solid_cameo(area, 500, AmbientActivity::Subagents);
     let text: String = buf.content.iter().map(|cell| cell.symbol()).collect();
     assert_eq!(text.matches("agent · pod").count(), 1);
     assert!(stats.marks_clipped > 0);
@@ -245,5 +251,57 @@ fn subagent_activity_surfaces_a_whale_pod() {
         "a subagent pod must surface more whale marks ({}) than the single cameo ({})",
         pod.marks_painted,
         baseline.marks_painted,
+    );
+}
+
+#[test]
+fn habitat_paints_in_open_right_water_beside_full_height_transcript() {
+    let area = Rect::new(0, 0, 120, 30);
+    let mut template = Buffer::empty(area);
+    template.set_style(
+        area,
+        ratatui::style::Style::default().bg(Color::Rgb(9, 34, 65)),
+    );
+    let text_width = "| transcript line 00 with left text".len() as u16;
+    let mut lines = Vec::with_capacity(area.height as usize);
+    for row in 0..area.height {
+        let line = Line::from(format!("| transcript line {row:02} with left text"));
+        template.set_line(area.x, area.y + row, &line, text_width);
+        lines.push(line);
+    }
+    let theme = habitat_theme();
+    let mut painted_open_right_water = false;
+    for elapsed_ms in [900u128, 5_000, 12_000, 25_000] {
+        let mut buf = template.clone();
+        render_ambient_life(
+            area,
+            &mut buf,
+            &theme,
+            Color::Rgb(106, 174, 242),
+            &lines,
+            elapsed_ms,
+            1.0,
+            WhaleCameo::default(),
+            AmbientActivity::Baseline,
+            &[],
+        );
+        for y in area.top()..area.bottom() {
+            for x in area.left()..(area.left() + text_width + 2) {
+                assert_eq!(
+                    buf[(x, y)],
+                    template[(x, y)],
+                    "ambient art touched text or clearance at ({x}, {y}) for elapsed_ms={elapsed_ms}"
+                );
+            }
+            for x in (area.left() + text_width + 2)..area.right() {
+                if buf[(x, y)] != template[(x, y)] {
+                    painted_open_right_water = true;
+                }
+            }
+        }
+    }
+    assert!(
+        painted_open_right_water,
+        "expected Underwater habitat to paint ambient creatures in open right-hand water"
     );
 }

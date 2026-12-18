@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.12.0.schema.json
 
 PackageIdentifier: HunterBown.CodeWhale
-PackageVersion: 0.10.2
+PackageVersion: 0.10.5
 PackageLocale: en-US
 ManifestType: singleton
 ManifestVersion: 1.12.0
@@ -28,7 +28,7 @@ Tags:
   - ai
   - coding-agent
   - rust
-ReleaseNotesUrl: https://github.com/codewhale-hq/CodeWhale/releases/tag/v0.10.2
+ReleaseNotesUrl: https://github.com/codewhale-hq/CodeWhale/releases/tag/v0.10.5
 Documentations:
   - DocumentLabel: Install guide
     DocumentUrl: https://github.com/codewhale-hq/CodeWhale/blob/main/docs/INSTALL.md
@@ -41,5 +41,5 @@ Dependencies:
     - PackageIdentifier: Microsoft.VCRedist.2015+.x64
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/codewhale-hq/Codewhale/releases/download/v0.10.2/codewhale-tui-windows-x64.exe
-    InstallerSha256: 578280bec8d6e0ee9cfe97ee29de817535689f4078d8afd47384ff1941b1ee6c
+    InstallerUrl: https://github.com/codewhale-hq/Codewhale/releases/download/v0.10.5/codewhale-tui-windows-x64.exe
+    InstallerSha256: 61045c29b3d73ae6be5d847c37bdfef1ab995eb96544016cbb312892563440bc

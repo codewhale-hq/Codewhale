@@ -602,6 +602,16 @@ impl WorkRuntime {
         lock_unpoisoned(&self.graph).pending_publish
     }
 
+    #[must_use]
+    pub fn pending_revision(&self) -> Option<u64> {
+        let active = lock_unpoisoned(&self.graph);
+        active
+            .snapshot
+            .as_ref()
+            .filter(|_| active.pending_publish)
+            .map(|graph| graph.revision)
+    }
+
     /// Latest graph-derived To-do view, including an unpublished transaction.
     pub async fn current_todos(&self) -> Result<TodoListSnapshot, String> {
         let projected = {

@@ -78,14 +78,15 @@ impl StatusPickerView {
         }
     }
 
-    /// Build the current selection in the same order the user sees it.
-    /// Preserves `StatusItem::all()` order so toggling produces deterministic
-    /// `tui.status_items` output (no churn-induced diffs in config.toml).
+    /// Keep hidden preferences and emit all selected items in display order.
     fn current_selection(&self) -> Vec<StatusItem> {
-        self.rows
+        StatusItem::all()
             .iter()
-            .zip(self.selected.iter())
-            .filter_map(|(item, on)| if *on { Some(*item) } else { None })
+            .copied()
+            .filter(|item| match self.rows.iter().position(|row| row == item) {
+                Some(index) => self.selected[index],
+                None => self.original.contains(item),
+            })
             .collect()
     }
 
@@ -560,6 +561,25 @@ mod tests {
         let ollama = StatusPickerView::new(&active, ProviderKind::Ollama, Locale::En);
         assert!(!ollama.rows.contains(&StatusItem::Balance));
         assert!(ollama.rows.contains(&StatusItem::Mode));
+    }
+
+    #[test]
+    fn saving_status_items_keeps_the_balance_preference_on_a_local_provider() {
+        let mut ollama = StatusPickerView::new(
+            &[StatusItem::Balance, StatusItem::Mode],
+            ProviderKind::Ollama,
+            Locale::En,
+        );
+        ollama.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        let action = ollama.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let ViewAction::EmitAndClose(ViewEvent::StatusItemsUpdated {
+            items,
+            final_save: true,
+        }) = action
+        else {
+            panic!("expected saved status items");
+        };
+        assert_eq!(items, [StatusItem::Balance]);
     }
 
     #[test]

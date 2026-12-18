@@ -341,16 +341,15 @@ does not have is an error, not an empty receipt.
 
 `~/.codewhale/audit.log` is a security-event log: credential saves and
 clears, hook environment key names, compaction passes, goal completions, the
-terminal's own approval routing, Auto-Review verdicts (`tool.gate.decision`,
-since 0.10.1), and outbound network decisions when `[network]` auditing is
+terminal's own approval routing, Auto-Review verdicts (`tool.gate.decision`),
+and outbound network decisions when `[network]` auditing is
 on. It has never held commands or file changes, and
 turns run by the app or `codewhale serve` write no approvals there. Their
 approvals are in the session's `approval_receipts.jsonl` and the thread's
 event log, which is where receipts read them.
 
 A quiet `audit.log` does not mean nothing ran. It gets an approval line only
-when the terminal routes an approval request. Since 0.8.66
-(`1c68e3bb32`, 2026-06-29) the engine decides auto-allowed calls itself, so
+when the terminal routes an approval request. The engine decides auto-allowed calls itself, so
 they never become requests; under Full Access almost nothing does. On one
 developer machine the last `tool.approval.*` line was written on 2026-08-19,
 the last `tool.approval.auto_approve` line on 2026-06-30, and the writes
@@ -403,6 +402,13 @@ changes work together. With `--base`, the reviewer also reads the
 `base..HEAD` commit messages (merges excluded, capped at 16,000 characters) as
 the author's stated intent; the receipt fingerprints the diff, not those
 messages.
+
+`docs/RELEASE_CHECKLIST.md` uses one receipt per crate or path as the
+regression pass before a release candidate: run `--write-receipt` per slice,
+then `--check-receipt`; a receipt with unresolved risk blocks the candidate
+until a maintainer reads the findings. The pass is a maintainer action, because
+`--write-receipt` calls a model; the release candidate's provider-free
+Regression report job only lists unstated behaviour changes to start from.
 
 ## Builder Rules
 

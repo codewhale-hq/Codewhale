@@ -36,28 +36,21 @@ pub const CONTEXT_CRITICAL_THRESHOLD_PERCENT: f64 = 95.0;
 
 // This module IS wired. `ContextBudget` is consumed by `route_budget.rs` and
 // `core/engine/context.rs`; `PressureLevel` by `context_report.rs`. It sits on
-// the do-not-delete list in AGENTS.md because a blanket `allow(dead_code)` here,
-// plus a comment that used to claim the module was "not yet referenced," taught
-// several dead-code audits to propose deleting a live file. The suppression is
-// now `#[cfg_attr(not(test), expect(dead_code))]` on the three methods unused
-// outside tests, so a suppression that stops matching the lint fails the
-// build instead of hiding behind a module-wide waiver. Tests call them, so
-// a bare `#[expect(dead_code)]` would be unfulfilled under `cfg(test)`.
+// the do-not-delete list in AGENTS.md because stale dead-code comments and
+// blanket suppressions once taught several audits to propose deleting a live
+// file. It carries no dead_code suppression.
 
 /// Fraction of the window, expressed as a percentage, at or above which
-/// compaction should be suggested. Mirrors the "high" pressure boundary the
-/// existing context report uses for its diagnostic label, rounded up to the
-/// conventional three-quarters-full trigger.
-pub const DEFAULT_COMPACTION_TRIGGER_PERCENT: f64 = 75.0;
+/// automatic compaction triggers by default. Leaves room between the 75%
+/// high-pressure boundary and compaction for model-assisted `prune_context`.
+pub const DEFAULT_COMPACTION_TRIGGER_PERCENT: f64 = 85.0;
 
 /// Percentage of the window at or above which pressure is [`PressureLevel::Critical`].
 pub const CRITICAL_PRESSURE_PERCENT: f64 = 90.0;
 
 /// Percentage of the window at or above which pressure is [`PressureLevel::High`].
-/// Pressure and the requested compaction trigger are window-relative. The
-/// trigger is clamped to the spendable input ceiling, so it can fire before
-/// this UI boundary when output reservation consumes substantial window space.
-pub const HIGH_PRESSURE_PERCENT: f64 = DEFAULT_COMPACTION_TRIGGER_PERCENT;
+/// Kept at 75% so pressure warnings surface before the 85% auto-compaction trigger.
+pub const HIGH_PRESSURE_PERCENT: f64 = 75.0;
 
 /// Percentage of the window at or above which pressure is [`PressureLevel::Medium`].
 /// Matches the "moderate" boundary of the existing diagnostic report.
@@ -317,6 +310,8 @@ mod tests {
         );
         // 75% is the high / compaction boundary.
         assert_eq!(PressureLevel::from_usage_percent(75.0), PressureLevel::High);
+        assert_eq!(DEFAULT_COMPACTION_TRIGGER_PERCENT, 85.0);
+        assert_eq!(HIGH_PRESSURE_PERCENT, 75.0);
         assert_eq!(PressureLevel::from_usage_percent(89.9), PressureLevel::High);
         // 90% is the critical boundary.
         assert_eq!(

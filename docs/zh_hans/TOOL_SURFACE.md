@@ -18,59 +18,77 @@
   其余原生工具仍可被搜索。
 - `docs/RUNTIME_SIMPLIFICATION_DESIGN.md` 记录了 v0.9.1 切换及其回执（receipt）。
 
+`speech` 工具可在标准 MiniMax 路由上合成音频。设置 `[features].speech_host = true`
+可在内置宿主（bundled host）中完成其选项与格式准备；引擎负责发送请求并写入音频文件。
+
 ## 默认激活契约
 
-新回合开始时带有十五个预加载（eager）的原生名称，外加合成的 `tool_search`：
+新回合开始时带有十二个预加载（eager）的原生名称，外加一个发现工具：代码模式（默认，包括 Plan 模式，其中每次嵌套调用仍受 Plan 只读门禁约束）下是
+`execute_tools`；在没有预加载 `execute_tools` 的表面上（`code_mode = false`、
+只读证据子智能体、未包含 `execute_tools` 的子智能体工具范围，以及处于权限范围内的
+worker）则是合成的 `tool_search`。引擎在每个回合依据最终收窄后的目录决定一次。
 
 1. `read`
 2. `write`
 3. `edit`
-4. `file_search`
-5. `bash`
-6. `agent`
-7. `workflow`
-8. `todo_write`
-9. `create_goal`
-10. `get_goal`
-11. `update_goal`
-12. `task_shell_wait`
-13. `load_skill`
-14. `context_archive_get`
-15. `context_archive_search`
-16. `tool_search`（合成，始终激活）
+4. `list_dir`
+5. `file_search`
+6. `grep_files`
+7. `bash`
+8. `agent`
+9. `todo_write`
+10. `create_goal`
+11. `present`
+12. `load_skill`
+13. `execute_tools`（代码模式）或 `tool_search`（合成）
 
-这十五个原生名称就是 `crates/engine/src/core/engine/tool_catalog.rs` 里的
+这十二个原生名称就是 `crates/engine/src/core/engine/tool_catalog.rs` 里的
 `DEFAULT_ACTIVE_NATIVE_TOOLS`，由
 `default_active_contract_keeps_discovery_and_core_tools_eager` 固定住。
 权限边界（authority boundary）可以在子智能体达到最大深度时移除 `agent`，
-Plan 只注册前台 shell 表面（因此没有 `task_shell_wait`），但仅凭路由大小不得改变
-这套核心词汇。
+Plan 不向模型提供 shell 工具。`get_goal`、`update_goal` 和 `task_shell_wait`
+在已有目标或后台 shell 时按需激活。仅凭路由大小不得改变这套核心词汇。
+`workflow` 和 `context_archive_search` 在策略允许时仍可获得
+（由程序调用、用 `tools.load` 加入 `workflow` 的 schema，或在提供 `tool_search` 的
+表面上搜索）；它们不再是预加载名称。
 
 直接 schema 刻意保持精简：
 
 | 工具 | 输入 | 用途 |
 |---|---|---|
-| `read` | `path`、可选的 `offset`、可选的 `limit` | 读取一个有界的文件窗口，并给出明确的续读或截断提示。 |
+| `read` | `path`、可选的 `offset`、`limit`、`max_bytes`、`pages` | 读取一个有界的文件窗口，并给出明确的续读或截断提示。 |
 | `write` | `path`、`content` | 创建或替换文件。 |
 | `edit` | `path`、`edits` | 针对同一份原始快照应用一处或多处无歧义的文本替换。 |
 | `file_search` | `query`，以及可选的 `path`、`limit`、`extensions`、`exclude` | 按文件名、路径片段或 glob 查找文件，返回有界的排序结果。遵循忽略文件；`exclude` 会替换默认排除规则。 |
-| `bash` | `command`、可选的 `timeout` | 运行一条可取消的前台 shell 命令，并返回有界的尾部输出。 |
+| `bash` | `command`，可选的 `timeout`、`description` 或 `skill_script` | 运行一条可取消的前台 shell 命令，并返回有界的尾部输出。 |
 | `agent` | 被委派的任务以及可选的作用域/上下文控制项 | 启动或查看专注的子智能体任务。 |
-| `workflow` | plan/script/source_path 加上运行控制项 | 用依赖关系和完成检查来协调多智能体阶段。 |
+| `grep_files` | `pattern`、可选的搜索控制项 | 在工作区文件中查找匹配内容。 |
 | `todo_write` | `{content, status}` 条目的完整替换列表 | 为真正的多步工作保留可选的、由智能体自己维护的进度笔记。 |
 | `create_goal` | 目标文本以及可选预算 | 启动本回合所追求的会话目标（goal）。 |
 | `get_goal` | 无 | 读取当前生效的目标及其进度。 |
 | `update_goal` | 终态状态 | 把目标标记为完成或受阻。 |
-| `task_shell_wait` | `task_id`，以及可选的 `wait`、`timeout_ms`、`cancel`、`gate` | 轮询或停止一个后台 shell 任务。完成结果仍会作为运行时事件到达，因此只在需要提前输出、真正的依赖屏障或闸门证据时使用。 |
+| `task_shell_wait` | `task_id`，以及可选的 `wait`、`timeout_ms`、`cancel`、`gate` | 轮询或停止一个后台 shell 任务。完成结果仍会作为运行时事件到达，因此只在需要提前输出、真正的依赖屏障或门禁证据时使用。 |
+| `present` | `files`、可选的 `note` | 把 1–32 个已有的工作区文件声明为最终交付物，并附只读的 SHA-256 交接回执；不复制也不移动任何内容。 |
 | `load_skill` | 可选的 `name`、`query` | 加载命名技能的 `SKILL.md` 正文及配套文件列表；省略 `name` 或使用 `name="list"` 列出可调用技能，也可用 `query` 搜索名称与描述。 |
-| `tool_search` | `query`、可选的匹配控制项 | 发现策略允许的延迟工具，并把选中的 schema 加入本次对话的工具箱。 |
+| `execute_tools` | `code` | 运行一个通过同一道门禁发现、加载并调用工具的 Python 程序（代码模式）。 |
+| `tool_search` | `query`、可选的匹配控制项 | 发现策略允许的延迟工具，并把选中的 schema 加入本次对话的工具箱。仅在 `execute_tools` 未预加载时提供。 |
 
-模式是一项权威决定，而不是同义词体系。Plan 和 Work 使用同一套原语身份。
-Plan 在中心位置拒绝 `write`、`edit` 和 `bash`；Work 仍会让这些调用通过
-审批（approval）、沙箱（sandbox）、受信任路径、仓库规则（repository law）和托管策略等闸门。
-Full Access（完全访问）会改变常规审批行为，但不会绕过硬性安全限制或仓库规则。
+对于小写的 `read`，`max_bytes` 接受 64 到 2,097,152 之间的整数，可以缩小现有窗口。省略它或传入 `null` 时，
+使用现有的 51,200 字节上限或操作者设置的 `[workshop] read_result_max_bytes`。该上限涵盖带行号的文本、换行符和截断标记，
+不包含标题和续读提示。它适用于纯文本和从 PDF 提取的文本。内联图像使用现有的媒体限制。
 
-`update_plan` 仅为已保存工件（artifact）的兼容性而保留注册，对模型不可见。
+续读时，使用提示中从 1 开始计数的 `offset`，它指向第一个被省略的行。如果窗口的第一行放不下，`read` 会显示该行带标记的
+UTF-8 前缀，并从下一行继续。要查看同一行的更多内容，请在操作者的上限内增大 `max_bytes`。每行 2,000 个字符的现有限制仍然适用。
+
+如果 `apply_patch` 找不到某个 hunk 或找到多处匹配，请用 `read` 检查报告的行，并用唯一的上下文重新生成补丁。
+遇到 shell 工作目录错误时，请检查消息中的路径。对于明确指定的目录，直接更正即可。如果已保存会话的工作区不存在了，
+请恢复它，或用 `/workspace <path>` 切换。
+
+工具名称在各模式中保持一致。Plan 的模型请求、工具搜索和 `execute_tools` 的发现接口隐藏 `bash` 等 shell
+工具，执行时拒绝 shell 调用和文件修改。Work 仍会让这些调用通过审批（approval）、
+沙箱（sandbox）、受信任路径、仓库保护规则（repository law）和托管策略等门禁。
+Full Access（完全访问）会改变常规审批行为，但不会绕过硬性安全限制或仓库保护规则。
+
 `tasks`、`Git`、`Run`、`Web`、`remember` 以及其他专门能力都是可搜索的，
 而不是首回合的必备仪式。
 
@@ -79,57 +97,73 @@ Full Access（完全访问）会改变常规审批行为，但不会绕过硬性
 没有描述的卡片改以 `$` 命令作标题。带标签的卡片（`show_tool_details = true` 且
 `calm_mode = false`）把命令保留在卡片头部，描述作为弱化的 `note:` 行。描述从不取代命令，
 也不参与执行、精确审批键和 Auto-Review 输入。原始描述保留在记录的工具输入和导出中。
-审批提示、`/jobs`、活动检查器、ACP 和其他 Runtime 客户端仍然显示命令；这项改动不会在
+审批提示、`/jobs`、活动检查器、ACP 和其他运行时客户端仍然显示命令；这项改动不会在
 这些界面上增加描述行。
 
 ## 本地代码执行
 
-`code_execution`（Python）与 `js_execution`（Node.js）使用工作区任务门禁/测试
+`code_execution`（Python）使用工作区任务门禁/测试
 共用的权限感知启动器。常规调用保留会话策略。对被拒绝的精确调用申请更宽权限时，
 提供 `sandbox_permissions`（`workspace-write` 或 `danger-full-access`）与非空
 `justification`；Ask 模式需用户明确批准一次。获准策略只作用于该调用。
 
-两种工具从 stdin 读代码，返回 stdout / stderr / return_code，保留超时及进程树
-清理。它们不是持久 REPL；异常堆栈指向 stdin。独立 RLM/REPL 内核不受此次启动器
-整合影响。共享启动器的平台限制仍适用：没有可用的本地包装器时，workspace-write
+它从 stdin 读代码，返回 stdout / stderr / return_code，保留超时及进程树
+清理。它不是持久 REPL；异常堆栈指向 stdin。`rlm` 背后的持久 Python 内核经由同一
+启动器启动，因此受同样的生效策略约束。共享启动器的平台限制仍适用：没有可用的本地包装器时，workspace-write
 无法强制执行，read-only 则被拒绝。外部 sandbox 会话必须使用自己的 shell 路径，
 不能借此运行本地解释器。参见[沙箱限制](SANDBOX.md)。
 
 ## 延迟与动态工具
 
 `Web` 是有条件的、延迟的。只有当生效的策略与运行时（runtime）后端允许时，
-它才能通过 `tool_search` 被发现。只读子智能体仍保留其只读的搜索/抓取证据路径；
+它才能被发现（在 `execute_tools` 程序中用 `tools.search`、按名称直接调用，或在未预加载 `execute_tools` 时用 `tool_search`）。只读子智能体仍保留其只读的搜索/抓取证据路径；
 只读权限并不意味着“无法做研究”。
+
+需要发送到第三方搜索服务的搜索遵循 `[search] third_party`（见[第三方搜索授权](CONFIGURATION.md#网页搜索提供商)）：为 `"ask"` 时，交互回合会先显示**第三方网页搜索**卡片；为 `"off"` 时，搜索直接返回一条简短的“网页搜索已关闭”结果，不联系该服务。抓取 URL 不属于搜索，不受这项设置限制。
 
 可持久使用的 `github`、`automation` 和 `rlm` 动作族默认也是延迟的。
 `rlm` 掌管一个持久本地 Python 会话（经由与 `code_execution` 相同的启动器运行，沙箱策略与包装器同样适用）的
 `open`、`eval`、`configure` 和 `close` 动作。普通回复中的 ```` ```repl ```` 围栏只是文本，永远不会执行；
 只有递归 `rlm` 回合才会执行其围栏代码，且仅当 `code_execution` 出现在该回合的工具表面上（Plan 模式下永远不会），
 并且在会话审批姿态下通过了 `code_execution` 的审批之后。
-受特性开关控制的原生工具，只有在实现与宿主依赖都可用时，
+受功能开关控制的原生工具，只有在实现与宿主依赖都可用时，
 才可以加入激活或延迟目录。
 
 MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 注册
 诸如 `mcp_<server>_<tool>` 这样的名称；失败或已禁用的服务器不得被呈现为可用。
 除非用户在 `[tools].always_load` 中明确点名，MCP 与插件工具都是延迟的。
 
-对于尚未启动的已配置服务器，面向 MCP 的 `tool_search` 先在当前回合的服务器与
+对于尚未启动的已配置服务器，面向 MCP 的搜索（`execute_tools` 程序中的 `tools.search` 或 `tools.list`，
+或在未预加载 `execute_tools` 时使用 `tool_search`）先在当前回合的服务器与
 工具权限范围内执行有界发现。连接后搜索服务器实际提供的模式，不会虚构
 `mcp_*` 定义。在 `execute_tools` 内搜索只描述模式而不激活；直接搜索沿用现有的
-有界激活缓存。无关的普通搜索不会启动可选服务器。CLI 的独立 MCP 检查命令
+激活缓存。每次对话软目标为 16 个名称与 32 KiB 新增工具 schema；当前回合或上一回合使用过的工具保持可用，固定工具的准入上限为软目标的两倍。无关的普通搜索不会启动可选服务器。CLI 的独立 MCP 检查命令
 使用单独的连接池。
 
 ### 代码模式（`execute_tools`）
 
-`execute_tools` 与合成的解释器工具一样由引擎注入。它运行一个 JavaScript 程序，
-该程序唯一的宿主表面是 `await tools.call(name, args)`；它也是组合多次工具调用
-——包括 MCP 与插件工具——的默认方式，无需让每个中间结果都在对话里往返一遍。
-它在 Plan 模式下被隐藏，在 worker 的权限范围（authority envelope）内会被拒绝。
+按 Python 函数体的写法编写程序，可以直接使用 `await` 和 `return`。
+如果不确定工具名称或参数，先搜索工具，再查看它的参数说明。
 
-- **一道闸门。** 在会话（session）回合中，每个嵌套调用都会被送回回合循环，
+```python
+matches = await tools.search("prune_context")
+return await tools.describe(["prune_context"]) if matches else []
+```
+
+报错行号从提交的程序第一行开始计算。多行字符串会保留原有的缩进，
+传给文件工具的空格也会保留。写入前请先检查字符串的内容。
+
+`execute_tools` 与合成的解释器工具一样由引擎注入。它运行一个 Python 程序，
+程序通过 `tools` 对象访问工具：`await tools.call(name, args)`、
+`await tools.<namespace>.<op>(args)`、发现调用 `tools.list`、`tools.search` 和
+`tools.describe`，以及 `tools.load`。它也是组合多次工具调用——包括 MCP 与插件工具——的默认方式，
+无需让每个中间结果都在对话里往返一遍。
+它在 Plan 模式下同样可用（每次嵌套调用仍经过 Plan 的只读门禁），但在 worker 的权限范围（authority envelope）内被隐藏；没有预加载 `execute_tools` 的表面改为提供 `tool_search`。
+
+- **一道门禁。** 在会话（session）回合中，每个嵌套调用都会被送回回合循环，
   并像直接调用一样被规划：拒绝/允许清单、准备工作
   （MCP 的 `readOnlyHint`/`destructiveHint`）、`tool_call_before` 钩子（hook）、
-  ask 规则、Auto-Review、仓库规则，以及 Computer Use 的同意拒绝。
+  ask 规则、Auto-Review、仓库保护规则，以及 Computer Use 的同意拒绝。
   MCP 调用走会话 MCP 池。批准程序本身不会授予任何权限，所以
   `execute_tools` 自身是自动批准的。如果程序运行期间权限姿态（posture）发生变化，
   它余下的嵌套调用会被拒绝（已批准的调用只有在姿态相同或更宽时才能存活，
@@ -143,19 +177,39 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
   达到截止时间的程序仍会返回回执；`in_flight` 的调用已被取消，可能已部分运行。
   每个嵌套结果是 `{content, metadata, truncated}`；过大的结果保持这一形状，
   `truncated` 会标出原始大小以及存放完整输出的溢写文件。
-- **发现而不重新固定。** 在程序内部，
-  `tools.call('tool_search', {query})` 会返回匹配的延迟工具及其输入 schema，
-  并且不会激活它们，因此请求的工具数组和会话固定的前缀都不会改变。
-- **保持直接：** `agent`、`workflow`、`request_user_input`、嵌套的
+- **发现而不重新固定。** 程序内的发现从不激活工具，因此请求的工具数组和会话固定的
+  前缀都不会改变。`await tools.list()` 接受可选的关键字参数 `namespace` 和 `limit`，
+  返回工具名称、命名空间和摘要。默认 200 条，最多 500 条。被截断的列表还带有 `total` 和 `truncated: true`。
+  `await tools.search(query)` 返回带签名的排序匹配，也接受这两个可选的关键字参数。
+  `tools.describe(names)` 为每个名称补上完整描述；不存在的名称会作为 `missing` 条目返回，
+  并附带 `suggestions`。标有 `direct_only` 的条目存在，但不能在程序内调用。
+- **显式加载。** `tools.load(names)`（1 到 8 个名称）是唯一会改变请求的嵌套调用：
+  它通过对话工具箱缓存把延迟 schema（通常是 `direct_only` 工具的）加入下一步，
+  并声明一次 `tool_surface` 变更。它会说明哪些名称已加载、哪些本已可用、哪些不可用
+  （未知、被拒绝或不在允许清单中）以及原因。发现调用和被拒绝的调用从不加载任何东西。
+- **命名空间调用。** `tools.<namespace>.<op>(args)` 由宿主一次性解析为当前目录中的
+  唯一一个工具，随后经过与 `tools.call` 相同的门禁。没有对应工具或对应多个工具的写法
+  会报错，且不会运行任何调用。
+- **保持直接：** `agent`、`workflow`、`rlm`、`request_user_input`、`show_data`、
+  `present`、`request_plugin_install`、解释器、嵌套的
   `execute_tools`、交互式 shell、沙箱（sandbox）升级、Computer Use
-  同意与脚本，以及 MCP 登录（`mcp_<server>_authenticate`）。
+  同意与脚本，以及 MCP 登录（`mcp_<server>_authenticate`）。对延迟的这类工具，
+  拒绝信息会指向 `tools.load`。
 
 代码模式默认开启（`[features] code_mode = true`），这会让 `execute_tools`
-从第一次请求起就是预加载的；直接工具和 `tool_search` 两种情况下都保持可用。
+从第一次请求起就是预加载的，且请求中不再携带 `tool_search`；直接工具两种情况下都保持可用，
+恢复的会话中直接调用 `tool_search` 仍会执行。
 把 `code_mode = false`（或用 `--disable code_mode` 运行）设回去，
-`execute_tools` 就又会被延迟到 `tool_search` 之后。该开关属于会话配置，
-因此提示词（prompt）前缀在一个会话内保持稳定。在没有引擎回合时（子智能体），
-程序保持保守配置：只读、仅自动批准的原生调用，不使用 MCP。
+`execute_tools` 就会被延迟，并改为提供 `tool_search`。该开关属于会话配置，
+因此提示词（prompt）前缀在一个会话内保持稳定。
+
+在根会话中，直接调用和 Python 程序都可以用 `prune_context` 检查较早的消息。Plan 模式只允许检查。在允许更改的模式中，
+每个工具批次请把所有编辑合并到一次 `apply` 调用。编辑后消息编号可能改变，因此下一批编辑之前请重新检查。当前回合始终受到保护，
+包括运行期间发送的后续指令。
+
+子智能体按相同条件获得
+`execute_tools`，除非其角色仅限只读证据工具，或显式工具列表未包含它。
+在没有引擎回合时（直接的单元调用），程序保持保守配置：只读、仅自动批准的原生调用，不使用 MCP。
 
 ### 对话工具箱缓存
 
@@ -163,24 +217,27 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
 实际传输 schema；字节数通过生产路由的转换之后，相对于预加载工具基线计算。
 适配器无法测量时，字节数保持未知，不使用内部 `Tool` 序列化替代。
 需要腾出空间时，先淘汰 MCP 工具再淘汰第一方工具，在各自组内先淘汰从未被调用过的工具（最早激活的先淘汰），
-再淘汰最久未被调用的工具；在当前回合或上一回合调用过的工具永远不会被淘汰。
-如果这类工具已经占满缓存，搜索仍会越过上限激活最佳匹配，其余匹配暂不加载；
-等这些工具不再被使用后，之后的某次激活会把缓存恢复到上限以内。每个条目在再次对外告知之前，
+再淘汰最久未被调用的工具；在当前回合或上一回合被调用过、或被搜索激活的工具永远不会被淘汰，因此后一次搜索不会淘汰前一次搜索的结果。
+如果这类工具已经占满缓存，搜索仍会越过软目标激活其新匹配，直到软目标两倍的硬上限；
+超过硬上限后只激活最佳匹配，其余匹配暂不加载。
+等这些工具不再被使用后，之后的某次激活会把缓存恢复到软目标以内。
+一次搜索自身的匹配永远不会超过软目标；即使缓存为空，超出部分也会暂不加载。每个条目在再次对外告知之前，
 都会对照当前目录与策略重新校验。会话同步会清空它。
 缓存无法让已移除、已被拒绝或刚刚变为预加载的工具复活。
 
 如果某次搜索的激活把之前激活的工具挤出了缓存，这次搜索的结果会在
 `evicted_tool_references` 中列出它，告诉模型该工具已不可调用，而不是让它在下一次请求里
 悄悄消失。暂不加载的匹配列在 `unavailable_tool_references` 中。两者都带有
-`tool_search_input`：一条只匹配该名称的精确正则查询，用它调用 `tool_search` 即可重新加载。
+`tool_search_input`：一条只匹配该名称的精确正则查询，用它调用 `tool_search` 即可重新加载；
+`tools.load` 的结果则改为指向 `tools.load`。
 只列出真正离开激活集合的工具；刚刚变为预加载的工具仍可调用，不会列出。
 每次搜索还在 `toolbox` 中返回当前 `active_deferred_tools` 快照和传输字节数。
 新激活明确取代同一名称更早的移除或不可用通知。
 其他已声明的工具箱改变，包括重新校验和直接首次激活，会在下一次模型请求前
 追加当前延迟工具箱快照。它取代旧的可用性通知，不改写先前历史。
 
-每个子智能体都有自己的、经策略过滤的延迟目录，始终存在的 `tool_search`，
-以及有界的激活缓存。分叉出来的消息和指令仍留在上下文（context）中，
+每个子智能体都有自己的、经策略过滤的延迟目录，一个发现表面（授权允许时是
+`execute_tools`，否则是 `tool_search`，除非其工具范围为空），以及有界的激活缓存。分叉出来的消息和指令仍留在上下文（context）中，
 但子智能体的缓存从空开始，并在本地发现工具；分叉的上下文和缓存都不能变成发现白名单。
 子智能体仍能搜索其自身权限所允许的每一个工具，包括只读研究角色使用的 Web 搜索/抓取。
 
@@ -208,7 +265,7 @@ SHA-256 摘要；更大的载荷保持不可用。提供商（provider）适配�
 
 模式与权限姿态是彼此独立的控制项：
 
-- **Plan** 保持稳定的原语词汇，但在中心位置拒绝 shell 执行和文件改动。
+- **Plan** 隐藏 shell 工具，并拒绝 shell 执行和文件改动。
 - **Work** 是常规的交互式执行。
 - **Ask**、**Auto-Review** 和 **Full Access** 控制在具备行动能力的模式内的审批行为。
   它们绝不会把 Plan 放宽为写入或 shell 访问。
@@ -217,26 +274,35 @@ SHA-256 摘要；更大的载荷保持不可用。提供商（provider）适配�
 
 ## 兼容名称
 
-面向模型的契约是上面的小写核心。已保存的 v0.9.x 转录和协议客户端仍可能调用
-确切的隐藏兼容名称，例如 `File`、`Bash`，以及更早的单操作文件名称。
-这些名称绝不会进入新的模型目录或 `tool_search` 结果。
+面向模型的契约是上面的小写核心。已退役的 `File` 和 `Bash` 隐藏动作处理程序
+不再注册：历史渲染、保留名称保护以及已保存的策略/拒绝规则仍然识别它们，但实时
+调用 `File` 会作为未知工具失败，实时调用 `Bash` 会按大小写不敏感解析为 `bash`
+（并拒绝旧版 `action`、`persist`、`tty` 或 `interact` 参数）。
 
-兼容是执行层面的兼容，而不是模糊别名：一次确切的旧版调用必须到达其旧版 schema
-的处理函数。它不得被改写成输入形状不同的小写原语。未知或已退役的名称
-仍然失败关闭（fail closed），而不是去猜一个目的地。
+协议客户端（MCP 服务器、插件工作区代理和插件 `core/call`）仍可直接调用隐藏的
+单操作文件名称 `read_file`、`write_file` 和 `edit_file`。这些名称绝不会进入新的
+模型目录或发现结果。未知或已退役的名称仍会失败关闭（fail closed），
+而不是去猜一个目的地。
+
+`tts`、`terminal/*`、`agents/*`，以及 `todo_write` 的 `work_update`、`TodoWrite`、`todo`、
+`checklist_write`、`checklist_update` 拼写都未注册。没有任何路径会重新执行已保存的工具调用，
+所以这些名称只保留其显示映射、策略别名行（已保存的 `terminal/*` 拒绝规则仍匹配 `terminal_run`）
+以及在 `RESERVED_TOOL_NAMES` 中的位置。实时调用其中任何一个都会得到未知工具错误。
 
 `Git`、`Run`、`Web` 这类专门的原生族不是小写核心的别名。它们仍是真实的、
-经策略过滤的延迟工具，在需要时通过 `tool_search` 加载。
+经策略过滤的延迟工具，可在 `execute_tools` 程序中调用，或按需加载（`tools.load`、按名称直接调用，或在未预加载 `execute_tools` 的表面上使用 `tool_search`）。
 
 ## 长时间运行的工作
 
+`shell_tool` 功能提供 `bash` 工具。经批准的本地前台命令可以通过 `skill_script` 记录技能配套脚本的启动。支持的解释器和路径要求见[技能指南](SKILLS.md)。
+
 `bash` 只运行一条可取消的前台命令。它不携带 background、TTY、wait、interact
 或 cancel 动作字段。有状态的进程与终端控制保持在 shell schema 之外：
-`task_shell_wait` 对 `bash` 启动的后台任务预加载，交互式终端控制仍需经
-`tool_search` 发现；这些控制不会扩大首回合的 shell schema。
+`task_shell_wait` 对 `bash` 启动的后台任务预加载，交互式终端控制在需要之前保持延迟；
+这些控制不会扩大首回合的 shell schema。
 
-当工作本身需要可持久化的生命周期、结构化闸门、工件、可重放时间线或稳定的
-任务 id 时，请使用 `tasks`。大型工具结果应当留在有界的句柄或工件之后，
+当工作本身需要可持久化的生命周期、结构化门禁、产物、可重放时间线或稳定的
+任务 id 时，请使用 `tasks`。大型工具结果应当留在有界的句柄或产物之后，
 而不是整份复制进父级转录。
 
 ## 并行扇出
@@ -328,6 +394,6 @@ cargo test --locked -p codewhale-tui --lib core::engine::tests::print_mode_tool_
 `1 passed`（被忽略的指标测试报告 `1 passed` 只是因为 `--ignored` 选中了它）；
 `0 passed` 意味着过滤器没匹配到任何东西，检查根本没跑。
 
-不依赖提供商的回执必须报告上面列出的十五个默认激活名称。另一份仓库范围的
-工具计数可能包含延迟、动态、受特性开关控制以及仅为兼容而存在的注册；
+不依赖提供商的回执必须报告上面列出的十三个默认激活名称。另一份仓库范围的
+工具计数可能包含延迟、动态、受功能开关控制以及仅为兼容而存在的注册；
 它不是放进首回合模型目录的工具数量。

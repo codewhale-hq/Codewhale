@@ -3,6 +3,8 @@
 //! This view never writes files. Keys emit [`ViewEvent::SkillMutationRequested`];
 //! the host runs [`codewhale_skills::mutation`] and rebuilds the view.
 
+use std::cell::Cell;
+
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     buffer::Buffer,
@@ -11,10 +13,11 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
     ActionHint, EmptyState, ListDetailLayout, ModalKind, ModalView, ViewAction, ViewEvent,
-    render_modal_footer, render_underwater_surface, truncate_view_text,
+    render_modal_footer, render_underwater_surface,
 };
 use crate::tui::app::App;
 use codewhale_localization::{Locale, MessageId, tr};
@@ -27,6 +30,7 @@ use codewhale_skills::audit::{
 use codewhale_skills::mutation::{ConflictPolicy, SkillMutationRequest, SkillTargetScope};
 use codewhale_skills::roots::SkillRootKind;
 use codewhale_tui_kit::menu_style;
+use codewhale_tui_kit::ui_text::{pad_to_display_width, truncate_line_to_width};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ManagerMode {
@@ -67,6 +71,7 @@ pub struct SkillsManagerView {
     skills: Vec<AuditedSkill>,
     selected: usize,
     detail_scroll: usize,
+    detail_max_scroll: Cell<usize>,
     import_scope: SkillTargetScope,
     pending: Option<PendingConfirm>,
     status: Option<String>,
@@ -116,6 +121,7 @@ impl SkillsManagerView {
             skills: snap.skills,
             selected: 0,
             detail_scroll: 0,
+            detail_max_scroll: Cell::new(usize::MAX),
             import_scope,
             pending: None,
             status,
@@ -402,10 +408,10 @@ impl SkillsManagerView {
                 Style::default().fg(palette::TEXT_PRIMARY)
             };
             let mark = codewhale_tui_kit::glyphs::selection_marker(selected);
+            let tier = pad_to_display_width(skill_tier_label(skill), 6);
             let line = format!(
-                "{mark} {:<6} {}  {}  {}",
-                skill_tier_label(skill),
-                truncate_view_text(&skill.name, 15),
+                "{mark} {tier} {}  {}  {}",
+                truncate_line_to_width(&skill.name, 15),
                 precedence_label(&skill.precedence),
                 source_label(skill.source_kind),
             );
@@ -428,6 +434,7 @@ impl SkillsManagerView {
         block.render(area, buf);
 
         let Some(skill) = self.selected_skill() else {
+            self.detail_max_scroll.set(0);
             EmptyState::new(
                 "Nothing selected",
                 "Install or import a skill to get started.",
@@ -464,7 +471,7 @@ impl SkillsManagerView {
                 "Description",
                 Style::default().fg(palette::TEXT_MUTED),
             )));
-            lines.push(Line::from(truncate_view_text(desc, 240)));
+            lines.push(Line::from(truncate_line_to_width(desc, 240)));
         }
 
         lines.push(Line::from(""));
@@ -509,7 +516,9 @@ impl SkillsManagerView {
             )));
         }
 
-        let scroll = self.detail_scroll.min(lines.len().saturating_sub(1));
+        let max_scroll = lines.len().saturating_sub(1);
+        self.detail_max_scroll.set(max_scroll);
+        let scroll = self.detail_scroll.min(max_scroll);
         let visible: Vec<Line> = lines.into_iter().skip(scroll).collect();
         Paragraph::new(visible)
             .wrap(Wrap { trim: false })
@@ -613,8 +622,10 @@ fn parser_label(state: &ParserState) -> String {
 fn digest_label(state: &DigestState) -> String {
     match state {
         DigestState::Known(d) => {
-            if d.len() > 12 {
-                format!("{}…", &d[..12])
+            let mut graphemes = UnicodeSegmentation::graphemes(d.as_str(), true);
+            let prefix: String = graphemes.by_ref().take(12).collect();
+            if graphemes.next().is_some() {
+                format!("{prefix}…")
             } else {
                 d.clone()
             }
@@ -638,7 +649,7 @@ fn provenance_label(state: &ProvenanceState) -> String {
 fn kv_line(key: &str, value: &str) -> Line<'static> {
     Line::from(vec![
         Span::styled(
-            format!("{key:<11}"),
+            pad_to_display_width(key, 11),
             Style::default().fg(palette::TEXT_MUTED),
         ),
         Span::raw(value.to_string()),
@@ -685,7 +696,10 @@ impl ModalView for SkillsManagerView {
                 ViewAction::None
             }
             KeyCode::PageDown => {
-                self.detail_scroll = self.detail_scroll.saturating_add(8);
+                self.detail_scroll = self
+                    .detail_scroll
+                    .saturating_add(8)
+                    .min(self.detail_max_scroll.get());
                 ViewAction::None
             }
             KeyCode::Home => {
@@ -738,7 +752,7 @@ impl ModalView for SkillsManagerView {
         buf.set_stringn(
             header.x,
             header.y,
-            truncate_view_text(&mode_line, usize::from(header.width)),
+            truncate_line_to_width(&mode_line, usize::from(header.width)),
             usize::from(header.width),
             Style::default().fg(palette::TEXT_SECONDARY),
         );
@@ -808,7 +822,6 @@ mod tests {
         let options = TuiOptions {
             skills_dir: tmp.path().join("skills"),
             memory_path: tmp.path().join("memory.md"),
-            notes_path: tmp.path().join("notes.txt"),
             mcp_config_path: tmp.path().join("mcp.json"),
             ..crate::tui::test_support::test_tui_options(workspace)
         };
@@ -896,6 +909,25 @@ mod tests {
     }
 
     #[test]
+    fn empty_state_follows_the_ui_locale() {
+        let tmp = TempDir::new().unwrap();
+        let _home = IsolatedHome::new(&tmp);
+        let app = app_in(&tmp);
+        let mut view = SkillsManagerView::new(&app);
+        view.skills.clear();
+        view.locale = Locale::Fr;
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let text: String = (0..area.height)
+            .flat_map(|y| (0..area.width).map(move |x| (x, y)))
+            .map(|(x, y)| buf.cell((x, y)).map_or(" ", |c| c.symbol()).to_string())
+            .collect();
+        assert!(!text.contains("No skills in this scan"), "{text}");
+        assert!(text.contains("Aucune"), "{text}");
+    }
+
+    #[test]
     fn selected_skill_row_uses_charter_pointer_and_selection_bg() {
         let tmp = TempDir::new().unwrap();
         let _home = IsolatedHome::new(&tmp);
@@ -938,24 +970,24 @@ mod tests {
         write_skill_pkg(&app.skills_dir.join("my-workflow"), "my-workflow", "mine");
 
         let view = SkillsManagerView::new(&app);
-        let best = view
+        let review = view
             .skills
             .iter()
-            .find(|skill| skill.name == "best-of-n")
-            .expect("best-of-n row");
-        let pdf = view
+            .find(|skill| skill.name == "review")
+            .expect("review row");
+        let help = view
             .skills
             .iter()
-            .find(|skill| skill.name == "pdf")
-            .expect("pdf row");
+            .find(|skill| skill.name == "help")
+            .expect("help row");
         let custom = view
             .skills
             .iter()
             .find(|skill| skill.name == "my-workflow")
             .expect("custom row");
 
-        assert_eq!(skill_tier_label(best), "core");
-        assert_eq!(skill_tier_label(pdf), "tools");
+        assert_eq!(skill_tier_label(review), "core");
+        assert_eq!(skill_tier_label(help), "tools");
         assert_eq!(skill_tier_label(custom), "custom");
     }
 
@@ -1047,6 +1079,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn digest_label_truncates_multibyte_utf8_by_grapheme_without_panicking() {
+        let family = "👨‍👩‍👧‍👦";
+        let multibyte = family.repeat(14);
+        assert_eq!(
+            digest_label(&DigestState::Known(multibyte)),
+            format!("{}…", family.repeat(12))
+        );
+        assert_eq!(
+            digest_label(&DigestState::Known("abcdef1234567890".into())),
+            "abcdef123456…"
+        );
+        assert_eq!(digest_label(&DigestState::Known("short".into())), "short");
+    }
+
+    #[test]
+    fn detail_scroll_clamps_to_rendered_ceiling() {
+        let tmp = TempDir::new().unwrap();
+        let _home = IsolatedHome::new(&tmp);
+        let configured = tmp.path().join("custom-skills");
+        write_skill_pkg(&configured.join("scroll-one"), "scroll-one", "body");
+
+        let mut app = app_in(&tmp);
+        app.skills_dir = configured;
+        let mut view = SkillsManagerView::from_scan(
+            &app,
+            ManagerMode::Compatible,
+            SkillTargetScope::Global,
+            None,
+            None,
+        );
+        let area = Rect::new(0, 0, 80, 20);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+
+        let ceiling = view.detail_max_scroll.get();
+        assert!(ceiling > 0 && ceiling < usize::MAX);
+        for _ in 0..20 {
+            view.handle_key(key(KeyCode::PageDown));
+        }
+        assert_eq!(view.detail_scroll, ceiling);
+        view.handle_key(key(KeyCode::PageUp));
+        assert_eq!(view.detail_scroll, ceiling.saturating_sub(8));
+    }
+
     fn write_skill_pkg(dir: &std::path::Path, name: &str, body: &str) {
         fs::create_dir_all(dir).unwrap();
         fs::write(
@@ -1054,5 +1131,71 @@ mod tests {
             format!("---\nname: {name}\ndescription: d\n---\n{body}\n"),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn kv_line_pads_cjk_keys_by_display_width() {
+        let ascii = kv_line("Path", "/tmp/skill");
+        let cjk_short = kv_line("路径", "/tmp/skill");
+        let cjk_mid = kv_line("来源路径", "/tmp/skill");
+
+        let key_width = |line: &Line<'_>| {
+            codewhale_tui_kit::ui_text::text_display_width(line.spans[0].content.as_ref())
+        };
+        assert_eq!(key_width(&ascii), 11);
+        assert_eq!(key_width(&cjk_short), 11);
+        assert_eq!(key_width(&cjk_mid), 11);
+    }
+
+    #[test]
+    fn cjk_skill_name_truncates_by_display_width_in_list() {
+        let tmp = TempDir::new().unwrap();
+        let _home = IsolatedHome::new(&tmp);
+        let configured = tmp.path().join("custom-skills");
+        // 12 CJK chars = 24 display columns, which previously bypassed the
+        // 15-char `truncate_view_text` cap and pushed the precedence/source
+        // columns out of the 34-column list pane.
+        let cjk_name = "代码审查与自动化发布助手工具";
+        write_skill_pkg(&configured.join("cjk-skill"), cjk_name, "body");
+
+        let mut app = app_in(&tmp);
+        app.skills_dir = configured;
+        let mut view = SkillsManagerView::from_scan(
+            &app,
+            ManagerMode::Compatible,
+            SkillTargetScope::Global,
+            None,
+            None,
+        );
+        view.skills[0].name = cjk_name.to_string();
+        let area = Rect::new(0, 0, 90, 20);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+
+        let rendered: Vec<String> = (0..area.height)
+            .map(|y| {
+                let mut row = String::new();
+                let mut x = 0u16;
+                while x < area.width {
+                    let sym = buf[(x, y)].symbol();
+                    row.push_str(sym);
+                    let w = codewhale_tui_kit::ui_text::text_display_width(sym).max(1) as u16;
+                    x = x.saturating_add(w);
+                }
+                row
+            })
+            .collect();
+        let row = rendered
+            .iter()
+            .find(|line| line.contains("代码审查"))
+            .unwrap_or_else(|| panic!("missing CJK skill row:\n{}", rendered.join("\n")));
+        assert!(
+            row.contains("..."),
+            "CJK skill name should be truncated to display width 15 with ellipsis: {row:?}"
+        );
+        assert!(
+            row.contains("active"),
+            "precedence column should remain visible after truncated CJK skill name: {row:?}"
+        );
     }
 }

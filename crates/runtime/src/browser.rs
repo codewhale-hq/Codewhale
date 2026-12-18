@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::Result;
@@ -21,6 +22,127 @@ pub fn open_url(url: &str) -> Result<()> {
         .spawn()
         .map(|_| ())
         .map_err(|e| anyhow::anyhow!("failed to launch browser command: {e}"))
+}
+
+pub fn open_path(path: &Path) -> Result<()> {
+    let mut command = path_open_command(path)?;
+    command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| anyhow::anyhow!("failed to launch path opener command: {e}"))
+}
+
+pub fn reveal_path(path: &Path) -> Result<()> {
+    let mut command = path_reveal_command(path)?;
+    command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| anyhow::anyhow!("failed to launch path reveal command: {e}"))
+}
+
+fn path_open_command(path: &Path) -> Result<Command> {
+    if path.as_os_str().is_empty() {
+        return Err(anyhow::anyhow!("path cannot be empty"));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = Command::new("open");
+        command.arg(path);
+        Ok(command)
+    }
+
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "netbsd",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        let mut command = Command::new("xdg-open");
+        command.arg(path);
+        Ok(command)
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut command = Command::new("explorer");
+        command.arg(path);
+        Ok(command)
+    }
+
+    #[cfg(not(any(
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "windows",
+        target_os = "netbsd",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    )))]
+    Err(anyhow::anyhow!(
+        "path opening is unsupported on this platform"
+    ))
+}
+
+fn path_reveal_command(path: &Path) -> Result<Command> {
+    if path.as_os_str().is_empty() {
+        return Err(anyhow::anyhow!("path cannot be empty"));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = Command::new("open");
+        command.arg("-R").arg(path);
+        Ok(command)
+    }
+
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "netbsd",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        let target = if path.is_dir() {
+            path
+        } else {
+            path.parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or(path)
+        };
+        let mut command = Command::new("xdg-open");
+        command.arg(target);
+        Ok(command)
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut arg = std::ffi::OsString::from("/select,");
+        arg.push(path.as_os_str());
+        let mut command = Command::new("explorer");
+        command.arg(arg);
+        Ok(command)
+    }
+
+    #[cfg(not(any(
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "windows",
+        target_os = "netbsd",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    )))]
+    Err(anyhow::anyhow!(
+        "path reveal is unsupported on this platform"
+    ))
 }
 
 fn browser_open_command(url: &str) -> Result<Command> {
@@ -151,5 +273,108 @@ mod tests {
                 assert!(msg.contains("empty"), "unexpected error message: {msg}");
             }
         }
+    }
+
+    #[test]
+    fn open_path_builds_platform_command_without_spawning() {
+        let path = std::path::Path::new("/tmp/workspace/src");
+        let command = super::path_open_command(path).expect("command");
+
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(command.get_program(), "open");
+            assert_eq!(
+                command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+                vec!["/tmp/workspace/src"]
+            );
+        }
+
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "netbsd",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "dragonfly"
+        ))]
+        {
+            assert_eq!(command.get_program(), "xdg-open");
+            assert_eq!(
+                command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+                vec!["/tmp/workspace/src"]
+            );
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(command.get_program(), "explorer");
+            assert_eq!(
+                command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+                vec!["/tmp/workspace/src"]
+            );
+        }
+    }
+
+    #[test]
+    fn reveal_path_builds_platform_command_without_spawning() {
+        let path = std::path::Path::new("/tmp/workspace/src/main.rs");
+        let command = super::path_reveal_command(path).expect("command");
+
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(command.get_program(), "open");
+            assert_eq!(
+                command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+                vec!["-R", "/tmp/workspace/src/main.rs"]
+            );
+        }
+
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "netbsd",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "dragonfly"
+        ))]
+        {
+            assert_eq!(command.get_program(), "xdg-open");
+            assert_eq!(
+                command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+                vec!["/tmp/workspace/src"]
+            );
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(command.get_program(), "explorer");
+            assert_eq!(
+                command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+                vec!["/select,/tmp/workspace/src/main.rs"]
+            );
+        }
+    }
+
+    #[test]
+    fn open_and_reveal_path_reject_empty_path() {
+        let empty = std::path::Path::new("");
+        assert!(super::path_open_command(empty).is_err());
+        assert!(super::path_reveal_command(empty).is_err());
     }
 }

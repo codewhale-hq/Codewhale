@@ -6,6 +6,7 @@
 //! module keeps registry construction, user-command precedence, and the
 //! fall-through behaviour.
 
+pub(crate) mod background_host;
 mod builtin_execution;
 mod config_group;
 mod config_host;
@@ -15,11 +16,18 @@ mod config_main_import_host;
 mod config_policy_host;
 pub(crate) mod contract;
 pub(crate) use contract::from_command_mode;
+#[cfg(test)]
+mod core_copy_host_tests;
 mod core_navigation_host;
 #[cfg(test)]
 mod core_navigation_host_tests;
 pub mod discovery;
+mod fleet_host;
 pub(crate) mod groups;
+#[cfg(test)]
+mod model_setup_host_tests;
+#[cfg(test)]
+mod workflow_host_tests;
 
 // FEAT-025 host services for the session-export slice: the shared recovery
 // writer and the protected export-destination resolver/writer. Declared at the
@@ -71,11 +79,11 @@ pub(crate) use session_lifecycle_regression_tests::acknowledge_new_session;
 
 use std::sync::OnceLock;
 
-pub(crate) use config_main_host::{set_workspace_trust, trust_change_note};
+pub(crate) use config_main_host::{observed_preference, set_workspace_trust, trust_change_note};
+pub(crate) use contract::constitution::open_manager as open_constitution_manager;
 pub(crate) use contract::debug_operations::{
     plan_undo_range, restore_undo_range, undo_range_input,
 };
-pub(crate) use groups::core::open_constitution_manager;
 
 /// Stage a rollback of the last exchange for the UI to apply, or `None` when
 /// there is no user message to roll back. Nothing is mutated here.
@@ -90,7 +98,7 @@ pub use traits::CommandInfo;
 // Long-standing public paths that predate the group layout.
 /// `/fleet add` and the picker's ⇧F share these gates; the UI applies them
 /// against the live `Config`.
-pub(crate) use groups::core::fleet::{fleet_catalog_rejection, fleet_provider_rejection};
+pub(crate) use fleet_host::{fleet_catalog_rejection, fleet_provider_rejection};
 pub(crate) use groups::memory::{notes_path, read_notes};
 pub use groups::project::share;
 
@@ -117,6 +125,7 @@ mod debug_group;
 #[cfg(test)]
 mod debug_mutation_host_tests;
 mod session_group;
+mod session_reset;
 
 use crate::tui::app::{App, AppAction};
 use codewhale_config::AppMode;
@@ -227,9 +236,9 @@ pub(crate) struct CommandTable;
 
 impl codewhale_engine::command_catalog::CommandCatalog for CommandTable {
     fn answers_to(&self, name: &str) -> bool {
-        // `jihua` and `zidong` are mode aliases the dispatcher answers ahead
-        // of the registry.
-        matches!(name, "jihua" | "zidong") || registry().get(name).is_some()
+        // `jihua` and `zidong` are mode aliases, and `pet` is the former name
+        // of `/whale`; the dispatcher answers them ahead of the registry.
+        matches!(name, "jihua" | "pet") || registry().get(name).is_some()
     }
 
     fn builtins(&self) -> Vec<codewhale_engine::command_catalog::BuiltinCommand> {
@@ -288,6 +297,43 @@ impl codewhale_engine::command_catalog::CommandCatalog for CommandTable {
             user_registry_entries,
         )
     }
+
+    fn expands_user_commands(&self) -> bool {
+        true
+    }
+
+    fn expand_user_command(
+        &self,
+        workspace: &std::path::Path,
+        plugins: &codewhale_plugins::PluginRegistry,
+        input: &str,
+    ) -> Option<Result<codewhale_engine::command_catalog::ExpandedUserCommand, String>> {
+        let found = user_registry::with_registry_for_workspace_plugins(
+            Some(workspace),
+            plugins,
+            |registry| user_registry::lookup(registry, input),
+        )?;
+        let (metadata, args) = match found {
+            Ok(found) => found,
+            Err(error) => return Some(Err(error)),
+        };
+        if metadata.extension.is_some() {
+            return None;
+        }
+        Some(
+            user_registry::expand_template(&metadata, &args).map(|message| {
+                codewhale_engine::command_catalog::ExpandedUserCommand {
+                    plugin_id: metadata
+                        .plugin_authority
+                        .as_ref()
+                        .map(|authority| authority.plugin_id.as_str().to_string()),
+                    name: metadata.name,
+                    message,
+                    allowed_tools: metadata.allowed_tools,
+                }
+            }),
+        )
+    }
 }
 
 fn user_registry_entries(
@@ -325,7 +371,11 @@ fn user_registry_entries(
 }
 
 pub fn command_infos() -> Vec<&'static CommandInfo> {
-    registry().infos()
+    let mut infos = registry().infos();
+    if !crate::tui::account_login::ACCOUNT_SIGN_IN_ENABLED {
+        infos.retain(|info| info.name != "login");
+    }
+    infos
 }
 
 pub fn get_command_info(name: &str) -> Option<&'static CommandInfo> {
@@ -412,7 +462,7 @@ fn execute_in_context(
             .get(1)
             .map(|value| value.trim())
             .filter(|value| !value.is_empty());
-        if let Some(result) = groups::skills::run_skill_by_name(app, skill_name, arg) {
+        if let Some(result) = run_skill_by_name(app, config, skill_name, arg) {
             return result;
         }
         return CommandResult::error(format!(
@@ -446,15 +496,14 @@ fn execute_in_context(
     // rather than the canonical `/mode` behavior, so they still dispatch
     // before registry lookup. Ordinary compatibility aliases belong in their
     // command's `CommandInfo` metadata.
-    match command.as_str() {
-        "jihua" => {
-            return config_group::mode_alias(app, "plan");
-        }
-        "zidong" => {
-            return config_group::mode_alias(app, "yolo");
-        }
-        _ => {}
+    if command == "jihua" {
+        return config_group::mode_alias(app, "plan");
     }
+    let command = if command == "pet" {
+        "whale".to_string()
+    } else {
+        command
+    };
 
     if let Some(command_object) = registry().get(command.as_str()) {
         let command_arg = if matches!(command_object.info().name, "preview-request" | "plugin") {
@@ -462,12 +511,6 @@ fn execute_in_context(
         } else {
             arg
         };
-        // FEAT-015 dual-path seam (D2): a migrated entry with a
-        // capability-scoped handler receives the envelope built from `app`;
-        // everything else keeps the legacy `execute(app, args)` path. The
-        // envelope is populated only with the capabilities the registration
-        // declared (FEAT-019 D1/D3); production groups such as utility and
-        // memory dispatch through this contextual branch.
         if let Some(handler) = command_object.contextual_handler() {
             return match handler {
                 codewhale_command_contract::handler::CommandHandler::Pure(pure_fn) => {
@@ -477,12 +520,17 @@ fn execute_in_context(
                     capabilities,
                     handler: contextual,
                 } => {
+                    let mut background = background_host::host(app, capabilities);
                     let mut bundle = app.command_contexts_with_config(config);
-                    contextual(bundle.contexts(capabilities), command_arg)
+                    let mut contexts = bundle.contexts(capabilities);
+                    if let Some(background) = background.as_mut() {
+                        contexts = contexts.with_background(background);
+                    }
+                    contextual(contexts, command_arg)
                 }
             };
         }
-        return command_object.execute(app, command_arg);
+        return CommandResult::error("command has no executable handler");
     }
 
     match command.as_str() {
@@ -491,9 +539,9 @@ fn execute_in_context(
         "set" => CommandResult::error(
             "The /set command was retired. Use /config to edit settings and /settings to inspect current values.",
         ),
-        "deepseek" => CommandResult::error(
-            "The /deepseek command was renamed. Use /links (aliases: /dashboard, /api).",
-        ),
+        "deepseek" => {
+            CommandResult::error("The /deepseek command was renamed. Use /links (aliases: /api).")
+        }
         "doctor" => CommandResult::error(
             "The /doctor command is a CLI diagnostic. Run `codewhale doctor` or `codewhale doctor --json`; use `/setup` in the TUI for readiness and verification.",
         ),
@@ -501,7 +549,7 @@ fn execute_in_context(
         _ => {
             // Third source: skills (lowest precedence after native and user-config).
             // Try to run a skill whose name matches the command.
-            if let Some(result) = groups::skills::run_skill_by_name(app, command.as_str(), arg) {
+            if let Some(result) = run_skill_by_name(app, config, command.as_str(), arg) {
                 return result;
             }
             let suggestions = user_registry::with_registry_for_app(app, |user_commands| {
@@ -525,13 +573,29 @@ fn execute_in_context(
     }
 }
 
+fn run_skill_by_name(
+    app: &mut App,
+    config: Option<&codewhale_runtime::config::Config>,
+    name: &str,
+    arg: Option<&str>,
+) -> Option<CommandResult> {
+    let mut bundle = app.command_contexts_with_config(config);
+    let contexts =
+        bundle.contexts(codewhale_command_contract::handler::CommandCapabilities::SKILL_GROUP);
+    let mut parts = contexts.into_parts();
+    let skill_group = parts.skill_group.as_deref_mut()?;
+    groups::skills::try_activate_skill_portable(skill_group, name, arg)
+}
+
 /// Update a configuration value programmatically (used by interactive UI views).
 pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) -> CommandResult {
     let locale = app.ui_locale;
-    config_host::render_config_reply(
-        config_main_host::set_config_value(app, key, value, persist),
-        locale,
-    )
+    let reply = if persist {
+        config_main_host::set_explicit_setting(app, key, value, true)
+    } else {
+        config_main_host::set_config_value(app, key, value, false)
+    };
+    config_host::render_config_reply(reply, locale)
 }
 
 /// Switch the interaction mode (plan / work / operate).
@@ -737,6 +801,7 @@ mod tests {
         assert_eq!(rail.aliases, &["rail", "sidebar"]);
         assert_eq!(rail.description_id, MessageId::CmdSidebarDescription);
         assert!(rail.description_for(Locale::En).contains("workbar"));
+        assert!(rail.subcommands().contains(&"terminal"));
         assert!(command_infos().iter().any(|cmd| cmd.name == "links"));
         let hf = command_infos()
             .into_iter()
@@ -751,13 +816,17 @@ mod tests {
     }
 
     #[test]
-    fn pet_command_is_registered_and_the_workbar_no_longer_advertises_watch() {
-        let pet = command_infos()
+    fn whale_command_is_registered_and_the_workbar_no_longer_advertises_watch() {
+        let whale = command_infos()
             .into_iter()
-            .find(|cmd| cmd.name == "pet")
-            .expect("pet command should exist");
-        assert_eq!(pet.description_id, MessageId::CmdPetDescription);
-        assert!(pet.usage.starts_with("/pet"));
+            .find(|cmd| cmd.name == "whale")
+            .expect("whale command should exist");
+        assert_eq!(whale.description_id, MessageId::CmdPetDescription);
+        assert!(whale.usage.starts_with("/whale"));
+        for verb in ["full", "still", "name", "color"] {
+            assert!(whale.subcommands().contains(&verb), "{verb}");
+        }
+        assert!(get_command_info("pet").is_none(), "/pet is unlisted");
         let rail = command_infos()
             .into_iter()
             .find(|cmd| cmd.name == "workbar")
@@ -766,12 +835,30 @@ mod tests {
     }
 
     #[test]
-    fn links_command_has_dashboard_and_api_aliases() {
+    fn links_command_has_api_and_lianjie_aliases() {
         let links = command_infos()
             .into_iter()
             .find(|cmd| cmd.name == "links")
             .expect("links command should exist");
-        assert_eq!(links.aliases, &["dashboard", "api", "lianjie"]);
+        assert_eq!(links.aliases, &["api", "lianjie"]);
+    }
+
+    #[test]
+    fn dashboard_command_opens_agent_board_with_board_alias() {
+        let dashboard = command_infos()
+            .into_iter()
+            .find(|cmd| cmd.name == "dashboard")
+            .expect("dashboard command should exist");
+        assert_eq!(dashboard.aliases, &["board"]);
+        assert_eq!(dashboard.usage, "/dashboard");
+        assert_eq!(dashboard.description_id, MessageId::CmdDashboardDescription);
+
+        let mut app = create_test_app();
+        for cmd in ["/dashboard", "/board"] {
+            let result = execute(cmd, &mut app);
+            assert!(!result.is_error, "{cmd}: {result:?}");
+            assert!(matches!(result.action, Some(AppAction::OpenAgentBoard)));
+        }
     }
 
     #[test]
@@ -803,12 +890,21 @@ mod tests {
     #[test]
     fn login_slash_command_reports_status_and_key_opens_picker() {
         let mut app = create_test_app();
+        assert!(command_infos().iter().any(|info| info.name == "login"));
+        assert_eq!(
+            execute("/connect account", &mut app).action,
+            Some(AppAction::StartAccountConnect)
+        );
         let status = execute("/login status", &mut app);
         assert!(!status.is_error);
         let message = status.message.expect("login status");
         assert!(message.contains("Codewhale login"), "{message}");
         assert!(message.contains("Account:"), "{message}");
-        assert!(message.contains("codewhale login"), "{message}");
+        assert_eq!(
+            message.contains("codewhale login"),
+            crate::tui::account_login::ACCOUNT_SIGN_IN_ENABLED,
+            "{message}"
+        );
         // No-brand invariant: the internal cloud-agent slot is not user
         // surface, so status never names it or teaches a set-slot command.
         assert!(!message.contains("Daytona"), "{message}");
@@ -852,7 +948,11 @@ mod tests {
             err.contains("Usage: /connect [account|<provider>]"),
             "{err}"
         );
-        assert!(err.contains("`/login`"), "{err}");
+        assert_eq!(
+            err.contains("`/login`"),
+            crate::tui::account_login::ACCOUNT_SIGN_IN_ENABLED,
+            "{err}"
+        );
         assert!(execute("/disconnect", &mut app).is_error);
         assert!(execute("/disconnect nothing-enabled", &mut app).is_error);
     }
@@ -904,8 +1004,11 @@ mod tests {
         let Some(AppAction::SendMessage(message)) = result.action else {
             panic!("expected SendMessage action");
         };
-        assert!(message.contains("session-persistent working context"));
-        assert!(message.contains("Do not use legacy `rlm` tool actions"));
+        assert!(message.contains("`rlm` tool"));
+        assert!(message.contains("`open` with `file_path` or `content`"));
+        assert!(message.contains("`eval`"));
+        assert!(message.contains("`close`"));
+        assert!(!message.contains("`repl` block"));
     }
 
     /// `/kernel` was briefly introduced by an in-flight change and rejected:
@@ -1195,9 +1298,9 @@ mod tests {
                 has_config = true;
                 assert_eq!(
                     commands.len(),
-                    19,
+                    18,
                     "config group (group-local metadata exception) expected \
-                     exactly 19 commands, got {}",
+                     exactly 18 commands, got {}",
                     commands.len()
                 );
             }
@@ -1231,9 +1334,10 @@ mod tests {
             .iter()
             .filter(|info| info.name == "feat015ctx")
             .count();
+        let hidden_login = usize::from(!crate::tui::account_login::ACCOUNT_SIGN_IN_ENABLED);
         assert_eq!(
             total_commands + test_only_count,
-            command_infos().len(),
+            command_infos().len() + hidden_login,
             "group-iterated command count must match registry infos count"
         );
     }
@@ -1429,6 +1533,7 @@ mod tests {
         }
         for (name, service, needs_presentation) in [
             ("help", Caps::NAVIGATION, true),
+            ("copy", Caps::RESPONSE_COPY, true),
             ("home", Caps::NAVIGATION, true),
             ("overview", Caps::NAVIGATION, true),
             ("links", Caps::NAVIGATION, true),
@@ -1500,6 +1605,8 @@ mod tests {
                 before_voice
             );
             let mut bundle = app.command_contexts();
+            let mut contexts = bundle.contexts(capabilities);
+            let response_copy = contexts.take_response_copy().is_some();
             let ContextParts {
                 session,
                 model,
@@ -1533,7 +1640,7 @@ mod tests {
                 work_surface,
                 navigation,
                 voice_input,
-            } = bundle.contexts(capabilities).into_parts();
+            } = contexts.into_parts();
             for (capability, exposed) in [
                 (Caps::SESSION, session.is_some()),
                 (Caps::MODEL, model.is_some()),
@@ -1551,6 +1658,7 @@ mod tests {
                 (Caps::SESSION_LIFECYCLE, lifecycle.is_some()),
                 (Caps::SESSION_CONTROL, control.is_some()),
                 (Caps::SESSION_EXPORT, export.is_some()),
+                (Caps::RESPONSE_COPY, response_copy),
                 (Caps::SESSION_STRUCTCOPY, structcopy.is_some()),
                 (Caps::DEBUG_RECEIPTS, debug_receipts.is_some()),
                 (Caps::DEBUG_CHANGE, debug_change.is_some()),
@@ -1951,7 +2059,7 @@ mod tests {
     #[test]
     fn execute_links_and_aliases_return_links_message() {
         let mut app = create_test_app();
-        for cmd in ["/links", "/dashboard", "/api", "/lianjie"] {
+        for cmd in ["/links", "/api", "/lianjie"] {
             let result = execute(cmd, &mut app);
             let msg = result.message.expect("links commands should return text");
             assert!(msg.contains("https://codewhale.net/en/docs"));
@@ -1994,9 +2102,22 @@ mod tests {
             .expect("legacy command should return an error message");
         assert!(deepseek_msg.contains("The /deepseek command was renamed"));
         assert!(deepseek_msg.contains("/links"));
-        assert!(deepseek_msg.contains("/dashboard"));
         assert!(deepseek_msg.contains("/api"));
         assert!(deepseek_result.action.is_none());
+    }
+
+    #[test]
+    fn view_plan_command_opens_plan_artifact_viewer() {
+        let mut app = create_test_app();
+        for cmd in ["/view-plan", "/view_plan edit"] {
+            let result = execute(cmd, &mut app);
+            assert!(!result.is_error);
+            let expected = cmd.split_whitespace().nth(1).map(ToString::to_string);
+            assert!(matches!(
+                result.action,
+                Some(AppAction::OpenPlanArtifact { arg }) if arg == expected
+            ));
+        }
     }
 
     /// Seals the user's home *and* points the config at the fixture's own
@@ -2037,7 +2158,6 @@ mod tests {
             config_path: Some(config_path),
             skills_dir: workspace.join("skills"),
             memory_path: workspace.join("memory.md"),
-            notes_path: workspace.join("notes.txt"),
             mcp_config_path: workspace.join("mcp.json"),
             ..crate::tui::test_support::test_tui_options(workspace.clone())
         };
@@ -2166,7 +2286,7 @@ mod tests {
             panic!("expected /rlm to send a model instruction");
         };
         assert!(message.contains(r#"this text: "inspect   this   corpus""#));
-        assert!(message.contains("session-persistent working context"));
+        assert!(message.contains("`rlm` tool"));
     }
 
     #[test]
@@ -2507,116 +2627,68 @@ mod tests {
     }
 
     #[test]
-    fn feat015_unmigrated_production_entries_remain_legacy() {
-        // FEAT-015 shipped no production contextual command. Later FEATs
-        // register bounded portable groups/slices; every entry outside the
-        // explicit list must still use the original legacy dispatcher.
-        const MIGRATED_GROUPS: &[&str] = &[
-            "voice",
-            "voicesend",
-            "voicecontrol",
-            "translate",
-            "anchor",
-            "workspace",
-            "help",
-            "home",
-            "overview",
-            "links",
-            "hotbar",
-            "transcript",
-            "turn",
-            // FEAT-018 utility group.
-            "attach",
-            "automation",
-            "jobs",
-            "mcp",
-            "network",
-            "task",
-            "update",
-            // FEAT-021 project group.
-            "init",
-            "lsp",
-            "share",
-            "goal",
-            // FEAT-019 memory group.
-            "note",
-            "memory",
-            // FEAT-020 plugins group.
-            "plugin",
-            // FEAT-022 skills group.
-            "skills",
-            "skill",
-            "review",
-            "restore",
-            // FEAT-023 session lifecycle slice.
-            "branch",
-            "compact",
-            "fork",
-            "load",
-            "new",
-            "purge",
-            "save",
-            "sessions",
-            "tree",
-            // FEAT-024 session control slice.
-            "relay",
-            "rename",
-            "resume",
-            "rc",
-            "remote-env",
-            "title",
-            "color",
-            // FEAT-025 session export slice.
-            "export",
-            // FEAT-026 completes the session structural-copy slice.
-            "structcopy",
-            // FEAT-027 config policy/status slice.
-            "permissions",
-            "status",
-            // FEAT-028 completes the config group (all 19 commands portable).
-            "config",
-            "import-claude",
-            "login",
-            "connect",
-            "disconnect",
-            "auth",
-            "workbar",
-            "pet",
-            "settings",
-            "statusline",
-            "mode",
-            "fullscreen",
-            "inline",
-            "theme",
-            "verbose",
-            "trust",
-            "logout",
-            // FEAT-029 complete debug group, including receipts and mutation.
-            "tokens",
-            "cost",
-            "receipts",
-            "balance",
-            "cache",
-            "preview-request",
-            "tools",
-            "change",
-            "system",
-            "context",
-            "edit",
-            "diff",
-            "undo",
-            "retry",
-        ];
-        for info in command_infos() {
-            if info.name == "feat015ctx" || MIGRATED_GROUPS.contains(&info.name) {
-                continue;
-            }
+    fn feat015_all_production_entries_use_command_contract() {
+        for name in [
+            "advisor",
+            "agent",
+            "copy",
+            "exit",
+            "hf",
+            "modeldb",
+            "models",
+            "model",
+            "provider",
+            "setup",
+            "pin",
+            "profile",
+            "queue",
+            "rlm",
+            "stash",
+            "agents",
+            "subagents",
+        ] {
             assert!(
-                !registry().has_contextual_handler(info.name),
-                "/{} must remain on the legacy dispatch path",
-                info.name
+                registry().has_contextual_handler(name),
+                "/{name} must use the command contract"
             );
         }
+        assert_eq!(get_command_info("whales").unwrap().name, "agents");
+        use codewhale_command_contract::handler::{CommandCapabilities as Caps, CommandHandler};
+        for (name, expected) in [
+            ("model", Some(Caps::MODEL_SELECTION)),
+            ("provider", Some(Caps::PROVIDER_ROUTES)),
+            ("setup", None),
+            ("clear", Some(Caps::CLEAR.union(Caps::PRESENTATION))),
+            ("effort", Some(Caps::EFFORT.union(Caps::PRESENTATION))),
+            ("feedback", Some(Caps::FEEDBACK.union(Caps::PRESENTATION))),
+            (
+                "workflow",
+                Some(Caps::WORKFLOW_CONTROL.union(Caps::WORKFLOW_REVIEW)),
+            ),
+            ("workflows", Some(Caps::WORKFLOW_CONTROL)),
+            ("auto", Some(Caps::AUTO_REVIEW.union(Caps::PRESENTATION))),
+            ("router", None),
+            ("constitution", Some(Caps::CONSTITUTION)),
+            ("hooks", Some(Caps::HOOKS)),
+            ("fleet", Some(Caps::FLEET)),
+            ("lane", Some(Caps::LANE)),
+        ] {
+            let handler = registry().get(name).unwrap().contextual_handler().unwrap();
+            let actual = match handler {
+                CommandHandler::Pure(_) => None,
+                CommandHandler::Contextual { capabilities, .. } => Some(capabilities),
+            };
+            assert_eq!(actual, expected, "/{name} host capabilities");
+        }
+        let legacy: Vec<_> = registry()
+            .iter()
+            .filter(|command| command.contextual_handler().is_none())
+            .map(|command| command.info().name)
+            .collect();
+        assert!(
+            legacy.is_empty(),
+            "built-in commands without portable handlers: {legacy:?}"
+        );
     }
 
     // ---------------------------------------------------------------------
@@ -2664,8 +2736,9 @@ mod tests {
             "{result:?}"
         );
 
-        // /update is Pure too; a bare check should reach the plan resolver and
-        // return a message (or a safe error in a test environment), never a panic.
+        // /update declares only the background facet; without a completion
+        // mailbox a bare check runs inline, reaches the plan resolver and
+        // returns a message (or a safe error in a test environment), never a panic.
         let result = execute("/update", &mut app);
         assert!(result.message.is_some() || result.is_error, "{result:?}");
     }
@@ -2727,7 +2800,9 @@ mod tests {
         for (name, expected) in [
             (
                 "init",
-                CommandCapabilities::WORKSPACE.union(CommandCapabilities::PRESENTATION),
+                CommandCapabilities::WORKSPACE
+                    .union(CommandCapabilities::PRESENTATION)
+                    .union(CommandCapabilities::BACKGROUND),
             ),
             ("lsp", CommandCapabilities::PROJECT),
             ("share", CommandCapabilities::SESSION_EXPORT),
@@ -2766,10 +2841,7 @@ mod tests {
         let lsp = execute("/lsp status", &mut app);
         assert!(!lsp.is_error, "{lsp:?}");
         let lsp_msg = lsp.message.expect("lsp message");
-        assert!(
-            lsp_msg.contains("LSP diagnostics are currently **"),
-            "{lsp_msg}"
-        );
+        assert!(lsp_msg.contains("Language servers are off"), "{lsp_msg}");
 
         // /share help is a safe no-op route.
         let share = execute("/share help", &mut app);
@@ -2800,8 +2872,10 @@ mod tests {
             "/init ",
             "/lsp",
             "/lsp status",
-            "/lsp on",
-            "/lsp off",
+            "/lsp approve",
+            "/lsp approve bogus",
+            "/lsp revoke",
+            "/lsp revoke bogus",
             "/lsp bogus",
             "/share",
             "/share help",
@@ -3466,10 +3540,6 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------
-    // FEAT-025: session export entry registers through the portable bridge
-    // (D1/D3/D5). `/export` (alias `/daochu`) declares exactly SESSION_EXPORT;
-    // `/structcopy` remains a direct host handler for FEAT-026, so the root
-    // `session` frontier stays pending.
     // ---------------------------------------------------------------------
 
     #[test]
@@ -3499,44 +3569,19 @@ mod tests {
             "/export declares export authority only"
         );
 
-        // Least authority is catalogue-wide: no other registration may declare
-        // the session-export capability.
-        let export_declarers: Vec<&str> = registry()
-            .iter()
-            .filter(|command| {
-                command
-                    .contextual_handler()
-                    .is_some_and(|handler| match handler {
-                        CommandHandler::Contextual { capabilities, .. } => {
-                            capabilities.contains(CommandCapabilities::SESSION_EXPORT)
-                        }
-                        CommandHandler::Pure(_) => false,
-                    })
-            })
-            .map(|command| command.info().name)
-            .collect();
-        // `/share` publishes the same redacted projection `/export` renders,
-        // so it holds the same authority and nothing more.
-        let mut export_declarers = export_declarers;
-        export_declarers.sort_unstable();
+        let declarers = |capability| {
+            let mut names: Vec<_> = registry().iter().filter(|command| {
+                matches!(command.contextual_handler(), Some(CommandHandler::Contextual { capabilities, .. }) if capabilities.contains(capability))
+            }).map(|command| command.info().name).collect();
+            names.sort_unstable();
+            names
+        };
         assert_eq!(
-            export_declarers,
-            vec!["export", "share"],
-            "only /export and /share may declare SESSION_EXPORT"
+            declarers(CommandCapabilities::SESSION_EXPORT),
+            ["export", "share"]
         );
+        assert_eq!(declarers(CommandCapabilities::RESPONSE_COPY), ["copy"]);
 
-        // Export has no direct host fallback. Structcopy also uses the
-        // contract route after FEAT-026, with its own independent authority.
-        let mut app = create_test_app();
-        let legacy = registry()
-            .get("export")
-            .expect("entry")
-            .execute(&mut app, None);
-        assert_eq!(
-            legacy.message.as_deref(),
-            Some("Error: command has no executable handler"),
-            "/export must not keep a legacy function registration"
-        );
         assert!(
             registry().has_contextual_handler("structcopy"),
             "/structcopy must use the shared command boundary"

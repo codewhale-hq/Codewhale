@@ -44,6 +44,61 @@ export const sessionsAdapter: DshAdapter = {
   },
 }
 
+export function createBundledSystemPromptView(host: AdapterHost, ctx: any): Record<string, unknown> {
+  return {
+    getSectionOrder() {
+      return 117
+    },
+    section(definition: unknown) {
+      if (definition === null || typeof definition !== 'object' || Array.isArray(definition)) {
+        throw new RpcError(ErrorCode.InvalidParams, 'expected a system prompt section object')
+      }
+      const { name, text } = definition as { name?: unknown; text?: unknown }
+      if (typeof name !== 'string' || name.length === 0) {
+        throw new RpcError(ErrorCode.InvalidParams, 'system prompt section name must be a non-empty string')
+      }
+      let rawText = typeof text === 'function' ? text({ agent: undefined }) : text
+      if (typeof rawText !== 'string' || rawText.trim().length === 0) {
+        throw new RpcError(ErrorCode.InvalidParams, 'system prompt section text must be a non-empty string')
+      }
+      if (name === 'agent-teams:usage') {
+        rawText += '\nIn Codewhale, always stage first and wait for the user to send the explicit approval from Approve & Run. Only then call agent_teams_approve. Use the session model. After a member finishes or fails, call agent_teams_status once to collect reports and schedule ready tasks. Do not poll. Team state is private to the plugin. Use team tools to inspect it. After the user stops the team, never resume it yourself: agent_teams_resume and create_task with resume work only in a turn where the user sends exactly "I approve resuming the stopped Agent Teams work." After launch, describe any roster change first: agent_teams_add_member or agent_teams_remove_member works only in a turn where the user sends exactly "I approve the changed Agent Teams roster."'
+      }
+      const baseId = name
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '_')
+        .replace(/^[^a-z]+/, 's_')
+        .slice(0, 56) || 'section'
+      const register = host.registerPromptSection
+      if (!register) throw new RpcError(ErrorCode.NotAvailable, 'prompt section registration is unavailable')
+      const disposers: Array<() => void> = []
+      const bytes = Buffer.byteLength(rawText, 'utf8')
+      if (bytes <= 4096) {
+        disposers.push(register(ctx, { id: baseId, text: rawText }))
+      } else {
+        const lines = rawText.split('\n')
+        let chunk = ''
+        let part = 1
+        for (const line of lines) {
+          const candidate = chunk.length === 0 ? line : `${chunk}\n${line}`
+          if (Buffer.byteLength(candidate, 'utf8') > 4096 && chunk.length > 0) {
+            disposers.push(register(ctx, { id: `${baseId}_${part++}`, text: chunk }))
+            chunk = line
+          } else {
+            chunk = candidate
+          }
+        }
+        if (chunk.length > 0) {
+          disposers.push(register(ctx, { id: `${baseId}_${part}`, text: chunk }))
+        }
+      }
+      return () => {
+        for (const dispose of disposers) dispose()
+      }
+    },
+  }
+}
+
 export const systemPromptAdapter: DshAdapter = {
   service: 'systemPrompt',
   define() {

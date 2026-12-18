@@ -18,6 +18,29 @@ pub const COMMAND_INFO: CommandInfo = CommandInfo {
 
 pub struct WorkspaceCmd;
 
+const WORKTREE_INFO: CommandInfo = CommandInfo {
+    name: "worktree",
+    aliases: &[],
+    usage: "/worktree",
+    description_key: "cmd_worktree_description",
+};
+
+pub struct WorktreeCmd;
+
+impl RegisterCommand<CommandResult> for WorktreeCmd {
+    fn info() -> &'static CommandInfo {
+        &WORKTREE_INFO
+    }
+    fn handler() -> CommandHandler<CommandResult> {
+        CommandHandler::Pure(|arg| {
+            if arg.is_some() {
+                return CommandResult::error(format!("Usage: {}", WORKTREE_INFO.usage));
+            }
+            CommandResult::action(Action::OpenWorktreeManager)
+        })
+    }
+}
+
 impl RegisterCommand<CommandResult> for WorkspaceCmd {
     fn info() -> &'static CommandInfo {
         &COMMAND_INFO
@@ -70,7 +93,7 @@ fn workspace_switch(
                 &[("path", &candidate.display().to_string())],
             )?));
         }
-        WorkspaceTarget::NotDirectory => {
+        WorkspaceTarget::File | WorkspaceTarget::NotDirectory => {
             return Ok(CommandResult::error(presentation.translate(
                 "workspace_not_directory",
                 &[("path", &candidate.display().to_string())],

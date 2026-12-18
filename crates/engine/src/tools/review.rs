@@ -1243,9 +1243,23 @@ pub fn write_review_receipt(
     Ok(path)
 }
 
+const MAX_REVIEW_RECEIPT_BYTES: u64 = 4 * 1024 * 1024;
+
 pub fn read_review_receipt(path: &Path) -> anyhow::Result<ReviewReceipt> {
-    let raw = fs::read_to_string(path)?;
-    Ok(serde_json::from_str(&raw)?)
+    use std::io::Read as _;
+    let file = fs::File::open(path)?;
+    let mut raw = Vec::new();
+    file.take(MAX_REVIEW_RECEIPT_BYTES + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() as u64 > MAX_REVIEW_RECEIPT_BYTES {
+        anyhow::bail!(
+            "review receipt '{}' exceeds the {} byte limit",
+            path.display(),
+            MAX_REVIEW_RECEIPT_BYTES
+        );
+    }
+    let text = String::from_utf8(raw)?;
+    Ok(serde_json::from_str(&text)?)
 }
 
 pub fn latest_review_receipt_for_diff(
@@ -1494,7 +1508,11 @@ impl ToolSpec for ReviewTool {
     }
 
     fn capabilities(&self) -> Vec<ToolCapability> {
-        vec![ToolCapability::ReadOnly, ToolCapability::Network]
+        vec![
+            ToolCapability::ReadOnly,
+            ToolCapability::Network,
+            ToolCapability::StartsWorkspaceProgram,
+        ]
     }
 
     fn approval_requirement(&self) -> ApprovalRequirement {
@@ -1533,9 +1551,15 @@ impl ToolSpec for ReviewTool {
             )));
         }
 
-        let source =
-            resolve_review_source(target, kind.as_deref(), staged, base.as_deref(), context)
-                .await?;
+        let source = resolve_review_source(
+            target,
+            kind.as_deref(),
+            staged,
+            base.as_deref(),
+            max_chars,
+            context,
+        )
+        .await?;
         if !matches!(&source, ReviewSource::PullRequest { .. }) && max_passes != 1 {
             return Err(ToolError::invalid_input(
                 "max_passes applies only to pull request reviews",
@@ -1611,6 +1635,7 @@ impl ToolSpec for ReviewTool {
             });
         let mut usage = Usage::default();
         let mut source_records = Vec::new();
+        let mut projection_notices = std::collections::BTreeSet::new();
         let mut accumulator = plan.as_ref().map(PrReviewAccumulator::new);
         let mut single_output = None;
         let mut anchors = super::review_core::ReviewAnchorReport::default();
@@ -1647,6 +1672,12 @@ impl ToolSpec for ReviewTool {
                         ));
                     }
                 };
+            projection_notices.extend(
+                result
+                    .tool_projection_warnings
+                    .iter()
+                    .map(crate::core::events::render_tool_projection_warning),
+            );
             source_records.extend(result.source_records.iter().cloned());
             add_review_usage(&mut usage, &result.usage);
             for tool in &result.tools_used {
@@ -1740,6 +1771,7 @@ impl ToolSpec for ReviewTool {
             single_output.expect("one non-PR review response")
         };
         let mut output = output;
+        output.not_reviewed.extend(projection_notices);
         if let Some(note) = stop
             .as_ref()
             .map(|stop| super::review_triage::partial_review_note(stop, &triage, &budget))
@@ -1909,11 +1941,12 @@ async fn resolve_review_source(
     kind: Option<&str>,
     staged: bool,
     base: Option<&str>,
+    max_chars: usize,
     context: &ToolContext,
 ) -> Result<ReviewSource, ToolError> {
     if let Some(kind) = kind {
         return match kind {
-            "file" => resolve_file_target(target, context),
+            "file" => resolve_file_target_async(target, max_chars, context).await,
             "diff" => {
                 let diff = resolve_diff_target(context.workspace.as_path(), staged, base).await?;
                 Ok(ReviewSource::Diff {
@@ -1950,33 +1983,86 @@ async fn resolve_review_source(
         });
     }
 
-    resolve_file_target(target, context)
+    resolve_file_target_async(target, max_chars, context).await
 }
 
-fn resolve_file_target(target: &str, context: &ToolContext) -> Result<ReviewSource, ToolError> {
-    let path = crate::tools::file::resolve_guarded_read_path(context, target, "review")?;
-    if !path.is_file() {
+async fn resolve_file_target_async(
+    target: &str,
+    max_chars: usize,
+    context: &ToolContext,
+) -> Result<ReviewSource, ToolError> {
+    let target = target.to_string();
+    let context = context.clone();
+    tokio::task::spawn_blocking(move || resolve_file_target(&target, max_chars, &context))
+        .await
+        .map_err(|e| ToolError::execution_failed(format!("review file reader failed: {e}")))?
+}
+
+fn resolve_file_target(
+    target: &str,
+    max_chars: usize,
+    context: &ToolContext,
+) -> Result<ReviewSource, ToolError> {
+    use std::io::Read as _;
+
+    let plan = crate::tools::file::resolve_read_open_plan_sync(context, target, "review", false)?;
+    let path = plan.file_path.clone();
+    let (file, fd_path) =
+        match crate::tools::file::open_verified_read_handle(&plan, true, true, false) {
+            Ok(Some(opened)) => opened,
+            Ok(None) => {
+                return Err(ToolError::invalid_input(format!(
+                    "Target is not a file: {}",
+                    path.display()
+                )));
+            }
+            Err(ToolError::ExecutionFailed { message, .. })
+                if message.contains("path is a directory") =>
+            {
+                return Err(ToolError::invalid_input(format!(
+                    "Target is not a file: {}",
+                    path.display()
+                )));
+            }
+            Err(error) => return Err(error),
+        };
+    let metadata = file.metadata().map_err(|e| {
+        ToolError::execution_failed(format!("Failed to read file {}: {e}", path.display()))
+    })?;
+    if !metadata.is_file() {
         return Err(ToolError::invalid_input(format!(
             "Target is not a file: {}",
             path.display()
         )));
     }
-    let len = fs::metadata(&path)
-        .map_err(|e| {
-            ToolError::execution_failed(format!("Failed to read file {}: {e}", path.display()))
-        })?
-        .len();
-    if len > (MAX_MAX_CHARS as u64).saturating_mul(4) {
+    let max_bytes = (max_chars as u64).saturating_mul(4);
+    let len = metadata.len();
+    if len > max_bytes {
         return Err(ToolError::invalid_input(format!(
-            "File {} is {len} bytes, too large to review (max_chars limit is {MAX_MAX_CHARS})",
+            "File {} is {len} bytes, exceeding max_chars={max_chars}; no source was truncated and no review was run",
             path.display()
         )));
     }
-    let content = fs::read_to_string(&path).map_err(|e| {
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| {
+            ToolError::execution_failed(format!("Failed to read file {}: {e}", path.display()))
+        })?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(ToolError::invalid_input(format!(
+            "File {} exceeds max_chars={max_chars}; no source was truncated and no review was run",
+            path.display()
+        )));
+    }
+    let content = String::from_utf8(bytes).map_err(|e| {
         ToolError::execution_failed(format!("Failed to read file {}: {e}", path.display()))
     })?;
-    let display = path
-        .strip_prefix(&context.workspace)
+    let workspace_canonical =
+        fs::canonicalize(&context.workspace).unwrap_or_else(|_| context.workspace.clone());
+    let display = fd_path
+        .strip_prefix(&workspace_canonical)
+        .or_else(|_| path.strip_prefix(&context.workspace))
         .unwrap_or(&path)
         .to_string_lossy()
         .to_string();
@@ -2048,18 +2134,17 @@ async fn resolve_diff_target(
 async fn run_review_git(
     workspace: &Path,
     args: Vec<String>,
-    operation: &'static str,
+    operation: &str,
 ) -> Result<std::process::Output, ToolError> {
-    let workspace = workspace.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let mut cmd = codewhale_dependencies::Git::review_command(&workspace)
-            .map_err(|e| ToolError::execution_failed(e.to_string()))?;
-        cmd.args(args).output().map_err(|e| {
-            ToolError::execution_failed(format!("Failed to {operation} with git: {e}"))
+    super::git::run_git_command_async(workspace.to_path_buf(), args)
+        .await
+        .map_err(|error| match error {
+            ToolError::ExecutionFailed { message, metadata } => ToolError::ExecutionFailed {
+                message: format!("Failed to {operation}: {message}"),
+                metadata,
+            },
+            other => other,
         })
-    })
-    .await
-    .map_err(|e| ToolError::execution_failed(format!("git {operation} task panicked: {e}")))?
 }
 
 async fn gh_pr_source(pr: PullRequestRef, workspace: &Path) -> Result<ReviewSource, ToolError> {
@@ -2374,6 +2459,79 @@ mod tests {
                 listener.accept().unwrap_err().kind(),
                 std::io::ErrorKind::WouldBlock,
                 "provider must not be called"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_file_target_rejects_oversized_file_against_caller_max_chars() {
+        let root = tempfile::tempdir().unwrap();
+        let payload = "a".repeat(20_000);
+        std::fs::write(root.path().join("big.txt"), &payload).unwrap();
+        let context = ToolContext::new(root.path());
+
+        let err = resolve_file_target("big.txt", 1_000, &context)
+            .err()
+            .expect("file exceeding caller max_chars * 4 must be rejected before full read");
+        assert!(matches!(err, ToolError::InvalidInput { .. }), "{err}");
+        let msg = err.to_string();
+        assert!(msg.contains("20000 bytes"), "{msg}");
+        assert!(msg.contains("no source was truncated"), "{msg}");
+
+        let ok = resolve_file_target("big.txt", 25_000, &context)
+            .expect("file within caller max_chars succeeds");
+        match ok {
+            ReviewSource::File { display, content } => {
+                assert!(display.ends_with("big.txt"), "{display}");
+                assert_eq!(content.len(), 20_000);
+            }
+            _ => panic!("expected ReviewSource::File"),
+        }
+    }
+
+    #[test]
+    fn resolve_file_target_rejects_directory_read_only_root_and_outside_hardlink() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let ro_root = tempfile::tempdir().expect("read-only root");
+        let subdir = workspace.path().join("subdir");
+        std::fs::create_dir_all(&subdir).expect("mkdir subdir");
+        let ro_file = ro_root.path().join("ro.rs");
+        std::fs::write(&ro_file, "fn ro() {}\n").expect("write ro");
+
+        let ro_canon = ro_root.path().canonicalize().expect("canon ro");
+        let ctx = ToolContext::new(workspace.path()).with_read_only_roots(vec![ro_canon]);
+
+        let dir_err = resolve_file_target("subdir", 1_000, &ctx)
+            .err()
+            .expect("directory must be rejected as non-file");
+        assert!(
+            matches!(dir_err, ToolError::InvalidInput { .. }),
+            "{dir_err:?}"
+        );
+        assert!(
+            dir_err.to_string().contains("Target is not a file:"),
+            "{dir_err}"
+        );
+
+        let ro_err = resolve_file_target(&ro_file.to_string_lossy(), 1_000, &ctx)
+            .err()
+            .expect("review must not read from read_only_roots");
+        assert!(matches!(ro_err, ToolError::PathEscape { .. }), "{ro_err:?}");
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().expect("outside");
+            let original = outside.path().join("orig.rs");
+            let linked = outside.path().join("alias.rs");
+            std::fs::write(&original, "fn secret() {}\n").expect("write orig");
+            std::fs::hard_link(&original, &linked).expect("hardlink");
+            let trusted_ctx = ToolContext::new(workspace.path()).with_trust_mode(true);
+            let link_err = resolve_file_target(&linked.to_string_lossy(), 1_000, &trusted_ctx)
+                .err()
+                .expect("outside hardlink must be refused by verified-handle reader");
+            assert!(
+                matches!(link_err, ToolError::PermissionDenied { .. }),
+                "{link_err:?}"
             );
         }
     }
@@ -3613,6 +3771,19 @@ mod tests {
         assert_eq!(
             bounded_review_reasoning_effort(ReasoningEffort::Auto, 50, 65_536),
             ReasoningEffort::Low
+        );
+    }
+
+    #[test]
+    fn read_review_receipt_refuses_oversized_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("oversized.json");
+        let payload = vec![b' '; (MAX_REVIEW_RECEIPT_BYTES as usize) + 16];
+        fs::write(&path, payload).expect("write oversized receipt");
+        let error = read_review_receipt(&path).expect_err("oversized receipt must fail");
+        assert!(
+            error.to_string().contains("exceeds the"),
+            "unexpected error: {error}"
         );
     }
 }

@@ -1,6 +1,6 @@
 //! Config commands: config, settings, mode switches, trust, logout
 
-use crate::commands::CommandResult;
+use crate::tui::app::StatusToastLevel;
 use crate::tui::app::{App, AppAction, AppModeUi, SettingSelection, VimMode};
 use anyhow::Result;
 use codewhale_command_contract::config::{CommandWorkflowSummary, ConfigMessage, ConfigReply};
@@ -18,8 +18,9 @@ use codewhale_runtime::config::{
     DEFAULT_SUBAGENT_HEARTBEAT_TIMEOUT_SECS, MAX_STREAM_CHUNK_TIMEOUT_SECS,
     MAX_SUBAGENT_API_TIMEOUT_SECS, MAX_SUBAGENT_HEARTBEAT_TIMEOUT_SECS, MAX_SUBAGENTS,
     MIN_STREAM_CHUNK_TIMEOUT_SECS, MIN_SUBAGENT_API_TIMEOUT_SECS,
-    MIN_SUBAGENT_HEARTBEAT_TIMEOUT_SECS, SearchProvider, SearchProviderSource, SubagentsConfig,
-    XIAOMI_MIMO_PAY_AS_YOU_GO_BASE_URL, normalize_custom_model_id, validate_route,
+    MIN_SUBAGENT_HEARTBEAT_TIMEOUT_SECS, SearchProvider, SearchProviderSource, SearchThirdParty,
+    SearchThirdPartySource, SubagentsConfig, XIAOMI_MIMO_PAY_AS_YOU_GO_BASE_URL,
+    normalize_custom_model_id, validate_route,
 };
 use codewhale_runtime::config_persistence::{
     persist_root_bool_key, persist_root_string_key, persist_subagents_bool_key,
@@ -81,18 +82,9 @@ pub(in crate::commands) fn workflow_summary(app: &App) -> CommandWorkflowSummary
         max_children: cfg.max_children,
         max_concurrent: cfg.max_concurrent,
         max_depth: cfg.max_depth,
-        default_token_budget: cfg.default_token_budget,
         goal_max_continuations: app.goal_max_continuations,
         goal_enforce_token_budget: app.goal_enforce_token_budget,
     }
-}
-
-/// `/workflow settings` / `/config workflow`: render the typed facts with the
-/// portable helper (one render implementation).
-pub(in crate::commands) fn workflow_settings(app: &App) -> CommandResult {
-    CommandResult::message(
-        crate::commands::groups::config::config::render_workflow_summary(workflow_summary(app)),
-    )
 }
 
 pub(crate) fn apply_preset(app: &mut App, name: &str, persist: bool) -> ConfigReply {
@@ -143,6 +135,14 @@ pub(crate) fn apply_preset(app: &mut App, name: &str, persist: bool) -> ConfigRe
                 is_error: true,
             };
         }
+        if let Some(canonical) = Settings::canonical_key(key) {
+            if persist {
+                app.session_setting_overrides.remove(canonical);
+            } else {
+                app.session_setting_overrides
+                    .insert(canonical.into(), (*value).into());
+            }
+        }
         applied.push(format!("{key}={value}"));
     }
 
@@ -167,6 +167,167 @@ fn config_context_window_override(app: &App) -> Option<u32> {
     let identity = app.admitted_provider_identity().ok()?;
     config.scope_to_provider_identity(identity).ok()?;
     config.context_window_for_provider_config(identity)
+}
+
+pub(crate) fn observed_preference(app: &App, key: &str) -> Option<String> {
+    fn density_display(d: crate::tui::app::ComposerDensity) -> &'static str {
+        match d {
+            crate::tui::app::ComposerDensity::Compact => "compact",
+            crate::tui::app::ComposerDensity::Comfortable => "comfortable",
+            crate::tui::app::ComposerDensity::Spacious => "spacious",
+        }
+    }
+    fn spacing_display(s: crate::tui::app::TranscriptSpacing) -> &'static str {
+        match s {
+            crate::tui::app::TranscriptSpacing::Compact => "compact",
+            crate::tui::app::TranscriptSpacing::Spacious => "spacious",
+        }
+    }
+    match key {
+        "auto_compact" | "compact" => {
+            Some(if app.auto_compact { "true" } else { "false" }.to_string())
+        }
+        "calm_mode" | "calm" => Some(if app.calm_mode { "true" } else { "false" }.to_string()),
+        "pet_mode" => Some(app.pet_watch.enabled.to_string()),
+        "low_motion" | "motion" => Some(if app.low_motion { "true" } else { "false" }.to_string()),
+        "fancy_animations" | "fancy" | "animations" => Some(
+            if app.fancy_animations {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "bracketed_paste" | "paste" => Some(
+            if app.use_bracketed_paste {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "paste_burst_detection" | "paste_burst" => Some(
+            if app.use_paste_burst_detection {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "show_thinking" | "thinking" => {
+            Some(if app.show_thinking { "true" } else { "false" }.to_string())
+        }
+        "thinking_default_expanded" | "thinking_expanded" => Some(
+            if app.thinking_default_expanded {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "thinking_preview_lines" | "thinking_preview" => {
+            Some(app.thinking_preview_lines.to_string())
+        }
+        "help_expand_groups" | "help_expanded" => Some(
+            if app.help_expand_groups {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "contextual_tips" => Some(app.behavioral_tips.enabled().to_string()),
+        "pin_last_prompt" | "pin_prompt" => {
+            Some(if app.pin_last_prompt { "true" } else { "false" }.to_string())
+        }
+        "thinking_highlight" | "reasoning_highlight" => Some(
+            if app.thinking_highlight {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "show_tool_details" | "tool_details" => Some(
+            if app.show_tool_details {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "inline_diffs" | "inline_diff" | "diffs" => {
+            Some(app.inline_diff_mode.as_setting().to_string())
+        }
+        "max_history" | "history" => Some(app.max_input_history.to_string()),
+        "work_surface_placement" | "work_surface" | "work_rail" => {
+            Some(app.work_surface.placement.as_setting().to_string())
+        }
+        "rail_panel" | "rail" => Some(app.work_surface.panel.as_setting().to_string()),
+        "work_surface_top_height" | "work_top_height" => {
+            Some(app.work_surface.top_height.to_string())
+        }
+        "work_surface_side_width" | "work_side_width" => {
+            Some(app.work_surface.side_width.to_string())
+        }
+        "tool_collapse" | "tool_collapse_mode" | "collapse" => {
+            Some(app.tool_collapse_mode.as_setting().to_string())
+        }
+        "context_panel" | "context" | "session_panel" => {
+            Some(if app.context_panel { "true" } else { "false" }.to_string())
+        }
+        "sessions_rail" | "sessions_panel" | "session_rail" => {
+            Some(if app.sessions_rail { "true" } else { "false" }.to_string())
+        }
+        "chrome_density" => Some(app.chrome_density.as_str().to_owned()),
+        "composer_density" | "composer" => Some(density_display(app.composer_density).to_string()),
+        "composer_border" | "border" => {
+            Some(if app.composer_border { "true" } else { "false" }.to_string())
+        }
+        "composer_multiline_mode" | "multiline_mode" | "multiline" => Some(
+            if app.composer_multiline_mode {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "composer_vim_mode" | "vim_mode" | "vim" => Some(
+            if app.composer.vim_enabled {
+                "vim"
+            } else {
+                "normal"
+            }
+            .to_string(),
+        ),
+        "transcript_spacing" | "spacing" => {
+            Some(spacing_display(app.transcript_spacing).to_string())
+        }
+        "status_indicator" | "indicator" => Some(app.status_indicator.clone()),
+        "synchronized_output" | "sync_output" | "sync" => Some(
+            if app.synchronized_output_enabled {
+                "on"
+            } else {
+                "off"
+            }
+            .to_string(),
+        ),
+        "cost_currency" | "currency" => Some(
+            match app.cost_currency {
+                codewhale_config::pricing::CostCurrency::Usd => "usd",
+                codewhale_config::pricing::CostCurrency::Cny => "cny",
+            }
+            .to_string(),
+        ),
+        "focus_texture" => Some(format!("{:?}", app.focus_texture).to_ascii_lowercase()),
+        "auto_compact_threshold_percent" => {
+            Some(format!("{:.0}", app.auto_compact_threshold_percent))
+        }
+        "mention_menu_limit" => Some(app.mention_menu_limit.to_string()),
+        "mention_menu_behavior" => Some(app.mention_menu_behavior.clone()),
+        "mention_walk_depth" => Some(app.mention_walk_depth.to_string()),
+        _ => None,
+    }
 }
 
 pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
@@ -196,18 +357,8 @@ pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
             codewhale_localization::Locale::Uk => "uk",
         }
     }
-    fn density_display(d: crate::tui::app::ComposerDensity) -> &'static str {
-        match d {
-            crate::tui::app::ComposerDensity::Compact => "compact",
-            crate::tui::app::ComposerDensity::Comfortable => "comfortable",
-            crate::tui::app::ComposerDensity::Spacious => "spacious",
-        }
-    }
-    fn spacing_display(s: crate::tui::app::TranscriptSpacing) -> &'static str {
-        match s {
-            crate::tui::app::TranscriptSpacing::Compact => "compact",
-            crate::tui::app::TranscriptSpacing::Spacious => "spacious",
-        }
+    if let Some(value) = observed_preference(app, &key) {
+        return ConfigReply::message(format!("{key} = {value}"));
     }
     let value = match key.as_str() {
         "model" => {
@@ -286,102 +437,7 @@ pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
             codewhale_palette::hex_rgb_string(app.ui_theme.surface_bg)
                 .or_else(|| Some("(default)".to_string()))
         }
-        "auto_compact" | "compact" => {
-            Some(if app.auto_compact { "true" } else { "false" }.to_string())
-        }
-        "calm_mode" | "calm" => Some(if app.calm_mode { "true" } else { "false" }.to_string()),
-        "pet_mode" => Some(app.pet_watch.enabled.to_string()),
-        "low_motion" | "motion" => Some(if app.low_motion { "true" } else { "false" }.to_string()),
-        "fancy_animations" | "fancy" | "animations" => Some(
-            if app.fancy_animations {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ),
-        "bracketed_paste" | "paste" => Some(
-            if app.use_bracketed_paste {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ),
-        "paste_burst_detection" | "paste_burst" => Some(
-            if app.use_paste_burst_detection {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ),
-        "show_thinking" | "thinking" => {
-            Some(if app.show_thinking { "true" } else { "false" }.to_string())
-        }
-        "thinking_default_expanded" | "thinking_expanded" => Some(
-            if app.thinking_default_expanded {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ),
-        "thinking_preview_lines" | "thinking_preview" => {
-            Some(app.thinking_preview_lines.to_string())
-        }
-        "help_expand_groups" | "help_expanded" => Some(
-            if app.help_expand_groups {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ),
-        "contextual_tips" => Some(app.behavioral_tips.enabled().to_string()),
-        "pin_last_prompt" | "pin_prompt" => {
-            Some(if app.pin_last_prompt { "true" } else { "false" }.to_string())
-        }
-        "thinking_highlight" | "reasoning_highlight" => Some(
-            if app.thinking_highlight {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ),
-        "show_tool_details" | "tool_details" => Some(
-            if app.show_tool_details {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ),
-        "inline_diffs" | "inline_diff" | "diffs" => {
-            Some(app.inline_diff_mode.as_setting().to_string())
-        }
         "mode" | "default_mode" => Some(app.mode.as_setting().to_string()),
-        "max_history" | "history" => Some(app.max_input_history.to_string()),
-        "work_surface_placement" | "work_surface" | "work_rail" => {
-            Some(app.work_surface.placement.as_setting().to_string())
-        }
-        "rail_panel" | "rail" => Some(app.work_surface.panel.as_setting().to_string()),
-        "work_surface_top_height" | "work_top_height" => {
-            Some(app.work_surface.top_height.to_string())
-        }
-        "work_surface_side_width" | "work_side_width" => {
-            Some(app.work_surface.side_width.to_string())
-        }
-        "tool_collapse" | "tool_collapse_mode" | "collapse" => {
-            Some(app.tool_collapse_mode.as_setting().to_string())
-        }
-        "context_panel" | "context" | "session_panel" => {
-            Some(if app.context_panel { "true" } else { "false" }.to_string())
-        }
-        "sessions_rail" | "sessions_panel" | "session_rail" => {
-            Some(if app.sessions_rail { "true" } else { "false" }.to_string())
-        }
         // Read the persisted value rather than reporting a hard-coded default:
         // this setting is consumed at startup by `main`, so `App` has no live
         // copy, and printing "false" unconditionally would misreport a user who
@@ -394,45 +450,6 @@ pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
                 "true"
             } else {
                 "false"
-            }
-            .to_string(),
-        ),
-        "composer_density" | "composer" => Some(density_display(app.composer_density).to_string()),
-        "composer_border" | "border" => {
-            Some(if app.composer_border { "true" } else { "false" }.to_string())
-        }
-        "composer_multiline_mode" | "multiline_mode" | "multiline" => Some(
-            if app.composer_multiline_mode {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ),
-        "composer_vim_mode" | "vim_mode" | "vim" => Some(
-            if app.composer.vim_enabled {
-                "vim"
-            } else {
-                "normal"
-            }
-            .to_string(),
-        ),
-        "transcript_spacing" | "spacing" => {
-            Some(spacing_display(app.transcript_spacing).to_string())
-        }
-        "status_indicator" | "indicator" => Some(app.status_indicator.clone()),
-        "synchronized_output" | "sync_output" | "sync" => Some(
-            if app.synchronized_output_enabled {
-                "on"
-            } else {
-                "off"
-            }
-            .to_string(),
-        ),
-        "cost_currency" | "currency" => Some(
-            match app.cost_currency {
-                codewhale_config::pricing::CostCurrency::Usd => "usd",
-                codewhale_config::pricing::CostCurrency::Cny => "cny",
             }
             .to_string(),
         ),
@@ -454,6 +471,10 @@ pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
         },
         "search" | "search.provider" | "search_provider" => match load_command_config(app) {
             Ok(config) => Some(search_provider_display(&config, app.ui_locale)),
+            Err(err) => return config_lookup_failed(app.ui_locale, &key, err),
+        },
+        "search.third_party" | "search_third_party" => match load_command_config(app) {
+            Ok(config) => Some(search_third_party_display(app, &config)),
             Err(err) => return config_lookup_failed(app.ui_locale, &key, err),
         },
         "telemetry" => match load_command_config(app) {
@@ -831,6 +852,15 @@ pub(crate) fn config_editability_audit(
             ),
         ),
         (
+            "search.third_party",
+            search_third_party_display(app, &config),
+            "persisted live",
+            "/config search.third_party <ask|on|off>",
+            codewhale_command_contract::config::ConfigMessage::literal(
+                "Writes [search] third_party; the next web search applies it.",
+            ),
+        ),
+        (
             "prompt_suggestion",
             prompt_suggestion_display(&config),
             "runtime+persisted",
@@ -971,6 +1001,70 @@ fn search_provider_display(config: &Config, locale: codewhale_localization::Loca
     tr(locale, MessageId::ConfigCommandSource)
         .replace("{value}", resolved.provider.as_str())
         .replace("{source}", &source)
+}
+
+fn search_third_party_display(app: &App, config: &Config) -> String {
+    let resolved = config.live_search_third_party_resolution(app.config_path.as_deref());
+    let source = match resolved.source {
+        SearchThirdPartySource::Default => tr(app.ui_locale, MessageId::ConfigDefaultValue)
+            .trim_matches(&['(', ')'][..])
+            .to_string(),
+        SearchThirdPartySource::Config => "config.toml".to_string(),
+        SearchThirdPartySource::Implied => "implied".to_string(),
+    };
+    tr(app.ui_locale, MessageId::ConfigCommandSource)
+        .replace("{value}", resolved.value.as_str())
+        .replace("{source}", &source)
+}
+
+pub(crate) fn set_search_third_party(app: &mut App, value: &str) -> ConfigReply {
+    let Some(choice) = SearchThirdParty::parse(value) else {
+        return ConfigReply::error(ConfigMessage::keyed_with(
+            "config_command_invalid_value",
+            vec![
+                (
+                    "key".to_string(),
+                    ConfigMessage::literal("search.third_party"),
+                ),
+                ("value".to_string(), ConfigMessage::literal(value)),
+                (
+                    "choices".to_string(),
+                    ConfigMessage::literal("ask, on, off"),
+                ),
+            ],
+        ));
+    };
+    let written = if choice == SearchThirdParty::Ask {
+        codewhale_runtime::config_persistence::persist_unset_table_key(
+            app.config_path.as_deref(),
+            "search",
+            "third_party",
+        )
+    } else {
+        persist_table_string_key(
+            app.config_path.as_deref(),
+            "search",
+            "third_party",
+            choice.as_str(),
+        )
+    };
+    match written {
+        Ok(path) => ConfigReply::message(format!(
+            "search.third_party = {} (saved to {}; the next web search applies it)",
+            choice.as_str(),
+            path.display()
+        )),
+        Err(err) => ConfigReply::error(ConfigMessage::keyed_with(
+            "startup_default_not_saved",
+            vec![
+                (
+                    "setting".to_string(),
+                    ConfigMessage::literal("search.third_party"),
+                ),
+                ("error".to_string(), ConfigMessage::literal(err.to_string())),
+            ],
+        )),
+    }
 }
 
 fn prompt_suggestion_display(config: &Config) -> String {
@@ -1193,6 +1287,23 @@ fn invalid_notification_value(_app: &App, key: &str, value: &str, choices: &str)
     ))
 }
 
+fn check_config_preference_owner(app: &App, key: &str) -> Result<(), String> {
+    use codewhale_runtime::config::PreferenceConfigSource;
+    let config = load_command_config(app)?;
+    let origin = match config.preference_sources.get(key) {
+        Some(PreferenceConfigSource::Managed(path)) => codewhale_config::quote_os_path(path),
+        Some(PreferenceConfigSource::Profile(name)) if key != "notifications" => {
+            format!("[profiles.{name}]")
+        }
+        Some(PreferenceConfigSource::Environment(name)) => (*name).to_string(),
+        _ => return Ok(()),
+    };
+    Err(format!(
+        "{} · {origin}",
+        tr(app.ui_locale, MessageId::ConfigActionReadOnly)
+    ))
+}
+
 pub(crate) fn set_notifications_value(
     app: &mut App,
     key: &str,
@@ -1202,6 +1313,9 @@ pub(crate) fn set_notifications_value(
     let Some(setting) = NotificationSetting::parse(key) else {
         return invalid_notification_value(app, key, value, "/config notifications status");
     };
+    if let Err(reason) = check_config_preference_owner(app, "notifications") {
+        return ConfigReply::error(reason);
+    }
     let update = match NotificationConfigUpdate::parse(setting, value) {
         Ok(update) => update,
         Err(_) => return invalid_notification_value(app, setting.key(), value, setting.choices()),
@@ -1237,6 +1351,13 @@ pub(crate) fn set_notifications_value(
     } else {
         ConfigMessage::keyed("config_scope_session")
     };
+    let full_key = format!("notifications.{}", setting.key());
+    if persist {
+        app.session_setting_overrides.remove(&full_key);
+    } else {
+        app.session_setting_overrides
+            .insert(full_key, update.display());
+    }
     config_action_reply(
         ConfigMessage::keyed_with(
             "config_notification_updated",
@@ -1757,6 +1878,30 @@ fn live_route_setting_subject(key: &str) -> Option<MessageId> {
     }
 }
 
+pub(crate) fn set_explicit_setting(
+    app: &mut App,
+    key: &str,
+    value: &str,
+    persist: bool,
+) -> ConfigReply {
+    let result = set_config_value(app, key, value, persist);
+    if !result.is_error
+        && let Some(canonical) = Settings::canonical_key(&key.to_ascii_lowercase())
+            .or_else(|| matches!(key, "mcp_config_path" | "mcp").then_some("mcp_config_path"))
+    {
+        if persist {
+            app.session_setting_overrides.remove(canonical);
+            if canonical == "reasoning_effort" {
+                app.fleet_reasoning_applied = false;
+            }
+        } else if !matches!(canonical, "default_mode" | "session_auto_resume") {
+            app.session_setting_overrides
+                .insert(canonical.to_owned(), value.to_owned());
+        }
+    }
+    result
+}
+
 /// Modify a setting at runtime
 pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) -> ConfigReply {
     let key = key.to_lowercase();
@@ -1793,7 +1938,7 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
                     ));
                 }
             };
-            // /pet and the settings editor share the ordered background writer.
+            // /whale and the settings editor share the ordered background writer.
             // A failed save is reported by the existing warning mailbox.
             return select_pet_mode(app, enabled, persist);
         }
@@ -1940,7 +2085,7 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             // namespace. Provider-only normalization would reject a non-DeepSeek
             // id that the live session is already allowed to use via `/model`.
             // OpenCode Go stays protocol-strict even on a custom host.
-            let auto_select = value.trim().eq_ignore_ascii_case("auto");
+            let auto_select = !app.uses_literal_auto() && value.trim().eq_ignore_ascii_case("auto");
             let model = if auto_select {
                 "auto".to_string()
             } else if app.api_provider == ProviderKind::OpencodeGo {
@@ -2008,9 +2153,11 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             };
             app.set_model_selection(model.clone());
             app.update_model_compaction_budget();
+            app.last_billed_input_tokens = None;
             app.session.last_prompt_tokens = None;
             app.session.last_completion_tokens = None;
-            let mut message = if model == "auto" {
+            crate::tui::ui::maybe_warn_context_pressure(app);
+            let mut message = if auto_select {
                 format!(
                     "model = auto (auto-select model per turn; thinking = {})",
                     app.reasoning_effort_display_label()
@@ -2249,6 +2396,9 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             return ConfigReply::message(format!("allow_shell = {enabled}{suffix}. {mode_hint}"));
         }
         "mcp_config_path" | "mcp" => {
+            if let Err(reason) = check_config_preference_owner(app, "mcp_config_path") {
+                return ConfigReply::error(reason);
+            }
             if value.trim().is_empty() {
                 return ConfigReply::error("mcp_config_path cannot be empty");
             }
@@ -2488,6 +2638,9 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
         "search" | "search.provider" | "search_provider" => {
             return set_search_provider(app, value, persist);
         }
+        "search.third_party" | "search_third_party" => {
+            return set_search_third_party(app, value);
+        }
         "prompt_suggestion" => return set_prompt_suggestion(app, value, persist),
         "auto_review.reviewer_model" => {
             return set_auto_review_reviewer_model(app, value, persist);
@@ -2501,9 +2654,10 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
     let mut settings = match Settings::load_persisted() {
         Ok(s) => s,
         Err(e) if !persist => {
-            app.status_message = Some(format!(
-                "Settings unavailable; applying session-only override ({e})"
-            ));
+            app.show_command_result(
+                format!("Settings unavailable; applying session-only override ({e})"),
+                StatusToastLevel::Warning,
+            );
             Settings::default()
         }
         Err(e) => return ConfigReply::error(format!("Failed to load settings: {e}")),
@@ -2535,6 +2689,13 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
         "calm_mode" | "calm" => {
             app.calm_mode = settings.calm_mode;
             app.mark_history_updated();
+        }
+        "whale_name" | "whale_color" | "whale_colour" => {
+            app.pet_watch.apply_identity(
+                settings.whale_name.as_deref(),
+                settings.whale_color.as_deref(),
+            );
+            app.needs_redraw = true;
         }
         "low_motion" | "motion" => {
             app.low_motion = effective_settings.low_motion;
@@ -2687,6 +2848,10 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
                 "keep_footer" => app.mini_window.keep_footer = value,
                 _ => unreachable!("mini_window field matched above"),
             }
+            app.needs_redraw = true;
+        }
+        "chrome_density" => {
+            app.chrome_density = settings.chrome_density;
             app.needs_redraw = true;
         }
         "composer_density" | "composer" => {
@@ -2869,18 +3034,12 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
     }
 }
 
-/// Persist exactly the one key `/set --save` changed.
-///
-/// `/set` loads a `Settings` copy up front to validate the value and to project
-/// it onto live `App` state, and a lot of `App` mutation happens in between. That
-/// copy is a stale snapshot by the time we get here, so saving *it* would write
-/// back every other field as it looked before — reverting any mode, thinking,
-/// model, or permission write that landed in the meantime. Re-applying the single
-/// key inside [`Settings::transact`] persists the user's actual edit and nothing
-/// else. `Settings::set` is the same normalizer the copy above already accepted
-/// the value through, so this cannot fail for a value that validated.
 fn persist_single_setting(key: &str, value: &str) -> anyhow::Result<()> {
-    Settings::transact(|settings| settings.set(key, value))
+    if Settings::canonical_key(key).is_some() {
+        Settings::edit_persisted_key(key, Some(value)).map(|_| ())
+    } else {
+        Settings::transact(|settings| settings.set(key, value))
+    }
 }
 
 pub fn switch_mode(app: &mut App, mode: AppMode) -> String {
@@ -2968,46 +3127,12 @@ pub(crate) fn expand_tilde(raw: &str) -> String {
     raw.to_string()
 }
 
-/// Toggle LSP diagnostics on/off or show status.
-///
-/// - `/lsp on` — enable inline LSP diagnostics
-/// - `/lsp off` — disable inline LSP diagnostics
-/// - `/lsp status` — show whether diagnostics are currently enabled
-pub fn lsp_command(app: &mut App, arg: Option<&str>) -> CommandResult {
-    let raw = arg.map(str::trim).unwrap_or("");
-    // Access lsp_manager config through the App's engine handle
-    let current_enabled = app.lsp_enabled;
-
-    match raw {
-        "" | "status" => {
-            let status = if current_enabled { "on" } else { "off" };
-            CommandResult::message(format!(
-                "LSP diagnostics are currently **{status}**.\n\n\
-                 Use `/lsp on` to enable or `/lsp off` to disable inline diagnostics after file edits."
-            ))
-        }
-        "on" | "enable" | "1" | "true" => {
-            app.lsp_enabled = true;
-            CommandResult::message(
-                "LSP diagnostics enabled — file edit results will include compiler errors and warnings when available.",
-            )
-        }
-        "off" | "disable" | "0" | "false" => {
-            app.lsp_enabled = false;
-            CommandResult::message("LSP diagnostics disabled.")
-        }
-        other => CommandResult::error(format!(
-            "Unknown /lsp argument `{other}`. Use `/lsp on`, `/lsp off`, or `/lsp status`."
-        )),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::CommandResult;
     use crate::test_support::{EnvVarGuard, TestEnvLock, lock_test_env};
     use crate::tui::app::OnboardingState;
-    use crate::tui::app::ScreenMode;
     use crate::tui::app::{App, TuiOptions};
     use codewhale_config::notifications::NotificationMethod;
     use codewhale_runtime::config::Config;
@@ -3078,12 +3203,12 @@ mod tests {
             is_error: result.is_error,
         }
     }
-    /// Invoke the portable `/pet` handler through the real PET envelope and
+    /// Invoke the portable `/whale` handler through the real PET envelope and
     /// convert the contract result back.
-    fn pet_command(app: &mut App, arg: Option<&str>) -> CommandResult {
-        let result = crate::commands::groups::config::config::pet(
+    fn whale_command(app: &mut App, arg: Option<&str>) -> CommandResult {
+        let result = crate::commands::groups::config::config::whale(
             app.command_contexts_with_config(None)
-                .contexts(crate::commands::groups::config::config::PET_CAPS),
+                .contexts(crate::commands::groups::config::config::WHALE_CAPS),
             arg,
         );
         CommandResult {
@@ -3337,40 +3462,6 @@ mod tests {
             "parse errors must not echo settings contents"
         );
         assert!(message.ends_with(&app.status_toasts.back().unwrap().text));
-    }
-
-    #[test]
-    fn screen_commands_dispatch_to_the_matching_screen_mode() {
-        let mut app = create_test_app();
-        assert_eq!(app.screen_mode, ScreenMode::Fullscreen);
-
-        let switched = crate::commands::execute("/inline", &mut app);
-        assert_eq!(
-            switched.action,
-            Some(AppAction::SetScreenMode(ScreenMode::Inline)),
-            "/inline must ask for the inline screen"
-        );
-        assert!(!switched.is_error, "/inline must not be an error");
-
-        // The action is applied where the terminal lives, so the app is still
-        // fullscreen here; asking for the current mode reports, it does not
-        // emit a second action.
-        let repeated = crate::commands::execute("/fullscreen", &mut app);
-        assert!(
-            repeated.action.is_none(),
-            "already-current mode must not re-switch"
-        );
-        assert!(
-            repeated
-                .message
-                .as_deref()
-                .is_some_and(|msg| msg.contains("Already on the fullscreen screen")),
-            "{:?}",
-            repeated.message
-        );
-
-        let rejected = crate::commands::execute("/inline sideways", &mut app);
-        assert!(rejected.is_error, "/inline takes no argument");
     }
 
     #[test]
@@ -3641,31 +3732,14 @@ mod tests {
     }
 
     #[test]
-    fn pet_sound_command_is_opt_in_and_rejects_invalid_changes() {
-        let mut app = create_test_app();
-        let status = pet_command(&mut app, Some("sound"));
-        assert!(!status.is_error);
-        assert_eq!(app.pet_watch.sound_label(), MessageId::PetWatchSoundOff);
-
-        assert!(!pet_command(&mut app, Some(" SOUND ON ")).is_error);
-        assert_eq!(app.pet_watch.sound_label(), MessageId::PetWatchSoundPaused);
-        for invalid in ["sound yes", "sound off extra", "sound on --save"] {
-            assert!(pet_command(&mut app, Some(invalid)).is_error, "{invalid}");
-            assert_eq!(app.pet_watch.sound_label(), MessageId::PetWatchSoundPaused);
-        }
-        assert!(!pet_command(&mut app, Some("sound off")).is_error);
-        assert_eq!(app.pet_watch.sound_label(), MessageId::PetWatchSoundOff);
-    }
-
-    #[test]
-    fn pet_command_selects_the_main_view_without_taking_composer_focus() {
+    fn whale_command_selects_the_main_view_without_taking_composer_focus() {
         let mut app = create_test_app();
         app.onboarding = crate::tui::app::OnboardingState::None;
         app.redaction_gate = false;
         app.input = "kept draft".into();
         app.pet_watch.detach_for_test();
 
-        let on = pet_command(&mut app, None);
+        let on = whale_command(&mut app, None);
         assert!(!on.is_error);
         assert!(app.pet_watch.enabled);
         assert!(crate::tui::pet_watch::is_open(&app));
@@ -3675,11 +3749,11 @@ mod tests {
         );
         assert!(app.view_stack.is_empty());
         // Repeating `on` leaves the composer in the same shell focus.
-        assert!(!pet_command(&mut app, Some(" ON ")).is_error);
+        assert!(!whale_command(&mut app, Some(" ON ")).is_error);
         assert!(app.pet_watch.enabled);
         assert!(crate::tui::pet_watch::is_open(&app));
 
-        let off = pet_command(&mut app, Some("off"));
+        let off = whale_command(&mut app, Some("off"));
         assert!(!off.is_error);
         assert!(!app.pet_watch.enabled);
         assert!(!crate::tui::pet_watch::is_open(&app));
@@ -3690,21 +3764,50 @@ mod tests {
             Some(&*tr(app.ui_locale, MessageId::PetModeOff))
         );
 
-        // Bare /pet toggles back on; unknown verbs are refused with usage.
-        app.pet_watch.detach_for_test();
-        assert!(!pet_command(&mut app, None).is_error);
+        // Bare /whale toggles back on; removed verbs are refused with usage.
+        assert!(!whale_command(&mut app, None).is_error);
         assert!(app.pet_watch.enabled);
-        assert!(pet_command(&mut app, Some("bogus")).is_error);
-        let status = pet_command(&mut app, Some("status"));
-        assert!(!status.is_error);
-        let message = status.message.unwrap_or_default();
+        for removed in ["bogus", "status", "sound on", "export", "avatar"] {
+            assert!(whale_command(&mut app, Some(removed)).is_error, "{removed}");
+        }
+        assert!(app.pet_watch.enabled);
+    }
+
+    #[test]
+    fn whale_still_name_and_colour_reach_this_terminal_s_whale() {
+        let mut app = create_test_app();
+        app.pet_watch.detach_for_test();
+        assert!(!whale_command(&mut app, Some("still")).is_error);
+        assert!(app.pet_watch.still());
+        assert!(!whale_command(&mut app, Some("name Moby")).is_error);
+        assert_eq!(app.pet_watch.name(), Some("Moby"));
+        assert!(!whale_command(&mut app, Some("color #7fb2e0")).is_error);
+        assert_eq!(app.pet_watch.color(), Some([0x7f, 0xb2, 0xe0]));
+        assert!(!whale_command(&mut app, Some("color default")).is_error);
+        assert_eq!(app.pet_watch.color(), None);
+        assert!(!whale_command(&mut app, Some("still")).is_error);
+        assert!(!app.pet_watch.still());
+    }
+
+    #[test]
+    fn pet_is_an_unlisted_alias_that_runs_whale() {
+        let mut app = create_test_app();
+        app.onboarding = crate::tui::app::OnboardingState::None;
+        app.redaction_gate = false;
+        app.pet_watch.detach_for_test();
+        assert!(!crate::commands::execute("/pet", &mut app).is_error);
+        assert!(app.pet_watch.enabled);
+        assert!(!crate::commands::execute("/PET still", &mut app).is_error);
+        assert!(app.pet_watch.still());
+        assert!(!crate::commands::execute("/whale", &mut app).is_error);
+        assert!(!app.pet_watch.enabled);
+        let infos = crate::commands::command_infos();
+        assert!(infos.iter().any(|info| info.name == "whale"));
         assert!(
-            message.contains(&*tr(app.ui_locale, MessageId::PetModeOnLabel)),
-            "{message}"
-        );
-        assert!(
-            message.contains(&*tr(app.ui_locale, MessageId::PetViewOpen)),
-            "{message}"
+            infos
+                .iter()
+                .all(|info| info.name != "pet" && !info.aliases.contains(&"pet")),
+            "/pet is not listed"
         );
     }
 
@@ -3761,32 +3864,35 @@ mod tests {
     }
 
     #[test]
-    fn test_mode_yolo_sets_all_flags() {
-        for use_alias in [false, true] {
+    fn test_mode_yolo_hints_shift_tab_and_zidong_aliases_auto() {
+        for legacy in ["yolo", "bypass", "4"] {
             let mut app = create_test_app();
-            // Switch to Agent first to guarantee a clean starting state regardless of
-            // user settings on the host machine.
             let _ = mode_command(&mut app, Some("agent"));
-            let result = if use_alias {
-                crate::commands::execute("/zidong", &mut app)
-            } else {
-                mode_command(&mut app, Some("yolo"))
-            };
-            // YOLO is invisible Work+Bypass shorthand — user-facing copy names Full Access (Work).
+            let before_approval = app.approval_mode;
+            let before_trust = app.trust_mode;
+            let before_shell = app.allow_shell;
+            let result = mode_command(&mut app, Some(legacy));
             assert!(
                 result
                     .message
-                    .unwrap()
-                    .contains("Switched to Full Access (Work)")
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("Shift+Tab"),
+                "expected Shift+Tab hint for /mode {legacy}, got {:?}",
+                result.message
             );
-            assert_eq!(result.action, Some(AppAction::ModeChanged(AppMode::Agent)));
-            assert!(app.allow_shell);
-            assert!(app.trust_mode);
-            assert!(app.yolo);
-            assert_eq!(app.approval_mode, ApprovalMode::Bypass);
-            // The deprecated YOLO alias remaps to Agent mode (M6 compat shim).
-            assert_eq!(app.mode, AppMode::Agent);
+            assert_eq!(result.action, None);
+            assert!(!app.yolo);
+            assert_eq!(app.approval_mode, before_approval);
+            assert_eq!(app.trust_mode, before_trust);
+            assert_eq!(app.allow_shell, before_shell);
         }
+
+        let mut app = create_test_app();
+        let zidong = crate::commands::execute("/zidong", &mut app);
+        let auto = crate::commands::execute("/auto", &mut app);
+        assert_eq!(zidong.action, auto.action);
+        assert!(!app.yolo);
     }
 
     #[test]
@@ -3816,11 +3922,17 @@ mod tests {
         assert!(result.is_error);
         assert_eq!(app.mode, AppMode::Agent);
         let result = mode_command(&mut app, Some("4"));
-        // "4" still routes to the deprecated YOLO alias, which lands in Agent
-        // mode with bypass approvals (M6 compat shim).
-        assert_eq!(result.action, Some(AppAction::ModeChanged(AppMode::Agent)));
+        assert!(result.action.is_none());
         assert_eq!(app.mode, AppMode::Agent);
-        assert!(app.yolo);
+        assert!(!app.yolo);
+        assert!(
+            result
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("Full Access is a permission posture")),
+            "{:?}",
+            result.message
+        );
     }
 
     #[test]
@@ -3846,6 +3958,40 @@ mod tests {
         let invalid = mode_command(&mut app, Some("fast mode"));
         assert!(invalid.is_error);
         assert!(invalid.message.unwrap().contains("Usage: /mode"));
+    }
+
+    #[test]
+    fn test_mode_plan_artifact_subcommands_route_to_open_plan_artifact() {
+        let mut app = create_test_app();
+        let initial_mode = app.mode;
+        for (input, expected) in [
+            ("plan view", "view"),
+            ("plan show", "view"),
+            ("plan save", "save"),
+            ("plan edit", "edit"),
+            ("plan build", "build"),
+            ("plan run", "build"),
+        ] {
+            let result = mode_command(&mut app, Some(input));
+            assert!(!result.is_error, "{input}");
+            assert_eq!(
+                result.action,
+                Some(AppAction::OpenPlanArtifact {
+                    arg: Some(expected.to_string()),
+                }),
+                "{input}"
+            );
+            assert_eq!(app.mode, initial_mode, "{input}");
+        }
+        let invalid = mode_command(&mut app, Some("plan unknown"));
+        assert!(invalid.is_error);
+        assert!(invalid.action.is_none());
+        assert!(
+            invalid
+                .message
+                .unwrap()
+                .contains("Usage: /mode plan [view|save|edit|build]")
+        );
     }
 
     #[test]
@@ -4968,6 +5114,48 @@ completion_sound = "bell"
     }
 
     #[test]
+    fn unparseable_config_reports_lookup_failure_not_unknown_setting() {
+        let temp_root = tempfile::tempdir().expect("isolated config dir");
+        let _guard = EnvGuard::new(temp_root.path());
+        let config_path = temp_root.path().join("custom-config.toml");
+        fs::write(&config_path, "search = [unterminated").unwrap();
+
+        let mut app = create_test_app();
+        app.config_path = Some(config_path);
+
+        let result = show_single_setting(&app, "search");
+        assert!(result.is_error, "{:?}", result.message);
+        let message = result.message.expect("lookup failure message");
+        assert!(message.contains("Failed to load config"), "{message}");
+        assert!(!message.contains("Unknown setting"), "{message}");
+    }
+
+    #[test]
+    fn allow_shell_reply_follows_the_ui_locale() {
+        let temp_root = tempfile::tempdir().expect("isolated config dir");
+        let _guard = EnvGuard::new(temp_root.path());
+        let config_path = temp_root.path().join("custom-config.toml");
+        fs::write(&config_path, "").unwrap();
+
+        let mut app = create_test_app();
+        app.config_path = Some(config_path);
+        let mut replies = Vec::new();
+        for locale in [
+            codewhale_localization::Locale::En,
+            codewhale_localization::Locale::ZhHans,
+        ] {
+            app.ui_locale = locale;
+            for value in ["true", "false"] {
+                let result = set_config_value(&mut app, "allow_shell", value, false);
+                assert!(!result.is_error, "{:?}", result.message);
+                replies.push(result.message.expect("allow_shell reply"));
+            }
+        }
+        assert_ne!(replies[0], replies[2]);
+        assert_ne!(replies[1], replies[3]);
+    }
+
+    #[test]
     fn config_command_shows_autodetected_tavily_key_source() {
         let temp_root = tempfile::tempdir().expect("isolated config dir");
         let _guard = EnvGuard::new(temp_root.path());
@@ -5040,6 +5228,52 @@ api_key = "tvly-autodetected"
         assert_eq!(
             loaded.notifications_config().method,
             NotificationMethod::Osc9
+        );
+    }
+
+    #[test]
+    fn config_command_reads_and_writes_search_third_party() {
+        let temp_root = tempfile::tempdir().expect("isolated config dir");
+        let _guard = EnvGuard::new(temp_root.path());
+        let _firecrawl = EnvVarGuard::remove("FIRECRAWL_API_KEY");
+        let _search_key = EnvVarGuard::remove("CODEWHALE_SEARCH_API_KEY");
+        let config_path = temp_root.path().join("custom-config.toml");
+        let mut app = create_test_app();
+        app.config_path = Some(config_path.clone());
+
+        let shown = config_command(&mut app, Some("search.third_party"));
+        assert!(!shown.is_error, "{:?}", shown.message);
+        let message = shown.message.expect("search.third_party display");
+        assert!(message.starts_with("search.third_party = ask"), "{message}");
+
+        let off = config_command(&mut app, Some("search.third_party off"));
+        assert!(!off.is_error, "{:?}", off.message);
+        let message = off.message.expect("search.third_party reply");
+        assert!(message.contains("search.third_party = off"), "{message}");
+        let saved = fs::read_to_string(&config_path).unwrap();
+        assert!(saved.contains("third_party = \"off\""), "{saved}");
+        let shown = config_command(&mut app, Some("search_third_party"))
+            .message
+            .expect("display after save");
+        assert!(
+            shown.starts_with("search_third_party = off") && shown.contains("config.toml"),
+            "{shown}"
+        );
+
+        let invalid = config_command(&mut app, Some("search.third_party sometimes"));
+        assert!(invalid.is_error, "{:?}", invalid.message);
+        assert!(
+            fs::read_to_string(&config_path)
+                .unwrap()
+                .contains("third_party = \"off\"")
+        );
+
+        let ask = config_command(&mut app, Some("search.third_party ask"));
+        assert!(!ask.is_error, "{:?}", ask.message);
+        assert!(
+            !fs::read_to_string(&config_path)
+                .unwrap()
+                .contains("third_party")
         );
     }
 

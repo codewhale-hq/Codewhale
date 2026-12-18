@@ -12,6 +12,9 @@ import { credentialsAdapter } from './network.ts'
 import { settingsAdapter } from './settings.ts'
 import { pluginManagerAdapter, deepseekAccountAdapter } from './catalog.ts'
 import { terminalAdapter } from './terminal.ts'
+import { attachmentsAdapter } from './attachments.ts'
+import { DSH_HOST_SERVICE_ADAPTERS } from './host-services.ts'
+import { DSH_WEBSERVER_ADAPTERS } from './webserver.ts'
 export { BUILTIN_DSH_ADAPTERS } from './plugin-manager.ts'
 
 export interface AdapterHost {
@@ -21,6 +24,7 @@ export interface AdapterHost {
   liveInvocation(ctx: unknown): ToolInvocation | undefined
   brokerTicket(ctx: unknown, service: DshService): { invocation: ToolInvocation, ticket: string }
   broker(ctx: unknown, service: DshService, method: string, input: unknown, signal?: AbortSignal): Promise<unknown>
+  registerPromptSection?(ctx: unknown, section: { id: string, text: string }): () => void
   log(level: 'info' | 'warn' | 'error', message: string, owner?: OwnerRecord): void
 }
 
@@ -41,4 +45,7 @@ export const DSH_ADAPTERS: readonly DshAdapter[] = [
   pluginManagerAdapter,
   deepseekAccountAdapter,
   terminalAdapter,
+  attachmentsAdapter,
+  ...DSH_HOST_SERVICE_ADAPTERS,
+  ...DSH_WEBSERVER_ADAPTERS,
 ]

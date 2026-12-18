@@ -82,6 +82,7 @@ impl Permissions {
                     path: None,
                     workspace: None,
                     applies_here: true,
+                    warning: None,
                     removal_token: "opaque".into(),
                 }],
                 approval_mode: CommandApprovalMode::Suggest,

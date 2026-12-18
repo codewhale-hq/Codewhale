@@ -31,6 +31,14 @@ impl SkillInvocation {
         matches!(self, Self::ModelAndUser | Self::ExplicitOnly)
     }
 
+    pub fn restrict_implicit(self) -> Self {
+        if self.user_invocable() {
+            Self::ExplicitOnly
+        } else {
+            Self::Disabled
+        }
+    }
+
     pub fn from_frontmatter(value: Option<&str>) -> Self {
         match value.map(str::trim).map(|value| value.to_ascii_lowercase()) {
             Some(value) if value == "explicit-only" || value == "explicit_only" => {
@@ -134,6 +142,12 @@ pub fn parse_skill_and_warnings(
             SkillInvocation::from_frontmatter(metadata.get("invocation").map(String::as_str))
                 == SkillInvocation::ExplicitOnly;
         let model_allowed = !explicit
+            && metadata
+                .get("allow_implicit_invocation")
+                .is_none_or(|value| parse_frontmatter_bool(value) == Some(true))
+            && metadata
+                .get("explicit_only")
+                .is_none_or(|value| parse_frontmatter_bool(value) == Some(false))
             && metadata
                 .get("disable-model-invocation")
                 .is_none_or(|value| parse_frontmatter_bool(value) == Some(false));

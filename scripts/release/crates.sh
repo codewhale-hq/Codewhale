@@ -13,7 +13,7 @@ release_crates=(
   codewhale-secrets
   codewhale-state
   codewhale-workflow
-  codewhale-workflow-js
+  codewhale-workflow-py
   codewhale-execpolicy
   codewhale-tools
   codewhale-error-taxonomy

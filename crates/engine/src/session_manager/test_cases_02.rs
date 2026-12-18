@@ -45,6 +45,7 @@
             work_state: None,
             window_title: None,
             composer_color: None,
+            fleet_coordination_mode: false,
             last_auto_route: None,
             turn_outcomes: Vec::new(),
             delegated_writes: std::collections::BTreeMap::new(),
@@ -98,6 +99,7 @@
             work_state: None,
             window_title: None,
             composer_color: None,
+            fleet_coordination_mode: false,
             last_auto_route: None,
             turn_outcomes: Vec::new(),
             delegated_writes: std::collections::BTreeMap::new(),
@@ -334,6 +336,7 @@
             messages.push(Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     tool_use_id: "reused-provider-id".to_string(),
                     execution_id: Some(execution.to_string()),
                     content: format!("result for {execution}"),
@@ -792,6 +795,7 @@
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call-big".to_string(),
                     content: raw.clone(),
@@ -847,6 +851,7 @@
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call-legacy".to_string(),
                     content: raw.clone(),

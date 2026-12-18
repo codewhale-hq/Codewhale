@@ -2,18 +2,21 @@
 
 > 阅读简体中文版：[zh_hans/INSTALL.md](zh_hans/INSTALL.md)
 
-Codewhale is an open-source coding agent that runs in your terminal. You give
-it a task ("fix the failing test", "add a CLI flag"). It reads your repository,
-edits files and runs commands. In the default **Accept Edits** posture it
-applies file edits inside the repository immediately and shows you the diff,
-and asks before each shell command, so commit or stash anything you care about
-first. **Ask** (`Shift+Tab` round the dial, or `/config`) asks before every
-edit as well. It works with many model
-providers. **DeepSeek** is the default.
+Codewhale is an open-source coding agent that you use from a desktop app or
+from your terminal. You give it a task ("fix the failing test", "add a CLI
+flag"). It reads your repository, edits files and runs commands. In the
+**Accept Edits** posture, the terminal app's default, it applies file edits
+inside the repository immediately and shows you the diff, and asks before each
+shell command, so commit or stash anything you care about first. **Ask** (the
+Permissions control in the desktop app, or `Shift+Tab` round the dial or
+`/config` in the terminal) asks before every edit as well. It works with many
+model providers. In the terminal app, **DeepSeek** is the default; the desktop
+app asks you to choose a provider.
 
-The command is `codewhale`. `codew` is a shorter alias for the same program.
+In the terminal the command is `codewhale`. `codew` is a shorter alias for
+the same program.
 
-The installation paths were first checked with **v0.10.0** (released 2026-09-22) on a
+The terminal installation paths were first checked with **v0.10.0** (released 2026-09-22) on a
 fresh **Ubuntu 24.04 x86_64** machine. The dated
 [install receipts](https://github.com/codewhale-hq/Codewhale/blob/37ecdfcc49bc68a9b0d058b97c3946e62c34bd31/docs/install-report/v0.10.0-2026-09-23/RECEIPTS.md) record the commands and output checked at that time. Steps that
 could not be run on that machine are marked **(untested on this VM: reason)**.
@@ -25,9 +28,9 @@ there.
 
 Install commands that use `latest` resolve to the latest **published** GitHub
 Release or package. Between releases, `main` may already describe the next
-version (for example a v0.10.4 source candidate before its tag). A
-prebuilt candidate is available through the official installer only after its
-tag, checksums and release assets exist. Contributors can build `main` now.
+version. A prebuilt candidate is available through the official installer only
+after its tag, checksums and release assets exist. Contributors can build `main`
+now.
 
 ## No account needed
 
@@ -36,11 +39,60 @@ Codewhale needs no account. Keys you save with `/provider` or
 [API keys and providers](#8-api-keys-and-providers). New Codewhale accounts
 are not open, so this guide does not cover account key storage.
 
+## Desktop app
+
+The desktop app is built on the same agent as the terminal app. It includes
+its own engine, so it does not need the terminal app, and installing it does
+not add a `codewhale` command to your terminal. `codewhale update` updates
+the terminal app only and does not change the desktop app. The sections after
+this one cover the terminal app.
+
+### Desktop app on macOS
+
+Download the disk image for your Mac, Apple silicon or Intel, from
+[codewhale.net/install](https://codewhale.net/install#desktop). Both disk
+images are signed with a Developer ID and notarized by Apple. The app needs
+macOS 13 or later.
+
+### Desktop app on Linux (x64)
+
+The Linux x64 desktop app comes as an apt package and as an AppImage.
+[codewhale.net/install](https://codewhale.net/install#desktop) shows the lines
+that add the apt repository and its signing key, and links the AppImage. Copy
+them from that page, not from this guide, so they match the current release.
+The apt package updates with your other packages.
+
+### Desktop app on Windows
+
+Codewhale Desktop has no Windows download. On Windows, install the terminal
+app; see [Windows](#windows).
+
+### Desktop app first run
+
+To start, you need a Mac with macOS 13 or later, or a Linux x64 computer, a
+project folder, and an API key from a model provider or Ollama running on your
+computer.
+
+1. Open Codewhale and choose the folder you want to work in.
+2. When Codewhale asks whether it can work with the files in that folder,
+   choose Trust folder for a folder you know.
+3. Choose a model provider and connect it with its API key, or choose Ollama
+   while it is running on your computer.
+4. Type a task in the message box. Permissions, next to the model name, sets
+   what the agent may do without asking: Ask, Accept Edits, Plan, Auto-Review
+   or Full Access.
+5. When Codewhale asks to run a command, choose Allow or Deny.
+
+To check a finished change, open it in the Review panel, where you can stage
+or discard it before you commit.
+
 ## Test and contribute to current source
 
 `latest` selects the latest published release. To test unreleased repairs,
 build canonical GitHub `main`, or CNB `main` after verifying its commit matches.
-The source version number alone does not establish a published package.
+The source version number alone does not establish a published package. An
+unpublished source candidate is not necessarily available from a registry or
+release page; check before distributing it.
 
 ```bash
 git clone --branch main https://github.com/codewhale-hq/CodeWhale.git
@@ -55,7 +107,11 @@ and needs MSVC. A development build is separate from a signed release package.
 For mainland-China downloads and source validation, see [CNB mirror](CNB_MIRROR.md).
 The [Tencent Lighthouse bootstrap](../scripts/tencent-lighthouse/README.md) is
 bilingual. An npm registry mirror serves the wrapper; native binary downloads
-still need an available release asset source.
+still need an available release asset source. If a Lighthouse or
+`codewhale remote-setup` runtime service was installed with an earlier release,
+reinstall its unit and rotate `CODEWHALE_RUNTIME_TOKEN`: the older units passed the
+token on the command line, and upgrading the binary does not change them. The
+Lighthouse README has the steps.
 
 ---
 
@@ -69,7 +125,7 @@ curl -fsSL https://codewhale.net/install.sh | sh
 #    how to undo it; --no-modify-path skips that). Shells that are already open do not
 #    reread the profile, so use it in this one now, then check it.
 export PATH="$HOME/.local/bin:$PATH"; hash -r
-codewhale --version          # -> codewhale 0.10.0 (1be1a703b975)
+codewhale --version          # -> codewhale <version> (<release-commit>)
 
 # 3. Give it a DeepSeek API key (from https://platform.deepseek.com/api_keys).
 codewhale auth set --provider deepseek    # prompts for the key; nothing is echoed
@@ -92,14 +148,17 @@ runs the command and reports the output. Press `Ctrl-D` (with an empty input
 box) to quit. It prints the command to resume the session later.
 
 > **If nothing happens after you send your first message,** you have not
-> connected a model. v0.10.2 shows `no model connected · run /provider` on its
-> first screen and returns your first message to the composer. Type `/provider`,
+> connected a model. Current releases show `no model connected · run /provider`
+> on the first screen and return your first message to the composer. Type `/provider`,
 > choose a provider or paste a Custom endpoint, then send it again. If messages say
 > they were saved for later after you connect, quit with Ctrl+D and run `codewhale` again.
 
 ---
 
 ## Contents
+
+These sections cover the terminal app. The desktop app is covered in
+[Desktop app](#desktop-app) above.
 
 1. [Before you start](#1-before-you-start)
 2. [Install: recommended installer](#2-recommended-installer-curl--sh)
@@ -143,7 +202,8 @@ box) to quit. It prints the command to resume the session later.
 Pick **one**. Several installs on one machine end up fighting over PATH (see
 [Troubleshooting](#13-troubleshooting)).
 
-**Privacy note:** Codewhale sends aggregate usage counts (PostHog) **by
+**Privacy note:** Codewhale sends aggregate usage counts to Codewhale's
+first-party endpoint (`https://telemetry.codewhale.net/v1/telemetry`) **by
 default**. To turn this off permanently:
 `codewhale config set telemetry false`, or export `CODEWHALE_TELEMETRY=0`,
 which always wins. The TUI also checks GitHub for updates at startup
@@ -184,9 +244,9 @@ What it does (verified):
   `~/.cargo/bin`, Homebrew and MacPorts bin directories, `node_modules`,
   `/nix/store`…), into your home directory or `/`, or into a directory that
   other users or groups can write (`chmod go-w <dir>` fixes one you own). It
-  also refuses to overwrite a *different* existing `codewhale` unless you ask
-  for it with `CODEWHALE_FORCE_REINSTALL=1` (see [re-running the
-  installer](#re-running-the-installer)).
+  also refuses to overwrite an existing `codewhale` that is not a Codewhale
+  release binary. `CODEWHALE_FORCE_REINSTALL=1` replaces one only if it is a
+  regular file you own (see [re-running the installer](#re-running-the-installer)).
 
 Expected output:
 
@@ -231,8 +291,8 @@ Re-checked on macOS 26.1, Apple silicon (`macos-arm64`), with a fresh `HOME`:
   checksums with the system tools, and installed `codewhale` and `codew`
   (64 MiB each, Mach-O arm64) in 4.3 s. Both report
   `codewhale 0.10.0 (1be1a703b975)`. They ran without a Gatekeeper prompt.
-* The core TUI works without Node; the JavaScript execution tool
-  (`js_execution`) needs Node on `PATH`.
+* The core TUI works without Node; the TypeScript extension host uses Node
+  (`>=22.19` or `>=24`) or Bun when enabled.
 * `codewhale doctor` behaves as on Linux (exit 0, `All checks complete!` with no
   key, file-based secret store under `~/.codewhale/secrets/`), except that it
   reports `✓ sandbox available: macos-seatbelt`.
@@ -240,8 +300,8 @@ Re-checked on macOS 26.1, Apple silicon (`macos-arm64`), with a fresh `HOME`:
 ### Put it on your PATH
 
 If the installer says `PATH selects no codewhale command`, `~/.local/bin` isn't
-on your PATH **in this shell**. The `codewhale.net/install.sh` installer and, in release
-archives from 0.10.3 on, the `install.sh` inside the archive then add one marked three-line block to
+on your PATH **in this shell**. Both `codewhale.net/install.sh` and the
+`install.sh` inside release archives add one marked three-line block to
 the profile of your `$SHELL` by default, print the file and the three lines, and
 print the command that removes them:
 
@@ -265,9 +325,9 @@ no other line is rewritten or reordered. The installer does not edit anything wh
   directory name contains quotes, `$`, backticks or backslashes. The installer says what to
   add yourself (`fish_add_path ~/.local/bin` for fish).
 
-The v0.10.2 release archive (what `releases/latest` serves until 0.10.3 ships) does
-not do this: its `install.sh` takes no options, never edits a profile and only prints the
-current-shell `export` line, and its `install.ps1` tells you to add the directory yourself.
+Release archives older than 0.10.3 do
+not do this: their `install.sh` takes no options, never edits a profile and only prints the
+current-shell `export` line, and their `install.ps1` tells you to add the directory yourself.
 Run the `printf` line in the block below to add the same three lines by hand.
 
 Running the installer again never adds a second block: it sees the marker line and leaves
@@ -307,7 +367,7 @@ curl -fsSL https://codewhale.net/install.sh | sh -s -- --help
 ### Verify
 
 ```bash
-codewhale --version     # codewhale 0.10.0 (1be1a703b975)
+codewhale --version     # codewhale <version> (<release-commit>)
 codew --version         # same
 codewhale doctor        # diagnostics; see the note in §8 about what it does NOT check
 ```
@@ -330,7 +390,7 @@ codewhale doctor        # diagnostics; see the note in §8 about what it does NO
   you own to the recovery folder and install anyway. A managed directory
   (npm, Cargo, Homebrew, system paths) is always refused.
 * Not a release build, at the same version (a local `cargo build` reports
-  `0.10.2 (dev)`): `codewhale update` still reinstalls the release artifact
+  `<version> (dev)`): `codewhale update` still reinstalls the release artifact
   over it, because that build has no release provenance to preserve.
 
 ### Upgrade / uninstall
@@ -398,15 +458,17 @@ tar -xzf codewhale-linux-x64.tar.gz
 cd codewhale-linux-x64 && ./install.sh               # -> ~/.local/bin; PREFIX=/some/dir ./install.sh -> /some/dir/bin
 ```
 
-The archive's `install.sh` never uses sudo, leaves differing existing files
-alone and asks nothing. In archives from 0.10.3 on, like the web installer, it adds the
-marked PATH block to your shell profile when the directory is not on `PATH`
-(`./install.sh --no-modify-path` skips that). The v0.10.2 archive does not: it takes no
-options and only prints an `export` line for the current shell, so add the block yourself
-(see [Put it on your PATH](#put-it-on-your-path)).
+The archive's `install.sh` never uses sudo and asks nothing. It upgrades an
+earlier Codewhale in place (old files go to the recovery folder) and refuses,
+without changing it, a file that is not a Codewhale release binary. Like the web
+installer, it adds the marked PATH block to your shell profile when the
+directory is not on `PATH` (`./install.sh --no-modify-path` skips that).
+(Archives older than 0.10.3 take no options and only print an `export` line for
+the current shell; see [Put it on your PATH](#put-it-on-your-path).)
 
 **Upgrade:** `codewhale update` works for both 3a and 3b, because they're
-"direct binary" installs. **Uninstall:** delete the two files (see §12).
+"direct binary" installs. **Uninstall:** for 3a, delete the two files. For 3b
+(0.10.3 or later), run that copy's `codewhale uninstall --yes` (see §12).
 
 ---
 
@@ -471,8 +533,9 @@ command -v codewhale codew     # ~/.npm-global/bin/codewhale, ~/.npm-global/bin/
   prefix (`npm install -g --prefix <dir> codewhale`) took 3 s and linked
   `codewhale` and `codew`, both `codewhale 0.10.0 (1be1a703b975)`.
 * **Upgrade:** `npm install -g codewhale@latest`. `codewhale update` refuses
-  on npm installs. It prints migration instructions and exits 1 with
-  `error: The package-managed executable was not changed.`
+  on npm installs. It prints the one command that updates it, ends with
+  `Not updated: use the command above.` and exits 1 (`codewhale uninstall` does
+  the same for these copies: `Not removed: use the command above.`, exit 1)
 * **Specific version:** `npm install -g codewhale@0.9.13`.
 * **Uninstall:** `npm uninstall -g codewhale`. This removes only the program,
   not your data (§12).
@@ -671,18 +734,7 @@ Release-binary installs update themselves:
    the line then says `No rollback: …` instead, and `codewhale doctor` says
    the same.
 
-**Until releases are signed, an update waits for your OK.** The download is
-checksum-verified, but the checksum comes from the same place as the binary, so
-the next start asks once (`Install v0.10.4 now? [y/N]`, no unless you type y); you can also run
-`/update install` or `codewhale update`. Say no and it does not ask again for
-that version. Once a release carries a valid Ed25519 signature
-(`codewhale-artifacts-sha256.txt.sig`), it applies without asking. A build
-that has the release key compiled in refuses any release whose signature is
-missing or does not verify, both for `codewhale update` and at start, where the
-staged binary is checked again against the signed manifest. The checksum
-manifest always comes from GitHub Releases; the CNB mirror can only supply a
-binary whose SHA-256 that manifest already lists. Non-interactive
-starts never prompt and never apply an unsigned update.
+**Automatic updates require a valid signature.** Codewhale v0.10.5 and later include the release Ed25519 public key. The updater verifies `codewhale-artifacts-sha256.txt.sig` before installing, refusing any release whose signature is missing or does not verify. Older builds without the release key still verify the SHA-256 checksum and ask once on the next start (`Install v0.10.5 now? [y/N]`, no unless you type y); you can also run `/update install` or `codewhale update`. Say no and it does not ask again for that version. The checksum manifest always comes from GitHub Releases; the CNB mirror can only supply a binary whose SHA-256 that manifest already lists. Non-interactive starts never prompt and never apply an unsigned update.
 
 Turn it down or off:
 
@@ -738,7 +790,7 @@ remove it later. It took 10 s here. Run it again and you get
 `--proxy <URL>`.
 
 A build that is not a published release reports its provenance in
-`codewhale --version` (`0.10.2 (dev)` for a local build, a commit hash for a
+`codewhale --version` (`<version> (dev)` for a local build, a commit hash for a
 release). `codewhale update` compares the release, not just the version, so a
 same-version `(dev)` build is replaced by the release artifact instead of
 reporting "Already up to date" forever.
@@ -757,20 +809,21 @@ codewhale update --rollback
 
 Run it again to swap forward. `codewhale update` never downgrades, and
 `CODEWHALE_VERSION=0.9.13 codewhale update` just says "Already up to date". To
-go back further than one version, replace the files:
+go back further than one version, run the installer with the release you want.
+It moves your current `codewhale` and `codew` to
+`~/.codewhale/recovery/<UTC stamp>/` and puts them back if the install fails:
 
 ```bash
-dir="$(dirname "$(command -v codewhale)")"     # the install PATH actually selects
-mkdir -p "$dir/.keep" && mv "$dir/codewhale" "$dir/codew" "$dir/.keep/"
-curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=v0.9.13 CODEWHALE_INSTALL_DIR="$dir" sh \
-  && rm -r "$dir/.keep" \
-  || mv "$dir/.keep/codewhale" "$dir/.keep/codew" "$dir/"   # restore on failure
-hash -r; codewhale --version      # codewhale 0.9.13 (a0b81f619b66)
+dir="$(dirname "$(command -v codewhale)")"
+curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=v0.9.13 CODEWHALE_INSTALL_DIR="$dir" sh
+hash -r; codewhale --version
 ```
 
-Tested with both the default `~/.local/bin` and a custom
-`CODEWHALE_INSTALL_DIR`. Use it only for installer, manual or archive
-installs. Never point it at an npm, Cargo or Homebrew directory.
+`dir` is the install your PATH selects. The last line prints
+`codewhale 0.9.13 (a0b81f619b66)`. The undo command the installer prints
+(`doctor --restore`) needs 0.10.3 or later; from an older release, run
+`codewhale update` to return to the latest. Use this only for installer, manual
+or archive installs, never for an npm, Cargo or Homebrew directory.
 
 Or keep both versions side by side, and put the old one first on PATH:
 
@@ -826,25 +879,33 @@ reported.
 
 The Engine verifies `codewhale-artifacts-sha256.txt.sig`, a base64 Ed25519
 signature over `codewhale-release-manifest-v1\n<version>\n<manifest bytes>`
-(`crates/release/src/signing.rs`). With no key configured every release reads
-as unsigned and automatic updates wait for each user's OK. One key signs both
-the CLI manifest and the desktop appcast. To turn signing on:
+(`crates/release/src/signing.rs`). Codewhale 0.10.5 and later include the
+release public key in `TRUSTED_RELEASE_KEYS`.
 
-1. Create the key offline with OpenSSL 3 and keep the private half outside
-   any repository:
+- A build that carries the key refuses a release whose signature is missing or
+  does not verify, in `codewhale update` and in automatic updates. Nothing is
+  installed and the message names the signature file.
+- A build from before 0.10.5 trusts no key, so the update to 0.10.5 itself
+  still asks once before installing.
+- With automatic updates enabled, a build with the key installs a verified release without prompting.
+
+Every release after 0.10.5 must therefore be signed with this key. macOS
+desktop updates do not use it: they are trusted by Developer ID signing.
+
+How the key is set up:
+
+1. The key is created offline with OpenSSL 3 and its private half stays
+   outside any repository:
    `openssl genpkey -algorithm ed25519 -out codewhale-release-ed25519.pem`
-2. Add the PEM file's contents as the GitHub Actions secret
+2. The PEM file's contents are the GitHub Actions secret
    `CODEWHALE_RELEASE_SIGNING_KEY` on the Engine repository. The release
    workflow (`release-artifacts.yml`, assemble job) then runs
    `scripts/release/sign-release-manifest.sh` and publishes the `.sig`
    beside the manifest; without the secret it skips signing and says so.
-3. Print the public key:
+3. The public key is printed with
    `CODEWHALE_RELEASE_SIGNING_KEY="$(cat codewhale-release-ed25519.pem)" scripts/release/sign-release-manifest.sh --public-key`
-   and add it to `TRUSTED_RELEASE_KEYS` in `crates/release/src/signing.rs`
-   (or set `CODEWHALE_RELEASE_PUBLIC_KEY=<hex>` when building). Add the same
-   32 bytes to the desktop app's `TRUSTED_APPCAST_KEYS`.
-4. Ship a release built with the public key first; the release after it is the
-   first one installed without asking.
+   and listed in `TRUSTED_RELEASE_KEYS` in `crates/release/src/signing.rs`
+   (a build can add one more with `CODEWHALE_RELEASE_PUBLIC_KEY=<hex>`).
 
 To rotate, add the new public key next to the old one, release, then switch
 the secret and remove the old key a release later.
@@ -1006,10 +1067,12 @@ but keep the committable `constitution.json` (these are the same patterns
 ### Headless (scripts, CI)
 
 ```bash
-codewhale exec "Reply with exactly: pong"               # one-shot answer, no tools
+codewhale exec "summarize what src/ contains"           # agent run with tools, under your sandbox and approval settings
+codewhale exec --no-tools "Reply with exactly: pong"    # one answer, no tools
 codewhale exec --auto "create primes.py that prints the first 10 primes and run it"   # tools, auto-approved
 codewhale exec --json "…"                               # summary JSON (provider, model, usage, output)
 codewhale exec --auto --output-format stream-json "…"   # one JSON event per line
+codewhale exec --json-schema '{"type":"object"}' "…"       # fail-closed JSON Schema output
 ```
 
 `--auto` enables Full Access by default: tools run without approval, shell
@@ -1017,12 +1080,12 @@ commands have no Codewhale sandbox, and trust mode permits file tools to write
 outside the workspace. Add `--sandbox workspace-write` to keep the shell
 sandbox and file-tool workspace restrictions, with trust mode off.
 
-Plain `exec` offers the model no tools. Only `--auto`, `--yolo`,
-`--allowed-tools` or resuming a session opens a tool surface; limits such as
-`--max-turns`, `--disallowed-tools`, `--sandbox` and the output format never
-add tools (tool-only flags print a warning). If the provider stops a reply at
-its output limit, the model is asked to continue and the printed answer is the
-whole reply. A plain run takes at most 8 model steps unless `--max-turns` sets
+Plain `exec` offers the model the normal tool surface under the configured
+sandbox and approval posture. `--no-tools` asks for one answer with no tools;
+tool-only flags such as `--max-tool-calls`, `--disallowed-tools`, `--sandbox`
+and `--hooks` then print a warning. If the provider stops a reply at its output
+limit, the model is asked to continue and the printed answer is the whole
+reply. A `--no-tools` run takes at most 8 model steps unless `--max-turns` sets
 another limit; a reply still cut off at that limit fails the run.
 
 ### Resuming
@@ -1093,11 +1156,11 @@ The `uninstall` command exists in Codewhale 0.10.3 and later. On 0.10.2 or earli
 | Installed with | Remove with |
 |---|---|
 | current Unix installer (§2) | Run the intended executable by its full path with `uninstall` to inspect the plan, then `uninstall --yes` to remove it. |
-| Windows release archive (`install.ps1`) | `"%USERPROFILE%\bin\codewhale.exe" uninstall`, then `uninstall --yes`. Remove `%USERPROFILE%\bin` from your user PATH; `install.ps1` from 0.10.3 on adds it by default (see below). |
+| Windows release archive (`install.ps1`) | `"%USERPROFILE%\bin\codewhale.exe" uninstall`, then `uninstall --yes`. Remove `%USERPROFILE%\bin` from your user PATH; `install.ps1` adds it by default (see below). |
 | Windows setup (NSIS) | Settings > Apps > CodeWhale > Uninstall, or `%LOCALAPPDATA%\Programs\CodeWhale\Uninstall.exe`. `codewhale uninstall` prints this path. |
 | WinGet | `winget uninstall --id HunterBown.CodeWhale` |
 | Scoop | `scoop uninstall codewhale` |
-| older `curl \| sh` install without a receipt | `~/.local/bin/codewhale uninstall --yes`: in a known older curl-installer directory (`~/.local/bin`, `~/.local/codewhale/bin`, `~/.local/codewhale-release.*`, or `%USERPROFILE%\bin` on Windows) it records a receipt for the commands whose bytes match the running program, then removes only those. A symlink, a hard link, or a file you do not own among them stops it before any receipt is written. |
+| older `curl \| sh` install without a receipt | Check `~/.local/bin/codewhale --version` first. On 0.10.2 or earlier, remove the files by hand as described above. On 0.10.3 or later, run the copy you want to remove by its full path, for example `~/.local/bin/codewhale uninstall`, to inspect the plan, then add `--yes`. In a known older curl-installer directory (`~/.local/bin`, `~/.local/codewhale/bin`, `~/.local/codewhale-release.*`, or `%USERPROFILE%\bin` on Windows) it records a receipt for the commands whose bytes match the running program, then removes only those. A symlink, a hard link, or a file you do not own among them stops it before any receipt is written. |
 | manual copy elsewhere (§3) | Inspect the exact command paths and provenance before removing them manually; automatic uninstall preserves them. |
 | npm | `npm uninstall -g codewhale` (`codewhale uninstall` prints the `--prefix` for this copy) |
 | Cargo | `cargo uninstall codewhale-cli` (`codewhale uninstall` prints the owning `--root`) |
@@ -1113,7 +1176,7 @@ Successful self-update renews an existing command receipt, and writes one for a 
 
 On Windows, `codewhale uninstall --yes` removes `codewhale.exe`, `codew.exe`, `codewhale.bat`, any receipted compiled-host files and the receipt itself. Windows cannot delete a running program, so the running `codewhale.exe` is renamed in place to a `.codewhale-host-recovery-…` name and deleted by a helper once the command exits; the output names that file in case it remains. `codewhale.old-…` files left by an earlier self-update are listed, not deleted. A known legacy directory can adopt matching command bytes into a receipt. Other unreceipted archive copies are preserved; reinstall with the current `install.ps1` to obtain a receipt before automatic removal. Windows removal has been compile-checked but not yet exercised on a Windows host.
 
-From 0.10.3 on, the Windows archive's `install.ps1` adds `%USERPROFILE%\bin` to your **user** PATH by default (one registry value, `HKCU\Environment\Path`; it never touches the machine PATH), prints what it added and the PowerShell command that removes just that entry, and does nothing when the directory is already on PATH. Run it with `-NoModifyPath` (or `CODEWHALE_NO_MODIFY_PATH=1`) to skip the edit, and `install.bat -NoModifyPath` passes the flag through; it then prints the command to add the entry yourself. Running it again never adds a second entry. Windows terminals that are already open do not see the change, so its last lines give the command for the current window and `codewhale --version`. The v0.10.2 `install.ps1` does none of this and tells you to add the directory yourself. This path has not been run on a Windows host.
+The Windows archive's `install.ps1` adds `%USERPROFILE%\bin` to your **user** PATH by default (one registry value, `HKCU\Environment\Path`; it never touches the machine PATH), prints what it added and the PowerShell command that removes just that entry, and does nothing when the directory is already on PATH. Run it with `-NoModifyPath` (or `CODEWHALE_NO_MODIFY_PATH=1`) to skip the edit, and `install.bat -NoModifyPath` passes the flag through; it then prints the command to add the entry yourself. Running it again never adds a second entry. Windows terminals that are already open do not see the change, so its last lines give the command for the current window and `codewhale --version`. (Archives older than 0.10.3 do not modify PATH and tell you to add the directory yourself.) This path has not been run on a Windows host.
 
 Repeating `uninstall` after removal is safe: the removed copy is gone, and any other copy only removes what its own receipt owns. Reinstalling into the same directory afterwards writes a fresh receipt.
 
@@ -1196,7 +1259,7 @@ down at all.
 
 Paths that install the watch: the model client and the API-key verification
 probe, the model-list and catalog clients, HTTP/1.1 fallback, web search, web
-run, vision, finance, the MCP registry, `models.dev`, the profile constitution
+run, vision, the MCP registry, `models.dev`, the profile constitution
 check, the TUI balance poll and the remote-control relay. `doctor --probe-api`
 and `doctor --probe-local` go through the model client, so they are covered.
 
@@ -1223,17 +1286,20 @@ run; `NO_PROXY` matches still go direct either way.
 
 Set `CODEWHALE_LOCAL_PROXY_FALLBACK=0` to keep the previous behaviour.
 
-**`codewhale install: refusing to replace existing ~/.local/bin/codewhale`.**
-A different version is already installed there. Run `codewhale update`, or
-delete the two files first (§7 rollback), or install into a fresh
-`CODEWHALE_INSTALL_DIR`.
+**`codewhale install: ~/.local/bin/codewhale is not a Codewhale release file this installer can upgrade`.**
+The file there is a symlink, belongs to another user, or is a different
+program. The installer did not change it. Install into a fresh
+`CODEWHALE_INSTALL_DIR`, or set `CODEWHALE_FORCE_REINSTALL=1` to move a regular
+file you own to the recovery folder and install anyway.
 
 **`codewhale install: checksum mismatch for codew-linux-x64`.**
 The download was corrupted or tampered with. Nothing was installed. Retry, and
 if it repeats, don't use a mirror.
 
-**`error: The package-managed executable was not changed.` (from `codewhale update`)**
-You installed with npm, Cargo or Homebrew. Update with that tool instead.
+**`Not updated: use the command above.` (from `codewhale update`)**
+You installed with npm, Cargo or Homebrew. Run the command printed above that
+line; `codewhale update` exits 1 so scripts can tell nothing was updated.
+`codewhale uninstall` ends the same way (`Not removed: use the command above.`).
 
 **`error: failed to run custom build command for libdbus-sys` (Cargo).**
 Run `sudo apt-get install -y libdbus-1-dev pkg-config`.
@@ -1315,8 +1381,8 @@ The HarmonyOS row is the native target only. Inside the Linux subsystem
 (融合开发引擎, an openEuler virtual machine) the ordinary Linux ARM64 asset works.
 
 The current Linux **x64 and arm64** assets are **static musl builds**.
-The x64 release path has used musl since v0.8.65; v0.9.6 extends the same build
-and static-launch check to arm64. These binaries have no glibc dependency and
+Both the x64 and arm64 release paths use static musl linking and pass
+static-launch checks. These binaries have no glibc dependency and
 run on their matching architecture across Ubuntu, Debian, RHEL/CentOS, and
 Alpine/musl. SQLite is bundled through `rusqlite`, so no separate `libsqlite3`
 runtime package is needed.
@@ -1572,7 +1638,7 @@ when you need the newest version immediately.
 WinGet installs **`HunterBown.CodeWhale`** as the portable x64 command
 `codewhale`. It downloads `codewhale-tui-windows-x64.exe` and declares a
 dependency on the Microsoft Visual C++ 2015+ x64 runtime.
-[Published 0.10.2 manifest](https://github.com/microsoft/winget-pkgs/tree/master/manifests/h/HunterBown/CodeWhale/0.10.2)
+[Published manifests](https://github.com/microsoft/winget-pkgs/tree/master/manifests/h/HunterBown/CodeWhale)
 
 ```powershell
 winget install HunterBown.CodeWhale
@@ -1598,7 +1664,7 @@ Known limits of the winget route:
 For the OS/terminal compatibility targets and current evidence, see
 [Windows support and release qualification](ENVIRONMENTS.md#windows-support-and-release-qualification).
 
-A standalone NSIS-based installer is available starting with v0.8.50 for
+A standalone NSIS-based installer is available for
 Windows users who prefer a traditional double-click setup (no npm, no Scoop, no
 Cargo required).
 

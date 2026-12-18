@@ -62,10 +62,29 @@ const PRIMARY_MAX_BYTES: usize = 1024 * 1024;
     all(target_os = "linux", not(target_env = "ohos"))
 ))]
 const MAX_CLIPBOARD_HTML_BYTES: usize = 1024 * 1024;
-#[cfg(any(all(test, unix), all(target_os = "linux", not(target_env = "ohos"))))]
+#[cfg(any(
+    test,
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+const MAX_CLIPBOARD_TEXT_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(any(
+    all(test, unix),
+    target_os = "macos",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
 const WAYLAND_CLIPBOARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
-#[cfg(any(all(test, unix), all(target_os = "linux", not(target_env = "ohos"))))]
-const WL_PASTE_MAX_BYTES: u64 = 16 * 1024 * 1024;
+#[cfg(any(
+    all(test, unix),
+    target_os = "macos",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+const WL_PASTE_MAX_BYTES: u64 = MAX_CLIPBOARD_TEXT_BYTES as u64;
+#[cfg(any(not(test), all(test, unix)))]
+const TMUX_CLIPBOARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+#[cfg(any(not(test), all(test, unix)))]
+const TMUX_STDERR_MAX_BYTES: u64 = 64 * 1024;
 
 /// Convert rich clipboard content without loading its linked resources. Keep
 /// the plain representation as a lossless fallback for empty/oversized HTML.
@@ -96,6 +115,85 @@ fn clipboard_markdown(html: &str) -> Option<String> {
         markdown = format!("{heading}\n===");
     }
     (!markdown.trim().is_empty() && markdown.len() <= MAX_CLIPBOARD_HTML_BYTES).then_some(markdown)
+}
+
+#[cfg(any(
+    test,
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+fn admit_clipboard_text(text: String) -> Result<String> {
+    if text.len() > MAX_CLIPBOARD_TEXT_BYTES {
+        bail!(
+            "clipboard text is {} bytes, over the {MAX_CLIPBOARD_TEXT_BYTES}-byte limit",
+            text.len()
+        );
+    }
+    Ok(text)
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+enum NativeClipboardOutcome {
+    Content(ClipboardContent),
+    Rejected,
+    NoImage,
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+fn resolve_native_clipboard_read<'a, B>(
+    backend: &mut B,
+    prefer_markdown: bool,
+    read_html: impl FnOnce(&mut B) -> Option<String>,
+    read_text: impl FnOnce(&mut B) -> Option<String>,
+    read_image: impl FnOnce(&mut B) -> std::result::Result<ImageData<'a>, String>,
+    save_image: impl FnOnce(&ImageData<'a>) -> Result<PastedImage>,
+) -> NativeClipboardOutcome {
+    if prefer_markdown
+        && let Some(html) = read_html(backend)
+        && let Some(markdown) = clipboard_markdown(&html)
+    {
+        return NativeClipboardOutcome::Content(ClipboardContent::Text(markdown));
+    }
+    if let Some(text) = read_text(backend) {
+        return match admit_clipboard_text(text) {
+            Ok(text) => NativeClipboardOutcome::Content(ClipboardContent::Text(text)),
+            Err(error) => {
+                tracing::warn!(
+                    target: "codewhale_tui::clipboard",
+                    "read: {error}"
+                );
+                NativeClipboardOutcome::Rejected
+            }
+        };
+    }
+    match read_image(backend) {
+        Ok(image) => match save_image(&image) {
+            Ok(pasted) => NativeClipboardOutcome::Content(ClipboardContent::Image(pasted)),
+            Err(error) => {
+                tracing::warn!(
+                    target: "codewhale_tui::clipboard",
+                    "read: saving the clipboard image failed: {error:#}"
+                );
+                NativeClipboardOutcome::Rejected
+            }
+        },
+        Err(error) => {
+            tracing::warn!(
+                target: "codewhale_tui::clipboard",
+                "read: clipboard has no readable image: {error}"
+            );
+            NativeClipboardOutcome::NoImage
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -813,6 +911,24 @@ fn read_native_clipboard(workspace: &Path, prefer_markdown: bool) -> Option<Clip
         return Some(ClipboardContent::Text(text));
     }
 
+    #[cfg(all(target_os = "macos", not(test)))]
+    if !prefer_markdown {
+        match read_text_with_pbpaste() {
+            Ok(text) if !text.is_empty() => return Some(ClipboardContent::Text(text)),
+            Ok(_) => {}
+            Err(error) => {
+                let message = error.to_string();
+                if message.contains("returned more than") {
+                    tracing::warn!(
+                        target: "codewhale_tui::clipboard",
+                        "read: {message}"
+                    );
+                    return None;
+                }
+            }
+        }
+    }
+
     #[cfg(any(
         target_os = "macos",
         target_os = "windows",
@@ -820,28 +936,17 @@ fn read_native_clipboard(workspace: &Path, prefer_markdown: bool) -> Option<Clip
     ))]
     {
         if let Ok(mut clipboard) = Clipboard::new() {
-            if prefer_markdown
-                && let Ok(html) = clipboard.get().html()
-                && let Some(markdown) = clipboard_markdown(&html)
-            {
-                return Some(ClipboardContent::Text(markdown));
-            }
-            if let Ok(text) = clipboard.get_text() {
-                return Some(ClipboardContent::Text(text));
-            }
-
-            match clipboard.get_image() {
-                Ok(image) => match save_image_as_png(workspace, &image) {
-                    Ok(pasted) => return Some(ClipboardContent::Image(pasted)),
-                    Err(error) => tracing::warn!(
-                        target: "codewhale_tui::clipboard",
-                        "read: saving the clipboard image failed: {error:#}"
-                    ),
-                },
-                Err(error) => tracing::warn!(
-                    target: "codewhale_tui::clipboard",
-                    "read: clipboard has no readable image: {error}"
-                ),
+            match resolve_native_clipboard_read(
+                &mut clipboard,
+                prefer_markdown,
+                |clipboard| clipboard.get().html().ok(),
+                |clipboard| clipboard.get_text().ok(),
+                |clipboard| clipboard.get_image().map_err(|error| error.to_string()),
+                |image| save_image_as_png(workspace, image),
+            ) {
+                NativeClipboardOutcome::Content(content) => return Some(content),
+                NativeClipboardOutcome::Rejected => return None,
+                NativeClipboardOutcome::NoImage => {}
             }
             // arboard reads the Win32 clipboard through CF_DIB/CF_DIBV5.
             // Some capture tools publish the bitmap under a format that
@@ -917,18 +1022,29 @@ fn write_text_with_wlcopy(text: &str) -> Result<()> {
     write_text_with_wlcopy_using_argv("wl-copy", text)
 }
 
+#[cfg(all(target_os = "macos", not(test)))]
+fn read_text_with_pbpaste() -> Result<String> {
+    read_text_from_bounded_command(
+        "pbpaste",
+        &[],
+        WAYLAND_CLIPBOARD_TIMEOUT,
+        WL_PASTE_MAX_BYTES,
+    )
+}
+
 #[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
 fn read_text_with_wlpaste() -> Result<String> {
     read_text_with_wlpaste_using_argv("wl-paste")
 }
 
-#[cfg(any(all(test, unix), all(target_os = "linux", not(target_env = "ohos"))))]
-fn wait_wayland_clipboard_child(
+#[cfg(any(not(test), all(test, unix)))]
+fn wait_bounded_clipboard_child(
     mut child: std::process::Child,
     program: &str,
+    timeout: std::time::Duration,
 ) -> Result<std::process::ExitStatus> {
     use wait_timeout::ChildExt;
-    let waited = child.wait_timeout(WAYLAND_CLIPBOARD_TIMEOUT);
+    let waited = child.wait_timeout(timeout);
     if let Ok(Some(status)) = waited {
         return Ok(status);
     }
@@ -940,20 +1056,35 @@ fn wait_wayland_clipboard_child(
         });
     match waited {
         Err(e) => bail!("Failed to wait on {program}: {e}"),
-        _ => bail!(
-            "{program} timed out after {}s",
-            WAYLAND_CLIPBOARD_TIMEOUT.as_secs()
-        ),
+        _ if timeout.subsec_nanos() == 0 => {
+            bail!("{program} timed out after {}s", timeout.as_secs())
+        }
+        _ => bail!("{program} timed out after {}ms", timeout.as_millis()),
     }
 }
 
-#[cfg(any(all(test, unix), all(target_os = "linux", not(target_env = "ohos"))))]
-fn read_text_with_wlpaste_using_argv(program: &str) -> Result<String> {
+#[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
+fn wait_wayland_clipboard_child(
+    child: std::process::Child,
+    program: &str,
+) -> Result<std::process::ExitStatus> {
+    wait_bounded_clipboard_child(child, program, WAYLAND_CLIPBOARD_TIMEOUT)
+}
+
+#[cfg(any(
+    all(test, unix),
+    target_os = "macos",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+fn read_text_from_bounded_command(
+    program: &str,
+    args: &[&str],
+    timeout: std::time::Duration,
+    max_bytes: u64,
+) -> Result<String> {
     use std::io::Read;
     let mut child = Command::new(program)
-        .arg("--no-newline")
-        .arg("--type")
-        .arg("text/plain")
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -961,28 +1092,43 @@ fn read_text_with_wlpaste_using_argv(program: &str) -> Result<String> {
         .map_err(|e| anyhow::anyhow!("Failed to run {program}: {e}"))?;
     let stdout = child.stdout.take();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let _ = std::thread::Builder::new()
-        .name("wl-paste-output".to_string())
+    if let Err(error) = std::thread::Builder::new()
+        .name("clipboard-cmd-output".to_string())
         .spawn(move || {
             let mut bytes = Vec::new();
             let read = match stdout {
-                Some(stdout) => stdout.take(WL_PASTE_MAX_BYTES + 1).read_to_end(&mut bytes),
+                Some(stdout) => stdout.take(max_bytes + 1).read_to_end(&mut bytes),
                 None => Ok(0),
             };
             let _ = tx.send(read.map(|_| bytes));
-        });
-    let status = wait_wayland_clipboard_child(child, program)?;
+        })
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        bail!("Failed to spawn {program} output reader thread: {error}");
+    }
+    let status = wait_bounded_clipboard_child(child, program, timeout)?;
     let bytes = rx
-        .recv_timeout(WAYLAND_CLIPBOARD_TIMEOUT)
+        .recv_timeout(timeout)
         .map_err(|_| anyhow::anyhow!("{program} output did not close"))?
         .map_err(|e| anyhow::anyhow!("Failed to read {program} output: {e}"))?;
-    if bytes.len() as u64 > WL_PASTE_MAX_BYTES {
-        bail!("{program} returned more than {WL_PASTE_MAX_BYTES} bytes");
+    if bytes.len() as u64 > max_bytes {
+        bail!("{program} returned more than {max_bytes} bytes");
     }
     if !status.success() {
         bail!("{program} exited with {status}");
     }
-    String::from_utf8(bytes).context("wl-paste returned non-UTF-8 text")
+    String::from_utf8(bytes).with_context(|| format!("{program} returned non-UTF-8 text"))
+}
+
+#[cfg(any(all(test, unix), all(target_os = "linux", not(target_env = "ohos"))))]
+fn read_text_with_wlpaste_using_argv(program: &str) -> Result<String> {
+    read_text_from_bounded_command(
+        program,
+        &["--no-newline", "--type", "text/plain"],
+        WAYLAND_CLIPBOARD_TIMEOUT,
+        WL_PASTE_MAX_BYTES,
+    )
 }
 
 #[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
@@ -996,7 +1142,7 @@ fn write_text_with_wlcopy_using_argv(program: &str, text: &str) -> Result<()> {
     let stdin = child.stdin.take();
     let text = text.to_owned();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let _ = std::thread::Builder::new()
+    if let Err(error) = std::thread::Builder::new()
         .name("wl-copy-input".to_string())
         .spawn(move || {
             let written = match stdin {
@@ -1004,7 +1150,12 @@ fn write_text_with_wlcopy_using_argv(program: &str, text: &str) -> Result<()> {
                 None => Ok(()),
             };
             let _ = tx.send(written);
-        });
+        })
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        bail!("Failed to spawn {program} input writer thread: {error}");
+    }
     let status = wait_wayland_clipboard_child(child, program)?;
     rx.recv_timeout(WAYLAND_CLIPBOARD_TIMEOUT)
         .map_err(|_| anyhow::anyhow!("{program} input did not close"))?
@@ -1034,6 +1185,18 @@ fn write_text_with_tmux(text: &str) -> Result<()> {
 /// cannot honor the command.
 #[cfg(any(not(test), all(test, unix)))]
 fn write_text_with_tmux_using_argv(program: &str, prefix_args: &[&str], text: &str) -> Result<()> {
+    write_text_with_tmux_using_argv_with_timeout(program, prefix_args, text, TMUX_CLIPBOARD_TIMEOUT)
+}
+
+#[cfg(any(not(test), all(test, unix)))]
+fn write_text_with_tmux_using_argv_with_timeout(
+    program: &str,
+    prefix_args: &[&str],
+    text: &str,
+    timeout: std::time::Duration,
+) -> Result<()> {
+    use std::io::Read as _;
+
     let mut child = Command::new(program)
         .args(prefix_args)
         .args(["load-buffer", "-w", "-"])
@@ -1043,30 +1206,60 @@ fn write_text_with_tmux_using_argv(program: &str, prefix_args: &[&str], text: &s
         .spawn()
         .map_err(|e| anyhow::anyhow!("Failed to run tmux load-buffer -w: {e}"))?;
 
-    let write_result = child
-        .stdin
-        .take()
-        .context("open tmux clipboard input")
-        .and_then(|mut stdin| {
-            stdin
-                .write_all(text.as_bytes())
-                .context("write tmux clipboard input")
-        });
-    let output = child
-        .wait_with_output()
-        .context("wait for tmux load-buffer -w")?;
-    write_result?;
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr);
+    let stdin = child.stdin.take();
+    let stderr = child.stderr.take();
+    let payload = text.as_bytes().to_vec();
+    let (write_tx, write_rx) = std::sync::mpsc::sync_channel(1);
+    if let Err(error) = std::thread::Builder::new()
+        .name("tmux-clipboard-input".to_string())
+        .spawn(move || {
+            let written = match stdin {
+                Some(mut stdin) => stdin
+                    .write_all(&payload)
+                    .context("write tmux clipboard input"),
+                None => Err(anyhow::anyhow!("open tmux clipboard input")),
+            };
+            let _ = write_tx.send(written);
+        })
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(anyhow::anyhow!(
+            "spawn tmux clipboard input writer: {error}"
+        ));
+    }
+
+    let (stderr_tx, stderr_rx) = std::sync::mpsc::sync_channel(1);
+    if let Err(error) = std::thread::Builder::new()
+        .name("tmux-clipboard-stderr".to_string())
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(stderr) = stderr {
+                let _ = stderr.take(TMUX_STDERR_MAX_BYTES).read_to_end(&mut bytes);
+            }
+            let _ = stderr_tx.send(bytes);
+        })
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(anyhow::anyhow!(
+            "spawn tmux clipboard stderr reader: {error}"
+        ));
+    }
+
+    let status = wait_bounded_clipboard_child(child, "tmux load-buffer -w", timeout)?;
+    let stderr = stderr_rx.recv_timeout(timeout).unwrap_or_default();
+    if !status.success() {
+        let detail = String::from_utf8_lossy(&stderr);
         let detail = detail.trim();
         if detail.is_empty() {
-            bail!("tmux load-buffer -w exited with {}", output.status);
+            bail!("tmux load-buffer -w exited with {status}");
         }
-        bail!(
-            "tmux load-buffer -w exited with {}: {detail}",
-            output.status
-        );
+        bail!("tmux load-buffer -w exited with {status}: {detail}");
     }
+    write_rx
+        .recv_timeout(timeout)
+        .map_err(|_| anyhow::anyhow!("tmux load-buffer -w input did not close"))??;
     Ok(())
 }
 
@@ -1141,6 +1334,20 @@ fn save_image_as_png(workspace: &Path, image: &ImageData) -> Result<PastedImage>
     )
 }
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+const MAX_CLIPBOARD_PIXELS: u64 = codewhale_engine::image_attach::MAX_IMAGE_PIXELS;
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+const MAX_CLIPBOARD_RGBA_BYTES: usize = (MAX_CLIPBOARD_PIXELS as usize) * 4;
+
 /// Lower-level variant that writes into an explicit directory. Exposed so the
 /// unit tests don't have to scribble inside the user's real home directory.
 #[cfg(any(
@@ -1155,12 +1362,20 @@ fn save_image_as_png_in(dir: &Path, image: &ImageData) -> Result<PastedImage> {
         .as_nanos();
     let width = u32::try_from(image.width).context("clipboard image width too large")?;
     let height = u32::try_from(image.height).context("clipboard image height too large")?;
+    if width == 0 || height == 0 {
+        bail!("clipboard image has empty dimensions: {width}x{height}");
+    }
     // Bound the copy and the encode before they allocate: a capture tool can
     // publish a huge bitmap, and the RGBA copy plus the PNG encoder peak at
     // several times that size. The same ceiling `read_media` enforces.
-    const MAX_CLIPBOARD_PIXELS: u64 = 33_554_432;
     if u64::from(width) * u64::from(height) > MAX_CLIPBOARD_PIXELS {
         bail!("clipboard image is too large: {width}x{height} pixels");
+    }
+    if image.bytes.len() > MAX_CLIPBOARD_RGBA_BYTES {
+        bail!(
+            "clipboard image buffer is {} bytes, over the {MAX_CLIPBOARD_RGBA_BYTES}-byte limit",
+            image.bytes.len()
+        );
     }
 
     // arboard hands us RGBA8 row-major. Copy into an ImageBuffer so we can
@@ -1168,11 +1383,11 @@ fn save_image_as_png_in(dir: &Path, image: &ImageData) -> Result<PastedImage> {
     // mismatched trailing bytes — defensive only, arboard already validates
     // the buffer length on every supported backend.
     let expected = (width as usize) * (height as usize) * 4;
-    let mut rgba = image.bytes.as_ref().to_vec();
+    let prefix_len = image.bytes.len().min(expected);
+    let mut rgba = Vec::with_capacity(expected);
+    rgba.extend_from_slice(&image.bytes[..prefix_len]);
     if rgba.len() < expected {
         rgba.resize(expected, 0);
-    } else if rgba.len() > expected {
-        rgba.truncate(expected);
     }
 
     let buffer: ImageBuffer<Rgba<u8>, _> = ImageBuffer::from_raw(width, height, rgba)
@@ -1187,6 +1402,13 @@ fn save_image_as_png_in(dir: &Path, image: &ImageData) -> Result<PastedImage> {
             image::ImageFormat::Png,
         )
         .context("encode clipboard PNG")?;
+    if encoded.len() > codewhale_engine::tools::read_media::MAX_SOURCE_IMAGE_BYTES {
+        bail!(
+            "encoded clipboard PNG is {} bytes, over the {}-byte limit",
+            encoded.len(),
+            codewhale_engine::tools::read_media::MAX_SOURCE_IMAGE_BYTES
+        );
+    }
     let file_name = format!("clipboard-{timestamp}.png");
     let path = dir.join(&file_name);
     clipboard_image_target(dir, &file_name)?
@@ -1301,6 +1523,13 @@ fn read_image_via_powershell(workspace: &Path) -> Option<PastedImage> {
         .ok()?
         .into_dimensions()
         .ok()?;
+    if width == 0
+        || height == 0
+        || u64::from(width) * u64::from(height) > MAX_CLIPBOARD_PIXELS
+        || bytes.len() > codewhale_engine::tools::read_media::MAX_SOURCE_IMAGE_BYTES
+    {
+        return None;
+    }
     let dir = codewhale_runtime::config::clipboard_images_dir(workspace);
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1527,6 +1756,86 @@ mod tests {
         // we ever regress to PPM or another format this will catch it.
         let header = std::fs::read(&pasted.path).unwrap();
         assert_eq!(&header[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn admit_clipboard_text_enforces_byte_limit() {
+        let at_limit = "a".repeat(MAX_CLIPBOARD_TEXT_BYTES);
+        assert_eq!(
+            admit_clipboard_text(at_limit).unwrap().len(),
+            MAX_CLIPBOARD_TEXT_BYTES
+        );
+
+        let over_limit = "a".repeat(MAX_CLIPBOARD_TEXT_BYTES + 1);
+        assert!(admit_clipboard_text(over_limit).is_err());
+    }
+
+    #[test]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "windows",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
+    fn native_clipboard_read_bounds_text_and_image_payloads() {
+        let image_called = std::cell::Cell::new(false);
+        let outcome = resolve_native_clipboard_read(
+            &mut (),
+            true,
+            |()| Some("<b>".to_string() + &"x".repeat(MAX_CLIPBOARD_HTML_BYTES + 1) + "</b>"),
+            |()| Some("a".repeat(MAX_CLIPBOARD_TEXT_BYTES + 1)),
+            |()| {
+                image_called.set(true);
+                Err("unexpected".to_string())
+            },
+            |_| unreachable!("image save must not run after oversized text"),
+        );
+        assert!(matches!(outcome, NativeClipboardOutcome::Rejected));
+        assert!(!image_called.get());
+
+        let fallback = resolve_native_clipboard_read(
+            &mut (),
+            true,
+            |()| Some("<b>".to_string() + &"x".repeat(MAX_CLIPBOARD_HTML_BYTES + 1) + "</b>"),
+            |()| Some("bounded plain fallback".to_string()),
+            |()| Err("unused".to_string()),
+            |_| unreachable!(),
+        );
+        assert!(matches!(
+            fallback,
+            NativeClipboardOutcome::Content(ClipboardContent::Text(ref text))
+                if text == "bounded plain fallback"
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let empty_dims = ImageData {
+            width: 0,
+            height: 4,
+            bytes: Cow::Borrowed(&[]),
+        };
+        assert!(save_image_as_png_in(dir.path(), &empty_dims).is_err());
+
+        let too_many_pixels = ImageData {
+            width: 8192,
+            height: 4097,
+            bytes: Cow::Borrowed(&[]),
+        };
+        assert!(save_image_as_png_in(dir.path(), &too_many_pixels).is_err());
+
+        let oversized_buffer = ImageData {
+            width: 1,
+            height: 1,
+            bytes: Cow::Owned(vec![0u8; MAX_CLIPBOARD_RGBA_BYTES + 1]),
+        };
+        let image_outcome = resolve_native_clipboard_read(
+            &mut (),
+            false,
+            |()| None,
+            |()| None,
+            |()| Ok(oversized_buffer),
+            |img| save_image_as_png_in(dir.path(), img),
+        );
+        assert!(matches!(image_outcome, NativeClipboardOutcome::Rejected));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -1776,6 +2085,130 @@ exit 42
         assert!(err.to_string().contains("clipboard denied"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn tmux_helper_times_out_stalled_child_and_unblocks_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let hang_script = dir.path().join("tmux-hang");
+        std::fs::write(
+            &hang_script,
+            r#"#!/bin/sh
+cat >/dev/null
+exec sleep 30
+"#,
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&hang_script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&hang_script, perms).unwrap();
+
+        let ok_script = dir.path().join("tmux-ok");
+        std::fs::write(
+            &ok_script,
+            r#"#!/bin/sh
+cat >/dev/null
+exit 0
+"#,
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&ok_script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&ok_script, perms).unwrap();
+
+        let timeout = std::time::Duration::from_millis(150);
+        let run_with_retry = |program: &Path, text: &str| {
+            let mut attempts = 0;
+            loop {
+                let result = write_text_with_tmux_using_argv_with_timeout(
+                    program.to_str().unwrap(),
+                    &[],
+                    text,
+                    timeout,
+                );
+                attempts += 1;
+                let busy = result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|err| err.to_string().contains("Text file busy"));
+                if !busy || attempts >= 100 {
+                    return result;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+
+        let started = std::time::Instant::now();
+        let err =
+            run_with_retry(&hang_script, "stuck").expect_err("stalled tmux child must time out");
+        assert!(err.to_string().contains("timed out"), "{err}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "stalled tmux child took too long: {:?}",
+            started.elapsed()
+        );
+
+        let hang_path = hang_script.clone();
+        let ok_path = ok_script.clone();
+        let writer = TerminalClipboardWriter::spawn_with(move |request| {
+            let (script, call_timeout) = if request.text == "stuck" {
+                (&hang_path, timeout)
+            } else {
+                (&ok_path, std::time::Duration::from_secs(2))
+            };
+            let mut attempts = 0;
+            loop {
+                let result = write_text_with_tmux_using_argv_with_timeout(
+                    script.to_str().unwrap(),
+                    &[],
+                    &request.text,
+                    call_timeout,
+                );
+                attempts += 1;
+                let busy = result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|err| err.to_string().contains("Text file busy"));
+                if !busy || attempts >= 100 {
+                    return result;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        })
+        .expect("spawn clipboard writer");
+
+        writer
+            .enqueue("stuck", true)
+            .expect("enqueue stalled write");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let first_err = loop {
+            if let Some(completion) = writer.poll_completion() {
+                break completion.expect_err("stalled write should fail with timeout");
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "stalled tmux worker never reported timeout completion"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(first_err.contains("timed out"), "{first_err}");
+
+        writer
+            .enqueue("recovered", true)
+            .expect("worker must accept a subsequent write after timeout");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if let Some(completion) = writer.poll_completion() {
+                completion.expect("subsequent write should succeed after worker recovers");
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "subsequent tmux write never completed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     #[cfg(all(unix, not(target_env = "ohos")))]
     #[test]
     fn tmux_load_buffer_w_reaches_attached_client_with_default_passthrough_disabled() {
@@ -2009,5 +2442,30 @@ fi
         };
 
         assert_eq!(text, "from-wayland");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_clipboard_command_rejects_oversized_and_slow_outputs() {
+        let oversized = read_text_from_bounded_command(
+            "/bin/sh",
+            &["-c", "printf '0123456789abcdef'"],
+            std::time::Duration::from_secs(2),
+            8,
+        )
+        .expect_err("oversized clipboard output must fail before unbounded allocation");
+        assert!(
+            oversized.to_string().contains("returned more than 8 bytes"),
+            "{oversized:#}"
+        );
+
+        let timed_out = read_text_from_bounded_command(
+            "/bin/sh",
+            &["-c", "sleep 2"],
+            std::time::Duration::from_millis(50),
+            64,
+        )
+        .expect_err("slow clipboard owner must time out");
+        assert!(timed_out.to_string().contains("timed out"), "{timed_out:#}");
     }
 }

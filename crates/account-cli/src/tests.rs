@@ -11,6 +11,8 @@ use serde_json::json;
 
 use super::*;
 
+mod cloud_login;
+
 #[derive(Debug, Parser)]
 #[command(name = "codewhale", bin_name = "codewhale")]
 pub(crate) struct Cli {
@@ -247,25 +249,25 @@ fn parses_cloud_command_matrix_and_rejects_inline_keys() {
             command: CloudGithubCommand::Bindings { json: false }
         })
     ));
-    assert!(matches!(
-        command(&[
-            "codewhale",
-            "account",
-            "computers",
-            "create",
-            "Trial",
-            "--computer-trial",
-            "--eu-compute-opt-in"
-        ]),
-        CloudCommand::Computers(CloudComputersArgs {
-            command: CloudComputersCommand::Create {
-                computer_trial: true,
-                eu_compute_opt_in: true,
-                ..
-            }
-        })
-    ));
-    for lone_flag in ["--computer-trial", "--eu-compute-opt-in"] {
+    for trial_flag in ["--computer-trial", "--boat-trial"] {
+        assert!(matches!(
+            command(&[
+                "codewhale",
+                "account",
+                "computers",
+                "create",
+                "Trial",
+                trial_flag,
+                "--eu-compute-opt-in"
+            ]),
+            CloudCommand::Computers(CloudComputersArgs {
+                command: CloudComputersCommand::Create {
+                    computer_trial: true,
+                    eu_compute_opt_in: true,
+                    ..
+                }
+            })
+        ));
         assert!(
             Cli::try_parse_from([
                 "codewhale",
@@ -273,7 +275,7 @@ fn parses_cloud_command_matrix_and_rejects_inline_keys() {
                 "computers",
                 "create",
                 "Trial",
-                lone_flag
+                trial_flag
             ])
             .is_err()
         );
@@ -518,6 +520,7 @@ fn device_flow_handles_pending_then_authorized_without_printing_tokens() {
         };
         let mut sleeper = |_| {};
         run_with(
+            None,
             command(if no_open {
                 &["codewhale", "cloud", "login", "--no-open"]
             } else {
@@ -544,6 +547,8 @@ fn device_flow_handles_pending_then_authorized_without_printing_tokens() {
         );
         assert!(output.contains("ABCD-EFGH-JKLM"));
         assert!(output.contains("Account ID: acct-123"));
+        assert!(output.contains("Codewhale Desktop shares this session"));
+        assert!(output.contains("same code"));
         assert!(output.contains("Profile: work"));
         // No-brand invariant: login signs in the account; the internal
         // cloud-agent credential is never taught here.
@@ -600,6 +605,7 @@ fn run_login(config: &mut ConfigStore, secrets: &Secrets) -> String {
     let mut opener = |_: String| false;
     let mut sleeper = |_| {};
     run_with(
+        None,
         command(&["codewhale", "cloud", "login", "--no-open"]),
         "work",
         "https://api.codewhale.net",
@@ -741,6 +747,7 @@ fn status_refreshes_once_on_unauthorized_and_never_displays_tokens() {
     let mut opener = |_| true;
     let mut sleeper = |_| {};
     run_with(
+        None,
         CloudCommand::Status,
         "default",
         "https://api.codewhale.net",
@@ -783,6 +790,7 @@ fn account_pull_refuses_to_claim_unimplemented_local_import() {
     let mut sleeper = |_| {};
 
     let error = run_with(
+        None,
         command(&["codewhale", "account", "pull"]),
         "default",
         "https://api.codewhale.net",
@@ -830,6 +838,7 @@ fn account_pull_dry_run_is_truthful_and_read_only() {
     let mut sleeper = |_| {};
 
     run_with(
+        None,
         command(&["codewhale", "account", "pull", "--dry-run"]),
         "default",
         "https://api.codewhale.net",
@@ -1033,10 +1042,47 @@ fn terminal_refresh_auth_failures_clear_the_local_session() {
         .expect("terminal refresh response should fail the request")
         .to_string();
     assert!(error.contains("session expired"));
+    assert!(error.contains("Settings > Account"));
+    assert!(error.contains("codewhale login"));
     assert!(
         client.load_auth().unwrap().is_none(),
         "HTTP 401 must clear the terminal session"
     );
+}
+
+#[test]
+fn rejected_retry_uses_the_same_desktop_recovery_as_a_failed_refresh() {
+    let (secrets, _) = test_secrets();
+    let transport = FakeTransport::new(vec![
+        response(401, json!({})),
+        response(
+            200,
+            auth_json("access-new-secret", "refresh-new-secret", "acct-refresh"),
+        ),
+        response(401, json!({})),
+    ]);
+    let client = CloudClient::new(&transport, &secrets, "default", DEFAULT_API_BASE);
+    client
+        .save_auth(auth(
+            "access-old-secret",
+            "refresh-old-secret",
+            "acct-refresh",
+        ))
+        .unwrap();
+
+    let error = client.me().err().expect("retry should fail").to_string();
+    assert!(error.contains("Settings > Account"));
+    assert!(error.contains("codewhale login"));
+    assert!(client.load_auth().unwrap().is_none());
+    assert_eq!(transport.requests().len(), 3);
+}
+
+#[test]
+fn session_recovery_respects_terminal_sign_in_and_account_origin() {
+    let custom = expired_session_message(false, "https://custom.example");
+    assert!(!custom.contains("Desktop"));
+    assert!(!custom.contains("codewhale login"));
+    assert!(expired_session_message(true, DEFAULT_API_BASE).contains("codewhale login"));
 }
 
 #[test]
@@ -1089,6 +1135,7 @@ fn set_list_and_remove_use_account_routes_without_secret_output() {
         command(&["codewhale", "cloud", "keys", "remove", "openai"]),
     ] {
         run_with(
+            None,
             cmd,
             "default",
             "https://api.codewhale.net",
@@ -1150,6 +1197,7 @@ fn from_local_uses_config_without_printing_or_requiring_an_inline_key() {
     let mut opener = |_| true;
     let mut sleeper = |_| {};
     run_with(
+        None,
         command(&[
             "codewhale",
             "cloud",
@@ -1205,6 +1253,7 @@ fn catalog_ids_map_to_local_providers_through_the_catalog_not_a_compiled_table()
     let mut opener = |_| true;
     let mut sleeper = |_| {};
     run_with(
+        None,
         command(&[
             "codewhale",
             "cloud",
@@ -1254,6 +1303,7 @@ fn an_id_outside_the_account_catalog_is_refused_and_names_what_is_available() {
     let mut opener = |_| true;
     let mut sleeper = |_| {};
     let error = run_with(
+        None,
         command(&["codewhale", "cloud", "keys", "remove", "not-a-provider"]),
         "default",
         "https://api.codewhale.net",
@@ -1334,6 +1384,7 @@ fn logout_recovers_from_a_corrupt_local_session_record() {
     let mut opener = |_| true;
     let mut sleeper = |_| {};
     run_with(
+        None,
         CloudCommand::Logout,
         "default",
         "https://api.codewhale.net",
@@ -1474,6 +1525,7 @@ fn account_login_timeout_fails_the_command() {
         std::thread::sleep(duration.min(std::time::Duration::from_millis(50)))
     };
     let result = run_with(
+        None,
         command(&[
             "codewhale",
             "cloud",
@@ -1529,6 +1581,7 @@ fn run_account(
     let mut opener = |_| true;
     let mut sleeper = |_| {};
     let result = run_with(
+        None,
         command(argv),
         "default",
         "https://api.codewhale.net",
@@ -2141,6 +2194,7 @@ fn account_computers_use_the_same_account_api_and_report_queued_starts() {
     ];
     for argv in commands {
         run_with(
+            None,
             command(&argv),
             "default",
             DEFAULT_API_BASE,
@@ -2205,7 +2259,6 @@ fn account_computers_refuse_unsafe_ids_machine_keys_and_unconfirmed_delete() {
     assert!(client.delete_computer("id?other").is_err());
     assert!(client.create_computer("un\nsafe", false, false).is_err());
     assert!(client.create_computer("Trial", true, false).is_err());
-    assert!(client.create_computer("Trial", false, true).is_err());
     assert!(client.computer_usage("../other").is_err());
     let error = run_computers(
         CloudComputersCommand::List { json: false },
@@ -2273,6 +2326,7 @@ fn account_computers_json_preserves_server_metering_and_entitlement() {
     ] {
         let mut output = Vec::new();
         run_with(
+            None,
             command(&argv),
             "default",
             DEFAULT_API_BASE,
@@ -2292,6 +2346,51 @@ fn account_computers_json_preserves_server_metering_and_entitlement() {
             expected
         );
     }
+}
+
+#[test]
+fn account_computers_explicit_eu_consent_omits_legacy_trial_fields() {
+    const ID: &str = "123e4567-e89b-42d3-a456-426614174000";
+    let (secrets, _) = test_secrets();
+    AccountSessionStore::new(secrets.clone(), Some("default"), DEFAULT_API_BASE)
+        .save(auth("access-secret", "refresh-secret", "acct-123"))
+        .unwrap();
+    let transport = FakeTransport::new(vec![
+        response(
+            422,
+            json!({"code":"computer_vm_eu_opt_in_required", "message":"untrusted server text"}),
+        ),
+        response(201, json!({"computer": computer(ID, "suspended")})),
+    ]);
+    let machine = machine::MachineKeyEnv::default();
+    let mut argv = vec!["codewhale", "account", "computers", "create", "Member"];
+    let (result, _) = run_account(&argv, &machine, &secrets, &transport);
+    let error = result.unwrap_err();
+    assert!(!outcome_unknown(&error));
+    let message = error.to_string();
+    assert!(message.contains("--eu-compute-opt-in"));
+    assert!(!message.contains("untrusted server text"));
+    assert_eq!(transport.requests().len(), 1);
+
+    argv.push("--eu-compute-opt-in");
+    let (result, output) = run_account(&argv, &machine, &secrets, &transport);
+    result.unwrap();
+    assert!(output.contains("Saved Computer identity"));
+    assert!(output.contains("Workspace data region:"));
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    for request in requests.iter() {
+        assert_eq!(request.method, HttpMethod::Post);
+        assert_eq!(request.path, "/api/computers");
+    }
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(requests[0].body.as_ref().unwrap()).unwrap(),
+        json!({"name": "Member"})
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(requests[1].body.as_ref().unwrap()).unwrap(),
+        json!({"name": "Member", "euComputeOptIn": true})
+    );
 }
 
 #[test]
@@ -2336,6 +2435,7 @@ fn account_computers_boat_trial_and_usage_send_explicit_consent_and_read_receipt
     .enumerate()
     {
         run_with(
+            None,
             command(&argv),
             "default",
             DEFAULT_API_BASE,
@@ -2463,6 +2563,7 @@ fn account_agents_create_model_bound_thread_and_send_with_same_session() {
         ],
     ] {
         run_with(
+            None,
             command(&argv),
             "default",
             DEFAULT_API_BASE,
@@ -5131,6 +5232,7 @@ fn run_claude_org_link(transport: &FakeTransport, opened: &mut Vec<String>) -> R
     };
     let mut sleeper = |_| {};
     run_with(
+        None,
         command(&["codewhale", "account", "claude-org", "link"]),
         "default",
         "https://api.codewhale.net",

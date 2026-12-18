@@ -106,6 +106,55 @@ fn test_codex_config(server: &MockServer) -> Config {
 }
 
 #[tokio::test]
+async fn chatgpt_image_input_reaches_responses_provider_with_text_and_exact_png() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Type", "text/event-stream")
+                .set_body_string("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = CodewhaleClient::new(&test_codex_config(&server)).unwrap();
+    let mut request = minimal_responses_request();
+    request.model = "gpt-6.3-astra".to_owned();
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGNomPkfK2IYWhIAPBSGAbCqeC0AAAAASUVORK5CYII=";
+    request.messages[0].content.push(ContentBlock::ImageUrl {
+        image_url: codewhale_models::ImageUrlContent {
+            url: png.to_owned(),
+        },
+    });
+    let prepared = client.prepare_outbound_request(request, true).unwrap();
+    let mut stream = client.handle_responses_stream(&prepared).await.unwrap();
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+    let sent = server.received_requests().await.unwrap();
+    let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
+    assert_eq!(body["model"], "gpt-6.3-astra");
+    let user = body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["role"] == "user")
+        .unwrap();
+    let parts = user["content"].as_array().unwrap();
+    assert!(
+        parts
+            .iter()
+            .any(|part| part["type"] == "input_text" && part["text"] == "hello")
+    );
+    assert!(
+        parts
+            .iter()
+            .any(|part| part["type"] == "input_image" && part["image_url"] == png)
+    );
+}
+
+#[tokio::test]
 async fn responses_stream_retries_rate_limited_request() {
     let server = MockServer::start().await;
     let attempts = Arc::new(AtomicUsize::new(0));
@@ -848,7 +897,7 @@ async fn codex_selected_effort_reaches_preview_wire_and_restored_receipt_unchang
             endpoint_identity: Some(
                 codewhale_config::descriptors::defaults::DEFAULT_OPENAI_CODEX_BASE_URL.to_string(),
             ),
-            model: Some("gpt-6-astra".to_string()),
+            model: Some("gpt-6.3-astra".to_string()),
             ts: 1,
             operation: None,
         };
@@ -864,7 +913,7 @@ async fn codex_selected_effort_reaches_preview_wire_and_restored_receipt_unchang
             .unwrap();
         assert_eq!(restored, selected);
         let mut request = minimal_responses_request();
-        request.model = "gpt-6-astra".to_string();
+        request.model = "gpt-6.3-astra".to_string();
         request.reasoning_effort = restored
             .api_value_for_provider(ProviderKind::OpenaiCodex)
             .map(str::to_string);
@@ -886,7 +935,7 @@ async fn codex_selected_effort_reaches_preview_wire_and_restored_receipt_unchang
         .zip(["low", "medium", "high", "xhigh", "max", "ultra"])
     {
         let body: Value = serde_json::from_slice(&request.body).unwrap();
-        assert_eq!(body["model"], "gpt-6-astra");
+        assert_eq!(body["model"], "gpt-6.3-astra");
         assert_eq!(body["reasoning"]["effort"], effort);
     }
 }
@@ -1583,6 +1632,7 @@ fn responses_input_includes_user_role_tool_results() {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call_abc|fc_123".to_string(),
                     content: "<6 items>".to_string(),
@@ -1816,6 +1866,7 @@ fn tool_result_image_becomes_native_function_output_content() {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "call_image_1".to_string(),
                 content: "screenshot captured".to_string(),

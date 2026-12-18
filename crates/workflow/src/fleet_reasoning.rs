@@ -981,13 +981,11 @@ const ROUTER_FORBIDDEN_FIELDS: &[&str] = &[
 /// Parse a router response, rejecting anything that is not purely a reasoning
 /// decision for the already frozen route.
 pub fn parse_router_decision(raw: &str) -> Result<RouterDecision, RouterDecisionError> {
-    // Deliberately NOT `model_policy::repair_json_text_once`: that helper
-    // *extracts* the first valid JSON payload out of surrounding prose, which
-    // is the right behavior for a chatty content model and exactly the wrong
-    // behavior here. Silently discarding whatever followed the object is how a
-    // router that answered twice — or answered and then argued — gets read as
-    // if it had answered once. A router's contract is one object and nothing
-    // else, so only a code fence is stripped.
+    // Never extract the first JSON payload out of surrounding prose: silently
+    // discarding whatever followed the object is how a router that answered
+    // twice — or answered and then argued — gets read as if it had answered
+    // once. A router's contract is one object and nothing else, so only a code
+    // fence is stripped.
     let repaired = strip_router_code_fence(raw);
 
     // Exactly one JSON object and nothing else. `from_str` alone would accept a

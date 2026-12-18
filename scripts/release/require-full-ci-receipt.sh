@@ -32,8 +32,8 @@ fi
 
 repo_lower="$(printf '%s' "${repo}" | tr '[:upper:]' '[:lower:]')"
 if ! runs="$("${gh_bin}" api \
-  "repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${sha}&event=workflow_dispatch&status=success&per_page=100" \
-  --jq ".workflow_runs[] | select(.head_sha == \"${sha}\" and .event == \"workflow_dispatch\" and .status == \"completed\" and .conclusion == \"success\" and .path == \".github/workflows/ci.yml\" and ((.head_repository.full_name // \"\") | ascii_downcase) == \"${repo_lower}\") | [.id, .html_url] | @tsv")"; then
+  "repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${sha}&event=workflow_dispatch&per_page=100" \
+  --jq "[.workflow_runs[] | select(.head_sha == \"${sha}\" and .event == \"workflow_dispatch\" and .status == \"completed\" and .path == \".github/workflows/ci.yml\" and ((.head_repository.full_name // \"\") | ascii_downcase) == \"${repo_lower}\")] | sort_by([(.updated_at // .created_at // \"\"), .id]) | reverse | .[] | [.id, (.conclusion // \"unknown\"), .html_url] | @tsv")"; then
   echo "No full CI receipt for ${sha}: the Actions API call failed." >&2
   exit 1
 fi
@@ -54,10 +54,14 @@ jobs_verdict='. as $run
   else "full"
   end'
 
-while IFS=$'\t' read -r run_id run_url; do
+while IFS=$'\t' read -r run_id conclusion run_url; do
   [[ -n "${run_id}" ]] || continue
   if ! [[ "${run_id}" =~ ^[0-9]+$ ]]; then
     echo "No full CI receipt for ${sha}: unexpected run id '${run_id}' from the Actions API." >&2
+    exit 1
+  fi
+  if [[ "${conclusion}" != "success" ]]; then
+    echo "Latest completed ci.yml run ${run_url} for ${sha} concluded ${conclusion}; refusing to substitute an earlier green run." >&2
     exit 1
   fi
   if ! verdict="$("${gh_bin}" api \
@@ -69,6 +73,10 @@ while IFS=$'\t' read -r run_id run_url; do
   if [[ "${verdict}" == "full" ]]; then
     echo "Full CI receipt for ${sha}: ${run_url}"
     exit 0
+  fi
+  if [[ "${verdict}" == "a job did not succeed" || "${verdict}" == "incomplete job list" ]]; then
+    echo "Run ${run_url} for ${sha} failed full-suite verification (${verdict}); refusing to substitute an earlier green run." >&2
+    exit 1
   fi
   echo "Run ${run_url} is green but not a full-suite receipt (${verdict})." >&2
 done <<< "${runs}"

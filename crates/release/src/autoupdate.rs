@@ -304,9 +304,17 @@ pub fn store_state(home: &Path, state: &UpdateState) -> Result<()> {
 }
 
 #[must_use]
+pub fn changelog_url_for_locale(site_locale: &str, version: Option<&str>) -> String {
+    match version
+        .map(|value| value.trim().trim_start_matches('v'))
+        .filter(|value| !value.is_empty())
+    {
+        Some(version) => format!("https://codewhale.net/{site_locale}/changelog/{version}"),
+        None => format!("https://codewhale.net/{site_locale}/changelog"),
+    }
+}
+
+#[must_use]
 pub fn changelog_url(version: &str) -> String {
-    format!(
-        "https://codewhale.net/en/changelog/{}",
-        version.trim().trim_start_matches('v')
-    )
+    changelog_url_for_locale("en", Some(version))
 }

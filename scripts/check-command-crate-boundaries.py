@@ -329,15 +329,25 @@ def check_contract_source() -> list[BoundaryViolation]:
     return check_source_dir(next(r for r in BOUNDARY_RULES if r.package == CONTRACT_PACKAGE))
 
 
-def load_runtime_ratchet():
-    """Import scripts/split/module_graph.py (the runtime -> UI ratchet)."""
-    path = REPO_ROOT / "scripts" / "split" / "module_graph.py"
-    spec = importlib.util.spec_from_file_location("runtime_module_graph", path)
+def load_script(relative: str, name: str):
+    """Import a repository script by path."""
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / relative)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def load_runtime_ratchet():
+    """Import scripts/split/module_graph.py (the runtime -> UI ratchet)."""
+    return load_script("scripts/split/module_graph.py", "runtime_module_graph")
+
+
+def detect_baseline_ref() -> str | None:
+    """The merge-base with origin/main, or HEAD's parent on main."""
+    manifest = load_script("scripts/check-command-migration-manifest.py", "command_migration_manifest")
+    return manifest.detect_local_baseline_ref(REPO_ROOT)
 
 
 def check_runtime_ratchet(baseline_ref: str | None = None) -> list[BoundaryViolation]:
@@ -372,10 +382,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument(
         "--baseline-ref",
-        help="git revision (CI: the PR base) whose runtime ratchet baseline may not be exceeded",
+        help=(
+            "git revision whose runtime ratchet baseline may not be exceeded "
+            "(default: the merge-base with origin/main, or HEAD^ on main)"
+        ),
     )
     args = parser.parse_args(argv)
-    violations = run_checks(baseline_ref=args.baseline_ref)
+    violations = run_checks(baseline_ref=args.baseline_ref or detect_baseline_ref())
     if violations:
         print("[command-crate-boundaries] FAIL", file=sys.stderr)
         for violation in violations:

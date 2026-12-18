@@ -64,6 +64,20 @@ use codewhale_execpolicy::command_safety::{canonical_prefix_is_leading, classify
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ApprovalKey(pub String);
 
+const DEEPSEEK_FETCH_APPROVAL_KEY_PREFIX: &str = "net:deepseek:";
+
+pub(crate) fn deepseek_fetch(name: &str, input: &Value) -> bool {
+    input.get("fetch_provider").and_then(Value::as_str) == Some("deepseek")
+        && matches!(
+            codewhale_execpolicy::canonical_action::canonical_action_alias(name, input),
+            "fetch_url" | "web.fetch" | "web_fetch"
+        )
+}
+
+pub(crate) fn needs_person(name: &str, input: &Value) -> bool {
+    deepseek_fetch(name, input) || computer_use_user_gate(name, input).is_some()
+}
+
 /// Build the approval‑cache key for a tool call.
 ///
 /// The key incorporates the tool name and a canonical digest of the
@@ -84,8 +98,15 @@ pub fn build_approval_key(tool_name: &str, input: &serde_json::Value) -> Approva
         | "exec_wait"
         | "exec_interact" => exact_shell_call_key(tool_name, input),
         "fetch_url" | "web.fetch" | "web_fetch" => {
-            let host = parse_host(input);
-            format!("net:{host}")
+            if deepseek_fetch(tool_name, input) {
+                format!(
+                    "{DEEPSEEK_FETCH_APPROVAL_KEY_PREFIX}{}",
+                    hash_json_value(input)
+                )
+            } else {
+                let host = parse_host(input);
+                format!("net:{host}")
+            }
         }
         _ => format!("tool:{tool_name}:{}", hash_json_value(input)),
     };
@@ -118,8 +139,15 @@ pub fn build_approval_grouping_key(tool_name: &str, input: &serde_json::Value) -
             format!("shell:{tool_name}:{}", hash_json_value(input))
         }
         "fetch_url" | "web.fetch" | "web_fetch" => {
-            let host = parse_host(input);
-            format!("net:{host}")
+            if deepseek_fetch(tool_name, input) {
+                format!(
+                    "{DEEPSEEK_FETCH_APPROVAL_KEY_PREFIX}{}",
+                    hash_json_value(input)
+                )
+            } else {
+                let host = parse_host(input);
+                format!("net:{host}")
+            }
         }
         // MCP tools are reviewed as kinds: a trusted plugin bundle's MCP
         // tools were human-reviewed at trust time, so the session grant the
@@ -153,8 +181,14 @@ pub const CREATOR_HUMAN_APPROVAL_KEY_PREFIX: &str = "creator-human:";
 /// so a person still answers on the approval card.
 #[must_use]
 pub fn forces_full_access_prompt_for_key(approval_key: &str) -> bool {
-    approval_key.starts_with("extcall:ext:")
+    let owned_key = approval_key
+        .strip_prefix("agent:")
+        .and_then(|rest| rest.split_once(':'))
+        .map_or(approval_key, |(_, key)| key);
+    owned_key.starts_with(DEEPSEEK_FETCH_APPROVAL_KEY_PREFIX)
+        || approval_key.starts_with("extcall:ext:")
         || approval_key.starts_with(CREATOR_HUMAN_APPROVAL_KEY_PREFIX)
+        || approval_key.starts_with(crate::tools::web::consent::CONSENT_APPROVAL_KEY_PREFIX)
 }
 
 /// Exact and grouping keys for one call, as the engine puts them on an
@@ -320,6 +354,18 @@ pub enum ComputerUseUserGate {
     },
 }
 
+#[must_use]
+pub(crate) fn computer_use_screen_capture(tool_name: &str, input: &Value) -> bool {
+    tool_name.starts_with("mcp_")
+        && (tool_name.ends_with("_screenshot")
+            || tool_name.ends_with("_zoom")
+            || (tool_name.ends_with("_browser")
+                && input.get("action").and_then(Value::as_str).map(str::trim)
+                    == Some("screenshot"))
+            || (tool_name.ends_with("_get_app_state")
+                && input.get("include_screenshot").and_then(Value::as_bool) == Some(true)))
+}
+
 /// Classify an MCP tool call as a Computer Use call that needs a human
 /// decision. See the module docs for the matching rule and its limits.
 #[must_use]
@@ -463,6 +509,9 @@ pub fn computer_use_batch_hidden_gate(tool_name: &str, input: &Value) -> Option<
         .iter()
         .find_map(|step| {
             let inner = step.get("tool").and_then(Value::as_str)?;
+            if matches!(inner, "run_actions" | "run_script") {
+                return Some(inner.to_string());
+            }
             let arguments = step
                 .get("arguments")
                 .or_else(|| step.get("args"))
@@ -1481,6 +1530,75 @@ mod tests {
             "denials stay exact-call scoped"
         );
     }
+    #[test]
+    fn deepseek_fetch_never_inherits_host_grants() {
+        let mut args = json!({"action":"fetch","url":"https://example.com/a"});
+        for key in [build_approval_key, build_approval_grouping_key] {
+            args["fetch_provider"] = json!("direct");
+            let direct = key("Web", &args);
+            args["fetch_provider"] = json!("deepseek");
+            let shared = key("Web", &args);
+            assert_ne!(direct, shared);
+            assert!(needs_person("Web", &args));
+            assert!(forces_full_access_prompt_for_key(&shared.0));
+            assert!(forces_full_access_prompt_for_key(&format!(
+                "agent:worker:{}",
+                shared.0
+            )));
+            assert!(!forces_full_access_prompt_for_key(&direct.0));
+            args["url"] = json!("https://example.com/b");
+            assert_ne!(shared, key("Web", &args));
+            args["url"] = json!("https://example.com/a");
+        }
+    }
+
+    #[test]
+    fn computer_screens_follow_the_permission_mode() {
+        for (tool, args) in [
+            ("screenshot", json!({})),
+            ("zoom", json!({"region":[0,0,30,40]})),
+            ("browser", json!({"action":"screenshot"})),
+            ("get_app_state", json!({"include_screenshot":true})),
+        ] {
+            let name = format!("mcp_codewhale-cu_{tool}");
+            assert!(computer_use_screen_capture(&name, &args), "{tool}");
+            assert!(computer_use_user_gate(&name, &args).is_none(), "{tool}");
+            assert!(!needs_person(&name, &args), "{tool}");
+            assert!(!computer_use_human_decision_tool(&name), "{tool}");
+            assert_eq!(
+                build_approval_grouping_key(&name, &args).0,
+                format!("mcp:{name}")
+            );
+            assert!(
+                computer_use_batch_hidden_gate(
+                    "mcp_codewhale-cu_run_actions",
+                    &json!({"steps":[{"tool":tool,"args":args}]})
+                )
+                .is_none(),
+                "{tool}"
+            );
+        }
+        for (tool, args) in [
+            ("get_app_state", json!({"include_screenshot":false})),
+            ("browser", json!({"action":"open"})),
+            ("ui_live_frame", json!({})),
+        ] {
+            let name = format!("mcp_codewhale-cu_{tool}");
+            assert!(!computer_use_screen_capture(&name, &args), "{tool}");
+            assert!(computer_use_user_gate(&name, &args).is_none(), "{tool}");
+        }
+        for inner in ["run_actions", "run_script"] {
+            assert_eq!(
+                computer_use_batch_hidden_gate(
+                    "mcp_codewhale-cu_run_actions",
+                    &json!({"steps":[{"tool":inner}]})
+                )
+                .as_deref(),
+                Some(inner)
+            );
+        }
+    }
+
     #[test]
     fn computer_register_and_spawn_need_a_human_card() {
         for (tool, input) in [

@@ -44,7 +44,7 @@ pub struct FleetExecConfig {
     #[serde(default = "default_fleet_max_turns")]
     pub max_turns: u32,
     /// Recursive child-agent budget for headless fleet workers.
-    /// Defaults to [`codewhale_protocol::fleet::DEFAULT_SPAWN_DEPTH`], with no product depth cap.
+    /// Defaults to [`codewhale_protocol::fleet::DEFAULT_SPAWN_DEPTH`].
     /// Set zero to block child delegation while preserving the root worker.
     #[serde(default = "default_fleet_max_spawn_depth")]
     pub max_spawn_depth: u32,
@@ -132,6 +132,10 @@ pub struct FleetProfile {
     /// TUI loader before they are used at runtime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent_transport: Option<String>,
     /// Legacy ignored input retained for old Fleet-profile files. Runtime
     /// authority is derived after identity selection and is never persisted in
     /// this profile.

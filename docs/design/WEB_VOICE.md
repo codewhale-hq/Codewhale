@@ -31,6 +31,6 @@ and models named rather than described.
     (DeepSeek, OpenRouter, Ollama, vLLM, SGLang). Commands, flags, paths, and
     key names stay in code style.
 11. Community copy names actions a person can take today: file an issue,
-    open a pull request, translate a page. No mission statements.
+    share a branch, translate a page. No mission statements.
 12. Every locale says the same thing. A copy change lands in `en` and `zh`
     together; partial locales keep key parity and fall back for page bodies.

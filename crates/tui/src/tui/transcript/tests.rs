@@ -908,6 +908,59 @@ fn durable_work_starts_a_new_activity_rail_without_wasting_compact_rows() {
 }
 
 #[test]
+fn consecutive_system_notes_stay_readable_without_separating_each_event() {
+    let notes = [
+        "Permissions changed to Read only.",
+        "Provider switched to OpenAI.",
+        "Permissions changed to Ask.",
+    ];
+    let mut cells: Vec<_> = notes
+        .iter()
+        .map(|note| HistoryCell::System {
+            content: (*note).into(),
+        })
+        .collect();
+    cells.push(HistoryCell::Error {
+        message: "Approval required to continue.".into(),
+        severity: codewhale_error_taxonomy::ErrorSeverity::Warning,
+        code: None,
+    });
+    cells.push(user_cell("Proceed"));
+    for width in [42, 106] {
+        let mut cache = TranscriptViewCache::new();
+        cache.ensure(
+            &cells,
+            &[1; 5],
+            width,
+            TranscriptRenderOptions {
+                spacing: TranscriptSpacing::Spacious,
+                ..Default::default()
+            },
+        );
+        assert_eq!(spacer_rows_after_cell(&cache, 0), 0);
+        assert_eq!(spacer_rows_after_cell(&cache, 1), 0);
+        assert!(spacer_rows_after_cell(&cache, 2) > 0);
+        assert!(spacer_rows_after_cell(&cache, 3) > 0);
+        for (index, &note) in notes.iter().enumerate() {
+            let row = cache.line_meta().iter().position(|meta| {
+                matches!(meta, TranscriptLineMeta::CellLine { cell_index, .. } if *cell_index == index)
+            }).expect("each note keeps its own source row");
+            let line = &cache.lines()[row];
+            assert!(line.to_string().contains(note));
+            assert!(line.spans.iter().all(|span| {
+                !span
+                    .style
+                    .add_modifier
+                    .contains(ratatui::style::Modifier::ITALIC)
+            }));
+        }
+        let text = plain_lines(&cache).join("\n");
+        assert!(text.contains("Approval required to continue."));
+        assert!(text.contains("Proceed"));
+    }
+}
+
+#[test]
 fn compact_spacing_keeps_conversation_blocks_separate() {
     let cells = vec![
         user_cell("Please verify the release."),
@@ -2801,6 +2854,214 @@ fn cached_transcript_matches_a_cold_render_after_every_mutation() {
                     context()
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn truncate_spans_to_width_preserves_zwj_grapheme_clusters() {
+    let input = "ab 👨‍👩‍👧‍👦 cd";
+    let full_width = codewhale_tui_kit::ui_text::text_display_width(input);
+    for max_width in 4..=full_width {
+        let out = truncate_spans_to_width(vec![Span::raw(input)], max_width);
+        let text: String = out.iter().map(|span| span.content.as_ref()).collect();
+        assert!(
+            codewhale_tui_kit::ui_text::text_display_width(&text) <= max_width,
+            "width {max_width} exceeded: {text:?}"
+        );
+        assert!(
+            text.contains("👨‍👩‍👧‍👦") || (!text.contains('👨') && !text.contains('\u{200d}')),
+            "ZWJ cluster split at width {max_width}: {text:?}"
+        );
+    }
+
+    let keycap = "ab 1\u{20e3} cd";
+    let keycap_width = codewhale_tui_kit::ui_text::text_display_width(keycap);
+    let truncated = truncate_spans_to_width(vec![Span::raw(keycap)], keycap_width - 1);
+    let text: String = truncated.iter().map(|span| span.content.as_ref()).collect();
+    assert!(
+        codewhale_tui_kit::ui_text::text_display_width(&text) < keycap_width,
+        "keycap span overflowed: {text:?}"
+    );
+    assert!(text.ends_with("..."), "expected ellipsis: {text:?}");
+}
+
+#[test]
+fn transcript_cache_resolves_workspace_inline_code_links_only_when_settled() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(workspace.join("dynamis/build/support-final")).unwrap();
+    std::fs::write(workspace.join("src_main.rs"), "fn main() {}\n").unwrap();
+
+    let mut cache = TranscriptViewCache::new();
+    cache.set_workspace(Some(&workspace));
+    let options = TranscriptRenderOptions::default();
+
+    let streaming_cells = vec![HistoryCell::Assistant {
+        content: "see `src_main.rs:12` and `dynamis/build/support-final/`".to_string(),
+        streaming: true,
+    }];
+    cache.ensure(&streaming_cells, &[1], 120, options);
+    assert!(
+        cache.line_links().iter().all(Vec::is_empty),
+        "streaming tail should skip workspace filesystem stat"
+    );
+
+    let settled_cells = vec![HistoryCell::Assistant {
+        content: "see `src_main.rs:12` and `dynamis/build/support-final/` and `missing.rs`"
+            .to_string(),
+        streaming: false,
+    }];
+    cache.ensure(&settled_cells, &[2], 120, options);
+    let links: Vec<_> = cache.line_links().iter().flatten().collect();
+    assert_eq!(links.len(), 2, "{links:?}");
+    assert!(links[0].target.ends_with("/src_main.rs"));
+    assert_eq!(links[0].line, Some(12));
+    assert!(links[1].target.ends_with("/dynamis/build/support-final"));
+    assert_eq!(links[1].line, None);
+}
+
+fn failed_tool_cell(name: &str, output: &str) -> HistoryCell {
+    HistoryCell::Tool(ToolCell::Generic(crate::tui::history::GenericToolCell {
+        name: name.to_string(),
+        status: ToolStatus::Failed,
+        input_summary: None,
+        output: Some(output.to_string()),
+        prompts: None,
+        spillover_path: None,
+        output_summary: None,
+        is_diff: false,
+    }))
+}
+
+const FAILURES: [(&str, &str); 2] = [
+    (
+        "prune_context",
+        "Tool 'prune_context' is not available in the current tool catalog. Did you mean: \
+         prune_context, Run? You can also use tools.search in execute_tools to discover tools.",
+    ),
+    (
+        "read_file",
+        "Failed to read 工作区/reports/summary-2026.txt 🐋: No such file or directory (os error 2)",
+    ),
+];
+
+#[test]
+fn failed_tool_rows_wrap_under_the_rail_and_survive_resizing() {
+    let cells = vec![
+        user_cell("Read the report"),
+        failed_tool_cell(FAILURES[0].0, FAILURES[0].1),
+        failed_tool_cell(FAILURES[1].0, FAILURES[1].1),
+        assistant_cell("Both calls failed.", false),
+    ];
+    let revisions = vec![1u64; cells.len()];
+    for calm_mode in [false, true] {
+        let options = TranscriptRenderOptions {
+            calm_mode,
+            low_motion: true,
+            ..TranscriptRenderOptions::default()
+        };
+        let mut cache = TranscriptViewCache::new();
+        for width in [80, 40, 160, 80, 160, 40, 80] {
+            cache.ensure(&cells, &revisions, width, options);
+            let mut cold = TranscriptViewCache::new();
+            cold.ensure(&cells, &revisions, width, options);
+            assert_same_flat_output(&cache, &cold);
+            assert_eq!(cache.total_lines(), cache.line_meta().len());
+            assert_eq!(cache.total_lines(), cache.line_links().len());
+
+            let lines = plain_lines(&cache);
+            for line in &lines {
+                assert!(
+                    codewhale_tui_kit::ui_text::text_display_width(line) <= usize::from(width),
+                    "row is wider than {width}: {line:?}"
+                );
+            }
+            for (cell_index, (_, reason)) in [1usize, 2].into_iter().zip(FAILURES) {
+                let body = cell_body(&cache, &lines, cell_index);
+                let squeezed = body.concat().replace(' ', "");
+                assert!(
+                    squeezed.contains(&reason.replace(' ', "")),
+                    "reason is cut at {width} (calm {calm_mode}): {body:#?}"
+                );
+                assert!(
+                    !squeezed.contains("..."),
+                    "row was clipped at {width}: {body:#?}"
+                );
+                for row in &body {
+                    assert!(
+                        !row.contains(['╭', '╰', '│', '▏']),
+                        "a rail would be copied with the text: {row:?}"
+                    );
+                }
+                let prefixes = cache
+                    .line_meta()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, meta)| {
+                        meta.cell_line()
+                            .is_some_and(|(cell, line)| cell == cell_index && line > 0)
+                    })
+                    .map(|(index, _)| cache.rail_prefix_width(index))
+                    .collect::<std::collections::BTreeSet<_>>();
+                assert_eq!(prefixes.len(), 1, "continuation rows line up: {lines:#?}");
+            }
+        }
+    }
+}
+
+fn cell_body(cache: &TranscriptViewCache, lines: &[String], cell_index: usize) -> Vec<String> {
+    cache
+        .line_meta()
+        .iter()
+        .enumerate()
+        .filter(|(_, meta)| meta.cell_line().is_some_and(|(cell, _)| cell == cell_index))
+        .map(|(index, _)| {
+            lines[index]
+                .chars()
+                .skip(cache.rail_prefix_width(index))
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn copying_part_of_a_failed_row_leaves_the_rails_behind() {
+    use crate::tui::selection::TranscriptSelectionPoint;
+
+    let mut app = crate::tui::app::App::new(
+        crate::tui::test_support::test_tui_options(std::path::PathBuf::from(".")),
+        &codewhale_runtime::config::Config::default(),
+    );
+    app.history = FAILURES
+        .map(|(name, reason)| failed_tool_cell(name, reason))
+        .to_vec();
+    app.resync_history_revisions();
+    for calm_mode in [false, true] {
+        app.calm_mode = calm_mode;
+        for width in [40u16, 80] {
+            app.viewport.transcript_cache.ensure(
+                &app.history,
+                &app.history_revisions,
+                width,
+                app.transcript_render_options(),
+            );
+            let last = app.viewport.transcript_cache.total_lines() - 1;
+            app.viewport.transcript_selection.anchor = Some(TranscriptSelectionPoint {
+                line_index: 1,
+                column: 0,
+            });
+            app.viewport.transcript_selection.head = Some(TranscriptSelectionPoint {
+                line_index: last,
+                column: usize::from(width),
+            });
+            let copied = crate::tui::mouse_ui::selection_to_text(&app).expect("selected text");
+            assert!(!copied.contains(['╭', '╰', '│', '▏']), "{copied:?}");
+            let squeezed = copied.replace([' ', '\n'], "");
+            assert!(
+                squeezed.contains(&FAILURES[0].1.replace(' ', "")),
+                "{copied:?}"
+            );
         }
     }
 }

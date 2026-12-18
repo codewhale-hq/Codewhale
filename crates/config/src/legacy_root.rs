@@ -66,6 +66,13 @@ pub enum LegacyRootField {
 }
 
 impl LegacyRootField {
+    pub(crate) fn root_keys(self) -> &'static [&'static str] {
+        match self {
+            Self::BaseUrl => &BASE_URL_KEYS,
+            Self::ApiKey => &API_KEY_KEYS,
+        }
+    }
+
     #[must_use]
     pub fn key(self) -> &'static str {
         match self {
@@ -495,8 +502,6 @@ fn plan_scope(scope: &Scope<'_>, mode: Mode, ops: &mut Vec<PlannedOp>) {
         let lower = url.to_ascii_lowercase();
         let guess = if lower.contains("integrate.api.nvidia.com") {
             Some("nvidia-nim")
-        } else if lower.contains("api.deepseeki.com") {
-            Some("deepseek-cn")
         } else {
             None
         };
@@ -582,6 +587,21 @@ fn plan_scope(scope: &Scope<'_>, mode: Mode, ops: &mut Vec<PlannedOp>) {
             &key_dest,
             ops,
         );
+    }
+
+    if literal_custom
+        && name.is_none()
+        && base_url_str.is_some()
+        && let Some(windows @ toml::Value::Table(_)) = scope.table.get("model_context_windows")
+    {
+        ops.push(PlannedOp {
+            op: Op::Move {
+                from: scope.path(&["model_context_windows"]),
+                to: scope.path(&["providers", "custom", "model_context_windows"]),
+                value: windows.clone(),
+            },
+            note: None,
+        });
     }
 
     if literal_custom

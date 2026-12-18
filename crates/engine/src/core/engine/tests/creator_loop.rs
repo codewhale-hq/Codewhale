@@ -60,7 +60,8 @@ impl LoopFixture {
         let builtin_dir = temp.path().join("builtin-plugins");
         let state_path = temp.path().join("state/plugin-state.json");
         let ext_root = temp.path().join("ext-root");
-        fs::create_dir_all(&workspace).expect("workspace");
+        crate::test_support::trust_workspace(&workspace);
+        crate::test_support::install_project_cordis_skill_fixture(&workspace);
         fs::create_dir_all(&user_plugins_dir).expect("user plugins");
         fs::create_dir_all(&workspace_plugins_dir).expect("workspace plugins");
         fs::create_dir_all(&builtin_dir).expect("builtin plugins");
@@ -1737,7 +1738,7 @@ async fn creator_with_the_extension_host_switch_off_makes_a_connection_and_says_
     let text = tool_install.to_string();
     assert!(
         text.contains(
-            "the extension host is switched off in this process, so native plugin code did not start"
+            "the plugin host is switched off in this process, so native plugin code did not start"
         ),
         "{text}"
     );

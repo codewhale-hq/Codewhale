@@ -142,7 +142,7 @@ fn assert_zen_messages_api_key_without_bearer(request: &wiremock::Request) {
 
 #[tokio::test]
 async fn opencode_go_dispatches_all_three_wires_with_gateway_auth_and_stable_session() {
-    let mut session = None;
+    let session = opencode_conversation_key("same-thread", None);
     for (model, wire, endpoint) in [
         (
             "deepseek-v4-pro",
@@ -172,6 +172,9 @@ async fn opencode_go_dispatches_all_three_wires_with_gateway_auth_and_stable_ses
                         "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
                         "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}
                     })),
+                    WireFormat::GenerateContent => ResponseTemplate::new(200)
+                        .insert_header("Content-Type", "text/event-stream")
+                        .set_body_string("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n"),
                 };
         Mock::given(method("POST"))
             .and(path(endpoint))
@@ -198,26 +201,30 @@ async fn opencode_go_dispatches_all_three_wires_with_gateway_auth_and_stable_ses
         .expect("Go client resolves the model protocol");
         client.retry.enabled = false;
         assert_eq!(client.wire_format, wire);
-        if wire == WireFormat::Responses {
-            let mut stream = client
-                .create_message_stream(minimal_zen_request(model))
-                .await
-                .unwrap();
-            while let Some(event) = stream.next().await {
-                event.unwrap();
-            }
-            assert!(
-                client
-                    .prepare_outbound_request(minimal_zen_request("minimax-m3"), false)
-                    .is_err(),
-                "a request cannot silently change an existing client's protocol"
-            );
-        } else {
-            client
-                .create_message(minimal_zen_request(model))
-                .await
-                .unwrap();
-        }
+        OPENCODE_CONVERSATION
+            .scope(session.clone(), async {
+                if wire == WireFormat::Responses {
+                    let mut stream = client
+                        .create_message_stream(minimal_zen_request(model))
+                        .await
+                        .unwrap();
+                    while let Some(event) = stream.next().await {
+                        event.unwrap();
+                    }
+                    assert!(
+                        client
+                            .prepare_outbound_request(minimal_zen_request("minimax-m3"), false)
+                            .is_err(),
+                        "a request cannot silently change an existing client's protocol"
+                    );
+                } else {
+                    client
+                        .create_message(minimal_zen_request(model))
+                        .await
+                        .unwrap();
+                }
+            })
+            .await;
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 1);
         let request = &requests[0];
@@ -228,11 +235,7 @@ async fn opencode_go_dispatches_all_three_wires_with_gateway_auth_and_stable_ses
                 .and_then(|value| value.to_str().ok())
         };
         let observed_session = header("x-opencode-session").expect("stable session header");
-        assert!(!observed_session.is_empty());
-        if let Some(previous) = &session {
-            assert_eq!(observed_session, previous);
-        }
-        session = Some(observed_session.to_string());
+        assert_eq!(observed_session, session);
         assert!(
             header("user-agent")
                 .is_some_and(|value| value.contains("Codewhale") || value.contains("codewhale"))
@@ -524,6 +527,96 @@ fn chatgpt_roster_preserves_visible_account_order_and_labels() {
     );
 }
 
+#[test]
+fn chatgpt_roster_parses_context_windows_efforts_and_rejects_invalid_bounds() {
+    let roster = parse_models_response_for_provider(
+        r#"{"models":[
+            {
+                "slug":"gpt-6.2-sol",
+                "display_name":"GPT-6.2-Sol",
+                "visibility":"list",
+                "context_window":500000,
+                "max_context_window":872000,
+                "effective_context_window_percent":95,
+                "supported_reasoning_levels":[
+                    {"effort":"low","description":"Fast"},
+                    {"effort":"medium","description":"Balanced"},
+                    {"effort":"high","description":"Deep"},
+                    {"effort":"xhigh","description":"Extra"},
+                    {"effort":"max","description":"Max"},
+                    {"effort":"ultra","description":"Ultra"}
+                ]
+            },
+            {
+                "slug":"gpt-alias-max",
+                "display_name":"GPT Alias Max",
+                "visibility":"list",
+                "max_context_tokens":272000,
+                "reasoning_levels":["low","high","unknown_tier"]
+            },
+            {
+                "slug":"gpt-alias-len",
+                "display_name":"GPT Alias Len",
+                "visibility":"list",
+                "context_window":null,
+                "context_length":"400000",
+                "supported_reasoning_levels":[]
+            },
+            {
+                "slug":"gpt-zero",
+                "display_name":"GPT Zero",
+                "visibility":"list",
+                "context_window":0,
+                "context_length":272000
+            },
+            {
+                "slug":"gpt-huge",
+                "display_name":"GPT Huge",
+                "visibility":"list",
+                "context_window":16000001,
+                "effective_context_window_percent":105
+            },
+            {
+                "slug":"gpt-negative",
+                "display_name":"GPT Negative",
+                "visibility":"list",
+                "context_window":-100
+            }
+        ]}"#,
+        ProviderKind::OpenaiCodex,
+    )
+    .expect("roster");
+
+    assert_eq!(roster[0].id, "gpt-6.2-sol");
+    assert_eq!(roster[0].context_window, Some(500_000));
+    assert_eq!(roster[0].effective_context_window_percent, Some(95));
+    assert_eq!(roster[0].reasoning, Some(true));
+    assert_eq!(
+        roster[0].efforts,
+        vec!["low", "medium", "high", "xhigh", "max", "ultra"]
+    );
+
+    assert_eq!(roster[1].id, "gpt-alias-max");
+    assert_eq!(roster[1].context_window, Some(272_000));
+    assert_eq!(roster[1].reasoning, Some(true));
+    assert_eq!(roster[1].efforts, vec!["low", "high"]);
+
+    assert_eq!(roster[2].id, "gpt-alias-len");
+    assert_eq!(roster[2].context_window, Some(400_000));
+    assert_eq!(roster[2].reasoning, Some(false));
+    assert!(roster[2].efforts.is_empty());
+
+    assert_eq!(roster[3].id, "gpt-zero");
+    assert_eq!(roster[3].context_window, None);
+
+    assert_eq!(roster[4].id, "gpt-huge");
+    assert_eq!(roster[4].context_window, None);
+    assert_eq!(roster[4].effective_context_window_percent, None);
+
+    assert_eq!(roster[5].id, "gpt-negative");
+    assert_eq!(roster[5].context_window, None);
+}
+
 fn client_with_config_secret_sentinels() -> CodewhaleClient {
     let _ = rustls::crypto::ring::default_provider().install_default();
     CodewhaleClient::new(
@@ -588,6 +681,7 @@ fn request_with_tool_result(content: impl Into<String>) -> MessageRequest {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call-secret-test".to_string(),
                     content: content.into(),
@@ -1612,5 +1706,20 @@ fn api_url_routes_models_and_non_beta_paths_to_v1() {
             "models"
         ),
         "https://openai-compatible.example/api/coding/paas/v4/models"
+    );
+    assert_eq!(
+        api_url(
+            "https://generativelanguage.googleapis.com/v1beta/openai/",
+            "models"
+        ),
+        "https://generativelanguage.googleapis.com/v1beta/openai/models"
+    );
+    assert_eq!(
+        api_url("https://api.deepinfra.com/v1/openai", "models"),
+        "https://api.deepinfra.com/v1/openai/models"
+    );
+    assert_eq!(
+        api_url("https://api.opper.ai/v3/compat", "models"),
+        "https://api.opper.ai/v3/compat/models"
     );
 }

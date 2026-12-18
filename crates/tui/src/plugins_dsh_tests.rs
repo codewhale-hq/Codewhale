@@ -1,5 +1,5 @@
 //! Conformance corpus for native DSH bundle import. The cases mirror the
-//! bundle-mode contracts of `scripts/test_convert_plugin.py` (converter
+//! bundle-mode contracts of `scripts/dsh-plugin-acceptance/test_convert_plugin.py` (converter
 //! 0.10.1); the pinned upstream package is shared with that suite.
 
 use codewhale_plugins::install::dsh::presets;

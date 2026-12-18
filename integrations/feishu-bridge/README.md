@@ -62,10 +62,11 @@ sudo journalctl -u codewhale-feishu-bridge -f
 - `/deny <approval_id>`
 
 Anything else is sent as a prompt. If group control is explicitly enabled,
-messages should start with the Codewhale prefix `/cw`, for example:
+messages should start with the group prefix, `/ds` unless `FEISHU_GROUP_PREFIX`
+sets another, for example:
 
 ```text
-/cw check git status and tell me what is dirty
+/ds check git status and tell me what is dirty
 ```
 
 

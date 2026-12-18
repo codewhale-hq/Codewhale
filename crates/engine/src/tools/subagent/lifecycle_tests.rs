@@ -310,6 +310,30 @@ async fn lifecycle_compact_columns_keep_unknown_usage_and_pending_input_explicit
     let empty = lifecycle::compact_roster(&empty, &json!({}), "workspace", false, false).unwrap();
     assert_eq!(empty["columns"], payload["columns"]);
     assert!(status_rows(&empty).is_empty());
+
+    let mut settling = SubAgentManager::new(dir.path().join("settling"), 1);
+    let worker = settling.insert_test_running_agent("worker", dir.path());
+    let record = settling.worker_records.get_mut(&worker).unwrap();
+    record.usage.total_tokens = Some(7);
+    for (agent_status, worker_status, complete) in [
+        (SubAgentStatus::Running, AgentWorkerStatus::Running, false),
+        (
+            SubAgentStatus::Completed,
+            AgentWorkerStatus::WaitingForUser,
+            false,
+        ),
+        (
+            SubAgentStatus::Completed,
+            AgentWorkerStatus::Completed,
+            true,
+        ),
+    ] {
+        settling.agents.get_mut(&worker).unwrap().status = agent_status;
+        settling.worker_records.get_mut(&worker).unwrap().status = worker_status;
+        let payload =
+            lifecycle::compact_roster(&settling, &json!({}), "workspace", false, false).unwrap();
+        assert_eq!(payload["usage"]["complete"], complete);
+    }
 }
 
 #[tokio::test]
@@ -642,6 +666,7 @@ async fn lifecycle_running_row_reports_declared_vs_observed_writes() {
             resume_identity: None,
             generation: 1,
             resume_from_agent_id: None,
+            worktree_root: None,
         });
         record
             .delivery_evidence
@@ -922,11 +947,14 @@ async fn lifecycle_cleanup_keeps_source_identity_while_descendants_still_need_it
     record.parent_run_id = Some(source.clone());
     record.spec.parent_run_id = Some(source.clone());
     let old = Instant::now() - Duration::from_secs(120);
-    manager.agents.get_mut(&source).unwrap().status = SubAgentStatus::Completed;
-    manager.agents.get_mut(&source).unwrap().started_at = old;
+    let old_ms = epoch_millis_now().saturating_sub(120_000);
+    let source_agent = manager.agents.get_mut(&source).unwrap();
+    source_agent.status = SubAgentStatus::Completed;
+    source_agent.started_at = old;
+    source_agent.persisted_updated_at_ms = old_ms;
     let record = manager.worker_records.get_mut(&source).unwrap();
     record.status = AgentWorkerStatus::Completed;
-    record.completed_at_ms = Some(epoch_millis_now().saturating_sub(120_000));
+    record.completed_at_ms = Some(old_ms);
 
     manager
         .cleanup_for_session("workspace", Duration::from_secs(60))
@@ -947,11 +975,13 @@ async fn lifecycle_cleanup_keeps_source_identity_while_descendants_still_need_it
 
     // Once no live work uses either projection, normal expiry reclaims the
     // archived workers and their continuation edge together.
+    let old_ms = epoch_millis_now().saturating_sub(120_000);
     for agent in manager.agents.values_mut() {
         agent.started_at = old;
+        agent.persisted_updated_at_ms = old_ms;
     }
     for record in manager.worker_records.values_mut() {
-        record.completed_at_ms = Some(epoch_millis_now().saturating_sub(120_000));
+        record.completed_at_ms = Some(old_ms);
     }
     manager
         .cleanup_for_session("workspace", Duration::from_secs(60))

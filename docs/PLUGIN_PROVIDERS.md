@@ -1,5 +1,7 @@
 # Plugin-defined AI providers and OAuth
 
+> 阅读简体中文版：[zh_hans/PLUGIN_PROVIDERS.md](zh_hans/PLUGIN_PROVIDERS.md)。
+
 A reviewed plugin can declare named AI providers in
 `extensions.net.codewhale.providers` in `plugin.json` (or `[providers.<name>]`
 in a legacy `plugin.toml`). These declarations extend the existing named
@@ -45,7 +47,7 @@ manifest or capability requires a fresh review; start a new runtime after
 changing declarations.
 
 Adding provider authority advances the activation policy to v5. With the
-extension host enabled, policy v8 permits namespaced aliases for commands
+plugin host enabled, policy v8 permits namespaced aliases for commands
 that collide with built-in names and Engine-brokered read-only Git review scopes. Receipts from the previous policy require an
 explicit review again, including bundles without provider declarations. An
 old review is never silently upgraded.
@@ -114,7 +116,7 @@ leak into logs or frontends. It does not execute custom authorization/refresh ca
 load arbitrary inference protocol code, provide device authorization, use a
 client secret or implement remote revocation. A server using another wire
 protocol needs a host protocol adapter rather than a fictitious supported kind.
-The existing extension host still owns executable tools; provider declarations
+The existing plugin host still owns executable tools; provider declarations
 remain data and do not require that experimental feature.
 
 Providers do not add session-context contributors or volatile prompt prefixes.

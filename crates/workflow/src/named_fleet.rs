@@ -931,10 +931,11 @@ model = "glm-5-turbo"
 
     #[test]
     fn loads_workspace_fleet_file() {
-        // Relative to crate CARGO_MANIFEST_DIR → repo root fleets/
+        // Relative to crate CARGO_MANIFEST_DIR → repo .codewhale/fleets/
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
-            .join("..");
+            .join("..")
+            .join(".codewhale");
         let search_root = FleetSearchRoot::new("workspace", &root);
         let fleet = load_named_fleet("stopship", &[search_root]).expect("load workspace fleet");
         fleet.validate_stopship_roles().unwrap();

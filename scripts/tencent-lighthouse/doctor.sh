@@ -328,8 +328,8 @@ check_localhost_health() {
 
   local tmp
   tmp="$(mktemp)"
-  if curl -fsS --max-time 3 -H "Authorization: Bearer ${token}" \
-    "http://127.0.0.1:${port}/v1/runtime/info" >"${tmp}"; then
+  if curl -fsS --max-time 3 -H @- \
+    "http://127.0.0.1:${port}/v1/runtime/info" >"${tmp}" <<<"Authorization: Bearer ${token}"; then
     if node -e '
       const fs = require("fs");
       const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));

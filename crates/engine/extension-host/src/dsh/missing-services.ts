@@ -12,8 +12,6 @@ export const REFUSED_SERVICES: ReadonlySet<string> = new Set(compatibility.refus
 export const PROVIDED_SERVICES: ReadonlySet<string> = new Set(Object.values(compatibility.provided_services).flat())
 
 const UNPROVIDED_REASONS: ReadonlyArray<readonly [(name: string) => boolean, string]> = [
-  [(name) => name === 'webServer' || name === 'connection', 'DSH Web UI services; Codewhale has no plugin web server'],
-  [(name) => name === 'agentPresets', 'the DSH 0.2.2 agent-preset registry is not adopted'],
   [(name) => name.startsWith('@deepseek-ai/dsh-client-'), 'DSH client UI services'],
 ]
 
@@ -26,7 +24,7 @@ export function describeMissingServices(names: readonly string[], { scoped: clas
   if (absent.length > 0) {
     const owned = absent.filter((name) => REFUSED_SERVICES.has(name))
     const reasons = [...new Set(absent.flatMap((name) => UNPROVIDED_REASONS.filter(([matches]) => matches(name)).map(([, reason]) => reason)))]
-    parts.push(`${quoted(absent)}, not provided by the Codewhale extension host in this phase`
+    parts.push(`${quoted(absent)}, not provided by the Codewhale plugin host in this phase`
       + (reasons.length > 0 ? ` (${reasons.join('; ')})` : '')
       + (owned.length > 0 ? `; ${quoted(owned)} belong${owned.length === 1 ? 's' : ''} to the Codewhale core and no reviewed bridge exposes ${owned.length === 1 ? 'it' : 'them'} yet` : ''))
   }

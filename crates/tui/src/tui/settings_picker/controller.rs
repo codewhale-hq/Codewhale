@@ -4,7 +4,7 @@
 //! mapping from visible row → source index. Callers never re-filter ad hoc
 //! during render; they read [`SettingsPickerController::visible`] instead.
 
-use super::option::{SettingAvailability, SettingOption};
+use super::option::SettingOption;
 
 /// Outcome of a navigation or commit attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,13 +70,13 @@ impl SettingsPickerController {
     }
 
     #[must_use]
-    #[allow(dead_code)] // tab strip for multi-tab pickers (TUI-DOG-009)
+    #[cfg(test)]
     pub fn tabs(&self) -> &[String] {
         &self.tabs
     }
 
     #[must_use]
-    #[allow(dead_code)] // active tab index for hosts that paint the strip (TUI-DOG-009)
+    #[cfg(test)]
     pub fn active_tab(&self) -> usize {
         self.active_tab
     }
@@ -90,13 +90,13 @@ impl SettingsPickerController {
     }
 
     #[must_use]
-    #[allow(dead_code)] // search query accessor for host chrome (TUI-DOG-009)
+    #[cfg(test)]
     pub fn query(&self) -> &str {
         &self.query
     }
 
     #[must_use]
-    #[allow(dead_code)] // identity accessor for the theme-picker controller test
+    #[cfg(test)]
     pub fn original_id(&self) -> &str {
         &self.original_id
     }
@@ -105,6 +105,32 @@ impl SettingsPickerController {
     #[must_use]
     pub fn visible(&self) -> &[usize] {
         &self.filtered
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn tab_match_counts(&self) -> Vec<(String, usize)> {
+        let query = self.query.to_ascii_lowercase();
+        let matches = |option: &SettingOption| {
+            query.is_empty()
+                || option.id.to_ascii_lowercase().contains(&query)
+                || option.label.to_ascii_lowercase().contains(&query)
+                || option.summary.to_ascii_lowercase().contains(&query)
+                || option.detail.to_ascii_lowercase().contains(&query)
+        };
+        self.tabs
+            .iter()
+            .map(|tab| {
+                let count = self
+                    .options
+                    .iter()
+                    .filter(|option| {
+                        (tab == "all" || option.tab.as_ref() == tab) && matches(option)
+                    })
+                    .count();
+                (tab.clone(), count)
+            })
+            .collect()
     }
 
     #[must_use]
@@ -171,7 +197,7 @@ impl SettingsPickerController {
         }
     }
 
-    #[allow(dead_code)] // bulk query replace for search hosts (TUI-DOG-009)
+    #[cfg(test)]
     pub fn set_query(&mut self, query: impl Into<String>) {
         let keep = self.selected_id().map(str::to_string);
         self.query = query.into();
@@ -311,10 +337,6 @@ impl SettingsPickerController {
     fn preview_if_available(&self) -> PickerNavResult {
         match self.selected_option() {
             Some(option) if option.availability.is_available() => PickerNavResult::Preview,
-            Some(SettingOption {
-                availability: SettingAvailability::Disabled { .. },
-                ..
-            }) => PickerNavResult::None,
             _ => PickerNavResult::None,
         }
     }

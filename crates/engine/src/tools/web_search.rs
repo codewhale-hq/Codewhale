@@ -25,6 +25,9 @@ use super::web::contract::{
     HonoredQueryCapabilities, MAX_SEARCH_RESULTS, MAX_SEARCH_TIMEOUT_MS, QueryKnob, Recency,
     SearchQuery, SearchReceipt, SearchResponse, SearchResult,
 };
+use super::web::deepseek::{
+    self, SEARCH_ENDPOINT as DEEPSEEK_ENDPOINT, search_key as deepseek_search_key,
+};
 use super::web::scrape::{
     BROWSER_USER_AGENT as USER_AGENT, ScrapedSearchResult, is_duckduckgo_challenge,
     parse_bing_results as scrape_bing_results,
@@ -42,7 +45,6 @@ const BAIDU_ENDPOINT: &str = "https://qianfan.baidubce.com/v2/ai_search/web_sear
 const VOLCENGINE_RESPONSES_ENDPOINT: &str = "https://ark.cn-beijing.volces.com/api/v3/responses";
 const SOFYA_ENDPOINT: &str = "https://sofya.co/v1/search";
 const SERPLY_ENDPOINT: &str = "https://api.serply.io/v1/search";
-const DEEPSEEK_ENDPOINT: &str = "https://api.deepseek.com/v1/tools/search";
 const SEARCHAPI_ENDPOINT: &str = "https://www.searchapi.io/api/v1/search";
 const ERROR_BODY_PREVIEW_BYTES: usize = 512;
 const PROVIDER_NATIVE_MIN_TIMEOUT_MS: u64 = 45_000;
@@ -653,10 +655,20 @@ impl ToolSpec for WebSearchTool {
         true
     }
 
+    fn refusal_before_approval(&self, input: &Value, context: &ToolContext) -> Option<ToolResult> {
+        super::web::consent::planned_search_refusal(self.name(), input, context)
+            .map(ToolResult::success)
+    }
+
     async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
         let query = search_query_from_input(&input)?;
         let timeout_ms = optional_u64(&input, "timeout_ms", DEFAULT_SEARCH_TIMEOUT_MS)?
             .min(MAX_SEARCH_TIMEOUT_MS);
+        let chosen = super::web::consent::with_chosen_search(context);
+        let context = chosen.as_ref().unwrap_or(context);
+        if let Some(refusal) = super::web::consent::search_refusal(context) {
+            return Ok(ToolResult::success(refusal));
+        }
         let response = execute_search(query, timeout_ms, context).await?;
         ToolResult::json(&response).map_err(|error| ToolError::execution_failed(error.to_string()))
     }
@@ -1286,56 +1298,9 @@ impl WebSearchTool {
         timeout_ms: u64,
         context: &ToolContext,
     ) -> AdapterResult<Vec<SearchResult>> {
-        let api_key = deepseek_search_key(context).ok_or_else(|| {
-            ToolError::invalid_input(
-                "DeepSeek search requires an API key. Set `[search] api_key` in config.toml or the DEEPSEEK_API_KEY env var.",
-            )
-        })?;
-        let client = crate::platform_client_builder()
-            .timeout(Duration::from_millis(timeout_ms))
-            .build()
-            .map_err(|e| {
-                ToolError::execution_failed(format!("Failed to build HTTP client: {e}"))
-            })?;
         let count = max_results.clamp(1, 50);
-        let payload = json!({
-            "query": query.chars().take(128).collect::<String>(),
-            "count": count,
-        });
-        let resp = client
-            .post(DEEPSEEK_ENDPOINT)
-            .header("Content-Type", "application/json")
-            .bearer_auth(&api_key)
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| {
-                ToolError::execution_failed(format!("DeepSeek search request failed: {e}"))
-            })?;
-        let status = resp.status();
-        let body = if adapter::search_selected(context) {
-            adapter::read_response(resp, context).await?
-        } else {
-            resp.text().await.map_err(|e| {
-                ToolError::execution_failed(format!("Failed to read DeepSeek response: {e}"))
-            })?
-        };
-        if !status.is_success() {
-            let message = if status.as_u16() == 402 {
-                "DeepSeek search failed: HTTP 402 — top up your DeepSeek account to continue."
-                    .to_string()
-            } else {
-                let truncated = truncate_error_body(&body.replace(&api_key, "[REDACTED]"));
-                format!(
-                    "DeepSeek search failed: HTTP {}: {truncated}",
-                    status.as_u16()
-                )
-            };
-            return Err(ToolError::execution_failed(message).into());
-        }
-        let parsed: Value = serde_json::from_str(&body).map_err(|e| {
-            ToolError::execution_failed(format!("Failed to parse DeepSeek response: {e}"))
-        })?;
+        let parsed =
+            deepseek::search(query, count, Duration::from_millis(timeout_ms), context).await?;
         Ok(parse_deepseek_results(&parsed, count))
     }
 
@@ -1818,7 +1783,12 @@ pub async fn execute_search(
     }
 
     let chain = SearchBackendChain::from_context(context);
-    let initial_backend = chain.initial_backend();
+    let Some(initial_backend) = chain.initial_backend() else {
+        return Err(ToolError::permission_denied(
+            super::web::consent::search_refusal(context)
+                .unwrap_or(super::web::consent::WITHHELD_MESSAGE),
+        ));
+    };
     if initial_backend != BackendId::ProviderNative {
         debug_assert_eq!(initial_backend.as_str(), context.search_provider.as_str());
         preflight_search_provider(context)?;
@@ -1874,6 +1844,17 @@ pub async fn execute_search(
         deadline.saturating_duration_since(Instant::now()),
     )
     .await?;
+    if response.results.is_empty()
+        && matches!(
+            response.receipt.backend,
+            BackendId::Firecrawl | BackendId::Bing | BackendId::DuckDuckGo
+        )
+        && suggest_chinese_variants(&query)
+    {
+        response.message.push_str(
+            "\nFor Chinese sources, try separating keywords with spaces or switching between Simplified and Traditional Chinese.",
+        );
+    }
     register_search_citations(&mut response, context);
     cache::insert_search(
         &context.state_namespace,
@@ -1972,21 +1953,6 @@ fn register_search_citations(response: &mut SearchResponse, context: &ToolContex
             response.unverified_synthesis.is_some(),
         );
     }
-}
-
-fn deepseek_search_key(context: &ToolContext) -> Option<String> {
-    context
-        .search_api_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            std::env::var("DEEPSEEK_API_KEY")
-                .ok()
-                .map(|key| key.trim().to_string())
-                .filter(|key| !key.is_empty())
-        })
 }
 
 /// Reject misconfiguration before cache lookup or network access.
@@ -2554,19 +2520,16 @@ pub async fn run_backend_search(
                     .await?,
             ))
         }
-        SearchProvider::DeepSeek => {
-            check_policy(context.network_policy.as_ref(), "api.deepseek.com")?;
-            Ok(BackendSearch {
-                backend: BackendId::DeepSeek,
-                source: "deepseek".to_string(),
-                backend_detail: None,
-                results: tool
-                    .run_deepseek_search(&query.query, max_results, timeout_ms, context)
-                    .await?,
-                degraded: Vec::new(),
-                note: None,
-            })
-        }
+        SearchProvider::DeepSeek => Ok(BackendSearch {
+            backend: BackendId::DeepSeek,
+            source: "deepseek".to_string(),
+            backend_detail: None,
+            results: tool
+                .run_deepseek_search(&query.query, max_results, timeout_ms, context)
+                .await?,
+            degraded: Vec::new(),
+            note: None,
+        }),
         SearchProvider::Bing | SearchProvider::DuckDuckGo => {
             run_scrape_search(provider, query, timeout_ms, context).await
         }
@@ -3693,16 +3656,25 @@ fn query_contains_han(query: &str) -> bool {
 /// search and indistinguishable from Chinese — still takes the fallback,
 /// alongside unmarked Traditional Chinese (the accepted cost).
 fn query_contains_kana_or_hangul(query: &str) -> bool {
-    query.chars().any(|c| {
-        matches!(
-            c,
-            '\u{3040}'..='\u{30FF}' // hiragana + katakana
-                | '\u{31F0}'..='\u{31FF}' // katakana phonetic extensions
-                | '\u{AC00}'..='\u{D7AF}' // hangul syllables
-                | '\u{1100}'..='\u{11FF}' // hangul jamo
-                | '\u{3130}'..='\u{318F}' // hangul compatibility jamo
-        )
+    static VETO: OnceLock<Regex> = OnceLock::new();
+    VETO.get_or_init(|| {
+        Regex::new(r"[\p{Hiragana}\p{Katakana}\p{Hangul}\u{3040}-\u{30FF}\u{FF66}-\u{FF9F}]")
+            .expect("valid kana and hangul pattern")
     })
+    .is_match(query)
+}
+
+fn suggest_chinese_variants(query: &SearchQuery) -> bool {
+    query_contains_han(&query.query)
+        && !query_contains_kana_or_hangul(&query.query)
+        && query.locale.as_deref().is_none_or(|tag| {
+            let tag = tag.trim();
+            is_plausible_locale_tag(tag)
+                && tag
+                    .split(['-', '_'])
+                    .next()
+                    .is_some_and(|lang| lang.eq_ignore_ascii_case("zh"))
+        })
 }
 
 /// Market tag the scrape backends should request, or `None` to keep the
@@ -5579,6 +5551,31 @@ mod tests {
         let market = scrape_market(locale, "中国 的 首都");
         assert_eq!(market.as_deref(), Some("zh-CN"));
         assert!(ddg_locale_was_ignored(locale, market.as_deref()));
+    }
+
+    #[test]
+    fn han_fallback_handles_halfwidth_scripts_and_respects_explicit_markets() {
+        for text in ["東京ﾎﾃﾙ", "漢字한글", "漢字ﾡ", "東京𛀁"] {
+            assert_eq!(scrape_market(None, text), None, "{text}");
+            let mut query = filtered_query(None, None);
+            query.query = text.to_string();
+            assert!(!super::suggest_chinese_variants(&query), "{text}");
+        }
+        assert_eq!(
+            scrape_market(Some("ja-JP"), "東京ﾎﾃﾙ").as_deref(),
+            Some("ja-JP")
+        );
+        for (locale, expected) in [
+            (None, true),
+            (Some("zh-Hant-TW"), true),
+            (Some("ZH_cn"), true),
+            (Some("ja-JP"), false),
+            (Some("zh--CN"), false),
+        ] {
+            let mut query = filtered_query(None, locale);
+            query.query = "安装教程".into();
+            assert_eq!(super::suggest_chinese_variants(&query), expected);
+        }
     }
 
     #[test]

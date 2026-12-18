@@ -102,7 +102,7 @@ being inferred.
 `agent` is the only sub-agent tool in the model catalog. The six narrow
 `agents/*` tools stay registered so a persisted transcript replays against the
 same implementations, but they declare `model_visible() -> false`: they are not
-sent in the initial catalog and `tool_search` cannot return them. Everything
+sent in the initial catalog and no discovery call returns them. Everything
 they did is reachable through an `agent` action — `status`/`peek` for `list`,
 `message`, `followup`, `interrupt`, `wait`, and `claim` for the one capability
 that had no equivalent, write-scope expansion.

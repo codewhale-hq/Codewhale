@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 
 use codewhale_dependencies::ExternalTool;
 
+use crate::git_status::{ChangeCounts, parse_porcelain_v1};
+
 use super::spec::{
     ApprovalRequirement, ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec,
     optional_bool, optional_str, optional_u64,
@@ -187,7 +189,7 @@ impl ToolSpec for GitStatusTool {
     }
 
     fn description(&self) -> &'static str {
-        "Run `git status --porcelain=v1 -b` in the workspace (optionally scoped to a path)."
+        "Run `git status --porcelain=v1 -b` in the workspace (optionally scoped to a path), with the HEAD commit and counts of staged, modified, untracked and conflicted paths. Submodule contents are not checked."
     }
 
     fn input_schema(&self) -> Value {
@@ -222,9 +224,13 @@ impl ToolSpec for GitStatusTool {
 
 async fn git_status(input: Value, context: ToolContext) -> Result<ToolResult, ToolError> {
     let path = optional_str(&input, "path")?.map(str::to_string);
-    let git_ctx = on_blocking_pool(move || resolve_git_context(&context, path.as_deref())).await?;
+    let requested = path.clone();
+    let git_ctx =
+        on_blocking_pool(move || resolve_git_context(&context, requested.as_deref())).await?;
 
-    let mut args = vec!["--porcelain=v1".to_string(), "-b".to_string()];
+    let mut args = ["--porcelain=v1", "-b", "--untracked-files=normal"]
+        .map(String::from)
+        .to_vec();
     if let Some(pathspec) = &git_ctx.pathspec {
         args.push("--".to_string());
         args.push(pathspec.display().to_string());
@@ -248,12 +254,65 @@ async fn git_status(input: Value, context: ToolContext) -> Result<ToolResult, To
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let content = stdout.into_owned();
+    let (branch, entries) = match stdout
+        .strip_prefix("## ")
+        .and_then(|rest| rest.split_once('\n'))
+    {
+        Some((branch, entries)) => (Some(branch), entries),
+        None => (None, &*stdout),
+    };
+    let unborn = branch.is_some_and(|branch| branch.starts_with("No commits yet on "));
+    let head_sha = if unborn {
+        None
+    } else {
+        resolve_commit_ref_named(&git_ctx.working_dir, "head", "HEAD")
+            .await
+            .ok()
+    };
+    let head = match (&head_sha, unborn) {
+        (Some(sha), _) => sha.as_str(),
+        (None, true) => "unborn",
+        (None, false) => "unknown",
+    };
+    let (changes, _, entry_count) = parse_porcelain_v1(entries);
+    let ChangeCounts {
+        staged,
+        modified,
+        untracked,
+        conflicts,
+    } = changes;
+    let clean = entry_count == 0;
+    let state = if clean { "clean" } else { "dirty" };
+    let scope = path
+        .as_deref()
+        .map(|path| format!(" within {path}"))
+        .unwrap_or_default();
+    let submodules = if clean {
+        "; submodule contents not checked"
+    } else {
+        ""
+    };
+    let header = branch
+        .map(|branch| format!("## {branch}\n"))
+        .unwrap_or_default();
+    let content = format!(
+        "{header}head: {head}\nstatus: {state}{scope} ({staged} staged, {modified} modified, {untracked} untracked, {conflicts} conflicted{submodules})\n{entries}"
+    );
 
     Ok(ToolResult::success(content).with_metadata(json!({
         "command": command_str,
         "working_dir": git_ctx.working_dir,
         "pathspec": git_ctx.pathspec,
+        "scoped": git_ctx.pathspec.is_some(),
+        "branch": branch,
+        "head_sha": head_sha,
+        "unborn": unborn,
+        "clean": clean,
+        "staged": staged,
+        "modified": modified,
+        "untracked": untracked,
+        "conflicted": conflicts,
+        "entries": entry_count,
     })))
 }
 
@@ -973,6 +1032,9 @@ fn untracked_hunk(repo_root: &Path, path: &str) -> Option<Hunk> {
     file.take(MAX_UNTRACKED_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
+    if bytes.len() as u64 > MAX_UNTRACKED_BYTES {
+        return None;
+    }
     if bytes.iter().take(8000).any(|byte| *byte == 0) {
         return None;
     }
@@ -1616,7 +1678,133 @@ mod tests {
         let result = tool.execute(json!({}), &ctx).await.expect("execute");
         assert!(result.success);
         assert!(result.content.contains("##"));
+        assert!(result.content.contains("head: "));
+        assert!(
+            result
+                .content
+                .contains("status: dirty (0 staged, 1 modified, 0 untracked, 0 conflicted)"),
+            "{}",
+            result.content
+        );
         assert!(result.content.contains("file.txt"));
+        let meta = result.metadata.as_ref().expect("status metadata");
+        assert_eq!(meta["clean"], false);
+        assert_eq!(meta["staged"], 0);
+        assert_eq!(meta["modified"], 1);
+        assert_eq!(meta["untracked"], 0);
+        assert_eq!(meta["unborn"], false);
+        assert!(meta["head_sha"].as_str().is_some_and(|sha| !sha.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn git_status_reports_explicit_clean_and_unborn_state() {
+        if !git_available() {
+            return;
+        }
+        let tmp = tempdir().expect("tempdir");
+        init_git_repo(tmp.path());
+
+        let ctx = ToolContext::new(tmp.path());
+        let tool = GitStatusTool;
+        let unborn = tool.execute(json!({}), &ctx).await.expect("unborn status");
+        assert!(unborn.success);
+        assert!(
+            unborn.content.contains("head: unborn"),
+            "{}",
+            unborn.content
+        );
+        assert!(
+            unborn
+                .content
+                .contains("status: clean (0 staged, 0 modified, 0 untracked, 0 conflicted;"),
+            "{}",
+            unborn.content
+        );
+        let unborn_meta = unborn.metadata.as_ref().expect("unborn metadata");
+        assert_eq!(unborn_meta["clean"], true);
+        assert_eq!(unborn_meta["unborn"], true);
+        assert!(unborn_meta["head_sha"].is_null());
+
+        fs::write(tmp.path().join("file.txt"), "hello\n").expect("write");
+        commit_all(tmp.path(), "init");
+
+        let clean = tool.execute(json!({}), &ctx).await.expect("clean status");
+        assert!(clean.success);
+        assert!(clean.content.contains("head: "), "{}", clean.content);
+        assert!(!clean.content.contains("head: unborn"), "{}", clean.content);
+        assert!(
+            clean
+                .content
+                .contains("status: clean (0 staged, 0 modified, 0 untracked, 0 conflicted;"),
+            "{}",
+            clean.content
+        );
+        let clean_meta = clean.metadata.as_ref().expect("clean metadata");
+        assert_eq!(clean_meta["clean"], true);
+        assert_eq!(clean_meta["unborn"], false);
+        assert!(
+            clean_meta["head_sha"]
+                .as_str()
+                .is_some_and(|sha| !sha.is_empty())
+        );
+    }
+
+    #[tokio::test]
+    async fn git_status_never_calls_unchecked_paths_clean_and_counts_conflicts() {
+        if !git_available() {
+            return;
+        }
+        let tmp = tempdir().expect("tempdir");
+        let run = |args: &[&str]| {
+            codewhale_dependencies::Git::status(args, tmp.path()).expect("git should spawn")
+        };
+        init_git_repo(tmp.path());
+        let file = tmp.path().join("file.txt");
+        fs::create_dir(tmp.path().join("docs")).expect("mkdir");
+        fs::write(tmp.path().join("docs/a.md"), "a\n").expect("write");
+        fs::write(&file, "base\n").expect("write");
+        commit_all(tmp.path(), "base");
+        assert!(run(&["config", "status.showUntrackedFiles", "no"]).success());
+
+        fs::write(tmp.path().join("new.txt"), "new\n").expect("write");
+        let ctx = ToolContext::new(tmp.path());
+        let hidden = GitStatusTool
+            .execute(json!({}), &ctx)
+            .await
+            .expect("status");
+        assert!(hidden.content.contains("?? new.txt"), "{}", hidden.content);
+        assert_eq!(hidden.metadata.as_ref().expect("metadata")["clean"], false);
+
+        let scoped = GitStatusTool
+            .execute(json!({"path": "docs"}), &ctx)
+            .await
+            .expect("scoped status");
+        assert!(
+            scoped.content.contains("status: clean within docs ("),
+            "{}",
+            scoped.content
+        );
+        assert_eq!(scoped.metadata.as_ref().expect("metadata")["scoped"], true);
+
+        fs::remove_file(tmp.path().join("new.txt")).expect("remove");
+        assert!(run(&["checkout", "-q", "-b", "other"]).success());
+        fs::write(&file, "other\n").expect("write");
+        commit_all(tmp.path(), "other");
+        assert!(run(&["checkout", "-q", "-b", "mine", "HEAD~1"]).success());
+        fs::write(&file, "mine\n").expect("write");
+        commit_all(tmp.path(), "mine");
+        assert!(!run(&["merge", "-q", "other"]).success());
+        let conflict = GitStatusTool
+            .execute(json!({}), &ctx)
+            .await
+            .expect("conflict status");
+        assert!(
+            conflict
+                .content
+                .contains("status: dirty (0 staged, 0 modified, 0 untracked, 1 conflicted)"),
+            "{}",
+            conflict.content
+        );
     }
 
     #[tokio::test]

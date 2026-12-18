@@ -123,6 +123,18 @@ pub(crate) fn info_route_budget(width: u16) -> usize {
     width.saturating_sub(60).max((width / 2).clamp(24, 32))
 }
 
+pub(crate) fn bare_model_reading(model: String, width: u16, context: Option<(&str, u8)>) -> String {
+    let Some((label, percent)) = context else {
+        return model;
+    };
+    let context_width = label.width() + 1 + format!("{percent}%").width();
+    if model.width() + ITEM_SEPARATOR_WIDTH + context_width > usize::from(width) {
+        "/model".to_owned()
+    } else {
+        model
+    }
+}
+
 /// Split a notice at its joints, coarsest first.
 ///
 /// A rail notice is prose, and prose has joints. Cutting at a joint keeps
@@ -252,22 +264,11 @@ fn truncate_notice(text: &str, budget: usize) -> Option<String> {
     if text.is_empty() || budget == 0 {
         return None;
     }
-    let mut fitted = String::new();
-    let mut used = 0usize;
-    for ch in text.chars() {
-        let width = ch.width().unwrap_or(0);
-        if used + width + 1 > budget {
-            break;
-        }
-        fitted.push(ch);
-        used += width;
+    let truncated = codewhale_tui_kit::ui_text::semantic_truncate(text, budget);
+    if truncated.is_empty() || truncated == "…" {
+        return None;
     }
-    let mut fitted = fitted.trim_end().to_string();
-    if let Some(space) = fitted.rfind(char::is_whitespace) {
-        fitted.truncate(space);
-    }
-    let fitted = fitted.trim_end();
-    (!fitted.is_empty()).then(|| format!("{fitted}…"))
+    Some(truncated)
 }
 
 /// Map the boot surface's typed severity through the same semantic palette as
@@ -499,12 +500,36 @@ mod tests {
     }
 
     #[test]
-    fn session_metrics_strip_is_on_by_default() {
+    fn urgent_cjk_notice_with_ascii_space_keeps_trailing_cjk_within_budget() {
+        let notice = "已连接 MCP 服务器并加载全部工具列表";
+        let fitted = fit_notice(notice, 24, true).expect("urgent CJK notice must fit");
         assert!(
-            codewhale_runtime::config::StatusItem::default_footer()
-                .contains(&codewhale_runtime::config::StatusItem::Ttft)
-                && codewhale_runtime::config::StatusItem::default_footer()
-                    .contains(&codewhale_runtime::config::StatusItem::OutputRate)
+            fitted.width() <= 24,
+            "truncated notice exceeded budget: {fitted:?} (width {})",
+            fitted.width()
+        );
+        // Previously `rfind(char::is_whitespace)` cut back to the space after
+        // "MCP", discarding the entire trailing CJK phrase ("已连接 MCP…").
+        assert!(
+            fitted.contains("服务器"),
+            "early ASCII space must not discard trailing CJK text: {fitted:?}"
+        );
+        assert!(fitted.ends_with('…'), "{fitted:?}");
+        // When no content character fits before the ellipsis, return None.
+        assert_eq!(fit_notice(notice, 2, true), None);
+    }
+
+    #[test]
+    fn footer_keeps_diagnostics_on_demand() {
+        use codewhale_runtime::config::StatusItem;
+        assert_eq!(
+            StatusItem::default_footer(),
+            vec![
+                StatusItem::Mode,
+                StatusItem::Model,
+                StatusItem::ContextPercent,
+                StatusItem::Cost
+            ]
         );
         assert_eq!(
             codewhale_runtime::config::StatusItem::from_key("session_metrics"),
@@ -665,14 +690,9 @@ mod tests {
 // a glancing user looks; the clock lives here.
 // ---------------------------------------------------------------------------
 
-/// The context cap warning at ≥80% (spec §5a/§5e). The reading itself lives
-/// in the metrics line; this bar still says what to do about it.
-const DEPTH_WARN: &str = "surface soon — /compact";
-
-/// What the caller owes the posture bar. All injected, deterministic.
 pub struct TidelineFooter<'a> {
     pub theme: &'a codewhale_palette::UiTheme,
-    /// Permission dial chip (`ask` / `accept edits` / `plan` / `auto` /
+    /// Permission dial chip (`Ask` / `Accept Edits` / `Plan` / `Auto-Review` /
     /// `Full Access`, plus the filesystem scope notice when it deviates) in
     /// its ink. Never sheds.
     pub permission_chip: (&'a str, codewhale_palette::ChromeInk),
@@ -681,7 +701,7 @@ pub struct TidelineFooter<'a> {
     /// after the chip in hint ink.
     pub permission_key: Option<&'a str>,
     /// The turn half of the working clock (`working 1m 15s`): what the
-    /// session is doing right now and for how long. `None` between turns.
+    /// session is doing right now, including a pending decision between timed turns.
     pub turn_clock: Option<(&'a str, codewhale_palette::ChromeInk)>,
     /// Live counts (`2 agents`, `1 task`) in their own inks, joined with
     /// `, `.
@@ -702,6 +722,7 @@ pub struct TidelineFooter<'a> {
     /// the remote-control state.
     pub right: Option<(&'a str, codewhale_palette::ChromeInk)>,
     pub ascii_safe: bool,
+    pub locale: codewhale_localization::Locale,
     /// `tui.posture_bar = "compact"` (#5950): start the shed ladder at
     /// the kit's compact rung instead of rung 0, so the row states its posture —
     /// the permission dial chip, and the cap warning when it is owed —
@@ -731,9 +752,16 @@ impl<'a> TidelineFooter<'a> {
             context_percent: 0,
             right: None,
             ascii_safe: false,
+            locale: codewhale_localization::Locale::En,
             compact: false,
             working_glow: None,
         }
+    }
+
+    #[must_use]
+    pub fn locale(mut self, locale: codewhale_localization::Locale) -> Self {
+        self.locale = locale;
+        self
     }
 
     #[must_use]
@@ -810,16 +838,16 @@ impl<'a> TidelineFooter<'a> {
 
     fn kit(&self) -> PostureBar<'_> {
         use crate::tui::infoline::ink_role;
-        // Preserve every host ink in a distinct role, including the right
-        // fact: the current kit does not retain right.ink through layout.
-        // The shared adapter maps these identities to the live UiTheme.
         let mut bar = PostureBar::new(self.permission_chip.0)
             .permission_role(ink_role(self.permission_chip.1))
             .context_percent(self.context_percent)
-            .cap_warning(DEPTH_WARN)
+            .cap_warning(tr(self.locale, MessageId::PostureDepthWarn))
             .compact(self.compact);
         bar.permission_key = self.permission_key.map(Into::into);
         bar.turn_clock = self.turn_clock.map(posture_fact);
+        bar.awaiting_decision = self
+            .turn_clock
+            .is_some_and(|(_, ink)| ink == ChromeInk::Waiting);
         bar.counts = self
             .counts
             .iter()
@@ -834,14 +862,6 @@ impl<'a> TidelineFooter<'a> {
 
 fn posture_fact((text, ink): (&str, ChromeInk)) -> PostureFact<'_> {
     PostureFact::new(text, crate::tui::infoline::ink_role(ink))
-}
-
-#[cfg(test)]
-fn tchrome(
-    theme: &codewhale_palette::UiTheme,
-    ink: codewhale_palette::ChromeInk,
-) -> ratatui::style::Style {
-    codewhale_palette::grammar::chrome_style(theme, ink)
 }
 
 /// Paint the posture bar and return each live count's exact visible cells.
@@ -866,7 +886,7 @@ pub fn render_tideline_footer(
     {
         caps.appearance = appearance;
         let theme = codewhale_ratatui::Theme::new(caps);
-        codewhale_ratatui::paint_working_glow(
+        codewhale_ratatui::paint_working_glow_oklab(
             buf,
             clock_area,
             label,
@@ -895,6 +915,7 @@ pub(crate) struct TidelineFooterFacts {
     pub hint: Option<(String, codewhale_palette::ChromeInk)>,
     pub context_percent: u8,
     pub right: Option<(String, codewhale_palette::ChromeInk)>,
+    pub locale: codewhale_localization::Locale,
 }
 
 impl TidelineFooterFacts {
@@ -919,6 +940,7 @@ impl TidelineFooterFacts {
         .context_percent(self.context_percent)
         .right(borrow(&self.right))
         .ascii_safe(ascii_safe)
+        .locale(self.locale)
     }
 }
 
@@ -937,8 +959,8 @@ pub(crate) type ClockReading = Option<(String, ChromeInk)>;
 ///   the transcript's own, so `working 1m 15s` and `waiting on you 1m 15s`
 ///   and `sub-agents underway 1m 15s` all say what the clock is counting.
 ///   A duration alone cannot distinguish a session producing tokens from one
-///   parked on a tool, a sub-agent, or an unanswered prompt. `None` between
-///   turns: there is no turn to time.
+///   parked on a tool, a sub-agent, or an unanswered prompt. A pending decision
+///   without a turn clock carries its phase label alone.
 /// * the **session** reading is the classic `worked {elapsed}` chip (#448):
 ///   `App::cumulative_turn_duration` (the sum of finished turns) plus the
 ///   live turn, so it ticks continuously and never jumps at `TurnComplete`.
@@ -959,15 +981,20 @@ pub(crate) fn working_clock(
         ShellPhase::Failed => ChromeInk::Attention,
         _ => ChromeInk::Active,
     };
-    let turn_clock = turn.map(|turn| {
-        (
-            format!(
-                "{phase_label} {}",
-                codewhale_command_contract::elapsed::format_elapsed_secs(turn.as_secs())
-            ),
-            ink,
-        )
-    });
+    let turn_clock = turn
+        .map(|turn| {
+            (
+                format!(
+                    "{phase_label} {}",
+                    codewhale_command_contract::elapsed::format_elapsed_secs(turn.as_secs())
+                ),
+                ink,
+            )
+        })
+        .or_else(|| {
+            matches!(phase, ShellPhase::Waiting | ShellPhase::Approval)
+                .then(|| (phase_label.to_owned(), ink))
+        });
     let worked = app
         .cumulative_turn_duration
         .saturating_add(turn.unwrap_or_default());
@@ -1089,58 +1116,29 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
         binding.focus.admits(focus).then_some(binding.footer_chord)
     };
 
-    // The one hint that applies now: the double-tap send-now window while a
-    // turn is running, else the interrupt affordance, else the arrow keys
-    // the empty composer lends to the agent roster. Each hint retires once
-    // its binding has been used enough times (`footer_hints::retired`): a
-    // taught binding renders the bare state, never more chrome.
-    let hint = if app.double_tap_window_open() {
+    // The one hint that applies now: the interrupt affordance while a turn is
+    // running, else the arrow keys the empty composer lends to the agent
+    // roster. Each hint retires once its binding has been used enough times
+    // (`footer_hints::retired`): a taught binding renders the bare state,
+    // never more chrome.
+    let learned = |key| crate::tui::footer_hints::retired(&app.footer_hint_uses, key);
+    let hint = if matches!(phase, ShellPhase::Working | ShellPhase::Verifying)
+        && !learned(crate::tui::footer_hints::ESC_INTERRUPT)
+        && crate::tui::composer_ui::esc_interrupts(app)
+    {
         Some((
-            tr(app.ui_locale, MessageId::PostureHintEnterAgain)
-                .replace("{enter}", "Enter")
-                .replace("{steer}", "Ctrl+Enter"),
+            tr(app.ui_locale, MessageId::FooterHintEscInterrupt).into_owned(),
             ChromeInk::MetadataHint,
-            crate::tui::footer_hints::ENTER_AGAIN,
         ))
-    } else if matches!(phase, ShellPhase::Working | ShellPhase::Verifying) {
-        // #6502: while the workbar owns focus, Esc closes the workbar and the
-        // turn keeps running, so the interrupt promise would be false.
-        (!app.work_surface.focused).then(|| {
-            (
-                tr(app.ui_locale, MessageId::FooterHintEscInterrupt).into_owned(),
-                ChromeInk::MetadataHint,
-                crate::tui::footer_hints::ESC_INTERRUPT,
-            )
-        })
-    } else if crate::tui::agent_focus::shell_shortcuts_available(app, false) {
+    } else if !learned(crate::tui::footer_hints::AGENT_ARROWS)
+        && crate::tui::agent_focus::shell_shortcuts_available(app, false)
+    {
         Some((
             crate::tui::agent_focus::footer_agent_hints(app),
             ChromeInk::MetadataHint,
-            crate::tui::footer_hints::AGENT_ARROWS,
         ))
     } else {
         None
-    };
-    let hint = hint
-        .filter(|(_, _, key)| !crate::tui::footer_hints::retired(&app.footer_hint_uses, key))
-        .map(|(text, ink, _)| (text, ink));
-    // While a turn runs, the arrow keys stay live beside Esc, so the row reads
-    // `Esc to interrupt · ← for agents · ↓ to manage` — the running agents and
-    // workflows are what a user wants to reach mid-turn.
-    let hint = if matches!(phase, ShellPhase::Working | ShellPhase::Verifying)
-        && !app.double_tap_window_open()
-        && crate::tui::agent_focus::shell_shortcuts_available(app, false)
-        && !crate::tui::footer_hints::retired(
-            &app.footer_hint_uses,
-            crate::tui::footer_hints::AGENT_ARROWS,
-        ) {
-        let arrows = crate::tui::agent_focus::footer_agent_hints(app);
-        Some(match hint {
-            Some((text, ink)) => (format!("{text} · {arrows}"), ink),
-            None => (arrows, ChromeInk::MetadataHint),
-        })
-    } else {
-        hint
     };
 
     // The right slot: the live status toast if one is owed, else the compact
@@ -1227,7 +1225,11 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
                 )
             })
             .map(|chord| {
-                tr(app.ui_locale, MessageId::FooterPermissionKeyHint).replace("{key}", chord)
+                if turn_clock.is_some() {
+                    chord.to_string()
+                } else {
+                    tr(app.ui_locale, MessageId::FooterPermissionKeyHint).replace("{key}", chord)
+                }
             }),
         turn_clock,
         counts,
@@ -1236,6 +1238,7 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
         hint,
         context_percent: context_percent_from_app(app),
         right,
+        locale: app.ui_locale,
     }
 }
 
@@ -1244,20 +1247,3 @@ mod tideline_tests;
 
 #[cfg(test)]
 mod posture_tests;
-
-#[cfg(test)]
-mod neutrality_tests {
-    #[test]
-    fn session_metrics_strip_is_on_by_default() {
-        assert!(
-            codewhale_runtime::config::StatusItem::default_footer()
-                .contains(&codewhale_runtime::config::StatusItem::Ttft)
-                && codewhale_runtime::config::StatusItem::default_footer()
-                    .contains(&codewhale_runtime::config::StatusItem::OutputRate)
-        );
-        assert_eq!(
-            codewhale_runtime::config::StatusItem::from_key("session_metrics"),
-            Some(codewhale_runtime::config::StatusItem::SessionMetrics)
-        );
-    }
-}

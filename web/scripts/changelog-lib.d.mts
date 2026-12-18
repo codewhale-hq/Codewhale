@@ -12,6 +12,7 @@ export interface ParsedChangelogRelease {
   version: string;
   date: string | null;
   unreleased: boolean;
+  sourceCandidate: boolean;
   compareUrl: string | null;
   sections: ParsedChangelogSection[];
 }
@@ -33,6 +34,7 @@ export function changelogAnchor(release: {
   version: string;
   date: string | null;
   unreleased: boolean;
+  sourceCandidate?: boolean;
 }): string;
 export function renderChangelogModule(parsed: ParsedChangelog, sourcePath?: string): string;
 export function parseReleaseNotes(markdown: string): ParsedChangelogRelease[];

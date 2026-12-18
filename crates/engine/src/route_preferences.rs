@@ -25,8 +25,10 @@ fn provider_model_id(key: &str) -> Option<&str> {
 }
 
 fn parse_config(body: &str) -> Result<Config> {
-    codewhale_runtime::config::parse_config_base(body)
-        .map_err(|_| anyhow::anyhow!("Could not parse route configuration; contents omitted"))
+    codewhale_runtime::config::parse_config_base_diagnosed(
+        "Could not parse route configuration",
+        body,
+    )
 }
 
 fn model_identity(config: &Config, key: &str) -> Result<ProviderIdentity> {
@@ -406,22 +408,17 @@ pub fn resolve_model(
                 route.candidate.wire_model_id().as_str(),
             )
             .is_some()
-    }) {
-        if crate::provider_catalog_live::cached_entry_for_route(
+    }) && crate::provider_catalog_live::cached_entry_for_route(
+        identity.provider,
+        identity.key.as_str(),
+        base_url,
+    )?
+    .is_some_and(|entry| entry.fetched_at > 0)
+    {
+        return Err(model_not_available(
             identity.provider,
-            identity.key.as_str(),
-            base_url,
-        )?
-        .is_some_and(|entry| entry.fetched_at > 0)
-        {
-            return Err(model_not_available(
-                identity.provider,
-                model.unwrap_or("auto"),
-            ));
-        }
-        if !crate::provider_catalog_live::provider_owns_live_catalog(identity.provider, base_url) {
-            admit_reviewed_selection(identity.provider, model.filter(|model| *model != "auto"))?;
-        }
+            model.unwrap_or("auto"),
+        ));
     }
     Ok(route?.candidate)
 }
@@ -433,75 +430,6 @@ fn model_not_available(provider: ProviderKind, requested: &str) -> anyhow::Error
     )
 }
 
-fn admit_reviewed_selection(provider: ProviderKind, requested: Option<&str>) -> Result<()> {
-    let selections = &codewhale_config::catalog::reviewed::bundled_reviewed().selections;
-    let rows = || {
-        selections
-            .iter()
-            .filter(move |row| ProviderKind::parse_config_identity(&row.provider) == Some(provider))
-    };
-    let row_matches = |row: &codewhale_config::catalog::reviewed::ModelSelection, wanted: &str| {
-        row.id.eq_ignore_ascii_case(wanted.trim())
-    };
-    let resolved_matches_rows = |raw: &str| {
-        codewhale_config::route::resolve_model(provider, raw, None)
-            .ok()
-            .is_some_and(|resolved| {
-                resolved.offering.is_some()
-                    || rows().any(|row| {
-                        row_matches(row, &resolved.wire_id) || row_matches(row, &resolved.logical)
-                    })
-            })
-    };
-    let default_model = provider.provider().default_model();
-    let requested = requested.filter(|name| !name.trim().is_empty());
-
-    let Some(name) = requested else {
-        if rows().any(|row| row_matches(row, default_model)) || resolved_matches_rows(default_model)
-        {
-            return Ok(());
-        }
-        if !default_model.trim().is_empty() && provider != ProviderKind::Ollama {
-            return Ok(());
-        }
-        if rows().next().is_none() {
-            anyhow::bail!(
-                "provider '{}' has no registered default model",
-                provider.as_str()
-            );
-        }
-        anyhow::bail!(
-            "provider '{}' declares default model '{default_model}', but that model is not registered for the provider",
-            provider.as_str()
-        );
-    };
-
-    let trimmed = name.trim();
-    let admitted = match provider {
-        ProviderKind::Ollama | ProviderKind::OllamaCloud => true,
-        ProviderKind::OpencodeGo => codewhale_config::route::resolve_model(provider, name, None)
-            .ok()
-            .is_some_and(|resolved| rows().any(|row| row_matches(row, &resolved.wire_id))),
-        _ => resolved_matches_rows(name),
-    } || match provider {
-        ProviderKind::Atlascloud => !trimmed.is_empty() && trimmed.contains('/'),
-        ProviderKind::Arcee => !trimmed.is_empty(),
-        ProviderKind::XiaomiMimo => !trimmed.is_empty() && !trimmed.chars().any(char::is_control),
-        _ => false,
-    } || (!default_model.trim().is_empty()
-        && trimmed.eq_ignore_ascii_case(default_model.trim()));
-    if admitted {
-        return Ok(());
-    }
-    if rows().next().is_none() {
-        anyhow::bail!(
-            "provider '{}' has no registered model for '{name}'",
-            provider.as_str()
-        );
-    }
-    Err(model_not_available(provider, name))
-}
-
 /// Save one explicit route preference after atomically adopting legacy choices.
 pub fn set(path: &Path, key: &str, value: &str) -> Result<()> {
     persistence::mutate_config_document(path, |doc| set_document(path, doc, key, value))
@@ -510,10 +438,10 @@ pub fn set(path: &Path, key: &str, value: &str) -> Result<()> {
 /// Prepare a validated snapshot for a caller's preview and atomic save.
 /// Migration changes only this document; this function never writes a file.
 pub fn prepare_document(path: &Path, raw: &str) -> Result<toml_edit::DocumentMut> {
-    let mut doc = raw
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|_| anyhow::anyhow!("Could not parse route configuration; contents omitted"))?;
     parse_config(raw)?;
+    let mut doc = raw.parse::<toml_edit::DocumentMut>().map_err(|_| {
+        anyhow::anyhow!("Could not parse route configuration; file contents were omitted")
+    })?;
     persistence::migrate_legacy_route_preferences(path, &mut doc)?;
     Ok(doc)
 }
@@ -606,10 +534,10 @@ pub fn set_provider_model_document(
     identity: &ProviderIdentity,
     model: &str,
 ) -> anyhow::Result<()> {
-    let mut config =
-        codewhale_runtime::config::parse_config_base(&doc.to_string()).map_err(|_| {
-            anyhow::anyhow!("Could not parse destination route identity; contents omitted")
-        })?;
+    let mut config = codewhale_runtime::config::parse_config_base_diagnosed(
+        "Could not parse destination route identity",
+        &doc.to_string(),
+    )?;
     codewhale_plugins::providers::apply_startup_providers(&mut config)?;
     persistence::set_verified_provider_model_document(doc, &config, identity, model)
 }
@@ -628,11 +556,12 @@ pub fn persist_provider_selection(
     let ((), undo) =
         codewhale_config::mutate_config_document_undoable_with_migration(&path, |doc, moved| {
             persistence::migrate_legacy_route_preferences(&path, doc)?;
-            let mut config = codewhale_runtime::config::parse_config_after_locked_migration(
-                &doc.to_string(),
-                moved,
-            )
-            .map_err(|_| anyhow::anyhow!("Could not parse destination route; contents omitted"))?;
+            let mut config =
+                codewhale_runtime::config::parse_config_after_locked_migration_diagnosed(
+                    "Could not parse destination route",
+                    &doc.to_string(),
+                    moved,
+                )?;
             codewhale_plugins::providers::apply_startup_providers(&mut config)?;
             config
                 .verify_provider_identity(identity)
@@ -708,8 +637,10 @@ pub fn reconcile_root_model_aliases(
     else {
         return Ok(());
     };
-    let mut switched = codewhale_runtime::config::parse_config_base(&doc.to_string())
-        .map_err(|_| anyhow::anyhow!("Could not parse switched route; contents omitted"))?;
+    let mut switched = codewhale_runtime::config::parse_config_base_diagnosed(
+        "Could not parse switched route",
+        &doc.to_string(),
+    )?;
     codewhale_plugins::providers::apply_startup_providers(&mut switched)?;
     // `Config::validate` is the single authority on what the incoming route can
     // serve, so a writer cannot disagree with the loader. Act only when this
@@ -929,6 +860,34 @@ model = "Other-X"
         .map(EnvVarGuard::remove)
         .collect();
         let path = home.path().join("config.toml");
+
+        std::fs::write(
+            &path,
+            r#"route_preferences_version = 1
+provider = "first-relay"
+default_text_model = "Auto"
+[providers.first-relay]
+kind = "openai-compatible"
+base_url = "https://first.example.test/v1"
+literal_auto = true
+[providers.second-relay]
+kind = "openai-compatible"
+base_url = "https://second.example.test/v1"
+"#,
+        )?;
+        set(&path, "provider", "second-relay")?;
+        let doc = document(&path);
+        assert!(doc.get("default_text_model").is_none());
+        assert_eq!(
+            doc["providers"]["first-relay"]["model"].as_str(),
+            Some("Auto")
+        );
+        assert!(doc["providers"]["second-relay"].get("model").is_none());
+        set(&path, "provider", "first-relay")?;
+        assert_eq!(
+            codewhale_plugins::providers::load_config(Some(path.clone()), None)?.default_model(),
+            "Auto"
+        );
 
         // The outgoing route was resolving the root fallback as its own
         // model, so a CLI switch moves it onto that route's leaf (never
@@ -1168,43 +1127,47 @@ model = "Other-X"
     }
 
     #[test]
-    fn reviewed_admission_keeps_passthrough_and_default_contracts() {
-        for (provider, model) in [
-            (ProviderKind::Atlascloud, Some("Qwen/Qwen3-Coder")),
-            (ProviderKind::Arcee, Some("trinity-future-thinking")),
-            (ProviderKind::XiaomiMimo, Some("mimo-custom-id")),
-            (ProviderKind::Ollama, Some("qwen2.5-coder:7b")),
-            (ProviderKind::OpencodeGo, Some("deepseek-v4-pro")),
-            (ProviderKind::OllamaCloud, None),
-            (ProviderKind::Deepseek, None),
-        ] {
-            admit_reviewed_selection(provider, model)
-                .unwrap_or_else(|error| panic!("{provider:?} {model:?}: {error}"));
-        }
-        for kind in ProviderKind::all() {
-            let default = kind.provider().default_model();
-            if default.trim().is_empty() {
-                continue;
-            }
-            admit_reviewed_selection(*kind, Some(default))
-                .unwrap_or_else(|error| panic!("default of {kind:?}: {error}"));
-        }
-    }
+    fn route_preferences_surfaces_safe_config_parse_diagnostics() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        let secret = "sk-route-secret-must-not-leak-9182";
 
-    #[test]
-    fn reviewed_admission_fails_closed_without_borrowing_another_provider() {
-        let error = admit_reviewed_selection(ProviderKind::Atlascloud, Some("not-in-atlas"))
-            .expect_err("unknown model must not become the provider default");
-        assert_eq!(
-            error.to_string(),
-            "model 'not-in-atlas' is not available from provider 'atlascloud'"
-        );
-        let error = admit_reviewed_selection(ProviderKind::Ollama, None)
-            .expect_err("the placeholder default must not resolve");
+        std::fs::write(
+            &path,
+            format!("[providers.deepseek]\napi_key = \"{secret}\"\n\n[skills]\nbogus = 1\n"),
+        )?;
+        let store = codewhale_config::ConfigStore::load(Some(path.clone()))?;
+        let err = list_models(&store, None).expect_err("unknown [skills] key must fail");
+        let message = format!("{err:#}");
         assert!(
-            error.to_string().contains("default model 'unknown'"),
-            "{error}"
+            message.contains("unknown setting \"bogus\" in [skills]"),
+            "{message}"
         );
-        assert!(admit_reviewed_selection(ProviderKind::Moonshot, Some("glm-5.2")).is_err());
+        assert!(message.contains("file contents were omitted"), "{message}");
+        assert!(!message.contains(secret), "{message}");
+
+        let wrong_type = format!("[skills]\nlisting_budget_fraction = \"{secret}\"\n");
+        let doc_err = prepare_document(&path, &wrong_type).expect_err("wrong type must fail");
+        let doc_message = format!("{doc_err:#}");
+        assert!(
+            doc_message.contains("invalid value for skills.listing_budget_fraction"),
+            "{doc_message}"
+        );
+        assert!(
+            doc_message.contains("file contents were omitted"),
+            "{doc_message}"
+        );
+        assert!(!doc_message.contains(secret), "{doc_message}");
+
+        let syntax_err = prepare_document(&path, &format!("api_key = \"{secret}\"\n[broken\n"))
+            .expect_err("syntax error must fail");
+        let syntax_message = format!("{syntax_err:#}");
+        assert!(syntax_message.contains("line 2"), "{syntax_message}");
+        assert!(
+            syntax_message.contains("file contents were omitted"),
+            "{syntax_message}"
+        );
+        assert!(!syntax_message.contains(secret), "{syntax_message}");
+        Ok(())
     }
 }

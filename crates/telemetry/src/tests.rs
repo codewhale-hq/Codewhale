@@ -115,88 +115,7 @@ fn flush_redecision_fails_closed_on_a_corrupt_setup_state() {
 /// fails the build until its author states a bound. If you are that author,
 /// add the variant here too.
 fn every_event() -> Vec<Event> {
-    vec![
-        Event::InstallOrUpgrade {
-            kind: InstallKind::Upgrade,
-            previous_version: Some("0.9.3-rc.1".to_string()),
-        },
-        Event::SessionStart {
-            source: SessionSource::Resume,
-        },
-        Event::SessionEnd {
-            duration_bucket: DurationBucket::OneToTen,
-            exit_class: ExitClass::Panic,
-            cold_start_bucket: Some(ColdStartBucket::Mid),
-            providers: vec!["custom".to_string(), "deepseek".to_string()],
-            counters: Counters {
-                turns: 14,
-                tool_calls: 61,
-                fleet_dispatch: 0,
-                workflow_run: 0,
-                subagent_spawn: 2,
-                mcp_server_connected: 0,
-                memory_search: 0,
-                approval_modal_shown: 0,
-                approval_auto_allowed: 0,
-                command_palette_open: 3,
-            },
-            errors: Errors {
-                auth_preflight_failed: 0,
-                provider_http_4xx: 0,
-                provider_http_5xx: 1,
-                tool_denied_by_policy: 0,
-                tool_timeout: 0,
-                network_error: 0,
-            },
-            turn_wall: TurnWall {
-                lt_5s: 9,
-                five_to_thirty: 4,
-                thirty_to_onetwenty: 1,
-                gte_120s: 0,
-            },
-        },
-        Event::Panic {
-            site: "crates/tui/src/tui/ui.rs:8801:17".to_string(),
-        },
-        Event::ProductUsage {
-            counters: ProductCounters {
-                page_view: 1,
-                ..ProductCounters::default()
-            },
-        },
-        Event::OperationsSummary {
-            requests: 10,
-            errors: 1,
-            duration_ms_total: 1500,
-            duration_ms_max: 300,
-            probes: 2,
-            probes_failed: 0,
-        },
-        Event::ModelUsage {
-            provider: "deepseek".to_string(),
-            model: "other".to_string(),
-            counters: crate::event::ModelCounters {
-                turns_ok: 12,
-                turns_failed: 1,
-                turns_interrupted: 0,
-                input_tokens: 418_230,
-                output_tokens: 9_120,
-                cache_read_tokens: 380_001,
-                cache_write_tokens: 0,
-            },
-            turn_wall: TurnWall {
-                lt_5s: 3,
-                five_to_thirty: 8,
-                thirty_to_onetwenty: 2,
-                gte_120s: 0,
-            },
-        },
-        Event::ToolUsage {
-            tool: "read_file".to_string(),
-            calls: 41,
-            errors: 2,
-        },
-    ]
+    Event::sample_all()
 }
 
 /// A fully-populated batch. This is the artifact the red-line tests walk.
@@ -338,7 +257,7 @@ fn counters_and_errors_serialize_every_field_including_zeros() {
 #[test]
 fn no_event_field_is_ever_omitted() {
     // Options serialize as `null` rather than being skipped, so the key set on
-    // the wire is closed and the doc-match test can be exact.
+    // the wire is closed and the golden-match test can be exact.
     let event = Event::SessionEnd {
         duration_bucket: DurationBucket::Lt1m,
         exit_class: ExitClass::Clean,
@@ -1121,7 +1040,7 @@ fn plain_http_is_rejected_except_on_loopback() {
         Err(EndpointError::InsecureScheme)
     );
     assert!(validate_endpoint("http://127.0.0.1:9/x").is_ok());
-    assert!(validate_endpoint("http://localhost:9/x").is_ok());
+    assert!(validate_endpoint("http://localhost:9/x").is_err());
     assert!(validate_endpoint("http://[::1]:9/x").is_ok());
     assert_eq!(
         validate_endpoint("ftp://example.com/t"),
@@ -1131,6 +1050,69 @@ fn plain_http_is_rejected_except_on_loopback() {
         validate_endpoint("example.com"),
         Err(EndpointError::Unparseable)
     );
+}
+
+#[test]
+fn telemetry_endpoint_rejects_credentials_and_restricted_destinations() {
+    for url in [
+        "https://user:pass@example.com/",
+        "https://example.com/?token=value",
+        "https://example.com/#fragment",
+        "https://localhost./",
+        "https://foo.localhost/",
+        "http://127.1/",
+        "http://2130706433/",
+        "https://10.0.0.1/",
+        "https://169.254.169.254/",
+        "https://168.63.129.16/",
+        "https://[::ffff:127.0.0.1]/",
+        "https://[fc00::1]/",
+        "https://[64:ff9b::a9fe:a9fe]/",
+    ] {
+        assert!(validate_endpoint(url).is_err(), "{url}");
+        assert!(matches!(
+            decide_in_home(
+                Some(temp_home().path()),
+                &resolved(true, false, Some(url)),
+                &SetupState::default(),
+                Surface::Exec
+            ),
+            TelemetryDecision::ForcedOff
+        ));
+    }
+}
+
+#[test]
+fn telemetry_network_policy_covers_default_custom_and_local_routes() {
+    let allowed = |raw: &str, policy: &str| {
+        let config = codewhale_config::parse_config_toml(policy).unwrap();
+        let url = crate::decision::endpoint_url(raw).unwrap();
+        crate::client::network_allows(&url, config.network.as_ref())
+    };
+    let default = codewhale_config::DEFAULT_TELEMETRY_ENDPOINT;
+    assert!(allowed(default, ""));
+    assert!(!allowed(default, "[network]\ndefault = 'prompt'"));
+    assert!(!allowed(default, "[network]\ndefault = 'deny'"));
+    assert!(!allowed(
+        default,
+        "[network]\ndefault = 'allow'\ndeny = ['*.codewhale.net']"
+    ));
+    assert!(allowed(
+        default,
+        "[network]\nallow = ['telemetry.codewhale.net']"
+    ));
+    assert!(!allowed(
+        "https://a.example.com./",
+        "[network]\nallow = ['a.example.com']\ndeny = ['.example.com']"
+    ));
+    assert!(allowed(
+        "http://127.0.0.1:9/",
+        "[network]\nallow = ['127.0.0.1']"
+    ));
+    assert!(!allowed(
+        "http://[::1]:9/",
+        "[network]\ndefault = 'allow'\ndeny = ['::1']"
+    ));
 }
 
 #[test]
@@ -1600,7 +1582,6 @@ fn exit_class_round_trips_through_the_atomic_encoding() {
     for class in ExitClass::ALL {
         assert_eq!(ExitClass::from_u8(class.as_u8()), *class);
     }
-    // An exit code is never the source: 130 is both a cancelled turn and SIGINT.
     assert_eq!(ExitClass::from_u8(130), ExitClass::Clean);
 }
 
@@ -1674,74 +1655,9 @@ fn no_public_api_accepts_a_bare_bool() {
     );
 }
 
-// ------------------------------------------------- docs and code are welded --
+// ----------------------------------------------- golden and code are welded --
 
-const TELEMETRY_DOC: &str = include_str!("../../../docs/TELEMETRY.md");
 const GOLDEN_V4: &str = include_str!("../tests/golden/v4.json");
-
-/// Extract the fenced ```jsonc blocks from the schema doc, in order.
-fn jsonc_blocks(doc: &str) -> Vec<String> {
-    let mut blocks = Vec::new();
-    let mut current: Option<String> = None;
-    for raw in doc.lines() {
-        let line = raw.trim_end();
-        match current.as_mut() {
-            None => {
-                if line.trim() == "```jsonc" {
-                    current = Some(String::new());
-                }
-            }
-            Some(body) => {
-                if line.trim() == "```" {
-                    blocks.push(std::mem::take(body));
-                    current = None;
-                } else {
-                    body.push_str(line);
-                    body.push('\n');
-                }
-            }
-        }
-    }
-    blocks
-}
-
-/// Every `"name":` key in a jsonc block, including nested objects. Values are
-/// never matched: a key is an identifier-shaped string followed by a colon, and
-/// no value in these blocks has that shape.
-fn documented_keys(block: &str) -> std::collections::BTreeSet<String> {
-    let bytes: Vec<char> = block.chars().collect();
-    let mut keys = std::collections::BTreeSet::new();
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] != '"' {
-            index += 1;
-            continue;
-        }
-        let start = index + 1;
-        let mut end = start;
-        while end < bytes.len() && bytes[end] != '"' {
-            end += 1;
-        }
-        if end >= bytes.len() {
-            break;
-        }
-        let candidate: String = bytes[start..end].iter().collect();
-        let mut after = end + 1;
-        while after < bytes.len() && bytes[after] == ' ' {
-            after += 1;
-        }
-        let is_key = after < bytes.len() && bytes[after] == ':';
-        let identifier_shaped = !candidate.is_empty()
-            && candidate
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-        if is_key && identifier_shaped {
-            keys.insert(candidate);
-        }
-        index = end + 1;
-    }
-    keys
-}
 
 /// Every key of a serialized value, including nested objects.
 fn serialized_keys(value: &Value) -> std::collections::BTreeSet<String> {
@@ -1766,120 +1682,41 @@ fn serialized_keys(value: &Value) -> std::collections::BTreeSet<String> {
     keys
 }
 
-/// First-column entries of the markdown table that follows `heading`.
-fn table_first_column(doc: &str, heading: &str) -> Vec<String> {
-    let mut lines = doc.lines().skip_while(|line| line.trim() != heading);
-    let mut rows = Vec::new();
-    let mut in_table = false;
-    for line in lines.by_ref() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('|') {
-            if in_table {
-                break;
-            }
-            continue;
-        }
-        in_table = true;
-        let first = trimmed
-            .trim_matches('|')
-            .split('|')
-            .next()
-            .unwrap_or("")
-            .trim();
-        if first.is_empty() || first.chars().all(|c| c == '-' || c == ':') {
-            continue;
-        }
-        let name = first.trim_matches('`').to_string();
-        if name.eq_ignore_ascii_case("field") || name.eq_ignore_ascii_case("file") {
-            continue;
-        }
-        rows.push(name);
-    }
-    rows
-}
-
 #[test]
-fn event_field_names_match_documented_schema() {
-    let blocks = jsonc_blocks(TELEMETRY_DOC);
-    assert_eq!(
-        blocks.len(),
-        9,
-        "expected one jsonc block for the envelope and one per event variant; \
-         a parse miss must fail rather than silently pass"
-    );
-
-    // The envelope.
-    let documented = documented_keys(&blocks[0]);
+fn batch_envelope_and_events_serialize_exactly_their_declared_fields() {
+    let batch = serde_json::to_value(every_field_batch()).expect("serialize");
+    let envelope: std::collections::BTreeSet<String> = batch
+        .as_object()
+        .expect("batch is an object")
+        .keys()
+        .cloned()
+        .collect();
     let declared: std::collections::BTreeSet<String> =
         Batch::FIELDS.iter().map(|f| (*f).to_string()).collect();
-    assert_eq!(documented.len(), Batch::FIELDS.len());
+    assert_eq!(envelope.len(), Batch::FIELDS.len());
     assert_eq!(
-        documented, declared,
-        "the batch envelope drifted from the doc"
+        envelope, declared,
+        "the batch envelope drifted from `Batch::FIELDS`"
     );
 
-    // One block per event variant, in the order the doc presents them.
+    let golden: Value = serde_json::from_str(GOLDEN_V4).expect("golden parses");
+    let golden_events = golden["events"].as_array().expect("golden events");
     let events = every_event();
-    assert_eq!(events.len(), blocks.len() - 1);
-    for (index, event) in events.iter().enumerate() {
-        let block = &blocks[index + 1];
-        let documented = documented_keys(block);
+    assert_eq!(golden_events.len(), events.len());
+    for (event, golden_event) in events.iter().zip(golden_events) {
         let serialized = serialized_keys(&serde_json::to_value(event).expect("serialize"));
         assert!(
-            !documented.is_empty(),
-            "no keys parsed out of the {} block",
+            !serialized.is_empty(),
+            "no keys serialized for {}",
             event.name()
         );
         assert_eq!(
-            documented,
             serialized,
-            "the `{}` event drifted from the doc",
+            serialized_keys(golden_event),
+            "the `{}` event drifted from the v4 golden",
             event.name()
         );
     }
-
-    // The envelope table, row for row.
-    let envelope_rows =
-        table_first_column(TELEMETRY_DOC, "### Batch envelope — sent on every POST");
-    assert_eq!(
-        envelope_rows.len(),
-        Batch::FIELDS.len(),
-        "the envelope table lost or gained a row: {envelope_rows:?}"
-    );
-    assert_eq!(
-        envelope_rows,
-        Batch::FIELDS
-            .iter()
-            .map(|f| (*f).to_string())
-            .collect::<Vec<_>>()
-    );
-
-    // The counters and errors tables, which are the two closed field sets a
-    // contributor is most likely to extend without touching the doc.
-    let counter_rows = table_first_column(
-        TELEMETRY_DOC,
-        "**`counters`** — closed field set. Every bump happens at the **call site**, never inside a conditionally-entered handler:",
-    );
-    assert_eq!(
-        counter_rows,
-        Counters::FIELDS
-            .iter()
-            .map(|f| (*f).to_string())
-            .collect::<Vec<_>>(),
-        "the counters table drifted from `Counters`"
-    );
-    let error_rows = table_first_column(
-        TELEMETRY_DOC,
-        "**`errors`** — closed field set. Every value is a **variant discriminant**, never `err.to_string()`:",
-    );
-    assert_eq!(
-        error_rows,
-        Errors::FIELDS
-            .iter()
-            .map(|f| (*f).to_string())
-            .collect::<Vec<_>>(),
-        "the errors table drifted from `Errors`"
-    );
 }
 
 #[test]
@@ -1900,7 +1737,7 @@ fn golden_payload_v4() {
     let mut rendered = serde_json::to_string_pretty(&batch).expect("serialize");
     rendered.push('\n');
 
-    if std::env::var("CODEWHALE_BLESS_TELEMETRY_GOLDEN").is_ok() {
+    if std::env::var("CODEWHALE_BLESS_TELEMETRY_GOLDEN").as_deref() == Ok("1") {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/v4.json");
         std::fs::create_dir_all(path.parent().expect("parent")).expect("create golden dir");
         std::fs::write(&path, &rendered).expect("write golden");
@@ -1979,7 +1816,7 @@ fn the_notice_summarizes_what_the_schema_collects_and_states_every_red_line() {
         "random ID stored on this machine",
         "every 90 days",
         "on by default",
-        "PostHog",
+        "Codewhale",
     ] {
         assert!(
             flat.contains(&claim.split_whitespace().collect::<String>()),

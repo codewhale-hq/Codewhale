@@ -40,9 +40,9 @@ codewhale auth status --provider deepseek     # which key is in use`,
           rows: [
             ["`codewhale: command not found`", "`~/.local/bin` is not on your PATH in this terminal. Add `export PATH=\"$HOME/.local/bin:$PATH\"` to your shell profile and open a new terminal."],
             ["`npm error code EACCES`", "Your Node install is owned by the system. Do not use sudo: point npm at a folder you own with `npm config set prefix \"$HOME/.npm-global\"`, add its `bin` to your PATH, and install again."],
-            ["`refusing to replace existing ~/.local/bin/codewhale`", "A different version is already there. Run `codewhale update`, or remove the old binaries first."],
+            ["`is not a Codewhale release file this installer can upgrade`", "The file at that path is a symlink, belongs to another user, or is a different program. It was not changed. Install into a new folder with `CODEWHALE_INSTALL_DIR`."],
             ["`checksum mismatch`", "The download was corrupted or altered, and nothing was installed. Try again; if it repeats, do not use a mirror."],
-            ["`The package-managed executable was not changed.`", "You installed with npm, Cargo, or Homebrew. Update with that tool, for example `npm install -g codewhale`."],
+            ["`Not updated: use the command above.`", "You installed with npm, Cargo, or Homebrew. Run the command printed above that line, for example `npm install -g codewhale`. `codewhale uninstall` ends the same way with `Not removed: use the command above.` Versions before 0.10.5 print `The package-managed executable was not changed.` instead."],
           ],
         },
       ],
@@ -53,7 +53,7 @@ codewhale auth status --provider deepseek     # which key is in use`,
       blocks: [
         {
           rows: [
-            ["No answer arrives", "Check `codewhale --version`: in v0.10.2, a missing model keeps your message in the composer and opens provider setup, so connect a model and send it again. If setup is complete, check `codewhale auth status --provider <name>`, then run `codewhale doctor --probe-api` for your selected hosted route or `codewhale doctor --probe-local` for a local model; these probes contact the service."],
+            ["No answer arrives", "Check `codewhale --version`. If no model is connected, your message stays in the composer and provider setup opens, so connect a model and send it again. If setup is complete, check `codewhale auth status --provider <name>`, then run `codewhale doctor --probe-api` for your selected hosted route or `codewhale doctor --probe-local` for a local model; these probes contact the service."],
             ["`API key not found`", "No key anywhere. Save one with `codewhale auth set --provider <name>`."],
             ["`Authentication Fails … is invalid`", "The key is wrong or revoked. Run `auth status` to see which source is used — a saved key beats an environment variable — then save the right key or `codewhale auth clear --provider <name>`."],
             ["`Network error: SSE stream request failed …`", "Usually no connection to the provider. Check with `curl -sI https://api.deepseek.com` (a 401 means it is reachable). Behind a proxy, export `HTTPS_PROXY`. On Windows or strict proxies, try `CODEWHALE_FORCE_HTTP1=1`."],
@@ -88,7 +88,7 @@ codewhale -c                  # the latest session in this folder`,
           lang: "Terminal",
         },
         {
-          p: "Inside Codewhale, Ctrl-R opens the session picker. `No saved sessions found for workspace` after `codewhale exec --continue` means the earlier run was a plain `exec`, which is not saved; use `--output-format stream-json` for runs you want to continue.",
+          p: "Inside Codewhale, Ctrl-R opens the session picker. `No saved sessions found for workspace` after `codewhale exec --continue` means the earlier run was an answer-only `exec --no-tools` with text or `--json` output, which is not saved; add `--output-format stream-json` to an answer-only run you want to continue.",
         },
         {
           p: "Messages you send while offline wait in a queue, saved with the session. `/queue list` shows them. When the connection is back, open one with `/queue edit <n>` and press Enter to send it.",
@@ -118,11 +118,11 @@ docker run --rm -it \\
   -e DEEPSEEK_API_KEY="$DEEPSEEK_API_KEY" \\
   -v codewhale-home:/home/codewhale/.codewhale \\
   -v "$PWD:/workspace" -w /workspace \\
-  ghcr.io/hmbown/codewhale:v0.10.0`,
+  ghcr.io/codewhale-hq/codewhale:latest`,
           lang: "Terminal",
         },
         {
-          p: "This uses the image and v0.10.0 tag documented in the [Docker guide](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/DOCKER.md). It runs as a non-root user; keep settings in the named volume, use one volume per project and never bake keys into the image.",
+          p: "This uses the published image documented in the [Docker guide](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/DOCKER.md) (pin a release tag for reproducible installs). It runs as a non-root user; keep settings in the named volume, use one volume per project and never bake keys into the image.",
         },
       ],
     },

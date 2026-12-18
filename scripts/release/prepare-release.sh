@@ -6,8 +6,8 @@
 # Touches: Cargo.toml (workspace version), crates/*/Cargo.toml (internal
 # codewhale-* dependency pins), npm/codewhale/package.json (version +
 # codewhaleBinaryVersion), npm/runtime-sdk/package.json, the VS Code extension
-# package and lock, the root npm lock workspace records, the remote-smoke default
-# tag, README.md and docs/i18n/README*.md install-tag examples when present, the public fact matrix's
+# package and lock, the root npm lock workspace records, README.md and
+# docs/i18n/README*.md install-tag examples when present, the public fact matrix's
 # source-candidate version, Cargo.lock, crates/tui/CHANGELOG.md (via
 # sync-changelog.sh), web/lib/facts.generated.ts (via derive-facts.mjs), and
 # the two version-stamped contract fixtures
@@ -16,9 +16,12 @@
 # The website's changelog and install-guide modules are not tracked; the web
 # build and test runs derive them from CHANGELOG.md and docs/INSTALL.md.
 #
-# It does NOT write the CHANGELOG entry — add the `## [X.Y.Z] - YYYY-MM-DD`
-# section first (see docs/RELEASE_CHECKLIST.md), then run this script, then
-# let check-versions.sh (run at the end here) confirm everything agrees.
+# For a stable X.Y.Z it folds pending changes/*.md fragments, and anything
+# still under `## [Unreleased]`, into `## [X.Y.Z]` with
+# scripts/release/compile-changelog.py (creating a section dated today, or
+# merging into an existing `## [X.Y.Z]` heading) and deletes the fragments.
+# Write the release summary paragraph by hand (see docs/RELEASE_CHECKLIST.md);
+# check-versions.sh (run at the end here) confirms everything agrees.
 set -euo pipefail
 
 new="${1:?usage: $0 <new-version>}"
@@ -53,10 +56,10 @@ transaction_paths=(
   npm/runtime-sdk/package.json
   extensions/vscode/package.json
   extensions/vscode/package-lock.json
-  scripts/remote-smoke/setup-vm.sh
   docs/public-surface-facts.json
   docs/INSTALL.md
   "${readmes[@]}"
+  CHANGELOG.md
   crates/tui/CHANGELOG.md
   web/lib/facts.generated.ts
   web/data/features.generated.json
@@ -66,6 +69,12 @@ transaction_paths=(
 )
 for manifest in crates/*/Cargo.toml tests/*/Cargo.toml; do
   transaction_paths+=("${manifest}")
+done
+pending_fragments=0
+for fragment in changes/*.md; do
+  [[ -f "${fragment}" && "$(basename "${fragment}")" != README.md ]] || continue
+  transaction_paths+=("${fragment}")
+  pending_fragments=$((pending_fragments + 1))
 done
 for path in "${transaction_paths[@]}"; do
   if [[ -e "${path}" ]]; then
@@ -97,6 +106,21 @@ finish_transaction() {
 trap finish_transaction EXIT
 
 old="$(grep -E '^version = "' Cargo.toml | head -n1 | sed -E 's/^version = "([^"]+)".*/\1/')"
+unreleased_body="$(
+  awk '
+    index($0, "## [Unreleased]") == 1 { in_section = 1; next }
+    in_section && /^(## \[|\[[^]]+\]: http)/ { exit }
+    in_section && /[^[:space:]]/ { print }
+  ' CHANGELOG.md 2>/dev/null || true
+)"
+if [[ "${new}" == *-* ]]; then
+  if [[ "${pending_fragments}" -gt 0 ]]; then
+    echo "Leaving ${pending_fragments} changelog fragment(s) pending for the stable release; ${new} is a prerelease."
+  fi
+elif [[ "${pending_fragments}" -gt 0 || -n "${unreleased_body}" ]]; then
+  echo "Folding ${pending_fragments} changelog fragment(s) and [Unreleased] into CHANGELOG.md [${new}]..."
+  python3 scripts/release/compile-changelog.py "${new}" --no-sync
+fi
 if ! grep -q "^## \[${new}\]" CHANGELOG.md; then
   echo "warning: CHANGELOG.md has no '## [${new}]' entry yet — add it before tagging" >&2
 fi
@@ -339,15 +363,7 @@ if (
 vscode_lock.write_text(vscode_lock_out)
 print("  extensions/vscode/package-lock.json: 2 workspace replacements")
 
-# 7) Remote published-asset smoke defaults to the version being prepared.
-bump(
-    "scripts/remote-smoke/setup-vm.sh",
-    rf'(RELEASE_TAG="\$\{{RELEASE_TAG:-v){old_re}(\}}")',
-    rf"\g<1>{new}\g<2>",
-    1,
-)
-
-# 8) Public facts distinguish source candidate from latest published release.
+# 7) Public facts distinguish source candidate from latest published release.
 #    Change only sourceCandidate.version; the published object and screenshot
 #    provenance must remain untouched until separately evidenced.
 facts = pathlib.Path("docs/public-surface-facts.json")
@@ -389,7 +405,7 @@ if facts_after.get("latestPublishedRelease") != published_before:
 facts.write_text(facts_out)
 print("  docs/public-surface-facts.json: 1 source-candidate replacement")
 
-# 7) Version-stamped contract fixtures. The golden export and the config
+# 8) Version-stamped contract fixtures. The golden export and the config
 #    policy status baseline are compared against the workspace version by
 #    their own tests; check-versions.sh (run below) guards them too. Move
 #    them with every bump or CI's test job reddens on the new version.

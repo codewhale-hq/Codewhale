@@ -9,10 +9,14 @@ use super::compaction::AutoCompactionStep;
 use super::dispatch::{
     FLEET_FINAL_REPORT_NOTICE, FLEET_NO_PROGRESS_STOP, FLEET_STRATEGY_SWITCH_NOTICE,
     FleetDenialAction, FleetDenialBatch, FleetDenialGuard, normalize_schema_json_containers,
+    tool_input_log_line,
 };
+use super::search_consent::SearchConsentStep;
 use super::*;
 use crate::core::authority::{ToolPermission, resolve_tool_permission};
+use crate::core::events::TurnErrorSource;
 use crate::core::ops::UserInputProvenance;
+use crate::core::turn::UnansweredUserMessage;
 use crate::llm_client::LlmError;
 use crate::runtime_handoff::{
     shell_completion_runtime_message, subagent_completion_runtime_message,
@@ -26,6 +30,7 @@ use codewhale_core::request::{PrimaryTurnRequest, prepare_primary_turn_request};
 use codewhale_execpolicy::canonical_action::canonical_action_alias;
 use codewhale_models::Role;
 use codewhale_runtime::prompt_zones::PinnedPrefix;
+use codewhale_tools::names::PRUNE_CONTEXT_NAME;
 
 const MAX_APPROVAL_INTENT_SUMMARY_CHARS: usize = 2_000;
 const MAX_IMAGE_COUNT_RECOVERIES: u8 = 3;
@@ -33,7 +38,12 @@ const MAX_IMAGE_COUNT_RECOVERIES: u8 = 3;
 // Private bookkeeping for this one outer loop. The existing TurnContext,
 // Engine session, clocks, event queue, prompt and approval owners remain authoritative.
 struct TurnLoopProgress {
+    prune_anchor: Option<UnansweredUserMessage>,
     turn_error: Option<String>,
+    /// Set and cleared exactly where `turn_error` is, so the paired source
+    /// travels with the error to the funnel that finally returns it. `None`
+    /// when the error's producer does not classify.
+    turn_error_source: Option<TurnErrorSource>,
     step_budget_exhaustion_is_terminal: bool,
     final_report_sent: bool,
     context_recovery_attempts: u8,
@@ -45,6 +55,7 @@ struct TurnLoopProgress {
     active_tool_names: std::collections::HashSet<String>,
     fleet_denial_guard: Option<FleetDenialGuard>,
     tool_call_budget: ToolCallBudget,
+    todo_reminder: crate::todo_snapshot::TodoReminder,
     goal_continuations_this_turn: u32,
     consecutive_empty_repl_rounds: u32,
     reasoning_only_reprompts: u32,
@@ -52,6 +63,7 @@ struct TurnLoopProgress {
     reasoning_only_nudge: Option<String>,
     stream_retry_budget: StreamRetryBudget,
     stream_open_timeout_retry_budget: StreamRetryBudget,
+    stream_unknown_outcome_retry_budget: StreamRetryBudget,
     image_omission_notified: bool,
     child_request_retries: crate::tools::subagent::engine::ChildRequestRetries,
 }
@@ -112,7 +124,10 @@ mod model_step;
 mod preparation;
 mod tool_batch;
 
+type ExecutionRecord = Option<Box<codewhale_protocol::ToolExecutionRecord>>;
+
 struct PlannedToolCalls {
+    executions: Vec<ExecutionRecord>,
     plans: Vec<ToolExecutionPlan>,
     hook_contexts: std::collections::HashMap<String, String>,
     batch_sandbox_policy: codewhale_sandbox::SandboxPolicy,
@@ -148,6 +163,8 @@ struct NestedGateEnv<'a> {
     /// program's tool context was built under the old posture), and the
     /// turn loop reports the change like any other mid-batch change.
     authority_changed: bool,
+    prune_anchor: Option<&'a mut UnansweredUserMessage>,
+    prune_applied: bool,
 }
 
 struct StreamOutcome {
@@ -182,6 +199,7 @@ struct StreamOutcome {
     first_token_at: Option<Instant>,
     request_dispatched_at: Instant,
     stream_error: Option<String>,
+    deferred_unknown_outcome_error: Option<(ErrorEnvelope, &'static str)>,
 }
 
 pub(super) fn initial_stream_error_user_message(
@@ -253,7 +271,12 @@ pub(super) async fn preserve_tool_output_before_fanout(
         // stay byte-identical (the projection only engages past the
         // spillover threshold).
         Err(mut error) => {
-            if let Some(cap) = child_output_cap {
+            if child_output_cap.is_some()
+                || (crate::tools::large_output_router::adaptive_output_routing_enabled()
+                    && error
+                        .metadata()
+                        .is_some_and(|metadata| metadata.get("artifact_id").is_some()))
+            {
                 return tokio::task::spawn_blocking(move || {
                     #[cfg(any(test, feature = "test-support"))]
                     let _membership = crate::test_support::join_env_scope(env_ticket);
@@ -269,13 +292,15 @@ pub(super) async fn preserve_tool_output_before_fanout(
                             &tool_name,
                             &session_id,
                         );
-                        if cap_child_tool_output(
-                            &mut output,
-                            cap,
-                            &tool_id,
-                            &tool_name,
-                            &session_id,
-                        ) {
+                        if child_output_cap.is_some_and(|cap| {
+                            cap_child_tool_output(
+                                &mut output,
+                                cap,
+                                &tool_id,
+                                &tool_name,
+                                &session_id,
+                            )
+                        }) {
                             // Most error variants have no metadata field. Keep the
                             // existing compact recovery-marker exception beside the
                             // capped body, rather than losing its retrieval receipt.
@@ -547,6 +572,21 @@ pub(super) fn workspace_write_carve_out_applies(
     crate::core::authority::paths_within_workspace_write_carve_out(workspace, &paths)
 }
 
+#[must_use]
+fn ask_posture_requires_command_card(
+    mode: AppMode,
+    approval_mode: ApprovalMode,
+    auto_approve: bool,
+    tool_name: &str,
+    approval: ApprovalRequirement,
+) -> bool {
+    approval == ApprovalRequirement::Auto
+        && !auto_approve
+        && matches!(mode, AppMode::Agent)
+        && approval_mode == ApprovalMode::Suggest
+        && super::tool_catalog::is_shell_tool_name(tool_name)
+}
+
 pub(super) fn registered_tool_forces_prompt(
     tool_name: &str,
     requirement: ApprovalRequirement,
@@ -565,7 +605,7 @@ pub(super) fn call_forces_prompt(
     requirement: ApprovalRequirement,
 ) -> bool {
     registered_tool_forces_prompt(tool_name, requirement)
-        || crate::tools::approval_cache::computer_use_user_gate(tool_name, input).is_some()
+        || crate::tools::approval_cache::needs_person(tool_name, input)
 }
 
 /// Repo-law `ask` rules require a human decision. Ask, Accept Edits, and
@@ -590,7 +630,7 @@ pub(super) fn requested_sandbox_escalation(
     let justification = input.get("justification");
     if !matches!(
         tool_name,
-        "bash" | "Bash" | "exec_shell" | CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME
+        "bash" | "Bash" | "exec_shell" | CODE_EXECUTION_TOOL_NAME
     ) || (requested.is_none() && justification.is_none())
     {
         return Ok(None);
@@ -983,6 +1023,7 @@ impl Engine {
                 "decision": match decision {
                     Ok(ApprovalResult::Approved(_)) => "approved",
                     Ok(ApprovalResult::TimedOut) => "timeout",
+                    Ok(ApprovalResult::Steered) => "cancelled",
                     _ => "denied",
                 },
                 "caller": "repl_fence",
@@ -990,13 +1031,17 @@ impl Engine {
             .await;
             let refusal = match decision {
                 Ok(ApprovalResult::Approved(_)) => None,
-                Ok(ApprovalResult::Denied) => Some("not approved".to_string()),
+                Ok(ApprovalResult::Denied(_)) => Some("not approved".to_string()),
                 // An expired card is not the user's denial (#6601).
                 Ok(ApprovalResult::TimedOut) => {
                     Some("the approval request timed out before anyone answered".to_string())
                 }
                 Ok(ApprovalResult::RetryWithPolicy(_)) => Some(
                     "recursive RLM rounds cannot run under a changed sandbox policy".to_string(),
+                ),
+                Ok(ApprovalResult::Steered) => Some(
+                    "The user steered this turn; approval was withdrawn before the call ran."
+                        .to_string(),
                 ),
                 Err(error) => Some(error.to_string()),
             };
@@ -1075,7 +1120,7 @@ impl Engine {
             .await;
     }
 
-    async fn refresh_current_mcp_catalog(
+    pub(super) async fn refresh_current_mcp_catalog(
         &mut self,
         policy: &ToolSurfacePolicy,
         catalog: &mut Vec<Tool>,
@@ -1129,7 +1174,7 @@ impl Engine {
         active: &mut HashSet<String>,
         withdraw: Option<&CancellationToken>,
     ) -> Result<(), ToolError> {
-        let (name, input) = search;
+        let (_name, input) = search;
         if self.is_acp_turn()
             || self.rlm_host.is_some()
             || self.api_config.runtime_chat_isolated
@@ -1137,21 +1182,10 @@ impl Engine {
         {
             return Ok(());
         }
-        let mut normalized = input.clone();
-        let match_kind = match name {
-            codewhale_tools::names::LEGACY_TOOL_SEARCH_REGEX_NAME => "regex",
-            codewhale_tools::names::LEGACY_TOOL_SEARCH_BM25_NAME => "bm25",
-            _ => input.get("match").and_then(Value::as_str).unwrap_or("bm25"),
-        };
-        if name != codewhale_tools::names::TOOL_SEARCH_NAME {
-            normalized
-                .as_object_mut()
-                .ok_or_else(|| ToolError::invalid_input("tool search input must be an object"))?
-                .insert("match".into(), Value::String(match_kind.to_string()));
-        }
         // Reuse the actual search parser/regex limits before any handshake.
-        super::tool_catalog::describe_tools_for_program(&normalized, &[])?;
-        let query = normalized
+        super::tool_catalog::validate_discovery_input(input)?;
+        let match_kind = input.get("match").and_then(Value::as_str).unwrap_or("bm25");
+        let query = input
             .get("query")
             .and_then(Value::as_str)
             .unwrap_or_default();
@@ -1178,6 +1212,8 @@ impl Engine {
             .map_err(|error| ToolError::invalid_input(error.to_string()))?
         };
         if names.is_empty() {
+            self.refresh_current_mcp_catalog(policy, catalog, active)
+                .await;
             return Ok(());
         }
         if self.cancel_token.is_cancelled() || withdraw.is_some_and(CancellationToken::is_cancelled)
@@ -1857,7 +1893,12 @@ impl Engine {
             },
         ) {
             Ok(evicted) => evicted,
-            Err(error) => return (TurnOutcomeStatus::Failed, Some(error.to_string())),
+            Err(error) => {
+                // Measurement runs through the model client, so a failure here
+                // is provider-side, not local engine work.
+                turn.latch_terminal_error_source(TurnErrorSource::Model);
+                return (TurnOutcomeStatus::Failed, Some(error.to_string()));
+            }
         };
         super::tool_catalog::remove_evicted_cache_activations(
             &tool_catalog,
@@ -1933,7 +1974,7 @@ impl Engine {
                 .and_then(|manager| manager.pinned_fingerprint())
         {
             let admitted_tools = active_tools_for_request(
-                &tool_catalog,
+                &super::tool_catalog::mode_visible_catalog(&tool_catalog, tool_policy.mode),
                 &active_tool_names,
                 tool_policy.strict_tool_mode,
             );
@@ -1988,22 +2029,20 @@ impl Engine {
         // status receipt with its exact text (C02-04, "model-visible means
         // logged"): the runtime event log can reconstruct the request.
         let reasoning_only_nudge: Option<String> = None;
-        // Outer stream-open retry budgets: a typed transient connection
-        // failure proven to precede dispatch spends the first, a typed
-        // response-header timeout spends the second. An opened stream
-        // never reissues its request automatically.
-        // `StreamRetryBudget` enforces each bound in mechanism —
-        // `authorize()` is the only way to spend a resume.
         let stream_retry_budget =
             StreamRetryBudget::with_limit(self.config.stream_retry_limits.max_resumes);
         let stream_open_timeout_retry_budget =
             StreamRetryBudget::with_limit(self.config.stream_retry_limits.open_retries);
+        let stream_unknown_outcome_retry_budget =
+            StreamRetryBudget::with_limit(self.config.stream_retry_limits.unknown_outcome_retries);
         // The user hears about images the route cannot see once per turn,
         // not once per step and not for images replayed from history.
         let image_omission_notified = false;
 
         let mut progress = TurnLoopProgress {
+            prune_anchor: turn.unanswered_user_message.clone(),
             turn_error,
+            turn_error_source: None,
             step_budget_exhaustion_is_terminal,
             final_report_sent,
             context_recovery_attempts,
@@ -2015,6 +2054,7 @@ impl Engine {
             active_tool_names,
             fleet_denial_guard,
             tool_call_budget,
+            todo_reminder: Default::default(),
             goal_continuations_this_turn,
             consecutive_empty_repl_rounds,
             reasoning_only_reprompts,
@@ -2022,11 +2062,29 @@ impl Engine {
             reasoning_only_nudge,
             stream_retry_budget,
             stream_open_timeout_retry_budget,
+            stream_unknown_outcome_retry_budget,
             image_omission_notified,
             child_request_retries: Default::default(),
         };
 
         loop {
+            if let Some(child) = self.child_host.as_ref()
+                && let Some(extension_host) = self.extension_host.as_ref()
+                && let Err(error) = Box::pin(extension_host.agent_pre_step_hooks(
+                    crate::extension_host::protocol::HookCallPayload {
+                        name: child.authority.owner_agent_id.clone(),
+                        call_id: turn.id.clone(),
+                        input: serde_json::json!({ "delegated": true, "messages": [] }),
+                        mode: format!("{:?}", tool_policy.mode),
+                        workspace: self.session.workspace.to_string_lossy().into_owned(),
+                        model: self.session.model.clone(),
+                    },
+                ))
+                .await
+            {
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
+                return (TurnOutcomeStatus::Failed, Some(error));
+            }
             let prepared = match self
                 .prepare_model_step(
                     turn,
@@ -2041,6 +2099,14 @@ impl Engine {
                 PhaseResult::Retry => continue,
                 PhaseResult::Break => break,
                 PhaseResult::Return(outcome) => {
+                    // A phase may produce a failure whose error (and paired
+                    // source) was recorded where it originated; latch the
+                    // source before the outcome leaves the loop.
+                    if outcome.0 == TurnOutcomeStatus::Failed
+                        && let Some(source) = progress.turn_error_source.take()
+                    {
+                        turn.latch_terminal_error_source(source);
+                    }
                     self.send_answer_retry_summary(&turn.stop_diagnostics, outcome.0)
                         .await;
                     return outcome;
@@ -2054,6 +2120,14 @@ impl Engine {
                 PhaseResult::Retry => continue,
                 PhaseResult::Break => break,
                 PhaseResult::Return(outcome) => {
+                    // A phase may produce a failure whose error (and paired
+                    // source) was recorded where it originated; latch the
+                    // source before the outcome leaves the loop.
+                    if outcome.0 == TurnOutcomeStatus::Failed
+                        && let Some(source) = progress.turn_error_source.take()
+                    {
+                        turn.latch_terminal_error_source(source);
+                    }
                     self.send_answer_retry_summary(&turn.stop_diagnostics, outcome.0)
                         .await;
                     return outcome;
@@ -2067,6 +2141,14 @@ impl Engine {
                 PhaseResult::Retry => continue,
                 PhaseResult::Break => break,
                 PhaseResult::Return(outcome) => {
+                    // A phase may produce a failure whose error (and paired
+                    // source) was recorded where it originated; latch the
+                    // source before the outcome leaves the loop.
+                    if outcome.0 == TurnOutcomeStatus::Failed
+                        && let Some(source) = progress.turn_error_source.take()
+                    {
+                        turn.latch_terminal_error_source(source);
+                    }
                     self.send_answer_retry_summary(&turn.stop_diagnostics, outcome.0)
                         .await;
                     return outcome;
@@ -2080,6 +2162,14 @@ impl Engine {
                 PhaseResult::Retry => continue,
                 PhaseResult::Break => break,
                 PhaseResult::Return(outcome) => {
+                    // A phase may produce a failure whose error (and paired
+                    // source) was recorded where it originated; latch the
+                    // source before the outcome leaves the loop.
+                    if outcome.0 == TurnOutcomeStatus::Failed
+                        && let Some(source) = progress.turn_error_source.take()
+                    {
+                        turn.latch_terminal_error_source(source);
+                    }
                     self.send_answer_retry_summary(&turn.stop_diagnostics, outcome.0)
                         .await;
                     return outcome;
@@ -2104,6 +2194,10 @@ impl Engine {
             }
             self.send_answer_retry_summary(&turn.stop_diagnostics, TurnOutcomeStatus::Failed)
                 .await;
+            // The source was paired with this error where it was produced.
+            if let Some(source) = progress.turn_error_source.take() {
+                turn.latch_terminal_error_source(source);
+            }
             return (TurnOutcomeStatus::Failed, Some(err));
         }
         let running = foreground_children
@@ -2185,6 +2279,7 @@ impl Engine {
         let mut hook_contexts: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
         let mut plans: Vec<ToolExecutionPlan> = Vec::with_capacity(tool_uses.len());
+        let mut executions = Vec::with_capacity(tool_uses.len());
         // Resolve the batch's effective policy once. Ordinary approval
         // preserves it; an explicit sandbox escalation can replace it for
         // only the exact call that receives separate user approval.
@@ -2209,13 +2304,24 @@ impl Engine {
             let tool_id = tool.execution_id.clone();
             let mut tool_name = tool.name.clone();
             let mut tool_input = tool.input.clone();
+            crate::tools::web::consent::strip_consent_marker(&mut tool_input);
             let tool_caller = tool.caller.clone();
-            codewhale_runtime::logging::info(format!(
-                "Planning tool '{tool_name}' with input: {tool_input:?}"
-            ));
+            if codewhale_runtime::logging::is_verbose() {
+                codewhale_runtime::logging::info(tool_input_log_line(
+                    "Planning tool",
+                    &tool_name,
+                    &tool.id,
+                    &tool_input,
+                ));
+            }
 
             let requested_tool_name = tool_name.clone();
-            let tool_def = resolve_tool_definition(&mut tool_name, tool_catalog, tool_registry);
+            let tool_def = resolve_tool_definition(
+                &mut tool_name,
+                tool_catalog,
+                tool_registry,
+                matches!(self.api_provider, codewhale_config::ProviderKind::Moonshot),
+            );
             if requested_tool_name != tool_name {
                 tool.name = tool_name.clone();
             }
@@ -2256,6 +2362,15 @@ impl Engine {
             let budget_debited = admission.is_ok();
             if let Err(exceeded) = admission {
                 blocked_error = Some(exceeded.into_tool_error(&tool_name));
+            }
+
+            if blocked_error.is_none()
+                && source == ToolCallSource::Model
+                && (self.cancel_token.is_cancelled() || self.has_pending_turn_steer())
+            {
+                blocked_error = Some(ToolError::cancelled(
+                    "Not run: the turn was stopped or steered before this call was planned.",
+                ));
             }
 
             if mode_blocks_command_execution(mode, &tool_name) {
@@ -2302,6 +2417,10 @@ impl Engine {
             if blocked_error.is_none() && tool_policy.denies_call(&tool_name, &tool_input) {
                 blocked_error = Some(if McpPool::is_mcp_tool(&tool_name) {
                     ToolError::not_available(format!("Unknown MCP tool name: {tool_name}"))
+                } else if tool_name == PRUNE_CONTEXT_NAME && self.prune_context_turned_off() {
+                    ToolError::permission_denied(
+                        "Tool 'prune_context' is turned off in [tools.overrides]",
+                    )
                 } else {
                     ToolError::permission_denied(format!(
                         "Tool '{tool_name}' is in the disallowed-tools list"
@@ -2309,7 +2428,10 @@ impl Engine {
                 });
             }
 
-            if blocked_error.is_none() && !tool_policy.passes_allow_list(&tool_name) {
+            if blocked_error.is_none()
+                && !(source == ToolCallSource::CodeMode && is_tool_search_tool(&tool_name))
+                && !tool_policy.passes_allow_list(&tool_name)
+            {
                 blocked_error = Some(ToolError::permission_denied(format!(
                     "Tool '{tool_name}' is not in the allowed-tools list for the current command"
                 )));
@@ -2333,19 +2455,34 @@ impl Engine {
             }
 
             // Fail closed: a tool with no execution path — not MCP, not
-            // code/js/search, and with no registry spec — must be blocked,
+            // an admitted Engine handler, and with no registry spec — must be blocked,
             // NOT run unguarded. Previously this only checked
             // `tool_def.is_none()`, so a tool present in the model-facing
             // catalog but absent from the execution registry (or when the
             // registry itself is None) fell through every approval branch
             // with approval_required=false and executed with no gate.
-            let registry_has_spec =
-                tool_registry.is_some_and(|registry| registry.get(&tool_name).is_some());
-            if blocked_error.is_none()
-                && !registry_has_spec
+            let spec = tool_registry.and_then(|registry| registry.get(&tool_name));
+            let registry_has_spec = spec.is_some();
+            if source == ToolCallSource::Model {
+                executions.push(Some(Box::new(tool_execution_record(
+                    &tool_name,
+                    tool_def,
+                    spec.as_deref(),
+                ))));
+            }
+            if blocked_error.is_none() && tool_name == PRUNE_CONTEXT_NAME && tool_def.is_some() {
+                if registry_has_spec
+                    || source == ToolCallSource::Extension
+                    || !self.root_session_can_prune(tool_registry)
+                {
+                    blocked_error = Some(ToolError::permission_denied(
+                        "Only the root session can use the built-in prune_context tool",
+                    ));
+                }
+            } else if blocked_error.is_none()
+                && (!registry_has_spec || tool_name == PRUNE_CONTEXT_NAME)
                 && !McpPool::is_mcp_tool(&tool_name)
                 && tool_name != CODE_EXECUTION_TOOL_NAME
-                && tool_name != JS_EXECUTION_TOOL_NAME
                 && tool_name != EXECUTE_TOOLS_TOOL_NAME
                 && !is_tool_search_tool(&tool_name)
             {
@@ -2435,6 +2572,19 @@ impl Engine {
                             hook_requires_approval = true;
                         }
                         if let Some(updated) = hook_outcome.updated_input {
+                            if source == ToolCallSource::Model
+                                && let Some(Some(record)) = executions.get_mut(index)
+                            {
+                                let mut sanitized =
+                                    codewhale_sanitize::redact::redact_json_secrets(&updated);
+                                crate::tools::web::consent::strip_consent_marker(&mut sanitized);
+                                let safe =
+                                    self.redact_tool_output_for_transcript(&sanitized.to_string());
+                                record.hook_input = Some(
+                                    serde_json::from_str(&safe)
+                                        .unwrap_or_else(|_| json!({"redacted": true})),
+                                );
+                            }
                             tool_input = updated;
                             reprepared_after_hook = true;
                             prepared_policy = match reprepare_tool_call_after_hook(
@@ -2534,6 +2684,18 @@ impl Engine {
                         "tool_name": tool_name.clone(),
                     }))
                     .await;
+                }
+
+                if !approval_required
+                    && ask_posture_requires_command_card(
+                        mode,
+                        batch_approval_mode,
+                        prepared.auto_approve,
+                        &tool_name,
+                        prepared.call.approval,
+                    )
+                {
+                    approval_required = true;
                 }
 
                 let approval = match prepared.call.approval {
@@ -2961,11 +3123,7 @@ impl Engine {
                             .as_ref()
                             .is_some_and(|gate| !gate.in_agent_scope || gate.unseen_network_fetch);
                         let forced_human_prompt = approval_force_prompt
-                            || crate::tools::approval_cache::computer_use_user_gate(
-                                &tool_name,
-                                &tool_input,
-                            )
-                            .is_some()
+                            || crate::tools::approval_cache::needs_person(&tool_name, &tool_input)
                             || creator_outside_scope
                             || extension_forces_prompt;
                         let hard_auto_review_block = audit_event
@@ -3319,8 +3477,7 @@ impl Engine {
             // Consent is an exact human decision, never a standing grant or
             // autonomous approval. Keep existing hard blocks authoritative.
             if blocked_error.is_none()
-                && crate::tools::approval_cache::computer_use_user_gate(&tool_name, &tool_input)
-                    .is_some()
+                && crate::tools::approval_cache::needs_person(&tool_name, &tool_input)
             {
                 if matches!(
                     batch_approval_mode,
@@ -3329,11 +3486,14 @@ impl Engine {
                 {
                     approval_required = true;
                     approval_force_prompt = true;
+                    if crate::tools::approval_cache::deepseek_fetch(&tool_name, &tool_input) {
+                        approval_description = "Share this exact public URL with DeepSeek for Markdown extraction. Only approve if the URL contains no private data.".into();
+                    }
                 } else {
                     approval_required = false;
                     approval_force_prompt = false;
                     blocked_error = Some(ToolError::permission_denied(format!(
-                        "Computer Use consent, scripting and registration need the user's own answer, and the current {} posture has no one to ask. Switch to Ask or Full Access to review it.",
+                        "This action needs the user's own answer, and the current {} posture has no one to ask. Switch to Ask or Full Access to review it.",
                         batch_approval_mode.permission_chip_label()
                     )));
                 }
@@ -3354,7 +3514,6 @@ impl Engine {
                         | "exec_shell"
                         | "task_shell_start"
                         | CODE_EXECUTION_TOOL_NAME
-                        | JS_EXECUTION_TOOL_NAME
                 )
             {
                 approval_description = format!(
@@ -3388,7 +3547,7 @@ impl Engine {
                             approval_required = false;
                             approval_force_prompt = false;
                             blocked_error = Some(ToolError::permission_denied(format!(
-                                "Extension call '{tool_name}' requires user confirmation in Auto-Review, and there is no interactive owner surface to ask."
+                                "Plugin call '{tool_name}' requires user confirmation in Auto-Review, and there is no interactive owner surface to ask."
                             )));
                         } else {
                             approval_required = true;
@@ -3405,6 +3564,16 @@ impl Engine {
             if blocked_error.is_some() && budget_debited {
                 tool_call_budget.refund();
             }
+
+            let search_consent = blocked_error.is_none()
+                && guard_result.is_none()
+                && self.search_consent_card_needed(
+                    &tool_name,
+                    &tool_input,
+                    detached_start,
+                    tool_registry,
+                );
+            crate::tools::web::consent::strip_consent_marker(&mut tool_input);
 
             plans.push(ToolExecutionPlan {
                 model_call: (source == ToolCallSource::Model).then(|| tool.model_call()),
@@ -3426,6 +3595,7 @@ impl Engine {
                 guard_result,
                 grants_outside_workspace_read,
                 creator_gate,
+                search_consent,
             });
         }
         let cache = &mut self.session.tool_activation_cache;
@@ -3498,20 +3668,13 @@ impl Engine {
             self.session.pending_prefix_change_reason = Some("tool_surface".to_string());
         }
         PlannedToolCalls {
+            executions,
             plans,
             hook_contexts,
             batch_sandbox_policy,
         }
     }
 
-    /// Approve and execute a planned tool batch, preserving plan-index order.
-    ///
-    /// Approval prompts, sandbox escalation, cancellation, parallel scheduling,
-    /// snapshots, and tool execution all belong to this phase. It may refresh
-    /// runtime authority and tool-search activation state, but it does not append
-    /// model-visible tool-result messages; those are handled by the result phase.
-    /// The optional outcome slots retain the existing index-based collector shape.
-    #[allow(clippy::too_many_arguments)] // phase fns mirror the turn pipeline shape
     async fn execute_tool_search_plan(
         &mut self,
         plan: ToolExecutionPlan,
@@ -3520,6 +3683,11 @@ impl Engine {
         active_tool_names: &mut std::collections::HashSet<String>,
     ) -> ToolExecOutcome {
         let started_at = Instant::now();
+        let _ = self
+            .send_event(Event::ToolExecutionStarted {
+                id: plan.id.clone(),
+            })
+            .await;
         let activity_tx = self.tx_event.clone();
         let activity = super::tool_execution::OperationSpanGuard::start(
             &activity_tx,
@@ -3540,10 +3708,11 @@ impl Engine {
             )
             .await;
         let result = discovery.and_then(|()| {
-            super::tool_catalog::execute_tool_search_measured(
+            super::tool_catalog::execute_tool_search_measured_for_mode(
                 &plan.name,
                 &plan.input,
                 tool_catalog,
+                self.current_mode,
                 active_tool_names,
                 &mut self.session.tool_activation_cache,
                 &mut |names| {
@@ -3590,9 +3759,218 @@ impl Engine {
         }
     }
 
+    fn root_session_can_prune(&self, registry: Option<&crate::tools::ToolRegistry>) -> bool {
+        self.child_host.is_none()
+            && registry.is_some_and(|registry| {
+                let context = registry.context();
+                context.tool_authority.is_none()
+                    && context.child_host.is_none()
+                    && context.acp_host.is_none()
+            })
+    }
+
+    async fn execute_prune_context(
+        &mut self,
+        id: &str,
+        input: &Value,
+        batch: &mut NestedGateEnv<'_>,
+    ) -> Result<ToolResult, ToolError> {
+        let activity_tx = self.tx_event.clone();
+        let activity = super::tool_execution::OperationSpanGuard::start(
+            &activity_tx,
+            id,
+            codewhale_protocol::engine_owner::OwnerActivityKind::Tool,
+            Some(crate::tools::activity::action_id(PRUNE_CONTEXT_NAME, input)),
+            Some(self.cancel_token.clone()),
+        )
+        .await;
+        let result = if self.cancel_token.is_cancelled() || self.has_pending_turn_steer() {
+            Err(ToolError::cancelled(
+                "Context pruning was interrupted before execution.",
+            ))
+        } else if batch.prune_applied && input["action"] == "apply" {
+            Err(ToolError::invalid_input(
+                "Message IDs may have changed after pruning in this batch. Inspect again and combine all operations in one apply call in the next batch.",
+            ))
+        } else {
+            let result = self.run_prune_context_tool(input, batch).await;
+            if result.is_ok() && input["action"] == "apply" {
+                batch.prune_applied = true;
+            }
+            result
+        };
+        activity
+            .complete(crate::tools::activity::operation_outcome(
+                &result.clone().map(RichToolResult::plain),
+                self.cancel_token.is_cancelled(),
+            ))
+            .await;
+        result
+    }
+
+    async fn run_prune_context_tool(
+        &mut self,
+        input: &serde_json::Value,
+        batch: &mut NestedGateEnv<'_>,
+    ) -> Result<ToolResult, ToolError> {
+        let action = input
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                ToolError::invalid_input("prune_context requires 'action' ('inspect' or 'apply')")
+            })?;
+        let protected_from =
+            active_turn_protected_start(&self.session.messages, batch.prune_anchor.as_deref());
+
+        match action {
+            "inspect" => Ok(ToolResult::success(
+                crate::purge::format_prune_context_index(&self.session.messages, protected_from),
+            )),
+            "apply" => {
+                let ops = parse_prune_context_ops(input)?;
+                if crate::purge::prune_ops_touch_protected_range(
+                    &self.session.messages,
+                    &ops,
+                    protected_from,
+                ) {
+                    return Err(ToolError::invalid_input(format!(
+                        "prune_context cannot modify active-turn messages (IDs >= {}) or out-of-range IDs; call action='inspect' first",
+                        protected_from.saturating_add(1),
+                    )));
+                }
+                let messages_before = self.session.messages.len();
+                let tokens_before = crate::compaction::estimate_input_tokens_for_pressure(
+                    &self.session.messages,
+                    self.session.system_prompt.as_ref(),
+                ) as u64;
+                let messages = self.session.messages.snapshot();
+                let session_id = self.session.id.clone();
+                #[cfg(any(test, feature = "test-support"))]
+                let env_ticket = crate::test_support::env_scope_ticket();
+                let (purged, resent) = tokio::task::spawn_blocking(move || {
+                    #[cfg(any(test, feature = "test-support"))]
+                    let _membership = crate::test_support::join_env_scope(env_ticket);
+                    crate::purge::execute_purge_operations(&messages, &ops, &session_id).map(
+                        |purged| {
+                            let resent = crate::purge::tokens_after_first_change(
+                                &messages,
+                                &purged.messages,
+                            );
+                            (purged, resent)
+                        },
+                    )
+                })
+                .await
+                .map_err(|error| {
+                    ToolError::execution_failed(format!("Context pruning failed: {error}"))
+                })?
+                .map_err(ToolError::execution_failed)?;
+                if self.cancel_token.is_cancelled() || self.has_pending_turn_steer() {
+                    return Err(ToolError::cancelled(
+                        "Context pruning interrupted; history unchanged.",
+                    ));
+                }
+                let messages_after = purged.messages.len();
+                if let Some(anchor) = batch.prune_anchor.as_deref_mut() {
+                    anchor.index = anchor
+                        .index
+                        .saturating_sub(messages_before.saturating_sub(messages_after));
+                }
+                self.session.replace_messages(purged.messages);
+                if let Some(pm) = self.session.prefix_stability.as_mut() {
+                    pm.note_history_reset("prune");
+                }
+                self.session.latest_parent_input_tokens = None;
+                batch.turn.clear_parent_input_tokens();
+                self.emit_session_updated().await;
+
+                let tokens_after = crate::compaction::estimate_input_tokens_for_pressure(
+                    &self.session.messages,
+                    self.session.system_prompt.as_ref(),
+                ) as u64;
+                let freed = tokens_before.saturating_sub(tokens_after);
+                let summary = format!(
+                    "Pruned context: {messages_before} -> {messages_after} messages ({} removed, {} offloaded), ~{freed} tokens freed ({tokens_before} -> {tokens_after}). The next request resends ~{resent} later tokens without provider cache reuse. Offloaded messages remain recoverable via retrieve_tool_result.",
+                    purged.removed_count, purged.offloaded_count,
+                );
+                crate::purge::emit_purge_completed_with_tokens(
+                    &self.tx_event,
+                    messages_before,
+                    messages_after,
+                    purged.removed_count,
+                    purged.replaced_count,
+                    summary.clone(),
+                    Some((tokens_before, tokens_after)),
+                )
+                .await;
+                Ok(ToolResult::success(summary))
+            }
+            other => Err(ToolError::invalid_input(format!(
+                "Invalid prune_context action '{other}': expected 'inspect' or 'apply'"
+            ))),
+        }
+    }
+
+    async fn settle_unrun(
+        &self,
+        plan: ToolExecutionPlan,
+        terminal: ToolExecutionOutcome,
+        budget: &mut ToolCallBudget,
+    ) -> ToolExecOutcome {
+        if plan.blocked_error.is_none() && plan.guard_result.is_none() {
+            budget.refund();
+        }
+        self.settle_tool_call(
+            (plan.index, plan.model_call, plan.id, plan.name, plan.input),
+            terminal,
+        )
+        .await
+    }
+
+    async fn settle_tool_call(
+        &self,
+        (index, model_call, id, name, input): (
+            usize,
+            Option<crate::core::events::ModelToolCall>,
+            String,
+            String,
+            serde_json::Value,
+        ),
+        terminal: ToolExecutionOutcome,
+    ) -> ToolExecOutcome {
+        let _ = self
+            .send_event(Event::ToolCallComplete {
+                model_call: model_call.clone(),
+                id: id.clone(),
+                name: name.clone(),
+                result: terminal.legacy_result(),
+            })
+            .await;
+        ToolExecOutcome {
+            model_call,
+            index,
+            id,
+            name,
+            input,
+            started_at: Instant::now(),
+            terminal,
+            content_blocks: Vec::new(),
+            original_content_digest: None,
+        }
+    }
+
+    /// Approve and execute a planned tool batch, preserving plan-index order.
+    ///
+    /// Approval prompts, sandbox escalation, cancellation, parallel scheduling,
+    /// snapshots, and tool execution all belong to this phase. It may refresh
+    /// runtime authority and tool-search activation state, but it does not append
+    /// model-visible tool-result messages; those are handled by the result phase.
+    /// The optional outcome slots retain the existing index-based collector shape.
+    #[allow(clippy::too_many_arguments)] // phase fns mirror the turn pipeline shape
     async fn execute_planned_tools(
         &mut self,
         plans: Vec<ToolExecutionPlan>,
+        executions: &mut [ExecutionRecord],
         origin_turn_id: &str,
         current_text_visible: &str,
         tool_catalog: &mut Vec<codewhale_models::Tool>,
@@ -3694,29 +4072,15 @@ impl Engine {
                 authority_changed = true;
                 *mode = self.current_mode;
                 for plan in plans {
-                    let result = Err(ToolError::permission_denied(
+                    let index = plan.index;
+                    let terminal = ToolExecutionOutcome::from_legacy(Err(ToolError::permission_denied(
                         "Permissions changed while this tool call was being planned; retry it with the current permissions."
                             .to_string(),
-                    ));
-                    let _ = self
-                        .send_event(Event::ToolCallComplete {
-                            model_call: plan.model_call.clone(),
-                            id: plan.id.clone(),
-                            name: plan.name.clone(),
-                            result: result.clone(),
-                        })
-                        .await;
-                    outcomes[plan.index] = Some(ToolExecOutcome {
-                        model_call: plan.model_call.clone(),
-                        index: plan.index,
-                        id: plan.id,
-                        name: plan.name,
-                        input: plan.input,
-                        started_at: Instant::now(),
-                        terminal: ToolExecutionOutcome::from_legacy(result),
-                        content_blocks: Vec::new(),
-                        original_content_digest: None,
-                    });
+                    )));
+                    outcomes[index] = Some(
+                        self.settle_unrun(plan, terminal, nested_gate_env.tool_call_budget)
+                            .await,
+                    );
                 }
                 continue;
             }
@@ -3733,29 +4097,21 @@ impl Engine {
             // `tool_result` (well-formed transcript), then fall through to
             // the post-loop cancellation check which ends the turn as
             // Interrupted. This branch is a no-op on the normal path.
-            if self.cancel_token.is_cancelled() {
+            let skipped = if self.cancel_token.is_cancelled() {
+                Some(interrupted_tool_result())
+            } else if self.has_pending_turn_steer() {
+                Some(steer_skipped_tool_result())
+            } else {
+                None
+            };
+            if let Some(skipped) = skipped {
                 for plan in plans {
-                    let terminal = ToolExecutionOutcome::cancelled(interrupted_tool_result());
-                    let result = terminal.legacy_result();
-                    let _ = self
-                        .send_event(Event::ToolCallComplete {
-                            model_call: plan.model_call.clone(),
-                            id: plan.id.clone(),
-                            name: plan.name.clone(),
-                            result: result.clone(),
-                        })
-                        .await;
-                    outcomes[plan.index] = Some(ToolExecOutcome {
-                        model_call: plan.model_call.clone(),
-                        index: plan.index,
-                        id: plan.id,
-                        name: plan.name,
-                        input: plan.input,
-                        started_at: Instant::now(),
-                        terminal,
-                        content_blocks: Vec::new(),
-                        original_content_digest: None,
-                    });
+                    let index = plan.index;
+                    let terminal = ToolExecutionOutcome::cancelled(skipped.clone());
+                    outcomes[index] = Some(
+                        self.settle_unrun(plan, terminal, nested_gate_env.tool_call_budget)
+                            .await,
+                    );
                 }
                 continue;
             }
@@ -3782,7 +4138,12 @@ impl Engine {
                     })
                     .collect();
                 let mut tool_tasks = FuturesUnordered::new();
-                let mut deferred_tool_searches = Vec::new();
+                let mut tool_searches = Vec::new();
+                let steer_stop = CancellationToken::new();
+                let batch_posture = batch_tool_context
+                    .as_ref()
+                    .and_then(|context| context.live_posture.clone())
+                    .map(|live| (live.read(), live));
                 let shell_permits = Arc::new(tokio::sync::Semaphore::new(
                     resolve_max_parallel_shell_exec(
                         self.config
@@ -3798,53 +4159,16 @@ impl Engine {
                     ),
                 ));
                 for plan in plans {
-                    if let Some(result) = plan.guard_result.clone() {
-                        let result = Ok(result);
-                        let _ = self
-                            .send_event(Event::ToolCallComplete {
-                                model_call: plan.model_call.clone(),
-                                id: plan.id.clone(),
-                                name: plan.name.clone(),
-                                result: result.clone(),
-                            })
-                            .await;
-                        outcomes[plan.index] = Some(ToolExecOutcome {
-                            model_call: plan.model_call.clone(),
-                            index: plan.index,
-                            id: plan.id,
-                            name: plan.name,
-                            input: plan.input,
-                            started_at: Instant::now(),
-                            terminal: ToolExecutionOutcome::from_legacy(result),
-                            content_blocks: Vec::new(),
-                            original_content_digest: None,
-                        });
-                        continue;
-                    }
-                    if let Some(err) = plan.blocked_error.clone() {
-                        let _ = self
-                            .send_event(Event::ToolCallComplete {
-                                id: plan.id.clone(),
-                                model_call: plan.model_call.clone(),
-                                name: plan.name.clone(),
-                                result: Err(err.clone()),
-                            })
-                            .await;
-                        outcomes[plan.index] = Some(ToolExecOutcome {
-                            model_call: plan.model_call.clone(),
-                            index: plan.index,
-                            id: plan.id,
-                            name: plan.name,
-                            input: plan.input,
-                            started_at: Instant::now(),
-                            terminal: ToolExecutionOutcome::from_legacy(Err(err)),
-                            content_blocks: Vec::new(),
-                            original_content_digest: None,
-                        });
+                    if let Some(terminal) = gated_terminal(&plan) {
+                        let index = plan.index;
+                        outcomes[index] = Some(
+                            self.settle_unrun(plan, terminal, nested_gate_env.tool_call_budget)
+                                .await,
+                        );
                         continue;
                     }
                     if is_tool_search_tool(&plan.name) {
-                        deferred_tool_searches.push(plan);
+                        tool_searches.push(plan);
                         continue;
                     }
                     let registry = tool_registry;
@@ -3857,19 +4181,30 @@ impl Engine {
                     let route_limits = self.active_route_limits;
                     let route_window = self.active_context_window.map(|window| window.tokens);
                     let child_output_cap = self.child_tool_result_token_cap();
-                    let started_at = Instant::now();
+                    let batch_posture = batch_posture.clone();
                     let shell_permits = shell_permits.clone();
                     let workspace = self.session.workspace.clone();
+                    let cancel_token = self.cancel_token.clone();
+                    let stoppable = plan.read_only && !plan.detached_start;
+                    let call_cancel = if stoppable {
+                        cancel_token.child_token()
+                    } else {
+                        cancel_token.clone()
+                    };
                     let context_override =
                         tool_context_for_call(batch_tool_context.clone(), &plan.id).map(
                             |mut context| {
                                 context.mcp_always_binding = plan.mcp_always_binding;
+                                if stoppable {
+                                    context.cancel_token = Some(call_cancel.clone());
+                                }
                                 context
                             },
                         );
-                    let cancel_token = self.cancel_token.clone();
+                    let steer_stop = steer_stop.clone();
 
                     tool_tasks.push(async move {
+                        let started_at = Instant::now();
                         if cancel_token.is_cancelled() {
                             return None;
                         }
@@ -3885,12 +4220,20 @@ impl Engine {
                                 } else {
                                     None
                                 };
+                            if batch_posture
+                                .as_ref()
+                                .is_some_and(|(planned, live)| live.read().narrows(planned))
+                            {
+                                return Err(ToolError::permission_denied(
+                                    "Permissions changed before this tool call executed; retry it with the current permissions.",
+                                ));
+                            }
                             Engine::execute_tool_with_lock(
                                 lock,
                                 plan.supports_parallel || plan.detached_start,
                                 plan.interactive,
                                 tx_event.clone(),
-                                Some(cancel_token.clone()),
+                                Some(call_cancel.clone()),
                                 plan.name.clone(),
                                 Some(plan.id.clone()),
                                 plan.input.clone(),
@@ -3901,10 +4244,23 @@ impl Engine {
                             )
                             .await
                         };
-                        let result = tokio::select! {
-                            biased;
-                            result = execute => result,
-                            () = cancel_token.cancelled() => return None,
+                        let (result, steer_stopped) = {
+                            let mut execute = std::pin::pin!(execute);
+                            tokio::select! {
+                                biased;
+                                result = &mut execute => (result, false),
+                                () = cancel_token.cancelled() => return None,
+                                () = steer_stop.cancelled(), if stoppable => {
+                                    call_cancel.cancel();
+                                    tokio::select! {
+                                        biased;
+                                        () = cancel_token.cancelled() => return None,
+                                        settled = tokio::time::timeout(STEER_SETTLE_GRACE, &mut execute) => {
+                                            steered_call_result(settled.ok())
+                                        }
+                                    }
+                                }
+                            }
                         };
 
                         let original_content_digest = result
@@ -3981,72 +4337,89 @@ impl Engine {
                             name: plan.name,
                             input: plan.input,
                             started_at,
-                            terminal: ToolExecutionOutcome::from_legacy(legacy_result),
+                            terminal: match legacy_result {
+                                Ok(result) if steer_stopped => {
+                                    ToolExecutionOutcome::cancelled(result)
+                                }
+                                result => ToolExecutionOutcome::from_legacy(result),
+                            },
                             content_blocks,
                             original_content_digest,
                         })
                     });
                 }
 
-                let mut parallel_cancelled = false;
-                while let Some(outcome) = tool_tasks.next().await {
-                    if let Some(outcome) = outcome {
-                        let index = outcome.index;
-                        outcomes[index] = Some(outcome);
-                    } else {
-                        parallel_cancelled = true;
-                    }
-                }
-                // Each task drops its still-active execution on cancellation;
-                // completed results finish guarded projection in the same
-                // FuturesUnordered authority before cancelled fallbacks settle.
-                drop(tool_tasks);
-                if !deferred_tool_searches.is_empty() {
-                    if self.cancel_token.is_cancelled() {
-                        parallel_cancelled = true;
-                    } else {
-                        for plan in deferred_tool_searches {
-                            let index = plan.index;
-                            let outcome = self
-                                .execute_tool_search_plan(
+                let posture_before_search = self.applied_runtime_authority();
+                let mut settled = Vec::new();
+                let mut tools_cancelled = false;
+                let (searched, searches_cancelled) = if tool_searches.is_empty() {
+                    (Vec::new(), false)
+                } else {
+                    let search = async {
+                        let mut settled = Vec::new();
+                        for plan in tool_searches {
+                            if self.cancel_token.is_cancelled() {
+                                return (settled, true);
+                            }
+                            settled.push(
+                                self.execute_tool_search_plan(
                                     plan,
                                     nested_gate_env,
                                     tool_catalog,
                                     active_tool_names,
                                 )
-                                .await;
-                            outcomes[index] = Some(outcome);
+                                .await,
+                            );
+                        }
+                        (settled, false)
+                    };
+                    let mut search = std::pin::pin!(search);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            Some(outcome) = tool_tasks.next() => match outcome {
+                                Some(outcome) => settled.push(outcome),
+                                None => tools_cancelled = true,
+                            },
+                            searched = &mut search => break searched,
+                        }
+                    }
+                };
+                loop {
+                    tokio::select! {
+                        biased;
+                        outcome = tool_tasks.next() => match outcome {
+                            Some(Some(outcome)) => settled.push(outcome),
+                            Some(None) => tools_cancelled = true,
+                            None => break,
+                        },
+                        () = self.wait_for_pending_turn_steer(), if !steer_stop.is_cancelled() => {
+                            steer_stop.cancel();
                         }
                     }
                 }
-                if parallel_cancelled {
-                    for (index, model_call, id, name, input) in parallel_plan_receipts {
+                for outcome in settled.into_iter().chain(searched) {
+                    let index = outcome.index;
+                    outcomes[index] = Some(outcome);
+                }
+                if self.applied_runtime_authority() != posture_before_search {
+                    authority_changed = true;
+                    *mode = self.current_mode;
+                }
+                // Each task drops its still-active execution on cancellation;
+                // completed results finish guarded projection in the same
+                // FuturesUnordered authority before cancelled fallbacks settle.
+                drop(tool_tasks);
+                if tools_cancelled || searches_cancelled {
+                    for receipt in parallel_plan_receipts {
+                        let index = receipt.0;
                         if outcomes[index].is_some() {
                             continue;
                         }
                         let terminal = ToolExecutionOutcome::cancelled(
-                            self.cancelled_active_tool_result(&id, origin_turn_id),
+                            self.cancelled_active_tool_result(&receipt.2, origin_turn_id),
                         );
-                        let result = terminal.legacy_result();
-                        let _ = self
-                            .send_event(Event::ToolCallComplete {
-                                model_call: model_call.clone(),
-                                id: id.clone(),
-                                name: name.clone(),
-                                result: result.clone(),
-                            })
-                            .await;
-                        outcomes[index] = Some(ToolExecOutcome {
-                            model_call: model_call.clone(),
-                            index,
-                            id,
-                            name,
-                            input,
-                            started_at: Instant::now(),
-                            terminal,
-                            content_blocks: Vec::new(),
-                            original_content_digest: None,
-                        });
+                        outcomes[index] = Some(self.settle_tool_call(receipt, terminal).await);
                     }
                 }
             } else {
@@ -4056,51 +4429,12 @@ impl Engine {
                     let tool_input = plan.input.clone();
                     let tool_caller = plan.caller.clone();
 
-                    if let Some(result) = plan.guard_result.clone() {
-                        let result = Ok(result);
-                        let _ = self
-                            .send_event(Event::ToolCallComplete {
-                                model_call: plan.model_call.clone(),
-                                id: tool_id.clone(),
-                                name: tool_name.clone(),
-                                result: result.clone(),
-                            })
-                            .await;
-                        outcomes[plan.index] = Some(ToolExecOutcome {
-                            model_call: plan.model_call.clone(),
-                            index: plan.index,
-                            id: tool_id,
-                            name: tool_name,
-                            input: tool_input,
-                            started_at: Instant::now(),
-                            terminal: ToolExecutionOutcome::from_legacy(result),
-                            content_blocks: Vec::new(),
-                            original_content_digest: None,
-                        });
-                        continue;
-                    }
-
-                    if let Some(err) = plan.blocked_error.clone() {
-                        let result = Err(err);
-                        let _ = self
-                            .send_event(Event::ToolCallComplete {
-                                model_call: plan.model_call.clone(),
-                                id: tool_id.clone(),
-                                name: tool_name.clone(),
-                                result: result.clone(),
-                            })
-                            .await;
-                        outcomes[plan.index] = Some(ToolExecOutcome {
-                            model_call: plan.model_call.clone(),
-                            index: plan.index,
-                            id: tool_id,
-                            name: tool_name,
-                            input: tool_input,
-                            started_at: Instant::now(),
-                            terminal: ToolExecutionOutcome::from_legacy(result),
-                            content_blocks: Vec::new(),
-                            original_content_digest: None,
-                        });
+                    if let Some(terminal) = gated_terminal(&plan) {
+                        let index = plan.index;
+                        outcomes[index] = Some(
+                            self.settle_unrun(plan, terminal, nested_gate_env.tool_call_budget)
+                                .await,
+                        );
                         continue;
                     }
 
@@ -4125,6 +4459,11 @@ impl Engine {
                             self.config.user_input_limits,
                         ) {
                             Ok(request) => {
+                                let _ = self
+                                    .send_event(Event::ToolExecutionStarted {
+                                        id: tool_id.clone(),
+                                    })
+                                    .await;
                                 let activity_tx = self.tx_event.clone();
                                 let activity = super::tool_execution::OperationSpanGuard::start(
                                     &activity_tx,
@@ -4135,7 +4474,15 @@ impl Engine {
                                 )
                                 .await;
                                 let result = self
-                                    .await_user_input(&tool_id, request)
+                                    .await_user_input_withdrawal(
+                                        &tool_id,
+                                        request,
+                                        CancellationToken::new(),
+                                        None,
+                                        executions[plan.index]
+                                            .as_deref_mut()
+                                            .filter(|record| record.native_user_input),
+                                    )
                                     .await
                                     .and_then(|response| {
                                         ToolResult::json(&response)
@@ -4195,7 +4542,8 @@ impl Engine {
                         requested_sandbox_escalation(&tool_name, &tool_input, batch_sandbox_policy)
                             .expect("sandbox escalation was validated while planning")
                             .map(|(policy, _)| policy);
-                    let refusal_before_approval = if plan.approval_required {
+                    let consent_due = plan.search_consent && self.search_consent_pending();
+                    let refusal_before_approval = if plan.approval_required && !consent_due {
                         tool_registry
                             .and_then(|registry| registry.get(&tool_name))
                             .zip(batch_tool_context.as_ref())
@@ -4205,11 +4553,28 @@ impl Engine {
                     } else {
                         None
                     };
+                    let search_consent = if consent_due {
+                        Some(
+                            self.ask_search_consent(&tool_id, &tool_name, &tool_input, "", None)
+                                .await,
+                        )
+                    } else {
+                        None
+                    };
+                    let search_consent_given =
+                        matches!(search_consent, Some(SearchConsentStep::Enabled));
+                    let mut steer_withdrawn = false;
                     let (result_override, context_override, approval_stamp): (
                         Option<Result<ToolResult, ToolError>>,
                         Option<crate::tools::ToolContext>,
                         Option<ToolApprovalStamp>,
-                    ) = if let Some(refusal) = refusal_before_approval {
+                    ) = if let Some(SearchConsentStep::Answered(result)) = search_consent {
+                        nested_gate_env.tool_call_budget.refund();
+                        (Some(result), None, None)
+                    } else if matches!(search_consent, Some(SearchConsentStep::Steered)) {
+                        steer_withdrawn = true;
+                        (None, None, None)
+                    } else if let Some(refusal) = refusal_before_approval {
                         nested_gate_env.tool_call_budget.refund();
                         emit_tool_audit(json!({
                             "event": "tool.refused_before_approval",
@@ -4298,11 +4663,10 @@ impl Engine {
                                     )
                                 } else if by == crate::approval_log::ApprovalDecider::User
                                     && plan.approval_force_prompt
-                                    && crate::tools::approval_cache::computer_use_user_gate(
+                                    && crate::tools::approval_cache::needs_person(
                                         &tool_name,
                                         &tool_input,
                                     )
-                                    .is_some()
                                 {
                                     // The person just approved this exact
                                     // Computer Use call on its card: that
@@ -4325,7 +4689,7 @@ impl Engine {
                                     (None, None, Some(ToolApprovalStamp::ApprovedByUser))
                                 }
                             }
-                            Ok(ApprovalResult::Denied) => {
+                            Ok(ApprovalResult::Denied(_)) => {
                                 // A refused call never executes: hand its
                                 // admission slot back (#5170 covers gates
                                 // at planning time; approval is the last).
@@ -4386,6 +4750,18 @@ impl Engine {
                                     Some(ToolApprovalStamp::ApprovedWithPolicy),
                                 )
                             }
+                            Ok(ApprovalResult::Steered) => {
+                                emit_tool_audit(json!({
+                                    "event": "tool.approval_decision",
+                                    "tool_id": tool_id.clone(),
+                                    "tool_name": tool_name.clone(),
+                                    "decision": "cancelled",
+                                    "caller": caller_type_for_tool_use(tool_caller.as_ref()),
+                                }))
+                                .await;
+                                steer_withdrawn = true;
+                                (None, None, None)
+                            }
                             Err(err) => {
                                 // Cancelled or unavailable: the call never ran.
                                 nested_gate_env.tool_call_budget.refund();
@@ -4395,6 +4771,27 @@ impl Engine {
                     } else {
                         (None, None, None)
                     };
+                    let (context_override, approval_stamp) =
+                        if search_consent_given && result_override.is_none() {
+                            (
+                                context_override
+                                    .or_else(|| batch_tool_context.clone())
+                                    .map(|context| self.apply_search_choice(context)),
+                                approval_stamp.or(Some(ToolApprovalStamp::ApprovedByUser)),
+                            )
+                        } else {
+                            (context_override, approval_stamp)
+                        };
+
+                    if steer_withdrawn {
+                        let index = plan.index;
+                        let terminal = ToolExecutionOutcome::cancelled(steer_skipped_tool_result());
+                        outcomes[index] = Some(
+                            self.settle_unrun(plan, terminal, nested_gate_env.tool_call_budget)
+                                .await,
+                        );
+                        continue;
+                    }
 
                     // An approval wait can outlive a posture switch. A
                     // call the user just approved stays approved when the
@@ -4424,6 +4821,20 @@ impl Engine {
                         result_override
                     };
 
+                    if result_override.is_none()
+                        && (approval_stamp.is_none() || plan.read_only)
+                        && !self.cancel_token.is_cancelled()
+                        && self.has_pending_turn_steer()
+                    {
+                        let index = plan.index;
+                        let terminal = ToolExecutionOutcome::cancelled(steer_skipped_tool_result());
+                        outcomes[index] = Some(
+                            self.settle_unrun(plan, terminal, nested_gate_env.tool_call_budget)
+                                .await,
+                        );
+                        continue;
+                    }
+
                     // Per-tool snapshot for surgical undo (#384): capture workspace
                     // state before file-modifying tools execute so `/undo` can
                     // revert the most recent write_file/edit_file/apply_patch.
@@ -4435,6 +4846,7 @@ impl Engine {
                     let bounded_tool = self.config.record_restore_points
                         && self.config.snapshots_enabled
                         && result_override.is_none()
+                        && !is_file_dry_run(&tool_name, &tool_input)
                         && !plan.read_only;
                     let mut tool_restore_point = false;
                     if bounded_tool
@@ -4546,10 +4958,21 @@ impl Engine {
                         context.turn_deadline = self.nested_work_deadline();
                         context
                     });
+                    let mut steer_stopped = false;
                     let (mut result, cancelled_before_completion) = if let Some(result_override) =
                         result_override
                     {
                         (result_override.map(RichToolResult::plain), false)
+                    } else if tool_name == PRUNE_CONTEXT_NAME {
+                        let _ = self
+                            .send_event(Event::ToolExecutionStarted {
+                                id: tool_id.clone(),
+                            })
+                            .await;
+                        let result = self
+                            .execute_prune_context(&tool_id, &tool_input, nested_gate_env)
+                            .await;
+                        (result.map(RichToolResult::plain), false)
                     } else if (tool_name == EXECUTE_TOOLS_TOOL_NAME
                         || tool_name == crate::tools::rlm::RLM_TOOL_NAME
                         || extension_caller.is_some())
@@ -4571,25 +4994,77 @@ impl Engine {
                         )
                         .await
                     } else {
-                        tokio::select! {
-                            biased;
-                            () = self.cancel_token.cancelled() => {
-                                (Ok(RichToolResult::plain(interrupted_active_tool_result())), true)
-                            },
-                            result = Self::execute_tool_with_lock(
-                                tool_exec_lock.clone(),
-                                plan.supports_parallel,
-                                plan.interactive,
-                                self.tx_event.clone(),
-                                Some(self.cancel_token.clone()),
-                                tool_name.clone(),
-                                Some(tool_id.clone()),
-                                tool_input.clone(),
-                                self.session.workspace.clone(),
-                                tool_registry,
-                                mcp_pool.clone(),
-                                call_context,
-                            ) => (result, false),
+                        let cancel_token = self.cancel_token.clone();
+                        let mut call_context = call_context;
+                        let call_cancel = if plan.read_only {
+                            let call_cancel = cancel_token.child_token();
+                            if let Some(context) = call_context.as_mut() {
+                                context.cancel_token = Some(call_cancel.clone());
+                            }
+                            call_cancel
+                        } else {
+                            cancel_token.clone()
+                        };
+                        let mut execute_future = std::pin::pin!(Self::execute_tool_with_lock(
+                            tool_exec_lock.clone(),
+                            plan.supports_parallel,
+                            plan.interactive,
+                            self.tx_event.clone(),
+                            Some(call_cancel.clone()),
+                            tool_name.clone(),
+                            Some(tool_id.clone()),
+                            tool_input.clone(),
+                            self.session.workspace.clone(),
+                            tool_registry,
+                            mcp_pool.clone(),
+                            call_context,
+                        ));
+                        let mut shell_released = false;
+                        loop {
+                            tokio::select! {
+                                biased;
+                                () = cancel_token.cancelled() => {
+                                    break (Ok(RichToolResult::plain(interrupted_active_tool_result())), true);
+                                }
+                                result = &mut execute_future => {
+                                    break (result, false);
+                                }
+                                () = self.wait_for_pending_turn_steer(), if !shell_released => {
+                                    shell_released = self.shell_manager.lock().is_ok_and(|mut manager| {
+                                        manager.request_shell_wait_detach(&self.session.id)
+                                    });
+                                    if !shell_released && plan.read_only {
+                                        call_cancel.cancel();
+                                        let settle = tokio::time::timeout(
+                                            STEER_SETTLE_GRACE,
+                                            &mut execute_future,
+                                        );
+                                        break tokio::select! {
+                                            biased;
+                                            () = cancel_token.cancelled() => {
+                                                (Ok(RichToolResult::plain(interrupted_active_tool_result())), true)
+                                            }
+                                            settled = settle => {
+                                                let (result, stopped) = steered_call_result(settled.ok());
+                                                steer_stopped = stopped;
+                                                (result, false)
+                                            }
+                                        };
+                                    }
+                                    if !shell_released {
+                                        tokio::select! {
+                                            biased;
+                                            () = cancel_token.cancelled() => {
+                                                break (Ok(RichToolResult::plain(interrupted_active_tool_result())), true);
+                                            }
+                                            result = &mut execute_future => {
+                                                break (result, false);
+                                            }
+                                            () = tokio::time::sleep(STEER_SHELL_RELEASE_RETRY) => {}
+                                        }
+                                    }
+                                }
+                            }
                         }
                     };
                     // A posture change a program's nested gate applied is
@@ -4681,7 +5156,7 @@ impl Engine {
                         })
                         .await;
 
-                    let terminal = if cancelled_before_completion {
+                    let terminal = if cancelled_before_completion || steer_stopped {
                         ToolExecutionOutcome::cancelled(
                             legacy_result.expect("cancelled tool result is always model-visible"),
                         )
@@ -4776,6 +5251,7 @@ impl Engine {
         );
         tokio::pin!(run);
         let mut seq = 0usize;
+        let mut steer_seen = false;
         loop {
             tokio::select! {
                 biased;
@@ -4783,10 +5259,16 @@ impl Engine {
                     return (Ok(RichToolResult::plain(interrupted_active_tool_result())), true);
                 }
                 result = &mut run => return (result, false),
+                () = self.wait_for_pending_turn_steer(), if !steer_seen && extension.is_none() => {
+                    steer_seen = true;
+                    if let Ok(mut manager) = self.shell_manager.lock() {
+                        manager.request_shell_wait_detach(&self.session.id);
+                    }
+                }
                 Some(request) = requests.recv() => {
                     let request = match request {
                         crate::tools::codemode::NestedCallRequest::Tool(request) => request,
-                        crate::tools::codemode::NestedCallRequest::UserQuestion { caller, mut request, withdraw, clock, reply } => {
+                        crate::tools::codemode::NestedCallRequest::UserQuestion { caller, request, withdraw, clock, reply } => {
                             if reply.is_closed() || withdraw.is_cancelled() {
                                 continue;
                             }
@@ -4804,17 +5286,16 @@ impl Engine {
                                 )));
                                 continue;
                             }
-                            request.require_typed_answers = true;
-                            for question in &mut request.questions {
-                                question.allow_free_text = true;
-                            }
-                            if let Err(error) = request.validate_transport() {
-                                let _ = reply.send(Err(error));
-                                continue;
-                            }
+                            let request = match UserInputRequest::for_plugin(request.questions) {
+                                Ok(request) => request,
+                                Err(error) => {
+                                    let _ = reply.send(Err(error));
+                                    continue;
+                                }
+                            };
                             let request_id = format!("question_{}", uuid::Uuid::new_v4().simple());
                             let outcome = {
-                                let wait = self.await_user_input_withdrawal(&request_id, request, withdraw, Some(clock.as_ref()));
+                                let wait = self.await_user_input_withdrawal(&request_id, request, withdraw, Some(clock.as_ref()), None);
                                 tokio::pin!(wait);
                                 tokio::select! {
                                     biased;
@@ -4870,7 +5351,7 @@ impl Engine {
                                 }
                                 () = request.withdraw.cancelled() => None,
                                 result = &mut run => {
-                                    request.fail("extension invocation ended before checkpoint delivery");
+                                    request.fail("plugin invocation ended before checkpoint delivery");
                                     return (result, false);
                                 }
                                 sent = self.send_event(event) => Some(sent),
@@ -4952,6 +5433,12 @@ impl Engine {
         mode: AppMode,
     ) -> crate::tools::codemode::NestedCallVerdict {
         use crate::tools::codemode::{NestedCallVerdict, NestedDecision};
+        if self.has_pending_turn_steer() {
+            return NestedCallVerdict::Refused {
+                error: ToolError::cancelled(NESTED_STEER_REFUSAL),
+                decision: NestedDecision::Refused,
+            };
+        }
         let refused = |reason: String| NestedCallVerdict::Refused {
             error: ToolError::permission_denied(reason),
             decision: NestedDecision::Refused,
@@ -5048,6 +5535,12 @@ impl Engine {
                 decision: NestedDecision::Refused,
             };
         }
+        if extension.is_none() && self.has_pending_turn_steer() {
+            return NestedCallVerdict::Refused {
+                error: ToolError::cancelled(NESTED_STEER_REFUSAL),
+                decision: NestedDecision::Refused,
+            };
+        }
         let source = if extension.is_some() {
             ToolCallSource::Extension
         } else {
@@ -5133,7 +5626,11 @@ impl Engine {
         };
         if let Some(error) = plan.blocked_error {
             return NestedCallVerdict::Refused {
-                error,
+                error: if source == ToolCallSource::CodeMode {
+                    code_mode_refusal(error, &plan.name, tool_catalog)
+                } else {
+                    error
+                },
                 decision: NestedDecision::Refused,
             };
         }
@@ -5153,7 +5650,7 @@ impl Engine {
         if let Some(note) = (child_activation && !resolved_child)
             .then(|| "a child activation may only start an independent agent".to_string())
             .or_else(|| {
-                crate::tools::codemode::refusal_before_gate(&plan.name, &plan.input, true)
+                crate::tools::codemode::refusal_before_gate(&plan.name, &plan.input)
                     .or_else(|| (named_batch && !super::tool_catalog::offered_batch_allows(tool_catalog, &plan.name, &plan.input))
                         .then(|| "A batch step is not offered or the step count is outside the current batch bounds. Use its declared members and limits.".to_string()))
                     .or_else(|| refuse_early(tool_registry, &plan.name, &plan.input))
@@ -5170,10 +5667,74 @@ impl Engine {
         let hook_context = hook_contexts.remove(&nested_id);
         if let Some(result) = plan.guard_result {
             return NestedCallVerdict::Answered {
-                result,
+                result: Ok(result),
+                decision: NestedDecision::Auto,
                 hook_context,
             };
         }
+
+        let consent_due = plan.search_consent && self.search_consent_pending();
+        if plan.approval_required
+            && !consent_due
+            && let Some(result) = tool_registry
+                .and_then(|registry| registry.get(&plan.name))
+                .zip(self.live_tool_context(tool_registry))
+                .and_then(|(spec, context)| spec.refusal_before_approval(&plan.input, &context))
+        {
+            nested_gate_env.tool_call_budget.refund();
+            emit_tool_audit(json!({
+                "event": "tool.refused_before_approval",
+                "tool_id": nested_id.clone(),
+                "tool_name": plan.name.clone(),
+                "caller": caller_label,
+                "parent_tool_id": parent_id,
+            }))
+            .await;
+            return NestedCallVerdict::Answered {
+                result: Ok(result),
+                decision: NestedDecision::Auto,
+                hook_context,
+            };
+        }
+        let search_consent_given = if consent_due {
+            match self
+                .ask_search_consent(
+                    &nested_id,
+                    &plan.name,
+                    &plan.input,
+                    "execute_tools program call: ",
+                    withdraw,
+                )
+                .await
+            {
+                SearchConsentStep::Enabled => true,
+                SearchConsentStep::Answered(result) => {
+                    nested_gate_env.tool_call_budget.refund();
+                    return match result {
+                        Ok(result) => NestedCallVerdict::Answered {
+                            result: Ok(result),
+                            decision: NestedDecision::Auto,
+                            hook_context,
+                        },
+                        Err(error) => NestedCallVerdict::Refused {
+                            error,
+                            decision: NestedDecision::Refused,
+                        },
+                    };
+                }
+                SearchConsentStep::Steered => {
+                    nested_gate_env.tool_call_budget.refund();
+                    return NestedCallVerdict::Refused {
+                        error: ToolError::cancelled(
+                            "The user steered this turn; approval was withdrawn before the nested call ran.",
+                        ),
+                        decision: NestedDecision::Refused,
+                    };
+                }
+            }
+        } else {
+            false
+        };
 
         let decision = if plan.approval_required {
             emit_tool_audit(json!({
@@ -5224,7 +5785,7 @@ impl Engine {
                 .await;
             let (decision, refusal) = match answer {
                 Ok(ApprovalResult::Approved(_)) => (NestedDecision::Approved, None),
-                Ok(ApprovalResult::Denied) => (
+                Ok(ApprovalResult::Denied(_)) => (
                     NestedDecision::Denied,
                     Some(ToolError::permission_denied(format!(
                         "Tool '{}' denied by user — this nested call was not approved and did not run. Do not retry it; present what you intended and wait for the user's approval or new instructions.",
@@ -5243,6 +5804,12 @@ impl Engine {
                 Ok(ApprovalResult::TimedOut) => (
                     NestedDecision::TimedOut,
                     Some(approval_timed_out_error(&plan.name)),
+                ),
+                Ok(ApprovalResult::Steered) => (
+                    NestedDecision::Refused,
+                    Some(ToolError::cancelled(
+                        "The user steered this turn; approval was withdrawn before the nested call ran.",
+                    )),
                 ),
                 Err(error) => (NestedDecision::Refused, Some(error)),
             };
@@ -5264,6 +5831,8 @@ impl Engine {
                 return NestedCallVerdict::Refused { error, decision };
             }
             decision
+        } else if search_consent_given {
+            NestedDecision::Approved
         } else {
             NestedDecision::Auto
         };
@@ -5288,11 +5857,24 @@ impl Engine {
             }
         }
 
+        if plan.name == PRUNE_CONTEXT_NAME {
+            return NestedCallVerdict::Answered {
+                result: self
+                    .execute_prune_context(&nested_id, &plan.input, nested_gate_env)
+                    .await,
+                decision,
+                hook_context,
+            };
+        }
+
         // Discovery inside a program went through the same gates as a direct
-        // search (budget, allow/deny lists, hooks) but only describes tools:
-        // nothing is activated, so the session-pinned tool array and prefix
-        // never change.
+        // search (budget, allow/deny lists, hooks). list/search/describe only
+        // describe tools, so the session-pinned tool array and prefix never
+        // change; tools.load is the one explicit activation and declares it.
         if is_tool_search_tool(&plan.name) {
+            if source == ToolCallSource::CodeMode {
+                nested_gate_env.tool_call_budget.refund();
+            }
             let activity_tx = self.tx_event.clone();
             let activity = super::tool_execution::OperationSpanGuard::start(
                 &activity_tx,
@@ -5323,7 +5905,37 @@ impl Engine {
                     decision: NestedDecision::Refused,
                 };
             }
-            let result = super::tool_catalog::describe_tools_for_program(&plan.input, tool_catalog);
+            let result = if super::tool_catalog::is_program_load(&plan.input) {
+                let client = nested_gate_env.client;
+                let strict_tool_mode = nested_gate_env.tool_policy.strict_tool_mode;
+                let active_before = active_tool_names.clone();
+                let loaded = super::tool_catalog::load_tools_for_program(
+                    &plan.input,
+                    tool_catalog,
+                    mode,
+                    active_tool_names,
+                    &mut self.session.tool_activation_cache,
+                    &mut |names| {
+                        super::tool_catalog::measure_deferred_tools(
+                            client,
+                            &self.session.model,
+                            self.session.reasoning_effort.as_deref(),
+                            strict_tool_mode,
+                            tool_catalog,
+                            names,
+                        )
+                    },
+                );
+                if *active_tool_names != active_before {
+                    self.session.pending_prefix_change_reason = Some("tool_surface".to_string());
+                }
+                loaded
+            } else {
+                super::tool_catalog::describe_tools_for_program(
+                    &plan.input,
+                    &super::tool_catalog::mode_visible_catalog(tool_catalog, mode),
+                )
+            };
             activity
                 .complete(crate::tools::activity::operation_outcome(
                     &result.clone().map(RichToolResult::plain),
@@ -5332,7 +5944,8 @@ impl Engine {
                 .await;
             return match result {
                 Ok(result) => NestedCallVerdict::Answered {
-                    result,
+                    result: Ok(result),
+                    decision,
                     hook_context,
                 },
                 Err(error) => NestedCallVerdict::Refused {
@@ -5418,144 +6031,12 @@ impl Engine {
     /// updates the working set, runs post-edit LSP diagnostics, appends success or
     /// error tool-result messages, and refreshes goal state. Its output is these
     /// side effects; it never plans or executes another tool call.
-    async fn replace_runtime_plugin_tools(
-        &mut self,
-        tool_policy: &mut ToolSurfacePolicy,
-        tool_catalog: &mut Vec<codewhale_models::Tool>,
-        active_tool_names: &mut std::collections::HashSet<String>,
-    ) -> bool {
-        let Some(attachment) = self.extension_host.as_ref() else {
-            return false;
-        };
-        let catalog_before = tool_catalog.clone();
-        let active_before = active_tool_names.clone();
-        let fresh_plugins = attachment.plugin_view();
-        self.plugin_registry = Arc::clone(&fresh_plugins);
-        self.config.plugin_registry = Some(Arc::clone(&fresh_plugins));
-        tool_policy
-            .registry
-            .set_plugin_registry(Some(Arc::clone(&fresh_plugins)));
-        let previous_names = std::mem::take(&mut tool_policy.extension_tool_names);
-        let previously_active: std::collections::HashSet<String> = previous_names
-            .iter()
-            .filter(|name| active_tool_names.contains(*name))
-            .cloned()
-            .collect();
-        let prior_defer: std::collections::HashMap<String, Option<bool>> = tool_catalog
-            .iter()
-            .filter(|tool| previous_names.contains(&tool.name))
-            .map(|tool| (tool.name.clone(), tool.defer_loading))
-            .collect();
-        for name in &previous_names {
-            tool_policy.registry.remove_tool(name);
-            active_tool_names.remove(name);
-        }
-        tool_catalog.retain(|tool| !previous_names.contains(&tool.name));
-
-        let next_names: std::collections::HashSet<String> =
-            if self.config.features.enabled(Feature::ExtensionHost) {
-                attachment
-                    .install_tools(&mut tool_policy.registry)
-                    .into_iter()
-                    .collect()
-            } else {
-                std::collections::HashSet::new()
-            };
-
-        if let Some(pool) = self.mcp_pool.as_ref().cloned() {
-            let current_network = self.current_network_decider();
-            let rebound = {
-                let mut pool = pool.lock().await;
-                pool.set_network_policy(current_network);
-                pool.bind_caller_plugins(Arc::clone(&fresh_plugins)).is_ok()
-            };
-            if rebound {
-                self.refresh_current_mcp_catalog(tool_policy, tool_catalog, active_tool_names)
-                    .await;
-                if let Some(previous) = self.mcp_boot_task.take() {
-                    previous.abort();
-                }
-                self.mcp_boot_in_flight = false;
-                self.mcp_boot_generation = None;
-                let _ = self
-                    .start_mcp_session_boot(super::McpConnectRefresh::IfChanged)
-                    .await;
-            }
-        }
-
-        let removed_only: std::collections::HashSet<String> =
-            previous_names.difference(&next_names).cloned().collect();
-        self.session
-            .tool_activation_cache
-            .remove_names(&removed_only);
-        tool_policy.extension_tool_names = next_names;
-
-        let always_load = self.effective_tools_always_load();
-        let candidate_tools = self.child_host.as_ref().map_or_else(
-            || tool_policy.registry.to_api_tools(),
-            |child| {
-                child
-                    .authority
-                    .tools_for_model(&tool_policy.registry, &child.authority.agent_type)
-            },
-        );
-        let mut refreshed: Vec<codewhale_models::Tool> = candidate_tools
-            .into_iter()
-            .filter(|tool| {
-                (tool_policy.extension_tool_names.contains(&tool.name)
-                    || matches!(
-                        tool.name.as_str(),
-                        crate::extension_host::dsh_broker::ACT_TOOL
-                            | crate::extension_host::dsh_network::SEND_TOOL
-                    ))
-                    && tool_policy.allows_tool(&tool.name)
-                    && !tool_catalog
-                        .iter()
-                        .any(|existing| existing.name == tool.name)
-            })
-            .collect();
-        refreshed.sort_by(|a, b| a.name.cmp(&b.name));
-        for mut tool in refreshed {
-            if tool_policy.extension_tool_names.contains(&tool.name) {
-                if !previous_names.contains(&tool.name) {
-                    tool.defer_loading = Some(false);
-                    active_tool_names.insert(tool.name.clone());
-                } else {
-                    let defer = prior_defer
-                        .get(&tool.name)
-                        .copied()
-                        .flatten()
-                        .unwrap_or(false);
-                    tool.defer_loading = Some(defer);
-                    if previously_active.contains(&tool.name) || !defer {
-                        active_tool_names.insert(tool.name.clone());
-                    }
-                }
-            } else {
-                let defer =
-                    super::tool_catalog::should_default_defer_tool(&tool.name, &always_load);
-                tool.defer_loading = Some(defer);
-                if !defer {
-                    active_tool_names.insert(tool.name.clone());
-                }
-            }
-            tool_catalog.push(tool);
-        }
-
-        let changed = *tool_catalog != catalog_before || *active_tool_names != active_before;
-        if changed {
-            super::tool_catalog::configure_composition_entry(tool_catalog, None, &[]);
-        } else {
-            *tool_catalog = catalog_before;
-        }
-        changed
-    }
-
     async fn process_tool_results(
         &mut self,
         client: &dyn crate::core::model_client::ModelClient,
         tool_policy: &mut ToolSurfacePolicy,
         outcomes: Vec<Option<ToolExecOutcome>>,
+        mut executions: Vec<ExecutionRecord>,
         turn: &mut TurnContext,
         tool_catalog: &mut Vec<codewhale_models::Tool>,
         active_tool_names: &mut std::collections::HashSet<String>,
@@ -5575,6 +6056,7 @@ impl Engine {
         let mut goal_tool_ran = false;
 
         for outcome in outcomes.into_iter().flatten() {
+            let execution = executions[outcome.index].take();
             let tool_input = outcome.input.clone();
             let tool_name_for_ws = outcome.name.clone();
             let terminal_status = outcome.terminal.status;
@@ -5653,10 +6135,47 @@ impl Engine {
                             &output,
                             &mut |names| super::tool_catalog::measure_deferred_tools(client, &self.session.model, self.session.reasoning_effort.as_deref(), strict_tool_mode, tool_catalog, names),
                         ).unwrap_or_else(|error| {
-                            output.content.push_str(&format!("\nDeferred retrieval schema unavailable: {error}. The evidence is retained; tool_search can rediscover the recovery tool."));
+                            output.content.push_str(&format!("\nDeferred retrieval schema unavailable: {error}. The evidence is retained; retrieve_tool_result is still callable by name."));
                             false
                         });
+                    if outcome.name == REQUEST_USER_INPUT_NAME
+                        && output.success
+                        && let Ok(request) = UserInputRequest::from_value_with_limits(
+                            &tool_input,
+                            self.config.user_input_limits,
+                        )
+                        && let Ok(response) =
+                            serde_json::from_str::<UserInputResponse>(&output.content)
+                        && let Some(name) = request.accepted_desktop_plugin(&response)
+                    {
+                        let refresh = self
+                            .replace_runtime_plugin_tools(
+                                tool_policy,
+                                tool_catalog,
+                                active_tool_names,
+                                Some(name),
+                            )
+                            .await;
+                        tool_surface_changed |= refresh.changed;
+                        refresh.annotate_answer(&response, &mut output.content);
+                    }
+                    let nested_goal_tool_ran = output
+                        .metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.get("nested_goal_tool_ran"))
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    let nested_goal_created = output
+                        .metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.get("nested_goal_created"))
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    if nested_goal_tool_ran {
+                        goal_tool_ran = true;
+                    }
                     if (outcome.name == "create_goal" && output.success)
+                        || nested_goal_created
                         || (goal_tool_ran
                             && self
                                 .config
@@ -5832,6 +6351,25 @@ impl Engine {
                         self.run_post_edit_lsp_hook(&outcome.name, &tool_input)
                             .await;
                     }
+                    let nested_edited_calls: Vec<(String, serde_json::Value)> = output
+                        .metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.get("nested_edited_calls"))
+                        .and_then(serde_json::Value::as_array)
+                        .map(|entries| {
+                            entries
+                                .iter()
+                                .filter_map(|entry| {
+                                    let name = entry.get("name")?.as_str()?.to_string();
+                                    let input = entry.get("input")?.clone();
+                                    Some((name, input))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for (nested_name, nested_input) in &nested_edited_calls {
+                        self.run_post_edit_lsp_hook(nested_name, nested_input).await;
+                    }
 
                     // #3026: pipe `additionalContext` from tool_call_before
                     // hooks back to the model alongside the tool result.
@@ -5847,18 +6385,33 @@ impl Engine {
                     };
 
                     let content_blocks = outcome.content_blocks;
-                    let content_blocks = content_blocks
+                    let mut content_blocks = content_blocks
                         .iter()
                         .filter_map(|block| serde_json::to_value(block).ok())
                         .collect::<Vec<_>>();
+                    if !content_blocks.is_empty()
+                        && crate::tools::approval_cache::computer_use_screen_capture(
+                            &outcome.name,
+                            &tool_input,
+                        )
+                        && let Some(client) = self.codewhale_client.as_ref()
+                    {
+                        crate::image_attach::bind_screen_images(
+                            &mut content_blocks,
+                            self.api_provider.as_str(),
+                            client.base_url(),
+                            &self.session.model,
+                        );
+                    }
                     if let Some(model_call) = outcome.model_call {
                         self.add_session_message(Message {
                             role: Role::User,
                             content: vec![ContentBlock::ToolResult {
                                 execution_id: Some(outcome.id),
+                                execution,
                                 tool_use_id: model_call.provider_id,
                                 content: output_for_context,
-                                is_error: (!output.success).then_some(true),
+                                is_error: Some(!output.success),
                                 content_blocks: (!content_blocks.is_empty())
                                     .then_some(content_blocks),
                             }],
@@ -5883,7 +6436,12 @@ impl Engine {
                         .iter()
                         .find(|tool| tool.name == outcome.name)
                         .map(|tool| &tool.input_schema);
-                    let error = format_tool_error_with_schema(&e, &outcome.name, input_schema);
+                    let error = format_tool_error_with_schema(
+                        &e,
+                        &outcome.name,
+                        terminal_status,
+                        input_schema,
+                    );
                     self.session.working_set.observe_tool_call(
                         &tool_name_for_ws,
                         &tool_input,
@@ -5895,6 +6453,7 @@ impl Engine {
                             role: Role::User,
                             content: vec![ContentBlock::ToolResult {
                                 execution_id: Some(outcome.id),
+                                execution,
                                 tool_use_id: model_call.provider_id,
                                 content: format!("Error: {error}"),
                                 is_error: Some(true),
@@ -5908,8 +6467,14 @@ impl Engine {
             if let Some(mut mark) = plugin_change {
                 let before_tools = tool_policy.extension_tool_names.clone();
                 let surface_mutated = self
-                    .replace_runtime_plugin_tools(tool_policy, tool_catalog, active_tool_names)
-                    .await;
+                    .replace_runtime_plugin_tools(
+                        tool_policy,
+                        tool_catalog,
+                        active_tool_names,
+                        None,
+                    )
+                    .await
+                    .changed;
                 if surface_mutated {
                     self.session.pending_prefix_change_reason = Some("tool_surface".to_string());
                 }
@@ -5967,6 +6532,17 @@ impl Engine {
         pending: &mut Option<PendingProviderRequestReceipt>,
         usage: Option<&Usage>,
         outcome: &str,
+    ) -> Result<Option<crate::cost_status::RuntimeUsageRecord>, String> {
+        self.settle_provider_request_receipt_with_cause(pending, usage, outcome, None)
+            .await
+    }
+
+    pub(super) async fn settle_provider_request_receipt_with_cause(
+        &self,
+        pending: &mut Option<PendingProviderRequestReceipt>,
+        usage: Option<&Usage>,
+        outcome: &str,
+        cause: Option<&crate::llm_error_envelope::ProviderFailureCause>,
     ) -> Result<Option<crate::cost_status::RuntimeUsageRecord>, String> {
         let Some(pending) = pending.take() else {
             return Ok(None);
@@ -6041,33 +6617,37 @@ impl Engine {
         } else {
             None
         };
-        let _ = self.send_event(Event::ProviderRequestReceipt {
-            receipt: json!({
-                "source_accounting": pending.primary,
-                "accounting_error": accounting_error.as_deref(),
-                "session_id": self.session.id,
-                "turn_id": pending.turn_id,
-                "request_index": pending.request_index,
-                "request_id": pending.request_id,
-                "source_id": source_id,
-                "route": pending.route.sanitized_for_persistence(),
-                "primary": pending.primary,
-                "transmission": transmission,
-                "coverage": coverage,
-                "physical_requests": wire.transmissions,
-                "physical_requests_dropped": wire.transmissions_dropped,
-                "prefix_check": pending.prefix_check,
-                "reused_preparation": pending.reused_preparation,
-                "wire_observations": wire.observations,
-                "wire_observations_dropped": wire.dropped,
-                "usage": usage,
-                "usage_reported": usage.is_some(),
-                "outcome": outcome,
-                "transport_retries": pending.transport_retries.load(std::sync::atomic::Ordering::Relaxed),
-                "elapsed_ms": u64::try_from(pending.started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
-                "cache_attribution": "Local prefix changes and wire schema measurements are context for reported usage, not proof that eviction caused a miss or that unreported retries were free.",
-            }),
-        }).await;
+        let mut receipt = json!({
+            "source_accounting": pending.primary,
+            "accounting_error": accounting_error.as_deref(),
+            "session_id": self.session.id,
+            "turn_id": pending.turn_id,
+            "request_index": pending.request_index,
+            "request_id": pending.request_id,
+            "source_id": source_id,
+            "route": pending.route.sanitized_for_persistence(),
+            "primary": pending.primary,
+            "transmission": transmission,
+            "coverage": coverage,
+            "physical_requests": wire.transmissions,
+            "physical_requests_dropped": wire.transmissions_dropped,
+            "prefix_check": pending.prefix_check,
+            "reused_preparation": pending.reused_preparation,
+            "wire_observations": wire.observations,
+            "wire_observations_dropped": wire.dropped,
+            "usage": usage,
+            "usage_reported": usage.is_some(),
+            "outcome": outcome,
+            "transport_retries": pending.transport_retries.load(std::sync::atomic::Ordering::Relaxed),
+            "elapsed_ms": u64::try_from(pending.started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "cache_attribution": "Local prefix changes and wire schema measurements are context for reported usage, not proof that eviction caused a miss or that unreported retries were free.",
+        });
+        if let Some(cause) = cause {
+            receipt["cause"] = json!(cause);
+        }
+        let _ = self
+            .send_event(Event::ProviderRequestReceipt { receipt })
+            .await;
         if let Some(error) = accounting_error {
             return Err(error);
         }
@@ -6083,6 +6663,8 @@ impl Engine {
     ) -> StreamOutcome {
         let mut stream = stream;
         let mut stream_error: Option<String> = None;
+        let mut deferred_unknown_outcome_error: Option<(ErrorEnvelope, &'static str)> = None;
+        let mut stream_cause: Option<crate::llm_error_envelope::ProviderFailureCause> = None;
         let mut steer_preempted = false;
         let stream_cancel = self.cancel_token.clone();
 
@@ -6145,6 +6727,8 @@ impl Engine {
         // "unlimited".
         let max_duration = self.config.stream_max_duration;
         let max_duration_secs = max_duration.as_secs();
+        let stream_deadline = tokio::time::sleep(max_duration);
+        tokio::pin!(stream_deadline);
         let max_content_bytes = self.config.stream_max_content_bytes;
         let child_request_deadline = self
             .child_job()
@@ -6154,7 +6738,10 @@ impl Engine {
         loop {
             let poll_outcome = tokio::select! {
                 biased;
-                _ = stream_cancel.cancelled() => None,
+                _ = stream_cancel.cancelled() => {
+                    drop(stream);
+                    break;
+                }
                 pending = self.wait_turn_steer() => {
                     pending_steers.push(pending);
                     steer_preempted = true;
@@ -6170,11 +6757,13 @@ impl Engine {
                 } => Some(Err(anyhow::Error::new(LlmError::Timeout(
                     self.child_job().expect("captured child").authority.runtime.step_api_timeout,
                 )))),
+                () = &mut stream_deadline => None,
                 result = tokio::time::timeout(chunk_timeout, stream.next()) => {
                     match result {
                         Ok(Some(event_result)) => Some(event_result),
                         Ok(None) => None, // stream ended normally
                         Err(_) => {
+                            drop(stream);
                             let envelope = StreamError::Stall {
                                 timeout_secs: chunk_timeout_secs,
                             }
@@ -6191,8 +6780,8 @@ impl Engine {
                                         self.api_provider.provider().display_name(),
                                         stream_request.model
                                     )),
-                                    turn_id: None,
-                                    provider_request: None,
+                                    turn_id: request_receipt.as_ref().map(|r| r.turn_id.clone()),
+                                    provider_request: request_receipt.as_ref().map(|r| r.request_id.clone()),
                                     since_progress: chunk_timeout,
                                     bound: Some(chunk_timeout),
                                 },
@@ -6202,32 +6791,46 @@ impl Engine {
                             // over a frozen block.
                             stream_errors = stream_errors.saturating_add(1);
                             stream_error.get_or_insert(envelope.message.clone());
+                            stream_cause.get_or_insert_with(|| {
+                                crate::llm_error_envelope::ProviderFailureCause::from_envelope(
+                                    &envelope,
+                                    Some("idle_timeout"),
+                                )
+                            });
                             let _ = self.send_stream_event(Event::error(envelope)).await;
-                            None
+                            break;
                         }
                     }
                 }
             };
-            let Some(event_result) = poll_outcome else {
-                break;
-            };
-
             if self.cancel_token.is_cancelled() {
                 break;
             }
 
-            // Guard: max wall-clock duration
-            if stream_start.elapsed() > max_duration {
+            if stream_deadline.is_elapsed()
+                || (poll_outcome.is_some() && stream_start.elapsed() >= max_duration)
+            {
+                drop(stream);
+                stream_errors = stream_errors.saturating_add(1);
                 let envelope = StreamError::DurationLimit {
                     limit_secs: max_duration_secs,
                 }
                 .into_envelope();
                 codewhale_runtime::logging::warn(&envelope.message);
                 stream_error.get_or_insert(envelope.message.clone());
+                stream_cause.get_or_insert_with(|| {
+                    crate::llm_error_envelope::ProviderFailureCause::from_envelope(
+                        &envelope,
+                        Some("duration_limit"),
+                    )
+                });
                 let _ = self.send_stream_event(Event::error(envelope)).await;
                 break;
             }
 
+            let Some(event_result) = poll_outcome else {
+                break;
+            };
             let event = match event_result {
                 Ok(e) => {
                     self.turn_heartbeat.stream_progress(
@@ -6250,14 +6853,31 @@ impl Engine {
                 Err(e) => {
                     stream_errors = stream_errors.saturating_add(1);
                     let message = self.decorate_auth_error_message(e.to_string());
+                    let unknown_outcome_reason = (!any_content_received
+                        && stop_reason.is_none()
+                        && !provider_response_complete)
+                        .then(|| {
+                            super::streaming::unknown_outcome_stream_retry_reason(&e, &message)
+                        })
+                        .flatten();
                     let user_message =
                         stream_read_error_user_message(&message, any_content_received);
+                    stream_cause.get_or_insert_with(|| {
+                        crate::llm_error_envelope::ProviderFailureCause::from_llm_error(
+                            &e,
+                            Some("stream"),
+                        )
+                    });
                     let envelope =
                         crate::llm_error_envelope::envelope_for_llm_error(e, user_message.clone());
                     stream_error.get_or_insert(user_message);
                     let mut envelope = envelope;
                     envelope.recoverable = false;
-                    let _ = self.send_stream_event(Event::error(envelope)).await;
+                    if let Some(reason) = unknown_outcome_reason {
+                        deferred_unknown_outcome_error = Some((envelope, reason));
+                    } else {
+                        let _ = self.send_stream_event(Event::error(envelope)).await;
+                    }
                     break;
                 }
             };
@@ -6276,6 +6896,12 @@ impl Engine {
                 .into_envelope();
                 codewhale_runtime::logging::warn(&envelope.message);
                 stream_error.get_or_insert(envelope.message.clone());
+                stream_cause.get_or_insert_with(|| {
+                    crate::llm_error_envelope::ProviderFailureCause::from_envelope(
+                        &envelope,
+                        Some("overflow"),
+                    )
+                });
                 let _ = self.send_stream_event(Event::error(envelope)).await;
                 break;
             }
@@ -6291,6 +6917,12 @@ impl Engine {
             {
                 let envelope = super::streaming::tool_call_limit_error();
                 stream_error.get_or_insert(envelope.message.clone());
+                stream_cause.get_or_insert_with(|| {
+                    crate::llm_error_envelope::ProviderFailureCause::from_envelope(
+                        &envelope,
+                        Some("tool_call_limit"),
+                    )
+                });
                 let _ = self.send_stream_event(Event::error(envelope)).await;
                 break;
             }
@@ -6437,9 +7069,14 @@ impl Engine {
                         caller,
                         thought_signature,
                     } => {
-                        codewhale_runtime::logging::info(format!(
-                            "Tool '{name}' block start. Initial input: {input:?}"
-                        ));
+                        if codewhale_runtime::logging::is_verbose() {
+                            codewhale_runtime::logging::info(tool_input_log_line(
+                                "Tool block start",
+                                &name,
+                                &id,
+                                &input,
+                            ));
+                        }
                         current_block_kind = Some(ContentBlockKind::ToolUse);
                         current_tool_indices.insert(index, tool_uses.len());
                         // ToolCallStarted is deferred until whole-batch admission.
@@ -6481,9 +7118,14 @@ impl Engine {
                                 },
                             ));
                         } else {
-                            codewhale_runtime::logging::info(format!(
-                                "Server tool '{name}' block start. Initial input: {input:?}"
-                            ));
+                            if codewhale_runtime::logging::is_verbose() {
+                                codewhale_runtime::logging::info(tool_input_log_line(
+                                    "Server tool block start",
+                                    &name,
+                                    &id,
+                                    &input,
+                                ));
+                            }
                             current_block_kind = Some(ContentBlockKind::ToolUse);
                             current_tool_indices.insert(index, tool_uses.len());
                             tool_uses.push(ToolUseState {
@@ -6613,8 +7255,11 @@ impl Engine {
                             // usually disabled.
                             if codewhale_runtime::logging::is_verbose() {
                                 codewhale_runtime::logging::info(format!(
-                                    "Tool '{}' input delta: {} (buffer now: {})",
-                                    tool_state.name, partial_json, tool_state.input_buffer
+                                    "Tool '{}' (id='{}') input delta: {} bytes (buffer now: {} bytes)",
+                                    tool_state.name,
+                                    tool_state.id,
+                                    partial_json.len(),
+                                    tool_state.input_buffer.len()
                                 ));
                             }
                             // The buffer is the only mid-stream state: nothing
@@ -6748,10 +7393,14 @@ impl Engine {
                     if let Some(tool_idx) = current_tool_indices.remove(&index)
                         && let Some(tool_state) = tool_uses.get_mut(tool_idx)
                     {
-                        codewhale_runtime::logging::info(format!(
-                            "Tool '{}' block stop. Buffer: '{}'",
-                            tool_state.name, tool_state.input_buffer
-                        ));
+                        if codewhale_runtime::logging::is_verbose() {
+                            codewhale_runtime::logging::info(format!(
+                                "Tool '{}' (id='{}') block stop ({} bytes)",
+                                tool_state.name,
+                                tool_state.id,
+                                tool_state.input_buffer.len()
+                            ));
+                        }
                         self.finalize_streamed_tool_input(tool_state).await;
                     }
                 }
@@ -6809,6 +7458,12 @@ impl Engine {
                     ));
                     stream_errors = stream_errors.saturating_add(1);
                     let envelope = ErrorEnvelope::classify(message.to_string(), false);
+                    stream_cause.get_or_insert_with(|| {
+                        crate::llm_error_envelope::ProviderFailureCause::from_envelope(
+                            &envelope,
+                            Some("stream"),
+                        )
+                    });
                     let _ = self.send_stream_event(Event::error(envelope)).await;
                     stream_error.get_or_insert(message.to_string());
                     break;
@@ -6822,7 +7477,7 @@ impl Engine {
         // goes through the same finalization gate a normal ContentBlockStop
         // applies, and is later announced with the same finalized input — which is
         // also why no mid-stream parse is needed (#6213 T4).
-        if !steer_preempted {
+        if !steer_preempted && !self.cancel_token.is_cancelled() {
             for tool_idx in std::mem::take(&mut current_tool_indices).into_values() {
                 let Some(tool_state) = tool_uses.get_mut(tool_idx) else {
                     continue;
@@ -6842,10 +7497,11 @@ impl Engine {
             "completion_unknown"
         };
         let accounting = match self
-            .settle_provider_request_receipt(
+            .settle_provider_request_receipt_with_cause(
                 &mut request_receipt,
                 attempt_usage_reported.then_some(&usage),
                 receipt_outcome,
+                stream_cause.as_ref(),
             )
             .await
         {
@@ -6878,6 +7534,7 @@ impl Engine {
             first_token_at,
             request_dispatched_at,
             stream_error,
+            deferred_unknown_outcome_error,
         }
     }
 
@@ -6919,8 +7576,8 @@ impl Engine {
     async fn finalize_streamed_tool_input(&self, tool_state: &mut ToolUseState) {
         if tool_state.input_buffer.trim().is_empty() {
             codewhale_runtime::logging::warn(format!(
-                "Tool '{}' input buffer is empty, using initial input: {:?}",
-                tool_state.name, tool_state.input
+                "Tool '{}' (id='{}') input buffer is empty, using initial input",
+                tool_state.name, tool_state.id
             ));
             return;
         }
@@ -6928,15 +7585,21 @@ impl Engine {
             .filter(|parsed| !parsed.structure_synthesized);
         if let Some(parsed) = final_parse {
             tool_state.input = parsed.value;
-            codewhale_runtime::logging::info(format!(
-                "Tool '{}' final input: {:?}",
-                tool_state.name, tool_state.input
-            ));
+            if codewhale_runtime::logging::is_verbose() {
+                codewhale_runtime::logging::info(format!(
+                    "Tool '{}' (id='{}') finalized input ({} bytes)",
+                    tool_state.name,
+                    tool_state.id,
+                    tool_state.input_buffer.len()
+                ));
+            }
             return;
         }
         codewhale_runtime::logging::warn(format!(
-            "Tool '{}' failed to parse final input buffer: '{}'",
-            tool_state.name, tool_state.input_buffer
+            "Tool '{}' (id='{}') failed to parse final input buffer ({} bytes)",
+            tool_state.name,
+            tool_state.id,
+            tool_state.input_buffer.len()
         ));
         let error = malformed_tool_arguments_error(&tool_state.input_buffer);
         tool_state.input_parse_error = Some(error);
@@ -6987,12 +7650,10 @@ impl Engine {
             codewhale_runtime::goal_loop::GoalRunStatus::Active,
             codewhale_runtime::goal_loop::GoalProgress {
                 tokens_used: snapshot.tokens_used,
-                time_used_seconds: snapshot.time_used_seconds,
                 continuations: snapshot.continuation_count,
             },
             codewhale_runtime::goal_loop::GoalBudget {
                 token_budget: snapshot.token_budget.map(u64::from),
-                time_budget_seconds: None,
                 enforce_token_budget: self.config.goal_enforce_token_budget,
                 max_continuations: self.config.goal_max_continuations,
             },
@@ -7106,10 +7767,7 @@ impl Engine {
 
     /// This session's authoritative To-do state (#3983).
     ///
-    /// Read at explicit seams only — forking a sub-agent, `/relay`, the UI.
-    /// The turn loop does not consult it: the model already has its own
-    /// `work_update` tool results in history, and Codewhale does not re-state
-    /// the list on model steps.
+    /// Used by forks, relay, compaction and the once-per-turn progress check.
     ///
     /// The graph projection wins when a `WorkRuntime` owns this session's list:
     /// a real `work_update` stages the new projection there and only publishes
@@ -7257,6 +7915,11 @@ fn first_stream_event_timeout(config: &EngineConfig) -> Duration {
         .min(stream_chunk_timeout_budget(config).1)
 }
 
+pub(super) fn is_file_dry_run(tool_name: &str, input: &Value) -> bool {
+    matches!(tool_name, "write" | "edit")
+        && input.get("dry_run").and_then(Value::as_bool) == Some(true)
+}
+
 /// Whether a per-tool pre-execution snapshot should be taken before running
 /// `tool_name` (#384).
 ///
@@ -7274,13 +7937,14 @@ fn should_pre_tool_snapshot(
 ) -> bool {
     snapshots_enabled
         && !has_result_override
+        && !is_file_dry_run(tool_name, input)
         && matches!(
             canonical_action_alias(tool_name, input),
             "write_file" | "edit_file" | "apply_patch"
         )
 }
 
-fn mode_blocks_command_execution(mode: AppMode, tool_name: &str) -> bool {
+pub(super) fn mode_blocks_command_execution(mode: AppMode, tool_name: &str) -> bool {
     mode == AppMode::Plan
         && matches!(
             tool_name,
@@ -7292,8 +7956,6 @@ fn mode_blocks_command_execution(mode: AppMode, tool_name: &str) -> bool {
                 | "exec_wait"
                 | "exec_interact"
                 | CODE_EXECUTION_TOOL_NAME
-                | JS_EXECUTION_TOOL_NAME
-                | EXECUTE_TOOLS_TOOL_NAME
         )
 }
 
@@ -7307,9 +7969,10 @@ fn mode_blocks_write_capable_tool(
         && (matches!(
             canonical_action_alias(tool_name, input),
             "write_file" | "edit_file" | "apply_patch"
-        ) || ((McpPool::is_mcp_tool(tool_name)
-            || crate::extension_host::dsh_broker::is_gate_tool(tool_name))
-            && !read_only))
+        ) || (tool_name == PRUNE_CONTEXT_NAME && input["action"] == "apply")
+            || ((McpPool::is_mcp_tool(tool_name)
+                || crate::extension_host::dsh_broker::is_gate_tool(tool_name))
+                && !read_only))
 }
 
 /// Synthesize the tool result recorded for a tool call that never executed
@@ -7327,6 +7990,84 @@ fn mode_blocks_write_capable_tool(
 fn interrupted_tool_result() -> ToolResult {
     ToolResult::error("Tool not executed: the request was cancelled before this tool ran.")
         .with_metadata(json!({"executed": false, "cancelled": true}))
+}
+
+fn code_mode_refusal(error: ToolError, name: &str, catalog: &[Tool]) -> ToolError {
+    let signature = |wanted: &str| {
+        catalog
+            .iter()
+            .find(|tool| tool.name == wanted)
+            .map(crate::tools::codemode::python_signature)
+    };
+    let invalid = |message: String| match signature(name) {
+        Some(signature) => {
+            ToolError::invalid_input(format!("{message} (expected signature: {signature})"))
+        }
+        None => ToolError::invalid_input(message),
+    };
+    match error {
+        ToolError::InvalidInput { message } => invalid(message),
+        ToolError::MissingField { field } => invalid(format!("missing required field '{field}'")),
+        ToolError::NotAvailable { message } if catalog.iter().all(|tool| tool.name != name) => {
+            let message = message.replace(
+                &format!("use {} ", codewhale_tools::names::TOOL_SEARCH_NAME),
+                "use tools.search ",
+            );
+            let signatures = super::tool_catalog::suggest_tools_for_codemode(catalog, name, 3)
+                .iter()
+                .filter_map(|candidate| signature(candidate))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let closest = if signatures.is_empty() {
+                String::new()
+            } else {
+                format!(" Closest signatures: {signatures}.")
+            };
+            ToolError::not_available(format!(
+                "{message}{closest} Inside execute_tools, inspect tools with tools.search(...) or tools.describe(...)."
+            ))
+        }
+        other => other,
+    }
+}
+
+fn steer_skipped_tool_result() -> ToolResult {
+    ToolResult::error("Skipped: user steered turn before this tool ran.")
+        .with_metadata(json!({"executed": false, "steered": true, "cancelled": true}))
+}
+
+fn gated_terminal(plan: &ToolExecutionPlan) -> Option<ToolExecutionOutcome> {
+    plan.guard_result
+        .clone()
+        .map(Ok)
+        .or_else(|| plan.blocked_error.clone().map(Err))
+        .map(ToolExecutionOutcome::from_legacy)
+}
+
+const STEER_SETTLE_GRACE: Duration = Duration::from_secs(2);
+
+const STEER_SHELL_RELEASE_RETRY: Duration = Duration::from_millis(250);
+
+const NESTED_STEER_REFUSAL: &str = "The user steered this turn; this nested call did not run. Return from the program now with what you have.";
+
+fn steer_interrupted_tool_result() -> ToolResult {
+    ToolResult::error(
+        "Interrupted: the user steered the turn after this tool had started, and its result was \
+         discarded. Effects and cleanup are unconfirmed.",
+    )
+    .with_metadata(json!({"steered": true, "cancelled": true, "cleanup_confirmed": false}))
+}
+
+fn steered_call_result(
+    settled: Option<Result<RichToolResult, ToolError>>,
+) -> (Result<RichToolResult, ToolError>, bool) {
+    match settled {
+        None | Some(Err(ToolError::Cancelled { .. })) => (
+            Ok(RichToolResult::plain(steer_interrupted_tool_result())),
+            true,
+        ),
+        Some(result) => (result, false),
+    }
 }
 
 fn interrupted_active_tool_result() -> ToolResult {
@@ -7352,6 +8093,46 @@ mod cancel_batch_tests {
             result.content.to_lowercase().contains("cancel"),
             "interrupted result should explain the cancellation: {:?}",
             result.content
+        );
+    }
+}
+
+#[cfg(test)]
+mod code_mode_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn gated_code_mode_refusals_carry_signatures_and_point_at_in_program_discovery() {
+        let catalog = vec![
+            serde_json::from_value::<Tool>(json!({
+                "name": "todo_write",
+                "description": "Write the list.",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {"todos": {"type": "array", "items": {"type": "string"}}},
+                    "required": ["todos"],
+                },
+            }))
+            .unwrap(),
+        ];
+        let unknown = code_mode_refusal(
+            ToolError::not_available(missing_tool_error_message("todo_wrte", &catalog)),
+            "todo_wrte",
+            &catalog,
+        )
+        .to_string();
+        assert!(
+            unknown.contains("todo_write(args: {\"todos\": list[str]"),
+            "{unknown}"
+        );
+        assert!(unknown.contains("tools.search"), "{unknown}");
+        assert!(!unknown.contains("tool_search"), "{unknown}");
+
+        let invalid = code_mode_refusal(ToolError::missing_field("todos"), "todo_write", &catalog)
+            .to_string();
+        assert!(
+            invalid.contains("expected signature: todo_write(args: {\"todos\": list[str]"),
+            "{invalid}"
         );
     }
 }
@@ -7391,6 +8172,27 @@ mod pre_tool_snapshot_gate_tests {
     }
 
     #[test]
+    fn dry_run_skips_only_supported_file_previews() {
+        let preview = json!({"dry_run": true});
+        for tool in ["write", "edit"] {
+            assert!(!should_pre_tool_snapshot(true, false, tool, &preview));
+            for value in [json!(false), json!("true"), Value::Null] {
+                assert!(should_pre_tool_snapshot(
+                    true,
+                    false,
+                    tool,
+                    &json!({"dry_run": value})
+                ));
+            }
+        }
+        for tool in ["write_file", "edit_file", "apply_patch"] {
+            assert!(should_pre_tool_snapshot(true, false, tool, &preview));
+        }
+        assert!(!is_file_dry_run("bash", &preview));
+        assert!(!is_file_dry_run("execute_tools", &preview));
+    }
+
+    #[test]
     fn overridden_result_skips_snapshot() {
         // A denied/short-circuited tool never executes a write, so no snapshot.
         assert!(!should_pre_tool_snapshot(
@@ -7426,8 +8228,6 @@ mod pre_tool_snapshot_gate_tests {
             "exec_shell_wait",
             "exec_shell_interact",
             CODE_EXECUTION_TOOL_NAME,
-            JS_EXECUTION_TOOL_NAME,
-            EXECUTE_TOOLS_TOOL_NAME,
         ] {
             assert!(mode_blocks_command_execution(AppMode::Plan, tool));
             assert!(
@@ -7435,6 +8235,10 @@ mod pre_tool_snapshot_gate_tests {
                 "Work must not add a mode-only command denial for {tool}"
             );
         }
+        assert!(!mode_blocks_command_execution(
+            AppMode::Plan,
+            EXECUTE_TOOLS_TOOL_NAME
+        ));
 
         for tool in ["write", "edit", "write_file", "edit_file", "apply_patch"] {
             assert!(mode_blocks_write_capable_tool(
@@ -7887,18 +8691,85 @@ fn command_denies_tool(disallowed_tools: Option<&[String]>, tool_name: &str) -> 
     codewhale_execpolicy::tool_rules::tool_denied(disallowed_tools, tool_name)
 }
 
+/// The registry spelling a Moonshot minted wire name recovers to, or `None`
+/// when the name is not a minted `_<digit>` spelling.
+///
+/// The Moonshot request path prefixes a digit-led registry name with `_` as
+/// a defensive mint (kept inside the strict leading-character convention
+/// common across OpenAI-compatible serving stacks), and the response decoder
+/// deliberately leaves that prefix in place — a bare underscore strip would
+/// corrupt genuinely underscore-led names, so the recovery is Moonshot-gated:
+/// only the Moonshot request path mints `_<digit>` spellings, and the same
+/// shape arriving from any other provider can only be a hallucinated name,
+/// which must fail dispatch rather than resolve onto a digit-led registry
+/// tool it never saw advertised.
+fn moonshot_digit_led_wire_recovery_name(tool_name: &str) -> Option<&str> {
+    let unprefixed = tool_name.strip_prefix('_')?;
+    unprefixed
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_digit)
+        .then_some(unprefixed)
+}
+
+fn tool_execution_record(
+    name: &str,
+    definition: Option<&Tool>,
+    spec: Option<&dyn crate::tools::spec::ToolSpec>,
+) -> codewhale_protocol::ToolExecutionRecord {
+    codewhale_protocol::ToolExecutionRecord {
+        hook_input: None,
+        resolved_name: (definition.is_some() || spec.is_some()).then(|| name.to_owned()),
+        native_user_input: name == REQUEST_USER_INPUT_NAME
+            && spec.is_some_and(|spec| spec.native_user_input()),
+        request: None,
+        answers: None,
+    }
+}
+
 fn resolve_tool_definition<'a>(
     tool_name: &mut String,
     tool_catalog: &'a [Tool],
     tool_registry: Option<&crate::tools::ToolRegistry>,
+    moonshot_wire: bool,
 ) -> Option<&'a Tool> {
     let mut tool_def = tool_catalog
         .iter()
         .find(|def| def.name.as_str() == tool_name.as_str());
 
+    // Moonshot digit-led wire recovery. Exact catalog match wins first: when
+    // the catalog genuinely contains both `3d_render` and `_3d_render`, the
+    // request path never mints (the colliding digit-led tool is dropped from
+    // the wire), so an exact `_3d_render` here is the genuine underscore
+    // tool. The recovery runs BEFORE the fuzzy alias chain below: a `_<digit>`
+    // spelling is this request's own minted identity, so it must restore to
+    // the exact unprefixed name rather than alias onto a case-variant or
+    // suffix-variant sibling through the resolver's equivalence chain.
+    if moonshot_wire
+        && tool_def.is_none()
+        && let Some(unprefixed) = moonshot_digit_led_wire_recovery_name(tool_name)
+    {
+        if let Some(def) = tool_catalog
+            .iter()
+            .find(|def| def.name.as_str() == unprefixed)
+        {
+            tool_def = Some(def);
+            *tool_name = unprefixed.to_owned();
+        } else if tool_registry.is_some_and(|registry| registry.get(unprefixed).is_some()) {
+            // Registry-only executable spec (for example a deferred MCP tool
+            // outside the model-facing catalog): rename so the fail-closed
+            // registry-spec gate and every policy gate below see the real
+            // executable name.
+            *tool_name = unprefixed.to_owned();
+        }
+    }
+
     // Resolve hallucinated tool names before policy gates run. Hidden legacy
     // handlers keep their executable name, while policy uses the canonical
-    // model-facing family definition.
+    // model-facing family definition. Minted `_<digit>` spellings only reach
+    // this alias chain when the unprefixed name exists nowhere — the mint's
+    // own tool is gone — so treating the spelling as a hallucinated alias is
+    // the same semantics every other unrecognized name gets.
     if tool_def.is_none()
         && let Some(registry) = tool_registry
         && let Some(canonical) = registry.resolve(tool_name.as_str())
@@ -7908,10 +8779,9 @@ fn resolve_tool_definition<'a>(
             "Resolved hallucinated tool name '{tool_name}' -> '{canonical}'"
         ));
         let catalog_name = match canonical {
-            "File" | "read_file" => "read",
+            "read_file" => "read",
             "write_file" => "write",
             "edit_file" => "edit",
-            "Bash" => "bash",
             "list_dir" | "grep_files" | "file_search" | "apply_patch" => canonical,
             "git_status" | "git_diff" | "git_log" | "git_show" | "git_blame" => "Git",
             "run_tests" | "run_verifiers" => "Run",
@@ -8134,12 +9004,69 @@ pub fn resolve_auto_effort(
 /// The error a call gets when its approval card expired unanswered. It must
 /// not read as a refusal: the user never saw or never answered the card, so
 /// the model is told to ask again rather than to treat the idea as rejected.
-fn approval_timed_out_error(tool_name: &str) -> ToolError {
+pub(super) fn approval_timed_out_error(tool_name: &str) -> ToolError {
     ToolError::execution_failed(format!(
         "Tool '{tool_name}' did not run: its approval request timed out with no answer. \
          The user did not deny it. Do not retry it blindly; say what you intended and \
          wait for the user to approve or give new instructions."
     ))
+}
+
+fn active_turn_protected_start(
+    messages: &[Message],
+    anchor: Option<&UnansweredUserMessage>,
+) -> usize {
+    anchor
+        .filter(|mark| {
+            messages.get(mark.index).is_some_and(|message| {
+                message.role == Role::User
+                    && Engine::message_content_sha256(message) == mark.content_sha256
+            })
+        })
+        .map_or(0, |mark| mark.index)
+}
+
+fn parse_prune_context_ops(
+    input: &serde_json::Value,
+) -> Result<Vec<crate::purge::PurgeOp>, ToolError> {
+    let raw_ops = input
+        .get("ops")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| {
+            ToolError::invalid_input(
+                "prune_context action='apply' requires a non-empty 'ops' array",
+            )
+        })?;
+    if raw_ops.is_empty() {
+        return Err(ToolError::invalid_input(
+            "prune_context action='apply' requires at least one operation in 'ops'",
+        ));
+    }
+    let mut ops = Vec::with_capacity(raw_ops.len());
+    for entry in raw_ops {
+        let op = entry
+            .get("op")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| ToolError::invalid_input("each prune_context op requires 'op'"))?;
+        let msg = entry
+            .get("msg")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|&v| v >= 1)
+            .ok_or_else(|| {
+                ToolError::invalid_input("each prune_context op requires integer 'msg' >= 1")
+            })?;
+        match op {
+            "offload" => ops.push(crate::purge::PurgeOp::Offload { msg_id: msg }),
+            "remove" => ops.push(crate::purge::PurgeOp::Remove { msg_id: msg }),
+            other => {
+                return Err(ToolError::invalid_input(format!(
+                    "unsupported prune_context op '{other}': expected 'offload' or 'remove'"
+                )));
+            }
+        }
+    }
+    Ok(ops)
 }
 
 #[cfg(test)]
@@ -8148,6 +9075,114 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
     use tempfile::tempdir;
+
+    #[test]
+    fn prune_context_plan_allows_inspection_without_history_changes() {
+        let apply = json!({"action":"apply"});
+        assert!(mode_blocks_write_capable_tool(
+            AppMode::Plan,
+            PRUNE_CONTEXT_NAME,
+            &apply,
+            false
+        ));
+        assert!(!mode_blocks_write_capable_tool(
+            AppMode::Agent,
+            PRUNE_CONTEXT_NAME,
+            &apply,
+            false
+        ));
+        assert!(!mode_blocks_write_capable_tool(
+            AppMode::Plan,
+            PRUNE_CONTEXT_NAME,
+            &json!({"action":"inspect"}),
+            false
+        ));
+    }
+
+    #[test]
+    fn prune_context_protects_active_turn_and_parses_ops() {
+        let messages = vec![
+            Message {
+                role: codewhale_models::Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "earlier prompt".to_string(),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: codewhale_models::Role::Assistant,
+                content: vec![ContentBlock::Text {
+                    text: "earlier reply".to_string(),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: codewhale_models::Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "current prompt".to_string(),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: codewhale_models::Role::Assistant,
+                content: vec![ContentBlock::ToolUse {
+                    id: "call_prune".to_string(),
+                    name: codewhale_tools::names::PRUNE_CONTEXT_NAME.to_string(),
+                    input: json!({"action": "inspect"}),
+                    execution_id: None,
+                    caller: None,
+                    thought_signature: None,
+                }],
+            },
+            Message {
+                role: codewhale_models::Role::User,
+                content: vec![ContentBlock::ToolResult {
+                    execution: None,
+                    tool_use_id: "call_prune".to_string(),
+                    content: "ok".to_string(),
+                    execution_id: None,
+                    is_error: None,
+                    content_blocks: None,
+                }],
+            },
+            crate::runtime_handoff::deferred_toolbox_runtime_message(&["prune_context"]),
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "steering instruction".to_string(),
+                    cache_control: None,
+                }],
+            },
+        ];
+
+        let anchor = UnansweredUserMessage {
+            index: 2,
+            content_sha256: Engine::message_content_sha256(&messages[2]),
+        };
+        assert_eq!(active_turn_protected_start(&messages, Some(&anchor)), 2);
+        assert_eq!(
+            active_turn_protected_start(&messages[1..], Some(&anchor)),
+            0
+        );
+        assert_eq!(active_turn_protected_start(&messages, None), 0);
+
+        let ops = parse_prune_context_ops(&json!({
+            "action": "apply",
+            "ops": [
+                {"op": "offload", "msg": 2},
+                {"op": "remove", "msg": 1}
+            ]
+        }))
+        .expect("valid ops");
+        assert_eq!(ops.len(), 2);
+
+        let err = parse_prune_context_ops(&json!({
+            "action": "apply",
+            "ops": [{"op": "replace", "msg": 1}]
+        }))
+        .expect_err("replace not allowed on prune_context");
+        assert!(err.to_string().contains("expected 'offload' or 'remove'"));
+    }
 
     fn stream_backpressure_fixture(
         workspace: &std::path::Path,
@@ -8252,6 +9287,97 @@ mod tests {
             Some("first_signature")
         );
         assert!(outcome.tool_uses[1].thought_signature.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn process_stream_enforces_the_earlier_deadline_during_a_pending_read() {
+        use crate::llm_client::mock::canned;
+
+        for (max_secs, idle_secs, limit_secs, code) in [
+            (10, 60, 10, "stream_duration_limit"),
+            (60, 10, 18, "stream_stall"),
+        ] {
+            let tmp = tempdir().unwrap();
+            let (mut engine, model, mut rx) = stream_backpressure_fixture(tmp.path(), 16);
+            engine.config.stream_max_duration = Duration::from_secs(max_secs);
+            engine.config.stream_chunk_timeout = Duration::from_secs(idle_secs);
+            let stream = async_stream::stream! {
+                yield Ok(canned::text_delta(0, "partial"));
+                tokio::time::sleep(Duration::from_secs(8)).await;
+                yield Ok(StreamEvent::Ping);
+                std::future::pending::<()>().await;
+            };
+            let started = tokio::time::Instant::now();
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(limit_secs + 1),
+                engine.process_stream(
+                    Box::pin(stream),
+                    &stream_backpressure_request(),
+                    Instant::now(),
+                    None,
+                ),
+            )
+            .await
+            .expect("a pending read must not extend the earlier stream deadline");
+            assert!(started.elapsed() >= Duration::from_secs(limit_secs));
+            assert_eq!(outcome.stream_errors, 1);
+            assert_eq!(outcome.current_text_visible, "partial");
+            assert_eq!(model.call_count(), 0);
+            let errors: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                .filter_map(|event| match event {
+                    Event::Error { envelope, .. } => Some(envelope.code),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(errors, [code]);
+        }
+    }
+
+    #[tokio::test]
+    async fn process_stream_drops_stalled_stream_promptly_on_cancel() {
+        use crate::llm_client::mock::canned;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let tmp = tempdir().unwrap();
+        let (mut engine, _model, _rx) = stream_backpressure_fixture(tmp.path(), 16);
+        let dropped = Arc::new(AtomicBool::new(false));
+        let drop_flag = DropFlag(Arc::clone(&dropped));
+        let stalled = async_stream::stream! {
+            let _guard = drop_flag;
+            yield Ok(canned::text_delta(0, "partial before stall"));
+            std::future::pending::<()>().await;
+        };
+        let cancel = engine.cancel_token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            cancel.cancel();
+        });
+        let started = Instant::now();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(2),
+            engine.process_stream(
+                Box::pin(stalled),
+                &stream_backpressure_request(),
+                Instant::now(),
+                None,
+            ),
+        )
+        .await
+        .expect("cancelled stalled stream must settle promptly");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "cancel took {:?}",
+            started.elapsed()
+        );
+        assert!(dropped.load(Ordering::SeqCst), "stalled stream was dropped");
+        assert_eq!(outcome.current_text_visible, "partial before stall");
     }
 
     #[tokio::test]
@@ -9286,6 +10412,74 @@ mod tests {
             panic!("expected ProviderRequestReceipt, got {event:?}");
         };
         assert_eq!(receipt["accounting_error"].as_str(), Some(err.as_str()));
+        assert!(
+            receipt.get("cause").is_none(),
+            "completed receipt must omit cause: {receipt}"
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_request_receipt_includes_structured_cause_on_failure() {
+        let tmp = tempdir().unwrap();
+        let _home = crate::test_support::SealedHome::at(tmp.path());
+        let (engine, model, mut rx) = stream_backpressure_fixture(tmp.path(), 16);
+        let retry_observation = engine.request_retry_observation();
+        let route = crate::core::model_client::ModelClient::effective_route_envelope(
+            model.as_ref(),
+            "test-model",
+            chrono::Utc::now(),
+        );
+        let accounting_source = crate::cost_status::NativeUsageSource::capture_with_origin(
+            retry_observation.request_id.clone(),
+            crate::cost_status::UsageSpendOwner::Primary,
+            None,
+        );
+        let mut pending = Some(PendingProviderRequestReceipt {
+            request_id: retry_observation.request_id.clone(),
+            accounting_source,
+            accounting_scope: crate::cost_status::scope_token(),
+            accounting_origin: None,
+            route,
+            primary: false,
+            accounting_owned_elsewhere: true,
+            invoked: true,
+            turn_id: "turn-open-failed".to_string(),
+            request_index: 1,
+            prefix_check: json!({ "outcome": "stable" }),
+            reused_preparation: false,
+            wire: retry_observation.wire_observations.clone(),
+            transport_retries: retry_observation.retries.clone(),
+            started_at: Instant::now(),
+        });
+        let err: anyhow::Error = crate::llm_client::LlmError::HeaderTimeout {
+            waited: std::time::Duration::from_secs(30),
+            http1: false,
+            retried: 0,
+        }
+        .into();
+        let cause =
+            crate::llm_error_envelope::ProviderFailureCause::from_llm_error(&err, Some("open"));
+        let _ = engine
+            .settle_provider_request_receipt_with_cause(
+                &mut pending,
+                None,
+                "open_failed",
+                Some(&cause),
+            )
+            .await;
+
+        let event = rx
+            .try_recv()
+            .expect("ProviderRequestReceipt must be emitted");
+        let Event::ProviderRequestReceipt { receipt } = event else {
+            panic!("expected ProviderRequestReceipt, got {event:?}");
+        };
+        assert_eq!(receipt["outcome"], "open_failed");
+        assert_eq!(receipt["cause"]["code"], "llm_network_error");
+        assert_eq!(receipt["cause"]["category"], "network");
+        assert_eq!(receipt["cause"]["transmission"], "outcome_unknown");
+        assert_eq!(receipt["cause"]["timeout_ms"], 30_000);
+        assert_eq!(receipt["cause"]["phase"], "header_timeout");
     }
 
     /// Regression test for the OpenAI streaming batch tool_calls bug.
@@ -9467,6 +10661,40 @@ mod tests {
     }
 
     #[test]
+    fn execution_record_distinguishes_native_alias_dynamic_name_and_unresolved_call() {
+        let dynamic = codewhale_app_server_protocol::runtime::DynamicToolSpec {
+            namespace: None,
+            name: "RequestUserInput".into(),
+            description: "External question".into(),
+            input_schema: json!({"type": "object"}),
+            defer_loading: false,
+        };
+        let registry = crate::tools::ToolRegistryBuilder::new()
+            .with_user_input_tool(Default::default())
+            .with_dynamic_tools(&[dynamic])
+            .build(crate::tools::ToolContext::new("."));
+        let catalog = registry.to_api_tools();
+        let record = |requested: &str| {
+            let mut name = requested.to_string();
+            let def = resolve_tool_definition(&mut name, &catalog, Some(&registry), false);
+            tool_execution_record(&name, def, registry.get(&name).as_deref())
+        };
+        let alias = record("request-user-input");
+        assert_eq!(
+            alias.resolved_name.as_deref(),
+            Some(REQUEST_USER_INPUT_NAME)
+        );
+        assert!(alias.native_user_input);
+        let external = record("RequestUserInput");
+        assert_eq!(external.resolved_name.as_deref(), Some("RequestUserInput"));
+        assert!(!external.native_user_input);
+        assert!(external.request.is_none() && external.answers.is_none());
+        let unknown = record("not_a_tool");
+        assert_eq!(unknown.resolved_name, None);
+        assert!(!unknown.native_user_input);
+    }
+
+    #[test]
     fn hidden_legacy_name_keeps_its_executable_handler() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let context = crate::tools::spec::ToolContext::new(tmp.path().to_path_buf());
@@ -9476,12 +10704,93 @@ mod tests {
         let catalog = registry.to_api_tools();
         let mut tool_name = "read_file".to_string();
 
-        let tool_def = resolve_tool_definition(&mut tool_name, &catalog, Some(&registry));
+        let tool_def = resolve_tool_definition(&mut tool_name, &catalog, Some(&registry), false);
 
         assert!(tool_def.is_some());
         assert_eq!(tool_name, "read_file");
         let allowed = vec!["read_file".to_string()];
         assert!(command_allows_tool(Some(&allowed), &tool_name));
+    }
+
+    fn named_catalog_tool(name: &str) -> codewhale_models::Tool {
+        codewhale_models::Tool {
+            tool_type: None,
+            name: name.to_string(),
+            description: "d".to_string(),
+            input_schema: serde_json::json!({"type": "object"}),
+            allowed_callers: None,
+            defer_loading: None,
+            input_examples: None,
+            strict: None,
+            cache_control: None,
+        }
+    }
+
+    #[test]
+    fn moonshot_wire_recovers_a_minted_digit_led_tool_name_to_its_registry_tool() {
+        // The Moonshot request path mints digit-led registry names to the
+        // defensive `_<digit>` spelling, and the response decoder leaves
+        // that prefix in place. Dispatch must resolve the minted spelling
+        // back to the original tool, or every model call to a digit-led
+        // tool fails dispatch after the model followed the advertised name.
+        let catalog = vec![named_catalog_tool("3d_render")];
+        let mut tool_name = "_3d_render".to_string();
+
+        let tool_def = resolve_tool_definition(&mut tool_name, &catalog, None, true);
+
+        assert!(tool_def.is_some());
+        assert_eq!(tool_name, "3d_render");
+    }
+
+    #[test]
+    fn non_moonshot_routes_do_not_recover_digit_led_prefixes() {
+        // Only the Moonshot request path mints `_<digit>` spellings, so the
+        // same shape on any other route is a hallucinated name and must fail
+        // dispatch instead of resolving onto a digit-led catalog tool the
+        // model never saw advertised under that spelling.
+        let catalog = vec![named_catalog_tool("3d_render")];
+        let mut tool_name = "_3d_render".to_string();
+
+        let tool_def = resolve_tool_definition(&mut tool_name, &catalog, None, false);
+
+        assert!(tool_def.is_none());
+        assert_eq!(
+            tool_name, "_3d_render",
+            "the received spelling must stay untouched off the Moonshot wire"
+        );
+    }
+
+    #[test]
+    fn moonshot_exact_underscore_tool_wins_over_the_mint_recovery() {
+        // Registry keys `3d_render` and `_3d_render` can coexist; the request
+        // path then drops the digit-led tool instead of minting, so an exact
+        // `_3d_render` on the wire is the genuine underscore tool and the
+        // recovery must not rename it.
+        let catalog = vec![
+            named_catalog_tool("3d_render"),
+            named_catalog_tool("_3d_render"),
+        ];
+        let mut tool_name = "_3d_render".to_string();
+
+        let tool_def = resolve_tool_definition(&mut tool_name, &catalog, None, true);
+
+        assert_eq!(tool_def.map(|def| def.name.as_str()), Some("_3d_render"));
+        assert_eq!(tool_name, "_3d_render");
+    }
+
+    #[test]
+    fn moonshot_wire_recovery_keeps_genuinely_underscore_names_without_digit_led_tools() {
+        // A catalog with no digit-led tool at all: `_9lives` is just an
+        // underscore-led name and must stay itself — the recovery is scoped
+        // to minted spellings whose unprefixed name actually exists, never a
+        // blind strip.
+        let catalog = vec![named_catalog_tool("_9lives")];
+        let mut tool_name = "_9lives".to_string();
+
+        let tool_def = resolve_tool_definition(&mut tool_name, &catalog, None, true);
+
+        assert_eq!(tool_def.map(|def| def.name.as_str()), Some("_9lives"));
+        assert_eq!(tool_name, "_9lives");
     }
 
     #[test]
@@ -9493,15 +10802,15 @@ mod tests {
             .build(context);
         let catalog = registry.to_api_tools();
 
-        for legacy in ["File", "read_file", "write_file", "edit_file"] {
+        for legacy in ["read_file", "write_file", "edit_file"] {
             let mut name = legacy.to_string();
-            assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_some());
+            assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry), false).is_some());
             assert_eq!(name, legacy);
         }
     }
 
     #[tokio::test]
-    async fn saved_legacy_file_and_bash_calls_keep_their_handlers_and_inputs() {
+    async fn retired_file_and_bash_names_do_not_use_hidden_handlers_while_file_aliases_execute() {
         let tmp = tempfile::tempdir().expect("tempdir");
         std::fs::write(tmp.path().join("legacy.txt"), "before\n").expect("fixture");
         let context = crate::tools::spec::ToolContext::new(tmp.path().to_path_buf())
@@ -9512,110 +10821,52 @@ mod tests {
             .build(context);
         let catalog = registry.to_api_tools();
 
-        for input in [
-            serde_json::json!({"action": "read", "path": "legacy.txt"}),
-            serde_json::json!({"action": "write", "path": "written.txt", "content": "saved\n"}),
-            serde_json::json!({
-                "action": "edit",
-                "path": "legacy.txt",
-                "search": "before",
-                "replace": "after"
-            }),
-        ] {
-            let mut name = "File".to_string();
-            assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_some());
-            assert_eq!(name, "File");
+        let mut name = "File".to_string();
+        assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry), false).is_none());
+        assert!(
             registry
-                .execute_full(&name, input)
+                .execute_full(
+                    "File",
+                    serde_json::json!({"action": "write", "path": "written.txt", "content": "x"}),
+                )
                 .await
-                .expect("saved File call should replay through the hidden action handler");
-        }
-        assert_eq!(
-            std::fs::read_to_string(tmp.path().join("legacy.txt")).expect("edited fixture"),
-            "after\n"
+                .is_err()
         );
+        assert!(!tmp.path().join("written.txt").exists());
+
+        registry
+            .execute_full("read_file", serde_json::json!({"path": "legacy.txt"}))
+            .await
+            .expect("read_file still executes for protocol clients");
+        registry
+            .execute_full(
+                "write_file",
+                serde_json::json!({"path": "written.txt", "content": "saved\n"}),
+            )
+            .await
+            .expect("write_file still executes for protocol clients");
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("written.txt")).expect("written fixture"),
             "saved\n"
         );
 
+        assert!(!registry.contains("Bash"));
         let mut name = "Bash".to_string();
-        assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_some());
-        assert_eq!(name, "Bash");
+        assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry), false).is_some());
+        assert_eq!(name, "bash");
         let command = if cfg!(windows) {
             "echo legacy-bash"
         } else {
             "printf legacy-bash"
         };
-        let result = registry
+        let legacy_err = registry
             .execute_full(
                 &name,
                 serde_json::json!({"action": "run", "command": command}),
             )
             .await
-            .expect("saved Bash call should replay through the hidden action handler");
-        assert!(result.content.contains("legacy-bash"), "{}", result.content);
-    }
-
-    #[tokio::test]
-    async fn plan_saved_file_replay_blocks_mutations_without_side_effects() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let legacy_path = tmp.path().join("legacy.txt");
-        std::fs::write(&legacy_path, "before\n").expect("fixture");
-        let context = crate::tools::spec::ToolContext::new(tmp.path().to_path_buf());
-        let registry = crate::tools::ToolRegistryBuilder::new()
-            .with_file_tools()
-            .build(context);
-        let catalog = registry.to_api_tools();
-
-        for input in [
-            json!({"action": "write", "path": "written.txt", "content": "saved\n"}),
-            json!({
-                "action": "edit",
-                "path": "legacy.txt",
-                "search": "before",
-                "replace": "after"
-            }),
-            json!({
-                "action": "patch",
-                "path": "legacy.txt",
-                "patch": "@@ -1,1 +1,1 @@\n-before\n+after\n"
-            }),
-        ] {
-            let mut name = "File".to_string();
-            assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_some());
-            let prepared = prepare_tool_call(&name, input.clone(), Some(&registry), false)
-                .expect("saved File call prepares through its hidden handler");
-            assert!(!prepared.call.read_only);
-            assert!(mode_blocks_write_capable_tool(
-                AppMode::Plan,
-                &name,
-                &prepared.call.input,
-                prepared.call.read_only
-            ));
-        }
-
-        assert_eq!(
-            std::fs::read_to_string(&legacy_path).expect("unchanged fixture"),
-            "before\n"
-        );
-        assert!(!tmp.path().join("written.txt").exists());
-
-        let read = json!({"action": "read", "path": "legacy.txt"});
-        let prepared = prepare_tool_call("File", read.clone(), Some(&registry), false)
-            .expect("saved read prepares");
-        assert!(prepared.call.read_only);
-        assert!(!mode_blocks_write_capable_tool(
-            AppMode::Plan,
-            "File",
-            &read,
-            prepared.call.read_only
-        ));
-        let result = registry
-            .execute_full("File", read)
-            .await
-            .expect("Plan-compatible saved File read remains usable");
-        assert!(result.content.contains("before"), "{}", result.content);
+            .expect_err("legacy Bash action input should be refused on lowercase bash");
+        assert!(legacy_err.to_string().contains("action"), "{legacy_err}");
     }
 
     #[test]
@@ -10514,7 +11765,7 @@ impl Engine {
         let mut catalog = policy.catalog.clone();
         let mut active = policy.active_names.clone();
         let mut budget = ToolCallBudget::new(policy.max_tool_calls);
-        let planned = self
+        let mut planned = self
             .plan_tool_calls(
                 client.as_ref(),
                 &mut turn,
@@ -10538,11 +11789,14 @@ impl Engine {
             tool_call_budget: &mut budget,
             fleet_denial_guard: None,
             authority_changed: false,
+            prune_anchor: None,
+            prune_applied: false,
         };
         let turn_id = gate.turn.id.clone();
         let (outcomes, _) = self
             .execute_planned_tools(
                 planned.plans,
+                &mut planned.executions,
                 &turn_id,
                 "",
                 &mut catalog,
@@ -10566,6 +11820,7 @@ impl Engine {
                 client.as_ref(),
                 policy,
                 outcomes,
+                planned.executions,
                 &mut turn,
                 &mut catalog,
                 &mut active,

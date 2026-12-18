@@ -118,7 +118,7 @@ env -i \
     export "$CW_SMOKE_CRED_VAR=$CW_SMOKE_CRED"
     unset CW_SMOKE_CRED
     exec codewhale exec \
-      --provider "$1" --model "$2" --reasoning-effort "$3" --json "$4"
+      --provider "$1" --model "$2" --reasoning-effort "$3" --no-tools --json "$4"
   ' sh "$CW_SMOKE_PROVIDER" "$CW_SMOKE_MODEL" "$CW_SMOKE_EFFORT" "$CW_SMOKE_PROMPT"
 ```
 
@@ -140,7 +140,7 @@ explanations.
 
 ## Step 4 — optional: tool-and-reasoning receipt
 
-The `--json` one-shot above records the resolved route claimed by the harness;
+The `--no-tools --json` one-shot above records the resolved route claimed by the harness;
 it does not independently prove which endpoint handled the request. To also see
 tool-catalog and reasoning receipts, use the streaming form (still inside the
 same `env -i` wrapper, substituting the `exec` line):
@@ -153,7 +153,7 @@ same `env -i` wrapper, substituting the `exec` line):
 
 ## Step 5 — what to record
 
-From the `--json` one-shot receipt:
+From the `--no-tools --json` one-shot receipt:
 
 | Field | Expectation |
 | --- | --- |

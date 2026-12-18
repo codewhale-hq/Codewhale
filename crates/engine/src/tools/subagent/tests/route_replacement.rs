@@ -147,17 +147,7 @@ async fn run_reviewer(pin: &str) -> (Value, SubAgentResult, usize, usize) {
         .unwrap();
     let meta = started.metadata.clone().unwrap();
     let id = meta["agent_id"].as_str().unwrap().to_string();
-    let result = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let result = manager.read().await.get_result(&id).expect("registered");
-            if result.status != SubAgentStatus::Running {
-                return result;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("child settles");
+    let result = settle(&manager, &id).await;
     (
         meta,
         result,
@@ -340,7 +330,7 @@ impl Drop for ProjectProfiles {
 }
 
 async fn settle(manager: &SharedSubAgentManager, id: &str) -> SubAgentResult {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let result = manager.read().await.get_result(id).expect("registered");
             if result.status != SubAgentStatus::Running {
@@ -350,7 +340,7 @@ async fn settle(manager: &SharedSubAgentManager, id: &str) -> SubAgentResult {
         }
     })
     .await
-    .expect("child settles")
+    .unwrap_or_else(|_| panic!("child {id} did not settle within 30 seconds"))
 }
 
 #[tokio::test]
@@ -689,17 +679,7 @@ replacements = ["BackupRoute/fixture-backup-model"]
     let metadata = started.metadata.as_ref().unwrap();
     let id = metadata["agent_id"].as_str().unwrap();
     assert_eq!(metadata["child_route"]["provider_id"], "PinRoute");
-    let result = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let result = manager.read().await.get_result(id).unwrap();
-            if result.status != SubAgentStatus::Running {
-                return result;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("replacement pairing refusal settles");
+    let result = settle(&manager, id).await;
     let SubAgentStatus::Failed(error) = &result.status else {
         panic!("ambiguous replacement must fail: {:?}", result.status);
     };

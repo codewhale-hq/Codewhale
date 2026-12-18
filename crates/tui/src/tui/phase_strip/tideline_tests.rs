@@ -64,7 +64,11 @@ fn footer_matches_goldens_at_blocker_sizes() {
     let fixture = working();
     for (w, h) in BLOCKER_SIZES {
         let footer = fixture.widget(&UI_THEME);
-        assert_matches_golden(&format!("footer_{w}x{h}"), &draw(w, h, &footer));
+        let rows = draw(w, h, &footer);
+        assert_matches_golden(
+            &format!("footer_{w}x{h}"),
+            &format!("{}\n", rows.trim_end()),
+        );
     }
 }
 
@@ -76,7 +80,7 @@ fn posture_bar_reads_dial_clock_counts_hint() {
     let band = text.lines().last().unwrap_or_default().trim_end();
     assert_eq!(
         band,
-        " ● ask  Shift+Tab to change   working 1m 15s   2 agents   worked 41m 12s   Esc to interrupt"
+        " ● ask  Shift+Tab to change │ working 1m 15s   2 agents   worked 41m 12s   Esc to interrupt"
     );
 }
 
@@ -259,7 +263,7 @@ fn posture_bar_prints_cycle_keys_only_when_live() {
     fixture.permission_key = None;
     let text = draw(120, 30, &fixture.widget(&UI_THEME));
     assert!(
-        text.contains(" ● ask   working 1m 15s   2 agents   worked 41m 12s"),
+        text.contains(" ● ask │ working 1m 15s   2 agents   worked 41m 12s"),
         "{text}"
     );
     assert!(!text.contains('('), "{text}");
@@ -297,7 +301,7 @@ fn posture_bar_degenerate_sizes_do_not_panic() {
 
 use super::tideline_footer_from_app;
 use crate::tui::app::{App, OnboardingState};
-use crate::tui::footer_hints::{AGENT_ARROWS, ENTER_AGAIN, ESC_INTERRUPT, PERMISSION_CYCLE};
+use crate::tui::footer_hints::{AGENT_ARROWS, ESC_INTERRUPT, PERMISSION_CYCLE};
 
 fn session_app() -> App {
     let mut app = crate::tui::test_support::test_app_with_options(
@@ -343,7 +347,7 @@ fn cycle_keys_show_at_zero_and_one_use_and_go_bare_at_two() {
     let facts = tideline_footer_from_app(&mut app, 120);
     assert_eq!(
         facts.permission_chip.0,
-        "plan · files: read-only (unenforced)"
+        "Plan · files: read-only (unenforced)"
     );
 }
 
@@ -364,43 +368,47 @@ fn interrupt_hint_shows_at_zero_and_one_use_and_clears_at_two() {
     assert!(tideline_footer_from_app(&mut app, 120).hint.is_none());
 }
 
-/// #6502: while the workbar owns focus, Esc closes the workbar instead of
-/// interrupting, so the posture bar must not promise an interrupt.
+/// #6502: while the workbar, vim Insert or agent focus owns Esc, Esc does
+/// not interrupt, so the posture bar must not promise an interrupt.
 #[test]
 fn interrupt_hint_stands_down_while_the_workbar_owns_esc() {
     let mut app = session_app();
     app.is_loading = true;
-    app.work_surface.focused = true;
-    let facts = tideline_footer_from_app(&mut app, 120);
-    assert!(
-        facts
+    let names_esc = |app: &mut App| {
+        tideline_footer_from_app(app, 120)
             .hint
-            .as_ref()
-            .is_none_or(|(text, _)| !text.contains("Esc")),
-        "{:?}",
-        facts.hint.as_ref().map(|(text, _)| text)
-    );
+            .is_some_and(|(text, _)| text.contains("Esc"))
+    };
+    assert!(names_esc(&mut app));
+    app.work_surface.focused = true;
+    assert!(!names_esc(&mut app));
+    app.work_surface.focused = false;
+    app.composer.vim_enabled = true;
+    app.composer.vim_mode = crate::tui::app::VimMode::Insert;
+    assert!(!names_esc(&mut app));
+    app.composer.vim_mode = crate::tui::app::VimMode::Normal;
+    app.agent_focus = Some(crate::tui::agent_focus::AgentFocus::new(
+        "worker-1".to_string(),
+        "worker-1".to_string(),
+    ));
+    assert!(!names_esc(&mut app));
 }
 
-/// The open double-tap window advertises the second Enter until that steer
-/// has fired twice.
 #[test]
-fn enter_again_hint_shows_at_zero_and_one_use_and_clears_at_two() {
+fn busy_footer_teaches_one_available_action_at_a_time() {
     let mut app = session_app();
     app.is_loading = true;
-    app.arm_double_tap_window();
-    let facts = tideline_footer_from_app(&mut app, 120);
-    let (text, _) = facts
-        .hint
-        .as_ref()
-        .expect("an open double-tap window names Enter");
-    assert!(text.contains("Enter"), "{text}");
-
-    set_uses(&mut app, ENTER_AGAIN, 1);
-    assert!(tideline_footer_from_app(&mut app, 120).hint.is_some());
-
-    set_uses(&mut app, ENTER_AGAIN, 2);
-    assert!(tideline_footer_from_app(&mut app, 120).hint.is_none());
+    app.subagent_cache.push(completed_subagent("agent-a"));
+    let arrows = crate::tui::agent_focus::footer_agent_hints(&app);
+    let first = tideline_footer_from_app(&mut app, 160).hint.unwrap().0;
+    assert!(first.contains("Esc") && !first.contains(&arrows), "{first}");
+    set_uses(&mut app, ESC_INTERRUPT, 2);
+    assert_eq!(
+        tideline_footer_from_app(&mut app, 160).hint.unwrap().0,
+        arrows
+    );
+    app.input = "draft".into();
+    assert!(tideline_footer_from_app(&mut app, 160).hint.is_none());
 }
 
 fn completed_subagent(id: &str) -> codewhale_engine::tools::subagent::SubAgentResult {
@@ -628,6 +636,10 @@ fn clock_distinguishes_working_from_waiting_on_something() {
     assert_eq!(waiting.0, "needs you 1m 15s");
     assert_eq!(waiting.1, ChromeInk::Waiting);
     assert_ne!(waiting.1, working.1, "waiting must not read as working");
+
+    app.turn_started_at = None;
+    let waiting = tideline_footer_from_app(&mut app, 40).turn_clock;
+    assert_eq!(waiting, Some(("needs you".into(), ChromeInk::Waiting)));
 }
 
 /// A fresh session says nothing: no turn has run, so there is no clock to
@@ -762,12 +774,7 @@ fn posture_shortcuts_recede_without_changing_count_click_targets() {
     let key = column("Shift+Tab to change");
     assert!(buf[(label, 0)].modifier.contains(Modifier::BOLD));
     assert!(!buf[(key, 0)].modifier.contains(Modifier::BOLD));
-    assert_eq!(
-        buf[(key, 0)].fg,
-        super::tchrome(&UI_THEME, ChromeInk::MetadataHint)
-            .fg
-            .unwrap()
-    );
+    assert_eq!(buf[(key, 0)].fg, UI_THEME.text_muted);
     assert_ne!(buf[(label, 0)].fg, buf[(key, 0)].fg);
     assert_eq!(targets.len(), 1);
     let (index, target) = targets[0];

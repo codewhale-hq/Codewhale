@@ -79,7 +79,6 @@ impl Workspace {
     /// the secondary resolution pass. Convenience entry point intended for
     /// callers that don't already have a CWD on hand; the App routes through
     /// [`Workspace::with_cwd`] with its own captured launch directory.
-    #[allow(dead_code)] // Keeps the surface stable for #97 (Ctrl+P picker).
     pub fn new(root: PathBuf) -> Self {
         Self::with_cwd(root, std::env::current_dir().ok())
     }
@@ -2117,7 +2116,7 @@ mod tests {
             tmp.path(),
         );
         ws.observe_tool_call(
-            "session_get",
+            "session_search",
             &serde_json::json!({ "session_id": "abc" }),
             Some("user: check src/decoy.rs"),
             tmp.path(),
@@ -2197,14 +2196,14 @@ mod tests {
             Message {
                 role: Role::User,
                 content: vec![
-                    ContentBlock::ToolResult {
+                    ContentBlock::ToolResult { execution: None,
                         execution_id: None,
                         tool_use_id: "grep_1".to_string(),
                         content: r#"{"success":true,"touched_files":["src/noise.rs"]}"#.to_string(),
                         is_error: None,
                         content_blocks: None,
                     },
-                    ContentBlock::ToolResult {
+                    ContentBlock::ToolResult { execution: None,
                         execution_id: None,
                         tool_use_id: "patch_1".to_string(),
                         content: "{\"success\":true,\"touched_files\":[\"src/compaction.rs\"]}\n\n[hook context] src/noise.rs".to_string(),

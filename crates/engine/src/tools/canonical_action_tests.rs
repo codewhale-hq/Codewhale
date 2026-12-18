@@ -17,22 +17,15 @@ fn retired_names_are_not_model_visible() {
 
 #[test]
 fn shared_prompt_text_names_only_callable_tools() {
-    assert_text_names_only_callable_tools_with_auto_active(
+    assert_text_names_only_callable_tools(
         "GOAL_CONTINUATION_PROMPT",
         crate::prompts::GOAL_CONTINUATION_PROMPT,
-        crate::core::engine::tool_catalog::GOAL_FOLLOWUP_TOOLS,
-    );
-    assert_text_names_only_callable_tools(
-        "HANDLE_READ_ACTIVATION_HINT",
-        crate::tools::handle::HANDLE_READ_ACTIVATION_HINT,
     );
 }
 
 /// The catalog is re-sent on every request, so a retired name in it is a
 /// per-turn lie to every model. `verifier.rs` already guarded one such
 /// description by hand; this covers the whole advertised surface at once.
-/// `verify` joins the chain because its model-visible description
-/// cross-references other tools, so everything it names must be callable.
 #[test]
 fn no_advertised_tool_teaches_a_retired_name() {
     use crate::tools::registry::ToolRegistryBuilder;
@@ -47,7 +40,6 @@ fn no_advertised_tool_teaches_a_retired_name() {
         .with_test_runner_tool()
         .with_web_tools()
         .with_patch_tools()
-        .with_verify_tool(None, "test-model".to_string())
         .build(ToolContext::new(tmp.path().to_path_buf()));
 
     for tool in registry.to_api_tools() {

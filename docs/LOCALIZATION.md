@@ -110,17 +110,17 @@ renders another language's script by accident.
 | Ukrainian | `uk` | **partial** | #4791 — shipped alongside Russian, same scope. |
 | Spanish | `es` | **partial** | #3093. Same scope as Japanese. |
 | Brazilian Portuguese | `pt-BR` | **partial** | #3093. Same scope as Japanese. |
-| French | `fr` | **planned** | #4788 — TUI pack shipped in v0.9.2; website next wave. |
-| German | `de` | **planned** | #4788 — TUI pack shipped in v0.9.2; website next wave. |
-| Catalan | `ca` | **planned** | #4749/#4788 — TUI pack shipped in v0.9.2; website next wave. |
+| French | `fr` | **planned** | #4788 — TUI pack available; website next wave. |
+| German | `de` | **planned** | #4788 — TUI pack available; website next wave. |
+| Catalan | `ca` | **planned** | #4749/#4788 — TUI pack available; website next wave. |
 | Indonesian | `id` | **partial** | #4789. Same scope as Japanese. |
-| Hindi | `hi` | **planned** | #4790 — TUI pack shipped in v0.9.2; website next wave. |
+| Hindi | `hi` | **planned** | #4790 — TUI pack available; website next wave. |
 | Arabic | `ar` | **deferred** | RTL candidate. Deferred until layout/typography QA exists (bidirectional text, mirrored chrome, number formatting). |
 
 Every partial locale carries the full 52/62 key set (see
 `npm run check:locales`); the chrome and home page are genuinely translated,
 not English pass-through — `dictionaries.test.ts` fails on an English
-prose value in a non-English pack. The new v0.9.4 strings are
+prose value in a non-English pack. The localized strings are
 machine-translated to the same standard as the rest of each pack and are
 **awaiting native-speaker review**, consistent with the TUI packs above.
 

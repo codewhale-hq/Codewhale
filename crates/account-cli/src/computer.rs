@@ -36,6 +36,14 @@ pub(crate) struct ComputerOptions {
     pub stop: bool,
     #[arg(
         long,
+        value_name = "PROVIDER",
+        requires = "thread",
+        conflicts_with_all = ["key_stdin", "stop", "approve", "deny", "prepare_model", "configured_model", "cloud_provider", "cloud_model", "whale"],
+        help = "Remove a provider key from every session on the computer of --thread"
+    )]
+    pub clear_key: Option<String>,
+    #[arg(
+        long,
         value_name = "ID",
         conflicts_with = "deny",
         help = "Allow one pending tool request in --thread"
@@ -75,6 +83,7 @@ impl ComputerOptions {
             || self.cloud_model.is_some()
             || self.key_stdin
             || self.stop
+            || self.clear_key.is_some()
             || self.approve.is_some()
             || self.deny.is_some()
             || self.json
@@ -186,6 +195,7 @@ pub(super) fn run<T: CloudTransport, W: Write>(
             || args.options.prepare_model
             || args.options.key_stdin
             || args.options.stop
+            || args.options.clear_key.is_some()
             || args.options.approve.is_some()
             || args.options.deny.is_some()
         {
@@ -217,6 +227,7 @@ pub(super) fn run<T: CloudTransport, W: Write>(
         && !options.key_stdin
         && !options.prepare_model
         && !options.stop
+        && options.clear_key.is_none()
         && options.approve.is_none()
         && options.deny.is_none()
     {
@@ -236,13 +247,14 @@ pub(super) fn run<T: CloudTransport, W: Write>(
         options.approve.is_some(),
         options.deny.is_some(),
         options.prepare_model,
+        options.clear_key.is_some(),
     ]
     .into_iter()
     .filter(|x| *x)
     .count()
         > 1
     {
-        bail!("Choose a prompt, --stop, --approve, or --deny.");
+        bail!("Choose a prompt, --stop, --approve, --deny, or --clear-key.");
     }
     if prompt.chars().count() > 128_000 {
         bail!("The cloud prompt is too long; keep it under 128,000 characters.");
@@ -265,6 +277,18 @@ pub(super) fn run<T: CloudTransport, W: Write>(
     }
     if let Some(value) = &options.computer {
         validate_resource_id(value, "Computer")?;
+    }
+    let clear_provider = options.clear_key.as_deref();
+    if let Some(provider) = clear_provider {
+        if options.thread.is_none() || args.operation_key.is_some() {
+            bail!("Use --clear-key with an existing --thread and no operation key.");
+        }
+        if !ProviderKind::all()
+            .iter()
+            .any(|kind| kind.as_str() == provider)
+        {
+            bail!("Use a built-in provider ID, such as stepfun or opencode-go.");
+        }
     }
     if let (Some(provider), Some(model)) = (&options.cloud_provider, &options.cloud_model) {
         validate_model_route(provider, model)?;
@@ -323,12 +347,16 @@ pub(super) fn run<T: CloudTransport, W: Write>(
     {
         bail!("This account conversation is unavailable.");
     }
-    let whale_id = options.whale.clone().or_else(|| {
-        thread["agentId"]
-            .as_str()
-            .filter(|id| !id.is_empty() && thread["agentFleetRevision"].as_u64().is_some())
-            .map(str::to_string)
-    });
+    let whale_id = if clear_provider.is_some() {
+        None
+    } else {
+        options.whale.clone().or_else(|| {
+            thread["agentId"]
+                .as_str()
+                .filter(|id| !id.is_empty() && thread["agentFleetRevision"].as_u64().is_some())
+                .map(str::to_string)
+        })
+    };
     let whale_route = match &whale_id {
         Some(id) => {
             validate_resource_id(id, "Whale")?;
@@ -408,6 +436,9 @@ pub(super) fn run<T: CloudTransport, W: Write>(
         bail!("This computer does not belong to the signed-in account.");
     }
     if machine["computer"]["status"] != "running" {
+        if clear_provider.is_some() {
+            bail!("This computer is not running. No key removal was confirmed.");
+        }
         bail!(
             "Start this computer with `codewhale account computers start {computer}`, then retry the same session."
         );
@@ -444,6 +475,8 @@ pub(super) fn run<T: CloudTransport, W: Write>(
         existing_binding
     } else if options.stop {
         bail!("This conversation has no connected task to stop.");
+    } else if clear_provider.is_some() {
+        bail!("This conversation is not connected to its computer. Nothing was cleared.");
     } else {
         account.request(
             HttpMethod::Post,
@@ -610,6 +643,23 @@ pub(super) fn run<T: CloudTransport, W: Write>(
             "prompt": prompt, "operation_key": operation_key, "model": model,
             "model_provider": provider, "model_provider_id": provider_id,
         })).with_context(|| format!("Session {thread_id}: retry the original request with --operation-key {operation_key}"))?
+    } else if let Some(provider) = clear_provider {
+        let reply = account.operation(
+            thread_id,
+            &computer,
+            &runtime,
+            "clear-key",
+            json!({ "provider": provider }),
+        )?;
+        if reply["provider"].as_str() != Some(provider)
+            || reply["scope"] != "session"
+            || reply["backend"] != "memory"
+            || reply["cleared"] != true
+        {
+            bail!("The computer did not confirm that it cleared the {provider} key.");
+        }
+        json!({ "provider": provider, "scope": "session", "backend": "memory", "cleared": true,
+            "message": format!("Cleared the {provider} key on computer {computer}. This affects every session on this computer. Saved account keys are unchanged.") })
     } else if options.stop {
         if let Some(turn) = turns
             .iter()

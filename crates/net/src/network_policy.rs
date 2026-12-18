@@ -39,6 +39,7 @@
 //! `~/.codewhale/audit.log`). Best-effort: write failures are logged but do
 //! not block the call.
 
+use codewhale_release::http_guard::{host_matches, normalize_host};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
@@ -212,12 +213,27 @@ impl From<codewhale_config::NetworkPolicyToml> for NetworkPolicy {
 /// base table.
 #[must_use]
 pub fn network_policy_from_document(path: &Path) -> Option<NetworkPolicy> {
+    use std::io::Read;
+
     #[derive(Deserialize)]
     struct NetworkTable {
         network: Option<codewhale_config::NetworkPolicyToml>,
     }
 
-    let contents = fs::read_to_string(path).ok()?;
+    const MAX_POLICY_DOCUMENT_BYTES: u64 = 4 * 1024 * 1024;
+    let file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_POLICY_DOCUMENT_BYTES {
+        return None;
+    }
+    let mut raw = Vec::new();
+    file.take(MAX_POLICY_DOCUMENT_BYTES + 1)
+        .read_to_end(&mut raw)
+        .ok()?;
+    if raw.len() as u64 > MAX_POLICY_DOCUMENT_BYTES {
+        return None;
+    }
+    let contents = String::from_utf8(raw).ok()?;
     let parsed: NetworkTable = toml::from_str(&contents).ok()?;
     parsed.network.map(NetworkPolicy::from)
 }
@@ -370,63 +386,6 @@ impl NetworkPolicy {
     }
 }
 
-/// Normalize a host for matching: lowercase, trim whitespace, strip a single
-/// trailing dot (FQDN form), and strip a leading `*.` or `.` for entries that
-/// are written that way in config (we treat both as subdomain wildcards on
-/// the *match* side, but on input normalization we keep the leading dot so
-/// `host_matches` can detect the wildcard intent).
-fn normalize_host(host: &str) -> String {
-    let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    let (wildcard, name) = match trimmed.strip_prefix("*.") {
-        Some(rest) => (".", rest),
-        None => match trimmed.strip_prefix('.') {
-            Some(rest) => (".", rest),
-            None => ("", trimmed.as_str()),
-        },
-    };
-    if wildcard.is_empty() {
-        let unbracketed = name
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-            .unwrap_or(name);
-        if let Ok(v6) = unbracketed.parse::<std::net::Ipv6Addr>() {
-            return v6.to_string();
-        }
-    }
-    // Only a bare host goes through the URL parser: an entry with URL syntax
-    // in it would otherwise turn into a different host (`例子.com@evil.com`
-    // into `evil.com`), so it keeps matching nothing, as it did before.
-    if name.is_ascii()
-        || name.contains(['@', '/', '\\', '?', '#', ':'])
-        || name.chars().any(char::is_whitespace)
-    {
-        return format!("{wildcard}{name}");
-    }
-    let ascii = reqwest::Url::parse(&format!("http://{name}/"))
-        .ok()
-        .and_then(|url| {
-            url.host_str()
-                .map(|host| host.trim_end_matches('.').to_owned())
-        })
-        .unwrap_or_else(|| name.to_string());
-    format!("{wildcard}{ascii}")
-}
-
-/// Match a single allow/deny entry against an already-normalized host.
-fn host_matches(entry: &str, normalized_host: &str) -> bool {
-    let entry_norm = normalize_host(entry);
-    if let Some(suffix) = entry_norm.strip_prefix('.') {
-        // Wildcard subdomain rule. Match any host ending in `.suffix`, but
-        // *not* the bare `suffix` itself (per spec).
-        if suffix.is_empty() || normalized_host.parse::<IpAddr>().is_ok() {
-            return false;
-        }
-        normalized_host.ends_with(&format!(".{suffix}"))
-    } else {
-        entry_norm == normalized_host
-    }
-}
-
 /// Parse an IPv4 CIDR string such as `"198.18.0.0/15"` into `(base, prefix)`.
 /// Returns `None` for malformed input or a prefix length above 32.
 fn parse_ipv4_cidr(cidr: &str) -> Option<(Ipv4Addr, u8)> {
@@ -500,7 +459,9 @@ impl NetworkAuditor {
     }
 
     fn try_record(&self, host: &str, tool: &str, decision_label: &str) -> std::io::Result<()> {
-        if let Some(parent) = self.path.parent() {
+        if let Some(parent) = self.path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent)?;
         }
         let mut file = OpenOptions::new()
@@ -1378,5 +1339,14 @@ mod tests {
         let err = NetworkDenied("api.example.com".to_string());
         assert_eq!(err.host(), "api.example.com");
         assert!(format!("{err}").contains("api.example.com"));
+    }
+
+    #[test]
+    fn network_policy_from_document_refuses_oversized_files() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("huge.toml");
+        let oversize = vec![b'#'; (4 * 1024 * 1024) + 1];
+        fs::write(&path, oversize).expect("write oversized file");
+        assert!(network_policy_from_document(&path).is_none());
     }
 }

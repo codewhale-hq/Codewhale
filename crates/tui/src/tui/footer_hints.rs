@@ -20,11 +20,7 @@ pub(crate) const USES_TO_RETIRE: u8 = 2;
 /// [`USES_TO_RETIRE`] uses, then renders the bare state.
 pub(crate) const PERMISSION_CYCLE: &str = "permission_cycle";
 pub(crate) const ESC_INTERRUPT: &str = "esc_interrupt";
-pub(crate) const ENTER_AGAIN: &str = "enter_again";
 pub(crate) const AGENT_ARROWS: &str = "agent_arrows";
-/// The idle bottom-of-screen affordance that opens the work dock. Founder
-/// live-test: "what do we press at the bottom to get the workbar to show up?"
-pub(crate) const DOCK_OPEN: &str = "dock_open";
 /// The `/help` route hint on the metrics line. It retires like every other
 /// hint so the row stops advertising a route the user already knows
 /// (founder, 2026-09-08: an always-on key hint is noise).
@@ -89,7 +85,7 @@ mod tests {
     fn hints_retire_after_two_uses() {
         let uses = BTreeMap::new();
         assert!(!retired(&uses, PERMISSION_CYCLE));
-        for key in [PERMISSION_CYCLE, ESC_INTERRUPT, ENTER_AGAIN, AGENT_ARROWS] {
+        for key in [PERMISSION_CYCLE, ESC_INTERRUPT, AGENT_ARROWS] {
             let mut uses = BTreeMap::new();
             uses.insert(key.to_string(), 1);
             assert!(!retired(&uses, key), "{key} at 1 use still shows");

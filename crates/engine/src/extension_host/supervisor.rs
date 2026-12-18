@@ -127,7 +127,7 @@ const OUTBOUND_QUEUE: usize = 128;
 pub enum HostCallError {
     #[error("{message} (extension error {code})")]
     Rpc { code: i64, message: String },
-    #[error("extension host exited: {0}")]
+    #[error("plugin host exited: {0}")]
     Exited(String),
     #[error("cancelled: {0}")]
     Cancelled(String),
@@ -136,7 +136,7 @@ pub enum HostCallError {
         method: &'static str,
         after: Duration,
     },
-    #[error("extension host channel is full")]
+    #[error("plugin host channel is full")]
     Busy,
 }
 
@@ -166,6 +166,7 @@ pub struct HostLaunch {
     /// build pins ([`tier::BUILTIN_MODULES`]), which the host bundle embedded
     /// from the same build must agree with ([`check_hello_identity`]).
     pub builtin_modules: &'static [BuiltinModule],
+    pub activate_deadline: Duration,
     #[cfg(not(windows))]
     pub native_snapshot_roots: Vec<PathBuf>,
     /// Exact verified Native LPAC plan; Builtin retains its labelled exception.
@@ -584,6 +585,7 @@ pub fn plan_launch(
             memory_cap,
             memory: MemoryEnforcement::JobObject,
             builtin_modules: tier::BUILTIN_MODULES,
+            activate_deadline: ACTIVATE_DEADLINE,
             windows: Some(sandbox),
         });
     }
@@ -1166,7 +1168,7 @@ fn host_launch(
         }
         Err(reason) if tier == HostTier::Plugin => {
             return Err(format!(
-                "Native extensions require a verified OS sandbox: {reason}"
+                "Native plugins require a verified OS sandbox: {reason}"
             ));
         }
         // Only the pinned Builtin tier may run without filesystem/network
@@ -1191,6 +1193,7 @@ fn host_launch(
         memory_cap,
         memory: MemoryEnforcement::planned(runtime.kind),
         builtin_modules: tier::BUILTIN_MODULES,
+        activate_deadline: ACTIVATE_DEADLINE,
         #[cfg(not(windows))]
         native_snapshot_roots: Vec::new(),
         #[cfg(windows)]
@@ -1479,7 +1482,8 @@ pub fn registry_host_request<E: HostEvents + ?Sized>(
         }),
         HostRequest::SubagentStart(_)
         | HostRequest::SubagentResult(_)
-        | HostRequest::SubagentDispose(_) => Err(RpcErrorWire {
+        | HostRequest::SubagentDispose(_)
+        | HostRequest::SubagentPrompt(_) => Err(RpcErrorWire {
             code: error_code::NOT_AVAILABLE,
             message: "subagent requests are not served here".to_string(),
             data: None,
@@ -1669,6 +1673,7 @@ pub struct HostProcess {
     /// Runtime version as reported by the host in `host/hello`.
     pub runtime_version: std::sync::OnceLock<String>,
     pub memory_cap: u64,
+    activate_deadline: Duration,
     /// How the cap is enforced for this process, settled at the handshake.
     memory: Arc<std::sync::OnceLock<MemoryEnforcement>>,
     pub sandbox: HostSandbox,
@@ -1788,16 +1793,14 @@ fn spawn_host(
         Ok(tree) => Arc::new(tree),
         Err(error) => {
             let _ = child.start_kill();
-            return Err(format!("failed to contain the extension host: {error}"));
+            return Err(format!("failed to contain the plugin host: {error}"));
         }
     };
     #[cfg(windows)]
     if let Err(error) = tree.limit_process_memory(launch.memory_cap) {
         let _ = tree.kill();
         let _ = child.start_kill();
-        return Err(format!(
-            "failed to cap the extension host's memory: {error}"
-        ));
+        return Err(format!("failed to cap the plugin host's memory: {error}"));
     }
     let stdin = child.stdin.take().ok_or("host stdin unavailable")?;
     let stdout = child.stdout.take().ok_or("host stdout unavailable")?;
@@ -1836,7 +1839,7 @@ impl HostProcess {
         let snapshot_roots = self.native_snapshot_roots.clone();
         let policy = codewhale_plugins::activation::extension_host_policy_enabled();
         if !policy {
-            return Err("Native extensions are disabled".into());
+            return Err("Native plugins are disabled".into());
         }
         #[cfg(any(test, feature = "test-support"))]
         let env_scope = crate::test_support::env_scope_ticket();
@@ -2065,6 +2068,7 @@ impl HostProcess {
             runtime: launch.runtime.clone(),
             runtime_version: std::sync::OnceLock::new(),
             memory_cap: launch.memory_cap,
+            activate_deadline: launch.activate_deadline,
             memory,
             sandbox: launch.sandbox.clone(),
             #[cfg(not(windows))]
@@ -2157,7 +2161,7 @@ impl HostProcess {
                     max_frame: protocol::MAX_FRAME as u64,
                     max_inflight: protocol::MAX_INFLIGHT as u64,
                     dispose_deadline_ms: DISPOSE_DEADLINE.as_millis() as u64,
-                    activate_deadline_ms: ACTIVATE_DEADLINE.as_millis() as u64,
+                    activate_deadline_ms: launch.activate_deadline.as_millis() as u64,
                 },
             });
             host.call(initialize, None)
@@ -2347,7 +2351,12 @@ impl HostProcess {
         clock: Option<Arc<Mutex<PauseClock>>>,
     ) -> Result<Value, HostCallError> {
         let method = request.method();
-        let deadline = request.deadline();
+        let deadline = match &request {
+            CoreRequest::Activate(_) => self
+                .activate_deadline
+                .saturating_add(Duration::from_secs(1)),
+            _ => request.deadline(),
+        };
         let clock = clock.unwrap_or_else(|| Arc::new(Mutex::new(PauseClock::new())));
         let (id, mut rx) = self.start_request(request, owner)?;
         let mut guard = CancelOnDrop {
@@ -2427,7 +2436,7 @@ impl HostProcess {
                 tokio::time::sleep(CANCEL_GRACE).await;
                 if let Some(call) = pending.lock().expect("pending lock").remove(&id) {
                     let _ = call.tx.send(Err(HostCallError::Cancelled(
-                        "extension was revoked".to_string(),
+                        "plugin was revoked".to_string(),
                     )));
                 }
             });
@@ -2506,9 +2515,7 @@ impl Reader {
                     self.events.responded();
                 }
                 let result = if call.revoked {
-                    Err(HostCallError::Cancelled(
-                        "extension was revoked".to_string(),
-                    ))
+                    Err(HostCallError::Cancelled("plugin was revoked".to_string()))
                 } else {
                     match outcome {
                         Ok(value) => Ok(value),
@@ -2585,7 +2592,7 @@ impl Reader {
                 (Some(CancelReason::Host | CancelReason::Exit), _) => return,
                 (Some(CancelReason::Revoked), _) | (None, None) => Err(RpcErrorWire {
                     code: error_code::CANCELLED,
-                    message: "extension was revoked".to_string(),
+                    message: "plugin was revoked".to_string(),
                     data: None,
                 }),
                 (None, Some(outcome)) => outcome,
@@ -2734,7 +2741,7 @@ mod tests {
             Err(refused.clone()),
         )
         .unwrap_err();
-        assert!(error.contains("Native extensions require a verified OS sandbox"));
+        assert!(error.contains("Native plugins require a verified OS sandbox"));
         assert!(error.contains(&refused));
         let launch = host_launch(
             &HostCohort::Builtin,
@@ -3277,7 +3284,7 @@ mod tests {
         let frame = next_frame(&mut rig).await;
         assert_eq!(frame["id"], 1);
         assert_eq!(frame["error"]["code"], error_code::CANCELLED);
-        assert_eq!(frame["error"]["message"], "extension was revoked");
+        assert_eq!(frame["error"]["message"], "plugin was revoked");
         // The other owner's request is untouched and answers when released.
         assert_eq!(rig.reader.inbound.in_flight(), 1);
         stub.release.notify_one();

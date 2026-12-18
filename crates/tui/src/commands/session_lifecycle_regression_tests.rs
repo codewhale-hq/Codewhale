@@ -119,7 +119,6 @@ fn create_test_app_with_tmpdir(tmpdir: &TempDir) -> App {
     let options = TuiOptions {
         skills_dir: tmpdir.path().join("skills"),
         memory_path: tmpdir.path().join("memory.md"),
-        notes_path: tmpdir.path().join("notes.txt"),
         mcp_config_path: tmpdir.path().join("mcp.json"),
         ..crate::tui::test_support::test_tui_options(tmpdir.path())
     };
@@ -392,7 +391,7 @@ async fn new_session_from_resumed_state_creates_distinct_empty_session() {
     assert_eq!(app.session.total_tokens, 0);
     assert_eq!(app.session.session_cost, 0.0);
     assert!(
-        app.status_message
+        app.visible_notice_text()
             .as_deref()
             .unwrap_or_default()
             .contains("/resume")

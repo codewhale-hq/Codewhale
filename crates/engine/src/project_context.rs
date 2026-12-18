@@ -30,7 +30,7 @@ pub use self::budget::{
     InstructionAction, InstructionBudgetConfig, InstructionBudgetPolicy, InstructionBudgets,
     InstructionDetail, InstructionLimit, InstructionNotice, InstructionOrigin, InstructionRefusal,
     InstructionScope, InstructionSegment, apply_instruction_budgets, estimate_instruction_tokens,
-    render_notice_body,
+    render_notice_body, render_notice_body_for_workspace,
 };
 pub use self::constitution::load_repo_constitution_block;
 use self::constitution::repo_constitution_candidate_paths;
@@ -629,11 +629,17 @@ pub fn startup_instruction_notice(
     {
         let mut refused = loss.clone();
         refused.action = InstructionAction::Refused;
+        let root = instruction_notice_root(&ctx.project_root, std::slice::from_ref(&refused));
+        let detail = refused.render_at_root(codewhale_localization::Locale::En, root.as_deref());
         return Err(format!(
-            "instruction budget refused this session (policy = \"refuse\"): {refused}"
+            "instruction budget refused this session (policy = \"refuse\"): {detail}"
         ));
     }
-    Ok(render_notice_body(&assembly.notices, "en"))
+    Ok(render_notice_body_for_workspace(
+        &assembly.notices,
+        "en",
+        &ctx.project_root,
+    ))
 }
 
 /// Read a configured instruction file without trusting its metadata length.
@@ -878,9 +884,6 @@ pub fn load_project_context_with_imports(
     );
     ctx.notices.extend(rules.notices);
     ctx.rules_block = rules.block;
-
-    // Check for trust file
-    ctx.is_trusted = check_trust_status(workspace);
 
     ctx.rebuild_joined_instructions();
     ctx
@@ -1267,7 +1270,6 @@ fn load_project_context_with_settings_uncached(
             ctx.source_path = global.source_path;
         }
     }
-    ctx.is_trusted = check_trust_status(&workspace_canonical);
     ctx.rebuild_joined_instructions();
 
     // Generate a bounded in-memory fallback when no context file exists
@@ -1396,19 +1398,6 @@ pub fn project_context_cache_candidate_paths(
                 (path, root)
             }),
     );
-    paths.push((
-        workspace.join(".deepseek").join("trusted"),
-        Some(workspace.clone()),
-    ));
-    paths.push((
-        workspace.join(".deepseek").join("trust.json"),
-        Some(workspace.clone()),
-    ));
-    paths.extend(
-        codewhale_runtime::config::workspace_trust_config_candidate_paths()
-            .into_iter()
-            .map(|path| (path, None)),
-    );
 
     // Include auto-discovered rules directory files so cache invalidates
     // when rules change (not just when AGENTS.md changes).
@@ -1496,6 +1485,19 @@ fn ignored_global_whale_warnings(home: &Path) -> Vec<String> {
 fn ignored_whale_warning_for_path(path: &Path) -> Option<String> {
     context_candidate_exists(path)
         .then(|| format!("{WHALE_IGNORED_WARNING} Ignored file: {}", path.display()))
+}
+
+#[must_use]
+pub fn instruction_notice_root(workspace: &Path, notices: &[InstructionNotice]) -> Option<PathBuf> {
+    notices
+        .iter()
+        .any(|notice| {
+            notice.is_loss() && notice.scope == InstructionScope::Project && notice.path.is_some()
+        })
+        .then(|| {
+            let workspace = canonicalize_workspace_or_keep(workspace);
+            find_git_root(&workspace).unwrap_or(workspace)
+        })
 }
 
 fn canonicalize_workspace_or_keep(workspace: &Path) -> PathBuf {
@@ -1951,27 +1953,6 @@ fn load_global_context_file_limited(path: &Path, cap: u64) -> Result<String, Pro
         }
     })?;
     read_context_file(file, path, cap)
-}
-
-/// Check if this project is marked as trusted
-fn check_trust_status(workspace: &Path) -> bool {
-    if codewhale_runtime::config::is_workspace_trusted(workspace) {
-        return true;
-    }
-
-    // Check for trust markers
-    let trust_markers = [
-        workspace.join(".deepseek").join("trusted"),
-        workspace.join(".deepseek").join("trust.json"),
-    ];
-
-    for marker in &trust_markers {
-        if marker.exists() {
-            return true;
-        }
-    }
-
-    false
 }
 
 /// Create a default AGENTS.md file for a project
@@ -2929,21 +2910,6 @@ mod tests {
     }
 
     #[test]
-    fn test_check_trust_status() {
-        let tmp = tempdir().expect("tempdir");
-
-        // Not trusted by default
-        assert!(!check_trust_status(tmp.path()));
-
-        // Create trust marker
-        let deepseek_dir = tmp.path().join(".deepseek");
-        fs::create_dir(&deepseek_dir).expect("mkdir");
-        fs::write(deepseek_dir.join("trusted"), "").expect("write");
-
-        assert!(check_trust_status(tmp.path()));
-    }
-
-    #[test]
     fn test_create_default_agents_md() {
         let tmp = tempdir().expect("tempdir");
         let path = create_default_agents_md(tmp.path()).expect("create");
@@ -3482,29 +3448,6 @@ mod tests {
         assert!(
             !generated_path.exists(),
             "cached generated context should remain in memory-only state"
-        );
-    }
-
-    #[test]
-    fn cached_context_reflects_trust_marker_created() {
-        crate::project_context_cache::clear();
-        let workspace = tempdir().expect("workspace tempdir");
-        let home = tempdir().expect("home tempdir");
-        fs::write(workspace.path().join("AGENTS.md"), "instructions").expect("write agents");
-
-        let first =
-            load_project_context_with_parents_cached_and_home(workspace.path(), Some(home.path()));
-        assert!(!first.is_trusted);
-
-        let trust_dir = workspace.path().join(".deepseek");
-        fs::create_dir(&trust_dir).expect("mkdir trust dir");
-        fs::write(trust_dir.join("trusted"), "").expect("write trust marker");
-
-        let second =
-            load_project_context_with_parents_cached_and_home(workspace.path(), Some(home.path()));
-        assert!(
-            second.is_trusted,
-            "cache must invalidate when trust marker appears"
         );
     }
 

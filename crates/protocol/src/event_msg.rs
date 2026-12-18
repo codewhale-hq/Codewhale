@@ -593,6 +593,10 @@ pub enum EventMsg {
         removed_count: u64,
         replaced_count: u64,
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens_before: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens_after: Option<u64>,
     },
     PurgeFailed {
         thread_id: ThreadId,
@@ -639,6 +643,8 @@ pub enum EventMsg {
         result: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worker_status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit_kind: Option<crate::agent_run::AgentLimitKind>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_run_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1386,6 +1392,8 @@ mod tests {
                 removed_count: 2,
                 replaced_count: 0,
                 message: "m".into(),
+                tokens_before: Some(12_000),
+                tokens_after: Some(6_000),
             },
             EventMsg::PurgeFailed {
                 thread_id: t.clone(),
@@ -1420,6 +1428,7 @@ mod tests {
                 spawn_depth: 1,
             },
             EventMsg::AgentComplete {
+                limit_kind: None,
                 thread_id: t.clone(),
                 session_id: s.clone(),
                 owner_session_id: "owner".into(),

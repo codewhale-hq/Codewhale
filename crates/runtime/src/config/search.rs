@@ -169,6 +169,20 @@ pub fn tavily_env_key() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+pub(super) fn search_env_provider() -> Option<SearchProvider> {
+    std::env::var("CODEWHALE_SEARCH_PROVIDER")
+        .or_else(|_| std::env::var("DEEPSEEK_SEARCH_PROVIDER"))
+        .ok()
+        .and_then(|raw| SearchProvider::parse(&raw))
+}
+
+pub(super) fn search_env_key() -> Option<String> {
+    std::env::var("CODEWHALE_SEARCH_API_KEY")
+        .or_else(|_| std::env::var("DEEPSEEK_SEARCH_API_KEY"))
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+}
+
 /// The key a Tavily request should send.
 ///
 /// Dedicated env wins over the generic `[search] api_key` so resolution and
@@ -225,4 +239,336 @@ pub struct SearchConfig {
     /// [`crate::config::Config::search_native`].
     #[serde(default)]
     pub native: Option<bool>,
+    #[serde(default)]
+    pub third_party: Option<SearchThirdParty>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchThirdParty {
+    #[default]
+    Ask,
+    On,
+    Off,
+}
+
+impl SearchThirdParty {
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "ask" => Some(Self::Ask),
+            "on" => Some(Self::On),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchThirdPartySource {
+    Default,
+    Config,
+    Implied,
+}
+
+impl SearchThirdPartySource {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Config => "config",
+            Self::Implied => "implied",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchThirdPartyResolution {
+    pub value: SearchThirdParty,
+    pub source: SearchThirdPartySource,
+}
+
+impl SearchThirdPartyResolution {
+    #[must_use]
+    pub fn with_persisted(
+        persisted: Option<PersistedSearchChoice>,
+        loaded: Option<SearchThirdParty>,
+        implied: bool,
+    ) -> Self {
+        let explicit = match persisted {
+            Some(choice) => choice.third_party,
+            None => loaded,
+        };
+        Self::resolve(
+            explicit,
+            implied || persisted.is_some_and(|choice| choice.provider.is_some()),
+        )
+    }
+
+    #[must_use]
+    pub fn resolve(explicit: Option<SearchThirdParty>, implied: bool) -> Self {
+        match explicit {
+            Some(value) => Self {
+                value,
+                source: SearchThirdPartySource::Config,
+            },
+            None if implied => Self {
+                value: SearchThirdParty::On,
+                source: SearchThirdPartySource::Implied,
+            },
+            None => Self {
+                value: SearchThirdParty::Ask,
+                source: SearchThirdPartySource::Default,
+            },
+        }
+    }
+}
+
+impl SearchProvider {
+    #[must_use]
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Bing => "Bing",
+            Self::DuckDuckGo => "DuckDuckGo",
+            Self::Firecrawl => "Firecrawl",
+            Self::Tavily => "Tavily",
+            Self::Bocha => "Bocha",
+            Self::Metaso => "Metaso",
+            Self::Searxng => "SearXNG",
+            Self::Baidu => "Baidu",
+            Self::Volcengine => "Volcengine",
+            Self::Sofya => "Sofya",
+            Self::Serply => "Serply",
+            Self::DeepSeek => "DeepSeek",
+            Self::SearchApi => "SearchApi",
+        }
+    }
+
+    #[must_use]
+    pub fn is_keyless(self) -> bool {
+        matches!(self, Self::Bing | Self::DuckDuckGo | Self::Firecrawl)
+    }
+
+    fn dedicated_key_envs(self) -> &'static [&'static str] {
+        match self {
+            Self::Tavily => &["TAVILY_API_KEY"],
+            Self::Metaso => &["METASO_API_KEY"],
+            Self::Baidu => &["BAIDU_SEARCH_API_KEY"],
+            Self::Volcengine => &[
+                "VOLCENGINE_API_KEY",
+                "VOLCENGINE_ARK_API_KEY",
+                "ARK_API_KEY",
+            ],
+            Self::Sofya => &["SOFYA_API_KEY"],
+            Self::Serply => &["SERPLY_API_KEY"],
+            Self::SearchApi => &["SEARCHAPI_API_KEY"],
+            Self::DeepSeek => &["DEEPSEEK_API_KEY"],
+            _ => &[],
+        }
+    }
+}
+
+pub const SEARCH_PROVIDER_ANY: &str = "any";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchProviderOption {
+    pub id: String,
+    pub label: String,
+    pub keyless: bool,
+}
+
+const KEYED_PROVIDER_ORDER: [SearchProvider; 9] = [
+    SearchProvider::Tavily,
+    SearchProvider::Bocha,
+    SearchProvider::Metaso,
+    SearchProvider::Baidu,
+    SearchProvider::Volcengine,
+    SearchProvider::Sofya,
+    SearchProvider::Serply,
+    SearchProvider::DeepSeek,
+    SearchProvider::SearchApi,
+];
+
+#[must_use]
+pub fn search_provider_options(
+    resolved: SearchProvider,
+    generic_key: Option<&str>,
+) -> Vec<SearchProviderOption> {
+    let has_env = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    let generic_key = generic_key.map(str::trim).filter(|key| !key.is_empty());
+    let mut options = vec![SearchProviderOption {
+        id: SEARCH_PROVIDER_ANY.to_string(),
+        label: "Any".to_string(),
+        keyless: resolved.is_keyless(),
+    }];
+    for provider in [
+        SearchProvider::Firecrawl,
+        SearchProvider::DuckDuckGo,
+        SearchProvider::Bing,
+    ] {
+        options.push(SearchProviderOption {
+            id: provider.as_str().to_string(),
+            label: provider.display_name().to_string(),
+            keyless: true,
+        });
+    }
+    for provider in KEYED_PROVIDER_ORDER {
+        let keyed = provider
+            .dedicated_key_envs()
+            .iter()
+            .any(|name| has_env(name))
+            || (generic_key.is_some() && provider == resolved)
+            || (provider == SearchProvider::Tavily
+                && generic_key.is_some_and(looks_like_tavily_key));
+        if keyed {
+            options.push(SearchProviderOption {
+                id: provider.as_str().to_string(),
+                label: provider.display_name().to_string(),
+                keyless: false,
+            });
+        }
+    }
+    options
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PersistedSearchChoice {
+    pub third_party: Option<SearchThirdParty>,
+    pub provider: Option<SearchProvider>,
+}
+
+impl super::Config {
+    #[must_use]
+    pub fn saved_search_provider_is_outranked(&self) -> bool {
+        self.search_layer_outranks_document || search_env_provider().is_some()
+    }
+
+    #[must_use]
+    pub fn applicable_search_choice(&self, saved: PersistedSearchChoice) -> PersistedSearchChoice {
+        PersistedSearchChoice {
+            provider: saved
+                .provider
+                .filter(|_| !self.saved_search_provider_is_outranked()),
+            ..saved
+        }
+    }
+
+    #[must_use]
+    pub fn saved_search_choice(
+        &self,
+        config_path: Option<&std::path::Path>,
+    ) -> Option<PersistedSearchChoice> {
+        let path = crate::config_persistence::config_toml_path(config_path).ok()?;
+        let saved = read_persisted_search_choice(&path).ok()?;
+        Some(self.applicable_search_choice(saved))
+    }
+
+    #[must_use]
+    pub fn live_search_provider_resolution(
+        &self,
+        config_path: Option<&std::path::Path>,
+    ) -> SearchProviderResolution {
+        self.saved_search_choice(config_path)
+            .and_then(|saved| saved.provider)
+            .map_or_else(
+                || self.search_provider_resolution(),
+                |provider| SearchProviderResolution {
+                    provider,
+                    source: SearchProviderSource::Config,
+                },
+            )
+    }
+
+    #[must_use]
+    pub fn live_search_third_party_resolution(
+        &self,
+        config_path: Option<&std::path::Path>,
+    ) -> SearchThirdPartyResolution {
+        SearchThirdPartyResolution::with_persisted(
+            self.saved_search_choice(config_path),
+            self.search.as_ref().and_then(|search| search.third_party),
+            self.search_consent_implied(),
+        )
+    }
+}
+
+pub fn read_persisted_search_choice(
+    path: &std::path::Path,
+) -> std::io::Result<PersistedSearchChoice> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(PersistedSearchChoice::default());
+        }
+        Err(error) => return Err(error),
+    };
+    let document: toml::Value = toml::from_str(&raw)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    let search = document.get("search").and_then(toml::Value::as_table);
+    let string_key = |key: &str| {
+        search
+            .and_then(|table| table.get(key))
+            .and_then(toml::Value::as_str)
+    };
+    Ok(PersistedSearchChoice {
+        third_party: string_key("third_party").and_then(SearchThirdParty::parse),
+        provider: string_key("provider").and_then(SearchProvider::parse),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Config;
+    use super::super::tests::with_search_consent_env;
+    use super::SearchProvider;
+    use crate::test_support::EnvVarGuard;
+
+    #[test]
+    fn a_saved_search_provider_applies_unless_a_higher_layer_sets_search() {
+        with_search_consent_env(&[], || {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("config.toml");
+            let managed = dir.path().join("managed.toml");
+            std::fs::write(
+                &path,
+                "[search]\nprovider = \"bing\"\n[profiles.work.search]\nprovider = \"sofya\"\n[profiles.plain]\n",
+            )
+            .expect("write");
+            std::fs::write(&managed, "[search]\nprovider = \"duckduckgo\"\n").expect("write");
+            let resolve = |profile: Option<&str>| {
+                let config = Config::load(Some(path.clone()), profile).expect("load");
+                let live = config.live_search_provider_resolution(Some(&path));
+                assert_eq!(live, config.search_provider_resolution(), "{profile:?}");
+                (
+                    live.provider,
+                    config.saved_search_choice(Some(&path)).unwrap().provider,
+                )
+            };
+            let saved = Some(SearchProvider::Bing);
+            let unmanaged = EnvVarGuard::remove("CODEWHALE_MANAGED_CONFIG_PATH");
+            assert_eq!(resolve(None), (SearchProvider::Bing, saved));
+            assert_eq!(resolve(Some("plain")), (SearchProvider::Bing, saved));
+            assert_eq!(resolve(Some("work")), (SearchProvider::Sofya, None));
+            {
+                let _env = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", "serply");
+                assert_eq!(resolve(None), (SearchProvider::Serply, None));
+            }
+            drop(unmanaged);
+            let _managed = EnvVarGuard::set("CODEWHALE_MANAGED_CONFIG_PATH", &managed);
+            assert_eq!(resolve(None), (SearchProvider::DuckDuckGo, None));
+        });
+    }
 }

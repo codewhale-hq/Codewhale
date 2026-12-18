@@ -22,6 +22,8 @@ Before assigning steps, query `agent(action="roster")` for the saved Fleet
 models and roles. A plan child can select a listed model with `model`, or use
 the saved `role`/`profile` assignment. An Exact Fleet fixes each member's route.
 
+Plan omits command execution tools from interactive request definitions, available tool-search results and `execute_tools` discovery. Calls carried in history remain subject to the execution permission check.
+
 ## TUI Modes
 
 One dial says how much Codewhale may do without asking. Press `Shift+Tab` to
@@ -57,7 +59,7 @@ changes are approved are in [Creator mode](CREATOR_MODE.md).
 ### Plan and Work
 
 - **Plan**: design-first prompting. The stable primitive names remain familiar, but the runtime centrally refuses file mutation and shell execution. Read-only inspection and policy-allowed research, including deferred Web search/fetch, remain available. When a Plan turn successfully finishes a nonempty response, including a prose-only plan, the TUI asks how to continue: Work (Ask), Work (Accept Edits), Work (Auto-Review), or keep planning. Work sends the exact approved response as a normal follow-up and preserves that turn's existing To-dos, or adds one pending plan item without replacing unrelated work.
-- **Work** (internally `agent`): ordinary multi-step execution. The first-turn toolbox includes `read`, `write`, `edit`, `file_search`, `grep_files`, `bash`, `agent`, `todo_write`, `present`, and `load_skill`, plus `create_goal`, `get_goal`, `update_goal`, and `task_shell_wait` so goal and background-shell controls are available without discovery. The agent calls `create_goal` when a request is a durable objective; the host never infers a goal from wording, and the contract must not tell the model otherwise. Approval, sandbox, repository law, and managed policy decide what may execute.
+- **Work** (internally `agent`): ordinary multi-step execution. The first-turn toolbox includes `read`, `write`, `edit`, `file_search`, `grep_files`, `bash`, `agent`, `todo_write`, `present`, and `load_skill`, plus `create_goal`, `get_goal`, `update_goal`, and `task_shell_wait` so goal and background-shell controls are available without discovery. Permission rules in `permissions.toml` must use the canonical tool names `read_file`, `write_file`, and `edit_file`; a rule written with `write` or `edit` matches nothing today. The agent calls `create_goal` when a request is a durable objective; the host never infers a goal from wording, and the contract must not tell the model otherwise. Approval, sandbox, repository law, and managed policy decide what may execute.
 - **Operate is retired.** It was Work with an orchestration contract, and that contract now lives in every session's constitution: make a goal of a durable request, keep the plan visible, fan independent work out to parallel sub-agents, and have an independent reviewer try to refute a non-trivial change. A saved `default_mode = "operate"` loads as Work and says so once; a Runtime API request with `mode: "operate"` runs as `agent` with the default posture (Accept Edits) and logs one notice per process, never an error. Agents forked from an older Operate conversation do not inherit its contract. Multi-agent work stays on `agent`, `workflow` and `/fleet` in every mode.
 
 `Act` and `/mode act` remain compatibility aliases for Work. Saved settings
@@ -69,11 +71,11 @@ still normalize to the internal value `agent`.
 |:---|:---:|:---:|
 | `read` and policy-allowed deferred research tools | yes | yes |
 | `write` and `edit` | visible names; execution denied | approval- and policy-gated |
-| `bash` | visible name; execution denied | approval- and policy-gated; delegation is preferred when parallelism or isolation helps |
+| `bash` | hidden from the tool definitions. Execution denied. | approval- and policy-gated; delegation is preferred when parallelism or isolation helps |
 | `agent` | yes, subject to child-depth authority | yes, subject to child-depth authority |
-| Deferred native, MCP, and plugin tools | discoverable through `tool_search` when policy permits | same |
+| Deferred native, MCP, and plugin tools | discoverable inside `execute_tools` (or through `tool_search` with `code_mode = false`) when policy permits | same |
 | Paid or external-service tools | follows permission posture | follows permission posture |
-| Access outside the workspace root | explicit trusted paths only | only through trusted paths or trust mode; fleet profiles never widen it |
+| Access outside the workspace root | file tools: explicit trusted paths only (shell is denied in Plan) | file tools: only through trusted paths or trust mode (fleet profiles never widen it); an allowed shell command can read outside the workspace because the shell sandbox mounts the filesystem read-only |
 
 Mode changes scheduling emphasis, not authority. No mode adds a specific tool
 denial or bypasses the active approval, sandbox, shell, ask-rule,
@@ -103,10 +105,13 @@ settings explicitly grant it. Stateful terminal/background controls are
 specialized deferred tools rather than fields on the small foreground `bash`
 schema. Full Access changes the permission posture: the deterministic
 Auto-Review floor applies in the reviewing postures and is skipped under Full
-Access, while repository-policy holds remain authoritative.
+Access, while repository-law holds remain authoritative for the covered file
+write tools (`write_file`, `edit_file`, `apply_patch`, and `fim_edit`). Repo
+law does not apply to shell commands or MCP tools.
 
-Action-capable modes can discover the deferred `rlm` family through
-`tool_search`; its `open`, `eval`, `configure`, and `close` actions own persistent
+Action-capable modes reach the deferred `rlm` family by calling it, through
+`tools.load`, or through `tool_search` where it is offered; its `open`, `eval`,
+`configure`, and `close` actions own persistent
 RLM sessions. The legacy split `rlm_*` spellings remain replay-only aliases.
 Inside an RLM Python REPL, `sub_query_batch` fans out 1-16 cheap parallel child
 calls pinned to `deepseek-v4-flash`.
@@ -153,7 +158,7 @@ clients that need thread resume semantics.
 ## Mode Persistence
 
 Choosing a mode interactively also sets the mode a fresh session starts in.
-The `Shift+Tab` dial, the `Alt+A` / `Alt+P` / `Alt+Y` shortcuts, the hotbar's
+The `Shift+Tab` dial, the `Alt+A` / `Alt+P` shortcuts, the hotbar's
 Plan/Work actions, and `/mode` all write `default_mode` to
 `~/.codewhale/settings.toml`, so switching to Plan survives a restart. The
 write happens off the event loop; if it fails, the TUI says so in a warning
@@ -235,8 +240,10 @@ Legacy note: `/set approval_mode ...` was retired in favor of `/config`.
   without a card. Edits to `.git` internals, `.codewhale`, `.env*`, credential
   and key files always ask, and so does every edit in a folder without git
   (the card says the folder has no repository). Commands, network, MCP actions
-  and anything outside the folder ask exactly as in Ask; ask rules, hooks,
-  repository law and the safety floor still force a card. This is Claude
+  and anything outside the folder ask exactly as in Ask; ask rules, hooks
+  (which gate the root agent's calls only), repository law (only for
+  `write_file`, `edit_file`, `apply_patch` and `fim_edit`) and the safety floor
+  still force a card. This is Claude
   Code's `acceptEdits`. ACP sessions run it as Ask, because ACP turns never
   apply the in-folder edit rule.
 - `auto` (**Auto-Review**): Codewhale reviews each tool call instead of
@@ -247,15 +254,20 @@ Legacy note: `/set approval_mode ...` was retired in favor of `/config`.
   what the reviewer sees, retries, unattended runs and the design references
   are in [Auto-Review](AUTO_REVIEW.md).
 - `bypass` (**Full Access**): ordinary tool calls do not show approval prompts,
-  while deliberate user questions remain available. The deterministic
+  while deliberate user questions remain available. Sharing a page address with
+  DeepSeek for Markdown extraction still asks. The deterministic
   Auto-Review floor is skipped — publish-like commands, destructive
   background/headless work, and the Windows npm-launcher platform hold do not
   strand a call the person already granted. Non-bypassable registered holds
-  auto-approve instead of opening a contradictory modal. Repository-law and
-  managed-policy holds fail closed as hard blocks instead of contradicting
-  Full Access with an approval modal.
-- `never`: blocks any tool that is not considered safe/read-only; deliberate
-  user questions remain available.
+  auto-approve instead of opening a contradictory modal. Repository-law holds
+  (which cover `write_file`, `edit_file`, `apply_patch`, and `fim_edit`, not
+  shell commands or MCP tools) and managed-policy holds fail closed as hard
+  blocks instead of contradicting Full Access with an approval modal.
+- `never`: blocks any tool that is not considered safe/read-only unless a
+  matching typed `allow` rule in `permissions.toml` clears ordinary approval
+  (including allow rules saved from the approval card's "Always allow this exact
+  rule"). A matching `deny` rule and a `tool_call_before` hook `ask` still
+  block; deliberate user questions remain available.
 
 The effective posture and its question discipline are projected into every
 turn from the same runtime authority that gates tools. A mode/posture change is
@@ -263,6 +275,34 @@ therefore visible to the next turn. Untrusted runtime-generated input is
 narrowed before metadata is built and cannot invent approval authority. An
 explicit Full Access sub-agent handoff preserves the parent's standing posture
 so ordinary child work does not begin prompting again.
+
+### Answering an approval
+
+When a call needs your say, the terminal shows a one-line approval bar: what
+will run, then `Details [d]`, `Allow [Enter]`, `[▾ m]` and `Deny [n]`.
+
+- `Enter` commits the highlighted control, which is the one tagged `[Enter]`.
+  A new bar highlights **Allow**, so `Enter` allows the one action shown,
+  once. `y` allows once wherever the highlight is.
+- `n` denies the action and the turn carries on. `Esc` refuses it too and
+  stops the turn; on a sub-agent's card `Esc` only hides the card and the
+  request stays pending.
+- The arrow keys move the highlight between Allow and Deny.
+- `d` or `Tab` opens the details. `m` opens the scope menu, whose rows keep
+  their numbers: `[1] Allow once`, `[2] Allow in this conversation` and, where
+  it is offered, `[3] Always allow in this repo`.
+- An `Enter` that would allow is ignored for the first three quarters of a
+  second the bar is the prompt in front of you (again each time it comes back
+  to the front after another prompt covered it), and straight after another
+  `Enter` or typed characters. An `Enter` already in flight, held or pasted
+  therefore does not approve, and a notice says the key was ignored and why;
+  press `Enter` again to allow. Denying is never delayed, and the letter keys
+  (`y`, `a`, `1`) answer at once.
+- To make `Enter` deny instead, set `[approval] default_selection = "deny"`
+  (see [Configuration](CONFIGURATION.md)).
+
+The sandbox elevation prompt is a separate card. It still starts on the
+option that skips the call, and takes no letter shortcuts.
 
 ### Children (sub-agents and fleet workers)
 
@@ -299,7 +339,18 @@ When terminal height is constrained, the status area compacts first so header/ch
 
 ## Workspace Boundary and Trust Mode
 
-By default, file tools are restricted to the `--workspace` directory. Enable trust mode to allow file access outside the workspace:
+By default, Codewhale's file tools (`read_file`, `write_file`, `edit_file`, `apply_patch`, and
+file-search tools) are restricted to the `--workspace` directory. This boundary
+does not confine shell reads or MCP servers: the OS shell sandbox mounts the
+filesystem read-only (minus the read deny-list), so a shell command that is
+allowed to run can read outside the workspace. In Auto-Review, the first shell
+read whose path is named in the command and resolves outside the workspace asks
+once per session (see `docs/AUTO_REVIEW.md`); a read that a script opens itself
+is not detected. Shell writes follow the sandbox policy instead:
+`read-only` blocks them, `workspace-write` allows the workspace, extra roots and
+`/tmp`, and Full Access with no narrower `sandbox_mode`, `external-sandbox` or
+a missing wrapper impose no limit. Enable trust mode to allow file
+tools to access paths outside the workspace:
 
 ```text
 /trust on
@@ -312,10 +363,16 @@ Full Access enables trust mode automatically.
 
 ## MCP Behavior
 
-MCP tools are exposed as `mcp_<server>_<tool>` and use the same approval flow as
-built-in tools. Read-only MCP helpers may auto-run in Ask and Auto-Review when
-policy permits; MCP tools with possible side effects require approval. Full
-Access does not bypass hard policy holds.
+MCP tools are exposed as `mcp_<server>_<tool>` and go through approval (skipped
+in Full Access, except Computer Use consent, registration and script cards), exact-name rules in `permissions.toml` (with no `path`), and
+`enabled_tools` / `disabled_tools` on the server. Read-only MCP helpers may
+auto-run in Ask and Auto-Review when policy permits; MCP tools with possible
+side effects require approval. Local stdio MCP servers run as ordinary child
+processes with a scrubbed environment and no OS sandbox wrapper, and Codewhale
+does not check MCP tool arguments against the workspace boundary, the read
+deny-list, or repository law. In Full Access, explicit `deny` rules and
+`disabled_tools` still block an MCP tool, while repository law does not apply
+to MCP tools.
 
 A tool's own MCP annotations count only as far as their source is trusted. A
 tool from a reviewed, enabled plugin that declares `readOnlyHint: true` runs
@@ -331,8 +388,8 @@ See `MCP.md`.
 
 Run `codewhale --help` for the canonical list. Common flags:
 
-- `-p, --prompt <TEXT>`: one-shot prompt mode (prints and exits)
-- `codewhale exec --auto --output-format stream-json <PROMPT>`: run the tool-backed non-interactive agent and emit one JSON object per line for harnesses and backend wrappers. `--auto` enables Full Access by default (no Codewhale shell sandbox, trust mode on); add `--sandbox workspace-write` to keep the shell sandbox and file-tool workspace restrictions, with trust mode off. Any `--sandbox` other than `danger-full-access` (or the equivalent `sandbox_mode` in config) keeps trust mode off; `external-sandbox` relies on your own isolation. Exec runs that offer tools are saved in every output format. Exit codes: `0` on success and `1` on failure. Network and timeout errors do not authorize a supervisor to repeat the command: its request may already have run or its user message may already be saved. The terminal stream `metadata` event retains `error_category` for diagnosis; it is not an idempotency receipt.
+- `-p, --prompt <TEXT>`: open the interactive session and submit this prompt as its first message; use `codewhale exec` for a non-interactive run
+- `codewhale exec --auto --output-format stream-json <PROMPT>`: run the tool-backed non-interactive agent and emit one JSON object per line for harnesses and backend wrappers. Pass `--json-schema <JSON|@file>` (not with `--agent`) to validate the final reply fail-closed: text mode prints the validated JSON only, `--json` and `stream-json` `metadata` carry `structured_output`, and invalid JSON or schema violations exit `1` with `termination_reason: "unresolved"`. `--auto` enables Full Access by default (no Codewhale shell sandbox, trust mode on); add `--sandbox workspace-write` to keep the shell sandbox and file-tool workspace restrictions, with trust mode off. Any `--sandbox` other than `danger-full-access` (or the equivalent `sandbox_mode` in config) keeps trust mode off; `external-sandbox` relies on your own isolation. Exec runs that offer tools are saved in every output format. Exit codes: `0` on success and `1` on failure. With `--json`, every run prints one summary object, including a run that fails before the model is called: `success`, `status`, `termination_reason`, `stop_reason` (the engine's stop, `null` when none was observed), `usage` (`null` when the provider reported none), `usage_status` (`complete`, `partial` or `unreported`; `partial` when a request, a dropped settlement or a sub-agent has no usage receipt) and `agents` (each sub-agent's `id`, `model` and `usage`). The terminal stream `metadata` event carries `usage_status`, carries `stop_reason` when one was observed, and omits token counts the provider did not report; a run that fails before its turn starts emits an `error` event instead. Network and timeout errors do not authorize a supervisor to repeat the command: its request may already have run or its user message may already be saved. The terminal stream `metadata` event retains `error_category` for diagnosis; it is not an idempotency receipt.
 - Put exec flags before the prompt. A prompt starting with `-` needs `--` first, for example `codewhale exec -- "- explain this option"`. A lone `-` is literal text. Known exec long flags (including `--flag=value`) after the prompt are rejected unless they follow an explicit `--`, which marks them as literal prompt text.
 - `codewhale exec --prompt-file <PATH>` / `cat prompt.txt | codewhale exec --prompt-file -`: read the prompt from a file or stdin instead of argv, for prompts past the OS per-argument limit (~128 KiB on Linux). Conflicts with a positional prompt, and a positional `-` is literal prompt text; `--prompt-file -` is refused with `--parent-death-watch`, which owns stdin
 - `codewhale exec --resume <ID|PREFIX> <PROMPT>` / `--session-id <ID|PREFIX>`: continue a saved session non-interactively
@@ -365,5 +422,5 @@ Codewhale has three related but intentionally separate recovery paths:
   snapshots. `/restore list [N]` lists more snapshot options before choosing a
   rollback point. They do not rewrite conversation history.
 
-A Pi-style in-file tree browser is a larger UI/data-model project. v0.8.40
+A Pi-style in-file tree browser is a larger UI/data-model project. Codewhale
 ships the bounded fork/backtrack primitives and explicit lineage metadata.

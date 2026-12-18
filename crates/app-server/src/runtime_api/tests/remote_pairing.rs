@@ -192,6 +192,7 @@ impl NodeRemoteHarness {
         let mut supervision = codewhale_engine::extension_host::SupervisionOptions::default();
         supervision.ping_timeout = ci_scaled(supervision.ping_timeout);
         supervision.hang_timeout = ci_scaled(supervision.hang_timeout);
+        supervision.activate_deadline = ci_scaled(supervision.activate_deadline);
         let manager = fixture.manager_with_supervision(node, supervision);
         let manager_guard = TestManagerGuard::install(Arc::clone(&manager));
 
@@ -356,6 +357,10 @@ impl NodeRemoteHarness {
     }
 
     async fn pair_on_thread(&self, thread_id: &str, label: &str) -> Result<String> {
+        self.state
+            .runtime_threads
+            .extension_commands(thread_id)
+            .await?;
         let before: std::collections::BTreeSet<String> = self
             .list_pairings()
             .await?

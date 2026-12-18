@@ -14,6 +14,7 @@
 //! Reduced motion settles on the authored poster and schedules no animation.
 
 pub mod acting;
+pub mod arrival;
 pub mod data;
 pub mod habitat;
 pub mod ink;

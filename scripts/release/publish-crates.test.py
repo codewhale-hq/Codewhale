@@ -12,6 +12,19 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parent
 
 
+class WorkspacePackageTests(unittest.TestCase):
+    def test_tui_package_contains_embedded_mark(self):
+        files = subprocess.check_output(
+            [
+                SCRIPTS.parent / "dev-cargo.sh",
+                "package", "--locked", "--list", "--allow-dirty", "-p", "codewhale-tui",
+            ],
+            cwd=SCRIPTS.parents[1],
+            text=True,
+        ).splitlines()
+        self.assertIn("assets/mark-96.png", files)
+
+
 class PublishPreflightTests(unittest.TestCase):
     def setUp(self):
         real_cargo = shutil.which("cargo")

@@ -20,10 +20,15 @@
 
 /** Contributors whose PRs were merged or harvested into this release. */
 export const RELEASE_CONTRIBUTORS: string[] = [
-  "@thejesh23",
-  "@NieZhuZhu",
+  "@BaoBaoGitHub",
+  "@NginxL",
   "@SparkofSpike",
-  "@Opgeek-1",
+  "@ThomShark",
+  "@asto18089",
+  "@founden-bot",
+  "@gaord",
+  "@laozidabo",
+  "@nurlanmnn",
 ];
 
 /**
@@ -31,10 +36,21 @@ export const RELEASE_CONTRIBUTORS: string[] = [
  * one. scripts/check-contributor-credit.py requires them here now; the release
  * cut moves them into RELEASE_CONTRIBUTORS with that release's changelog block.
  */
-export const UNRELEASED_CONTRIBUTORS: string[] = ["@axobase001", "@WTFitsmemyself", "@NieZhuZhu", "@luochen211", "@Serendo", "@deosiree", "@gaord", "@Goldloli", "@SamhandsomeLee", "@Owaid0723666"];
+export const UNRELEASED_CONTRIBUTORS: string[] = [];
 
 /**
  * Contributors who helped with reports, reproductions, and verification.
- * Credit covers the 0.10.4 reports recorded in docs/CONTRIBUTORS.md.
+ * Credit covers the 0.10.6 reports recorded in docs/CONTRIBUTORS.md.
  */
-export const RELEASE_HELPERS: string[] = ["@diegovskytl"];
+export const RELEASE_HELPERS: string[] = [
+  "@7jrxt42BxFZo4iAnN4CX",
+  "@Android-Login-Analysis",
+  "@LmeSzinc",
+  "@SergiuSSoluS",
+  "@bevis-wong",
+  "@jdstark4",
+  "@luochen211",
+  "@thejayjetson",
+  "@wjq2026",
+  "@wlon",
+];

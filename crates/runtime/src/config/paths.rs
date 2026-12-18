@@ -222,10 +222,6 @@ pub(crate) fn default_mcp_config_path() -> Option<PathBuf> {
     default_user_state_path("mcp.json")
 }
 
-pub(crate) fn default_notes_path() -> Option<PathBuf> {
-    default_user_state_path("notes.txt")
-}
-
 pub(crate) fn default_memory_path() -> Option<PathBuf> {
     default_user_state_path("memory.md")
 }

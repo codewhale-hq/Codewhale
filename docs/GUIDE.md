@@ -10,9 +10,9 @@ walkthrough, then follow the "Next" links when you need every option.
 
 ## 1. Welcome to Codewhale
 
-Codewhale is a terminal coding agent. You run it from a workspace, give it a
-task, and it can use structured tools to inspect files, run commands, edit
-code, and report back with evidence.
+Codewhale is a coding agent you use from the desktop app or the terminal. You
+run it in a workspace, give it a task, and it can use structured tools to
+inspect files, run commands, edit code, and report back with evidence.
 
 The important difference from a normal chat model is that Codewhale is built
 around a harness:
@@ -45,6 +45,9 @@ runtime model.
 
 ## 2. First Launch
 
+To use the desktop app, follow the [desktop app section](INSTALL.md#desktop-app)
+of the installation guide; the rest of this guide covers the terminal app.
+
 For a new macOS or Linux installation, use the official GitHub release.
 The installer verifies the release checksums and provides the same runtime
 under the `codewhale` and `codew` command names:
@@ -62,8 +65,8 @@ For occupied directories, package-managed installs, and PATH setup, follow
 [the installation and migration guide](INSTALL.md#recommended-official-github-releases).
 Android/Termux uses its own [preview archive or source-build path](INSTALL.md#android--termux-arm64).
 
-Docker is also available when you want an isolated runtime. The published
-image is currently 0.10.0; to test current `main`, [build it from source](DOCKER.md#building-locally).
+Docker is also available when you want an isolated runtime. Pull
+`ghcr.io/codewhale-hq/codewhale:latest` or [build it from source](DOCKER.md#building-locally).
 
 ```bash
 docker volume create codewhale-home
@@ -72,7 +75,7 @@ docker run --rm -it \
   -v codewhale-home:/home/codewhale/.codewhale \
   -v "$PWD:/workspace" \
   -w /workspace \
-  ghcr.io/hmbown/codewhale:latest
+  ghcr.io/codewhale-hq/codewhale:latest
 ```
 
 Once the install directory is on PATH, launch Codewhale from the repository or
@@ -122,6 +125,9 @@ doctor check:
 ```bash
 codewhale doctor
 ```
+
+It prints a short verdict: whether Codewhale is ready, what works, what needs
+attention and the next step. `codewhale doctor --full` prints every check.
 
 Use the JSON form when you need a machine-readable report for an issue:
 
@@ -256,6 +262,28 @@ to go back to a previous question, and `Esc` to cancel the whole request.
 Every question offers an "Other" row for a custom response; that text stays on
 screen while you type. Keys for the sheet are in [KEYBINDINGS.md](KEYBINDINGS.md).
 
+If the question sheet is gone from the screen while the request is still
+unanswered (a surface opened over it, or a failed submit), Home is the way
+back. While the request is pending, the card shows an **Action required** row
+above every other row; clicking it, or arrowing onto it and pressing `Enter`,
+brings the sheet back to the front. When the sheet was only buried under
+another surface it returns with the questions you already answered intact;
+when it had been dropped entirely, it is rebuilt from the request and starts
+at the first question again.
+
+Your answer is recorded in the transcript as your own message, directly under
+the call that asked, so a choice stays readable after the sheet closes. It
+behaves like any prompt: the pinned header carries it once it scrolls above the
+viewport, and clicking that header returns to it. When the request asked more
+than one question, each answer is prefixed with the header that asked it;
+skipped questions are left out.
+
+The message is rebuilt when a session is resumed, from the request and the
+answer saved with the call, so the choice and its jump target survive `/resume`
+and a branch switch. It is wording rather than a replayed recording: a saved
+answer that can no longer be read leaves the call and its result on screen
+without that message.
+
 The bottom chrome is configurable. Run `/statusline` to choose what is
 visible, or set `[tui].status_items` in `config.toml`. Each key owns exactly
 one thing on screen: `mode` is the posture bar's plan/work chip, and
@@ -297,9 +325,11 @@ secondary counts and the help hint. `hidden` gives the
 row back to the transcript. A small tmux pane can hide both rows without
 touching what `/statusline` composes.
 
-Both `ttft` and `output_rate` are on by default and work in full or compact
-rows. `/statusline` lets you toggle them separately; Space previews, Enter saves,
-and Esc restores your previous settings. Legacy `session_metrics` still enables
+The default footer keeps mode, model, context and cost. Open `/status` for
+session diagnostics. Use `/statusline` to add `ttft`, `output_rate`, `cache`
+or `tokens`. Both timing readings work in full and compact rows. For cache
+and token counts, choose `/config metrics_line full`. Space previews changes
+in the picker, Enter saves them, and Esc restores your previous settings. Legacy `session_metrics` still enables
 both readings. The pair shows: `ttft 1.5s` — the mean time to first streamed token — and `120 avg tok/s`,
 the session's provider-reported output tokens divided by the measured request
 seconds for those same calls. The rate includes connection setup, time to first
@@ -379,9 +409,10 @@ task can use a direct agent; continued work reuses it through `followup`.
 your account has access. Cloud availability and admission come from the account
 service.
 
-Local work needs no Codewhale account. `/login` opens account sign-in inside
-the TUI, with a browser link and code, Copy, and Cancel. `/login status` shows
-account status; `/connect` connects a model provider or local model. Signing in
+Local work needs no Codewhale account. In the 0.10.6 preview,
+`codewhale account status` shows the [account](ACCOUNT.md) for this profile.
+`/login` opens account sign-in inside the
+TUI, with a browser link and code, Copy, and Cancel. `/connect` connects a model provider or local model. Signing in
 preserves your selected model and unsent message. An account connection is
 separate from usable model access.
 
@@ -417,8 +448,15 @@ Common commands for first-time users:
 | `/mode` | Open the mode picker or switch with `/mode agent` |
 | `/model` | Select a model or use `/model auto` |
 | `/provider` | Pick the active API provider |
-| `/fleet` | Open the selected fleet's member roster |
+| `/fleet [task]` | Have the current agent coordinate work in this conversation. Use `/fleet off` to leave Fleet mode |
+| `/agents` | Manage individual saved agents |
+| `/fleet members` | Inspect the Fleet roster |
 | `/fleet saved` | Pick or switch among named saved fleets |
+| `/fleet context` | List shared project notes or read one with `/fleet context read <name>` |
+| `/fleet board` | Inspect missions. Use `/fleet board list` for the shared task list and `add`, `claim`, or `done` to update it |
+| `/view-plan` | Open the session plan. Use `save`, `edit`, or `build` for that plan |
+| `/worktree` | Open the Git worktree manager. `/workspace worktrees` opens the same view |
+| `/context limit <tokens>` | Set the model’s context window. `/context limit reset` restores automatic sizing |
 | `/goal` | Set a persistent objective the agent works toward across turns; bare `/goal` shows progress |
 | `/workflow` | Orchestrate the current work as a Workflow; `status`, `cancel`, `settings` answer without a model turn |
 | `/workflows` | Open the live Workflow run dashboard: every run this workspace's journal keeps, with phases, children, progress, and host-side cancel |
@@ -484,6 +522,13 @@ or no classification request.
 
 Use `/compact` when a session gets long and the model starts carrying too much
 history. Compaction trades raw transcript detail for a concise working summary.
+
+### Viewing the live transcript
+
+Run `/transcript` to open a view of the current conversation that follows new
+output. Use `PageUp` and `PageDown` to scroll. Scrolling up pauses automatic
+following. Press `End` to return to the latest output and resume following, or
+`Esc` to return to the composer.
 
 ### Exporting a conversation
 
@@ -660,14 +705,6 @@ workflow to learn:
 of text. The historic action-shaped `rlm` tool remains registered only so older
 sessions replay, and is deliberately not taught to new model turns.
 
-Codewhale can also keep a small project-local ledger at
-`.codewhale/harness/state.json`: evidence-backed prompt notes, reusable child
-briefs, and skill-routing hints. Later turns receive it as untrusted
-supplemental guidance, never as authority or executable instructions. Reading it
-is automatic; adding or removing an entry goes through the normal approval
-receipt. It is separate from personal memory, and it must never hold secrets,
-scratch transcripts, or unverified claims.
-
 Next: [SUBAGENTS.md](SUBAGENTS.md) covers roles, lifecycle, concurrency, and
 output contracts.
 
@@ -713,14 +750,14 @@ Start with doctor output:
 codewhale doctor
 ```
 
-Use JSON when filing a detailed issue:
+Add `--full` for every check. Use JSON when filing a detailed issue:
 
 ```bash
 codewhale doctor --json
 ```
 
-For authentication problems, use the structural source state to identify what
-is declared. Doctor deliberately does not inspect environment, secret-store,
+For authentication problems, use the structural source state in
+`codewhale doctor --full` to identify what is declared. Doctor deliberately does not inspect environment, secret-store,
 keyring, or OAuth token values. When a live check is appropriate, opt in with
 `codewhale doctor --probe-api` (or `--probe-local` for a local endpoint).
 
@@ -818,6 +855,11 @@ attached to the project you opened. Press `a` in the picker to show sessions
 from every workspace, or run `codewhale sessions` to list all saved sessions
 with last-updated timestamps before resuming a specific id.
 
+Use `/rename <name>` to change the saved session name shown in the picker.
+Use `/title <name>` to set the terminal tab title for the current session.
+Run `/title` to see the effective title or `/title off` to clear the session
+setting. The configured default applies again if one exists.
+
 If you move or rename a project folder, update saved sessions, recovery
 checkpoints, and Runtime thread bindings together before resuming:
 
@@ -844,12 +886,29 @@ entries fail the export without replacing the destination.
 
 Unlike the sanitized `/export`, these archives retain unredacted
 session content, including system prompts, thinking, tool calls and results,
-journal branches, and approval receipts. Extract `session.json` and open it
-with `/load` in the TUI; `/resume` imports the conversation only. Extracted
+journal branches, and approval receipts. If the extracted `session.json` is at most 256 MiB,
+close any other window using that session and run `/load <path-to-session.json>`
+in the TUI. The size limit applies to the extracted file. `/resume` imports
+the conversation only. Extracted
 artifacts remain separate files and are not installed into the artifact store
 by `/load`. Pause writes before archiving if every artifact must reflect the
 same instant; growing files are bounded to their recorded size and shrinking
 files abort the export.
+
+If a long linear session exceeds the 8 MiB full-history transport limit and
+cannot be resumed directly, preview or apply an archive-backed trim that moves
+the oldest journal entries into `.journal-archive/<id>.jsonl` while keeping the
+recent working tail:
+
+```sh
+codewhale sessions trim <id-or-unique-prefix>                  # dry run
+codewhale sessions trim <id-or-unique-prefix> --apply          # trim to 7.0 MiB
+codewhale sessions trim <id-or-unique-prefix> --keep-mib 6 --apply
+```
+
+Close any open session before running `--apply`. Export first with
+`codewhale sessions export <id>` if you also want a standalone `.tar.xz`
+backup.
 
 To continue the exact running session from the web app, type `/rc` or launch
 with `codewhale rc`. Approve the one-time code in the system browser. While the
@@ -868,9 +927,8 @@ and TUI log after the error toast expires. The footer then shows `/rc status`;
 run it to inspect the failure and whether retrying must wait for a prior lease.
 
 > Note: the hosted browser app at app.codewhale.net is not open yet. The
-> desktop app (Electron and React, a development build) is the client being
-> built. The local browser client, `codewhale web`, is released and needs no
-> account.
+> desktop app is released, and `codewhale.net/app` lists its downloads. The
+> local browser client, `codewhale web`, is released and needs no account.
 
 ### What should I do when the model gets confused?
 
@@ -912,11 +970,16 @@ model’s session. Mouse-wheel and PageUp/PageDown review the retained output.
 The active permission posture and filesystem scope govern fresh shells and
 refuse reuse of an unsandboxed shell after the scope narrows.
 
-The dock shows the latest 64 KiB, reports omitted bytes, and never consumes the
-model’s output cursor. A reset or lost session requires explicit selection;
-input cannot silently follow a reused session name. PTYs are currently supported
-on macOS and Linux. This is an ANSI-styled output view: cursor-addressed programs,
-alternate screens and replay after process restart are outside its scope. Paste
+On macOS and Linux, interactive tabs render terminal cells. Progress updates
+overwrite their line, and alternate-screen programs restore the shell when they
+exit. The dock fits the PTY to its pane up to 512 columns by 256 rows,
+keeps 256 rows of scrollback and caches the four most recently viewed screens. It reads the Engine’s
+retained output in 64 KiB chunks with its own cursor. A gap starts a fresh
+screen and shows how many bytes were missed. Background command tabs show
+their stdout and stderr logs. A reset or lost session requires explicit
+selection before input reaches its replacement. Process restart ends the PTY.
+
+Paste
 is direct terminal input and may execute commands containing newlines; control
 characters and pastes over 64 KiB are refused. While a process uses canonical
 line input, batches of 1 KiB or more are refused before any bytes are sent:

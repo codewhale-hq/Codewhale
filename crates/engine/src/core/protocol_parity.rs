@@ -14,10 +14,7 @@
 //! here.
 //!
 //! The foreground pet observer consumes the event projection, retaining only
-//! lifecycle metadata. Other projections remain compile-time parity guards;
-//! dead-code is allowed here rather than hiding those guards behind a test cfg
-//! (which would let `cargo build` pass with an unmapped variant).
-#![allow(dead_code)]
+//! lifecycle metadata. Other projections remain compile-time parity guards.
 
 use std::collections::BTreeMap;
 
@@ -343,7 +340,7 @@ fn roster_row_to_wire(row: &AgentRosterRow) -> wire::AgentRosterRow {
     }
 }
 
-fn user_input_to_wire(request: &UserInputRequest) -> wire::UserInputRequest {
+pub(crate) fn user_input_to_wire(request: &UserInputRequest) -> wire::UserInputRequest {
     wire::UserInputRequest {
         require_typed_answers: request.require_typed_answers,
         questions: request
@@ -628,9 +625,12 @@ pub fn event_to_protocol(event: &Event, ids: &ProtocolIds) -> wire::EventMsg {
             routed_usage_dropped_records,
             status,
             error,
+            source_accounting: _,
+            // Internal producer evidence is not part of the wire protocol:
+            // hosts that need it subscribe to engine events.
+            error_source: _,
             tool_catalog,
             base_url,
-            ..
         } => wire::EventMsg::TurnComplete {
             thread_id,
             session_id,
@@ -746,6 +746,8 @@ pub fn event_to_protocol(event: &Event, ids: &ProtocolIds) -> wire::EventMsg {
             removed_count,
             replaced_count,
             message,
+            tokens_before,
+            tokens_after,
         } => wire::EventMsg::PurgeCompleted {
             thread_id,
             session_id,
@@ -754,6 +756,8 @@ pub fn event_to_protocol(event: &Event, ids: &ProtocolIds) -> wire::EventMsg {
             removed_count: count(*removed_count),
             replaced_count: count(*replaced_count),
             message: message.clone(),
+            tokens_before: *tokens_before,
+            tokens_after: *tokens_after,
         },
         Event::PurgeFailed { message } => wire::EventMsg::PurgeFailed {
             thread_id,
@@ -812,6 +816,7 @@ pub fn event_to_protocol(event: &Event, ids: &ProtocolIds) -> wire::EventMsg {
             spawn_depth: *spawn_depth,
         },
         Event::AgentComplete {
+            limit_kind,
             owner_session_id,
             id,
             result,
@@ -824,6 +829,7 @@ pub fn event_to_protocol(event: &Event, ids: &ProtocolIds) -> wire::EventMsg {
             usage: _,
             display_name,
         } => wire::EventMsg::AgentComplete {
+            limit_kind: *limit_kind,
             thread_id,
             session_id,
             owner_session_id: owner_session_id.clone(),
@@ -1268,6 +1274,18 @@ pub fn op_to_protocol(op: &Op) -> wire_op::Op {
                 output_tokens: limits.output_tokens,
             }),
         },
+        Op::SetRoute { route, mode } => {
+            let route_limits = crate::route_budget::known_route_limits(route.candidate.limits());
+            wire_op::Op::SetModel {
+                model: route.model.clone(),
+                mode: app_mode_str(*mode).to_string(),
+                route_limits: route_limits.map(|limits| wire_op::RouteLimits {
+                    context_tokens: limits.context_tokens,
+                    input_tokens: limits.input_tokens,
+                    output_tokens: limits.output_tokens,
+                }),
+            }
+        }
         Op::SetCompaction { config } => wire_op::Op::SetCompaction {
             config: compaction_to_wire(config),
         },
@@ -1452,6 +1470,7 @@ mod tests {
             (None, None),
         ] {
             let event = Event::AgentComplete {
+                limit_kind: None,
                 display_name: None,
                 owner_session_id: "owner".into(),
                 id: "worker".into(),
@@ -1505,6 +1524,7 @@ mod tests {
         };
         let complete = event_to_protocol(
             &Event::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -1584,6 +1604,7 @@ mod tests {
     #[test]
     fn manual_compaction_terminal_keeps_its_operation_id_in_projection() {
         let event = Event::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -1601,6 +1622,44 @@ mod tests {
         assert_eq!(value["compaction_id"], "compact-1");
         assert!(value.get("turn_id").is_none());
         assert!(value.get("submission_id").is_none());
+    }
+
+    /// The error source is engine-event evidence only. Whatever its producer
+    /// classified, the wire terminal carries the status and the error string
+    /// and never the classification.
+    #[test]
+    fn terminal_error_source_is_not_projected_to_the_wire() {
+        for source in [
+            crate::core::events::TurnErrorSource::Model,
+            crate::core::events::TurnErrorSource::Runtime,
+        ] {
+            let event = Event::TurnComplete {
+                source_accounting: false,
+
+                turn_id: Some("turn-1".into()),
+                submission_id: None,
+                compaction_id: None,
+                usage: Usage::default(),
+                parent_route_usage: Usage::default(),
+                routed_usage_dropped_records: 0,
+                status: TurnOutcomeStatus::Failed,
+                error_source: Some(source),
+                error: Some("terminal failure".into()),
+                tool_catalog: None,
+                base_url: None,
+            };
+            let terminal = serde_json::to_value(event.to_protocol(&ids())).unwrap();
+            assert_eq!(terminal["status"], "failed");
+            assert_eq!(terminal["error"], "terminal failure");
+            assert!(terminal.get("error_source").is_none());
+            // The serialized wire payload never carries the field, so a host
+            // on the protocol stream cannot even observe its absence by name.
+            let raw = serde_json::to_string(&event.to_protocol(&ids())).unwrap();
+            assert!(
+                !raw.contains("error_source"),
+                "wire payload leaked the engine-side classification: {raw}"
+            );
+        }
     }
 
     /// The guard is the exhaustive `match` in `event_to_protocol`: this test
@@ -1653,6 +1712,7 @@ mod tests {
                 submission_id: Some("sub-host-1".into()),
             },
             Event::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: Some("turn-1".into()),

@@ -390,12 +390,15 @@ mod tests {
         let store = MarketplaceStore::open(Some(&state_path)).unwrap();
         let initial = store.load().unwrap();
         let catalog = initial.get("codewhale").expect("first-party catalog");
-        assert_eq!(catalog.catalog.total_candidates(), 21);
+        let entries = snapshot_plugins();
+        assert_eq!(catalog.catalog.total_candidates(), entries.len());
         assert_eq!(catalog.catalog.error_count(), 0);
         assert_eq!(catalog.catalog.warning_count(), 0);
         assert!(!catalog.catalog.provenance.grants_trust());
         let registry = crate::PluginRegistry::empty(root.path());
-        for candidate in &catalog.catalog.candidates {
+        for entry in entries {
+            let name = entry["name"].as_str().unwrap();
+            let candidate = catalog.catalog.candidate_by_name(name).unwrap();
             assert!(candidate.install_plan.is_supported());
             assert!(!candidate.provenance.grants_trust());
             let super::super::document::CatalogInstallResolution::Supported { spec, .. } =
@@ -403,10 +406,11 @@ mod tests {
             else {
                 panic!("uninstallable candidate")
             };
-            if candidate.name == "computer-use" {
-                let (source, sha256) = snapshot_entry_pin("computer-use");
+            let source = entry["source"].as_str().unwrap();
+            if let Some(sha256) = entry["sha256"].as_str() {
                 assert_eq!(spec, format!("{source}#sha256={sha256}"));
             } else {
+                assert_eq!(spec, source);
                 assert!(spec.starts_with(
                     "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/"
                 ));
@@ -437,17 +441,6 @@ mod tests {
             serde_json::from_str(include_str!("../../assets/first-party-marketplace.json"))
                 .unwrap();
         snapshot["catalog"]["plugins"].as_array().unwrap().clone()
-    }
-
-    fn snapshot_entry_pin(name: &str) -> (String, String) {
-        let entry = snapshot_plugins()
-            .into_iter()
-            .find(|entry| entry["name"] == name)
-            .unwrap();
-        (
-            entry["source"].as_str().unwrap().to_string(),
-            entry["sha256"].as_str().unwrap().to_string(),
-        )
     }
 
     #[test]

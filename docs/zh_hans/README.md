@@ -13,7 +13,7 @@
 
 1. [WINDOWS_BEGINNER.md](WINDOWS_BEGINNER.md) —— Windows 用户上手指南，完全零基础者可阅读此文档以入门
 2. [HarmonyOS.md](./HarmonyOS.md) —— 鸿蒙设备安装说明，鸿蒙系统用户请重点关注
-3. [INSTALL.md](./INSTALL.md) —— 所有受支持平台的安装方式与常见安装失败排查
+3. [INSTALL.md](./INSTALL.md) —— 桌面应用与终端应用在各受支持平台的安装方式，以及常见安装失败排查
 4. [TERMUX.md](./TERMUX.md) —— 在 Android 手机（Termux）上安装运行，目前为预览支持
 5. [CNB_MIRROR.md](./CNB_MIRROR.md) —— 国内网络下载慢或连不上 GitHub 时的镜像说明
 
@@ -24,11 +24,11 @@
 1. [PROVIDER_QUICKSTART.md](./PROVIDER_QUICKSTART.md) —— 装好以后先读这页：怎么配提供商、API 密钥和模型，拿到第一个回答（中文新手页）
 2. [GUIDE.md](./GUIDE.md) —— 最基础的入门教程：首次运行、会话、命令与日常工作流，适用于所有平台
 3. [KEYBINDINGS.md](./KEYBINDINGS.md) —— TUI 页面的快捷键列表，在这里可以了解 Codewhale 的日常操作方式
-4. [MODES.md](./MODES.md) —— 各个模式（Plan / Work / Operate）与权限姿态的说明（强烈建议每个 Codewhale 用户都阅读此项）
+4. [MODES.md](./MODES.md) —— 各个模式（Plan / Work）与权限姿态的说明（强烈建议每个 Codewhale 用户都阅读此项）
 5. [PROVIDERS.md](./PROVIDERS.md) —— 查看你所用模型的提供商是否在 Codewhale 官方支持的列表中，以及各提供商的配置方法
 6. [DOCKER.md](./DOCKER.md) —— 用容器运行 Codewhale，含挂载、权限与常见坑
 7. [ACCESSIBILITY.md](./ACCESSIBILITY.md) —— 无障碍与低动态模式、对比度与屏幕阅读器
-8. [PET_MODE.md](./PET_MODE.md) —— Pet 模式：每个终端一头鲸鱼，一眼看清工作中、等你、完成或失败，按需查看回复与智能体
+8. [PET_MODE.md](./PET_MODE.md) —— 鲸鱼视图：`/whale` 让每个终端显示一头鲸鱼，一眼看清工作中、等你、完成或失败，按需查看回复与智能体
 9. [RECEIPTS.md](./RECEIPTS.md) —— 回执：查看一个会话改了哪些文件、运行了哪些命令、谁批准了什么，以及哪些操作未经询问就运行
 10. [AUTO_REVIEW.md](./AUTO_REVIEW.md) —— Auto-Review：让 Codewhale 自己审查工具调用，安全的直接运行、危险的带理由阻断、拿不准的交给第二个模型
 
@@ -38,13 +38,13 @@
 
 1. [CONFIGURATION.md](./CONFIGURATION.md) —— 完整配置参考（最大的文档，可分章节阅读）
 2. [Fleet](./FLEET.md) —— Fleet：已保存的模型与角色名册，用于多智能体运行的成员选择
-3. [FLEET_WORKFLOW_TUTORIAL.md](./FLEET_WORKFLOW_TUTORIAL.md) —— 从零跑通一次 Fleet 加 Workflow 编排
+3. [FLEET_WORKFLOW_TUTORIAL.md](./FLEET_WORKFLOW_TUTORIAL.md) —— 从零跑通一次 Fleet 加工作流编排
 4. [MCP.md](./MCP.md) —— MCP（模型上下文协议）服务器接入
 5. [SKILLS.md](./SKILLS.md) —— 技能（skill）的安装、管理与使用
 6. [PLUGINS.md](./PLUGINS.md) —— 安装插件：来源、审查与启用策略
 7. [PLUGIN_BUNDLES.md](./PLUGIN_BUNDLES.md) —— 插件包（bundle）格式、校验与信任边界
 8. [SUBAGENTS.md](./SUBAGENTS.md) —— Fleet 与子智能体机制
-9. [WORKFLOW_AUTHORING.md](./WORKFLOW_AUTHORING.md) —— 自己动手写一个 Workflow
+9. [WORKFLOW_AUTHORING.md](./WORKFLOW_AUTHORING.md) —— 自己动手写一个工作流
 10. [HOOKS.md](./HOOKS.md) —— 钩子机制与自动化
 11. [TOOL_SURFACE.md](./TOOL_SURFACE.md) —— 工具面：AI 当前可用的工具契约
 12. [AGENT_RUNTIME.md](./AGENT_RUNTIME.md) —— 智能体运行时：子智能体、`exec` 与 Fleet 的关系
@@ -56,22 +56,24 @@
 18. [VOICE.md](./VOICE.md) —— 语气与终端视觉章程（产品文案与界面的一致性原则）
 19. [CLAUDE_PLUGIN_COMPAT.md](./CLAUDE_PLUGIN_COMPAT.md) —— Claude Code 技能与插件包的兼容范围：支持哪些、拒绝哪些
 20. [OTHER_AGENTS.md](./OTHER_AGENTS.md) —— 在 Codewhale 中安装、登录并运行外部智能体
+21. [ACP.md](./ACP.md) —— 在编辑器中使用 Codewhale：通过 ACP（`codewhale serve --acp`）接入 Zed 等编辑器、权限与限制说明
+22. [ACCOUNT.md](./ACCOUNT.md) —— 登录 Codewhale 账号：本地与云端边界、账号内保存提供商密钥与 CI 机器令牌
 
 ## 四、开发者（阅读源码或为 Codewhale 贡献）
 
 为 Codewhale 贡献代码或做集成开发。
 
 1. [ARCHITECTURE.md](./ARCHITECTURE.md) —— 架构总览
-2. [CONTRIBUTING.md](../../CONTRIBUTING.md) —— 贡献指南：如何提交 Issue 与 PR、代码约定与验证门禁
+2. [CONTRIBUTING.md](../../CONTRIBUTING.md) —— 贡献指南：如何提交 Issue 与贡献、代码约定与验证门禁
 3. [CODE_OF_CONDUCT.md](../../.github/CODE_OF_CONDUCT.md) —— 社区行为准则
-4. [RUNTIME_API.md](./RUNTIME_API.md) —— Runtime API 与集成契约（供集成与二次开发）
+4. [RUNTIME_API.md](./RUNTIME_API.md) —— 运行时 API 与集成契约（供集成与二次开发）
 5. [PLUGIN_AUTHORING.md](./PLUGIN_AUTHORING.md) —— 从最小的 Skills 示例开始编写、审查并启用插件
 6. [BUILD_PERFORMANCE.md](./BUILD_PERFORMANCE.md) —— 构建性能：本仓库的编译缓存与目录拓扑
 7. [LOCALIZATION.md](./LOCALIZATION.md) —— 本地化：网站、界面与文档三层表面的现状
 8. [REBRAND.md](./REBRAND.md) —— 从 DeepSeek TUI 到 Codewhale 的更名历史与兼容路径
 9. [AGENT_ETHOS.md](./AGENT_ETHOS.md) —— 智能体准则：Codewhale 希望智能体成为什么样的工作伙伴
 10. [AUTHORIZATION_ORDER.md](./AUTHORIZATION_ORDER.md) —— 授权顺序：工具可用性、钩子、权限规则与审批姿态的判定次序
-11. [AUTOMATIC_WORKFLOWS.md](./AUTOMATIC_WORKFLOWS.md) —— 自动工作流：多智能体编排，不必手写 `.workflow.js`
+11. [AUTOMATIC_WORKFLOWS.md](./AUTOMATIC_WORKFLOWS.md) —— 自动工作流：用 Python 工作流编排多个智能体的时机与控制方式
 12. [COMMAND_CONTROL_PLANE.md](./COMMAND_CONTROL_PLANE.md) —— 共享的命令与控制平面契约
 13. [ENVIRONMENTS.md](./ENVIRONMENTS.md) —— 特定环境的注意事项（各平台构建/测试差异）
 14. [LEGACY_PATHS.md](./LEGACY_PATHS.md) —— 旧版 `.deepseek/` 兼容路径：审计与迁移状态
@@ -96,10 +98,11 @@
 
 ## 约定
 
+- 中英术语对照以 [GLOSSARY.md](./GLOSSARY.md)（中文术语表）为准；正文与术语表冲突时改正文。
 - 每个中文译文都放在 `docs/zh_hans/` 下，保留与英文源相同的文件名主干，便于一一对应。
 - 英文文档顶部有一条语言切换横幅（例如安装文档中的“阅读简体中文版”链接）。
 - 中文文档会链接回英文原版，并标注 "last synced with English revision" 日期，让过期一目了然。
 - 旧位置的 `.zh-CN.md` 文件保留为重定向占位页，保留一个发布周期后移除。
 
-本文档更新于 2026 年 9 月 29 日
-Last Updated on September 29, 2026
+本文档更新于 2026 年 12 月 14 日
+Last Updated on December 14, 2026

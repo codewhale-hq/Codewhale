@@ -50,6 +50,9 @@ impl crate::compaction::CompactionNoticeSink for EngineCompactionNoticeSink {
     fn notice(&self, message: String) {
         let _ = self.tx.try_send(Event::Status { message });
     }
+    fn tool_projection_warning(&self, warning: codewhale_models::ToolProjectionWarning) {
+        let _ = self.tx.try_send(warning.into());
+    }
     fn accounting_origin(&self) -> std::io::Result<Option<crate::cost_status::NativeUsageOrigin>> {
         if let Some(child) = self.child.as_ref() {
             let origin = child.usage_origin();
@@ -250,7 +253,7 @@ impl Engine {
                 .saturating_add(if current_text.trim().is_empty() {
                     0
                 } else {
-                    current_text.len() / 4 + 12
+                    crate::compaction::estimate_message_text_tokens(current_text) + 12
                 });
         let budget = crate::route_budget::route_context_budget_with_window(
             prompt_context.provider,
@@ -280,8 +283,11 @@ impl Engine {
             }
             return Some(format!("{estimate} Automatic compaction is enabled."));
         }
-        let conservative =
-            self.active_input_tokens_with_current_text(current_text, system_prompt, messages);
+        let conservative = crate::compaction::estimate_input_tokens_conservative_with_text(
+            messages,
+            system_prompt,
+            current_text,
+        );
         let pressure = codewhale_runtime::context_budget::usage_percent(
             budget.window_tokens,
             conservative as u64,
@@ -310,6 +316,14 @@ impl Engine {
         }
         let sent = codewhale_models::image_window::count_request_images(&messages);
         self.learn_image_cap(&prepared.config.model, sent, rejection)
+    }
+
+    pub(super) async fn compaction_todos(&self) -> String {
+        if self.api_config.runtime_chat_isolated {
+            String::new()
+        } else {
+            self.todo_source().unfinished_section().await
+        }
     }
 
     pub(super) fn prepare_compaction_envelope(
@@ -348,6 +362,56 @@ impl Engine {
             &self.config.model,
         );
         prepared
+    }
+
+    async fn reconstruct_active_tools_for_compaction(&mut self) -> Option<Vec<Tool>> {
+        let input_policy = effective_input_policy(
+            UserInputProvenance::ExternalUser,
+            self.current_mode,
+            "",
+            self.session.allow_shell,
+            self.session.trust_mode,
+            self.session.auto_approve,
+            self.session.approval_mode,
+        );
+        let route_context = TurnRouteContext {
+            provider: self.api_provider,
+            model: self.session.model.clone(),
+            capabilities: self.active_route_capabilities,
+            limits: self.active_route_limits,
+            client: self.codewhale_client.clone(),
+            api_config: Box::new(self.api_config.clone()),
+            locale_tag: self.config.locale_tag.clone(),
+            role_models: self.subagent_role_models(),
+            auto_model: self.session.auto_model,
+            reasoning_effort: self.session.reasoning_effort.clone(),
+            reasoning_effort_auto: self.session.reasoning_effort_auto,
+        };
+        let build = self
+            .build_turn_tool_registry_and_catalog(
+                &input_policy,
+                &[],
+                self.config.allowed_tools.clone(),
+                SubAgentWiring::Inert,
+                McpAccess::PassiveSnapshot,
+                &[],
+                route_context,
+                "",
+            )
+            .await;
+        let mut active_names = build.surface.active_names;
+        active_names.extend(
+            self.session
+                .tool_activation_cache
+                .names()
+                .filter(|name| build.surface.catalog.iter().any(|tool| tool.name == *name))
+                .map(str::to_owned),
+        );
+        active_tools_for_request(
+            &super::tool_catalog::mode_visible_catalog(&build.surface.catalog, build.surface.mode),
+            &active_names,
+            build.surface.strict_tool_mode,
+        )
     }
 
     pub(super) async fn handle_manual_compaction_op(
@@ -396,6 +460,7 @@ impl Engine {
                     routed_usage_dropped_records: 0,
                     status: TurnOutcomeStatus::Interrupted,
                     error: None,
+                    error_source: None,
                     tool_catalog: None,
                     base_url: None,
                 })
@@ -436,6 +501,8 @@ impl Engine {
                     routed_usage_dropped_records: 0,
                     status: TurnOutcomeStatus::Failed,
                     error: Some(message),
+                    // Route preparation failed before any model dispatch.
+                    error_source: Some(TurnErrorSource::Runtime),
                     tool_catalog: None,
                     base_url: None,
                 })
@@ -518,6 +585,8 @@ impl Engine {
                     routed_usage_dropped_records: 0,
                     status: TurnOutcomeStatus::Failed,
                     error: Some(message),
+                    // No client was configured; local setup failed.
+                    error_source: Some(TurnErrorSource::Runtime),
                     tool_catalog: None,
                     base_url: None,
                 })
@@ -534,7 +603,16 @@ impl Engine {
         let mut turn_status = TurnOutcomeStatus::Completed;
         let mut turn_error = None;
 
-        let prepared = self.prepare_compaction_envelope(self.config.compaction.clone());
+        let todos = self.compaction_todos().await;
+        let mut prepared = self.prepare_compaction_envelope(self.config.compaction.clone());
+        prepared.tools = match self.session.last_request_tools.clone() {
+            Some(tools) => Some(tools),
+            None => tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => None,
+                tools = self.reconstruct_active_tools_for_compaction() => tools,
+            },
+        };
         let threshold_tokens = prepared.config.token_threshold;
         let compaction_window_tokens = prepared.config.effective_context_window;
         let pass = |path: Option<crate::compaction::CompactionPath>, usage: Usage| CompactionPass {
@@ -558,12 +636,13 @@ impl Engine {
         let compaction_result = tokio::select! {
             biased;
             _ = cancel_token.cancelled() => None,
-            result = compact_messages_safe(
+            result = compact_messages_with_todos(
                 &client,
                 &self.session.messages,
                 self.session.system_prompt.as_ref(),
                 &prepared,
                 &mut compaction_usage,
+                &todos,
             ) => Some(result),
         };
         self.session.total_usage.add(&compaction_usage);
@@ -592,6 +671,7 @@ impl Engine {
                     routed_usage_dropped_records: 0,
                     status: TurnOutcomeStatus::Interrupted,
                     error: None,
+                    error_source: None,
                     tool_catalog: None,
                     base_url: None,
                 })
@@ -626,6 +706,7 @@ impl Engine {
                                 routed_usage_dropped_records: 0,
                                 status: TurnOutcomeStatus::Interrupted,
                                 error: None,
+                                error_source: None,
                                 tool_catalog: None,
                                 base_url: None,
                             })
@@ -713,6 +794,9 @@ impl Engine {
                 routed_usage_dropped_records: 0,
                 status: turn_status,
                 error: turn_error,
+                // Compaction terminals mix provider-side summary requests with
+                // local recovery: the producer does not classify here.
+                error_source: None,
                 tool_catalog: None,
                 base_url: None,
             })
@@ -766,13 +850,19 @@ impl Engine {
             None
         };
 
+        let todos = if prepared.is_some() {
+            self.compaction_todos().await
+        } else {
+            String::new()
+        };
         let compaction_go = match prepared.as_ref() {
             None => false,
-            Some(prepared) => match crate::compaction::compaction_decision_with_billed(
+            Some(prepared) => match crate::compaction::compaction_decision_with_todos(
                 &self.session.messages,
                 self.session.system_prompt.as_ref(),
                 prepared,
                 billed_input_tokens,
+                &todos,
             ) {
                 crate::compaction::CompactionDecision::Compact => true,
                 crate::compaction::CompactionDecision::NotNeeded => false,
@@ -880,12 +970,13 @@ impl Engine {
                 biased;
                 _ = turn_cancel.cancelled() => (None, true),
                 _ = compaction_cancel.cancelled() => (None, false),
-                result = compact_messages_safe(
+                result = compact_messages_with_todos(
                     client,
                     &self.session.messages,
                     self.session.system_prompt.as_ref(),
                     &prepared,
                     &mut compaction_usage,
+                    &todos,
                 ) => (Some(result), false),
             };
             turn.add_usage(&compaction_usage);
@@ -1045,6 +1136,13 @@ impl Engine {
         turn: &mut TurnContext,
     ) -> Option<String> {
         let rejection = turn.context_recovery_rejection.take()?;
+        // The rejection's producer classified it where it was stored: a
+        // provider rejection of the recovery request is a model failure,
+        // while the local compaction-disabled and compaction-thrash refusals
+        // are runtime decisions that only borrow the rejection slot.
+        if let Some(source) = turn.context_recovery_source.take() {
+            turn.latch_terminal_error_source(source);
+        }
         let message =
             self.decorate_auth_error_message(super::turn_loop::initial_stream_error_user_message(
                 &self.config.locale_tag,
@@ -1067,6 +1165,9 @@ impl Engine {
             let message = "Automatic compaction is disabled. The request exceeds the context budget; the conversation was preserved. Choose a larger context route, shorten the new input, or compact explicitly before retrying.".to_string();
             turn.context_recovery_rejection =
                 Some(crate::llm_client::LlmError::ContextLengthError(message).into());
+            // A local configuration refusal, not a provider answer; it only
+            // borrows the rejection slot to reach the user.
+            turn.context_recovery_source = Some(TurnErrorSource::Runtime);
             self.record_compaction_event(
                 "compaction.refused",
                 serde_json::json!({
@@ -1090,6 +1191,8 @@ impl Engine {
         };
         if let Some(message) = turn.compaction_thrash_message() {
             turn.context_recovery_rejection = Some(anyhow::anyhow!(message));
+            // Repeated local compaction is an engine-side refusal.
+            turn.context_recovery_source = Some(TurnErrorSource::Runtime);
             return false;
         }
         // Nothing to summarize or prune: a pass cannot help, so do not make
@@ -1165,6 +1268,7 @@ impl Engine {
             .token_threshold
             .min(target_budget.saturating_sub(1))
             .max(1);
+        let todos = self.compaction_todos().await;
         let mut prepared = self.prepare_compaction_envelope(forced_config);
         prepared.input_token_ratio = turn.input_token_ratio;
         prepared.tools = tools.map(<[Tool]>::to_vec);
@@ -1196,12 +1300,13 @@ impl Engine {
             biased;
             _ = turn_cancel.cancelled() => (None, true),
             _ = compaction_cancel.cancelled() => (None, false),
-            result = compact_messages_safe(
+            result = compact_messages_with_todos(
                 client,
                 &self.session.messages,
                 self.session.system_prompt.as_ref(),
                 &prepared,
                 &mut compaction_usage,
+                &todos,
             ) => (Some(result), false),
         };
         turn.add_usage(&compaction_usage);
@@ -1258,6 +1363,7 @@ impl Engine {
                 };
                 if is_provider_rejection(&err) {
                     turn.context_recovery_rejection = Some(err);
+                    turn.context_recovery_source = Some(TurnErrorSource::Model);
                 }
                 self.emit_compaction_failed(
                     id.clone(),
@@ -1504,5 +1610,48 @@ mod tests {
             }
             other => panic!("expected a Status event, got {other:?}"),
         }
+    }
+    #[tokio::test]
+    async fn compaction_forwards_blocking_tool_projection_warning() {
+        let client = crate::llm_client::mock::MockLlmClient::new(vec![]);
+        let mut reply: codewhale_models::MessageResponse =
+            serde_json::from_value(serde_json::json!({
+                "id": "summary", "type": "message", "role": "assistant", "model": "test",
+                "content": [{"type": "text", "text": "Continue repairing the parser."}],
+                "usage": {"input_tokens": 8, "output_tokens": 4}
+            }))
+            .unwrap();
+        reply.tool_projection_warning = Some(codewhale_models::ToolProjectionWarning {
+            provider: "Moonshot".into(),
+            omitted_tool_names: vec!["schema_tool".into()],
+            omitted_tool_count: 1,
+        });
+        client.push_message_response(reply);
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut prepared = crate::compaction::PreparedCompactionEnvelope::new(
+            crate::compaction::CompactionConfig::default(),
+        );
+        prepared.notice_sink = Some(Arc::new(EngineCompactionNoticeSink {
+            tx,
+            child: None,
+            origin: None,
+        }));
+        let history = [serde_json::from_value(serde_json::json!({
+            "role": "user", "content": [{"type": "text", "text": "Repair the parser."}]
+        }))
+        .unwrap()];
+        crate::compaction::compact_messages_safe(
+            &client,
+            &history,
+            None,
+            &prepared,
+            &mut Usage::default(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Event::ToolProjectionWarning {
+            provider, omitted_tool_names, omitted_tool_count: 1,
+        }) if provider == "Moonshot" && omitted_tool_names == ["schema_tool"]));
+        assert!(rx.try_recv().is_err());
     }
 }

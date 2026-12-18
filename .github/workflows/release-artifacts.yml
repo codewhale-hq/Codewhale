@@ -36,9 +36,14 @@ on:
         required: false
         default: default
         type: string
+      require_signature:
+        description: Fail when the release key is absent. The tag release sets this; candidates may run unsigned.
+        required: false
+        default: false
+        type: boolean
     secrets:
       CODEWHALE_RELEASE_SIGNING_KEY:
-        description: Ed25519 release key (PEM). Absent means the release ships unsigned.
+        description: Ed25519 release key (PEM). Absent means the release ships unsigned unless require_signature is set.
         required: false
 
 permissions:
@@ -220,7 +225,7 @@ jobs:
           echo "${CARGO_HOME}/bin" >> "${GITHUB_PATH}"
       # No ref: — GITHUB_SHA only. CodeQL treats workflow_call checkout-with-ref
       # and any ref named *sha* as an untrusted checkout (cache-poisoning).
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Start the self-hosted release build from an empty target
         if: runner.environment == 'self-hosted'
         shell: bash
@@ -393,7 +398,7 @@ jobs:
           test -d "${OHOS_NATIVE_SDK}/sysroot"
           # ohos-env.sh also puts the SDK's cmake on PATH, which aws-lc-sys
           # needs; without it the build dies inside its CMake probe.
-          . ./scripts/ohos-env.sh
+          . ./scripts/ohos/ohos-env.sh
           cargo build --profile dist --locked --target "${{ matrix.target }}" -p codewhale-cli
 
           bin="target/${{ matrix.target }}/dist/${{ matrix.cli_binary }}"
@@ -594,7 +599,7 @@ jobs:
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: artifacts
@@ -641,7 +646,7 @@ jobs:
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: artifacts
@@ -724,8 +729,8 @@ jobs:
     if: ${{ !cancelled() && needs.bundle.result == 'success' && needs.windows-installer.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           package-manager-cache: false
@@ -738,16 +743,26 @@ jobs:
       - name: Sign the checksum manifest when the release key is configured
         env:
           CODEWHALE_RELEASE_SIGNING_KEY: ${{ secrets.CODEWHALE_RELEASE_SIGNING_KEY }}
+          REQUIRE_SIGNATURE: ${{ inputs.require_signature }}
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           if [[ -z "${CODEWHALE_RELEASE_SIGNING_KEY}" ]]; then
+            if [[ "${REQUIRE_SIGNATURE}" == "true" ]]; then
+              echo "CODEWHALE_RELEASE_SIGNING_KEY is not configured; a tagged release must be signed." >&2
+              exit 1
+            fi
             echo "CODEWHALE_RELEASE_SIGNING_KEY is not configured; this release is unsigned and automatic updates wait for each user's OK."
             exit 0
           fi
           bash scripts/release/sign-release-manifest.sh "${VERSION}" \
             release-assets/codewhale-artifacts-sha256.txt \
             release-assets/codewhale-artifacts-sha256.txt.sig
+          chmod +x release-assets/codewhale-linux-x64
+          release-assets/codewhale-linux-x64 update \
+            --verify-manifest release-assets/codewhale-artifacts-sha256.txt \
+            --signature release-assets/codewhale-artifacts-sha256.txt.sig \
+            --release-version "${VERSION}"
           node scripts/release/assemble-release-assets.js --verify release-assets
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -764,8 +779,8 @@ jobs:
     if: ${{ !cancelled() && needs.assemble.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           package-manager-cache: false

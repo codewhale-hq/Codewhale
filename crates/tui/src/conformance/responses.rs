@@ -363,6 +363,7 @@ fn protocol_name(protocol: WireFormat) -> &'static str {
         WireFormat::Responses => "responses",
         WireFormat::ChatCompletions => "chat_completions",
         WireFormat::AnthropicMessages => "anthropic_messages",
+        WireFormat::GenerateContent => "generate_content",
     }
 }
 

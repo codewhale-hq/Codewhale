@@ -311,6 +311,7 @@ fn setup_status_leaves_a_sealed_home_untouched() {
 fn diagnostics_read_home_legacy_settings_without_migrating_them() {
     for args in [
         &["doctor"][..],
+        &["doctor", "--full"][..],
         &["doctor", "--json"][..],
         &["setup", "--status"][..],
     ] {
@@ -337,6 +338,24 @@ fn diagnostics_read_home_legacy_settings_without_migrating_them() {
 
         match args {
             ["doctor"] => {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                for part in [
+                    "Works:",
+                    "Needs attention:",
+                    "Next step:",
+                    "`codewhale doctor --full` prints every check.",
+                ] {
+                    assert!(
+                        stdout.contains(part),
+                        "the short report must print {part:?}\nstdout:\n{stdout}"
+                    );
+                }
+                assert!(
+                    !stdout.contains("default_mode=plan (settings)"),
+                    "the short report must leave the posture detail to --full\nstdout:\n{stdout}"
+                );
+            }
+            ["doctor", "--full"] => {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 assert!(
                     stdout.contains("default_mode=plan (settings)"),
@@ -466,6 +485,7 @@ fn doctor_text_probe_uses_a_legacy_key_without_migrating_it() {
             config.to_str().expect("config path"),
             "doctor",
             "--probe-local",
+            "--full",
         ])
         .output()
         .expect("run doctor probe");
@@ -511,6 +531,30 @@ fn doctor_text_probe_uses_a_legacy_key_without_migrating_it() {
         legacy_before,
         "doctor must not rewrite the legacy secret store"
     );
+
+    let output = diagnostic_command(&workspace, &home)
+        .args([
+            "--config",
+            config.to_str().expect("config path"),
+            "doctor",
+            "--probe-local",
+        ])
+        .output()
+        .expect("run short doctor probe");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "short doctor probe failed\nstdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("(live check passed)"),
+        "the short report must say the live check passed\nstdout:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("API Connectivity"),
+        "the short report has no connectivity section\nstdout:\n{stdout}"
+    );
+    assert_eq!(server.received_requests().len(), 2);
 
     fs::write(&config, "").expect("write unconfigured route");
     let output = diagnostic_command(&workspace, &home)
@@ -685,6 +729,114 @@ fn doctor_json_stash_honors_an_explicit_codewhale_home() {
         !codewhale_home.exists(),
         "a diagnostic must not create an explicit stash home"
     );
+}
+
+#[test]
+fn doctor_reports_journal_archives_read_only() {
+    let fixture = TempDir::new().expect("fixture root");
+    let workspace = fixture.path().join("workspace");
+    let home = fixture.path().join("home");
+    let codewhale_home = fixture.path().join("isolated-codewhale-home");
+    fs::create_dir_all(&workspace).expect("workspace");
+    fs::create_dir_all(&home).expect("home");
+
+    let mut empty_cmd = diagnostic_command(&workspace, &home);
+    empty_cmd
+        .args(["doctor", "--json"])
+        .env("CODEWHALE_HOME", &codewhale_home);
+    let empty_out = empty_cmd.output().expect("run empty doctor json");
+    assert!(empty_out.status.success());
+    let empty_report: serde_json::Value =
+        serde_json::from_slice(&empty_out.stdout).expect("empty doctor json");
+    assert_eq!(
+        empty_report["storage"]["journal_archives"]["present"],
+        false
+    );
+    assert_eq!(empty_report["storage"]["journal_archives"]["sessions"], 0);
+    assert!(
+        !codewhale_home.exists(),
+        "doctor must not create CODEWHALE_HOME or .journal-archive"
+    );
+
+    let archive_dir = codewhale_home.join("sessions").join(".journal-archive");
+    fs::create_dir_all(&archive_dir).expect("archive dir");
+    let orphan_file = archive_dir.join("orphan-doc-test.jsonl");
+    let payload = b"{\"id\":\"e1\"}\n";
+    fs::write(&orphan_file, payload).expect("seed orphan archive");
+
+    let mut json_cmd = diagnostic_command(&workspace, &home);
+    json_cmd
+        .args(["doctor", "--json"])
+        .env("CODEWHALE_HOME", &codewhale_home);
+    let json_out = json_cmd.output().expect("run doctor json with archive");
+    assert!(json_out.status.success());
+    let report: serde_json::Value =
+        serde_json::from_slice(&json_out.stdout).expect("doctor json with archive");
+    assert_eq!(report["storage"]["journal_archives"]["present"], true);
+    assert_eq!(report["storage"]["journal_archives"]["sessions"], 1);
+    assert_eq!(
+        report["storage"]["journal_archives"]["orphaned_sessions"],
+        1
+    );
+    assert_eq!(
+        report["storage"]["journal_archives"]["total_bytes"],
+        payload.len() as u64
+    );
+    assert!(report["storage"]["journal_archives"]["error"].is_null());
+
+    let mut full_cmd = diagnostic_command(&workspace, &home);
+    full_cmd
+        .args(["doctor", "--full"])
+        .env("CODEWHALE_HOME", &codewhale_home);
+    let full_out = full_cmd.output().expect("run doctor full with archive");
+    assert!(full_out.status.success());
+    let stdout = String::from_utf8_lossy(&full_out.stdout);
+    assert!(
+        stdout.contains("journal archives: 1 session(s)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("1 orphaned"), "{stdout}");
+    assert!(
+        stdout.contains("codewhale sessions archive prune --orphans-only --apply"),
+        "{stdout}"
+    );
+    assert_eq!(
+        fs::read(&orphan_file).expect("orphan file intact"),
+        payload,
+        "doctor must never mutate or delete journal archives"
+    );
+}
+
+#[test]
+fn doctor_json_reports_memory_enabled_from_config() {
+    let fixture = TempDir::new().expect("fixture root");
+    let workspace = fixture.path().join("workspace");
+    let home = fixture.path().join("home");
+    let codewhale_home = fixture.path().join("isolated-codewhale-home");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let config = workspace.join("memory-on.toml");
+    fs::write(&config, "[memory]\nenabled = true\n").expect("write memory config");
+
+    let mut command = diagnostic_command(&workspace, &home);
+    command
+        .args([
+            "--config",
+            config.to_str().expect("config path"),
+            "doctor",
+            "--json",
+        ])
+        .env("CODEWHALE_HOME", &codewhale_home);
+    let output = command.output().expect("run memory doctor json");
+    assert!(
+        output.status.success(),
+        "memory doctor --json failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("machine-readable doctor report");
+    assert_eq!(report["memory"]["enabled"], true);
+    assert!(report["plugins"]["bundles"].is_array(), "{report}");
 }
 
 fn run_sealed_diagnostic<const N: usize>(args: [&str; N]) -> Output {

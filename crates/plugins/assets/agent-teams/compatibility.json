@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "recommendedHost": "0.2.1-rc.2",
+  "previewTag": "next",
+  "supportedHosts": [
+    {
+      "version": "0.2.2-rc.1",
+      "track": "preview"
+    },
+    {
+      "version": "0.2.1-rc.3",
+      "track": "preview"
+    },
+    {
+      "version": "0.2.1-rc.2",
+      "track": "recommended"
+    },
+    {
+      "version": "0.2.1-rc.1",
+      "track": "legacy",
+      "platforms": [
+        "ubuntu-latest"
+      ],
+      "legacyDirectInstallReason": "Historical direct-fixture coverage only; native plugin-manager installation has not been qualified for this target."
+    },
+    {
+      "version": "0.2.0-rc.2",
+      "track": "legacy",
+      "platforms": [
+        "ubuntu-latest"
+      ],
+      "legacyDirectInstallReason": "Historical direct-fixture coverage only; native plugin-manager installation has not been qualified for this target."
+    },
+    {
+      "version": "0.1.7-rc.2",
+      "track": "legacy",
+      "platforms": [
+        "ubuntu-latest"
+      ],
+      "legacyDirectInstallReason": "Historical direct-fixture coverage only; native plugin-manager installation has not been qualified for this target."
+    },
+    {
+      "version": "0.1.5-rc.3",
+      "track": "legacy",
+      "platforms": [
+        "ubuntu-latest"
+      ],
+      "legacyDirectInstallReason": "Historical direct-fixture coverage only; native plugin-manager installation has not been qualified for this target."
+    },
+    {
+      "version": "0.1.5-rc.2",
+      "track": "legacy",
+      "platforms": [
+        "ubuntu-latest"
+      ],
+      "legacyDirectInstallReason": "Historical direct-fixture coverage only; native plugin-manager installation has not been qualified for this target."
+    },
+    {
+      "version": "0.1.5-rc.1",
+      "track": "legacy",
+      "platforms": [
+        "ubuntu-latest"
+      ],
+      "legacyDirectInstallReason": "Historical direct-fixture coverage only; native plugin-manager installation has not been qualified for this target."
+    },
+    {
+      "version": "0.1.2-rc.1",
+      "track": "legacy",
+      "platforms": [
+        "ubuntu-latest"
+      ],
+      "legacyDirectInstallReason": "Historical direct-fixture coverage only; native plugin-manager installation has not been qualified for this target."
+    },
+    {
+      "version": "0.1.2-alpha.5",
+      "track": "preview",
+      "platforms": [
+        "ubuntu-latest"
+      ],
+      "legacyDirectInstallReason": "Historical direct-fixture coverage only; native plugin-manager installation has not been qualified for this target."
+    },
+    {
+      "version": "0.1.2-alpha.2",
+      "track": "legacy",
+      "platforms": [
+        "ubuntu-latest"
+      ],
+      "legacyDirectInstallReason": "Historical direct-fixture coverage only; native plugin-manager installation has not been qualified for this target."
+    }
+  ]
+}

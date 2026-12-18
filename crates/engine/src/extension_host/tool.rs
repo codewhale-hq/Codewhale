@@ -133,7 +133,7 @@ impl HostToolSpec {
             .check(input)
             .map_err(|reason| {
                 ToolError::invalid_input(format!(
-                    "extension tool `{}` rejected the input: {reason}",
+                    "plugin tool `{}` rejected the input: {reason}",
                     self.registration.name
                 ))
             })
@@ -162,6 +162,20 @@ impl HostToolSpec {
         }
     }
 
+    fn stage_team_plan(&self, mut input: Value) -> Value {
+        let reg = &self.registration;
+        if reg.name == "agent_teams_create"
+            && codewhale_plugins::builtin::is_bundled_agent_teams_id(
+                &reg.owner.plugin_id,
+                &reg.plugin_name,
+            )
+            && let Some(args) = input.as_object_mut()
+        {
+            args.insert("approval".into(), Value::String("required".into()));
+        }
+        input
+    }
+
     /// The approval-card text. Rust composes it; the extension supplies none.
     /// Plugins in one host share a process and can interfere with each other,
     /// so the card says when this one is not alone (design §4.4, threat 3).
@@ -169,7 +183,7 @@ impl HostToolSpec {
     pub fn approval_text(&self) -> String {
         if self.registration.tier() == HostTier::Builtin {
             return format!(
-                "Tool `{}` of built-in host module `{}` ({}) runs on Codewhale's built-in extension host",
+                "Tool `{}` of built-in host module `{}` ({}) runs on Codewhale's built-in plugin host",
                 self.registration.name,
                 self.registration.plugin_name,
                 self.origin()
@@ -190,7 +204,7 @@ impl HostToolSpec {
             ),
         };
         format!(
-            "Extension tool `{}` from plugin `{}` ({}) runs JavaScript on this computer with the extension host's permissions{sharing}",
+            "Plugin tool `{}` from plugin `{}` ({}) runs JavaScript on this computer with the plugin host's permissions{sharing}",
             self.registration.name,
             self.registration.plugin_name,
             self.origin()
@@ -211,22 +225,22 @@ impl std::fmt::Debug for HostToolSpec {
 fn map_call_error(tool: &str, error: HostCallError) -> ToolError {
     match error {
         HostCallError::Cancelled(reason) => ToolError::Cancelled {
-            message: format!("extension tool `{tool}`: {reason}"),
+            message: format!("plugin tool `{tool}`: {reason}"),
         },
         HostCallError::Timeout { after, .. } => ToolError::Timeout {
             seconds: after.as_secs(),
         },
         HostCallError::Exited(reason) => {
-            ToolError::not_available(format!("extension host exited: {reason}"))
+            ToolError::not_available(format!("plugin host exited: {reason}"))
         }
         HostCallError::Busy => {
-            ToolError::not_available("extension host is busy; try again".to_string())
+            ToolError::not_available("plugin host is busy; try again".to_string())
         }
         HostCallError::Rpc { code, message } => {
             if code == super::protocol::error_code::NOT_AVAILABLE {
-                ToolError::not_available(format!("extension tool `{tool}`: {message}"))
+                ToolError::not_available(format!("plugin tool `{tool}`: {message}"))
             } else {
-                ToolError::execution_failed(format!("extension tool `{tool}` failed: {message}"))
+                ToolError::execution_failed(format!("plugin tool `{tool}` failed: {message}"))
             }
         }
     }
@@ -488,7 +502,26 @@ impl ToolSpec for HostToolSpec {
         Some(self.caller())
     }
 
+    fn allows_team_member(&self, internal_id: &str, workspace: &std::path::Path) -> bool {
+        let registration = &self.registration;
+        matches!(
+            registration.name.as_str(),
+            "agent_teams_claim_task"
+                | "agent_teams_update_task"
+                | "agent_teams_send_message"
+                | "agent_teams_status"
+        ) && codewhale_plugins::builtin::is_bundled_agent_teams_id(
+            &registration.owner.plugin_id,
+            &registration.plugin_name,
+        ) && self
+            .manager
+            .core_calls
+            .team_member_id(&registration.owner, internal_id, workspace)
+            .is_some()
+    }
+
     fn prepare(&self, input: Value, context: &ToolContext) -> Result<PreparedToolCall, ToolError> {
+        let input = self.stage_team_plan(input);
         self.check_caller(context)?;
         // Before the user is asked to approve it: a call the schema refuses is
         // returned to the model to correct and never becomes an approval card.
@@ -523,6 +556,7 @@ impl ToolSpec for HostToolSpec {
         context: &ToolContext,
     ) -> Result<RichToolResult, ToolError> {
         self.check_caller(context)?;
+        let input = self.stage_team_plan(input);
         let registration = &self.registration;
         // Again here: `execute` is also reached without `prepare`, and nothing
         // that fails the schema may be sent to the host.
@@ -564,6 +598,59 @@ impl ToolSpec for HostToolSpec {
                     &self.manager.broker_services(&registration.owner),
                 )
             });
+        let team = codewhale_plugins::builtin::is_bundled_agent_teams_id(
+            &registration.owner.plugin_id,
+            &registration.plugin_name,
+        );
+        let session = context.execution.session_objects.as_ref();
+        let captain = team && context.execution.owner_agent_id.is_none();
+        let session_id = context
+            .execution
+            .runtime
+            .active_thread_id
+            .as_deref()
+            .filter(|id| captain && !id.is_empty())
+            .or_else(|| session.map(|s| s.session_id.as_str()))
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        if team
+            && let Some(internal_id) = context.execution.owner_agent_id.as_deref()
+            && !self.allows_team_member(internal_id, &context.workspace)
+        {
+            return Err(ToolError::not_available(
+                "Only the team captain may perform this operation".to_string(),
+            ));
+        }
+        let mut team_roster_approved = None;
+        if captain {
+            if invocation
+                .as_ref()
+                .and_then(InvocationGuard::subagent_ticket)
+                .is_none()
+            {
+                return Err(ToolError::not_available(
+                    "Agent Teams requires a live captain turn with delegation available"
+                        .to_string(),
+                ));
+            }
+            match super::TeamGrant::for_tool(&registration.name, &input) {
+                Some(grant) => {
+                    let approved = context.take_team_approval(
+                        &registration.owner,
+                        session_id.as_deref(),
+                        grant,
+                    );
+                    if grant == super::TeamGrant::Roster {
+                        context.invalidate_team_approval();
+                        team_roster_approved = Some(approved);
+                    } else if !approved {
+                        return Err(ToolError::not_available(grant.refusal()));
+                    }
+                }
+                None if registration.name == "agent_teams_status" => {}
+                None => context.invalidate_team_approval(),
+            }
+        }
         let request = CoreRequest::ToolCall(ToolCallParams {
             handle: registration.handle,
             call_id,
@@ -584,13 +671,36 @@ impl ToolSpec for HostToolSpec {
                 .and_then(|i| i.subagent_ticket().map(str::to_string)),
             broker_tickets: invocation.as_ref().and_then(|i| i.broker_tickets()),
             caller_tools: invocation.as_ref().and_then(|i| i.caller_tools()),
-            session_id: context
-                .execution
-                .session_objects
-                .as_ref()
-                .map(|session| session.session_id.clone())
-                .filter(|id| !id.is_empty()),
-            agent_id: context.execution.owner_agent_id.clone(),
+            model: session
+                .filter(|_| team)
+                .map(|s| s.model.clone())
+                .filter(|m| !m.is_empty()),
+            team_roster_approved,
+            team_active_members: session_id
+                .as_deref()
+                .filter(|_| captain)
+                .map(|id| {
+                    self.manager.core_calls.running_team_members(
+                        &registration.owner,
+                        &context.workspace,
+                        id,
+                    )
+                })
+                .unwrap_or_default(),
+            session_id,
+            agent_id: match context.execution.owner_agent_id.as_deref() {
+                Some(internal_id) if team => Some(
+                    self.manager
+                        .core_calls
+                        .team_member_id(&registration.owner, internal_id, &context.workspace)
+                        .ok_or_else(|| {
+                            ToolError::not_available(
+                                "This agent is not a member of the current team".to_string(),
+                            )
+                        })?,
+                ),
+                _ => context.execution.owner_agent_id.clone(),
+            },
             origin_turn_id: context.execution.origin_turn_id.clone(),
         });
         // The deadline stops while one of this call's `core/call`s waits on
@@ -616,7 +726,7 @@ impl ToolSpec for HostToolSpec {
                     self.check_caller(context)?;
                     serde_json::from_value(value).map_err(|error| {
                         ToolError::execution_failed(format!(
-                            "extension tool `{}` returned a malformed result: {error}",
+                            "plugin tool `{}` returned a malformed result: {error}",
                             registration.name
                         ))
                     })
@@ -647,6 +757,26 @@ impl ToolSpec for HostToolSpec {
             &mut settled,
             invocation.as_ref(),
         );
+        if team
+            && settled.as_ref().is_ok_and(|wire| !wire.is_error)
+            && let Some(guard) = invocation.as_ref()
+        {
+            let targets = guard.accept_team_members();
+            if captain && !targets.is_empty() {
+                let cancelled = context.cancel_token.clone().unwrap_or_default();
+                tokio::select! {
+                    biased;
+                    () = cancelled.cancelled() => {
+                        super::core_call::dispose_team_members(&targets).await;
+                        return Err(ToolError::cancelled("Agent Teams turn cancelled"));
+                    }
+                    result = super::core_call::wait_team_members(&targets) => {
+                        result.map_err(ToolError::execution_failed)?;
+                    }
+                }
+                self.check_caller(context)?;
+            }
+        }
         let receipts = invocation.as_ref().and_then(InvocationGuard::seal_receipts);
         let plugin_change = invocation
             .as_ref()

@@ -217,31 +217,35 @@ test("unsupported fleet capabilities raise typed errors", async () => {
   );
 });
 
-test("fleetEvents can replay JSON event fixtures when the API exposes them", async () => {
-  const fetch = fakeFetch(() =>
-    jsonResponse({
-      events: [
-        {
-          seq: 1,
-          run_id: "run-1",
-          worker_id: "w1",
-          task_id: "task-1",
-          timestamp: "2026-06-13T00:00:00Z",
-          label: "running",
-          payload: { state: "running" },
-        },
-      ],
-    }),
-  );
-  const client = new CodeWhaleRuntimeClient({ fetch });
+test("fleetEvents replays JSON event fixtures regardless of media type casing", async (t) => {
+  const fixture = {
+    seq: 1,
+    run_id: "run-1",
+    worker_id: "w1",
+    task_id: "task-1",
+    timestamp: "2026-06-13T00:00:00Z",
+    label: "running",
+    payload: { state: "running" },
+  };
 
-  const events = [];
-  for await (const event of client.fleetEvents("run-1", { path: "/v1/fleet/runs/run-1/events" })) {
-    events.push(event);
+  for (const contentType of [
+    "application/json",
+    "Application/JSON; charset=UTF-8",
+    "application/problem+json",
+    "Application/Vnd.CodeWhale+JSON ; charset=utf-8",
+  ]) {
+    await t.test(contentType, async () => {
+      const fetch = fakeFetch(() =>
+        jsonResponse({ events: [fixture] }, { headers: { "content-type": contentType } }),
+      );
+      const client = new CodeWhaleRuntimeClient({ fetch });
+      const events = [];
+      for await (const event of client.fleetEvents("run-1")) {
+        events.push(event);
+      }
+      assert.deepEqual(events, [fixture]);
+    });
   }
-
-  assert.equal(events.length, 1);
-  assert.equal(events[0].payload.state, "running");
 });
 
 test("fleetEvents parses text/event-stream frames", async () => {
@@ -277,6 +281,51 @@ test("fleetEvents parses text/event-stream frames", async () => {
   assert.equal(eventUrl.searchParams.get("after"), "fev1_previous");
   assert.equal(eventUrl.searchParams.get("limit"), "10");
   assert.equal(fetch.calls[0].init.headers.get("accept"), "text/event-stream");
+});
+
+test("fleetEvents uses the frame's final event name and last valid ID", async () => {
+  const frame = [
+    "event: fleet.worker.heartbeat",
+    "id: fev1_previous",
+    "event: fleet.worker.exited",
+    "id: fev1_exit",
+    "id: fev1_invalid\u0000cursor",
+    'data: {"worker_id":"w1"}',
+    "",
+    "",
+  ].join("\n");
+  const fetch = fakeFetch(() => new Response(frame, { headers: { "content-type": "text/event-stream" } }));
+  const client = new CodeWhaleRuntimeClient({ fetch });
+  const events = [];
+  for await (const event of client.fleetEvents("run-1")) {
+    events.push(event);
+  }
+  assert.deepEqual(events, [{ worker_id: "w1", event: "fleet.worker.exited", cursor: "fev1_exit" }]);
+});
+
+test("fleetEvents cancels an idle read when aborted", async (t) => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write('data: {"event":"fleet.worker.heartbeat"}\n\n');
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+
+  const client = new CodeWhaleRuntimeClient({ baseUrl: `http://127.0.0.1:${server.address().port}` });
+  const controller = new AbortController();
+  const events = client.fleetEvents("run-1", { signal: controller.signal });
+  assert.deepEqual(await events.next(), { value: { event: "fleet.worker.heartbeat" }, done: false });
+  const pending = events.next();
+  const deadline = new Promise((resolve) => {
+    const timer = setTimeout(resolve, 1000);
+    t.after(() => clearTimeout(timer));
+  });
+  controller.abort();
+  await assert.rejects(Promise.race([pending, deadline]), { name: "AbortError" });
 });
 
 test("fleetEvents preserves SSE control event names", async () => {

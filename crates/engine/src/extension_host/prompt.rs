@@ -82,7 +82,7 @@ impl HostAttachment {
                     if registry.is_live_prompt_section(section.handle, &section.owner) {
                         Ok(section.owner.clone())
                     } else {
-                        Err("extension prompt owner is no longer live".to_string())
+                        Err("plugin prompt owner is no longer live".to_string())
                     }
                 })
                 .await?;
@@ -92,12 +92,10 @@ impl HostAttachment {
         let current_desired = {
             let attachments = shared.attachments.lock().expect("attachments lock");
             let Some(state) = attachments.get(&self.id) else {
-                return Err("extension prompt attachment was detached".to_string());
+                return Err("plugin prompt attachment was detached".to_string());
             };
             if !Arc::ptr_eq(&state.plugins, &plugins) {
-                return Err(
-                    "extension prompt workspace snapshot changed during capture".to_string()
-                );
+                return Err("plugin prompt workspace snapshot changed during capture".to_string());
             }
             state.selection.clone()
         };
@@ -111,7 +109,7 @@ impl HostAttachment {
                 )
                 || !registry.is_live_prompt_section(section.handle, &section.owner)
             {
-                return Err("extension prompt registration changed during capture".to_string());
+                return Err("plugin prompt registration changed during capture".to_string());
             }
         }
         let captured: Vec<_> = sections
@@ -138,9 +136,7 @@ impl HostAttachment {
 #[cfg(any(test, feature = "test-support"))]
 pub fn render_prompt_sections(sections: &[PromptSection]) -> Result<Option<String>, String> {
     if sections.iter().any(|section| section.interpolate) {
-        return Err(
-            "extension prompt templates require the accepted Core turn context".to_string(),
-        );
+        return Err("plugin prompt templates require the accepted Core turn context".to_string());
     }
     render_prompt_sections_inner(sections, None)
 }
@@ -206,14 +202,14 @@ fn interpolate_prompt_template(
             .saturating_add(value.len())
             > MAX_PROMPT_SECTION_BYTES
         {
-            return Err("expanded extension prompt section exceeds its byte limit".to_string());
+            return Err("expanded plugin prompt section exceeds its byte limit".to_string());
         }
         out.push_str(&text[last..open]);
         out.push_str(value);
         last = close + 2;
     }
     if out.len().saturating_add(text.len() - last) > MAX_PROMPT_SECTION_BYTES {
-        return Err("expanded extension prompt section exceeds its byte limit".to_string());
+        return Err("expanded plugin prompt section exceeds its byte limit".to_string());
     }
     out.push_str(&text[last..]);
     Ok(out)
@@ -227,7 +223,7 @@ fn render_prompt_sections_inner(
         return Ok(None);
     }
     if sections.len() > MAX_PROMPT_SECTIONS_PER_HOST {
-        return Err("extension prompt section count exceeds the host limit".to_string());
+        return Err("plugin prompt section count exceeds the host limit".to_string());
     }
     let mut ordered: Vec<_> = sections.iter().collect();
     ordered.sort_by(|a, b| {
@@ -244,10 +240,10 @@ fn render_prompt_sections_inner(
     });
     let mut owners: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut ids = BTreeSet::new();
-    let mut out = String::from("## Extension prompt contributions\n");
+    let mut out = String::from("## Plugin prompt contributions\n");
     for section in ordered {
         if section.text.trim().is_empty() || section.text.len() > MAX_PROMPT_SECTION_BYTES {
-            return Err("extension prompt section is empty or exceeds its byte limit".to_string());
+            return Err("plugin prompt section is empty or exceeds its byte limit".to_string());
         }
         let text = if section.interpolate {
             interpolate_prompt_template(&section.text, context)?
@@ -259,13 +255,13 @@ fn render_prompt_sections_inner(
             .as_ref()
             .map(|entry| (&entry.path, &entry.sha256));
         if !ids.insert((&section.plugin_id, scope, &section.id)) {
-            return Err("extension prompt section id is duplicated for one owner".to_string());
+            return Err("plugin prompt section id is duplicated for one owner".to_string());
         }
         let owner = owners.entry(&section.plugin_id).or_default();
         owner.0 += text.len();
         owner.1 += 1;
         if owner.0 > MAX_PROMPT_OWNER_BYTES || owner.1 > MAX_PROMPT_SECTIONS_PER_OWNER {
-            return Err("extension prompt owner exceeds its byte or section limit".to_string());
+            return Err("plugin prompt owner exceeds its byte or section limit".to_string());
         }
         let name = codewhale_runtime::safe_label::SafeLabel::identifier(&section.plugin_name);
         let plugin_id = codewhale_runtime::safe_label::SafeLabel::identifier(&section.plugin_id);
@@ -283,12 +279,12 @@ fn render_prompt_sections_inner(
             writeln!(out, "Entry: {path}; source: {sha}").expect("writing to a String cannot fail");
         }
         if out.len() > MAX_PROMPT_HOST_BYTES {
-            return Err("attributed extension prompt exceeds the host byte limit".to_string());
+            return Err("attributed plugin prompt exceeds the host byte limit".to_string());
         }
     }
     let out = crate::runtime_handoff::escape_mcp_guidance(&out);
     if out.len() > MAX_PROMPT_HOST_BYTES {
-        return Err("escaped attributed extension prompt exceeds the host byte limit".to_string());
+        return Err("escaped attributed plugin prompt exceeds the host byte limit".to_string());
     }
     Ok(Some(out))
 }

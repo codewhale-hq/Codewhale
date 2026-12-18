@@ -118,7 +118,7 @@ impl Caller {
         if (self.requires_native_policy || !self.authorities.is_empty())
             && !activation::extension_host_policy_enabled()
         {
-            return Err("extension host is disabled".into());
+            return Err("plugin host is disabled".into());
         }
         for (cohort, generation) in &self.native_host_generations {
             if shared
@@ -183,8 +183,6 @@ pub enum StockOperation {
     WebFinalize,
     WebExtract,
     WebImages,
-    FinanceQuote,
-    FinanceChart,
     ValidateData,
     SpeechOptions,
     SpeechFormat,
@@ -203,8 +201,6 @@ impl StockOperation {
             Self::WebFinalize => "web_finalize",
             Self::WebExtract => "web_extract",
             Self::WebImages => "web_images",
-            Self::FinanceQuote => "finance_quote",
-            Self::FinanceChart => "finance_chart",
             Self::ValidateData => "validate_data",
             Self::SpeechOptions => "speech_options",
             Self::SpeechFormat => "speech_format",

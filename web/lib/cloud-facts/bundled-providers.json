@@ -501,7 +501,7 @@
         "acquisition": "api_key",
         "credential_url": "https://www.kimi.com/code/console",
         "docs_url": null,
-        "guidance": "Create a Kimi Code membership-plan API key in the Kimi Code console. This route uses api.kimi.com/coding/v1; Codewhale does not import Kimi CLI credentials."
+        "guidance": "Create a Kimi Code membership-plan API key in the Kimi Code console. This route uses an official Kimi Code coding endpoint (api.kimi.com/coding/v1 or api.kimi.ai/coding/v1); Codewhale does not import Kimi CLI credentials."
       },
       "ollama-cloud": {
         "acquisition": "api_key",
@@ -860,6 +860,22 @@
       "tui_wire_tag": "custom",
       "wire_policy": "chat_completions"
     },
+    "cysuo": {
+      "api_key_env": "CYSUO_API_KEY",
+      "auth": {
+        "env_vars": [
+          "CYSUO_API_KEY"
+        ],
+        "secret_slot": "cysuo"
+      },
+      "base_url": "https://api.cysuo.com/v1",
+      "credential_url": "https://cysuo.com/docs/userguide/apikey",
+      "discovery": "models_endpoint",
+      "docs_url": "https://cysuo.com/docs/api-reference/guide",
+      "origin": "descriptor",
+      "wire": "openai-compatible",
+      "wire_policy": "openai-compatible"
+    },
     "dashscope": {
       "aliases": [
         "dashscope-intl",
@@ -1064,15 +1080,15 @@
         "ai-studio",
         "aistudio"
       ],
-      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta",
       "catalog_id": "google",
       "catalog_source_id": "google",
       "config_key": "google",
       "credential_help": {
         "acquisition": "api_key",
         "credential_url": "https://aistudio.google.com/apikey",
-        "docs_url": "https://ai.google.dev/gemini-api/docs/openai",
-        "guidance": "Create a Google AI Studio API key. Codewhale uses the official Gemini OpenAI-compatible endpoint and never reads Google OAuth files."
+        "docs_url": "https://ai.google.dev/gemini-api/docs",
+        "guidance": "Create a Google AI Studio API key. Codewhale uses the native Gemini Generate Content API and never reads Google OAuth files."
       },
       "env_vars": [
         "GOOGLE_API_KEY",
@@ -1088,7 +1104,7 @@
       "web": {
         "order": 38
       },
-      "wire_policy": "chat_completions"
+      "wire_policy": "generate_content"
     },
     "groq": {
       "api_key_env": "GROQ_API_KEY",
@@ -1656,22 +1672,6 @@
       },
       "wire_policy": "chat_completions"
     },
-    "onomeo": {
-      "api_key_env": "ONOMEO_API_KEY",
-      "auth": {
-        "env_vars": [
-          "ONOMEO_API_KEY"
-        ],
-        "secret_slot": "onomeo"
-      },
-      "base_url": "https://onomeo.com/v1",
-      "credential_url": "https://onomeo.com/dashboard",
-      "discovery": "models_endpoint",
-      "docs_url": "https://onomeo.com/integrations",
-      "origin": "descriptor",
-      "wire": "openai-compatible",
-      "wire_policy": "openai-compatible"
-    },
     "openai": {
       "aliases": [
         "open-ai"
@@ -1927,6 +1927,28 @@
         "order": 8
       },
       "wire_policy": "chat_completions"
+    },
+    "prime": {
+      "aliases": [
+        "prime-intellect",
+        "primeintellect",
+        "prime-inference",
+        "pinference"
+      ],
+      "api_key_env": "PRIME_API_KEY",
+      "auth": {
+        "env_vars": [
+          "PRIME_API_KEY"
+        ],
+        "secret_slot": "prime"
+      },
+      "base_url": "https://api.pinference.ai/api/v1",
+      "credential_url": "https://app.primeintellect.ai/dashboard/tokens",
+      "discovery": "public_models_endpoint",
+      "docs_url": "https://docs.primeintellect.ai/inference/overview",
+      "origin": "descriptor",
+      "wire": "openai-compatible",
+      "wire_policy": "openai-compatible"
     },
     "qianfan": {
       "aliases": [
@@ -2279,6 +2301,25 @@
         "order": 21
       },
       "wire_policy": "chat_completions"
+    },
+    "trustedrouter": {
+      "aliases": [
+        "trusted-router"
+      ],
+      "api_key_env": "TRUSTEDROUTER_API_KEY",
+      "auth": {
+        "env_vars": [
+          "TRUSTEDROUTER_API_KEY"
+        ],
+        "secret_slot": "trustedrouter"
+      },
+      "base_url": "https://api.trustedrouter.com/v1",
+      "credential_url": "https://trustedrouter.com/console/api-keys",
+      "discovery": "public_models_endpoint",
+      "docs_url": "https://trustedrouter.com/docs",
+      "origin": "descriptor",
+      "wire": "openai-compatible",
+      "wire_policy": "openai-compatible"
     },
     "tsubasa": {
       "api_key_env": "TSUBASA_API_KEY",

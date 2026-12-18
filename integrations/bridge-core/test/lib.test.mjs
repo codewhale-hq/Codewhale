@@ -14,6 +14,7 @@ import {
   parseCommand,
   parseEnvText,
   parseList,
+  parseQuestionAnswers,
   parseTextContent,
   preservedChatStateFields,
   readJsonSafe,
@@ -39,6 +40,8 @@ test("parseTextContent supports plain text and JSON text/content wrappers", () =
   assert.equal(parseTextContent("hello"), "hello");
   assert.equal(parseTextContent(JSON.stringify({ text: "hello" })), "hello");
   assert.equal(parseTextContent(JSON.stringify({ content: "hello" })), "hello");
+  assert.equal(parseTextContent(JSON.stringify({ text: "   ", content: "fallback" })), "fallback");
+  assert.equal(parseTextContent(JSON.stringify({ text: "" })), "");
 });
 
 test("stripGroupPrefix supports direct chat types and prefixed group text", () => {
@@ -62,6 +65,15 @@ test("stripGroupPrefix supports direct chat types and prefixed group text", () =
   );
 });
 
+test("stripGroupPrefix accepts prompts after a line break or tab", () => {
+  const options = { chatType: "group", requirePrefix: true, prefix: "/cw" };
+  const prompt = "Inspect this\n  indented example";
+  assert.deepEqual(stripGroupPrefix(`/cw\n${prompt}`, options), { accepted: true, text: prompt });
+  assert.deepEqual(stripGroupPrefix(`/cw\t${prompt}`, options), { accepted: true, text: prompt });
+  assert.deepEqual(stripGroupPrefix(`/cwbot ${prompt}`, options), { accepted: false, text: "" });
+  assert.deepEqual(stripGroupPrefix("/cw", options), { accepted: true, text: "/help" });
+});
+
 test("commands map common actions while menu/start stay opt in", () => {
   assert.deepEqual(parseCommand("/allow@CodeWhaleBot ap_1 remember", { stripBotMention: true }), {
     name: "allow",
@@ -75,6 +87,23 @@ test("commands map common actions while menu/start stay opt in", () => {
   assert.deepEqual(commandAction(parseCommand("/menu")), { kind: "prompt", prompt: "/menu" });
   assert.deepEqual(commandAction(parseCommand("/menu"), { allowMenu: true }), { kind: "menu" });
   assert.deepEqual(commandAction(parseCommand("/start"), { allowStart: true }), { kind: "help" });
+});
+
+test("multi-select questions accept comma-separated option labels", () => {
+  const question = {
+    id: "actions",
+    multi_select: true,
+    options: [{ label: "Inspect files" }, { label: "List tests" }, { label: "Open, then close" }]
+  };
+  const request = { questions: [question] };
+  const answer = (label) => ({ id: question.id, label, value: label });
+  const selected = [answer("Inspect files"), answer("List tests")];
+  assert.deepEqual(parseQuestionAnswers(request, "inspect files, List tests"), selected);
+  assert.deepEqual(parseQuestionAnswers(request, "Inspect files，List tests"), selected);
+  assert.deepEqual(parseQuestionAnswers(request, "1, 2"), selected);
+  assert.deepEqual(parseQuestionAnswers(request, "Open, then close"), [answer("Open, then close")]);
+  assert.equal(parseQuestionAnswers(request, "Inspect files, Unknown"), null);
+  assert.equal(parseQuestionAnswers({ questions: [{ ...question, multi_select: false }] }, "Inspect files, List tests"), null);
 });
 
 test("state/message/runtime helpers preserve bridge behavior", () => {
@@ -104,6 +133,63 @@ test("state/message/runtime helpers preserve bridge behavior", () => {
     turnId: "",
     message: "Thread already has active turn (unknown). Wait for it to finish or send /interrupt."
   });
+});
+
+test("a long first code line does not produce a fence-only reply", () => {
+  const opening = "```text\n";
+  const closing = "\n```";
+  const line = "x".repeat(3600);
+  const chunks = splitMessage(`${opening}${line}${closing}`);
+
+  assert.equal(chunks.length, 2);
+  for (const chunk of chunks) {
+    assert.ok(chunk.startsWith(opening));
+    assert.ok(chunk.endsWith(closing));
+    assert.ok(Array.from(chunk).length <= 3500);
+  }
+  assert.equal(chunks.map((chunk) => chunk.slice(opening.length, -closing.length)).join(""), line);
+
+  const prefixed = splitMessage(`\n${opening}${line}${closing}`);
+  assert.equal(prefixed.length, 2);
+  assert.ok(prefixed[0].trimStart().startsWith(opening));
+  assert.ok(prefixed[0].includes("xxx"));
+
+  const proseThenCode = splitMessage(`Intro line\n${opening}${"y".repeat(60)}${closing}`, 30);
+  assert.equal(proseThenCode[0], "Intro line\n");
+  assert.ok(proseThenCode[1].startsWith(opening));
+  assert.ok(proseThenCode[1].includes("yyy"));
+  for (const chunk of proseThenCode) {
+    assert.ok(Array.from(chunk).length <= 30);
+    assert.equal((chunk.match(/```/g) || []).length % 2, 0);
+  }
+});
+
+test("splitMessage preserves an outer Markdown fence around literal shorter fences", () => {
+  const opening = "````markdown\n";
+  const closing = "````";
+  const example = "```js\n" + 'console.log("示例");\n'.repeat(260) + "```\n";
+  const chunks = splitMessage(`${opening}${example}${closing}`, 3500, 3800);
+
+  assert.ok(chunks.length > 1);
+  for (const chunk of chunks) {
+    assert.ok(chunk.startsWith(opening), "each reply reopens the outer four-backtick fence");
+    assert.ok(chunk.endsWith(`\n${closing}`), "each reply closes the outer four-backtick fence");
+    assert.ok(Array.from(chunk).length <= 3500);
+    assert.ok(Buffer.byteLength(chunk, "utf8") <= 3800);
+  }
+  assert.equal(chunks.map((chunk) => chunk.slice(opening.length, -closing.length)).join(""), example);
+});
+
+test("splitMessage keeps the original text when there is no room to wrap a wide fence", () => {
+  const marker = "`".repeat(12);
+  const text = `${marker}md\nhello\nworld\n${marker}`;
+  for (const [maxChars, maxBytes] of [[24, 0], [100, 24]]) {
+    const chunks = splitMessage(text, maxChars, maxBytes);
+    assert.ok(chunks.length > 1);
+    assert.ok(chunks.every((chunk) => Array.from(chunk).length <= maxChars));
+    assert.ok(!maxBytes || chunks.every((chunk) => Buffer.byteLength(chunk, "utf8") <= maxBytes));
+    assert.equal(chunks.join(""), text);
+  }
 });
 
 test("ThreadStore supports chat state, message dedupe, and action tokens", async () => {

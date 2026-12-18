@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { locales } from "./i18n/config";
 import { contentLocalesForPath } from "./i18n/content-locales";
-import { buildPageMetadata, IDENTITY_PHRASE, OG_ALT, SITE_NAME, SITE_URL } from "./page-meta";
+import { DESKTOP_RELEASE } from "./desktop-release";
+import { buildPageMetadata, IDENTITY_PHRASE, identityPhrase, OG_ALT, SITE_NAME, SITE_URL } from "./page-meta";
 
 /** hreflang alternates derive from genuine page-body translation coverage. */
 function expectedLanguages(path: string): Record<string, string> {
@@ -106,6 +107,15 @@ describe("page metadata", () => {
     expect(OG_ALT.match(brand)).toHaveLength(1);
     expect(ogImage).toContain("{IDENTITY_PHRASE}");
     expect(ogImage).not.toContain("{SITE_NAME}");
+  });
+
+  it("names the desktop in the identity only while a desktop download exists", () => {
+    expect(DESKTOP_RELEASE).not.toBeNull();
+    expect(identityPhrase(DESKTOP_RELEASE)).toContain("desktop");
+    expect(identityPhrase(null)).not.toContain("desktop");
+    expect(identityPhrase(null)).toContain("terminal");
+    expect(identityPhrase({ ...DESKTOP_RELEASE!, assets: [] })).not.toContain("desktop");
+    expect(IDENTITY_PHRASE).toBe(identityPhrase(DESKTOP_RELEASE));
   });
 
   it("keeps the previously incomplete indexable routes on the shared helper", () => {

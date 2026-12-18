@@ -60,6 +60,18 @@ pub(crate) fn plan_ready(mode: AppMode, status: TurnOutcomeStatus, output: Optio
         && output.is_some_and(|text| !text.trim().is_empty())
 }
 
+pub(crate) fn auto_save_plan_if_ready(
+    session_id: &str,
+    mode: AppMode,
+    status: TurnOutcomeStatus,
+    output: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    if !plan_ready(mode, status, output) {
+        return None;
+    }
+    crate::tui::plan_artifact::save_plan_markdown(session_id, output?).ok()
+}
+
 /// The hand-off question, in the person's language.
 pub(crate) fn request(locale: Locale) -> UserInputRequest {
     let option = |label: MessageId, description: MessageId| UserInputOption {

@@ -6,8 +6,9 @@
 //! managers for the post-edit hook. Language servers spawn on first use only —
 //! a server that never serves an LSP route never pays for one.
 //!
-//! Fail-closed as data: a file with no language server, a disabled `[lsp]`
-//! config, or an LSP timeout all answer `200` with `ok: false` + a machine-
+//! Fail-closed as data: a file with no language server, a disabled or absent
+//! `[lsp]` config, a server the person has not approved for this folder, or an
+//! LSP timeout all answer `200` with `ok: false` + a machine-
 //! readable `reason`. Only malformed input (bad path, missing `line`) is an
 //! HTTP error — a file without a server is a normal state, not a failure.
 //!
@@ -37,18 +38,6 @@ use codewhale_lsp::LspManager;
 use codewhale_lsp::registry::Language;
 
 const LSP_OPERATIONS: &[&str] = &["diagnostics", "symbols", "definition", "references"];
-const LANGUAGES: &[Language] = &[
-    Language::Rust,
-    Language::Go,
-    Language::Python,
-    Language::TypeScript,
-    Language::JavaScript,
-    Language::Java,
-    Language::Php,
-    Language::Vue,
-    Language::C,
-    Language::Cpp,
-];
 
 /// The shared workspace manager: built once, from the live config's `[lsp]`
 /// table and the canonical workspace root.
@@ -63,16 +52,15 @@ async fn lsp_manager(state: &RuntimeApiState) -> Result<Arc<LspManager>, ApiErro
         .read()
         .lsp
         .clone()
-        .map(codewhale_lsp::LspConfig::from)
-        .unwrap_or_default();
+        .map(codewhale_lsp::LspConfig::from);
     Ok(state
         .workspace_scope
         .lsp
         .get_or_init(|| {
-            Arc::new(LspManager::new(
-                config,
-                state.workspace_scope.canonical.clone(),
-            ))
+            Arc::new(match config {
+                Some(config) => LspManager::new(config, state.workspace_scope.canonical.clone()),
+                None => LspManager::disabled(),
+            })
         })
         .clone())
 }
@@ -105,6 +93,8 @@ async fn resolve_workspace_file(state: &RuntimeApiState, raw: &str) -> Result<Pa
 fn lsp_failure(error: String) -> Value {
     let reason = if error == "stale_document" {
         "stale_document"
+    } else if error.starts_with(codewhale_lsp::NOT_APPROVED_PREFIX) {
+        "not_approved"
     } else if error.contains("no LSP server") {
         "no_server"
     } else if error.contains("disabled") {
@@ -186,7 +176,7 @@ pub(super) async fn lsp_status(
 ) -> Result<Json<Value>, ApiError> {
     let manager = lsp_manager(&state).await?;
     let config = manager.config();
-    let languages: Vec<Value> = LANGUAGES
+    let languages: Vec<Value> = Language::BUILT_IN
         .iter()
         .filter_map(|language| {
             config
@@ -323,6 +313,10 @@ mod diagnostic_freshness_tests {
         for (error, reason) in [
             ("no LSP server is available for this file", "no_server"),
             ("LSP is disabled ([lsp] enabled = false)", "lsp_disabled"),
+            (
+                "language server not approved: `pyright-langserver` cannot start",
+                "not_approved",
+            ),
             ("LSP diagnostics timed out after 5 ms", "timeout"),
             (
                 "LSP diagnostics request failed: server crashed",

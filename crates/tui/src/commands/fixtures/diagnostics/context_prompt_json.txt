@@ -16,7 +16,7 @@ message:
         "label": "Bundled constitution, language policy, and output policy",
         "source_path": "bundled in this codewhale-engine build (BASE_PROMPT, compiled in)",
         "activation_reason": "always_on",
-        "estimated_tokens": 1478,
+        "estimated_tokens": 1590,
         "counting_confidence": "high",
         "authority_tier": 1,
         "truncation_reason": null
@@ -76,7 +76,7 @@ message:
         "label": "Core execution discipline",
         "source_path": null,
         "activation_reason": "always_on",
-        "estimated_tokens": 295,
+        "estimated_tokens": 246,
         "counting_confidence": "high",
         "authority_tier": 3,
         "truncation_reason": null
@@ -86,7 +86,7 @@ message:
         "label": "Authority recap",
         "source_path": null,
         "activation_reason": "always_on",
-        "estimated_tokens": 88,
+        "estimated_tokens": 89,
         "counting_confidence": "high",
         "authority_tier": 1,
         "truncation_reason": null
@@ -142,6 +142,16 @@ message:
         "truncation_reason": "no tool catalog has been sent yet"
       },
       {
+        "source_kind": "skills_block",
+        "label": "Skills context history",
+        "source_path": null,
+        "activation_reason": "omitted",
+        "estimated_tokens": 0,
+        "counting_confidence": "high",
+        "authority_tier": null,
+        "truncation_reason": "no active parent skills_context history event is present in the live session"
+      },
+      {
         "source_kind": "conversation_history",
         "label": "Conversation history",
         "source_path": null,
@@ -152,14 +162,14 @@ message:
         "truncation_reason": "no API messages yet"
       }
     ],
-    "total_estimated_tokens": 1882,
+    "total_estimated_tokens": 1946,
     "active_context_estimated_tokens": 48,
     "overflow_guard_estimated_tokens": 48,
     "context_window_tokens": 1000000,
     "context_window_source": "catalog",
     "budget_used_percent": 0.0048000000000000004,
     "generated_at": "<timestamp>",
-    "note": "Diagnostic source map. The headline is the pressure estimate the context meter and auto-compaction gate use; per-source counts are conservative estimates. All counts may differ from provider billing."
+    "note": "Diagnostic source map. The headline is the pressure estimate the context meter and auto-compaction gate use; per-source counts are conservative estimates. The Available skills catalog is a zero-static-token preview, not static prompt content. All counts may differ from provider billing."
   }
 }
 action: <none>

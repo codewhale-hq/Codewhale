@@ -2,8 +2,7 @@
 
 //! Codewhale account and BYOK credential commands.
 //!
-//! This module is deliberately separate from the provider-facing `login` and
-//! `auth` commands in `lib.rs`: those configure the local runtime, while this
+//! The provider-facing `auth` commands configure the local runtime, while this
 //! surface signs a CLI profile into the managed Codewhale account and stores
 //! provider keys in that account's remote vault.
 
@@ -29,7 +28,10 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 mod claude_org;
+mod cloud_keys;
 mod computer;
+pub mod device_connector;
+mod device_start;
 pub mod dispatch;
 pub mod machine;
 mod session;
@@ -52,6 +54,15 @@ const MIN_API_KEY_BYTES: usize = 8;
 const MAX_API_KEY_BYTES: u64 = 4096;
 const MAX_API_KEY_STDIN_BYTES: u64 = MAX_API_KEY_BYTES + 1024;
 const MAX_KEY_LABEL_CHARS: usize = 80;
+pub const ACCOUNT_SIGN_IN_OPEN: bool = true;
+
+pub fn account_sign_in_closed_message() -> String {
+    codewhale_localization::tr(
+        codewhale_localization::resolve_locale("auto"),
+        codewhale_localization::MessageId::AccountSignInClosed,
+    )
+    .into_owned()
+}
 pub const DEFAULT_LOGIN_TIMEOUT_SECONDS: u64 = 600;
 pub const MAX_LOGIN_TIMEOUT_SECONDS: u64 = 3600;
 
@@ -407,11 +418,14 @@ enum CloudComputersCommand {
     /// Save a Computer identity; compute is allocated only when it starts.
     Create {
         name: String,
-        /// Try cloud compute in the EU for this Computer.
-        #[arg(long, alias = "boat-trial", requires = "eu_compute_opt_in")]
+        #[arg(
+            long,
+            alias = "boat-trial",
+            requires = "eu_compute_opt_in",
+            help = "Use the legacy trial request. Your account determines eligibility"
+        )]
         computer_trial: bool,
-        /// Confirm that trial code and files run on EU compute.
-        #[arg(long, requires = "computer_trial")]
+        #[arg(long, help = "Agree to run this computer's code and files in the EU")]
         eu_compute_opt_in: bool,
     },
     /// Show one Computer; --json includes allowance and meter data.
@@ -641,6 +655,8 @@ struct ComputerCreateRequest<'a> {
     name: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     provider: Option<&'static str>,
+    #[serde(rename = "euComputeOptIn", skip_serializing_if = "Option::is_none")]
+    eu_compute_opt_in: Option<bool>,
     #[serde(rename = "boatEuComputeOptIn", skip_serializing_if = "Option::is_none")]
     boat_eu_compute_opt_in: Option<bool>,
 }
@@ -969,16 +985,7 @@ impl CloudTransport for ReqwestTransport {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DeviceStart {
-    device_code: String,
-    user_code: String,
-    verification_uri: String,
-    verification_uri_complete: String,
-    expires_in: u64,
-    interval: u64,
-}
+use device_start::DeviceStart;
 
 #[derive(Deserialize)]
 struct MeResponse {
@@ -1014,47 +1021,6 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
             transport,
             account_store: AccountSessionStore::new(secrets.clone(), Some(profile), api_base),
         }
-    }
-
-    fn start_device(&self) -> Result<DeviceStart> {
-        let response = self.transport.execute(CloudRequest {
-            method: HttpMethod::Post,
-            path: "/api/cli/device/start".to_string(),
-            bearer: None,
-            body: Some(b"{}".to_vec()),
-        })?;
-        expect_json(response, &[200])
-    }
-
-    fn poll_device(
-        &self,
-        device: &DeviceStart,
-        snapshot: &AccountSessionSnapshot,
-        timeout: Duration,
-        sleep: &mut dyn FnMut(Duration),
-    ) -> Result<AuthBundle> {
-        validate_device_code(&device.device_code)?;
-        let server_lifetime =
-            Duration::from_secs(device.expires_in.clamp(1, MAX_LOGIN_TIMEOUT_SECONDS));
-        // The Codewhale account service answers HTTP 202 while the code is
-        // still pending, so the first response is already meaningful: poll
-        // immediately and sleep afterwards. It has no slow_down.
-        let bundle = codewhale_config::device_code::DeviceCodePoll::new(
-            timeout.min(server_lifetime),
-            "Codewhale account login timed out; run `codewhale login` to try again",
-        )
-        .interval_seconds(Some(device.interval))
-        .max_interval_seconds(10)
-        .run(sleep, || self.poll_device_once(device))?;
-        if self
-            .account_store
-            .save_if_unchanged(snapshot, bundle.clone())?
-            .is_none()
-        {
-            bail!("The signed-in account changed. Refresh and try again.");
-        }
-        let _ = self.revoke_previous_session(snapshot, &bundle);
-        Ok(bundle)
     }
 
     fn revoke_previous_session(
@@ -1492,7 +1458,7 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
         computer_trial: bool,
         eu_compute_opt_in: bool,
     ) -> Result<AccountComputer> {
-        if computer_trial != eu_compute_opt_in {
+        if computer_trial && !eu_compute_opt_in {
             bail!("A computer trial requires both --computer-trial and --eu-compute-opt-in");
         }
         let name = validate_computer_name(name)?;
@@ -1502,6 +1468,7 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
             Some(json_body(&ComputerCreateRequest {
                 name: &name,
                 provider: computer_trial.then_some("boat"),
+                eu_compute_opt_in: (eu_compute_opt_in && !computer_trial).then_some(true),
                 boat_eu_compute_opt_in: computer_trial.then_some(true),
             })?),
         )?;
@@ -1640,34 +1607,42 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
         self.logout_from_snapshot(&snapshot)
     }
 
+    fn logout_bundle(&self, bundle: &AuthBundle) -> Result<bool> {
+        let body = json_body(&RefreshRequest {
+            refresh_token: &bundle.refresh_token,
+        })?;
+        let response = self.transport.execute(CloudRequest {
+            method: HttpMethod::Post,
+            path: "/api/auth/logout".into(),
+            bearer: None,
+            body: Some(body),
+        })?;
+        if (200..300).contains(&response.status) || matches!(response.status, 401 | 403) {
+            return Ok((200..300).contains(&response.status));
+        }
+        Err(response_error(&response))
+    }
+
     fn logout_from_snapshot(&self, snapshot: &AccountSessionSnapshot) -> Result<bool> {
         self.account_store
             .with_transaction(|transaction| -> Result<bool> {
                 if !transaction.matches(snapshot) {
                     bail!("The signed-in account changed. Refresh and try again.");
                 }
-                let stored = match transaction.load() {
-                    Ok(Some(stored)) => stored,
-                    Ok(None) | Err(_) => {
-                        transaction.clear();
-                        return Ok(false);
+                let revoked = if let Ok(Some((pending, previous))) = snapshot.pending_enrollment() {
+                    let activated = self.logout_bundle(&pending.bundle)?;
+                    if let Some(stored) = previous.load()? {
+                        self.logout_bundle(&stored.bundle)? && activated
+                    } else {
+                        activated
                     }
+                } else if let Ok(Some(stored)) = transaction.load() {
+                    self.logout_bundle(&stored.bundle)?
+                } else {
+                    false
                 };
-                let body = json_body(&RefreshRequest {
-                    refresh_token: &stored.bundle.refresh_token,
-                })?;
-                let response = self.transport.execute(CloudRequest {
-                    method: HttpMethod::Post,
-                    path: "/api/auth/logout".into(),
-                    bearer: None,
-                    body: Some(body),
-                })?;
-                if (200..300).contains(&response.status) || matches!(response.status, 401 | 403) {
-                    transaction.clear();
-                    return Ok((200..300).contains(&response.status));
-                }
-                // Keep custody on transient failure so revocation can be retried.
-                Err(response_error(&response))
+                transaction.clear();
+                Ok(revoked)
             })
     }
 
@@ -1699,6 +1674,9 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
         snapshot: AccountSessionSnapshot,
     ) -> Result<(CloudResponse, AccountSessionSnapshot)> {
         let Some(stored) = snapshot.load()? else {
+            if !ACCOUNT_SIGN_IN_OPEN {
+                bail!(account_sign_in_closed_message());
+            }
             bail!("Not signed in. Run `codewhale login` first");
         };
         let first = self.transport.execute(CloudRequest {
@@ -1712,7 +1690,10 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
         }
         let renewed = self.refresh_snapshot(&snapshot)?;
         let Some((next, next_snapshot)) = renewed else {
-            bail!("The Codewhale account session expired. Run `codewhale login` again");
+            bail!(expired_session_message(
+                ACCOUNT_SIGN_IN_OPEN,
+                &stored.api_base
+            ));
         };
         // The rotated token is durable before a potentially failing retry.
         let retried = self.transport.execute(CloudRequest {
@@ -1723,16 +1704,59 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
         })?;
         if retried.status == 401 {
             self.account_store.clear_if_unchanged(&next_snapshot)?;
-            bail!("The Codewhale account session expired. Run `codewhale login` again");
+            bail!(expired_session_message(
+                ACCOUNT_SIGN_IN_OPEN,
+                &stored.api_base
+            ));
         }
         Ok((retried, next_snapshot))
+    }
+
+    fn refresh_bundle(&self, mut previous: AuthBundle) -> Result<Option<AuthBundle>> {
+        let refresh = self.transport.execute(CloudRequest {
+            method: HttpMethod::Post,
+            path: "/api/auth/refresh".into(),
+            bearer: None,
+            body: Some(json_body(&RefreshRequest {
+                refresh_token: &previous.refresh_token,
+            })?),
+        })?;
+        match refresh.status {
+            200 => {}
+            401 => {
+                return Ok(None);
+            }
+            _ => return Err(response_error(&refresh)),
+        }
+        let mut next: AuthBundle = parse_json_body(&refresh.body)?;
+        validate_auth_bundle(&next)?;
+        if next
+            .user
+            .as_ref()
+            .zip(previous.user.as_ref())
+            .is_some_and(|(next, previous)| next.id != previous.id)
+            || next
+                .session
+                .as_ref()
+                .zip(previous.session.as_ref())
+                .is_some_and(|(next, previous)| next.id != previous.id)
+        {
+            bail!("The refreshed account changed. Sign in again before retrying.");
+        }
+        if next.user.is_none() {
+            next.user = previous.user.take();
+        }
+        if next.session.is_none() {
+            next.session = previous.session.take();
+        }
+        Ok(Some(next))
     }
 
     fn refresh_snapshot(
         &self,
         snapshot: &AccountSessionSnapshot,
     ) -> Result<Option<(AuthBundle, AccountSessionSnapshot)>> {
-        let Some(mut stored) = snapshot.load()? else {
+        let Some(stored) = snapshot.load()? else {
             return Ok(None);
         };
         self.account_store
@@ -1740,43 +1764,10 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
                 if !transaction.matches(snapshot) {
                     bail!("The signed-in account changed. Refresh and try again.");
                 }
-                let refresh = self.transport.execute(CloudRequest {
-                    method: HttpMethod::Post,
-                    path: "/api/auth/refresh".into(),
-                    bearer: None,
-                    body: Some(json_body(&RefreshRequest {
-                        refresh_token: &stored.bundle.refresh_token,
-                    })?),
-                })?;
-                match refresh.status {
-                    200 => {}
-                    401 => {
-                        transaction.clear();
-                        return Ok(None);
-                    }
-                    _ => return Err(response_error(&refresh)),
-                }
-                let mut next: AuthBundle = parse_json_body(&refresh.body)?;
-                validate_auth_bundle(&next)?;
-                if next
-                    .user
-                    .as_ref()
-                    .zip(stored.bundle.user.as_ref())
-                    .is_some_and(|(next, previous)| next.id != previous.id)
-                    || next
-                        .session
-                        .as_ref()
-                        .zip(stored.bundle.session.as_ref())
-                        .is_some_and(|(next, previous)| next.id != previous.id)
-                {
-                    bail!("The refreshed account changed. Sign in again before retrying.");
-                }
-                if next.user.is_none() {
-                    next.user = stored.bundle.user.take();
-                }
-                if next.session.is_none() {
-                    next.session = stored.bundle.session.take();
-                }
+                let Some(next) = self.refresh_bundle(stored.bundle)? else {
+                    transaction.clear();
+                    return Ok(None);
+                };
                 transaction.replace(next.clone())?;
                 Ok(Some((next, transaction.snapshot())))
             })
@@ -2884,7 +2875,11 @@ fn write_computer<W: Write>(out: &mut W, computer: &AccountComputer) -> Result<(
     writeln!(out, "ID: {}", computer.id)?;
     writeln!(out, "Account ID: {}", printable(&computer.owner_id))?;
     writeln!(out, "Status: {}", printable(&computer.status))?;
-    writeln!(out, "Region: {}", printable(&computer.region))?;
+    writeln!(
+        out,
+        "Workspace data region: {}",
+        printable(&computer.region)
+    )?;
     Ok(())
 }
 
@@ -3122,6 +3117,9 @@ enum KeyReadMode {
 
 pub fn run(args: CloudArgs, profile: Option<&str>, config: &mut ConfigStore) -> Result<()> {
     let machine = machine::MachineKeyEnv::from_process_env();
+    if account_command_is_closed(ACCOUNT_SIGN_IN_OPEN, &args.command) {
+        bail!(account_sign_in_closed_message());
+    }
     let requested_base = machine::resolve_api_base(
         args.api_base.as_deref(),
         std::env::var(machine::MACHINE_API_BASE_ENV).ok().as_deref(),
@@ -3136,8 +3134,6 @@ pub fn run(args: CloudArgs, profile: Option<&str>, config: &mut ConfigStore) -> 
     }
     let api_base = validate_api_base(&requested_base)?;
     let transport = ReqwestTransport::new(api_base.url.clone())?;
-    // Account refresh tokens require an OS credential manager. The ordinary
-    // provider backend remains independently configurable for `--from-local`.
     let cloud_secrets = cloud_session_secrets()?;
     let provider_secrets = Secrets::auto_detect();
     let profile = normalized_profile(profile);
@@ -3148,7 +3144,10 @@ pub fn run(args: CloudArgs, profile: Option<&str>, config: &mut ConfigStore) -> 
     };
     let mut opener = |url: String| webbrowser::open(&url).is_ok();
     let mut sleeper = |duration| thread::sleep(duration);
+    let mut login_input = io::BufReader::new(io::stdin());
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     run_with(
+        interactive.then_some(&mut login_input),
         args.command,
         &profile,
         &api_base.display,
@@ -3164,10 +3163,21 @@ pub fn run(args: CloudArgs, profile: Option<&str>, config: &mut ConfigStore) -> 
     )
 }
 
+pub fn expired_session_message(sign_in_open: bool, api_base: &str) -> &'static str {
+    if sign_in_open && api_base == DEFAULT_API_BASE {
+        "The Codewhale account session expired. Run `codewhale login` again or sign in under Settings > Account in Codewhale Desktop using the same profile."
+    } else if api_base == DEFAULT_API_BASE {
+        "The Codewhale account session expired. Terminal sign-in is unavailable. In Codewhale Desktop, open Settings > Account and sign in again using the same profile."
+    } else {
+        "The Codewhale account session expired. Terminal sign-in is unavailable for this server."
+    }
+}
+
+fn account_command_is_closed(sign_in_open: bool, command: &CloudCommand) -> bool {
+    !sign_in_open && matches!(command, CloudCommand::Login(_))
+}
+
 fn cloud_session_secrets() -> Result<Secrets> {
-    // Codex-style storage contract: the OS credential manager is preferred
-    // but never required; without one, sessions live in the private 0600
-    // Codewhale secrets file. Only an unresolvable store path fails here.
     secure_account_session_secrets().map_err(|err| anyhow!(err.to_string()))
 }
 
@@ -3214,6 +3224,7 @@ pub fn reject_inline_api_key(api_key: Option<&str>) -> Result<()> {
 
 #[allow(clippy::too_many_arguments)]
 fn run_with<T: CloudTransport, W: Write>(
+    login_input: Option<&mut dyn io::BufRead>,
     command: CloudCommand,
     profile: &str,
     api_base: &str,
@@ -3230,44 +3241,46 @@ fn run_with<T: CloudTransport, W: Write>(
     let client = CloudClient::new(transport, cloud_secrets, profile, api_base);
     match command {
         CloudCommand::Login(login) => {
-            let snapshot = client.account_store.begin_login()?;
-            let device = client.start_device()?;
-            validate_user_code(&device.user_code)?;
-            validate_verification_url(
-                &device.verification_uri,
-                api_base,
-                &device.user_code,
-                false,
-            )?;
-            let verification_uri_complete = validate_verification_url(
-                &device.verification_uri_complete,
-                api_base,
-                &device.user_code,
-                true,
-            )?;
-            writeln!(out, "Codewhale account sign-in")?;
-            writeln!(out, "Code: {}", device.user_code)?;
-            writeln!(out, "Open: {verification_uri_complete}")?;
-            writeln!(out, "Profile: {}", printable(profile))?;
-            if !login.no_open && !opener(verification_uri_complete) {
+            let (bundle, enrolled) =
+                client.login_or_resume(&login, api_base, profile, out, opener, sleeper)?;
+            let user = if enrolled {
+                bundle
+                    .user
+                    .ok_or_else(|| anyhow!("The approved account was unavailable"))?
+            } else {
+                client.me()?
+            };
+            write_account(out, "Signed in to Codewhale.", profile, api_base, &user)?;
+            if api_base == DEFAULT_API_BASE {
                 writeln!(
                     out,
-                    "Browser could not be opened; use the URL and code above."
+                    "Codewhale Desktop shares this session on the same computer and profile."
                 )?;
             }
-            let _ = client.poll_device(
-                &device,
-                &snapshot,
-                Duration::from_secs(login.timeout_seconds),
-                sleeper,
-            )?;
-            let user = client.me()?;
-            write_account(out, "Signed in to Codewhale.", profile, api_base, &user)?;
             writeln!(
                 out,
                 "Keeping your configured {} route.",
                 config.config.provider.as_str()
             )?;
+            if let Some(mut reader) = login_input
+                && !enrolled
+                && !machine.is_present()
+                && api_base == DEFAULT_API_BASE
+                && cloud_keys::offer(
+                    &client,
+                    &user.id,
+                    config,
+                    provider_secrets,
+                    &mut reader,
+                    out,
+                )
+                .is_err()
+            {
+                writeln!(
+                    out,
+                    "Cloud key setup was not confirmed. You’re still signed in."
+                )?;
+            }
             Ok(())
         }
         CloudCommand::ClaudeOrg(args) => {
@@ -3282,7 +3295,11 @@ fn run_with<T: CloudTransport, W: Write>(
                 writeln!(out, "Not signed in to Codewhale.")?;
                 writeln!(out, "Profile: {}", printable(profile))?;
                 writeln!(out, "API: {api_base}")?;
-                writeln!(out, "Run `codewhale login` to sign in.")?;
+                if ACCOUNT_SIGN_IN_OPEN {
+                    writeln!(out, "Run `codewhale login` to sign in.")?;
+                } else {
+                    writeln!(out, "{}", account_sign_in_closed_message())?;
+                }
                 Ok(())
             }
         },
@@ -3586,7 +3603,9 @@ fn validate_verification_url(
 
     let query = url.query_pairs().collect::<Vec<_>>();
     if complete {
-        if query.len() != 1 || query[0].0 != "user_code" || query[0].1 != user_code {
+        let versioned = query.len() == 2 && query[1].0 == "enrollment" && query[1].1 == "1";
+        if !(versioned || query.len() == 1) || query[0].0 != "user_code" || query[0].1 != user_code
+        {
             bail!("The Codewhale service returned an unsafe verification URL");
         }
     } else if !query.is_empty() {
@@ -3834,6 +3853,9 @@ fn is_vendor_code(code: &str) -> bool {
 
 fn neutral_error_text(code: &str) -> Option<&'static str> {
     Some(match code {
+        "computer_vm_eu_opt_in_required" => {
+            "This computer runs code and files in the EU. If you agree, add --eu-compute-opt-in to account computers create"
+        }
         "boat_task_replay_expired" | "work_task_replay_expired" => {
             "The earlier request can no longer be replayed and needs operator reconciliation"
         }
@@ -3982,3 +4004,39 @@ fn printable_max(value: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod sign_in_gate_tests {
+    use super::*;
+
+    fn login() -> CloudCommand {
+        CloudCommand::Login(CloudLoginArgs {
+            no_open: true,
+            timeout_seconds: 1,
+        })
+    }
+
+    #[test]
+    fn account_sign_in_is_open_with_a_local_fallback_message() {
+        const { assert!(ACCOUNT_SIGN_IN_OPEN) };
+        let english = codewhale_localization::tr(
+            codewhale_localization::Locale::En,
+            codewhale_localization::MessageId::AccountSignInClosed,
+        );
+        assert!(english.contains("not open yet"));
+        assert!(english.contains("/provider"));
+    }
+
+    #[test]
+    fn closed_accounts_refuse_only_a_new_sign_in() {
+        assert!(account_command_is_closed(false, &login()));
+        for command in [
+            CloudCommand::Status,
+            CloudCommand::Whoami,
+            CloudCommand::Logout,
+        ] {
+            assert!(!account_command_is_closed(false, &command));
+        }
+        assert!(!account_command_is_closed(true, &login()));
+    }
+}

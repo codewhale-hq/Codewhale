@@ -2,7 +2,7 @@
   "project": {
     "oneEngineBehindEverySurface": "One engine behind every surface",
     "theTerminalCodewhaleExecTheLocalBrowser": "The terminal, codewhale exec, the local browser view and editors share one Rust engine. A fix there reaches all of them.",
-    "theLargestCratesStillNeedToBe": "The largest crates still need to be split, and the desktop app has no public download yet.",
+    "theLargestCratesStillNeedToBe": "The largest crates still need to be split.",
     "everyModelIsAPeer": "Every model is a peer",
     "useABuiltInProviderAnyOpenAI": "Use a built-in provider, any OpenAI-compatible endpoint or a local model. No provider is ranked above another.",
     "providerBehaviorStillNeedsToMoveInto": "Provider behavior still needs to move into profiles, and many providers and models that people use have not been tested by anyone yet.",
@@ -55,7 +55,6 @@
     "giveFeedback": "Give feedback",
     "seeWhereToHelp": "See where to help",
     "mergedInTheLastFewDays": "Merged in the last few days",
-    "eachOfThesePullRequestsMergedUnder": "Each of these pull requests merged under its author's name.",
     "pickUpSomethingOpenNow": "Pick up something open now",
     "theseIssuesCarryTheHelpWantedLabel": "These issues carry the help wanted label on GitHub right now, and you can comment on one to claim it.",
     "closedOfTotalClosed": "{closed} of {total} closed",
@@ -63,15 +62,15 @@
     "ifYouAreNotSureOpenAn": "If you are not sure, open an issue and a maintainer will move it where it belongs.",
     "newFeatures": "New features",
     "startAFeatureWithAnIssue": "Start a feature with an issue",
-    "theQuestionsThatDecideAFeatureAre": "The questions that decide a feature are about the product, not the diff. Agreeing first keeps your pull request small and quick to merge.",
+    "theQuestionsThatDecideAFeatureAre": "The questions that decide a feature are about the product, not the diff. Agreeing first keeps your change small and quick to integrate.",
     "openAFeatureRequest": "Open a feature request",
     "sayWhatYouAreTryingToDo": "Say what you are trying to do and what gets in the way. A design is welcome and optional.",
     "agreeOnTheShape": "Agree on the shape",
     "aMaintainerAnswersWithWhatFitsOr": "A maintainer answers with what fits, or with what is still undecided.",
-    "sendThePullRequest": "Send the pull request",
-    "linkTheIssueInYourPullRequest": "Link the issue in your pull request, because a feature pull request with no issue is still read but takes longer.",
+    "shareYourBranchOnTheIssue": "Share your branch on the issue",
+    "addADesignAFailingTestOrA": "Add a design, a failing test, or a link to a fork branch or patch on the same issue. A maintainer brings accepted work onto main and credits you on the commit.",
     "sendTheseWithoutAsking": "Send these without asking",
-    "theseStandingProjectsAreAlwaysOpenAnd": "These standing projects are always open, and a pull request for them needs no issue first.",
+    "theseStandingProjectsAreAlwaysOpenAnd": "These standing projects are always open. Send work through a Contribution Issue; no earlier issue is needed.",
     "seeWhereTheProjectIsHeaded": "See where the project is headed",
     "status": "Status",
     "aBugOrBehaviorThatSurprisedYou": "A bug, or behavior that surprised you",
@@ -84,8 +83,10 @@
     "qAOrDiscord": "Q&A or Discord",
     "aSecurityProblem": "A security problem",
     "privateAdvisory": "Private advisory",
-    "aFixATranslationAProviderOr": "A fix, a translation, a provider or a docs change",
-    "pullRequest": "Pull request",
+    "aFixATranslationAProviderOr": "A fix, a branch or patch, a translation, a provider, or a docs or website change",
+    "contributionIssue": "Contribution Issue",
+    "aPluginCatalogEntry": "A plugin catalog entry",
+    "pluginMarketplace": "Plugin marketplace",
     "aNewFeature": "A new feature",
     "issueFirst": "Issue first",
     "translations": "Translations",
@@ -95,7 +96,7 @@
     "documentation": "Documentation",
     "fixATypoAnUnclearStepOr": "Fix a typo, an unclear step or an instruction that no longer matches the product.",
     "bugFixes": "Bug fixes",
-    "ifThereIsNoIssueYetDescribe": "If there is no issue yet, describe the bug in the pull request by saying what you ran, what happened and what you expected.",
+    "ifThereIsNoIssueYetDescribe": "Open a Contribution Issue with a failing test or a link to your branch, and say what you ran, what happened and what you expected.",
     "plannedWork": "Planned work",
     "pickAnIssueLabelledHelpWantedOr": "Pick an issue labelled help wanted or one in a milestone, and comment on it to claim it."
   },
@@ -232,7 +233,7 @@
             "note": "Codewhale does not run plugin runtimes from other agents. Hooks, plugin LSP declarations, build steps and TypeScript agents are outside this importer."
           },
           {
-            "p": "[Read the compatibility limits](https://github.com/codewhale-hq/CodeWhale/blob/v0.10.2/docs/CLAUDE_PLUGIN_COMPAT.md). Choose credentials and endpoints in [model setup](/models)."
+            "p": "[Read the compatibility limits](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/CLAUDE_PLUGIN_COMPAT.md). Choose credentials and endpoints in [model setup](/models)."
           }
         ]
       }
@@ -305,31 +306,47 @@
     "stateInSource": "In source, not yet released",
     "numbersAsOf": "As of {date}",
     "downloadMacos": "Download for macOS",
+    "downloadFile": "Download",
     "downloadVersion": "Version {version}",
     "downloadSize": "Size {size}",
     "downloadChecksum": "SHA-256 checksum",
-    "downloadSigned": "Signed and notarized"
+    "downloadSigned": "Signed and notarized",
+    "downloadLinux": "Linux",
+    "downloadAptTitle": "Install with apt",
+    "downloadAptTrust": "The apt repository is signed with Codewhale's key, and apt installs updates.",
+    "downloadAppImage": "Download the AppImage",
+    "downloadAppImageTrust": "Check the AppImage against the SHA-256 checksum shown. It does not update itself yet.",
+    "downloadAptFingerprint": "The signing key should have the fingerprint {fingerprint}. Compare it with the key you downloaded."
   },
   "home": {
     "metaTitle": "Codewhale · The model can be anyone's. The agent should be yours.",
-    "metaDescription": "Codewhale is an open-source coding agent for your terminal, written in Rust. It works with any model, can split one task across several agents, and every line of it is yours to read.",
+    "metaDescription": "Codewhale is an open-source coding agent, written in Rust, for your desktop and your terminal. It works with any model, can split one task across several agents, and every line of the agent is yours to read.",
     "heroTitle": "The model can be anyone's. The agent should be yours.",
     "heroTitleLead": "The model can be anyone's.",
-    "heroIntro": "{brand} is an open-source coding agent for your terminal, written in Rust. It works with any model, can split one task across several agents, and every line of it is yours to read.",
+    "heroIntro": "{brand} is an open-source coding agent, written in Rust, for your desktop and your terminal. It works with any model, can split one task across several agents, and every line of the agent is yours to read.",
+    "heroIntroTerminal": "{brand} is an open-source coding agent for your terminal, written in Rust. It works with any model, can split one task across several agents, and every line of it is yours to read.",
+    "metaDescriptionTerminal": "Codewhale is an open-source coding agent for your terminal, written in Rust. It works with any model, can split one task across several agents, and every line of it is yours to read.",
     "readTheCode": "Read the code",
     "installNote": "Version {version} is released, and it needs no account.",
-    "captionReleased": "A real session with a live model, deepseek-flash through DeepSeek’s API: the model wrote the edit, and the edit and the test run happened as shown. Recorded on a 0.10.3 development build.",
+    "desktopNoteMac": "Desktop {version} is signed and notarized, and it needs no account.",
+    "desktopNoteLinux": "Desktop {version} for Linux needs no account, and the apt package updates with your other packages.",
+    "heroWindowsNote": "Codewhale Desktop has no Windows download. On Windows, install the terminal app.",
+    "heroDesktopLink": "Download the desktop app",
+    "installTerminalTitle": "Install the terminal app",
+    "heroPreferTerminal": "Prefer the terminal? Install the terminal app with one command.",
+    "heroSurfacesAria": "Codewhale in the desktop app and in the terminal",
+    "captionReleased": "A real session with a live model, step-5 through StepFun’s API: the model wrote the edit, and the edit and the test run happened as shown. Recorded on the published 0.10.5 release.",
     "captureFrameNoPosture": "The Prompt and Result frames show the model name and the approval mode.",
     "frameLabelPrompt": "Prompt",
     "frameLabelEdit": "Edit",
     "frameLabelApproval": "Approval",
     "frameLabelResult": "Result",
-    "frameSummaryPrompt": "Codewhale in a terminal. The request “Add a --json flag to ls.py so the tests pass, then run the tests.” has been sent, and the status line shows Accept edits and the model deepseek-flash.",
-    "frameSummaryEdit": "Codewhale in a terminal, scrolled back while a command waits. It read ls.py and test_ls.py, then updated ls.py: the diff adds a --json flag to the script.",
+    "frameSummaryPrompt": "Codewhale in a terminal. The request “Add a --json flag to ls.py so the tests pass, then run python3 -m unittest -v test_ls.py.” has been sent, and the status line shows Accept Edits and the model step-5.",
+    "frameSummaryEdit": "Codewhale in a terminal while the model is still working. It read ls.py and test_ls.py, then updated ls.py: the diff adds a --json flag to the script.",
     "frameSummaryApproval": "Codewhale in a terminal. The change to ls.py is shown, and the command python3 -m unittest -v test_ls.py waits for approval. The card says it is waiting for approval and offers Allow and Deny.",
-    "frameSummaryResult": "Codewhale in a terminal. After approval the command ran 2 tests and printed OK. The model, deepseek-flash, says it added --json to ls.py and that both tests passed.",
-    "frameSummaryProvider": "Codewhale in a terminal. The model picker, searched for “deepseek-flash”, lists deepseek-flash from DeepSeek, Fireworks AI and OpenRouter, with DeepSeek selected.",
-    "frameSummaryReceipt": "Codewhale in a terminal. The receipt of the session: the file it changed and the command it ran, approved by you; the token totals and the session’s estimated cost; then the edit and the approved command.",
+    "frameSummaryResult": "Codewhale in a terminal. After approval the command ran 2 tests and printed OK. The model, step-5, says it added --json to ls.py and that both tests passed.",
+    "frameSummaryProvider": "Codewhale in a terminal. The model picker, searched for “step-5”, lists step-5 from StepFun as the current model, and below it step-5 from other providers.",
+    "frameSummaryReceipt": "Codewhale in a terminal. The receipt of the session: the file it changed and the command it ran, approved by you; the token totals and a note that the route bills by subscription; then the edit and the approved command.",
     "getCodewhale": "Install Codewhale",
     "heroInstallAria": "Install command",
     "shotPreview": "Terminal session recording",
@@ -344,15 +361,16 @@
     "agentRoleImplement": "Makes one specific change with the smallest edit.",
     "agentRoleReviewer": "Reads a change and grades what it finds by severity, without changing files.",
     "agentsLink": "Read how sub-agents work",
-    "directionShotAlt": "The Codewhale desktop app. On the left is the session list; in the middle a task to fix a failing test waits for permission to run python3 -m pytest, with Allow and Deny.",
-    "directionShotCaption": "The desktop app in development runs on the same engine. Here, running DeepSeek V4.1 Flash in Accept Edits, it asks before running the test command.",
+    "directionShotAlt": "The Codewhale desktop app waiting for permission to run python3 -m unittest, with the note that it needs you to approve a command.",
+    "directionShotCaption": "The desktop app runs on the same engine. Here, running step-5 in Accept Edits, it asks before running the test command.",
     "directionShotLink": "See the desktop app",
     "sectionDirectionHeading": "Here is where your agent is going.",
     "sectionDirectionBody": "Codewhale is becoming one environment across your terminal, a desktop app, the browser and cloud computers, all run by one engine, so your work can move between them and stay yours. Each part below says where it stands today.",
     "sectionOpenHeading": "Codewhale is built in the open by the people who use it.",
     "sectionOpenBody": "It began as an open-source terminal tool for one model and became a project that hundreds of people in many languages build together. You can read its code, change it, or ask it to explain itself.",
     "sectionStartHeading": "Make your agent yours today.",
-    "sectionStartBody": "Install Codewhale and run it in a repository with a model key you already have or a model on your own computer. You need no account, and `codewhale update` keeps it current.",
+    "sectionStartBody": "Download the desktop app or install the terminal app, then open a project with a model key you already have or a model on your own computer. Neither needs an account.",
+    "terminalStartBody": "Install Codewhale and run it in a repository with a model key you already have or a model on your own computer. You need no account, and `codewhale update` keeps it current.",
     "contributorsCount": {
       "one": "{n} contributor",
       "other": "{n} contributors"
@@ -380,7 +398,7 @@
     "mapManyAgents": "Many agents on one task",
     "mapManyAgentsSentence": "Sub-agents, Fleets and workflows let several agents share one task, each with its own role.",
     "mapDesktop": "Desktop app",
-    "mapDesktopSentence": "We are building a desktop app on the same engine, and it has no public download yet.",
+    "mapDesktopSentence": "Download it and run several sessions side by side on the same engine as the terminal.",
     "mapCloud": "Cloud computers",
     "mapCloudSentence": "Cloud computers are invite-only, and we are building them so a session can keep working on a machine in the cloud.",
     "mapOneSession": "One session across them",
@@ -390,10 +408,10 @@
   },
   "docs-guide": {
     "metaTitle": "Start your first task · Codewhale Docs",
-    "metaDescription": "Install Codewhale, connect a model, and give it a task in your project. Add a Fleet later if you want several models and roles.",
+    "metaDescription": "You need the desktop app or the terminal app. Get one, connect a model, and give Codewhale a task in your project. Add a Fleet later if you want several models and roles.",
     "bodyClassName": "text-ink-soft leading-relaxed",
     "overviewTitle": "Start your first task",
-    "overviewLead": "You need a terminal, an existing project folder, and a provider key or a running local model; replace /path/to/your/project with your folder. Install Codewhale, connect a model, and check its explanation of a real file before the optional Fleet setup.",
+    "overviewLead": "You need the desktop app or the terminal app, an existing project folder, and a provider key or a running local model; in the terminal, replace /path/to/your/project with your folder. Install Codewhale, connect a model, and check its explanation of a real file before the optional Fleet setup.",
     "sessionTitle": "Watch a real session",
     "sessionLead": "Follow a task from the first request to the finished result.",
     "nextTitle": "Next",
@@ -423,7 +441,6 @@
     "topicsHeading": "By topic",
     "webGuideTag": "Web guide",
     "sourceDocTag": "Source doc",
-    "sourceDetails": "Details",
     "emptyTitle": "No matching entry",
     "emptyBody": "Try a different word — searches match English and Chinese — or browse the complete docs directory on GitHub.",
     "emptyCta": "GitHub docs directory ↗",
@@ -679,16 +696,16 @@
                 "Your Node install is owned by the system. Do not use sudo: point npm at a folder you own with `npm config set prefix \"$HOME/.npm-global\"`, add its `bin` to your PATH, and install again."
               ],
               [
-                "`refusing to replace existing ~/.local/bin/codewhale`",
-                "A different version is already there. Run `codewhale update`, or remove the old binaries first."
+                "`is not a Codewhale release file this installer can upgrade`",
+                "The file at that path is a symlink, belongs to another user, or is a different program. It was not changed. Install into a new folder with `CODEWHALE_INSTALL_DIR`."
               ],
               [
                 "`checksum mismatch`",
                 "The download was corrupted or altered, and nothing was installed. Try again; if it repeats, do not use a mirror."
               ],
               [
-                "`The package-managed executable was not changed.`",
-                "You installed with npm, Cargo, or Homebrew. Update with that tool, for example `npm install -g codewhale`."
+                "`Not updated: use the command above.`",
+                "You installed with npm, Cargo, or Homebrew. Run the command printed above that line, for example `npm install -g codewhale`. `codewhale uninstall` ends the same way with `Not removed: use the command above.` Versions before 0.10.5 print `The package-managed executable was not changed.` instead."
               ]
             ]
           }
@@ -702,7 +719,7 @@
             "rows": [
               [
                 "No answer arrives",
-                "Check `codewhale --version`: in v0.10.2, a missing model keeps your message in the composer and opens provider setup, so connect a model and send it again. If setup is complete, check `codewhale auth status --provider <name>`, then run `codewhale doctor --probe-api` for your selected hosted route or `codewhale doctor --probe-local` for a local model; these probes contact the service."
+                "Check `codewhale --version`. If no model is connected, your message stays in the composer and provider setup opens, so connect a model and send it again. If setup is complete, check `codewhale auth status --provider <name>`, then run `codewhale doctor --probe-api` for your selected hosted route or `codewhale doctor --probe-local` for a local model; these probes contact the service."
               ],
               [
                 "`API key not found`",
@@ -745,7 +762,7 @@
             "lang": "Terminal"
           },
           {
-            "p": "Inside Codewhale, Ctrl-R opens the session picker. `No saved sessions found for workspace` after `codewhale exec --continue` means the earlier run was a plain `exec`, which is not saved; use `--output-format stream-json` for runs you want to continue."
+            "p": "Inside Codewhale, Ctrl-R opens the session picker. `No saved sessions found for workspace` after `codewhale exec --continue` means the earlier run was an answer-only `exec --no-tools` with text or `--json` output, which is not saved; add `--output-format stream-json` to an answer-only run you want to continue."
           },
           {
             "p": "Messages you send while offline wait in a queue, saved with the session. `/queue list` shows them. When the connection is back, open one with `/queue edit <n>` and press Enter to send it."
@@ -770,11 +787,11 @@
         "title": "Run in Docker",
         "blocks": [
           {
-            "code": "docker volume create codewhale-home\ndocker run --rm -it \\\n  -e DEEPSEEK_API_KEY=\"$DEEPSEEK_API_KEY\" \\\n  -v codewhale-home:/home/codewhale/.codewhale \\\n  -v \"$PWD:/workspace\" -w /workspace \\\n  ghcr.io/hmbown/codewhale:v0.10.0",
+            "code": "docker volume create codewhale-home\ndocker run --rm -it \\\n  -e DEEPSEEK_API_KEY=\"$DEEPSEEK_API_KEY\" \\\n  -v codewhale-home:/home/codewhale/.codewhale \\\n  -v \"$PWD:/workspace\" -w /workspace \\\n  ghcr.io/codewhale-hq/codewhale:latest",
             "lang": "Terminal"
           },
           {
-            "p": "This uses the image and v0.10.0 tag documented in the [Docker guide](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/DOCKER.md). It runs as a non-root user; keep settings in the named volume, use one volume per project and never bake keys into the image."
+            "p": "This uses the published image documented in the [Docker guide](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/DOCKER.md) (pin a release tag for reproducible installs). It runs as a non-root user; keep settings in the named volume, use one volume per project and never bake keys into the image."
           }
         ]
       }
@@ -881,10 +898,6 @@
               [
                 "max_subagents",
                 "Fewer parallel sub-agents, from 1 to 128."
-              ],
-              [
-                "notes_path",
-                "Keep notes in the repository."
               ]
             ],
             "codeTerms": true
@@ -948,17 +961,17 @@
         "title": "Write a workflow",
         "blocks": [
           {
-            "p": "A saved Workflow describes a process the agents can repeat. Create a `workflows/` folder and save this declarative example as `workflows/docs_readiness.workflow.js`. It reviews two areas in parallel, then combines the findings. Replace `src` and `docs` with directories that exist in your project:"
+            "p": "A saved Workflow describes a process the agents can repeat. Create a `workflows/` folder and save this Python example as `workflows/docs_readiness.workflow.py`. It reviews two areas in parallel, then combines the findings. Replace `src` and `docs` with directories that exist in your project:"
           },
           {
-            "code": "export default workflow({\n  \"id\": \"docs-readiness\",\n  \"goal\": \"Review the docs and code for gaps, then summarize the next edit\",\n  \"nodes\": [\n    {\n      \"branch\": {\n        \"id\": \"parallel-review\",\n        \"parallel\": true,\n        \"children\": [\n          { \"agent\": { \"id\": \"code-review\", \"prompt\": \"Inspect src/ for undocumented behavior.\",\n                       \"agent_type\": \"review\", \"mode\": \"read_only\", \"file_scope\": [\"src\"] } },\n          { \"agent\": { \"id\": \"docs-review\", \"prompt\": \"Inspect docs/ for stale or missing steps.\",\n                       \"agent_type\": \"review\", \"mode\": \"read_only\", \"file_scope\": [\"docs\"] } }\n        ]\n      }\n    },\n    {\n      \"reduce\": {\n        \"id\": \"summary\",\n        \"inputs\": [\"code-review\", \"docs-review\"],\n        \"prompt\": \"Combine the findings into the safest next edit.\"\n      }\n    }\n  ]\n});",
-            "lang": "workflows/docs_readiness.workflow.js"
+            "code": "async def main(args):\n    code, docs = await parallel([\n        task(label=\"code-review\", type=\"review\",\n             prompt=\"Inspect src/ for undocumented behavior. Read-only.\"),\n        task(label=\"docs-review\", type=\"review\",\n             prompt=\"Inspect docs/ for stale or missing steps. Read-only.\"),\n    ])\n    return await task(\n        label=\"summary\",\n        type=\"review\",\n        prompt=f\"Combine the findings into the safest next edit.\\n\\nCode:\\n{code}\\n\\nDocs:\\n{docs}\",\n    )",
+            "lang": "workflows/docs_readiness.workflow.py"
           },
           {
-            "p": "This declarative form supports `agent`, `branch`, `sequence`, `reduce`, `loop_until`, `cond`, `expand`, and `teacher_review`. It compiles to a validated plan and rejects constructs such as `import`, `fetch`, `eval`, and `async`. Advanced imperative JavaScript can use asynchronous `task()` and `parallel()` in a sandbox, still without direct filesystem, shell or network access. Workers perform those actions under the active policy."
+            "p": "Workflow scripts are Python and use `await task()`, `await parallel()` and `await pipeline()` in a sandbox without direct filesystem, shell or network access. Workers perform those actions under the active policy."
           },
           {
-            "note": "Workflow caps how many agents are live at once, and admitted work waits for a slot. There is no default cumulative child limit or structural depth limit. Set positive `[workflow] max_children` or `max_depth` values to limit them. Runtime agent admission and delegation limits apply separately. Loops must declare `max_iterations`."
+            "note": "Workflow caps how many agents are live at once, and admitted work waits for a slot. There is no default cumulative child limit or structural depth limit. Set positive `[workflow] max_children` or `max_depth` values to limit them. Runtime agent admission and delegation limits apply separately."
           }
         ]
       },
@@ -971,13 +984,13 @@
             "lang": "Terminal"
           },
           {
-            "p": "This command finds `workflows/docs_readiness.workflow.js`, validates it and starts a model-backed run, so connect your provider first. `--runtime inline` waits in this terminal. The default backend requires `tmux` installed on the host and runs in a detached session. Add `--verify` to the launch command for the configured verifier gates after a successful finish. `--fleet <name>` selects an existing named Fleet."
+            "p": "This command finds `workflows/docs_readiness.workflow.py`, validates it and starts a model-backed run, so connect your provider first. `--runtime inline` waits in this terminal. The default backend requires `tmux` installed on the host and runs in a detached session. Add `--verify` to the launch command for the configured verifier gates after a successful finish. `--fleet <name>` selects an existing named Fleet."
           },
           {
             "p": "To keep the work off your checkout, add `--worktree-repo . --branch <name>`: the run gets its own git worktree and branch."
           },
           {
-            "p": "Inside a session, `/workflow <objective>` drafts a proposal without executing it. To review this saved file, use `/workflow run workflows/docs_readiness.workflow.js`. Wait for the review, then run `/workflow confirm` to start the reviewed draft. `/workflow status` reads run state, `/workflow cancel <run-id>` cancels, and `/workflows` opens the session run dashboard."
+            "p": "Inside a session, `/workflow <objective>` drafts a proposal without executing it. To review this saved file, use `/workflow run workflows/docs_readiness.workflow.py`. Wait for the review, then run `/workflow confirm` to start the reviewed draft. `/workflow status` reads run state, `/workflow cancel <run-id>` cancels, and `/workflows` opens the session run dashboard."
           }
         ]
       },
@@ -1060,7 +1073,7 @@
             "p": "The tool list should include `search_cloudflare_documentation` and `migrate_pages_to_workers_guide`. In an existing TUI session, run `/mcp reload` to load the new configuration into that session."
           },
           {
-            "note": "Checked on November 7, 2026 with published CLI v0.10.2: both commands exited successfully and listed those two tools without credentials. This checked setup and discovery, not tool execution. The [released guide](https://github.com/codewhale-hq/Codewhale/blob/v0.10.2/docs/MCP.md) describes that version; the [main source guide](https://github.com/codewhale-hq/Codewhale/blob/main/docs/MCP.md) may include unreleased changes."
+            "note": "Checked on November 7, 2026 with published CLI v0.10.2: both commands exited successfully and listed those two tools without credentials. This checked setup and discovery, not tool execution. See the [MCP source guide](https://github.com/codewhale-hq/Codewhale/blob/main/docs/MCP.md) for current details."
           },
           {
             "p": "Inside a session, `/mcp` opens the MCP manager: each server's state, transport, timeouts, errors, and discovered tools. The same actions are available there, for example `/mcp add stdio <name> <command>` and `/mcp add http <name> <url>`."
@@ -1098,7 +1111,7 @@
               ],
               [
                 "Optional extensions and MCP Apps",
-                "General MCP Apps UI support is not available. Basic MCP transport support does not guarantee support for every optional extension or server."
+                "Codewhale's main candidate supports SEP-1865 MCP Apps (`ui://` resources with `text/html;profile=mcp-app`) in Codewhale Desktop and `codewhale web`, rendered inside a sandboxed iframe. Current published releases do not include MCP Apps host rendering, and basic MCP transport support does not guarantee every optional extension."
               ],
               [
                 "Server requirements",
@@ -1219,7 +1232,7 @@
         "title": "Compose tool calls with code mode (experimental)",
         "blocks": [
           {
-            "note": "This section follows the main candidate's source and can include behavior newer than published v0.10.2."
+            "note": "This section follows the main candidate's source and can include behavior newer than the latest published release."
           },
           {
             "p": "Code mode lets the model write one short JavaScript program that calls several tools, loops, and filters results, instead of making each call as a separate step. Only the program's final value goes back to the model, which keeps long lookups compact. It is on by default — `execute_tools` is advertised from the first request — and MCP and plugin tools compose inside a program the same way built-in ones do. Turning it off does not remove code mode: `execute_tools` goes back to being deferred, and the model can still find it through `tool_search`. To turn it off for one session, or in config:"
@@ -1232,8 +1245,28 @@
             "list": [
               "Nested native, MCP and plugin calls pass the same gate as a direct call: allow/deny lists, ask-rules, and review still apply. A call that needs approval raises the normal approval card and pauses the program; allow resumes it, deny fails only that call. Approving the program itself grants nothing.",
               "MCP calls run through the session's MCP pool, and plugin tools are callable inside a program just like built-in ones.",
-              "Limits per program: 50 nested calls, 4 at a time, and 16 KiB returned. There is no fixed 30-second cap: a program runs on the turn's remaining wall clock, unbounded unless `[tui].turn_wall_clock_secs` is set.",
-              "Code mode is not available in Plan mode."
+              "Limits per program: 4 nested calls at a time and 16 KiB returned. There is no fixed 30-second cap: a program runs on the turn's remaining wall clock, unbounded unless `[tui].turn_wall_clock_secs` is set.",
+              "Code mode works in Plan mode too: every nested call still passes Plan's read-only gates."
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mcp-apps",
+        "title": "Render interactive tool views with MCP Apps (preview)",
+        "blocks": [
+          {
+            "note": "This section follows the main candidate's source and can include behavior newer than the latest published release."
+          },
+          {
+            "p": "MCP servers that implement SEP-1865 MCP Apps can attach an interactive HTML view to their tools through `_meta.ui.resourceUri` (or legacy `_meta[\"ui/resourceUri\"]`). Codewhale Desktop and `codewhale web` render `ui://` resources inline in chat and in the side panel inside a dedicated zero-network `sandbox=\"allow-scripts\"` frame (`mcp-app-host.html`)."
+          },
+          {
+            "list": [
+              "App-only tools declared with `visibility: [\"app\"]` stay hidden from the model's tool list while remaining callable by the owning server's UI frame.",
+              "Every UI-initiated tool call runs through `POST /v1/apps/mcp/servers/{name}/tools/call`, stays confined to that server, honors `enabled_tools` / `disabled_tools` and `permissions.toml` deny or ask rules, and refuses user-gated Computer Use consent or script actions.",
+              "Resources must use the `ui://` scheme and return `text/html;profile=mcp-app` matching the requested URI. Codewhale as an outbound MCP server (`codewhale serve --mcp`) does not advertise MCP Apps.",
+              "On `main`, the [Computer Use](/computer-use) plugin uses this surface to stream its isolated macOS background container (`ui://codewhale-cu/viewport.html`) into chat and the side panel with Live, Refresh, Return window, and Stop controls (Pause and Stop Sharing remain in the macOS menu bar)."
             ]
           }
         ]
@@ -1256,14 +1289,14 @@
         "note": "Drive Codewhale from your own app or script over HTTP."
       }
     ],
-    "sourceNote": "Source documents: docs/MCP.md, crates/engine/src/tools/codemode.rs · Update docs-map.ts when changing."
+    "sourceNote": "Source documents: docs/MCP.md, crates/engine/src/mcp.rs, crates/engine/src/tools/codemode.rs · Update docs-map.ts when changing."
   },
   "docs-modes": {
     "metaTitle": "Set modes and approvals · Codewhale Docs",
-    "metaDescription": "Choose Plan, Work or Operate and set when Codewhale asks for approval. You decide what it may do without asking.",
+    "metaDescription": "Choose Plan or Work and set when Codewhale asks for approval. You decide what it may do without asking.",
     "bodyClassName": "text-ink-soft leading-relaxed",
     "title": "Set modes and approvals",
-    "lede": "Plan lets you inspect and agree on an approach before making changes. Work and Operate can edit files and run commands within the permissions you choose. You decide what it may do without asking.",
+    "lede": "Plan lets you inspect and agree on an approach before making changes. Work edits files and runs commands within the permissions you choose. You decide what it may do without asking.",
     "sections": [
       {
         "id": "versions",
@@ -1382,7 +1415,7 @@
             "p": "Workflow plan cards have different options, including editing or canceling the plan. Follow the labels on that card rather than the ordinary tool shortcuts above."
           },
           {
-            "p": "A new approval card highlights Deny by default, so Enter refuses the call unless you changed that setting. Approval prompts wait indefinitely by default; set a timeout in your user configuration to deny unanswered prompts after 300 seconds:"
+            "p": "A new approval card highlights Allow by default, so Enter allows the one action shown, once. Set `default_selection = \"deny\"` to make Enter refuse the call instead. Approval prompts wait indefinitely by default; set a timeout in your user configuration to deny unanswered prompts after 300 seconds:"
           },
           {
             "code": "[approval]\ndefault_selection = \"deny\"\ntimeout_seconds = 300",
@@ -1405,6 +1438,18 @@
             "id": "source-modes",
             "title": "Plan and Work",
             "blocks": [
+              {
+                "rows": [
+                  [
+                    "Plan",
+                    "Codewhale can read the workspace and perform permitted research, but it cannot edit files or run shell commands. Research may contact external services, and session state can still be saved."
+                  ],
+                  [
+                    "Work",
+                    "Codewhale reads, edits files and runs commands within the approval, sandbox and policy boundaries you set. It can delegate independent tasks to other agents."
+                  ]
+                ]
+              },
               {
                 "p": "Plan and Work are the two modes. `/mode operate` still works as an alias for Work and explains that Operate was retired. Tab only completes commands, file mentions and suggestions; it never changes modes or sends text."
               },
@@ -1441,6 +1486,14 @@
                   [
                     "Accept Edits",
                     "Ordinary file edits inside the workspace's git work tree can run without a prompt. Commands, network and MCP actions still ask, as do sensitive-file edits, edits outside the workspace and edits in a folder without git. ACP sessions treat this setting as Ask."
+                  ],
+                  [
+                    "Auto-Review",
+                    "Provably safe calls run, while the deterministic safety floor blocks publishing and destructive background actions. Other held calls receive one independent model review; high-risk calls and failed reviews are denied. Codewhale may still ask you to resolve a user choice."
+                  ],
+                  [
+                    "Full Access",
+                    "Commands can reach anything on this computer without approval prompts. Managed policy and repository law still apply."
                   ]
                 ]
               },
@@ -1449,6 +1502,9 @@
               },
               {
                 "p": "The dial works while a turn is running unless another modal blocks it. A change applies at the agent's next step; a previously approved call runs only if the new posture is equal or broader. Each effective change appears in the transcript."
+              },
+              {
+                "note": "Use [Review what changed](/docs/review) to inspect edits and available restore points."
               }
             ]
           }
@@ -1486,11 +1542,11 @@
         "title": "Run one job from a script",
         "blocks": [
           {
-            "code": "codewhale exec \"Reply with exactly: pong\"\ncodewhale exec --auto --sandbox workspace-write \"fix the failing test and run it again\"\ncodewhale exec --auto --sandbox workspace-write --output-format stream-json \"update the changelog\"",
+            "code": "codewhale exec --no-tools \"Reply with exactly: pong\"\ncodewhale exec --auto --sandbox workspace-write \"fix the failing test and run it again\"\ncodewhale exec --auto --sandbox workspace-write --output-format stream-json \"update the changelog\"",
             "lang": "Terminal"
           },
           {
-            "p": "Plain `exec` answers once without tools. By default, `--auto` enables Full Access: tools run without asking, shell commands have no Codewhale sandbox, and trust mode lets file tools write outside the workspace. Any `--sandbox` other than `danger-full-access` (or the equivalent `sandbox_mode` in config) keeps trust mode off. Add `--sandbox workspace-write` for the [shell sandbox, where available](/docs/sandbox), and file-tool workspace restrictions; `external-sandbox` relies on your own isolation. Put flags before the prompt, and use `--` before prompt text that starts with `-` or contains literal exec flags. Runs that offer tools are saved in every output format. `--output-format stream-json` prints one JSON event per line and also saves answer-only runs so `--continue` can pick them up. `--max-turns` and `--allowed-tools` put limits on a run."
+            "p": "Plain `exec` runs the agent with the normal tool surface under your configured sandbox and approval settings; `--no-tools` answers once without tools. By default, `--auto` enables Full Access: tools run without asking, shell commands have no Codewhale sandbox, and trust mode lets file tools write outside the workspace. Any `--sandbox` other than `danger-full-access` (or the equivalent `sandbox_mode` in config) keeps trust mode off. Add `--sandbox workspace-write` for the [shell sandbox, where available](/docs/sandbox), and file-tool workspace restrictions; `external-sandbox` relies on your own isolation. Put flags before the prompt, and use `--` before prompt text that starts with `-` or contains literal exec flags. Runs that offer tools are saved in every output format. `--output-format stream-json` prints one JSON event per line and also saves answer-only runs so `--continue` can pick them up. `--max-turns` and `--allowed-tools` put limits on a run."
           }
         ]
       },
@@ -1499,7 +1555,7 @@
         "title": "Start the Runtime API",
         "blocks": [
           {
-            "p": "Use a POSIX shell with `curl`, `jq` and `openssl`, and a Codewhale build that supports `app-server --http`. Run all steps in the same terminal so the token, server process id and thread id remain available."
+            "p": "Use bash or zsh with `curl`, `jq` and `openssl`, and a Codewhale build that supports `app-server --http`. Run all steps in the same terminal so the token, server process id and thread id remain available."
           },
           {
             "note": "The commands on this page exist in the published release; check `codewhale --version` before comparing behavior. Connecting a provider is required for the turn below, and that request uses your provider's normal billing; starting the server and checking `/health` do not send a model request."
@@ -1518,11 +1574,11 @@
         "title": "Send a turn and watch it",
         "blocks": [
           {
-            "code": "API=http://127.0.0.1:7878\nAUTH=\"Authorization: Bearer $CODEWHALE_RUNTIME_TOKEN\"\n\nTHREAD=$(curl -fsS -X POST \"$API/v1/threads\" -H \"$AUTH\" \\\n  -H \"Content-Type: application/json\" -d '{}' | jq -er .id)\n\ncurl -fsS -X POST \"$API/v1/threads/$THREAD/turns\" -H \"$AUTH\" \\\n  -H \"Content-Type: application/json\" -d '{\"prompt\": \"Summarize README.md\"}'\n\ncurl -fN \"$API/v1/threads/$THREAD/events?since_seq=0\" -H \"$AUTH\"",
+            "code": "API=http://127.0.0.1:7878\nauth() { printf 'Authorization: Bearer %s\\n' \"$CODEWHALE_RUNTIME_TOKEN\"; }\n\nTHREAD=$(curl -fsS -X POST \"$API/v1/threads\" -H @<(auth) \\\n  -H \"Content-Type: application/json\" -d '{}' | jq -er .id)\n\ncurl -fsS -X POST \"$API/v1/threads/$THREAD/turns\" -H @<(auth) \\\n  -H \"Content-Type: application/json\" -d '{\"prompt\": \"Summarize README.md\"}'\n\ncurl -fN \"$API/v1/threads/$THREAD/events?since_seq=0\" -H @<(auth)",
             "lang": "Terminal"
           },
           {
-            "p": "Check that thread creation returns a nonempty id and the turn request returns an accepted turn; the events stream should then show the turn and its recorded result. Keep the last accepted `seq` for reconnects, handle the terminal `stream.end` frame, and follow the [replay contract](/docs/runtime-reference#ending-and-resuming-a-thread-stream) instead of assuming every disconnect is recoverable."
+            "p": "Check that thread creation returns a nonempty id and the turn request returns an accepted turn; the events stream should then show the turn and its recorded result. Keep the last accepted `seq` for reconnects, handle the terminal `stream.end` frame, and follow the [replay contract](/docs/runtime-reference#ending-and-resuming-a-thread-stream) instead of assuming every disconnect is recoverable. The header reaches curl through a file descriptor so the token stays out of the process list; that form needs bash or zsh and curl 7.55 or newer."
           },
           {
             "rows": [
@@ -2119,7 +2175,7 @@
         "title": "Codewhale accounts",
         "blocks": [
           {
-            "p": "A provider key and a Codewhale account are different things. Local use never needs an account; anyone can sign in, and cloud computers are invite-only. Provider keys stay on your machine with `codewhale auth set`."
+            "p": "A provider key and a Codewhale account are different things. Local use never needs an account. The 0.10.6 preview supports sign-in for existing accounts. Cloud computers are invite-only. Provider keys stay on your machine with `codewhale auth set`."
           },
           {
             "rows": [
@@ -2139,7 +2195,7 @@
             "codeTerms": true
           },
           {
-            "p": "`codewhale login` does not accept provider keys; those always go through `codewhale auth set`. The session is kept in your operating system's credential manager when one is available, and in the private Codewhale secrets file otherwise — for example over SSH or in a container. [Sign in to Codewhale](/docs/account) covers each surface step by step."
+            "p": "`codewhale login` does not accept provider keys; those always go through `codewhale auth set`. The private Codewhale secrets file stores the session by profile and service. [Sign in to Codewhale](/docs/account) covers each surface step by step."
           }
         ]
       }
@@ -2227,7 +2283,7 @@
         "title": "Know what usage counting sends",
         "blocks": [
           {
-            "p": "Codewhale counts anonymous usage by default and says so the first time you launch it, naming Codewhale and PostHog. Here is exactly what it covers:"
+            "p": "Codewhale counts anonymous usage by default and says so the first time you launch it, naming Codewhale as the sole first-party collector. Here is exactly what it covers:"
           },
           {
             "rows": [
@@ -2237,15 +2293,15 @@
               ],
               [
                 "Sent while on",
-                "Version and platform classes, session length and outcome, feature and error counts as fixed categories, and a random install id that changes every 90 days."
+                "Version and platform classes, session length and outcome, built-in provider IDs, bundled public-catalog model IDs (custom/private/local models map to \"other\"), aggregate token totals, built-in tool call and error counts, feature and error counts as fixed categories, and a random install id that changes every 90 days."
               ],
               [
                 "Where it goes",
                 "`https://telemetry.codewhale.net/v1/telemetry`, a first-party service whose source is in the repository. It stores no IP address, country, or location, keeps no request logs, and holds raw data for three months; only aggregate daily totals with no install id are kept longer."
               ],
               [
-                "PostHog",
-                "Forwarding to PostHog happens only if the service operator configures it separately; it carries the same fields and nothing more."
+                "First-party only",
+                "Counts are stored only in Codewhale's Cloudflare Analytics Engine ingest; no third-party analytics processor is used."
               ]
             ]
           }
@@ -2307,20 +2363,59 @@
   },
   "docs-first-time": {
     "metaTitle": "Use Codewhale for the first time · Codewhale Docs",
-    "metaDescription": "Open a terminal, install Codewhale, pick the folder it works in, connect a model and finish a first task, with no terminal experience needed.",
+    "metaDescription": "Download the desktop app or install the terminal app, choose the folder Codewhale works in, connect a model and finish a first task, with no terminal experience needed.",
     "bodyClassName": "text-ink-soft leading-relaxed",
     "title": "Use Codewhale for the first time",
-    "lede": "This page takes you from opening a terminal for the first time to finishing a small task with Codewhale. It also explains which folder to start in, because that folder decides what Codewhale can change.",
+    "lede": "This page takes you from downloading the desktop app, or opening a terminal for the first time, to finishing a small task with Codewhale. It also explains which folder to start in, because that folder decides what Codewhale can change.",
     "sections": [
       {
         "id": "what-you-need",
         "title": "Check what you need",
         "blocks": [
           {
-            "p": "You need a Mac, a Windows x64 PC or a Linux computer, and an internet connection for the install. To get answers you also need a model: an API key from a hosted provider such as DeepSeek, or a model running on your own computer with Ollama."
+            "p": "The desktop app needs a Mac with macOS 13 or later, or a Linux x64 computer. The terminal app runs on a Mac, a Windows x64 PC or a Linux computer. Either way you need a project folder, and to get answers you need a model: an API key from a model provider, or Ollama running on your computer."
           },
           {
-            "p": "Codewhale is free and needs no account. A hosted provider bills you directly for what you use, and a model you run yourself needs no key."
+            "p": "Neither the desktop app nor the terminal app needs an account. A hosted provider bills you directly for what you use, and a model you run yourself needs no key."
+          },
+          {
+            "note": "Codewhale Desktop has no Windows download. On Windows, install the terminal app."
+          }
+        ]
+      },
+      {
+        "id": "desktop-app",
+        "title": "Start in the desktop app",
+        "blocks": [
+          {
+            "p": "Download the desktop app for macOS or Linux from [the install page](/install#desktop). It brings its own copy of the agent, so it does not need the terminal app."
+          },
+          {
+            "steps": [
+              "Open Codewhale and choose the folder you want to work in.",
+              "When Codewhale asks whether it can work with the files in that folder, choose Trust folder for a folder you know.",
+              "Choose a model provider and connect it with its API key, or choose Ollama while it is running on your computer.",
+              "Type a task in the message box. Permissions, next to the model name, sets what the agent may do without asking: Ask, Accept Edits, Plan, Auto-Review or Full Access.",
+              "When Codewhale asks to run a command, choose Allow or Deny."
+            ]
+          },
+          {
+            "p": "When Codewhale has changed files, open the change in the Review panel to stage it, discard it or commit it."
+          },
+          {
+            "note": "The desktop app does not add a `codewhale` command to your terminal. For that, install the terminal app below."
+          }
+        ]
+      },
+      {
+        "id": "terminal-app",
+        "title": "Start in the terminal app",
+        "blocks": [
+          {
+            "p": "Use the terminal app on Windows, or whenever you would rather type commands. It runs on a Mac, a Windows x64 PC or a Linux computer, and the install needs an internet connection."
+          },
+          {
+            "p": "The terminal app is free. The sections below take you from opening a terminal to stopping, undoing and quitting."
           }
         ]
       },
@@ -2482,7 +2577,7 @@
       },
       {
         "id": "connect",
-        "title": "Start Codewhale and connect a model",
+        "title": "Start Codewhale in the terminal and connect a model",
         "blocks": [
           {
             "code": "codewhale",
@@ -2501,7 +2596,7 @@
       },
       {
         "id": "first-task",
-        "title": "Give it a first task",
+        "title": "Give it a first task in the terminal",
         "blocks": [
           {
             "p": "Type what you want in plain words and press Return. A safe first task changes nothing, for example: `Explain what is in this folder and what each file is for. Do not change anything.`"
@@ -2516,7 +2611,7 @@
       },
       {
         "id": "stop-undo-quit",
-        "title": "Stop, undo and quit",
+        "title": "Stop, undo and quit in the terminal",
         "blocks": [
           {
             "codeTerms": true,
@@ -2554,7 +2649,7 @@
         "title": "Get help",
         "blocks": [
           {
-            "p": "Type `/help` in Codewhale to list its commands. [Ask in the Codewhale Discord](https://discord.gg/37gfS3ksug), or read [what to do when something goes wrong](/docs/troubleshooting)."
+            "p": "Type `/help` in the terminal app to list its commands. [Ask in the Codewhale Discord](https://discord.gg/37gfS3ksug), or read [what to do when something goes wrong](/docs/troubleshooting)."
           }
         ]
       }
@@ -2635,49 +2730,51 @@
     "allReleasesLink": "All releases"
   },
   "computer-use": {
-    "metaTitle": "Computer Use · Mac beta · Codewhale",
-    "metaDescription": "Let an agent work in Mac apps while you keep using your computer. Download the notarized Computer Use helper and connect a compatible MCP host.",
+    "metaTitle": "Computer Use · macOS & Windows · Codewhale",
+    "metaDescription": "Let your agent work in macOS and Windows apps. On a Mac, you can keep using the computer while it works. Download the helper, or use it built into Codewhale Desktop.",
     "title": "Computer Use",
-    "lead": "Let your agent work in Mac apps while you keep using your computer.",
+    "lead": "Let your agent work in macOS and Windows apps. On a Mac, you can keep using the computer while it works.",
     "publisher": "By Codewhale",
     "download": "Download for Mac",
     "downloadZip": "ZIP archive (used by the in-app updater)",
-    "requirements": "macOS 13.5 or later · Apple silicon and Intel",
-    "included": "The Mac helper includes its runtime. Connect it to Computer Use in your MCP host; host setup is separate.",
-    "pendingTitle": "Mac download in preparation",
+    "downloadWindows": "Download for Windows (x64 preview)",
+    "windowsReceipt": "Windows SHA-256 checksums",
+    "requirements": "macOS 13.5+ (Apple silicon & Intel) · Windows 11 x64 preview",
+    "included": "Each desktop helper includes its Node runtime. Codewhale Desktop also bundles Computer Use directly, or you can connect the standalone helper to any compatible MCP host.",
+    "pendingTitle": "Download in preparation",
     "pendingBody": "The public installer will appear here after Apple notarization and release checks are complete.",
     "unavailableTitle": "Download availability could not be checked",
     "unavailableBody": "Refresh this page to try again, or check the published releases below.",
     "releases": "Published releases",
     "receipt": "Download verification details",
-    "setup": "Set up your Mac",
+    "setup": "Set up Computer Use",
     "steps": [
       {
-        "title": "Install the app",
-        "body": "Open the disk image and drag Codewhale Computer Use into Applications. Open it from Applications, then choose Computer Use from the whale icon in your menu bar."
+        "title": "Install the helper",
+        "body": "On macOS, open the disk image, drag Codewhale Computer Use into Applications, and launch it from Applications. On Windows, extract the x64 preview ZIP and launch Codewhale Computer Use.exe."
       },
       {
         "title": "Review permissions",
-        "body": "Use the setup buttons to open Accessibility and Screen Recording in System Settings. You choose which permissions to grant."
+        "body": "On macOS, use the setup buttons to grant Accessibility and Screen Recording in System Settings. Windows needs no extra permissions."
       },
       {
         "title": "Connect your agent",
-        "body": "Choose the Codewhale setup below for your CLI version. Other compatible MCP hosts use the repository setup guide."
+        "body": "Choose the macOS or Windows MCP setup command below."
       }
     ],
     "controlsTitle": "Stay in control",
-    "controlsBody": "After you grant the macOS permissions, standard mode works without per-app prompts. Apps you deny stay off limits; Pause suspends computer use and Stop computer use ends current sessions. Strict approval is optional. Request a live preview when you want to watch.",
+    "controlsBody": "Standard mode runs without per-app prompts. Apps you deny stay off limits; Pause suspends computer use and Stop computer use ends current sessions, while strict approval remains optional.",
     "updateTitle": "Updates when you choose",
-    "updateBody": "Choose Check for updates from the app. Before installing an update, it checks the download, Codewhale signature, and Apple notarization, and keeps the previous app for recovery.",
+    "updateBody": "On macOS, choose Check for updates in the app. It verifies the download, the Codewhale signature and Apple notarization before it installs, and keeps the previous copy. On Windows, download the latest ZIP and check its SHA-256 checksum.",
     "help": "Setup and troubleshooting",
     "notes": "Release notes",
     "demo": "See the background check",
     "source": "View on GitHub",
-    "platforms": "The Mac helper is a beta, and the marketplace plugin supports Mac. Published releases also include an unsigned experimental Windows x64 preview; Linux requires experimental source or Docker setup. Windows and Linux input uses the shared desktop.",
+    "platforms": "The macOS app is notarized. The Windows 11 x64 preview is unsigned. Linux is experimental, from source or Docker. On Windows and Linux, some actions use your real mouse and keyboard.",
     "connectTitle": "Connect Codewhale",
-    "connectVersion": "Codewhale 0.10.2 includes an older Computer Use plugin. Installing the catalog entry does not upgrade it. Use the installed Mac helper directly over MCP.",
-    "connectLimit": "Direct MCP adds tools without plugin skills. Do not use it alongside the older built-in plugin. If that plugin is enabled, run /plugin disable computer-use first.",
-    "connectRuntime": "The app includes Node; no separate Node install is needed. If installed elsewhere, set APP to the actual app bundle path.",
+    "connectVersion": "Codewhale 0.10.2 includes an older Computer Use plugin. Installing the catalog entry does not upgrade it. Use the installed desktop helper directly over MCP.",
+    "connectLimit": "Direct MCP adds tools without plugin skills. Do not use it alongside an older built-in plugin; if that plugin is enabled, run /plugin disable computer-use first.",
+    "connectRuntime": "Both the macOS app and the Windows preview bundle Node; no separate Node install is needed. If installed elsewhere, set APP to the actual helper directory.",
     "connectReload": "In a running terminal session, run /mcp reload and ask:",
     "connectPrompt": "Check Computer Use permissions with request_access. Do not send input.",
     "connectExpected": "Check for via: app, the helper version and any missing permissions. If the helper is missing, stop and follow the setup hint. This checks the connection and permissions only.",

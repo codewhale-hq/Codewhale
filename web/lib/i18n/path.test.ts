@@ -24,6 +24,13 @@ describe("pathLocale", () => {
     expect(pathLocale("/PT-BR")).toBe("pt-BR");
     expect(pathLocale("/ZH/docs")).toBe("zh");
   });
+
+  it("ignores query strings and hashes when reading the locale segment", () => {
+    expect(pathLocale("/zh?tab=code")).toBe("zh");
+    expect(pathLocale("/pt-BR#install")).toBe("pt-BR");
+    expect(pathLocale("/zh-CN?q=1#top")).toBe("zh");
+    expect(pathLocale("/?q=1#top")).toBeNull();
+  });
 });
 
 describe("replacePathLocale", () => {
@@ -47,6 +54,15 @@ describe("replacePathLocale", () => {
     expect(replacePathLocale("/pt-br/install", "pt-BR")).toBe("/pt-BR/install");
     expect(replacePathLocale("/pt-br/docs/guide", "ja")).toBe("/ja/docs/guide");
     expect(replacePathLocale("/ZH", "de")).toBe("/de");
+  });
+
+  it("preserves query strings and hashes without nesting locales", () => {
+    expect(replacePathLocale("/zh?tab=code#install", "en")).toBe("/en?tab=code#install");
+    expect(replacePathLocale("/zh/install?os=mac#brew", "ja")).toBe("/ja/install?os=mac#brew");
+    expect(replacePathLocale("/zh#top", "de")).toBe("/de#top");
+    expect(replacePathLocale("/?foo=1#bar", "zh")).toBe("/zh?foo=1#bar");
+    expect(replacePathLocale("/docs/guide?q=mcp#setup", "pt-BR")).toBe("/pt-BR/docs/guide?q=mcp#setup");
+    expect(replacePathLocale("/zh-CN?tab=1#top", "en")).toBe("/en?tab=1#top");
   });
 
   it("round-trips every routed locale through every other", () => {
@@ -77,6 +93,12 @@ describe("isDocsPath", () => {
   it("recognizes a miscased locale prefix on a docs route", () => {
     expect(isDocsPath("/pt-br/docs/guide")).toBe(true);
     expect(isDocsPath("/pt-br/install")).toBe(false);
+  });
+
+  it("ignores query strings and hashes on docs routes", () => {
+    expect(isDocsPath("/en/docs?q=mcp#setup")).toBe(true);
+    expect(isDocsPath("/docs#install")).toBe(true);
+    expect(isDocsPath("/en/install?from=docs")).toBe(false);
   });
 
   it("rejects non-docs routes, including names that merely contain docs", () => {

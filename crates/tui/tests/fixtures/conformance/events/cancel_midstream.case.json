@@ -13,7 +13,6 @@
     "host_tools": [
       "code_execution",
       "image_ocr",
-      "js_execution",
       "pandoc_convert"
     ]
   },

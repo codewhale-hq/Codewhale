@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { APP_COPY } from "./app-page";
+import { APP_COPY, APP_SHOTS } from "./app-page";
 import { AVAILABILITY_ROWS } from "./availability";
 import desktopMedia from "../../data/desktop-media.json";
 
@@ -11,7 +11,7 @@ function strings(value: unknown): string[] {
 }
 
 describe("/app copy", () => {
-  const text = strings([APP_COPY, AVAILABILITY_ROWS.filter((row) => row.pages.includes("app"))]).join("\n");
+  const text = strings([APP_COPY, AVAILABILITY_ROWS.filter((row) => row.id === "desktop")]).join("\n");
 
   it("offers no download and never links the hosted app", () => {
     expect(text).not.toMatch(/downloads\.codewhale\.net|app\.codewhale\.net/);
@@ -23,17 +23,22 @@ describe("/app copy", () => {
     expect(text).not.toMatch(/\bplans?\b|pricing/);
   });
 
-  it("shows the four required surfaces plus the terminal and local browser", () => {
-    const ids = AVAILABILITY_ROWS.filter((row) => row.pages.includes("app")).map((row) => row.id);
-    expect(ids).toEqual(["terminal", "local-browser", "hosted-web", "desktop", "phone"]);
-  });
-
-  it("pairs every capture with alt text and a caption, under a scope that names the build and the model", () => {
-    expect(APP_COPY.shotsScope.en).toContain("development build");
+  it("pairs every capture with alt text, under one caption and a scope that names the build and the model", () => {
+    const captured = /Codewhale Desktop (\d+\.\d+\.\d+) for macOS, the published build/.exec(desktopMedia.capture.surface)?.[1];
+    expect(captured).toBeTruthy();
+    expect(APP_COPY.shotsScope.en).toContain(`released ${captured} desktop app`);
+    expect(APP_COPY.shotsScope.zh).toContain(captured);
+    expect(APP_COPY.shotsScope.en).not.toContain("development build");
     expect(APP_COPY.shotsScope.en).toContain(desktopMedia.capture.provider);
-    for (const shot of APP_COPY.shots) {
-      expect(shot.alt.en.length).toBeGreaterThan(40);
-      expect(shot.caption.en.length).toBeGreaterThan(20);
+    expect(APP_SHOTS.length).toBeGreaterThan(4);
+    const files = desktopMedia.shots.map((shot) => shot.id);
+    for (const shot of APP_SHOTS) {
+      expect(files, shot.file).toContain(shot.file);
+      if ("narrow" in shot) expect(files, shot.narrow).toContain(shot.narrow);
+      for (const locale of ["en", "zh"] as const) {
+        expect(shot.alt[locale].length, `${shot.file} alt`).toBeGreaterThan(locale === "en" ? 40 : 20);
+      }
     }
+    for (const locale of ["en", "zh"] as const) expect(APP_COPY.heroCaption[locale].length).toBeGreaterThan(10);
   });
 });

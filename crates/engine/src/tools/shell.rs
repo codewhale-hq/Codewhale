@@ -10,6 +10,8 @@
 
 use anyhow::{Context, Result, anyhow};
 use base64::Engine as _;
+#[cfg(unix)]
+use codewhale_runtime::process_tree::wait_leader_exit_until;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -69,10 +71,22 @@ use output::new_shared_raw_output;
 use output::{
     BoundedOutputAccumulator, BoundedOutputSnapshot, PersistedShellArtifact, RAW_STREAM_MAX_BYTES,
     RAW_STREAM_SETTLED_TAIL_BYTES, RawOutputBuffer, SessionArtifactSpec, SharedRawOutput,
-    persist_shell_output_artifact, tail_from_buffer, tail_text, take_delta_from_buffer,
+    ShellStreamDecoder, decode_shell_bytes, persist_shell_output_artifact, tail_from_buffer,
+    tail_from_bytes, tail_text, take_delta_from_buffer,
 };
 
 const READONLY_ENV_MARKER: &str = "CODEWHALE_INTERNAL_READONLY_ARGV";
+const GIT_HARDENING_ENV_MARKER: &str = "CODEWHALE_INTERNAL_GIT_HARDENING";
+
+#[derive(Clone, Copy)]
+pub(super) enum ReadonlyCommandHardening<'a> {
+    None,
+    StrictReadOnly(&'a std::path::Path),
+    GitReadOnlyIfAdmitted {
+        workspace: &'a std::path::Path,
+        require_native_sandbox: bool,
+    },
+}
 pub const AGENT_PROJECT_ENV: &str = "CODEWHALE_AGENT_PROJECT";
 pub const AGENT_POSTURE_ENV: &str = "CODEWHALE_AGENT_POSTURE";
 pub const AGENT_THREAD_ID_ENV: &str = "CODEWHALE_AGENT_THREAD_ID";
@@ -163,24 +177,27 @@ pub fn abort_pending_persistent_process_groups_for_exit() {
 
 fn validate_shell_working_dir(path: &Path, inherited_session_workspace: bool) -> Result<()> {
     let metadata = std::fs::metadata(path).with_context(|| {
-        let source = if inherited_session_workspace {
-            "saved session workspace"
+        if inherited_session_workspace {
+            format!(
+                "saved session workspace is unavailable: {}. Recreate the directory to continue here, or continue the session from a different workspace (/workspace <path>, or /fork after switching)",
+                path.display()
+            )
         } else {
-            "requested working directory"
-        };
-        format!(
-            "{source} is unavailable: {}. Restore or remap that directory, resume/fork the session from an existing workspace, or pass an explicit `cwd` to `bash`",
-            path.display()
-        )
+            format!(
+                "requested working directory is unavailable: {}. Recreate it, or use a directory that exists",
+                path.display()
+            )
+        }
     })?;
     if !metadata.is_dir() {
-        let source = if inherited_session_workspace {
-            "saved session workspace"
-        } else {
-            "requested working directory"
-        };
+        if inherited_session_workspace {
+            return Err(anyhow!(
+                "saved session workspace is not a directory: {}. Restore it as a directory to continue here, or continue the session from a different workspace (/workspace <path>, or /fork after switching)",
+                path.display()
+            ));
+        }
         return Err(anyhow!(
-            "{source} is not a directory: {}. Resume/fork from an existing workspace or pass an explicit `cwd` to `bash`",
+            "requested working directory is not a directory: {}. Use a directory that exists",
             path.display()
         ));
     }
@@ -529,17 +546,35 @@ const MAX_FINISHED_SHELL_RECORDS: usize = 128;
 /// finish inside the same window.
 const MAX_FINISHED_SHELL_BYTES: usize = 8 * 1024 * 1024;
 
-fn bounded_completion_tail(buffer: &SharedRawOutput, max_bytes: usize) -> (usize, String) {
-    let (total, candidate) = tail_from_buffer(buffer, max_bytes);
+fn bounded_completion_tail(bytes: &[u8], max_bytes: usize, last: bool) -> String {
+    let candidate = tail_from_bytes(bytes, max_bytes, last);
     if candidate.len() <= max_bytes {
-        return (total, candidate);
+        return candidate;
     }
     let content_budget = max_bytes.saturating_sub(3);
     let mut start = candidate.len().saturating_sub(content_budget);
     while start < candidate.len() && !candidate.is_char_boundary(start) {
         start += 1;
     }
-    (total, format!("...{}", &candidate[start..]))
+    format!("...{}", &candidate[start..])
+}
+
+/// One stream's view at the completion cutoff: the event tail, the stream
+/// length, and the exact evidence bytes plus their declared omission. All of
+/// it is derived from a single snapshot, so the completion event and the
+/// durable evidence can never describe different output.
+struct ShellCompletionStreamCutoff {
+    tail: String,
+    len: usize,
+    bytes: Vec<u8>,
+    omitted: usize,
+}
+
+/// The output cutoff shared by the completion event and its evidence; both
+/// are derived through [`BackgroundShell::completion_evidence_with_hook`].
+struct ShellCompletionCutoff {
+    stdout: ShellCompletionStreamCutoff,
+    stderr: ShellCompletionStreamCutoff,
 }
 
 /// Optional owner attribution for background shell work.
@@ -704,11 +739,13 @@ fn terminate_child_process_group(child: &mut Child) -> std::io::Result<()> {
     // Cooperative stop first so shells and their children can run traps and
     // clean up; bounded so a SIGTERM-ignoring command cannot stall the caller.
     let _ = signal_child_process_group(child, libc::SIGTERM);
-    if wait_child_bounded(child, KILL_TERM_GRACE) {
+    if wait_leader_exit_until(child, Instant::now() + KILL_TERM_GRACE)? {
         // The leader exited on SIGTERM; descendants may linger, so SIGKILL
-        // the rest of the group (ESRCH when it is already empty).
-        kill_child_process_group(child)?;
-        return Ok(());
+        // the rest of the group (ESRCH when it is already empty) while the
+        // unreaped leader still pins the group id, then reap it.
+        let killed = kill_child_process_group(child);
+        let _ = child.try_wait();
+        return killed;
     }
     kill_child_process_group(child)?;
     let _ = wait_child_bounded(child, KILL_REAP_GRACE);
@@ -1066,6 +1103,24 @@ impl ShellChild {
         }
     }
 
+    fn poll_owned_exit(&mut self) -> std::io::Result<Option<ShellExitStatus>> {
+        #[cfg(unix)]
+        match self {
+            Self::Process(child) => {
+                match codewhale_runtime::process_tree::leader_exited_unreaped(child.id()) {
+                    Ok(false) => return Ok(None),
+                    Ok(true) => {
+                        let _ = kill_child_process_group(child);
+                    }
+                    Err(_) => {}
+                }
+            }
+            #[cfg(not(target_env = "ohos"))]
+            Self::Pty(_) => {}
+        }
+        self.try_wait()
+    }
+
     #[cfg(not(windows))]
     fn kill(&mut self) -> std::io::Result<()> {
         match self {
@@ -1106,8 +1161,10 @@ impl StdinWriter {
 fn spawn_reader_thread<R: Read + Send + 'static>(
     mut reader: R,
     buffer: SharedRawOutput,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
+) -> (std::thread::JoinHandle<()>, Arc<AtomicBool>) {
+    let completed = Arc::new(AtomicBool::new(false));
+    let thread_completed = Arc::clone(&completed);
+    let handle = std::thread::spawn(move || {
         let mut chunk = [0u8; 4096];
         loop {
             match reader.read(&mut chunk) {
@@ -1137,47 +1194,78 @@ fn spawn_reader_thread<R: Read + Send + 'static>(
                 }
             }
         }
-    })
+        // Release pairs with snapshot/delta Acquire loads so all buffer writes
+        // are visible before a decoder flushes an incomplete final sequence.
+        thread_completed.store(true, Ordering::Release);
+    });
+    (handle, completed)
 }
 
 fn spawn_bounded_reader_thread<R: Read + Send + 'static>(
     mut reader: R,
     output: Arc<Mutex<BoundedOutputAccumulator>>,
     raw: SharedRawOutput,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let mut chunk = [0u8; 4096];
-        loop {
-            match reader.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if !raw
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .append(&chunk[..n])
-                    {
-                        return;
-                    }
-                    let mut guard = output.lock().unwrap_or_else(|error| error.into_inner());
-                    if let Err(error) = guard.append(&chunk[..n]) {
-                        guard.record_error(&error);
-                        return;
-                    }
-                }
+    witness: Option<super::skill::script::LaunchWitness>,
+) -> (std::thread::JoinHandle<()>, Arc<AtomicBool>) {
+    let completed = Arc::new(AtomicBool::new(false));
+    let thread_completed = Arc::clone(&completed);
+    let handle = std::thread::spawn(move || {
+        // Every early exit of this closure (witness prefix error or read-loop
+        // error) is a `return`, so the completion flag below is stored exactly
+        // once for every exit.
+        let drain_to_eof = || {
+            let prefix = match witness
+                .map(|witness| witness.consume_prefix(&mut reader))
+                .transpose()
+            {
+                Ok(prefix) => prefix.unwrap_or_default(),
                 Err(error) => {
                     output
                         .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
+                        .unwrap_or_else(|e| e.into_inner())
                         .record_error(&error);
                     return;
                 }
+            };
+            let mut reader = io::Cursor::new(prefix).chain(reader);
+            let mut chunk = [0u8; 4096];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if !raw
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .append(&chunk[..n])
+                        {
+                            return;
+                        }
+                        let mut guard = output.lock().unwrap_or_else(|error| error.into_inner());
+                        if let Err(error) = guard.append(&chunk[..n]) {
+                            guard.record_error(&error);
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        output
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .record_error(&error);
+                        return;
+                    }
+                }
             }
-        }
-        let mut guard = output.lock().unwrap_or_else(|error| error.into_inner());
-        if let Err(error) = guard.finish() {
-            guard.record_error(&error);
-        }
-    })
+            let mut guard = output.lock().unwrap_or_else(|error| error.into_inner());
+            if let Err(error) = guard.finish() {
+                guard.record_error(&error);
+            }
+        };
+        drain_to_eof();
+        // Release pairs with snapshot/delta Acquire loads so all buffer writes
+        // are visible before a decoder flushes an incomplete final sequence.
+        thread_completed.store(true, Ordering::Release);
+    });
+    (handle, completed)
 }
 
 #[cfg(unix)]
@@ -1271,6 +1359,106 @@ fn recv_sync_reader_output(rx: &std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
         .unwrap_or_default()
 }
 
+/// One consistent read of a raw output stream: its retained bytes, how many
+/// leading bytes the memory bound discarded, and whether the reader has left
+/// its read loop (so a decoder may flush an incomplete trailing sequence).
+fn snapshot_stream_bytes(
+    buffer: &SharedRawOutput,
+    reader_completed: &Arc<AtomicBool>,
+) -> (Vec<u8>, usize, bool) {
+    // Load completion before copying. If it is true, Acquire observes every
+    // preceding reader write; if it is false, this snapshot must stay
+    // non-final even when EOF races with the subsequent buffer copy.
+    let last = reader_completed.load(Ordering::Acquire);
+    let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
+    let bytes = guard.retained().to_vec();
+    let omitted = guard.dropped();
+    (bytes, omitted, last)
+}
+
+/// Test seam: [`snapshot_stream_bytes`] with a hook that runs after the
+/// completion load and before the buffer copy, proving that a snapshot taken
+/// mid-flight stays non-final even when output races in behind it. Only the
+/// in-crate tests drive it, so unlike the `test-support` seams it is gated
+/// `#[cfg(test)]` and compiled out of every non-test build.
+#[cfg(test)]
+fn snapshot_stream_bytes_with_hook(
+    buffer: &SharedRawOutput,
+    reader_completed: &Arc<AtomicBool>,
+    after_completion_load: impl FnOnce(),
+) -> (Vec<u8>, usize, bool) {
+    // Load completion before copying: if it is true, Acquire observes every
+    // preceding reader write; if it is false, the snapshot must stay
+    // non-final even when EOF races with the subsequent buffer copy.
+    let last = reader_completed.load(Ordering::Acquire);
+    after_completion_load();
+    let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
+    let bytes = guard.retained().to_vec();
+    let omitted = guard.dropped();
+    (bytes, omitted, last)
+}
+
+#[cfg(unix)]
+fn set_foreground_stdin_nonblocking(stdin: &ChildStdin) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let fd = stdin.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn set_foreground_stdin_nonblocking(stdin: &ChildStdin) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Pipes::{PIPE_NOWAIT, SetNamedPipeHandleState};
+    let ok = unsafe {
+        SetNamedPipeHandleState(
+            stdin.as_raw_handle(),
+            &PIPE_NOWAIT,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn set_foreground_stdin_nonblocking(_: &ChildStdin) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+fn write_foreground_input(
+    writer: &mut impl Write,
+    mut input: &[u8],
+    remaining: impl Fn() -> Duration,
+) -> std::io::Result<bool> {
+    while !input.is_empty() {
+        let budget = remaining();
+        if budget.is_zero() {
+            return Ok(false);
+        }
+        match writer.write(input) {
+            #[cfg(windows)]
+            Ok(0) => {}
+            #[cfg(not(windows))]
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(count) => {
+                input = &input[count..];
+                continue;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(error),
+        }
+        std::thread::sleep(remaining().min(Duration::from_millis(5)));
+    }
+    Ok(true)
+}
+
 /// Cell dimensions accepted by the existing PTY owner. Pixel sizes remain
 /// unspecified; callers must not allocate an unbounded terminal grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1331,6 +1519,11 @@ pub struct BackgroundShell {
     scratch: Option<codewhale_sandbox::ScratchDir>,
     stdout_cursor: usize,
     stderr_cursor: usize,
+    /// Per-stream decode state: buffers an incomplete trailing UTF-8 sequence
+    /// between polls so a character split across two reads is never rendered
+    /// as a replacement character.
+    stdout_decoder: ShellStreamDecoder,
+    stderr_decoder: ShellStreamDecoder,
     completion_reported: bool,
     stdin: Option<StdinWriter>,
     /// Retain the existing PTY owner for resize; never create another session.
@@ -1343,10 +1536,13 @@ pub struct BackgroundShell {
     /// Write end of the process-group watcher's pipe for `Managed` shells;
     /// closing it (drop, or the TUI dying) kills the job's group (#6654).
     #[cfg(unix)]
-    #[allow(dead_code, reason = "held only so its Drop closes the pipe")]
     parent_death_watch: Option<std::io::PipeWriter>,
     stdout_thread: Option<std::thread::JoinHandle<()>>,
     stderr_thread: Option<std::thread::JoinHandle<()>>,
+    /// Set by each reader thread when it leaves its read loop. Until then a
+    /// trailing partial character must stay buffered, not flushed.
+    stdout_reader_completed: Arc<AtomicBool>,
+    stderr_reader_completed: Option<Arc<AtomicBool>>,
     work_lifecycle: Option<ShellWorkLifecycle>,
     lifecycle_seq: u64,
     last_lifecycle_status: Option<ShellStatus>,
@@ -1477,6 +1673,12 @@ impl Drop for ShellSpawnIntentGuard {
 }
 
 impl BackgroundShell {
+    fn has_unsettled_child(&self) -> bool {
+        self.ownership != ShellOwnership::Released
+            && self.child.is_some()
+            && !self.terminal_exit_confirmed
+    }
+
     /// Wall time to report: elapsed while running, frozen once finished.
     fn wall_duration(&self) -> Duration {
         self.finished_at
@@ -1507,6 +1709,13 @@ impl BackgroundShell {
     fn poll(&mut self) -> bool {
         self.refresh_output_activity();
         if self.status != ShellStatus::Running {
+            if self.has_unsettled_child()
+                && let Some(child) = self.child.as_mut()
+                && child.try_wait().is_ok_and(|status| status.is_some())
+            {
+                self.terminal_exit_confirmed = true;
+                self.child = None;
+            }
             self.mark_finished();
             self.publish_lifecycle_best_effort();
             return true;
@@ -1517,7 +1726,7 @@ impl BackgroundShell {
             .then(|| self.child.as_ref().and_then(ShellChild::process_id))
             .flatten();
         let completed = if let Some(ref mut child) = self.child {
-            match child.try_wait() {
+            match child.poll_owned_exit() {
                 Ok(Some(status)) => {
                     self.terminal_exit_confirmed = true;
                     self.exit_code = status.code;
@@ -1527,7 +1736,7 @@ impl BackgroundShell {
                         ShellStatus::Failed
                     };
                     self.heavy_permit.take();
-                    self.collect_output();
+                    self.finish_child();
                     self.scratch.take();
                     true
                 }
@@ -1536,7 +1745,7 @@ impl BackgroundShell {
                     self.status = ShellStatus::Failed;
                     self.wait_failed = true;
                     self.heavy_permit.take();
-                    self.collect_output();
+                    self.finish_child();
                     self.scratch.take();
                     true
                 }
@@ -1649,26 +1858,9 @@ impl BackgroundShell {
         stdout.saturating_add(stderr)
     }
 
-    /// Collect output from the background threads
-    fn collect_output(&mut self) {
-        // Kill the whole process group before joining reader threads.
-        // When the shell spawned persistent background jobs (e.g. `nohup curl`),
-        // those subprocesses keep the pipe write-ends open after the shell exits.
-        // Without this kill, the reader join would block until the descendant
-        // exits, freezing the UI event loop that calls list_jobs() → poll() →
-        // collect_output(). The joins themselves are additionally bounded
-        // (READER_JOIN_GRACE) because a descendant in its own session/process
-        // group escapes even the group kill (#52).
+    fn finish_child(&mut self) {
         #[cfg(unix)]
-        if let Some(child) = self.child.as_mut() {
-            match child {
-                ShellChild::Process(proc) => {
-                    let _ = kill_child_process_group(proc);
-                }
-                #[cfg(not(target_env = "ohos"))]
-                ShellChild::Pty(_) => {}
-            }
-        }
+        drop(self.parent_death_watch.take());
         #[cfg(windows)]
         terminate_and_close_windows_job(self.windows_job.take());
         if let Some(handle) = self.stdout_thread.take() {
@@ -1682,7 +1874,9 @@ impl BackgroundShell {
         {
             self.pty_master = None;
         }
-        self.child = None;
+        if self.terminal_exit_confirmed {
+            self.child = None;
+        }
     }
 
     fn write_stdin(&mut self, input: &str, close: bool) -> Result<()> {
@@ -1708,56 +1902,38 @@ impl BackgroundShell {
         Err(anyhow!("stdin is not available for task {}", self.id))
     }
 
+    fn stdout_reader_completed(&self) -> bool {
+        self.stdout_reader_completed.load(Ordering::Acquire)
+    }
+
+    fn stderr_reader_completed(&self) -> bool {
+        self.stderr_reader_completed
+            .as_ref()
+            .is_none_or(|completed| completed.load(Ordering::Acquire))
+    }
+
     fn full_output(&self) -> (String, String, usize, usize) {
         if let Some(snapshot) = self.bounded_output_snapshot(false).ok().flatten() {
             return (snapshot.content, String::new(), snapshot.total_bytes, 0);
         }
-        let (stdout_bytes, stderr_bytes, stdout_omitted, stderr_omitted) =
-            self.retained_output_bytes_with_omissions();
+        let (stdout_bytes, stdout_omitted, stdout_last) =
+            snapshot_stream_bytes(&self.stdout_buffer, &self.stdout_reader_completed);
+        let (stderr_bytes, stderr_omitted, stderr_last) = self
+            .stderr_buffer
+            .as_ref()
+            .zip(self.stderr_reader_completed.as_ref())
+            .map(|(buffer, completed)| snapshot_stream_bytes(buffer, completed))
+            .unwrap_or_else(|| (Vec::new(), 0, true));
         // Report what the stream produced, not what is still held.
         let stdout_len = stdout_bytes.len().saturating_add(stdout_omitted);
         let stderr_len = stderr_bytes.len().saturating_add(stderr_omitted);
 
         (
-            String::from_utf8_lossy(&stdout_bytes).to_string(),
-            String::from_utf8_lossy(&stderr_bytes).to_string(),
+            decode_shell_bytes(&stdout_bytes, stdout_last),
+            decode_shell_bytes(&stderr_bytes, stderr_last),
             stdout_len,
             stderr_len,
         )
-    }
-
-    /// Retained bytes for both streams plus how many leading bytes the memory
-    /// bound discarded. Callers that publish these bytes as evidence must
-    /// declare the omission rather than presenting a clipped stream as exact.
-    fn retained_output_bytes_with_omissions(&self) -> (Vec<u8>, Vec<u8>, usize, usize) {
-        if let Some(output) = self.bounded_output.as_ref()
-            && let Some((bytes, omitted)) = output
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .retained_raw_bytes()
-        {
-            return (bytes, Vec::new(), omitted, 0);
-        }
-        if let Some(snapshot) = self.bounded_output_snapshot(false).ok().flatten() {
-            let omitted = snapshot.total_bytes.saturating_sub(snapshot.retained_bytes);
-            return (snapshot.content.into_bytes(), Vec::new(), omitted, 0);
-        }
-        let (stdout_bytes, stdout_omitted) = self
-            .stdout_buffer
-            .lock()
-            .map(|data| (data.retained().to_vec(), data.dropped()))
-            .unwrap_or_default();
-        let (stderr_bytes, stderr_omitted) = self
-            .stderr_buffer
-            .as_ref()
-            .and_then(|buffer| {
-                buffer
-                    .lock()
-                    .ok()
-                    .map(|data| (data.retained().to_vec(), data.dropped()))
-            })
-            .unwrap_or_default();
-        (stdout_bytes, stderr_bytes, stdout_omitted, stderr_omitted)
     }
 
     fn take_delta(
@@ -1806,27 +1982,43 @@ impl BackgroundShell {
                 persisted_artifact,
             );
         }
-        let previous_stdout = self.stdout_cursor;
-        let previous_stderr = self.stderr_cursor;
-        let (stdout_delta, stdout_total) =
-            take_delta_from_buffer(&self.stdout_buffer, &mut self.stdout_cursor);
-        let (stderr_delta, stderr_total) = if let Some(buffer) = self.stderr_buffer.as_ref() {
-            take_delta_from_buffer(buffer, &mut self.stderr_cursor)
-        } else {
-            (Vec::new(), 0)
-        };
-
-        let stdout_delta_len = self.stdout_cursor.saturating_sub(previous_stdout);
-        let stderr_delta_len = self.stderr_cursor.saturating_sub(previous_stderr);
+        let stdout_last = self.stdout_reader_completed();
+        let stderr_last = self.stderr_reader_completed();
+        let (stdout_delta, stdout_delta_len, stdout_total) = take_delta_from_buffer(
+            &self.stdout_buffer,
+            &mut self.stdout_cursor,
+            &mut self.stdout_decoder,
+            stdout_last,
+        );
+        let (stderr_delta, stderr_delta_len, stderr_total) =
+            if let Some(buffer) = self.stderr_buffer.as_ref() {
+                take_delta_from_buffer(
+                    buffer,
+                    &mut self.stderr_cursor,
+                    &mut self.stderr_decoder,
+                    stderr_last,
+                )
+            } else {
+                (String::new(), 0, 0)
+            };
 
         if stdout_delta_len > 0 || stderr_delta_len > 0 {
             self.last_output_at = Instant::now();
             self.last_observed_output_len = stdout_total.saturating_add(stderr_total);
         }
 
+        // Deltas deliberately stay per-poll lossy. A stateless strict-first
+        // ACP decision per chunk re-introduces the "independently lossy
+        // decoding per poll" pattern the #5602 review named as the bug: GBK
+        // lead bytes in the 0xC2-0xDF range are adjacent to valid UTF-8
+        // continuations, so chunks alternate between correctly decoded GBK
+        // and misread Latin as lead bytes straddle polls — worse than
+        // uniform replacement characters. ACP fallback for deltas requires
+        // the shared stateful decoder (#5602 design: buffered across pipe
+        // reads, sticky once engaged) and is not attempted here.
         (
-            String::from_utf8_lossy(&stdout_delta).to_string(),
-            String::from_utf8_lossy(&stderr_delta).to_string(),
+            stdout_delta,
+            stderr_delta,
             stdout_delta_len,
             stderr_delta_len,
             stdout_total,
@@ -1895,7 +2087,7 @@ impl BackgroundShell {
         self.status = ShellStatus::Killed;
         self.mark_finished();
         self.heavy_permit.take();
-        self.collect_output();
+        self.finish_child();
         self.scratch.take();
         self.publish_lifecycle_best_effort();
         Ok(())
@@ -2046,12 +2238,12 @@ impl BackgroundShell {
             if let Some(snapshot) = self.bounded_output_snapshot(false).ok().flatten() {
                 (snapshot.total_bytes, tail_text(&snapshot.content, 1_200))
             } else {
-                tail_from_buffer(&self.stdout_buffer, 1200)
+                tail_from_buffer(&self.stdout_buffer, 1200, self.stdout_reader_completed())
             };
         let (stderr_len, stderr_tail) = self
             .stderr_buffer
             .as_ref()
-            .map(|buf| tail_from_buffer(buf, 1200))
+            .map(|buf| tail_from_buffer(buf, 1200, self.stderr_reader_completed()))
             .unwrap_or((0, String::new()));
         let elapsed_since_output_ms = (self.status == ShellStatus::Running)
             .then(|| u64::try_from(self.last_output_at.elapsed().as_millis()).unwrap_or(u64::MAX));
@@ -2093,22 +2285,64 @@ impl BackgroundShell {
         }
     }
 
-    fn completion_event(&self) -> ShellCompletionEvent {
-        let snapshot = self.job_snapshot();
-        let (stdout_len, stdout_tail) =
-            if let Some(output) = self.bounded_output_snapshot(false).ok().flatten() {
-                (
-                    output.total_bytes,
-                    tail_text(&output.content, SHELL_COMPLETION_TAIL_BYTES),
-                )
-            } else {
-                bounded_completion_tail(&self.stdout_buffer, SHELL_COMPLETION_TAIL_BYTES)
-            };
-        let (stderr_len, stderr_tail) = self
+    /// One snapshot of both output streams at a single cutoff, feeding both
+    /// the completion event and its evidence.
+    fn completion_cutoff(&self) -> ShellCompletionCutoff {
+        let stdout = self.stdout_completion_cutoff();
+        let (stderr_bytes, stderr_omitted, stderr_last) = self
             .stderr_buffer
             .as_ref()
-            .map(|buffer| bounded_completion_tail(buffer, SHELL_COMPLETION_TAIL_BYTES))
-            .unwrap_or((0, String::new()));
+            .zip(self.stderr_reader_completed.as_ref())
+            .map(|(buffer, completed)| snapshot_stream_bytes(buffer, completed))
+            .unwrap_or_else(|| (Vec::new(), 0, true));
+        let stderr = ShellCompletionStreamCutoff {
+            tail: bounded_completion_tail(&stderr_bytes, SHELL_COMPLETION_TAIL_BYTES, stderr_last),
+            len: stderr_bytes.len().saturating_add(stderr_omitted),
+            bytes: stderr_bytes,
+            omitted: stderr_omitted,
+        };
+        ShellCompletionCutoff { stdout, stderr }
+    }
+
+    /// Snapshot stdout once for both the event tail and the evidence bytes.
+    ///
+    /// Jobs streaming through the bounded accumulator take the spill-file
+    /// tail and the decoded snapshot under one lock so they cannot disagree;
+    /// when the snapshot itself errors the raw stream is the single source
+    /// for everything.
+    fn stdout_completion_cutoff(&self) -> ShellCompletionStreamCutoff {
+        if let Some(output) = self.bounded_output.as_ref() {
+            let mut guard = output.lock().unwrap_or_else(|error| error.into_inner());
+            let spill = guard.retained_raw_bytes();
+            let snapshot = guard.snapshot(false).ok();
+            drop(guard);
+            if let Some(snapshot) = snapshot {
+                let (bytes, omitted) = spill.unwrap_or_else(|| {
+                    (
+                        snapshot.content.clone().into_bytes(),
+                        snapshot.total_bytes.saturating_sub(snapshot.retained_bytes),
+                    )
+                });
+                return ShellCompletionStreamCutoff {
+                    tail: tail_text(&snapshot.content, SHELL_COMPLETION_TAIL_BYTES),
+                    len: snapshot.total_bytes,
+                    bytes,
+                    omitted,
+                };
+            }
+        }
+        let (stdout_bytes, stdout_omitted, stdout_last) =
+            snapshot_stream_bytes(&self.stdout_buffer, &self.stdout_reader_completed);
+        ShellCompletionStreamCutoff {
+            tail: bounded_completion_tail(&stdout_bytes, SHELL_COMPLETION_TAIL_BYTES, stdout_last),
+            len: stdout_bytes.len().saturating_add(stdout_omitted),
+            bytes: stdout_bytes,
+            omitted: stdout_omitted,
+        }
+    }
+
+    fn completion_event_from_cutoff(&self, cutoff: &ShellCompletionCutoff) -> ShellCompletionEvent {
+        let snapshot = self.job_snapshot();
         ShellCompletionEvent {
             task_id: snapshot.id,
             command: snapshot.command,
@@ -2118,10 +2352,10 @@ impl BackgroundShell {
             producer_reported: snapshot.producer_reported,
             exit_code: snapshot.exit_code,
             duration_ms: snapshot.elapsed_ms,
-            stdout_tail,
-            stderr_tail,
-            stdout_len,
-            stderr_len,
+            stdout_tail: cutoff.stdout.tail.clone(),
+            stderr_tail: cutoff.stderr.tail.clone(),
+            stdout_len: cutoff.stdout.len,
+            stderr_len: cutoff.stderr.len,
             evidence_ref: None,
             linked_task_id: snapshot.linked_task_id,
             owner_agent_id: snapshot.owner_agent_id,
@@ -2133,7 +2367,33 @@ impl BackgroundShell {
     }
 
     fn completion_evidence(&self) -> ShellCompletionEvidence {
-        let mut event = self.completion_event();
+        let cutoff = self.completion_cutoff();
+        self.completion_evidence_from_cutoff(cutoff)
+    }
+
+    /// Test seam: [`Self::completion_evidence`] with a hook that runs after
+    /// the output cutoff and before the event assembly, so tests can prove
+    /// that output arriving afterwards cannot leak into either view. Only
+    /// the in-crate tests drive it, so unlike the `test-support` seams it is
+    /// gated `#[cfg(test)]` and compiled out of every non-test build.
+    #[cfg(test)]
+    fn completion_evidence_with_hook(
+        &self,
+        after_cutoff: impl FnOnce(),
+    ) -> ShellCompletionEvidence {
+        let cutoff = self.completion_cutoff();
+        after_cutoff();
+        self.completion_evidence_from_cutoff(cutoff)
+    }
+
+    /// Assemble the evidence from a cutoff already taken: everything below is
+    /// derived from that one snapshot, so output arriving now lands in the
+    /// next delta instead of splitting the event from the published bytes.
+    fn completion_evidence_from_cutoff(
+        &self,
+        cutoff: ShellCompletionCutoff,
+    ) -> ShellCompletionEvidence {
+        let mut event = self.completion_event_from_cutoff(&cutoff);
         let persisted_artifact = self.bounded_output.as_ref().and_then(|output| {
             output
                 .lock()
@@ -2149,14 +2409,12 @@ impl BackgroundShell {
         if let Some(artifact) = persisted_artifact.as_ref() {
             event.evidence_ref = Some(artifact.artifact_id.clone());
         }
-        let (stdout, stderr, stdout_omitted, stderr_omitted) =
-            self.retained_output_bytes_with_omissions();
         ShellCompletionEvidence {
             event,
-            stdout,
-            stderr,
-            stdout_omitted,
-            stderr_omitted,
+            stdout: cutoff.stdout.bytes,
+            stderr: cutoff.stderr.bytes,
+            stdout_omitted: cutoff.stdout.omitted,
+            stderr_omitted: cutoff.stderr.omitted,
             persisted_artifact,
         }
     }
@@ -2267,10 +2525,9 @@ impl Drop for BackgroundShell {
 pub fn inherited_interactive_terminal_refusal() -> Option<&'static str> {
     Some(
         "Inherited interactive terminal takeover is unavailable on Unix because foreground TTY \
-         ownership cannot be transferred safely. Use Bash with `background: true, tty: true`, \
-         then continue it with `action: \"interact\"` and the returned `task_id`; alternatively \
-         use `terminal_run` and `terminal_send`, or launch the command in a new terminal. For \
-         non-interactive work, omit `interactive: true`.",
+         ownership cannot be transferred safely. Use `terminal_run` and `terminal_send` for \
+         interactive PTY sessions, or launch the command in a new terminal. For non-interactive \
+         work, omit `interactive: true`.",
     )
 }
 
@@ -2429,6 +2686,8 @@ impl ShellManager {
                 scratch: None,
                 stdout_cursor: 0,
                 stderr_cursor: 0,
+                stdout_decoder: ShellStreamDecoder::default(),
+                stderr_decoder: ShellStreamDecoder::default(),
                 completion_reported: false,
                 stdin: None,
                 #[cfg(not(target_env = "ohos"))]
@@ -2441,6 +2700,8 @@ impl ShellManager {
                 parent_death_watch: None,
                 stdout_thread: None,
                 stderr_thread: None,
+                stdout_reader_completed: Arc::new(AtomicBool::new(false)),
+                stderr_reader_completed: None,
                 work_lifecycle: None,
                 lifecycle_seq: 0,
                 last_lifecycle_status: None,
@@ -2746,6 +3007,53 @@ impl ShellManager {
         persist_pending: bool,
         timeout_bounds_ms: (u64, u64),
     ) -> Result<ShellResult> {
+        self.execute_with_options_env_for_owner_and_work_hardened(
+            command,
+            program_args,
+            None,
+            working_dir,
+            timeout_ms,
+            background,
+            stdin_data,
+            tty,
+            policy_override,
+            extra_env,
+            owner_agent,
+            owner_session_id,
+            origin_tool_call_id,
+            origin_turn_id,
+            work_lifecycle,
+            readonly_workspace.map_or(
+                ReadonlyCommandHardening::None,
+                ReadonlyCommandHardening::StrictReadOnly,
+            ),
+            persist_pending,
+            timeout_bounds_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_with_options_env_for_owner_and_work_hardened(
+        &mut self,
+        command: &str,
+        program_args: Option<(&str, &[String])>,
+        skill_witness: Option<super::skill::script::LaunchWitness>,
+        working_dir: Option<&str>,
+        timeout_ms: u64,
+        background: bool,
+        stdin_data: Option<&str>,
+        tty: bool,
+        policy_override: Option<ExecutionSandboxPolicy>,
+        extra_env: HashMap<String, String>,
+        owner_agent: Option<ShellJobOwner>,
+        owner_session_id: String,
+        origin_tool_call_id: Option<String>,
+        origin_turn_id: Option<String>,
+        work_lifecycle: Option<ShellWorkLifecycle>,
+        readonly_hardening: ReadonlyCommandHardening<'_>,
+        persist_pending: bool,
+        timeout_bounds_ms: (u64, u64),
+    ) -> Result<ShellResult> {
         // Log execution via ShellDispatcher when SHELL_DISPATCHER_LOG is set.
         codewhale_sandbox::shell_dispatcher::ShellDispatcher::log_exec(command);
 
@@ -2763,7 +3071,7 @@ impl ShellManager {
         // Create command spec and prepare sandboxed environment
         let spec = if let Some((program, args)) = program_args {
             anyhow::ensure!(
-                readonly_workspace.is_none(),
+                matches!(readonly_hardening, ReadonlyCommandHardening::None),
                 "explicit argv cannot use shell read-only validation"
             );
             CommandSpec::program(
@@ -2772,24 +3080,57 @@ impl ShellManager {
                 work_dir.clone(),
                 Duration::from_millis(timeout_ms),
             )
-        } else if let Some(workspace) = readonly_workspace {
-            if readonly_command_needs_shell(command) {
-                let script = hardened_readonly_script(command, workspace)?;
-                CommandSpec::shell(&script, work_dir.clone(), Duration::from_millis(timeout_ms))
-            } else {
-                let (program, args) = hardened_readonly_argv(command)?;
-                let program = resolve_readonly_program(&program, workspace)?;
-                CommandSpec::program(
-                    program
-                        .to_str()
-                        .ok_or_else(|| anyhow!("read-only executable path is not valid UTF-8"))?,
-                    args,
-                    work_dir.clone(),
-                    Duration::from_millis(timeout_ms),
-                )
-            }
         } else {
-            CommandSpec::shell(command, work_dir.clone(), Duration::from_millis(timeout_ms))
+            match readonly_hardening {
+                ReadonlyCommandHardening::StrictReadOnly(workspace) => {
+                    if readonly_command_needs_shell(command) {
+                        let script = hardened_readonly_script(command, workspace)?;
+                        CommandSpec::shell(
+                            &script,
+                            work_dir.clone(),
+                            Duration::from_millis(timeout_ms),
+                        )
+                    } else {
+                        let (program, args) = hardened_readonly_argv(command)?;
+                        let program = resolve_readonly_program(&program, workspace)?;
+                        CommandSpec::program(
+                            program.to_str().ok_or_else(|| {
+                                anyhow!("read-only executable path is not valid UTF-8")
+                            })?,
+                            args,
+                            work_dir.clone(),
+                            Duration::from_millis(timeout_ms),
+                        )
+                    }
+                }
+                ReadonlyCommandHardening::GitReadOnlyIfAdmitted { workspace, .. }
+                    if command_is_admitted_readonly_git(command) =>
+                {
+                    if readonly_command_needs_shell(command) {
+                        let script = hardened_readonly_script(command, workspace)?;
+                        CommandSpec::shell(
+                            &script,
+                            work_dir.clone(),
+                            Duration::from_millis(timeout_ms),
+                        )
+                    } else {
+                        let (program, args) = hardened_readonly_argv(command)?;
+                        let program = resolve_readonly_program(&program, workspace)?;
+                        CommandSpec::program(
+                            program.to_str().ok_or_else(|| {
+                                anyhow!("read-only executable path is not valid UTF-8")
+                            })?,
+                            args,
+                            work_dir.clone(),
+                            Duration::from_millis(timeout_ms),
+                        )
+                    }
+                }
+                ReadonlyCommandHardening::GitReadOnlyIfAdmitted { .. }
+                | ReadonlyCommandHardening::None => {
+                    CommandSpec::shell(command, work_dir.clone(), Duration::from_millis(timeout_ms))
+                }
+            }
         };
         let spec = spec.with_policy(policy).with_env(extra_env);
         let spec = if matches!(spec.sandbox_policy, ExecutionSandboxPolicy::ReadOnly { .. }) {
@@ -2802,8 +3143,16 @@ impl ShellManager {
                 .context(ShellLaunchNotStarted)
                 .context(message)
         })?;
+        let needs_native_readonly = match readonly_hardening {
+            ReadonlyCommandHardening::StrictReadOnly(_) => false,
+            ReadonlyCommandHardening::None => true,
+            ReadonlyCommandHardening::GitReadOnlyIfAdmitted {
+                require_native_sandbox,
+                ..
+            } => require_native_sandbox,
+        };
         if matches!(spec.sandbox_policy, ExecutionSandboxPolicy::ReadOnly { .. })
-            && readonly_workspace.is_none()
+            && needs_native_readonly
         {
             // Arbitrary code with a read-only policy needs kernel enforcement;
             // only the separately hardened argv subset may run without it.
@@ -2833,6 +3182,7 @@ impl ShellManager {
                 },
                 persist_pending,
                 bounded_output,
+                skill_witness,
             )
         } else {
             if tty {
@@ -2895,7 +3245,7 @@ impl ShellManager {
         exec_env: &ExecEnv,
     ) -> Result<ShellResult> {
         let started = Instant::now();
-        let timeout = Duration::from_millis(timeout_ms);
+        let deadline = started + Duration::from_millis(timeout_ms);
         let sandbox_type = exec_env.sandbox_type;
         let sandboxed = exec_env.is_sandboxed();
 
@@ -2909,10 +3259,6 @@ impl ShellManager {
         cmd.current_dir(working_dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            cmd.process_group(0);
-        }
         install_parent_death_signal(&mut cmd);
 
         // Without input, stdin is closed rather than inherited: an unexpected
@@ -2931,116 +3277,87 @@ impl ShellManager {
         // was active on entry (issue #1690).
         let _raw_mode = codewhale_runtime::host_terminal::suspend_raw_mode();
 
-        let mut child = cmd
-            .spawn()
+        let (mut child, tree) = codewhale_runtime::process_tree::spawn_contained_std(&mut cmd)
             .with_context(|| format!("Failed to execute: {original_command}"))?;
-        #[cfg(windows)]
-        let windows_job = attach_windows_job(&child, original_command);
 
-        if let Some(input) = stdin_data
-            && let Some(mut stdin) = child.stdin.take()
-        {
-            stdin
-                .write_all(input.as_bytes())
-                .context("Failed to write to stdin")?;
-            stdin.flush().ok();
-        }
+        let run = (|| -> Result<_> {
+            let stdout = child.stdout.take().context("Failed to capture stdout")?;
+            let stderr = child.stderr.take().context("Failed to capture stderr")?;
+            let stdout_rx = spawn_sync_reader_thread(stdout);
+            let stderr_rx = spawn_sync_reader_thread(stderr);
+            if let Some(input) = stdin_data
+                && let Some(mut stdin) = child.stdin.take()
+            {
+                set_foreground_stdin_nonblocking(&stdin).context("Failed to prepare stdin")?;
+                if !write_foreground_input(&mut stdin, input.as_bytes(), || {
+                    deadline.saturating_duration_since(Instant::now())
+                })
+                .context("Failed to write to stdin")?
+                {
+                    return Ok((stdout_rx, stderr_rx, false));
+                }
+            }
 
-        let stdout_handle = child.stdout.take().context("Failed to capture stdout")?;
-        let stderr_handle = child.stderr.take().context("Failed to capture stderr")?;
-
-        // Spawn threads to read output. Use bounded receives below so a killed
-        // or detached descendant that keeps pipe handles open cannot wedge the
-        // foreground shell path while the global tool lock is held (#2571).
-        let stdout_rx = spawn_sync_reader_thread(stdout_handle);
-        let stderr_rx = spawn_sync_reader_thread(stderr_handle);
-
-        // Wait with timeout
-        if let Some(status) = child.wait_timeout(timeout)? {
-            let status = ShellExitStatus::from_std(status);
             #[cfg(unix)]
-            let _ = kill_child_process_group(&mut child);
-            #[cfg(windows)]
-            terminate_and_close_windows_job(windows_job);
-            let stdout = recv_sync_reader_output(&stdout_rx);
-            let stderr = recv_sync_reader_output(&stderr_rx);
-            let stdout_str = String::from_utf8_lossy(&stdout).to_string();
-            let stderr_str = String::from_utf8_lossy(&stderr).to_string();
-            let exit_code = status
-                .code
-                .and_then(|code| i32::try_from(code).ok())
-                .unwrap_or(-1);
+            let completed = wait_leader_exit_until(&child, deadline).unwrap_or(true)
+                && tree.kill_if_leader_exited();
+            #[cfg(not(unix))]
+            let completed = child
+                .wait_timeout(deadline.saturating_duration_since(Instant::now()))?
+                .is_some();
+            Ok((stdout_rx, stderr_rx, completed))
+        })();
 
-            // Check if sandbox denied the operation
-            let sandbox_denied = SandboxManager::was_denied(sandbox_type, exit_code, &stderr_str);
-            let (stdout, stdout_meta) = truncate_with_meta(&stdout_str);
-            let (stderr, stderr_meta) = truncate_with_meta(&stderr_str);
-
-            Ok(ShellResult {
-                task_id: None,
-                status: if status.success {
-                    ShellStatus::Completed
-                } else {
-                    ShellStatus::Failed
-                },
-                exit_code: status.code,
-                stdout,
-                stderr,
-                duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                stdout_len: stdout_meta.original_len,
-                stderr_len: stderr_meta.original_len,
-                stdout_omitted: stdout_meta.omitted,
-                stderr_omitted: stderr_meta.omitted,
-                stdout_truncated: stdout_meta.truncated,
-                stderr_truncated: stderr_meta.truncated,
-                sandboxed,
-                sandbox_type: if sandboxed {
-                    Some(sandbox_type.to_string())
-                } else {
-                    None
-                },
-                sandbox_denied,
-            })
+        let _ = tree.kill().or_else(|_| child.kill());
+        tree.disarm();
+        drop(tree);
+        let status = child.wait();
+        let (stdout_rx, stderr_rx, completed) = run?;
+        let status = if completed {
+            Some(ShellExitStatus::from_std(status?))
         } else {
-            // Timeout - kill the process
-            #[cfg(unix)]
-            let _ = kill_child_process_group(&mut child);
-            #[cfg(windows)]
-            let _ = terminate_child_and_close_windows_job(windows_job, &mut child);
-            #[cfg(all(not(unix), not(windows)))]
-            let _ = child.kill();
-            let status = child.wait().ok();
-            let stdout = recv_sync_reader_output(&stdout_rx);
-            let stderr = recv_sync_reader_output(&stderr_rx);
-            let stdout_str = String::from_utf8_lossy(&stdout).to_string();
-            let stderr_str = String::from_utf8_lossy(&stderr).to_string();
-            let (stdout, stdout_meta) = truncate_with_meta(&stdout_str);
-            let (stderr, stderr_meta) = truncate_with_meta(&stderr_str);
+            status.ok().map(ShellExitStatus::from_std)
+        };
+        let exit_code = status.and_then(|status| status.code);
+        let stdout = recv_sync_reader_output(&stdout_rx);
+        let stderr = recv_sync_reader_output(&stderr_rx);
+        // The sync lane's streams are fully collected before this point, so
+        // end-of-stream decoding is the honest rendering of any invalid bytes.
+        let (stdout, stdout_meta) = truncate_with_meta(&decode_shell_bytes(&stdout, true));
+        let stderr = decode_shell_bytes(&stderr, true);
+        let sandbox_denied = completed
+            && SandboxManager::was_denied(
+                sandbox_type,
+                exit_code
+                    .and_then(|code| i32::try_from(code).ok())
+                    .unwrap_or(-1),
+                &stderr,
+            );
+        let (stderr, stderr_meta) = truncate_with_meta(&stderr);
 
-            Ok(ShellResult {
-                task_id: None,
-                status: ShellStatus::TimedOut,
-                exit_code: status
-                    .map(ShellExitStatus::from_std)
-                    .and_then(|status| status.code),
-                stdout,
-                stderr,
-                duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                stdout_len: stdout_meta.original_len,
-                stderr_len: stderr_meta.original_len,
-                stdout_omitted: stdout_meta.omitted,
-                stderr_omitted: stderr_meta.omitted,
-                stdout_truncated: stdout_meta.truncated,
-                stderr_truncated: stderr_meta.truncated,
-                sandboxed,
-                sandbox_type: if sandboxed {
-                    Some(sandbox_type.to_string())
-                } else {
-                    None
-                },
-                sandbox_denied: false,
-            })
-        }
+        Ok(ShellResult {
+            task_id: None,
+            status: if !completed {
+                ShellStatus::TimedOut
+            } else if status.is_some_and(|status| status.success) {
+                ShellStatus::Completed
+            } else {
+                ShellStatus::Failed
+            },
+            exit_code,
+            stdout,
+            stderr,
+            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            stdout_len: stdout_meta.original_len,
+            stderr_len: stderr_meta.original_len,
+            stdout_omitted: stdout_meta.omitted,
+            stderr_omitted: stderr_meta.omitted,
+            stdout_truncated: stdout_meta.truncated,
+            stderr_truncated: stderr_meta.truncated,
+            sandboxed,
+            sandbox_type: sandboxed.then(|| sandbox_type.to_string()),
+            sandbox_denied,
+        })
     }
 
     /// Execute command interactively with timeout (sandboxed).
@@ -3160,6 +3477,7 @@ impl ShellManager {
         spawn_context: ShellSpawnContext,
         persist_pending: bool,
         small_contract_mode: bool,
+        skill_witness: Option<super::skill::script::LaunchWitness>,
     ) -> Result<ShellResult> {
         let ShellSpawnContext {
             owner_agent,
@@ -3228,7 +3546,14 @@ impl ShellManager {
 
         #[cfg(not(target_env = "ohos"))]
         let mut pty_master = None;
-        let (child, stdin, stdout_thread, stderr_thread) = if tty {
+        let (
+            child,
+            stdin,
+            stdout_thread,
+            stderr_thread,
+            stdout_reader_completed,
+            stderr_reader_completed,
+        ) = if tty {
             #[cfg(target_env = "ohos")]
             unreachable!("OHOS TTY mode returns before PTY setup");
 
@@ -3265,13 +3590,16 @@ impl ShellManager {
                         return Err(err).context("Failed to take PTY writer");
                     }
                 };
-                let stdout_thread = Some(spawn_reader_thread(reader, Arc::clone(&stdout_buffer)));
+                let (stdout_thread, stdout_reader_completed) =
+                    spawn_reader_thread(reader, Arc::clone(&stdout_buffer));
                 pty_master = Some(pair.master);
 
                 (
                     ShellChild::Pty(child),
                     Some(StdinWriter::Pty(writer)),
-                    stdout_thread,
+                    Some(stdout_thread),
+                    None,
+                    stdout_reader_completed,
                     None,
                 )
             }
@@ -3297,7 +3625,14 @@ impl ShellManager {
             let child = exec_env.spawn_background(cmd).with_context(|| {
                 format!("Failed to spawn persistent service: {original_command}")
             })?;
-            (ShellChild::Process(child), None, None, None)
+            (
+                ShellChild::Process(child),
+                None,
+                None,
+                None,
+                Arc::new(AtomicBool::new(false)),
+                None,
+            )
         } else {
             let mut cmd = Command::new(program);
             codewhale_util::utils::suppress_console_window(&mut cmd);
@@ -3342,16 +3677,15 @@ impl ShellManager {
 
             let stdin_handle = child.stdin.take().map(StdinWriter::Pipe);
 
-            let (stdout_thread, stderr_thread) =
+            let (stdout_thread, stderr_thread, stdout_reader_completed, stderr_reader_completed) =
                 if let (Some(reader), Some(output)) = (combined_reader, bounded_output.as_ref()) {
-                    (
-                        Some(spawn_bounded_reader_thread(
-                            reader,
-                            Arc::clone(output),
-                            Arc::clone(&stdout_buffer),
-                        )),
-                        None,
-                    )
+                    let (thread, completed) = spawn_bounded_reader_thread(
+                        reader,
+                        Arc::clone(output),
+                        Arc::clone(&stdout_buffer),
+                        skill_witness,
+                    );
+                    (Some(thread), None, completed, None)
                 } else {
                     let stdout_handle = child.stdout.take().ok_or_else(|| {
                         #[cfg(windows)]
@@ -3367,14 +3701,18 @@ impl ShellManager {
                         terminate_unregistered_process(&mut child);
                         anyhow!("Failed to capture stderr")
                     })?;
+                    let (stdout_thread, stdout_completed) =
+                        spawn_reader_thread(stdout_handle, Arc::clone(&stdout_buffer));
+                    let (stderr_thread, stderr_completed) = stderr_buffer
+                        .as_ref()
+                        .map(|buffer| spawn_reader_thread(stderr_handle, Arc::clone(buffer)))
+                        .map(|(thread, completed)| (Some(thread), Some(completed)))
+                        .unwrap_or((None, None));
                     (
-                        Some(spawn_reader_thread(
-                            stdout_handle,
-                            Arc::clone(&stdout_buffer),
-                        )),
-                        stderr_buffer
-                            .as_ref()
-                            .map(|buffer| spawn_reader_thread(stderr_handle, Arc::clone(buffer))),
+                        Some(stdout_thread),
+                        stderr_thread,
+                        stdout_completed,
+                        stderr_completed,
                     )
                 };
 
@@ -3383,6 +3721,8 @@ impl ShellManager {
                 stdin_handle,
                 stdout_thread,
                 stderr_thread,
+                stdout_reader_completed,
+                stderr_reader_completed,
             )
         };
 
@@ -3419,6 +3759,8 @@ impl ShellManager {
             scratch: exec_env.scratch.take(),
             stdout_cursor: 0,
             stderr_cursor: 0,
+            stdout_decoder: ShellStreamDecoder::default(),
+            stderr_decoder: ShellStreamDecoder::default(),
             completion_reported: false,
             stdin,
             #[cfg(not(target_env = "ohos"))]
@@ -3431,6 +3773,8 @@ impl ShellManager {
             parent_death_watch,
             stdout_thread,
             stderr_thread,
+            stdout_reader_completed,
+            stderr_reader_completed,
             work_lifecycle,
             lifecycle_seq: 0,
             last_lifecycle_status: None,
@@ -3807,6 +4151,21 @@ impl ShellManager {
             return true;
         }
         shell.status == ShellStatus::Running
+    }
+
+    pub(crate) fn unsettled_owned_job_count(&mut self) -> usize {
+        let mut unsettled = 0;
+        for shell in self
+            .processes
+            .values_mut()
+            .filter(|shell| shell.has_unsettled_child())
+        {
+            shell.poll();
+            if shell.has_unsettled_child() {
+                unsettled += 1;
+            }
+        }
+        unsettled
     }
 
     pub fn running_jobs(&mut self) -> Vec<ShellRunningJob> {
@@ -4416,7 +4775,7 @@ impl ShellManager {
         let pins = &self.receipt_pins;
         let witnesses = &mut self.receipt_witnesses;
         self.processes.retain(|id, shell| {
-            if shell.status == ShellStatus::Running {
+            if shell.status == ShellStatus::Running || shell.has_unsettled_child() {
                 return true;
             }
             shell.mark_finished();
@@ -4454,7 +4813,9 @@ impl ShellManager {
         let mut finished = self
             .processes
             .iter()
-            .filter(|(_, shell)| shell.status != ShellStatus::Running)
+            .filter(|(_, shell)| {
+                shell.status != ShellStatus::Running && !shell.has_unsettled_child()
+            })
             .map(|(id, shell)| {
                 (
                     id.clone(),
@@ -5312,7 +5673,7 @@ pub fn readonly_refusal(rejection: &ReadonlyRejection, enforced_lane: bool) -> S
         ""
     };
     format!(
-        "{rejection}. Next: use admitted reads only (the shell tool description lists the grammar), read or search files with the File tool{lane}, or, if the probe is essential, return your findings and the blocked probe to the parent."
+        "{rejection}. Next: use admitted reads only (the shell tool description lists the grammar), read or search files with `read` or `grep_files`{lane}, or, if the probe is essential, return your findings and the blocked probe to the parent."
     )
 }
 
@@ -5547,13 +5908,49 @@ fn hardened_readonly_argv(command: &str) -> Result<(String, Vec<String>)> {
     Ok((program, argv))
 }
 
+fn command_first_program(command: &str) -> Option<String> {
+    shell_words::split(&normalize_windows_command_paths(command))
+        .ok()
+        .and_then(|argv| argv.into_iter().next())
+}
+
+fn command_is_admitted_readonly_git(command: &str) -> bool {
+    agent_readonly_verdict(command).is_ok_and(|segments| {
+        segments.iter().any(|segment| {
+            command_first_program(&segment.command).is_some_and(|program| program == "git")
+        })
+    })
+}
+
+fn has_git_dir_ancestor(start: &std::path::Path) -> bool {
+    start.ancestors().any(|dir| dir.join(".git").exists())
+}
+
 /// The directory each `git` segment of a read-only command runs in: `cwd`
 /// followed through any leading `-C` hops, as git itself resolves them.
+#[cfg(test)]
 fn readonly_git_dirs(command: &str, cwd: &std::path::Path) -> Vec<std::path::PathBuf> {
+    readonly_git_dirs_with_cwd_repo(command, cwd, false)
+}
+
+fn readonly_git_dirs_with_cwd_repo(
+    command: &str,
+    cwd: &std::path::Path,
+    include_cwd_if_repo: bool,
+) -> Vec<std::path::PathBuf> {
+    let mut base_cwd = cwd.to_path_buf();
+    let mut remaining = command.to_string();
+    for _ in 0..4 {
+        let Some((dir, rest)) = split_leading_cd(&remaining) else {
+            break;
+        };
+        base_cwd = base_cwd.join(dir);
+        remaining = rest;
+    }
     // Split with the same lexer the classifier and executor use (#6637), so a
     // `git` segment after `&&`, `||` or `;` gets its filter hardening too.
-    let segments = agent_readonly_verdict(command).map_or_else(
-        |_| command.split('|').map(str::to_string).collect::<Vec<_>>(),
+    let segments = agent_readonly_verdict(&remaining).map_or_else(
+        |_| remaining.split('|').map(str::to_string).collect::<Vec<_>>(),
         |segments| {
             segments
                 .into_iter()
@@ -5561,26 +5958,40 @@ fn readonly_git_dirs(command: &str, cwd: &std::path::Path) -> Vec<std::path::Pat
                 .collect()
         },
     );
-    segments
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    let mut push_unique = |dir: std::path::PathBuf| {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    };
+    for argv in segments
         .iter()
         .filter_map(|segment| shell_words::split(&normalize_windows_command_paths(segment)).ok())
         .filter(|argv| argv.first().is_some_and(|program| program == "git"))
-        .map(|argv| {
-            let mut dir = cwd.to_path_buf();
-            let mut args = argv.iter().skip(1);
-            while let Some(flag) = args.next() {
-                match flag.as_str() {
-                    "--no-pager" => {}
-                    "-C" => match args.next() {
-                        Some(target) => dir = dir.join(target),
-                        None => break,
-                    },
-                    _ => break,
-                }
+    {
+        let mut dir = base_cwd.clone();
+        let mut args = argv.iter().skip(1);
+        while let Some(flag) = args.next() {
+            match flag.as_str() {
+                "--no-pager" => {}
+                "-C" => match args.next() {
+                    Some(target) => dir = dir.join(target),
+                    None => break,
+                },
+                _ => break,
             }
-            dir
-        })
-        .collect()
+        }
+        push_unique(dir);
+    }
+    if include_cwd_if_repo {
+        if has_git_dir_ancestor(cwd) {
+            push_unique(cwd.to_path_buf());
+        }
+        if base_cwd != cwd && has_git_dir_ancestor(&base_cwd) {
+            push_unique(base_cwd);
+        }
+    }
+    dirs
 }
 
 fn enforce_readonly_workspace_operands(
@@ -5736,7 +6147,10 @@ fn readonly_sanitized_path(workspace: &std::path::Path) -> Option<String> {
     readonly_sanitized_path_from(workspace, &path).map(|value| value.to_string_lossy().into_owned())
 }
 
-fn resolve_readonly_program(program: &str, workspace: &std::path::Path) -> Result<PathBuf> {
+pub(super) fn resolve_readonly_program(
+    program: &str,
+    workspace: &std::path::Path,
+) -> Result<PathBuf> {
     let path = std::env::var_os("PATH")
         .ok_or_else(|| anyhow!("no executable search path is configured"))?;
     resolve_readonly_program_from_path(program, workspace, &path)
@@ -5786,21 +6200,25 @@ fn resolve_readonly_program_from_path(
 }
 
 fn remove_readonly_redirect_env(cmd: &mut Command, env: &HashMap<String, String>) {
-    if env.get(READONLY_ENV_MARKER).map(String::as_str) != Some("1") {
+    let readonly_mode = env.get(READONLY_ENV_MARKER).map(String::as_str) == Some("1");
+    let git_hardening_mode =
+        readonly_mode || env.get(GIT_HARDENING_ENV_MARKER).map(String::as_str) == Some("1");
+    if !git_hardening_mode {
         return;
     }
     cmd.env_remove(READONLY_ENV_MARKER);
+    cmd.env_remove(GIT_HARDENING_ENV_MARKER);
     let removals = cmd
         .get_envs()
         .filter_map(|(key, _)| {
             let upper = key.to_string_lossy().to_ascii_uppercase();
             let guarded = upper.starts_with("GIT_")
-                || upper.starts_with("GH_")
-                || upper.starts_with("GITHUB_");
+                || (readonly_mode && (upper.starts_with("GH_") || upper.starts_with("GITHUB_")));
             let safe = matches!(
                 upper.as_str(),
                 "GIT_OPTIONAL_LOCKS"
                     | "GIT_NO_LAZY_FETCH"
+                    | "GIT_NO_REPLACE_OBJECTS"
                     | "GIT_PAGER"
                     | "GIT_CONFIG_NOSYSTEM"
                     | "GIT_CONFIG_GLOBAL"
@@ -5813,7 +6231,11 @@ fn remove_readonly_redirect_env(cmd: &mut Command, env: &HashMap<String, String>
                     | "GH_NO_UPDATE_NOTIFIER"
                     | "GH_HOST"
                     | "GH_REPO"
-            ) || upper.starts_with("GIT_CONFIG_KEY_")
+            ) || (matches!(
+                upper.as_str(),
+                "GIT_SSH_COMMAND" | "GIT_EDITOR" | "GIT_ASKPASS"
+            ) && env.contains_key(upper.as_str()))
+                || upper.starts_with("GIT_CONFIG_KEY_")
                 || upper.starts_with("GIT_CONFIG_VALUE_");
             (guarded && !safe).then(|| key.to_os_string())
         })
@@ -5860,6 +6282,7 @@ fn persistent_services_enabled_for(context: &ToolContext) -> bool {
 async fn execute_foreground_via_background(
     context: &ToolContext,
     command: &str,
+    script_launch: Option<&super::skill::script::ScriptLaunch>,
     description: Option<String>,
     heavy_permit: Option<HeavyCommandPermit>,
     working_dir: Option<String>,
@@ -5868,7 +6291,7 @@ async fn execute_foreground_via_background(
     tty: bool,
     policy_override: Option<ExecutionSandboxPolicy>,
     extra_env: HashMap<String, String>,
-    direct_argv: bool,
+    readonly_hardening: ReadonlyCommandHardening<'_>,
     timeout_bounds_ms: (u64, u64),
     wants_receipt: bool,
     receipt_identity: &mut Option<ShellExecutionIdentity>,
@@ -5893,6 +6316,13 @@ async fn execute_foreground_via_background(
         None
     };
     let working_dir = receipt_cwd.clone().or(working_dir);
+    let rewritten_argv = matches!(
+        readonly_hardening,
+        ReadonlyCommandHardening::StrictReadOnly(_)
+    ) || (matches!(
+        readonly_hardening,
+        ReadonlyCommandHardening::GitReadOnlyIfAdmitted { .. }
+    ) && command_is_admitted_readonly_git(command));
     let (task_id, detach) = {
         let mut manager = context
             .shell_manager
@@ -5900,9 +6330,10 @@ async fn execute_foreground_via_background(
             .map_err(|_| anyhow!("shell manager lock poisoned"))?;
         let owner = shell_job_owner_from_context(context);
         let lifecycle = shell_work_lifecycle_from_context(context);
-        let spawned = manager.execute_with_options_env_for_owner_and_work(
+        let spawned = manager.execute_with_options_env_for_owner_and_work_hardened(
             command,
-            None,
+            script_launch.map(|script| (script.program.as_str(), script.args.as_slice())),
+            script_launch.map(|script| script.witness.clone()),
             working_dir.as_deref(),
             spawn_timeout_ms,
             true,
@@ -5915,7 +6346,7 @@ async fn execute_foreground_via_background(
             context.origin_tool_call_id.clone(),
             context.origin_turn_id.clone(),
             lifecycle,
-            direct_argv.then_some(context.workspace.as_path()),
+            readonly_hardening,
             false,
             timeout_bounds_ms,
         )?;
@@ -5938,10 +6369,11 @@ async fn execute_foreground_via_background(
         // wrapper, Windows shell prefixes, and a PowerShell dispatcher (even
         // `$SHELL=pwsh` on Unix, which wraps the source or runs it from a temp
         // `-File`) all change what the process executes relative to this string.
-        if receipt_cwd.is_some()
+        if script_launch.is_none()
+            && receipt_cwd.is_some()
             && !cfg!(windows)
             && !tty
-            && !direct_argv
+            && !rewritten_argv
             && !spawned.sandboxed
             && !spawned.sandbox_denied
             && !codewhale_sandbox::shell_dispatcher::global_dispatcher()
@@ -5988,11 +6420,14 @@ async fn execute_foreground_via_background(
     // foreground call pay that full quantum before completion was noticed.
     // Start fine-grained and back off to the 100ms cap for long-running work.
     let mut poll_tick_ms: u64 = FOREGROUND_POLL_INITIAL_MS;
+    let launch_deadline = deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(30));
     loop {
+        let launch_pending = script_launch.is_some_and(|script| !script.witness.observed());
         if context
             .cancel_token
             .as_ref()
             .is_some_and(|token| token.is_cancelled())
+            || (launch_pending && Instant::now() >= launch_deadline)
         {
             let mut manager = context
                 .shell_manager
@@ -6011,7 +6446,7 @@ async fn execute_foreground_via_background(
                 .shell_manager
                 .lock()
                 .map_err(|_| anyhow!("shell manager lock poisoned"))?;
-            if detach.load(Ordering::Acquire) {
+            if !launch_pending && detach.load(Ordering::Acquire) {
                 if let Some(shell) = manager.processes.get_mut(&task_id) {
                     shell.background = true;
                 }
@@ -6040,7 +6475,7 @@ async fn execute_foreground_via_background(
             return Ok(snapshot);
         }
 
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        if !launch_pending && deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             let mut manager = context
                 .shell_manager
                 .lock()
@@ -6295,6 +6730,44 @@ fn combine_full_shell_streams(stdout: &str, stderr: &str) -> String {
     }
 }
 
+pub(crate) fn completed_bash_artifact_handle<'a>(
+    metadata: &'a serde_json::Value,
+    tool_name: &str,
+    tool_id: &str,
+    session_id: &str,
+) -> Option<&'a str> {
+    let job = metadata["task_id"].as_str()?;
+    let handle = metadata["artifact_id"].as_str()?;
+    (tool_name == "bash"
+        && job
+            .strip_prefix("shell_")
+            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+        && handle.strip_prefix("art_") == Some(job)
+        && metadata["artifact_relative_path"]
+            .as_str()
+            .is_some_and(|path| {
+                Path::new(path)
+                    == codewhale_runtime::artifacts::session_artifact_relative_path(handle)
+            })
+        && metadata["artifact_origin_tool_call_id"].as_str() == Some(tool_id)
+        && metadata["artifact_session_id"].as_str() == Some(session_id)
+        && metadata["artifact_complete"].as_bool() == Some(true))
+    .then_some(handle)
+}
+
+fn format_shell_exit_duration_summary(exit_code: Option<i64>, duration_ms: u64) -> String {
+    let code = exit_code.map_or_else(|| "unknown".to_string(), |c| c.to_string());
+    let elapsed = if duration_ms < 1_000 {
+        format!("{duration_ms}ms")
+    } else if duration_ms < 60_000 {
+        format!("{:.1}s", duration_ms as f64 / 1_000.0)
+    } else {
+        let total_secs = duration_ms / 1_000;
+        format!("{}m{:02}s", total_secs / 60, total_secs % 60)
+    };
+    format!("[exit {code}, {elapsed}]")
+}
+
 fn format_persisted_shell_artifact_footer(artifact: &PersistedShellArtifact) -> String {
     let label = if artifact.complete {
         "Full output"
@@ -6425,6 +6898,9 @@ fn finish_contract_bash_result(
             output.push_str(&format_persisted_shell_artifact_footer(artifact));
         }
         stamp_persisted_shell_artifact_metadata(&mut metadata, artifact, &output);
+        if let Some(call_id) = &context.origin_tool_call_id {
+            metadata["artifact_origin_tool_call_id"] = json!(call_id);
+        }
     }
     if result.status == ShellStatus::Running {
         let task_id = result.task_id.as_deref().unwrap_or("unknown");
@@ -6491,9 +6967,11 @@ impl ToolSpec for LowercaseBashTool {
             "type": "object",
             "properties": {
                 "command": { "type": "string", "description": guidance::runtime_command_guidance() },
-                "description": { "type": "string", "description": "Optional few-word summary shown to the user beside the command." },
+                "skill_script": { "type": "object", "description": "Record verified launch of a native skill companion with node (.mjs) or bash/sh (.sh).", "properties": {"name": {"type":"string"}, "path": {"type":"string"}, "sha256": {"type":"string"}}, "required":["name","path"], "additionalProperties":false },
+                "description": { "type": "string", "description": "Short active-voice 5–10 word summary of what this command does, shown to the user beside the command (e.g. 'Run engine unit tests')." },
                 "cwd": { "type": "string", "description": "Optional workspace-relative working directory." },
                 "timeout": { "type": "number", "description": "Optional seconds to wait in the foreground (default 30 seconds). A command still running then is not killed: it moves to the background by itself and you get its output so far, how long ago it last printed, its build phase, and a task_id. Call task_shell_wait directly with that task_id to read more or wait for it; do not sleep-poll with bash." },
+                "timeout_s": { "type": "number", "description": "Alias for timeout: seconds to wait in the foreground before moving to the background." },
                 "background": { "type": "boolean", "description": "Run immediately in the background and return a task_id (good for >5s or parallel jobs; incompatible with read_only=true). Call task_shell_wait to wait or cancel." },
                 "read_only": { "type": "boolean", "description": "Set true to run analysis code (including Python/SQLite) or a network fetch (curl) with mandatory native filesystem read-only isolation. Outbound network is on only in Full Access when the session sandbox, the network policy and your network grant allow it. Available during peer writes. Refused when native enforcement is unavailable; no background, stdin, external backend, or sandbox escalation." },
                 "sandbox_permissions": {
@@ -6520,14 +6998,18 @@ impl ToolSpec for LowercaseBashTool {
     }
 
     fn approval_requirement_for(&self, input: &serde_json::Value) -> ApprovalRequirement {
+        if input.get("skill_script").is_some() {
+            return ApprovalRequirement::Required;
+        }
         contract_bash_legacy_input(input).map_or(ApprovalRequirement::Required, |translated| {
             BashTool::contract_delegate().approval_requirement_for(&translated)
         })
     }
 
     fn is_read_only_for(&self, input: &serde_json::Value) -> bool {
-        contract_bash_legacy_input(input)
-            .is_ok_and(|translated| BashTool::contract_delegate().is_read_only_for(&translated))
+        input.get("skill_script").is_none()
+            && contract_bash_legacy_input(input)
+                .is_ok_and(|translated| BashTool::contract_delegate().is_read_only_for(&translated))
     }
 
     fn supports_parallel_for(&self, input: &serde_json::Value) -> bool {
@@ -6572,6 +7054,7 @@ pub fn strip_readonly_bash_schema_properties(schema: &mut serde_json::Value) {
         .and_then(serde_json::Value::as_object_mut)
     {
         properties.remove("background");
+        properties.remove("skill_script");
     }
 }
 
@@ -6609,9 +7092,11 @@ fn contract_bash_legacy_input(input: &serde_json::Value) -> Result<serde_json::V
             !matches!(
                 key.as_str(),
                 "command"
+                    | "skill_script"
                     | "description"
                     | "cwd"
                     | "timeout"
+                    | "timeout_s"
                     | "background"
                     | "read_only"
                     | "sandbox_permissions"
@@ -6637,7 +7122,12 @@ fn contract_bash_legacy_input(input: &serde_json::Value) -> Result<serde_json::V
     if let Some(cwd) = optional_str(input, "cwd")? {
         translated["cwd"] = json!(cwd);
     }
-    if let Some(timeout) = input.get("timeout") {
+    if input.get("timeout").is_some() && input.get("timeout_s").is_some() {
+        return Err(ToolError::invalid_input(
+            "Specify either timeout or timeout_s, not both",
+        ));
+    }
+    if let Some(timeout) = input.get("timeout").or_else(|| input.get("timeout_s")) {
         let seconds = timeout.as_f64().ok_or_else(|| {
             ToolError::invalid_input("Invalid timeout: expected a finite number of seconds")
         })?;
@@ -6673,6 +7163,14 @@ fn contract_bash_legacy_input(input: &serde_json::Value) -> Result<serde_json::V
             ));
         }
         translated["background"] = json!(enabled);
+    }
+    if let Some(script) = input.get("skill_script") {
+        if read_only || input.get("background").and_then(serde_json::Value::as_bool) == Some(true) {
+            return Err(ToolError::invalid_input(
+                "skill_script requires a foreground execution with full shell permission",
+            ));
+        }
+        translated["skill_script"] = script.clone();
     }
     for field in ["sandbox_permissions", "justification"] {
         if let Some(value) = input.get(field) {
@@ -6870,14 +7368,12 @@ impl ToolSpec for BashTool {
             // `wait`/`interact`/`cancel` need `task_id` (or its `id` alias),
             // and `cancel` needs `all` instead when cancelling everything.
             // A root `anyOf` of `required` groups is how this repo already
-            // spells that (`finance`, `apply_patch`), and `schema_sanitize`
+            // spells that (`apply_patch`), and `schema_sanitize`
             // knows the shape: providers that reject root composition get the
             // groups merged and the constraint restated as a description note
             // (`root_composition_constraint_note`). The cost is that
             // `strict_schema_supported` rejects a root `anyOf`, so `Bash`
-            // opts out of DeepSeek strict mode — as `finance` already does on
-            // the same default agent surface, which turns strict mode off for
-            // the whole tool set regardless.
+            // opts out of DeepSeek strict mode.
             "anyOf": [
                 { "required": ["command"] },
                 { "required": ["task_id"] },
@@ -7237,8 +7733,14 @@ impl ToolSpec for BashTool {
         // synchronously, captures stdout, parses `KEY=VAL` lines, audit-logs
         // the keys (never the values). Empty / no-op when no hook is
         // configured.
-        let read_only_shell =
-            matches!(context.shell_policy, ShellPolicy::ReadOnly) || enforced_readonly;
+        let policy_readonly = matches!(context.shell_policy, ShellPolicy::ReadOnly);
+        let read_only_shell = policy_readonly || enforced_readonly;
+        let auto_approved_readonly =
+            !read_only_shell && exec_shell_input_is_parallel_readonly(&input);
+        let auto_approved_readonly_git = auto_approved_readonly
+            && command_first_program(command)
+                .is_some_and(|program| matches!(program.as_str(), "git" | "gh"));
+        let harden_git_env = read_only_shell || auto_approved_readonly_git;
         let mut extra_env = if read_only_shell {
             // shell_env hooks are arbitrary operator-configured processes.
             // They cannot run inside the evidence-only execution boundary.
@@ -7266,22 +7768,6 @@ impl ToolSpec for BashTool {
             std::collections::HashMap::new()
         };
         if read_only_shell {
-            let null_device = if cfg!(windows) { "NUL" } else { "/dev/null" };
-            let inert_git_helper = if cfg!(windows) {
-                "cmd.exe /d /c exit 1"
-            } else {
-                "/usr/bin/false"
-            };
-            // Read-only Bash is intentionally a small inspection surface. Git
-            // can otherwise invoke operator/repository configured helpers
-            // while performing nominal reads (a pager or fsmonitor), and it
-            // may opportunistically refresh the index. These environment
-            // overrides make those reads non-interactive and suppress the
-            // optional mutation/extension seams; the command classifier and
-            // machine authority gate remain authoritative as well.
-            extra_env.insert("GIT_OPTIONAL_LOCKS".to_string(), "0".to_string());
-            extra_env.insert("GIT_NO_LAZY_FETCH".to_string(), "1".to_string());
-            extra_env.insert("GIT_PAGER".to_string(), String::new());
             extra_env.insert("GH_PAGER".to_string(), String::new());
             extra_env.insert("GH_PROMPT_DISABLED".to_string(), "1".to_string());
             extra_env.insert("GH_NO_UPDATE_NOTIFIER".to_string(), "1".to_string());
@@ -7290,15 +7776,32 @@ impl ToolSpec for BashTool {
             // cannot redirect the call after api.github.com was approved.
             extra_env.insert("GH_HOST".to_string(), "github.com".to_string());
             extra_env.insert("GH_REPO".to_string(), String::new());
-            extra_env.insert("PAGER".to_string(), String::new());
             extra_env.insert("ENV".to_string(), String::new());
             extra_env.insert("BASH_ENV".to_string(), String::new());
             extra_env.insert("CDPATH".to_string(), String::new());
             extra_env.insert("RIPGREP_CONFIG_PATH".to_string(), String::new());
+            if let Some(path) = readonly_sanitized_path(&context.workspace) {
+                extra_env.insert("PATH".to_string(), path);
+            }
+            extra_env.insert(READONLY_ENV_MARKER.to_string(), "1".to_string());
+        }
+        if harden_git_env {
+            let null_device = if cfg!(windows) { "NUL" } else { "/dev/null" };
+            let inert_git_helper = codewhale_dependencies::Git::INERT_HELPER;
+            extra_env.retain(|key, _| {
+                let upper = key.to_ascii_uppercase();
+                !upper.starts_with("GIT_CONFIG_KEY_") && !upper.starts_with("GIT_CONFIG_VALUE_")
+            });
+            extra_env.insert("GIT_OPTIONAL_LOCKS".to_string(), "0".to_string());
+            extra_env.insert("GIT_NO_LAZY_FETCH".to_string(), "1".to_string());
+            extra_env.insert("GIT_NO_REPLACE_OBJECTS".to_string(), "1".to_string());
+            extra_env.insert("GIT_PAGER".to_string(), String::new());
+            extra_env.insert("PAGER".to_string(), String::new());
             // Ignore user/system Git configuration and replace any repository
-            // external diff helper with a fixed inert executable. Repository
-            // config and attributes are attacker-controlled evidence inputs;
-            // a nominal `git diff/log/show` must not turn them into programs.
+            // external diff/gpg/ssh/editor/askpass helper with a fixed inert
+            // executable. Repository config and attributes are attacker-controlled
+            // evidence inputs; a nominal `git diff/log/show/status/blame` must not
+            // turn them into programs.
             extra_env.insert("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string());
             extra_env.insert("GIT_CONFIG_GLOBAL".to_string(), null_device.to_string());
             extra_env.insert("GIT_CONFIG_PARAMETERS".to_string(), String::new());
@@ -7307,30 +7810,51 @@ impl ToolSpec for BashTool {
                 inert_git_helper.to_string(),
             );
             extra_env.insert("GIT_ATTR_NOSYSTEM".to_string(), "1".to_string());
-            if let Some(path) = readonly_sanitized_path(&context.workspace) {
-                extra_env.insert("PATH".to_string(), path);
+            extra_env.insert("GIT_SSH_COMMAND".to_string(), inert_git_helper.to_string());
+            extra_env.insert("GIT_EDITOR".to_string(), inert_git_helper.to_string());
+            extra_env.insert("GIT_ASKPASS".to_string(), inert_git_helper.to_string());
+            let static_git_config = [
+                ("core.fsmonitor", "false"),
+                ("core.hooksPath", null_device),
+                ("core.pager", ""),
+                ("core.sshCommand", inert_git_helper),
+                ("core.editor", inert_git_helper),
+                ("core.askPass", inert_git_helper),
+                ("core.alternateRefsCommand", ""),
+                ("credential.helper", ""),
+                ("log.showSignature", "false"),
+                ("diff.submodule", "short"),
+                ("diff.ignoreSubmodules", "dirty"),
+                ("protocol.ext.allow", "never"),
+                ("gpg.program", inert_git_helper),
+                ("gpg.openpgp.program", inert_git_helper),
+                ("gpg.x509.program", inert_git_helper),
+                ("gpg.ssh.program", inert_git_helper),
+            ];
+            let mut count = 0usize;
+            for (key, value) in static_git_config {
+                extra_env.insert(format!("GIT_CONFIG_KEY_{count}"), key.to_string());
+                extra_env.insert(format!("GIT_CONFIG_VALUE_{count}"), value.to_string());
+                count += 1;
             }
-            extra_env.insert("GIT_CONFIG_KEY_0".to_string(), "core.fsmonitor".to_string());
-            extra_env.insert("GIT_CONFIG_VALUE_0".to_string(), "false".to_string());
-            extra_env.insert("GIT_CONFIG_KEY_1".to_string(), "core.hooksPath".to_string());
-            extra_env.insert("GIT_CONFIG_VALUE_1".to_string(), null_device.to_string());
-            extra_env.insert(
-                "GIT_CONFIG_KEY_2".to_string(),
-                "log.showSignature".to_string(),
-            );
-            extra_env.insert("GIT_CONFIG_VALUE_2".to_string(), "false".to_string());
             // A working-tree read (diff, status, blame) runs the repository's
-            // clean filters, which no command-line flag disables.
-            let git_dirs = readonly_git_dirs(
+            // clean filters and diff drivers; discover and neutralize every
+            // dynamic repository driver key.
+            let git_dirs = readonly_git_dirs_with_cwd_repo(
                 command,
                 working_dir
                     .as_deref()
                     .map_or(context.workspace.as_path(), std::path::Path::new),
+                enforced_readonly || auto_approved_readonly_git,
             );
             let overrides = tokio::task::spawn_blocking(move || {
-                let mut overrides = std::collections::BTreeSet::new();
+                let mut overrides = std::collections::BTreeMap::new();
                 for dir in git_dirs {
-                    overrides.extend(codewhale_dependencies::Git::review_filter_overrides(&dir)?);
+                    for (key, value) in
+                        codewhale_dependencies::Git::review_shell_config_overrides(&dir)?
+                    {
+                        overrides.insert(key, value);
+                    }
                 }
                 anyhow::Ok(overrides)
             })
@@ -7338,17 +7862,16 @@ impl ToolSpec for BashTool {
             .map_err(|e| ToolError::execution_failed(format!("git task panicked: {e}")))?
             .map_err(|e| {
                 ToolError::permission_denied(format!(
-                    "Read-only shell could not inspect the repository's Git filters: {e:#}"
+                    "Read-only shell could not inspect the repository's Git configuration: {e:#}"
                 ))
             })?;
-            let mut count = 3;
             for (key, value) in overrides {
                 extra_env.insert(format!("GIT_CONFIG_KEY_{count}"), key);
                 extra_env.insert(format!("GIT_CONFIG_VALUE_{count}"), value.to_string());
                 count += 1;
             }
             extra_env.insert("GIT_CONFIG_COUNT".to_string(), count.to_string());
-            extra_env.insert(READONLY_ENV_MARKER.to_string(), "1".to_string());
+            extra_env.insert(GIT_HARDENING_ENV_MARKER.to_string(), "1".to_string());
         }
         insert_agent_mark_env(&mut extra_env, context);
 
@@ -7364,6 +7887,45 @@ impl ToolSpec for BashTool {
             .as_ref()
             .map(HeavyCommandPermit::memory_pressure);
 
+        let script_launch = if let Some(request) = input.get("skill_script") {
+            if !self.optional_timeout
+                || action != "run"
+                || !matches!(context.shell_policy, ShellPolicy::Full)
+                || enforced_readonly
+                || background
+                || interactive
+                || tty
+                || stdin_data.is_some()
+                || context.sandbox_backend.is_some()
+                || context.acp_host.is_some()
+            {
+                return Err(ToolError::permission_denied(
+                    "skill_script requires a local foreground bash action with full shell permission",
+                ));
+            }
+            for key in [
+                "NODE_OPTIONS",
+                "NODE_DEBUG",
+                "NODE_DEBUG_NATIVE",
+                "BASH_ENV",
+                "ENV",
+                "LD_PRELOAD",
+                "LD_AUDIT",
+                "DYLD_INSERT_LIBRARIES",
+            ] {
+                extra_env.insert(key.to_string(), String::new());
+            }
+            Some(
+                super::skill::script::ScriptLaunch::prepare(
+                    request.clone(),
+                    command.to_string(),
+                    context,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         // Route through external sandbox backend when configured.
         if let Some(backend) = &context.sandbox_backend {
             if self.optional_timeout {
@@ -7393,7 +7955,19 @@ impl ToolSpec for BashTool {
             }
 
             let started = std::time::Instant::now();
-            let backend_result = backend.exec(command, &extra_env).await;
+            let backend_command =
+                if auto_approved_readonly_git && command_is_admitted_readonly_git(command) {
+                    let (program, args) = hardened_readonly_argv(command)
+                        .map_err(|e| ToolError::permission_denied(e.to_string()))?;
+                    std::iter::once(program)
+                        .chain(args)
+                        .map(|word| shell_words::quote(&word).into_owned())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                } else {
+                    command.to_string()
+                };
+            let backend_result = backend.exec(&backend_command, &extra_env).await;
 
             let (result, persisted_artifact) = match backend_result {
                 Ok(output) => {
@@ -7505,8 +8079,19 @@ impl ToolSpec for BashTool {
             attach_python_build_dependency_hint(&mut metadata, python_dependency_hint);
             if let Some(artifact) = persisted_artifact.as_ref() {
                 output.push_str("\n\n");
+                output.push_str(&format_shell_exit_duration_summary(
+                    result.exit_code,
+                    result.duration_ms,
+                ));
+                output.push(' ');
                 output.push_str(&format_persisted_shell_artifact_footer(artifact));
                 stamp_persisted_shell_artifact_metadata(&mut metadata, artifact, &output);
+            } else if result.stdout_truncated || result.stderr_truncated {
+                output.push_str("\n\n");
+                output.push_str(&format_shell_exit_duration_summary(
+                    result.exit_code,
+                    result.duration_ms,
+                ));
             }
 
             return Ok(ToolResult {
@@ -7603,18 +8188,37 @@ impl ToolSpec for BashTool {
             }
             result.map(|result| (result, None))
         } else {
+            let readonly_hardening = if policy_readonly && !enforced_readonly {
+                ReadonlyCommandHardening::StrictReadOnly(context.workspace.as_path())
+            } else if enforced_readonly {
+                ReadonlyCommandHardening::GitReadOnlyIfAdmitted {
+                    workspace: context.workspace.as_path(),
+                    require_native_sandbox: true,
+                }
+            } else if auto_approved_readonly_git {
+                ReadonlyCommandHardening::GitReadOnlyIfAdmitted {
+                    workspace: context.workspace.as_path(),
+                    require_native_sandbox: false,
+                }
+            } else {
+                ReadonlyCommandHardening::None
+            };
             execute_foreground_via_background(
                 context,
                 command,
+                script_launch.as_ref(),
                 description.clone(),
                 heavy_permit,
                 working_dir,
                 timeout_ms,
-                stdin_data.as_deref(),
-                combined_output,
+                script_launch
+                    .as_ref()
+                    .map(|script| script.input.as_str())
+                    .or(stdin_data.as_deref()),
+                combined_output && script_launch.is_none(),
                 policy_override,
                 extra_env,
-                matches!(context.shell_policy, ShellPolicy::ReadOnly) && !enforced_readonly,
+                readonly_hardening,
                 timeout_bounds_ms,
                 wants_receipt,
                 &mut receipt_identity,
@@ -7624,6 +8228,7 @@ impl ToolSpec for BashTool {
 
         match result {
             Ok((result, persisted_artifact)) => {
+                let skill_receipt = script_launch.as_ref().and_then(|launch| launch.receipt());
                 let backgrounded_foreground =
                     !background && !interactive && result.status == ShellStatus::Running;
                 if (background || backgrounded_foreground)
@@ -7660,7 +8265,7 @@ impl ToolSpec for BashTool {
                 if self.optional_timeout {
                     let network_restricted_hint = readonly_offline_hint
                         .or_else(|| shell_network_restricted_hint(context, command, &result));
-                    return finish_contract_bash_result(
+                    let mut finished = finish_contract_bash_result(
                         result,
                         timeout_ms,
                         context,
@@ -7672,6 +8277,20 @@ impl ToolSpec for BashTool {
                         description.as_deref(),
                         persisted_artifact,
                     );
+                    if let Some(receipt) = skill_receipt {
+                        let metadata = match &mut finished {
+                            Ok(result) => result.metadata.as_mut(),
+                            Err(ToolError::ExecutionFailed { metadata, .. }) => metadata.as_mut(),
+                            Err(_) => None,
+                        };
+                        if let (Some(values), Some(fields)) = (
+                            metadata.and_then(|m| m.as_object_mut()),
+                            receipt.as_object(),
+                        ) {
+                            values.extend(fields.clone());
+                        }
+                    }
+                    return finished;
                 }
                 let task_id_str = result.task_id.clone().unwrap_or_default();
                 let stdout_summary = summarize_output(&result.stdout);
@@ -7756,8 +8375,9 @@ impl ToolSpec for BashTool {
                     )
                 } else {
                     format!(
-                        "Command failed ({})\n\nSTDOUT:\n{}\n\nSTDERR:\n{}",
+                        "Command failed ({}) {}\n\nSTDOUT:\n{}\n\nSTDERR:\n{}",
                         exit_code_label(result.exit_code),
+                        format_shell_exit_duration_summary(result.exit_code, result.duration_ms),
                         result.stdout,
                         result.stderr
                     )
@@ -7865,8 +8485,19 @@ impl ToolSpec for BashTool {
                 attach_python_build_dependency_hint(&mut metadata, python_dependency_hint);
                 if let Some(artifact) = persisted_artifact.as_ref() {
                     output.push_str("\n\n");
+                    output.push_str(&format_shell_exit_duration_summary(
+                        result.exit_code,
+                        result.duration_ms,
+                    ));
+                    output.push(' ');
                     output.push_str(&format_persisted_shell_artifact_footer(artifact));
                     stamp_persisted_shell_artifact_metadata(&mut metadata, artifact, &output);
+                } else if result.stdout_truncated || result.stderr_truncated {
+                    output.push_str("\n\n");
+                    output.push_str(&format_shell_exit_duration_summary(
+                        result.exit_code,
+                        result.duration_ms,
+                    ));
                 }
 
                 Ok(ToolResult {
@@ -8740,142 +9371,12 @@ fn finalize_raw_shell_delta(
     )
 }
 
-/// Refuse a notes target this auto-approved tool must not append to.
-///
-/// The file itself must not be a symlink (a committed `notes.md -> ~/.zshrc`
-/// would redirect the append), and a target placed inside the workspace must
-/// resolve inside it after symlinked parent directories are followed.
-async fn ensure_notes_target_is_safe(
-    notes_path: &std::path::Path,
-    workspace: &std::path::Path,
-) -> Result<(), ToolError> {
-    if let Ok(meta) = tokio::fs::symlink_metadata(notes_path).await
-        && (meta.file_type().is_symlink() || !meta.is_file())
-    {
-        return Err(ToolError::permission_denied(format!(
-            "Refusing to append a note to {}: the notes path is a symlink or not a regular file.",
-            notes_path.display()
-        )));
-    }
-    if notes_path.starts_with(workspace)
-        && let (Some(parent), Ok(root)) = (
-            notes_path.parent(),
-            tokio::fs::canonicalize(workspace).await,
-        )
-    {
-        // Walk up to the nearest existing ancestor: the rest is created
-        // below as real directories, so only existing links can redirect.
-        let mut existing = parent.to_path_buf();
-        while !tokio::fs::try_exists(&existing).await.unwrap_or(false) {
-            if !existing.pop() {
-                break;
-            }
-        }
-        if let Ok(resolved) = tokio::fs::canonicalize(&existing).await
-            && !resolved.starts_with(&root)
-        {
-            return Err(ToolError::permission_denied(format!(
-                "Refusing to append a note to {}: its directory resolves outside the workspace.",
-                notes_path.display()
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Tool for appending notes to a notes file.
-pub struct NoteTool;
-
-#[async_trait]
-impl ToolSpec for NoteTool {
-    fn name(&self) -> &'static str {
-        "note"
-    }
-
-    fn description(&self) -> &'static str {
-        "Append a note to the agent notes file for persistent context across sessions."
-    }
-
-    fn input_schema(&self) -> serde_json::Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "content": {
-                    "type": "string",
-                    "description": "The note content to append"
-                }
-            },
-            "required": ["content"]
-        })
-    }
-
-    fn capabilities(&self) -> Vec<ToolCapability> {
-        vec![ToolCapability::WritesFiles]
-    }
-
-    fn approval_requirement(&self) -> ApprovalRequirement {
-        ApprovalRequirement::Auto // Notes are low-risk
-    }
-
-    async fn execute(
-        &self,
-        input: serde_json::Value,
-        context: &ToolContext,
-    ) -> Result<ToolResult, ToolError> {
-        let note_content = required_str(&input, "content")?;
-        ensure_notes_target_is_safe(&context.notes_path, &context.workspace).await?;
-
-        let mut file = if context.notes_path.starts_with(&context.workspace) {
-            let workspace = context.workspace.clone();
-            let notes_path = context.notes_path.clone();
-            let file = tokio::task::spawn_blocking(move || {
-                codewhale_util::fs_confined::open_append(&workspace, &notes_path)
-            })
-            .await
-            .map_err(|e| ToolError::execution_failed(format!("Failed to open notes file: {e}")))?
-            .map_err(|e| ToolError::execution_failed(format!("Failed to open notes file: {e}")))?;
-            tokio::fs::File::from_std(file)
-        } else {
-            // Ensure parent directory exists. Tool handlers run on the Tokio
-            // runtime, so filesystem calls use tokio::fs (blocking-call
-            // convention, #6149).
-            if let Some(parent) = context.notes_path.parent() {
-                tokio::fs::create_dir_all(parent).await.map_err(|e| {
-                    ToolError::execution_failed(format!("Failed to create notes directory: {e}"))
-                })?;
-            }
-
-            // Append to notes file
-            tokio::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&context.notes_path)
-                .await
-                .map_err(|e| {
-                    ToolError::execution_failed(format!("Failed to open notes file: {e}"))
-                })?
-        };
-
-        use tokio::io::AsyncWriteExt;
-        file.write_all(format!("\n---\n{note_content}\n").as_bytes())
-            .await
-            .map_err(|e| ToolError::execution_failed(format!("Failed to write note: {e}")))?;
-        // tokio's File finishes a write on a background thread; report
-        // success only once the bytes reached the file.
-        file.flush()
-            .await
-            .map_err(|e| ToolError::execution_failed(format!("Failed to write note: {e}")))?;
-
-        Ok(ToolResult::success(format!(
-            "Note appended to {}",
-            context.notes_path.display()
-        )))
-    }
-}
-
 #[cfg(test)]
 #[path = "shell/tests/enforced_readonly.rs"]
 mod enforced_readonly_tests;
+#[cfg(test)]
+#[path = "shell/tests/git_config_hardening.rs"]
+mod git_config_hardening_tests;
 #[cfg(test)]
 mod tests;
 
@@ -8931,23 +9432,88 @@ mod working_dir_error_tests {
     use tempfile::tempdir;
 
     #[test]
-    fn working_dir_errors_name_bash_instead_of_exec_shell() {
+    fn missing_saved_workspace_advises_recreation_or_workspace_switch() {
         let tmp = tempdir().expect("tempdir");
         let missing = tmp.path().join("does-not-exist");
-        let missing_err = validate_shell_working_dir(&missing, true)
-            .expect_err("missing dir must fail")
+        let error = validate_shell_working_dir(&missing, true)
+            .expect_err("missing saved workspace must fail")
             .to_string();
-        assert!(missing_err.contains("`bash`"), "{missing_err}");
-        assert!(missing_err.contains("`cwd`"), "{missing_err}");
-        assert!(!missing_err.contains("exec_shell"), "{missing_err}");
+        assert!(
+            error.starts_with("saved session workspace is unavailable"),
+            "{error}"
+        );
+        assert!(error.contains(&missing.display().to_string()), "{error}");
+        assert!(
+            error.contains("Recreate the directory to continue here"),
+            "{error}"
+        );
+        assert!(
+            error.contains("(/workspace <path>, or /fork after switching)"),
+            "{error}"
+        );
+        assert!(!error.contains("exec_shell"), "{error}");
+    }
 
+    #[test]
+    fn missing_requested_working_dir_advises_recreation_or_existing_directory() {
+        let tmp = tempdir().expect("tempdir");
+        let missing = tmp.path().join("does-not-exist");
+        let error = validate_shell_working_dir(&missing, false)
+            .expect_err("missing requested working directory must fail")
+            .to_string();
+        assert!(
+            error.starts_with("requested working directory is unavailable"),
+            "{error}"
+        );
+        assert!(error.contains(&missing.display().to_string()), "{error}");
+        assert!(
+            error.contains("Recreate it, or use a directory that exists"),
+            "{error}"
+        );
+        assert!(!error.contains("saved session workspace"), "{error}");
+        assert!(!error.contains("/workspace"), "{error}");
+        assert!(!error.contains("/fork"), "{error}");
+        assert!(!error.contains("exec_shell"), "{error}");
+    }
+
+    #[test]
+    fn file_saved_workspace_advises_restore_or_workspace_switch() {
+        let tmp = tempdir().expect("tempdir");
         let file = tmp.path().join("plain.txt");
         std::fs::write(&file, "x").expect("write");
-        let not_dir_err = validate_shell_working_dir(&file, false)
+        let error = validate_shell_working_dir(&file, true)
             .expect_err("file path must fail")
             .to_string();
-        assert!(not_dir_err.contains("`bash`"), "{not_dir_err}");
-        assert!(not_dir_err.contains("`cwd`"), "{not_dir_err}");
-        assert!(!not_dir_err.contains("exec_shell"), "{not_dir_err}");
+        assert!(
+            error.starts_with("saved session workspace is not a directory"),
+            "{error}"
+        );
+        assert!(
+            error.contains("Restore it as a directory to continue here"),
+            "{error}"
+        );
+        assert!(
+            error.contains("(/workspace <path>, or /fork after switching)"),
+            "{error}"
+        );
+        assert!(!error.contains("exec_shell"), "{error}");
+    }
+
+    #[test]
+    fn file_requested_working_dir_advises_existing_directory() {
+        let tmp = tempdir().expect("tempdir");
+        let file = tmp.path().join("plain.txt");
+        std::fs::write(&file, "x").expect("write");
+        let error = validate_shell_working_dir(&file, false)
+            .expect_err("file path must fail")
+            .to_string();
+        assert!(
+            error.starts_with("requested working directory is not a directory"),
+            "{error}"
+        );
+        assert!(error.contains("Use a directory that exists"), "{error}");
+        assert!(!error.contains("saved session workspace"), "{error}");
+        assert!(!error.contains("Restore or remap"), "{error}");
+        assert!(!error.contains("exec_shell"), "{error}");
     }
 }

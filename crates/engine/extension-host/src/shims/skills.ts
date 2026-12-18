@@ -58,7 +58,7 @@ export function defineSkillsService<O extends OwnerBase>(host: { ownerOf(ctx: an
     registerRoot(definition: SkillRootDefinition): () => void {
       const ctx: any = this.ctx
       const owner = host.ownerOf(ctx)
-      if (!owner) throw new Error('skills.registerRoot called outside an extension owner')
+      if (!owner) throw new Error('skills.registerRoot called outside a plugin owner')
       const root = normalizeSkillRoot(definition)
       return ctx.effect(() => host.skillRoots.register(owner, root), `skills.registerRoot(${JSON.stringify(root.path)})`)
     }

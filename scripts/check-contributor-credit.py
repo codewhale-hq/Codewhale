@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fail when someone whose work landed in this release is not credited.
 
-The three credit surfaces -- docs/CONTRIBUTORS.md, the CHANGELOG's Contributors
-block, and web/lib/release-credits.ts -- were cross-checked only against
+The three credit surfaces -- docs/CONTRIBUTORS.md, the CHANGELOG (or a pending
+changes/*.md fragment), and web/lib/release-credits.ts -- were cross-checked only against
 `requiredCandidateCredits` in docs/public-surface-facts.json, which is itself
 hand-maintained. That gate proves the three files agree with each other; it
 never asks whether the list is complete, so a contributor nobody remembered to
@@ -10,9 +10,10 @@ add was invisible to every check. Nine were missing from 0.10.0 when this was
 written.
 
 This derives the expected set from git history instead of from a list a human
-curates: commit authors, `Co-authored-by:` trailers, and `Harvested from PR #N
-by @handle` lines in the release window. Offline by design -- harvested handles
-live in the commit bodies, so no network call is needed.
+curates: commit authors, `Co-authored-by:` trailers, and `Integrated from #N
+by @handle` or `Harvested from PR #N by @handle` lines in the release window.
+Offline by design -- those handles live in the commit bodies, so no network call
+is needed.
 
 Usage: scripts/check-contributor-credit.py [<since-rev>]
 """
@@ -80,7 +81,17 @@ def noreply_ids() -> dict[str, str]:
     return out
 
 
-def expected(since: str) -> dict[str, str]:
+INTEGRATED_RE = re.compile(r"(?im)^integrated from (?:PR )?#(\d+) by @([A-Za-z0-9-]+)[ \t]*\r?$")
+INTEGRATED_START_RE = re.compile(r"(?im)^integrated from (?:PR )?#(\d+).*$")
+REVERT_RE = re.compile(r"(?im)^this reverts commit ([0-9a-f]{40})\.?")
+
+
+def reverted_shas(since: str) -> set[str]:
+    log = sh("git", "log", f"{since}..HEAD", "--format=%B%x00")
+    return {sha.lower() for sha in REVERT_RE.findall(log)}
+
+
+def expected(since: str, reverted: set[str]) -> dict[str, str]:
     """handle -> why we think they are owed credit."""
     amap = author_map()
     found: dict[str, str] = {}
@@ -99,30 +110,37 @@ def expected(since: str) -> dict[str, str]:
             return
         found.setdefault(handle, why)
 
-    log = sh("git", "log", f"{since}..HEAD", "--format=%an%x1f%ae%x1f%s%x1f%b%x00")
-    work = [parts for parts in (entry.lstrip("\n").split("\x1f", 3) for entry in log.split("\0"))
-            if len(parts) == 4 and not restoring(parts[2], parts[0], parts[1])]
-    for author, email, _, _ in work:
+    log = sh("git", "log", f"{since}..HEAD", "--format=%H%x1f%an%x1f%ae%x1f%s%x1f%b%x00")
+    work = [parts for parts in (entry.lstrip("\n").split("\x1f", 4) for entry in log.split("\0"))
+            if len(parts) == 5 and parts[0].lower() not in reverted and not restoring(parts[3], parts[1], parts[2])]
+    for _, author, email, _, _ in work:
         add(author, email, "commit author")
-    for _, _, _, body in work:
+    for _, _, _, _, body in work:
         for name, addr in re.findall(r"(?im)^co-authored-by:\s*(.+?)\s*<([^>]+)>", body):
             add(name, addr, "co-author trailer")
         for pr, handle in re.findall(r"(?i)harvested from PR #(\d+) by @([A-Za-z0-9-]+)", body):
             if handle.lower() not in SKIP:
                 found.setdefault(handle, f"harvested PR #{pr}")
+        for number, handle in INTEGRATED_RE.findall(body):
+            handle = amap.get(handle.lower(), handle)
+            if handle.lower() not in SKIP:
+                found.setdefault(handle, f"integrated #{number}")
     return found
 
 
 def main() -> int:
     since = sys.argv[1] if len(sys.argv) > 1 else sh("git", "describe", "--tags", "--abbrev=0").strip()
-    owed = expected(since)
+    reverted = reverted_shas(since)
+    owed = expected(since, reverted)
     if not owed:
         print(f"No external contributors found since {since}.")
         return 0
 
     surfaces = {
         "docs/CONTRIBUTORS.md": (ROOT / "docs/CONTRIBUTORS.md").read_text(),
-        "CHANGELOG.md": (ROOT / "CHANGELOG.md").read_text(),
+        "CHANGELOG.md or changes/": (ROOT / "CHANGELOG.md").read_text() + "".join(
+            path.read_text() for path in sorted((ROOT / "changes").glob("*.md")) if path.name != "README.md"
+        ),
         "web/lib/release-credits.ts": (ROOT / "web/lib/release-credits.ts").read_text(),
     }
 
@@ -138,6 +156,8 @@ def main() -> int:
     lost = []
     broken: list[tuple[str, str]] = []
     credited: set[str] = set()
+    integrated_in: dict[str, set[str]] = {}
+    malformed: list[tuple[str, str, str]] = []
 
     def login(name: str, addr: str) -> str:
         nm = NOREPLY.search(addr)
@@ -154,12 +174,14 @@ def main() -> int:
         return nm.group(2).lower() if known == nm.group(1) else ""
 
     log = sh("git", "log", f"{since}..HEAD",
-             "--format=%h%x1f%an%x1f%ae%x1f%(trailers:key=Co-authored-by,unfold)%x1f%B%x00")
+             "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%(trailers:key=Co-authored-by,unfold)%x1f%B%x00")
     for entry in log.split("\0"):
-        parts = entry.strip().split("\x1f", 4)
-        if len(parts) < 5:
+        parts = entry.strip().split("\x1f", 5)
+        if len(parts) < 6:
             continue
-        sha, name, email, parsed, body = parts
+        full_sha, sha, name, email, parsed, body = parts
+        if full_sha.lower() in reverted:
+            continue
         m = re.search(r"\d+\+([^@<>\s]+)@users\.noreply\.github\.com", email)
         author = (amap.get(email.lower()) or amap.get(name.lower()) or (m.group(1) if m else name)).lower()
         trailers = re.findall(r"(?im)^co-authored-by:\s*(.+?)\s*<([^>]+)>", parsed)
@@ -178,6 +200,17 @@ def main() -> int:
                 lost.append(f"  {sha} harvested @{handle} but is authored by {name}")
             broken.append((amap.get(handle.lower(), handle).lower(),
                            f"{sha} harvested @{handle} with neither authorship nor a Co-authored-by trailer for them"))
+        for started in INTEGRATED_START_RE.finditer(body):
+            match = INTEGRATED_RE.fullmatch(started.group(0))
+            if not match:
+                malformed.append((started.group(1), full_sha, f"{sha} has {started.group(0).strip()!r}; "
+                                                              "write one 'Integrated from #N by @handle' line per person"))
+                continue
+            integrated_in.setdefault(match.group(1), set()).add(full_sha)
+            handle = match.group(2)
+            if handle.lower() not in SKIP:
+                broken.append((amap.get(handle.lower(), handle).lower(),
+                               f"{sha} integrated @{handle} with neither authorship nor a Co-authored-by trailer for them"))
         if any(author.startswith(skip) for skip in SKIP):
             for co_name, co_email in re.findall(r"(?im)^co-authored-by:\s*(.+?)\s*<([^>]+)>", body):
                 cm = re.search(r"\d+\+([^@<>\s]+)@users\.noreply\.github\.com", co_email)
@@ -191,6 +224,8 @@ def main() -> int:
               "well-formed Co-authored-by trailer whose address is linked to their account):\n")
         print("\n".join(lost))
     broken = [(login, why) for login, why in broken if login.lower() not in credited]
+    broken += [(f"#{number}", why) for number, full_sha, why in malformed
+               if not integrated_in.get(number, set()) - {full_sha}]
     if broken:
         print("\nCredit GitHub cannot see:\n")
         print("\n".join(f"  {why}" for _, why in broken))
@@ -203,8 +238,8 @@ def main() -> int:
         print("\nUncredited work landed in this release:\n")
         print("\n".join(missing))
         print(
-            "\nAdd each to docs/CONTRIBUTORS.md (canonical), the CHANGELOG's\n"
-            "Contributors block, and web/lib/release-credits.ts. Harvested work\n"
+            "\nAdd each to docs/CONTRIBUTORS.md (canonical), a changes/*.md fragment's\n"
+            "credit line (or the CHANGELOG's Contributors block), and web/lib/release-credits.ts. Integrated work\n"
             "is still their work -- see AGENTS.md 'Landing other people's work'."
         )
         return 1

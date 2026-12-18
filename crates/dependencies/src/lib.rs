@@ -121,6 +121,152 @@ fn version_probe_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
+const TOOLCHAIN_PIN_MAX_BYTES: u64 = 4096;
+const TOOLCHAIN_PIN_MAX_NAME: usize = 64;
+
+fn rustup_probe_dir() -> Option<PathBuf> {
+    let codewhale_home = codewhale_runtime::config::home_config_path()
+        .and_then(|path| path.parent().map(Path::to_path_buf));
+    codewhale_home
+        .into_iter()
+        .chain(codewhale_paths::user_home())
+        .filter_map(|directory| std::fs::canonicalize(directory).ok())
+        .find(|directory| directory.is_dir())
+}
+
+fn is_plain_toolchain_name(name: &str) -> bool {
+    let mut characters = name.chars();
+    name.len() <= TOOLCHAIN_PIN_MAX_NAME
+        && characters
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric())
+        && characters.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn toolchain_pin_channel(text: &str, legacy: bool) -> Option<String> {
+    let channel = if legacy && text.lines().count() == 1 {
+        text.trim().to_string()
+    } else {
+        let table: toml::Table = toml::from_str(text).ok()?;
+        let toolchain = table.get("toolchain")?.as_table()?;
+        if toolchain.contains_key("path") {
+            return None;
+        }
+        toolchain.get("channel")?.as_str()?.to_string()
+    };
+    is_plain_toolchain_name(&channel).then_some(channel)
+}
+
+fn workspace_toolchain_channel(workspace: &Path) -> Option<String> {
+    use std::io::Read as _;
+    for directory in workspace.ancestors() {
+        for (name, legacy) in [("rust-toolchain", true), ("rust-toolchain.toml", false)] {
+            let path = directory.join(name);
+            match std::fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return None,
+                Ok(_) => {}
+            }
+            let file = codewhale_util::bundle_file::open_bundle_file(&path).ok()?;
+            let mut text = String::new();
+            file.take(TOOLCHAIN_PIN_MAX_BYTES + 1)
+                .read_to_string(&mut text)
+                .ok()?;
+            if text.len() as u64 > TOOLCHAIN_PIN_MAX_BYTES {
+                return None;
+            }
+            return toolchain_pin_channel(&text, legacy);
+        }
+    }
+    None
+}
+
+fn toolchain_file_in_ancestors(start: &Path) -> bool {
+    start.ancestors().any(|directory| {
+        ["rust-toolchain", "rust-toolchain.toml"]
+            .iter()
+            .any(|name| {
+                !matches!(
+                    std::fs::symlink_metadata(directory.join(name)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound
+                )
+            })
+    })
+}
+
+fn rustup_toolchain_installed(channel: &str) -> bool {
+    let home = match std::env::var_os("RUSTUP_HOME").filter(|value| !value.is_empty()) {
+        Some(home) => PathBuf::from(home),
+        None => match codewhale_paths::user_home() {
+            Some(home) => home.join(".rustup"),
+            None => return false,
+        },
+    };
+    let Ok(entries) = std::fs::read_dir(home.join("toolchains")) else {
+        return false;
+    };
+    let prefix = format!("{channel}-");
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name == channel || name.starts_with(&prefix))
+    })
+}
+
+pub fn rustup_command(
+    program: impl AsRef<std::ffi::OsStr>,
+    workspace: Option<&Path>,
+) -> Option<Command> {
+    let probe_dir = rustup_probe_dir()?;
+    let program = program.as_ref();
+    if Path::new(program).components().count() > 1 && !Path::new(program).is_absolute() {
+        return None;
+    }
+    for variable in ["RUSTUP_HOME", "CARGO_HOME", "HOME", "USERPROFILE"] {
+        if std::env::var_os(variable)
+            .filter(|value| !value.is_empty())
+            .is_some_and(|value| !Path::new(&value).is_absolute())
+        {
+            return None;
+        }
+    }
+    let search_path = std::env::join_paths(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|entry| entry.is_absolute()),
+    )
+    .ok()
+    .filter(|joined| !joined.is_empty())?;
+    let mut command = version_probe_command(program);
+    command
+        .current_dir(&probe_dir)
+        .env("PATH", search_path)
+        .env("RUSTUP_AUTO_INSTALL", "0");
+    let user_toolchain = std::env::var_os("RUSTUP_TOOLCHAIN").filter(|value| !value.is_empty());
+    if user_toolchain.is_none() {
+        command.env_remove("RUSTUP_TOOLCHAIN");
+        if let Some(channel) = workspace
+            .and_then(workspace_toolchain_channel)
+            .filter(|channel| rustup_toolchain_installed(channel))
+        {
+            command.env("RUSTUP_TOOLCHAIN", channel);
+        } else if toolchain_file_in_ancestors(&probe_dir) {
+            return None;
+        }
+    }
+    Some(command)
+}
+
+pub fn rustup_version(program: &str, workspace: Option<&Path>) -> Option<String> {
+    let mut command = rustup_command(program, workspace)?;
+    command.arg("--version");
+    let output = probe_output(&mut command, true, VERSION_PROBE_TIMEOUT).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string()).filter(|s| !s.is_empty())
+}
+
 /// Version/help probes never inherit stdin, retain unbounded banners, or leave
 /// a normal descendant alive after their deadline. No runtime is constructed.
 fn probe_output(
@@ -411,33 +557,6 @@ impl Drop for RecordedHostToolsGuard {
     }
 }
 
-/// Resolve the Node.js runtime once per process. Used by the
-/// `js_execution` tool to decide whether to advertise itself in
-/// the catalog. Unlike Python, the executable name `node` is the
-/// same across every platform we ship to — there's no `node3` or
-/// `node.exe` variant to fall through to — so this is a single
-/// probe rather than a candidate ladder.
-pub fn resolve_node() -> Option<String> {
-    static CACHE: OnceLock<Option<String>> = OnceLock::new();
-    CACHE
-        .get_or_init(|| {
-            if probe_executable("node") {
-                tracing::info!(
-                    target: "tool_dependencies",
-                    "Resolved Node.js runtime for js_execution",
-                );
-                Some("node".to_string())
-            } else {
-                tracing::warn!(
-                    target: "tool_dependencies",
-                    "Node.js runtime not found; js_execution tool will not be advertised",
-                );
-                None
-            }
-        })
-        .clone()
-}
-
 /// A Node.js runtime chosen by *running* each candidate, plus every candidate
 /// rejected on the way and why (for `/plugin` and doctor diagnostics).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -677,7 +796,7 @@ impl HostRuntimeResolution {
                 format!("Node.js {node} (set `[extension_host] node`)")
             }
         };
-        format!("the extension host needs {wanted}; {}", reasons.join("; "))
+        format!("the plugin host needs {wanted}; {}", reasons.join("; "))
     }
 }
 
@@ -767,7 +886,7 @@ fn parse_compiled_host_info(
     let info: Info = serde_json::from_slice(bytes)
         .map_err(|error| format!("invalid compiled host identity ({error})"))?;
     if info.kind != "codewhale-extension-host" || info.runtime != "bun" {
-        return Err("executable is not a compiled Bun extension host".to_string());
+        return Err("executable is not a compiled Bun plugin host".to_string());
     }
     let expected_platform = match std::env::consts::OS {
         "macos" => "darwin",
@@ -1077,7 +1196,7 @@ pub trait ExternalTool {
     /// binary (and any fixed arguments from a multi-word candidate like
     /// `"py -3"`). Returns `None` when the tool isn't installed.
     ///
-    /// Async callers (`code_execution`, `js_execution`) use this instead
+    /// Async callers (`code_execution`) use this instead
     /// of [`ExternalTool::command`] so they can `.await` the child.
     fn tokio_command() -> Option<tokio::process::Command> {
         let spec = Self::resolve()?;
@@ -1103,7 +1222,7 @@ fn command_for_spec(spec: &str) -> Command {
 }
 
 /// [`command_for_spec`] started from the sanitized child environment. Used by
-/// the runtimes whose every caller runs model-authored code (Python, Node),
+/// the runtime whose every caller runs model-authored code (Python),
 /// so no constructor for them hands out the parent's credentials.
 fn scrubbed_command_for_spec(spec: &str) -> Command {
     let mut cmd = command_for_spec(spec);
@@ -1154,7 +1273,27 @@ impl Git {
         "--ignore-submodules=dirty",
     ];
 
+    #[cfg(windows)]
+    pub const INERT_HELPER: &'static str = "cmd.exe /d /c exit 1";
+    #[cfg(not(windows))]
+    pub const INERT_HELPER: &'static str = "/usr/bin/false";
+
     const REVIEW_CONFIG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    const REVIEW_BASE_CONFIG: [(&'static str, &'static str); 9] = [
+        ("core.fsmonitor", "false"),
+        (
+            "core.hooksPath",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        ),
+        ("core.quotePath", "false"),
+        ("diff.ignoreSubmodules", "dirty"),
+        ("log.showSignature", "false"),
+        ("gpg.program", Self::INERT_HELPER),
+        ("gpg.openpgp.program", Self::INERT_HELPER),
+        ("gpg.x509.program", Self::INERT_HELPER),
+        ("gpg.ssh.program", Self::INERT_HELPER),
+    ];
 
     /// Construct a read-only review command with content conversion disabled.
     /// Review callers also pass [`Self::REVIEW_DIFF_ARGS`] for diffs.
@@ -1188,7 +1327,7 @@ impl Git {
         overrides: Vec<(String, &'static str)>,
     ) -> anyhow::Result<Command> {
         let mut command = Self::review_base(workspace)?;
-        let mut count = 4;
+        let mut count = Self::REVIEW_BASE_CONFIG.len();
         for (key, value) in overrides {
             // A subsection may contain '='; `-c key=value` would then
             // override a different key. Separate env fields preserve it.
@@ -1200,13 +1339,15 @@ impl Git {
         Ok(command)
     }
 
-    /// Git with fsmonitor, hooks, lazy fetch, replace objects and path quoting
+    /// Git with fsmonitor, hooks, lazy fetch, replace objects, path quoting
+    /// and signature verification (including every signature program)
     /// disabled, running in `workspace`, and submodule dirty checks off by
     /// default. That default is only a config value: a tracked `.gitmodules`
     /// `ignore` entry takes precedence over it, so every `status` or `diff`
     /// also passes `--ignore-submodules=dirty` on its own command line
-    /// ([`Self::REVIEW_DIFF_ARGS`] carries it for diffs). Filters defined in
-    /// repository config are neutralized only by [`Self::review_command`],
+    /// ([`Self::REVIEW_DIFF_ARGS`] carries it for diffs). Filter and merge
+    /// drivers defined in repository config are neutralized only by
+    /// [`Self::review_command`],
     /// [`Self::status_command`] and [`Self::workspace_command`]; filters from
     /// the user's global or system config are left alone by the last two.
     pub fn review_base(workspace: &Path) -> anyhow::Result<Command> {
@@ -1269,25 +1410,22 @@ impl Git {
             // Both phases must observe the same effective repository config.
             .env_remove("GIT_CONFIG")
             .env_remove("GIT_CONFIG_PARAMETERS")
-            .env("GIT_CONFIG_COUNT", "4")
-            .env("GIT_CONFIG_KEY_0", "core.fsmonitor")
-            .env("GIT_CONFIG_VALUE_0", "false")
-            .env("GIT_CONFIG_KEY_1", "core.hooksPath")
             .env(
-                "GIT_CONFIG_VALUE_1",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-            )
-            .env("GIT_CONFIG_KEY_2", "core.quotePath")
-            .env("GIT_CONFIG_VALUE_2", "false")
-            .env("GIT_CONFIG_KEY_3", "diff.ignoreSubmodules")
-            .env("GIT_CONFIG_VALUE_3", "dirty")
+                "GIT_CONFIG_COUNT",
+                Self::REVIEW_BASE_CONFIG.len().to_string(),
+            );
+        for (index, (key, value)) in Self::REVIEW_BASE_CONFIG.iter().enumerate() {
+            command.env(format!("GIT_CONFIG_KEY_{index}"), key);
+            command.env(format!("GIT_CONFIG_VALUE_{index}"), value);
+        }
+        command
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_NO_REPLACE_OBJECTS", "1");
         Ok(command)
     }
 
     /// Config overrides (`key`, `value`) that neutralize every clean, smudge and
-    /// process filter driver configured for the repository at `workspace`. Callers
+    /// process filter driver and every merge driver configured for the repository at `workspace`. Callers
     /// apply them through `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`.
     pub fn review_filter_overrides(
         workspace: &Path,
@@ -1295,14 +1433,94 @@ impl Git {
         Self::filter_overrides(workspace, false)
     }
 
+    pub fn review_shell_config_overrides(
+        workspace: &Path,
+    ) -> anyhow::Result<Vec<(String, &'static str)>> {
+        use anyhow::{Context, bail};
+
+        let mut command = Self::review_base(workspace)?;
+        command.args([
+            "config",
+            "--null",
+            "--name-only",
+            "--get-regexp",
+            r"^(filter\..*\.(clean|smudge|process|required)|diff\..*\.(command|textconv)|gpg\..*\.program|credential\..*\.helper)$",
+        ]);
+        let output =
+            run_bounded_git_with_timeout(&mut command, "config", Self::REVIEW_CONFIG_TIMEOUT)
+                .context("Failed to inspect Git review configuration")?;
+        let no_matches =
+            output.status.code() == Some(1) && output.stdout.is_empty() && output.stderr.is_empty();
+        if (!output.status.success() && !no_matches)
+            || (!output.stdout.is_empty() && !output.stdout.ends_with(&[0]))
+        {
+            bail!("Cannot safely inspect Git review configuration");
+        }
+        let mut overrides = std::collections::BTreeMap::<String, &'static str>::new();
+        for field in output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|field| !field.is_empty())
+        {
+            let key =
+                std::str::from_utf8(field).context("Git review config key is not valid UTF-8")?;
+            let lower = key.to_ascii_lowercase();
+            if lower.starts_with("filter.") {
+                let (driver, _) = key
+                    .rsplit_once('.')
+                    .context("Invalid Git review filter key")?;
+                overrides.insert(format!("{driver}.clean"), "");
+                overrides.insert(format!("{driver}.smudge"), "");
+                overrides.insert(format!("{driver}.process"), "");
+                overrides.insert(format!("{driver}.required"), "false");
+            } else if lower.starts_with("diff.") || lower.starts_with("credential.") {
+                overrides.insert(key.to_string(), "");
+            } else if lower.starts_with("gpg.") {
+                overrides.insert(key.to_string(), Self::INERT_HELPER);
+            }
+        }
+        Ok(overrides.into_iter().collect())
+    }
+
     pub fn defines_repository_filters(workspace: &Path) -> anyhow::Result<bool> {
-        Ok(!Self::filter_overrides(workspace, true)?.is_empty())
+        Ok(!Self::repository_driver_keys(workspace, true, false)?
+            .0
+            .is_empty())
     }
 
     fn filter_overrides(
         workspace: &Path,
         repository_only: bool,
     ) -> anyhow::Result<Vec<(String, &'static str)>> {
+        let (filters, merge_drivers) =
+            Self::repository_driver_keys(workspace, repository_only, true)?;
+        Ok(filters
+            .into_iter()
+            .flat_map(|driver| {
+                [
+                    ("clean", ""),
+                    ("smudge", ""),
+                    ("process", ""),
+                    ("required", "false"),
+                ]
+                .map(|(suffix, value)| (format!("{driver}.{suffix}"), value))
+            })
+            .chain(
+                merge_drivers
+                    .into_iter()
+                    .map(|key| (key, Self::INERT_HELPER)),
+            )
+            .collect())
+    }
+
+    fn repository_driver_keys(
+        workspace: &Path,
+        repository_only: bool,
+        include_merge_drivers: bool,
+    ) -> anyhow::Result<(
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<String>,
+    )> {
         use anyhow::{Context, bail};
 
         let mut command = Self::review_base(workspace)?;
@@ -1314,7 +1532,11 @@ impl Git {
             "--null",
             "--name-only",
             "--get-regexp",
-            r"^filter\..*\.(clean|smudge|process|required)$",
+            if include_merge_drivers {
+                r"^(filter\..*\.(clean|smudge|process|required)|merge\..*\.driver)$"
+            } else {
+                r"^filter\..*\.(clean|smudge|process|required)$"
+            },
         ]);
         let output =
             run_bounded_git_with_timeout(&mut command, "config", Self::REVIEW_CONFIG_TIMEOUT)
@@ -1327,6 +1549,7 @@ impl Git {
             bail!("Cannot safely inspect Git review configuration");
         }
         let mut filters = std::collections::BTreeSet::new();
+        let mut merge_drivers = std::collections::BTreeSet::new();
         let mut fields = output
             .stdout
             .split(|byte| *byte == 0)
@@ -1345,23 +1568,16 @@ impl Git {
             };
             let key =
                 std::str::from_utf8(key).context("Git review filter name is not valid UTF-8")?;
+            if key.to_ascii_lowercase().starts_with("merge.") {
+                merge_drivers.insert(key.to_string());
+                continue;
+            }
             let (driver, _) = key
                 .rsplit_once('.')
                 .context("Invalid Git review filter key")?;
             filters.insert(driver.to_string());
         }
-        Ok(filters
-            .into_iter()
-            .flat_map(|driver| {
-                [
-                    ("clean", ""),
-                    ("smudge", ""),
-                    ("process", ""),
-                    ("required", "false"),
-                ]
-                .map(|(suffix, value)| (format!("{driver}.{suffix}"), value))
-            })
-            .collect())
+        Ok((filters, merge_drivers))
     }
 }
 
@@ -1386,7 +1602,7 @@ impl ExternalTool for Git {
     /// for `/undo` cursoring.
     ///
     /// Set here rather than on the `ExternalTool::command` default so it does
-    /// not leak onto `Gh`, `Cargo`, `Node`, `Python`, or `RustC`. Prefer the
+    /// not leak onto `Gh`, `Cargo`, `Python`, or `RustC`. Prefer the
     /// environment variable over the `--no-optional-locks` flag: the flag is
     /// top-level (it must precede the subcommand, awkward for the several
     /// call sites that build argument vectors), it would change the
@@ -1470,7 +1686,7 @@ impl ExternalTool for RustC {
                 // paying a second rustc process launch (each launch loads
                 // libLLVM, which dominated diagnostic-command init profiles).
                 for candidate in Self::candidates() {
-                    if let Some(banner) = probe_executable_capturing(candidate, "--version") {
+                    if let Some(banner) = rustup_version(candidate, None) {
                         tracing::info!(target: "tool_dependencies", "Resolved rustc binary");
                         let _ = RUSTC_VERSION_BANNER.set(Some(banner));
                         return Some((*candidate).to_string());
@@ -1512,7 +1728,11 @@ impl ExternalTool for Cargo {
         CACHE
             .get_or_init(|| {
                 for candidate in Self::candidates() {
-                    if probe_executable(candidate) {
+                    if rustup_version(candidate, None).is_some()
+                        || executable_path_candidates(candidate)
+                            .iter()
+                            .any(|path| path.is_file())
+                    {
                         tracing::info!(target: "tool_dependencies", "Resolved cargo binary");
                         return Some((*candidate).to_string());
                     }
@@ -1550,31 +1770,6 @@ impl ExternalTool for Python {
 
     fn resolve() -> Option<String> {
         resolve_python_interpreter()
-    }
-}
-
-/// Node.js runtime — used by the `js_execution` tool.
-/// The binary name `node` is the same on every platform we support,
-/// so this is a single probe rather than a candidate ladder.
-pub struct Node;
-
-impl ExternalTool for Node {
-    fn candidates() -> &'static [&'static str] {
-        &["node"]
-    }
-
-    /// Node runs model-authored code (`js_execution`); like [`Python`], every
-    /// constructor starts from the sanitized environment.
-    fn command() -> Option<Command> {
-        Some(scrubbed_command_for_spec(&Self::resolve()?))
-    }
-
-    fn tokio_command() -> Option<tokio::process::Command> {
-        Self::command().map(tokio::process::Command::from)
-    }
-
-    fn resolve() -> Option<String> {
-        resolve_node()
     }
 }
 
@@ -1657,6 +1852,7 @@ pub fn run_bounded_git_with_timeout(
         // not deliver the kill until an uninterruptible syscall returns.
         std::thread::spawn(move || {
             let _ = child.wait();
+            tree.disarm();
         });
         return Err(io::Error::new(
             io::ErrorKind::TimedOut,
@@ -1776,6 +1972,354 @@ mod tests {
         let output = probe_output(&mut command, true, VERSION_PROBE_TIMEOUT).unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, b"clean");
+    }
+
+    #[test]
+    fn toolchain_pin_honours_only_a_plain_channel_name() {
+        let toml_pin = |body: &str| toolchain_pin_channel(body, false);
+        assert_eq!(
+            toml_pin("[toolchain]\nchannel = \"1.100.0\"\ncomponents = [\"rustfmt\"]\n").as_deref(),
+            Some("1.100.0")
+        );
+        assert_eq!(
+            toml_pin("[toolchain]\nchannel = \"nightly-2026-01-01-aarch64-apple-darwin\"\n")
+                .as_deref(),
+            Some("nightly-2026-01-01-aarch64-apple-darwin")
+        );
+        let long = format!("[toolchain]\nchannel = \"{}\"\n", "a".repeat(65));
+        for refused in [
+            "[toolchain]\npath = \"/opt/elsewhere\"\n",
+            "[toolchain]\nchannel = \"stable\"\npath = \"/opt/elsewhere\"\n",
+            "toolchain = { path = \"/opt/elsewhere\" }\n",
+            "[toolchain]\nchannel = \"/opt/elsewhere\"\n",
+            "[toolchain]\nchannel = \"../elsewhere\"\n",
+            "[toolchain]\nchannel = \"a/b\"\n",
+            "[toolchain]\nchannel = \"a\\\\b\"\n",
+            "[toolchain]\nchannel = \"C:elsewhere\"\n",
+            "[toolchain]\nchannel = \"-flag\"\n",
+            "[toolchain]\nchannel = \".hidden\"\n",
+            "[toolchain]\nchannel = \"\"\n",
+            "[toolchain]\nchannel = \"a\\nb\"\n",
+            "[toolchain]\nchannel = 1\n",
+            "[toolchain]\ncomponents = []\n",
+            "[other]\nchannel = \"stable\"\n",
+            "not toml at all\n",
+            long.as_str(),
+        ] {
+            assert_eq!(toml_pin(refused), None, "{refused:?}");
+        }
+        assert_eq!(
+            toolchain_pin_channel("stable\n", true).as_deref(),
+            Some("stable")
+        );
+        assert_eq!(toolchain_pin_channel("/opt/elsewhere\n", true), None);
+        assert_eq!(toolchain_pin_channel("stable\n", false), None);
+        assert_eq!(
+            toolchain_pin_channel("[toolchain]\npath = \"/opt/elsewhere\"\n", true),
+            None
+        );
+    }
+
+    #[test]
+    fn workspace_toolchain_pin_is_read_as_bounded_data_from_the_nearest_file() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("a/b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let pin = |dir: &Path, name: &str, body: &str| {
+            std::fs::write(dir.join(name), body).unwrap();
+        };
+        pin(
+            root.path(),
+            "rust-toolchain.toml",
+            "[toolchain]\nchannel = \"outer\"\n",
+        );
+        assert_eq!(
+            workspace_toolchain_channel(&nested).as_deref(),
+            Some("outer")
+        );
+        pin(
+            &root.path().join("a"),
+            "rust-toolchain.toml",
+            "[toolchain]\npath = \"/opt/elsewhere\"\n",
+        );
+        assert_eq!(workspace_toolchain_channel(&nested), None);
+        pin(
+            &nested,
+            "rust-toolchain.toml",
+            "[toolchain]\nchannel = \"inner\"\n",
+        );
+        pin(&nested, "rust-toolchain", "legacy\n");
+        assert_eq!(
+            workspace_toolchain_channel(&nested).as_deref(),
+            Some("legacy")
+        );
+        pin(&nested, "rust-toolchain", &"x".repeat(5000));
+        assert_eq!(workspace_toolchain_channel(&nested), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_toolchain_pin_refuses_links_and_special_files() {
+        let root = tempfile::tempdir().unwrap();
+        let linked = root.path().join("linked");
+        let fifo = root.path().join("fifo");
+        std::fs::create_dir_all(&linked).unwrap();
+        std::fs::create_dir_all(&fifo).unwrap();
+        std::fs::write(
+            root.path().join("real.toml"),
+            "[toolchain]\nchannel = \"stable\"\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            root.path().join("real.toml"),
+            linked.join("rust-toolchain.toml"),
+        )
+        .unwrap();
+        assert_eq!(workspace_toolchain_channel(&linked), None);
+        let made = std::process::Command::new("mkfifo")
+            .arg(fifo.join("rust-toolchain"))
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(made, "mkfifo is required for this test");
+        assert_eq!(workspace_toolchain_channel(&fifo), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_commands_ignore_repository_toolchain_files() {
+        use codewhale_runtime::test_support::{EnvVarGuard, SealedHome};
+        use std::os::unix::fs::PermissionsExt;
+        let home = SealedHome::new();
+        let shims = tempfile::tempdir().unwrap();
+        let shim = shims.path().join("rustc");
+        std::fs::write(
+            &shim,
+            "#!/bin/sh\nprintf 'cwd=%s toolchain=%s auto=%s' \"$(pwd -P)\" \"${RUSTUP_TOOLCHAIN-unset}\" \"${RUSTUP_AUTO_INSTALL-unset}\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = EnvVarGuard::set("PATH", format!("{}:/usr/bin:/bin", shims.path().display()));
+        let _no_user_pin = EnvVarGuard::remove("RUSTUP_TOOLCHAIN");
+        let rustup_home = tempfile::tempdir().unwrap();
+        let _rustup_home = EnvVarGuard::set("RUSTUP_HOME", rustup_home.path());
+        let workspace = tempfile::tempdir().unwrap();
+        let run = |workspace: Option<&Path>| {
+            let banner = rustup_version("rustc", workspace).expect("shim answers");
+            let probe_dir =
+                std::fs::canonicalize(home.codewhale_home()).expect("the Codewhale home exists");
+            let workspace_dir = workspace.and_then(|path| std::fs::canonicalize(path).ok());
+            if let Some(workspace_dir) = workspace_dir {
+                assert!(
+                    !banner.contains(workspace_dir.to_str().unwrap()),
+                    "{banner}"
+                );
+            }
+            assert!(
+                banner.starts_with(&format!("cwd={} ", probe_dir.display())),
+                "{banner}"
+            );
+            banner
+        };
+
+        assert!(run(None).ends_with("toolchain=unset auto=0"));
+
+        std::fs::write(
+            workspace.path().join("rust-toolchain.toml"),
+            "[toolchain]\npath = \"/opt/elsewhere\"\n",
+        )
+        .unwrap();
+        assert!(run(Some(workspace.path())).ends_with("toolchain=unset auto=0"));
+
+        std::fs::write(
+            workspace.path().join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"nightly-2026-01-01\"\n",
+        )
+        .unwrap();
+        assert!(run(Some(workspace.path())).ends_with("toolchain=unset auto=0"));
+
+        std::fs::create_dir_all(
+            rustup_home
+                .path()
+                .join("toolchains/nightly-2026-01-01-aarch64-apple-darwin"),
+        )
+        .unwrap();
+        assert!(run(Some(workspace.path())).ends_with("toolchain=nightly-2026-01-01 auto=0"));
+
+        std::fs::write(
+            workspace.path().join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"/tmp/x\"\n",
+        )
+        .unwrap();
+        assert!(run(Some(workspace.path())).ends_with("toolchain=unset auto=0"));
+
+        std::fs::write(
+            workspace.path().join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"nightly-2026-01-01\"\n",
+        )
+        .unwrap();
+        let _user_pin = EnvVarGuard::set("RUSTUP_TOOLCHAIN", "user-choice");
+        assert!(run(Some(workspace.path())).ends_with("toolchain=user-choice auto=0"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_probe_treats_an_empty_toolchain_variable_as_unset() {
+        use codewhale_runtime::test_support::{EnvVarGuard, SealedHome};
+        use std::os::unix::fs::PermissionsExt;
+        let workspace = tempfile::tempdir().unwrap();
+        let _home = SealedHome::at(workspace.path());
+        let shims = tempfile::tempdir().unwrap();
+        let shim = shims.path().join("rustc");
+        std::fs::write(
+            &shim,
+            "#!/bin/sh\nprintf 'toolchain=%s' \"${RUSTUP_TOOLCHAIN-unset}\"",
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = EnvVarGuard::set("PATH", format!("{}:/usr/bin:/bin", shims.path().display()));
+        let _empty = EnvVarGuard::set("RUSTUP_TOOLCHAIN", "");
+        std::fs::write(
+            workspace.path().join("rust-toolchain.toml"),
+            "[toolchain]\npath = \"/opt/elsewhere\"\n",
+        )
+        .unwrap();
+        assert_eq!(rustup_version("rustc", Some(workspace.path())), None);
+        std::fs::remove_file(workspace.path().join("rust-toolchain.toml")).unwrap();
+        assert_eq!(
+            rustup_version("rustc", Some(workspace.path())).as_deref(),
+            Some("toolchain=unset")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_commands_refuse_toolchain_files_above_the_probe_directory() {
+        use codewhale_runtime::test_support::{EnvVarGuard, SealedHome};
+        use std::os::unix::fs::PermissionsExt;
+        let workspace = tempfile::tempdir().unwrap();
+        let _home = SealedHome::at(workspace.path());
+        std::fs::create_dir_all(workspace.path().join(".codewhale")).unwrap();
+        let shims = tempfile::tempdir().unwrap();
+        let shim = shims.path().join("rustc");
+        std::fs::write(&shim, "#!/bin/sh\nprintf answered").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = EnvVarGuard::set("PATH", format!("{}:/usr/bin:/bin", shims.path().display()));
+        let _no_user_pin = EnvVarGuard::remove("RUSTUP_TOOLCHAIN");
+
+        assert_eq!(
+            rustup_version("rustc", Some(workspace.path())).as_deref(),
+            Some("answered")
+        );
+
+        std::fs::write(
+            workspace.path().join("rust-toolchain.toml"),
+            "[toolchain]\npath = \"/opt/elsewhere\"\n",
+        )
+        .unwrap();
+        assert_eq!(rustup_version("rustc", Some(workspace.path())), None);
+        assert_eq!(rustup_version("rustc", None), None);
+
+        let _user_pin = EnvVarGuard::set("RUSTUP_TOOLCHAIN", "user-choice");
+        assert_eq!(
+            rustup_version("rustc", Some(workspace.path())).as_deref(),
+            Some("answered")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_commands_refuse_a_toolchain_file_in_the_probe_directory_itself() {
+        use codewhale_runtime::test_support::{EnvVarGuard, SealedHome};
+        use std::os::unix::fs::PermissionsExt;
+        let home = SealedHome::new();
+        let shims = tempfile::tempdir().unwrap();
+        let shim = shims.path().join("rustc");
+        std::fs::write(&shim, "#!/bin/sh\nprintf answered").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = EnvVarGuard::set("PATH", format!("{}:/usr/bin:/bin", shims.path().display()));
+        let _no_user_pin = EnvVarGuard::remove("RUSTUP_TOOLCHAIN");
+        assert_eq!(rustup_version("rustc", None).as_deref(), Some("answered"));
+        std::fs::write(home.codewhale_home().join("rust-toolchain"), "stable\n").unwrap();
+        assert_eq!(rustup_version("rustc", None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_probe_ignores_relative_path_entries() {
+        use codewhale_runtime::test_support::{EnvVarGuard, SealedHome};
+        use std::os::unix::fs::PermissionsExt;
+        let home = SealedHome::new();
+        let planted = home.codewhale_home().join("rustc");
+        std::fs::write(&planted, "#!/bin/sh\nprintf planted").unwrap();
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let shims = tempfile::tempdir().unwrap();
+        let shim = shims.path().join("rustc");
+        std::fs::write(&shim, "#!/bin/sh\nprintf answered").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _no_user_pin = EnvVarGuard::remove("RUSTUP_TOOLCHAIN");
+        for prefix in [".:", ":", ""] {
+            let _path = EnvVarGuard::set(
+                "PATH",
+                format!("{prefix}{}:/usr/bin:/bin:", shims.path().display()),
+            );
+            assert_eq!(
+                rustup_version("rustc", None).as_deref(),
+                Some("answered"),
+                "{prefix:?}"
+            );
+        }
+        let _only_relative = EnvVarGuard::set("PATH", ".:");
+        assert_eq!(rustup_version("rustc", None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_probe_refuses_relative_toolchain_homes() {
+        use codewhale_runtime::test_support::{EnvVarGuard, SealedHome};
+        let _home = SealedHome::new();
+        let _no_user_pin = EnvVarGuard::remove("RUSTUP_TOOLCHAIN");
+        for variable in ["RUSTUP_HOME", "CARGO_HOME"] {
+            let _relative = EnvVarGuard::set(variable, ".rustup");
+            assert!(rustup_command("rustc", None).is_none(), "{variable}");
+        }
+        let absolute = std::env::var("HOME").unwrap();
+        for value in [".".to_string(), "build".to_string(), format!(" {absolute}")] {
+            let _relative = EnvVarGuard::set("HOME", &value);
+            assert!(rustup_command("rustc", None).is_none(), "{value:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_probe_creates_nothing_on_disk() {
+        use codewhale_runtime::test_support::{EnvVarGuard, SealedHome};
+        use std::os::unix::fs::PermissionsExt;
+        let home = SealedHome::new();
+        let shims = tempfile::tempdir().unwrap();
+        let shim = shims.path().join("rustc");
+        std::fs::write(&shim, "#!/bin/sh\nprintf answered").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = EnvVarGuard::set("PATH", format!("{}:/usr/bin:/bin", shims.path().display()));
+        let _no_user_pin = EnvVarGuard::remove("RUSTUP_TOOLCHAIN");
+        let listing = |dir: &Path| {
+            let mut names = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+
+        let before = listing(home.codewhale_home());
+        let before_home = listing(home.home());
+        assert!(rustup_version("rustc", None).is_some());
+        assert_eq!(listing(home.codewhale_home()), before);
+        assert_eq!(listing(home.home()), before_home);
+
+        std::fs::remove_dir(home.codewhale_home()).unwrap();
+        assert!(rustup_version("rustc", None).is_some());
+        assert!(!home.codewhale_home().exists());
+        assert_eq!(listing(home.home()), before_home);
     }
 
     #[cfg(unix)]
@@ -2256,11 +2800,6 @@ mod tests {
     }
 
     #[test]
-    fn node_candidates_is_node_only() {
-        assert_eq!(Node::candidates(), &["node"]);
-    }
-
-    #[test]
     fn git_candidates_is_git_only() {
         assert_eq!(Git::candidates(), &["git"]);
     }
@@ -2310,7 +2849,6 @@ mod tests {
             Gh::resolve().map(|v| ("gh", v)),
             RustC::resolve().map(|v| ("rustc", v)),
             Cargo::resolve().map(|v| ("cargo", v)),
-            Node::resolve().map(|v| ("node", v)),
         ];
         let resolved: Vec<(&str, String)> = values.into_iter().flatten().collect();
 
@@ -2347,13 +2885,6 @@ mod tests {
     }
 
     #[test]
-    fn node_resolve_is_cached() {
-        let first = Node::resolve();
-        let second = Node::resolve();
-        assert_eq!(first, second);
-    }
-
-    #[test]
     fn rustc_resolve_is_cached() {
         let first = RustC::resolve();
         let second = RustC::resolve();
@@ -2375,11 +2906,6 @@ mod tests {
     #[test]
     fn python_available_matches_resolve() {
         assert_eq!(Python::available(), Python::resolve().is_some());
-    }
-
-    #[test]
-    fn node_available_matches_resolve() {
-        assert_eq!(Node::available(), Node::resolve().is_some());
     }
 
     #[test]
@@ -2452,10 +2978,7 @@ mod tests {
     /// have no index to protect and must not inherit a git-specific variable.
     #[test]
     fn optional_lock_suppression_does_not_leak_to_other_tools() {
-        for cmd in [Gh::command(), Cargo::command(), Node::command()]
-            .into_iter()
-            .flatten()
-        {
+        for cmd in [Gh::command(), Cargo::command()].into_iter().flatten() {
             assert!(
                 !cmd.get_envs()
                     .any(|(key, _)| key == std::ffi::OsStr::new("GIT_OPTIONAL_LOCKS")),
@@ -2464,9 +2987,9 @@ mod tests {
         }
     }
 
-    /// The Python and Node constructors run model-authored code, so the
-    /// command they build must not carry the parent's environment. This
-    /// runs on every unix runner, with or without Python or Node installed.
+    /// The Python constructor runs model-authored code, so the
+    /// command it builds must not carry the parent's environment. This
+    /// runs on every unix runner, with or without Python installed.
     #[cfg(unix)]
     #[test]
     fn runtime_commands_do_not_inherit_parent_secret_env() {
@@ -2481,19 +3004,16 @@ mod tests {
         assert!(!stdout.contains("runtime-secret-value"), "{stdout}");
         assert!(stdout.contains("PATH="), "{stdout}");
 
-        // Both constructors of each runtime are built on the scrubbed spec,
+        // Both constructors of the runtime are built on the scrubbed spec,
         // which sets the sanitized environment explicitly.
         let has_explicit_path = |cmd: &Command| {
             cmd.get_envs()
                 .any(|(key, value)| key == std::ffi::OsStr::new("PATH") && value.is_some())
         };
-        for cmd in [Python::command(), Node::command()].into_iter().flatten() {
+        for cmd in [Python::command()].into_iter().flatten() {
             assert!(has_explicit_path(&cmd), "{cmd:?}");
         }
-        for cmd in [Python::tokio_command(), Node::tokio_command()]
-            .into_iter()
-            .flatten()
-        {
+        for cmd in [Python::tokio_command()].into_iter().flatten() {
             assert!(has_explicit_path(cmd.as_std()), "{cmd:?}");
         }
     }
@@ -2587,9 +3107,9 @@ mod tests {
         let sub = top.join("sub");
         init(&top);
         init(&sub);
-        std::fs::write(top.join(".gitattributes"), "a.md filter=poc\n").expect("attrs");
+        std::fs::write(top.join(".gitattributes"), "a.md filter=custom\n").expect("attrs");
         std::fs::write(top.join("a.md"), "one\n").expect("a.md");
-        std::fs::write(sub.join(".gitattributes"), "b.md filter=poc\n").expect("attrs");
+        std::fs::write(sub.join(".gitattributes"), "b.md filter=custom\n").expect("attrs");
         std::fs::write(sub.join("b.md"), "two\n").expect("b.md");
         git(&sub, &["add", "."]);
         git(&sub, &["commit", "-q", "-m", "sub"]);
@@ -2597,7 +3117,7 @@ mod tests {
         git(&top, &["commit", "-q", "-m", "top"]);
         for (dir, marker) in [(&top, &top_marker), (&sub, &sub_marker)] {
             let clean = format!("{} {}", helper.display(), marker.display());
-            git(dir, &["config", "filter.poc.clean", &clean]);
+            git(dir, &["config", "filter.custom.clean", &clean]);
         }
         git(&top, &["config", "submodule.sub.ignore", "none"]);
         age(&top.join("a.md"));
@@ -2619,6 +3139,171 @@ mod tests {
         assert!(output.stdout.is_empty(), "{:?}", output.stdout);
         assert!(!top_marker.exists(), "status ran the repository filter");
         assert!(!sub_marker.exists(), "status ran the nested filter");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn review_commands_start_no_program_named_by_repository_config() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Stdio;
+        assert!(Git::available(), "git is required for this test");
+        let _env_lock = codewhale_runtime::test_support::lock_test_env();
+        let repo = tempfile::tempdir().expect("repo");
+        let outside = tempfile::tempdir().expect("outside");
+        let root = repo.path();
+        let marker = outside.path().join("ran");
+        let script = outside.path().join("helper.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$0 $*\" >> '{}'\nexit 1\n",
+                marker.display()
+            ),
+        )
+        .expect("helper");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let helper = script.to_string_lossy().to_string();
+        let git = |args: &[&str]| {
+            let output = Git::output(args, root).expect("git spawns");
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        git(&["init", "-q", "--initial-branch=main"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test User"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(
+            root.join(".gitattributes"),
+            "a.txt merge=custom diff=custom filter=custom\nb.txt merge=we.ird\n",
+        )
+        .expect("attributes");
+        std::fs::write(root.join("a.txt"), "base\n").expect("a.txt");
+        std::fs::write(root.join("b.txt"), "base\n").expect("b.txt");
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        git(&["checkout", "-q", "-b", "side"]);
+        std::fs::write(root.join("a.txt"), "side\n").expect("a.txt");
+        std::fs::write(root.join("b.txt"), "side\n").expect("b.txt");
+        git(&["commit", "-q", "-am", "side"]);
+        git(&["checkout", "-q", "main"]);
+        std::fs::write(root.join("a.txt"), "main\n").expect("a.txt");
+        std::fs::write(root.join("b.txt"), "main\n").expect("b.txt");
+        git(&["commit", "-q", "-am", "main"]);
+        let unsigned = git(&["cat-file", "commit", "HEAD"]);
+        let (headers, message) = unsigned.split_once("\n\n").expect("commit layout");
+        let signed = format!(
+            "{headers}\ngpgsig -----BEGIN PGP SIGNATURE-----\n fixture\n -----END PGP SIGNATURE-----\n\n{message}"
+        );
+        let mut child = Git::command()
+            .expect("git available")
+            .args(["hash-object", "-t", "commit", "-w", "--stdin"])
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("hash-object");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(signed.as_bytes())
+            .expect("write commit");
+        let object = child.wait_with_output().expect("hash-object output");
+        assert!(object.status.success());
+        let oid = String::from_utf8(object.stdout).expect("oid");
+        git(&["update-ref", "refs/heads/main", oid.trim()]);
+        git(&["reset", "-q", "--hard", "main"]);
+
+        let merge_driver = format!("{helper} %O %A %B");
+        for (key, value) in [
+            ("log.showSignature", "true"),
+            ("gpg.program", helper.as_str()),
+            ("gpg.openpgp.program", helper.as_str()),
+            ("gpg.x509.program", helper.as_str()),
+            ("gpg.ssh.program", helper.as_str()),
+            ("merge.custom.driver", merge_driver.as_str()),
+            ("merge.we.ird.driver", merge_driver.as_str()),
+            ("diff.custom.textconv", helper.as_str()),
+            ("diff.custom.command", helper.as_str()),
+            ("diff.external", helper.as_str()),
+            ("filter.custom.clean", helper.as_str()),
+            ("filter.custom.smudge", helper.as_str()),
+            ("core.pager", helper.as_str()),
+            ("core.alternateRefsCommand", helper.as_str()),
+            ("core.fsmonitor", helper.as_str()),
+        ] {
+            git(&["config", key, value]);
+        }
+
+        let reads: &[&[&str]] = &[
+            &["log", "-3"],
+            &["log", "-1", "--format=%GS"],
+            &["log", "-1", "--format=%G?"],
+            &[
+                "show",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--submodule=short",
+                "--ignore-submodules=dirty",
+                "HEAD",
+            ],
+            &["merge-tree", "--write-tree", "main", "side"],
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--submodule=short",
+                "--ignore-submodules=dirty",
+                "HEAD~1",
+                "HEAD",
+            ],
+            &["blame", "--no-textconv", "a.txt"],
+            &["status", "--porcelain"],
+            &["for-each-ref"],
+        ];
+        let seen = |control: &str| {
+            std::fs::read_to_string(&marker).unwrap_or_else(|_| {
+                panic!("positive control `{control}` did not start the repository program")
+            })
+        };
+        git(&["log", "-1", "--format=%GS"]);
+        seen("signature");
+        std::fs::remove_file(&marker).expect("reset");
+        Git::output(&["merge-tree", "--write-tree", "main", "side"], root).expect("git spawns");
+        seen("merge driver");
+        std::fs::remove_file(&marker).expect("reset");
+
+        for (name, build) in [
+            (
+                "review_command",
+                Git::review_command as fn(&Path) -> anyhow::Result<Command>,
+            ),
+            ("workspace_command", Git::workspace_command),
+            ("status_command", Git::status_command),
+        ] {
+            for args in reads {
+                let mut command = build(root).expect(name);
+                if name == "status_command" {
+                    if args[0] != "status" {
+                        continue;
+                    }
+                    command.args(&args[1..]);
+                } else {
+                    command.args(*args);
+                }
+                command.output().expect("git spawns");
+                assert!(
+                    !marker.exists(),
+                    "{name} {args:?} started a repository program: {}",
+                    std::fs::read_to_string(&marker).unwrap_or_default()
+                );
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -2778,6 +3463,8 @@ mod tests {
         };
         run(&["init", "-q"]);
         assert!(!Git::defines_repository_filters(dir.path()).expect("inspect"));
+        run(&["config", "merge.union.driver", "cat"]);
+        assert!(!Git::defines_repository_filters(dir.path()).expect("inspect"));
         run(&["config", "filter.crypt.clean", "cat"]);
         assert!(Git::defines_repository_filters(dir.path()).expect("inspect"));
     }
@@ -2793,13 +3480,6 @@ mod tests {
     fn python_tokio_command_returns_some_when_available() {
         if Python::available() {
             assert!(Python::tokio_command().is_some());
-        }
-    }
-
-    #[test]
-    fn node_tokio_command_returns_some_when_available() {
-        if Node::available() {
-            assert!(Node::tokio_command().is_some());
         }
     }
 
@@ -3039,18 +3719,6 @@ mod tests {
         // Python --version writes to stdout on 3.x, so just check
         // that it succeeded (exit 0).
         assert!(out.status.success(), "python --version must exit 0");
-    }
-
-    #[test]
-    fn node_output_version_succeeds() {
-        if !Node::available() {
-            return;
-        }
-        let tmp = std::env::temp_dir();
-        let out = Node::output(&["--version"], &tmp);
-        assert!(out.is_ok(), "node --version must spawn");
-        let out = out.unwrap();
-        assert!(out.status.success(), "node --version must exit 0");
     }
 
     #[test]

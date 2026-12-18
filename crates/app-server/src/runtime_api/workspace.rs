@@ -35,6 +35,22 @@ pub(super) async fn thread_workspace(
     state: &RuntimeApiState,
     thread_id: &str,
 ) -> Result<(codewhale_engine::runtime_threads::ThreadRecord, PathBuf), ApiError> {
+    thread_workspace_directory(state, thread_id)
+        .await
+        .map(|(thread, workspace, _)| (thread, workspace))
+}
+
+async fn thread_workspace_directory(
+    state: &RuntimeApiState,
+    thread_id: &str,
+) -> Result<
+    (
+        codewhale_engine::runtime_threads::ThreadRecord,
+        PathBuf,
+        std::fs::File,
+    ),
+    ApiError,
+> {
     if thread_id.trim().is_empty() {
         return Err(ApiError::bad_request("thread_id must not be empty"));
     }
@@ -50,17 +66,15 @@ pub(super) async fn thread_workspace(
                 .with_code("thread_workspace_unavailable"),
         );
     }
-    let workspace = tokio::task::spawn_blocking(move || {
-        codewhale_util::workspace_dir::open_workspace_directory(&recorded)
-            .map(|(canonical, _directory)| canonical)
-            .map_err(|_| {
-                ApiError::conflict("thread workspace is unavailable or changed")
-                    .with_code("thread_workspace_unavailable")
-            })
+    let (workspace, directory) = tokio::task::spawn_blocking(move || {
+        codewhale_util::workspace_dir::open_workspace_directory(&recorded).map_err(|_| {
+            ApiError::conflict("thread workspace is unavailable or changed")
+                .with_code("thread_workspace_unavailable")
+        })
     })
     .await
     .map_err(|_| ApiError::internal("thread workspace resolution failed"))??;
-    Ok((thread, workspace))
+    Ok((thread, workspace, directory))
 }
 
 #[derive(Deserialize)]
@@ -69,6 +83,7 @@ pub(super) struct WorkspaceFileSearchQuery {
     #[serde(default)]
     query: String,
     limit: Option<usize>,
+    thread_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -90,53 +105,58 @@ pub(super) async fn workspace_file_search(
     if !(1..=100).contains(&limit) {
         return Err(ApiError::bad_request("limit must be between 1 and 100"));
     }
+    let workspace = scoped_workspace(&state, query.thread_id.as_deref()).await?;
     if query.query.trim().is_empty() {
         return Ok(Json(WorkspaceFileSearchResponse { paths: Vec::new() }));
     }
-    let paths = tokio::task::spawn_blocking(move || {
-        collect_workspace_file_suggestions(&state.workspace, &query.query, limit)
+    let paths = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
+        let root = if query.thread_id.is_some() {
+            workspace
+        } else {
+            workspace
+                .canonicalize()
+                .map_err(|_| ApiError::internal("workspace is unavailable"))?
+        };
+        Ok(collect_workspace_file_suggestions(
+            &root,
+            &query.query,
+            limit,
+        ))
     })
     .await
     .map_err(|_| ApiError::internal("workspace file search failed"))??;
     Ok(Json(WorkspaceFileSearchResponse { paths }))
 }
 
-fn collect_workspace_file_suggestions(
-    root: &FsPath,
-    query: &str,
-    limit: usize,
-) -> Result<Vec<String>, ApiError> {
+fn collect_workspace_file_suggestions(root: &FsPath, query: &str, limit: usize) -> Vec<String> {
     use codewhale_runtime::working_set::{Workspace, rank_completion_candidates};
 
-    let root = root
-        .canonicalize()
-        .map_err(|_| ApiError::internal("workspace is unavailable"))?;
-    let workspace = Workspace::with_cwd(root.clone(), None);
+    let workspace = Workspace::with_cwd(root.to_owned(), None);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     // Reuse the composer's bounded discovery and ignore policy, without its
     // divergent-cwd pass or symlink-directory traversal. No persistent index.
     let candidates = workspace
         .completion_discovery_candidates(20_000, &|| std::time::Instant::now() >= deadline);
-    Ok(
-        rank_completion_candidates(&candidates, query, candidates.len())
-            .into_iter()
-            .filter(|candidate| {
-                let path = FsPath::new(candidate);
-                path.components()
-                    .all(|component| matches!(component, std::path::Component::Normal(_)))
-                    && root
-                        .join(path)
-                        .canonicalize()
-                        .is_ok_and(|resolved| resolved.starts_with(&root) && resolved.is_file())
-            })
-            .take(limit)
-            .collect(),
-    )
+    rank_completion_candidates(&candidates, query, candidates.len())
+        .into_iter()
+        .filter(|candidate| {
+            let path = FsPath::new(candidate);
+            path.components()
+                .all(|component| matches!(component, std::path::Component::Normal(_)))
+                && root
+                    .join(path)
+                    .canonicalize()
+                    .is_ok_and(|resolved| resolved.starts_with(root) && resolved.is_file())
+        })
+        .take(limit)
+        .collect()
 }
 
 #[derive(Debug, Serialize)]
 pub(super) struct WorkspaceStatusResponse {
     pub(super) workspace: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) canonical_workspace: Option<PathBuf>,
     pub(super) git_repo: bool,
     pub(super) branch: Option<String>,
     pub(super) head: Option<String>,
@@ -169,10 +189,16 @@ pub(super) async fn workspace_status(
     State(state): State<RuntimeApiState>,
 ) -> Result<Json<WorkspaceStatusResponse>, ApiError> {
     let workspace = state.workspace.clone();
-    tokio::task::spawn_blocking(move || collect_workspace_status(&workspace))
-        .await
-        .map(Json)
-        .map_err(|_| ApiError::internal("workspace status failed"))
+    #[cfg(test)]
+    let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
+        collect_workspace_status(&workspace)
+    })
+    .await
+    .map(Json)
+    .map_err(|_| ApiError::internal("workspace status failed"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -184,6 +210,8 @@ pub(super) struct WorkspaceTrustRequest {
 #[derive(Debug, Serialize)]
 pub(super) struct WorkspaceTrustResponse {
     workspace: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    canonical_workspace: Option<PathBuf>,
     /// The verdict as it stands *after* the write, read back through the same
     /// gate ([`codewhale_runtime::config::is_workspace_trusted`]) the engine consults.
     /// Echoing the request would report an intention; this reports the fact a
@@ -215,13 +243,18 @@ pub(super) async fn update_workspace_trust(
     let workspace = state.workspace.clone();
     let trusted = request.trusted;
     let target = workspace.clone();
-    let (config_path, recorded) = tokio::task::spawn_blocking(move || {
+    #[cfg(test)]
+    let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    let (config_path, recorded, canonical_workspace) = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
         let config_path = codewhale_runtime::config::set_workspace_trust(&target, trusted)?;
         // Read back through the engine's own gate rather than trusting the
         // write: the two are only ever allowed to agree.
         Ok::<_, anyhow::Error>((
             config_path,
             codewhale_runtime::config::is_workspace_trusted(&target),
+            target.canonicalize().ok(),
         ))
     })
     .await
@@ -229,6 +262,7 @@ pub(super) async fn update_workspace_trust(
     .map_err(|error| ApiError::internal(format!("Failed to update workspace trust: {error}")))?;
     Ok(Json(WorkspaceTrustResponse {
         workspace,
+        canonical_workspace,
         workspace_trusted: recorded,
         config_path,
         message: if recorded {
@@ -246,6 +280,7 @@ pub(super) async fn update_workspace_trust(
 pub(super) fn collect_workspace_status(workspace: &FsPath) -> WorkspaceStatusResponse {
     let mut status = WorkspaceStatusResponse {
         workspace: workspace.to_path_buf(),
+        canonical_workspace: canonical_workspace(workspace).ok(),
         git_repo: false,
         branch: None,
         head: None,
@@ -316,16 +351,12 @@ pub(super) fn collect_workspace_git_metadata(workspace: &FsPath) -> WorkspaceGit
 }
 
 fn branch_and_head(head: &GitHead) -> (Option<String>, Option<String>) {
-    match head.id {
-        Some(_) => (
-            head.branch.clone().or_else(|| {
-                head.short_id()
-                    .map(|short_id| format!("detached@{short_id}"))
-            }),
-            head.short_id().map(str::to_string),
-        ),
-        None => (None, None),
-    }
+    let short_id = head.short_id().map(str::to_string);
+    let branch = head
+        .branch
+        .clone()
+        .or_else(|| short_id.as_ref().map(|id| format!("detached@{id}")));
+    (branch, short_id)
 }
 
 fn workspace_git_metadata(workspace: &FsPath, head: &GitHead) -> WorkspaceGitMetadata {
@@ -826,6 +857,7 @@ pub(super) async fn workspace_file_read(
 
 pub(super) async fn workspace_file_write(
     State(state): State<RuntimeApiState>,
+    Query(scope): Query<ThreadScopeQuery>,
     Json(request): Json<WorkspaceFileWriteRequest>,
 ) -> Result<(StatusCode, Json<WorkspaceFileWriteResponse>), ApiError> {
     let relative = relative_request_path(&request.path, false)?;
@@ -845,9 +877,21 @@ pub(super) async fn workspace_file_write(
         .expected_revision
         .map(|revision| revision.trim().to_ascii_lowercase())
         .filter(|revision| !revision.is_empty());
-    let workspace = state.workspace.clone();
+    let (workspace, directory) = if let Some(thread_id) = scope.thread_id.as_deref() {
+        let (_, workspace, directory) = thread_workspace_directory(&state, thread_id).await?;
+        (workspace, std::sync::Arc::new(directory))
+    } else {
+        let scope = &state.workspace_scope;
+        (scope.canonical.clone(), scope.directory.clone())
+    };
     tokio::task::spawn_blocking(move || {
-        write_workspace_file(&workspace, &relative, &bytes, expected_revision.as_deref())
+        write_workspace_file(
+            &workspace,
+            &directory,
+            &relative,
+            &bytes,
+            expected_revision.as_deref(),
+        )
     })
     .await
     .map_err(|_| ApiError::internal("workspace file write failed"))?
@@ -855,6 +899,7 @@ pub(super) async fn workspace_file_write(
 
 fn write_workspace_file(
     workspace: &FsPath,
+    directory: &std::fs::File,
     relative: &FsPath,
     bytes: &[u8],
     expected_revision: Option<&str>,
@@ -882,8 +927,9 @@ fn write_workspace_file(
     // opener, which refuses links at every component. This is the user's own
     // file, not a private store: keep its mode on edit, follow the umask on
     // creation.
-    let file = codewhale_util::files::WorkspaceFile::open_shared(&root, relative, created)
-        .map_err(|error| map_fs_error(error, "file"))?;
+    let file =
+        codewhale_util::files::WorkspaceFile::open_shared_in(&root, directory, relative, created)
+            .map_err(|error| map_fs_error(error, "file"))?;
     if let Some(expected) = expected_revision {
         let current = read_confined_bytes(&file)?;
         if current.revision != expected {
@@ -1094,7 +1140,6 @@ pub(super) async fn workspace_instructions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use codewhale_dependencies::ExternalTool as _;
 
     #[cfg(unix)]
@@ -1169,6 +1214,20 @@ mod tests {
     }
 
     #[test]
+    fn a_repository_without_commits_reports_its_branch() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let repo = tmp.path();
+        assert!(Git::status(&["init", "--quiet"], repo)?.success());
+        assert!(Git::status(&["symbolic-ref", "HEAD", "refs/heads/first"], repo)?.success());
+
+        let status = collect_workspace_status(repo);
+        assert!(status.git_repo);
+        assert_eq!(status.branch.as_deref(), Some("first"));
+        assert_eq!(status.head, None);
+        Ok(())
+    }
+
+    #[test]
     fn workspace_file_search_reuses_discovery_ignores() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path();
@@ -1187,8 +1246,7 @@ mod tests {
         ] {
             std::fs::write(root.join(name), "not returned")?;
         }
-        let paths = collect_workspace_file_suggestions(root, ".rs", 100)
-            .map_err(|error| anyhow::anyhow!(error.message))?;
+        let paths = collect_workspace_file_suggestions(&root.canonicalize()?, ".rs", 100);
         assert_eq!(paths, [".agents/guide.rs", "local.rs"]);
         Ok(())
     }
@@ -1212,8 +1270,7 @@ mod tests {
         symlink(&other, root.join(".agents"))?;
         symlink(other.join("missing.rs"), root.join("broken.rs"))?;
         symlink(&root, root.join("loop"))?;
-        let paths = collect_workspace_file_suggestions(&root, ".rs", 100)
-            .map_err(|error| anyhow::anyhow!(error.message))?;
+        let paths = collect_workspace_file_suggestions(&root.canonicalize()?, ".rs", 100);
         assert_eq!(paths, ["alias.rs", "inside.rs"]);
         Ok(())
     }

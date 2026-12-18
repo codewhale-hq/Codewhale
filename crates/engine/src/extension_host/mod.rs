@@ -133,9 +133,15 @@ mod dsh_plugins;
 mod dsh_remote;
 pub(crate) use dsh_remote::end_remote_session;
 pub use dsh_remote::{RemoteClient, RemoteDenial, RemotePairing, RemoteSecret, RemoteState};
-mod dsh_settings;
+pub mod dsh_settings;
 pub(crate) mod dsh_terminal;
+pub mod dsh_webserver;
 mod dsh_workspace;
+pub use dsh_webserver::{
+    MAX_PLUGIN_ROUTE_REQUEST_BYTES, MAX_PLUGIN_ROUTE_RESPONSE_BYTES,
+    PLUGIN_ROUTE_DISPATCH_DEADLINE, PluginRouteError, PluginRouteRequest, PluginRouteResponse,
+    dispatch_plugin_route,
+};
 pub mod execution;
 pub use dsh_network::forget_plugin_credentials;
 pub use execution::StockOperation;
@@ -150,6 +156,8 @@ pub mod protocol;
 pub mod registry;
 pub mod skills;
 pub mod supervisor;
+mod team_approval;
+pub(crate) use team_approval::{TeamApproval, TeamGrant};
 pub mod ticket;
 pub mod tier;
 pub mod tool;
@@ -339,6 +347,7 @@ pub struct SupervisionOptions {
     /// cancels it (`command::COMMAND_RUN_DEADLINE`); sent to the host as
     /// `deadline_ms`.
     pub command_run_deadline: Duration,
+    pub activate_deadline: Duration,
 }
 
 impl ExtensionHostOptions {
@@ -374,6 +383,7 @@ impl Default for SupervisionOptions {
             memory_cap: supervisor::HOST_MEMORY_CAP,
             tool_call_deadline: tool::TOOL_CALL_DEADLINE,
             command_run_deadline: command::COMMAND_RUN_DEADLINE,
+            activate_deadline: supervisor::ACTIVATE_DEADLINE,
         }
     }
 }
@@ -384,6 +394,7 @@ struct SupervisionState {
     last_start: Option<Instant>,
     launch_failed: bool,
     retry_ticket: u64,
+    replay_ticket: Option<u64>,
     policy: bool,
     dirty_teardowns: VecDeque<Instant>,
     dirty_restart_pending: bool,
@@ -584,8 +595,10 @@ impl Activation {
 /// One engine's view: its plugin snapshot and the owners (plugin id →
 /// reviewed content hash) that snapshot desired at the last reconcile.
 struct AttachmentState {
+    route_authority: Option<Arc<PluginAuthority>>,
     plugins: Arc<PluginRegistry>,
     desired: BTreeMap<String, String>,
+    selected_hosts: BTreeSet<Option<PathBuf>>,
     selection: codewhale_plugins::composition_scope::CompositionSelection,
     revision: u64,
     selection_cancel: CancellationToken,
@@ -704,7 +717,7 @@ fn prepare_launch(
     };
     let root = host_root(options)?;
     let bundle = materialize_bundle(&root)?;
-    let launch = supervisor::plan_launch(
+    let mut launch = supervisor::plan_launch(
         cohort,
         &runtime,
         &bundle,
@@ -712,6 +725,7 @@ fn prepare_launch(
         options.supervision.memory_cap,
         snapshot_state_paths,
     )?;
+    launch.activate_deadline = options.supervision.activate_deadline;
     Ok((launch, summary))
 }
 
@@ -816,14 +830,14 @@ impl ManagerShared {
         {
             Ok(Ok(ack)) if ack.disposed && ack.leaked.is_empty() => return,
             Ok(Ok(ack)) => format!(
-                "extension `{}` teardown incomplete (disposed: {}, leaked: {:?})",
+                "plugin `{}` teardown incomplete (disposed: {}, leaked: {:?})",
                 owner.plugin_id, ack.disposed, ack.leaked
             ),
             Ok(Err(error)) => format!(
-                "extension `{}` teardown answer malformed: {error}",
+                "plugin `{}` teardown answer malformed: {error}",
                 owner.plugin_id
             ),
-            Err(error) => format!("extension `{}` teardown failed: {error}", owner.plugin_id),
+            Err(error) => format!("plugin `{}` teardown failed: {error}", owner.plugin_id),
         };
         self.plugin_diagnostic(&owner.plugin_id, diagnostic);
         self.record_dirty_teardown(host);
@@ -929,10 +943,10 @@ impl ManagerShared {
             }
             let owner_cohort = registry
                 .cohort_of(&owner)
-                .ok_or_else(|| "extension owner has no authority".to_string())?;
+                .ok_or_else(|| "plugin owner has no authority".to_string())?;
             if owner_cohort != cohort {
                 return Err(format!(
-                    "extension owner `{}` belongs to the {} cohort, not the {} cohort",
+                    "plugin owner `{}` belongs to the {} cohort, not the {} cohort",
                     owner.plugin_id,
                     owner_cohort.host_label(),
                     cohort.host_label()
@@ -941,7 +955,7 @@ impl ManagerShared {
             match (tier, registry.authority_for(&owner)) {
                 (HostTier::Plugin, Some(authority)) => Ok(Some(authority)),
                 (HostTier::Builtin, None) => Ok(None),
-                _ => Err("extension owner has no authority".to_string()),
+                _ => Err("plugin owner has no authority".to_string()),
             }
         }
     }
@@ -983,7 +997,7 @@ impl ManagerShared {
                 Ok(registration.owner.clone())
             } else {
                 Err(format!(
-                    "extension tool `{}` from `{}` is no longer registered",
+                    "plugin tool `{}` from `{}` is no longer registered",
                     registration.name, registration.plugin_name
                 ))
             }
@@ -1003,7 +1017,7 @@ impl ManagerShared {
                 .live_command(command.handle, &command.plugin_id, command.generation)
                 .ok_or_else(|| {
                     format!(
-                        "extension command from `{}` is no longer registered (the plugin was reloaded, disabled or lost trust)",
+                        "plugin command from `{}` is no longer registered (the plugin was reloaded, disabled or lost trust)",
                         command.plugin_id
                     )
                 })?;
@@ -1016,12 +1030,61 @@ impl ManagerShared {
                     .live_command(command.handle, &command.plugin_id, command.generation)
                     .ok_or_else(|| {
                         format!(
-                            "extension command from `{}` is no longer registered (the plugin was reloaded, disabled or lost trust)",
+                            "plugin command from `{}` is no longer registered (the plugin was reloaded, disabled or lost trust)",
                             command.plugin_id
                         )
                     })?;
                 let owner = registration.owner.clone();
                 found = Some(registration);
+                Ok(owner)
+            })
+            .await?;
+        Ok((host, found.expect("set when the owner was found")))
+    }
+
+    pub(crate) async fn live_host_for_plugin_authority(
+        &self,
+        authority: &PluginAuthority,
+    ) -> Result<(Arc<HostProcess>, OwnerRef), String> {
+        let find_owner = |registry: &OwnerRegistry| {
+            let entry = registry
+                .route_owner(authority)
+                .map_err(|_| {
+                    format!(
+                        "plugin `{}` service is already attached to another workspace",
+                        authority.plugin_id
+                    )
+                })?
+                .ok_or_else(|| {
+                    format!(
+                        "plugin `{}` has no active service for this revision",
+                        authority.plugin_id
+                    )
+                })?;
+            match &entry.state {
+                OwnerState::Active => Ok((entry.cohort.clone(), entry.owner.clone())),
+                OwnerState::Failed(_) => Err(format!(
+                    "plugin `{}` failed activation before its service became available",
+                    authority.plugin_id
+                )),
+                OwnerState::Faulted(_) => {
+                    Err(format!("plugin `{}` service faulted", authority.plugin_id))
+                }
+                OwnerState::Activating => {
+                    Err(format!("plugin `{}` is activating", authority.plugin_id))
+                }
+                OwnerState::Revoked => Err(format!(
+                    "plugin `{}` service was revoked",
+                    authority.plugin_id
+                )),
+            }
+        };
+        let (cohort, _) = find_owner(&self.registry.lock().expect("registry lock"))?;
+        let mut found = None;
+        let host = self
+            .live_host(&cohort, |registry| {
+                let (_, owner) = find_owner(registry)?;
+                found = Some(owner.clone());
                 Ok(owner)
             })
             .await?;
@@ -1069,7 +1132,7 @@ impl HostEvents for Events {
                 let shared = self
                     .shared
                     .upgrade()
-                    .ok_or_else(|| refuse("extension host manager is gone"))?;
+                    .ok_or_else(|| refuse("plugin host manager is gone"))?;
                 if self.cohort != HostCohort::Builtin {
                     return Err(refuse("execution broker is builtin-only"));
                 }
@@ -1082,7 +1145,7 @@ impl HostEvents for Events {
                 let shared = self
                     .shared
                     .upgrade()
-                    .ok_or_else(|| refuse("extension host manager is gone"))?;
+                    .ok_or_else(|| refuse("plugin host manager is gone"))?;
                 let Some(runtime) = shared.cohort_runtime(&self.cohort) else {
                     return Err(refuse("unknown host cohort"));
                 };
@@ -1096,11 +1159,12 @@ impl HostEvents for Events {
             }
             protocol::HostRequest::SubagentStart(_)
             | protocol::HostRequest::SubagentResult(_)
-            | protocol::HostRequest::SubagentDispose(_) => {
+            | protocol::HostRequest::SubagentDispose(_)
+            | protocol::HostRequest::SubagentPrompt(_) => {
                 let shared = self
                     .shared
                     .upgrade()
-                    .ok_or_else(|| refuse("extension host manager is gone"))?;
+                    .ok_or_else(|| refuse("plugin host manager is gone"))?;
                 let Some(runtime) = shared.cohort_runtime(&self.cohort) else {
                     return Err(refuse("unknown host cohort"));
                 };
@@ -1116,7 +1180,7 @@ impl HostEvents for Events {
                 let shared = self
                     .shared
                     .upgrade()
-                    .ok_or_else(|| refuse("extension host manager is gone"))?;
+                    .ok_or_else(|| refuse("plugin host manager is gone"))?;
                 let Some(runtime) = shared.cohort_runtime(&self.cohort) else {
                     return Err(refuse("unknown host cohort"));
                 };
@@ -1130,7 +1194,7 @@ impl HostEvents for Events {
             }
             protocol::HostRequest::DshBroker(params) => {
                 let Some(shared) = self.shared.upgrade() else {
-                    return Err(refuse("extension host manager is gone"));
+                    return Err(refuse("plugin host manager is gone"));
                 };
                 let Some(runtime) = shared.cohort_runtime(&self.cohort) else {
                     return Err(refuse("unknown host cohort"));
@@ -1145,7 +1209,7 @@ impl HostEvents for Events {
             }
             protocol::HostRequest::CoreCall(params) => {
                 let Some(shared) = self.shared.upgrade() else {
-                    return Err(refuse("extension host manager is gone"));
+                    return Err(refuse("plugin host manager is gone"));
                 };
                 let Some(runtime) = shared.cohort_runtime(&self.cohort) else {
                     return Err(refuse("unknown host cohort"));
@@ -1162,14 +1226,14 @@ impl HostEvents for Events {
                 let shared = self
                     .shared
                     .upgrade()
-                    .ok_or_else(|| refuse("extension host manager is gone"))?;
+                    .ok_or_else(|| refuse("plugin host manager is gone"))?;
                 let result =
                     native_mcp::admit(&shared, &self.cohort, self.generation, params, &cx).await;
                 Ok(serde_json::to_value(result).expect("registration result is JSON"))
             }
             protocol::HostRequest::Register(params) if params.kind == RegisterKind::AvatarPack => {
                 let Some(shared) = self.shared.upgrade() else {
-                    return Err(refuse("extension host manager is gone"));
+                    return Err(refuse("plugin host manager is gone"));
                 };
                 let result =
                     avatars::admit(&shared, &self.cohort, self.generation, params, &cx).await;
@@ -1177,7 +1241,7 @@ impl HostEvents for Events {
             }
             protocol::HostRequest::Register(params) if params.kind == RegisterKind::SkillRoot => {
                 let Some(shared) = self.shared.upgrade() else {
-                    return Err(refuse("extension host manager is gone"));
+                    return Err(refuse("plugin host manager is gone"));
                 };
                 let result =
                     skills::admit_root(&shared, &self.cohort, self.generation, params, &cx).await;
@@ -1195,7 +1259,7 @@ impl HostEvents for Events {
                 let shared = self
                     .shared
                     .upgrade()
-                    .ok_or_else(|| refuse("extension host manager is gone"))?;
+                    .ok_or_else(|| refuse("plugin host manager is gone"))?;
                 if self.cohort != HostCohort::Builtin {
                     return Err(refuse("MCP broker is builtin-only"));
                 }
@@ -1211,7 +1275,7 @@ impl HostEvents for Events {
     fn register(&self, params: &protocol::RegisterParams) -> RegisterResult {
         let Some(shared) = self.shared.upgrade() else {
             return RegisterResult::Refused {
-                refused: "extension host manager is gone".to_string(),
+                refused: "plugin host manager is gone".to_string(),
             };
         };
         let Some(runtime) = shared.cohort_runtime(&self.cohort) else {
@@ -1271,7 +1335,7 @@ impl HostEvents for Events {
                     RegisterKind::McpServer => "MCP server",
                 };
                 let message = format!(
-                    "extension `{}` {kind} `{}` refused: {reason}",
+                    "plugin `{}` {kind} `{}` refused: {reason}",
                     params.owner.plugin_id, params.spec.name
                 );
                 // A host naming the other tier's owner does not get to write
@@ -1324,7 +1388,7 @@ impl HostEvents for Events {
         shared.plugin_diagnostic(
             &params.owner.plugin_id,
             format!(
-                "extension `{}` faulted and was disposed: {}",
+                "plugin `{}` faulted and was disposed: {}",
                 params.owner.plugin_id, params.error
             ),
         );
@@ -1462,29 +1526,35 @@ fn schedule_restart(
         let Some(shared) = weak.upgrade() else {
             return;
         };
-        {
+        let runtime = {
             let _serial = shared.sync_lock.lock().await;
             let Some(runtime) = shared.cohort_runtime(&cohort) else {
                 return;
             };
             let mut slot = runtime.host.lock().expect("host lock");
+            let mut supervision = runtime.supervision.lock().expect("supervision lock");
             if runtime.host_generation.load(Ordering::SeqCst) != generation
-                || runtime
-                    .supervision
-                    .lock()
-                    .expect("supervision lock")
-                    .retry_ticket
-                    != ticket
+                || supervision.retry_ticket != ticket
                 || !matches!(&*slot, HostSlot::Restarting { .. })
             {
                 return;
             }
+            supervision.replay_ticket = Some(ticket);
+            drop(supervision);
             *slot = HostSlot::Idle;
-        }
+            drop(slot);
+            runtime
+        };
         let manager = ExtensionHostManager { shared };
         if let Err(error) = manager.reconcile_with_policy(policy).await {
             manager.shared.diagnostic(error);
         }
+        let mut supervision = runtime.supervision.lock().expect("supervision lock");
+        if supervision.replay_ticket == Some(ticket) {
+            supervision.replay_ticket = None;
+        }
+        drop(supervision);
+        manager.shared.reconcile_settled.notify_waiters();
     });
 }
 
@@ -1789,6 +1859,33 @@ impl ExtensionHostManager {
             .collect()
     }
 
+    pub fn native_service_state(&self, authority: &PluginAuthority) -> &'static str {
+        self.native_service_status(authority).0
+    }
+
+    pub fn native_service_status(
+        &self,
+        authority: &PluginAuthority,
+    ) -> (&'static str, Option<String>) {
+        let registry = self.shared.registry.lock().expect("registry lock");
+        let entry = match registry.route_owner(authority) {
+            Ok(entry) => entry,
+            Err(state) => return (state, None),
+        };
+        match entry.map(|entry| &entry.state) {
+            Some(OwnerState::Active) => ("active", None),
+            Some(OwnerState::Activating) => ("activating", None),
+            Some(OwnerState::Failed(reason)) => {
+                ("failed", Some(bounded_diagnostic(reason.clone())))
+            }
+            Some(OwnerState::Faulted(reason)) => {
+                ("faulted", Some(bounded_diagnostic(reason.clone())))
+            }
+            Some(OwnerState::Revoked) => ("revoked", None),
+            None => ("not_started", None),
+        }
+    }
+
     /// Recent retained diagnostics for exactly this plugin, not a persistent
     /// log. The command renderer escapes each field before displaying it.
     #[must_use]
@@ -2006,6 +2103,7 @@ impl ExtensionHostManager {
             .lock()
             .expect("registry lock")
             .forget_inactive_for_cohort(cohort);
+        self.shared.reconcile_settled.notify_waiters();
     }
 
     fn retry_launch_on_attach(&self) {
@@ -2040,6 +2138,22 @@ impl ExtensionHostManager {
     /// is reconciled until `HostAttachment::sync` or a background sync.
     #[must_use]
     pub fn attach(self: &Arc<Self>, plugins: Arc<PluginRegistry>) -> HostAttachment {
+        self.attach_with_authority(plugins, None)
+    }
+
+    pub fn attach_plugin_route(
+        self: &Arc<Self>,
+        plugins: Arc<PluginRegistry>,
+        authority: PluginAuthority,
+    ) -> HostAttachment {
+        self.attach_with_authority(plugins, Some(Arc::new(authority)))
+    }
+
+    fn attach_with_authority(
+        self: &Arc<Self>,
+        plugins: Arc<PluginRegistry>,
+        route_authority: Option<Arc<PluginAuthority>>,
+    ) -> HostAttachment {
         self.retry_launch_on_attach();
         let id = self.shared.next_attachment.fetch_add(1, Ordering::SeqCst) + 1;
         self.shared
@@ -2049,6 +2163,7 @@ impl ExtensionHostManager {
             .insert(
                 id,
                 AttachmentState {
+                    route_authority,
                     plugins: Arc::new(plugins.bind_caller(
                         codewhale_plugins::composition_scope::SelectionRevision {
                             attachment_id: id,
@@ -2056,6 +2171,7 @@ impl ExtensionHostManager {
                         },
                     )),
                     desired: BTreeMap::new(),
+                    selected_hosts: Default::default(),
                     selection: codewhale_plugins::composition_scope::CompositionSelection::default(
                     ),
                     revision: 1,
@@ -2088,7 +2204,7 @@ impl ExtensionHostManager {
         if !activation::extension_host_policy_enabled() {
             return if wait_for_owner {
                 Err(
-                    "the extension host is switched off in this process, so native plugin code did not start"
+                    "the plugin host is switched off in this process, so native plugin code did not start"
                         .to_string(),
                 )
             } else {
@@ -2102,7 +2218,7 @@ impl ExtensionHostManager {
             {
                 return Ok(Some(report));
             }
-            return Err("the extension host is not running for this session".to_string());
+            return Err("the plugin host is not running for this session".to_string());
         }
         self.revoke_stale_or_removed_owners(plugins);
         self.retry_cohort(&HostCohort::reviewed());
@@ -2121,13 +2237,13 @@ impl ExtensionHostManager {
             () = cancel.cancelled() => {
                 self.reload_and_reconcile_in_background();
                 return Err(
-                    "cancelled while waiting for the extension host to start plugin code"
+                    "cancelled while waiting for the plugin host to start plugin code"
                         .to_string(),
                 );
             }
             res = &mut reconcile_task => match res {
                 Ok(res) => res,
-                Err(error) => Err(format!("extension host reconcile task failed: {error}")),
+                Err(error) => Err(format!("plugin host reconcile task failed: {error}")),
             },
         };
         let deadline = tokio::time::Instant::now() + timeout;
@@ -2212,8 +2328,7 @@ impl ExtensionHostManager {
                         )
                     {
                         return Err(
-                            "the extension host did not select this plugin for activation"
-                                .to_string(),
+                            "the plugin host did not select this plugin for activation".to_string()
                         );
                     }
                     if !restarting_in_flight
@@ -2225,7 +2340,7 @@ impl ExtensionHostManager {
                         )
                     {
                         return Err(
-                            "plugin activation did not register an owner in the extension host"
+                            "plugin activation did not register an owner in the plugin host"
                                 .to_string(),
                         );
                     }
@@ -2235,13 +2350,13 @@ impl ExtensionHostManager {
                 biased;
                 () = cancel.cancelled() => {
                     return Err(
-                        "cancelled while waiting for the extension host to start plugin code"
+                        "cancelled while waiting for the plugin host to start plugin code"
                             .to_string(),
                     );
                 }
                 () = tokio::time::sleep_until(deadline) => {
                     return Err(
-                        "the extension host did not finish starting native plugin code in time"
+                        "the plugin host did not finish starting native plugin code in time"
                             .to_string(),
                     );
                 }
@@ -2297,6 +2412,7 @@ impl ExtensionHostManager {
                     },
                 ));
                 state.desired.clear();
+                state.selected_hosts.clear();
                 state.selection = Default::default();
             }
         }
@@ -2482,7 +2598,7 @@ impl ExtensionHostManager {
                     .map(|existing| existing.registration_origin().into_owned())
                     .unwrap_or_else(|| "another tool".to_string());
                 self.shared.plugin_diagnostic(&registration.owner.plugin_id, format!(
-                    "extension tool `{}` from `{}` skipped: the name is already registered by {origin}",
+                    "plugin tool `{}` from `{}` skipped: the name is already registered by {origin}",
                     registration.name, registration.plugin_name
                 ));
                 continue;
@@ -2664,12 +2780,16 @@ impl ExtensionHostManager {
             return Ok(());
         }
         let (desired, errors) = loop {
-            let snapshots: Vec<(u64, Arc<PluginRegistry>)> = shared
+            let snapshots = shared
                 .attachments
                 .lock()
                 .expect("attachments lock")
                 .iter()
-                .map(|(id, state)| (*id, Arc::clone(&state.plugins)))
+                .map(|(id, state)| AttachmentSnapshot {
+                    id: *id,
+                    plugins: state.plugins.clone(),
+                    route_authority: state.route_authority.clone(),
+                })
                 .collect();
             #[cfg(any(test, feature = "test-support"))]
             let env_scope = crate::test_support::env_scope_ticket();
@@ -2733,10 +2853,7 @@ impl ExtensionHostManager {
             for (plugin_id, authority, config_hash, cohort) in &existing {
                 let keep = desired.get(plugin_id).is_some_and(|want| {
                     want.cohort == *cohort
-                        && want.authority.content_hash == authority.content_hash
-                        && want.authority.capability_hash == authority.capability_hash
-                        && want.authority.state_generation == authority.state_generation
-                        && want.authority.state_path == authority.state_path
+                        && &want.authority == authority
                         && wanted_config.get(plugin_id) == Some(config_hash)
                 });
                 if !keep {
@@ -2773,7 +2890,7 @@ impl ExtensionHostManager {
             dsh_remote::withdraw_owner(&owner);
             shared.plugin_diagnostic(
                 &owner.plugin_id,
-                format!("extension `{}` revoked", owner.plugin_id),
+                format!("plugin `{}` revoked", owner.plugin_id),
             );
             if let Ok(host) = shared.ready_host(&cohort) {
                 host.revoke_calls_of(&owner.plugin_id);
@@ -2830,7 +2947,7 @@ impl ExtensionHostManager {
                         shared.plugin_diagnostic(
                             &plugin_id,
                             format!(
-                                "extension `{}` is waiting for its agent host to exit before moving to the reviewed host",
+                                "plugin `{}` is waiting for its agent host to exit before moving to the reviewed host",
                                 want.plugin_name
                             ),
                         );
@@ -3331,7 +3448,7 @@ impl ExtensionHostManager {
             dsh_remote::withdraw_owner(&owner);
             shared.plugin_diagnostic(
                 &owner.plugin_id,
-                format!("extension `{}` revoked", owner.plugin_id),
+                format!("plugin `{}` revoked", owner.plugin_id),
             );
             if let Ok(host) = shared.ready_host(&HostCohort::Builtin) {
                 host.revoke_calls_of(&owner.plugin_id);
@@ -3366,7 +3483,7 @@ impl ExtensionHostManager {
             let materialize_root = root.clone();
             tokio::task::spawn_blocking(move || materialize_bundle(&materialize_root))
                 .await
-                .map_err(|error| format!("extension host bundle preparation failed: {error}"))??;
+                .map_err(|error| format!("plugin host bundle preparation failed: {error}"))??;
         }
         let mut activations = Vec::new();
         for module in wanted {
@@ -3472,7 +3589,7 @@ impl ExtensionHostManager {
             Err(reason) => {
                 shared.plugin_diagnostic(
                     plugin_id,
-                    format!("extension `{}` was not activated: {reason}", want.name),
+                    format!("plugin `{}` was not activated: {reason}", want.name),
                 );
                 return;
             }
@@ -3533,7 +3650,7 @@ impl ExtensionHostManager {
                     .mark_failed(&owner, OwnerState::Failed(reason.clone()));
                 shared.plugin_diagnostic(
                     plugin_id,
-                    format!("extension `{}` failed to activate: {reason}", want.name),
+                    format!("plugin `{}` failed to activate: {reason}", want.name),
                 );
                 return;
             }
@@ -3583,10 +3700,7 @@ impl ExtensionHostManager {
                     .mark_failed(&owner, OwnerState::Failed(reason.clone()));
                 shared.plugin_diagnostic(
                     plugin_id,
-                    format!(
-                        "extension `{}` failed Native admission: {reason}",
-                        want.name
-                    ),
+                    format!("plugin `{}` failed Native admission: {reason}", want.name),
                 );
                 shared.deactivate_owner(host, &owner).await;
                 return;
@@ -3626,6 +3740,12 @@ impl ExtensionHostManager {
                     imported.1.insert(path.clone(), sha256.clone());
                 }
             }
+            let bundled_first_party = want.authority.as_ref().is_some_and(|auth| {
+                codewhale_plugins::builtin::is_bundled_agent_teams_id(
+                    auth.plugin_id.as_str(),
+                    &want.name,
+                )
+            });
             let request = CoreRequest::Activate(ActivateParams {
                 scope: scope.clone(),
                 owner: owner.clone(),
@@ -3636,6 +3756,7 @@ impl ExtensionHostManager {
                 },
                 config: config.value.clone(),
                 data_dir: Some(data_dir.clone()),
+                bundled_first_party,
             });
             let outcome = host
                 .call(request, Some(plugin_id.to_string()))
@@ -3717,7 +3838,7 @@ impl ExtensionHostManager {
                 .mark_failed(&owner, OwnerState::Failed(reason.clone()));
             shared.plugin_diagnostic(
                 plugin_id,
-                format!("extension `{}` failed to activate: {reason}", want.name),
+                format!("plugin `{}` failed to activate: {reason}", want.name),
             );
             // Per-entry acknowledgements above account for incomplete cleanup.
             // Also retire the now-empty parent so its owner record cannot linger.
@@ -3747,7 +3868,7 @@ impl ExtensionHostManager {
                     shared.plugin_diagnostic(
                         plugin_id,
                         format!(
-                            "extension `{}` active (tools: {}; commands: {})",
+                            "plugin `{}` active (tools: {}; commands: {})",
                             want.name,
                             tools.iter().cloned().collect::<Vec<_>>().join(", "),
                             commands
@@ -3769,7 +3890,7 @@ impl ExtensionHostManager {
                     .mark_failed(&owner, OwnerState::Failed(reason.clone()));
                 shared.plugin_diagnostic(
                     plugin_id,
-                    format!("extension `{}` failed to activate: {reason}", want.name),
+                    format!("plugin `{}` failed to activate: {reason}", want.name),
                 );
                 shared.deactivate_owner(host, &owner).await;
             }
@@ -3909,7 +4030,7 @@ impl ExtensionHostManager {
                 )
             })
             .await
-            .map_err(|error| format!("extension host preparation failed: {error}"))
+            .map_err(|error| format!("plugin host preparation failed: {error}"))
             .and_then(|result| result);
             let (launch, summary) = match prepared {
                 Ok(prepared) => prepared,
@@ -3979,7 +4100,7 @@ impl ExtensionHostManager {
                     if runtime.pinned.is_none() {
                         runtime.pinned = Some((host.runtime.clone(), summary.clone()));
                         drop(runtime);
-                        shared.diagnostic(format!("extension host runtime: {summary}"));
+                        shared.diagnostic(format!("plugin host runtime: {summary}"));
                     }
                 }
                 if host.has_exited() {
@@ -4050,7 +4171,7 @@ impl ExtensionHostManager {
                     .registry
                     .lock()
                     .expect("registry lock")
-                    .revoke_cohort(&host.cohort, "extension host shut down");
+                    .revoke_cohort(&host.cohort, "plugin host shut down");
                 host.shutdown().await;
             }
         }
@@ -4076,7 +4197,7 @@ impl ExtensionHostManager {
 /// Human-readable host section for `/plugin`.
 pub fn render_status(manager: &ExtensionHostManager) -> String {
     use std::fmt::Write as _;
-    let mut out = String::from("Extension host (experimental): ");
+    let mut out = String::from("Plugin host (experimental): ");
     let status = manager.status();
     match status.clone() {
         HostStatus::Ready {
@@ -4326,7 +4447,7 @@ pub async fn run_command_for_plugins(
 #[must_use]
 pub fn status_report() -> String {
     if !activation::extension_host_policy_enabled() {
-        return format!("Extension host (experimental): {}", HostStatus::Disabled);
+        return format!("Plugin host (experimental): {}", HostStatus::Disabled);
     }
     render_status(&manager())
 }
@@ -4511,6 +4632,12 @@ fn desired_owners_from(
     (desired, errors)
 }
 
+struct AttachmentSnapshot {
+    id: u64,
+    plugins: Arc<PluginRegistry>,
+    route_authority: Option<Arc<PluginAuthority>>,
+}
+
 /// One scan of the complete attachment set. Its per-engine views and global
 /// owner union must be published together, against those same snapshots.
 struct DesiredScan {
@@ -4565,6 +4692,14 @@ impl DesiredScan {
                 desired: desired.clone(),
                 entries,
             };
+            state.selected_hosts = desired
+                .iter()
+                .filter_map(|(id, hash)| {
+                    let want = self.owners.get(id)?;
+                    (&want.authority.content_hash == hash)
+                        .then(|| want.cohort.agent_workspace().map(PathBuf::from))
+                })
+                .collect();
             state.desired = desired;
         }
         command::bump_epoch();
@@ -4579,18 +4714,28 @@ impl DesiredScan {
 /// stale; the stale one then fails its persisted-state check and desires
 /// nothing, so the first valid scan wins and the per-attachment hashes keep
 /// each engine's tools to the bytes it desires.
-fn union_of_desired_owners(snapshots: Vec<(u64, Arc<PluginRegistry>)>) -> DesiredScan {
+fn union_of_desired_owners(snapshots: Vec<AttachmentSnapshot>) -> DesiredScan {
     let mut union: BTreeMap<String, DesiredOwner> = BTreeMap::new();
     let mut per_attachment = Vec::with_capacity(snapshots.len());
     let mut scanned: Vec<(Arc<PluginRegistry>, BTreeMap<String, String>)> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     let mut conflicted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for (id, plugins) in snapshots {
-        if let Some((_, hashes)) = scanned.iter().find(|(seen, _)| Arc::ptr_eq(seen, &plugins)) {
+    for AttachmentSnapshot {
+        id,
+        plugins,
+        route_authority,
+    } in snapshots
+    {
+        if route_authority.is_none()
+            && let Some((_, hashes)) = scanned.iter().find(|(seen, _)| Arc::ptr_eq(seen, &plugins))
+        {
             per_attachment.push((id, Arc::clone(&plugins), hashes.clone()));
             continue;
         }
-        let (desired, scan_errors) = desired_owners(&plugins);
+        let (mut desired, scan_errors) = desired_owners(&plugins);
+        if let Some(authority) = &route_authority {
+            desired.retain(|_, want| &want.authority == authority.as_ref());
+        }
         for error in scan_errors {
             if !errors.contains(&error) {
                 errors.push(error);
@@ -4618,6 +4763,9 @@ fn union_of_desired_owners(snapshots: Vec<(u64, Arc<PluginRegistry>)>) -> Desire
                         entry.remove();
                         continue;
                     }
+                    if entry.get().authority != want.authority {
+                        continue;
+                    }
                     for native in want.entries {
                         if !entry.get().entries.contains(&native) {
                             entry.get_mut().entries.push(native);
@@ -4627,7 +4775,9 @@ fn union_of_desired_owners(snapshots: Vec<(u64, Arc<PluginRegistry>)>) -> Desire
             }
         }
         per_attachment.push((id, Arc::clone(&plugins), hashes.clone()));
-        scanned.push((plugins, hashes));
+        if route_authority.is_none() {
+            scanned.push((plugins, hashes));
+        }
     }
     if !conflicted.is_empty() {
         for plugin_id in &conflicted {
@@ -4689,6 +4839,7 @@ impl HostAttachment {
                 },
             ));
             state.desired.clear();
+            state.selected_hosts.clear();
             state.selection = Default::default();
         }
         command::bump_epoch();
@@ -4808,7 +4959,7 @@ impl HostAttachment {
                 // longer than the first-sync wait (up to HANDSHAKE_DEADLINE).
                 cancel.cancel();
                 self.manager.shared.diagnostic(format!(
-                    "extension host sync timed out after {}ms and signalled cancellation",
+                    "plugin host sync timed out after {}ms and signalled cancellation",
                     limit.as_millis()
                 ));
                 false
@@ -4869,7 +5020,7 @@ impl HostAttachment {
                 self.manager.shared.plugin_diagnostic(
                     &registration.owner.plugin_id,
                     format!(
-                        "extension tool `{}` from `{}` skipped: the name is already registered by {origin}",
+                        "plugin tool `{}` from `{}` skipped: the name is already registered by {origin}",
                         registration.name, registration.plugin_name
                     ),
                 );
@@ -4910,7 +5061,8 @@ impl HostAttachment {
     }
 
     pub fn selection_settled(&self) -> bool {
-        self.manager
+        let settled = self
+            .manager
             .shared
             .attachments
             .lock()
@@ -4918,12 +5070,82 @@ impl HostAttachment {
             .get(&self.id)
             .is_some_and(|state| {
                 state.settled.is_some() && state.settled == state.plugins.caller_selection()
-            })
+            });
+        settled && !self.selected_host_restarting()
+    }
+
+    fn selected_host_restarting(&self) -> bool {
+        let shared = &self.manager.shared;
+        let hosts = {
+            let attachments = shared.attachments.lock().expect("attachments lock");
+            let Some(state) = attachments.get(&self.id) else {
+                return false;
+            };
+            state.selected_hosts.clone()
+        };
+        hosts.into_iter().any(|path| {
+            let runtime = match path {
+                None => Arc::clone(&shared.plugin),
+                Some(path) => {
+                    let agents = shared.agent_cohorts.lock().expect("agent cohorts lock");
+                    let Some(runtime) = agents.get(&path) else {
+                        return false;
+                    };
+                    Arc::clone(runtime)
+                }
+            };
+            let slot = runtime.host.lock().expect("host lock");
+            let supervision = runtime.supervision.lock().expect("supervision lock");
+            supervision.replay_ticket == Some(supervision.retry_ticket)
+                || match &*slot {
+                    HostSlot::Restarting { .. } => true,
+                    HostSlot::Ready(host) | HostSlot::Unresponsive(host) => {
+                        host.has_exited() || host.is_retiring()
+                    }
+                    _ => false,
+                }
+        })
+    }
+
+    pub(crate) async fn wait_for_replay(&self, deadline: tokio::time::Instant) -> bool {
+        loop {
+            let settled = self.manager.shared.reconcile_settled.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            if !self.selected_host_restarting() {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, settled).await.is_err() {
+                return false;
+            }
+        }
     }
 
     pub async fn sync_within(&self, limit: Duration) -> bool {
-        self.sync_policy_within(activation::extension_host_policy_enabled(), limit)
-            .await
+        let deadline = tokio::time::Instant::now() + limit;
+        let policy = activation::extension_host_policy_enabled();
+        while self.wait_for_replay(deadline).await {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() || !self.sync_policy_within(policy, remaining).await {
+                return false;
+            }
+            if !self.selected_host_restarting() {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[must_use]
+    pub fn first_sync_wait(&self, base_wait: Duration) -> Duration {
+        base_wait.max(
+            self.manager
+                .shared
+                .options
+                .supervision
+                .activate_deadline
+                .saturating_add(Duration::from_secs(5)),
+        )
     }
 
     /// Add this engine's live extension tools to `tool_registry`.
@@ -5147,19 +5369,22 @@ impl Drop for HostAttachment {
     fn drop(&mut self) {
         self.manager.shared.core_calls.revoke_attachment(self.id);
         let mut dropped_creator = false;
+        let mut dropped_route = false;
         if let Ok(mut attachments) = self.manager.shared.attachments.lock()
             && let Some(state) = attachments.remove(&self.id)
         {
             state.selection_cancel.cancel();
             dropped_creator = state.creator_demanded;
+            dropped_route = state.route_authority.is_some();
         }
-        if dropped_creator
+        if (dropped_creator
             && self
                 .manager
                 .shared
                 .creator_users
                 .fetch_sub(1, Ordering::SeqCst)
-                == 1
+                == 1)
+            || dropped_route
         {
             self.manager.reconcile_in_background();
         }
@@ -5239,6 +5464,14 @@ impl Drop for TestManagerGuard {
 
 impl ExtensionHostManager {
     pub fn has_shell_hooks(&self, event: codewhale_config::hooks::HookEvent) -> bool {
+        self.has_shell_hooks_in_scope(event, false)
+    }
+
+    pub(crate) fn has_shell_hooks_in_scope(
+        &self,
+        event: codewhale_config::hooks::HookEvent,
+        foreground_only: bool,
+    ) -> bool {
         activation::extension_host_policy_enabled()
             && self
                 .shared
@@ -5247,7 +5480,7 @@ impl ExtensionHostManager {
                 .expect("registry lock")
                 .live_shell_hooks()
                 .iter()
-                .any(|r| r.hook.event == event)
+                .any(|r| r.hook.event == event && !(foreground_only && r.hook.background))
     }
     pub fn shell_hooks(
         &self,

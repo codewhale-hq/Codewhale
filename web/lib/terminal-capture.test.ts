@@ -8,7 +8,7 @@ describe("terminal capture", () => {
     const frame = RELEASED_CAPTURE_FRAMES[TERMINAL_SCREENSHOT.frame];
     const text = frame.lines.map((runs) => runs.map(([t]) => t).join("")).join("\n");
     expect(text).toContain(TERMINAL_SCREENSHOT.model);
-    expect(text).toContain("accept edits");
+    expect(text).toContain("Accept Edits");
   });
 
   it("renders as one labelled image inside a keyboard-scrollable region", () => {

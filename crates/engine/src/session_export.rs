@@ -164,15 +164,13 @@ pub fn write_session_archive(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    fs::create_dir_all(&parent)?;
     let sessions_dir = sessions_dir.map(Path::canonicalize).transpose()?;
-    if let Some(root) = &sessions_dir
-        && parent.canonicalize()?.starts_with(root)
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "export output must be outside the session store",
-        ));
+    if let Some(root) = &sessions_dir {
+        check_archive_parent(&parent, root, true)?;
+    }
+    fs::create_dir_all(&parent)?;
+    if let Some(root) = &sessions_dir {
+        check_archive_parent(&parent, root, false)?;
     }
     let artifact_files = match (options.include_artifacts, sessions_dir.as_deref()) {
         (true, Some(root)) => match session_artifacts_dir(root, &session.metadata.id)? {
@@ -263,6 +261,30 @@ pub fn write_session_archive(
     })?;
 
     Ok(summary)
+}
+
+fn check_archive_parent(parent: &Path, root: &Path, allow_missing: bool) -> io::Result<()> {
+    let mut ancestors = parent.ancestors();
+    let resolved = loop {
+        let candidate = ancestors.next().ok_or(io::ErrorKind::NotFound)?;
+        let candidate = if candidate.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            candidate
+        };
+        match candidate.canonicalize() {
+            Ok(path) => break path,
+            Err(error) if allow_missing && error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    if resolved.starts_with(root) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "export output must be outside the session store",
+        ));
+    }
+    Ok(())
 }
 
 /// Directory holding this session's artifacts, when it exists. `session_id`
@@ -520,6 +542,7 @@ mod tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "toolu_01".to_string(),
                     content: "main.rs\nlib.rs".to_string(),
@@ -759,6 +782,42 @@ mod tests {
     }
 
     #[test]
+    fn session_archive_rejects_nested_in_store_output_without_creating_directories() {
+        let session = fixture_session();
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        let nested = sessions.join("a").join("b").join("inside.tar.xz");
+        let error = write_session_archive(
+            &session,
+            Some(&sessions),
+            &nested,
+            SessionArchiveOptions::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            !sessions.join("a").exists(),
+            "a rejected export must not create directories in the store"
+        );
+        assert_eq!(
+            fs::read_dir(&sessions).unwrap().count(),
+            0,
+            "a rejected export must leave the store empty"
+        );
+
+        let fresh = dir.path().join("fresh").join("nested").join("out.tar.xz");
+        write_session_archive(
+            &session,
+            Some(&sessions),
+            &fresh,
+            SessionArchiveOptions::default(),
+        )
+        .unwrap();
+        assert!(fresh.exists());
+    }
+
+    #[test]
     fn session_archive_replaces_existing_output_atomically() {
         let session = fixture_session();
         let dir = tempfile::tempdir().expect("tempdir");
@@ -816,6 +875,46 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(fs::read(&output).unwrap(), b"durable session");
+    }
+
+    #[test]
+    fn oversized_linear_session_points_to_a_loadable_export() {
+        use crate::session_manager::SessionManager;
+
+        let dir = tempfile::tempdir().unwrap();
+        let manager = SessionManager::new(dir.path().join("sessions")).unwrap();
+        let mut session = fixture_session();
+        session.metadata.id = "-archive-test".to_string();
+        let id = &session.metadata.id;
+        let path = manager.save_session(&session).unwrap();
+        let original = fs::read(&path).unwrap();
+        let error = manager.load_session_snapshot_bounded(id, 128).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let hint = error.to_string();
+        assert!(hint.contains(&format!("codewhale sessions export -- {id}")));
+        assert!(hint.contains("If the extracted `session.json` is at most 256 MiB"));
+        assert!(hint.contains("/load <path-to-session.json>"));
+
+        let output = dir.path().join("session.tar.xz");
+        let snapshot = manager.load_session_snapshot(id).unwrap();
+        write_session_archive(
+            &snapshot,
+            Some(manager.sessions_dir()),
+            &output,
+            SessionArchiveOptions::default(),
+        )
+        .unwrap();
+        let (_, bytes) = read_archive_members(&output)
+            .into_iter()
+            .find(|(name, _)| name == SESSION_RECORD_MEMBER)
+            .unwrap();
+        let extracted = dir.path().join(SESSION_RECORD_MEMBER);
+        fs::write(&extracted, &bytes).unwrap();
+        let restored = serde_json::from_slice(&bytes).unwrap();
+        let (loaded, _lease) = manager.attach_session_file(restored, &extracted).unwrap();
+        assert_eq!(loaded.messages, session.messages);
+        assert_eq!(loaded.system_prompt, session.system_prompt);
+        assert_eq!(fs::read(path).unwrap(), original);
     }
 
     #[test]

@@ -845,3 +845,233 @@ async fn work_auto_records_approved_plan_while_revise_records_person() {
         TurnInputAuthorship::Person("cover edge cases".to_string())
     );
 }
+
+#[test]
+fn plan_artifact_persists_atomically_and_rejects_traversal_session_ids() {
+    use crate::test_support::{EnvVarGuard, lock_test_env};
+    use crate::tui::plan_artifact::{
+        PlanNotes, load_plan_markdown, load_plan_notes, parse_plan_steps, plan_markdown_path,
+        save_plan_markdown, save_plan_notes, validate_session_id,
+    };
+
+    let _lock = lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+
+    for bad in ["", " ", "../escape", "a/b", "a\\b", ".", ".."] {
+        assert!(validate_session_id(bad).is_err(), "{bad:?}");
+        assert!(save_plan_markdown(bad, "# Plan").is_err(), "{bad:?}");
+    }
+
+    let md = "# Migration Plan\n\n1. Inspect schema\n2. Apply patch\n- [ ] Run tests\n";
+    let saved_path = save_plan_markdown("sess-atomic-1", md).expect("save plan.md");
+    assert_eq!(
+        saved_path,
+        home.path()
+            .join("sessions")
+            .join("sess-atomic-1")
+            .join("plan.md")
+    );
+    assert_eq!(plan_markdown_path("sess-atomic-1").unwrap(), saved_path);
+    assert_eq!(
+        load_plan_markdown("sess-atomic-1").unwrap().as_deref(),
+        Some(md)
+    );
+
+    let steps = parse_plan_steps(md);
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[0].title, "Inspect schema");
+    assert_eq!(steps[1].title, "Apply patch");
+    assert_eq!(steps[2].title, "Run tests");
+    assert_eq!(steps[2].checked, Some(false));
+
+    let mut notes = PlanNotes::default();
+    notes.add(1, "Keep backward compatibility".to_string());
+    let notes_path = save_plan_notes("sess-atomic-1", &notes).expect("save notes");
+    assert!(notes_path.exists());
+    assert_eq!(load_plan_notes("sess-atomic-1").unwrap(), notes);
+}
+
+#[tokio::test]
+async fn plan_artifact_auto_saves_and_reloads_cleanly_after_resume_or_undo() {
+    use crate::test_support::{EnvVarGuard, lock_test_env};
+    use crate::tui::plan_artifact::{PlanArtifactView, load_plan_markdown, open_from_app};
+
+    let _lock = lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+
+    let mut app = app_in_plan();
+    let text = "1. Audit module\n2. Refactor handler\n3. Verify suite";
+    let request_id = completed_plan(&mut app, text, false);
+    let engine = mock_engine_handle();
+
+    apply_plan_handoff_with_checkpoint(
+        &mut app,
+        &Config::default(),
+        &engine.handle,
+        &request_id,
+        PlanHandoffChoice::KeepPlanning,
+        accept_checkpoint,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        load_plan_markdown("plan-session").unwrap().as_deref(),
+        Some(text)
+    );
+
+    app.truncate_history_to(0);
+    app.pending_plan_handoff = None;
+    app.current_session_id = Some("plan-session".into());
+
+    open_from_app(&mut app, Some("view"));
+    assert_eq!(app.view_stack.top_kind(), Some(ModalKind::PlanArtifact));
+    let mut boxed = app.view_stack.pop().expect("plan artifact view");
+    let view = boxed
+        .as_any_mut()
+        .downcast_mut::<PlanArtifactView>()
+        .expect("downcast");
+    assert_eq!(view.markdown, text);
+    assert_eq!(view.steps.len(), 3);
+    assert!(view.saved_on_disk);
+}
+
+#[tokio::test]
+async fn plan_artifact_view_annotations_paste_editor_and_never_auto_skip_review() {
+    use crate::test_support::{EnvVarGuard, lock_test_env};
+    use crate::tui::plan_artifact::{
+        PANEL_COMMAND_PREFIX, PlanArtifactView, PlanViewMode, compose_execution_plan,
+        load_plan_notes, open_from_app, save_plan_markdown, should_never_auto_skip_plan_review,
+    };
+    use crate::tui::ui::handlers::build_saved_plan_in_work_mode;
+    use crate::tui::views::{ModalView, ViewAction, ViewEvent};
+
+    let _lock = lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+
+    let md = "1. Prepare fixture\n2. Run verifier\n";
+    save_plan_markdown("sess-review-1", md).unwrap();
+
+    for posture in [ApprovalMode::Auto, ApprovalMode::Bypass] {
+        assert!(should_never_auto_skip_plan_review(AppMode::Plan, posture));
+        let mut app = create_test_app();
+        app.set_agent_approval_posture(posture);
+        let _ = app.set_mode(AppMode::Plan);
+        app.current_session_id = Some("sess-review-1".into());
+        open_from_app(&mut app, Some("build"));
+        assert_eq!(app.view_stack.top_kind(), Some(ModalKind::PlanArtifact));
+        assert_eq!(app.mode, AppMode::Plan);
+        assert_eq!(app.queued_message_count(), 0);
+        let mut boxed = app.view_stack.pop().unwrap();
+        let view = boxed
+            .as_any_mut()
+            .downcast_mut::<PlanArtifactView>()
+            .unwrap();
+        assert!(view.build_confirm_open);
+    }
+
+    let mut app = app_in_plan();
+    app.offline_mode = true;
+    app.current_session_id = Some("sess-review-1".into());
+    open_from_app(&mut app, Some("view"));
+    let mut boxed = app.view_stack.pop().unwrap();
+    let view = boxed
+        .as_any_mut()
+        .downcast_mut::<PlanArtifactView>()
+        .unwrap();
+
+    assert_eq!(view.view_mode, PlanViewMode::Steps);
+    assert!(matches!(
+        view.handle_key(KeyEvent::from(KeyCode::Tab)),
+        ViewAction::Redraw
+    ));
+    assert_eq!(view.view_mode, PlanViewMode::Raw);
+    assert!(matches!(
+        view.handle_key(KeyEvent::from(KeyCode::Char('m'))),
+        ViewAction::Redraw
+    ));
+    assert_eq!(view.view_mode, PlanViewMode::Steps);
+
+    assert!(!view.handle_paste("ignored when not annotating"));
+    assert!(matches!(
+        view.handle_key(KeyEvent::from(KeyCode::Char('a'))),
+        ViewAction::Redraw
+    ));
+    assert!(view.handle_paste("Check edge\ncases"));
+    assert!(matches!(
+        view.handle_key(KeyEvent::from(KeyCode::Enter)),
+        ViewAction::Redraw
+    ));
+    let persisted_notes = load_plan_notes("sess-review-1").unwrap();
+    assert_eq!(
+        persisted_notes.for_step(0),
+        &["Check edge cases".to_string()]
+    );
+
+    assert!(matches!(
+        view.handle_key(KeyEvent::from(KeyCode::Char('s'))),
+        ViewAction::Redraw
+    ));
+
+    let edit_action = view.handle_key(KeyEvent::from(KeyCode::Char('e')));
+    assert!(matches!(
+        edit_action,
+        ViewAction::Emit(ViewEvent::ExecutePanelCommand { ref command, .. })
+            if command.starts_with(PANEL_COMMAND_PREFIX) && command.ends_with(":edit")
+    ));
+
+    save_plan_markdown(
+        "sess-review-1",
+        "1. Prepare fixture\n2. Run verifier\n3. Ship\n",
+    )
+    .unwrap();
+    view.reload_from_disk(None);
+    assert_eq!(view.steps.len(), 3);
+
+    assert!(matches!(
+        view.handle_key(KeyEvent::from(KeyCode::Char('b'))),
+        ViewAction::Redraw
+    ));
+    assert!(view.build_confirm_open);
+    assert!(matches!(
+        view.handle_key(KeyEvent::from(KeyCode::Char('2'))),
+        ViewAction::Redraw
+    ));
+    let build_action = view.handle_key(KeyEvent::from(KeyCode::Enter));
+    assert!(matches!(
+        build_action,
+        ViewAction::EmitAndClose(ViewEvent::ExecutePanelCommand { ref command, .. })
+            if command.ends_with(":build:accept-edits")
+    ));
+
+    let combined = compose_execution_plan(&view.markdown, &view.steps, &view.notes);
+    assert!(combined.contains("## Review Notes"));
+    assert!(combined.contains("Check edge cases"));
+
+    let mut engine = mock_engine_handle();
+    build_saved_plan_in_work_mode(
+        &mut app,
+        &Config::default(),
+        &engine.handle,
+        ApprovalMode::AcceptEdits,
+        combined.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(app.mode, AppMode::Agent);
+    assert_eq!(app.approval_mode, ApprovalMode::AcceptEdits);
+    assert_eq!(app.queued_message_count(), 1);
+    let queued = app.queued_messages.pop_front().unwrap();
+    assert_eq!(queued.approved_plan.as_deref(), Some(combined.as_str()));
+    assert!(matches!(
+        engine.rx_op.try_recv(),
+        Ok(codewhale_engine::core::ops::Op::ChangeMode {
+            mode: AppMode::Agent,
+            approval_mode: ApprovalMode::AcceptEdits,
+            ..
+        })
+    ));
+}

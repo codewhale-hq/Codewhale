@@ -43,7 +43,7 @@ pub(super) fn open_reasoning_detail_pager(app: &mut App) -> bool {
         .map(|area| area.width)
         .unwrap_or(80);
     let Some(text) = reasoning_detail_text(app) else {
-        app.status_message = Some("No reasoning detail available".to_string());
+        app.show_input_hint("No reasoning detail available");
         return true;
     };
     app.view_stack.push(PagerView::from_text(
@@ -239,14 +239,10 @@ fn activity_cell_label(app: &App, cell_index: usize, cell: &HistoryCell) -> Stri
 fn tool_duration_for_activity(tool: &ToolCell) -> Option<u64> {
     match tool {
         ToolCell::Exec(cell) => cell.duration_ms.or_else(|| {
-            (cell.status == ToolStatus::Running).then(|| {
-                u64::try_from(
-                    cell.started_at
-                        .map(|started| started.elapsed().as_millis())
-                        .unwrap_or_default(),
-                )
-                .unwrap_or(u64::MAX)
-            })
+            (cell.status == ToolStatus::Running)
+                .then_some(cell.started_at)
+                .flatten()
+                .map(|started| u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
         }),
         _ => None,
     }
@@ -267,11 +263,12 @@ const RAW_DETAIL_PAGER_INTRO: &str =
     "Raw detail for the selected item — press Ctrl+Alt+O for the whole-turn overview.";
 
 pub(super) fn open_tool_details_pager(app: &mut App) -> bool {
-    let Some(cell_index) = detail_target_cell_index(app) else {
-        app.status_message = Some(NO_RAW_DETAIL_HINT.to_string());
-        return false;
-    };
-    open_details_pager_for_cell(app, cell_index)
+    let opened =
+        detail_target_cell_index(app).is_some_and(|index| open_details_pager_for_cell(app, index));
+    if !opened {
+        app.show_input_hint(NO_RAW_DETAIL_HINT);
+    }
+    opened
 }
 
 pub(super) fn spillover_pager_reference(app: &App, cell_index: usize) -> Option<(String, String)> {
@@ -374,11 +371,11 @@ pub(crate) fn open_details_pager_for_cell(app: &mut App, cell_index: usize) -> b
     }
 
     let Some(cell) = app.cell_at_virtual_index(cell_index) else {
-        app.status_message = Some(NO_RAW_DETAIL_HINT.to_string());
         return false;
     };
     let title = match cell {
         HistoryCell::User { .. } => "You".to_string(),
+        HistoryCell::Answer { .. } => "Your answer".to_string(),
         HistoryCell::Assistant { .. } => "Assistant".to_string(),
         HistoryCell::System { .. } => "Note".to_string(),
         HistoryCell::Error { .. } => "Error".to_string(),
@@ -433,6 +430,7 @@ pub(crate) fn open_focused_cell_pager(app: &mut App) -> bool {
     };
     let title = match cell {
         HistoryCell::User { .. } => "You".to_string(),
+        HistoryCell::Answer { .. } => "Your answer".to_string(),
         HistoryCell::Assistant { .. } => "Assistant".to_string(),
         HistoryCell::System { .. } => "Note".to_string(),
         HistoryCell::Error { .. } => "Error".to_string(),
@@ -468,6 +466,11 @@ pub(crate) fn open_focused_cell_pager(app: &mut App) -> bool {
 pub(super) fn copy_focused_cell(app: &mut App) -> bool {
     let cell_index = detail_target_cell_index(app);
     let Some(index) = cell_index else {
+        app.show_copy_notice(
+            "No transcript cell to copy",
+            crate::tui::app::StatusToastLevel::Info,
+            4_000,
+        );
         return false;
     };
     copy_cell_to_clipboard(app, index)
@@ -475,7 +478,11 @@ pub(super) fn copy_focused_cell(app: &mut App) -> bool {
 
 pub(crate) fn copy_cell_to_clipboard(app: &mut App, cell_index: usize) -> bool {
     let Some(cell) = app.cell_at_virtual_index(cell_index) else {
-        app.status_message = Some("No message at that line".to_string());
+        app.show_copy_notice(
+            "No message at that line",
+            crate::tui::app::StatusToastLevel::Info,
+            4_000,
+        );
         return false;
     };
     let width = app
@@ -485,20 +492,15 @@ pub(crate) fn copy_cell_to_clipboard(app: &mut App, cell_index: usize) -> bool {
         .unwrap_or(80);
     let text = history_cell_to_clipboard_text(cell, width);
     if text.trim().is_empty() {
-        app.status_message = Some("Message is empty".to_string());
+        app.show_copy_notice(
+            "Message is empty",
+            crate::tui::app::StatusToastLevel::Info,
+            4_000,
+        );
         return false;
     }
-    if let Ok(transport) = app.clipboard.write_text_status(&text) {
-        app.status_message = Some(crate::tui::mouse_ui::copy_receipt(
-            app,
-            transport,
-            "Message copied",
-        ));
-        true
-    } else {
-        app.status_message = Some("Copy failed".to_string());
-        false
-    }
+    let result = app.clipboard.write_text_status(&text);
+    crate::tui::mouse_ui::report_copy_result(app, result, "Message copied", "Copy failed")
 }
 
 /// Clean clipboard payload for a completed assistant answer cell.
@@ -868,6 +870,7 @@ fn turn_full_conversation_lines(app: &App, start: usize, end: usize) -> Vec<Stri
         };
         let tag = match cell {
             HistoryCell::User { .. } => "[›]".to_string(),
+            HistoryCell::Answer { .. } => "[✓]".to_string(),
             HistoryCell::Thinking { streaming, .. } => {
                 thinking_position += 1;
                 format!(
@@ -1114,6 +1117,10 @@ fn turn_timeline_lines(app: &App, start: usize, end: usize) -> Vec<String> {
             HistoryCell::User { content } => {
                 let summary = one_line_summary(content, 96);
                 rows.push(timeline_row("user prompt", &summary, None, None, &[]));
+            }
+            HistoryCell::Answer { content } => {
+                let summary = one_line_summary(content, 96);
+                rows.push(timeline_row("answer", &summary, None, None, &[]));
             }
             HistoryCell::Thinking {
                 content,
@@ -1753,7 +1760,7 @@ fn turn_result_lines(app: &App, start: usize, end: usize, detail: ResultDetail) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::app::{App, LspRepairState, TuiOptions};
+    use crate::tui::app::{App, LspRepairState, StatusToastLevel, TuiOptions};
     use codewhale_runtime::config::Config;
     use std::path::PathBuf;
 
@@ -2011,6 +2018,39 @@ mod tests {
         assert_eq!(end, 6, "second turn should run to end of transcript");
     }
 
+    /// An answer has no entry in `api_messages`, so it must not read as the
+    /// start of a new turn: doing so would split one turn's reasoning and
+    /// activity detail in two.
+    #[test]
+    fn an_answer_does_not_start_a_new_turn_range() {
+        let mut app = test_app();
+        app.history = vec![
+            HistoryCell::User {
+                content: "ask me something".to_string(),
+            },
+            HistoryCell::Thinking {
+                content: "reasoning".to_string(),
+                streaming: false,
+                duration_secs: Some(1.0),
+            },
+            HistoryCell::Answer {
+                content: "Ship it".to_string(),
+            },
+            HistoryCell::Assistant {
+                content: "done".to_string(),
+                streaming: false,
+            },
+        ];
+        app.resync_history_revisions();
+
+        let (start, end) = turn_range_for_index(&app, 2);
+        assert_eq!(
+            start, 0,
+            "the answer stays inside the turn its question started"
+        );
+        assert_eq!(end, 4, "the turn still runs to the end of the transcript");
+    }
+
     #[test]
     fn open_reasoning_detail_pager_pushes_reasoning_detail_pager() {
         let mut app = test_app();
@@ -2057,6 +2097,50 @@ mod tests {
 
         assert!(copy_cell_to_clipboard(&mut app, 0));
         assert_eq!(app.clipboard.last_written_text(), Some(content));
+        let toast = app
+            .active_status_toast(crate::tui::underwater::ShellPhase::Done)
+            .unwrap();
+        assert_eq!(toast.kind, crate::tui::app::StatusToastKind::CopyReceipt);
+        assert_eq!(toast.ttl_ms, Some(4_000));
+        assert_eq!(app.visible_notice_text(), Some(toast.text));
+        app.clipboard = crate::tui::clipboard::ClipboardHandler::unavailable_for_test(false);
+        assert!(!copy_cell_to_clipboard(&mut app, 0));
+        let failure = app
+            .active_status_toast(crate::tui::underwater::ShellPhase::Done)
+            .unwrap();
+        assert_eq!(failure.level, StatusToastLevel::Error);
+        assert_eq!(failure.ttl_ms, Some(App::STICKY_ERROR_TTL_MS));
+        let done = crate::tui::underwater::ShellPhase::Done;
+        app.push_status_toast_record(crate::tui::app::StatusToast::standing(
+            "Save failed",
+            StatusToastLevel::Error,
+            "session-save",
+        ));
+        assert_eq!(app.active_status_toast(done).unwrap().text, "Save failed");
+        app.retire_event_notices("session-save");
+        app.acknowledge_sticky_on_composer_activity();
+        assert!(app.active_status_toast(done).is_none());
+        assert!(!copy_cell_to_clipboard(&mut app, 0));
+        app.clipboard = crate::tui::clipboard::ClipboardHandler::for_test(false, false);
+        assert!(copy_cell_to_clipboard(&mut app, 0));
+        assert_eq!(
+            app.active_status_toast(done).unwrap().text,
+            "Message copied"
+        );
+        app.history[0] = HistoryCell::User {
+            content: String::new(),
+        };
+        assert!(!copy_cell_to_clipboard(&mut app, 0));
+        assert_eq!(
+            app.active_status_toast(done).unwrap().text,
+            "Message is empty"
+        );
+        app.set_sticky_status("Unrelated failure", StatusToastLevel::Error, None);
+        assert!(!copy_cell_to_clipboard(&mut app, 1));
+        assert_eq!(
+            app.active_status_toast(done).unwrap().text,
+            "Unrelated failure"
+        );
     }
 
     #[test]

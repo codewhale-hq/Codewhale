@@ -244,7 +244,7 @@ impl McpServerConfig {
         })
     }
 
-    fn launches_package_runner(&self) -> bool {
+    pub fn launches_package_runner(&self) -> bool {
         self.url.is_none()
             && self
                 .command

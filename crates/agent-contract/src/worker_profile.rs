@@ -389,7 +389,7 @@ pub struct WorkerRuntimeProfile {
 }
 
 impl WorkerRuntimeProfile {
-    pub const EXPLORE_MAX_STEPS: u32 = 24;
+    pub const EXPLORE_MAX_STEPS: u32 = 0;
     pub const READ_ONLY_MAX_STEPS: u32 = 0;
     pub const GENERAL_MAX_STEPS: u32 = 0;
 
@@ -579,6 +579,38 @@ impl Default for WorkerRuntimeProfile {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkerWriteScope {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writable_roots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writable_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coordination_contracts: Vec<String>,
+}
+
+impl WorkerWriteScope {
+    #[must_use]
+    pub fn read_only() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.writable_roots.is_empty()
+            && self.writable_files.is_empty()
+            && self.coordination_contracts.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkerPoolAdmission {
+    pub provider_id: String,
+    pub wire_model_id: String,
+    pub pool_mode: String,
+    pub pool_revision: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChildActivationIdentity {
     pub owner_session_id: String,
@@ -600,6 +632,8 @@ pub enum ChildActivationDelivery {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FrozenChildConfiguration {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_name: Option<String>,
     pub persona: Option<String>,
     pub denied_tools: Vec<String>,
     pub delivery: ChildActivationDelivery,
@@ -674,6 +708,14 @@ pub struct ChildLaunchManifest {
     /// the lineage without inspecting the transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_from_agent_id: Option<String>,
+    /// Canonical worktree root this child's writes are confined to, when
+    /// `worktree`. The durable serialization key for the child's write
+    /// claim: it survives the claim row being swept or evicted, so resumed
+    /// or descendant claims key on the same worktree instead of the child's
+    /// own (possibly cwd-narrowed) workspace. `None` when the child does
+    /// not run in an isolated worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_root: Option<String>,
 }
 
 #[cfg(test)]
@@ -741,16 +783,10 @@ mod tests {
     }
 
     #[test]
-    fn role_step_budgets_bound_explore_and_stay_profile_owned() {
-        assert_eq!(
-            WorkerRuntimeProfile::for_role(FleetRole::Scout).max_steps,
-            WorkerRuntimeProfile::EXPLORE_MAX_STEPS
-        );
-        assert_eq!(
-            WorkerRuntimeProfile::default_max_steps(FleetRole::Scout),
-            24
-        );
+    fn all_role_step_budgets_stay_unbounded_by_default() {
         for role in [
+            FleetRole::Scout,
+            FleetRole::Consultant,
             FleetRole::Reviewer,
             FleetRole::Planner,
             FleetRole::Verifier,

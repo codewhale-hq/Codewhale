@@ -3197,13 +3197,13 @@ fn provider_capability_scenario_2() {
             None
         );
     }
-    // from provider_capability_xiaomi_mimo_has_thinking_no_cache
+    // from provider_capability_xiaomi_mimo_has_thinking_and_cache
     {
         let cap = provider_capability(ProviderKind::XiaomiMimo, DEFAULT_XIAOMI_MIMO_MODEL);
         assert_eq!(cap.context_window, 1_048_576);
         assert_eq!(cap.max_output, Some(131_072));
         assert!(cap.thinking_supported);
-        assert!(!cap.cache_telemetry_supported);
+        assert!(cap.cache_telemetry_supported);
         assert_eq!(
             cap.request_payload_mode,
             RequestPayloadMode::ChatCompletions
@@ -3213,9 +3213,9 @@ fn provider_capability_scenario_2() {
         assert_eq!(omni.context_window, 1_048_576);
         assert_eq!(omni.max_output, Some(131_072));
         assert!(omni.thinking_supported);
-        assert!(!omni.cache_telemetry_supported);
+        assert!(omni.cache_telemetry_supported);
     }
-    // from provider_capability_novita_v4_pro_has_thinking_no_cache
+    // from provider_capability_novita_v4_pro_has_thinking_and_cache_rate
     {
         let cap = provider_capability(ProviderKind::Novita, DEFAULT_NOVITA_MODEL);
         assert_eq!(
@@ -3224,9 +3224,9 @@ fn provider_capability_scenario_2() {
         );
         assert_eq!(cap.max_output, Some(384_000));
         assert!(cap.thinking_supported);
-        assert!(!cap.cache_telemetry_supported);
+        assert!(cap.cache_telemetry_supported);
     }
-    // from provider_capability_fireworks_v4_pro_has_thinking_no_cache
+    // from provider_capability_fireworks_v4_pro_has_thinking_and_cache_rate
     {
         let cap = provider_capability(ProviderKind::Fireworks, DEFAULT_FIREWORKS_MODEL);
         assert_eq!(
@@ -3235,7 +3235,7 @@ fn provider_capability_scenario_2() {
         );
         assert_eq!(cap.max_output, Some(384_000));
         assert!(cap.thinking_supported);
-        assert!(!cap.cache_telemetry_supported);
+        assert!(cap.cache_telemetry_supported);
 
         // Only the exact provider-owned bundled row supplies this ceiling.
         // Neighboring IDs and a different provider cannot inherit its limit.
@@ -3257,7 +3257,7 @@ fn provider_capability_scenario_2() {
             );
         }
     }
-    // from provider_capability_siliconflow_v4_pro_has_thinking_no_cache
+    // from provider_capability_siliconflow_v4_pro_has_thinking_and_cache_rate
     {
         let cap = provider_capability(ProviderKind::Siliconflow, DEFAULT_SILICONFLOW_MODEL);
         assert_eq!(
@@ -3266,7 +3266,7 @@ fn provider_capability_scenario_2() {
         );
         assert_eq!(cap.max_output, Some(384_000));
         assert!(cap.thinking_supported);
-        assert!(!cap.cache_telemetry_supported);
+        assert!(cap.cache_telemetry_supported);
         assert_eq!(
             cap.request_payload_mode,
             RequestPayloadMode::ChatCompletions
@@ -3286,7 +3286,7 @@ fn provider_capability_scenario_2() {
 }
 
 #[test]
-fn provider_capability_openrouter_v4_pro_has_thinking_no_cache() {
+fn provider_capability_openrouter_v4_pro_has_thinking_and_cache() {
     let cap = provider_capability(ProviderKind::Openrouter, DEFAULT_OPENROUTER_MODEL);
     assert_eq!(
         cap.context_window,
@@ -3294,8 +3294,7 @@ fn provider_capability_openrouter_v4_pro_has_thinking_no_cache() {
     );
     assert_eq!(cap.max_output, Some(384_000));
     assert!(cap.thinking_supported);
-    // OpenRouter does not return DeepSeek prompt-cache telemetry.
-    assert!(!cap.cache_telemetry_supported);
+    assert!(cap.cache_telemetry_supported);
     assert_eq!(
         cap.request_payload_mode,
         RequestPayloadMode::ChatCompletions
@@ -3328,7 +3327,7 @@ fn provider_capability_openrouter_recent_large_models_are_reasoning_aware() {
         assert_eq!(cap.context_window, expected_window);
         assert_eq!(cap.max_output, Some(expected_output));
         assert!(cap.thinking_supported);
-        assert!(!cap.cache_telemetry_supported);
+        assert!(cap.cache_telemetry_supported);
         assert_eq!(
             cap.request_payload_mode,
             RequestPayloadMode::ChatCompletions
@@ -3342,7 +3341,7 @@ fn provider_capability_arcee_direct_models_use_api_docs_shape() {
     assert_eq!(thinking_cap.context_window, 262_144);
     assert_eq!(thinking_cap.max_output, Some(262_144));
     assert!(thinking_cap.thinking_supported);
-    assert!(!thinking_cap.cache_telemetry_supported);
+    assert!(thinking_cap.cache_telemetry_supported);
     assert_eq!(
         thinking_cap.request_payload_mode,
         RequestPayloadMode::ChatCompletions
@@ -3382,7 +3381,7 @@ fn provider_capability_scenario_3() {
         );
         assert_eq!(cap.max_output, None);
         assert!(!cap.thinking_supported);
-        assert!(!cap.cache_telemetry_supported);
+        assert!(cap.cache_telemetry_supported);
         assert_eq!(
             cap.request_payload_mode,
             RequestPayloadMode::ChatCompletions
@@ -3412,7 +3411,7 @@ fn provider_capability_scenario_3() {
         assert_eq!(cap.context_window, 262_144);
         assert_eq!(cap.max_output, Some(32_768));
         assert!(cap.thinking_supported);
-        assert!(!cap.cache_telemetry_supported);
+        assert!(cap.cache_telemetry_supported);
         assert_eq!(
             cap.request_payload_mode,
             RequestPayloadMode::ChatCompletions
@@ -3423,7 +3422,7 @@ fn provider_capability_scenario_3() {
         for model in [DEFAULT_MINIMAX_MODEL, MINIMAX_M2_7_MODEL] {
             let cap = provider_capability(ProviderKind::MinimaxAnthropic, model);
             assert!(cap.thinking_supported, "{model}");
-            assert!(!cap.cache_telemetry_supported, "{model}");
+            assert!(cap.cache_telemetry_supported, "{model}");
             assert_eq!(
                 cap.request_payload_mode,
                 RequestPayloadMode::AnthropicMessages
@@ -3532,7 +3531,7 @@ fn provider_capability_zai_defaults_to_5_3_and_tracks_5_2_5_1_and_turbo() {
     assert_eq!(default.context_window, 1_000_000);
     assert_eq!(default.max_output, Some(131_072));
     assert!(default.thinking_supported);
-    assert!(!default.cache_telemetry_supported);
+    assert!(default.cache_telemetry_supported);
 
     // GLM-5.2 remains available as an explicit model with its own id.
     let v52 = provider_capability(ProviderKind::Zai, ZAI_GLM_5_2_MODEL);
@@ -3566,7 +3565,7 @@ fn provider_capability_minimax_direct_models_use_api_docs_shape() {
     assert_eq!(m3.context_window, 1_000_000);
     assert_eq!(m3.max_output, Some(524_288));
     assert!(m3.thinking_supported);
-    assert!(!m3.cache_telemetry_supported);
+    assert!(m3.cache_telemetry_supported);
     assert_eq!(m3.request_payload_mode, RequestPayloadMode::ChatCompletions);
 
     for model in [
@@ -3581,7 +3580,7 @@ fn provider_capability_minimax_direct_models_use_api_docs_shape() {
         let cap = provider_capability(ProviderKind::Minimax, model);
         assert_eq!(cap.context_window, 204_800, "{model}");
         assert!(cap.thinking_supported, "{model}");
-        assert!(!cap.cache_telemetry_supported, "{model}");
+        assert!(cap.cache_telemetry_supported, "{model}");
         assert_eq!(
             cap.request_payload_mode,
             RequestPayloadMode::ChatCompletions

@@ -37,7 +37,8 @@ pub struct CatalogCorrections {
     pub about: String,
     /// Stamped as [`CatalogSource::CodewhaleBundled`] on prices it owns.
     pub revision: String,
-    /// Pure reviewed model/transport data copied into the deterministic bundled seed.
+    /// Pure reviewed model/transport data. This file is its only owner; the
+    /// bundled seed carries no copy.
     #[serde(default)]
     pub reviewed: super::reviewed::ReviewedCatalog,
     /// Rules for every row a provider serves.
@@ -193,6 +194,22 @@ impl CatalogCorrections {
             let Some(row_patches) = patches.get(&key) else {
                 continue;
             };
+            if row.provider == "deepseek"
+                && matches!(
+                    row.wire_model_id.as_str(),
+                    "deepseek-flash" | "deepseek-v4-flash" | "deepseek-v4-flash-vision-exp"
+                )
+                && row.canonical_model.as_deref() == Some("deepseek/deepseek-v4.1-flash-1017")
+            {
+                row.canonical_model = Some("deepseek/deepseek-v4.1-flash-1214".into());
+                if row.wire_model_id == "deepseek-flash" {
+                    row.name = Some("DeepSeek V4.1 Flash 1214".into());
+                }
+                row.description =
+                    Some("DeepSeek V4.1 Flash 1214 with vision and parallel tool calls".into());
+                row.release_date = Some("2026-12-14".into());
+                row.last_updated = Some("2026-12-14".into());
+            }
             // The row stays on its own layer: a hydrated row is classified by
             // its source (a live Models.dev row must stay below signed facts),
             // so only the price a correction owns is attributed to it.

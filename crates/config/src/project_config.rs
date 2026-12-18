@@ -10,15 +10,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Values config.toml's root `approval_policy` accepts, compared trimmed and
-/// case-insensitively. settings.toml's `approval_policy` is a different
-/// vocabulary (`use-tui-default`, `ask`, `accept-edits`, `auto-review`,
-/// `full-access`).
+/// case-insensitively. settings.toml's `approval_policy` also allows
+/// `use-tui-default` and `full-access`.
 pub const CONFIG_TOML_APPROVAL_POLICIES: &[&str] = &[
     "on-request",
     "untrusted",
     "never",
     "auto",
+    "auto-review",
     "suggest",
+    "ask",
     "accept-edits",
 ];
 
@@ -31,7 +32,7 @@ pub const CONFIG_TOML_SANDBOX_MODES: &[&str] = &[
 ];
 
 /// Values config.toml's root `verbosity` accepts.
-pub const CONFIG_TOML_VERBOSITIES: &[&str] = &["normal", "concise"];
+pub const CONFIG_TOML_VERBOSITIES: &[&str] = &["normal", "concise", "lean"];
 
 /// The closed vocabulary of a config.toml root key, if it has one.
 #[must_use]
@@ -54,7 +55,7 @@ pub fn check_config_toml_choice(key: &str, value: &str) -> Result<()> {
         return Ok(());
     }
     let settings_note = if key == "approval_policy" {
-        " (`use-tui-default`, `ask`, `auto-review` and `full-access` are settings.toml \
+        " (`use-tui-default` and `full-access` are settings.toml \
          values for the /settings editor; config.toml does not read them.)"
     } else {
         ""
@@ -99,9 +100,9 @@ pub fn project_sandbox_mode_is_allowed(current: Option<&str>, project: &str) -> 
 
 pub(crate) fn approval_policy_rank(value: &str) -> Option<u8> {
     match value.trim().to_ascii_lowercase().as_str() {
-        "auto" => Some(0),
+        "auto" | "auto-review" | "auto_review" => Some(0),
         "accept-edits" | "accept_edits" | "acceptedits" | "edits" => Some(1),
-        "suggest" | "suggested" | "on-request" | "untrusted" => Some(2),
+        "suggest" | "suggested" | "on-request" | "untrusted" | "ask" => Some(2),
         "never" | "deny" | "denied" => Some(3),
         _ => None,
     }
@@ -115,6 +116,32 @@ pub(crate) fn sandbox_mode_rank(value: &str) -> Option<u8> {
         "read-only" => Some(2),
         _ => None,
     }
+}
+
+#[must_use]
+pub fn project_policy_error(raw: &str, document: &toml::Value) -> Option<String> {
+    for key in ["approval_policy", "sandbox_mode", "allow_shell"] {
+        let Some(value) = document.get(key) else {
+            continue;
+        };
+        let recognised = match key {
+            "approval_policy" => value.as_str().and_then(approval_policy_rank).is_some(),
+            "sandbox_mode" => value.as_str().and_then(sandbox_mode_rank).is_some(),
+            _ => value.is_bool(),
+        };
+        if !recognised {
+            let expected = config_toml_choices(key).map_or_else(
+                || "a boolean".to_owned(),
+                |choices| format!("a string such as {}", choices.join(", ")),
+            );
+            let mut reason = format!("{key} is not a recognised value; expected {expected}");
+            if let Some(offset) = crate::toml_field_offset(raw, &[key]) {
+                reason.push_str(&format!(", {}", crate::masked_toml_location(raw, offset)));
+            }
+            return Some(reason);
+        }
+    }
+    None
 }
 
 /// What [`load_project_config_outcome`] found in the workspace.
@@ -182,14 +209,21 @@ pub fn load_project_config_outcome(workspace: &Path) -> ProjectConfigOutcome {
                 };
             }
         };
+        let document = toml::from_str::<toml::Value>(&raw).ok();
+        if let Some(reason) = document
+            .as_ref()
+            .and_then(|doc| project_policy_error(&raw, doc))
+        {
+            return ProjectConfigOutcome::Invalid { path, reason };
+        }
         match parse_config_toml_str(&raw) {
             Ok(config) => {
-                let raw_provider = toml::from_str::<toml::Value>(&raw)
-                    .ok()
-                    .and_then(|document| document.get("provider").cloned())
-                    .and_then(|provider| provider.as_str().map(str::to_string));
+                let raw_provider = document
+                    .as_ref()
+                    .and_then(|doc| doc.get("provider"))
+                    .and_then(toml::Value::as_str);
                 if config.provider == ProviderKind::Custom
-                    && raw_provider.as_deref() != Some(ProviderKind::Custom.as_str())
+                    && raw_provider != Some(ProviderKind::Custom.as_str())
                 {
                     // An unrecognized provider name deserializes to `Custom`
                     // rather than failing, so a typo would otherwise be
@@ -198,18 +232,13 @@ pub fn load_project_config_outcome(workspace: &Path) -> ProjectConfigOutcome {
                         "Failed to parse project config {}; file contents were omitted",
                         quote_os_path(&path)
                     );
-                    return ProjectConfigOutcome::Invalid {
-                        path,
-                        reason: match raw_provider {
-                            // A key pasted into `provider =` must not be
-                            // echoed; an ordinary typo stays readable.
-                            Some(name) => format!(
-                                "unknown provider '{}'",
-                                codewhale_sanitize::redact::redact_secrets(&name)
-                            ),
-                            None => "unknown provider".to_string(),
-                        },
-                    };
+                    let mut reason =
+                        "unknown provider; project config requires a built-in provider".to_owned();
+                    if let Some(offset) = crate::toml_field_offset(&raw, &["provider"]) {
+                        reason
+                            .push_str(&format!(", {}", crate::masked_toml_location(&raw, offset)));
+                    }
+                    return ProjectConfigOutcome::Invalid { path, reason };
                 }
                 return ProjectConfigOutcome::Loaded(Box::new(config));
             }

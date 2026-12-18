@@ -1,12 +1,11 @@
 use super::headers::{MCP_HTTP_ACCEPT, is_safe_custom_header, with_default_mcp_http_headers};
-use super::http::HttpTransport;
-use super::http_client::McpHttpAuth;
 use super::streamable_http::StreamableHttpTransport;
 use super::wire::{
     find_sse_event_separator, find_sse_event_separator_bytes, is_mcp_stale_session_error,
     parse_sse_message_data,
 };
 use super::*;
+use super::{http::HttpTransport, http_client::McpHttpAuth};
 use codewhale_mcp::config::{default_connect_timeout, default_read_timeout};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde_json::{Value, json};
@@ -2076,6 +2075,7 @@ async fn revoked_plugin_mcp_denies_catalog_tool_resource_and_prompt_operations()
         description: None,
         input_schema: serde_json::json!({}),
         annotations: None,
+        meta: None,
     });
     connection.resources.push(McpResource {
         uri: "memory://one".to_string(),
@@ -2183,6 +2183,7 @@ fn cached_reviewed_plugin_catalog_fixture() -> (tempfile::TempDir, PathBuf, Path
         description: None,
         input_schema: serde_json::json!({}),
         annotations: None,
+        meta: None,
     });
     connection.resources.push(McpResource {
         uri: "memory://one".to_string(),
@@ -3288,6 +3289,7 @@ fn test_server_config() -> McpServerConfig {
 
 fn test_connection(transport: Box<dyn McpTransport>) -> McpConnection {
     McpConnection {
+        workspace_generation: None,
         auth_context: process_mcp_auth_context(),
         name: "mock".to_string(),
         transport,
@@ -3313,6 +3315,7 @@ fn test_connection(transport: Box<dyn McpTransport>) -> McpConnection {
         catalog_fresh_until: None,
         catalog_stale: false,
         decision_key: None,
+        call_lane: None,
     }
 }
 
@@ -3338,6 +3341,8 @@ printf '%s' '{"jsonrpc":"2.0","id":"1","result":'
 : > "$2"
 IFS= read -r first
 printf '%s\n' "$first" >> "$1"
+IFS= read -r cancel
+printf '%s\n' "$cancel" >> "$1"
 IFS= read -r second
 printf '%s\n' "$second" >> "$1"
 printf '%s\n' 'null}' '{"jsonrpc":"2.0","id":"2","result":{"ok":true}}'
@@ -3383,9 +3388,12 @@ IFS= read -r keep_open
         .lines()
         .map(serde_json::from_str::<Value>)
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    assert_eq!(sent.len(), 2, "neither request may be replayed");
+    assert_eq!(sent.len(), 3, "neither request may be replayed");
     assert_eq!(sent[0]["id"], "1");
-    assert_eq!(sent[1]["id"], "2");
+    assert_eq!(sent[1]["method"], "notifications/cancelled");
+    assert!(sent[1].get("id").is_none());
+    assert_eq!(sent[1]["params"]["requestId"], "1");
+    assert_eq!(sent[2]["id"], "2");
     transport.lock().await.shutdown().await;
     Ok::<_, anyhow::Error>(())
 }
@@ -3873,7 +3881,87 @@ async fn call_method_times_out_while_waiting_for_response() {
             .contains("MCP method 'tools/call' on server 'mock' timed out after 0s"),
         "unexpected error: {err:#}"
     );
-    assert_eq!(sent.lock().unwrap().len(), 1);
+    let frames = sent.lock().unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["method"], "tools/call");
+    assert_eq!(frames[1]["method"], "notifications/cancelled");
+    assert!(frames[1].get("id").is_none());
+    assert_eq!(frames[1]["params"]["requestId"], frames[0]["id"]);
+}
+
+struct StallOnSecondSendTransport {
+    sent: Arc<Mutex<Vec<serde_json::Value>>>,
+}
+
+#[async_trait::async_trait]
+impl McpTransport for StallOnSecondSendTransport {
+    async fn send(&mut self, msg: Vec<u8>) -> Result<()> {
+        let should_stall = {
+            let mut frames = self.sent.lock().unwrap();
+            if !frames.is_empty() {
+                true
+            } else {
+                frames.push(serde_json::from_slice(&msg)?);
+                false
+            }
+        };
+        if should_stall {
+            return std::future::pending().await;
+        }
+        Ok(())
+    }
+
+    async fn recv(&mut self) -> Result<Vec<u8>> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn call_method_timeout_sends_cancelled_notification_and_disconnects_when_cancel_write_stalls()
+{
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let mut conn = test_connection(Box::new(HangingValueTransport {
+        sent: Arc::clone(&sent),
+    }));
+    let err = conn
+        .call_method("tools/call", serde_json::json!({"name": "slow"}), 1)
+        .await
+        .expect_err("hung receive should time out");
+    assert!(
+        err.to_string()
+            .contains("MCP method 'tools/call' on server 'mock' timed out after 1s"),
+        "unexpected error: {err:#}"
+    );
+    assert!(conn.is_ready());
+    {
+        let frames = sent.lock().unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[1]["method"], "notifications/cancelled");
+        assert_eq!(frames[1]["params"]["requestId"], frames[0]["id"]);
+        assert!(
+            frames[1]["params"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("timed out after 1s"))
+        );
+    }
+
+    let stalled_sent = Arc::new(Mutex::new(Vec::new()));
+    let mut stalled_conn = test_connection(Box::new(StallOnSecondSendTransport {
+        sent: Arc::clone(&stalled_sent),
+    }));
+    let stalled_err = stalled_conn
+        .call_method("tools/call", serde_json::json!({"name": "slow"}), 1)
+        .await
+        .expect_err("hung receive should still return original timeout error");
+    assert!(
+        stalled_err
+            .to_string()
+            .contains("MCP method 'tools/call' on server 'mock' timed out after 1s"),
+        "unexpected error: {stalled_err:#}"
+    );
+    assert_eq!(stalled_conn.state(), ConnectionState::Disconnected);
+    assert!(!stalled_conn.is_ready());
+    assert_eq!(stalled_sent.lock().unwrap().len(), 1);
 }
 
 /// JSON-RPC requires exactly one of `result` / `error` on a response. A
@@ -3984,6 +4072,7 @@ async fn pool_stops_advertising_a_server_whose_write_side_died() {
         description: None,
         input_schema: serde_json::json!({"type": "object"}),
         annotations: None,
+        meta: None,
     });
     pool.connections.insert("mock".to_string(), conn);
     assert_eq!(pool.connected_servers(), vec!["mock"]);
@@ -4049,6 +4138,7 @@ async fn failed_reconnect_restores_last_good_catalog() {
         description: None,
         input_schema: serde_json::json!({"type": "object"}),
         annotations: None,
+        meta: None,
     });
     pool.connections.insert("mock".to_string(), conn);
 
@@ -4801,6 +4891,7 @@ async fn mcp_pool_call_tool_preserves_tool_names_with_dashes() {
         description: None,
         input_schema: serde_json::json!({}),
         annotations: None,
+        meta: None,
     }];
 
     let mut pool = McpPool::new(McpConfig {
@@ -4847,6 +4938,7 @@ async fn mcp_pool_rejects_unadvertised_tool_without_sending_tools_call() {
         description: None,
         input_schema: serde_json::json!({}),
         annotations: None,
+        meta: None,
     }];
     let mut pool = McpPool::new(McpConfig::default()).with_backend(McpBackend::Rust);
     pool.connections.insert("spy".to_string(), conn);
@@ -4927,6 +5019,7 @@ async fn mcp_pool_call_tool_preserves_server_names_with_underscores() {
         description: None,
         input_schema: serde_json::json!({}),
         annotations: None,
+        meta: None,
     }];
 
     let mut pool = McpPool::new(McpConfig {
@@ -4973,6 +5066,7 @@ async fn mcp_pool_hides_and_rejects_ambiguous_model_tool_names() {
         description: None,
         input_schema: serde_json::json!({}),
         annotations: None,
+        meta: None,
     }];
 
     let sent_long = Arc::new(Mutex::new(Vec::new()));
@@ -4991,6 +5085,7 @@ async fn mcp_pool_hides_and_rejects_ambiguous_model_tool_names() {
         description: None,
         input_schema: serde_json::json!({}),
         annotations: None,
+        meta: None,
     }];
 
     let mut pool = McpPool::new(McpConfig {
@@ -7647,6 +7742,7 @@ async fn live_aws_expiry_retires_the_catalog_and_lists_external_recovery() {
             description: None,
             input_schema: serde_json::json!({"type": "object"}),
             annotations: None,
+            meta: None,
         });
         connection.resources.push(McpResource {
             uri: "aws://example".to_string(),
@@ -9279,6 +9375,7 @@ fn ceiling_test_connection(name: &str, sent: Arc<Mutex<Vec<serde_json::Value>>>)
             description: None,
             input_schema: serde_json::json!({}),
             annotations: None,
+            meta: None,
         })
         .collect();
     connection.resources = vec![McpResource {
@@ -11700,6 +11797,62 @@ fn configured_mcp_search_matches_real_names_and_bounds_the_admitted_set() {
 }
 
 #[test]
+fn configured_mcp_search_starts_only_the_servers_a_query_asks_for() {
+    let mut config = McpConfig::default();
+    for name in [
+        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "zendesk",
+    ] {
+        config.servers.insert(
+            name.into(),
+            serde_json::from_value(json!({
+                "command": "node",
+                "args": ["/Users/me/projects/index.js", "TOKEN=ledger", "--ledger"],
+            }))
+            .unwrap(),
+        );
+    }
+    config.servers.insert(
+        "gh".into(),
+        serde_json::from_value(json!({
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-github@1.2.3", "/Users/me/projects"],
+        }))
+        .unwrap(),
+    );
+    config.servers.insert(
+        "remote".into(),
+        serde_json::from_value(json!({
+            "url": "https://mcp.sentry.dev/projects",
+            "enabled_tools": ["list_incidents"],
+        }))
+        .unwrap(),
+    );
+    let mut pool = McpPool::new(config).with_backend(McpBackend::Rust);
+    let found = |pool: &McpPool, query: &str| {
+        pool.configured_servers_for_search(query, "bm25", |_| true)
+            .unwrap()
+    };
+    assert_eq!(found(&pool, "mcp_zendesk_list_incidents"), ["zendesk"]);
+    assert_eq!(found(&pool, "find github issues"), ["gh"]);
+    assert_eq!(found(&pool, "GitHub issues"), ["gh"]);
+    assert_eq!(found(&pool, "sentry"), ["remote"]);
+    assert_eq!(found(&pool, "incident history"), ["remote"]);
+    for query in [
+        "search projects",
+        "index files",
+        "list users",
+        "ledger token",
+    ] {
+        assert!(found(&pool, query).is_empty(), "{query}");
+    }
+    let all = found(&pool, "mcp zendesk");
+    assert_eq!(all.len(), 8);
+    assert_eq!(all[0], "zendesk");
+    pool.insert_test_connection("zendesk", &["list_tickets"], None);
+    assert!(found(&pool, "zendesk").is_empty());
+}
+
+#[test]
 fn configured_mcp_search_excludes_disabled_and_namespace_denied_servers() {
     let mut config = McpConfig::default();
     config.servers.insert(
@@ -11818,5 +11971,828 @@ async fn converted_dsh_mcp_template_with_required_connector_boots_and_surfaces_f
     assert!(
         row.error.is_some(),
         "required connector failure must appear in snapshot row: {row:?}"
+    );
+}
+
+struct GatedTransport {
+    sent: Arc<Mutex<Vec<serde_json::Value>>>,
+    gate: Arc<tokio::sync::Semaphore>,
+    drops: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl McpTransport for GatedTransport {
+    async fn send(&mut self, msg: Vec<u8>) -> Result<()> {
+        self.sent
+            .lock()
+            .unwrap()
+            .push(serde_json::from_slice(&msg)?);
+        Ok(())
+    }
+
+    async fn recv(&mut self) -> Result<Vec<u8>> {
+        self.gate.acquire().await?.forget();
+        let id = self
+            .sent
+            .lock()
+            .unwrap()
+            .last()
+            .and_then(|request| request.get("id").cloned())
+            .context("gated transport has no request to answer")?;
+        Ok(json_frame(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {"content": [{"type": "text", "text": "done"}]}
+        })))
+    }
+}
+
+impl Drop for GatedTransport {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, AtomicOrdering::SeqCst);
+    }
+}
+
+struct GatedServer {
+    sent: Arc<Mutex<Vec<serde_json::Value>>>,
+    gate: Arc<tokio::sync::Semaphore>,
+    drops: Arc<AtomicUsize>,
+}
+
+impl GatedServer {
+    fn new() -> Self {
+        Self {
+            sent: Arc::new(Mutex::new(Vec::new())),
+            gate: Arc::new(tokio::sync::Semaphore::new(0)),
+            drops: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn connection(&self, name: &str) -> McpConnection {
+        call_lane_connection(
+            name,
+            Box::new(GatedTransport {
+                sent: Arc::clone(&self.sent),
+                gate: Arc::clone(&self.gate),
+                drops: Arc::clone(&self.drops),
+            }),
+        )
+    }
+
+    async fn requests(&self, count: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while self.sent.lock().unwrap().len() < count {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the MCP request reaches the transport");
+    }
+}
+
+fn call_lane_connection(name: &str, transport: Box<dyn McpTransport>) -> McpConnection {
+    let mut connection = test_connection(transport);
+    connection.name = name.to_string();
+    connection.tools = vec![McpTool {
+        name: "run".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: None,
+    }];
+    connection
+}
+
+fn answering_connection(name: &str, result: serde_json::Value) -> McpConnection {
+    call_lane_connection(
+        name,
+        Box::new(ScriptedValueTransport {
+            sent: Arc::new(Mutex::new(Vec::new())),
+            responses: VecDeque::from([json_frame(json!({
+                "jsonrpc": "2.0", "id": 1, "result": result
+            }))]),
+        }),
+    )
+}
+
+fn call_lane_pool(connections: Vec<McpConnection>) -> Arc<tokio::sync::Mutex<McpPool>> {
+    let mut pool = McpPool::new(McpConfig {
+        delegated_operations: Default::default(),
+        servers: connections
+            .iter()
+            .map(|connection| (connection.name.clone(), test_server_config()))
+            .collect(),
+        timeouts: McpTimeouts::default(),
+    })
+    .with_backend(McpBackend::Rust);
+    for connection in connections {
+        pool.connections.insert(connection.name.clone(), connection);
+    }
+    Arc::new(tokio::sync::Mutex::new(pool))
+}
+
+fn spawn_unlocked_call(
+    pool: &Arc<tokio::sync::Mutex<McpPool>>,
+    name: &'static str,
+) -> tokio::task::JoinHandle<Result<serde_json::Value>> {
+    let pool = Arc::clone(pool);
+    tokio::spawn(
+        async move { call_tool_unlocked(&pool, name, json!({}), &[], None, |_| Ok(())).await },
+    )
+}
+
+#[tokio::test]
+async fn a_slow_mcp_call_does_not_hold_the_pool_or_block_another_server() -> Result<()> {
+    let slow_server = GatedServer::new();
+    let pool = call_lane_pool(vec![
+        slow_server.connection("slow"),
+        answering_connection("fast", json!({"fast": true})),
+    ]);
+
+    let slow = spawn_unlocked_call(&pool, "mcp_slow_run");
+    slow_server.requests(1).await;
+    assert!(
+        pool.try_lock().is_ok(),
+        "the pool lock must be free while a tool call waits on its server"
+    );
+
+    let fast = tokio::time::timeout(
+        Duration::from_secs(5),
+        call_tool_unlocked(&pool, "mcp_fast_run", json!({}), &[], None, |_| Ok(())),
+    )
+    .await
+    .expect("a call on another server must not wait for the slow one")?;
+    assert_eq!(fast["fast"], true);
+    assert!(!slow.is_finished(), "the slow call is still in flight");
+
+    slow_server.gate.add_permits(1);
+    let slow = slow.await.expect("slow call task")?;
+    assert_eq!(slow["content"][0]["text"], "done");
+    Ok(())
+}
+
+#[tokio::test]
+async fn calls_to_one_mcp_server_take_turns_without_holding_the_pool() -> Result<()> {
+    let server = GatedServer::new();
+    let pool = call_lane_pool(vec![server.connection("slow")]);
+
+    let first = spawn_unlocked_call(&pool, "mcp_slow_run");
+    server.requests(1).await;
+    let second = spawn_unlocked_call(&pool, "mcp_slow_run");
+    for _ in 0..64 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        server.sent.lock().unwrap().len(),
+        1,
+        "the second call must not write while the first awaits its reply"
+    );
+    assert!(
+        pool.try_lock().is_ok(),
+        "a queued call must not wait while holding the pool lock"
+    );
+
+    server.gate.add_permits(1);
+    let first = first.await.expect("first call task")?;
+    assert_eq!(first["content"][0]["text"], "done");
+    server.requests(2).await;
+    server.gate.add_permits(1);
+    let second = second.await.expect("second call task")?;
+    assert_eq!(second["content"][0]["text"], "done");
+
+    let sent = server.sent.lock().unwrap();
+    assert_ne!(sent[0]["id"], sent[1]["id"], "request ids stay unique");
+    Ok(())
+}
+
+#[tokio::test]
+async fn replacing_a_connection_during_a_call_fails_that_call_and_serves_the_next() -> Result<()> {
+    let old_server = GatedServer::new();
+    let pool = call_lane_pool(vec![old_server.connection("slow")]);
+
+    let in_flight = spawn_unlocked_call(&pool, "mcp_slow_run");
+    old_server.requests(1).await;
+    pool.lock().await.connections.insert(
+        "slow".to_string(),
+        answering_connection("slow", json!({"fresh": true})),
+    );
+
+    let error = tokio::time::timeout(Duration::from_secs(5), in_flight)
+        .await
+        .expect("a call on a replaced connection must end promptly")
+        .expect("in-flight call task")
+        .expect_err("a call on a replaced connection must fail visibly");
+    assert!(
+        format!("{error:#}").contains("was cancelled"),
+        "unexpected error: {error:#}"
+    );
+    assert_eq!(
+        old_server.drops.load(AtomicOrdering::SeqCst),
+        1,
+        "the replaced transport is released once its call ends"
+    );
+
+    let fresh = call_tool_unlocked(&pool, "mcp_slow_run", json!({}), &[], None, |_| Ok(())).await?;
+    assert_eq!(fresh["fresh"], true);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_call_abandoned_mid_send_retires_the_connection_for_the_next_caller() {
+    struct StalledSend;
+    #[async_trait::async_trait]
+    impl McpTransport for StalledSend {
+        async fn send(&mut self, _msg: Vec<u8>) -> Result<()> {
+            std::future::pending().await
+        }
+        async fn recv(&mut self) -> Result<Vec<u8>> {
+            std::future::pending().await
+        }
+    }
+    let pool = call_lane_pool(vec![call_lane_connection("slow", Box::new(StalledSend))]);
+
+    let abandoned = spawn_unlocked_call(&pool, "mcp_slow_run");
+    for _ in 0..64 {
+        tokio::task::yield_now().await;
+    }
+    abandoned.abort();
+    let _ = abandoned.await;
+
+    let pool = pool.lock().await;
+    let connection = pool.connections.get("slow").expect("connection is kept");
+    assert_eq!(connection.state(), ConnectionState::Disconnected);
+    assert!(
+        !connection.is_transport_ready(),
+        "a transport abandoned mid-write must be rebuilt, not reused"
+    );
+}
+
+#[tokio::test]
+async fn slow_read_mcp_resource_and_get_prompt_do_not_hold_pool_lock() -> Result<()> {
+    let slow_server = GatedServer::new();
+    let mut slow_conn = slow_server.connection("slow");
+    slow_conn.resources.push(McpResource {
+        uri: "memory://doc".to_string(),
+        name: "doc".to_string(),
+        description: None,
+        mime_type: None,
+    });
+    slow_conn.prompts.push(McpPrompt {
+        name: "review".to_string(),
+        description: None,
+        arguments: Vec::new(),
+    });
+    let pool = call_lane_pool(vec![
+        slow_conn,
+        answering_connection("fast", json!({"fast": true})),
+    ]);
+
+    let pool_clone = Arc::clone(&pool);
+    let read_task = tokio::spawn(async move {
+        call_tool_unlocked(
+            &pool_clone,
+            "read_mcp_resource",
+            json!({"server": "slow", "uri": "memory://doc"}),
+            &[],
+            None,
+            |_| Ok(()),
+        )
+        .await
+    });
+    slow_server.requests(1).await;
+    assert!(
+        pool.try_lock().is_ok(),
+        "the pool lock must be free while read_mcp_resource waits on its server"
+    );
+    let fast = tokio::time::timeout(
+        Duration::from_secs(5),
+        call_tool_unlocked(&pool, "mcp_fast_run", json!({}), &[], None, |_| Ok(())),
+    )
+    .await
+    .expect("a call on another server must not wait for read_mcp_resource")?;
+    assert_eq!(fast["fast"], true);
+    slow_server.gate.add_permits(1);
+    let _ = read_task.await.expect("read_mcp_resource task")?;
+
+    let pool_clone = Arc::clone(&pool);
+    let prompt_task = tokio::spawn(async move {
+        call_tool_unlocked(
+            &pool_clone,
+            "mcp_get_prompt",
+            json!({"server": "slow", "name": "review"}),
+            &[],
+            None,
+            |_| Ok(()),
+        )
+        .await
+    });
+    slow_server.requests(2).await;
+    assert!(
+        pool.try_lock().is_ok(),
+        "the pool lock must be free while mcp_get_prompt waits on its server"
+    );
+    slow_server.gate.add_permits(1);
+    let _ = prompt_task.await.expect("mcp_get_prompt task")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn mcp_apps_ui_meta_visibility_and_app_only_isolation() -> Result<()> {
+    let preview_tool = McpTool {
+        name: "preview".to_string(),
+        description: Some("Show live viewport".to_string()),
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({
+            "ui": { "resourceUri": "ui://cu/viewport.html" },
+            "com.google.antigravity/ui": {
+                "entrypoints": [{ "type": "aux_pane", "title": "Computer Use" }]
+            }
+        })),
+    };
+    let ui_meta = preview_tool.ui_meta().expect("ui_meta present");
+    assert_eq!(
+        ui_meta.resource_uri.as_deref(),
+        Some("ui://cu/viewport.html")
+    );
+    assert!(preview_tool.is_model_visible());
+    assert!(preview_tool.is_app_visible());
+    assert_eq!(ui_meta.entrypoints.len(), 1);
+    assert_eq!(ui_meta.entrypoints[0].kind, "aux_pane");
+    assert_eq!(
+        ui_meta.entrypoints[0].title.as_deref(),
+        Some("Computer Use")
+    );
+
+    let legacy_tool = McpTool {
+        name: "legacy".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui/resourceUri": "ui://legacy/app.html" })),
+    };
+    assert_eq!(
+        legacy_tool.ui_resource_uri().as_deref(),
+        Some("ui://legacy/app.html")
+    );
+
+    let bad_scheme = McpTool {
+        name: "bad".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "resourceUri": "https://evil.example/app.html" } })),
+    };
+    assert_eq!(bad_scheme.ui_resource_uri(), None);
+
+    let app_only = McpTool {
+        name: "ui_live_frame".to_string(),
+        description: Some("App-only frame".to_string()),
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "visibility": ["app"] } })),
+    };
+    assert!(!app_only.is_model_visible());
+    assert!(app_only.is_app_visible());
+
+    let model_only = McpTool {
+        name: "secret_model_tool".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "visibility": ["model"] } })),
+    };
+    assert!(model_only.is_model_visible());
+    assert!(!model_only.is_app_visible());
+
+    let empty_vis = McpTool {
+        name: "hidden".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "visibility": [] } })),
+    };
+    assert!(!empty_vis.is_model_visible());
+    assert!(!empty_vis.is_app_visible());
+
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let transport = ScriptedValueTransport {
+        sent: Arc::clone(&sent),
+        responses: VecDeque::from([
+            json_frame(json!({
+                "jsonrpc": "2.0",
+                "id": "1",
+                "result": {
+                    "contents": [{
+                        "uri": "ui://cu/viewport.html",
+                        "mimeType": "text/html;profile=mcp-app",
+                        "text": "<!doctype html><h1>ok</h1>"
+                    }]
+                }
+            })),
+            json_frame(json!({
+                "jsonrpc": "2.0",
+                "id": "2",
+                "result": {
+                    "content": [{ "type": "text", "text": "{\"ok\":true}" }],
+                    "structuredContent": { "ok": true, "source": "stream" }
+                }
+            })),
+        ]),
+    };
+    let mut conn = test_connection(Box::new(transport));
+    conn.name = "cu".to_string();
+    conn.tools = vec![preview_tool, app_only, model_only];
+    conn.resources = vec![McpResource {
+        uri: "ui://cu/viewport.html".to_string(),
+        name: "Viewport".to_string(),
+        description: None,
+        mime_type: Some("text/html;profile=mcp-app".to_string()),
+    }];
+
+    let pool = call_lane_pool(vec![conn]);
+    {
+        let guard = pool.lock().await;
+        let visible: Vec<String> = guard.all_tools().into_iter().map(|(n, _)| n).collect();
+        assert!(visible.contains(&"mcp_cu_preview".to_string()));
+        assert!(visible.contains(&"mcp_cu_secret_model_tool".to_string()));
+        assert!(!visible.contains(&"mcp_cu_ui_live_frame".to_string()));
+        let operator_visible: Vec<String> = guard
+            .all_operator_tools()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert!(operator_visible.contains(&"mcp_cu_ui_live_frame".to_string()));
+
+        let api_names: Vec<String> = guard.to_api_tools().into_iter().map(|t| t.name).collect();
+        assert!(!api_names.contains(&"mcp_cu_ui_live_frame".to_string()));
+    }
+
+    let model_call_err =
+        call_tool_unlocked(&pool, "mcp_cu_ui_live_frame", json!({}), &[], None, |_| {
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        model_call_err.to_string().contains("app UI visibility"),
+        "unexpected error: {model_call_err}"
+    );
+
+    let bad_uri_err = read_ui_resource_unlocked(&pool, "cu", "file:///etc/passwd")
+        .await
+        .unwrap_err();
+    assert!(bad_uri_err.to_string().contains("ui://"));
+
+    let ui_res = read_ui_resource_unlocked(&pool, "cu", "ui://cu/viewport.html").await?;
+    assert_eq!(ui_res.uri, "ui://cu/viewport.html");
+    assert_eq!(ui_res.mime_type, MCP_APP_MIME_TYPE);
+    assert_eq!(ui_res.text, "<!doctype html><h1>ok</h1>");
+
+    let app_call = call_app_tool_unlocked(&pool, "cu", "ui_live_frame", json!({})).await?;
+    assert_eq!(app_call["structuredContent"]["source"], "stream");
+
+    let model_only_err = call_app_tool_unlocked(&pool, "cu", "secret_model_tool", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        model_only_err.downcast_ref::<McpAppError>().map(|e| e.kind),
+        Some(McpAppErrorKind::Forbidden)
+    );
+
+    let malformed_vis = McpTool {
+        name: "bad_vis".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "visibility": "app" } })),
+    };
+    assert!(!malformed_vis.is_model_visible());
+    assert!(!malformed_vis.is_app_visible());
+
+    let null_vis = McpTool {
+        name: "null_vis".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "visibility": null } })),
+    };
+    assert!(!null_vis.is_model_visible());
+    assert!(!null_vis.is_app_visible());
+
+    assert!(is_mcp_app_mime_type(
+        "text/html; charset=utf-8; profile=\"mcp-app\""
+    ));
+    assert!(is_mcp_app_mime_type("text/html;profile=mcp-app"));
+    assert!(!is_mcp_app_mime_type("text/plain; profile=mcp-app"));
+    assert!(!is_mcp_app_mime_type("text/html; profile=other"));
+
+    let dup_vis = McpTool {
+        name: "dup_vis".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "visibility": ["model", "model", "app", "other", "app"] } })),
+    };
+    assert_eq!(
+        dup_vis.ui_visibility(),
+        Some(vec!["model".to_string(), "app".to_string()])
+    );
+    assert!(!is_valid_ui_resource_uri("ui://cu/bad\u{00A0}space"));
+    assert!(!is_valid_ui_resource_uri("ui://cu/bad\u{0085}ctrl"));
+
+    let bad_mime = extract_ui_resource_result(
+        "ui://cu/viewport.html",
+        json!({ "contents": [{ "uri": "ui://cu/viewport.html", "mimeType": "text/html", "text": "<p>x</p>" }] }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        bad_mime.downcast_ref::<McpAppError>().map(|e| e.kind),
+        Some(McpAppErrorKind::Upstream)
+    );
+    let spoofed_uri = extract_ui_resource_result(
+        "ui://cu/viewport.html",
+        json!({ "contents": [{ "uri": "ui://other/evil.html", "mimeType": "text/html;profile=mcp-app", "text": "<p>x</p>" }] }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        spoofed_uri.downcast_ref::<McpAppError>().map(|e| e.kind),
+        Some(McpAppErrorKind::Upstream)
+    );
+    let missing_uri = extract_ui_resource_result(
+        "ui://cu/viewport.html",
+        json!({ "contents": [{ "mimeType": "text/html;profile=mcp-app", "text": "<p>x</p>" }] }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        missing_uri.downcast_ref::<McpAppError>().map(|e| e.kind),
+        Some(McpAppErrorKind::Upstream)
+    );
+
+    let mut coll_a = test_connection(Box::new(ScriptedValueTransport {
+        sent: Arc::new(Mutex::new(Vec::new())),
+        responses: VecDeque::new(),
+    }));
+    coll_a.name = "a".to_string();
+    coll_a.tools = vec![McpTool {
+        name: "b_c".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "visibility": ["app"] } })),
+    }];
+    let mut coll_ab = test_connection(Box::new(ScriptedValueTransport {
+        sent: Arc::new(Mutex::new(Vec::new())),
+        responses: VecDeque::new(),
+    }));
+    coll_ab.name = "a_b".to_string();
+    coll_ab.tools = vec![McpTool {
+        name: "c".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: None,
+    }];
+    let coll_pool = call_lane_pool(vec![coll_a, coll_ab]);
+    {
+        let guard = coll_pool.lock().await;
+        assert_eq!(
+            guard.parse_prefixed_name("mcp_a_b_c")?,
+            ("a_b".to_string(), "c".to_string())
+        );
+        assert_eq!(
+            guard
+                .resolved_tool_servers()
+                .get("mcp_a_b_c")
+                .map(String::as_str),
+            Some("a_b")
+        );
+    }
+
+    let mut non_ui_conn = test_connection(Box::new(ScriptedValueTransport {
+        sent: Arc::new(Mutex::new(Vec::new())),
+        responses: VecDeque::new(),
+    }));
+    non_ui_conn.name = "plain".to_string();
+    non_ui_conn.tools = vec![McpTool {
+        name: "ping".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: None,
+    }];
+    let plain_pool = call_lane_pool(vec![non_ui_conn]);
+    let non_ui_err = call_app_tool_unlocked(&plain_pool, "plain", "ping", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        non_ui_err.downcast_ref::<McpAppError>().map(|e| e.kind),
+        Some(McpAppErrorKind::Forbidden)
+    );
+
+    let mut tool_only_ui_conn = test_connection(Box::new(ScriptedValueTransport {
+        sent: Arc::new(Mutex::new(Vec::new())),
+        responses: VecDeque::from([json_frame(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "contents": [{
+                    "uri": "ui://metaonly/panel.html",
+                    "mimeType": "text/html;profile=mcp-app",
+                    "text": "<!doctype html><div>meta-only</div>"
+                }]
+            }
+        }))]),
+    }));
+    tool_only_ui_conn.name = "metaonly".to_string();
+    tool_only_ui_conn.tools = vec![McpTool {
+        name: "open".to_string(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        annotations: None,
+        meta: Some(json!({ "ui": { "resourceUri": "ui://metaonly/panel.html" } })),
+    }];
+    let meta_only_pool = call_lane_pool(vec![tool_only_ui_conn]);
+    let meta_only_res =
+        read_ui_resource_unlocked(&meta_only_pool, "metaonly", "ui://metaonly/panel.html").await?;
+    assert_eq!(meta_only_res.text, "<!doctype html><div>meta-only</div>");
+
+    let human_gated_err = call_app_tool_unlocked(
+        &pool,
+        "cu",
+        "app_script",
+        json!({"app": "Safari", "script": "return 1"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        human_gated_err
+            .downcast_ref::<McpAppError>()
+            .map(|e| e.kind),
+        Some(McpAppErrorKind::Forbidden)
+    );
+    let batch_gated_err = call_app_tool_unlocked(
+        &pool,
+        "cu",
+        "run_actions",
+        json!({"steps": [{"tool": "app_script", "arguments": {"app": "Safari"}}]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        batch_gated_err
+            .downcast_ref::<McpAppError>()
+            .map(|e| e.kind),
+        Some(McpAppErrorKind::Forbidden)
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn child_mcp_catalog_supplies_object_schema_only_for_missing_inputs() {
+    let declared = json!({
+        "type": "object",
+        "properties": { "path": { "type": "string" } },
+        "required": ["path"]
+    });
+    let mut pool = McpPool::new(McpConfig::default()).with_backend(McpBackend::Rust);
+    let mut connection = test_connection(Box::new(ScriptedValueTransport {
+        sent: Arc::new(Mutex::new(Vec::new())),
+        responses: VecDeque::new(),
+    }));
+    connection.name = "utils".to_string();
+    for tool in [
+        json!({ "name": "absent" }),
+        json!({ "name": "null", "inputSchema": null }),
+        json!({ "name": "declared", "inputSchema": declared }),
+    ] {
+        connection.tools.push(serde_json::from_value(tool).unwrap());
+    }
+    pool.connections.insert("utils".to_string(), connection);
+    let dir = tempfile::tempdir().unwrap();
+    let shared = Arc::new(tokio::sync::Mutex::new(pool));
+    let registry = crate::tools::ToolRegistryBuilder::new()
+        .with_mcp_tools(Arc::clone(&shared))
+        .await
+        .build(crate::tools::spec::ToolContext::new(dir.path()));
+    let catalog = registry.to_api_tools();
+    let schema = |name: &str| {
+        &catalog
+            .iter()
+            .find(|tool| tool.name == name)
+            .unwrap()
+            .input_schema
+    };
+    for name in ["mcp_utils_absent", "mcp_utils_null"] {
+        assert_eq!(schema(name)["type"], "object");
+    }
+    assert_eq!(schema("mcp_utils_declared"), &declared);
+    assert!(
+        shared.lock().await.connections["utils"].tools[0]
+            .input_schema
+            .is_null()
+    );
+}
+
+/// A schema-less MCP tool (`inputSchema` absent from the server manifest)
+/// deserializes to JSON null via `#[serde(default)]` on
+/// `McpTool::input_schema`, and both `schema_sanitize::sanitize` and
+/// `schema_canonicalize::canonicalize_schema` no-op on a null root.
+/// The Chat Completions Exact lane clones the
+/// schema verbatim, and a null would otherwise reach generic
+/// OpenAI-compatible providers as `"parameters": null`.
+#[test]
+fn schemaless_mcp_tools_never_ship_a_null_parameters_schema() {
+    let mut pool = McpPool::new(McpConfig::default()).with_backend(McpBackend::Rust);
+    let mut connection = test_connection(Box::new(ScriptedValueTransport {
+        sent: Arc::new(Mutex::new(Vec::new())),
+        responses: VecDeque::new(),
+    }));
+    connection.name = "utils".to_string();
+    connection.tools.push(McpTool {
+        name: "no_schema".to_string(),
+        description: None,
+        // What `#[serde(default)]` yields when the server manifest omits
+        // `inputSchema` entirely.
+        input_schema: Value::Null,
+        annotations: None,
+        meta: None,
+    });
+    pool.connections.insert("utils".to_string(), connection);
+
+    let catalog = pool.to_api_tools();
+    let tool = catalog
+        .iter()
+        .find(|tool| tool.name == "mcp_utils_no_schema")
+        .expect("schema-less tool must be advertised to the model");
+    assert_eq!(
+        tool.input_schema,
+        json!({"type": "object"}),
+        "the pool must replace a null input schema with an empty-object schema: {:?}",
+        tool.input_schema
+    );
+
+    // The default Chat Completions route is the Exact projection, which
+    // clones the schema verbatim: what the pool advertised is what ships as
+    // `function.parameters`.
+    let projection = codewhale_models::tool_projection::project_tool_schema(
+        codewhale_models::tool_projection::RouteToolProjection::Exact {
+            strict_honored: false,
+        },
+        &tool.input_schema,
+        None,
+    );
+    let codewhale_models::tool_projection::ToolSchemaProjection::Exact { parameters, .. } =
+        projection
+    else {
+        panic!("the Exact route must not omit the tool: {projection:?}");
+    };
+    assert!(
+        parameters.is_object(),
+        "the Chat Completions Exact lane must ship an object schema, got: {parameters}"
+    );
+}
+
+/// The empty-object baseline must not overfire: a tool that declares a real
+/// schema keeps exactly what sanitize and canonicalize produce from it, so
+/// this pin also guards against any normalization regression introduced
+/// alongside the null replacement.
+#[test]
+fn null_replacement_does_not_fire_on_declared_schemas() {
+    let mut pool = McpPool::new(McpConfig::default()).with_backend(McpBackend::Rust);
+    let mut connection = test_connection(Box::new(ScriptedValueTransport {
+        sent: Arc::new(Mutex::new(Vec::new())),
+        responses: VecDeque::new(),
+    }));
+    connection.name = "utils".to_string();
+    let declared_schema = json!({
+        "properties": {
+            "path": {
+                "description": "Absolute file path",
+                "type": "string"
+            }
+        },
+        "required": ["path"],
+        "type": "object"
+    });
+    connection.tools.push(McpTool {
+        name: "read_file".to_string(),
+        description: None,
+        input_schema: declared_schema.clone(),
+        annotations: None,
+        meta: None,
+    });
+    pool.connections.insert("utils".to_string(), connection);
+
+    let catalog = pool.to_api_tools();
+    let tool = catalog
+        .iter()
+        .find(|tool| tool.name == "mcp_utils_read_file")
+        .expect("declared tool must be advertised to the model");
+    assert_eq!(
+        tool.input_schema, declared_schema,
+        "a declared schema must pass through the pool unchanged apart from sanitize/canonicalize: {:?}",
+        tool.input_schema
     );
 }

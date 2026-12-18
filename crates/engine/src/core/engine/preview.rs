@@ -55,7 +55,7 @@
 use super::*;
 
 use crate::client::PreparedOutboundRequest;
-use crate::compaction::should_compact;
+use crate::compaction::{CompactionDecision, compaction_decision_with_todos};
 use crate::request_manifest::{
     Availability, BasePromptProvenance, BillingFacts, ManifestDraft, PreparedBodyInputs,
     PromptProvenance, ReasoningResolution, RequestManifest, RouteFacts, SessionFacts,
@@ -196,12 +196,10 @@ impl Engine {
                     && codewhale_runtime::goal_loop::token_budget_exhausted(
                         codewhale_runtime::goal_loop::GoalProgress {
                             tokens_used: snapshot.tokens_used,
-                            time_used_seconds: snapshot.time_used_seconds,
                             continuations: snapshot.continuation_count,
                         },
                         codewhale_runtime::goal_loop::GoalBudget {
                             token_budget: snapshot.token_budget.map(u64::from),
-                            time_budget_seconds: None,
                             enforce_token_budget: self.config.goal_enforce_token_budget,
                             max_continuations: self.config.goal_max_continuations,
                         },
@@ -306,6 +304,7 @@ impl Engine {
                 inputs.allowed_tools.clone(),
                 SubAgentWiring::Inert,
                 McpAccess::PassiveSnapshot,
+                &[],
                 route_context.clone(),
                 "",
             )
@@ -327,11 +326,13 @@ impl Engine {
         let tools = match build.mcp.server_count() {
             Some(mcp_server_count) => Availability::Exact(ToolSurfaceFacts {
                 catalog_tool_count: surface.catalog.len(),
-                deferred_tool_count: surface
-                    .catalog
-                    .iter()
-                    .filter(|tool| tool.defer_loading.unwrap_or(false))
-                    .count(),
+                deferred_tool_count: super::tool_catalog::mode_visible_catalog(
+                    &surface.catalog,
+                    surface.mode,
+                )
+                .iter()
+                .filter(|tool| tool.defer_loading.unwrap_or(false))
+                .count(),
                 active_tool_count: active_tools.len(),
                 active_tool_catalog_sha256: active_catalog_sha256,
                 tool_surface_budget: format!(
@@ -442,7 +443,9 @@ impl Engine {
                 instruction_budgets,
                 &active_tools,
             )
-            .map_err(|refusal| refusal.render(&self.config.locale_tag)),
+            .map_err(|refusal| {
+                refusal.render_for_workspace(&self.config.locale_tag, &self.config.workspace)
+            }),
         };
         let (system_prompt, preview_notice) = match guarded {
             Ok((system_prompt, guarded_assembly, unowned_notices)) => {
@@ -451,8 +454,11 @@ impl Engine {
                     .map_or(unowned_notices.as_slice(), |assembly| {
                         assembly.notices.as_slice()
                     });
-                let notice =
-                    crate::project_context::render_notice_body(notices, &self.config.locale_tag);
+                let notice = crate::project_context::render_notice_body_for_workspace(
+                    notices,
+                    &self.config.locale_tag,
+                    &self.config.workspace,
+                );
                 (system_prompt, notice)
             }
             Err(detail) => {
@@ -509,6 +515,20 @@ impl Engine {
                 }
             }
         }
+
+        let skills_context =
+            if self.should_record_skills_context(route.config.runtime_chat_isolated) {
+                let plugins = self
+                    .current_extension_plugin_view()
+                    .unwrap_or_else(|| Arc::clone(&self.plugin_registry));
+                Some(
+                    self.discover_skills_context(Some(route.context_window.tokens), plugins)
+                        .await,
+                )
+            } else {
+                None
+            };
+        let skills_discovery_failed = skills_context.as_ref().is_some_and(Result::is_err);
 
         // The hypothetical user message goes through the same constructor
         // production uses — turn metadata, route stamp, and provenance — so
@@ -567,6 +587,12 @@ impl Engine {
         ) {
             messages.push(instructions);
         }
+        if let Some(Ok((block, _))) = skills_context {
+            messages.extend(Self::planned_skills_context_message(
+                block.as_deref(),
+                &messages,
+            ));
+        }
         if let Some(body) =
             preview_notice.filter(|body| !self.instruction_notice_in_history(body, &messages))
         {
@@ -610,6 +636,9 @@ impl Engine {
             .await;
         if context_update_pending {
             runtime_transforms.push("workspace context or instruction notices would be appended");
+        }
+        if skills_discovery_failed {
+            runtime_transforms.push("skills context could not be resolved");
         }
 
         // Production sends stored history and nothing else — no synthetic
@@ -825,7 +854,14 @@ impl Engine {
 
         if crate::compaction::compaction_pressure_reached(messages, system_prompt, compaction) {
             let prepared = self.prepare_compaction_envelope(compaction.clone());
-            if should_compact(messages, system_prompt, &prepared) {
+            if compaction_decision_with_todos(
+                messages,
+                system_prompt,
+                &prepared,
+                None,
+                &self.compaction_todos().await,
+            ) == CompactionDecision::Compact
+            {
                 reasons.push("making room would summarize the conversation first");
             }
         }

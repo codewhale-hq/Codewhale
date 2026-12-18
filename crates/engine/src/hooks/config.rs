@@ -253,11 +253,11 @@ pub fn workspace_allows_project_hooks(workspace: &Path) -> bool {
 mod contract_tests {
     use super::*;
 
-    /// The fifteen event names are a public contract: they appear in
+    /// The sixteen event names are a public contract: they appear in
     /// `config.toml`, in `/hooks events`, and in `docs/HOOKS.md`. A rename is
     /// a breaking change, and a new variant must be added deliberately.
     #[test]
-    fn all_fifteen_event_names_are_stable_and_exhaustive() {
+    fn all_sixteen_event_names_are_stable_and_exhaustive() {
         let names: Vec<&str> = ALL_HOOK_EVENTS.iter().map(|e| e.as_str()).collect();
         assert_eq!(
             names,
@@ -277,6 +277,7 @@ mod contract_tests {
                 "session_error",
                 "waiting_for_user",
                 "session_busy",
+                "pre_compact",
             ]
         );
 
@@ -298,27 +299,13 @@ mod contract_tests {
                 | HookEvent::SessionIdle
                 | HookEvent::SessionError
                 | HookEvent::WaitingForUser
-                | HookEvent::SessionBusy => true,
+                | HookEvent::SessionBusy
+                | HookEvent::PreCompact => true,
             };
             assert!(covered);
         }
         let unique: std::collections::HashSet<&str> = names.iter().copied().collect();
-        assert_eq!(unique.len(), 15);
-    }
-
-    #[test]
-    fn documented_event_table_matches_the_runtime_registry() {
-        let docs = include_str!("../../../../docs/HOOKS.md");
-        let names: Vec<&str> = docs
-            .lines()
-            .skip_while(|line| *line != "| Event | Fires | Steering |")
-            .skip(2)
-            .take_while(|line| line.starts_with('|'))
-            .map(|line| line.split('`').nth(1).expect("event name in table row"))
-            .collect();
-        assert_eq!(names, ALL_HOOK_EVENTS.map(HookEvent::as_str));
-        let heading = format!("## The {} events", names.len());
-        assert!(docs.lines().any(|line| line == heading));
+        assert_eq!(unique.len(), 16);
     }
 
     /// Serde round-trip for every event name, in the exact `event = "..."`

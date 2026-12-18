@@ -52,7 +52,7 @@ provider = "deepseek" # deepseek | deepseek-cn | deepseek-anthropic | nvidia-nim
 #   GLM-5.2                       — direct Z.AI GLM 5.2 (previous default; explicit selections keep it)
 #   GLM-5.1                       — direct Z.AI smaller model
 #   GLM-5-Turbo                   — direct Z.AI fast model (scout fast sibling of 5.2)
-#   step-3.7-flash                — default direct StepFun / StepFlash model ID
+#   step-5                        — default direct StepFun / StepFlash model ID
 #   kimi-k3                         — direct Moonshot K3 model ID (1M context)
 #   kimi-k2.7-code                  — default direct Moonshot/Kimi K2.7 model ID
 #   k3                              — Kimi Code membership K3 API model ID
@@ -118,7 +118,6 @@ reasoning_effort = "auto"
 # absent.
 skills_dir = "~/.codewhale/skills"
 mcp_config_path = "~/.codewhale/mcp.json"
-notes_path = "~/.codewhale/notes.txt"
 
 # Anchors the native memory store. The filename itself is not written: under
 # the Native backend (the only backend) the store is re-rooted to
@@ -364,10 +363,11 @@ max_subagents = 64 # optional (default 64, clamped to 1-128)
 # What is never collected: prompts, completions, tool arguments, diffs, file
 # contents, filenames, paths, git remotes, repo or branch names, memory
 # entries, chat history, API keys or tokens (not even a boolean saying one
-# exists), model ids, custom provider table names, MCP server names, error or
-# panic message bodies, per-event timestamps, keystrokes, clipboard,
-# screenshots, or location. The complete schema is `docs/TELEMETRY.md`, and a
-# test asserts this file and the serializer agree.
+# exists), custom or private model ids (only bundled public-catalog model ids
+# are counted; all others map to "other"), custom provider table names, MCP
+# server names, error or panic message bodies, per-event timestamps,
+# keystrokes, clipboard, screenshots, or location. The complete schema is
+# `docs/TELEMETRY.md`, and a test asserts this file and the serializer agree.
 #
 # A repo-local `.codewhale/config.toml` can set neither key: someone else's
 # repository cannot turn your telemetry on or aim it at a host of their choosing.
@@ -380,7 +380,8 @@ max_subagents = 64 # optional (default 64, clamped to 1-128)
 #
 # That default is only ever consulted for a session that is already enabled —
 # it decides where a batch goes, never whether one exists. Nothing is sent
-# until `telemetry` is on AND the first-run notice was answered with Enable.
+# when telemetry is disabled via config, CLI flag, or an environment kill
+# switch (`CODEWHALE_TELEMETRY=0`, `DO_NOT_TRACK`).
 #
 # Two overrides, both of which beat the default:
 #
@@ -393,6 +394,11 @@ max_subagents = 64 # optional (default 64, clamped to 1-128)
 # constructed. Read that file to see precisely what would have been sent.
 # `CODEWHALE_TELEMETRY_ENDPOINT` overrides this file, and setting it to the
 # empty string means the same "contact nobody".
+#
+# Background public catalog refresh (https://models.dev/catalog.json, every 24h,
+# no credentials; suppressed automatically in CI and under DO_NOT_TRACK):
+# [catalog]
+# auto_refresh = true   # set false (or CODEWHALE_DISABLE_MODELS_DEV_FETCH=1) to disable
 #
 # `https://` is required; plain `http://` is accepted only for loopback, and no
 # environment variable overrides that refusal.
@@ -460,7 +466,7 @@ show_whats_new = true
 # User memory (#489) — opt-in. When enabled, the TUI loads the native store
 # derived from memory_path (see above), injects a bounded recall block into
 # the system prompt, intercepts `# foo` in the composer, and registers the
-# `remember` / `memory_search` / `memory_get` tools.
+# `remember` / `memory_search` tools.
 # ─────────────────────────────────────────────────────────────────────────────────
 [memory]
 # enabled = true            # turn the feature on (default: false)
@@ -512,7 +518,7 @@ show_whats_new = true
 # is loaded into the model context; less common native tools are discoverable
 # through ToolSearch and loaded on first use.
 # [tools]
-# always_load = ["git_show", "notify"]
+# always_load = ["Git", "notify"]
 #
 # `request_user_input` payload ceilings (#5949). The model may ask up to
 # `user_input_max_questions` questions per call, each offering up to
@@ -764,15 +770,19 @@ base_url = "https://api.deepseek.com/beta"
 [providers.zai]
 # api_key = "YOUR_ZAI_API_KEY"                 # or Z_AI_API_KEY
 # base_url = "https://api.z.ai/api/coding/paas/v4"
+# # BigModel China Coding Plan endpoint:
+# # base_url = "https://open.bigmodel.cn/api/coding/paas/v4"
 # # General API endpoint, if you are not using the Coding Plan:
 # # base_url = "https://api.z.ai/api/paas/v4"
-# model = "GLM-5.3"                             # default; GLM-5.3-Flash is the fast sibling, GLM-5.2 the previous default, GLM-5.1 the smaller model, GLM-5-Turbo the 5.2 fast sibling
-# # GLM-5.3 is live on the Z.ai Coding Plan (2026-08-13). Its catalog metadata
-# # (limits, reasoning options) is inherited from GLM-5.2 until Z.ai publishes
-# # distinct 5.3 numbers, and it carries no price. GLM-5.3-Flash (2026-08-26)
-# # is the 1M multimodal picker row (`model = "GLM-5.3-Flash"`). An explicit
-# # model = "GLM-5.2" keeps sending GLM-5.2; only the default moved. Accounts
-# # not provisioned for 5.3 can still see a 429 with entitlement code 1311.
+# model = "GLM-5.3"                             # default; GLM-5.4 is the 1M multimodal Coding Plan flagship, GLM-5.3-Flash the fast sibling, GLM-5.2 the previous default, GLM-5.1 the smaller model, GLM-5-Turbo the 5.2 fast sibling
+# # GLM-5.3 remains the default on the Z.ai Coding Plan (2026-08-13) and
+# # carries no USD price. GLM-5.4 (2026-11) is selectable explicitly on the
+# # Z.ai / BigModel Coding Plan for all tiers (`model = "GLM-5.4"`) with vision
+# # input (image, video, PDF), 1M context, 128K (131072) maximum output, and no
+# # USD price (pay-as-you-go Model API is not open yet). GLM-5.3-Flash
+# # (2026-08-26) is the 1M multimodal fast sibling (`model = "GLM-5.3-Flash"`).
+# # Explicit model selections keep their own id. Accounts not provisioned for
+# # 5.3 can still see a 429 with entitlement code 1311.
 
 # StepFun / StepFlash direct OpenAI-compatible endpoint (https://platform.stepfun.ai)
 [providers.stepfun]
@@ -780,7 +790,7 @@ base_url = "https://api.deepseek.com/beta"
 # base_url = "https://api.stepfun.ai/v1"          # or STEP_BASE_URL
 # # Coding Plan endpoint:
 # # base_url = "https://api.stepfun.ai/step_plan/v1"
-# model = "step-3.7-flash"                       # or STEPFUN_MODEL / STEP_MODEL
+# model = "step-5"                               # or STEPFUN_MODEL / STEP_MODEL
 
 # MiniMax direct OpenAI-compatible endpoint (https://platform.minimax.io)
 [providers.minimax]
@@ -856,9 +866,8 @@ base_url = "https://api.deepseek.com/beta"
 
 # OpenCode Zen (https://opencode.ai/docs/zen/)
 # Model-aware gateway: GPT/Muse Spark use Responses, Claude/Qwen use Anthropic
-# Messages, and DeepSeek/MiniMax/GLM/Kimi/Grok/free models use Chat Completions.
-# Gemini uses a Google-specific protocol that Codewhale does not implement and
-# therefore fails closed instead of being sent with the wrong request shape.
+# Messages, Gemini uses native Generate Content, and DeepSeek/MiniMax/GLM/Kimi/Grok/free
+# models use Chat Completions.
 # Env vars: OPENCODE_ZEN_API_KEY (preferred), OPENCODE_API_KEY,
 # OPENCODE_ZEN_BASE_URL, OPENCODE_ZEN_MODEL
 [providers.opencode_zen]
@@ -914,13 +923,13 @@ base_url = "https://api.deepseek.com/beta"
 # model = "mistral-code-latest"            # or mistral-medium-latest, mistral-small-latest, mistral-large-latest
 
 # Google Gemini — Google AI Studio (https://aistudio.google.com/apikey)
-# OpenAI-compatible Chat Completions route on the official Gemini endpoint;
-# this is the supported Gemini path (see docs/PROVIDERS.md).
+# Native Gemini Generate Content route (`:streamGenerateContent?alt=sse`) on
+# the official Generative Language endpoint (see docs/PROVIDERS.md).
 # Provider aliases: google, gemini, google-gemini, ai-studio
 # Env var aliases: GEMINI_API_KEY, GOOGLE_API_KEY, GEMINI_BASE_URL, GOOGLE_BASE_URL
 [providers.google]
 # api_key = "YOUR_GEMINI_API_KEY"
-# base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+# base_url = "https://generativelanguage.googleapis.com/v1beta"
 # model = "gemini-3.1-pro-preview"
 
 # ─────────────────────────────────────────────────────────────────────────────────
@@ -1189,6 +1198,7 @@ base_url = "https://api.deepseek.com/beta"
 # max_install_size_bytes = 5_242_880
 # scan_codewhale_only = false # true: ignore Claude/OpenCode/Cursor/agentskills.io skill dirs
 # flat_workspace_root = false # true: opt in to trusted <workspace>/skills content
+# always_load = []            # skill names to preload in full at session start (64 KiB/skill, 128 KiB total)
 
 # Model-stream budgets and HTTP transport. `config dump` shows effective values.
 # Legacy [tui] stream_* keys remain fallbacks when a canonical field is absent.
@@ -1212,7 +1222,6 @@ http2_keep_alive_timeout_secs = 20   # PING ACK deadline (0 = default, 1-3600)
 # TUI
 # ─────────────────────────────────────────────────────────────────────────────────
 [tui]
-alternate_screen = "auto"   # auto/always start on the alternate screen; never starts inline (keeps terminal scrollback). /fullscreen and /inline switch at runtime
 mouse_capture = true        # true: TUI-owned mouse selection (payload set by selection_copy_markdown); false: raw terminal selection/copy
 selection_copy_markdown = true # true: copy transcript drag selections as Markdown source; false: rendered text
 # Model steps are uncapped by default. Uncomment to install an explicit
@@ -1283,12 +1292,8 @@ web_search = true # enables canonical web.run plus the compatibility web_search 
 apply_patch = true
 mcp = true
 exec_policy = true
-code_mode = true # execute_tools composes MCP/plugin/native calls; false defers it behind tool_search
+code_mode = true # execute_tools composes MCP/plugin/native calls; false defers it and offers tool_search
 # vision_model = false  # enable vision model for image_analyze tool
-# verify_tool = false   # disable the agent-callable `verify` self-critique tool
-                        # (#4196). On by default; the agent decides when to spend
-                        # the extra reasoning, so cost is only incurred on demand.
-                        # Set false to remove it from the model's tool catalog.
 # plugin_creator = true # Beta, on by default. Enable the built-in `plugin_manager`
                         # tool and Creator mode host module independently of
                         # `extension_host` when Node.js or Bun is available.
@@ -1297,7 +1302,7 @@ code_mode = true # execute_tools composes MCP/plugin/native calls; false defers 
                         # (TypeScript/JavaScript, Cordis/DSH plugin model) in a
                         # separate Node.js (or, opt-in, Bun) process. Tools and
                         # slash commands in this phase. Every
-                        # extension tool is always Required and never
+                        # plugin tool is always Required and never
                         # read-only; like any Required tool it runs without
                         # a prompt under Full Access, under Bypass, or with a
                         # matching session grant, which is bound to the
@@ -1331,7 +1336,7 @@ code_mode = true # execute_tools composes MCP/plugin/native calls; false defers 
 #                               # order, skipping any inside node_modules or the
 #                               # working directory.
 
-# Per-plugin settings for the extension host, keyed by the plugin's manifest
+# Per-plugin settings for the plugin host, keyed by the plugin's manifest
 # name. The table is delivered to the plugin's `apply(ctx, config)` and checked
 # against the plugin's own `Config` schema, if it declares one. User config
 # only: a project's .codewhale/config.toml cannot set it. Read at start and at
@@ -1375,8 +1380,9 @@ exponential_base = 2.0
 # Goal loop (`[goal]`) — operate-mode persistent goals
 # ─────────────────────────────────────────────────────────────────────────────────
 # Operate-mode goals run to their completion gate with no default token, time,
-# or continuation ceiling. Token/time budgets, when supplied, are telemetry
-# only and do not stop a goal. The keys below are the opt-in circuit breakers.
+# or continuation ceiling. A token budget, when supplied, is telemetry unless
+# `[goal] enforce_token_budget` is set. The keys below are the opt-in circuit
+# breakers.
 # [goal]
 # Optional safety backstop on automatic goal continuation passes.
 # Default: 0 (unlimited). Set a positive value to opt into a ceiling.
@@ -1549,9 +1555,15 @@ base_url = "https://integrate.api.nvidia.com/v1"
 # as a synthetic system message before the next API call. This lets the agent
 # see compile breaks immediately without round-tripping through the user.
 #
-# Enabled by default. Failure modes are non-blocking: a missing LSP binary,
-# a crashed server, or a timeout simply skips the post-edit hook for that
-# turn — the agent's work is never blocked.
+# Off until you add an `[lsp]` table below (uncomment it). Language servers
+# analyse the project and can run code the folder defines (build scripts,
+# plugins, toolchain files) outside the sandbox, so a server starts only in a
+# folder you trusted permanently and approved for that server: run
+# `/lsp approve <name>` in the terminal app, `/lsp status` to see where each
+# server stands, and `/lsp revoke <name>` to withdraw it. Desktop has no
+# approval step yet, so language servers do not start there. Failure modes
+# are non-blocking: a missing LSP binary, a crashed server, an unapproved
+# server or a timeout simply skips the post-edit hook for that turn.
 #
 # Built-in language → server defaults:
 #   rust       → rust-analyzer
@@ -1584,7 +1596,7 @@ base_url = "https://integrate.api.nvidia.com/v1"
 # [lsp.custom.swift]
 # command = "sourcekit-lsp"
 # language_id = "swift"
-[lsp]
+# [lsp]
 # enabled = true
 # poll_after_edit_ms = 5000
 # max_diagnostics_per_file = 20
@@ -1722,6 +1734,10 @@ base_url = "https://integrate.api.nvidia.com/v1"
 # # Disable a tool entirely — removes it from the model-visible catalog.
 # "Web" = { type = "disabled" }
 #
+# # Keep the model from rewriting earlier messages to free context. Pruning
+# # loses provider cache reuse from the earliest changed message on.
+# "prune_context" = { type = "disabled" }
+#
 # # Add a tool backed by a script. Relative paths resolve against plugin_dir.
 # "audited_shell" = { type = "script", path = "audit-shell.sh" }
 #
@@ -1771,7 +1787,7 @@ base_url = "https://integrate.api.nvidia.com/v1"
 # automatic = true
 # # Auto-start read-only plans without an approval card when automatic is on.
 # auto_start_read_only = true
-# # Require an approval card before write/shell/network/high-budget launches.
+# # Require an approval card before write/shell/network launches.
 # require_approval_for_writes = true
 # # Optional owner-selected total child limit. Zero leaves work uncapped.
 # max_children = 0
@@ -1780,8 +1796,6 @@ base_url = "https://integrate.api.nvidia.com/v1"
 # # Optional structural Workflow depth limit; zero leaves it uncapped.
 # # This is separate from Runtime child delegation below.
 # max_depth = 0
-# # Legacy token hint retained in receipts; not metered or enforced.
-# default_token_budget = 0
 
 # ─────────────────────────────────────────────────────────────────────────────────
 # Agent Fleet roster, role registry, and execution requests (#3165, #3167)

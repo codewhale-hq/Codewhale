@@ -115,7 +115,12 @@ impl Request {
                     operator: false,
                 }
             }
-            _ => return Err(ToolError::invalid_input("Unknown GitHub action")),
+            other => {
+                return Err(ToolError::invalid_input(format!(
+                    "github: unknown action {}; nothing was run. Pass one of: issue_context, pr_context, comment, close_issue, close_pr, report_draft, report_read.",
+                    codewhale_tools::value_preview(&Value::String(other.to_string()))
+                )));
+            }
         })
     }
 }
@@ -687,6 +692,23 @@ mod tests {
         };
         assert_eq!(number, u64::MAX);
         assert!(comments);
+    }
+
+    #[test]
+    fn capture_unknown_action_lists_alternatives_with_bounded_escaped_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = ToolContext::new(temp.path());
+        let hostile = format!("merge\n\u{1b}[31m{}", "x".repeat(4096));
+        let message = Request::capture(&hostile, &json!({}), &context)
+            .err()
+            .expect("unknown action is rejected")
+            .to_string();
+        assert!(message.contains("issue_context"), "{message}");
+        assert!(message.contains("report_read"), "{message}");
+        assert!(message.contains("nothing was run"), "{message}");
+        assert!(!message.contains('\n'), "{message}");
+        assert!(!message.contains('\u{1b}'), "{message}");
+        assert!(message.chars().count() < 400, "{message}");
     }
 
     #[test]

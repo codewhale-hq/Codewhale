@@ -6,7 +6,7 @@
 //! Engine's facts to it: the ambient clock, the activity ink, the life
 //! presence, the semantic surfaces it must leave alone, and the kit theme for
 //! the painted water. It also owns the completion whale cameo, which draws the
-//! Engine's pet simulation and so stays here.
+//! same solid mark as the terminal whale view.
 //!
 //! Whether life runs at all is decided by
 //! `underwater::ambient_life_motion_enabled` (Underwater theme, full motion,
@@ -29,8 +29,11 @@ use crate::tui::ocean::{self, OceanColumn};
 mod pet_cameo;
 #[path = "ambient_life/pet_sim.rs"]
 pub mod pet_sim;
+#[cfg(test)]
 #[path = "ambient_life/pet_widget.rs"]
 pub mod pet_widget;
+#[path = "ambient_life/solid_mark.rs"]
+pub(crate) mod solid_mark;
 
 /// Smallest field that earns ambient life. Keep in sync with
 /// [`crate::tui::ocean::AMBIENT_MIN_WIDTH`].
@@ -114,20 +117,11 @@ pub fn render_ambient_life(
     {
         return stats;
     }
-    let mut protected_rows = protected.to_vec();
-    let text_right = area.right().saturating_sub(1);
-    for y in area.top()..area.bottom() {
-        let has_text = (area.left()..text_right)
-            .any(|x| buf[(x, y)].symbol().chars().any(|ch| !ch.is_whitespace()));
-        if has_text {
-            protected_rows.push(Rect::new(area.x, y, area.width, 1));
-        }
-    }
     let elapsed = std::time::Duration::from_millis(u64::try_from(elapsed_ms).unwrap_or(u64::MAX));
     codewhale_ratatui::Habitat::new(elapsed, codewhale_ratatui::MotionMode::Full)
         .ink(Some(ink))
         .presence(presence)
-        .protected(protected_rows)
+        .protected(protected.to_vec())
         .paint(area, buf, theme);
     pet_cameo::paint(area, buf, ink, lines, presence, whale, activity, &mut stats);
     stats

@@ -33,6 +33,7 @@ fn params_schema(method: &str, generator: &mut SchemaGenerator) -> Schema {
         "tool/call" => generator.subschema_for::<ToolCallParams>(),
         "command/run" => generator.subschema_for::<CommandRunParams>(),
         "hook/evaluate" => generator.subschema_for::<HookEvaluateParams>(),
+        "plugin_route/dispatch" => generator.subschema_for::<PluginRouteDispatchParams>(),
         "harness/run" => generator.subschema_for::<HarnessRunParams>(),
         "exec/redeem" => generator.subschema_for::<ExecutionRedeemParams>(),
         "mcp/open" => generator.subschema_for::<McpOpenParams>(),
@@ -56,6 +57,7 @@ fn params_schema(method: &str, generator: &mut SchemaGenerator) -> Schema {
         "user-questions/ask" => generator.subschema_for::<UserQuestionParams>(),
         "subagent/start" => generator.subschema_for::<SubagentStartParams>(),
         "subagent/result" | "subagent/dispose" => generator.subschema_for::<SubagentHandleParams>(),
+        "subagent/prompt" => generator.subschema_for::<SubagentPromptParams>(),
         "dsh/broker" => generator.subschema_for::<DshBrokerParams>(),
         "ext/faulted" => generator.subschema_for::<FaultedParams>(),
         "log" => generator.subschema_for::<LogParams>(),
@@ -155,6 +157,7 @@ fn render() -> String {
     let _ = generator.subschema_for::<ToolResultWire>();
     let _ = generator.subschema_for::<CommandResultWire>();
     let _ = generator.subschema_for::<HookVerdictWire>();
+    let _ = generator.subschema_for::<PluginRouteDispatchResult>();
     let _ = generator.subschema_for::<crate::tools::user_input::UserInputResponse>();
     let defs: BTreeMap<String, Def> = generator
         .definitions()
@@ -336,12 +339,17 @@ const REVIEWED: &[(&str, &str, &str)] = &[
     (
         "host_to_core",
         "subagent/result",
-        "opaque live ticket and a child id this invocation started; reads the manager's settled output only; no session, transcript or other child",
+        "opaque live ticket and a child this invocation started or a retained Agent Teams member of this reviewed owner, host generation, workspace and captain; reads the manager's settled output only; no session, transcript or other child",
     ),
     (
         "host_to_core",
         "subagent/dispose",
-        "opaque live ticket and a child id this invocation started; asks the manager to cancel and dispose its own child; no other child, session or turn",
+        "opaque live ticket and a child this invocation started or a retained Agent Teams member of this reviewed owner, host generation, workspace and captain; asks the manager to cancel and dispose its own child; no other child, session or turn",
+    ),
+    (
+        "host_to_core",
+        "subagent/prompt",
+        "opaque live root-invocation subagent ticket and a child this invocation started or a retained Agent Teams member of this reviewed owner, host generation, workspace and captain; delivers a bounded text prompt to that live child through SharedSubAgentManager::followup_child while refusing retired children; no other child, session, approval or model route",
     ),
     (
         "host_to_core",
@@ -465,6 +473,11 @@ const REVIEWED: &[(&str, &str, &str)] = &[
     ),
     (
         "core_to_host",
+        "plugin_route/dispatch",
+        "loopback-only Engine-brokered HTTP route dispatch scoped to one verified plugin owner with bounded request/response bodies and sanitized headers; no raw sockets, credentials, or core authority",
+    ),
+    (
+        "core_to_host",
         "$/cancel",
         "the core withdraws its own request",
     ),
@@ -528,6 +541,10 @@ fn host_protocol_never_gains_core_authority() {
                 !name.contains(word)
                     || (*word == "session"
                         && name == "session/checkpoint"
+                        && spec.direction == Direction::HostToCore
+                        && spec.request)
+                    || (*word == "prompt"
+                        && name == "subagent/prompt"
                         && spec.direction == Direction::HostToCore
                         && spec.request),
                 "{} method `{}` reaches for core-only authority (`{word}`); \

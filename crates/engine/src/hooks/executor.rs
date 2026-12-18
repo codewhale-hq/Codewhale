@@ -495,7 +495,6 @@ pub struct HookResult {
     /// Standard output
     pub stdout: String,
     /// Standard error
-    #[allow(dead_code)] // written by prod constructors, read only in tests
     pub stderr: String,
     /// Time taken to execute
     pub duration: Duration,
@@ -1575,6 +1574,7 @@ pub struct HookExecutor {
     host_manager: Arc<crate::extension_host::ExtensionHostManager>,
     engine_handle: Option<tokio::runtime::Handle>,
     native_policy: bool,
+    tool_gates_only: bool,
     #[cfg(any(test, feature = "test-support"))]
     lose_message_submit_executor: bool,
 }
@@ -1613,7 +1613,16 @@ impl HookExecutor {
         }
         bound
     }
+    pub(crate) fn tool_gates_only(&self) -> Self {
+        let mut gates = self.clone();
+        gates.tool_gates_only = true;
+        gates
+    }
+
     fn event_hooks(&self, event: HookEvent, context: &HookContext) -> Vec<Hook> {
+        if self.tool_gates_only && event != HookEvent::ToolCallBefore {
+            return Vec::new();
+        }
         let mut hooks: Vec<_> = self
             .config
             .hooks_for_event(event)
@@ -1624,6 +1633,9 @@ impl HookExecutor {
             && let Some(caller) = context.caller.as_ref().or(self.caller.as_ref())
         {
             hooks.extend(self.host_manager.shell_hooks(caller, event));
+        }
+        if self.tool_gates_only {
+            hooks.retain(|hook| !hook.background);
         }
         hooks
     }
@@ -1699,6 +1711,7 @@ impl HookExecutor {
             host_manager: crate::extension_host::manager(),
             engine_handle: tokio::runtime::Handle::try_current().ok(),
             native_policy: codewhale_plugins::activation::extension_host_policy_enabled(),
+            tool_gates_only: false,
             #[cfg(any(test, feature = "test-support"))]
             lose_message_submit_executor: false,
         }
@@ -1726,6 +1739,7 @@ impl HookExecutor {
             host_manager: Arc::clone(&self.host_manager),
             engine_handle: self.engine_handle.clone(),
             native_policy: self.native_policy,
+            tool_gates_only: self.tool_gates_only,
             #[cfg(any(test, feature = "test-support"))]
             lose_message_submit_executor: self.lose_message_submit_executor,
         }
@@ -1749,6 +1763,7 @@ impl HookExecutor {
             host_manager: crate::extension_host::manager(),
             engine_handle: tokio::runtime::Handle::try_current().ok(),
             native_policy: codewhale_plugins::activation::extension_host_policy_enabled(),
+            tool_gates_only: false,
             #[cfg(any(test, feature = "test-support"))]
             lose_message_submit_executor: false,
         }
@@ -1787,8 +1802,16 @@ impl HookExecutor {
     #[must_use]
     pub fn has_hooks_for_event(&self, event: HookEvent) -> bool {
         self.config.enabled
-            && (self.config.hooks.iter().any(|h| h.event == event)
-                || (self.native_policy && self.host_manager.has_shell_hooks(event)))
+            && (!self.tool_gates_only || event == HookEvent::ToolCallBefore)
+            && (self
+                .config
+                .hooks
+                .iter()
+                .any(|h| h.event == event && !(self.tool_gates_only && h.background))
+                || (self.native_policy
+                    && self
+                        .host_manager
+                        .has_shell_hooks_in_scope(event, self.tool_gates_only)))
     }
 
     /// Check if there are any background hooks configured for a specific event.
@@ -1799,7 +1822,7 @@ impl HookExecutor {
     /// as background but expects to block a tool.
     #[must_use]
     pub fn has_background_hooks_for_event(&self, event: HookEvent) -> bool {
-        if !self.config.enabled {
+        if self.tool_gates_only || !self.config.enabled {
             return false;
         }
         self.config
@@ -2863,8 +2886,8 @@ fn is_shell_tool_name(name: &str) -> bool {
 /// fired — the exact failure `docs/HOOKS.md` warns about ("a deny gate the
 /// operator believes is armed").
 ///
-/// `File`, `Git`, and `Run` are multi-action, so the action decides the
-/// category: a `File` read is `safe` while a `File` write is `file_write`.
+/// `File`, `Git`, `tasks` and `rlm` are multi-action, so the action decides
+/// the category: a `File` read is `safe` while a `File` write is `file_write`.
 /// An unparseable or absent argument blob is treated as the tool's most
 /// dangerous action, because a gate that cannot see the action must not
 /// assume the harmless one.
@@ -2882,9 +2905,11 @@ fn tool_category_for(tool_name: &str, tool_args: Option<&str>) -> &'static str {
         // The shell surface. `exec_shell` is retired but kept here because
         // `shell.rs` still stamps it for the `shell_env` hook event.
         name if is_shell_tool_name(name) => "shell",
+        "terminal_run" | "terminal_send" | "terminal_reset" | "task_shell_start"
+        | "task_gate_run" | "code_execution" | "js_execution" | "rlm_eval" => "shell",
         // The lowercase primitives ship without an action envelope.
-        "read" | "todo_write" => "safe",
-        "write" | "edit" => "file_write",
+        "read" | "read_file" | "todo_write" => "safe",
+        "write" | "edit" | "write_file" | "edit_file" | "fim_edit" => "file_write",
         "File" | "file" => match action.as_deref() {
             Some("read" | "list" | "search_name" | "search_content") => "safe",
             // write/edit/patch, and the unknown-action case, are writes.
@@ -2895,6 +2920,14 @@ fn tool_category_for(tool_name: &str, tool_args: Option<&str>) -> &'static str {
             // Every shipped Git action is read-only today; classify by action
             // anyway so adding a mutating one cannot silently inherit `safe`.
             Some("status" | "diff" | "log" | "show" | "blame" | "commit_plan") => "safe",
+            _ => "other",
+        },
+        "tasks" => match action.as_deref() {
+            Some("gate_run") => "shell",
+            _ => "other",
+        },
+        "rlm" => match action.as_deref() {
+            Some("eval") => "shell",
             _ => "other",
         },
         // `Run` executes test/verifier commands — closer to shell than safe.
@@ -3230,6 +3263,26 @@ pub fn turn_end_payload(input: TurnEndPayloadInput<'_>) -> serde_json::Value {
         "tool_count": input.tool_count,
         "queued_message_count": input.queued_message_count,
         "stop_hook_active": false,
+    })
+}
+
+#[cfg(test)]
+pub fn pre_compact_payload(
+    context: &HookContext,
+    trigger: &str,
+    message_count: usize,
+    token_count: u32,
+) -> serde_json::Value {
+    json!({
+        "event": HookEvent::PreCompact.as_str(),
+        "trigger": trigger,
+        "message_count": message_count,
+        "token_count": token_count,
+        "session_id": context.session_id.as_deref(),
+        "workspace": context.workspace.as_ref().map(|path| path.display().to_string()),
+        "mode": context.mode.as_deref(),
+        "model": context.model.as_deref(),
+        "total_tokens": context.total_tokens,
     })
 }
 
@@ -3862,6 +3915,25 @@ NOEQUAL line dropped
         assert_eq!(HookEvent::TurnEnd.as_str(), "turn_end");
         assert_eq!(HookEvent::SubagentSpawn.as_str(), "subagent_spawn");
         assert_eq!(HookEvent::SubagentComplete.as_str(), "subagent_complete");
+        assert_eq!(HookEvent::PreCompact.as_str(), "pre_compact");
+    }
+
+    #[test]
+    fn pre_compact_payload_carries_observer_fields() {
+        let context = HookContext::new()
+            .with_session_id("sess_compact")
+            .with_workspace(PathBuf::from("/tmp/codewhale"))
+            .with_mode("ACT")
+            .with_model("deepseek-chat")
+            .with_tokens(4096);
+        let payload = super::pre_compact_payload(&context, "auto", 42, 4096);
+        assert_eq!(payload["event"], "pre_compact");
+        assert_eq!(payload["trigger"], "auto");
+        assert_eq!(payload["message_count"], 42);
+        assert_eq!(payload["token_count"], 4096);
+        assert_eq!(payload["session_id"], "sess_compact");
+        assert_eq!(payload["mode"], "ACT");
+        assert_eq!(payload["model"], "deepseek-chat");
     }
 
     #[test]
@@ -6869,6 +6941,31 @@ command = "echo project"
             "safe"
         );
         assert_eq!(tool_category_for("web.run", None), "other");
+
+        assert_eq!(tool_category_for("read_file", None), "safe");
+        for name in ["write_file", "edit_file", "fim_edit"] {
+            assert_eq!(tool_category_for(name, None), "file_write", "{name}");
+        }
+        for name in [
+            "terminal_run",
+            "terminal_send",
+            "code_execution",
+            "rlm_eval",
+        ] {
+            assert_eq!(tool_category_for(name, None), "shell", "{name}");
+        }
+        assert_eq!(
+            tool_category_for("tasks", Some(r#"{"action":"gate_run"}"#)),
+            "shell"
+        );
+        assert_eq!(
+            tool_category_for("rlm", Some(r#"{"action":"eval"}"#)),
+            "shell"
+        );
+        assert_eq!(
+            tool_category_for("rlm", Some(r#"{"action":"session_objects"}"#)),
+            "other"
+        );
     }
 }
 

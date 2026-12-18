@@ -24,7 +24,7 @@ fn test_options(yolo: bool) -> TuiOptions {
 }
 
 #[test]
-fn truncating_api_messages_keeps_preserved_stamps_in_place() {
+fn shorter_api_snapshots_keep_preserved_stamps_in_place() {
     let mut app = App::new(test_options(false), &Config::default());
     let message = |text: &str| Message {
         role: codewhale_models::Role::User,
@@ -38,10 +38,10 @@ fn truncating_api_messages_keeps_preserved_stamps_in_place() {
     app.api_messages =
         std::sync::Arc::new(vec![message("first"), message("second"), message("third")]);
     app.api_message_stamps = vec![first, first + chrono::Duration::minutes(1), third];
-    app.truncate_api_messages(2);
+    app.set_api_messages(Arc::new(vec![message("first"), message("second")]));
     assert_eq!(app.api_messages.len(), 2);
     assert_eq!(app.api_message_stamps.len(), 2);
-    app.truncate_api_messages(1);
+    app.set_api_messages(Arc::new(vec![message("first")]));
     assert_eq!(app.api_messages.len(), 1);
     assert_eq!(app.api_message_stamps, vec![first]);
 }
@@ -162,7 +162,7 @@ fn feature_intro_shows_once_persists_then_is_idempotent() {
     app.maybe_show_feature_intro();
     assert_eq!(app.history.len(), before, "intro must not hide empty state");
     assert!(
-        app.status_message
+        app.visible_notice_text()
             .as_deref()
             .is_some_and(|message| message.contains("fleet") && message.contains("/fleet setup"))
     );
@@ -225,43 +225,24 @@ fn account_preferences_notice_shows_once_per_sign_in_and_can_be_dismissed() {
 }
 
 #[test]
-fn initial_input_scenario() {
-    // Scenario consolidation of: initial_input_prefill_waits_for_manual_submit, initial_input_submit_marks_startup_dispatch
-    // from initial_input_prefill_waits_for_manual_submit
-    {
-        let mut options = test_options(false);
-        options.initial_input = Some(InitialInput::Prefill("review this PR".to_string()));
+fn initial_input_submit_marks_startup_dispatch() {
+    let mut options = test_options(false);
+    options.initial_input = Some(InitialInput::Submit(
+        "阅读项目 and wait for instructions".to_string(),
+    ));
 
-        let app = App::new(options, &Config::default());
+    let app = App::new(options, &Config::default());
 
-        assert!(
-            !app.launch.visible,
-            "an intentional prefilled prompt must enter the live composer instead of the startup hero"
-        );
-        assert_eq!(app.input, "review this PR");
-        assert_eq!(app.cursor_position, "review this PR".chars().count());
-        assert!(!app.auto_submit_initial_input);
-    }
-    // from initial_input_submit_marks_startup_dispatch
-    {
-        let mut options = test_options(false);
-        options.initial_input = Some(InitialInput::Submit(
-            "阅读项目 and wait for instructions".to_string(),
-        ));
-
-        let app = App::new(options, &Config::default());
-
-        assert!(
-            !app.launch.visible,
-            "an intentional submitted prompt must bypass the startup hero"
-        );
-        assert_eq!(app.input, "阅读项目 and wait for instructions");
-        assert_eq!(
-            app.cursor_position,
-            "阅读项目 and wait for instructions".chars().count()
-        );
-        assert!(app.auto_submit_initial_input);
-    }
+    assert!(
+        !app.launch.visible,
+        "an intentional submitted prompt must bypass the startup hero"
+    );
+    assert_eq!(app.input, "阅读项目 and wait for instructions");
+    assert_eq!(
+        app.cursor_position,
+        "阅读项目 and wait for instructions".chars().count()
+    );
+    assert!(app.auto_submit_initial_input);
 }
 
 #[test]
@@ -652,7 +633,7 @@ fn auto_reasoning_change_invalidates_the_previous_route_and_receipt() {
 
     assert_eq!(app.reasoning_effort, ReasoningEffort::Medium);
     assert_eq!(
-        app.status_message.as_deref(),
+        app.status_toasts.back().map(|notice| notice.text.as_str()),
         Some("Reasoning effort: med"),
         "the change must describe the new unresolved request, not the old Codex receipt"
     );
@@ -700,12 +681,13 @@ fn thinking_is_locked_but_mode_moves_while_a_turn_is_running() {
         "thinking must not change while busy"
     );
     assert!(
-        app.status_message
-            .as_deref()
+        app.status_toasts
+            .back()
+            .map(|notice| notice.text.as_str())
             .unwrap_or_default()
             .contains("locked"),
         "expected a 'locked' status message, got {:?}",
-        app.status_message
+        app.status_toasts.back()
     );
 
     app.select_mode(AppMode::Plan);
@@ -729,7 +711,7 @@ fn cycle_effort_updates_effort_status_and_compaction() {
     assert_eq!(app.reasoning_effort, ReasoningEffort::Low);
     assert_eq!(app.reasoning_effort_preference, Some(ReasoningEffort::Low));
     assert_eq!(
-        app.status_message.as_deref(),
+        app.status_toasts.back().map(|notice| notice.text.as_str()),
         Some("Reasoning effort: low"),
         "Ctrl+T must give visible feedback like the hotbar action"
     );
@@ -793,7 +775,7 @@ fn glm_5_turbo_records_enabled_with_granularity_unavailable() {
 
     assert_eq!(app.reasoning_effort, ReasoningEffort::Max);
     assert_eq!(
-        app.status_message.as_deref(),
+        app.visible_notice_text().as_deref(),
         Some("Reasoning effort: max→thinking enabled; granularity unavailable")
     );
     assert_eq!(
@@ -927,7 +909,7 @@ fn compatible_zai_gateway_records_effective_unavailable() {
 
     assert_eq!(app.reasoning_effort, ReasoningEffort::Max);
     assert_eq!(
-        app.status_message.as_deref(),
+        app.visible_notice_text().as_deref(),
         Some("Reasoning effort: max→effective unavailable")
     );
     assert_eq!(
@@ -1294,7 +1276,7 @@ fn active_turn_zai_receipt_overrides_all_mutable_parallel_route_metadata() {
         "high→thinking enabled; granularity unavailable"
     );
 
-    app.apply_reasoning_effort_cycle();
+    app.apply_reasoning_effort_cycle().unwrap();
     let work = app
         .work_state_snapshot()
         .expect("Work snapshot")
@@ -1540,6 +1522,76 @@ fn reasoning_effort_normalizes_each_exact_k3_route_without_neighbor_leakage() {
         ),
         ReasoningEffort::Off,
         "a neighboring gateway must not inherit direct-platform always-thinking semantics"
+    );
+}
+
+/// The K3.1 family must ride the same normalization ladder as its K3
+/// siblings: membership keeps Low (and the intent-preserving Medium) while
+/// folding Off onto the lowest documented tier; the direct platform
+/// additionally folds Medium onto High. Outside the vendor routes the
+/// generic Moonshot collapse still applies by design.
+#[test]
+fn reasoning_effort_normalizes_each_exact_k31_route_like_its_k3_siblings() {
+    let kimi_bases = [
+        codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+        "https://api.kimi.ai/coding/v1",
+    ];
+    for base in kimi_bases {
+        for model in ["k3.1-pro", "k3.1-pro-highspeed"] {
+            assert_eq!(
+                ReasoningEffort::Off.normalize_for_route(ProviderKind::Moonshot, base, model),
+                ReasoningEffort::Low,
+                "{base} {model}: Off folds to the lowest tier"
+            );
+            assert_eq!(
+                ReasoningEffort::Low.normalize_for_route(ProviderKind::Moonshot, base, model),
+                ReasoningEffort::Low,
+                "{base} {model}: Low must survive on the membership K3.1 route"
+            );
+            assert_eq!(
+                ReasoningEffort::Medium.normalize_for_route(ProviderKind::Moonshot, base, model),
+                ReasoningEffort::Medium,
+                "{base} {model}: membership keeps the Medium intent"
+            );
+            assert_eq!(
+                ReasoningEffort::High.normalize_for_route(ProviderKind::Moonshot, base, model),
+                ReasoningEffort::High,
+                "{base} {model}"
+            );
+        }
+    }
+    let moonshot_bases = [
+        codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+        "https://api.moonshot.cn/v1",
+    ];
+    for base in moonshot_bases {
+        for model in ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"] {
+            assert_eq!(
+                ReasoningEffort::Off.normalize_for_route(ProviderKind::Moonshot, base, model),
+                ReasoningEffort::Low,
+                "{base} {model}: Off folds to the lowest tier"
+            );
+            assert_eq!(
+                ReasoningEffort::Low.normalize_for_route(ProviderKind::Moonshot, base, model),
+                ReasoningEffort::Low,
+                "{base} {model}: Low must survive on the direct K3.1 route"
+            );
+            assert_eq!(
+                ReasoningEffort::Medium.normalize_for_route(ProviderKind::Moonshot, base, model),
+                ReasoningEffort::High,
+                "{base} {model}: direct folds Medium onto High like bare kimi-k3"
+            );
+        }
+    }
+    // A custom gateway with a K3.1 spelling keeps the generic Moonshot
+    // dialect: Low inflates onto High there by design.
+    assert_eq!(
+        ReasoningEffort::Low.normalize_for_route(
+            ProviderKind::Moonshot,
+            "https://gateway.example/v1",
+            "k3.1-pro",
+        ),
+        ReasoningEffort::High,
     );
 }
 
@@ -1842,6 +1894,32 @@ fn cycle_effort_scenario() {
 }
 
 #[test]
+fn literal_auto_selection_preserves_case_on_save_replay_and_route_changes() {
+    let mut config = Config::default();
+    config
+        .providers
+        .get_or_insert_with(Default::default)
+        .deepseek
+        .literal_auto = Some(true);
+    let mut app = App::new(test_options(false), &config);
+    app.set_provider_identity(ProviderKind::Deepseek, "deepseek");
+    for id in ["Auto", "AUTO", "auto"] {
+        app.set_model_selection(id.to_string());
+        assert!(!app.auto_model);
+        assert_eq!(app.model_selection_for_persistence(), id);
+        assert_eq!(app.cache_replay_target().unwrap().model, id);
+    }
+    app.set_provider_identity(ProviderKind::Openai, "openai");
+    app.set_model_selection("Auto".to_string());
+    assert!(app.auto_model);
+    assert_eq!(app.model_selection_for_persistence(), "auto");
+    app.set_provider_identity(ProviderKind::Deepseek, "deepseek");
+    app.refresh_model_settings(&Config::default());
+    app.set_model_selection("Auto".to_string());
+    assert!(app.auto_model);
+}
+
+#[test]
 fn set_model_selection_normalizes_codex_fixed_model_effort() {
     let mut app = App::new(test_options(false), &Config::default());
     app.api_provider = ProviderKind::OpenaiCodex;
@@ -2034,6 +2112,7 @@ fn codex_startup_threads_fresh_roster_context_into_active_route_limits() {
             id: codewhale_config::descriptors::defaults::DEFAULT_OPENAI_CODEX_MODEL.to_string(),
             display_name: None,
             context_window: Some(128_000),
+            image_input: None,
             reasoning: Some(true),
             efforts: vec!["high".to_string()],
         }],
@@ -2195,6 +2274,8 @@ openrouter = "openai/gpt-5"
     assert_eq!(app.model, "deepseek-v4-flash-vision-exp");
     assert_eq!(app.reasoning_effort, ReasoningEffort::High);
     assert_eq!(app.reasoning_effort_preference, Some(ReasoningEffort::High));
+    let view = crate::tui::views::ConfigView::new_for_app(&app);
+    assert!(view.preference_override("reasoning_effort").is_none());
 }
 
 #[test]
@@ -2958,10 +3039,10 @@ fn first_run_user_without_a_key_starts_at_composer() {
 }
 
 #[test]
-fn first_run_user_with_a_key_starts_at_composer() {
+fn first_run_user_with_a_key_gets_workspace_trust_when_needed() {
     assert_eq!(
         initial_onboarding_state(false, false, false, false, true),
-        OnboardingState::None
+        OnboardingState::TrustDirectory
     );
     assert_eq!(
         initial_onboarding_state(false, false, false, false, false),
@@ -2970,11 +3051,11 @@ fn first_run_user_with_a_key_starts_at_composer() {
 }
 
 #[test]
-fn onboarding_workspace_trust_gate_only_fires_for_onboarded_user() {
+fn onboarding_workspace_trust_gate_fires_when_key_present_and_trust_needed() {
     assert!(onboarding_is_workspace_trust_gate(false, true, false, true));
     assert!(!onboarding_is_workspace_trust_gate(true, true, false, true));
     assert!(!onboarding_is_workspace_trust_gate(false, true, true, true));
-    assert!(!onboarding_is_workspace_trust_gate(
+    assert!(onboarding_is_workspace_trust_gate(
         false, false, false, true
     ));
 }
@@ -3524,7 +3605,7 @@ fn large_multiline_paste_preserves_exact_bytes_through_submit() {
     let mut app = App::new(opts, &Config::default());
 
     let payload = format!(
-        "Mission path: /Volumes/VIXinSSD/CW/worktrees/codewhale-v091-exact-88a158-ci\n\
+        "Mission path: /Volumes/WorkSSD/project/worktrees/codewhale-v091-exact-88a158-ci\n\
          SHA: 0dfe9170a10e081fe48b23239f22d33260f4fa24\n\
          Branch: codex/v091-local-candidate-20260722\n\
          Paths that must not truncate: codewhale-v091-exact-88a158-ci worktrees/codewhale-v091-exact-88a158-ci\n\
@@ -3941,24 +4022,21 @@ fn test_mode_scenario() {
         let second_mode = AppMode::Agent;
 
         app.set_mode(first_mode);
-        app.sync_status_message_to_toasts();
+
         assert!(app.status_toasts.is_empty());
 
         app.set_mode(second_mode);
-        app.sync_status_message_to_toasts();
+
         assert!(app.status_toasts.is_empty());
     }
     // from test_mode_switch_toasts_do_not_disrupt_non_mode_toasts
     {
         let mut app = App::new(test_options(false), &Config::default());
-        app.yolo_compat_notified = true;
-        app.status_message = Some("Task queued".to_string());
-        app.sync_status_message_to_toasts();
+        app.show_event_notice("Task queued", crate::tui::app::StatusToastLevel::Success);
+
+        app.set_mode(AppMode::Plan);
 
         app.set_mode(AppMode::Agent);
-        app.sync_status_message_to_toasts();
-        app.set_mode_yolo_compat();
-        app.sync_status_message_to_toasts();
 
         assert_eq!(app.status_toasts.len(), 1);
         assert!(
@@ -4031,43 +4109,14 @@ fn test_remove_scenario() {
 #[test]
 fn test_set_mode_updates_state() {
     let mut app = App::new(test_options(false), &Config::default());
-    app.yolo_compat_notified = true;
     app.set_mode(AppMode::Plan);
-    // The deprecated YOLO alias lands in Act (M6 back-compat shim).
-    app.set_mode_yolo_compat();
+    assert_eq!(app.mode, AppMode::Plan);
+    app.set_mode(AppMode::Agent);
     assert_eq!(app.mode, AppMode::Agent);
-    assert!(app.yolo);
-    // YOLO compat shim should enable trust, shell, and bypass approvals.
-    assert!(app.trust_mode);
-    assert!(app.allow_shell);
-    assert_eq!(app.approval_mode, ApprovalMode::Bypass);
 }
 
 #[test]
 fn set_mode_scenario() {
-    // Scenario consolidation of: set_mode_yolo_restores_previous_policies_on_exit, set_mode_plan_restores_previous_approval_on_agent_exit, set_mode_plan_to_yolo_keeps_yolo_permissions_and_restores_agent_baseline
-    // from set_mode_yolo_restores_previous_policies_on_exit
-    {
-        let mut options = test_options(false);
-        options.allow_shell = false;
-        options.start_in_agent_mode = true; // avoid coupling to settings.default_mode
-        let mut app = App::new(options, &Config::default());
-        app.allow_shell = false;
-        app.trust_mode = false;
-        app.approval_mode = ApprovalMode::Never;
-        app.yolo_compat_notified = true;
-
-        app.set_mode_yolo_compat();
-        assert!(app.allow_shell);
-        assert!(app.trust_mode);
-        assert_eq!(app.approval_mode, ApprovalMode::Bypass);
-
-        app.set_mode(AppMode::Agent);
-        assert!(!app.allow_shell);
-        assert!(!app.trust_mode);
-        assert_eq!(app.approval_mode, ApprovalMode::Never);
-    }
-    // from set_mode_plan_restores_previous_approval_on_agent_exit
     {
         let config = {
             let __cw_config_init_15_0 = Some("never".to_string());
@@ -4076,7 +4125,7 @@ fn set_mode_scenario() {
             __cw_config_init_15_value
         };
         let mut options = test_options(false);
-        options.start_in_agent_mode = true; // avoid coupling to settings.default_mode
+        options.start_in_agent_mode = true;
         let mut app = App::new(options, &config);
         assert_eq!(app.mode, AppMode::Agent);
         assert_eq!(app.approval_mode, ApprovalMode::Never);
@@ -4086,32 +4135,6 @@ fn set_mode_scenario() {
 
         app.set_mode(AppMode::Agent);
         assert_eq!(app.mode, AppMode::Agent);
-        assert_eq!(app.approval_mode, ApprovalMode::Never);
-    }
-    // from set_mode_plan_to_yolo_keeps_yolo_permissions_and_restores_agent_baseline
-    {
-        let mut options = test_options(false);
-        options.allow_shell = false;
-        options.start_in_agent_mode = true; // avoid coupling to settings.default_mode
-        let mut app = App::new(options, &Config::default());
-        app.allow_shell = false;
-        app.trust_mode = false;
-        app.approval_mode = ApprovalMode::Never;
-        app.yolo_compat_notified = true;
-
-        app.set_mode(AppMode::Plan);
-        app.approval_mode = ApprovalMode::Suggest;
-
-        app.set_mode_yolo_compat();
-        assert_eq!(app.mode, AppMode::Agent);
-        assert!(app.allow_shell);
-        assert!(app.trust_mode);
-        assert_eq!(app.approval_mode, ApprovalMode::Bypass);
-
-        app.set_mode(AppMode::Agent);
-        assert_eq!(app.mode, AppMode::Agent);
-        assert!(!app.allow_shell);
-        assert!(!app.trust_mode);
         assert_eq!(app.approval_mode, ApprovalMode::Never);
     }
 }
@@ -4194,11 +4217,11 @@ fn every_dial_step_writes_one_permissions_receipt() {
     assert_eq!(
         receipts,
         [
-            "Permissions changed to plan",
-            "Permissions changed to auto",
+            "Permissions changed to Plan",
+            "Permissions changed to Auto-Review",
             "Permissions changed to Full Access",
-            "Permissions changed to ask",
-            "Permissions changed to accept edits",
+            "Permissions changed to Ask",
+            "Permissions changed to Accept Edits",
         ]
     );
 }
@@ -4488,7 +4511,7 @@ fn busy_permission_cycle_moves_the_live_posture() {
     assert!(app.step_permission_dial(false).changed());
     assert_ne!((app.mode, app.mode_prefs.agent_approval_mode), before);
     assert!(
-        !app.status_message
+        !app.visible_notice_text()
             .as_deref()
             .is_some_and(|message| message.contains("locked"))
     );
@@ -4736,7 +4759,6 @@ fn sandbox_requirements_prevent_full_access_overrides() {
         assert!(!app.yolo);
         assert!(app.approval_policy_requirements_managed());
         assert!(!app.select_approval_posture(ApprovalMode::AcceptEdits));
-        assert_eq!(app.select_yolo_compat(), SettingSelection::Refused);
         assert!(matches!(
             codewhale_engine::core::authority::sandbox_policy_for_turn(
                 app.mode,
@@ -4770,95 +4792,13 @@ fn yolo_entry_points_honor_a_locked_approval_policy() {
     let mut options = test_options(false);
     options.yolo = true;
     options.allow_shell = false;
-    let mut app = App::new(options, &config);
+    let app = App::new(options, &config);
 
     assert!(app.approval_policy_locked());
     assert_eq!(app.approval_mode, ApprovalMode::Suggest);
     assert!(!app.allow_shell);
     assert!(!app.trust_mode);
     assert!(!app.yolo);
-
-    assert_eq!(app.select_yolo_compat(), SettingSelection::Refused);
-    assert_eq!(app.approval_mode, ApprovalMode::Suggest);
-    assert!(!app.allow_shell);
-    assert!(!app.yolo);
-    assert!(
-        app.status_toasts
-            .iter()
-            .any(|toast| toast.text.contains("controlled"))
-    );
-
-    assert!(!app.set_mode_yolo_compat());
-    assert_eq!(app.approval_mode, ApprovalMode::Suggest);
-    assert!(!app.allow_shell);
-    assert!(!app.yolo);
-}
-
-#[test]
-fn set_mode_agent_to_yolo_to_agent_restores_baseline_without_yolo_leak() {
-    // Round-trip Agent -> YOLO -> Agent must not leave YOLO's elevated authority
-    // (shell/trust/Auto) bleeding into the restored Agent surface (#3386).
-    let mut options = test_options(false);
-    options.allow_shell = false;
-    options.start_in_agent_mode = true;
-    let mut app = App::new(options, &Config::default());
-    // User's chosen Agent surface: shell on, trust off, Suggest approvals.
-    app.allow_shell = true;
-    app.trust_mode = false;
-    app.approval_mode = ApprovalMode::Suggest;
-    app.yolo_compat_notified = true;
-
-    app.set_mode_yolo_compat();
-    assert_eq!(app.mode, AppMode::Agent);
-    assert!(app.allow_shell);
-    assert!(app.trust_mode);
-    assert_eq!(app.approval_mode, ApprovalMode::Bypass);
-    assert!(app.yolo);
-
-    app.set_mode(AppMode::Agent);
-    assert_eq!(app.mode, AppMode::Agent);
-    assert!(app.allow_shell, "shell baseline preserved");
-    assert!(
-        !app.trust_mode,
-        "YOLO trust authority must not leak into Agent"
-    );
-    assert_eq!(
-        app.approval_mode,
-        ApprovalMode::Suggest,
-        "YOLO Auto approvals must not leak into Agent"
-    );
-    assert!(!app.yolo);
-}
-
-#[test]
-fn set_mode_plan_to_yolo_to_agent_does_not_bleed_yolo_into_agent() {
-    // Plan -> YOLO -> Agent: the Agent baseline captured before leaving Agent is
-    // what we land on, untouched by the transient Plan or YOLO policies (#3386).
-    let mut options = test_options(false);
-    options.allow_shell = false;
-    options.start_in_agent_mode = true;
-    let mut app = App::new(options, &Config::default());
-    app.allow_shell = false;
-    app.trust_mode = false;
-    app.approval_mode = ApprovalMode::Never;
-    app.yolo_compat_notified = true;
-
-    app.set_mode(AppMode::Plan);
-    // Plan is read-only regardless of the baseline.
-    assert!(!app.allow_shell);
-    assert!(!app.trust_mode);
-    assert_eq!(app.approval_mode, ApprovalMode::Suggest);
-
-    app.set_mode_yolo_compat();
-    assert!(app.allow_shell);
-    assert!(app.trust_mode);
-    assert_eq!(app.approval_mode, ApprovalMode::Bypass);
-
-    app.set_mode(AppMode::Agent);
-    assert_eq!(app.mode, AppMode::Agent);
-    assert!(!app.allow_shell);
-    assert!(!app.trust_mode);
-    assert_eq!(app.approval_mode, ApprovalMode::Never);
 }
 
 #[test]
@@ -5092,6 +5032,47 @@ fn expanded_tool_scenario() {
 
         assert_eq!(app.expanded_tool_runs, std::collections::HashSet::from([1]));
     }
+}
+
+#[test]
+fn a_rewritten_prompt_follows_the_cells_folding_removes() {
+    let mut app = App::new(test_options(false), &Config::default());
+    app.submit_rewrites_by_cell =
+        std::collections::HashMap::from([(2, "folded".to_string()), (6, "kept".to_string())]);
+
+    app.shift_history_maps_down(3);
+
+    assert_eq!(
+        app.submit_rewrites_by_cell,
+        std::collections::HashMap::from([(4, "kept".to_string())])
+    );
+}
+
+#[test]
+fn a_pinned_prompt_follows_the_cells_folding_removes() {
+    let mut app = App::new(test_options(false), &Config::default());
+    app.viewport.pinned_prompt_message = Some(6);
+
+    app.shift_history_maps_down(3);
+
+    assert_eq!(
+        app.viewport.pinned_prompt_message,
+        Some(4),
+        "the pin must still name the same cell after the prefix folds"
+    );
+}
+
+#[test]
+fn a_pinned_prompt_inside_the_folded_range_is_dropped() {
+    let mut app = App::new(test_options(false), &Config::default());
+    app.viewport.pinned_prompt_message = Some(2);
+
+    app.shift_history_maps_down(3);
+
+    assert_eq!(
+        app.viewport.pinned_prompt_message, None,
+        "a prompt with no line left must not point at the folded placeholder"
+    );
 }
 
 #[test]
@@ -5746,8 +5727,6 @@ fn release_only_paste_edge_leaves_text_to_the_terminal_and_still_attaches_an_ima
 
     handle_paste(&mut app, PasteSource::ReleaseOnly);
     assert!(app.input.contains("pasted.png"), "{}", app.input);
-    // The other edge of the same chord does not attach it twice.
-    handle_paste(&mut app, PasteSource::Shortcut);
     assert_eq!(app.input.matches("pasted.png").count(), 1, "{}", app.input);
 }
 
@@ -5761,8 +5740,9 @@ fn ssh_direct_clipboard_paste_points_to_terminal_owned_bracketed_paste() {
     crate::tui::paste::handle_paste(&mut app, crate::tui::paste::PasteSource::Shortcut);
     assert_eq!(app.input, "keep this draft");
     let hint = app
-        .status_message
-        .as_deref()
+        .status_toasts
+        .back()
+        .map(|notice| notice.text.as_str())
         .expect("remote paste hint")
         .to_string();
     assert!(hint.contains("SSH paste uses your local terminal"));
@@ -5791,7 +5771,11 @@ fn clipboard_image_paste_keeps_adjacent_text_and_concise_status() {
             .contains("before\n[Attached image: 8x4 PNG (2KB) at /tmp/pasted.png]")
     );
     assert!(app.input.contains("] after"));
-    let status = app.status_message.as_deref().expect("status message");
+    let status = app
+        .status_toasts
+        .back()
+        .map(|notice| notice.text.as_str())
+        .expect("status message");
     assert_eq!(status, "Attached image: 8x4 PNG (2KB)");
 }
 
@@ -5823,10 +5807,6 @@ fn pasted_text_and_image_placeholders_survive_history_and_queue_paths() {
             .and_then(|draft| draft.skill_instruction.as_deref()),
         Some("Use this skill")
     );
-
-    app.push_pending_steer(QueuedMessage::new(submitted.clone(), None));
-    let steers = app.drain_pending_steers();
-    assert_eq!(steers[0].display, submitted);
 }
 
 #[test]
@@ -5996,7 +5976,7 @@ fn re_arming_after_expiry_starts_a_fresh_window() {
 
 #[test]
 fn submit_disposition_scenario() {
-    // Scenario consolidation of: submit_disposition_immediate_when_idle_and_online, submit_disposition_queue_when_busy_and_online_not_streaming, submit_disposition_queue_when_busy_and_streaming, submit_disposition_queue_when_offline_and_idle, submit_disposition_offline_busy_queues, submit_disposition_does_not_mutate_the_queue
+    // Scenario consolidation of: submit_disposition_immediate_when_idle_and_online, submit_disposition_queue_when_busy_and_online_not_streaming, submit_disposition_queue_when_busy_and_streaming, submit_disposition_queue_when_offline_and_idle, submit_disposition_offline_busy_queues
     // from submit_disposition_immediate_when_idle_and_online
     {
         let app = App::new(test_options(false), &Config::default());
@@ -6019,7 +5999,6 @@ fn submit_disposition_scenario() {
     }
     // from submit_disposition_queue_when_busy_and_streaming
     {
-        // #382: Busy + streaming → Queue (was QueueFollowUp; now unified)
         let mut app = App::new(test_options(false), &Config::default());
         app.is_loading = true;
         app.offline_mode = false;
@@ -6041,21 +6020,6 @@ fn submit_disposition_scenario() {
         // Offline mode always queues, even when streaming
         app.streaming_message_index = Some(0);
         assert_eq!(app.decide_submit_disposition(), SubmitDisposition::Queue);
-    }
-    // from submit_disposition_does_not_mutate_the_queue
-    {
-        let mut app = App::new(test_options(false), &Config::default());
-        app.is_loading = true;
-        app.streaming_message_index = Some(0);
-        assert_eq!(app.enter_with_double_tap(), Some(SubmitDisposition::Queue));
-        app.queue_message(QueuedMessage::new("older queued".to_string(), None));
-        app.queue_message(QueuedMessage::new("just typed follow-up".to_string(), None));
-        assert!(app.input.is_empty());
-        // The event loop owns empty-Enter queue promotion. Merely asking for the
-        // disposition must not mutate queue state — even when the answer is the
-        // double-tap Steer.
-        assert_eq!(app.enter_with_double_tap(), Some(SubmitDisposition::Steer));
-        assert_eq!(app.queued_message_count(), 2);
     }
 }
 
@@ -6105,8 +6069,19 @@ fn composer_submit_state_by_chord_matrix() {
         ComposerSubmitAction::SendQueuedNow
     );
 
-    app.input = "offline follow-up".to_string();
+    app.is_loading = false;
+    app.streaming_message_index = None;
+    assert_eq!(
+        app.decide_composer_submit(ComposerSubmitChord::Enter),
+        ComposerSubmitAction::SendQueuedNow
+    );
     app.offline_mode = true;
+    assert_eq!(
+        app.decide_composer_submit(ComposerSubmitChord::Enter),
+        ComposerSubmitAction::Noop
+    );
+
+    app.input = "offline follow-up".to_string();
     assert_eq!(
         app.decide_composer_submit(ComposerSubmitChord::CtrlEnter),
         ComposerSubmitAction::Submit(SubmitDisposition::Queue)
@@ -6114,69 +6089,65 @@ fn composer_submit_state_by_chord_matrix() {
 }
 
 #[test]
-fn bare_enter_scenario() {
-    // Scenario consolidation of: bare_enter_while_streaming_queues_then_double_tap_steers, bare_enter_passes_through_when_idle
-    // from bare_enter_while_streaming_queues_then_double_tap_steers
-    {
-        let mut app = App::new(test_options(false), &Config::default());
-        // Busy + streaming: the first bare Enter queues and opens the window; a
-        // second inside it steers (the same disposition Ctrl+Enter takes); a
-        // second after the window lapses is an ordinary queue.
-        app.is_loading = true;
-        app.streaming_message_index = Some(0);
+fn settle_queue_after_turn_holds_queue_on_interrupted_and_failed_turns() {
+    use codewhale_engine::core::events::TurnOutcomeStatus;
 
-        let first = app.enter_with_double_tap();
-        assert_eq!(first, Some(SubmitDisposition::Queue));
-        assert!(app.double_tap_window_open());
-        let second = app.enter_with_double_tap();
-        assert_eq!(second, Some(SubmitDisposition::Steer));
-        assert!(!app.double_tap_window_open(), "a steer closes the window");
-
-        let first = app.enter_with_double_tap();
-        assert_eq!(first, Some(SubmitDisposition::Queue));
-        app.last_enter_instant =
-            Some(std::time::Instant::now() - App::DOUBLE_TAP_WINDOW - Duration::from_millis(1));
-        assert!(!app.double_tap_window_open());
-        let late = app.enter_with_double_tap();
-        assert_eq!(late, Some(SubmitDisposition::Queue));
-    }
-    // from bare_enter_passes_through_when_idle
-    {
-        let mut app = App::new(test_options(false), &Config::default());
-        // Engine idle → Immediate every time.
-        let first = app.enter_with_double_tap();
-        assert_eq!(first, Some(SubmitDisposition::Immediate));
-        let second = app.enter_with_double_tap();
-        assert_eq!(second, Some(SubmitDisposition::Immediate));
-    }
-}
-
-#[test]
-fn double_tap_drains_every_queued_message_oldest_first_inside_the_window() {
     let mut app = App::new(test_options(false), &Config::default());
-    app.is_loading = true;
-    app.streaming_message_index = Some(0);
-    app.queue_message(QueuedMessage::new("older queued".to_string(), None));
-    app.queue_message(QueuedMessage::new("just typed follow-up".to_string(), None));
+    app.queue_message(QueuedMessage::new("first".to_string(), None));
+    app.queue_message(QueuedMessage::new("second".to_string(), None));
+
     assert!(
-        app.take_queued_for_double_tap_steer().is_empty(),
-        "no window armed"
+        app.settle_queue_after_turn(TurnOutcomeStatus::Interrupted)
+            .is_none()
     );
-    app.arm_double_tap_window();
-    let taken = app.take_queued_for_double_tap_steer();
+    assert_eq!(app.held_restored_queue, 2);
+    assert_eq!(app.queued_message_count(), 2);
+
     assert_eq!(
-        taken
-            .iter()
-            .map(|message| message.display.as_str())
-            .collect::<Vec<_>>(),
-        vec!["older queued", "just typed follow-up"],
-        "the window drains the whole queue in order"
+        app.decide_composer_submit(ComposerSubmitChord::Enter),
+        ComposerSubmitAction::SendQueuedNow
     );
-    assert_eq!(app.queued_message_count(), 0);
+
+    let first = app
+        .take_queued_message_for_dispatch(0)
+        .expect("take held message");
+    assert_eq!(first.display, "first");
+    assert_eq!(app.held_restored_queue, 1);
+
     assert!(
-        app.take_queued_for_double_tap_steer().is_empty(),
-        "one steer per tap"
+        app.settle_queue_after_turn(TurnOutcomeStatus::Completed)
+            .is_none()
     );
+    assert_eq!(app.held_restored_queue, 1);
+    assert_eq!(app.queued_message_count(), 1);
+
+    let second = app
+        .take_queued_message_for_dispatch(0)
+        .expect("take second held message");
+    assert_eq!(second.display, "second");
+    assert_eq!(app.held_restored_queue, 0);
+
+    app.queue_message(QueuedMessage::new("third".to_string(), None));
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Failed)
+            .is_none()
+    );
+    assert_eq!(app.held_restored_queue, 1);
+    assert_eq!(app.queued_message_count(), 1);
+
+    let third = app
+        .take_queued_message_for_dispatch(0)
+        .expect("take held message after failure");
+    assert_eq!(third.display, "third");
+    assert_eq!(app.held_restored_queue, 0);
+
+    app.queue_message(QueuedMessage::new("auto-popped".to_string(), None));
+    let popped = app
+        .settle_queue_after_turn(TurnOutcomeStatus::Completed)
+        .expect("completed turn with no held messages auto-pops next queued message");
+    assert_eq!(popped.display, "auto-popped");
+    assert_eq!(app.held_restored_queue, 0);
+    assert_eq!(app.queued_message_count(), 0);
 }
 
 #[test]
@@ -6187,52 +6158,6 @@ fn sticky_error_ttl_is_capped_and_clears_on_composer_activity() {
     assert_eq!(sticky.ttl_ms, Some(App::STICKY_ERROR_TTL_MS));
     app.insert_char('a');
     assert!(app.sticky_status.is_none());
-}
-
-#[test]
-fn push_pending_steer_arms_resend_flag() {
-    let mut app = App::new(test_options(false), &Config::default());
-    assert!(!app.submit_pending_steers_after_interrupt);
-    app.push_pending_steer(QueuedMessage::new("steer me".to_string(), None));
-    assert_eq!(app.pending_steers.len(), 1);
-    assert!(app.submit_pending_steers_after_interrupt);
-}
-
-#[test]
-fn drain_pending_scenario() {
-    // Scenario consolidation of: drain_pending_steers_clears_flag_and_returns_in_order, drain_pending_steers_when_empty_is_safe
-    // from drain_pending_steers_clears_flag_and_returns_in_order
-    {
-        let mut app = App::new(test_options(false), &Config::default());
-        app.push_pending_steer(QueuedMessage::new("first".to_string(), None));
-        app.push_pending_steer(QueuedMessage::new("second".to_string(), None));
-        app.push_pending_steer(QueuedMessage::new("third".to_string(), None));
-
-        let drained = app.drain_pending_steers();
-        assert_eq!(drained.len(), 3);
-        assert_eq!(drained[0].display, "first");
-        assert_eq!(drained[2].display, "third");
-        assert!(app.pending_steers.is_empty());
-        assert!(!app.submit_pending_steers_after_interrupt);
-    }
-    // from drain_pending_steers_when_empty_is_safe
-    {
-        let mut app = App::new(test_options(false), &Config::default());
-        // Flag-only set (someone armed it manually): drain still clears it.
-        app.submit_pending_steers_after_interrupt = true;
-        let drained = app.drain_pending_steers();
-        assert!(drained.is_empty());
-        assert!(!app.submit_pending_steers_after_interrupt);
-    }
-}
-
-#[test]
-fn double_push_pending_steer_is_idempotent_on_flag() {
-    let mut app = App::new(test_options(false), &Config::default());
-    app.push_pending_steer(QueuedMessage::new("a".to_string(), None));
-    app.push_pending_steer(QueuedMessage::new("b".to_string(), None));
-    assert!(app.submit_pending_steers_after_interrupt);
-    assert_eq!(app.pending_steers.len(), 2);
 }
 
 #[test]
@@ -6316,6 +6241,70 @@ fn cancel_queued_draft_edit_restores_original_message() {
         app.clear_undo_buffer.as_deref(),
         Some("edited but not submitted"),
         "the interrupted edit remains recoverable via normal draft recovery"
+    );
+}
+
+#[test]
+fn cancel_held_queued_draft_edit_stays_held_before_live_tail() {
+    use codewhale_engine::core::events::TurnOutcomeStatus;
+
+    let mut app = App::new(test_options(false), &Config::default());
+    app.queue_message(QueuedMessage::new("held-1".to_string(), None));
+    app.queue_message(QueuedMessage::new("held-2".to_string(), None));
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Failed)
+            .is_none()
+    );
+    app.queue_message(QueuedMessage::new("live-1".to_string(), None));
+    assert_eq!(app.held_restored_queue, 2);
+
+    assert!(app.pop_first_queued_into_draft());
+    assert_eq!(app.held_restored_queue, 1);
+    assert!(app.queued_draft_was_held);
+    app.input = "edited held-1".to_string();
+
+    assert!(app.cancel_queued_draft_edit());
+    assert!(!app.queued_draft_was_held);
+    assert_eq!(app.held_restored_queue, 2);
+    let displays: Vec<&str> = app
+        .queued_messages
+        .iter()
+        .map(|message| message.display.as_str())
+        .collect();
+    assert_eq!(displays, vec!["held-2", "held-1", "live-1"]);
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Completed)
+            .is_none()
+    );
+}
+
+#[test]
+fn non_completed_turn_holds_open_live_draft_on_cancel() {
+    use codewhale_engine::core::events::TurnOutcomeStatus;
+
+    let mut app = App::new(test_options(false), &Config::default());
+    app.queue_message(QueuedMessage::new("live-draft".to_string(), None));
+    assert!(app.pop_last_queued_into_draft());
+    assert!(!app.queued_draft_was_held);
+
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Interrupted)
+            .is_none()
+    );
+    assert!(app.queued_draft_was_held);
+    app.queue_message(QueuedMessage::new("live-after".to_string(), None));
+
+    assert!(app.cancel_queued_draft_edit());
+    assert_eq!(app.held_restored_queue, 1);
+    let displays: Vec<&str> = app
+        .queued_messages
+        .iter()
+        .map(|message| message.display.as_str())
+        .collect();
+    assert_eq!(displays, vec!["live-draft", "live-after"]);
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Completed)
+            .is_none()
     );
 }
 
@@ -7123,23 +7112,23 @@ fn status_classifier_does_not_paint_negated_success_green() {
     use super::StatusToastLevel;
     // Failures that happen to contain a success keyword ("saved", "found")
     // must not toast green (#3757 UX review).
-    let (level, _, _) = App::classify_status_text("Custom provider was not saved.");
+    let (level, _, _) = App::classify_engine_status("Custom provider was not saved.");
     assert_ne!(level, StatusToastLevel::Success);
-    let (level, _, _) = App::classify_status_text("Queued message not found");
+    let (level, _, _) = App::classify_engine_status("Queued message not found");
     assert_ne!(level, StatusToastLevel::Success);
-    let (level, _, _) = App::classify_status_text("Could not enable subagents");
+    let (level, _, _) = App::classify_engine_status("Could not enable subagents");
     assert_ne!(level, StatusToastLevel::Success);
-    let (level, _, _) = App::classify_status_text("No sessions found");
+    let (level, _, _) = App::classify_engine_status("No sessions found");
     assert_ne!(level, StatusToastLevel::Success);
 
     // Genuine successes still classify green.
-    let (level, _, _) = App::classify_status_text("Team profile saved: reviewer.toml");
+    let (level, _, _) = App::classify_engine_status("Team profile saved: reviewer.toml");
     assert_eq!(level, StatusToastLevel::Success);
 
     // Both cancel spellings classify as Warning.
-    let (level, _, _) = App::classify_status_text("Turn canceled");
+    let (level, _, _) = App::classify_engine_status("Turn canceled");
     assert_eq!(level, StatusToastLevel::Warning);
-    let (level, _, _) = App::classify_status_text("Turn cancelled");
+    let (level, _, _) = App::classify_engine_status("Turn cancelled");
     assert_eq!(level, StatusToastLevel::Warning);
 }
 
@@ -7258,9 +7247,7 @@ fn explicit_mode_selection_and_hotbar_share_the_persistence_owner() {
     assert_eq!(app.select_mode(AppMode::Plan), SettingSelection::Changed);
     assert_eq!(Settings::load().expect("reload").default_mode, "plan");
 
-    // The legacy YOLO entry point installs Act, so that is what must persist —
-    // "yolo" is a permission alias, never a startup mode.
-    assert_eq!(app.select_yolo_compat(), SettingSelection::Changed);
+    assert_eq!(app.select_mode(AppMode::Agent), SettingSelection::Changed);
     assert_eq!(Settings::load().expect("reload").default_mode, "agent");
 }
 
@@ -7351,7 +7338,7 @@ fn reasoning_cycle_persists_through_the_same_owner_as_the_picker() {
 
     // Ctrl+T and the hotbar `reasoning.cycle` action both land in
     // `apply_reasoning_effort_cycle`.
-    app.apply_reasoning_effort_cycle();
+    app.apply_reasoning_effort_cycle().unwrap();
 
     // One step up DeepSeek's ladder from Off is Low, not the old shortcut's High.
     assert_eq!(app.reasoning_effort, ReasoningEffort::Low);
@@ -7465,7 +7452,7 @@ async fn rapid_thinking_selections_persist_the_last_one() {
     app.reasoning_effort = ReasoningEffort::Off;
 
     for _ in 0..6 {
-        app.apply_reasoning_effort_cycle();
+        app.apply_reasoning_effort_cycle().unwrap();
     }
     app.startup_defaults.flush();
 
@@ -7503,7 +7490,7 @@ async fn fixed_route_thinking_cycle_persists_raw_preference() {
     app.model = codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K3_MODEL.to_string();
     app.reasoning_effort = ReasoningEffort::Max;
 
-    app.apply_reasoning_effort_cycle();
+    app.apply_reasoning_effort_cycle().unwrap();
     app.startup_defaults.flush();
 
     // Cycling off the top of K3's ladder wraps to Auto rather than Off now
@@ -7534,7 +7521,7 @@ async fn queued_mode_and_thinking_writes_finish_before_a_synchronous_selection()
     app.auto_model = false;
     app.reasoning_effort = ReasoningEffort::Off;
     assert_eq!(app.select_mode(AppMode::Plan), SettingSelection::Changed);
-    app.apply_reasoning_effort_cycle();
+    app.apply_reasoning_effort_cycle().unwrap();
 
     // A newer synchronous effort selection drains the older queued mode and
     // effort first, so a late background writer cannot restore the old effort.
@@ -7660,7 +7647,7 @@ async fn thinking_and_an_unrelated_direct_setting_write_do_not_clobber_each_othe
     app.reasoning_effort = ReasoningEffort::Off;
 
     for index in 0..6 {
-        app.apply_reasoning_effort_cycle();
+        app.apply_reasoning_effort_cycle().unwrap();
         // Interleaved on the same thread, exactly as the event loop would when a
         // `/set --save` or a divider drag lands between two Ctrl+T presses.
         Settings::transact(|settings| settings.set("max_history", &(100 + index).to_string()))
@@ -7720,7 +7707,7 @@ async fn rapid_mixed_writes_settle_on_the_last_value_for_every_field() {
             }),
             SettingSelection::Changed
         );
-        app.apply_reasoning_effort_cycle();
+        app.apply_reasoning_effort_cycle().unwrap();
         // Synchronous direct writers.
         assert!(
             app.select_approval_posture(app.mode_prefs.agent_approval_mode.cycle_permission_next())
@@ -8087,11 +8074,12 @@ fn hotbar_mode_row_for_the_live_mode_still_shows_the_saved_receipt() {
 
     assert_eq!(outcome, SettingSelection::PersistedSame);
     assert!(
-        app.status_message
-            .as_deref()
+        app.status_toasts
+            .back()
+            .map(|notice| notice.text.as_str())
             .is_some_and(|message| message.contains("saved as startup default")),
         "got {:?}",
-        app.status_message
+        app.status_toasts.back()
     );
     app.startup_defaults.flush();
     assert_eq!(
@@ -8243,9 +8231,8 @@ fn launch_onboarding_scenario() {
         assert_eq!(keyless, OnboardingState::None);
         assert!(recovery);
 
-        // A first run with a key starts at the composer.
         let (trust, _) = launch_onboarding_decision(false, false, false, false, true, false);
-        assert_eq!(trust, OnboardingState::None);
+        assert_eq!(trust, OnboardingState::TrustDirectory);
 
         let (ready, _) = launch_onboarding_decision(false, false, false, false, false, false);
         assert_eq!(ready, OnboardingState::None);
@@ -8556,7 +8543,7 @@ fn dropped_screenshot_path_becomes_an_image_attachment() {
     assert!(!app.input.contains("\\ "), "{}", app.input);
     assert_eq!(app.composer_attachment_count(), 1);
     assert_eq!(
-        app.status_message.as_deref(),
+        app.status_toasts.back().map(|notice| notice.text.as_str()),
         Some(format!("Attached image: {}", shot.display()).as_str())
     );
     let expanded = codewhale_engine::image_attach::expand_attachment_blocks(&app.input);
@@ -8703,6 +8690,55 @@ async fn pet_view_choice_restores_without_launch_overlay_and_preserves_other_set
     assert!(app.pet_watch.enabled);
     app.startup_defaults.flush();
     assert!(!Settings::load_persisted().unwrap().pet_mode);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whale_name_and_colour_survive_a_restart_and_follow_another_writer() {
+    let _lock = lock_test_env();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let _env = sealed_settings_home(tmp.path());
+    let _writes = crate::tui::startup_defaults::allow_writes_in_tests();
+    let path = tmp.path().join(".codewhale/settings.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "# keep this comment\nlow_motion = true\n").unwrap();
+    let mut app = App::new(test_options(false), &Config::default());
+    assert_eq!(app.pet_watch.name(), None);
+    app.pet_watch.detach_for_test();
+    for command in ["/whale name  Moby   Dick", "/whale color harbor"] {
+        let result = crate::commands::execute_with_config(command, &mut app, &Config::default());
+        assert!(!result.is_error, "{command}: {:?}", result.message);
+    }
+    assert!(
+        crate::commands::execute_with_config("/whale color blue", &mut app, &Config::default())
+            .is_error
+    );
+    assert_eq!(app.pet_watch.name(), Some("Moby Dick"));
+    app.startup_defaults.flush();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("# keep this comment"), "{saved}");
+    assert!(saved.contains("whale_name = \"Moby Dick\""), "{saved}");
+    assert!(saved.contains("whale_color = \"harbor\""), "{saved}");
+
+    let mut restored = App::new(test_options(false), &Config::default());
+    assert_eq!(restored.pet_watch.name(), Some("Moby Dick"));
+    assert_eq!(restored.pet_watch.color(), Some([0x78, 0x96, 0xdf]));
+    assert!(restored.low_motion);
+
+    Settings::transact(|settings| {
+        settings.set("whale_name", "Ahab")?;
+        settings.set("whale_color", "#0a141e")
+    })
+    .unwrap();
+    restored.pet_watch.enabled = true;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut now = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while restored.pet_watch.name() != Some("Ahab") && std::time::Instant::now() < deadline {
+        crate::tui::pet_watch::tick(&mut restored, now);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        now += std::time::Duration::from_secs(3);
+    }
+    assert_eq!(restored.pet_watch.name(), Some("Ahab"));
+    assert_eq!(restored.pet_watch.color(), Some([10, 20, 30]));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

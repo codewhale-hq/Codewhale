@@ -21,6 +21,7 @@
 //! `AppendLog` / `TurnScratch` / `ThreeZoneRequest` are type scaffolding
 //! for future phases — not yet wired into the request path.
 
+#[cfg(test)]
 use codewhale_models::Role;
 use codewhale_models::{Message, SystemPrompt, Tool};
 use std::sync::Arc;
@@ -305,16 +306,14 @@ impl std::ops::Deref for AppendLog {
 /// Per-turn ephemeral data. Cleared at every turn boundary.
 ///
 /// **Phase 1 scaffolding** — not yet wired into the engine request path.
-/// `allow`, not `expect`: its only non-test use is a field of the dead
-/// `ThreeZoneRequest`, which rustc 1.89 counts as a use and newer rustc does
-/// not, so an expectation is unfulfilled on the MSRV (#6543).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 #[derive(Debug, Clone, Default)]
 pub struct TurnScratch {
     pub working_set: Vec<String>,
     pub user_message: Option<Message>,
 }
 
+#[cfg(test)]
 impl TurnScratch {
     pub fn new() -> Self {
         Self::default()
@@ -337,6 +336,7 @@ impl TurnScratch {
 ///
 /// **Phase 1 scaffolding** — not yet wired into the engine request path.
 /// Currently the engine continues to use `MessageRequest` directly.
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub struct ThreeZoneRequest<'a> {
     pub prefix: &'a FrozenPrefix,
@@ -355,6 +355,7 @@ pub struct ThreeZoneRequest<'a> {
     pub metadata: Option<serde_json::Value>,
 }
 
+#[cfg(test)]
 impl<'a> ThreeZoneRequest<'a> {
     /// Build the full message list from system prompt, append-log messages,
     /// and scratch user message. The returned vector is serialized as the

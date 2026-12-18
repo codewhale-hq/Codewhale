@@ -1,10 +1,10 @@
 # WinGet packaging for CodeWhale
 
-WinGet installs `HunterBown.CodeWhale` as the portable x64 command `codewhale`. It uses the legacy asset filename `codewhale-tui-windows-x64.exe` and declares the Microsoft Visual C++ 2015+ x64 runtime dependency. The published 0.10.2 package uses this contract. The release also provides a separate NSIS installer and native ARM64 archives. [Microsoft’s 0.10.2 manifest](https://github.com/microsoft/winget-pkgs/tree/master/manifests/h/HunterBown/CodeWhale/0.10.2)
+WinGet installs `HunterBown.CodeWhale` as the portable x64 command `codewhale`. It uses the legacy asset filename `codewhale-tui-windows-x64.exe` and declares the Microsoft Visual C++ 2015+ x64 runtime dependency. The local manifest targets 0.10.5; the public WinGet package may lag GitHub Releases while Microsoft reviews each submission. The release also provides a separate NSIS installer and native ARM64 archives. [Published manifests](https://github.com/microsoft/winget-pkgs/tree/master/manifests/h/HunterBown/CodeWhale)
 
 ## Prepare a manifest
 
-Run the generator with the release version and its checksum directory. It selects the exact portable executable from `codewhale-artifacts-sha256.txt`, updates `packaging/winget/HunterBown.CodeWhale.yaml`, and copies the same bytes into `.winget/`.
+Run the generator with the release version and its checksum directory. It selects the exact portable executable from `codewhale-artifacts-sha256.txt` and updates `packaging/winget/HunterBown.CodeWhale.yaml`.
 
 ```bash
 ./packaging/winget/generate-winget-manifest.sh X.Y.Z /path/to/release-assets

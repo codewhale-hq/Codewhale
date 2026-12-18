@@ -25,9 +25,9 @@ import {
 } from "../scripts/facts-publish.mjs";
 import { parseRustKeys, parseTsKeys } from "../scripts/check-cloud-facts.mjs";
 
-const fixturePath = new URL("../../docs/cloud-facts/fixtures/envelope-stable-v7.json", import.meta.url);
+const fixturePath = new URL("../../crates/cloud-facts/fixtures/envelope-stable-v7.json", import.meta.url);
 const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as CloudFactsEnvelope;
-const futureFixture = JSON.parse(readFileSync(new URL("../../docs/cloud-facts/fixtures/envelope-future-only-v8.json", import.meta.url), "utf8")) as CloudFactsEnvelope;
+const futureFixture = JSON.parse(readFileSync(new URL("../../crates/cloud-facts/fixtures/envelope-future-only-v8.json", import.meta.url), "utf8")) as CloudFactsEnvelope;
 const TEST_KEY: TrustedKey = { keyId: "cwf-test-only", publicKey: "8+FLDW4OorUETUVks0hpQAi5Lj4wg3kjKjfYFzLbJ7U=", status: "active", role: "founder" };
 const NOW = Date.parse("2026-09-07T00:00:00Z");
 const basePayload = JSON.parse(Buffer.from(fixture.payload_b64, "base64").toString("utf8"));
@@ -325,6 +325,16 @@ describe("facts response protocol", () => {
     expect(control).not.toContain("stale-");
     expect(Number(control.match(/s-maxage=(\d+)/)?.[1])).toBeLessThanOrEqual(90);
   });
+
+  it("gives an envelope with no signed expiry short revalidation and no stale-serving extensions", async () => {
+    const envelope = signed({ not_after: null });
+    const result = await resolveCloudFacts("stable", env, { keys: [EPHEMERAL_KEY], now: () => NOW, fetchImpl: supabaseFetch([rowFrom(envelope)]) });
+    expect(result.kind).toBe("ok");
+    const control = responseFor(result, req(), "stable", "GET").headers.get("cache-control")!;
+    expect(control).toContain("must-revalidate");
+    expect(control).not.toContain("stale-");
+    expect(Number(control.match(/s-maxage=(\d+)/)?.[1])).toBeLessThanOrEqual(300);
+  });
 });
 
 describe("facts publisher boundaries", () => {
@@ -472,7 +482,7 @@ describe("facts publisher boundaries", () => {
 
 describe("automation key scope", () => {
   const AUTOMATION_KEY: TrustedKey = { ...EPHEMERAL_KEY, role: "automation" };
-  const fixture = JSON.parse(readFileSync(new URL("../../docs/cloud-facts/fixtures/automation-scope-cases.json", import.meta.url), "utf8")) as
+  const fixture = JSON.parse(readFileSync(new URL("../../crates/cloud-facts/fixtures/automation-scope-cases.json", import.meta.url), "utf8")) as
     { now: number; cases: { name: string; channel: string; payload: Record<string, unknown>; out_of_scope: string | null }[] };
   const now = fixture.now * 1000;
 

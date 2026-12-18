@@ -17,12 +17,70 @@ pub fn desired_height(
 ) -> u16 {
     native_composer_height(rows, menus, available, density(value), panel)
 }
+
+pub(super) fn paint_waterline(
+    area: ratatui::layout::Rect,
+    buf: &mut ratatui::buffer::Buffer,
+    theme: &codewhale_palette::UiTheme,
+) {
+    let area = area.intersection(buf.area);
+    if area.width < 4 || area.height < 2 {
+        return;
+    }
+    use codewhale_ratatui::{
+        color::{blend, mix_oklab},
+        ocean::ocean_volumetric_caustic,
+    };
+    let body = theme.composer_bg;
+    let crest = mix_oklab(body, theme.accent_secondary, 0.71);
+    let trough = mix_oklab(body, theme.accent_primary, 0.32);
+    let surface = mix_oklab(body, theme.accent_secondary, 0.18);
+    for x in area.left()..area.right() {
+        let cell = &mut buf[(x, area.top())];
+        if cell.fg == theme.border && matches!(cell.symbol(), "─" | "╭" | "╮") {
+            let light = ocean_volumetric_caustic(
+                std::time::Duration::ZERO,
+                x - area.left(),
+                0,
+                area.width,
+                1,
+            );
+            cell.set_fg(blend(crest, trough, light))
+                .set_bg(blend(surface, body, light));
+        }
+    }
+}
+
 #[cfg(test)]
 pub use codewhale_ratatui::native_composer_top_padding as top_padding;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waterline_only_lights_the_native_neutral_outline() {
+        use codewhale_palette::UNDERWATER_UI_THEME as theme;
+        use ratatui::{buffer::Buffer, layout::Rect};
+        let area = Rect::new(3, 4, 106, 4);
+        let mut buf = Buffer::empty(area);
+        for x in area.left()..area.right() {
+            buf[(x, area.y)]
+                .set_symbol("─")
+                .set_fg(theme.border)
+                .set_bg(theme.composer_bg);
+        }
+        buf[(7, 4)].set_fg(theme.warning);
+        buf[(8, 4)].set_symbol("S");
+        buf[(9, 5)].set_symbol("─").set_fg(theme.border);
+        let before = buf.clone();
+        paint_waterline(area, &mut buf, &theme);
+        for pos in [(7, 4), (8, 4), (9, 5)] {
+            assert_eq!(buf[pos], before[pos]);
+        }
+        assert_ne!(buf[(3, 4)].fg, before[(3, 4)].fg);
+        assert_ne!(buf[(3, 4)].fg, buf[(21, 4)].fg);
+    }
 
     #[test]
     fn short_composer_respects_density_and_keeps_padding_below_the_caret() {

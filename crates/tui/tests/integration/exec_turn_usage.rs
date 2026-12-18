@@ -232,6 +232,10 @@ fn run_exec_with_stdin(
     std::fs::create_dir_all(home.path().join(".deepseek")).expect("create deepseek config dir");
     prepare_home(home.path());
 
+    run_with_timeout(command, stdin)
+}
+
+fn run_with_timeout(mut command: Command, stdin: Option<Vec<u8>>) -> (bool, String, String) {
     if stdin.is_some() {
         command.stdin(Stdio::piped());
     }
@@ -272,6 +276,173 @@ fn run_exec_with_stdin(
         String::from_utf8_lossy(&stdout).into_owned(),
         String::from_utf8_lossy(&stderr).into_owned(),
     )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn go_exec_selects_and_resumes_its_exact_connection_across_processes() {
+    let go = MockServer::start().await;
+    let other = MockServer::start().await;
+    let base = format!("{}/inference/go/v1", go.uri());
+    let chat = format!("{}/inference/go/openai/v1", go.uri());
+    Mock::given(method("GET")).and(path("/inference/go/v1/models"))
+        .and(wiremock::matchers::header("authorization", "Bearer local-go-fixture"))
+        .respond_with(json_response(json!({"data":[{"id":"step-5","type":"chat","api":{"chat-completions":{"base_url":chat}},"capabilities":{"tools":{"supported":true}}}]})))
+        .mount(&go).await;
+    Mock::given(method("POST"))
+        .and(path("/inference/go/openai/v1/chat/completions"))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"model":"step-5"}),
+        ))
+        .respond_with(sse_response(
+            answer_sse_with_usage("tide").replace(TEST_MODEL, "step-5"),
+        ))
+        .mount(&go)
+        .await;
+    let home = TempDir::new().unwrap();
+    let workspace = TempDir::new().unwrap();
+    let config_dir = home.path().join(".codewhale");
+    std::fs::create_dir(&config_dir).unwrap();
+    let config_path = config_dir.join("config.toml");
+    std::fs::write(&config_path, format!(
+        "provider = \"opencode-go\"\n[providers.opencode_go]\napi_key_env = \"OPENCODE_GO_API_KEY\"\nbase_url = {base:?}\nmodel = \"deepseek-v4-pro\"\n[providers.duplicate]\nkind = \"openai-compatible\"\nbase_url = \"{}/v1\"\nmodel = \"step-5\"\nauth_mode = \"none\"\n", other.uri()
+    )).unwrap();
+    let run = |args: &[&str], key: &str| {
+        let mut command = Command::new(crate::binary::codewhale());
+        preserve_host_env(&mut command);
+        command
+            .current_dir(workspace.path())
+            .arg("--workspace")
+            .arg(workspace.path())
+            .arg("--no-project-config")
+            .args(args)
+            .env("CODEWHALE_HOME", &config_dir)
+            .env("CODEWHALE_CONFIG_PATH", &config_path)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join(".config"))
+            .env("XDG_CACHE_HOME", home.path().join(".cache"))
+            .env("XDG_DATA_HOME", home.path().join(".local/share"))
+            .env("OPENCODE_GO_API_KEY", key)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        run_with_timeout(command, None)
+    };
+    let (ok, out, err) = run(
+        &["models", "--update", "--provider", "opencode-go"],
+        "local-go-fixture",
+    );
+    assert!(ok, "{out}\n{err}");
+    let (ok, out, err) = run(
+        &[
+            "exec",
+            "--model",
+            "step-5",
+            "--output-format",
+            "stream-json",
+            "report the tide",
+        ],
+        "local-go-fixture",
+    );
+    assert!(ok, "{out}\n{err}");
+    let metadata = out
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event["type"] == "metadata")
+        .unwrap();
+    assert_eq!(metadata["meta"]["provider"], "opencode-go");
+    let saved = out
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|event| event["saved_session_id"].as_str().map(str::to_owned))
+        .unwrap();
+    let session = saved.as_str();
+    let resume = [
+        "exec",
+        "--resume",
+        session,
+        "--output-format",
+        "stream-json",
+        "report the tide again",
+    ];
+    let (ok, out, err) = run(&resume, "local-go-fixture");
+    assert!(ok, "{out}\n{err}");
+    let requests = go.received_requests().await.unwrap();
+    let sessions: Vec<_> = requests
+        .iter()
+        .filter(|r| r.method.as_str() == "POST")
+        .map(|r| {
+            r.headers
+                .get("x-opencode-session")
+                .unwrap()
+                .to_str()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0], sessions[1]);
+    let (ok, out, err) = run(&resume, "rotated-go-fixture");
+    assert!(!ok, "{out}\n{err}");
+    assert_eq!(go.received_requests().await.unwrap().len(), requests.len());
+    assert!(other.received_requests().await.unwrap().is_empty());
+    let (ok, out, err) = run(
+        &[
+            "exec",
+            "--provider",
+            "opencode-go",
+            "--model",
+            "step-5",
+            "--output-format",
+            "stream-json",
+            "report the tide explicitly",
+        ],
+        "local-go-fixture",
+    );
+    assert!(ok, "{out}\n{err}");
+    assert_eq!(
+        go.received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .count(),
+        3
+    );
+    let task = workspace.path().join("mission.json");
+    std::fs::write(
+        &task,
+        serde_json::to_vec(&json!({
+            "name": "Go validation",
+            "tasks": [{
+                "id": "step-task",
+                "name": "Review",
+                "instructions": "Read the fixture",
+                "worker": {"provider": "opencode-go", "model": "step-5"}
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let before = go.received_requests().await.unwrap().len();
+    let (ok, out, err) = run(
+        &[
+            "--provider",
+            "opencode-go",
+            "--model",
+            "step-5",
+            "fleet",
+            "run",
+            task.to_str().unwrap(),
+            "--check",
+        ],
+        "local-go-fixture",
+    );
+    assert!(ok, "{out}\n{err}");
+    assert!(out.contains("Fleet spec ok"), "{out}");
+    let after = go.received_requests().await.unwrap();
+    assert_eq!(after.len(), before + 1);
+    assert_eq!(after[before].method.as_str(), "GET");
+    assert!(!workspace.path().join(".codewhale/fleet.jsonl").exists());
+    assert!(other.received_requests().await.unwrap().is_empty());
 }
 
 fn read_pipe_in_background<R>(mut reader: R) -> std::thread::JoinHandle<std::io::Result<Vec<u8>>>
@@ -371,6 +542,8 @@ async fn turn_usage_event_is_emitted_with_reported_fields_and_stream_contract_ho
     assert_eq!(metadata[0]["meta"]["input_tokens"], 20);
     assert_eq!(metadata[0]["meta"]["output_tokens"], 8);
     assert_eq!(metadata[0]["meta"]["reasoning_tokens"], 5);
+    assert_eq!(metadata[0]["meta"]["usage_status"], "complete");
+    assert_eq!(metadata[0]["meta"]["stop_reason"], "provider_no_tool_call");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -391,6 +564,79 @@ async fn turn_usage_event_is_skipped_when_provider_reports_no_usage() {
     assert!(types.contains(&"content"), "content missing: {types:?}");
     assert_eq!(types.last(), Some(&"done"), "stream must end with done");
     assert_eq!(types.get(types.len() - 2), Some(&"metadata"));
+
+    let meta = &events_of_type(&events, "metadata")[0]["meta"];
+    assert_eq!(meta["usage_status"], "unreported", "{meta}");
+    for absent in ["input_tokens", "output_tokens"] {
+        assert!(
+            meta.get(absent).is_none(),
+            "{absent} must be omitted when unreported: {meta}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_exec_json_receipt_reports_success_and_usage() {
+    let server = start_mock_llm(answer_sse_with_usage("pong")).await;
+    let json_stdout = run_exec(
+        &server,
+        &["--json", "--model", TEST_MODEL, "answer briefly"],
+    );
+    let receipt: Value = serde_json::from_str(&json_stdout)
+        .unwrap_or_else(|err| panic!("--json receipt should parse: {err}\n{json_stdout}"));
+    assert_eq!(receipt["mode"], "agent", "{receipt}");
+    assert_eq!(receipt["success"], true, "{receipt}");
+    assert_eq!(receipt["status"], "completed", "{receipt}");
+    assert_eq!(receipt["usage"]["input_tokens"], 20, "{receipt}");
+    assert_eq!(receipt["usage"]["output_tokens"], 8, "{receipt}");
+    assert_eq!(receipt["usage_status"], "complete", "{receipt}");
+    assert!(
+        receipt["agents"].as_array().is_some_and(Vec::is_empty),
+        "{receipt}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_writes_a_failed_receipt_when_it_fails_before_the_turn() {
+    let server = start_mock_llm(answer_sse_with_usage("pong")).await;
+    let missing = "/codewhale-exec-receipt-missing-add-dir";
+
+    let (success, stdout, stderr) = run_exec_unchecked(
+        &server,
+        &["--json", "--add-dir", missing, "--model", TEST_MODEL, "hi"],
+    );
+    assert!(!success, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let receipt: Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|err| panic!("--json receipt should parse: {err}\n{stdout}\n{stderr}"));
+    assert_eq!(receipt["success"], false, "{receipt}");
+    assert_eq!(receipt["status"], "failed", "{receipt}");
+    assert!(receipt["usage"].is_null(), "{receipt}");
+    assert_eq!(receipt["usage_status"], "unreported", "{receipt}");
+    assert!(
+        receipt["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("--add-dir")),
+        "{receipt}"
+    );
+
+    let (success, stdout, stderr) = run_exec_unchecked(
+        &server,
+        &[
+            "--output-format",
+            "stream-json",
+            "--add-dir",
+            missing,
+            "--model",
+            TEST_MODEL,
+            "hi",
+        ],
+    );
+    assert!(!success, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let event: Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|err| panic!("one stream event should parse: {err}\n{stdout}"));
+    assert_eq!(event["type"], "error", "{event}");
+    assert_eq!(event["schema"], "codewhale.exec-stream", "{event}");
+    assert!(chat_bodies(&server).await.is_empty(), "no model call");
 }
 
 /// #6510: plain `exec` bypassed the Engine — text mode sent no system prompt,
@@ -446,7 +692,7 @@ async fn plain_exec_runs_one_engine_turn_under_one_prompt_authority() {
         assert!(
             body.get("tools")
                 .is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty)),
-            "plain exec offers no tools: {body}"
+            "--no-tools offers no tools: {body}"
         );
     }
 }
@@ -808,7 +1054,7 @@ async fn exec_auto_survives_an_mcp_server_that_closes_its_stdin() {
     assert_eq!(stdout.trim(), "ok", "stderr:\n{stderr}");
 }
 
-/// Plain `exec` offers no tools, yet DeepSeek can still answer with nothing
+/// `exec --no-tools` offers no tools, yet DeepSeek can still answer with nothing
 /// but a DSML tool call. The markup must never reach stdout, and the run must
 /// fail once with the real reason instead of re-requesting the same call and
 /// ending on "the provider response was incomplete".
@@ -908,4 +1154,285 @@ async fn exec_prompt_reaches_the_model_from_prompt_file_and_stdin() {
     assert_eq!(last_user_text(&bodies[0]), file_body);
     assert_eq!(last_user_text(&bodies[1]), "STDIN-PROMPT answer briefly");
     assert_eq!(last_user_text(&bodies[2]), "-\n\nSTDIN-APPENDED");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_json_schema_validates_plain_and_fenced_replies_without_changing_prefix() {
+    let schema = r#"{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}"#;
+    let plain_server = start_mock_llm(answer_sse_with_usage(r#"{"ok":true}"#)).await;
+    let (ok, stdout, stderr) = run_exec_unchecked(
+        &plain_server,
+        &["--no-tools", "--model", TEST_MODEL, "return json"],
+    );
+    assert!(ok, "baseline failed\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    let baseline_body = chat_bodies(&plain_server)
+        .await
+        .pop()
+        .expect("baseline request");
+
+    let (ok, stdout, stderr) = run_exec_unchecked(
+        &plain_server,
+        &[
+            "--no-tools",
+            "--model",
+            TEST_MODEL,
+            "--json-schema",
+            schema,
+            "return json",
+        ],
+    );
+    assert!(
+        ok,
+        "text schema failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let parsed: Value = serde_json::from_str(stdout.trim()).expect("validated json stdout");
+    assert_eq!(parsed, json!({"ok": true}));
+
+    let schema_bodies = chat_bodies(&plain_server).await;
+    let schema_body = schema_bodies.last().expect("schema request");
+    assert_eq!(schema_body["messages"][0], baseline_body["messages"][0]);
+    assert_eq!(schema_body["tools"], baseline_body["tools"]);
+
+    let fenced_server = start_mock_llm(answer_sse_with_usage("```json\n{\"ok\":false}\n```")).await;
+    let (ok, stdout, stderr) = run_exec_unchecked(
+        &fenced_server,
+        &[
+            "--no-tools",
+            "--model",
+            TEST_MODEL,
+            "--json-schema",
+            schema,
+            "--output-format",
+            "stream-json",
+            "return json",
+        ],
+    );
+    assert!(
+        ok,
+        "stream-json fenced failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let meta = stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).expect("stream-json line"))
+        .find(|v| v["type"] == "metadata")
+        .expect("metadata event");
+    assert_eq!(meta["meta"]["structured_output"], json!({"ok": false}));
+
+    let schema_dir = TempDir::new().expect("schema tempdir");
+    let schema_file = schema_dir.path().join("schema.json");
+    std::fs::write(&schema_file, schema).expect("write schema file");
+    let at_file = format!("@{}", schema_file.display());
+    let (ok, stdout, stderr) = run_exec_unchecked(
+        &plain_server,
+        &[
+            "--no-tools",
+            "--model",
+            TEST_MODEL,
+            "--json-schema",
+            &at_file,
+            "return json",
+        ],
+    );
+    assert!(
+        ok,
+        "@file schema failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let parsed: Value = serde_json::from_str(stdout.trim()).expect("validated @file json stdout");
+    assert_eq!(parsed, json!({"ok": true}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_json_schema_fails_closed_on_invalid_json_or_schema_violation_and_before_call() {
+    let schema =
+        r#"{"type":"object","properties":{"count":{"type":"integer"}},"required":["count"]}"#;
+
+    let bad_schema_server = start_mock_llm(answer_sse_with_usage("{}")).await;
+    let (ok, _, stderr) = run_exec_unchecked(
+        &bad_schema_server,
+        &[
+            "--no-tools",
+            "--model",
+            TEST_MODEL,
+            "--json-schema",
+            r#"{"type":"not-a-type"}"#,
+            "return json",
+        ],
+    );
+    assert!(!ok, "invalid schema must fail");
+    assert!(stderr.contains("invalid schema"), "{stderr}");
+    assert!(
+        chat_bodies(&bad_schema_server).await.is_empty(),
+        "invalid schema must fail before any provider call"
+    );
+
+    let (ok, _, stderr) = run_exec_unchecked(
+        &bad_schema_server,
+        &[
+            "--no-tools",
+            "--model",
+            TEST_MODEL,
+            "--json-schema",
+            "@",
+            "return json",
+        ],
+    );
+    assert!(!ok, "bare @ must fail");
+    assert!(stderr.contains("requires a file path"), "{stderr}");
+
+    let (ok, _, stderr) = run_exec_unchecked(
+        &bad_schema_server,
+        &["--agent", "claude", "--json-schema", schema, "return json"],
+    );
+    assert!(!ok, "--agent with --json-schema must fail");
+    assert!(stderr.contains("--json-schema"), "{stderr}");
+
+    let non_json_server = start_mock_llm(answer_sse_with_usage("not valid json at all")).await;
+    let (ok, stdout, _) = run_exec_unchecked(
+        &non_json_server,
+        &[
+            "--no-tools",
+            "--model",
+            TEST_MODEL,
+            "--json-schema",
+            schema,
+            "--output-format",
+            "stream-json",
+            "return json",
+        ],
+    );
+    assert!(!ok, "non-JSON reply must exit 1");
+    let meta = stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).expect("stream-json line"))
+        .find(|v| v["type"] == "metadata")
+        .expect("metadata event");
+    assert_eq!(meta["meta"]["status"], "failed");
+    assert_eq!(meta["meta"]["termination_reason"], "unresolved");
+    assert!(
+        meta["meta"]["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not valid JSON"),
+        "{meta}"
+    );
+
+    let violation_server = start_mock_llm(answer_sse_with_usage(r#"{"count":"two"}"#)).await;
+    let (ok, stdout, _) = run_exec_unchecked(
+        &violation_server,
+        &[
+            "--no-tools",
+            "--model",
+            TEST_MODEL,
+            "--json-schema",
+            schema,
+            "--json",
+            "return json",
+        ],
+    );
+    assert!(!ok, "schema violation must exit 1");
+    let summary: Value = serde_json::from_str(&stdout).expect("summary json");
+    assert_eq!(summary["status"], "failed");
+    assert_eq!(summary["termination_reason"], "unresolved");
+    assert!(
+        summary["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("schema validation"),
+        "{summary}"
+    );
+    assert!(summary.get("structured_output").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn go_doctor_probe_reads_the_account_listing_before_its_live_check() {
+    let go = MockServer::start().await;
+    let base = format!("{}/inference/go/v1", go.uri());
+    let chat = format!("{}/inference/go/openai/v1", go.uri());
+    Mock::given(method("GET")).and(path("/inference/go/v1/models"))
+        .and(wiremock::matchers::header("authorization", "Bearer local-go-fixture"))
+        .respond_with(json_response(json!({"data":[{"id":"step-5","type":"chat","api":{"chat-completions":{"base_url":chat}},"capabilities":{"tools":{"supported":true}}}]})))
+        .mount(&go).await;
+    Mock::given(method("GET"))
+        .and(path("/inference/go/v1/models"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&go)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/inference/go/openai/v1/chat/completions"))
+        .and(wiremock::matchers::header(
+            "authorization",
+            "Bearer local-go-fixture",
+        ))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"model":"step-5"}),
+        ))
+        .respond_with(json_response(json!({
+            "id": "probe",
+            "object": "chat.completion",
+            "model": "step-5",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+        })))
+        .mount(&go)
+        .await;
+    let home = TempDir::new().unwrap();
+    let workspace = TempDir::new().unwrap();
+    let config_dir = home.path().join(".codewhale");
+    std::fs::create_dir(&config_dir).unwrap();
+    let config_path = config_dir.join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "provider = \"opencode-go\"\n[providers.opencode_go]\napi_key_env = \"OPENCODE_GO_API_KEY\"\nbase_url = {base:?}\nmodel = \"step-5\"\n"
+        ),
+    )
+    .unwrap();
+    let doctor = |key: &str| {
+        let mut command = Command::new(crate::binary::codewhale());
+        preserve_host_env(&mut command);
+        command
+            .current_dir(workspace.path())
+            .arg("--workspace")
+            .arg(workspace.path())
+            .arg("--no-project-config")
+            .args(["doctor", "--probe-local", "--probe-api"])
+            .env("CODEWHALE_HOME", &config_dir)
+            .env("CODEWHALE_CONFIG_PATH", &config_path)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join(".config"))
+            .env("XDG_CACHE_HOME", home.path().join(".cache"))
+            .env("XDG_DATA_HOME", home.path().join(".local/share"))
+            .env("OPENCODE_GO_API_KEY", key)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        run_with_timeout(command, None)
+    };
+    let posts = |requests: &[wiremock::Request]| {
+        requests
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .count()
+    };
+
+    let (_, out, err) = doctor("local-go-fixture");
+    assert!(
+        out.contains("Ready: the live opencode-go API check passed."),
+        "{out}\n{err}"
+    );
+    let requests = go.received_requests().await.unwrap();
+    assert_eq!(requests[0].method.as_str(), "GET", "{requests:?}");
+    assert_eq!(posts(&requests), 1);
+
+    let (_, out, err) = doctor("rotated-go-fixture");
+    assert!(
+        out.contains(
+            "Not ready: the opencode-go account model listing refused the key (unauthorized)"
+        ),
+        "{out}\n{err}"
+    );
+    assert!(!out.contains("API connection failed"), "{out}");
+    assert_eq!(posts(&go.received_requests().await.unwrap()), 1);
 }

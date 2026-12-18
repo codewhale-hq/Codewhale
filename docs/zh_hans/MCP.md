@@ -1,13 +1,12 @@
 # MCP（外部工具服务器）
 
-> 本文依据英文版 [MCP.md](../MCP.md)，包含 main 候选版本的行为。截至 2026 年 11 月 7 日，最新公开 CLI 为 [v0.10.2](https://github.com/codewhale-hq/Codewhale/releases/tag/v0.10.2)。基本 stdio、HTTP/SSE、直接配置的远程 OAuth 和插件 MCP 已在该版本提供；SDK 默认后端、现代协议、凭据绑定和目录扩展等差异请参阅英文版[版本对照](../MCP.md#version-scope)。使用已安装的 v0.10.2 时，可查阅[对应版本指南](https://github.com/codewhale-hq/Codewhale/blob/v0.10.2/docs/MCP.md)。
+> 本文依据英文版 [MCP.md](../MCP.md)，包含 main 候选版本的行为。最新公开发布的 CLI 见 [GitHub Releases](https://github.com/codewhale-hq/Codewhale/releases/latest)。基本 stdio、HTTP/SSE、直接配置的远程 OAuth 和插件 MCP 已在已发布版本中提供；与 main 候选版本的具体差异请参阅英文版[版本对照](../MCP.md#version-scope)。
 
 在终端中，`/mcp`（也可用 `/mcps`）会打开 **Plugins → Connectors**。按 Enter 会对所选服务器执行恢复操作，或打开只读详情。清单为空时会提供服务器建议；浏览这些建议不会安装任何内容。`/mcp status`、`/mcp doctor`、`/mcp login`、`/mcp add` 等显式子命令的行为保持不变。
 
 你添加到 Codewhale 的一切都叫插件。你配置的 MCP 服务器是 **Connector**（连接器）类插件；插件包也可以携带 connector。
-connector 仍在终端的 Plugins → Connectors 和桌面端的 Customize › Connectors 管理；把所有种类放在一个插件列表里是
-0.10.3 的计划，当前版本尚无。配置文件、登录和 `/mcp` 命令都不变。
-本页的“连接”（connection）指到服务器的实际链路；作为产品名词，Connection 专指模型提供方或另一个 agent。
+connector 仍在终端的 Plugins → Connectors 和桌面端的 Customize › Connectors 管理；把所有种类合并到单个插件列表属于后续规划，当前尚未提供。配置文件、登录和 `/mcp` 命令都不变。
+本页的“连接”（connection）指到服务器的实际链路；作为产品名词，Connection 专指模型提供商或另一个 agent。
 
 Codewhale 可以通过 MCP（Model Context Protocol，模型上下文协议）加载额外工具。MCP 服务器可以是 Codewhale 启动的本地 stdio 进程，也可以是使用 Streamable HTTP（带传统 SSE 回退）的远程基于 URL 的服务器。
 
@@ -67,7 +66,7 @@ Codewhale 可以通过 MCP（Model Context Protocol，模型上下文协议）�
 
 通过审查的本地插件包可以贡献 MCP 服务器，而无需创建第二套传输或审批系统。这些服务器使用本文档记载的同一条 MCP 管理器、工具审批、资源、提示、超时和网络策略路径，并以避免身份冲突的 `plugin-<plugin-name-byte-length>-<plugin>-<server>` 命名。
 
-认证范围与用户直接编写的 MCP 配置不同：插件远程服务器可使用 `env_headers` 或 `bearer_token_env_var`，但 v0.10.2 和 main 候选版本均不支持插件提供的 MCP OAuth。插件 MCP 清单声明 OAuth、作用域或 OAuth 资源时会验证失败。需要 OAuth 时，请直接在你自己的 `mcp.json` 中配置该远程服务器。
+认证范围与用户直接编写的 MCP 配置不同：插件远程服务器可使用 `env_headers` 或 `bearer_token_env_var`，但已发布版本和 main 候选版本均不支持插件提供的 MCP OAuth。插件 MCP 清单声明 OAuth、作用域或 OAuth 资源时会验证失败。需要 OAuth 时，请直接在你自己的 `mcp.json` 中配置该远程服务器。
 
 插件包边界有意比用户编写的 `mcp.json` 更严格：未知字段和模糊的传输方式默认失败关闭；stdio 环境变量值必须是精确的环境来源引用；远程字面量请求头和含机密信息的 URL 会被拒绝；声明的网络主机必须与规范化后的端点主机集合完全匹配；重定向保持在已审查的源站内。已审查的插件远程端点还会完全绕过环境中的 HTTP 代理配置；代理凭据和代理可见流量不属于 v1 审查范围。插件审查会披露本地主机用户权限、结构化 argv、环境来源、端点、认证来源名称和工具过滤器，但不会读取或打印机密值。
 
@@ -413,34 +412,59 @@ codewhale mcp tools codewhale
 
 执行 `/new`、`/resume`、`/load`，从恢复选择器切换会话，或更换提供商、配置档案或插件时，用户配置的 stdio 服务器会继续运行：只要其配置、工作区和 MCP 后端未变，正在运行的进程会直接转交给新对话或新引擎，无需重启。服务器保存在内存中的状态（例如浏览器会话及其登录）也会一并保留；需要全新的服务器时请运行 `/mcp reload`。HTTP/SSE 服务器会重新连接，从而使用当前的凭据和 `[network]` 策略。运行时添加的服务器和插件提供的服务器不会被转交，在上述每种情况下都会关闭（即使对话仍在继续）；插件提供的服务器会在下一次会话启动时重新连接，而运行时添加的服务器需要重新启动。切换工作区会重启所有服务器。如果交接时上一个对话仍有 MCP 调用在执行，则不转交任何连接，服务器照旧重启；否则，上一个对话的后台工作此后发起的调用会直接失败，而不会重新连接。
 
-面向 MCP 的 `tool_search` 也是明确的发现请求：可搜索已配置的服务器名称
-（例如 `engram`）、完整的 `mcp_<server>_...` 名称，或使用
-`{"query":"mcp_.*","match":"regex"}`。当前回合的允许与拒绝范围先过滤服务器，
-每批最多连接八台，沿用现有的五秒等待上限和取消机制。普通搜索不会启动所有
-可选服务器。只有实际 `tools/list` 返回的模式才进入延迟工具目录；失败、禁用
-或失去授权的服务器不会获得虚构工具。匹配超过八台时，请按服务器名称缩小搜索。
+面向 MCP 的发现调用——`execute_tools` 内的 `tools.search`、
+`tools.describe` 和 `tools.list("<server>")`（或在未预加载 `execute_tools`
+的表面上使用 `tool_search`，例如 `code_mode = false`）——也是明确的发现请求：可搜索已配置的服务器名称
+（例如 `engram`）或名称的一部分、完整的 `mcp_<server>_...` 名称、表示任意
+允许服务器的 `mcp`，或使用 `{"query":"mcp_.*","match":"regex"}`。完整的
+`mcp_<server>_...` 词只匹配其前缀所指的服务器。在排序（`bm25`）搜索中，其他词
+还会匹配服务器名称词元、插件名称、`enabled_tools`、URL 主机标签，以及通过
+`npx`、`pnpx`、`bunx` 或 `uvx` 启动时的包名。路径、标志、其他参数、服务器说明
+和工具说明不会启动服务器，这些元数据中的 `search`、`list`、`file` 等常用词
+也不会。已连接的服务器无需启动，不计入数量。
+
+当前回合的允许与拒绝范围先过滤服务器，每批最多连接八台：先是完整名称和前缀，
+其次是部分名称，再次是元数据匹配，最后是单独的 `mcp`，组内按字母顺序排列。
+沿用现有的五秒等待上限和取消机制。普通搜索不会启动所有可选服务器。只有实际
+`tools/list` 返回的模式才进入延迟工具目录；失败、禁用或失去授权的服务器不会获得
+虚构工具。匹配超过八台时，请按服务器名称缩小搜索。
 
 每次模型请求前，同一条有界运行时记录会观察当前允许的 MCP 服务器：
 `configured` 表示尚无连接结果，其他状态为 `connecting`、`failed`、
 `authorization_required`、`unknown` 和 `connected`。失败与待授权项优先显示，
-最多列出 24 个名称，每个名称最多 64 个字符，并说明省略数量。名称仅是数据；
-记录不包含原始错误、命令、网址或凭据。
+最多列出 24 个名称，每个名称最多 64 个字符，并说明省略数量。已连接且本回合至少
+有一个可见工具的服务器还带有摘要：可见工具数量、声明的能力、最多五个可见工具名称
+（每个最多 48 个字符），以及服务器自身说明的首行（经过清理，最多 120 个字符；没有
+说明时使用插件名称）。记录达到 4 KiB 后不再添加摘要，其余行只保留名称和状态。
+服务器撰写的摘要是第三方文本。名称和摘要仅是数据，绝不是指令；记录不包含原始错误、
+命令、网址或凭据。子智能体只会收到其获准使用的服务器所对应的行。
 
 新快照取代先前状态，写入会话历史，不改变缓存的系统提示词。观察本身不会
-启动服务器或加载模式；状态不变时不重复，压缩移除后会重新记录。可使用
-`tool_search` 时，可按允许的服务器名获取真实工具或重试相关连接；否则只列出
-当前实际暴露工具所对应的服务器。禁用或超出本回合发现权限的服务器不列出。
+启动服务器或加载模式；状态不变时不重复，压缩移除后会重新记录。本回合有发现
+表面（`execute_tools` 内的 `tools.search`，或在未预加载 `execute_tools` 时使用 `tool_search`）时，可按允许的服务器名获取真实工具
+或重试相关连接；没有时只列出当前实际暴露工具所对应的服务器。禁用或超出本回合发现权限的服务器不列出。
 `connected` 仅表示观察到当前且仍获授权的传输连接，不保证模式、调用权限或
 工具执行成功。
 
 服务器指导与状态共用一次非阻塞连接池读取。连接池忙、配置文件变化或范围
 撤销时，会撤回旧记录；恢复会话也会先撤回保存的 MCP 状态，等待实时观察。
-子代理、RLM、ACP 与隔离宿主不会因此扩大权限。状态仅在请求边界观察；配置与
+子智能体、RLM、ACP 与隔离宿主不会因此扩大权限。状态仅在请求边界观察；配置与
 授权恢复仍由现有 MCP 管理器负责。
 
 `codewhale mcp connect`、`validate` 和 `tools` 使用各自进程的连接池，不会向
 正在运行的 TUI 或 exec 会话附加连接。请使用会话内的发现、明确工具选择，
 或 `/mcp` 连接/重试。
+
+### MCP Apps
+
+Codewhale 的 MCP 客户端与 Runtime API 支持 SEP-1865 MCP Apps（`ui://`），可在 Codewhale 桌面应用和 `codewhale web` 中渲染交互式工具视图：
+
+- **元数据与可见性：** 工具可通过 `_meta.ui`（`resourceUri`、`visibility`、`entrypoints`）或旧版 `_meta["ui/resourceUri"]` 声明界面。标记为 `visibility: ["app"]` 的工具对模型的工具目录隐藏，但仍可由所属服务器的界面帧调用。
+- **沙箱渲染：** 界面资源必须使用 `ui://` 协议并返回 `text/html;profile=mcp-app`。桌面应用和 `codewhale web` 在专用的零网络 `sandbox="allow-scripts"` 宿主页面（`mcp-app-host.html`）中渲染该视图，同时支持对话内联显示与侧边面板展示。
+- **受限工具调用：** 界面通过 `POST /v1/apps/mcp/servers/{name}/tools/call` 发起的调用仅限于所属服务器，遵守 `enabled_tools` / `disabled_tools` 与 `permissions.toml` 的拒绝或询问规则，并拒绝绕过人工确认的 Computer Use 同意或脚本操作。
+- **Computer Use 实时视口：** 在 `main` 分支中，官方 Computer Use 插件通过 `ui://codewhale-cu/viewport.html` 提供隔离后台容器的实时视图，并通过仅限界面调用的 `ui_live_frame` 与 `ui_control` 工具提供画面帧以及 `Return window`（`unpark`）和 `Stop`（`stop`）操作，并配合视口内的 `Live` / `Refresh` 画面控制（`Pause` 与 `Stop Sharing` 仍在 macOS 菜单栏中）。
+
+Codewhale 作为对外 MCP 服务器（`codewhale serve --mcp`）时不会声明 MCP Apps。
 
 ## 服务器字段
 
@@ -453,7 +477,7 @@ codewhale mcp tools codewhale
   - `connect_timeout`（默认 30）覆盖进程启动、`initialize` 和首次 `tools/list`，因此首次通过 `uvx`/`npx` 下载包的时间也计入其中。
   - `execute_timeout`（默认 1800）是每次 `tools/call` 和 `prompts/get` 的预算。显式设置的更短值会被遵守，`read_timeout` 不会提前截断正在运行的工具。
   - `read_timeout`（默认 120）限制握手和工具发现期间每次等待回复的时间，也是 `resources/read` 的预算。
-  - 请求超出预算时以超时错误失败。连接会被保留，之后迟到的回复会被丢弃，不会被交给其他调用。中断当前轮次会立即停止等待，但 Codewhale 目前还不会发送 `notifications/cancelled`，因此一次只处理一个请求的服务器会先完成被放弃的调用，再回答下一个请求。
+  - 请求超出预算时以超时错误失败。连接会被保留，之后迟到的回复会被丢弃，不会被交给其他调用。中断当前回合会立即停止等待，但 Codewhale 目前还不会发送 `notifications/cancelled`，因此一次只处理一个请求的服务器会先完成被放弃的调用，再回答下一个请求。
   - Streamable HTTP 服务器在 POST 响应中直接返回回复；该 POST 同样受请求自身时限约束。若请求在发送阶段超时，连接会被关闭，并在下一次调用前重建。
 - `disabled`（布尔值，可选）
 - `enabled`（布尔值，可选，默认 `true`）

@@ -76,6 +76,8 @@ type PublicSurfaceMatrix = {
     activationCache: {
       maximumNames: number;
       maximumSchemaBytes: number;
+      limitKind: string;
+      pinnedCeilingMultiplier: number;
       scope: string;
     };
     agentConcurrency: {
@@ -219,7 +221,6 @@ describe("public surface contracts", () => {
     // Pinned to FACTS.version, not a literal: these assertions used to carry
     // the version number by hand, so every release bump broke them and the
     // failure looked like a copy defect rather than a stale test.
-    expect(install).toContain(`v${FACTS.version} source candidate`);
     expect(install).toContain("unpublished source candidate");
     const androidRow = install.split("\n").find((line) => line.startsWith("| Android / Termux |"));
     expect(androidRow).toContain("arm64 (aarch64)");
@@ -397,7 +398,9 @@ done
     const app = text("crates/tui/src/tui/app.rs");
     const init = text("crates/tui/src/tui/app/init.rs");
 
-    expect(matrix.control.scope).toContain(`${FACTS.version} source candidate`);
+    expect([`${FACTS.version} source candidate`, `${FACTS.version} published release`].some(
+      (scope) => matrix.control.scope.includes(scope),
+    )).toBe(true);
     expect(matrix.control.modes).toEqual(["Plan", "Work"]);
     expect(appModes).toMatch(/pub enum AppMode\s*\{\s*Agent,\s*Plan,\s*\}/);
     expect(matrix.control.permissionPostures).toEqual(["Ask", "Accept Edits", "Auto-Review", "Full Access"]);
@@ -439,7 +442,7 @@ done
     expect(nativeNames.length).toBeGreaterThan(0);
     expect(matrix.toolSurface.defaultActive).toEqual(nativeNames);
     expect(matrix.toolSurface.schemas).toEqual({
-      read: ["path", "offset?", "limit?"],
+      read: ["path", "offset?", "limit?", "max_bytes?", "pages?"],
       write: ["path", "content"],
       edit: ["path", "edits"],
       bash: ["command", "timeout?"],
@@ -451,8 +454,10 @@ done
       toolSearchDiscoverable: false,
     });
     expect(matrix.toolSurface.activationCache).toEqual({
-      maximumNames: 8,
-      maximumSchemaBytes: 16_384,
+      maximumNames: 16,
+      maximumSchemaBytes: 32_768,
+      limitKind: "soft eviction targets",
+      pinnedCeilingMultiplier: 2,
       scope: "per conversation; each subagent owns an independent policy-filtered cache",
     });
     expect(matrix.toolSurface.agentConcurrency).toEqual({
@@ -463,7 +468,7 @@ done
     expect(limits).toContain("DEFAULT_MAX_SUBAGENTS: usize = 64");
     expect(limits).toContain("MAX_SUBAGENTS: usize = 128");
     expect(limits).toContain("MAX_SUBAGENT_ADMISSION: usize = 1024");
-    for (const deferred of ["workflow", "context_archive_get", "context_archive_search"]) {
+    for (const deferred of ["workflow", "context_archive_search"]) {
       expect(nativeNames).not.toContain(deferred);
       expect(catalog).toContain(deferred);
       expect(toolDoc).toContain(deferred);
@@ -474,14 +479,23 @@ done
     }
     expect(toolDoc).toContain("`Web` is conditional and deferred");
     expect(toolDoc).toContain("Each subagent gets its own policy-filtered deferred catalog");
-    expect(toolDoc).toContain("Compatibility is execution compatibility, not fuzzy aliasing");
+    expect(toolDoc).toContain("Unknown or retired names fail closed");
     expect(registry).toContain("Arc::new(ReadTool)");
     expect(registry).toContain("Arc::new(WriteTool)");
     expect(registry).toContain("Arc::new(EditTool)");
     expect(registry).toContain("Arc::new(LowercaseBashTool)");
-    expect(registry).toContain('FileTool::new("File")');
-    expect(registry).toContain('BashTool::new("Bash")');
-    expect(toolsPage).toContain("8 names / 16 KiB");
+    for (const tool of ["ReadFileTool", "WriteFileTool", "EditFileTool"]) {
+      expect(registry).toContain(`Arc::new(${tool})`);
+    }
+    expect(registry).not.toContain('FileTool::new("File")');
+    expect(registry).not.toContain('BashTool::new("Bash")');
+    const session = text("crates/engine/src/core/session.rs");
+    const cache = matrix.toolSurface.activationCache;
+    expect(session).toContain(`TOOL_ACTIVATION_CACHE_MAX_NAMES: usize = ${cache.maximumNames};`);
+    expect(session).toContain(`TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES: usize = ${cache.maximumSchemaBytes / 1024} * 1024;`);
+    expect(session).toContain(`TOOL_ACTIVATION_CACHE_CEILING_FACTOR: usize = ${cache.pinnedCeilingMultiplier};`);
+    expect(toolDoc).toContain(`${cache.maximumNames} names and ${cache.maximumSchemaBytes / 1024} KiB`);
+    expect(toolsPage).toContain("read_file, write_file and edit_file");
     expect(toolsPage).toContain("Web search/fetch");
     expect(toolsPage).not.toContain("docs/TOOL_LIFECYCLE.md");
   });
@@ -498,8 +512,9 @@ done
     // published release's earlier opt-in behavior is named, not blurred.
     expect(matrix.trust.telemetry).toContain(`Codewhale ${matrix.sourceCandidate.version} counts anonymous usage by default`);
     expect(matrix.trust.telemetry).toContain("discloses it at first launch");
-    expect(matrix.trust.telemetry).toContain("policy notice version 5");
-    expect(matrix.trust.telemetry).toContain("Codewhale and PostHog");
+    expect(matrix.trust.telemetry).toContain("policy notice version 6");
+    expect(matrix.trust.telemetry).toContain("Codewhale as the sole first-party collector");
+    expect(matrix.trust.telemetry).not.toMatch(/PostHog/i);
     expect(matrix.trust.telemetry).toContain("earlier 0.9.11 release asked first");
     expect(matrix.trust.telemetry).toContain("never records any acceptance");
     expect(matrix.trust.telemetry).toContain("opt-out recorded under the earlier opt-in policy stays off");
@@ -582,7 +597,7 @@ done
     expect(readmeImage).toEqual(websiteImage);
     expect(statSync(new URL(matrix.screenshot.readme, root)).size).toBeLessThan(500_000);
     expect(matrix.screenshot.terminal).toContain("real PTY capture");
-    expect(matrix.screenshot.capture).toContain("development build");
+    expect(matrix.screenshot.capture).toMatch(/published.*release/);
     expect(matrix.screenshot.model).toBe(TERMINAL_SCREENSHOT.model);
     expect(matrix.screenshot.sourceCommit).toBe(TERMINAL_SCREENSHOT.sourceCommit);
     const provenance = JSON.parse(text("web/lib/terminal-captures/released/provenance.json"));

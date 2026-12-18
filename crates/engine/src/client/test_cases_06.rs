@@ -1019,6 +1019,13 @@
                 Message {
                     role: Role::User,
                     content: vec![ContentBlock::ToolResult {
+                        execution: Some(Box::new(codewhale_protocol::ToolExecutionRecord {
+                            hook_input: None,
+                            resolved_name: Some("local-execution-sentinel".into()),
+                            native_user_input: false,
+                            request: None,
+                            answers: None,
+                        })),
                         tool_use_id: provider_id.to_string(),
                         execution_id: Some("local-execution-sentinel".to_string()),
                         content: "captured image".to_string(),
@@ -1036,8 +1043,11 @@
                 .flat_map(|message| &mut message.content)
             {
                 match block {
-                    ContentBlock::ToolUse { execution_id, .. }
-                    | ContentBlock::ToolResult { execution_id, .. } => *execution_id = None,
+                    ContentBlock::ToolUse { execution_id, .. } => *execution_id = None,
+                    ContentBlock::ToolResult { execution_id, execution, .. } => {
+                        *execution_id = None;
+                        *execution = None;
+                    }
                     _ => {}
                 }
             }
@@ -1055,6 +1065,25 @@
                 let bytes = prepared.body.to_string();
                 assert!(!bytes.contains("execution_id") && !bytes.contains("local-execution-sentinel"));
                 assert!(bytes.contains("wire-call") && bytes.contains(IMAGE));
+                for retired in ["session_get", "memory_get", "context_archive_get"] {
+                    let mut replay = legacy.clone();
+                    let call = replay
+                        .messages
+                        .iter_mut()
+                        .flat_map(|message| &mut message.content)
+                        .find_map(|block| match block {
+                            ContentBlock::ToolUse { name, .. } => Some(name),
+                            _ => None,
+                        })
+                        .expect("recorded call");
+                    *call = retired.to_string();
+                    let wire_body = client
+                        .prepare_outbound_request(replay, streaming)
+                        .unwrap()
+                        .body
+                        .to_string();
+                    assert!(wire_body.contains(retired) && wire_body.contains("wire-call"));
+                }
                 if wire == WireFormat::ChatCompletions {
                     assert!(bytes.contains("parent-wire"));
                     assert_eq!(

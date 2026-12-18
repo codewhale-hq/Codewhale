@@ -137,10 +137,10 @@ pub fn handle_paste_burst_key(app: &mut App, key: &KeyEvent, now: Instant) -> bo
                     }
                     if rapid_chars >= 2 {
                         app.paste_burst.begin_buffer_from_now(c, now);
-                    } else {
-                        app.paste_burst.arm_window_for_direct_char(now, rapid_chars);
-                        app.insert_char(c);
+                        return true;
                     }
+                    app.paste_burst.arm_window_for_direct_char(now, rapid_chars);
+                    return false;
                 }
                 return true;
             }
@@ -202,6 +202,10 @@ pub(crate) enum PasteSource<'a> {
     /// Only the release of Ctrl+V arrived: the terminal took the chord and
     /// delivers any text itself, so only an image is Codewhale's to attach.
     ReleaseOnly,
+    /// Middle-click on the composer under X11/Wayland: `text` is the PRIMARY
+    /// selection, inserted at the pointer's char index `position` and never
+    /// anywhere but the composer.
+    Primary { text: &'a str, position: usize },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,14 +280,20 @@ pub(crate) fn handle_paste(app: &mut App, source: PasteSource<'_>) -> bool {
             }
             true
         }
+        PasteSource::Primary { text, position } => {
+            if target != PasteTarget::Composer || app.pending_paste.is_some() {
+                return false;
+            }
+            app.selection_anchor = None;
+            app.cursor_position = position;
+            deliver_text(app, target, text);
+            true
+        }
     }
 }
 
 fn request_clipboard(app: &mut App, target: PasteTarget, image_only: bool, quiet: bool) {
-    // A terminal may forward both edges of Ctrl+V. The window runs from the
-    // end of the previous read, so a slow read cannot push the second edge
-    // outside it, and a read still running absorbs that edge outright.
-    if app.pending_paste.is_some() || app.clipboard_paste_within_dedupe_window() {
+    if app.pending_paste.is_some() {
         return;
     }
     // In SSH sessions without a forwarded display the terminal client owns
@@ -291,8 +301,7 @@ fn request_clipboard(app: &mut App, target: PasteTarget, image_only: bool, quiet
     // `Event::Paste` stays the data path.
     if app.clipboard.requires_terminal_paste() {
         if !quiet {
-            app.status_message = Some(app.tr(MessageId::ClipboardSshPasteHint).into_owned());
-            app.note_clipboard_paste();
+            app.show_input_hint(app.tr(MessageId::ClipboardSshPasteHint).into_owned());
         }
         return;
     }
@@ -336,11 +345,6 @@ pub(crate) fn poll_pending_paste(app: &mut App) {
     };
     if paste_target(app) == pending.target {
         finish_paste(app, pending.target, pending.image_only, content);
-    } else {
-        // Focus moved while the clipboard answered: the paste belonged to a
-        // surface that is gone, and must not land in whatever replaced it (a
-        // credential must never reach the composer under a closed picker).
-        app.note_clipboard_paste();
     }
 }
 
@@ -355,7 +359,6 @@ fn finish_paste(
     image_only: bool,
     content: Option<ClipboardContent>,
 ) {
-    app.note_clipboard_paste();
     app.needs_redraw = true;
     match content {
         // Images go only to the composer; an open credential modal consumes
@@ -364,13 +367,13 @@ fn finish_paste(
             crate::tui::work_surface::release_focus(app);
             let description = format!("{} ({})", pasted.short_label(), pasted.size_label());
             app.insert_media_attachment("image", &pasted.path, Some(&description));
-            app.status_message = Some(format!("Attached image: {description}"));
+            app.show_input_hint(format!("Attached image: {description}"));
         }
         Some(ClipboardContent::Text(text)) if !image_only => deliver_text(app, target, &text),
         // The read cannot tell an empty clipboard from an unreadable one;
         // either way the person asked to paste and nothing happened.
         None if !image_only && target == PasteTarget::Composer => {
-            app.status_message = Some(app.tr(MessageId::ClipboardNothingToPaste).into_owned());
+            app.show_input_hint(app.tr(MessageId::ClipboardNothingToPaste).into_owned());
         }
         _ => {}
     }
@@ -493,8 +496,74 @@ mod tests {
         poll_pending_paste(&mut app);
         assert_eq!(app.input, "pasted");
         assert!(app.pending_paste.is_none());
+    }
+
+    #[test]
+    fn rapid_consecutive_shortcut_pastes_are_not_dropped() {
+        let mut app = test_app();
+        app.clipboard = crate::tui::clipboard::ClipboardHandler::with_content_for_test(
+            ClipboardContent::Text("chunk".to_string()),
+        );
         assert!(handle_paste(&mut app, PasteSource::Shortcut));
-        assert_eq!(app.input, "pasted");
+        assert!(handle_paste(&mut app, PasteSource::Shortcut));
+        assert_eq!(app.input, "chunkchunk");
+    }
+
+    #[test]
+    fn release_without_press_suppresses_text_and_press_release_edge_pastes_once() {
+        use crate::tui::key_shortcuts::{PasteEdge, paste_edge};
+        use crossterm::event::{KeyEventKind, KeyEventState};
+
+        let press = KeyEvent {
+            code: KeyCode::Char('v'),
+            modifiers: KeyModifiers::CONTROL,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        };
+        let release = KeyEvent {
+            code: KeyCode::Char('v'),
+            modifiers: KeyModifiers::CONTROL,
+            kind: KeyEventKind::Release,
+            state: KeyEventState::NONE,
+        };
+
+        let mut app = test_app();
+        app.clipboard = crate::tui::clipboard::ClipboardHandler::with_content_for_test(
+            ClipboardContent::Text("hello".to_string()),
+        );
+        assert!(handle_paste(&mut app, PasteSource::Terminal("hello")));
+        assert_eq!(
+            paste_edge(&release, &mut app.paste_shortcut_press_seen),
+            PasteEdge::ImageOnly
+        );
+        assert!(handle_paste(&mut app, PasteSource::ReleaseOnly));
+        assert_eq!(app.input, "hello");
+
+        let mut app = test_app();
+        app.clipboard = crate::tui::clipboard::ClipboardHandler::with_content_for_test(
+            ClipboardContent::Text("xy".to_string()),
+        );
+        assert_eq!(
+            paste_edge(&press, &mut app.paste_shortcut_press_seen),
+            PasteEdge::Route
+        );
+        assert!(handle_paste(&mut app, PasteSource::Shortcut));
+        assert_eq!(
+            paste_edge(&release, &mut app.paste_shortcut_press_seen),
+            PasteEdge::Ignore
+        );
+        assert_eq!(app.input, "xy");
+
+        assert_eq!(
+            paste_edge(&press, &mut app.paste_shortcut_press_seen),
+            PasteEdge::Route
+        );
+        assert!(handle_paste(&mut app, PasteSource::Shortcut));
+        assert_eq!(
+            paste_edge(&release, &mut app.paste_shortcut_press_seen),
+            PasteEdge::Ignore
+        );
+        assert_eq!(app.input, "xyxy");
     }
 
     #[test]
@@ -535,10 +604,14 @@ mod tests {
                 } else {
                     plain(ch)
                 };
-                assert!(
-                    handle_paste_burst_key(&mut app, &key, t0 + Duration::from_millis(i as u64)),
-                    "raw paste {ch:?} must not reach the submit path"
-                );
+                let handled =
+                    handle_paste_burst_key(&mut app, &key, t0 + Duration::from_millis(i as u64));
+                if i == 0 && !ch.is_ascii() {
+                    assert!(!handled);
+                    app.insert_char(ch);
+                } else {
+                    assert!(handled, "raw paste {ch:?} must not reach the submit path");
+                }
             }
             app.flush_paste_burst_if_due(t0 + Duration::from_secs(1));
             assert_eq!(app.input, pasted);
@@ -595,10 +668,16 @@ mod tests {
             } else {
                 plain(ch)
             };
-            assert!(
-                handle_paste_burst_key(&mut app, &key, now),
-                "char {index} {ch:?} not handled"
-            );
+            let handled = handle_paste_burst_key(&mut app, &key, now);
+            if ch == '\n' || ch.is_ascii() {
+                assert!(handled, "char {index} {ch:?} not handled");
+            } else {
+                assert!(
+                    !handled,
+                    "char {index} {ch:?} should route through direct insert"
+                );
+                app.insert_char(ch);
+            }
         }
         app.flush_paste_burst_if_due(start + Duration::from_secs(60));
         assert_eq!(app.input, expected);
@@ -614,7 +693,13 @@ mod tests {
             for (i, ch) in text.chars().enumerate() {
                 last = start + Duration::from_millis(50 * i as u64);
                 app.flush_paste_burst_if_due(last);
-                assert!(handle_paste_burst_key(&mut app, &plain(ch), last));
+                let handled = handle_paste_burst_key(&mut app, &plain(ch), last);
+                if ch.is_ascii() {
+                    assert!(handled);
+                } else {
+                    assert!(!handled);
+                    app.insert_char(ch);
+                }
             }
             let enter = last + Duration::from_millis(30);
             app.flush_paste_burst_if_due(enter);
@@ -669,14 +754,17 @@ mod tests {
                 } else {
                     plain(ch)
                 };
-                assert!(
-                    handle_paste_burst_key(
-                        &mut app,
-                        &key,
-                        start + Duration::from_millis(index as u64),
-                    ),
-                    "raw pasted {ch:?} must not reach submit"
+                let handled = handle_paste_burst_key(
+                    &mut app,
+                    &key,
+                    start + Duration::from_millis(index as u64),
                 );
+                if index == 0 && !ch.is_ascii() {
+                    assert!(!handled);
+                    app.insert_char(ch);
+                } else {
+                    assert!(handled, "raw pasted {ch:?} must not reach submit");
+                }
             }
             app.flush_paste_burst_if_due(start + Duration::from_secs(1));
             assert_eq!(app.input, pasted);
@@ -765,10 +853,15 @@ mod tests {
             };
             let handled =
                 handle_paste_burst_key(&mut app, &key, t0 + Duration::from_millis(i as u64));
-            assert!(
-                handled,
-                "raw paste character {ch:?} must be handled by paste-burst detection"
-            );
+            if i == 0 && !ch.is_ascii() {
+                assert!(!handled);
+                app.insert_char(ch);
+            } else {
+                assert!(
+                    handled,
+                    "raw paste character {ch:?} must be handled by paste-burst detection"
+                );
+            }
         }
 
         app.flush_paste_burst_if_due(t0 + Duration::from_secs(1));
@@ -815,7 +908,8 @@ mod tests {
         let mut app = test_app();
         let t0 = Instant::now();
 
-        assert!(handle_paste_burst_key(&mut app, &plain('好'), t0));
+        assert!(!handle_paste_burst_key(&mut app, &plain('好'), t0));
+        app.insert_char('好');
         assert!(
             handle_paste_burst_key(
                 &mut app,
@@ -836,7 +930,8 @@ mod tests {
         let mut app = test_app();
         let t0 = Instant::now();
 
-        assert!(handle_paste_burst_key(&mut app, &plain('好'), t0));
+        assert!(!handle_paste_burst_key(&mut app, &plain('好'), t0));
+        app.insert_char('好');
         assert_eq!(app.input, "好");
 
         assert!(
@@ -862,7 +957,8 @@ mod tests {
 
         for (i, ch) in "你好世界".chars().enumerate() {
             let now = t0 + Duration::from_millis(200 * i as u64);
-            assert!(handle_paste_burst_key(&mut app, &plain(ch), now));
+            assert!(!handle_paste_burst_key(&mut app, &plain(ch), now));
+            app.insert_char(ch);
         }
         assert_eq!(app.input, "你好世界");
 
@@ -954,7 +1050,8 @@ mod tests {
         // doesn't classify them as a paste burst.
         for (i, ch) in "你好世界".chars().enumerate() {
             let now = t0 + Duration::from_millis(50 * i as u64);
-            let _ = handle_paste_burst_key(&mut app, &plain(ch), now);
+            assert!(!handle_paste_burst_key(&mut app, &plain(ch), now));
+            app.insert_char(ch);
         }
 
         // Past the active-flush delay so any buffered burst commits.
@@ -1054,14 +1151,20 @@ mod tests {
         raw.bracketed_paste_trusted = false;
 
         let mut now = Instant::now();
-        for ch in payload.chars() {
+        for (index, ch) in payload.chars().enumerate() {
             now += Duration::from_micros(100);
             let key = if ch == '\n' {
                 KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
             } else {
                 plain(ch)
             };
-            assert!(handle_paste_burst_key(&mut raw, &key, now));
+            let handled = handle_paste_burst_key(&mut raw, &key, now);
+            if index == 0 && !ch.is_ascii() {
+                assert!(!handled);
+                raw.insert_char(ch);
+            } else {
+                assert!(handled);
+            }
         }
         let flush_at = now + PasteBurst::recommended_active_flush_delay();
         let FlushResult::TextContinuation(tail) = raw.take_paste_burst_flush_if_enabled(flush_at)
@@ -1126,10 +1229,16 @@ mod tests {
             } else {
                 plain(ch)
             };
-            assert!(
-                handle_paste_burst_key(app, &key, now),
-                "raw paste character {ch:?} must be handled by paste-burst detection"
-            );
+            let handled = handle_paste_burst_key(app, &key, now);
+            if index == 0 && !ch.is_ascii() {
+                assert!(!handled);
+                app.insert_char(ch);
+            } else {
+                assert!(
+                    handled,
+                    "raw paste character {ch:?} must be handled by paste-burst detection"
+                );
+            }
             if index + 1 == probe_at {
                 assert!(
                     app.input.len() * 3 >= payload.len(),
@@ -1325,5 +1434,52 @@ mod tests {
             app.insert_str(&rest);
         }
         assert_eq!(app.input, payload);
+    }
+}
+
+#[cfg(test)]
+mod primary_paste_tests {
+    use super::{PasteSource, PasteTarget, PendingPaste, handle_paste};
+    use std::time::Instant;
+
+    fn app() -> crate::tui::app::App {
+        crate::tui::test_support::test_app_with_options(crate::tui::test_support::test_tui_options(
+            std::env::temp_dir(),
+        ))
+    }
+
+    #[test]
+    fn primary_paste_lands_at_position_in_composer() {
+        let mut app = app();
+        app.input = "abc".into();
+        assert!(handle_paste(
+            &mut app,
+            PasteSource::Primary {
+                text: "X",
+                position: 1
+            }
+        ));
+        assert_eq!(app.input, "aXbc");
+    }
+
+    #[test]
+    fn primary_paste_is_refused_while_a_clipboard_read_is_pending() {
+        let mut app = app();
+        app.input = "abc".into();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.pending_paste = Some(PendingPaste {
+            target: PasteTarget::Composer,
+            image_only: false,
+            started: Instant::now(),
+            rx,
+        });
+        assert!(!handle_paste(
+            &mut app,
+            PasteSource::Primary {
+                text: "X",
+                position: 1
+            }
+        ));
+        assert_eq!(app.input, "abc");
     }
 }

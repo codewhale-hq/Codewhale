@@ -9,7 +9,7 @@ export const faq: FaqDict = {
   title: "常见问题",
   titleAside: "FAQ",
   titleAsideLang: "en",
-  lead: "每个回答都注明来源：代码、文档、发布说明或 GitHub 议题。如果没有你的问题，请在 GitHub 上提交 Issue。",
+  lead: "如果没有你的问题，请在 GitHub 上提交 Issue。",
   notCovered: "没找到你的问题？",
   openIssue: "提交 Issue",
   searchPlaceholder: "搜索常见问题",
@@ -18,7 +18,6 @@ export const faq: FaqDict = {
   searchMatches: "{matched} / {total} 个问题匹配 \"{query}\"",
   searchNoMatches: "未找到匹配 \"{query}\" 的问题",
   answerClassName: "",
-  sourcesLabel: "来源",
   noResultsTitle: "未找到结果",
   noResultsBody: "尝试使用不同的关键字。",
 };

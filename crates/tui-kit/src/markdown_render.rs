@@ -716,12 +716,154 @@ pub fn render_parsed_tagged(
 ///
 /// The live transcript uses this entry point so an explicit theme selection
 /// wins over terminal/OS auto-detection and participates in cache invalidation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlineCodeKind {
+    Url,
+    Path,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedLink {
+    pub target: String,
+    pub line: Option<u32>,
+}
+
+pub type WorkspaceLinkResolver<'a> = dyn FnMut(&str) -> Option<ResolvedLink> + 'a;
+
+#[must_use]
+pub fn classify_inline_code(text: &str) -> Option<InlineCodeKind> {
+    if text.is_empty() || text.chars().any(char::is_whitespace) {
+        return None;
+    }
+    if text
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+        || text
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
+        return Some(InlineCodeKind::Url);
+    }
+    if has_uri_scheme(text) {
+        return None;
+    }
+    if text.chars().any(|ch| {
+        matches!(
+            ch,
+            '{' | '}' | '<' | '>' | '"' | '\'' | '`' | ';' | '=' | '|' | '&' | '*' | ','
+        )
+    }) {
+        return None;
+    }
+    if text.starts_with("//")
+        || text.starts_with("\\\\")
+        || text.starts_with("/\\")
+        || text.starts_with("\\/")
+    {
+        return None;
+    }
+    let path_part = strip_inline_path_line_suffix(text);
+    if is_known_extensionless_filename(path_part) {
+        return Some(InlineCodeKind::Path);
+    }
+    if path_part.contains(['.', '/', '\\']) && path_part.chars().any(|ch| ch.is_ascii_alphabetic())
+    {
+        return Some(InlineCodeKind::Path);
+    }
+    None
+}
+
+fn has_uri_scheme(text: &str) -> bool {
+    let Some(scheme_end) = text.find("://") else {
+        return false;
+    };
+    let scheme = &text[..scheme_end];
+    let mut chars = scheme.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '.' | '-'))
+}
+
+fn strip_inline_path_line_suffix(text: &str) -> &str {
+    if let Some((path, fragment)) = text.rsplit_once('#')
+        && !path.is_empty()
+        && let Some(rest) = fragment
+            .strip_prefix('L')
+            .or_else(|| fragment.strip_prefix('l'))
+    {
+        let (start, end) = match rest.split_once('-') {
+            Some((s, e)) => (
+                s,
+                Some(
+                    e.strip_prefix('L')
+                        .or_else(|| e.strip_prefix('l'))
+                        .unwrap_or(e),
+                ),
+            ),
+            None => (rest, None),
+        };
+        if !start.is_empty()
+            && start.chars().all(|c| c.is_ascii_digit())
+            && end.is_none_or(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_digit()))
+        {
+            return path;
+        }
+    }
+    if let Some((before_last, last)) = text.rsplit_once(':')
+        && !last.is_empty()
+        && last.chars().all(|c| c.is_ascii_digit())
+    {
+        if let Some((before_prev, prev)) = before_last.rsplit_once(':')
+            && !before_prev.is_empty()
+            && !prev.is_empty()
+            && prev.chars().all(|c| c.is_ascii_digit())
+        {
+            return before_prev;
+        }
+        if !before_last.is_empty() {
+            return before_last;
+        }
+    }
+    text
+}
+
+fn is_known_extensionless_filename(path: &str) -> bool {
+    matches!(
+        path,
+        "CHANGELOG"
+            | "CODEOWNERS"
+            | "Containerfile"
+            | "Dockerfile"
+            | "Gemfile"
+            | "Justfile"
+            | "LICENSE"
+            | "Makefile"
+            | "Procfile"
+            | "README"
+            | "Rakefile"
+            | "Vagrantfile"
+    )
+}
+
 #[must_use]
 pub fn render_parsed_tagged_with_palette(
     parsed: &ParsedMarkdown,
     width: u16,
     base_style: Style,
     palette_mode: palette::PaletteMode,
+) -> Vec<RenderedMarkdownLine> {
+    render_parsed_tagged_with_palette_and_links(parsed, width, base_style, palette_mode, None)
+}
+
+#[must_use]
+pub fn render_parsed_tagged_with_palette_and_links(
+    parsed: &ParsedMarkdown,
+    width: u16,
+    base_style: Style,
+    palette_mode: palette::PaletteMode,
+    mut link_resolver: Option<&mut WorkspaceLinkResolver<'_>>,
 ) -> Vec<RenderedMarkdownLine> {
     let width = width.max(1) as usize;
     let mut out: Vec<RenderedMarkdownLine> = Vec::with_capacity(parsed.blocks.len());
@@ -745,6 +887,7 @@ pub fn render_parsed_tagged_with_palette(
                 &parsed.blocks[start..i],
                 width,
                 base_style,
+                &mut link_resolver,
             ));
             continue;
         }
@@ -790,6 +933,7 @@ pub fn render_parsed_tagged_with_palette(
                     width,
                     style,
                     link_style(),
+                    &mut link_resolver,
                 ));
             }
             Block::HeadingRule => {
@@ -829,6 +973,7 @@ pub fn render_parsed_tagged_with_palette(
                     width,
                     bullet_style,
                     base_style,
+                    &mut link_resolver,
                 ));
             }
             Block::Code { .. } => unreachable!(),
@@ -836,14 +981,25 @@ pub fn render_parsed_tagged_with_palette(
                 let rail_style = Style::default().fg(palette::WHALE_ACTION);
                 let text_style = Style::default().fg(palette::TEXT_DIM);
                 out.extend(render_quote_line_tagged(
-                    text, *depth, width, rail_style, text_style,
+                    text,
+                    *depth,
+                    width,
+                    rail_style,
+                    text_style,
+                    &mut link_resolver,
                 ));
             }
             Block::Paragraph { text } => {
                 let link_style = Style::default()
                     .fg(palette::WHALE_ACTION)
                     .add_modifier(Modifier::UNDERLINED);
-                out.extend(render_paragraph_tagged(text, width, base_style, link_style));
+                out.extend(render_paragraph_tagged(
+                    text,
+                    width,
+                    base_style,
+                    link_style,
+                    &mut link_resolver,
+                ));
             }
             Block::Blank => {
                 out.push(RenderedMarkdownLine {
@@ -1018,6 +1174,24 @@ pub fn render_markdown_tagged_with_palette(
 ) -> Vec<RenderedMarkdownLine> {
     let parsed = parse(content);
     render_parsed_tagged_with_palette(&parsed, width, base_style, palette_mode)
+}
+
+#[must_use]
+pub fn render_markdown_tagged_with_palette_and_links(
+    content: &str,
+    width: u16,
+    base_style: Style,
+    palette_mode: palette::PaletteMode,
+    link_resolver: Option<&mut WorkspaceLinkResolver<'_>>,
+) -> Vec<RenderedMarkdownLine> {
+    let parsed = parse(content);
+    render_parsed_tagged_with_palette_and_links(
+        &parsed,
+        width,
+        base_style,
+        palette_mode,
+        link_resolver,
+    )
 }
 
 /// Render plain text: split on newlines, word-wrap each line independently,
@@ -1415,6 +1589,7 @@ fn render_paragraph_tagged(
     width: usize,
     base_style: Style,
     link_style: Style,
+    resolver: &mut Option<&mut WorkspaceLinkResolver<'_>>,
 ) -> Vec<RenderedMarkdownLine> {
     let body = text.trim_start();
     let indent = text[..text.len() - body.len()]
@@ -1426,6 +1601,7 @@ fn render_paragraph_tagged(
         width.saturating_sub(indent).max(1),
         base_style,
         link_style,
+        resolver,
     );
     if indent == 0 {
         return rows;
@@ -1447,11 +1623,13 @@ fn render_list_line_tagged(
     width: usize,
     bullet_style: Style,
     text_style: Style,
+    resolver: &mut Option<&mut WorkspaceLinkResolver<'_>>,
 ) -> Vec<RenderedMarkdownLine> {
     let bullet_prefix = format!("{}{bullet} ", " ".repeat(indent.min(width / 2)));
     let bullet_width = bullet_prefix.width();
     let available = width.saturating_sub(bullet_width).max(1);
-    let wrapped = render_line_with_links_tagged(text, available, text_style, link_style());
+    let wrapped =
+        render_line_with_links_tagged(text, available, text_style, link_style(), resolver);
 
     let mut out = Vec::new();
     for (idx, rendered) in wrapped.into_iter().enumerate() {
@@ -1498,12 +1676,14 @@ fn render_quote_line_tagged(
     width: usize,
     rail_style: Style,
     text_style: Style,
+    resolver: &mut Option<&mut WorkspaceLinkResolver<'_>>,
 ) -> Vec<RenderedMarkdownLine> {
     let depth = depth.clamp(1, MAX_QUOTE_DEPTH);
     let rail = "│ ".repeat(depth);
     let rail_width = rail.width();
     let available = width.saturating_sub(rail_width).max(1);
-    let wrapped = render_line_with_links_tagged(text, available, text_style, link_style());
+    let wrapped =
+        render_line_with_links_tagged(text, available, text_style, link_style(), resolver);
 
     let mut out = Vec::new();
     for rendered in wrapped {
@@ -1532,7 +1712,7 @@ fn render_line_with_links(
     base_style: Style,
     link_style: Style,
 ) -> Vec<Line<'static>> {
-    render_line_with_links_tagged(line, width, base_style, link_style)
+    render_line_with_links_tagged(line, width, base_style, link_style, &mut None)
         .into_iter()
         .map(|rendered| rendered.line)
         .collect()
@@ -1543,6 +1723,7 @@ fn render_line_with_links_tagged(
     width: usize,
     base_style: Style,
     link_style: Style,
+    resolver: &mut Option<&mut WorkspaceLinkResolver<'_>>,
 ) -> Vec<RenderedMarkdownLine> {
     if line.trim().is_empty() {
         return vec![RenderedMarkdownLine {
@@ -1555,7 +1736,7 @@ fn render_line_with_links_tagged(
     }
 
     // Flatten inline tokens into (word, style) pairs preserving inter-token spaces.
-    let tokens = parse_inline_spans(line, base_style, link_style);
+    let tokens = parse_inline_spans_with_links(line, base_style, link_style, resolver);
     let mut words: Vec<InlineToken> = Vec::new();
     for token in tokens {
         let mut first = true;
@@ -1564,17 +1745,19 @@ fn render_line_with_links_tagged(
                 // The space consumed by split remains part of a markdown-link
                 // label when the surrounding token is linked. It is still a
                 // wrap opportunity and is dropped at a row boundary.
-                words.push(InlineToken::new(
+                words.push(InlineToken::with_line(
                     " ".to_string(),
                     token.style,
                     token.link_url.clone(),
+                    token.link_line,
                 ));
             }
             if !part.is_empty() {
-                words.push(InlineToken::new(
+                words.push(InlineToken::with_line(
                     part.to_string(),
                     token.style,
                     token.link_url.clone(),
+                    token.link_line,
                 ));
             }
             first = false;
@@ -1735,6 +1918,7 @@ fn record_inline_link(
     let col_end = col_start.saturating_add(width).saturating_sub(1);
     if let Some(last) = links.last_mut()
         && last.target == *target
+        && last.line == token.link_line
         && last.col_end.saturating_add(1) == col_start
     {
         last.col_end = col_end;
@@ -1744,6 +1928,7 @@ fn record_inline_link(
         col_start,
         col_end,
         target: target.clone(),
+        line: token.link_line,
     });
 }
 
@@ -1752,14 +1937,25 @@ struct InlineToken {
     text: String,
     style: Style,
     link_url: Option<String>,
+    link_line: Option<u32>,
 }
 
 impl InlineToken {
     fn new(text: String, style: Style, link_url: Option<String>) -> Self {
+        Self::with_line(text, style, link_url, None)
+    }
+
+    fn with_line(
+        text: String,
+        style: Style,
+        link_url: Option<String>,
+        link_line: Option<u32>,
+    ) -> Self {
         Self {
             text,
             style,
             link_url,
+            link_line,
         }
     }
 
@@ -1775,12 +1971,23 @@ impl InlineToken {
 /// Parse an entire line into (text, style) segments, handling **bold**,
 /// *italic*, `code`, ~~strikethrough~~, `[text](url)` links, bare URLs, and
 /// `<br>`, which comes out as a token holding only a newline.
+#[cfg(test)]
 fn parse_inline_spans(line: &str, base_style: Style, link_style: Style) -> Vec<InlineToken> {
+    parse_inline_spans_with_links(line, base_style, link_style, &mut None)
+}
+
+fn parse_inline_spans_with_links(
+    line: &str,
+    base_style: Style,
+    link_style: Style,
+    resolver: &mut Option<&mut WorkspaceLinkResolver<'_>>,
+) -> Vec<InlineToken> {
     let bold_style = base_style.add_modifier(Modifier::BOLD);
     let italic_style = base_style.add_modifier(Modifier::ITALIC);
     let code_style = base_style
         .add_modifier(Modifier::ITALIC)
         .bg(palette::SURFACE_ELEVATED);
+    let code_link_style = code_style.fg(link_style.fg.unwrap_or(palette::WHALE_ACTION));
     let strike_style = base_style.add_modifier(Modifier::CROSSED_OUT);
     let mut out = Vec::new();
     let mut rest = line;
@@ -1807,7 +2014,9 @@ fn parse_inline_spans(line: &str, base_style: Style, link_style: Style) -> Vec<I
         if let Some(end) = rest.strip_prefix("**").and_then(|s| s.find("**")) {
             let inner = &rest[2..2 + end];
             if !inner.starts_with(char::is_whitespace) && !inner.ends_with(char::is_whitespace) {
-                out.extend(parse_inline_spans(inner, bold_style, link_style));
+                out.extend(parse_inline_spans_with_links(
+                    inner, bold_style, link_style, resolver,
+                ));
                 rest = &rest[2 + end + 2..];
                 continue;
             }
@@ -1815,7 +2024,9 @@ fn parse_inline_spans(line: &str, base_style: Style, link_style: Style) -> Vec<I
         // __bold__
         if let Some(end) = rest.strip_prefix("__").and_then(|s| s.find("__")) {
             let inner = &rest[2..2 + end];
-            out.extend(parse_inline_spans(inner, bold_style, link_style));
+            out.extend(parse_inline_spans_with_links(
+                inner, bold_style, link_style, resolver,
+            ));
             rest = &rest[2 + end + 2..];
             continue;
         }
@@ -1837,7 +2048,12 @@ fn parse_inline_spans(line: &str, base_style: Style, link_style: Style) -> Vec<I
                 && !inner.ends_with(char::is_whitespace)
                 && !after.starts_with(|c: char| c.is_alphanumeric() || c == '_')
             {
-                out.extend(parse_inline_spans(inner, italic_style, link_style));
+                out.extend(parse_inline_spans_with_links(
+                    inner,
+                    italic_style,
+                    link_style,
+                    resolver,
+                ));
                 rest = after;
                 continue;
             }
@@ -1863,7 +2079,12 @@ fn parse_inline_spans(line: &str, base_style: Style, link_style: Style) -> Vec<I
             // Closing delimiter must not be immediately followed by a
             // letter, digit, or underscore.
             if openable && !after.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
-                out.extend(parse_inline_spans(inner, italic_style, link_style));
+                out.extend(parse_inline_spans_with_links(
+                    inner,
+                    italic_style,
+                    link_style,
+                    resolver,
+                ));
                 rest = after;
                 continue;
             }
@@ -1886,14 +2107,45 @@ fn parse_inline_spans(line: &str, base_style: Style, link_style: Style) -> Vec<I
                 Some(padded) if !inner.trim_matches(' ').is_empty() => padded,
                 _ => inner,
             };
-            out.push(InlineToken::new(inner.to_string(), code_style, None));
+            let trimmed = inner.trim();
+            let (style, target, link_line) = match classify_inline_code(trimmed) {
+                Some(InlineCodeKind::Url) => {
+                    if let Some(target) = normalized_http_link_target(trimmed) {
+                        (code_link_style, Some(target), None)
+                    } else {
+                        (code_style, None, None)
+                    }
+                }
+                Some(InlineCodeKind::Path) => {
+                    if let Some(resolver_fn) = resolver.as_deref_mut()
+                        && let Some(resolved) = resolver_fn(trimmed)
+                        && let Some(target) = normalized_link_target(&resolved.target)
+                    {
+                        (code_link_style, Some(target), resolved.line)
+                    } else {
+                        (code_style, None, None)
+                    }
+                }
+                None => (code_style, None, None),
+            };
+            out.push(InlineToken::with_line(
+                inner.to_string(),
+                style,
+                target,
+                link_line,
+            ));
             rest = &body[end + ticks..];
             continue;
         }
         // ~~strikethrough~~
         if let Some(end) = rest.strip_prefix("~~").and_then(|s| s.find("~~")) {
             let inner = &rest[2..2 + end];
-            out.extend(parse_inline_spans(inner, strike_style, link_style));
+            out.extend(parse_inline_spans_with_links(
+                inner,
+                strike_style,
+                link_style,
+                resolver,
+            ));
             rest = &rest[2 + end + 2..];
             continue;
         }
@@ -1903,10 +2155,24 @@ fn parse_inline_spans(line: &str, base_style: Style, link_style: Style) -> Vec<I
             // The runtime toggle gates backend emission, not layout.
             // Keeping the same visible label and metadata in both modes
             // prevents toggling OSC 8 from reflowing the transcript.
-            out.push(InlineToken::new(
+            let (target, link_line) = match normalized_link_target(&url) {
+                Some(target) => (Some(target), None),
+                None => {
+                    if let Some(resolver_fn) = resolver.as_deref_mut()
+                        && let Some(resolved) = resolver_fn(&url)
+                        && let Some(target) = normalized_link_target(&resolved.target)
+                    {
+                        (Some(target), resolved.line)
+                    } else {
+                        (None, None)
+                    }
+                }
+            };
+            out.push(InlineToken::with_line(
                 decode_html_references(text),
                 link_style,
-                normalized_link_target(url),
+                target,
+                link_line,
             ));
             rest = &rest[image + link_len..];
             continue;
@@ -1975,8 +2241,7 @@ fn parse_inline_spans(line: &str, base_style: Style, link_style: Style) -> Vec<I
 /// path-shaped text: that linkifies identifiers and version strings, and points
 /// at files that do not exist.
 fn normalized_link_target(target: &str) -> Option<String> {
-    let target = decode_html_references(target);
-    normalized_http_link_target(&target).or_else(|| normalized_file_link_target(&target))
+    normalized_http_link_target(target).or_else(|| normalized_file_link_target(target))
 }
 
 /// A destination that is already an absolute path, with or without the `file:`
@@ -2054,7 +2319,7 @@ fn trailing_url_end(candidate: &str) -> usize {
     end
 }
 
-fn split_markdown_link(source: &str) -> Option<(&str, &str, usize)> {
+fn split_markdown_link(source: &str) -> Option<(&str, String, usize)> {
     let label = source.strip_prefix('[')?;
     if let Some(image) = label.strip_prefix('!')
         && let Some(alt_end) = image.strip_prefix('[').and_then(|alt| alt.find(']'))
@@ -2072,13 +2337,46 @@ fn split_markdown_link(source: &str) -> Option<(&str, &str, usize)> {
     Some((&label[..label_end], url, 1 + label_end + tail))
 }
 
-fn split_link_destination(after_label: &str) -> Option<(&str, usize)> {
+fn split_link_destination(after_label: &str) -> Option<(String, usize)> {
     let destination = after_label.strip_prefix("](")?;
+    if let Some((target, rest)) = split_angle_link_destination(destination) {
+        return Some((target, after_label.len() - rest.len()));
+    }
     let end = destination
         .match_indices(')')
         .map(|(index, _)| index)
         .find(|&index| has_unmatched_closing_delimiter(&destination[..=index], ')'))?;
-    Some((&destination[..end], end + 3))
+    Some((decode_html_references(&destination[..end]), end + 3))
+}
+
+fn split_angle_link_destination(destination: &str) -> Option<(String, &str)> {
+    let mut rest = destination
+        .trim_start_matches([' ', '\t'])
+        .strip_prefix('<')?;
+    let mut target = String::new();
+    while let Some(index) = rest.find(['\\', '&', '<', '>', '\r', '\n']) {
+        target.push_str(&rest[..index]);
+        rest = &rest[index..];
+        let (ch, len) = match rest.as_bytes()[0] {
+            b'>' => {
+                let tail = rest[1..]
+                    .trim_start_matches([' ', '\t'])
+                    .strip_prefix(')')?;
+                return Some((target, tail));
+            }
+            b'\\' => rest
+                .as_bytes()
+                .get(1)
+                .copied()
+                .filter(u8::is_ascii_punctuation)
+                .map_or(('\\', 1), |byte| (char::from(byte), 2)),
+            b'&' => html_character_reference(rest).unwrap_or(('&', 1)),
+            _ => return None,
+        };
+        target.push(ch);
+        rest = &rest[len..];
+    }
+    None
 }
 
 fn has_unmatched_closing_delimiter(candidate: &str, closing: char) -> bool {
@@ -2262,6 +2560,7 @@ fn render_table_row(
     cells: &[String],
     widths: &[usize],
     base_style: Style,
+    resolver: &mut Option<&mut WorkspaceLinkResolver<'_>>,
 ) -> Vec<RenderedMarkdownLine> {
     let sep_style = Style::default().fg(palette::TEXT_DIM);
 
@@ -2273,7 +2572,8 @@ fn render_table_row(
         .enumerate()
         .map(|(i, &col_width)| {
             let cell = cells.get(i).map_or("", String::as_str);
-            let mut tokens = parse_inline_spans(cell, base_style, link_style());
+            let mut tokens =
+                parse_inline_spans_with_links(cell, base_style, link_style(), resolver);
             if tokens.last().is_some_and(|token| token.text == "\n") {
                 tokens.pop();
             }
@@ -2282,7 +2582,13 @@ fn render_table_row(
                 .iter()
                 .any(|row| row.iter().map(|token| token.text.width()).sum::<usize>() > col_width)
             {
-                return render_line_with_links_tagged(cell, col_width, base_style, link_style());
+                return render_line_with_links_tagged(
+                    cell,
+                    col_width,
+                    base_style,
+                    link_style(),
+                    resolver,
+                );
             }
             rows.into_iter()
                 .map(|row| {
@@ -2347,7 +2653,12 @@ fn table_col_widths(blocks: &[Block], num_cols: usize, term_width: usize) -> Vec
     for block in blocks {
         if let Block::TableRow(cells) = block {
             for (col_wanted, cell) in wanted.iter_mut().zip(cells) {
-                let tokens = parse_inline_spans(cell, Style::default(), Style::default());
+                let tokens = parse_inline_spans_with_links(
+                    cell,
+                    Style::default(),
+                    Style::default(),
+                    &mut None,
+                );
                 for row in tokens.split(|token| token.text == "\n") {
                     let row_width = row.iter().map(|token| token.text.width()).sum();
                     *col_wanted = (*col_wanted).max(row_width);
@@ -2398,6 +2709,7 @@ fn render_table_group(
     blocks: &[Block],
     width: usize,
     base_style: Style,
+    resolver: &mut Option<&mut WorkspaceLinkResolver<'_>>,
 ) -> Vec<RenderedMarkdownLine> {
     let sep_style = Style::default().fg(palette::TEXT_DIM);
 
@@ -2412,7 +2724,7 @@ fn render_table_group(
 
     let widths = table_col_widths(blocks, num_cols, width);
     if widths.iter().sum::<usize>() + 3 * num_cols + 1 > width {
-        return render_stacked_table(blocks, width, base_style);
+        return render_stacked_table(blocks, width, base_style, resolver);
     }
 
     let mut lines = Vec::new();
@@ -2449,7 +2761,7 @@ fn render_table_group(
                 } else {
                     base_style
                 };
-                lines.extend(render_table_row(cells, &widths, style));
+                lines.extend(render_table_row(cells, &widths, style, resolver));
             }
             Block::TableSeparator => {
                 lines.push(mid_border());
@@ -2474,6 +2786,7 @@ fn render_stacked_table(
     blocks: &[Block],
     width: usize,
     base_style: Style,
+    resolver: &mut Option<&mut WorkspaceLinkResolver<'_>>,
 ) -> Vec<RenderedMarkdownLine> {
     let header_end = blocks
         .iter()
@@ -2503,6 +2816,7 @@ fn render_stacked_table(
                 width,
                 base_style,
                 link_style(),
+                resolver,
             ));
         }
         for (col, cell) in cells.iter().enumerate() {
@@ -2515,6 +2829,7 @@ fn render_stacked_table(
                 width,
                 base_style,
                 link_style(),
+                resolver,
             ));
         }
     }
@@ -3618,6 +3933,7 @@ mod tests {
                 col_start: 20,
                 col_end: 38,
                 target: "https://example.com".to_string(),
+                line: None,
             }]
         );
     }
@@ -3708,6 +4024,7 @@ mod tests {
                 col_start: 4,
                 col_end: 22,
                 target: "https://example.com".to_string(),
+                line: None,
             }]
         );
     }
@@ -3764,8 +4081,56 @@ mod tests {
                 col_start: 5,
                 col_end: 12,
                 target: "https://example.com/guide".to_string(),
+                line: None,
             }]
         );
+    }
+
+    #[test]
+    fn named_links_keep_angle_bracketed_destinations() {
+        let wiki = "https://en.wikipedia.org/wiki/Function_(mathematics)";
+        let bracketed = format!("[link](<{wiki}>)");
+        let padded = format!("[link]( <{wiki}> )");
+        for (markup, target) in [
+            (bracketed.as_str(), Some(wiki)),
+            (padded.as_str(), Some(wiki)),
+            (
+                r"[link](<https://example.com/a\>)b>)",
+                Some("https://example.com/a>)b"),
+            ),
+            (
+                r"[link](<https://example.com/a\<b?x=1&amp;y=2\&copy;>)",
+                Some("https://example.com/a<b?x=1&y=2&copy;"),
+            ),
+            (r"[link](<https://example.com/a\>)", None),
+            (r#"[link](<https://example.com/a> "title")"#, None),
+            (
+                "![link](<https://example.com/image.png>)",
+                Some("https://example.com/image.png"),
+            ),
+            (
+                "[![link](<https://example.com/image.png>)](https://example.com/docs)",
+                Some("https://example.com/docs"),
+            ),
+            (
+                "[![link](https://example.com/image.png)](<https://example.com/docs>)",
+                Some("https://example.com/docs"),
+            ),
+        ] {
+            let rendered =
+                render_markdown_tagged(&format!("read {markup} now"), 80, Style::default());
+            assert_eq!(tagged_visible(&rendered), vec!["read link now"], "{markup}");
+            let links: Vec<_> = target
+                .map(|target| osc8::LineLink {
+                    col_start: 5,
+                    col_end: 8,
+                    target: target.to_string(),
+                    line: None,
+                })
+                .into_iter()
+                .collect();
+            assert_eq!(rendered[0].links, links, "{markup}");
+        }
     }
 
     #[test]
@@ -3794,12 +4159,100 @@ mod tests {
                 col_start: 5,
                 col_end: 11,
                 target: "file:///repo/src/main.rs".to_string(),
+                line: None,
             }]
         );
 
         let explicit =
             render_markdown_tagged("[main.rs](FILE:///repo/src/main.rs)", 80, Style::default());
         assert_eq!(explicit[0].links[0].target, "file:///repo/src/main.rs");
+    }
+
+    #[test]
+    fn resolver_links_inline_code_paths_dirs_urls_and_relative_markdown_links() {
+        let mut resolver = |candidate: &str| match candidate {
+            "src/main.rs:42" => Some(ResolvedLink {
+                target: "file:///repo/src/main.rs".to_string(),
+                line: Some(42),
+            }),
+            "dynamis/build/support-final/" => Some(ResolvedLink {
+                target: "file:///repo/dynamis/build/support-final".to_string(),
+                line: None,
+            }),
+            "docs/guide.md#L7" => Some(ResolvedLink {
+                target: "file:///repo/docs/guide.md".to_string(),
+                line: Some(7),
+            }),
+            _ => None,
+        };
+        let rendered = render_markdown_tagged_with_palette_and_links(
+            "check `src/main.rs:42` and `dynamis/build/support-final/` and `https://example.com` and [guide](docs/guide.md#L7) plus src/main.rs",
+            200,
+            Style::default(),
+            palette::PaletteMode::Dark,
+            Some(&mut resolver),
+        );
+        assert_eq!(rendered[0].links.len(), 4);
+        assert_eq!(rendered[0].links[0].target, "file:///repo/src/main.rs");
+        assert_eq!(rendered[0].links[0].line, Some(42));
+        assert_eq!(
+            rendered[0].links[1].target,
+            "file:///repo/dynamis/build/support-final"
+        );
+        assert_eq!(rendered[0].links[1].line, None);
+        assert_eq!(rendered[0].links[2].target, "https://example.com");
+        assert_eq!(rendered[0].links[2].line, None);
+        assert_eq!(rendered[0].links[3].target, "file:///repo/docs/guide.md");
+        assert_eq!(rendered[0].links[3].line, Some(7));
+    }
+
+    #[test]
+    fn classify_inline_code_accepts_urls_and_paths_and_rejects_code_globs_and_unc() {
+        assert_eq!(
+            classify_inline_code("https://example.com/docs"),
+            Some(InlineCodeKind::Url)
+        );
+        assert_eq!(
+            classify_inline_code("http://localhost:8080"),
+            Some(InlineCodeKind::Url)
+        );
+        assert_eq!(
+            classify_inline_code("src/main.rs:42"),
+            Some(InlineCodeKind::Path)
+        );
+        assert_eq!(
+            classify_inline_code("dynamis/build/support-final/"),
+            Some(InlineCodeKind::Path)
+        );
+        assert_eq!(classify_inline_code("Makefile"), Some(InlineCodeKind::Path));
+        assert_eq!(
+            classify_inline_code("Dockerfile"),
+            Some(InlineCodeKind::Path)
+        );
+
+        for rejected in [
+            "",
+            "src/a.rs src/b.rs",
+            "ftp://example.com/file",
+            "javascript:alert(1)",
+            "src/*.rs",
+            "a=b.c",
+            "foo<T>",
+            "a|b",
+            "a;b",
+            "//server/share/file.txt",
+            "\\\\server\\share\\file.txt",
+            "1.2.3",
+            "justword",
+        ] {
+            assert_eq!(classify_inline_code(rejected), None, "{rejected:?}");
+        }
+    }
+
+    #[test]
+    fn inline_code_path_with_no_resolver_stays_plain_code() {
+        let rendered = render_markdown_tagged("see `src/main.rs:42`", 80, Style::default());
+        assert!(rendered[0].links.is_empty());
     }
 
     #[test]

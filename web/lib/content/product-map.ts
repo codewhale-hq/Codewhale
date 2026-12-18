@@ -4,8 +4,10 @@ import { FEATURE_CATALOGUE, type Feature } from "../features";
 import type { HomeDict } from "../i18n/dictionaries/types";
 import { surfaceState, type SurfaceContext, type SurfaceId, type SurfaceState } from "../surface-states";
 
-export const PRODUCT_MAP_IDS = ["terminal", "localBrowser", "manyAgents", "desktop", "cloud", "oneSession"] as const;
+export const PRODUCT_MAP_IDS = ["desktop", "terminal", "localBrowser", "manyAgents", "cloud", "oneSession"] as const;
 export type ProductMapId = (typeof PRODUCT_MAP_IDS)[number];
+
+const TERMINAL_FIRST_ORDER: readonly ProductMapId[] = ["terminal", "localBrowser", "manyAgents", "desktop", "cloud", "oneSession"];
 
 export const PRODUCT_MAP_STATES = ["released", "developing", "inviteOnly", "beingBuilt"] as const;
 export type ProductMapState = (typeof PRODUCT_MAP_STATES)[number];
@@ -37,7 +39,7 @@ const SENTENCE_STATE: Record<ProductMapId, ProductMapState> = {
   terminal: "released",
   localBrowser: "released",
   manyAgents: "released",
-  desktop: "developing",
+  desktop: "released",
   cloud: "inviteOnly",
   oneSession: "beingBuilt",
 };
@@ -84,7 +86,7 @@ export function productMap(input: ProductMapInput = {}): ProductMapRow[] {
   const surface = input.surface ?? {};
   const capabilities = input.capabilities ?? runtimeCapabilityContext(FACTS);
   const features = input.features ?? FEATURE_CATALOGUE.features;
-  return PRODUCT_MAP_IDS.map((id) => {
+  const rows = PRODUCT_MAP_IDS.map((id): ProductMapRow => {
     const state: ProductMapState =
       id === "manyAgents"
         ? manyAgentsState(capabilities, features)
@@ -93,4 +95,6 @@ export function productMap(input: ProductMapInput = {}): ProductMapRow[] {
           : fromSurface(surfaceState(SURFACE_OF[id], surface));
     return { id, state, sentenceHolds: state === SENTENCE_STATE[id] };
   });
+  if (rows.find((row) => row.id === "desktop")!.state === "released") return rows;
+  return TERMINAL_FIRST_ORDER.map((id) => rows.find((row) => row.id === id)!);
 }

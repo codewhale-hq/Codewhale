@@ -77,6 +77,7 @@ fn peer_gone(error: &tokio_tungstenite::tungstenite::Error) -> bool {
         Error::Io(error) => matches!(
             error.kind(),
             io::ErrorKind::BrokenPipe
+                | io::ErrorKind::NotConnected
                 | io::ErrorKind::ConnectionReset
                 | io::ErrorKind::ConnectionAborted
                 | io::ErrorKind::UnexpectedEof
@@ -233,5 +234,58 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for WebSocketLines<S> {
         Pin::new(&mut this.socket)
             .poll_close(cx)
             .map_err(io::Error::other)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt as _;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    struct RefusingWriter(io::ErrorKind);
+
+    impl AsyncWrite for RefusingWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Err(self.0.into()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    async fn closing_peer(
+        kind: io::ErrorKind,
+    ) -> WebSocketLines<impl AsyncRead + AsyncWrite + Unpin> {
+        let close = &b"\x88\x00"[..];
+        let stream = tokio::io::join(close, RefusingWriter(kind));
+        WebSocketLines::new(
+            WebSocketStream::from_raw_socket(stream, Role::Client, Some(configuration())).await,
+        )
+    }
+
+    #[tokio::test]
+    async fn private_websocket_disconnected_during_close_reply_is_eof() {
+        let mut peer = closing_peer(io::ErrorKind::NotConnected).await;
+        assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+        assert_eq!(
+            peer.write(b"x").await.unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+
+        let mut denied = closing_peer(io::ErrorKind::PermissionDenied).await;
+        assert!(denied.read(&mut [0]).await.is_err());
+
+        let mut disconnected = closing_peer(io::ErrorKind::NotConnected).await;
+        assert!(disconnected.write_all(b"{}\n").await.is_err());
     }
 }

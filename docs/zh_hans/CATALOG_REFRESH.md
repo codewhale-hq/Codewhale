@@ -57,9 +57,9 @@ Models.dev 数据上——离线种子和实时刷新都一样——所以修正
 保持未知。
 
 路由解析还会绑定提供商（provider）类型、已配置的身份和端点。提供商自己给出的新名单，
-在其确切范围内就是权威。显式选定的模型依旧保持显式。Codex 的账户观测/原生
+在其确切范围内就是权威。显式选定的模型依旧保持显式。Codex 的账号观测/原生
 缓存和 Ollama 端点标签各自保留专属的可用性规则；公开目录里的某一行，
-不能证明某个账户可以调用该模型。已安装的 Codex `account/read` 与 `model/list`
+不能证明某个账号可以调用该模型。已安装的 Codex `account/read` 与 `model/list`
 路径记录在 [`PROVIDERS.md`](./PROVIDERS.md) 中。
 
 没有可用目录时，旧版补全列表仍是最后的兜底。内置种子和静态的
@@ -76,8 +76,8 @@ Models.dev 数据上——离线种子和实时刷新都一样——所以修正
 | provider lake 合并 | `crates/engine/src/provider_lake.rs` | 共享目录投影，提供商权威严格限定在路由范围内 |
 | 离线种子资产 | `crates/config/assets/models_dev.bundled.json` | 仅作紧凑的离线兜底（`_meta.role` 已注明） |
 | Codewhale 修正 | `crates/config/assets/catalog_corrections.json` | 应用到每一行 Models.dev 数据的字段补丁（`crates/config/src/catalog/corrections.rs`） |
-| 校验脚本 | `scripts/catalog_models_dev.py` | 不含密钥的抓取/校验试运行（#4117） |
-| 脚本测试 | `scripts/catalog_models_dev_test.py` | 离线结构/脱敏检查 |
+| 校验脚本 | `scripts/catalog/catalog_models_dev.py` | 不含密钥的抓取/校验试运行（#4117） |
+| 脚本测试 | `scripts/catalog/catalog_models_dev_test.py` | 离线结构/脱敏检查 |
 
 ---
 
@@ -128,10 +128,10 @@ POST /v1/providers/{id}/models/refresh?force_catalog=true
 桌面与共享浏览器模型选择器提供“刷新模型”。打开选择器或回到窗口时会检查
 过期名单；选择器打开且可见时，每 30 秒检查 Engine 目录代次，仅在变化时
 重新读取模型行，以接收后台刷新结果，避免反复加载整个目录。读取失败时，
-保留该确切路由的旧行并显示重试提示。工作区、账户
+保留该确切路由的旧行并显示重试提示。工作区、账号
 或 Engine 所有者变化后，丢弃原目录数据。
 
-已支持路由上的新模型可以无需更新二进制就出现。提供商或账户的新名单仍决定
+已支持路由上的新模型可以无需更新二进制就出现。提供商或账号的新名单仍决定
 该路由公开哪些 ID；公开元数据不能授予访问权，也不能凭空增加新的提供商协议。
 
 ### 环境变量开关（测试 / dogfood / 离线）
@@ -160,7 +160,7 @@ POST /v1/providers/{id}/models/refresh?force_catalog=true
 |---|---|
 | `models_dev.bundled.json` | 离线种子，由经过审阅的 spec 和固定的 lock 生成（见下文）；通过 PR 刷新，而不是在运行时刷新 |
 | `provider_descriptors.json` 默认模型 ID | 产品选择，不是纯目录导出；常量投影由生成器维护 |
-| `catalog_corrections.json` 的 `reviewed` | 带精确来源回执的固有/选择器/传输兼容事实；生成到同一种子 |
+| `catalog_corrections.json` 的 `reviewed` | 带精确来源回执的固有/选择器/传输兼容事实；唯一的 reviewed 事实表，与种子一同读取 |
 | Rust 价格策略 | 厂商计费窗口、人民币换算及扣留/分级行为；纯参考观察保存在 reviewed 补充资料 |
 | 新的 `ProviderKind` / 线协议方言 | 需要代码，光有 JSON 不够 |
 
@@ -176,14 +176,14 @@ Models.dev 的新行；离线的新克隆、CI 的封闭运行，以及没有缓
 
 ```bash
 # Fetch Models.dev + print counts (never writes disk)
-python3 scripts/catalog_models_dev.py refresh
+python3 scripts/catalog/catalog_models_dev.py refresh
 
 # Validate the committed offline seed still parses as Models.dev-shaped JSON
-python3 scripts/catalog_models_dev.py snapshot --check \
+python3 scripts/catalog/catalog_models_dev.py snapshot --check \
   crates/config/assets/models_dev.bundled.json
 
 # OpenRouter public /models listing (no API key), dry-run only
-python3 scripts/catalog_models_dev.py refresh --provider openrouter \
+python3 scripts/catalog/catalog_models_dev.py refresh --provider openrouter \
   --sort newest --limit 100
 ```
 
@@ -205,19 +205,19 @@ CI 会运行 `seed render --check`，出现任何差异都会失败。
 | `scripts/catalog/models_dev_seed.lock.json` | 被引用的上游行（已按允许列表过滤），以及来源 URL、抓取时间和 sha256 | 只由 `seed lock` 写入 |
 | `crates/config/assets/catalog_corrections.json` | 有意的压制：扣留的价格、收紧的上限、推理控制 | 人工，经审阅；在线时同样生效 |
 | `crates/config/assets/catalog_corrections.json` 的 `reviewed` | 保留来源的固有事实、限定范围别名、补全引用、公开标签/源码支持日期、纯路由事实与参考价格 | 人工审查；保留来源回执 |
-| `crates/config/assets/models_dev.bundled.json` | 包含 reviewed 补充资料的渲染种子 | 只由 `seed render` 写入 |
+| `crates/config/assets/models_dev.bundled.json` | 渲染种子（不含 reviewed 事实，它们只在 `catalog_corrections.json` 中） | 只由 `seed render` 写入 |
 
 spec 只负责选择和映射；它不能写出与上游不一致的值（未知的键会被拒绝）。
 如果某个上游值对某条 Codewhale 路由不对，就加一条修正。修正对种子和实时行都生效；
 仅靠手改种子实现的压制，会在第一次实时刷新时消失。
 
-1. `python3 scripts/catalog_models_dev.py seed lock --dry-run` 打印审阅报告：
+1. `python3 scripts/catalog/catalog_models_dev.py seed lock --dry-run` 打印审阅报告：
    每一行的字段变化、上游现已认同的修正（删掉它们），以及未携带的上游模型。
    当某个被引用的行从上游消失，或某个人工整理的行已出现在上游（改成派生行）时，
    它会失败。
 2. 按报告要求编辑 spec 或修正。
-3. `python3 scripts/catalog_models_dev.py seed lock` 写入 lock。
-4. `python3 scripts/catalog_models_dev.py seed render` 写入种子。
+3. `python3 scripts/catalog/catalog_models_dev.py seed lock` 写入 lock。
+4. `python3 scripts/catalog/catalog_models_dev.py seed render` 写入种子。
 5. 检查默认线协议 ID 仍与 `DEFAULT_*_MODEL` 一致，运行目录测试，
    然后提 PR，并把报告放进 PR 正文。
 
@@ -244,8 +244,9 @@ cron 或手动触发
 ```
 
 PR 用 GitHub App 安装令牌创建，凭据来自 `vars.CODEWHALE_APP_ID` 和
-`secrets.CODEWHALE_APP_PRIVATE_KEY`（与 `codewhale-review.yml` 相同），因此 CI 会在
-PR 上运行。令牌只有 contents 和 pull-request 写权限。工作流只由 `schedule` 和
+`secrets.CODEWHALE_APP_PRIVATE_KEY`（与 `codewhale-review.yml` 相同）。
+PR 上不会运行测试套件：请在 `catalog-refresh` 分支的最新提交上手动触发 `ci.yml`，
+再把该提交快进到 `main`。令牌只有 contents 和 pull-request 写权限。工作流只由 `schedule` 和
 `workflow_dispatch` 触发，不使用 `pull_request_target`，也不在 fork 上运行。
 若生成行之后检查失败，PR 会以草稿形式打开，失败信息在任务日志中；若 `seed lock`
 本身拒绝（引用行在上游消失、描述符默认值与模型列表不一致），任务失败，不会打开 PR。
@@ -253,8 +254,8 @@ PR 上运行。令牌只有 contents 和 pull-request 写权限。工作流只�
 ### `seed discover`
 
 ```bash
-python3 scripts/catalog_models_dev.py seed discover            # 只报告
-python3 scripts/catalog_models_dev.py seed discover --write    # 写入这些行
+python3 scripts/catalog/catalog_models_dev.py seed discover            # 只报告
+python3 scripts/catalog/catalog_models_dev.py seed discover --write    # 写入这些行
 ```
 
 它列出在时间窗口内发布（种子规范里的 `[discover].since_days`，默认 45，或
@@ -282,7 +283,7 @@ stepfun。符合条件的行需要有 `release_date`、上下文上限、工具�
   日期或上限会变成我们的行，需要人对照厂商文档审阅。`/model` 选择别名、参考价格、
   Rust 定价决策、快速模式的计费策略等需要人判断的事实不会生成。
 - 新上架的模型可能按同系列规则超过某个提供商的默认值，现有的描述符/种子默认值检查
-  会把它标出来，表现为草稿 PR 上失败的检查，由人决定。
+  会把它标出来，使触发的 `ci.yml` 运行失败，由人决定。
 - 它只会添加。models.dev 删除或弃用的模型会一直保留，直到有人手工修改规范和修正文件。
 - 公开列表反映的是 `main` 上的目录，而不是用户本机的实时选择器。
 

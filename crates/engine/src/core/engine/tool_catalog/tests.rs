@@ -27,6 +27,32 @@ fn tool(name: &str) -> Tool {
     }
 }
 
+#[test]
+fn regex_search_keeps_name_and_full_schema_matches_in_catalog_order() {
+    let mut first = tool("Άλφα");
+    first.description = "First description".into();
+    first.input_schema = json!({"properties":{"liveState":{"enum":["ColdStorage"]}}});
+    let mut second = tool("Second");
+    second.input_schema = first.input_schema.clone();
+    let catalog = [first, second];
+    for (query, limit, expected) in [
+        ("^ΆΛΦΑ$", 2, &["Άλφα"][..]),
+        (
+            r#""livestate":\{"enum":\["coldstorage"\]"#,
+            2,
+            &["Άλφα", "Second"],
+        ),
+        (r"^άλφα\nfirst description\n\{", 2, &["Άλφα"]),
+        ("first description|second", 1, &["Άλφα"]),
+    ] {
+        assert_eq!(
+            super::discover_tools_with_regex_in(catalog.iter(), query, limit).unwrap(),
+            expected,
+            "{query}"
+        );
+    }
+}
+
 /// The shared launcher applies policy only where enforcement is available.
 /// The model-facing description must not promise unconditional isolation.
 #[test]
@@ -89,11 +115,7 @@ fn published_synthetic_names_agree_with_the_synthetic_predicate() {
 
     // `multi_tool_use.parallel` is a call name, never a catalog entry, so
     // it has no catalog provenance and must not be published as synthetic.
-    assert!(
-        !names
-            .iter()
-            .any(|name| name == codewhale_tools::names::MULTI_TOOL_PARALLEL_NAME)
-    );
+    assert!(!names.iter().any(|name| name == "multi_tool_use.parallel"));
 }
 
 #[test]
@@ -185,6 +207,7 @@ fn eager_workflow_still_respects_command_allow_and_deny_gates() {
             (None, Some("workflow"), false),
             (Some("workflow"), Some("workflow"), false),
         ] {
+            let always_load = HashSet::from(["workflow".to_string()]);
             let catalog = build_model_tool_catalog_with_surface(
                 ["read", "agent", "workflow"]
                     .into_iter()
@@ -192,15 +215,14 @@ fn eager_workflow_still_respects_command_allow_and_deny_gates() {
                     .collect(),
                 Vec::new(),
                 mode,
-                &HashSet::new(),
+                &always_load,
                 crate::model_profile::ToolSurfaceBudget::Standard,
             );
             let policy = super::ToolSurfacePolicy::new(
                 crate::tools::ToolRegistry::new(crate::tools::ToolContext::for_empty_registry()),
                 Some(catalog),
                 mode,
-                &HashSet::new(),
-                &["workflow"], // Cached activation cannot restore a denied tool.
+                &always_load,
                 false,
                 allow.map(|name| vec![name.to_string()]),
                 deny.map(|name| vec![name.to_string()]),
@@ -257,7 +279,7 @@ fn successful_cached_execution_updates_lru_without_granting_uncached_names() {
             definition
         })
         .collect::<Vec<_>>();
-    let mut cache = ToolActivationCache::default();
+    let mut cache = ToolActivationCache::default().with_eviction(true);
     let first = (0..max)
         .map(|index| format!("deferred-{index}"))
         .collect::<Vec<_>>();
@@ -279,6 +301,48 @@ fn successful_cached_execution_updates_lru_without_granting_uncached_names() {
 
     assert!(!cache.record_use("never-activated"));
     assert!(!active.contains("never-activated"));
+}
+
+#[test]
+fn search_admissions_are_pinned_against_a_later_search_in_the_same_turn() {
+    let max = crate::core::session::TOOL_ACTIVATION_CACHE_MAX_NAMES;
+    let stale = (0..max - 4)
+        .map(|index| format!("stale_{index}"))
+        .collect::<Vec<_>>();
+    let group = |prefix: &str| (1..=4).map(|n| format!("{prefix}_{n}")).collect::<Vec<_>>();
+    let mut catalog = Vec::new();
+    for name in stale.iter().chain(&group("alpha")).chain(&group("beta")) {
+        let mut definition = tool(name);
+        definition.defer_loading = Some(true);
+        catalog.push(definition);
+    }
+    let mut active = initial_active_tools(&catalog);
+    let mut cache = ToolActivationCache::default().with_eviction(true);
+    cache.activate(&catalog, &stale);
+    for name in &stale {
+        cache.record_use(name);
+    }
+    cache.begin_turn();
+    cache.begin_turn();
+
+    for prefix in ["alpha", "beta"] {
+        execute_tool_search_with_cache(
+            codewhale_tools::names::TOOL_SEARCH_NAME,
+            &json!({"query": format!("^{prefix}_"), "match": "regex"}),
+            &catalog,
+            &mut active,
+            &mut cache,
+        )
+        .expect("tool search should succeed");
+    }
+
+    let retained = cache.names().collect::<HashSet<_>>();
+    for name in group("alpha") {
+        assert!(retained.contains(name.as_str()), "{name} was evicted");
+    }
+    for name in group("beta") {
+        assert!(retained.contains(name.as_str()), "{name} was not admitted");
+    }
 }
 
 #[test]
@@ -335,29 +399,6 @@ fn regex_search_matches_displayed_tool_names_case_insensitively() {
     .to_string();
     assert!(err.contains("[unclosed"), "{err}");
     assert!(!err.contains("(?i)"), "{err}");
-}
-
-#[test]
-fn tool_search_description_lists_only_deferred_tools_in_the_catalog() {
-    let mut catalog = vec![tool("read"), tool("Web"), tool("lsp")];
-    apply_native_tool_deferral(&mut catalog, &HashSet::new());
-    catalog.retain(|tool| tool.name != "lsp");
-    ensure_advanced_tooling(
-        &mut catalog,
-        AppMode::Plan,
-        &HashSet::new(),
-        ToolMode::Direct,
-    );
-    let description = &catalog
-        .iter()
-        .find(|tool| tool.name == codewhale_tools::names::TOOL_SEARCH_NAME)
-        .expect("tool_search")
-        .description;
-
-    assert!(description.contains("`Web`"));
-    assert!(!description.contains("`Git`"));
-    assert!(!description.contains("`Run`"));
-    assert!(!description.contains("`lsp`"));
 }
 
 #[test]
@@ -440,6 +481,50 @@ fn compact_surface_keeps_agent_eager_defers_workflow() {
     }
 }
 
+#[test]
+fn compact_surface_budget_defers_secondary_eager_tools_and_keeps_core_loop_eager() {
+    let catalog = build_model_tool_catalog_with_surface(
+        [
+            "bash",
+            "read",
+            "edit",
+            "write",
+            "create_goal",
+            "present",
+            "list_dir",
+            "file_search",
+        ]
+        .into_iter()
+        .map(tool)
+        .collect(),
+        Vec::new(),
+        AppMode::Agent,
+        &HashSet::new(),
+        crate::model_profile::ToolSurfaceBudget::Compact,
+    );
+
+    for name in ["bash", "read", "edit", "write"] {
+        assert_eq!(
+            catalog
+                .iter()
+                .find(|definition| definition.name == name)
+                .and_then(|definition| definition.defer_loading),
+            Some(false),
+            "{name} should stay eager in Compact"
+        );
+    }
+    for name in ["create_goal", "present", "list_dir", "file_search"] {
+        assert_eq!(
+            catalog
+                .iter()
+                .find(|definition| definition.name == name)
+                .and_then(|definition| definition.defer_loading),
+            Some(true),
+            "{name} should defer in Compact"
+        );
+    }
+}
+
 /// The per-tool Registry paragraph is gone; the catalog builder must leave the
 /// shell tool's description exactly as the registry produced it, so the KV
 /// prefix stays byte-stable and there is one Registry authority (the prompt).
@@ -487,30 +572,54 @@ fn requested_tool_mode_prefers_model_hint_then_flag_then_direct() {
 }
 
 #[test]
-fn execute_tools_is_eager_in_code_mode_and_deferred_in_direct() {
-    for (mode, expected_defer) in [(ToolMode::Direct, true), (ToolMode::CodeMode, false)] {
-        let mut catalog = vec![tool("read")];
-        ensure_advanced_tooling(&mut catalog, AppMode::Agent, &HashSet::new(), mode);
-        let injected = catalog
-            .iter()
-            .find(|definition| definition.name == "execute_tools")
-            .expect("execute_tools is injected outside Plan");
-        assert_eq!(injected.defer_loading, Some(expected_defer), "{mode:?}");
+fn tool_search_is_offered_only_where_execute_tools_is_not_eager() {
+    let surface = |mode: AppMode, tool_mode: ToolMode, allowed: Option<Vec<String>>| {
+        let mut catalog = vec![tool("read"), tool("write")];
+        apply_native_tool_deferral(&mut catalog, &HashSet::new());
+        crate::tools::registry::apply_tool_cache_breakpoint(&mut catalog);
+        super::ToolSurfacePolicy::new(
+            crate::tools::ToolRegistry::new(crate::tools::ToolContext::for_empty_registry()),
+            Some(catalog),
+            mode,
+            &HashSet::new(),
+            false,
+            allowed,
+            None,
+            None,
+            tool_mode,
+        )
+    };
+    let allow = Some(vec!["execute_tools".to_string(), "read".to_string()]);
+    for (mode, tool_mode, allowed, searches) in [
+        (AppMode::Agent, ToolMode::CodeMode, None, false),
+        (AppMode::Agent, ToolMode::CodeMode, allow, false),
+        (AppMode::Agent, ToolMode::Direct, None, true),
+        (AppMode::Plan, ToolMode::CodeMode, None, false),
+        (AppMode::Plan, ToolMode::Direct, None, true),
+    ] {
+        let policy = surface(mode, tool_mode, allowed);
+        let label = format!("{mode:?} {tool_mode:?}");
+        assert_eq!(
+            policy.catalog.iter().any(|t| t.name == "tool_search"),
+            searches,
+            "{label}"
+        );
+        assert!(
+            policy.catalog.iter().any(|t| t.name == "execute_tools"),
+            "{label}"
+        );
+        let active = policy.active.expect("tools field");
+        assert_eq!(
+            active.iter().any(|t| t.name == "tool_search"),
+            searches,
+            "{label}"
+        );
+        assert_eq!(
+            active.iter().filter(|t| t.cache_control.is_some()).count(),
+            1,
+            "{label}"
+        );
     }
-
-    // Plan hides the surface under every tool mode.
-    let mut catalog = vec![tool("read")];
-    ensure_advanced_tooling(
-        &mut catalog,
-        AppMode::Plan,
-        &HashSet::new(),
-        ToolMode::CodeMode,
-    );
-    assert!(
-        catalog
-            .iter()
-            .all(|definition| definition.name != "execute_tools")
-    );
 }
 
 /// A timed-out or cancelled `code_execution` kills the interpreter and what the
@@ -798,7 +907,7 @@ fn readmission_search_input_matches_exact_name_without_newline_leak() {
 }
 
 #[test]
-fn terminal_underscore_tools_are_visible_and_slash_aliases_stay_hidden() {
+fn terminal_underscore_tools_are_visible_and_slash_aliases_are_not_registered() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let registry = crate::tools::registry::ToolRegistryBuilder::new()
         .with_terminal_tools()
@@ -827,11 +936,7 @@ fn terminal_underscore_tools_are_visible_and_slash_aliases_stay_hidden() {
             visible.contains(*new_name),
             "{new_name} must be model-visible"
         );
-        assert!(!visible.contains(*old_name), "{old_name} must be hidden");
-        assert!(
-            registry.contains(old_name),
-            "{old_name} must remain replayable"
-        );
+        assert!(!registry.contains(old_name), "{old_name} is registered");
         assert!(tool_matches_any_rule(&[(*old_name).to_string()], new_name));
         assert!(tool_matches_any_rule(&[(*new_name).to_string()], old_name));
         assert!(tool_matches_any_rule(&["terminal/*".to_string()], new_name));
@@ -1012,6 +1117,7 @@ fn bm25_tool_search_expands_curated_synonyms_without_false_substring_hits() {
         "todo_write",
         "tasks",
         "thread_status",
+        "session_search",
         "prune_cache",
     ]
     .into_iter()
@@ -1052,6 +1158,8 @@ fn bm25_tool_search_expands_curated_synonyms_without_false_substring_hits() {
         ("http", "Web"),
         ("url", "Web"),
         ("definition", "lsp"),
+        ("defined", "lsp"),
+        ("yesterday", "session_search"),
         ("references", "lsp"),
         ("diagnostics", "lsp"),
         ("checklist", "todo_write"),
@@ -1113,7 +1221,7 @@ fn deferred_named_batch_keeps_execute_tools_schema_minimal() {
     let rendered = offered.to_string();
     assert!(!rendered.contains("xxxxxxxx"), "{rendered}");
     assert!(!rendered.contains("computer-use steps"), "{rendered}");
-    assert!(rendered.contains("tool_search"), "{rendered}");
+    assert!(rendered.contains("tools.describe"), "{rendered}");
     assert!(super::offered_batch_allows(
         &catalog,
         "mcp_cu_run_actions",
@@ -1144,4 +1252,120 @@ fn tool_search_ranks_first_party_names_above_mcp_description_hits() {
     assert_eq!(found.first().map(String::as_str), Some("Run"), "{found:?}");
     assert!(!found.iter().any(|name| name == "Git"), "{found:?}");
     assert!(found.len() <= 4, "{found:?}");
+}
+
+#[test]
+fn program_discovery_resolves_one_name_and_reports_cuts_and_gaps() {
+    let catalog: Vec<Tool> = [
+        "agent",
+        "dup_run",
+        "execute_tools",
+        "list_dir",
+        "mcp_GitHub_list_issues",
+        "mcp_dup_run",
+        "todo_write",
+        "tool_search",
+    ]
+    .into_iter()
+    .map(tool)
+    .collect();
+    let discover = |input: serde_json::Value| {
+        super::describe_tools_for_program(&input, &catalog).map(|result| {
+            serde_json::from_str::<serde_json::Value>(&result.content).expect("discovery JSON")
+        })
+    };
+    let resolve = |namespace: &str, op: &str| {
+        discover(json!({"mode": "resolve", "namespace": namespace, "op": op}))
+    };
+    assert_eq!(resolve("todo", "write").unwrap()["name"], "todo_write");
+    assert_eq!(
+        resolve("github", "listIssues").unwrap()["name"],
+        "mcp_GitHub_list_issues"
+    );
+    assert!(resolve("tool", "search").is_err());
+    let unknown = resolve("todo", "wrte").unwrap_err().to_string();
+    assert!(unknown.contains("todo_write("), "{unknown}");
+    let ambiguous = resolve("dup", "run").unwrap_err().to_string();
+    assert!(
+        ambiguous.contains("mcp_dup_run(") && ambiguous.contains("more than one"),
+        "{ambiguous}"
+    );
+
+    let cut = discover(json!({"mode":"search","query":"dup_run","max_results":1})).unwrap();
+    assert_eq!(cut["total"], 2);
+    assert_eq!(cut["truncated"], true);
+    assert_eq!(cut["tools"].as_array().unwrap().len(), 1);
+    assert!(
+        cut["tools"][0]["signature"]
+            .as_str()
+            .unwrap()
+            .contains("args:")
+    );
+    let listed = discover(json!({"mode": "list", "max_results": 3})).unwrap();
+    assert_eq!(listed["total"], 6);
+    assert_eq!(listed["truncated"], true);
+    assert_eq!(listed["tools"][0]["direct_only"], true, "{listed}");
+    assert!(listed["tools"][0].get("signature").is_none(), "{listed}");
+    assert!(listed["tools"][1]["namespace"].is_null(), "{listed}");
+    assert!(listed["tools"][2]["namespace"].is_null(), "{listed}");
+    let github = discover(json!({"mode": "list", "namespace": "github"})).unwrap();
+    assert_eq!(github["tools"][0]["namespace"], "GitHub");
+
+    for namespace in ["tool", "execute"] {
+        let found =
+            discover(json!({"mode": "search", "query": "", "namespace": namespace})).unwrap();
+        assert_eq!(found["tools"], json!([]), "{namespace}");
+    }
+
+    let described =
+        discover(json!({"mode": "describe", "names": ["nope", "list_dir", "list_dir"]})).unwrap();
+    assert_eq!(described["tools"][0]["missing"], true, "{described}");
+    assert_eq!(described["tools"][1]["name"], "list_dir");
+    assert!(
+        described["tools"][1]["signature"]
+            .as_str()
+            .is_some_and(|sig| sig.contains("list_dir(")),
+        "{described}"
+    );
+    assert_eq!(described["tools"][2]["name"], "list_dir");
+}
+
+#[test]
+fn codemode_suggestions_suppress_unrelated_filler_matches_and_keep_real_typos() {
+    let catalog: Vec<Tool> = [
+        "retrieve_tool_result",
+        "notify",
+        "mcp_linear_get_release_note",
+        "mcp_linear_list_issues",
+        "read_file",
+        "grep_files",
+    ]
+    .into_iter()
+    .map(tool)
+    .collect();
+
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "definitely_not_a_tool", 3),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "get_tool", 3),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "xyzzy_nonexistent", 3),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "read_fil", 3),
+        vec!["read_file".to_string()]
+    );
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "linear_issue", 3),
+        vec!["mcp_linear_list_issues".to_string()]
+    );
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "grep_file", 3),
+        vec!["grep_files".to_string()]
+    );
 }

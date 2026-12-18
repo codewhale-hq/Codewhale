@@ -15,7 +15,7 @@ pub(crate) fn rail_panel_shortcut(app: &mut App, panel: crate::tui::work_surface
     if app.work_surface.placement == crate::tui::work_surface::WorkSurfacePlacement::Off {
         message.push_str(" (workbar is off — /workbar top to show)");
     }
-    app.status_message = Some(message);
+    app.show_command_result(message, StatusToastLevel::Info);
 }
 
 /// #3033: gate progress-driven repaints to at most one per 100ms.
@@ -34,17 +34,6 @@ pub(crate) fn agent_progress_redraw_permitted(
             true
         }
     }
-}
-
-/// #4095 residual: pace workflow budget-only repaints under fan-out.
-///
-/// Same 100ms floor as AgentProgress. High-signal workflow lifecycle events
-/// bypass this gate and always paint.
-pub(crate) fn workflow_budget_redraw_permitted(
-    last_redraw: &mut Option<Instant>,
-    now: Instant,
-) -> bool {
-    agent_progress_redraw_permitted(last_redraw, now)
 }
 
 pub(crate) fn agent_progress_redraw_permitted_for_drain(
@@ -230,7 +219,7 @@ pub(crate) fn composer_live_border(app: &App) -> Option<ratatui::style::Color> {
         let arrive = (elapsed.as_millis() as f32 / MOTION_DURATION_PANEL_MS).min(1.0);
         level *= codewhale_ratatui::MotionEasing::EaseOut.apply(arrive);
     }
-    Some(codewhale_ratatui::color::blend(lit, border, level))
+    Some(codewhale_ratatui::color::mix_oklab(border, lit, level))
 }
 
 fn activity_motion_visible(app: &App) -> bool {

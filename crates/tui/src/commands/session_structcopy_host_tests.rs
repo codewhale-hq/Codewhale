@@ -14,7 +14,6 @@ fn app(temp: &TempDir) -> App {
     let options = TuiOptions {
         skills_dir: temp.path().join("skills"),
         memory_path: temp.path().join("memory.md"),
-        notes_path: temp.path().join("notes.txt"),
         mcp_config_path: temp.path().join("mcp.json"),
         ..crate::tui::test_support::test_tui_options(temp.path())
     };
@@ -40,6 +39,7 @@ fn call(name: &str) -> ContentBlock {
 
 fn result(content: &str, is_error: Option<bool>) -> ContentBlock {
     ContentBlock::ToolResult {
+        execution: None,
         execution_id: None,
         tool_use_id: "call-golden".into(),
         content: content.into(),

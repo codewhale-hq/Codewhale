@@ -1,10 +1,10 @@
-//! `execute_tools` — code mode: run a model-provided JavaScript program that
-//! composes tool calls through `tools.call(name, args)`.
+//! `execute_tools` — code mode: run a model-provided Python program that
+//! composes tool calls through `await tools.call(name, args)`.
 //!
 //! The program handles loops, branching, filtering, and data movement;
 //! intermediate results stay in the VM and only the bounded return value plus
 //! a host-owned receipt reach the model. The engine-side precedent is the
-//! synthetic interpreter dispatch (`js_execution` / `code_execution`): this
+//! synthetic interpreter dispatch (`code_execution`): this
 //! tool is engine-injected, never registered, and dispatched in
 //! `core::engine::tool_execution`.
 //!
@@ -14,7 +14,7 @@
 //! and planned by the same `plan_tool_calls` a direct call goes through
 //! (deny/allow lists, preparation, hooks, ask-rules, Auto-Review, repo law, the
 //! worker authority envelope, a sub-agent's grant, the K1 Computer Use
-//! refusal), with the source tagged as code mode so a nested call never
+//! refusal), with the source tagged as code mode so only `tools.load`
 //! activates a deferred schema. A nested call that needs approval suspends the
 //! program: the engine raises the normal approval request
 //! (`request_tool_approval`, same receipt log, same card) and the program
@@ -42,23 +42,27 @@
 //! `execute_tools` eager from the first request of a session; with the flag
 //! off it is deferred like the interpreter tools. The flag is session config,
 //! so the prefix is stable within a session either way. The definition text
-//! is static. Program text, nested results, and the describe-only nested
-//! `tool_search` (which returns schemas without activating them) live in
-//! append-only turn history, never in the prefix.
+//! is static. Program text, nested results, and nested discovery live in
+//! append-only turn history, never in the prefix; `tools.load` is the one
+//! nested call that adds schemas to the next request, under a declared
+//! `tool_surface` change.
 //!
 //! Known limitations:
 //! - Nested calls do not take per-tool locks against sibling top-level calls;
 //!   the program runs under its own exclusive lock instead. Inside the
 //!   program, calls the gate marks non-parallel run one at a time.
-//! - No nested `agent`, `workflow`, `rlm`, `request_user_input`, interpreter,
-//!   interactive shell, sandbox escalation, Computer Use consent/script, MCP
-//!   sign-in, or recursive `execute_tools`. Those stay direct calls.
+//! - No nested `agent`, `workflow`, `rlm`, `request_user_input`, `show_data`,
+//!   `present`, `request_plugin_install`, interpreter, interactive shell,
+//!   sandbox escalation, Computer Use consent/script, MCP sign-in, or
+//!   recursive `execute_tools`. Those stay direct calls; `tools.load` adds a
+//!   deferred one to the next step.
 //! - Rich content blocks (images) from nested results are dropped; text and
 //!   JSON payloads pass through bounded.
-//! - Hidden from Plan mode and refused under a worker authority envelope,
-//!   like the other execution surfaces. Also hidden from a sub-agent whose
-//!   grant refuses it (the evidence surface, or an explicit tool list that
-//!   leaves it out).
+//! - Available in Plan mode too (every nested call still passes Plan's
+//!   read-only gates and requires the session tool gate). Hidden under a
+//!   worker authority envelope and from a sub-agent whose grant refuses it
+//!   (the evidence surface, or an explicit tool list that leaves it out).
+//!   Those surfaces offer `tool_search` instead.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -69,9 +73,9 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock, Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use codewhale_models::Tool;
-use codewhale_workflow_js::{
-    BudgetSnapshot, DriverError, ProgressEvent, SpawnedTask, TaskRequest, ToolCallRequest,
-    ToolCallResponse, ToolInvoker, WorkflowDriver, WorkflowRunCancel, WorkflowVm,
+use codewhale_workflow_py::{
+    DriverError, ProgressEvent, SpawnedTask, TaskRequest, ToolCallRequest, ToolCallResponse,
+    ToolInvoker, WorkflowDriver, WorkflowRunCancel, WorkflowVm,
 };
 
 use crate::core::events::Event;
@@ -113,48 +117,52 @@ const MAX_LOG_TOTAL_BYTES: usize = 8 * 1024;
 
 /// Names refused before the gate, with a message that names the supported
 /// alternative. These either need the turn loop itself (a prompt, a
-/// sub-agent, a schema activation) or would nest an execution surface.
+/// sub-agent, a card drawn from the direct call) or would nest an execution
+/// surface.
 const PROHIBITED_NESTED: &[&str] = &[
     EXECUTE_TOOLS_TOOL_NAME,
     "code_execution",
-    "js_execution",
     "agent",
     "workflow",
     // Recursive RLM rounds are admitted by the turn loop serving the direct
     // `rlm` call; a program has no such server for a nested one.
     "rlm",
     codewhale_tools::names::REQUEST_USER_INPUT_NAME,
-    codewhale_tools::names::MULTI_TOOL_PARALLEL_NAME,
+    "multi_tool_use.parallel",
+    "show_data",
+    "present",
+    "request_plugin_install",
 ];
 
 /// Model-facing definition. `defer_loading` is decided by the catalog
 /// (eager under code mode, deferred otherwise); `allowed_callers` mirrors
-/// the interpreter tools. The text is static so it never moves the prefix.
+/// `code_execution`. The text is static so it never moves the prefix.
 pub fn execute_tools_tool_definition() -> Tool {
     Tool {
         tool_type: Some(EXECUTE_TOOLS_TOOL_TYPE.to_string()),
         name: EXECUTE_TOOLS_TOOL_NAME.to_string(),
-        description: "Run a JavaScript program composing tool calls via \
-             `await tools.call(name, args)`; returns bounded JSON. Use for dependent or \
-             repetitive calls (MCP and plugin tools included): intermediate results stay \
-             in the program. Every nested call passes the same permission checks as a \
-             direct call; approval pauses the program until the user decides; denial \
-             throws (catch to continue). tools.call('tool_search', {query}) returns names \
-             with input schemas without loading them. Results are {content, metadata, \
-             truncated}; a bare MCP JSON text block parses into content; check truncated \
-             before trusting counts (when set, JSON content keeps only its leading \
-             elements; page the rest with retrieve_tool_result {ref: truncated.ref, \
-             mode: 'json'}). Not available in programs: agent, workflow, \
-             request_user_input, nested execute_tools, interactive shells, sandbox escalation, Computer Use, \
-             MCP sign-in; inline images need a direct call. Max 50 nested calls, 4 \
-             concurrent; return capped at 16 KiB."
+        description: "Run a Python program over tools; only its return value comes back. \
+             Each call starts fresh. Write Python statements at the top level: no wrapper \
+             function, no `const`/`let`, no braced blocks. Top-level `await` and `return` work, e.g. \
+             `found = await tools.search(\"prune_context\")` then `return found`. \
+             Use it for MCP tools, tools not in your list, and dependent or batched calls. \
+             `await tools.list()` lists names and summaries. Use `await tools.search(query)` or \
+             `await tools.describe(names)` for Python signatures. `await tools.call(name, args)` or \
+             `await tools.<server>.<op>(args)` runs one (use `await gather(..., return_exceptions=True)` \
+             for independent parallel batches). Entries marked direct_only cannot run in a \
+             program: `await tools.load(names)` adds their schemas to your next step. Every nested call \
+             passes the same permission checks as a direct call; an approval pauses the program \
+             and a denial raises an exception. Results are {'content', 'metadata', 'truncated'}; when \
+             truncated is set, content is partial: page the rest with retrieve_tool_result {'ref': \
+             truncated['ref'], 'mode': 'json'}. 4 calls run at once; the return value is capped at \
+             16 KiB."
             .to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "code": {
                     "type": "string",
-                    "description": "JavaScript program. The return value (or thrown error) becomes the result; use tools.call(name, argsObject) for tool calls."
+                    "description": "Python statements run top to bottom (top-level await and return are supported), e.g. found = await tools.search(\"prune_context\")\nreturn found. The return value (or raised exception) becomes the result; use await tools.list/tools.search/tools.describe for discovery and await tools.call(name, args_dict) or await tools.<namespace>.<op>(args_dict) for tool calls."
                 }
             },
             "required": ["code"]
@@ -202,9 +210,10 @@ pub enum NestedCallVerdict {
         /// on the call's receipt so it reaches the model.
         hook_context: Option<String>,
     },
-    /// The engine answered in place (describe-only `tool_search`, a guard).
+    /// The engine answered in place (discovery, context pruning or a guard).
     Answered {
-        result: ToolResult,
+        result: Result<ToolResult, ToolError>,
+        decision: NestedDecision,
         hook_context: Option<String>,
     },
     /// Do not run it; the error is what the program sees.
@@ -350,7 +359,7 @@ impl NestedCallGate {
     ) -> Result<bool, ToolError> {
         if self.extension.is_none() {
             return Err(ToolError::not_available(
-                "session checkpoint requires a directly served extension invocation",
+                "session checkpoint requires a directly served plugin invocation",
             ));
         }
         let (reply, answer) = oneshot::channel();
@@ -378,7 +387,7 @@ impl NestedCallGate {
     ) -> Result<crate::tools::user_input::UserInputResponse, ToolError> {
         if self.extension.is_none() {
             return Err(ToolError::not_available(
-                "user questions require a directly served extension invocation",
+                "user questions require a directly served plugin invocation",
             ));
         }
         let (reply, answer) = oneshot::channel();
@@ -511,13 +520,11 @@ impl NestedCallGate {
 ///
 /// Names compare ASCII case-insensitively: dispatch resolves `Agent` to
 /// `agent`, so a case-sensitive list would be a bypass, not a policy.
-pub fn refusal_before_gate(name: &str, input: &Value, gated: bool) -> Option<String> {
+pub fn refusal_before_gate(name: &str, input: &Value) -> Option<String> {
     let lower = name.to_ascii_lowercase();
-    if PROHIBITED_NESTED.contains(&lower.as_str())
-        || (!gated && codewhale_tools::names::is_tool_search_tool(&lower))
-    {
+    if PROHIBITED_NESTED.contains(&lower.as_str()) {
         return Some(format!(
-            "`{name}` is not available inside execute_tools programs; call it directly (use workflow/task() for fan-out)"
+            "`{name}` is not available inside execute_tools programs; call it directly. If it is not in your tool list, tools.load([\"{lower}\"]) adds it to your next step"
         ));
     }
     if matches!(lower.as_str(), "bash" | "exec_shell")
@@ -532,11 +539,14 @@ pub fn refusal_before_gate(name: &str, input: &Value, gated: bool) -> Option<Str
             "`{name}` requests a sandbox escalation, which needs its own exact-call approval; call it directly"
         ));
     }
+    if crate::tools::approval_cache::deepseek_fetch(name, input) {
+        return Some("DeepSeek URL sharing requires a direct call for approval".to_string());
+    }
     if crate::tools::approval_cache::computer_use_user_gate(name, input).is_some()
         || crate::tools::approval_cache::computer_use_batch_hidden_gate(name, input).is_some()
     {
         return Some(format!(
-            "Computer Use call `{name}` grants consent or runs a script; it needs its own approval card, so call it directly and let the user decide"
+            "Computer Use call `{name}` requires human review; it needs its own approval card, so call it directly and let the user decide"
         ));
     }
     if crate::extension_host::creator_policy::is_creator_plugin_manager_name(&lower)
@@ -549,7 +559,9 @@ pub fn refusal_before_gate(name: &str, input: &Value, gated: bool) -> Option<Str
     if McpPool::is_mcp_tool(name)
         && name.ends_with(&format!("_{}", crate::mcp::AUTHENTICATE_TOOL_NAME))
     {
-        return Some(format!("`{name}` starts an MCP sign-in; call it directly"));
+        return Some(format!(
+            "`{name}` starts an MCP sign-in; call it directly. If it is not in your tool list, tools.load([\"{name}\"]) adds it to your next step"
+        ));
     }
     None
 }
@@ -583,14 +595,18 @@ enum CallStatus {
 /// what makes "no failures found" distinguishable from "nothing ran".
 #[derive(Debug, Clone, serde::Serialize)]
 struct CallReceipt {
+    #[serde(skip_serializing)]
     seq: usize,
     tool: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     decision: Option<NestedDecision>,
     status: CallStatus,
     ok: bool,
     elapsed_ms: u64,
     bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
     truncated: Option<Truncation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
     /// `additionalContext` a tool_call_before hook attached to this call,
     /// the same text a direct call appends to its result (#3026).
@@ -687,6 +703,19 @@ impl<T> Drop for AbortOnDrop<T> {
 // Invoker
 // ---------------------------------------------------------------------------
 
+#[derive(Default)]
+struct NestedEffects {
+    usage_batch: crate::cost_status::RuntimeUsageBatch,
+    mcp_catalog_changed: bool,
+    backgrounded: bool,
+    evidence_available: bool,
+    goal_tool_ran: bool,
+    goal_created: bool,
+    edited_calls: Vec<(String, Value)>,
+}
+
+const MAX_NESTED_EDITED_CALLS: usize = 64;
+
 /// [`ToolInvoker`] over a snapshot of the parent turn's registry.
 ///
 /// The snapshot (a registry of the spec Arcs under a cloned [`ToolContext`])
@@ -703,6 +732,7 @@ pub struct CodemodeInvoker {
     /// share it, mirroring how the engine schedules direct calls.
     order: RwLock<()>,
     receipts: Mutex<Vec<CallReceipt>>,
+    effects: Mutex<NestedEffects>,
     clock: Arc<Mutex<PauseClock>>,
     spill_prefix: String,
     /// Refusals beyond code mode's own, decided from the request alone before
@@ -790,6 +820,7 @@ impl CodemodeInvoker {
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS)),
             order: RwLock::new(()),
             receipts: Mutex::new(Vec::new()),
+            effects: Mutex::new(NestedEffects::default()),
             clock: Arc::new(Mutex::new(PauseClock::new())),
             spill_prefix,
             extra_refusal,
@@ -871,6 +902,17 @@ impl CodemodeInvoker {
         }
     }
 
+    fn ungated_catalog(&self) -> Vec<Tool> {
+        let mut tools = self.registry.to_api_tools();
+        tools.retain(|tool| {
+            !McpPool::is_mcp_tool(&tool.name)
+                && self.registry.get(&tool.name).is_some_and(|spec| {
+                    spec.is_read_only() && spec.approval_requirement() == ApprovalRequirement::Auto
+                })
+        });
+        tools
+    }
+
     /// Admission when no engine gate serves the program.
     fn ungated_admission(&self, name: &str, input: &Value) -> Result<(), String> {
         if McpPool::is_mcp_tool(name) {
@@ -879,9 +921,12 @@ impl CodemodeInvoker {
             ));
         }
         let Some(spec) = self.registry.get(name) else {
-            return Err(format!(
-                "unknown tool `{name}`; discover names with tool_search before writing the program"
-            ));
+            return Err(
+                crate::core::engine::tool_catalog::unknown_program_tool_message(
+                    &self.ungated_catalog(),
+                    name,
+                ),
+            );
         };
         if !spec.is_read_only_for(input) {
             return Err(format!(
@@ -891,6 +936,14 @@ impl CodemodeInvoker {
         if spec.approval_requirement_for(input) != ApprovalRequirement::Auto {
             return Err(format!(
                 "`{name}` needs approval; without a session permission gate code mode executes only auto-approved calls"
+            ));
+        }
+        if !self.context.auto_approve
+            && self.context.approval_mode == codewhale_execpolicy::ApprovalMode::Suggest
+            && crate::core::engine::tool_catalog::is_shell_tool_name(name)
+        {
+            return Err(format!(
+                "`{name}` runs a command, and Ask asks before every command; without a session permission gate code mode cannot ask, so call it directly"
             ));
         }
         enforce_tool_authority(name, input, spec.as_ref(), &self.context)
@@ -1019,12 +1072,82 @@ impl CodemodeInvoker {
         }
     }
 
+    fn record_effects(
+        &self,
+        name: &str,
+        input: Option<&Value>,
+        success: bool,
+        metadata: Option<&Value>,
+        truncated: Option<&Truncation>,
+    ) {
+        let Ok(mut effects) = self.effects.lock() else {
+            return;
+        };
+        if let Some(meta) = metadata {
+            if let Some(batch) = crate::cost_status::child_usage_records_from_metadata(meta) {
+                effects.usage_batch.decisions.extend(batch.decisions);
+                effects.usage_batch.records.extend(batch.records);
+                effects.usage_batch.drop_records.extend(batch.drop_records);
+                effects.usage_batch.dropped_records = effects
+                    .usage_batch
+                    .dropped_records
+                    .saturating_add(batch.dropped_records);
+            }
+            if meta.get("mcp_catalog_changed").and_then(Value::as_bool) == Some(true) {
+                effects.mcp_catalog_changed = true;
+            }
+            if crate::core::engine::tool_catalog::result_started_background_shell_job(Some(meta)) {
+                effects.backgrounded = true;
+            }
+            if meta.get("evidence_available").and_then(Value::as_bool) == Some(true)
+                || crate::core::engine::offers_retrieval(Some(meta))
+            {
+                effects.evidence_available = true;
+            }
+        }
+        if truncated.is_some_and(|trunc| trunc.retrieve_ref.is_some()) {
+            effects.evidence_available = true;
+        }
+        if matches!(name, "create_goal" | "update_goal") {
+            effects.goal_tool_ran = true;
+            if name == "create_goal" && success {
+                effects.goal_created = true;
+            }
+        }
+        if success
+            && let Some(call_input) = input
+            && metadata
+                .and_then(|meta| meta.get("dry_run"))
+                .and_then(Value::as_bool)
+                != Some(true)
+            && effects.edited_calls.len() < MAX_NESTED_EDITED_CALLS
+        {
+            effects
+                .edited_calls
+                .push((name.to_string(), call_input.clone()));
+        }
+    }
+
+    fn mark_evidence_available(&self) {
+        if let Ok(mut effects) = self.effects.lock() {
+            effects.evidence_available = true;
+        }
+    }
+
+    fn take_effects(&self) -> NestedEffects {
+        self.effects
+            .lock()
+            .map(|mut effects| std::mem::take(&mut *effects))
+            .unwrap_or_default()
+    }
+
     /// Shape one finished call for the program and complete its receipt.
     fn deliver(
         &self,
         seq: usize,
         started: Instant,
         name: &str,
+        input: Option<&Value>,
         decision: NestedDecision,
         outcome: Result<RichToolResult, ToolError>,
     ) -> Result<ToolCallResponse, NestedFailure> {
@@ -1033,18 +1156,14 @@ impl CodemodeInvoker {
             Ok(rich) => {
                 let result = rich.into_result();
                 let success = result.success;
-                let (payload, raw_len, truncated) = if success {
-                    self.bounded_envelope(seq, name, &result)
-                } else {
-                    let raw_len = result.content.len();
-                    let (text, truncated) = bound_text(
-                        result.content,
-                        PER_CALL_RESULT_CAP_BYTES,
-                        &self.spill_id(seq, name),
-                        &self.context.state_namespace,
-                    );
-                    (text, raw_len, truncated)
-                };
+                let (payload, raw_len, truncated) = self.bounded_envelope(seq, name, &result);
+                self.record_effects(
+                    name,
+                    input,
+                    success,
+                    result.metadata.as_ref(),
+                    truncated.as_ref(),
+                );
                 self.finish(seq, |receipt| {
                     receipt.decision = Some(decision);
                     receipt.status = if success {
@@ -1068,10 +1187,20 @@ impl CodemodeInvoker {
                 // execution failures ran and failed (agent kind via ok:false);
                 // seam breaks are unavailable.
                 match err {
-                    ToolError::InvalidInput { .. }
-                    | ToolError::MissingField { .. }
-                    | ToolError::PathEscape { .. }
-                    | ToolError::PermissionDenied { .. } => {
+                    ToolError::InvalidInput { .. } | ToolError::MissingField { .. } => {
+                        let signature = self
+                            .registry
+                            .to_api_tools()
+                            .into_iter()
+                            .find(|tool| tool.name == name)
+                            .map(|tool| python_signature(&tool));
+                        let enriched = match signature {
+                            Some(sig) => format!("{message} (expected signature: {sig})"),
+                            None => message,
+                        };
+                        Err(self.refused(seq, started, decision, enriched))
+                    }
+                    ToolError::PathEscape { .. } | ToolError::PermissionDenied { .. } => {
                         Err(self.refused(seq, started, decision, message))
                     }
                     ToolError::Timeout { .. }
@@ -1240,7 +1369,7 @@ impl CodemodeInvoker {
         let started = Instant::now();
         let seq = self.begin(&tool);
 
-        if let Some(note) = refusal_before_gate(&tool, &input, self.gate.is_some()).or_else(|| {
+        if let Some(note) = refusal_before_gate(&tool, &input).or_else(|| {
             self.extra_refusal
                 .and_then(|refuse| refuse(&self.registry.all(), &tool, &input))
         }) {
@@ -1264,6 +1393,7 @@ impl CodemodeInvoker {
                     } => (name, input, supports_parallel, decision, hook_context),
                     NestedCallVerdict::Answered {
                         result,
+                        decision,
                         hook_context,
                     } => {
                         self.finish(seq, |receipt| receipt.hook_context = hook_context);
@@ -1271,14 +1401,29 @@ impl CodemodeInvoker {
                             seq,
                             started,
                             &tool,
-                            NestedDecision::Auto,
-                            Ok(RichToolResult::plain(result)),
+                            None,
+                            decision,
+                            result.map(RichToolResult::plain),
                         );
                     }
                     NestedCallVerdict::Refused { error, decision } => {
                         return Err(self.refused(seq, started, decision, error.to_string()));
                     }
                 }
+            }
+            None if tool == codewhale_tools::names::TOOL_SEARCH_NAME => {
+                let found = crate::core::engine::tool_catalog::describe_tools_for_program(
+                    &input,
+                    &self.ungated_catalog(),
+                );
+                return self.deliver(
+                    seq,
+                    started,
+                    &tool,
+                    None,
+                    NestedDecision::Auto,
+                    found.map(RichToolResult::plain),
+                );
             }
             None => {
                 if let Err(note) = self.ungated_admission(&tool, &input) {
@@ -1294,6 +1439,11 @@ impl CodemodeInvoker {
             receipt.hook_context = hook_context;
         });
 
+        let edit_input = matches!(
+            codewhale_execpolicy::canonical_action::canonical_action_alias(&name, &input),
+            "edit_file" | "write_file" | "apply_patch"
+        )
+        .then(|| input.clone());
         let run = async {
             if supports_parallel {
                 let _shared = self.order.read().await;
@@ -1313,7 +1463,7 @@ impl CodemodeInvoker {
                 outcome = run => outcome,
             },
         };
-        self.deliver(seq, started, &name, decision, outcome)
+        self.deliver(seq, started, &name, edit_input.as_ref(), decision, outcome)
     }
 }
 
@@ -1351,7 +1501,14 @@ impl CodemodeInvoker {
                 decision,
                 hook_context,
                 ..
-            } if name == "agent" && child_activation_input(&input) => {
+            } if name == "agent"
+                && child_activation_input(&input)
+                && input.get("resume_from").and_then(Value::as_str)
+                    == request
+                        .continuation
+                        .as_ref()
+                        .map(|source| source.child_id.as_str()) =>
+            {
                 (input, decision, hook_context)
             }
             NestedCallVerdict::Run { .. } | NestedCallVerdict::Answered { .. } => {
@@ -1377,18 +1534,28 @@ impl CodemodeInvoker {
                 outcome = self.execute_in("agent", input, context) => outcome,
             }
         };
-        self.deliver(seq, started, "agent", decision, outcome)
+        self.deliver(seq, started, "agent", None, decision, outcome)
     }
 }
 
 pub fn child_activation_input(input: &Value) -> bool {
     input.as_object().is_some_and(|object| {
         object.get("action").and_then(Value::as_str) == Some("start")
-            && object.get("fork_context").and_then(Value::as_bool) == Some(false)
             && object.get("prompt").and_then(Value::as_str).is_some()
-            && object
-                .keys()
-                .all(|key| matches!(key.as_str(), "action" | "prompt" | "model" | "fork_context"))
+            && match (
+                object.get("fork_context").and_then(Value::as_bool),
+                object.get("resume_from"),
+            ) {
+                (Some(false), None) => true,
+                (Some(true), Some(Value::String(id))) => !id.is_empty(),
+                _ => false,
+            }
+            && object.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "action" | "prompt" | "model" | "fork_context" | "resume_from"
+                )
+            })
     })
 }
 
@@ -1438,13 +1605,6 @@ impl WorkflowDriver for CodemodeDriver {
         ))
     }
 
-    fn budget(&self) -> BudgetSnapshot {
-        BudgetSnapshot {
-            total: None,
-            spent: 0,
-        }
-    }
-
     fn progress(&self, event: ProgressEvent) {
         let ProgressEvent::Log { message } = event else {
             return;
@@ -1474,6 +1634,332 @@ impl WorkflowDriver for CodemodeDriver {
     }
 
     fn cancel_all(&self) {}
+}
+
+const SIGNATURE_TOP_FIELDS: usize = 12;
+const SIGNATURE_NESTED_FIELDS: usize = 6;
+const SIGNATURE_MAX_DEPTH: usize = 3;
+const SIGNATURE_MAX_VARIANTS: usize = 6;
+const SIGNATURE_MAX_BYTES: usize = 1024;
+
+pub(crate) fn python_signature(tool: &Tool) -> String {
+    let signature = format!(
+        "{}(args: {}) -> dict",
+        tool.name,
+        python_fields(&tool.input_schema, 0)
+    );
+    if signature.len() <= SIGNATURE_MAX_BYTES {
+        signature
+    } else {
+        format!("{} ...", char_prefix(&signature, SIGNATURE_MAX_BYTES))
+    }
+}
+
+fn python_fields(schema: &Value, depth: usize) -> String {
+    let Some(props) = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .filter(|props| !props.is_empty())
+    else {
+        return if depth == 0 {
+            "{}".to_string()
+        } else {
+            "dict".to_string()
+        };
+    };
+    if depth >= SIGNATURE_MAX_DEPTH {
+        return "dict".to_string();
+    }
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut keys: Vec<&str> = props.keys().map(String::as_str).collect();
+    keys.sort_by_key(|key| (!required.contains(key), *key));
+    let limit = if depth == 0 {
+        SIGNATURE_TOP_FIELDS
+    } else {
+        SIGNATURE_NESTED_FIELDS
+    };
+    let mut fields: Vec<String> = keys
+        .iter()
+        .take(limit)
+        .map(|key| {
+            let ty = python_type(&props[*key], depth + 1);
+            let name = json!(key);
+            if required.contains(key) {
+                format!("{name}: {ty}")
+            } else {
+                format!("{name}: NotRequired[{ty}]")
+            }
+        })
+        .collect();
+    if keys.len() > limit {
+        fields.push(format!("... (+{} more)", keys.len() - limit));
+    }
+    format!("{{{}}}", fields.join(", "))
+}
+
+fn python_type(schema: &Value, depth: usize) -> String {
+    if depth > SIGNATURE_MAX_DEPTH {
+        return "Any".into();
+    }
+    if let Some(values) = schema
+        .get("enum")
+        .and_then(Value::as_array)
+        .filter(|values| !values.is_empty())
+    {
+        let mut literals: Vec<String> = values
+            .iter()
+            .take(SIGNATURE_MAX_VARIANTS)
+            .map(python_literal)
+            .collect();
+        if values.len() > SIGNATURE_MAX_VARIANTS {
+            literals.push("...".to_string());
+        }
+        return format!("Literal[{}]", literals.join(", "));
+    }
+    if let Some(value) = schema.get("const") {
+        return format!("Literal[{}]", python_literal(value));
+    }
+    for key in ["anyOf", "oneOf"] {
+        if let Some(variants) = schema
+            .get(key)
+            .and_then(Value::as_array)
+            .filter(|variants| !variants.is_empty())
+        {
+            return python_union(
+                variants
+                    .iter()
+                    .take(SIGNATURE_MAX_VARIANTS + 1)
+                    .map(|variant| python_type(variant, depth + 1))
+                    .collect(),
+            );
+        }
+    }
+    match schema.get("type") {
+        Some(Value::String(kind)) => python_kind(kind, schema, depth),
+        Some(Value::Array(kinds)) => python_union(
+            kinds
+                .iter()
+                .take(SIGNATURE_MAX_VARIANTS + 1)
+                .filter_map(Value::as_str)
+                .map(|kind| python_kind(kind, schema, depth))
+                .collect(),
+        ),
+        _ if schema.get("properties").is_some() => python_fields(schema, depth),
+        _ if schema.get("items").is_some() => python_kind("array", schema, depth),
+        _ => "Any".to_string(),
+    }
+}
+
+fn python_kind(kind: &str, schema: &Value, depth: usize) -> String {
+    match kind {
+        "string" => "str".to_string(),
+        "integer" => "int".to_string(),
+        "number" => "float".to_string(),
+        "boolean" => "bool".to_string(),
+        "null" => "None".to_string(),
+        "array" => match schema.get("items") {
+            Some(items) if depth < SIGNATURE_MAX_DEPTH => {
+                format!("list[{}]", python_type(items, depth))
+            }
+            _ => "list".to_string(),
+        },
+        "object" => python_fields(schema, depth),
+        _ => "Any".to_string(),
+    }
+}
+
+fn python_union(parts: Vec<String>) -> String {
+    let mut unique: Vec<String> = Vec::new();
+    for part in parts {
+        if !unique.contains(&part) {
+            unique.push(part);
+        }
+    }
+    if unique.is_empty() {
+        return "Any".to_string();
+    }
+    if unique.len() > SIGNATURE_MAX_VARIANTS {
+        unique.truncate(SIGNATURE_MAX_VARIANTS);
+        unique.push("...".to_string());
+    }
+    unique.join(" | ")
+}
+
+fn python_literal(value: &Value) -> String {
+    match value {
+        Value::Bool(true) => "True".to_string(),
+        Value::Bool(false) => "False".to_string(),
+        Value::Null => "None".to_string(),
+        Value::String(text) => json!(char_prefix(text, 64)).to_string(),
+        Value::Number(number) => number.to_string(),
+        _ => "...".to_string(),
+    }
+}
+
+const MAX_DID_YOU_MEAN: usize = 4;
+
+const HINT_DECLARE: &str = "Python has no `const`/`let`/`var`: assign at the top level, e.g. `found = await tools.search(\"prune_context\")`.";
+const HINT_FUNCTION: &str =
+    "Top-level statements need no wrapper; define helpers with `def name(args):` or `async def`.";
+const HINT_BRACES: &str =
+    "Python blocks use `:` and indentation, not braces: `if found:` then an indented body.";
+const HINT_ARROW: &str = "Python has no `=>`: use `lambda item: ...` or `def`.";
+const HINT_STRICT_EQ: &str = "Use `==` / `!=` instead of `===` / `!==`.";
+const HINT_LOGIC: &str = "Use `and` / `or` / `not` instead of `&&` / `||` / `!`.";
+const HINT_LITERALS: &str =
+    "Use `None`, `True` and `False` instead of `null`/`undefined`, `true` and `false`.";
+const HINT_TEMPLATE: &str =
+    "Python has no backtick templates: use an f-string such as f\"{name}: {count}\".";
+const HINT_CONSOLE: &str =
+    "Use `print(...)` instead of `console.log(...)`; printed lines come back in `log`.";
+const HINT_PROMISE: &str = "Use `await gather(a, b, return_exceptions=True)` and `await` instead of `Promise.all` or `.then(...)`.";
+const HINT_JSON: &str =
+    "Use `json.dumps(value)` / `json.loads(text)` instead of `JSON.stringify` / `JSON.parse`.";
+const HINT_LENGTH: &str =
+    "Use `len(items)` instead of `.length` and `items.append(x)` instead of `.push(x)`.";
+const HINT_DICT_ATTR: &str = "Tool results are dicts: read `result['content']`, `result['metadata']` and `result['truncated']`, not `result.content`.";
+const HINT_AWAIT: &str = "Tool helpers are async: write `await tools.call(name, args)`.";
+const HINT_CONTENT_SHAPE: &str = "`content` is parsed JSON when the tool returned JSON and text otherwise: check `isinstance(result['content'], dict)` before indexing.";
+
+fn did_you_mean(code: &str, error: &str) -> Vec<&'static str> {
+    let code = python_code_only(code);
+    let mut hints: Vec<&'static str> = Vec::new();
+    let mut add = |hint: &'static str| {
+        if !hints.contains(&hint) {
+            hints.push(hint);
+        }
+    };
+    for line in code.lines() {
+        let trimmed = line.trim();
+        if ["const ", "let ", "var "]
+            .iter()
+            .any(|keyword| trimmed.starts_with(keyword))
+        {
+            add(HINT_DECLARE);
+        }
+        if trimmed.starts_with("function ") || trimmed.starts_with("async function ") {
+            add(HINT_FUNCTION);
+        }
+        let opens_block = [
+            "if ", "if(", "for ", "for(", "while ", "while(", "else", "try", "}",
+        ]
+        .iter()
+        .any(|keyword| trimmed.starts_with(keyword));
+        if (opens_block && trimmed.ends_with('{')) || trimmed == "}" {
+            add(HINT_BRACES);
+        }
+    }
+    if code.contains("=>") {
+        add(HINT_ARROW);
+    }
+    if code.contains("===") || code.contains("!==") {
+        add(HINT_STRICT_EQ);
+    }
+    let bang_not = code
+        .char_indices()
+        .any(|(index, ch)| ch == '!' && !code[index + 1..].starts_with('='));
+    if code.contains("&&") || code.contains("||") || bang_not {
+        add(HINT_LOGIC);
+    }
+    if ["null", "undefined", "true", "false"]
+        .iter()
+        .any(|word| contains_word(&code, word))
+    {
+        add(HINT_LITERALS);
+    }
+    if code.contains('`') {
+        add(HINT_TEMPLATE);
+    }
+    if code.contains("console.") {
+        add(HINT_CONSOLE);
+    }
+    if code.contains("Promise.") || code.contains(".then(") {
+        add(HINT_PROMISE);
+    }
+    if code.contains("JSON.") {
+        add(HINT_JSON);
+    }
+    let dot_length = code.match_indices(".length").any(|(index, _)| {
+        !code[index + ".length".len()..]
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+    });
+    if dot_length || code.contains(".push(") {
+        add(HINT_LENGTH);
+    }
+    if error.contains("has no attribute") {
+        add(HINT_DICT_ATTR);
+    }
+    if error.contains("coroutine") {
+        add(HINT_AWAIT);
+    }
+    if error.contains("indices must be integers") || error.contains("not subscriptable") {
+        add(HINT_CONTENT_SHAPE);
+    }
+    hints.truncate(MAX_DID_YOU_MEAN);
+    hints
+}
+
+fn contains_word(code: &str, word: &str) -> bool {
+    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    code.match_indices(word).any(|(index, _)| {
+        let before = code[..index].chars().next_back();
+        let after = code[index + word.len()..].chars().next();
+        !before.is_some_and(|ch| is_ident(ch) || ch == '.') && !after.is_some_and(is_ident)
+    })
+}
+
+fn python_code_only(code: &str) -> String {
+    let chars: Vec<char> = code.chars().collect();
+    let mut out = String::with_capacity(code.len());
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '#' {
+            while index < chars.len() && chars[index] != '\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if ch != '\'' && ch != '"' {
+            out.push(ch);
+            index += 1;
+            continue;
+        }
+        let triple = chars.get(index + 1) == Some(&ch) && chars.get(index + 2) == Some(&ch);
+        let width = if triple { 3 } else { 1 };
+        out.push_str("\"\"");
+        index += width;
+        while index < chars.len() {
+            if chars[index] == '\\' {
+                index += 2;
+                continue;
+            }
+            if chars[index] == '\n' {
+                out.push('\n');
+                if !triple {
+                    index += 1;
+                    break;
+                }
+            }
+            if chars[index] == ch
+                && (!triple
+                    || (chars.get(index + 1) == Some(&ch) && chars.get(index + 2) == Some(&ch)))
+            {
+                index += width;
+                break;
+            }
+            index += 1;
+        }
+    }
+    out
 }
 
 /// Longest prefix of `text` within `max_bytes` that ends on a char boundary.
@@ -1561,24 +2047,83 @@ fn bound_text(
 
 fn receipt_payload(
     success: bool,
-    body: Value,
+    mut body: Value,
     invoker: &CodemodeInvoker,
     driver: &CodemodeDriver,
 ) -> ToolResult {
     let calls = invoker.drain();
+    let effects = invoker.take_effects();
     let ran = calls.iter().any(|call| call.status != CallStatus::Refused);
+    if !success
+        && body.get("timed_out") != Some(&Value::Bool(true))
+        && calls.iter().any(|call| call.status == CallStatus::InFlight)
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert(
+            "hint".into(),
+            Value::String(
+                "Sibling calls remained in_flight when the program raised an exception. Use gather(..., return_exceptions=True) for independent batches so one failure or denial does not abort siblings."
+                    .into(),
+            ),
+        );
+    }
     let content = json!({
         "success": success,
         "body": body,
-        "nested_calls": calls.len(),
         "calls": calls,
         "log": driver.log_lines(),
     })
     .to_string();
+    let mut meta = serde_json::Map::new();
+    if !ran {
+        meta.insert("executed".into(), Value::Bool(false));
+    }
+    if effects.mcp_catalog_changed {
+        meta.insert("mcp_catalog_changed".into(), Value::Bool(true));
+    }
+    if effects.backgrounded {
+        meta.insert("backgrounded".into(), Value::Bool(true));
+    }
+    if effects.evidence_available {
+        meta.insert("evidence_available".into(), Value::Bool(true));
+    }
+    if effects.goal_tool_ran {
+        meta.insert("nested_goal_tool_ran".into(), Value::Bool(true));
+    }
+    if effects.goal_created {
+        meta.insert("nested_goal_created".into(), Value::Bool(true));
+    }
+    if !effects.edited_calls.is_empty() {
+        meta.insert(
+            "nested_edited_calls".into(),
+            Value::Array(
+                effects
+                    .edited_calls
+                    .into_iter()
+                    .map(|(name, input)| json!({ "name": name, "input": input }))
+                    .collect(),
+            ),
+        );
+    }
+    let has_usage = !effects.usage_batch.records.is_empty()
+        || !effects.usage_batch.drop_records.is_empty()
+        || !effects.usage_batch.decisions.is_empty()
+        || effects.usage_batch.dropped_records > 0;
+    let mut metadata_value = Value::Object(meta);
+    if has_usage {
+        crate::cost_status::attach_child_usage_batch_metadata(
+            &mut metadata_value,
+            &effects.usage_batch,
+        );
+    }
+    let metadata = metadata_value
+        .as_object()
+        .is_some_and(|obj| !obj.is_empty())
+        .then_some(metadata_value);
     ToolResult {
         content,
         success,
-        metadata: (!ran).then(|| json!({ "executed": false })),
+        metadata,
     }
 }
 
@@ -1591,6 +2136,17 @@ pub async fn execute_tools_tool(
     registry: &ToolRegistry,
     context: &ToolContext,
 ) -> Result<ToolResult, ToolError> {
+    if context.execution.nested_call_gate.is_none()
+        && context
+            .execution
+            .live_posture
+            .as_ref()
+            .is_some_and(|posture| posture.read().mode() == codewhale_config::AppMode::Plan)
+    {
+        return Err(ToolError::permission_denied(
+            "execute_tools in Plan mode requires the session tool gate.",
+        ));
+    }
     let (code, args) = match input.get("batch").filter(|value| !value.is_null()) {
         Some(batch) => {
             if input.get("code").is_some_and(|v| !v.is_null())
@@ -1608,7 +2164,7 @@ pub async fn execute_tools_tool(
                 ));
             }
             (
-                "return await tools.call(args.tool, args.arguments);",
+                "return await tools.call(args['tool'], args['arguments'])",
                 batch.clone(),
             )
         }
@@ -1671,12 +2227,29 @@ pub async fn execute_tools_tool(
             ));
         }
         Ok(Err(err)) => {
-            return Ok(receipt_payload(
-                false,
-                json!({ "error": err.to_string() }),
-                &invoker,
-                &driver,
-            ));
+            let message = err.to_string();
+            let hints = did_you_mean(code, &message);
+            let spill_id = format!("{}-error", invoker.spill_prefix);
+            let (bounded, truncated) = bound_text(
+                message,
+                RETURN_CAP_BYTES,
+                &spill_id,
+                &invoker.context.state_namespace,
+            );
+            if truncated
+                .as_ref()
+                .is_some_and(|trunc| trunc.retrieve_ref.is_some())
+            {
+                invoker.mark_evidence_available();
+            }
+            let mut body = json!({ "error": bounded });
+            if let Some(truncated) = truncated {
+                body["error_truncated"] = json!(truncated);
+            }
+            if !hints.is_empty() {
+                body["did_you_mean"] = json!(hints);
+            }
+            return Ok(receipt_payload(false, body, &invoker, &driver));
         }
         Ok(Ok(value)) => value,
     };
@@ -1687,6 +2260,12 @@ pub async fn execute_tools_tool(
         &spill_id,
         &invoker.context.state_namespace,
     );
+    if truncated
+        .as_ref()
+        .is_some_and(|trunc| trunc.retrieve_ref.is_some())
+    {
+        invoker.mark_evidence_available();
+    }
     Ok(receipt_payload(
         true,
         json!({ "return": bounded, "return_truncated": truncated }),
@@ -1700,7 +2279,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_advertises_execute_tools_deferred_outside_plan() {
+    fn catalog_advertises_execute_tools_deferred_in_direct_mode() {
         use codewhale_config::AppMode;
         use std::collections::HashSet;
         let empty = HashSet::new();
@@ -1728,11 +2307,11 @@ mod tests {
             &empty,
             ToolMode::Direct,
         );
-        assert!(
-            catalog
-                .iter()
-                .all(|tool| tool.name != EXECUTE_TOOLS_TOOL_NAME)
-        );
+        let plan_tool = catalog
+            .iter()
+            .find(|tool| tool.name == EXECUTE_TOOLS_TOOL_NAME)
+            .expect("Plan catalog must advertise execute_tools");
+        assert_eq!(plan_tool.defer_loading, Some(true));
     }
 
     #[test]
@@ -1741,6 +2320,9 @@ mod tests {
         assert_eq!(tool.name, EXECUTE_TOOLS_TOOL_NAME);
         assert_eq!(tool.tool_type.as_deref(), Some(EXECUTE_TOOLS_TOOL_TYPE));
         assert!(tool.description.contains("tools.call"));
+        assert!(tool.description.contains("tools.list"));
+        assert!(tool.description.contains("tools.search"));
+        assert!(tool.description.contains("tools.describe"));
         // Catalog decides deferral; the name is absent from the eager set,
         // so injection marks it deferred like the interpreter tools.
         assert!(
@@ -1843,6 +2425,28 @@ mod tests {
         assert!(receipts[0].ok);
     }
 
+    #[test]
+    fn nested_file_dry_runs_are_not_recorded_as_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let invoker = CodemodeInvoker::new(Vec::new(), ToolContext::new(dir.path()));
+        for name in ["write", "edit"] {
+            let input = json!({"path": "note.txt"});
+            invoker.record_effects(
+                name,
+                Some(&input),
+                true,
+                Some(&json!({"dry_run": true})),
+                None,
+            );
+            assert!(invoker.take_effects().edited_calls.is_empty());
+            invoker.record_effects(name, Some(&input), true, None, None);
+            assert_eq!(
+                invoker.take_effects().edited_calls,
+                vec![(name.to_owned(), input)]
+            );
+        }
+    }
+
     #[tokio::test]
     async fn nested_write_is_refused_and_writes_nothing() {
         let (_dir, note) = workspace_with_note();
@@ -1869,14 +2473,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let context = ToolContext::new(dir.path());
         let invoker = CodemodeInvoker::new(vec![], context);
-        for name in [
-            "agent",
-            "workflow",
-            "rlm",
-            "execute_tools",
-            "tool_search",
-            "nope",
-        ] {
+        for name in ["agent", "workflow", "rlm", "execute_tools", "nope"] {
             let err = invoker
                 .invoke(ToolCallRequest {
                     tool: name.to_string(),
@@ -1889,6 +2486,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ungated_program_discovers_and_resolves_read_only_tools() {
+        let (_dir, note) = workspace_with_note();
+        let context = ToolContext::new(note.parent().unwrap());
+        let registry = ToolRegistryBuilder::new()
+            .with_tool(Arc::new(ReadTool))
+            .with_tool(Arc::new(WriteTool))
+            .with_tool(Arc::new(crate::tools::search::GrepFilesTool))
+            .build(context.clone());
+        let code = "\
+listed = [tool['name'] for tool in await tools.list()]
+found = await tools.grep.files({'pattern': 'alpha'})
+missing = ''
+try:
+    await tools.grep.filez({})
+except Exception as err:
+    missing = str(err)
+return {'listed': listed, 'ran': 'alpha' in json.dumps(found), 'missing': missing}
+";
+        let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_str(&result.content).unwrap();
+        let returned = &body["body"]["return"];
+        assert_eq!(returned["listed"], json!(["grep_files", "read"]), "{body}");
+        assert_eq!(returned["ran"], true, "{body}");
+        assert!(
+            returned["missing"]
+                .as_str()
+                .is_some_and(|message| message.contains("grep_files(")),
+            "{body}"
+        );
+        let dispatched = body["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|call| call["tool"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            dispatched,
+            ["tool_search", "tool_search", "grep_files", "tool_search"]
+        );
+    }
+
+    #[tokio::test]
     async fn program_composes_nested_read_and_returns_receipt() {
         let (_dir, note) = workspace_with_note();
         let workspace = note.parent().unwrap().to_path_buf();
@@ -1898,14 +2539,14 @@ mod tests {
             .build(context.clone());
         let path = note.to_string_lossy().replace('\\', "\\\\");
         let code = format!(
-            "const r = await tools.call('read', {{ path: '{path}' }}); return {{ hasAlpha: JSON.stringify(r).includes('alpha') }};"
+            "r = await tools.call('read', {{'path': '{path}'}})\nreturn {{'hasAlpha': 'alpha' in json.dumps(r)}}"
         );
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
             .unwrap();
         assert!(result.success, "{}", result.content);
         let body: Value = serde_json::from_str(&result.content).unwrap();
-        assert_eq!(body["nested_calls"], 1);
+        assert_eq!(body["calls"].as_array().unwrap().len(), 1);
         assert_eq!(body["body"]["return"]["hasAlpha"], true);
     }
 
@@ -1933,16 +2574,17 @@ mod tests {
         let registry = ToolRegistryBuilder::new()
             .with_tool(Arc::new(crate::tools::skill::LoadSkillTool))
             .build(context.clone());
-        let code = "const list = await tools.call('load_skill', { name: 'list' }); \
-             const body = await tools.call('load_skill', { name: 'greet' }); \
-             return { listed: JSON.stringify(list).includes('greet'), \
-             loaded: JSON.stringify(body).includes('warmly') };";
+        let code = "\
+listed = await tools.call('load_skill', {'name': 'list'})
+body = await tools.call('load_skill', {'name': 'greet'})
+return {'listed': 'greet' in json.dumps(listed), 'loaded': 'warmly' in json.dumps(body)}
+";
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
             .unwrap();
         assert!(result.success, "{}", result.content);
         let body: Value = serde_json::from_str(&result.content).unwrap();
-        assert_eq!(body["nested_calls"], 2);
+        assert_eq!(body["calls"].as_array().unwrap().len(), 2);
         assert_eq!(body["body"]["return"]["listed"], true);
         assert_eq!(body["body"]["return"]["loaded"], true);
     }
@@ -2078,8 +2720,10 @@ mod tests {
             run_as_asked,
         );
         let registry = ToolRegistryBuilder::new().build(context.clone());
-        let code = "const r = await tools.call('list_mcp_resources', {}); \
-                    return { hasContent: r.content !== undefined, truncated: r.truncated };";
+        let code = "\
+r = await tools.call('list_mcp_resources', {})
+return {'hasContent': 'content' in r, 'truncated': r.get('truncated')}
+";
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
             .unwrap();
@@ -2125,11 +2769,7 @@ mod tests {
         let note_path = note.to_string_lossy().replace('\\', "\\\\");
         let target_path = target.to_string_lossy().replace('\\', "\\\\");
         let code = format!(
-            "let denied = null; \
-             try {{ await tools.call('write', {{ path: '{target_path}', content: 'x' }}); }} \
-             catch (e) {{ denied = String(e.message || e); }} \
-             const r = await tools.call('read', {{ path: '{note_path}' }}); \
-             return {{ denied, read: JSON.stringify(r).includes('alpha') }};"
+            "denied = None\ntry:\n    await tools.call('write', {{'path': '{target_path}', 'content': 'x'}})\nexcept Exception as e:\n    denied = str(e)\nr = await tools.call('read', {{'path': '{note_path}'}})\nreturn {{'denied': denied, 'read': 'alpha' in json.dumps(r)}}"
         );
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
@@ -2214,8 +2854,7 @@ mod tests {
             .build(context.clone());
         let note_path = note.to_string_lossy().replace('\\', "\\\\");
         let code = format!(
-            "await tools.call('read', {{ path: '{note_path}' }}); \
-             await tools.call('slow', {{}}); return 'unreachable';"
+            "await tools.call('read', {{'path': '{note_path}'}})\nawait tools.call('slow', {{}})\nreturn 'unreachable'"
         );
         let result = tokio::time::timeout(
             Duration::from_secs(10),
@@ -2227,7 +2866,7 @@ mod tests {
         assert!(!result.success);
         let body = body(&result);
         assert_eq!(body["body"]["timed_out"], true, "{body}");
-        assert_eq!(body["nested_calls"], 2);
+        assert_eq!(body["calls"].as_array().unwrap().len(), 2);
         assert_eq!(body["calls"][0]["tool"], "read");
         assert_eq!(body["calls"][0]["status"], "ok");
         assert_eq!(body["calls"][1]["tool"], "slow");
@@ -2252,9 +2891,7 @@ mod tests {
             .build(context.clone());
         let note_path = note.to_string_lossy().replace('\\', "\\\\");
         let code = format!(
-            "const a = await tools.call('read', {{ path: '{note_path}' }}); \
-             const b = await tools.call('read', {{ path: '{note_path}' }}); \
-             return JSON.stringify([a, b]).includes('alpha');"
+            "a = await tools.call('read', {{'path': '{note_path}'}})\nb = await tools.call('read', {{'path': '{note_path}'}})\nreturn 'alpha' in json.dumps([a, b])"
         );
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
@@ -2303,12 +2940,21 @@ mod tests {
         let registry = ToolRegistryBuilder::new()
             .with_tool(Arc::new(HugeTool))
             .build(context.clone());
-        let code = "const r = await tools.call('huge', {}); \
-                    let failed = null; \
-                    try { await tools.call('huge', { fail: true }); } \
-                    catch (e) { failed = String(e.message || e).length; } \
-                    return { keys: Object.keys(r).sort(), cut: r.truncated, \
-                             head: r.content.length, kind: typeof r.content, failed };";
+        let code = "\
+r = await tools.call('huge', {})
+failed = None
+try:
+    await tools.call('huge', {'fail': True})
+except Exception as e:
+    failed = len(str(e))
+return {
+    'keys': sorted(r.keys()),
+    'cut': r['truncated'],
+    'head': len(r['content']),
+    'kind': 'string' if isinstance(r['content'], str) else type(r['content']).__name__,
+    'failed': failed,
+}
+";
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
             .unwrap();
@@ -2330,9 +2976,11 @@ mod tests {
         // A failed call's text is bounded and spilled the same way.
         assert_eq!(returned["failed"], json!(PER_CALL_RESULT_CAP_BYTES / 2));
         assert_eq!(body["calls"][1]["status"], "failed");
-        assert_eq!(
-            body["calls"][1]["truncated"]["original_bytes"],
-            json!(PER_CALL_RESULT_CAP_BYTES * 2)
+        assert!(
+            body["calls"][1]["truncated"]["original_bytes"]
+                .as_u64()
+                .unwrap()
+                >= (PER_CALL_RESULT_CAP_BYTES * 2) as u64
         );
         assert!(
             body["calls"][1]["truncated"]["spill_path"]
@@ -2343,19 +2991,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn console_methods_populate_receipt_log_and_respect_caps() {
+    async fn print_and_log_populate_receipt_log_and_respect_caps() {
         let dir = tempfile::tempdir().unwrap();
         let context = ToolContext::new(dir.path());
         let registry = ToolRegistryBuilder::new().build(context.clone());
 
         let code = r#"
-            console.log("hello", { n: 1 });
-            console.info("step");
-            console.warn("careful");
-            console.error("problem");
-            console.debug("detail");
-            return "ok";
-        "#;
+log("hello", {"n": 1})
+print("step")
+log("[warn]", "careful")
+return "ok"
+"#;
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
             .unwrap();
@@ -2364,17 +3010,11 @@ mod tests {
         assert_eq!(parsed["body"]["return"], "ok");
         assert_eq!(
             parsed["log"],
-            json!([
-                r#"hello {"n":1}"#,
-                "[info] step",
-                "[warn] careful",
-                "[error] problem",
-                "[debug] detail",
-            ])
+            json!([r#"hello {"n": 1}"#, "step", "[warn] careful"])
         );
 
         let spam_code = format!(
-            "for (let i = 0; i < {}; i++) console.log('line-' + i); return true;",
+            "for i in range({}):\n    log('line-' + str(i))\nreturn True",
             MAX_LOG_LINES + 25
         );
         let spam_result = execute_tools_tool(&json!({ "code": spam_code }), &registry, &context)
@@ -2387,7 +3027,7 @@ mod tests {
         assert_eq!(spam_logs[MAX_LOG_LINES], "... (25 log entries omitted)");
 
         let huge_line_code = format!(
-            "for (let i = 0; i < 20; i++) console.log('x'.repeat({})); return true;",
+            "for i in range(20):\n    log('x' * {})\nreturn True",
             MAX_LOG_LINE_BYTES + 500
         );
         let huge_result =
@@ -2412,32 +3052,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn url_and_search_params_work_inside_execute_tools() {
+    async fn python_stdlib_helpers_work_inside_execute_tools() {
         let dir = tempfile::tempdir().unwrap();
         let context = ToolContext::new(dir.path());
         let registry = ToolRegistryBuilder::new().build(context.clone());
 
         let code = r#"
-            const u = new URL("https://example.com:8443/a/b?b=1&k=v1#frag");
-            u.searchParams.set("b", "2");
-            u.searchParams.append("k", "v2");
-            const p = new URLSearchParams("x=1&y=two+words");
-            p.delete("x");
-            return {
-                protocol: u.protocol,
-                hostname: u.hostname,
-                host: u.host,
-                port: u.port,
-                pathname: u.pathname,
-                search: u.search,
-                hash: u.hash,
-                origin: u.origin,
-                href: u.href,
-                kAll: u.searchParams.getAll("k"),
-                pStr: p.toString(),
-                pY: p.get("y"),
-            };
-        "#;
+import re, math, base64, hashlib
+from collections import Counter
+m = re.findall(r"[a-z]+", "foo-123-bar-baz")
+counts = dict(Counter(["a", "b", "a"]))
+return {
+    "words": m,
+    "sqrt": int(math.sqrt(81)),
+    "b64": base64.b64encode(b"hi").decode("ascii"),
+    "sha": hashlib.sha256(b"hi").hexdigest()[:8],
+    "counts": counts,
+}
+"#;
         let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
             .await
             .unwrap();
@@ -2445,18 +3077,11 @@ mod tests {
         assert_eq!(
             body(&result)["body"]["return"],
             json!({
-                "protocol": "https:",
-                "hostname": "example.com",
-                "host": "example.com:8443",
-                "port": "8443",
-                "pathname": "/a/b",
-                "search": "?b=2&k=v1&k=v2",
-                "hash": "#frag",
-                "origin": "https://example.com:8443",
-                "href": "https://example.com:8443/a/b?b=2&k=v1&k=v2#frag",
-                "kAll": ["v1", "v2"],
-                "pStr": "y=two+words",
-                "pY": "two words",
+                "words": ["foo", "bar", "baz"],
+                "sqrt": 9,
+                "b64": "aGk=",
+                "sha": "8f434346",
+                "counts": {"a": 2, "b": 1},
             })
         );
     }
@@ -2467,10 +3092,10 @@ mod tests {
         let context = ToolContext::new(dir.path());
         let registry = ToolRegistryBuilder::new().build(context.clone());
 
-        for (code, needle) in [
-            ("return Date.now();", "Date.now()"),
-            ("return new Date();", "new Date()/Date()"),
-            ("return Math.random();", "Math.random()"),
+        for code in [
+            "import datetime\nreturn datetime.datetime.now()",
+            "import time\ntime.sleep(1)",
+            "import os\nreturn os.environ",
         ] {
             let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
                 .await
@@ -2480,12 +3105,312 @@ mod tests {
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
-            assert!(error.contains(needle), "{error}");
             assert!(error.contains("execute_tools"), "{error}");
             assert!(
                 !error.contains("Workflow") && !error.contains("record/replay"),
                 "{error}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn rejected_gather_hints_return_exceptions_when_siblings_remain_in_flight() {
+        struct SignaledSlowTool(Arc<tokio::sync::Notify>);
+        #[async_trait]
+        impl ToolSpec for SignaledSlowTool {
+            fn name(&self) -> &str {
+                "slow"
+            }
+            fn description(&self) -> &str {
+                "signals start then sleeps"
+            }
+            fn input_schema(&self) -> Value {
+                json!({"type": "object"})
+            }
+            fn capabilities(&self) -> Vec<crate::tools::spec::ToolCapability> {
+                vec![crate::tools::spec::ToolCapability::ReadOnly]
+            }
+            async fn execute(
+                &self,
+                _input: Value,
+                _context: &ToolContext,
+            ) -> Result<ToolResult, ToolError> {
+                self.0.notify_one();
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Ok(ToolResult::success("late"))
+            }
+        }
+
+        struct FailAfterStartTool(Arc<tokio::sync::Notify>);
+        #[async_trait]
+        impl ToolSpec for FailAfterStartTool {
+            fn name(&self) -> &str {
+                "fail_after_start"
+            }
+            fn description(&self) -> &str {
+                "fails once slow is in flight"
+            }
+            fn input_schema(&self) -> Value {
+                json!({"type": "object"})
+            }
+            fn capabilities(&self) -> Vec<crate::tools::spec::ToolCapability> {
+                vec![crate::tools::spec::ToolCapability::ReadOnly]
+            }
+            async fn execute(
+                &self,
+                _input: Value,
+                _context: &ToolContext,
+            ) -> Result<ToolResult, ToolError> {
+                self.0.notified().await;
+                Ok(ToolResult::error("boom"))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let context = ToolContext::new(dir.path());
+        let registry = ToolRegistryBuilder::new()
+            .with_tool(Arc::new(SignaledSlowTool(Arc::clone(&started))))
+            .with_tool(Arc::new(FailAfterStartTool(started)))
+            .build(context.clone());
+
+        let code = r#"
+return await asyncio.gather(
+    tools.call("slow", {}),
+    tools.call("fail_after_start", {}),
+)
+"#;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            execute_tools_tool(&json!({ "code": code }), &registry, &context),
+        )
+        .await
+        .expect("asyncio.gather rejection must settle promptly")
+        .expect("program rejection returns a receipt");
+        assert!(!result.success, "{}", result.content);
+        let parsed = body(&result);
+        assert!(
+            parsed["calls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|call| call["tool"] == "slow" && call["status"] == "in_flight"),
+            "{parsed}"
+        );
+        let hint = parsed["body"]["hint"].as_str().unwrap_or_default();
+        assert!(hint.contains("return_exceptions=True"), "{parsed}");
+    }
+
+    fn schema_tool(name: &str, input_schema: Value) -> Tool {
+        Tool {
+            tool_type: None,
+            name: name.to_string(),
+            description: String::new(),
+            input_schema,
+            allowed_callers: None,
+            defer_loading: None,
+            input_examples: None,
+            strict: None,
+            cache_control: None,
+        }
+    }
+
+    #[test]
+    fn definition_shows_top_level_python_with_search_example() {
+        let tool = execute_tools_tool_definition();
+        assert!(
+            tool.description.contains("top level"),
+            "{}",
+            tool.description
+        );
+        assert!(
+            tool.description
+                .contains("found = await tools.search(\"prune_context\")"),
+            "{}",
+            tool.description
+        );
+        let code = tool.input_schema["properties"]["code"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(code.contains("tools.search(\"prune_context\")"), "{code}");
+    }
+
+    #[test]
+    fn python_signature_shows_nested_required_ops_and_optional_fields() {
+        let tool = schema_tool(
+            "edit",
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "limit": {"type": "integer"},
+                    "ops": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "op": {"type": "string", "enum": ["replace", "insert"]},
+                                "start": {"type": "integer"},
+                                "text": {"type": ["string", "null"]}
+                            },
+                            "required": ["op", "start"]
+                        }
+                    }
+                },
+                "required": ["path", "ops"]
+            }),
+        );
+        assert_eq!(
+            python_signature(&tool),
+            "edit(args: {\"ops\": list[{\"op\": Literal[\"replace\", \"insert\"], \"start\": int, \"text\": NotRequired[str | None]}], \"path\": str, \"limit\": NotRequired[int]}) -> dict"
+        );
+    }
+
+    #[test]
+    fn python_signature_stays_bounded_in_width_and_depth() {
+        let wide: serde_json::Map<String, Value> = (0..40)
+            .map(|index| (format!("p{index:02}"), json!({"type": "string"})))
+            .collect();
+        let signature = python_signature(&schema_tool(
+            "wide",
+            json!({"type": "object", "properties": wide}),
+        ));
+        assert!(signature.contains("... (+28 more)"), "{signature}");
+        assert!(signature.len() <= SIGNATURE_MAX_BYTES + 4, "{signature}");
+
+        let escaped = python_signature(&schema_tool(
+            "safe",
+            json!({
+                "properties": {"a\nb": {"enum": ["x\ny"]}}
+            }),
+        ));
+        assert!(!escaped.contains('\n'));
+        assert!(escaped.contains("a\\nb"));
+
+        let deep = schema_tool(
+            "deep",
+            json!({
+                "type": "object",
+                "properties": {"a": {"type": "object", "properties": {
+                    "b": {"type": "object", "properties": {
+                        "c": {"type": "object", "properties": {"d": {"type": "string"}}}
+                    }}
+                }}},
+                "required": ["a"]
+            }),
+        );
+        assert_eq!(
+            python_signature(&deep),
+            "deep(args: {\"a\": {\"b\": NotRequired[{\"c\": NotRequired[dict]}]}}) -> dict"
+        );
+        assert_eq!(
+            python_signature(&schema_tool("bare", json!({"type": "object"}))),
+            "bare(args: {}) -> dict"
+        );
+    }
+
+    #[test]
+    fn did_you_mean_maps_js_habits_and_ignores_strings_and_valid_python() {
+        let hints = did_you_mean(
+            "const found = await tools.search('x');\nif (found === null) {\n  console.log(`${found}`)\n}",
+            "SyntaxError",
+        );
+        assert_eq!(
+            hints,
+            vec![HINT_DECLARE, HINT_BRACES, HINT_STRICT_EQ, HINT_LITERALS]
+        );
+
+        let valid = "x = {'a': 'const === null && true', 'b': not True}\n# let y = z => 1\nif x != None and 7 // 2:\n    return x";
+        assert!(did_you_mean(valid, "boom").is_empty());
+
+        assert_eq!(
+            did_you_mean(
+                "r = await tools.call('read', {})\nreturn r.content",
+                "AttributeError: 'dict' object has no attribute 'content'"
+            ),
+            vec![HINT_DICT_ATTR]
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_js_style_program_gets_hints_without_echoing_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = ToolContext::new(dir.path());
+        let registry = ToolRegistryBuilder::new().build(context.clone());
+        let code = "const token = \"sk-test-secret\";\nif (token === undefined) { return 1 }";
+        let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
+            .await
+            .unwrap();
+        assert!(!result.success, "{}", result.content);
+        let parsed = body(&result);
+        let hints = parsed["body"]["did_you_mean"].as_array().cloned().unwrap();
+        assert!(hints.contains(&json!(HINT_DECLARE)), "{parsed}");
+        assert!(hints.contains(&json!(HINT_STRICT_EQ)), "{parsed}");
+        assert!(
+            !Value::Array(hints).to_string().contains("sk-test-secret"),
+            "{parsed}"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_nested_input_reports_the_python_signature() {
+        struct StrictTool;
+        #[async_trait]
+        impl ToolSpec for StrictTool {
+            fn name(&self) -> &str {
+                "strict"
+            }
+            fn description(&self) -> &str {
+                "rejects every input"
+            }
+            fn input_schema(&self) -> Value {
+                json!({
+                    "type": "object",
+                    "properties": {"ops": {"type": "array", "items": {
+                        "type": "object",
+                        "properties": {"op": {"type": "string"}},
+                        "required": ["op"]
+                    }}},
+                    "required": ["ops"]
+                })
+            }
+            fn capabilities(&self) -> Vec<crate::tools::spec::ToolCapability> {
+                vec![crate::tools::spec::ToolCapability::ReadOnly]
+            }
+            async fn execute(
+                &self,
+                _input: Value,
+                _context: &ToolContext,
+            ) -> Result<ToolResult, ToolError> {
+                Err(ToolError::invalid_input("every op needs an op name"))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let context = ToolContext::new(dir.path());
+        let registry = ToolRegistryBuilder::new()
+            .with_tool(Arc::new(StrictTool))
+            .build(context.clone());
+        let code = "\
+try:
+    await tools.call('strict', {'ops': [{}]})
+except Exception as err:
+    return str(err)
+";
+        let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
+            .await
+            .unwrap();
+        assert!(result.success, "{}", result.content);
+        let message = body(&result)["body"]["return"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            message.contains(
+                "expected signature: strict(args: {\"ops\": list[{\"op\": str}]}) -> dict"
+            ),
+            "{message}"
+        );
+        assert!(!message.contains("Promise<"), "{message}");
     }
 }

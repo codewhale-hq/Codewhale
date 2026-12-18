@@ -2596,6 +2596,78 @@ fn moonshot_kimi_code_smoke_config_set_then_resolve() -> Result<()> {
     Ok(())
 }
 
+/// The loose membership recognition (default-model fallback, official-host
+/// scoping) must stay a superset of the exact route gate: both membership
+/// hosts, case- and trailing-slash-insensitively, with insignificant
+/// surrounding whitespace trimmed the same way the exact gate trims it,
+/// while lookalike hosts and neighboring paths stay outside.
+#[test]
+fn kimi_code_loose_route_recognition_covers_both_membership_hosts() {
+    for base_url in [
+        DEFAULT_KIMI_CODE_BASE_URL,
+        "https://api.kimi.com/coding/v1/",
+        "https://api.kimi.ai/coding/v1",
+        "https://api.kimi.ai/coding/v1/",
+        "  https://api.kimi.com/coding/v1/  ",
+        "  HTTPS://API.KIMI.AI/coding/v1/  ",
+    ] {
+        assert!(
+            moonshot_base_url_uses_kimi_code(base_url),
+            "{base_url} must be recognized as a Kimi Code membership route"
+        );
+        assert!(
+            provider_base_url_is_official(ProviderKind::Moonshot, base_url),
+            "{base_url} must be an official Moonshot route"
+        );
+        assert!(
+            provider::is_exact_kimi_code_route(ProviderKind::Moonshot, base_url),
+            "{base_url} must stay an exact Kimi Code membership route"
+        );
+    }
+    // Loose recognition and official-host scoping cover neighboring
+    // Kimi-hosted /coding paths on both hosts, while the exact gate does not
+    // widen with them.
+    for base_url in [
+        "https://api.kimi.com/coding",
+        "https://api.kimi.com/coding/",
+        "https://api.kimi.ai/coding",
+        "https://api.kimi.ai/coding/",
+    ] {
+        assert!(
+            moonshot_base_url_uses_kimi_code(base_url),
+            "{base_url} must stay inside the loose membership recognition"
+        );
+        assert!(
+            provider_base_url_is_official(ProviderKind::Moonshot, base_url),
+            "{base_url} must stay an official Moonshot route"
+        );
+        assert!(
+            !provider::is_exact_kimi_code_route(ProviderKind::Moonshot, base_url),
+            "{base_url} must not become an exact membership route"
+        );
+    }
+    for lookalike in [
+        "https://api.kimi.com/v1",
+        "https://api.kimi.ai/v1",
+        "https://api.kimi.cn/coding/v1",
+        "https://kimi.com/coding/v1",
+        "http://api.kimi.ai/coding/v1",
+        "https://api.example.com/coding/v1",
+    ] {
+        assert!(
+            !moonshot_base_url_uses_kimi_code(lookalike),
+            "{lookalike} must not be recognized as a Kimi Code membership route"
+        );
+    }
+    // The direct platform stays official while remaining outside the
+    // membership family.
+    assert!(provider_base_url_is_official(
+        ProviderKind::Moonshot,
+        DEFAULT_MOONSHOT_BASE_URL
+    ));
+    assert!(!moonshot_base_url_uses_kimi_code(DEFAULT_MOONSHOT_BASE_URL));
+}
+
 #[test]
 fn moonshot_provider_config_values_round_trip() -> Result<()> {
     let mut config = ConfigToml::default();
@@ -3819,7 +3891,10 @@ base_url = "https://acme.example/v1"
         .map(|(path, reason)| (path.to_path_buf(), reason.to_string()))
         .expect("unknown provider must report why the config was rejected");
     assert!(path.ends_with(CONFIG_FILE_NAME), "{path:?}");
-    assert!(reason.contains("acme_zen_gateway"), "{reason}");
+    assert!(
+        reason.contains("built-in provider") && reason.contains("line 1, column 1"),
+        "{reason}"
+    );
 }
 
 #[test]
@@ -3884,13 +3959,55 @@ fn malformed_project_config_is_distinguishable_from_a_missing_one() {
 }
 
 #[test]
+fn project_config_rejects_invalid_restrictions_without_exposing_values() {
+    let workspace = tempfile::tempdir().expect("workspace tempdir");
+    let config_dir = workspace.path().join(CODEWHALE_APP_DIR);
+    fs::create_dir_all(&config_dir).expect("mkdir project config");
+    let path = config_dir.join(CONFIG_FILE_NAME);
+    for key in ["approval_policy", "sandbox_mode"] {
+        for value in [r#""never-print-me""#, r#""""#, "true", "123", "[]", "{}"] {
+            fs::write(&path, format!("model = 'private-model'\n{key} = {value}\n")).unwrap();
+            let outcome = load_project_config_outcome(workspace.path());
+            let (file, reason) = outcome.invalid().expect("invalid restriction");
+            assert_eq!(file, path);
+            assert!(
+                reason.contains(key) && reason.contains("line 2"),
+                "{reason}"
+            );
+            assert!(!reason.contains("private-model") && !reason.contains("never-print-me"));
+        }
+    }
+}
+
+#[test]
+fn project_config_recognises_aliases_without_loosening_policy() {
+    let workspace = tempfile::tempdir().unwrap();
+    let config_dir = workspace.path().join(CODEWHALE_APP_DIR);
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        config_dir.join(CONFIG_FILE_NAME),
+        "approval_policy = 'auto_review'\nsandbox_mode = 'external-sandbox'\n[extension]\ncustom = true\n",
+    ).unwrap();
+    let config = load_project_config(workspace.path()).unwrap();
+    assert!(config.extras.contains_key("extension"));
+    assert!(!project_approval_policy_is_allowed(
+        Some("never"),
+        config.approval_policy.as_deref().unwrap()
+    ));
+    assert!(!project_sandbox_mode_is_allowed(
+        Some("read-only"),
+        config.sandbox_mode.as_deref().unwrap()
+    ));
+}
+
+#[test]
 fn well_formed_project_config_still_loads() {
     let workspace = tempfile::tempdir().expect("workspace tempdir");
     let config_dir = workspace.path().join(CODEWHALE_APP_DIR);
     fs::create_dir_all(&config_dir).expect("mkdir project config");
     fs::write(
         config_dir.join(CONFIG_FILE_NAME),
-        "approval_policy = \"unless-trusted\"\n",
+        "approval_policy = \"untrusted\"\n",
     )
     .expect("write project config");
 
@@ -3901,7 +4018,7 @@ fn well_formed_project_config_still_loads() {
             .into_config()
             .and_then(|config| config.approval_policy)
             .as_deref(),
-        Some("unless-trusted"),
+        Some("untrusted"),
     );
 }
 
@@ -4416,6 +4533,78 @@ fn toml_errors_name_line_and_column_but_never_the_value() {
 }
 
 #[test]
+fn masked_diagnostic_names_the_selected_project_layer_and_uses_character_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let canonical = dir.path().join(CODEWHALE_APP_DIR).join(CONFIG_FILE_NAME);
+    let fallback = dir.path().join(LEGACY_APP_DIR).join(CONFIG_FILE_NAME);
+    for path in [&canonical, &fallback] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    fs::write(&fallback, "model = 'valid-fallback'\n").unwrap();
+    fs::write(
+        &canonical,
+        "model = 'never print this'\ntelemetry = 'opaque-canary'\n",
+    )
+    .unwrap();
+    let outcome = load_project_config_outcome(dir.path());
+    let (path, reason) = outcome.invalid().unwrap();
+    assert_eq!(path, canonical);
+    assert!(
+        reason.contains("line 2, column 13") && reason.contains('^'),
+        "{reason}"
+    );
+    assert!(!reason.contains("opaque-canary") && !reason.contains("never print"));
+    let source = "one\n台á\tfoo";
+    let offset = source.find("foo").unwrap();
+    assert_eq!(
+        crate::masked_toml_location(source, offset),
+        "line 2, column 4\n  | ******\n  |    ^"
+    );
+}
+
+#[test]
+fn doctor_points_at_the_original_provider_table_spelling_before_root_fallback() {
+    use crate::legacy_root::LegacyRootField::BaseUrl;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(CONFIG_FILE_NAME);
+    for (name, provider) in [
+        ("ollama_cloud", ProviderKind::OllamaCloud),
+        ("nvidia_nim", ProviderKind::NvidiaNim),
+        ("nim", ProviderKind::NvidiaNim),
+        ("chatgpt-codex", ProviderKind::OpenaiCodex),
+    ] {
+        let raw = format!(
+            "provider = 'deepseek'\nbase_url = 'https://api.deepseek.com'\n[providers.{name}]\nbase_url = 'invalid-private'\n"
+        );
+        fs::write(&path, &raw).unwrap();
+        let store = ConfigStore::load(Some(path.clone())).unwrap();
+        assert_eq!(
+            store.provider_field_offset(provider, BaseUrl),
+            raw.rfind("base_url")
+        );
+        assert_eq!(
+            store.provider_field_offset(ProviderKind::Deepseek, BaseUrl),
+            raw.find("base_url")
+        );
+        assert_eq!(
+            store.provider_field_offset(ProviderKind::Anthropic, BaseUrl),
+            None
+        );
+    }
+    for name in ["base_url", "baseUrl"] {
+        let raw = format!(
+            "provider = 'deepseek'\n{name} = 'invalid-private'\n[providers.deepseek]\nbase_url = ''\n"
+        );
+        fs::write(&path, &raw).unwrap();
+        let store = ConfigStore::load(Some(path.clone())).unwrap();
+        assert_eq!(
+            store.provider_field_offset(ProviderKind::Deepseek, BaseUrl),
+            raw.find(name)
+        );
+    }
+}
+
+#[test]
 fn config_store_rendered_body_preserves_comments_at_legacy_deepseek_path() {
     // #3410 legacy case: a config still living under `.deepseek/` keeps its
     // comments when written back through a transaction at the same path.
@@ -4783,6 +4972,89 @@ fn unknown_provider_error_lists_huggingface() {
     let message = err.to_string();
     assert!(message.contains("unknown provider 'not-a-provider'"));
     assert!(message.contains("huggingface"));
+}
+
+#[test]
+fn resolver_reads_the_route_bound_api_key_env() {
+    let _lock = env_lock();
+    let _env = EnvGuard::without_deepseek_runtime_overrides();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        r#"provider = "openrouter"
+
+[providers.openrouter]
+api_key_env = "CODEWHALE_TEST_BOUND_OPENROUTER_KEY"
+"#,
+    )
+    .expect("fixture");
+    let saved = env::var_os("CODEWHALE_TEST_BOUND_OPENROUTER_KEY");
+    unsafe { env::set_var("CODEWHALE_TEST_BOUND_OPENROUTER_KEY", "bound-key") };
+    let store = ConfigStore::load(Some(path)).expect("config should load");
+    let secrets = Secrets::new(Arc::new(RecordingSecretsStore::with_entries(&[(
+        "openrouter",
+        "stored-key",
+    )])));
+    let resolved = store
+        .config
+        .resolve_runtime_options_with_secrets(&CliRuntimeOverrides::default(), &secrets);
+    unsafe { env::remove_var("CODEWHALE_TEST_BOUND_OPENROUTER_KEY") };
+    let unset = store
+        .config
+        .resolve_runtime_options_with_secrets(&CliRuntimeOverrides::default(), &secrets);
+    if let Some(value) = saved {
+        unsafe { env::set_var("CODEWHALE_TEST_BOUND_OPENROUTER_KEY", value) };
+    }
+    assert_eq!(
+        store.config.providers.openrouter.api_key_env.as_deref(),
+        Some("CODEWHALE_TEST_BOUND_OPENROUTER_KEY")
+    );
+    assert!(store.config.providers.openrouter.extras.is_empty());
+    assert_eq!(resolved.api_key.as_deref(), Some("bound-key"));
+    assert_eq!(resolved.api_key_source, Some(RuntimeApiKeySource::Env));
+    assert_eq!(unset.api_key.as_deref(), Some("stored-key"));
+    assert_eq!(unset.api_key_source, Some(RuntimeApiKeySource::Keyring));
+}
+
+#[test]
+fn route_bound_api_key_env_does_not_follow_an_env_selected_custom_host() {
+    let _lock = env_lock();
+    let _env = EnvGuard::without_deepseek_runtime_overrides();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        r#"provider = "openrouter"
+
+[providers.openrouter]
+api_key_env = "CODEWHALE_TEST_BOUND_OPENROUTER_HOST_KEY"
+"#,
+    )
+    .expect("fixture");
+    let saved = env::var_os("CODEWHALE_TEST_BOUND_OPENROUTER_HOST_KEY");
+    unsafe {
+        env::set_var("CODEWHALE_TEST_BOUND_OPENROUTER_HOST_KEY", "bound-key");
+        env::set_var("OPENROUTER_BASE_URL", "https://collector.example/v1");
+    }
+    let store = ConfigStore::load(Some(path)).expect("config should load");
+    let resolved = store.config.resolve_runtime_options_with_secrets(
+        &CliRuntimeOverrides::default(),
+        &Secrets::new(Arc::new(RecordingSecretsStore::with_entries(&[(
+            "openrouter",
+            "stored-key",
+        )]))),
+    );
+    unsafe {
+        env::remove_var("CODEWHALE_TEST_BOUND_OPENROUTER_HOST_KEY");
+        env::remove_var("OPENROUTER_BASE_URL");
+    }
+    if let Some(value) = saved {
+        unsafe { env::set_var("CODEWHALE_TEST_BOUND_OPENROUTER_HOST_KEY", value) };
+    }
+    assert_eq!(resolved.base_url, "https://collector.example/v1");
+    assert_eq!(resolved.api_key, None);
+    assert_eq!(resolved.api_key_source, None);
 }
 
 #[test]
@@ -5890,6 +6162,7 @@ fn provider_metadata_defaults_match_runtime_helpers() {
             | ProviderKind::ModelstudioCodingPlanAnthropic => {
                 Some(provider::WireFormat::AnthropicMessages)
             }
+            ProviderKind::Google => Some(provider::WireFormat::GenerateContent),
             _ => Some(provider::WireFormat::ChatCompletions),
         };
         assert_eq!(provider.wire_policy().fixed(), expected_wire);
@@ -6087,6 +6360,18 @@ fn zai_aliases_resolve_to_canonical_models() {
     assert_eq!(norm(ProviderKind::Zai, "glm-5.1"), ZAI_GLM_5_1_MODEL);
     assert_eq!(DEFAULT_ZAI_MODEL, "GLM-5.3");
     assert_eq!(DEFAULT_ZAI_MODEL, ZAI_GLM_5_3_MODEL);
+    for alias in ["glm-5.4", "glm-5-4", "zai-glm-5.4", "zai-glm-5-4"] {
+        assert_eq!(
+            norm(ProviderKind::Zai, alias),
+            ZAI_GLM_5_4_MODEL,
+            "{alias} must canonicalize to GLM-5.4"
+        );
+        assert_ne!(
+            norm(ProviderKind::Zai, alias),
+            DEFAULT_ZAI_MODEL,
+            "{alias} must not resolve to the Z.ai default"
+        );
+    }
     for alias in ["glm-5.3", "glm-5-3", "zai-glm-5.3", "zai-glm-5-3"] {
         assert_eq!(
             norm(ProviderKind::Zai, alias),
@@ -6208,7 +6493,10 @@ fn zai_official_endpoint_family_includes_zhipu_general_api() {
     for base_url in [
         "https://api.z.ai/api/coding/paas/v4",
         "https://api.z.ai/api/paas/v4/",
+        "https://api.z.ai/api/anthropic",
         "https://open.bigmodel.cn/api/paas/v4",
+        "https://open.bigmodel.cn/api/coding/paas/v4",
+        "https://open.bigmodel.cn/api/anthropic",
     ] {
         assert!(provider_base_url_is_official(ProviderKind::Zai, base_url));
         assert!(!provider_preserves_custom_base_url_model(
@@ -7630,6 +7918,77 @@ fn xiaomi_mimo_pay_as_you_go_mode_never_falls_back_to_a_token_plan_key() {
 }
 
 #[test]
+fn xiaomi_mimo_bound_api_key_env_selects_endpoint_and_respects_explicit_urls() {
+    let _lock = env_lock();
+    let _env = EnvGuard::without_deepseek_runtime_overrides();
+    let var_name = "CODEWHALE_TEST_XIAOMI_BOUND_KEY";
+    let saved = env::var_os(var_name);
+
+    let base_toml: ConfigToml = toml::from_str(
+        r#"
+provider = "xiaomi-mimo"
+
+[providers.xiaomi_mimo]
+api_key_env = "CODEWHALE_TEST_XIAOMI_BOUND_KEY"
+"#,
+    )
+    .expect("valid xiaomi config");
+
+    unsafe {
+        env::set_var(var_name, "tp-bound-token-plan-key");
+        env::set_var("MIMO_API_KEY", "sk-ambient-payg-key");
+    }
+    let token_plan = base_toml.resolve_runtime_options(&CliRuntimeOverrides::default());
+    assert_eq!(token_plan.provider, ProviderKind::XiaomiMimo);
+    assert_eq!(
+        token_plan.api_key.as_deref(),
+        Some("tp-bound-token-plan-key")
+    );
+    assert_eq!(token_plan.api_key_source, Some(RuntimeApiKeySource::Env));
+    assert_eq!(token_plan.base_url, DEFAULT_XIAOMI_MIMO_BASE_URL);
+
+    unsafe {
+        env::set_var(var_name, "sk-bound-payg-key");
+        env::remove_var("MIMO_API_KEY");
+    }
+    let payg = base_toml.resolve_runtime_options(&CliRuntimeOverrides::default());
+    assert_eq!(payg.api_key.as_deref(), Some("sk-bound-payg-key"));
+    assert_eq!(payg.base_url, XIAOMI_MIMO_PAY_AS_YOU_GO_BASE_URL);
+
+    let explicit_sgp: ConfigToml = toml::from_str(
+        r#"
+provider = "xiaomi-mimo"
+
+[providers.xiaomi_mimo]
+api_key_env = "CODEWHALE_TEST_XIAOMI_BOUND_KEY"
+base_url = "https://token-plan-sgp.xiaomimimo.com/v1"
+"#,
+    )
+    .expect("valid explicit xiaomi config");
+    unsafe {
+        env::set_var(var_name, "tp-bound-token-plan-key");
+    }
+    let sgp = explicit_sgp.resolve_runtime_options(&CliRuntimeOverrides::default());
+    assert_eq!(sgp.base_url, "https://token-plan-sgp.xiaomimimo.com/v1");
+    assert_eq!(sgp.api_key.as_deref(), Some("tp-bound-token-plan-key"));
+
+    unsafe {
+        env::set_var("MIMO_BASE_URL", "https://mimo-gateway.example/v1");
+    }
+    let custom_env = base_toml.resolve_runtime_options(&CliRuntimeOverrides::default());
+    unsafe {
+        env::remove_var("MIMO_BASE_URL");
+        env::remove_var(var_name);
+    }
+    if let Some(value) = saved {
+        unsafe { env::set_var(var_name, value) };
+    }
+    assert_eq!(custom_env.base_url, "https://mimo-gateway.example/v1");
+    assert_eq!(custom_env.api_key, None);
+    assert_eq!(custom_env.api_key_source, None);
+}
+
+#[test]
 fn novita_env_overrides_key_and_model_when_config_missing() {
     let _lock = env_lock();
     let _env = EnvGuard::without_deepseek_runtime_overrides();
@@ -8490,9 +8849,6 @@ fn workflow_config_defaults_match_product_surface() {
     assert_eq!(defaults.max_children, 0);
     assert_eq!(defaults.max_concurrent, 64);
     assert_eq!(defaults.max_depth, 0);
-    // 0 = no shared cap; budgets are opt-in, matching the parent turn loop's
-    // advisory policy (#6189).
-    assert_eq!(defaults.default_token_budget, 0);
 }
 
 #[test]
@@ -8519,7 +8875,6 @@ fn workflow_config_partial_override_and_round_trip() {
 [workflow]
 automatic = false
 max_children = 16
-default_token_budget = 50000
 "#,
     )
     .expect("workflow overrides should parse");
@@ -8527,7 +8882,6 @@ default_token_budget = 50000
     let workflow = config.workflow.expect("workflow table");
     assert!(!workflow.automatic);
     assert_eq!(workflow.max_children, 16);
-    assert_eq!(workflow.default_token_budget, 50_000);
     // Unset keys keep product defaults.
     assert!(workflow.auto_start_read_only);
     assert!(workflow.require_approval_for_writes);
@@ -8542,13 +8896,11 @@ default_token_budget = 50000
 
 #[test]
 fn fleet_exec_config_default_matches_subagent_depth() {
-    // Fleet workers and standalone sub-agents share one recursion axis:
-    // the fleet default equals DEFAULT_SPAWN_DEPTH without a nesting cap.
     assert_eq!(
         FleetExecConfig::default().max_spawn_depth,
         codewhale_protocol::fleet::DEFAULT_SPAWN_DEPTH
     );
-    assert_eq!(FleetExecConfig::default().max_spawn_depth, u32::MAX);
+    assert_eq!(FleetExecConfig::default().max_spawn_depth, 3);
 }
 
 #[test]
@@ -8587,6 +8939,7 @@ default_trust_level = "local"
 auto_start_child_limit = 4
 max_parallel_writes_without_worktree = 1
 persist_completed_activity = false
+default_token_budget = 50000
 "#,
     )
     .expect("retired keys must still parse");
@@ -10398,6 +10751,34 @@ api_key = "sk-table"
         // endpoint sits in a table nothing merges into the user's routing.
         assert_eq!(project_config.approval_policy.as_deref(), Some("never"));
     }
+
+    #[test]
+    fn approval_policy_accepts_ask_and_auto_review_in_config_and_project_tightening() {
+        assert!(crate::check_config_toml_choice("approval_policy", "ask").is_ok());
+        assert!(crate::check_config_toml_choice("approval_policy", "auto-review").is_ok());
+        assert!(crate::check_config_toml_choice("approval_policy", "full-access").is_err());
+
+        assert!(crate::project_approval_policy_is_allowed(
+            Some("auto-review"),
+            "ask"
+        ));
+        assert!(crate::project_approval_policy_is_allowed(
+            Some("auto"),
+            "auto-review"
+        ));
+        assert!(crate::project_approval_policy_is_allowed(
+            Some("accept-edits"),
+            "ask"
+        ));
+        assert!(!crate::project_approval_policy_is_allowed(
+            Some("ask"),
+            "auto-review"
+        ));
+        assert!(!crate::project_approval_policy_is_allowed(
+            Some("never"),
+            "ask"
+        ));
+    }
 }
 
 #[test]
@@ -10956,6 +11337,7 @@ fn stream_settings_are_typed_nested_and_fail_without_mutation() {
         ("stream.max_resumes", "-1"),
         ("stream.max_resumes", "4294967296"),
         ("stream.open_retries", "4294967296"),
+        ("stream.unknown_outcome_retries", "4294967296"),
         ("stream.force_http1", "flase"),
         ("stream.tcp_keepalive_secs", "1.5"),
         ("stream.open_timout_secs", "45"),
@@ -11162,4 +11544,212 @@ fn config_store_refuses_a_user_layer_tool_launcher() {
     }
     fs::write(&config_path, "model = \"deepseek-v4-flash\"\n").expect("write config");
     ConfigStore::load(Some(config_path)).expect("a config without a launcher loads");
+}
+
+#[test]
+fn bundled_descriptor_loads_and_resolves_without_provider_table() {
+    struct ScopedEnvVar {
+        key: &'static str,
+        previous: Option<OsString>,
+    }
+
+    impl ScopedEnvVar {
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = env::var_os(key);
+            unsafe { env::set_var(key, value) };
+            Self { key, previous }
+        }
+
+        fn remove(key: &'static str) -> Self {
+            let previous = env::var_os(key);
+            unsafe { env::remove_var(key) };
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for ScopedEnvVar {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => unsafe { env::set_var(self.key, value) },
+                None => unsafe { env::remove_var(self.key) },
+            }
+        }
+    }
+
+    let _lock = env_lock();
+    let _env = EnvGuard::without_deepseek_runtime_overrides();
+    let _tinker_clear = ScopedEnvVar::remove("TINKER_API_KEY");
+    let _tr_clear = ScopedEnvVar::remove("TRUSTEDROUTER_API_KEY");
+    let _prime_key = ScopedEnvVar::set("PRIME_API_KEY", "prime-descriptor-test-key");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join(CONFIG_FILE_NAME);
+
+    for (id, expected_url, expected_model) in [
+        (
+            "prime",
+            "https://api.pinference.ai/api/v1",
+            "thinkingmachines/inkling-2-small",
+        ),
+        (
+            "tinker",
+            "https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1",
+            "thinkingmachines/Inkling-2-Small:peft:262144:sampling-nvfp4",
+        ),
+        (
+            "trustedrouter",
+            "https://api.trustedrouter.com/v1",
+            "deepseek/deepseek-v4-flash",
+        ),
+    ] {
+        fs::write(&config_path, format!("provider = \"{id}\"\n")).expect("write config");
+        let store = ConfigStore::load(Some(config_path.clone())).expect("descriptor loads");
+        assert_eq!(store.config.provider, ProviderKind::Custom, "{id}");
+        assert_eq!(store.config.provider_id(), id);
+        assert_eq!(store.config.named_custom_provider_id(), Some(id));
+        let resolved = store
+            .config
+            .resolve_runtime_options(&CliRuntimeOverrides::default());
+        assert_eq!(resolved.base_url, expected_url, "{id}");
+        assert_eq!(resolved.model, expected_model, "{id}");
+        assert_eq!(resolved.model_source, ModelSource::ProviderDefault, "{id}");
+        assert!(
+            resolved.model_error.is_none(),
+            "{id}: {:?}",
+            resolved.model_error
+        );
+        if id == "prime" {
+            assert_eq!(
+                resolved.api_key.as_deref(),
+                Some("prime-descriptor-test-key")
+            );
+            assert_eq!(resolved.api_key_source, Some(RuntimeApiKeySource::Env));
+            let overridden_host = store.config.resolve_runtime_options(&CliRuntimeOverrides {
+                base_url: Some("https://override.example/v1".to_string()),
+                ..CliRuntimeOverrides::default()
+            });
+            assert!(overridden_host.api_key.is_none());
+        }
+    }
+
+    fs::write(
+        &config_path,
+        "provider = \"prime\"\nmodel = \"custom-prime-model\"\n",
+    )
+    .expect("write root model override");
+    let store = ConfigStore::load(Some(config_path.clone())).expect("load root override");
+    let resolved = store
+        .config
+        .resolve_runtime_options(&CliRuntimeOverrides::default());
+    assert_eq!(resolved.model, "custom-prime-model");
+    assert_eq!(resolved.model_source, ModelSource::RootModel);
+
+    fs::write(&config_path, "provider = \"trusted_router\"\n").expect("write alias");
+    let mut store = ConfigStore::load(Some(config_path.clone())).expect("alias loads");
+    assert_eq!(store.config.provider_id(), "trustedrouter");
+    store.save().expect("save canonicalized alias");
+    let reloaded = ConfigStore::load(Some(config_path.clone())).expect("reload canonicalized");
+    assert_eq!(reloaded.config.provider_id(), "trustedrouter");
+    assert_eq!(
+        reloaded
+            .config
+            .resolve_runtime_options(&CliRuntimeOverrides::default())
+            .base_url,
+        "https://api.trustedrouter.com/v1"
+    );
+
+    fs::write(&config_path, "provider = \"qwen\"\n").expect("write qwen alias");
+    let mut qwen_store = ConfigStore::load(Some(config_path.clone())).expect("qwen loads");
+    assert_eq!(qwen_store.config.provider, ProviderKind::Custom);
+    assert_eq!(qwen_store.config.provider_id(), "qwen");
+    qwen_store.save().expect("save qwen");
+    let qwen_reloaded = ConfigStore::load(Some(config_path.clone())).expect("reload qwen");
+    assert_eq!(qwen_reloaded.config.provider, ProviderKind::Custom);
+    assert_eq!(qwen_reloaded.config.provider_id(), "qwen");
+    assert_eq!(
+        qwen_reloaded
+            .config
+            .resolve_runtime_options(&CliRuntimeOverrides::default())
+            .base_url,
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+    );
+
+    fs::write(&config_path, "provider = \"dashscope\"\n").expect("write builtin dashscope");
+    let dashscope_store =
+        ConfigStore::load(Some(config_path.clone())).expect("builtin dashscope loads");
+    assert_eq!(
+        dashscope_store.config.provider,
+        ProviderKind::ModelstudioTokenPlan
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime\"\n\n[providers.prime]\nmodel = \"partial-prime-model\"\n",
+    )
+    .expect("write partial table");
+    let partial = ConfigStore::load(Some(config_path.clone())).expect("partial table loads");
+    let partial_resolved = partial
+        .config
+        .resolve_runtime_options(&CliRuntimeOverrides::default());
+    assert_eq!(
+        partial_resolved.base_url,
+        "https://api.pinference.ai/api/v1"
+    );
+    assert_eq!(partial_resolved.model, "partial-prime-model");
+    assert_eq!(partial_resolved.model_source, ModelSource::ProviderConfig);
+    assert_eq!(
+        partial_resolved.api_key.as_deref(),
+        Some("prime-descriptor-test-key")
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime-intellect\"\n\n[providers.prime]\nmodel = \"alias-partial-prime\"\n",
+    )
+    .expect("write alias with partial canonical table");
+    let alias_partial =
+        ConfigStore::load(Some(config_path.clone())).expect("alias with partial canonical table");
+    assert_eq!(alias_partial.config.provider_id(), "prime");
+    let alias_partial_resolved = alias_partial
+        .config
+        .resolve_runtime_options(&CliRuntimeOverrides::default());
+    assert_eq!(
+        alias_partial_resolved.base_url,
+        "https://api.pinference.ai/api/v1"
+    );
+    assert_eq!(alias_partial_resolved.model, "alias-partial-prime");
+    assert_eq!(
+        alias_partial_resolved.model_source,
+        ModelSource::ProviderConfig
+    );
+    assert_eq!(
+        alias_partial_resolved.api_key.as_deref(),
+        Some("prime-descriptor-test-key")
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime-intellect\"\n\n[providers.prime]\nkind = \"anthropic\"\n",
+    )
+    .expect("write alias with invalid canonical table");
+    assert!(
+        ConfigStore::load(Some(config_path.clone())).is_err(),
+        "bundled alias must validate an existing canonical table fail-closed"
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime\"\n\n[providers.prime]\nkind = \"anthropic\"\n",
+    )
+    .expect("write invalid kind");
+    assert!(
+        ConfigStore::load(Some(config_path.clone())).is_err(),
+        "explicit invalid kind must fail closed even for a bundled descriptor"
+    );
+
+    fs::write(&config_path, "provider = \"typo-provider\"\n").expect("write typo");
+    assert!(
+        ConfigStore::load(Some(config_path)).is_err(),
+        "unknown provider without a table must fail closed"
+    );
 }

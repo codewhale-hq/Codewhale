@@ -25,13 +25,15 @@ use std::time::{Duration, Instant};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Color, Style},
+    style::{Color, Modifier, Style},
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     MotionMode, Paint, Role, Theme,
-    color::{ColorDepth, blend, contrast_ratio, is_truecolor},
+    color::{
+        ColorDepth, blend, contrast_ratio, is_truecolor, mix_oklab, oklab_ramp, specular_lift,
+    },
     glyphs, text, tokens,
 };
 
@@ -262,6 +264,188 @@ pub fn paint_working_glow(
             cell.fg = activity_sweep_ink(cell.fg, ground, highlight, strength);
         }
         offset += cells;
+    }
+}
+
+/// Perceptual OKLab working-glow ink with WCAG contrast guard.
+///
+/// Lifts `fg` toward `highlight` in OKLab with a subtle specular highlight so
+/// active labels glow cleanly without sRGB midtone dullness.
+#[must_use]
+pub fn activity_sweep_ink_oklab(
+    fg: Color,
+    ground: Color,
+    highlight: Color,
+    strength: f32,
+) -> Color {
+    if strength <= 0.0 || !is_truecolor(fg) || !is_truecolor(highlight) {
+        return fg;
+    }
+    let ink = specular_lift(fg, highlight, strength);
+    match (contrast_ratio(fg, ground), contrast_ratio(ink, ground)) {
+        (Some(before), Some(after)) if after >= before.min(4.5) => ink,
+        _ => fg,
+    }
+}
+
+/// Apply the perceptual OKLab active-turn glow sweep over `label` inside
+/// `area`. Cleanly no-ops under `Reduced`/`Still` motion or non-truecolor
+/// policies.
+pub fn paint_working_glow_oklab(
+    buf: &mut Buffer,
+    area: Rect,
+    label: &str,
+    elapsed: Duration,
+    policy: MotionPolicy,
+    highlight: Color,
+    background: Color,
+) {
+    if !policy.allows(MotionChannel::Tint)
+        || elapsed < crate::spin::EARN_DELAY
+        || !is_truecolor(highlight)
+        || !is_truecolor(background)
+    {
+        return;
+    }
+    let area = area.intersection(buf.area);
+    if area.is_empty() {
+        return;
+    }
+    let label = text::display_safe(label);
+    let width = text::width(&label).min(usize::from(area.width));
+    if width == 0 {
+        return;
+    }
+    let mut offset = 0usize;
+    for grapheme in label.graphemes(true) {
+        let cells = text::width(grapheme);
+        if cells == 0 {
+            continue;
+        }
+        if offset + cells > width {
+            break;
+        }
+        let cell = &mut buf[(area.x + offset as u16, area.y)];
+        let strength =
+            activity_sweep_strength(elapsed, width, offset as f32 + (cells - 1) as f32 / 2.0);
+        if strength > 0.0 && cell.symbol() == grapheme && !grapheme.chars().all(char::is_whitespace)
+        {
+            let ground = if is_truecolor(cell.bg) {
+                cell.bg
+            } else {
+                background
+            };
+            cell.fg = activity_sweep_ink_oklab(cell.fg, ground, highlight, strength);
+        }
+        offset += cells;
+    }
+}
+
+/// Dual-harmonic luminous border shimmer strength in `0.0..=1.0` at perimeter
+/// step `pos` of `perimeter`.
+///
+/// Combines a primary clockwise travelling light crest (2.4 s period) with a
+/// softer counter-propagating harmonic whisper (3.9 s period). Rests at `0.0`
+/// during [`crate::spin::EARN_DELAY`] or when `perimeter == 0`.
+#[must_use]
+pub fn border_shimmer_strength(elapsed: Duration, perimeter: usize, pos: usize) -> f32 {
+    if perimeter == 0 {
+        return 0.0;
+    }
+    let Some(since) = elapsed.checked_sub(crate::spin::EARN_DELAY) else {
+        return 0.0;
+    };
+    let u = (pos % perimeter) as f64 / perimeter as f64;
+    let t_primary = (since.as_millis() % 2_400) as f64 / 2_400.0;
+    let t_counter = (since.as_millis() % 3_900) as f64 / 3_900.0;
+    let phase_a = (u - t_primary) * std::f64::consts::TAU;
+    let phase_b = (u + t_counter) * std::f64::consts::TAU;
+    let primary = ((phase_a.cos() + 1.0) * 0.5).powi(4) as f32;
+    let secondary = ((phase_b.cos() + 1.0) * 0.5).powi(3) as f32;
+    (0.72 * primary + 0.28 * secondary).clamp(0.0, 1.0)
+}
+
+fn is_shimmer_border_glyph(symbol: &str) -> bool {
+    matches!(
+        symbol,
+        "╭" | "╮" | "╰" | "╯" | "─" | "│" | "┌" | "┐" | "└" | "┘" | "+" | "-" | "|"
+    )
+}
+
+/// Glide a dual-harmonic OKLab luminous shimmer along an already-painted box
+/// border around `area`.
+///
+/// Only modulates box-drawing border cells; titles, metadata spans and interior
+/// content stay untouched. Cleanly no-ops under `Reduced`/`Still` motion or
+/// non-truecolor policies.
+pub fn paint_border_shimmer(
+    buf: &mut Buffer,
+    area: Rect,
+    elapsed: Duration,
+    policy: MotionPolicy,
+    base_border: Color,
+    highlight: Color,
+    peak_highlight: Color,
+) {
+    if !policy.allows(MotionChannel::Tint)
+        || elapsed < crate::spin::EARN_DELAY
+        || !is_truecolor(base_border)
+        || !is_truecolor(highlight)
+        || !is_truecolor(peak_highlight)
+    {
+        return;
+    }
+    let clipped = area.intersection(buf.area);
+    if clipped.width < 3 || clipped.height < 3 {
+        return;
+    }
+    let w = usize::from(area.width);
+    let h = usize::from(area.height);
+    let perimeter = 2 * (w + h).saturating_sub(4);
+    if perimeter == 0 {
+        return;
+    }
+    let stops = [base_border, highlight, peak_highlight];
+    let mut apply_cell = |x: u16, y: u16, pos: usize| {
+        if !clipped.contains((x, y).into()) {
+            return;
+        }
+        let cell = &mut buf[(x, y)];
+        if cell.modifier.contains(Modifier::REVERSED) || !is_shimmer_border_glyph(cell.symbol()) {
+            return;
+        }
+        let strength = border_shimmer_strength(elapsed, perimeter, pos);
+        if strength <= 0.01 {
+            return;
+        }
+        let lit = if strength > 0.65 {
+            specular_lift(
+                oklab_ramp(&stops, strength),
+                peak_highlight,
+                (strength - 0.65) * 0.5,
+            )
+        } else {
+            mix_oklab(base_border, highlight, strength)
+        };
+        cell.set_fg(lit);
+    };
+
+    let mut pos = 0usize;
+    for dx in 0..area.width {
+        apply_cell(area.x + dx, area.y, pos);
+        pos += 1;
+    }
+    for dy in 1..area.height.saturating_sub(1) {
+        apply_cell(area.right() - 1, area.y + dy, pos);
+        pos += 1;
+    }
+    for dx in (0..area.width).rev() {
+        apply_cell(area.x + dx, area.bottom() - 1, pos);
+        pos += 1;
+    }
+    for dy in (1..area.height.saturating_sub(1)).rev() {
+        apply_cell(area.x, area.y + dy, pos);
+        pos += 1;
     }
 }
 

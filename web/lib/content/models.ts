@@ -11,21 +11,21 @@ export const MODELS_COPY = {
   latestSince: { en: "In Codewhale since {date}", zh: "{date} 起已加入 Codewhale" },
   pickerTitle: { en: "Pick a model by name", zh: "按名称挑选模型" },
   pickerLead: {
-    en: "Search the model picker, and the same model appears under every provider that offers it. These views are from real sessions on development builds.",
-    zh: "在模型选择器中搜索，同一个模型会出现在每个提供它的提供商下。这些画面来自开发版本上的真实会话。",
+    en: "Search the model picker, and the same model appears under every provider that offers it. These views are from the released 0.10.5 terminal and desktop app.",
+    zh: "在模型选择器中搜索，同一个模型会出现在每个提供它的提供商下。这些画面来自已发布的 0.10.5 终端版和桌面应用。",
   },
   pickerTerminalLabel: {
-    en: "Codewhale in a terminal. The model picker, searched for deepseek-flash, lists deepseek-flash from DeepSeek, Fireworks AI and OpenRouter, with DeepSeek selected.",
-    zh: "终端中的 Codewhale。在模型选择器中搜索 deepseek-flash，列出 DeepSeek、Fireworks AI 和 OpenRouter 提供的 deepseek-flash，并选中了 DeepSeek。",
+    en: "Codewhale in a terminal. The model picker, searched for step-5, lists step-5 from StepFun as the current model, and below it step-5 from other providers.",
+    zh: "终端中的 Codewhale。在模型选择器中搜索 step-5，把 StepFun 的 step-5 列为当前模型，其下是其他提供商提供的 step-5。",
   },
   pickerTerminalCaption: { en: "The terminal model picker.", zh: "终端中的模型选择器。" },
   pickerDesktopAlt: {
-    en: "The desktop app's Models settings with DeepSeek connected and ready, deepseek-flash as the model for new sessions and the thinking level on Auto.",
-    zh: "桌面应用的 Models 设置：DeepSeek 已连接并就绪，新会话使用 deepseek-flash，思考级别为 Auto。",
+    en: "The desktop app's Models settings with StepFun connected by API key and ready, step-5 as the model for new sessions and the thinking level on Auto.",
+    zh: "桌面应用的 Models 设置：StepFun 已通过 API 密钥连接并就绪，新会话使用 step-5，思考级别为 Auto。",
   },
   pickerDesktopCaption: {
-    en: "The desktop app, in development with no download yet, reads the model list from each connected provider.",
-    zh: "桌面应用（开发中，暂无下载）会从每个已连接的提供商读取模型列表。",
+    en: "The desktop app reads the model list from each connected provider.",
+    zh: "桌面应用会从每个已连接的提供商读取模型列表。",
   },
   setupTitle: { en: "Connect a model in three steps", zh: "三步连接模型" },
   setupLead: { en: "The same steps work for every provider on this page.", zh: "本页的所有提供商都适用同样的步骤。" },
@@ -43,10 +43,6 @@ export const MODELS_COPY = {
       detail: { en: "Run `/provider` or `/model` again when the task changes. Your session stays open.", zh: "任务变化时再次运行 `/provider` 或 `/model`，会话保持不变。" },
     },
   ],
-  routeDeepseekTitle: { en: "DeepSeek (default)", zh: "DeepSeek（默认）" },
-  routeDeepseekBody: { en: "Save a DeepSeek key and start working. The default model is {model}.", zh: "保存 DeepSeek 密钥即可开始工作，默认模型为 {model}。" },
-  routeFirstPartyTitle: { en: "Anthropic, OpenAI, Google and more", zh: "Anthropic、OpenAI、Google 等" },
-  routeFirstPartyBody: { en: "Each provider reads its own credential setting.", zh: "每家提供商读取各自的凭据设置。" },
   routeCompatTitle: { en: "Any OpenAI-compatible endpoint", zh: "任何兼容 OpenAI 的端点" },
   routeCompatBody: { en: "Point Codewhale at any gateway or self-hosted server that speaks the OpenAI Chat Completions API, such as OrcaRouter or llama.cpp.", zh: "让 Codewhale 指向任何支持 OpenAI Chat Completions API 的网关或自托管服务，例如 OrcaRouter 或 llama.cpp。" },
   routeCompatConfig: { en: "Add a `[providers.<name>]` table to config.toml with `kind = \"openai-compatible\"` and its `base_url`, then select it with `provider = \"<name>\"`.", zh: "在 config.toml 中添加 `[providers.<name>]` 表，设置 `kind = \"openai-compatible\"` 与 `base_url`，再用 `provider = \"<name>\"` 选中它。" },
@@ -72,13 +68,6 @@ export const MODELS_COPY = {
 export const FIRST_PARTY_PROVIDER_IDS = [
   "deepseek", "anthropic", "openai", "openai-codex", "google", "xai",
   "mistral", "moonshot", "zai", "minimax", "meta", "xiaomi-mimo", "stepfun",
-];
-
-export const ROUTE_PROVIDERS = [
-  { id: "anthropic", label: "Anthropic" },
-  { id: "openai", label: "OpenAI" },
-  { id: "google", label: "Google" },
-  { id: "xai", label: "xAI" },
 ];
 
 export const MODEL_MAKERS: { key: string; label: string; providers: string[] }[] = [

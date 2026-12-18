@@ -20,10 +20,6 @@ fn every_surface_is_named_by_the_subcommand_not_the_executable() {
         Surface::Tui
     );
     assert_eq!(
-        telemetry_surface(command_of(&["codewhale-tui", "pr", "42"]).as_ref()),
-        Surface::Tui
-    );
-    assert_eq!(
         telemetry_surface(command_of(&["codewhale-tui", "exec", "hello"]).as_ref()),
         Surface::Exec
     );
@@ -153,7 +149,6 @@ fn read_only_commands_never_arm_usage_counting() {
     for args in [
         vec!["codewhale-tui", "doctor"],
         vec!["codewhale-tui", "doctor", "--json"],
-        vec!["codewhale-tui", "session-diagnostics", "session.jsonl"],
         vec!["codewhale-tui", "sessions"],
         vec!["codewhale-tui", "setup", "--status"],
     ] {
@@ -212,10 +207,6 @@ fn the_session_source_distinguishes_resume_and_fork_from_a_fresh_launch() {
         SessionSource::Fork
     );
     assert_eq!(
-        telemetry_session_source(command_of(&["codewhale-tui", "pr", "42"]).as_ref()),
-        SessionSource::Interactive
-    );
-    assert_eq!(
         telemetry_session_source(command_of(&["codewhale-tui", "serve", "--http"]).as_ref()),
         SessionSource::Api
     );
@@ -239,7 +230,6 @@ fn a_session_end_built_without_arming_writes_nothing() {
 #[test]
 fn canceled_run_reports_exit_class_error_not_signal() {
     use codewhale_engine::core::termination::RunTerminationReason;
-    assert_eq!(RunTerminationReason::Canceled.process_exit_code(), 130);
     assert_eq!(
         codewhale_telemetry::ExitClass::Signal.as_str(),
         "signal",

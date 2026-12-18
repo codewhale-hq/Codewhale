@@ -62,6 +62,7 @@ mod init;
 mod status;
 mod types;
 
+pub(crate) use crate::tui::ui::mcp_account::PendingMcpLogin;
 pub use composer::ComposerHistorySearch;
 pub(crate) use composer::{InputHistoryDraft, char_count};
 #[cfg(test)]
@@ -69,7 +70,7 @@ pub(crate) use composer::{
     MAX_SUBMITTED_INPUT_CHARS, next_grapheme_boundary, prev_grapheme_boundary,
 };
 pub(crate) use status::StatusToastKind;
-pub use status::{StatusToast, StatusToastLevel};
+pub use status::{StatusToast, StatusToastLevel, WorkProjectionPublish};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RedactionGateNotice {
@@ -79,12 +80,11 @@ pub(crate) enum RedactionGateNotice {
 pub use types::{
     AppAction, AppModeUi, AutomationAction, ComposerDensity, ComposerSubmitAction,
     ComposerSubmitChord, DialStep, InflightSteer, InitialInput, McpUiAction, QueuedMessage,
-    ScreenMode, SettingSelection, ShellJobAction, SubmitDisposition, TaskPanelEntry,
-    TaskPanelEntryKind, ToolCollapseMode, ToolDetailRecord, TranscriptSpacing, TuiOptions, VimMode,
+    SettingSelection, ShellJobAction, SubmitDisposition, TaskPanelEntry, TaskPanelEntryKind,
+    ToolCollapseMode, ToolDetailRecord, TranscriptSpacing, TuiOptions, VimMode,
 };
 pub(crate) use types::{
     CacheReplayTarget, GoalControlIntent, PendingGoalControl, UnansweredSubmission,
-    WORKFLOW_DRAFT_INSTRUCTION_PREFIX,
 };
 
 const ACCOUNT_PREFERENCES_NOTICE: &str = "account-preferences-notice";
@@ -111,19 +111,6 @@ fn account_sign_in_marker(profile: Option<&str>) -> String {
 
 // === Types ===
 
-/// One login owns one mailbox. A cancelled task can only write its abandoned
-/// mailbox, so a late result cannot complete or clear a later login.
-pub(crate) struct PendingMcpLogin {
-    pub server: String,
-    pub cancel: tokio_util::sync::CancellationToken,
-    pub progress: std::sync::Arc<std::sync::Mutex<Option<McpLoginProgress>>>,
-}
-
-pub(crate) enum McpLoginProgress {
-    AuthorizationUrl(String),
-    Finished(Result<(), String>),
-}
-
 /// One `/mcp retry <name>` in flight. The retry runs as an engine op from a
 /// background task, so a running turn queues it in the engine mailbox instead
 /// of parking the UI loop (#6159) or asking the person to press it again; the
@@ -136,12 +123,6 @@ pub(crate) struct PendingMcpRetry {
     pub result: std::sync::Arc<
         std::sync::Mutex<Option<Result<codewhale_engine::core::ops::McpManagerUpdate, String>>>,
     >,
-}
-
-impl Drop for PendingMcpLogin {
-    fn drop(&mut self) {
-        self.cancel.cancel();
-    }
 }
 
 /// Lifecycle identity retained until the matching `TurnComplete` arrives.
@@ -327,7 +308,7 @@ pub(crate) fn is_stop_word(input: &str, stop_words: &[String]) -> Option<String>
 
 fn initial_onboarding_state(
     skip_onboarding: bool,
-    was_onboarded: bool,
+    _was_onboarded: bool,
     _needs_language: bool,
     needs_api_key: bool,
     needs_workspace_trust: bool,
@@ -336,7 +317,7 @@ fn initial_onboarding_state(
         return OnboardingState::None;
     }
 
-    if was_onboarded && needs_workspace_trust {
+    if needs_workspace_trust {
         OnboardingState::TrustDirectory
     } else {
         OnboardingState::None
@@ -345,11 +326,11 @@ fn initial_onboarding_state(
 
 fn onboarding_is_workspace_trust_gate(
     skip_onboarding: bool,
-    was_onboarded: bool,
+    _was_onboarded: bool,
     needs_api_key: bool,
     needs_workspace_trust: bool,
 ) -> bool {
-    !skip_onboarding && was_onboarded && !needs_api_key && needs_workspace_trust
+    !skip_onboarding && !needs_api_key && needs_workspace_trust
 }
 
 /// Resolve the launch onboarding state and the missing-key-recovery flag in one
@@ -678,6 +659,11 @@ pub struct LaunchRecentSession {
 /// [`crate::tui::underwater::launch_card_rows`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchRowId {
+    ConnectModel,
+    /// An unanswered `request_user_input` question. Its card can sit behind
+    /// another view or be gone from the stack while the engine still waits,
+    /// so the card's rows are the way back to it.
+    AnswerQuestion,
     NewSession,
     ReturnToSession,
     Recent(String),
@@ -685,6 +671,7 @@ pub enum LaunchRowId {
     ShowRecent,
     /// Open the MCP manager from the status summary, including healthy servers.
     McpManager,
+    Skills,
 }
 
 /// How many recent sessions the startup card lists inline before the
@@ -856,11 +843,20 @@ impl LaunchState {
 
     /// Leave home without resetting the conversation, draft, or reveal clock.
     pub fn dismiss(&mut self) {
+        self.dissolve_started_ms = None;
         self.visible = false;
         self.return_to_session = false;
         self.row_hitboxes.clear();
         self.menu_selected = None;
         self.hovered_row = None;
+    }
+
+    pub(crate) fn leave_for_new_session(&mut self, now_ms: u128, motion_allowed: bool) {
+        let handoff = self.visible && self.dissolve_started_ms.is_none() && motion_allowed;
+        self.dismiss();
+        if handoff {
+            self.dissolve_card(now_ms);
+        }
     }
 
     /// Re-read the recent-work list from disk (same filter as
@@ -907,6 +903,12 @@ impl LaunchState {
     #[must_use]
     pub fn card_paintable(&self, now_ms: u128, motion_allowed: bool) -> bool {
         self.visible && self.card_dissolve_progress(now_ms, motion_allowed) < 1.0
+    }
+
+    pub(crate) fn session_handoff_active(&self, now_ms: u128, motion_allowed: bool) -> bool {
+        !self.visible
+            && self.dissolve_started_ms.is_some()
+            && self.card_dissolve_progress(now_ms, motion_allowed) < 1.0
     }
 
     /// How far the card has dissolved, `[0.0 intact ..= 1.0 gone]`. Reduced
@@ -1080,6 +1082,7 @@ pub struct ViewportState {
     /// Last left-click trace over the composer, for double/triple-click
     /// word/line selection (crossterm does not decode click counts).
     pub composer_click_trace: Option<crate::tui::mouse_ui::ComposerClickTrace>,
+    pub transcript_click_trace: Option<crate::tui::mouse_ui::ComposerClickTrace>,
     /// Painted band occupied by the active approval or question sheet. Stored
     /// so wheel routing can prefer the prompt over side surfaces underneath it.
     pub last_prompt_area: Option<Rect>,
@@ -1147,6 +1150,7 @@ impl Default for ViewportState {
             last_composer_area: None,
             interaction_targets: crate::tui::tideline::InteractionRegistry::default(),
             composer_click_trace: None,
+            transcript_click_trace: None,
             last_prompt_area: None,
             last_workbar_area: None,
             last_infoline_hitboxes: Vec::new(),
@@ -1216,7 +1220,8 @@ pub struct SessionState {
     pub subagent_cost_cny: f64,
     /// Redacted provider-response identities settled by parent or routed owners.
     /// Membership never adds a child amount; parent usage keeps its own pricing.
-    pub subagent_usage_sources: HashSet<String>,
+    pub subagent_usage_sources: codewhale_engine::cost_status::OrderedFingerprintSet,
+    pub pinned_late_usage_sources: HashSet<String>,
     pub accounted_usage_sources:
         std::collections::BTreeMap<String, codewhale_engine::cost_status::UsageSourceContribution>,
     pub displayed_cost_high_water: f64,
@@ -1310,6 +1315,53 @@ pub struct SidebarHoverState {
     pub sections: Vec<SidebarHoverSection>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct LiveFleetBoardState {
+    pub plan: Option<codewhale_engine::tools::subagent::FleetPlan>,
+    pub posts: std::collections::VecDeque<codewhale_engine::tools::subagent::FleetBoardPost>,
+    pub members: std::collections::BTreeMap<
+        String,
+        codewhale_engine::tools::subagent::FleetBoardMemberCursor,
+    >,
+}
+
+impl LiveFleetBoardState {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.plan.is_none() && self.posts.is_empty() && self.members.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.plan = None;
+        self.posts.clear();
+        self.members.clear();
+    }
+
+    pub fn apply_post(&mut self, post: codewhale_engine::tools::subagent::FleetBoardPost) {
+        if self.posts.iter().any(|existing| existing.seq == post.seq) {
+            return;
+        }
+        if self.posts.len() >= codewhale_engine::tools::subagent::board::MAX_BOARD_POSTS {
+            self.posts.pop_front();
+        }
+        self.posts.push_back(post);
+    }
+
+    pub fn apply_plan(&mut self, plan: codewhale_engine::tools::subagent::FleetPlan) {
+        self.plan = Some(plan);
+    }
+
+    pub fn apply_member(
+        &mut self,
+        member: codewhale_engine::tools::subagent::FleetBoardMemberCursor,
+    ) {
+        let key = codewhale_engine::tools::subagent::board::normalize_member_key(&member.name);
+        if !key.is_empty() {
+            self.members.insert(key, member);
+        }
+    }
+}
+
 /// Per-row metadata for sidebar detail popovers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidebarRowAction {
@@ -1391,7 +1443,8 @@ impl Default for SessionState {
             pending_turn_cache_write_tokens: 0,
             subagent_cost: 0.0,
             subagent_cost_cny: 0.0,
-            subagent_usage_sources: HashSet::new(),
+            subagent_usage_sources: codewhale_engine::cost_status::OrderedFingerprintSet::new(),
+            pinned_late_usage_sources: HashSet::new(),
             accounted_usage_sources: Default::default(),
             displayed_cost_high_water: 0.0,
             displayed_cost_high_water_cny: 0.0,
@@ -1710,13 +1763,9 @@ pub struct App {
     /// cancel or stall recovery so the dispatch fails back to the composer
     /// instead of holding `dispatch_in_flight` for its whole bound.
     pub dispatch_cancel: Option<tokio_util::sync::CancellationToken>,
-    /// Timestamp of the most recent Enter while the engine was busy.
-    /// Used by `enter_with_double_tap()` / `double_tap_window_open()` to
-    /// detect a second Enter inside [`Self::DOUBLE_TAP_WINDOW`].
-    pub last_enter_instant: Option<Instant>,
-    /// When the clipboard paste last ran, so a terminal that reports both the
-    /// press and the release of Ctrl+V pastes once instead of twice.
-    pub last_clipboard_paste: Option<Instant>,
+    pub(crate) preparing_steers: VecDeque<crate::tui::ui::PreparingSteer>,
+    pub(crate) steer_cancel: tokio_util::sync::CancellationToken,
+    pub(crate) preview_cancel: tokio_util::sync::CancellationToken,
     /// A clipboard read still running off the UI thread.
     pub(crate) pending_paste: Option<crate::tui::paste::PendingPaste>,
     pub paste_shortcut_press_seen: bool,
@@ -1743,8 +1792,7 @@ pub struct App {
     /// `turn_error_posted`. A turn that then ends `Failed` persists exactly
     /// this text, so resume shows what the live transcript showed.
     pub(crate) turn_error_notice: Option<String>,
-    /// Legacy status text sink retained for compatibility with existing call sites.
-    pub status_message: Option<String>,
+    pub(crate) turn_error_cause: Option<codewhale_engine::llm_error_envelope::ProviderFailureCause>,
     /// Recent status toasts (ephemeral, newest at back).
     pub status_toasts: VecDeque<StatusToast>,
     /// Metrics-line label (e.g. `↑ v0.9.5`) set once by the fire-and-forget
@@ -1754,8 +1802,6 @@ pub struct App {
     pub update_available: Option<String>,
     /// Sticky status toast used for important warnings/errors.
     pub sticky_status: Option<StatusToast>,
-    /// Last status text already promoted from `status_message` into toast state.
-    pub last_status_message_seen: Option<String>,
     /// Prevents the same pressure condition from immediately re-arming after
     /// the operator explicitly dismisses its sticky warning. Reset when the
     /// pressure falls below the warning threshold or compaction starts.
@@ -1772,6 +1818,7 @@ pub struct App {
     /// Persisted model selections by provider name. Loaded from settings so
     /// `/model` and the picker can surface saved provider-specific choices.
     pub provider_models: HashMap<String, String>,
+    literal_auto_providers: std::collections::HashSet<String>,
     /// Which routes this person actually used recently (#6533): built from
     /// saved sessions off the UI thread at startup, bumped on route switches.
     /// The `/model` picker's default view ranks by it.
@@ -1868,6 +1915,9 @@ pub struct App {
     /// normalizes it. `None` means the current live tier is an implicit route
     /// default or compatibility inference and must not constrain Auto routing.
     pub(crate) reasoning_effort_preference: Option<ReasoningEffort>,
+    pub(crate) configured_reasoning_source:
+        Option<codewhale_runtime::config::PreferenceConfigSource>,
+    pub(crate) fleet_reasoning_applied: bool,
     /// Last effective thinking receipt for the most recently accepted route.
     pub(crate) last_effective_reasoning_effort: Option<EffectiveReasoningEffort>,
     pub workspace: PathBuf,
@@ -1921,23 +1971,13 @@ pub struct App {
     /// the `/memory` slash command, and tool registration for
     /// `remember`.
     pub use_memory: bool,
-    /// Screen the TUI is painting on right now. `/fullscreen` and `/inline`
-    /// move it at runtime; `use_alt_screen()` is derived from it so no second
-    /// flag can drift out of step with the live terminal.
-    pub screen_mode: ScreenMode,
-    /// Mouse capture as programmed on the live terminal. Re-derived from
-    /// `mouse_capture_preference` and `screen_mode` on every screen switch.
     pub use_mouse_capture: bool,
-    /// See [`TuiOptions::mouse_capture_preference`].
-    pub mouse_capture_preference: bool,
     /// When true, plain Up/Down on an empty composer scroll the transcript
     /// instead of navigating input history.  Defaults to `true` when mouse
     /// capture is off: terminals that convert mouse-wheel events to arrow-key
     /// sequences (e.g. Windows CMD without `WT_SESSION`) get page-scrolling
     /// without any explicit config (#1443).
     pub composer_arrows_scroll: bool,
-    /// Whether `composer_arrows_scroll` came from explicit configuration.
-    pub composer_arrows_scroll_explicit: bool,
     /// Data-side cap for the `@`-mention popup. The renderer still limits the
     /// visible rows to available terminal height.
     pub mention_menu_limit: usize,
@@ -2058,6 +2098,7 @@ pub struct App {
     /// Route payment truth. Model pricing alone cannot distinguish metered
     /// API calls from OAuth or token-plan quota.
     pub billing_presentation: codewhale_engine::route_billing::BillingPresentation,
+    pub chrome_density: codewhale_runtime::settings::ChromeDensity,
     pub composer_density: ComposerDensity,
     pub composer_border: bool,
     pub composer_multiline_mode: bool,
@@ -2082,6 +2123,14 @@ pub struct App {
     /// restores the view mode and highlighted row instead of resetting to the
     /// top (#4109 picker memory). Session-scoped, never persisted.
     pub model_picker_memory: Option<ModelPickerMemory>,
+    pub(crate) onboarding_model_choice: Option<codewhale_runtime::config::ProviderIdentity>,
+    pub external_agents: Vec<codewhale_app_server::runtime_api::ExternalAgentDiscoveryRow>,
+    pub external_agents_rx: Option<
+        tokio::sync::oneshot::Receiver<
+            Vec<codewhale_app_server::runtime_api::ExternalAgentDiscoveryRow>,
+        >,
+    >,
+    pub external_agent: Option<crate::tui::external_agent::ExternalAgentSession>,
     /// Browsing context from the last dismissed `/provider` picker.
     pub provider_picker_memory: Option<ProviderPickerMemory>,
     /// Last known mouse position for tooltip placement.
@@ -2165,6 +2214,7 @@ pub struct App {
     /// The child whose full transcript currently owns the main conversation
     /// area and whose fork the composer addresses (`None` = main session).
     pub agent_focus: Option<crate::tui::agent_focus::AgentFocus>,
+    pub(crate) agent_scroll_positions: VecDeque<(String, usize)>,
     /// Follow-ups a running child has not yet taken at its next round
     /// boundary (`agent_id` → count), from the latest `AgentList` refresh.
     pub agent_queued_follow_ups: HashMap<String, usize>,
@@ -2182,10 +2232,6 @@ pub struct App {
     /// Last time a sub-agent progress event triggered a redraw.
     /// Used to throttle redraws under high sub-agent concurrency (#3033).
     pub last_agent_progress_redraw: Option<Instant>,
-    /// Last time a workflow `budget_updated` event was allowed to request a
-    /// repaint. High-signal workflow events (task/run lifecycle) always paint;
-    /// budget-only chatter is paced under fan-out (#4095 residual).
-    pub last_workflow_budget_redraw: Option<Instant>,
     pub ui_theme: UiTheme,
     /// Parsed `background_color` setting, kept separately from `ui_theme` so
     /// an explicit override remains distinguishable even when it happens to
@@ -2201,6 +2247,7 @@ pub struct App {
     /// `theme_id` remains the resolved base theme for behavior such as the
     /// underwater surface and color-compatibility backend.
     pub theme_name: String,
+    pub(crate) session_setting_overrides: std::collections::BTreeMap<String, String>,
     // Onboarding
     pub onboarding: OnboardingState,
     /// True while the startup gate for `[redaction] model_bound = "disabled"`
@@ -2281,10 +2328,6 @@ pub struct App {
     pub auto_review_reviewer_model: Option<String>,
     pub exec_policy_engine: codewhale_execpolicy::ExecPolicyEngine,
     pub auto_review_broad_allow_warnings: Vec<String>,
-    /// True when the interactive shell switch is user-owned (unset or root
-    /// config.toml). Profile / env / managed / project owners stay in charge
-    /// even when a YOLO entry point asks for Full Access.
-    shell_access_editable: bool,
     // Clipboard handler
     pub clipboard: ClipboardHandler,
     // Tool approval session allowlist
@@ -2379,9 +2422,6 @@ pub struct App {
     /// `compact` keeps the route, context, cost and balance and drops the
     /// telemetry and the help hint.
     pub metrics_line: codewhale_runtime::config::ChromeRowPreset,
-    /// Project documentation (AGENTS.md or CLAUDE.md)
-    #[expect(dead_code)]
-    pub project_doc: Option<String>,
     /// Plan state for tracking tasks
     pub plan_state: SharedPlanState,
     /// Todo list for the canonical `work_update` progress surface.
@@ -2442,6 +2482,7 @@ pub struct App {
     /// Linked context references keyed by the visible user history cell that
     /// introduced them.
     pub context_references_by_cell: HashMap<usize, Vec<SessionContextReference>>,
+    pub(crate) submit_rewrites_by_cell: HashMap<usize, String>,
     /// Session-wide context references persisted with saved sessions.
     pub session_context_references: Vec<SessionContextReference>,
     /// In-flight tool/exec group for the current turn. Mutated in place as
@@ -2494,6 +2535,7 @@ pub struct App {
     /// re-render per character. `None` means "no bump since the last
     /// finalize" so the first chunk of a block always renders immediately.
     pub thinking_revision_last_bump_at: Option<Instant>,
+    pub(super) thinking_read_window: super::thinking_checkpoint::ThinkingReadWindow,
     pub(crate) thinking_revision_owed: bool,
     /// Newline-gated streaming collector state.
     pub streaming_state: StreamingState,
@@ -2527,24 +2569,19 @@ pub struct App {
     pub child_gate_receipts: std::collections::HashMap<String, Vec<(String, String)>>,
     pub auto_review_blocked_receipts:
         Vec<codewhale_engine::core::authority::auto_review::AutoReviewBlockedAction>,
-    pub pending_auto_review_retry: Option<String>,
     /// User messages queued while a turn is running
     pub queued_messages: VecDeque<QueuedMessage>,
     pub held_restored_queue: usize,
     /// Draft queued message being edited
     pub queued_draft: Option<QueuedMessage>,
-    /// Legacy pending-steer bucket retained for session compatibility. New
-    /// in-flight input uses Ctrl+Enter for same-turn steering and Enter for
-    /// queued follow-ups; Esc only cancels the active turn.
-    pub pending_steers: VecDeque<QueuedMessage>,
+    pub queued_draft_was_held: bool,
     /// Steers accepted by the steer channel but not yet seen in the engine's
-    /// record. Rendered through the same "sending into turn" preview bucket as
-    /// `pending_steers`; promoted to a transcript cell by
+    /// record. Rendered through the "sending into turn" preview bucket;
+    /// promoted to a transcript cell by
     /// `apply_engine_session_projection`, or queued as a follow-up by
     /// `TurnComplete` when the turn ended without them (#6190, #6297).
     pub inflight_steers: VecDeque<InflightSteer>,
-    /// Legacy resend flag for pending steer recovery.
-    pub submit_pending_steers_after_interrupt: bool,
+    pub claimed_steer_indices: std::collections::BTreeSet<usize>,
     /// Start time for current turn
     pub turn_started_at: Option<Instant>,
     /// Most recent engine event observed for the current turn. This is
@@ -2657,6 +2694,7 @@ pub struct App {
     pub workspace_notes: Vec<String>,
     /// Cached background tasks for sidebar rendering.
     pub task_panel: Vec<TaskPanelEntry>,
+    pub live_shell_previews: HashMap<String, String>,
     pub task_panel_session_id: Option<String>,
     pub task_panel_unavailable: bool,
     /// Live scheduled-work projection for the activity band
@@ -2717,6 +2755,7 @@ pub struct App {
     pub(crate) deferred_manual_compaction: Option<Option<String>>,
     /// Whether context purge is currently in progress.
     pub is_purging: bool,
+    pub context_drop_notice: Option<(u64, Instant)>,
     /// Set when the user scrolls up/down during a streaming turn so subsequent
     /// streamed chunks don't yank the view back to the live tail. Cleared
     /// when the user explicitly returns to bottom or the turn completes.
@@ -2785,9 +2824,9 @@ pub struct App {
     /// the next submit should replace (not append to) the last exchange.
     pub edit_in_progress: bool,
 
-    /// Whether LSP diagnostics are currently enabled. Mirrors the config file
-    /// `[lsp].enabled` setting. Toggled at runtime via `/lsp on|off`.
+    /// Whether the config has an enabled `[lsp]` table.
     pub lsp_enabled: bool,
+    pub lsp_config: Option<codewhale_lsp::LspConfig>,
     /// Current-turn LSP repair-loop summary for Ctrl-O Turn Inspector (#4107).
     pub lsp_repair: LspRepairState,
     /// Derived title for the current session shown in the composer border.
@@ -2801,6 +2840,8 @@ pub struct App {
     /// shown in the composer border and session picker.
     pub window_title: Option<String>,
     pub composer_color: Option<String>,
+    pub fleet_coordination_mode: bool,
+    pub fleet_board: LiveFleetBoardState,
     /// Default tab/window title from the `title` config key (or a profile
     /// overlay). Used when the current session has no explicit
     /// [`window_title`](Self::window_title).
@@ -3091,16 +3132,6 @@ impl App {
         Focus::Composer
     }
 
-    /// Whether the live terminal is on the alternate screen buffer.
-    ///
-    /// Derived from [`App::screen_mode`] rather than stored, so every
-    /// pause/resume/teardown site reads the mode the terminal is actually in
-    /// after a `/fullscreen` or `/inline` switch.
-    #[must_use]
-    pub const fn use_alt_screen(&self) -> bool {
-        self.screen_mode.uses_alt_screen()
-    }
-
     /// Persist the pending session route as the explicit choice (`/fleet save`,
     /// `/fleet save-as`, `/model save-default`). Returns the receipt
     /// message naming the exact file written — or an error message when the
@@ -3209,27 +3240,6 @@ impl App {
                 };
                 persist_route_as_startup_default(locale, identity, &pending.model)
             }
-        }
-    }
-
-    /// Persist the route this session is *actually* running as the startup
-    /// default.
-    ///
-    /// This reads the live route rather than [`Self::pending_route_save`] on
-    /// purpose. The pending record is bookkeeping for the save *prompt*, and it
-    /// is written by several different paths (same-provider apply, cross-
-    /// provider `switch_provider`, `/model`). Cross-checking it before an
-    /// explicit "make this my default" action meant that any ordering
-    /// disagreement dropped the write with no error shown — the user saw a
-    /// normal "Model: x → y" line and reasonably assumed it had stuck, then the
-    /// next launch reopened the old route. An explicit request now always
-    /// reports what it did.
-    pub fn save_live_route_as_startup_default(&mut self) -> String {
-        match self.try_save_live_route_as_startup_default() {
-            Ok(receipt) => receipt,
-            Err(err) => self
-                .tr(MessageId::RouteSaveFailed)
-                .replace("{error}", &err.to_string()),
         }
     }
 
@@ -3380,6 +3390,8 @@ impl App {
 
     pub(crate) fn clear_model_scoped_telemetry(&mut self) {
         self.session.last_prompt_tokens = None;
+        self.last_billed_input_tokens = None;
+        self.clear_context_pressure_sticky_status();
         self.session.last_completion_tokens = None;
         self.session.last_prompt_cache_hit_tokens = None;
         self.session.last_prompt_cache_miss_tokens = None;
@@ -3506,14 +3518,21 @@ impl App {
     }
 
     pub fn finish_onboarding_without_feature_intro(&mut self) {
-        self.onboarding = OnboardingState::None;
         if let Err(err) = crate::tui::onboarding::mark_onboarded() {
             tracing::warn!(error = %err, "onboarding marker write failed");
             let message = self
                 .tr(MessageId::OnboardingMarkFailed)
                 .replace("{error}", &err.to_string());
+            self.add_message(HistoryCell::Error {
+                message: message.clone(),
+                severity: codewhale_error_taxonomy::ErrorSeverity::Error,
+                code: None,
+            });
             self.push_status_toast(message, StatusToastLevel::Error, None);
+            self.needs_redraw = true;
+            return;
         }
+        self.onboarding = OnboardingState::None;
         self.needs_redraw = true;
     }
 
@@ -3548,10 +3567,14 @@ impl App {
                 let message = self
                     .tr(MessageId::FeatureIntroFlagSaveFailed)
                     .replace("{error}", &err.to_string());
-                self.push_status_toast(message, StatusToastLevel::Error, None);
+                self.show_command_result(message, StatusToastLevel::Error);
+                return;
             }
         }
-        self.status_message = Some(self.tr(MessageId::FleetReadyNotice).into_owned());
+        self.show_command_result(
+            self.tr(MessageId::FleetReadyNotice).into_owned(),
+            StatusToastLevel::Success,
+        );
         self.needs_redraw = true;
     }
 
@@ -3617,69 +3640,6 @@ impl App {
         true
     }
 
-    /// Legacy YOLO entry points (`--yolo` launch, Alt+Y, the `/mode` yolo
-    /// alias, `/zidong`). YOLO is a permission change (Full Access + trust + shell),
-    /// not a mode change: the installed mode stays Act and the elevated
-    /// authority lives in transient full-access mirrors, never in the durable
-    /// Agent baseline (#3386/#3279).
-    pub fn set_mode_yolo_compat(&mut self) -> bool {
-        // YOLO is a permission change. A locked approval policy must not be
-        // sidestepped by --yolo, default_mode=yolo, /zidong, or Alt+Y.
-        if self.approval_policy_locked() {
-            return false;
-        }
-        let previous_mode = self.mode;
-        let permission_before = self.permission_receipt_label();
-        // Same baseline-refresh rule as a mode hop: the elevation must not
-        // bleed into the restored Agent surface.
-        if previous_mode.uses_agent_baseline() && !self.yolo {
-            self.mode_prefs = ModeSessionPrefs {
-                agent_allow_shell: self.allow_shell,
-                agent_trust_mode: self.trust_mode,
-                agent_approval_mode: self.approval_mode,
-            };
-        }
-        // The legacy alias always lands in Act, never in Plan or Operate.
-        self.mode = AppMode::Agent;
-        // Transient full-access mirrors; do not persist trust/shell elevation
-        // into the durable Agent baseline.
-        if self.shell_access_editable {
-            self.allow_shell = true;
-        }
-        self.trust_mode = true;
-        self.approval_mode = ApprovalMode::Bypass;
-        self.yolo = true;
-        self.notify_yolo_compat_once();
-        self.finish_mode_change(previous_mode, &permission_before);
-        true
-    }
-
-    /// Apply the legacy YOLO selection from a user-facing entry point
-    /// (Alt+Y, the `/mode` yolo alias, `/zidong`). A locked approval policy owns the
-    /// permission surface and refuses here; otherwise this behaves like
-    /// [`Self::select_mode`] and persists the mode actually installed (Act).
-    pub fn select_yolo_compat(&mut self) -> SettingSelection {
-        if self.approval_policy_locked() {
-            self.push_status_toast(
-                "Permissions are controlled by config or managed requirements".to_string(),
-                StatusToastLevel::Warning,
-                Some(6_000),
-            );
-            self.needs_redraw = true;
-            return SettingSelection::Refused;
-        }
-        let changed = self.set_mode_yolo_compat();
-        self.startup_defaults
-            .spawn(crate::tui::startup_defaults::StartupDefaults::mode(
-                self.mode,
-            ));
-        if changed {
-            SettingSelection::Changed
-        } else {
-            SettingSelection::PersistedSame
-        }
-    }
-
     /// Shared tail of every mode transition: ModeChange hooks plus redraw.
     /// Built from `base_hook_context` so this event carries the same session
     /// id, workspace, model, and token total as every other event — it used
@@ -3707,8 +3667,7 @@ impl App {
     /// session silently rewrite the startup default. Every interactive
     /// selector (the Shift+Tab permission dial, the Alt+A/P shortcuts, the
     /// hotbar mode actions) goes through here instead, so "I switched to Plan"
-    /// survives a restart (reported by Hunter against v0.9.1). The legacy
-    /// YOLO entry points go through [`Self::select_yolo_compat`] instead.
+    /// survives a restart (reported by Hunter against v0.9.1).
     ///
     /// The write is queued, not performed here: it is ordered behind every
     /// earlier selection by [`StartupDefaultsWriter`], and a failure surfaces
@@ -3791,6 +3750,8 @@ impl App {
                         StartupDefaultSubject::Mode => MessageId::StartupDefaultSubjectMode,
                         StartupDefaultSubject::Thinking => MessageId::StartupDefaultSubjectThinking,
                         StartupDefaultSubject::PetMode => MessageId::ConfigLabelPetMode,
+                        StartupDefaultSubject::WhaleName => MessageId::ConfigLabelWhaleName,
+                        StartupDefaultSubject::WhaleColor => MessageId::ConfigLabelWhaleColor,
                     })
                     .into_owned()
                 })
@@ -3929,7 +3890,7 @@ impl App {
     pub(crate) fn reject_setting_change_while_busy(&mut self, subject: MessageId) -> bool {
         if self.is_loading {
             let message = self.setting_locked_message(subject);
-            self.status_message = Some(message);
+            self.show_command_result(message, StatusToastLevel::Warning);
             self.needs_redraw = true;
             true
         } else {
@@ -3950,7 +3911,7 @@ impl App {
     pub(crate) fn report_mode_selection(&mut self, mode: AppMode, outcome: SettingSelection) {
         if outcome == SettingSelection::PersistedSame {
             let receipt = self.mode_startup_default_receipt(mode);
-            self.status_message = Some(receipt);
+            self.show_command_result(receipt, StatusToastLevel::Success);
             self.needs_redraw = true;
         }
     }
@@ -3961,15 +3922,20 @@ impl App {
     /// the hotbar whether the turn lock refused the action or the provider
     /// simply exposes a single tier.
     pub fn cycle_effort(&mut self) -> SettingSelection {
+        self.cycle_effort_checked()
+            .unwrap_or(SettingSelection::Refused)
+    }
+
+    pub(crate) fn cycle_effort_checked(&mut self) -> Result<SettingSelection, String> {
         if self.reject_setting_change_while_busy(MessageId::SettingSubjectThinking) {
-            return SettingSelection::Refused;
+            return Ok(SettingSelection::Refused);
         }
         let previous = self.reasoning_effort;
-        self.apply_reasoning_effort_cycle();
+        self.apply_reasoning_effort_cycle()?;
         if self.reasoning_effort == previous {
-            SettingSelection::PersistedSame
+            Ok(SettingSelection::PersistedSame)
         } else {
-            SettingSelection::Changed
+            Ok(SettingSelection::Changed)
         }
     }
 
@@ -3978,9 +3944,9 @@ impl App {
     /// budget. Auto routing and concrete models alike walk the same ladder as
     /// `/model` and `/effort`. Shared by the Ctrl+T shortcut (`cycle_effort`) and the
     /// hotbar `reasoning.cycle` action so the two paths cannot drift.
-    pub(crate) fn apply_reasoning_effort_cycle(&mut self) {
+    pub(crate) fn apply_reasoning_effort_cycle(&mut self) -> Result<(), String> {
         let requested = self.next_reasoning_effort_for_active_route();
-        self.commit_reasoning_effort(requested);
+        self.commit_reasoning_effort_checked(requested)
     }
 
     fn next_reasoning_effort_for_active_route(&self) -> ReasoningEffort {
@@ -4022,6 +3988,13 @@ impl App {
     }
 
     pub(crate) fn commit_reasoning_effort(&mut self, requested: ReasoningEffort) {
+        let _ = self.commit_reasoning_effort_checked(requested);
+    }
+
+    pub(crate) fn commit_reasoning_effort_checked(
+        &mut self,
+        requested: ReasoningEffort,
+    ) -> Result<(), String> {
         let effective = self.effective_reasoning_effort_for_active_route(requested);
         let route_truth = self.active_reasoning_route_truth();
         let provider_kind = route_truth.map_or(self.api_provider, |(provider, _, _, _)| provider);
@@ -4044,13 +4017,14 @@ impl App {
                 model.as_deref(),
             )
         {
-            self.status_message = Some(format!(
-                "Reasoning effort unchanged: Work receipt failed ({err})"
-            ));
+            let msg = format!("Reasoning effort unchanged: Work receipt failed ({err})");
+            self.show_command_result(msg.clone(), StatusToastLevel::Error);
             self.needs_redraw = true;
-            return;
+            return Err(msg);
         }
         self.reasoning_effort = requested;
+        self.session_setting_overrides.remove("reasoning_effort");
+        self.fleet_reasoning_applied = false;
         self.reasoning_effort_preference = Some(requested);
         self.invalidate_route_receipts_for_reasoning_change();
         // Same persistence owner as the model/effort pickers, so Ctrl+T and the
@@ -4061,11 +4035,15 @@ impl App {
             crate::tui::startup_defaults::StartupDefaults::reasoning_effort(requested.as_setting()),
         );
         self.update_model_compaction_budget();
-        self.status_message = Some(format!(
-            "Reasoning effort: {}",
-            Self::reasoning_effort_resolution_label(requested, effective, self.api_provider)
-        ));
+        self.show_command_result(
+            format!(
+                "Reasoning effort: {}",
+                Self::reasoning_effort_resolution_label(requested, effective, self.api_provider)
+            ),
+            StatusToastLevel::Info,
+        );
         self.needs_redraw = true;
+        Ok(())
     }
 
     #[must_use]
@@ -4491,8 +4469,17 @@ impl App {
         };
         self.revoke_approvable_auto_review_receipts();
         self.set_agent_runtime_baseline(self.mode_prefs.agent_allow_shell, trust_mode, next);
-        if !self.approval_policy_locked() {
-            let _ = Self::persist_permission_posture(next);
+        if !self.approval_policy_locked()
+            && let Err(err) = Self::persist_permission_posture(next)
+        {
+            tracing::warn!(%err, "failed to persist auto-review paused permission posture");
+            let warning = format!(
+                "Auto-Review paused for this session only: could not save TUI posture ({err}); previous posture will reload on restart"
+            );
+            self.add_message(HistoryCell::System {
+                content: warning.clone(),
+            });
+            self.push_status_toast(warning, StatusToastLevel::Warning, Some(10_000));
         }
         self.needs_redraw = true;
     }
@@ -4503,7 +4490,6 @@ impl App {
                 entry.approvable = false;
             }
         }
-        self.pending_auto_review_retry = None;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4591,16 +4577,6 @@ impl App {
                 entry.approved = true;
             }
         }
-    }
-
-    #[must_use]
-    pub fn latest_approvable_auto_review_block(
-        &self,
-    ) -> Option<&codewhale_engine::core::authority::auto_review::AutoReviewBlockedAction> {
-        self.auto_review_blocked_receipts
-            .iter()
-            .rev()
-            .find(|entry| entry.approvable && !entry.approved && !entry.receipt_id.is_empty())
     }
 
     #[must_use]
@@ -4766,6 +4742,7 @@ impl App {
     /// `dispatch_in_flight` and restores the unsent message through the normal
     /// dispatch-error path. A no-op when no dispatch is outstanding.
     pub fn cancel_in_flight_dispatch(&mut self) {
+        crate::tui::ui::restore_preparing_steers(self);
         if let Some(cancel) = self.dispatch_cancel.take() {
             cancel.cancel();
         }
@@ -4804,7 +4781,7 @@ impl App {
     }
 
     /// Preserve a lost observer event independently of the ordinary status
-    /// line. Agent lifecycle handlers immediately replace `status_message`
+    /// line. Agent lifecycle handlers immediately post a separate notice
     /// with their normal progress text, so a submission failure belongs in
     /// the toast queue instead of that transient slot.
     pub fn surface_observer_hook_submission_failure(&mut self, error: String) {
@@ -5071,8 +5048,12 @@ impl App {
             }
         }
         self.session
+            .pinned_late_usage_sources
+            .extend(pool.pinned_usage_source_fingerprints.iter().cloned());
+        self.session
             .subagent_usage_sources
             .extend(pool.usage_source_fingerprints.iter().cloned());
+        self.compact_subagent_usage_sources();
         codewhale_engine::cost_status::prune_settled_missing_reasons(
             &self.session.accounted_usage_sources,
             self.session.cost_unpriced_turns,
@@ -5083,6 +5064,15 @@ impl App {
         runtime_usage_arrived || source_arrived
     }
 
+    pub(crate) fn compact_subagent_usage_sources(&mut self) {
+        let accounted = &self.session.accounted_usage_sources;
+        let pinned = &self.session.pinned_late_usage_sources;
+        self.session.subagent_usage_sources.compact_keeping_pinned(
+            codewhale_engine::cost_status::MAX_USAGE_SOURCE_FINGERPRINTS,
+            |fp| accounted.contains_key(fp) || pinned.contains(fp),
+        );
+    }
+
     /// Clear every live cost-coverage counter.
     ///
     /// Used by `/new` and by the session-load path: loading a session must not
@@ -5090,6 +5080,7 @@ impl App {
     /// that no longer contains them (#4318).
     pub fn reset_cost_coverage(&mut self) {
         self.session.accounted_usage_sources.clear();
+        self.session.pinned_late_usage_sources.clear();
         self.session.cost_priced_turns = 0;
         self.session.cost_unpriced_turns = 0;
         self.session.cost_cny_priced_turns = 0;
@@ -5162,7 +5153,7 @@ impl App {
 
     /// Copy current session/subagent cost accumulators into session metadata
     /// for persistence.
-    fn copy_cost_to_snapshot(
+    pub(crate) fn copy_cost_to_snapshot(
         &self,
         cost: &mut codewhale_engine::session_manager::SessionCostSnapshot,
     ) {
@@ -5188,12 +5179,8 @@ impl App {
         cost.live_pricing_unusable_defects =
             self.session.cost_live_pricing_unusable_defects.clone();
         cost.route_receipts = self.session.cost_route_receipts.clone();
-        cost.usage_source_fingerprints = self
-            .session
-            .subagent_usage_sources
-            .iter()
-            .cloned()
-            .collect();
+        cost.usage_source_fingerprints = self.session.subagent_usage_sources.clone();
+        cost.pinned_late_usage_fingerprints = self.session.pinned_late_usage_sources.clone();
         // A session restored as legacy-unknown stays unknown when re-saved:
         // re-writing it as "recorded" would launder the missing evidence into an
         // apparently complete zero.
@@ -5219,8 +5206,8 @@ impl App {
         self.session.session_cost_cny = parent.cny;
         self.session.subagent_cost = auxiliary.usd;
         self.session.subagent_cost_cny = auxiliary.cny;
-        self.session.subagent_usage_sources =
-            cost.usage_source_fingerprints.iter().cloned().collect();
+        self.session.subagent_usage_sources = cost.usage_source_fingerprints.clone();
+        self.session.pinned_late_usage_sources = cost.pinned_late_usage_fingerprints.clone();
         self.session.accounted_usage_sources = cost.accounted_usage_sources.clone();
         self.session.cost_priced_turns = cost.priced_turns;
         self.session.cost_unpriced_turns = cost.unpriced_turns;
@@ -5592,6 +5579,10 @@ impl App {
             .into_iter()
             .filter_map(|(idx, refs)| remap(idx).map(|idx| (idx, refs)))
             .collect();
+        self.submit_rewrites_by_cell = std::mem::take(&mut self.submit_rewrites_by_cell)
+            .into_iter()
+            .filter_map(|(idx, recorded)| remap(idx).map(|idx| (idx, recorded)))
+            .collect();
         self.rebuild_session_context_references();
         self.subagent_card_index.retain(|_, idx| match remap(*idx) {
             Some(new) => {
@@ -5618,6 +5609,12 @@ impl App {
         self.active_turn_user_index = self.active_turn_user_index.and_then(remap);
         self.collapsed_cell_map.clear();
         self.streaming_message_index = self.streaming_message_index.and_then(remap);
+        // The pinned header names a cell by history index, so folding must
+        // carry it along with every other per-cell map: an unremapped index
+        // would make a click jump to whatever now sits on the stale position.
+        // A prompt inside the folded range has no line left to return to, so
+        // the pin drops rather than pointing at the placeholder.
+        self.viewport.pinned_prompt_message = self.viewport.pinned_prompt_message.and_then(remap);
         self.streaming_source_receipt = None;
         self.ocean_turn_history_start = self.ocean_turn_history_start.saturating_sub(n) + 1;
         self.ocean_receipt_settle_start = self
@@ -5983,11 +5980,14 @@ impl App {
             self.agent_counter = 0;
             self.agent_label_map.clear();
             self.agent_focus = None;
+            self.agent_scroll_positions.clear();
+            self.live_shell_previews.clear();
             self.agent_queued_follow_ups.clear();
             self.agent_roster.clear();
             self.agent_roster_session_id = None;
             self.agent_roster_print_requested = false;
             self.coordination_detail = None;
+            self.fleet_board.clear();
             self.work_surface.reset_session_state(session_id.as_deref());
         }
         self.current_session_id = session_id;
@@ -6135,7 +6135,6 @@ impl App {
             && self.mode == AppMode::Plan
             && !self.is_loading
             && !self.dispatch_in_flight
-            && self.pending_steers.is_empty()
             && !self.remote_control.runtime_chat_blocks_local_dispatch()
             && self.queued_message_count() == 0
             && self.queued_draft.is_none()
@@ -6201,6 +6200,7 @@ impl App {
         self.pending_thinking_translation_cells
             .retain(|_, idx| *idx < len);
         self.collapsed_cells.retain(|idx| *idx < len);
+        self.submit_rewrites_by_cell.retain(|idx, _| *idx < len);
         self.cell_folds.retain(|idx, _| *idx < len);
         self.expanded_tool_runs.retain(|idx| *idx < len);
         self.turn_work_durations.retain(|idx, _| *idx < len);
@@ -6223,6 +6223,10 @@ impl App {
     /// `created_at` reads this stamp, so an entry's time is append time, not
     /// save time.
     pub fn push_api_message(&mut self, message: Message) {
+        if self.api_messages.is_empty() && !self.session_journal.entries.is_empty() {
+            self.window_reroot_cause
+                .get_or_insert("user_turn_after_empty_path");
+        }
         self.api_message_stamps
             .resize_with(self.api_messages.len(), Utc::now);
         Arc::make_mut(&mut self.api_messages).push(message);
@@ -6256,8 +6260,24 @@ impl App {
             .resize_with(messages.len(), Utc::now);
         self.session_turn_outcomes
             .retain(|outcome| outcome.after_message_count <= unchanged);
-        if unchanged == 0 && !self.api_messages.is_empty() && !messages.is_empty() {
-            self.window_reroot_cause = Some("engine_projection");
+        if unchanged == 0 {
+            match (!self.api_messages.is_empty(), !messages.is_empty()) {
+                (true, true) => {
+                    self.window_reroot_cause.get_or_insert("engine_projection");
+                }
+                (true, false) => {
+                    self.window_reroot_cause
+                        .get_or_insert("engine_projection_empty");
+                }
+                (false, true) if !self.session_journal.entries.is_empty() => {
+                    self.window_reroot_cause
+                        .get_or_insert("engine_projection_no_active_path");
+                }
+                _ => {}
+            }
+        }
+        if unchanged == 0 || messages.len() < self.api_messages.len() {
+            self.last_billed_input_tokens = None;
         }
         self.context_token_cache
             .get_mut()
@@ -6331,22 +6351,17 @@ impl App {
         self.api_message_stamps
             .resize_with(messages.len(), Utc::now);
         self.window_reroot_cause = Some("session_restore");
+        self.last_billed_input_tokens = None;
         self.context_token_cache.get_mut().clear();
         self.api_messages = Arc::new(messages);
-    }
-
-    pub fn truncate_api_messages(&mut self, new_len: usize) {
-        self.api_messages_mut().truncate(new_len);
-        self.api_message_stamps
-            .resize_with(self.api_messages.len(), Utc::now);
-        self.session_turn_outcomes
-            .retain(|outcome| outcome.after_message_count <= self.api_messages.len());
     }
 
     pub fn clear_api_messages(&mut self) {
         self.session_journal = codewhale_runtime::session_tree::SessionJournal::new();
         self.api_messages_mut().clear();
         self.api_message_stamps.clear();
+        self.window_reroot_cause = None;
+        self.last_billed_input_tokens = None;
         self.session_turn_outcomes.clear();
         self.delegated_writes.clear();
     }
@@ -6449,10 +6464,10 @@ impl App {
             return false;
         };
         if self.expanded_tool_runs.remove(&start) {
-            self.status_message = Some("Tool group collapsed".to_string());
+            self.show_command_result("Tool group collapsed".to_string(), StatusToastLevel::Info);
         } else {
             self.expanded_tool_runs.insert(start);
-            self.status_message = Some("Tool group expanded".to_string());
+            self.show_command_result("Tool group expanded".to_string(), StatusToastLevel::Info);
         }
         self.mark_history_updated();
         true
@@ -6657,6 +6672,13 @@ impl App {
             .insert(history_cell, records.clone());
         self.rebuild_session_context_references();
         self.needs_redraw = true;
+    }
+
+    pub(crate) fn record_submit_rewrite(&mut self, history_cell: usize, content: &str) {
+        if let Some(recorded) = codewhale_models::turn_classify::submit_rewrite_text(content) {
+            self.submit_rewrites_by_cell
+                .insert(history_cell, recorded.to_string());
+        }
     }
 
     pub fn sync_context_references_from_session(
@@ -6947,7 +6969,6 @@ impl App {
                     run_id,
                     workflow_goal,
                     workflow_id,
-                    token_budget,
                     at_ms,
                     ..
                 },
@@ -6958,8 +6979,6 @@ impl App {
                     .unwrap_or_else(|| "workflow".to_string());
                 let mut panel = WorkflowPanel::new(run_id.clone(), label, *at_ms);
                 panel.locale = self.ui_locale;
-                panel.budget_total = *token_budget;
-                panel.budget_remaining = *token_budget;
                 self.push_workflow_run(panel);
             }
             (None, _) => {
@@ -7114,7 +7133,7 @@ impl App {
                 let HistoryCell::Tool(ToolCell::Generic(tool)) = cell else {
                     return false;
                 };
-                if tool.name != "workflow" || tool.status == ToolStatus::Running {
+                if tool.name != "workflow" || tool.status.is_active() {
                     return false;
                 }
                 let Some(value) = record_of(tool) else {
@@ -7151,7 +7170,7 @@ impl App {
             let HistoryCell::Tool(ToolCell::Generic(tool)) = &history[first] else {
                 return None;
             };
-            let still_started = tool.status != ToolStatus::Running
+            let still_started = !tool.status.is_active()
                 && record_of(tool).is_some_and(|value| {
                     matches!(
                         value.get("status").and_then(serde_json::Value::as_str),
@@ -7388,6 +7407,7 @@ impl App {
             newest_user_turn: false,
             locale: self.ui_locale,
             show_thinking: self.show_thinking,
+            thinking_checkpoints: self.thinking_read_window.projection(),
             thinking_highlight: self.thinking_highlight,
             thinking_default_expanded: self.thinking_default_expanded,
             thinking_preview_lines: self.thinking_preview_lines,
@@ -7437,7 +7457,9 @@ impl App {
         let delta = i32::try_from(amount).unwrap_or(i32::MAX);
         self.viewport.pending_scroll_delta =
             self.viewport.pending_scroll_delta.saturating_sub(delta);
-        self.user_scrolled_during_stream = true;
+        if self.agent_focus.is_none() {
+            self.user_scrolled_during_stream = true;
+        }
         self.needs_redraw = true;
     }
 
@@ -7445,15 +7467,15 @@ impl App {
         let delta = i32::try_from(amount).unwrap_or(i32::MAX);
         self.viewport.pending_scroll_delta =
             self.viewport.pending_scroll_delta.saturating_add(delta);
-        self.user_scrolled_during_stream = true;
+        if self.agent_focus.is_none() {
+            self.user_scrolled_during_stream = true;
+        }
         self.needs_redraw = true;
     }
 
     pub fn scroll_to_bottom(&mut self) {
-        self.viewport.transcript_scroll = TranscriptScroll::to_bottom();
         self.viewport.pending_scroll_delta = 0;
         self.viewport.jump_to_latest_button_area = None;
-        self.user_scrolled_during_stream = false;
         // While a worker's transcript owns the conversation area, the
         // jump-to-bottom affordances (Ctrl+End, Alt+G, the jump-to-latest
         // button, sending a follow-up) must release its pin too: the two
@@ -7461,6 +7483,9 @@ impl App {
         // to mean the tail the user is actually looking at.
         if let Some(focus) = self.agent_focus.as_mut() {
             focus.scroll_top = None;
+        } else {
+            self.viewport.transcript_scroll = TranscriptScroll::to_bottom();
+            self.user_scrolled_during_stream = false;
         }
         self.needs_redraw = true;
     }
@@ -7510,12 +7535,16 @@ impl App {
             })
     }
 
+    pub(crate) fn follow_up_queue_full(&self) -> bool {
+        self.queued_messages.len() + self.preparing_steers.len() >= MAX_QUEUED_MESSAGES
+    }
+
     pub fn queue_message(&mut self, message: QueuedMessage) {
         if message.extension_command.is_some() {
             self.restore_unsent_message(message);
             return;
         }
-        if self.queued_messages.len() >= MAX_QUEUED_MESSAGES {
+        if self.follow_up_queue_full() {
             self.restore_unsent_message(message);
             let notice = self
                 .tr(MessageId::QueueFullNotice)
@@ -7527,10 +7556,46 @@ impl App {
     }
 
     pub fn pop_queued_message(&mut self) -> Option<QueuedMessage> {
-        self.queued_messages.remove(self.held_restored_queue)
+        if self.held_restored_queue > 0 {
+            return None;
+        }
+        self.remove_queued_message(0)
+    }
+
+    pub(crate) fn settle_queue_after_turn(
+        &mut self,
+        status: codewhale_engine::core::events::TurnOutcomeStatus,
+    ) -> Option<QueuedMessage> {
+        if status == codewhale_engine::core::events::TurnOutcomeStatus::Completed {
+            self.pop_queued_message()
+        } else {
+            self.held_restored_queue = self.queued_messages.len();
+            if self.queued_draft.is_some() {
+                self.queued_draft_was_held = true;
+            }
+            None
+        }
     }
 
     pub fn remove_queued_message(&mut self, index: usize) -> Option<QueuedMessage> {
+        let message = self.take_queued_message_for_dispatch(index)?;
+        let mut removed_index = index;
+        for pending in self.preparing_steers.iter_mut().rev() {
+            removed_index = pending.forget_queue_position(removed_index);
+        }
+        Some(message)
+    }
+
+    pub(crate) fn clear_visible_queued_messages(&mut self) {
+        while let Some(index) = self.queued_messages.len().checked_sub(1) {
+            self.remove_queued_message(index);
+        }
+    }
+
+    pub(crate) fn take_queued_message_for_dispatch(
+        &mut self,
+        index: usize,
+    ) -> Option<QueuedMessage> {
         let message = self.queued_messages.remove(index)?;
         if index < self.held_restored_queue {
             self.held_restored_queue -= 1;
@@ -7567,6 +7632,7 @@ impl App {
         if !self.input.is_empty() || self.queued_draft.is_some() {
             return false;
         }
+        let was_held = index < self.held_restored_queue;
         let Some(msg) = self.remove_queued_message(index) else {
             return false;
         };
@@ -7575,41 +7641,31 @@ impl App {
         self.cursor_position = char_count(&self.input);
         self.selected_attachment_index = None;
         self.queued_draft = Some(msg);
+        self.queued_draft_was_held = was_held;
         self.needs_redraw = true;
         true
     }
 
-    /// Stop editing a queued follow-up and put the original queued message back
-    /// at the tail of the queue.
+    /// Stop editing a queued follow-up and return it to the held or live queue.
     pub fn cancel_queued_draft_edit(&mut self) -> bool {
         let Some(draft) = self.queued_draft.take() else {
             return false;
         };
-        self.queued_messages.push_back(draft);
+        let was_held = std::mem::take(&mut self.queued_draft_was_held);
+        if was_held {
+            let insert_index = self.held_restored_queue.min(self.queued_messages.len());
+            self.queued_messages.insert(insert_index, draft);
+            self.held_restored_queue = insert_index + 1;
+            let mut shifted_index = insert_index;
+            for pending in self.preparing_steers.iter_mut().rev() {
+                shifted_index = pending.shift_for_queue_insert(shifted_index);
+            }
+        } else {
+            self.queued_messages.push_back(draft);
+        }
         self.clear_input_recoverable();
         self.needs_redraw = true;
         true
-    }
-
-    /// Park a legacy pending steer. New keyboard handling routes running-turn
-    /// drafts through Ctrl+Enter (same-turn steer) or Enter (next-turn
-    /// follow-up).
-    #[cfg(test)]
-    pub fn push_pending_steer(&mut self, message: QueuedMessage) {
-        self.pending_steers.push_back(message);
-        self.submit_pending_steers_after_interrupt = true;
-        self.needs_redraw = true;
-    }
-
-    /// Drain the pending-steer queue and clear the resend flag. Returns the
-    /// messages in submit order (oldest first).
-    pub fn drain_pending_steers(&mut self) -> Vec<QueuedMessage> {
-        self.submit_pending_steers_after_interrupt = false;
-        if self.pending_steers.is_empty() {
-            return Vec::new();
-        }
-        self.needs_redraw = true;
-        self.pending_steers.drain(..).collect()
     }
 
     /// Decide how to route a fresh non-empty composer submit.
@@ -7643,14 +7699,15 @@ impl App {
     /// Resolve Enter-shaped input from the same state used by composer hints.
     ///
     /// Bare Enter is portable across supported terminals: it sends while idle,
-    /// queues while busy, and an empty Enter promotes the oldest queued message
-    /// into the active turn. Ctrl+Enter remains accepted when a terminal can
-    /// report it distinctly, but is intentionally not advertised because many
-    /// terminals encode it exactly like Enter.
+    /// queues while busy, and an empty Enter sends the oldest queued message
+    /// now, into the active turn or as a new one. Ctrl+Enter remains accepted
+    /// when a terminal can report it distinctly, but is intentionally not
+    /// advertised because many terminals encode it exactly like Enter.
     #[must_use]
     pub fn decide_composer_submit(&self, chord: ComposerSubmitChord) -> ComposerSubmitAction {
         if self.input.is_empty() {
-            if self.is_loading && self.queued_draft.is_none() && !self.queued_messages.is_empty() {
+            if !self.offline_mode && self.queued_draft.is_none() && !self.queued_messages.is_empty()
+            {
                 return ComposerSubmitAction::SendQueuedNow;
             }
             return ComposerSubmitAction::Noop;
@@ -7666,74 +7723,6 @@ impl App {
             ComposerSubmitChord::CtrlEnter => self.decide_submit_disposition(),
         };
         ComposerSubmitAction::Submit(disposition)
-    }
-
-    /// How long after a queued Enter a second, empty Enter still means
-    /// "send that now" (the grokbuild double-tap, restored 2026-09-02).
-    pub const DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(500);
-
-    /// Resolve what bare Enter should do right now, with double-tap
-    /// detection.
-    ///
-    /// While the engine is busy the first Enter queues and opens the window;
-    /// a second Enter inside it resolves to `Steer` — the same disposition
-    /// Ctrl+Enter takes, so there is one steering path. The event loop pairs
-    /// this with [`Self::take_queued_for_double_tap_steer`] on an empty
-    /// composer, because the first tap already emptied it. Idle Enter
-    /// submits immediately and closes any window.
-    #[must_use]
-    pub fn enter_with_double_tap(&mut self) -> Option<SubmitDisposition> {
-        let disposition = self.decide_submit_disposition();
-        match disposition {
-            SubmitDisposition::Queue if !self.offline_mode && !self.dispatch_in_flight => {
-                if self.double_tap_window_open() {
-                    self.last_enter_instant = None;
-                    return Some(SubmitDisposition::Steer);
-                }
-                self.last_enter_instant = Some(Instant::now());
-                Some(SubmitDisposition::Queue)
-            }
-            other => {
-                self.last_enter_instant = None;
-                Some(other)
-            }
-        }
-    }
-
-    /// Open the double-tap window: a queued Enter happened while the engine
-    /// was busy. The typed-submit path calls this when it queues.
-    pub fn arm_double_tap_window(&mut self) {
-        self.last_enter_instant = Some(Instant::now());
-    }
-
-    /// True while a second, empty Enter would send the just-queued message
-    /// now — the posture bar advertises the gesture exactly this long.
-    #[must_use]
-    pub fn double_tap_window_open(&self) -> bool {
-        self.is_loading
-            && !self.offline_mode
-            && !self.dispatch_in_flight
-            && self
-                .last_enter_instant
-                .is_some_and(|instant| instant.elapsed() < Self::DOUBLE_TAP_WINDOW)
-    }
-
-    /// Drain every queued message when the double-tap window is still
-    /// open, oldest first. Clears the window so a third Enter does not
-    /// re-steer. The posture bar promises "{enter} again to send now" — with
-    /// several follow-ups queued, "now" means all of them in order, not just
-    /// the latest.
-    pub fn take_queued_for_double_tap_steer(&mut self) -> Vec<QueuedMessage> {
-        if !self.double_tap_window_open() || self.queued_messages.is_empty() {
-            return Vec::new();
-        }
-        match self.enter_with_double_tap() {
-            Some(SubmitDisposition::Steer) => {
-                self.held_restored_queue = 0;
-                self.queued_messages.drain(..).collect()
-            }
-            _ => Vec::new(),
-        }
     }
 
     /// Mark the in-flight streaming Assistant cell as interrupted: prepend
@@ -7927,16 +7916,22 @@ impl App {
         &mut self,
         owner: Option<&str>,
         state: Option<&SessionWorkState>,
-    ) -> Result<bool, String> {
+    ) -> Result<WorkProjectionPublish, String> {
         let Some(work) = self.runtime_services.work.as_ref() else {
-            return Ok(false);
+            self.retire_work_projection_pending();
+            return Ok(WorkProjectionPublish::Unchanged);
         };
         let published = work
             .publish_pending_sync_matching(owner, state.and_then(|state| state.graph.as_ref()))?;
-        if !published && work.has_pending_publish() {
-            return Err("a newer Work update remains pending".to_string());
+        if published {
+            self.retire_work_projection_pending();
+            return Ok(WorkProjectionPublish::Published);
         }
-        Ok(published)
+        if work.has_pending_publish() {
+            return Ok(WorkProjectionPublish::PendingNewerUpdate);
+        }
+        self.retire_work_projection_pending();
+        Ok(WorkProjectionPublish::Unchanged)
     }
 
     pub fn update_model_compaction_budget(&mut self) {
@@ -8031,8 +8026,23 @@ impl App {
             })
     }
 
+    pub(crate) fn refresh_model_settings(&mut self, config: &Config) {
+        self.configured_models = config.custom_models.clone().unwrap_or_default();
+        self.literal_auto_providers = config
+            .provider_identities()
+            .into_iter()
+            .filter(|identity| config.literal_auto_for(identity))
+            .map(|identity| identity.key.to_string())
+            .collect();
+    }
+
+    pub(crate) fn uses_literal_auto(&self) -> bool {
+        self.literal_auto_providers
+            .contains(self.provider_identity_for_persistence())
+    }
+
     pub fn set_model_selection(&mut self, model: String) {
-        let auto_model = model.trim().eq_ignore_ascii_case("auto");
+        let auto_model = !self.uses_literal_auto() && model.trim().eq_ignore_ascii_case("auto");
         let model_changed = self.model != model || self.auto_model != auto_model;
         self.model = if auto_model {
             "auto".to_string()
@@ -8080,7 +8090,9 @@ impl App {
     }
 
     pub fn model_selection_for_persistence(&self) -> String {
-        if self.auto_model || self.model.trim().eq_ignore_ascii_case("auto") {
+        if self.auto_model
+            || (!self.uses_literal_auto() && self.model.trim().eq_ignore_ascii_case("auto"))
+        {
             "auto".to_string()
         } else {
             self.model.clone()
@@ -8273,6 +8285,9 @@ impl App {
     }
 
     pub fn model_display_label(&self) -> String {
+        if let Some(session) = self.external_agent.as_ref() {
+            return session.agent_name.clone();
+        }
         if self.auto_model {
             if let Some(effective) = self.last_effective_model.as_deref()
                 && effective != "auto"
@@ -8305,6 +8320,9 @@ impl App {
     /// Exact non-secret route label for user-visible status surfaces.
     #[must_use]
     pub fn effective_route_identity_display(&self) -> (String, String) {
+        if let Some(session) = self.external_agent.as_ref() {
+            return ("ACP".to_string(), session.agent_name.clone());
+        }
         let (provider, model) = self.effective_route_display();
         let identity = if provider == ProviderKind::Custom {
             if self.pending_turn_route.is_none() && self.auto_model {
@@ -8476,6 +8494,9 @@ impl App {
     /// full via [`Self::reasoning_effort_display_label`].
     #[must_use]
     pub(crate) fn provable_reasoning_effort_label(&self) -> Option<String> {
+        if self.external_agent.is_some() {
+            return None;
+        }
         (self.effective_reasoning_effort_for_active_route(self.reasoning_effort)
             != EffectiveReasoningEffort::Unavailable)
             .then(|| self.reasoning_effort_display_label())
@@ -8494,7 +8515,8 @@ impl App {
     pub(crate) fn cache_replay_target(&self) -> Option<CacheReplayTarget> {
         if !self.auto_model {
             let model = self.model.trim();
-            if model.is_empty() || model.eq_ignore_ascii_case("auto") {
+            if model.is_empty() || (!self.uses_literal_auto() && model.eq_ignore_ascii_case("auto"))
+            {
                 return None;
             }
             let base_url = (!self.active_route_base_url.trim().is_empty())

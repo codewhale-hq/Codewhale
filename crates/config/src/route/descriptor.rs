@@ -138,6 +138,7 @@ pub enum TransportKind {
     AnthropicMessages,
     /// OpenAI Responses (`/responses`).
     OpenAiResponses,
+    GenerateContent,
     /// Closed, model-aware protocol roster (OpenCode Zen, DeepSeek dual-wire).
     ModelAware,
     /// ChatGPT Codex OAuth route.
@@ -176,6 +177,9 @@ impl TransportKind {
                 }
                 WirePolicy::Fixed(crate::provider::WireFormat::ChatCompletions) => {
                     Self::ChatCompletions
+                }
+                WirePolicy::Fixed(crate::provider::WireFormat::GenerateContent) => {
+                    Self::GenerateContent
                 }
             },
         }

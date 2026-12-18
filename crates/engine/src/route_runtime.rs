@@ -15,7 +15,7 @@ use codewhale_models::KIMI_CODE_K3_CONTEXT_WINDOW_TOKENS;
 use codewhale_runtime::codex_model_roster::{CodexModelCacheFreshness, CodexModelRoster};
 use codewhale_runtime::config::{
     Config, ProviderIdentity, is_exact_direct_moonshot_k3_route, is_exact_kimi_code_bare_k3_route,
-    validate_kimi_code_api_model_id,
+    is_kimi_code_k31_route, is_kimi_k31_on_direct_platform_route, validate_kimi_code_api_model_id,
 };
 
 /// Why a route is using its effective context-window value.  Keep this
@@ -171,13 +171,17 @@ pub fn resolve_context_window(
     {
         return ContextWindowResolution {
             tokens,
-            source: ContextWindowSource::Catalog,
+            source: if provider == ProviderKind::OpenaiCodex {
+                ContextWindowSource::ProviderReported
+            } else {
+                ContextWindowSource::Catalog
+            },
         };
     }
     let tokens = crate::route_budget::route_context_window_tokens(provider, model, None);
     ContextWindowResolution {
         tokens,
-        source: classify_capability_fallback_window(model, tokens),
+        source: classify_capability_fallback_window(provider, model, tokens),
     }
 }
 
@@ -191,8 +195,14 @@ pub fn resolve_context_window(
 /// unverified; the ladder keeps them apart because they fail differently
 /// (a hint that overstates the window delays compaction past the provider's
 /// real limit).
-fn classify_capability_fallback_window(model: &str, tokens: u32) -> ContextWindowSource {
-    if codewhale_models::name_suffix_context_window_hint(model) == Some(tokens) {
+fn classify_capability_fallback_window(
+    provider: ProviderKind,
+    model: &str,
+    tokens: u32,
+) -> ContextWindowSource {
+    if provider != ProviderKind::OpenaiCodex
+        && codewhale_models::name_suffix_context_window_hint(model) == Some(tokens)
+    {
         ContextWindowSource::NameSuffixHint
     } else {
         ContextWindowSource::Fallback
@@ -647,6 +657,7 @@ pub fn resolve_declared_model_candidate(
         models,
         None,
         None,
+        false,
     )
 }
 
@@ -689,6 +700,7 @@ pub fn resolve_declared_model_candidate_with_wire_override(
     models: &[codewhale_config::catalog::configured::ConfiguredModel],
     wire_override: Option<codewhale_config::provider::WireFormat>,
     responses_profile_override: Option<String>,
+    literal_auto: bool,
 ) -> Result<RouteCandidateResolution, String> {
     let (resolver, endpoint_catalog_authoritative, resolver_reads_models_dev) =
         live_route_resolver(provider, Some(identity), base_url);
@@ -707,6 +719,7 @@ pub fn resolve_declared_model_candidate_with_wire_override(
         resolver_reads_models_dev,
         wire_override,
         responses_profile_override,
+        literal_auto,
     )
 }
 
@@ -745,6 +758,32 @@ pub fn resolve_route_candidate_with_context_metadata_and_wire_override(
     wire_override: Option<codewhale_config::provider::WireFormat>,
     responses_profile_override: Option<String>,
 ) -> Result<RouteCandidateResolution, String> {
+    resolve_provider_snapshot_candidate(
+        provider,
+        model_selector,
+        saved_provider_model,
+        base_url_override,
+        context_window_override,
+        model_context_windows,
+        provider_reported_context,
+        wire_override,
+        responses_profile_override,
+        false,
+    )
+}
+
+pub fn resolve_provider_snapshot_candidate(
+    provider: ProviderKind,
+    model_selector: Option<&str>,
+    saved_provider_model: Option<&str>,
+    base_url_override: Option<String>,
+    context_window_override: Option<u32>,
+    model_context_windows: Option<&BTreeMap<String, u32>>,
+    provider_reported_context: Option<ProviderReportedKimiCodeContext>,
+    wire_override: Option<codewhale_config::provider::WireFormat>,
+    responses_profile_override: Option<String>,
+    literal_auto: bool,
+) -> Result<RouteCandidateResolution, String> {
     let resolver_base_url = base_url_override
         .clone()
         .unwrap_or_else(|| provider.provider().default_base_url().to_string());
@@ -764,6 +803,7 @@ pub fn resolve_route_candidate_with_context_metadata_and_wire_override(
         resolver_reads_models_dev,
         wire_override,
         responses_profile_override,
+        literal_auto,
     )
 }
 
@@ -805,6 +845,7 @@ fn resolve_route_candidate_with_catalog_resolver(
     resolver_reads_models_dev: bool,
     wire_override: Option<codewhale_config::provider::WireFormat>,
     responses_profile_override: Option<String>,
+    literal_auto: bool,
 ) -> Result<RouteCandidateResolution, String> {
     let effective_base_url = base_url_override
         .as_deref()
@@ -830,9 +871,9 @@ fn resolve_route_candidate_with_catalog_resolver(
     // their provenance on it.
     let resolve = |request: &RouteRequest| {
         if endpoint_catalog_authoritative {
-            resolver.resolve_with_endpoint_catalog_authority(request)
+            resolver.resolve_with_endpoint_catalog_authority_and_literal_auto(request, literal_auto)
         } else {
-            resolver.resolve(request)
+            resolver.resolve_with_literal_auto(request, literal_auto)
         }
     };
     let route_error = |err: RouteError| route_error_text(provider, resolver_reads_models_dev, &err);
@@ -901,18 +942,28 @@ fn plan_limit_overrides(
         model_configured.or_else(|| context_window_override.filter(|window| *window > 0));
     let mut effective_context = resolved.limits().context_tokens;
     if !declared_field(LimitField::OutputTokens)
-        && is_exact_direct_moonshot_k3_route(
+        && (is_exact_direct_moonshot_k3_route(
             provider,
             &resolved.endpoint().base_url,
             resolved.wire_model_id().as_str(),
-        )
+        ) || is_kimi_k31_on_direct_platform_route(
+            provider,
+            &resolved.endpoint().base_url,
+            resolved.wire_model_id().as_str(),
+        ))
     {
+        // The K3.1 direct spellings mirror bare `kimi-k3`'s pre-existing
+        // documented route output maximum: models-overview's K3-series column
+        // transfers the parameter constraints, and the existing
+        // DIRECT_KIMI_K3_MAX_OUTPUT_TOKENS constant already captures the
+        // 1,048,576 direct-route maximum for `kimi-k3`.
         overrides.push(SourcedLimitOverride {
             field: LimitField::OutputTokens,
             value: Some(u64::from(DIRECT_KIMI_K3_MAX_OUTPUT_TOKENS)),
             source: OverrideSource::DocumentedRouteOutputMaximum,
         });
     }
+    let mut codex_roster_reported = false;
     if provider == ProviderKind::OpenaiCodex {
         // Models.dev describes the public API offering, not the account-scoped
         // ChatGPT OAuth route. Strip API-only limits, then carry the fresh
@@ -927,12 +978,14 @@ fn plan_limit_overrides(
             value: None,
             source: OverrideSource::CodexPublicApiLimitStrip,
         });
-        if configured.is_none() {
+        if configured.is_none() && !declared_field(LimitField::ContextTokens) {
             let roster_context = codex_roster
                 .filter(|roster| roster.freshness == CodexModelCacheFreshness::Fresh)
                 .and_then(|roster| roster.metadata_for(resolved.wire_model_id().as_str()))
                 .and_then(|metadata| metadata.context_window)
+                .filter(|window| *window > 0)
                 .map(u64::from);
+            codex_roster_reported = roster_context.is_some();
             effective_context = roster_context;
             overrides.push(SourcedLimitOverride {
                 field: LimitField::ContextTokens,
@@ -985,13 +1038,20 @@ fn plan_limit_overrides(
         };
     }
 
-    let is_exact_kimi_code_k3 = is_exact_kimi_code_bare_k3_route(
+    // The membership-plan routes: Kimi Code's bare `k3` and the K3.1 family
+    // spellings on the exact membership endpoint — plan-tier products, not
+    // aliases for Moonshot's public `kimi-k3` catalog entry.
+    let is_membership_plan_route = is_exact_kimi_code_bare_k3_route(
+        provider,
+        &resolved.endpoint().base_url,
+        resolved.wire_model_id().as_str(),
+    ) || is_kimi_code_k31_route(
         provider,
         &resolved.endpoint().base_url,
         resolved.wire_model_id().as_str(),
     );
     let now = Utc::now();
-    if is_exact_kimi_code_k3
+    if is_membership_plan_route
         && provider_reported_context.is_some_and(|reported| {
             reported.context_tokens == 1_048_576
                 && reported.observed_at <= now
@@ -1014,11 +1074,10 @@ fn plan_limit_overrides(
         };
     }
 
-    // Kimi Code's bare `k3` is a membership-plan route, not an alias for
-    // Moonshot's public `kimi-k3` catalog entry.  The safe all-plan floor is
-    // the route's next precedence after an explicit config or fresh, scoped
-    // provider report.
-    if is_exact_kimi_code_k3 {
+    // The safe all-plan floor is the route's next precedence after an
+    // explicit config or a fresh, scoped provider report, and covers the
+    // K3.1 membership spellings on the same terms as bare `k3`.
+    if is_membership_plan_route {
         overrides.push(SourcedLimitOverride {
             field: LimitField::ContextTokens,
             value: Some(u64::from(KIMI_CODE_K3_CONTEXT_WINDOW_TOKENS)),
@@ -1033,12 +1092,19 @@ fn plan_limit_overrides(
         };
     }
 
-    if let Some(tokens) = effective_context.and_then(|tokens| u32::try_from(tokens).ok()) {
+    if let Some(tokens) = effective_context
+        .and_then(|tokens| u32::try_from(tokens).ok())
+        .filter(|tokens| *tokens > 0)
+    {
         return LimitOverridePlan {
             overrides,
             context_window: ContextWindowResolution {
                 tokens,
-                source: ContextWindowSource::Catalog,
+                source: if codex_roster_reported {
+                    ContextWindowSource::ProviderReported
+                } else {
+                    ContextWindowSource::Catalog
+                },
             },
         };
     }
@@ -1051,6 +1117,7 @@ fn plan_limit_overrides(
         context_window: ContextWindowResolution {
             tokens: fallback_tokens,
             source: classify_capability_fallback_window(
+                provider,
                 resolved.wire_model_id().as_str(),
                 fallback_tokens,
             ),
@@ -1095,15 +1162,18 @@ pub fn resolve_runtime_route_for_identity(
     // The operator's effective default for the active provider is the
     // route's default too; mirror `provider_default_model` precedence so a
     // configured choice is not displaced by the provider catalog's default
-    // (deepseek-flash). `auto` stays the resolver's sentinel.
+    // (deepseek-flash).
     let configured_default = (config
         .active_provider_identity()
         .is_ok_and(|active| active == *original_identity)
-        && config.default_text_model.is_some())
+        && (config.default_text_model.is_some()
+            || (route_config.literal_auto_for(&identity)
+                && config.default_model_uses_root_default_text_model())))
     .then(|| config.default_model())
     .filter(|model| {
         let model = model.trim();
-        !model.is_empty() && !model.eq_ignore_ascii_case("auto")
+        !model.is_empty()
+            && (route_config.literal_auto_for(&identity) || !model.eq_ignore_ascii_case("auto"))
     });
     let saved_provider_model =
         configured_model_for_route(&route_config, &identity).or(configured_default.as_deref());
@@ -1169,7 +1239,8 @@ pub fn resolve_runtime_route_for_identity(
         // while preserving an explicit or saved real tag verbatim.
         let needs_local_default = provider == ProviderKind::Ollama
             && model_selector.or(saved_provider_model).is_none_or(|model| {
-                model.trim().eq_ignore_ascii_case("auto")
+                (!route_config.literal_auto_for(&identity)
+                    && model.trim().eq_ignore_ascii_case("auto"))
                     || codewhale_runtime::config::is_unresolved_local_ollama_model(model)
             });
         if needs_local_default && !catalog.endpoint_catalog_authoritative {
@@ -1202,6 +1273,7 @@ pub fn resolve_runtime_route_for_identity(
             true,
             wire_override,
             responses_profile_override.clone(),
+            route_config.literal_auto_for(&identity),
         )?
     } else {
         resolve_route_candidate_with_catalog_resolver(
@@ -1213,11 +1285,22 @@ pub fn resolve_runtime_route_for_identity(
             route_config.model_context_windows_for(&identity),
             None,
             codex_roster.as_ref(),
-            &RouteResolver::new(),
+            &RouteResolver::new().with_chatgpt_image_inputs(
+                codex_roster
+                    .iter()
+                    .filter(|roster| {
+                        roster.freshness == CodexModelCacheFreshness::Fresh
+                            && identity.key.as_str() == ProviderKind::OpenaiCodex.as_str()
+                            && !route_config.provider_uses_custom_endpoint(&identity)
+                    })
+                    .flat_map(|roster| &roster.models)
+                    .filter_map(|model| Some((model.id.clone(), model.image_input?))),
+            ),
             false,
             false,
             wire_override,
             responses_profile_override,
+            route_config.literal_auto_for(&identity),
         )?
     };
     let candidate = resolution.candidate;
@@ -1691,6 +1774,31 @@ mod tests {
     }
 
     #[test]
+    fn gpt_63_astra_context_follows_route_and_account_limits() {
+        let model = "gpt-6.3-astra";
+        use crate::route_budget::route_context_window_tokens;
+        assert_eq!(
+            route_context_window_tokens(ProviderKind::Openai, model, None),
+            1_050_000
+        );
+        assert_eq!(
+            route_context_window_tokens(ProviderKind::OpenaiCodex, model, None),
+            272_000
+        );
+        assert_eq!(
+            route_context_window_tokens(
+                ProviderKind::OpenaiCodex,
+                model,
+                Some(codewhale_config::route::RouteLimits {
+                    context_tokens: Some(872_000),
+                    ..Default::default()
+                })
+            ),
+            872_000
+        );
+    }
+
+    #[test]
     fn codex_switch_without_saved_model_prefers_fresh_roster_head() {
         // #5034: switching to openai-codex with no saved model must land on
         // the roster's current flagship, not the static seed constant.
@@ -1841,6 +1949,97 @@ mod tests {
             262_144
         );
         assert_ne!(candidate.limits().output_tokens, Some(1_048_576));
+    }
+
+    /// The K3.1 family inherits the K3 route-limit facts with the same
+    /// provenance: the direct spellings get the documented 1M output maximum
+    /// (endpoint-aware override, on both official direct hosts), and the
+    /// membership spellings ride the plan safe floor — with a fresh 1M
+    /// entitlement report winning and a stale one falling back, exactly like
+    /// bare `k3`. Spellings resolve case-insensitively.
+    #[test]
+    fn kimi_k31_routes_inherit_the_k3_documented_limits_with_provenance() {
+        let direct = resolve_route_candidate(
+            ProviderKind::Moonshot,
+            Some("kimi-k3.1-pro"),
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("Moonshot K3.1 direct route");
+        assert_eq!(direct.limits().context_tokens, Some(1_048_576));
+        assert_eq!(direct.limits().output_tokens, Some(1_048_576));
+        assert!(direct.applied_limit_overrides().contains(
+            &codewhale_config::route::SourcedLimitOverride {
+                field: codewhale_config::route::LimitField::OutputTokens,
+                value: Some(1_048_576),
+                source: codewhale_config::route::OverrideSource::DocumentedRouteOutputMaximum,
+            }
+        ));
+
+        let cn_direct = resolve_route_candidate(
+            ProviderKind::Moonshot,
+            Some("KIMI-K3.1-PRO-HIGHSPEED"),
+            None,
+            Some("https://api.moonshot.cn/v1".to_string()),
+            None,
+            None,
+        )
+        .expect("Moonshot K3.1 direct route on the China-region host");
+        assert_eq!(cn_direct.limits().output_tokens, Some(1_048_576));
+
+        let base =
+            Some(codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL.to_string());
+        let floor = resolve_route_candidate(
+            ProviderKind::Moonshot,
+            Some("k3.1-pro"),
+            None,
+            base.clone(),
+            None,
+            None,
+        )
+        .expect("membership K3.1 route");
+        assert_eq!(floor.limits().context_tokens, Some(262_144));
+        assert_ne!(floor.limits().context_tokens, floor.limits().output_tokens);
+
+        let reported = resolve_route_candidate_with_context_metadata(
+            ProviderKind::Moonshot,
+            Some("k3.1-pro-highspeed"),
+            None,
+            base.clone(),
+            None,
+            None,
+            Some(ProviderReportedKimiCodeContext {
+                context_tokens: 1_048_576,
+                observed_at: Utc::now(),
+            }),
+        )
+        .expect("fresh documented provider metadata");
+        assert_eq!(reported.context_window.tokens, 1_048_576);
+        assert_eq!(
+            reported.context_window.source,
+            ContextWindowSource::ProviderReported
+        );
+
+        let stale = resolve_route_candidate_with_context_metadata(
+            ProviderKind::Moonshot,
+            Some("k3.1-pro"),
+            None,
+            base,
+            None,
+            None,
+            Some(ProviderReportedKimiCodeContext {
+                context_tokens: 1_048_576,
+                observed_at: Utc::now() - Duration::hours(25),
+            }),
+        )
+        .expect("stale metadata falls back safely");
+        assert_eq!(stale.context_window.tokens, 262_144);
+        assert_eq!(
+            stale.context_window.source,
+            ContextWindowSource::StaticKimiCodeSafeFloor
+        );
     }
 
     #[test]
@@ -2967,6 +3166,80 @@ mod tests {
         );
     }
     #[test]
+    fn chatgpt_image_input_is_exact_and_account_scoped() {
+        use codewhale_config::route::CapabilityState::{Supported, Unknown, Unsupported};
+        use codewhale_runtime::codex_model_roster::{
+            CatalogSnapshot, CodexModelMetadata, install_test_chatgpt_roster_with_metadata,
+            invalidate_roster_cache, snapshot_path,
+        };
+        let _lock = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &root);
+        let mut config = Config::default();
+        codewhale_runtime::oauth::install_test_chatgpt_registration(&mut config).unwrap();
+        let roster = crate::client::parse_models_response_for_provider(
+            r#"{"models":[
+              {"slug":"gpt-6.3-astra","display_name":"Astra","visibility":"list","input_modalities":["text","image"]},
+              {"slug":"text-model","display_name":"Text","visibility":"list","input_modalities":["text"]},
+              {"slug":"video-model","display_name":"Video","visibility":"list","input_modalities":["text","image","video"]},
+              {"slug":"legacy","display_name":"Legacy","visibility":"list"},
+              {"slug":"empty","display_name":"Empty","visibility":"list","input_modalities":[]},
+              {"slug":"bad","display_name":"Bad","visibility":"list","input_modalities":["image",null]}
+            ]}"#,
+            ProviderKind::OpenaiCodex,
+        )
+        .unwrap();
+        let rows = roster
+            .into_iter()
+            .map(|row| CodexModelMetadata {
+                id: row.id,
+                display_name: row.display_name,
+                image_input: row.image_input,
+                context_window: row.context_window,
+                reasoning: row.reasoning,
+                efforts: row.efforts,
+            })
+            .collect::<Vec<_>>();
+        install_test_chatgpt_roster_with_metadata(&config, rows.clone()).unwrap();
+        let support = |config: &Config, model: &str| {
+            resolve_runtime_route(config, ProviderKind::OpenaiCodex, Some(model))
+                .unwrap()
+                .candidate
+                .capabilities()
+                .image_input
+        };
+        for (model, expected) in [
+            ("gpt-6.3-astra", Supported),
+            ("text-model", Unsupported),
+            ("video-model", Supported),
+            ("legacy", Supported),
+            ("empty", Unknown),
+            ("bad", Unknown),
+            ("gpt-6.3-astra-other", Unknown),
+        ] {
+            assert_eq!(support(&config, model), expected, "{model}");
+        }
+        let mut custom = config.clone();
+        let identity = custom
+            .builtin_provider_identity(ProviderKind::OpenaiCodex)
+            .unwrap();
+        custom
+            .set_provider_base_url_override(&identity, Some("https://fixture.invalid/v1".into()))
+            .unwrap();
+        assert_eq!(support(&custom, "gpt-6.3-astra"), Unknown);
+        let stale = CatalogSnapshot {
+            fetched_at: chrono::Utc::now() - chrono::Duration::hours(25),
+            models: rows,
+        };
+        let path = snapshot_path(&config).unwrap();
+        codewhale_config::persistence::atomic_write(&path, &serde_json::to_vec(&stale).unwrap())
+            .unwrap();
+        invalidate_roster_cache();
+        assert_eq!(support(&config, "gpt-6.3-astra"), Unknown);
+    }
+
+    #[test]
     fn owned_chatgpt_roster_context_reaches_runtime_only_and_never_unscoped_resolver() {
         let _lock = crate::test_support::lock_test_env();
         let home = tempfile::tempdir().expect("owned registration home");
@@ -2982,6 +3255,7 @@ mod tests {
                 id: model.into(),
                 display_name: None,
                 context_window: Some(272_000),
+                image_input: None,
                 reasoning: Some(true),
                 efforts: vec!["high".into()],
             }],
@@ -2991,6 +3265,11 @@ mod tests {
             .expect("owned runtime route");
         assert_eq!(runtime.candidate.limits().context_tokens, Some(272_000));
         assert_eq!(runtime.context_window.tokens, 272_000);
+        assert_eq!(
+            runtime.context_window.source,
+            ContextWindowSource::ProviderReported
+        );
+        assert!(runtime.context_window.source.is_verified());
         assert_eq!(runtime.candidate.limits().input_tokens, None);
         assert_eq!(runtime.candidate.limits().output_tokens, None);
         let unscoped = resolve_route_candidate_with_context_metadata(
@@ -3004,5 +3283,10 @@ mod tests {
         )
         .expect("unscoped descriptor");
         assert_eq!(unscoped.candidate.limits().context_tokens, None);
+        assert_eq!(
+            unscoped.context_window.source,
+            ContextWindowSource::Fallback
+        );
+        assert!(!unscoped.context_window.source.is_verified());
     }
 }

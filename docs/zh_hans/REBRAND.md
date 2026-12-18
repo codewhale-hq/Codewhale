@@ -65,8 +65,8 @@ Codewhale 从不自动删除旧目录。
 - **模型 ID**：`deepseek-v4-pro`、`deepseek-v4-flash`，以及旧别名
   `deepseek-chat` 和 `deepseek-reasoner`。
 - **主机**：`api.deepseek.com`（全球）。带拼写错误的旧主机名 `api.deepseeki.com`
-  不是 DeepSeek 的官方端点；它仍只在给现有配置做 URL 启发式判断时被接受，
-  也不会作为备用地址提供（#1079）。
+  不是 DeepSeek 的官方端点，也不再被任何 URL 启发式判断识别；同样不会作为
+  备用地址提供（#1079）。
 - **GitHub 仓库地址**：`https://github.com/codewhale-hq/CodeWhale`。
   过渡期间，旧的 `Hmbown/DeepSeek-TUI` 地址会重定向到这里。
 - **Homebrew tap 与 formula**：formula 名为 `codewhale`。tap 的 GitHub 仓库

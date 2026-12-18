@@ -15,7 +15,7 @@ use codewhale_engine::session_manager::{
     SavedSession, SessionListFilter, SessionManager, SessionMetadata, SessionMutator,
     create_saved_session_with_id_and_mode,
 };
-use codewhale_engine::session_peek::{MAX_PEEK_ENTRIES, SessionPeek, build_peek};
+use codewhale_engine::session_peek::{DEFAULT_PEEK_ENTRIES, SessionPeek, build_peek};
 use codewhale_engine::session_projection::{
     SessionQuery, SessionSortMode, SessionSummary, project_sessions,
 };
@@ -304,7 +304,8 @@ pub(super) struct SessionDetailQuery {
     /// both wasteful and a needless place to re-emit secrets.
     #[serde(default)]
     peek: Option<bool>,
-    /// Entry budget for the peek, clamped to [`MAX_PEEK_ENTRIES`].
+    /// Entry budget for the peek: [`DEFAULT_PEEK_ENTRIES`] when omitted, clamped
+    /// to `MAX_PEEK_ENTRIES`.
     #[serde(default)]
     entries: Option<usize>,
 }
@@ -329,7 +330,7 @@ pub(super) async fn get_session(
         .map_err(|e| map_session_err(&id, e, "read"))?;
 
     if query.peek.unwrap_or(false) {
-        let entries = query.entries.unwrap_or(MAX_PEEK_ENTRIES);
+        let entries = query.entries.unwrap_or(DEFAULT_PEEK_ENTRIES);
         return Ok(Json(SessionDetailOrPeek::Peek(Box::new(build_peek(
             &session, entries,
         )))));
@@ -359,18 +360,22 @@ pub(super) async fn resume_session_thread(
     Path(id): Path<String>,
     Json(req): Json<ResumeSessionRequest>,
 ) -> Result<(StatusCode, Json<ResumeSessionResponse>), ApiError> {
-    resume_session_in_runtime(
-        &state.runtime_threads,
-        &state.sessions_dir,
-        &id,
-        req,
-        (
-            state.config_path.as_deref(),
-            state.config_profile.as_deref(),
-        ),
-        None,
-    )
+    tokio::spawn(async move {
+        resume_session_in_runtime(
+            &state.runtime_threads,
+            &state.sessions_dir,
+            &id,
+            req,
+            (
+                state.config_path.as_deref(),
+                state.config_profile.as_deref(),
+            ),
+            None,
+        )
+        .await
+    })
     .await
+    .map_err(|error| ApiError::internal(format!("Saved session resume task failed: {error}")))?
 }
 
 pub(crate) async fn resume_session_in_runtime(
@@ -469,20 +474,29 @@ pub(crate) async fn resume_session_in_runtime(
 
     let msg_count = session.messages.len();
     runtime
-        .seed_thread_from_messages(&thread.id, &session.messages)
+        .seed_thread_from_saved_session(&thread.id, &session)
         .await
         .map_err(|e| ApiError::internal(format!("Failed to seed thread history: {e}")))?;
 
-    // Link the session to the new thread so that `ensure_engine_loaded`
-    // can restore the full message history from the session file.
-    runtime
-        .set_thread_session_checkpoint(&thread.id, &session)
-        .await
-        .map_err(|e| {
-            ApiError::internal(format!(
-                "Saved session was read but its Runtime checkpoint could not be bound: {e}"
-            ))
-        })?;
+    let trimmed_title = session.metadata.title.trim();
+    if !trimmed_title.is_empty()
+        && !matches!(
+            trimmed_title.to_ascii_lowercase().as_str(),
+            "untitled" | "new session" | "new chat"
+        )
+    {
+        let _ = runtime
+            .update_thread_under_history_guard(
+                &thread.id,
+                codewhale_engine::runtime_threads::manager::UpdateThreadRequest {
+                    title: Some(trimmed_title.to_string()),
+                    ..Default::default()
+                },
+                config_source.0,
+                config_source.1,
+            )
+            .await;
+    }
 
     let summary = format!(
         "Resumed session '{}' ({} messages) into thread {}",

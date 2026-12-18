@@ -486,11 +486,16 @@ fn zai_surface(shape: &EndpointShape) -> Option<&'static str> {
 }
 
 fn moonshot_surface(shape: &EndpointShape) -> Option<&'static str> {
-    // Kimi Code is a distinct membership product on api.kimi.com.  Accept the
-    // exact shipped endpoint as well as its slash-normalized parent; do not
-    // infer a plan from a model id or from an arbitrary host carrying a
-    // `/coding` path.
-    if shape.host == "api.kimi.com" && matches!(shape.path.as_str(), "/coding" | "/coding/v1") {
+    // Kimi Code is a distinct membership product on api.kimi.com, with the
+    // official overseas alias api.kimi.ai serving the same plan. Accept the
+    // exact shipped endpoints as well as their slash-normalized parents; do
+    // not infer a plan from a model id or from an arbitrary host carrying a
+    // `/coding` path. Keep this in lockstep with the exact route gate
+    // (`is_exact_kimi_code_route`), or the billing surface would disagree
+    // with the route display on the alias host.
+    if matches!(shape.host.as_str(), "api.kimi.com" | "api.kimi.ai")
+        && matches!(shape.path.as_str(), "/coding" | "/coding/v1")
+    {
         Some(MOONSHOT_KIMI_CODE_BILLING_SURFACE)
     } else if matches!(shape.host.as_str(), "api.moonshot.ai" | "api.moonshot.cn")
         && matches!(shape.path.as_str(), "" | "/v1" | "/anthropic")
@@ -869,9 +874,9 @@ pub fn calculate_turn_cost_estimate_for_provider_at(
 
 /// Why a route produced no cost estimate.
 ///
-/// Every `None` from the estimator carries one of these so `/cost`, `/cache`,
-/// and the scorecard can say *why* a turn is missing from a total instead of
-/// letting the total read as complete.
+/// Every `None` from the estimator carries one of these so `/cost` and
+/// `/cache` can say *why* a turn is missing from a total instead of letting
+/// the total read as complete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum UnpricedReason {
     /// The route is **exactly identified** as one where money is not the unit:
@@ -1005,7 +1010,7 @@ impl UnpricedReason {
         }
     }
 
-    /// Stable, non-localized identifier for logs, JSON, and scorecards.
+    /// Stable, non-localized identifier for logs and JSON.
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
@@ -2454,6 +2459,14 @@ mod tests {
                 MOONSHOT_KIMI_CODE_BILLING_SURFACE,
                 EndpointMetering::ExactSubscription,
             ),
+            // The official overseas alias serves the same membership plan;
+            // its billing surface must agree with the route display.
+            (
+                ProviderKind::Moonshot,
+                "https://api.kimi.ai/coding/v1",
+                MOONSHOT_KIMI_CODE_BILLING_SURFACE,
+                EndpointMetering::ExactSubscription,
+            ),
             (
                 ProviderKind::Moonshot,
                 "https://api.moonshot.ai/v1",
@@ -3581,8 +3594,8 @@ mod tests {
             ("gpt-5.5", 0.50, 5.00, 30.00),
             // GPT-5.5 Pro has no cached-input discount: cache-hit == input.
             ("gpt-5.5-pro", 30.00, 30.00, 180.00),
-            ("gpt-5.6", 0.40, 4.00, 20.00),
-            ("gpt-5.6-sol", 0.40, 4.00, 20.00),
+            ("gpt-5.6", 0.50, 5.00, 30.00),
+            ("gpt-5.6-sol", 0.50, 5.00, 30.00),
             ("gpt-5.6-terra", 0.20, 2.00, 12.00),
             ("gpt-5.6-luna", 0.02, 0.20, 1.20),
             ("gpt-5-codex", 0.125, 1.25, 10.00),
@@ -3659,6 +3672,34 @@ mod tests {
         }
         // The priced sibling it inherits capabilities from is unaffected.
         assert!(has_pricing_for_model("glm-5.2"));
+    }
+
+    #[test]
+    fn glm_5_4_has_no_hardcoded_price() {
+        // GLM-5.4 ships on the GLM Coding Plan (credit multipliers) and its
+        // pay-as-you-go Model API is not open yet (pending security
+        // assessment), so no USD rate exists to stand behind. Every price
+        // surface must report *unknown*, never a number and never $0. If Z.ai
+        // publishes rates, delete this test and add the real row.
+        for model in ["glm-5.4", "GLM-5.4", "z-ai/glm-5.4"] {
+            assert!(
+                pricing_for_model_at(model, Utc::now()).is_none(),
+                "{model} must have no price row until Z.ai publishes one"
+            );
+            assert!(!has_pricing_for_model(model), "{model} must be unpriced");
+            assert!(
+                calculate_turn_cost_estimate_from_usage(
+                    model,
+                    &Usage {
+                        input_tokens: 1_000_000,
+                        output_tokens: 500_000,
+                        ..Default::default()
+                    },
+                )
+                .is_none(),
+                "{model} must not accrue an invented cost estimate"
+            );
+        }
     }
 
     #[test]
@@ -3763,7 +3804,7 @@ mod tests {
         )
         .expect("provider catalog write price");
 
-        assert!((estimate.usd - 0.40).abs() < f64::EPSILON);
+        assert!((estimate.usd - 0.4).abs() < f64::EPSILON);
         assert_eq!(estimate.cny, 0.0);
     }
 
@@ -5536,8 +5577,8 @@ mod tests {
             (
                 "gemini-4-carbon",
                 "models/gemini-4-carbon",
-                0.30,
-                "in $2.00 · out $10.00",
+                0.60,
+                "in $4.00 · out $20.00",
             ),
         ] {
             let bare = audit_turn_cost_for_provider_on_endpoint_for_identity_at(

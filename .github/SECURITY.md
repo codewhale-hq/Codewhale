@@ -11,7 +11,7 @@ Only the latest stable release receives security patches. No backports to older 
 | latest stable | :white_check_mark: |
 | < latest | :x: |
 
-Check the [releases page](https://github.com/codewhale-hq/CodeWhale/releases) for the current version.
+Check the [releases page](https://github.com/codewhale-hq/Codewhale/releases) for the current version.
 
 ## Reporting a Vulnerability
 
@@ -19,8 +19,8 @@ Check the [releases page](https://github.com/codewhale-hq/CodeWhale/releases) fo
 
 Report privately via one of:
 
-- **GitHub private advisory**: [github.com/codewhale-hq/CodeWhale/security/advisories/new](https://github.com/codewhale-hq/CodeWhale/security/advisories/new)
-- **Email**: [hmbown@gmail.com](mailto:hmbown@gmail.com) — include `[SECURITY]` in the subject line
+- **GitHub private advisory**: [github.com/codewhale-hq/Codewhale/security/advisories/new](https://github.com/codewhale-hq/Codewhale/security/advisories/new)
+- **Email**: [hunter@shannonlabs.dev](mailto:hunter@shannonlabs.dev) — include `[SECURITY]` in the subject line
 
 Include in your report:
 
@@ -55,7 +55,7 @@ You will receive status updates at each phase. If the timeline slips, we will co
 ### Out of scope
 
 - Social engineering of the maintainer or contributors
-- Denial of service / rate-limit exhaustion against the DeepSeek API
+- Denial of service / rate-limit exhaustion against upstream model provider APIs
 - Vulnerabilities in third-party dependencies (report to the upstream project)
 - Attacks requiring physical access to the victim's machine
 - Theoretical ML-model injection attacks not demonstrated in the codewhale context

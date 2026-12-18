@@ -125,6 +125,7 @@ pub struct PluginSkillSnapshot {
     pub description: String,
     pub localized_descriptions: HashMap<String, String>,
     pub invocation: codewhale_skill_install::skill_parse::SkillInvocation,
+    pub dependencies: codewhale_skill_install::frontmatter::SkillDependencies,
     pub aliases: Vec<String>,
     pub argument_hint: Option<String>,
     pub body: String,

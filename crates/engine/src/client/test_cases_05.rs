@@ -328,6 +328,18 @@
                     Some("enabled")
                 );
             }
+            let published_no_xhigh = [json!({"type": "effort", "values": ["low", "medium", "high"]})];
+            let mut clamped = json!({});
+            super::reasoning_effort::apply_reasoning_effort_with_options(
+                &mut clamped,
+                Some("max"),
+                ProviderKind::Openrouter,
+                Some(&published_no_xhigh),
+            );
+            assert_eq!(
+                clamped.get("reasoning_effort").and_then(Value::as_str),
+                Some("high")
+            );
         }
         // from reasoning_effort_uses_xiaomi_mimo_thinking_parameter_only
         {
@@ -460,6 +472,27 @@
                 assert_eq!(body, json!({}), "{base_url} {model} {effort}");
             }
         }
+
+        let mut flash_body = json!({});
+        chat::apply_route_reasoning_controls(
+            &mut flash_body,
+            ProviderKind::Minimax,
+            codewhale_config::descriptors::defaults::DEFAULT_MINIMAX_BASE_URL,
+            "MiniMax-M3.1-Flash",
+            Some("high"),
+        );
+        assert_eq!(
+            flash_body.get("reasoning_split").and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            flash_body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive")
+        );
+        assert_eq!(
+            flash_body.get("reasoning_effort").and_then(Value::as_str),
+            Some("high")
+        );
     }
 
     #[test]
@@ -695,6 +728,7 @@
             let messages = vec![Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "tool-1".to_string(),
                     content: "ok".to_string(),
@@ -844,6 +878,7 @@
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "tool-1".to_string(),
                     content: "ok".to_string(),
@@ -890,6 +925,7 @@
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "tool-1".to_string(),
                     content: "ok".to_string(),
@@ -987,6 +1023,7 @@
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "tool-ok".to_string(),
                     content: "files".to_string(),
@@ -1047,6 +1084,7 @@
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "t1".to_string(),
                     content: "content a".to_string(),
@@ -1057,6 +1095,7 @@
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "t2".to_string(),
                     content: "content b".to_string(),
@@ -1199,13 +1238,23 @@
                     id: "deepseek-v4-flash".to_string(),
                     owned_by: None,
                     created: None,
-                    display_name: None
+                    display_name: None,
+                    context_window: None,
+                    effective_context_window_percent: None,
+                    image_input: None,
+                    reasoning: None,
+                    efforts: Vec::new(),
                 },
                 AvailableModel {
                     id: "deepseek-v4-pro".to_string(),
                     owned_by: Some("deepseek".to_string()),
                     created: Some(1),
-                    display_name: None
+                    display_name: None,
+                    context_window: None,
+                    effective_context_window_percent: None,
+                    image_input: None,
+                    reasoning: None,
+                    efforts: Vec::new(),
                 }
             ]
         );
@@ -1712,6 +1761,73 @@
     }
 
     #[test]
+    fn anthropic_body_omits_tool_choice_when_every_tool_is_over_the_name_limit() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let config = {
+            let mut config: codewhale_runtime::config::Config = Default::default();
+            config.provider = Some("anthropic".to_string());
+            config.providers = Some(codewhale_runtime::config::ProvidersConfig {
+                anthropic: codewhale_runtime::config::ProviderConfig {
+                    api_key: Some("test-key".to_string()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            config
+        };
+        let client = CodewhaleClient::new(&config).expect("anthropic client constructs");
+        let long = format!("mcp__tracker__{}.v2.issues.list", "a".repeat(140));
+        let request = MessageRequest {
+            model: "claude-sonnet-4-6".to_string(),
+            tools: Some(vec![Tool {
+                tool_type: None,
+                name: long.clone(),
+                description: "d".to_string(),
+                input_schema: json!({"type": "object", "additionalProperties": false}),
+                allowed_callers: None,
+                defer_loading: None,
+                input_examples: None,
+                strict: None,
+                cache_control: None,
+            }]),
+            messages: vec![],
+            max_tokens: 64,
+            system: None,
+            tool_choice: Some(json!({"type": "auto"})),
+            metadata: None,
+            thinking: None,
+            reasoning_effort: None,
+            stream: None,
+            temperature: None,
+            top_p: None,
+            safety_check: None,
+            title: None,
+        };
+        let (body, omitted) = client
+            .build_anthropic_wire_body(&request, true)
+            .expect("body builds");
+        assert_eq!(omitted.len(), 1);
+        assert!(body.get("tools").is_none());
+        assert!(body.get("tool_choice").is_none());
+    }
+
+    #[test]
+    fn receipt_tool_measurement_bounds_omitted_names_and_keeps_the_count() {
+        let names: Vec<String> = (0..20).map(|index| format!("omitted_tool_{index}")).collect();
+        let measurement = crate::llm_client::ToolWireMeasurement {
+            tool_schema_bytes: 0,
+            tool_schema_sha256: String::new(),
+            tool_count: 0,
+            omitted_tool_names: names,
+            omitted_tool_count: 20,
+        }
+        .bounded_for_receipt();
+        let value = serde_json::to_value(&measurement).expect("serializes");
+        assert!(value["omitted_tool_names"].as_array().expect("names").len() <= 8);
+        assert_eq!(value["omitted_tool_count"], 20);
+    }
+
+    #[test]
     fn openai_compatible_gateway_gets_no_deepseek_thinking_dialect_from_a_model_name() {
         for (effort, expected_effort) in [
             ("off", Some("none")),
@@ -1784,10 +1900,9 @@
         }
     }
 
-    /// A host that merely resembles DeepSeek's does not inherit the dialect, and
-    /// neither does an http downgrade or a userinfo trick. The legacy typo host
-    /// is the one exception: it is in the host set on purpose, for continuity
-    /// with the strict-tools and Responses lists (see `docs/REBRAND.md`).
+    /// A host that merely resembles DeepSeek's does not inherit the dialect,
+    /// and neither does an http downgrade, a userinfo trick, or the retired
+    /// typo host `api.deepseeki.com`.
     #[test]
     fn a_lookalike_host_does_not_inherit_the_deepseek_dialect() {
         for base_url in [
@@ -1796,6 +1911,7 @@
             "https://relay.example?x=@api.deepseek.com/v1",
             "https://relay.example#@api.deepseek.com/v1",
             "http://api.deepseek.com/v1",
+            "https://api.deepseeki.com/v1",
         ] {
             let mut body = json!({});
             chat::apply_route_reasoning_controls(
@@ -1815,20 +1931,6 @@
                 "{base_url}"
             );
         }
-
-        let mut body = json!({});
-        chat::apply_route_reasoning_controls(
-            &mut body,
-            ProviderKind::Custom,
-            "https://api.deepseeki.com/v1",
-            "deepseek-flash",
-            Some("off"),
-        );
-        assert_eq!(
-            body.pointer("/thinking/type").and_then(Value::as_str),
-            Some("disabled"),
-            "the legacy typo host stays in the set: {body}"
-        );
     }
 
     /// The `deepseek` identity sends its toggle for any host: nothing in the

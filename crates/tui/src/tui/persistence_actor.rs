@@ -1083,6 +1083,7 @@ mod tests {
                 messages: vec![QueuedSessionMessage {
                     display: body.to_string(),
                     skill_instruction: None,
+                    fleet_coordination: false,
                     skill_provenance: None,
                 }],
                 ..OfflineQueueState::default()
@@ -1140,6 +1141,7 @@ mod tests {
             messages: vec![QueuedSessionMessage {
                 display: "queued from enter".to_string(),
                 skill_instruction: None,
+                fleet_coordination: false,
                 skill_provenance: None,
             }],
             ..OfflineQueueState::default()
@@ -1978,6 +1980,7 @@ mod tests {
                 draft: Some(QueuedSessionMessage {
                     display: "last edited draft".into(),
                     skill_instruction: None,
+                    fleet_coordination: false,
                     skill_provenance: None,
                 }),
                 ..OfflineQueueState::default()

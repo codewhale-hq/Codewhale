@@ -124,7 +124,8 @@ pub fn parse_ollama_tags_with_profiles(
                 .details
                 .as_ref()
                 .and_then(|details| details.get("context_length"))
-                .and_then(serde_json::Value::as_u64),
+                .and_then(serde_json::Value::as_u64)
+                .or(row.context_length),
         };
         if let Some(previous) = profiles.insert(tag.to_string(), profile.clone()) {
             anyhow::ensure!(
@@ -136,6 +137,25 @@ pub fn parse_ollama_tags_with_profiles(
     let mut tags: Vec<String> = profiles.keys().cloned().collect();
     tags.sort();
     Ok((tags, profiles))
+}
+
+pub fn merge_ollama_profiles(
+    profiles: &mut std::collections::HashMap<String, OllamaTagProfile>,
+    fetched: std::collections::HashMap<String, OllamaTagProfile>,
+) {
+    for (tag, profile) in fetched {
+        profiles
+            .entry(tag)
+            .and_modify(|known| {
+                if known.capabilities.is_none() {
+                    known.capabilities = profile.capabilities.clone();
+                }
+                if profile.context_length.is_some() {
+                    known.context_length = profile.context_length;
+                }
+            })
+            .or_insert(profile);
+    }
 }
 
 pub fn ollama_catalog_delta(
@@ -161,42 +181,58 @@ pub fn ollama_catalog_delta(
             (!tag.is_empty()).then(|| (tag.to_string(), context))
         })
         .collect();
+    let unknown = OllamaTagProfile::default();
     let chat_tags: Vec<String> = tags
         .iter()
         .filter(|tag| codewhale_runtime::catalog_cache::valid_catalog_model_id(tag))
         .filter(|tag| {
-            profiles
-                .get(*tag)
-                .is_some_and(|profile| profile.has_capability("completion") == Some(true))
+            let profile = profiles.get(*tag).unwrap_or(&unknown);
+            match profile.has_capability("completion") {
+                Some(known) => known,
+                None => !looks_like_non_chat_tag(tag),
+            }
         })
         .cloned()
         .collect();
     let preferred = choose_chat_tag(&chat_tags, profiles);
     let fingerprint = base_url_fingerprint(endpoint_v1);
     let fetched_at = now_unix();
+    let source = CatalogSource::Live {
+        base_url_fingerprint: fingerprint.clone(),
+        fetched_at,
+    };
     let offerings = chat_tags
         .iter()
-        .filter_map(|tag| {
-            let profile = profiles.get(tag)?;
-            Some(CatalogOffering {
+        .map(|tag| {
+            let profile = profiles.get(tag).unwrap_or(&unknown);
+            let running_context = running.get(tag).copied();
+            let profile_context = profile
+                .context_length
+                .filter(|value| *value > 0)
+                .and_then(|value| u32::try_from(value).ok())
+                .map(u64::from);
+            let context = running_context.or(profile_context);
+            let mut fact_sources = std::collections::BTreeMap::new();
+            if running_context.is_some() {
+                fact_sources.insert("limit.context.ps".to_string(), source.clone());
+            }
+            let limit = context.map(|context| codewhale_config::models_dev::ModelsDevLimit {
+                context: Some(context),
+                input: profile_context,
+                output: None,
+            });
+            CatalogOffering {
                 provider: provider.to_string(),
                 wire_model_id: tag.clone(),
                 endpoint_key: "chat".into(),
                 default_for_provider: preferred.as_deref() == Some(tag.as_str()),
                 tool_call: profile.has_capability("tools"),
                 reasoning: profile.has_capability("thinking"),
-                limit: running.get(tag).copied().map(|context| {
-                    codewhale_config::models_dev::ModelsDevLimit {
-                        context: Some(context),
-                        ..Default::default()
-                    }
-                }),
-                source: CatalogSource::Live {
-                    base_url_fingerprint: fingerprint.clone(),
-                    fetched_at,
-                },
+                fact_sources,
+                limit,
+                source: source.clone(),
                 ..Default::default()
-            })
+            }
         })
         .collect();
     ProviderCatalogDelta {

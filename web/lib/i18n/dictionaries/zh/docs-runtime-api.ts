@@ -15,13 +15,13 @@ export const docsRuntimeApi: DocsRuntimeApiDict = {
       title: "在脚本中运行单个任务",
       blocks: [
         {
-          code: `codewhale exec "Reply with exactly: pong"
+          code: `codewhale exec --no-tools "Reply with exactly: pong"
 codewhale exec --auto --sandbox workspace-write "fix the failing test and run it again"
 codewhale exec --auto --sandbox workspace-write --output-format stream-json "update the changelog"`,
           lang: "终端",
         },
         {
-          p: "普通的 `exec` 只回答一次，不使用工具。`--auto` 默认启用 Full Access（完全访问）：工具无需批准即可运行，shell 命令没有 Codewhale 沙箱，信任模式允许文件工具写入工作区以外的路径。除 `danger-full-access` 外的任何 `--sandbox`（或配置中对应的 `sandbox_mode`）都会保持信任模式关闭。加上 `--sandbox workspace-write` 可在可用时启用 [shell 沙箱](/docs/sandbox)，并保留文件工具的工作区限制；`external-sandbox` 则依赖你自行提供的隔离。请把标志放在提示词前；提示词以 `-` 开头或包含需要按字面理解的 exec 标志时，应先加上 `--`。向模型提供工具的运行会在所有输出格式下保存。`--output-format stream-json` 每行输出一个 JSON 事件，也会保存仅作答的运行，以便之后用 `--continue` 接着运行。`--max-turns` 和 `--allowed-tools` 可以为一次运行设定限制。",
+          p: "普通的 `exec` 会在你配置的沙箱和批准设置下以常规工具面运行智能体；`--no-tools` 只回答一次，不使用工具。`--auto` 默认启用 Full Access（完全访问）：工具无需批准即可运行，shell 命令没有 Codewhale 沙箱，信任模式允许文件工具写入工作区以外的路径。除 `danger-full-access` 外的任何 `--sandbox`（或配置中对应的 `sandbox_mode`）都会保持信任模式关闭。加上 `--sandbox workspace-write` 可在可用时启用 [shell 沙箱](/docs/sandbox)，并保留文件工具的工作区限制；`external-sandbox` 则依赖你自行提供的隔离。请把标志放在提示词前；提示词以 `-` 开头或包含需要按字面理解的 exec 标志时，应先加上 `--`。向模型提供工具的运行会在所有输出格式下保存。`--output-format stream-json` 每行输出一个 JSON 事件，也会保存仅作答的运行，以便之后用 `--continue` 接着运行。`--max-turns` 和 `--allowed-tools` 可以为一次运行设定限制。",
         },
       ],
     },
@@ -29,7 +29,7 @@ codewhale exec --auto --sandbox workspace-write --output-format stream-json "upd
       id: "start",
       title: "启动 Runtime API",
       blocks: [
-        { p: "请使用具备 `curl`、`jq` 和 `openssl` 的 POSIX shell，以及支持 `app-server --http` 的 Codewhale 构建。在同一个终端中完成所有步骤，才能保留令牌、服务进程 id 和线程 id。" },
+        { p: "请使用具备 `curl`、`jq` 和 `openssl` 的 bash 或 zsh，以及支持 `app-server --http` 的 Codewhale 构建。在同一个终端中完成所有步骤，才能保留令牌、服务进程 id 和线程 id。" },
         { note: "本页的命令均存在于已发布版本；请先运行 `codewhale --version` 核对版本。下方回合需要已连接的提供商，并按其正常规则计费；启动服务和检查 `/health` 不发送模型请求。" },
         {
           code: `export CODEWHALE_RUNTIME_TOKEN="$(openssl rand -hex 32)"
@@ -49,19 +49,19 @@ curl --fail --silent --show-error --retry 10 --retry-connrefused \  --retry-dela
       blocks: [
         {
           code: `API=http://127.0.0.1:7878
-AUTH="Authorization: Bearer $CODEWHALE_RUNTIME_TOKEN"
+auth() { printf 'Authorization: Bearer %s\\n' "$CODEWHALE_RUNTIME_TOKEN"; }
 
-THREAD=$(curl -fsS -X POST "$API/v1/threads" -H "$AUTH" \\
+THREAD=$(curl -fsS -X POST "$API/v1/threads" -H @<(auth) \\
   -H "Content-Type: application/json" -d '{}' | jq -er .id)
 
-curl -fsS -X POST "$API/v1/threads/$THREAD/turns" -H "$AUTH" \\
+curl -fsS -X POST "$API/v1/threads/$THREAD/turns" -H @<(auth) \\
   -H "Content-Type: application/json" -d '{"prompt": "Summarize README.md"}'
 
-curl -fN "$API/v1/threads/$THREAD/events?since_seq=0" -H "$AUTH"`,
+curl -fN "$API/v1/threads/$THREAD/events?since_seq=0" -H @<(auth)`,
           lang: "终端",
         },
         {
-          p: "请确认创建线程后返回非空 id，回合请求返回已接受的回合，事件流随后应显示回合及其记录的结果。重新连接时保留最后接受的 `seq`，处理终止帧 `stream.end`，并遵循[回放约定](/docs/runtime-reference#ending-and-resuming-a-thread-stream)，不要假定所有断线都能恢复。",
+          p: "请确认创建线程后返回非空 id，回合请求返回已接受的回合，事件流随后应显示回合及其记录的结果。重新连接时保留最后接受的 `seq`，处理终止帧 `stream.end`，并遵循[回放约定](/docs/runtime-reference#ending-and-resuming-a-thread-stream)，不要假定所有断线都能恢复。请求头通过文件描述符交给 curl，令牌不会出现在进程列表中；这种写法需要 bash 或 zsh，以及 curl 7.55 或更高版本。",
         },
         {
           rows: [

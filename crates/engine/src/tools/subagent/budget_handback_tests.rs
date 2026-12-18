@@ -4,12 +4,15 @@ use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post
 use tempfile::{TempDir, tempdir};
 use tokio::sync::Notify;
 
+const SCOUT_READS: usize = 26;
+
 struct Fixture {
     _workspace: TempDir,
     manager: SharedSubAgentManager,
     task: Option<JoinHandle<()>>,
     server: JoinHandle<()>,
     requests: Arc<std::sync::Mutex<Vec<Value>>>,
+    request_count: tokio::sync::watch::Receiver<usize>,
     report_started: Arc<Notify>,
     release_report: Arc<Notify>,
     cancel: CancellationToken,
@@ -51,7 +54,17 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
         "TOOL_EVIDENCE: checksum validation is still missing.\n",
     )
     .unwrap();
+    if mode == "uncapped-scout" {
+        for part in 1..=SCOUT_READS {
+            fs::write(
+                workspace.path().join(format!("part-{part}.md")),
+                format!("checked part {part}"),
+            )
+            .unwrap();
+        }
+    }
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (request_progress, request_count) = tokio::sync::watch::channel(0);
     let report_started = Arc::new(Notify::new());
     let release_report = Arc::new(Notify::new());
     let app = Router::new().route("/{*path}", post({
@@ -60,6 +73,7 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
         let release_report = Arc::clone(&release_report);
         move |Json(body): Json<Value>| {
             let requests = Arc::clone(&requests);
+            let request_progress = request_progress.clone();
             let report_started = Arc::clone(&report_started);
             let release_report = Arc::clone(&release_report);
             async move {
@@ -68,16 +82,19 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
                     requests.push(body.clone());
                     requests.len()
                 };
-                let choice = if call == 1 || mode == "tool-only" {
+                request_progress.send_replace(call);
+                let choice = if call == 1 || mode == "tool-only" || (mode == "uncapped-scout" && call <= SCOUT_READS) {
+                    let path = if mode == "uncapped-scout" { format!("part-{call}.md") } else { "README.md".to_string() };
                     let content = match mode {
                         "tool-only" => Value::Null,
+                        "mixed" => json!("RECORDED_FINDING: checksum validation is missing. fixture-key"),
                         "truncated" => json!(format!("RECORDED_FINDING{}TAIL", "界".repeat(4_000))),
                         _ => json!("RECORDED_FINDING: checksum validation is missing."),
                     };
                     json!({"index": 0, "message": {"role": "assistant",
                         "content": content,
                         "tool_calls": [{"id": format!("read-{call}"), "type": "function", "function": {
-                            "name": "read", "arguments": "{\"path\":\"README.md\"}"
+                            "name": "read", "arguments": json!({"path": path}).to_string()
                         }}]}, "finish_reason": "tool_calls"})
                 } else {
                     report_started.notify_one();
@@ -139,6 +156,10 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
     spec.runtime_profile.max_steps = max_steps;
     spec.runtime_profile.wall_time_secs = Some(wall_time_secs);
     spec.runtime_profile.wall_deadline_ms = Some(epoch_millis_now() + wall_time_secs * 1_000);
+    if mode == "uncapped-scout" {
+        spec.runtime_profile.wall_time_secs = None;
+        spec.runtime_profile.wall_deadline_ms = None;
+    }
     if mode == "work-timeout" {
         spec.runtime_profile.wall_deadline_ms = Some(epoch_millis_now() + 9_000);
     }
@@ -148,7 +169,7 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
         "writable_roots": [], "writable_files": [], "coordination_contracts": [], "deliverables": ["report.md"],
         "resume_identity": null, "generation": 1, "resume_from_agent_id": null
     })).unwrap());
-    if mode == "resume-unknown" {
+    if matches!(mode, "resume-unknown" | "uncapped-scout") {
         spec.launch_manifest.as_mut().unwrap().deliverables.clear();
     }
     let mut runtime = stub_runtime();
@@ -214,7 +235,7 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
         fork_context: false,
         started_at: Instant::now(),
         max_steps,
-        wall_time: Some(Duration::from_secs(wall_time_secs)),
+        wall_time: (mode != "uncapped-scout").then(|| Duration::from_secs(wall_time_secs)),
         wall_ceiling_ms: None,
         input_rx,
         launch_gate: None,
@@ -226,11 +247,48 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
         task: Some(task),
         server,
         requests,
+        request_count,
         report_started,
         release_report,
         cancel,
         completions,
         mailbox: mailbox_rx,
+    }
+}
+
+#[tokio::test]
+async fn scout_without_an_owner_limit_finishes_after_twenty_five_reads() {
+    let steps = resolve_max_steps(FleetRole::Scout, None, None);
+    let mut fixture = fixture("uncapped-scout", 15, steps).await;
+    for expected in 1..=SCOUT_READS + 1 {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            fixture.request_count.wait_for(|seen| *seen >= expected),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("scout stalled before provider request {expected}"))
+        .expect("fixture provider");
+    }
+    let result = fixture.finish().await;
+    assert_eq!(result.status, SubAgentStatus::Completed);
+    assert_eq!(result.steps_taken as usize, SCOUT_READS + 1);
+    let requests = fixture.requests.lock().unwrap();
+    assert_eq!(requests.len(), SCOUT_READS + 1);
+    for (part, request) in (1..=SCOUT_READS).zip(&requests[1..]) {
+        let evidence = format!("checked part {part}");
+        assert!(
+            request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| {
+                    message["role"] == "tool"
+                        && message["content"]
+                            .as_str()
+                            .is_some_and(|text| text.contains(&evidence))
+                }),
+            "missing read result for part {part}"
+        );
     }
 }
 
@@ -242,9 +300,15 @@ async fn owner_step_limit_preserves_tool_only_work_without_an_extra_request() {
     let mut fixture = fixture("tool-only", 15, 2).await;
     let result = fixture.finish().await;
     assert_eq!(result.status, SubAgentStatus::BudgetExhausted);
+    assert_eq!(terminal_limit_kind(&result), Some(AgentLimitKind::Step));
     assert_eq!(result.steps_taken, 2);
     assert_eq!(result.usage.as_ref().unwrap().total_tokens, Some(45));
-    assert!(result.result.as_deref().unwrap().contains("README.md"));
+    let digest = result.result.as_deref().unwrap();
+    assert!(
+        digest.contains("Read README.md — result retained"),
+        "{digest}"
+    );
+    assert!(!digest.contains("TOOL_EVIDENCE"), "{digest}");
     assert!(
         result
             .checkpoint
@@ -273,6 +337,17 @@ async fn owner_step_limit_preserves_tool_only_work_without_an_extra_request() {
     drop(requests);
     let guard = fixture.manager.read().await;
     let worker = &guard.worker_records["report-worker"];
+    assert_eq!(worker.limit_kind, Some(AgentLimitKind::Step));
+    let encoded = serde_json::to_value(worker).unwrap();
+    assert_eq!(encoded["limit_kind"], "step");
+    let mut legacy = encoded;
+    legacy.as_object_mut().unwrap().remove("limit_kind");
+    assert_eq!(
+        serde_json::from_value::<AgentWorkerRecord>(legacy)
+            .unwrap()
+            .limit_kind,
+        None
+    );
     assert_eq!(worker.verification.status, "deliverable_missing");
     assert_eq!(worker.verification.deliverables[0].path, "report.md");
     assert!(
@@ -282,7 +357,53 @@ async fn owner_step_limit_preserves_tool_only_work_without_an_extra_request() {
     drop(guard);
     let completion = fixture.completions.try_recv().unwrap();
     assert!(completion.payload.contains("budget_exhausted"));
+    assert!(
+        completion
+            .payload
+            .contains(r#""failure_class":"step_budget""#)
+    );
     assert!(completion.payload.contains("deliverable_missing"));
+    assert!(fixture.completions.try_recv().is_err());
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn owner_step_limit_handback_combines_report_with_tool_record() {
+    let _retry = codewhale_runtime::retry_status::test_guard();
+    codewhale_runtime::retry_status::clear_rate_limit();
+    let mut fixture = fixture("mixed", 15, 1).await;
+    let result = fixture.finish().await;
+    assert_eq!(result.status, SubAgentStatus::BudgetExhausted);
+    assert_eq!(terminal_limit_kind(&result), Some(AgentLimitKind::Step));
+    assert_eq!(fixture.requests.lock().unwrap().len(), 1);
+    assert!(!result.checkpoint.as_ref().unwrap().continuable);
+
+    let summary = result.result.as_deref().unwrap();
+    let digest = summary.split_once("Partial output:\n").unwrap().1;
+    assert!(
+        digest.contains("Read README.md — result retained"),
+        "{digest}"
+    );
+    assert!(
+        digest.contains("Worker report (unverified):\nRECORDED_FINDING"),
+        "{digest}"
+    );
+    assert!(!digest.contains("fixture-key"), "{digest}");
+    assert!(!digest.contains("TOOL_EVIDENCE"), "{digest}");
+
+    let state_root = fixture.manager.read().await.state_root.clone();
+    let artifact = checked_subagent_state_path(
+        &state_root,
+        &Path::new(".codewhale/state/subagent-results").join(format!(
+            "{}.md",
+            codewhale_runtime::hashing::sha256_hex(b"report-worker")
+        )),
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(artifact).unwrap(), digest);
+    let completion = fixture.completions.try_recv().unwrap();
+    assert!(completion.payload.contains("Read README.md"));
+    assert!(!completion.payload.contains("fixture-key"));
     assert!(fixture.completions.try_recv().is_err());
 }
 
@@ -302,9 +423,17 @@ async fn owner_step_limit_keeps_the_digest_as_the_deliverable() {
     );
     assert!(!text.contains("TRUNCATED_REPORT"), "{text}");
     assert!(text.contains("this child's deliverable"), "{text}");
-    assert!(text.contains("4000 of 4020 characters shown"), "{text}");
+    let digest = text.split_once("Partial output:\n").unwrap().1;
+    let report = digest.split_once("characters shown.").unwrap().1;
+    let excerpt = report.split_once("]\n").unwrap().1;
+    let shown = excerpt.chars().count();
+    assert!(
+        digest.contains(&format!("{shown} of 4020 characters shown")),
+        "{digest}"
+    );
+    assert!(digest.chars().count() <= 4_000);
     assert!(text.contains("transcript_handle"), "{text}");
-    assert!(text.ends_with(&"界".repeat(3_984)));
+    assert!(excerpt.ends_with(&"界".repeat(shown - "RECORDED_FINDING".len())));
     assert!(
         result
             .checkpoint
@@ -318,7 +447,11 @@ async fn owner_step_limit_keeps_the_digest_as_the_deliverable() {
             )
     );
     let completion = fixture.completions.try_recv().unwrap();
-    assert!(completion.payload.contains("4000 of 4020 characters shown"));
+    assert!(
+        completion
+            .payload
+            .contains(&format!("{shown} of 4020 characters shown"))
+    );
 
     let state_root = fixture.manager.read().await.state_root.clone();
     let artifact = checked_subagent_state_path(
@@ -331,7 +464,7 @@ async fn owner_step_limit_keeps_the_digest_as_the_deliverable() {
     .unwrap();
     let saved = fs::read_to_string(&artifact).expect("digest artifact written");
     assert!(saved.contains("RECORDED_FINDING"), "{saved}");
-    assert!(saved.contains("4000 of 4020 characters shown"), "{saved}");
+    assert_eq!(saved, digest);
     assert!(!saved.contains("TAIL"), "{saved}");
     assert!(!saved.contains("TRUNCATED_REPORT"), "{saved}");
     assert!(text.contains(&artifact.display().to_string()), "{text}");
@@ -345,6 +478,7 @@ async fn budget_handback_inflight_wall_timeout_persists_unreported_usage() {
     let mut fixture = fixture("work-timeout", 15, 4).await;
     let result = fixture.finish().await;
     assert_eq!(result.status, SubAgentStatus::BudgetExhausted);
+    assert_eq!(terminal_limit_kind(&result), Some(AgentLimitKind::WallTime));
     assert!(
         result
             .result
@@ -358,6 +492,10 @@ async fn budget_handback_inflight_wall_timeout_persists_unreported_usage() {
         "the owner deadline does not admit another model request for reporting"
     );
     let manager = fixture.manager.read().await;
+    assert_eq!(
+        manager.worker_records["report-worker"].limit_kind,
+        Some(AgentLimitKind::WallTime)
+    );
     assert!(manager.worker_records["report-worker"].has_unreported_usage);
     assert_eq!(
         manager.worker_records["report-worker"].usage.total_tokens,
@@ -820,6 +958,7 @@ async fn budget_death_checkpoint_commits_uncommitted_work_on_isolated_worktree()
         resume_identity: None,
         generation: 1,
         resume_from_agent_id: None,
+        worktree_root: None,
     });
     manager.write().await.register_worker(spec);
     fs::write(root.join("src.rs"), "baseline\nuncommitted fix\n").unwrap();
@@ -910,6 +1049,7 @@ async fn budget_death_checkpoint_reports_worker_committed_tree() {
         resume_identity: None,
         generation: 1,
         resume_from_agent_id: None,
+        worktree_root: None,
     });
     manager.write().await.register_worker(spec);
     fs::write(root.join("src.rs"), "baseline\nworker fix\n").unwrap();
@@ -943,82 +1083,212 @@ fn tool_use(name: &str, input: Value) -> ContentBlock {
 }
 
 #[test]
-fn fallback_partial_text_prefers_last_assistant_text() {
-    let messages = vec![
-        assistant_message(vec![ContentBlock::Text {
-            text: "first".to_string(),
-            cache_control: None,
-        }]),
-        assistant_message(vec![
-            tool_use("Read", json!({"path": "src/main.rs"})),
-            ContentBlock::Text {
-                text: "second".to_string(),
-                cache_control: None,
-            },
-        ]),
-    ];
-    assert_eq!(budget_handback::fallback_partial_text(&messages), "second");
+fn partial_handback_reads_only_worker_owned_history() {
+    let worker_call = new_child_execution_id("worker");
+    let parent_call = new_child_execution_id("parent");
+    let messages: Vec<Message> = serde_json::from_value(json!([
+        {"role":"assistant","content":[
+            {"type":"text","text":"INHERITED_REPORT"},
+            {"type":"tool_use","id":"legacy","name":"read","input":{"path":"inherited-legacy.md"}}
+        ]},
+        {"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"legacy","content":"inherited output"}
+        ]},
+        {"role":"system","content":[{"type":"text","text":SUBAGENT_CONTEXT_OPEN}]},
+        {"role":"assistant","content":[
+            {"type":"text","text":"EARLIER_REPORT"},
+            {"type":"tool_use","id":"reused","execution_id":parent_call,"name":"read","input":{"path":"parent.md"}},
+            {"type":"tool_use","id":"reused","execution_id":worker_call,"name":"read","input":{"path":"worker.md"}}
+        ]},
+        {"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"reused","execution_id":parent_call,"content":"PARENT_OUTPUT"},
+            {"type":"tool_result","tool_use_id":"reused","execution_id":worker_call,"content":"WORKER_OUTPUT"}
+        ]},
+        {"role":codewhale_models::INTERRUPTED_ASSISTANT_ROLE,"content":[
+            {"type":"text","text":"LATEST_REPORT"},
+            {"type":"text","text":"SECOND_BLOCK"}
+        ]}
+    ])).unwrap();
+    let digest = budget_handback::partial_text(&messages, "worker", true, None, str::to_owned);
+    assert!(
+        digest.contains("Read worker.md — result retained"),
+        "{digest}"
+    );
+    assert!(
+        digest.contains("Worker report (unverified):\nLATEST_REPORT\nSECOND_BLOCK"),
+        "{digest}"
+    );
+    for omitted in [
+        "INHERITED_REPORT",
+        "inherited-legacy.md",
+        "parent.md",
+        "EARLIER_REPORT",
+        "PARENT_OUTPUT",
+        "WORKER_OUTPUT",
+    ] {
+        assert!(!digest.contains(omitted), "{digest}");
+    }
+
+    let markerless: Vec<_> = messages
+        .into_iter()
+        .filter(|message| message.role != Role::System)
+        .collect();
+    let digest = budget_handback::partial_text(&markerless, "worker", true, None, str::to_owned);
+    assert!(
+        digest.contains("Read worker.md — result retained"),
+        "{digest}"
+    );
+    assert!(
+        digest.contains("No attributable worker report was retained."),
+        "{digest}"
+    );
+    for omitted in [
+        "INHERITED_REPORT",
+        "inherited-legacy.md",
+        "parent.md",
+        "LATEST_REPORT",
+    ] {
+        assert!(!digest.contains(omitted), "{digest}");
+    }
 }
 
 #[test]
-fn fallback_partial_text_digests_thinking_and_tool_calls_without_text() {
-    let messages = vec![
-        assistant_message(vec![ContentBlock::Thinking {
-            thinking: "checking whether the ring slot write precedes the read".to_string(),
-            signature: None,
-            state: None,
-            redacted_data: None,
-        }]),
-        assistant_message(vec![tool_use("Read", json!({"path": "ring.rs"}))]),
-        assistant_message(vec![tool_use(
-            "Grep",
-            json!({"pattern": "slot", "path": "ring.rs"}),
-        )]),
-    ];
-    let digest = budget_handback::fallback_partial_text(&messages);
-    assert!(digest.contains("Tool calls (newest first)"), "{digest}");
-    assert!(digest.contains("- Grep ring.rs"), "{digest}");
-    assert!(digest.contains("- Read ring.rs"), "{digest}");
-    assert!(
-        digest.find("- Grep").unwrap() < digest.find("- Read").unwrap(),
-        "{digest}"
-    );
-    assert!(digest.contains("unverified"), "{digest}");
-    assert!(
-        digest.contains("ring slot write precedes the read"),
-        "{digest}"
-    );
+fn partial_handback_pairs_results_within_their_call_segment() {
+    let own = new_child_execution_id("worker");
+    let duplicate = new_child_execution_id("worker");
+    let wrong_provider = new_child_execution_id("worker");
+    let wrong_execution = new_child_execution_id("worker");
+    let missing = new_child_execution_id("worker");
+    let messages: Vec<Message> = serde_json::from_value(json!([
+        {"role":"assistant","content":[
+            {"type":"tool_use","id":"reused","name":"read","input":{"path":"legacy-first.md"}},
+            {"type":"tool_use","id":"unambiguous","name":"read","input":{"path":"legacy-unambiguous.md"}},
+            {"type":"tool_use","id":"duplicate-call","execution_id":duplicate,"name":"read","input":{"path":"duplicate-call-first.md"}}
+        ]},
+        {"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"reused","is_error":true,"content":"first legacy terminal"},
+            {"type":"tool_result","tool_use_id":"unambiguous","is_error":true,"content":"retained legacy terminal"},
+            {"type":"tool_result","tool_use_id":"duplicate-call","execution_id":duplicate,"content":"duplicate call terminal"}
+        ]},
+        {"role":"assistant","content":[
+            {"type":"tool_use","id":"reused","name":"read","input":{"path":"legacy-second.md"}},
+            {"type":"tool_use","id":"pair","execution_id":own,"name":"read","input":{"path":"duplicate-result.md"}},
+            {"type":"tool_use","id":"pair","execution_id":wrong_provider,"name":"read","input":{"path":"wrong-provider.md"}},
+            {"type":"tool_use","id":"pair","execution_id":missing,"name":"read","input":{"path":"missing.md"}},
+            {"type":"tool_use","id":"duplicate-call","execution_id":duplicate,"name":"read","input":{"path":"duplicate-call-second.md"}}
+        ]},
+        {"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"pair","execution_id":own,"content":"duplicate result 1"},
+            {"type":"tool_result","tool_use_id":"pair","execution_id":own,"content":"duplicate result 2"},
+            {"type":"tool_result","tool_use_id":"different","execution_id":wrong_provider,"content":"wrong provider id"},
+            {"type":"tool_result","tool_use_id":"pair","execution_id":wrong_execution,"content":"wrong execution id"},
+            {"type":"tool_result","tool_use_id":"pair","content":"legacy mismatch"}
+        ]},
+        {"role":"assistant","content":[{"type":"text","text":"closing frame"}]},
+        {"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"reused","content":"late legacy result"},
+            {"type":"tool_result","tool_use_id":"pair","execution_id":missing,"content":"late execution result"}
+        ]}
+    ])).unwrap();
+    let digest = budget_handback::partial_text(&messages, "worker", false, None, str::to_owned);
+    for expected in [
+        "legacy-first.md — ambiguous transcript record",
+        "legacy-second.md — ambiguous transcript record",
+        "legacy-unambiguous.md — error result retained",
+        "duplicate-result.md — ambiguous transcript record",
+        "duplicate-call-first.md — ambiguous transcript record",
+        "duplicate-call-second.md — ambiguous transcript record",
+        "wrong-provider.md — no result evidence",
+        "missing.md — no result evidence",
+    ] {
+        assert!(digest.contains(expected), "{digest}");
+    }
 }
 
 #[test]
-fn fallback_partial_text_caps_tool_entries_and_reports_overflow() {
-    let messages: Vec<Message> = (0..14)
+fn partial_handback_omits_raw_blocks_and_redacts_before_clipping() {
+    let late_secret = "long-canary-credential".repeat(6);
+    let secret_values = [late_secret.clone()];
+    let report = format!("{}{}", "界".repeat(3_990), late_secret);
+    let messages: Vec<Message> = serde_json::from_value(json!([
+        {"role":"assistant","content":[
+            {"type":"text","text":report},
+            {"type":"thinking","thinking":"THINKING_CANARY"},
+            {"type":"tool_use","id":"sandbox","name":"Bash","input":{"command":"COMMAND_CANARY"}},
+            {"type":"tool_use","id":"search","name":"Grep","input":{"path":"docs","query":"QUERY_CANARY"}},
+            {"type":"tool_use","id":"parent","name":"Read","input":{"path":"../PARENT_PATH_CANARY"}},
+            {"type":"tool_use","id":"abs","name":"Read","input":{"path":"/tmp/ABSOLUTE_PATH_CANARY"}},
+            {"type":"tool_use","id":"drive","name":"Read","input":{"path":"C:/DRIVE_PATH_CANARY"}},
+            {"type":"tool_use","id":"private","name":"Read","input":{"path":".env/PRIVATE_PATH_CANARY"}},
+            {"type":"tool_use","id":"long","name":"Read","input":{"path":format!("{}{}", "a".repeat(110), late_secret)}},
+            {"type":"tool_use","id":"url","name":"TOOL_NAME_CANARY","input":{"url":"https://example.com/URL_CANARY"}}
+        ]},
+        {"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"sandbox","content":"OUTPUT_CANARY","is_error":true},
+            {"type":"tool_result","tool_use_id":"search","content":"Tool not executed: request cancelled."},
+            {"type":"tool_result","tool_use_id":"abs","content":codewhale_runtime::tool_history_repair::CRASH_REPAIR_CONTENT}
+        ]}
+    ])).unwrap();
+    let digest = budget_handback::partial_text(&messages, "worker", false, None, |text| {
+        crate::client::redact_model_bound_text(text, &secret_values)
+    });
+    assert!(digest.contains("Shell — error result retained"), "{digest}");
+    assert!(
+        digest.contains("Search files docs — no result evidence"),
+        "{digest}"
+    );
+    assert_eq!(
+        digest.matches("Read — no result evidence").count(),
+        4,
+        "{digest}"
+    );
+    assert!(digest.contains("Worker report (unverified)"), "{digest}");
+    assert!(
+        digest.contains(&format!("{}[redacted]", "a".repeat(110))),
+        "{digest}"
+    );
+    for omitted in ["CANARY", "long-can", "https://"] {
+        assert!(!digest.contains(omitted), "{digest}");
+    }
+}
+
+#[test]
+fn partial_handback_caps_tool_entries_and_reports_overflow() {
+    let mut messages: Vec<Message> = (0..14)
         .map(|i| {
             assistant_message(vec![tool_use(
                 "Read",
-                json!({"path": format!("file_{i}.rs")}),
+                json!({"path": format!("file_{i}.rs/{}", "x".repeat(160))}),
             )])
         })
         .collect();
-    let digest = budget_handback::fallback_partial_text(&messages);
+    messages.push(assistant_message(vec![ContentBlock::Text {
+        text: "界".repeat(5_000),
+        cache_control: None,
+    }]));
+    let digest = budget_handback::partial_text(&messages, "worker", false, None, str::to_owned);
     assert!(digest.contains("...and 2 more"), "{digest}");
     assert!(!digest.contains("file_0.rs"), "{digest}");
     assert!(digest.contains("file_13.rs"), "{digest}");
+    assert!(digest.chars().count() <= 4_000, "{digest}");
+    assert_eq!(digest.matches(" — ").count(), 12);
+    assert!(digest.contains("of 5000 characters shown"), "{digest}");
+    assert!(digest.ends_with('界'), "{digest}");
 }
 
 #[test]
-fn fallback_partial_text_is_silent_only_when_nothing_was_recorded() {
-    assert!(budget_handback::fallback_partial_text(&[]).contains("No assistant text was recorded"));
-    let user_only = vec![Message {
+fn partial_handback_reports_when_nothing_was_recorded() {
+    let messages = [Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
             text: "do the thing".to_string(),
             cache_control: None,
         }],
     }];
-    assert!(
-        budget_handback::fallback_partial_text(&user_only)
-            .contains("No assistant text was recorded")
+    let digest = budget_handback::partial_text(&messages, "worker", false, None, str::to_owned);
+    assert_eq!(
+        digest,
+        "No assistant text was recorded. Inspect the retained transcript for details."
     );
 }
 

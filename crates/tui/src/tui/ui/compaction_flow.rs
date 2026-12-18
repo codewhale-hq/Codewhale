@@ -1,5 +1,5 @@
 //! Compaction UI state: manual/automatic compaction queueing, settlement,
-//! receipts, and cancel behavior (TUI_MODULARIZATION.md slice 7). The engine
+//! receipts, and cancel behavior (docs/architecture/TUI_MODULARIZATION.md slice 7). The engine
 //! owns the actual summarization; this module projects its lifecycle into the
 //! UI and never awaits the bounded engine mailbox from the event loop.
 
@@ -46,11 +46,6 @@ pub(crate) fn set_explicit_compaction_status(
     level: StatusToastLevel,
     sticky: bool,
 ) {
-    app.status_message = Some(text.clone());
-    // This lifecycle reducer assigns the semantic level explicitly. Mark the
-    // legacy status bridge as synchronized so it cannot add a second,
-    // keyword-classified toast with a different level on the next frame.
-    app.last_status_message_seen = Some(text.clone());
     if sticky {
         app.set_sticky_status(text, level, Some(App::STICKY_ERROR_TTL_MS));
     } else {
@@ -208,15 +203,7 @@ pub(crate) fn flush_deferred_manual_compaction(
 }
 
 pub(crate) fn apply_compaction_started(app: &mut App, id: String, auto: bool) {
-    if app.sticky_status.as_ref().is_some_and(|status| {
-        matches!(
-            status.kind,
-            crate::tui::app::StatusToastKind::ContextPressure(_)
-        )
-    }) {
-        app.clear_sticky_status();
-    }
-    app.context_pressure_warning_dismissed = None;
+    app.clear_context_pressure_sticky_status();
     if !auto {
         app.manual_compaction_queued = false;
         if app.manual_compaction_id.as_deref() == Some(id.as_str()) {
@@ -235,6 +222,15 @@ pub(crate) fn apply_compaction_started(app: &mut App, id: String, auto: bool) {
     if !auto {
         let text = app.tr(MessageId::ContextManualCompacting).into_owned();
         set_explicit_compaction_status(app, text, StatusToastLevel::Info, false);
+    }
+    let trigger = if auto { "auto" } else { "manual" };
+    if let Err(error) = super::observer_hooks::execute_pre_compact_observer_hook(
+        app,
+        trigger,
+        app.api_messages.len(),
+        app.session.total_conversation_tokens,
+    ) {
+        tracing::warn!("pre_compact hook submission failed: {error}");
     }
 }
 
@@ -422,7 +418,6 @@ pub(crate) fn try_cancel_compaction(app: &mut App, engine_handle: &EngineHandle)
     true
 }
 
-#[cfg(test)]
 pub(crate) fn maybe_warn_context_pressure(app: &mut App) {
     let config = app.compaction_config();
     maybe_warn_context_pressure_for_config(app, &config);
@@ -433,30 +428,21 @@ pub(crate) fn maybe_warn_context_pressure_for_config(
     config: &codewhale_engine::compaction::CompactionConfig,
 ) {
     if config.enabled {
-        app.dismiss_context_pressure_warning();
-        app.context_pressure_warning_dismissed = None;
+        app.clear_context_pressure_sticky_status();
         return;
     }
     let max = config
         .effective_context_window
         .unwrap_or_else(|| app.effective_context_window());
     let Some((used, max, percent)) = context_usage_snapshot_for_window(app, max) else {
+        app.clear_context_pressure_sticky_status();
         return;
     };
 
     let configured_threshold = app.auto_compact_threshold_percent.clamp(10.0, 100.0);
     let warning_threshold = CONTEXT_SUGGEST_COMPACT_THRESHOLD_PERCENT.min(configured_threshold);
     if percent < warning_threshold {
-        app.context_pressure_warning_dismissed = None;
-        if app.sticky_status.as_ref().is_some_and(|status| {
-            matches!(
-                status.kind,
-                crate::tui::app::StatusToastKind::ContextPressure(_)
-            )
-        }) {
-            app.clear_sticky_status();
-        }
-        app.context_pressure_warning_dismissed = None;
+        app.clear_context_pressure_sticky_status();
         return;
     }
     let pressure_level = if percent >= CONTEXT_CRITICAL_THRESHOLD_PERCENT {
@@ -522,8 +508,6 @@ fn set_context_pressure_status(
     if !can_replace {
         return;
     }
-    app.status_message = Some(text.clone());
-    app.last_status_message_seen = Some(text.clone());
     // No TTL: this warning stays visible until compaction or explicit Esc
     // dismissal instead of being pushed out by later transcript activity.
     app.sticky_status = Some(crate::tui::app::StatusToast::context_pressure(
@@ -610,5 +594,53 @@ mod config_update_tests {
             mock.rx_op.try_recv().is_err(),
             "no half of the route update may be queued"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compaction_started_submits_pre_compact_observer_hook() {
+        use codewhale_config::hooks::{Hook, HookEvent, HooksConfig};
+        use codewhale_engine::hooks::HookExecutor;
+        use std::time::{Duration, Instant};
+
+        let _env_lock = crate::test_support::lock_test_env();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+        let marker = dir.path().join("pre_compact.json");
+        let cmd = format!("cat > '{}'", marker.display());
+
+        let mut app = App::new(
+            crate::tui::test_support::test_tui_options(dir.path()),
+            &codewhale_runtime::config::Config::default(),
+        );
+        app.session.total_conversation_tokens = 2048;
+        app.hooks = HookExecutor::new(
+            HooksConfig {
+                enabled: true,
+                hooks: vec![Hook::new(HookEvent::PreCompact, &cmd)],
+                ..HooksConfig::default()
+            },
+            dir.path().to_path_buf(),
+        );
+
+        apply_compaction_started(&mut app, "cmp_1".to_string(), true);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let raw = loop {
+            if let Ok(content) = std::fs::read_to_string(&marker)
+                && !content.is_empty()
+            {
+                break content;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "pre_compact hook did not write payload"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let payload: serde_json::Value = serde_json::from_str(&raw).expect("valid json payload");
+        assert_eq!(payload["event"], "pre_compact");
+        assert_eq!(payload["trigger"], "auto");
+        assert_eq!(payload["token_count"], 2048);
     }
 }

@@ -1,3 +1,4 @@
+use super::output::override_system_legacy_encoding;
 use super::*;
 
 use crate::tools::spec::ToolContext;
@@ -12,6 +13,116 @@ use windows::Win32::Foundation::{DUPLICATE_HANDLE_OPTIONS, DuplicateHandle, HAND
 use windows::Win32::System::Threading::GetCurrentProcess;
 
 const BACKGROUND_COMPLETION_WAIT_MS: u64 = 30_000;
+
+#[test]
+fn foreground_input_preserves_write_errors_and_stops_after_a_partial_write() {
+    let mut storage = [0; 2];
+    let checks = std::cell::Cell::new(0);
+    let completed = write_foreground_input(&mut storage.as_mut_slice(), b"abcd", || {
+        let count = checks.get();
+        checks.set(count + 1);
+        if count == 0 {
+            Duration::from_secs(1)
+        } else {
+            Duration::ZERO
+        }
+    })
+    .unwrap();
+    assert!(!completed);
+    assert_eq!(storage, *b"ab");
+    assert_eq!(checks.get(), 2);
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut read_only = std::fs::File::open(file.path()).unwrap();
+    let expected = read_only.write(b"x").unwrap_err();
+    let actual =
+        write_foreground_input(&mut read_only, b"x", || Duration::from_secs(1)).unwrap_err();
+    assert_eq!(actual.raw_os_error(), expected.raw_os_error());
+}
+
+#[test]
+fn foreground_input_round_trips_through_eof() {
+    let workspace = tempdir().unwrap();
+    let mut manager = ShellManager::new(workspace.path().to_path_buf());
+    let sort = if cfg!(windows) {
+        "sort.exe"
+    } else {
+        "exec sort"
+    };
+    let result = manager
+        .execute_with_options_env(
+            sort,
+            None,
+            15_000,
+            false,
+            Some("pear\napple\n"),
+            false,
+            None,
+            HashMap::new(),
+        )
+        .unwrap();
+    assert_eq!(result.status, ShellStatus::Completed, "{result:?}");
+    assert_eq!(result.exit_code, Some(0));
+    assert_eq!(result.stdout.lines().collect::<Vec<_>>(), ["apple", "pear"]);
+    assert_eq!(result.stdout_len, result.stdout.len());
+    assert_eq!(result.stdout_omitted, 0);
+    assert!(result.stderr.is_empty());
+}
+
+#[test]
+fn foreground_input_delivers_multiple_pipe_buffers_in_order() {
+    const HELPER_ENV: &str = "CODEWHALE_TEST_FOREGROUND_STDIN_COPY";
+    let input = (0..32_768)
+        .map(|n| format!("record-{n:05}\n"))
+        .collect::<String>();
+    if std::env::var(HELPER_ENV).as_deref() == Ok("1") {
+        let mut received = Vec::new();
+        std::io::stdin().lock().read_to_end(&mut received).unwrap();
+        assert_eq!(received.len(), input.len());
+        assert!(
+            received == input.as_bytes(),
+            "foreground input changed in transit"
+        );
+        writeln!(
+            std::io::stdout().lock(),
+            "received {} bytes",
+            received.len()
+        )
+        .unwrap();
+        return;
+    }
+    let workspace = tempdir().unwrap();
+    let manager = ShellManager::new(workspace.path().to_path_buf());
+    let executable = std::env::current_exe().unwrap();
+    let spec = CommandSpec::program(
+        executable.to_str().unwrap(),
+        vec![
+            "--exact".into(),
+            "tools::shell::tests::foreground_input_delivers_multiple_pipe_buffers_in_order".into(),
+            "--nocapture".into(),
+        ],
+        workspace.path().to_owned(),
+        Duration::from_secs(30),
+    )
+    .with_policy(manager.sandbox_policy.clone())
+    .with_env(HashMap::from([(HELPER_ENV.into(), "1".into())]));
+    let env = manager.sandbox_manager.try_prepare(&spec).unwrap();
+    let result = ShellManager::execute_sync_sandboxed(
+        "copy stdin",
+        workspace.path(),
+        30_000,
+        Some(&input),
+        &env,
+    )
+    .unwrap();
+    assert_eq!(result.status, ShellStatus::Completed, "{result:?}");
+    assert!(
+        result
+            .stdout
+            .contains(&format!("received {} bytes", input.len())),
+        "{result:?}"
+    );
+}
 
 #[test]
 fn managed_program_preserves_resolved_path_and_argument_boundaries() {
@@ -208,7 +319,9 @@ fn lowercase_bash_schema_is_small_contract() {
             "justification",
             "read_only",
             "sandbox_permissions",
-            "timeout"
+            "skill_script",
+            "timeout",
+            "timeout_s"
         ]
         .into_iter()
         .map(str::to_string)
@@ -320,11 +433,9 @@ fn inherited_interactive_terminal_fails_closed_before_spawn() {
         .expect_err("Unix inherited-terminal takeover must not spawn");
     let message = err.to_string();
     assert!(message.contains("foreground TTY ownership"), "{message}");
-    assert!(message.contains("background: true, tty: true"), "{message}");
-    assert!(message.contains("action: \"interact\""), "{message}");
-    assert!(message.contains("task_id"), "{message}");
     assert!(message.contains("terminal_run"), "{message}");
     assert!(message.contains("terminal_send"), "{message}");
+    assert!(message.contains("omit `interactive: true`"), "{message}");
 }
 
 #[cfg(all(unix, target_env = "ohos"))]
@@ -831,8 +942,10 @@ fn deleted_saved_workspace_reports_path_and_recovery_before_spawn() {
     let message = error.to_string();
     assert!(message.contains("saved session workspace is unavailable"));
     assert!(message.contains(&stale.display().to_string()));
-    assert!(message.contains("working_dir") || message.contains("cwd"));
-    assert!(message.contains("resume/fork"));
+    assert!(message.contains("Recreate the directory to continue here"));
+    assert!(message.contains("(/workspace <path>, or /fork after switching)"));
+    assert!(!message.contains("resume/fork"));
+    assert!(!message.contains("Restore or remap"));
 }
 
 #[test]
@@ -852,7 +965,10 @@ fn explicit_missing_working_dir_is_not_misreported_as_session_corruption() {
     let message = error.to_string();
     assert!(message.contains("requested working directory is unavailable"));
     assert!(message.contains(&missing.display().to_string()));
+    assert!(message.contains("Recreate it, or use a directory that exists"));
     assert!(!message.contains("saved session workspace"));
+    assert!(!message.contains("resume/fork"));
+    assert!(!message.contains("/fork after switching"));
 }
 
 #[cfg(not(target_env = "ohos"))]
@@ -961,6 +1077,79 @@ fn echo_stdin_command() -> String {
     #[cfg(not(windows))]
     {
         "cat".to_string()
+    }
+}
+
+/// A command that writes the exact bytes to stdout, optionally pausing
+/// afterwards so a poll can land between write and exit.
+fn raw_stdout_command(bytes: &[u8], sleep_seconds: Option<u64>) -> String {
+    let dispatcher = codewhale_sandbox::shell_dispatcher::global_dispatcher();
+    if dispatcher.kind().is_powershell() {
+        let bytes = bytes
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let sleep = sleep_seconds
+            .map(|seconds| format!("Start-Sleep -Seconds {seconds}"))
+            .unwrap_or_default();
+        return format!(
+            "$bytes = [byte[]]({bytes}); $stdout = [Console]::OpenStandardOutput(); \
+             $stdout.Write($bytes, 0, $bytes.Length); $stdout.Flush(); {sleep}"
+        );
+    }
+    #[cfg(windows)]
+    {
+        let bytes = bytes
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let sleep = sleep_seconds
+            .map(|seconds| format!("Start-Sleep -Seconds {seconds}"))
+            .unwrap_or_default();
+        return format!(
+            "powershell.exe -NoProfile -Command \"$bytes = [byte[]]({bytes}); \
+             $stdout = [Console]::OpenStandardOutput(); \
+             $stdout.Write($bytes, 0, $bytes.Length); $stdout.Flush(); {sleep}\""
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        let bytes = bytes
+            .iter()
+            .map(|byte| format!("\\{:03o}", byte))
+            .collect::<String>();
+        let sleep = sleep_seconds
+            .map(|seconds| format!("; sleep {seconds}"))
+            .unwrap_or_default();
+        format!("printf '{bytes}'{sleep}")
+    }
+}
+
+/// Writes the first byte of 中, then blocks until a line arrives on stdin,
+/// then writes the remaining two bytes — so a poll is guaranteed to land
+/// mid-character.
+fn split_utf8_stdout_handshake_command() -> String {
+    let dispatcher = codewhale_sandbox::shell_dispatcher::global_dispatcher();
+    if dispatcher.kind().is_powershell() {
+        return "$stdout = [Console]::OpenStandardOutput(); \
+                $stdout.Write([byte[]](228), 0, 1); $stdout.Flush(); \
+                [void][Console]::In.ReadLine(); \
+                $stdout.Write([byte[]](184,173), 0, 2); $stdout.Flush()"
+            .to_string();
+    }
+    #[cfg(windows)]
+    {
+        return "powershell.exe -NoProfile -Command \"$stdout = [Console]::OpenStandardOutput(); \
+                $stdout.Write([byte[]](228), 0, 1); $stdout.Flush(); \
+                [void][Console]::In.ReadLine(); \
+                $stdout.Write([byte[]](184,173), 0, 2); $stdout.Flush()\""
+            .to_string();
+    }
+    #[cfg(not(windows))]
+    {
+        "printf '\\344'; IFS= read -r _; printf '\\270\\255'".to_string()
     }
 }
 
@@ -1696,7 +1885,11 @@ async fn read_only_refusal_names_child_alternatives_instead_of_mode_switch() {
         .expect_err("touch is not a read");
     assert!(message.contains(&rejection.to_string()), "{message}");
     assert!(message.contains("program: `touch`"), "{message}");
-    assert!(message.contains("File tool"), "{message}");
+    assert!(
+        message.contains("read or search files with `read` or `grep_files`"),
+        "{message}"
+    );
+    assert!(!message.contains("the File tool"), "{message}");
     assert!(
         message.contains("return your findings and the blocked probe to the parent"),
         "{message}"
@@ -2580,6 +2773,236 @@ fn test_background_execution() {
 
     assert_eq!(final_result.status, ShellStatus::Completed);
     assert!(final_result.stdout.contains("done"));
+    assert_eq!(final_result.exit_code, Some(0));
+    assert_eq!(
+        manager.kill(&task_id).unwrap().status,
+        ShellStatus::Completed
+    );
+    #[cfg(unix)]
+    assert!(manager.processes[&task_id].parent_death_watch.is_none());
+}
+
+#[test]
+fn sync_completion_decodes_utf8_output() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = ShellManager::new(tmp.path().to_path_buf());
+    let utf8 = [0xE4, 0xB8, 0xAD, 0xE6, 0x96, 0x87];
+
+    let result = execute_shell(
+        &mut manager,
+        &raw_stdout_command(&utf8, None),
+        None,
+        5000,
+        false,
+    )
+    .expect("execute UTF-8 output");
+
+    assert_eq!(result.status, ShellStatus::Completed);
+    assert_eq!(result.stdout, "中文");
+}
+
+#[test]
+fn sync_timeout_decodes_output_collected_before_kill() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = ShellManager::new(tmp.path().to_path_buf());
+    let utf8 = [0xE4, 0xB8, 0xAD, 0xE6, 0x96, 0x87];
+
+    let result = execute_shell(
+        &mut manager,
+        &raw_stdout_command(&utf8, Some(10)),
+        None,
+        1000,
+        false,
+    )
+    .expect("execute timed UTF-8 output");
+
+    assert_eq!(result.status, ShellStatus::TimedOut);
+    assert_eq!(result.stdout, "中文");
+}
+
+#[test]
+fn background_delta_preserves_utf8_character_split_across_polls() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = ShellManager::new(tmp.path().to_path_buf());
+    let result = execute_shell(
+        &mut manager,
+        &split_utf8_stdout_handshake_command(),
+        None,
+        5000,
+        true,
+    )
+    .expect("start split UTF-8 background output");
+    let task_id = result.task_id.expect("background task id");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let first = loop {
+        let delta = manager
+            .get_output_delta(&task_id, false, 0)
+            .expect("poll first UTF-8 byte");
+        if delta.stdout_total_len >= 1 {
+            break delta;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "first byte was not observed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(first.result.status, ShellStatus::Running);
+    assert_eq!(first.stdout_total_len, 1);
+    assert!(
+        first.result.stdout.is_empty(),
+        "partial UTF-8 must stay buffered, got {:?}",
+        first.result.stdout
+    );
+
+    manager
+        .write_stdin(&task_id, "\n", true)
+        .expect("release split UTF-8 writer");
+
+    let completed = manager
+        .get_output_delta(&task_id, true, 5000)
+        .expect("poll completed UTF-8 output");
+    assert_eq!(completed.result.status, ShellStatus::Completed);
+    assert_eq!(completed.stdout_total_len, 3);
+    assert_eq!(completed.result.stdout, "中");
+}
+
+fn completed_shell_with_reader(
+    stdout_buffer: SharedRawOutput,
+    stdout_reader_completed: Arc<AtomicBool>,
+) -> BackgroundShell {
+    let now = std::time::Instant::now();
+    BackgroundShell {
+        id: "late-reader".to_string(),
+        owner_session_id: String::new(),
+        command: "test".to_string(),
+        description: None,
+        working_dir: std::path::PathBuf::from("."),
+        status: ShellStatus::Completed,
+        exit_code: Some(0),
+        started_at: now,
+        started_at_utc: chrono::Utc::now(),
+        finished_at: Some(now),
+        finished_at_utc: Some(chrono::Utc::now()),
+        cause: None,
+        background: true,
+        last_output_at: now,
+        last_observed_output_len: 0,
+        sandbox_type: SandboxType::None,
+        ownership: ShellOwnership::Managed,
+        linked_task_id: None,
+        owner_agent: None,
+        origin_tool_call_id: None,
+        origin_turn_id: None,
+        stdout_buffer,
+        stderr_buffer: None,
+        heavy_permit: None,
+        scratch: None,
+        stdout_cursor: 0,
+        stderr_cursor: 0,
+        stdout_decoder: ShellStreamDecoder::default(),
+        stderr_decoder: ShellStreamDecoder::default(),
+        completion_reported: false,
+        bounded_output: None,
+        stdin: None,
+        pty_master: None,
+        terminal_size: None,
+        child: None,
+        #[cfg(windows)]
+        windows_job: None,
+        #[cfg(unix)]
+        parent_death_watch: None,
+        stdout_thread: None,
+        stderr_thread: None,
+        stdout_reader_completed,
+        stderr_reader_completed: None,
+        work_lifecycle: None,
+        lifecycle_seq: 0,
+        last_lifecycle_status: None,
+        last_lifecycle_bytes: 0,
+        wait_failed: false,
+        terminal_exit_confirmed: false,
+        hold: None,
+    }
+}
+
+#[test]
+fn stream_snapshot_captures_completion_before_copying_bytes() {
+    let buffer = new_shared_raw_output();
+    buffer.lock().expect("stdout buffer").append(b"ready \xE4");
+    let completed = Arc::new(AtomicBool::new(false));
+
+    let (bytes, _, last) = snapshot_stream_bytes_with_hook(&buffer, &completed, || {
+        buffer.lock().expect("stdout buffer").append(&[0xB8, 0xAD]);
+        completed.store(true, Ordering::Release);
+    });
+
+    assert!(!last, "the in-flight snapshot must remain non-final");
+    assert_eq!(decode_shell_bytes(&bytes, last), "ready 中");
+}
+
+#[test]
+fn terminal_process_without_reader_eof_still_publishes_completion_once() {
+    let tmp = tempdir().expect("tempdir");
+    let buffer = new_shared_raw_output();
+    buffer.lock().expect("stdout buffer").append(b"stable \xE4");
+    let completed = Arc::new(AtomicBool::new(false));
+    let shell = completed_shell_with_reader(buffer.clone(), completed.clone());
+    let task_id = shell.id.clone();
+    let mut manager = ShellManager::new(tmp.path().to_path_buf());
+    manager.processes.insert(task_id, shell);
+
+    let inspected = manager.inspect_job("late-reader").expect("inspect job");
+    assert_eq!(inspected.stdout, "stable ");
+    assert!(!inspected.stdout.contains('\u{FFFD}'));
+    assert!(manager.has_finished_unreported_jobs());
+    let first = manager.drain_finished_jobs_with_evidence();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].event.stdout_tail, "stable ");
+    assert!(!manager.has_finished_unreported_jobs());
+    assert!(manager.drain_finished_jobs_with_evidence().is_empty());
+
+    buffer.lock().expect("stdout buffer").append(&[0xB8, 0xAD]);
+    completed.store(true, Ordering::Release);
+    let late = manager
+        .get_output_delta("late-reader", false, 0)
+        .expect("poll output written after process completion");
+    assert_eq!(late.result.stdout, "stable 中");
+    assert!(manager.drain_finished_jobs_with_evidence().is_empty());
+}
+
+#[test]
+fn completion_event_and_evidence_share_one_output_cutoff() {
+    let stdout = new_shared_raw_output();
+    stdout.lock().expect("stdout buffer").append(b"stdout-cut");
+    let stderr = new_shared_raw_output();
+    stderr.lock().expect("stderr buffer").append(b"stderr-cut");
+    let stdout_completed = Arc::new(AtomicBool::new(false));
+    let stderr_completed = Arc::new(AtomicBool::new(false));
+    let mut shell = completed_shell_with_reader(stdout.clone(), stdout_completed);
+    shell.stderr_buffer = Some(stderr.clone());
+    shell.stderr_reader_completed = Some(stderr_completed);
+    shell.stdout_cursor = b"stdout-cut".len();
+    shell.stderr_cursor = b"stderr-cut".len();
+
+    let evidence = shell.completion_evidence_with_hook(|| {
+        stdout.lock().expect("stdout buffer").append(b"-late");
+        stderr.lock().expect("stderr buffer").append(b"-late");
+    });
+
+    assert_eq!(evidence.stdout, b"stdout-cut");
+    assert_eq!(evidence.stderr, b"stderr-cut");
+    assert_eq!(evidence.event.stdout_len, evidence.stdout.len());
+    assert_eq!(evidence.event.stderr_len, evidence.stderr.len());
+    assert_eq!(evidence.event.stdout_tail, "stdout-cut");
+    assert_eq!(evidence.event.stderr_tail, "stderr-cut");
+
+    let (stdout_late, stderr_late, ..) = shell.take_delta();
+    assert_eq!(stdout_late, "-late");
+    assert_eq!(stderr_late, "-late");
+    assert_eq!(evidence.stdout, b"stdout-cut");
+    assert_eq!(evidence.stderr, b"stderr-cut");
 }
 
 #[test]
@@ -2608,6 +3031,9 @@ fn test_kill() {
     // Kill it
     let killed = manager.kill(&task_id).expect("kill");
     assert_eq!(killed.status, ShellStatus::Killed);
+    assert_eq!(manager.kill(&task_id).unwrap().status, ShellStatus::Killed);
+    #[cfg(unix)]
+    assert!(manager.processes[&task_id].parent_death_watch.is_none());
 }
 
 #[test]
@@ -4327,8 +4753,7 @@ fn test_macos_provenance_not_triggered_on_unrelated_eperm() {
 
 // Regression test for #828: shell spawns an orphaned background subprocess
 // (simulating `nohup curl`) that keeps the pipe write-end open after the shell
-// exits. collect_output() must not block indefinitely — it kills the whole
-// process group first, allowing reader threads to get EOF and exit.
+// exits. The readers must see EOF when the manager finishes the process group.
 #[cfg(unix)]
 #[test]
 fn test_orphaned_subprocess_does_not_block_collect_output() {
@@ -4554,6 +4979,8 @@ fn killed_shell_does_not_wait_for_blocked_reader_threads() {
         scratch: None,
         stdout_cursor: 0,
         stderr_cursor: 0,
+        stdout_decoder: ShellStreamDecoder::default(),
+        stderr_decoder: ShellStreamDecoder::default(),
         completion_reported: false,
         bounded_output: None,
         stdin: None,
@@ -4563,6 +4990,8 @@ fn killed_shell_does_not_wait_for_blocked_reader_threads() {
         windows_job: None,
         stdout_thread: Some(stdout_thread),
         stderr_thread: None,
+        stdout_reader_completed: Arc::new(AtomicBool::new(false)),
+        stderr_reader_completed: None,
         work_lifecycle: None,
         lifecycle_seq: 0,
         last_lifecycle_status: None,
@@ -4573,7 +5002,7 @@ fn killed_shell_does_not_wait_for_blocked_reader_threads() {
     };
 
     let started = std::time::Instant::now();
-    shell.collect_output();
+    shell.finish_child();
 
     assert!(
         started.elapsed() < std::time::Duration::from_secs(1),
@@ -4590,7 +5019,10 @@ fn test_list_jobs_cleans_up_completed_old_processes() {
     let bg =
         execute_shell(&mut manager, &echo_command("bg"), None, 5000, true).expect("execute bg");
     let bg_id = bg.task_id.expect("bg task id");
-    manager.get_output(&bg_id, true, 3000).expect("bg done");
+    assert_eq!(
+        wait_for_completed_shell(&mut manager, &bg_id).status,
+        ShellStatus::Completed
+    );
 
     // Both the completed job and any tracking state should be present.
     assert!(!manager.processes.is_empty());
@@ -4683,6 +5115,35 @@ fn finished_job_bounds_evict_by_finish_time() {
     assert!(
         manager.inspect_job("long-job").is_ok(),
         "the most recently finished job was evicted first"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn foreground_shell_reaps_child_on_stdin_failure() {
+    let workspace = tempdir().expect("tempdir");
+    let mut manager = ShellManager::new(workspace.path().to_path_buf());
+    let input = "x".repeat(2 * 1024 * 1024);
+    let err = manager
+        .execute_with_options_env(
+            "echo $$ > helper.pid; exec 0<&-; exec sleep 9",
+            None,
+            15_000,
+            false,
+            Some(&input),
+            false,
+            None,
+            HashMap::new(),
+        )
+        .expect_err("closed stdin");
+    assert!(
+        err.to_string().contains("Failed to write to stdin"),
+        "{err}"
+    );
+    let pid = wait_for_shell_pid_file(&workspace.path().join("helper.pid"));
+    assert!(
+        wait_for_shell_pid_exit(pid),
+        "foreground child is still present"
     );
 }
 
@@ -4821,7 +5282,7 @@ fn issue_1691_quoted_commit_message_round_trips() {
     // must stay intact in ONE shell arg. We never split the command string
     // ourselves. This single-line ASCII command never takes the PowerShell
     // temp `-File` path, so the payload stays on the argv.
-    assert_eq!(spec.program, dispatcher.kind().binary());
+    assert!(std::path::Path::new(&spec.program).ends_with(dispatcher.kind().binary()));
     let carriers = spec
         .args
         .iter()
@@ -5285,7 +5746,7 @@ async fn every_advertised_stdin_spelling_reaches_the_command() {
 /// The schema declared no `required` key at all, so `Bash{}` — no command, no
 /// task — was schema-valid for the tool that runs shell commands. What is
 /// required is per-action, so it is spelled as root `anyOf` required groups,
-/// the same shape `finance` and `apply_patch` already use.
+/// the same shape `apply_patch` already uses.
 #[test]
 fn bash_schema_declares_what_each_action_requires() {
     let schema = BashTool::new("Bash").input_schema();
@@ -5396,6 +5857,39 @@ async fn persistent_service_requires_explicit_headless_exec_authority() {
     assert!(error.to_string().contains("Full Access shell authority"));
 }
 
+#[cfg(not(target_env = "ohos"))]
+#[test]
+fn failed_wait_retains_the_child_until_exit_is_observed() {
+    let workspace = tempdir().unwrap();
+    let mut manager = ShellManager::new(workspace.path().into());
+    manager.seed_finished_record_for_test("pending-exit", Duration::ZERO);
+    let mut child = std::process::Command::new(if cfg!(windows) { "sort.exe" } else { "sort" })
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let input = child.stdin.take().unwrap();
+    let shell = manager.processes.get_mut("pending-exit").unwrap();
+    shell.child = Some(ShellChild::Pty(Box::new(child)));
+    shell.status = ShellStatus::Failed;
+    shell.wait_failed = true;
+    shell.finish_child();
+    manager.pin_job_receipt("pending-exit").unwrap();
+    manager.cleanup(Duration::ZERO);
+    assert_eq!(manager.unsettled_owned_job_count(), 1);
+    drop(input);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while manager.unsettled_owned_job_count() > 0 {
+        assert!(Instant::now() < deadline, "expected to observe sort's exit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    manager.cleanup(Duration::ZERO);
+    let witness = manager.job_receipt_witness("pending-exit").unwrap();
+    assert!(witness.wait_failed);
+    assert!(!witness.terminal_confirmed);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn committed_persistent_service_survives_manager_drop_and_reports_identity() {
@@ -5429,12 +5923,15 @@ async fn committed_persistent_service_survives_manager_drop_and_reports_identity
         .expect("task id")
         .to_string();
 
-    let receipts = context
-        .shell_manager
-        .lock()
-        .expect("shell manager")
-        .commit_persistent_services()
-        .expect("commit persistent service");
+    let receipts = {
+        let mut manager = context.shell_manager.lock().expect("shell manager");
+        assert_eq!(manager.unsettled_owned_job_count(), 1);
+        let receipts = manager
+            .commit_persistent_services()
+            .expect("commit persistent service");
+        assert_eq!(manager.unsettled_owned_job_count(), 0);
+        receipts
+    };
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0].task_id, task_id);
     assert_eq!(receipts[0].process_group_id, receipts[0].pid);
@@ -6254,52 +6751,6 @@ fn managed_background_shell_outlives_spawning_thread_but_not_the_tui() {
     );
 }
 
-/// The auto-approved `note` tool appends to the configured notes file. A
-/// committed symlink (`notes.md -> ~/.zshrc`) or a symlinked notes directory
-/// must not redirect that append outside the workspace.
-#[cfg(unix)]
-#[tokio::test]
-async fn note_tool_refuses_symlinked_targets_that_leave_the_workspace() {
-    let workspace = tempdir().expect("workspace");
-    let outside = tempdir().expect("outside");
-    let rc = outside.path().join(".zshrc");
-    std::fs::write(&rc, "# rc\n").expect("write rc");
-
-    let linked_file = workspace.path().join("notes.md");
-    std::os::unix::fs::symlink(&rc, &linked_file).expect("symlink notes file");
-    let context = ToolContext::with_options(workspace.path(), false, &linked_file);
-    let err = NoteTool
-        .execute(json!({"content": "appended text"}), &context)
-        .await
-        .expect_err("a symlinked notes file must be refused");
-    assert!(err.to_string().contains("symlink"), "{err}");
-
-    let linked_dir = workspace.path().join("notes");
-    std::os::unix::fs::symlink(outside.path(), &linked_dir).expect("symlink notes dir");
-    let context =
-        ToolContext::with_options(workspace.path(), false, linked_dir.join("sub/notes.md"));
-    let err = NoteTool
-        .execute(json!({"content": "appended text"}), &context)
-        .await
-        .expect_err("a notes dir resolving outside the workspace must be refused");
-    assert!(err.to_string().contains("outside the workspace"), "{err}");
-
-    assert_eq!(std::fs::read_to_string(&rc).expect("read rc"), "# rc\n");
-    assert!(!outside.path().join("sub").exists());
-
-    let plain = workspace.path().join("docs/notes.md");
-    let context = ToolContext::with_options(workspace.path(), false, &plain);
-    NoteTool
-        .execute(json!({"content": "kept"}), &context)
-        .await
-        .expect("an ordinary in-workspace notes file is writable");
-    assert!(
-        std::fs::read_to_string(&plain)
-            .expect("read notes")
-            .contains("kept")
-    );
-}
-
 #[tokio::test]
 async fn a_foreground_command_past_its_wait_moves_to_the_background_alive() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -6417,7 +6868,7 @@ async fn persistent_terminal_commands_carry_the_agent_project() {
             &context,
         )
         .await
-        .expect("terminal/run");
+        .expect("terminal_run");
     assert!(run.content.contains(&marked), "{}", run.content);
 
     let sent = TerminalSendTool
@@ -6426,7 +6877,7 @@ async fn persistent_terminal_commands_carry_the_agent_project() {
             &context,
         )
         .await
-        .expect("terminal/send");
+        .expect("terminal_send");
     assert!(sent.content.contains(&marked), "{}", sent.content);
     let _ = TerminalResetTool
         .execute(json!({ "session": session }), &context)
@@ -6896,4 +7347,104 @@ fn bounded_spill_finalization_retries_before_acknowledging_wait_or_completion() 
             codewhale_runtime::hashing::sha256_hex(&raw)
         );
     }
+}
+
+/// Pins the scope boundary of the ACP fallback: `decode_shell_bytes` maps
+/// whole-buffer slices that fail strict UTF-8 through the system code page,
+/// but the per-poll delta path (`BackgroundShell::take_delta`) must stay
+/// lossy — a stateless strict-first decision per chunk re-introduces the
+/// independently-lossy-decoding-per-poll pattern the #5602 review named as
+/// the bug. The injected mapping makes the boundary observable on hosts
+/// whose system mapping is `None` (every non-Windows host): if the delta
+/// sites are ever routed through `decode_shell_bytes`, the mapped character
+/// replaces the replacement character and this test fails.
+#[test]
+fn delta_decode_stays_lossy_even_when_a_legacy_mapping_is_available() {
+    let workspace = tempdir().expect("workspace");
+    let mut manager = ShellManager::new(workspace.path().to_path_buf());
+    manager.seed_finished_record_for_test("delta-lossy", Duration::ZERO);
+    let shell = manager
+        .processes
+        .get_mut("delta-lossy")
+        .expect("seeded shell");
+    // A lone 0x80 byte is invalid UTF-8 (lossy decode: one replacement
+    // character) and maps to the euro sign under windows-1252, so the two
+    // decoders produce distinguishable text.
+    let seed = |buffer: &SharedRawOutput| {
+        buffer
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .append(&[0x80]);
+    };
+    seed(&shell.stdout_buffer);
+    seed(shell.stderr_buffer.as_ref().expect("seeded stderr buffer"));
+
+    let _mapping = override_system_legacy_encoding(encoding_rs::WINDOWS_1252);
+    // Control: the seam is live, and the whole-buffer entry honors the
+    // injected mapping on this very host.
+    assert_eq!(decode_shell_bytes(&[0x80], true), "\u{20ac}");
+
+    let (
+        stdout_delta,
+        stderr_delta,
+        stdout_delta_len,
+        stderr_delta_len,
+        stdout_total_len,
+        stderr_total_len,
+        persisted_artifact,
+    ) = shell.take_delta();
+    assert_eq!(stdout_delta, "\u{FFFD}");
+    assert_eq!(stderr_delta, "\u{FFFD}");
+    assert_eq!(stdout_delta_len, 1);
+    assert_eq!(stderr_delta_len, 1);
+    assert_eq!(stdout_total_len, 1);
+    assert_eq!(stderr_total_len, 1);
+    assert!(persisted_artifact.is_none());
+}
+
+#[test]
+fn lowercase_bash_accepts_timeout_s_alias_and_rejects_duplicate_timeout_keys() {
+    let translated = contract_bash_legacy_input(&json!({
+        "command": "echo hi",
+        "timeout_s": 12.5,
+        "description": "Print greeting"
+    }))
+    .expect("timeout_s should translate to timeout_ms");
+    assert_eq!(translated["timeout_ms"], json!(12_500));
+    assert_eq!(translated["description"], json!("Print greeting"));
+
+    let err = contract_bash_legacy_input(&json!({
+        "command": "echo hi",
+        "timeout": 10,
+        "timeout_s": 10
+    }))
+    .expect_err("specifying both timeout and timeout_s must fail");
+    assert!(err.to_string().contains("not both"), "{err}");
+}
+
+#[test]
+fn lowercase_bash_schema_keeps_description_optional_with_active_voice_guidance() {
+    let schema = LowercaseBashTool.input_schema();
+    assert_eq!(schema["required"], json!(["command"]));
+    let desc = schema["properties"]["description"]["description"]
+        .as_str()
+        .expect("description guidance");
+    assert!(desc.contains("active-voice"), "{desc}");
+    assert!(schema["properties"]["timeout_s"].is_object());
+}
+
+#[test]
+fn shell_exit_duration_summary_formats_millis_seconds_and_minutes() {
+    assert_eq!(
+        format_shell_exit_duration_summary(Some(0), 420),
+        "[exit 0, 420ms]"
+    );
+    assert_eq!(
+        format_shell_exit_duration_summary(Some(1), 2_350),
+        "[exit 1, 2.4s]"
+    );
+    assert_eq!(
+        format_shell_exit_duration_summary(None, 125_000),
+        "[exit unknown, 2m05s]"
+    );
 }

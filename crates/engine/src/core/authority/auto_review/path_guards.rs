@@ -924,23 +924,13 @@ fn collect_apply_patch_fallback_paths(patch_text: &str) -> Vec<String> {
 fn file_call_protected_targets(tool_name: &str, params: &Value) -> Option<Vec<String>> {
     let canonical =
         codewhale_execpolicy::canonical_action::canonical_action_alias(tool_name, params);
-    let action = params
-        .get("action")
-        .and_then(Value::as_str)
-        .map(str::to_ascii_lowercase);
     let is_mutating_file = matches!(
         canonical,
         "write_file" | "edit_file" | "apply_patch" | "delete_file" | "move_file" | "rename_file"
     ) || matches!(
         get_tool_category_for_call(tool_name, params),
         ToolCategory::FileWrite
-    ) || (tool_name.eq_ignore_ascii_case("File")
-        && action.as_deref().is_some_and(|a| {
-            matches!(
-                a,
-                "write" | "edit" | "patch" | "delete" | "remove" | "rename" | "move"
-            )
-        }));
+    );
     if !is_mutating_file {
         return None;
     }

@@ -16,6 +16,8 @@ fn fixture_thread_request(workspace: &Path, posture: &str) -> CreateThreadReques
         executor: Some(CreateThreadExecutor {
             kind: "acp".to_string(),
             agent_id: FIXTURE_AGENT_ID.to_string(),
+            transport: None,
+            thought_level: None,
             config: CreateThreadExecutorConfig::default(),
         }),
         ..Default::default()
@@ -69,6 +71,96 @@ async fn events(
     manager.events_since_async(thread_id, None).await
 }
 
+#[tokio::test]
+async fn external_terminal_journal_error_recovers_once_in_the_same_runtime() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let manager = test_manager(root.path().join("runtime"))?;
+    let thread = manager
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let turn = sample_turn(
+        &thread.id,
+        "turn_external_settlement",
+        RuntimeTurnStatus::InProgress,
+    );
+    manager.store.save_turn(&turn)?;
+    let fault = EventAppendFaultGuard::arm(&thread.id, EventAppendTestFault::AfterFlush);
+    assert!(
+        manager
+            .settle_external_turn(&thread, &turn.id, Default::default(), Ok("end_turn".into()))
+            .await
+            .is_err()
+    );
+    drop(fault);
+    assert_eq!(
+        manager.store.load_turn(&turn.id)?.status,
+        RuntimeTurnStatus::Completed
+    );
+    for _ in 0..2 {
+        let history = events(&manager, &thread.id).await?;
+        let receipts = history
+            .iter()
+            .filter(|e| {
+                e.event == "turn.completed" && e.turn_id.as_deref() == Some(turn.id.as_str())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].payload["recovered"], true);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn external_terminal_snapshot_covers_its_receipt_even_after_an_append_error() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let manager = test_manager(root.path().join("runtime"))?;
+    for inject_error in [false, true] {
+        let thread = manager
+            .create_thread(CreateThreadRequest::default())
+            .await?;
+        let turn = sample_turn(
+            &thread.id,
+            &format!("turn_external_snapshot_{inject_error}"),
+            RuntimeTurnStatus::InProgress,
+        );
+        manager.store.save_turn(&turn)?;
+        let _fault = inject_error
+            .then(|| EventAppendFaultGuard::arm(&thread.id, EventAppendTestFault::AfterFlush));
+        let boundary = manager.projection_lock(&thread.id).lock_owned().await;
+        let settlement = manager.settle_external_turn(
+            &thread,
+            &turn.id,
+            Default::default(),
+            Ok("end_turn".into()),
+        );
+        let snapshot = manager.get_thread_detail(&thread.id);
+        tokio::pin!(settlement, snapshot);
+        assert!(futures_util::poll!(settlement.as_mut()).is_pending());
+        assert!(futures_util::poll!(snapshot.as_mut()).is_pending());
+        drop(boundary);
+        let (settled, detail) = tokio::join!(settlement, snapshot);
+        assert_eq!(settled.is_err(), inject_error);
+        let detail = detail?;
+        let row = detail
+            .turns
+            .iter()
+            .find(|t| t.id == turn.id)
+            .context("missing turn")?;
+        assert_eq!(row.status, RuntimeTurnStatus::Completed);
+        let journal = manager.store.events_since(&thread.id, None)?;
+        let receipts: Vec<_> = journal
+            .iter()
+            .filter(|event| {
+                event.event == "turn.completed" && event.turn_id.as_deref() == Some(&turn.id)
+            })
+            .collect();
+        assert_eq!(receipts.len(), 1);
+        assert!(receipts[0].seq <= detail.latest_seq);
+        assert_eq!(receipts[0].payload["recovered"] == true, inject_error);
+    }
+    Ok(())
+}
+
 #[test]
 fn executor_record_round_trips_and_legacy_threads_stay_native() -> Result<()> {
     let legacy = serde_json::to_value(sample_thread("thr_legacy"))?;
@@ -84,11 +176,14 @@ fn executor_record_round_trips_and_legacy_threads_stay_native() -> Result<()> {
         version: EXECUTOR_RECORD_VERSION,
         kind: EXECUTOR_KIND_ACP.to_string(),
         agent_id: "codex".to_string(),
+        transport: Some(EXECUTOR_TRANSPORT_ACP.to_string()),
         agent_name: Some("Codex".to_string()),
         agent_version: Some("2.5.0".to_string()),
         protocol_version: Some(1),
         foreign_session_id: Some("sess-1".to_string()),
+        require_offered_model: false,
         model: Some("gpt-5".to_string()),
+        thought_level: Some("high".to_string()),
     });
     let encoded = serde_json::to_string(&external)?;
     assert!(
@@ -165,10 +260,22 @@ async fn a_fixture_agent_turn_runs_end_to_end_and_never_auto_approves() -> Resul
         Some(FIXTURE_AGENT_ID)
     );
 
+    let graph = manager
+        .thread_graph(&thread.id, 64)
+        .await?
+        .expect("external thread");
+    assert_eq!(graph.nodes[0].thread_id, thread.id);
+    assert_eq!(graph.nodes[0].status, "idle");
     let turn = manager
         .start_turn(&thread.id, prompt("hello agent"))
         .await?;
     let approval = wait_for_approval(&manager, &thread.id).await?;
+    let graph = manager
+        .thread_graph(&thread.id, 64)
+        .await?
+        .expect("external thread");
+    assert_eq!(graph.nodes[0].thread_id, thread.id);
+    assert_eq!(graph.nodes[0].status, "running");
     sleep(Duration::from_millis(300)).await;
     assert!(
         !workspace.join("fixture.txt").exists(),
@@ -534,6 +641,7 @@ async fn duplicate_external_answers_wait_for_the_same_durable_settlement() -> Re
             intent_summary: None,
             tool_call_id: Some("call".to_string()),
             summary: None,
+            approval_kind: None,
         },
     );
     let first_manager = manager.clone();
@@ -803,6 +911,7 @@ async fn an_options_probe_reports_the_agents_own_offer_and_leaves_no_process() -
             .unwrap()
     };
     assert_eq!(action("model_choice")["supported"], true);
+    assert_eq!(action("thought_level_choice")["supported"], true);
     assert_eq!(action("steering")["code"], "unsupported_control");
     assert_eq!(action("images")["supported"], false);
     assert_eq!(action("images")["agent_reports"], true);
@@ -1053,12 +1162,26 @@ async fn a_stale_or_withdrawn_choice_is_refused_before_any_prompt() -> Result<()
         "{error:#}"
     );
 
-    let log = received(&workspace);
-    assert!(log.iter().all(|entry| entry["method"] != "session/prompt"));
     assert!(
-        log.iter()
+        received(&workspace)
+            .iter()
             .all(|entry| entry["method"] != "session/set_config_option")
     );
+    std::fs::write(
+        workspace.join("options-fixture.json"),
+        r#"{"keep_current_model":true}"#,
+    )?;
+    let mut request = options_thread_request(&workspace, "model-b");
+    request.whale_id = Some("specialist".into());
+    request.executor.as_mut().unwrap().transport = Some("acp".into());
+    let unconfirmed = manager.create_thread(request).await?;
+    let error = manager
+        .start_turn(&unconfirmed.id, prompt("never"))
+        .await
+        .unwrap_err();
+    assert_eq!(refusal_code(&error), Some("choice_rejected"), "{error:#}");
+    let log = received(&workspace);
+    assert!(log.iter().all(|entry| entry["method"] != "session/prompt"));
     for pid in log.iter().filter_map(|entry| entry["pid"].as_u64()) {
         assert!(!pid_alive(pid), "a refused setup left agent {pid} running");
     }
@@ -1095,6 +1218,19 @@ async fn per_turn_controls_an_agent_cannot_honor_are_typed_refusals() -> Result<
         },
     ] {
         let error = manager.start_turn(&thread.id, request).await.unwrap_err();
+        assert_eq!(
+            refusal_code(&error),
+            Some("unsupported_control"),
+            "{error:#}"
+        );
+    }
+    for error in [
+        manager.fork_thread(&thread.id).await.unwrap_err(),
+        manager
+            .compact_thread(&thread.id, Default::default())
+            .await
+            .unwrap_err(),
+    ] {
         assert_eq!(
             refusal_code(&error),
             Some("unsupported_control"),
@@ -1304,5 +1440,185 @@ async fn plan_mode_and_command_updates_are_projected() -> Result<()> {
         "plan_update never reached a plan item"
     );
     manager.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[test]
+fn posture_vocabulary_covers_all_acp_harnesses() {
+    use crate::external_agents::acp::SessionOffer;
+    use crate::runtime_threads::manager::external_agent::{posture_choice, posture_modes};
+
+    let mode_control = |modes: &[&str], current: &str| {
+        let available: Vec<Value> = modes
+            .iter()
+            .map(|id| json!({"id": id, "name": id}))
+            .collect();
+        SessionOffer::from_session_result(&json!({
+            "modes": {"currentModeId": current, "availableModes": available}
+        }))
+        .control("mode")
+        .cloned()
+    };
+    let pick = |modes: &[&str], current: &str, permission: ApprovalMode, plan: bool| {
+        let control = mode_control(modes, current);
+        let tiers = posture_modes(permission, plan)?;
+        posture_choice(control.as_ref(), &tiers)
+    };
+
+    let muse = &["allowAll", "promptUnmatched", "onRequest", "denyUnmatched"];
+    assert_eq!(
+        pick(muse, "allowAll", ApprovalMode::Auto, false).as_deref(),
+        Some("onRequest")
+    );
+    assert_eq!(
+        pick(muse, "promptUnmatched", ApprovalMode::Suggest, false).as_deref(),
+        Some("promptUnmatched")
+    );
+    assert_eq!(
+        pick(muse, "allowAll", ApprovalMode::Auto, true).as_deref(),
+        Some("denyUnmatched")
+    );
+    assert!(posture_modes(ApprovalMode::Bypass, false).is_none());
+    assert!(posture_modes(ApprovalMode::AcceptEdits, false).is_none());
+
+    let codex = &["read-only", "workspace-write", "agent", "agent-full-access"];
+    assert_eq!(
+        pick(codex, "agent-full-access", ApprovalMode::Auto, false).as_deref(),
+        Some("read-only")
+    );
+    assert_eq!(
+        pick(codex, "agent", ApprovalMode::Auto, true).as_deref(),
+        Some("read-only")
+    );
+
+    let devin = &["ask", "accept-edits", "smart", "plan", "bypass"];
+    assert_eq!(
+        pick(devin, "smart", ApprovalMode::Auto, false).as_deref(),
+        Some("ask")
+    );
+    assert_eq!(
+        pick(devin, "ask", ApprovalMode::Auto, true).as_deref(),
+        Some("plan")
+    );
+
+    let opencode = &["build", "plan"];
+    assert_eq!(
+        pick(opencode, "build", ApprovalMode::Auto, false).as_deref(),
+        Some("plan")
+    );
+    assert_eq!(
+        pick(opencode, "build", ApprovalMode::Auto, true).as_deref(),
+        Some("plan")
+    );
+
+    let qwen = &["plan", "default", "auto-edit", "auto"];
+    assert_eq!(
+        pick(qwen, "plan", ApprovalMode::Auto, false).as_deref(),
+        Some("default")
+    );
+    assert_eq!(
+        pick(qwen, "default", ApprovalMode::Auto, true).as_deref(),
+        Some("plan")
+    );
+
+    let kimi = &["default", "plan", "auto"];
+    assert_eq!(
+        pick(kimi, "auto", ApprovalMode::Auto, false).as_deref(),
+        Some("default")
+    );
+    assert_eq!(
+        pick(kimi, "default", ApprovalMode::Auto, true).as_deref(),
+        Some("plan")
+    );
+
+    let copilot = &[
+        "https://agentclientprotocol.com/protocol/session-modes#agent",
+        "https://agentclientprotocol.com/protocol/session-modes#plan",
+        "https://agentclientprotocol.com/protocol/session-modes#autopilot",
+    ];
+    assert_eq!(
+        pick(copilot, copilot[2], ApprovalMode::Auto, false).as_deref(),
+        Some("https://agentclientprotocol.com/protocol/session-modes#agent")
+    );
+    assert_eq!(
+        pick(copilot, copilot[0], ApprovalMode::Auto, true).as_deref(),
+        Some("https://agentclientprotocol.com/protocol/session-modes#plan")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn direct_cli_executor_runs_turn_and_probes_minimal_options() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let _env = crate::test_support::lock_test_env();
+    let root = tempfile::tempdir()?;
+    let bin_dir = root.path().join("bin");
+    std::fs::create_dir_all(&bin_dir)?;
+    let script_path = bin_dir.join("claude");
+    std::fs::write(
+        &script_path,
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "2.5.0"
+  exit 0
+fi
+echo '{"type":"system","session_id":"cli-sess-99"}'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"direct cli reply"}]}}'
+echo '{"type":"result","usage":{"input_tokens":4,"output_tokens":2}}'
+"#,
+    )?;
+    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755))?;
+    let _path = crate::test_support::EnvVarGuard::set("PATH", bin_dir.to_str().unwrap());
+    let _home = crate::test_support::EnvVarGuard::set("HOME", root.path().to_str().unwrap());
+    let _override = crate::test_support::EnvVarGuard::remove(
+        crate::fleet::agents::EXTERNAL_AGENT_TRANSPORT_ENV,
+    );
+
+    let manager = test_manager(root.path().join("runtime"))?;
+    let options = manager
+        .external_agent_options("claude", root.path())
+        .await?;
+    assert_eq!(options.agent.id, "claude");
+    assert!(options.controls.is_empty());
+
+    let thread = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(root.path().to_path_buf()),
+            permission_posture: Some("ask".to_string()),
+            executor: Some(CreateThreadExecutor {
+                kind: EXECUTOR_KIND_CLI.to_string(),
+                agent_id: "claude".to_string(),
+                transport: None,
+                thought_level: None,
+                config: CreateThreadExecutorConfig::default(),
+            }),
+            ..Default::default()
+        })
+        .await?;
+    let exec = thread.executor.as_ref().expect("executor");
+    assert_eq!(exec.kind, EXECUTOR_KIND_CLI);
+    assert_eq!(exec.transport.as_deref(), Some(EXECUTOR_TRANSPORT_CLI));
+
+    let turn = manager.start_turn(&thread.id, prompt("say hi")).await?;
+    let settled = wait_for_turn(&manager, &turn.id).await?;
+    assert_eq!(settled.status, RuntimeTurnStatus::Completed);
+    let detail = manager.get_thread_detail(&thread.id).await?;
+    assert!(
+        detail
+            .items
+            .iter()
+            .any(|item| item.kind == TurnItemKind::AgentMessage
+                && item.detail.as_deref() == Some("direct cli reply")),
+        "{:?}",
+        detail.items
+    );
+    assert_eq!(
+        detail
+            .thread
+            .executor
+            .as_ref()
+            .and_then(|record| record.foreign_session_id.as_deref()),
+        Some("cli-sess-99")
+    );
     Ok(())
 }

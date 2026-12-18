@@ -12,33 +12,34 @@
 
 | 按键 | 操作 |
 |------|------|
-| `/help`、`F1` 或 `Ctrl-/` | 切换帮助浮层。界面上显示的是 `/help`：它是所有终端都能送达的唯一途径，而 `F1` 会被 tmux 和部分终端模拟器吞掉，`Ctrl-/` 的编码也因终端而异 |
+| `/help`、`F1` 或 `Ctrl-/` | 切换帮助覆盖层。界面上显示的是 `/help`：它是所有终端都能送达的唯一途径，而 `F1` 会被 tmux 和部分终端模拟器吞掉，`Ctrl-/` 的编码也因终端而异 |
 | `F2` | 切换类型化的设置编辑器 |
 | `F3` | 打开提供商/模型选择器（等同于 `/provider`） |
 | `Ctrl-K` | 打开命令面板（斜杠命令查找器） |
-| `Ctrl-C` | 取消当前回合 / 关闭模态框 / 先预备再确认退出 |
+| `Ctrl-C` | 取消当前回合 / 关闭弹窗 / 先预备再确认退出 |
 | `Ctrl-B` | 结束当前 shell 等待，使回合继续；前台命令转入 `/jobs`，后台任务继续运行。可用 `/jobs` 或 `action: "wait"` 的 `Bash` 查看输出 |
 | `Ctrl-D` | 退出（仅当输入框为空时） |
 | `Tab` | 补全斜杠命令、`@` 文件提及或输入建议。Tab 从不切换模式 |
-| `Shift+Tab` | 切换权限拨盘：Ask → Accept Edits → Plan → Auto-Review → Full Access（完全访问）→ Ask。Plan 档就是 Plan 模式；其余每一档都是带该权限姿态的 Work。无论输入框内容如何、回合是否在运行都可用（仅在打开设置以外的模态框时被抑制）；回合中的更改（包括切入或切出 Plan）会在智能体的下一步生效 |
+| `Shift+Tab` | 切换权限拨盘：Ask → Accept Edits → Plan → Auto-Review → Full Access（完全访问）→ Ask。Plan 档就是 Plan 模式；其余每一档都是带该权限姿态的 Work。无论输入框内容如何、回合是否在运行都可用（仅在打开设置以外的弹窗时被抑制）；回合中的更改（包括切入或切出 Plan）会在智能体的下一步生效 |
 | `Ctrl-T` | 循环切换当前模型的思考强度。走与 `/model` 和 `/effort` 相同的阶梯（模型目录，或已文档化的路由方言）。始终思考的模型省略 `off`；Grok 4.6 包含 `xhigh`。 |
-| `Ctrl-Shift-T` | 切换实时对话记录浮层（粘性尾部自动滚动） |
+| `Ctrl-Shift-T` | 切换实时对话记录覆盖层（粘性尾部自动滚动） |
 | `Ctrl-R` | 打开恢复会话选择器 |
+| `Ctrl-\` | 打开或切换智能体面板（Agent Board，`/dashboard`，别名 `/board`） |
 | `Ctrl-L` | 压缩对话上下文（状态行显示进度；压缩已在运行时不执行任何操作） |
 | `Ctrl-O` | 打开所选或当前回合的思考详情，与输入框内容无关 |
 | `Ctrl-Alt-O` | 打开整个回合的 Turn Inspector，与输入框内容无关 |
 | `Alt-V` / `Option-V`（macOS） | 为所选的工具/智能体卡片打开详情分页器；未选择时，打开最新的可见错误，否则打开第一个有详情的可见卡片，再否则打开最近的一张。先点击某张卡片，新卡片出现时 Alt-V 仍会停留在它上面。发出传统 Option-V 字符的终端也会被处理 |
 | `Ctrl-Shift-E` / `Cmd-Shift-E` | 在任务面板（workbar）中切换文件树 |
-| `Ctrl-]` 或 `Ctrl-Tab` | Pet 主视图显示时循环切换 Pet 视图；其他时候循环切换 work dock：TODO → Agents → Jobs → Background。`Ctrl-]` 可移植；`Ctrl-Tab` 需要 kitty 键盘协议。Terminal.app 用它切换终端标签页 |
-| `Ctrl-Shift-Tab` | 终端能发送 kitty 键盘组合键时，反向循环切换 Pet 视图或 work dock。Terminal.app 用它切换终端标签页 |
-| `Alt-G` / `Alt-Shift-G` | 输入框为空时将对话记录滚动到顶部 / 底部 |
-| `Alt-1`-`Alt-8` | 当没有模态框或内联选择器打开时分发 Hotbar 槽位 1-8 |
+| `Ctrl-]` 或 `Ctrl-Tab` | 循环切换 work dock：TODO → Agents → Jobs → Background。`Ctrl-]` 可移植；`Ctrl-Tab` 需要 kitty 键盘协议。Terminal.app 用它切换终端标签页 |
+| `Ctrl-Shift-Tab` | 终端能发送 kitty 键盘组合键时，反向循环切换 work dock。Terminal.app 用它切换终端标签页 |
+| `Alt-G` / `Alt-Shift-G` | 将对话记录滚动到顶部 / 底部 |
+| `Alt-1`-`Alt-8` | 当没有弹窗或内联选择器打开时分发 Hotbar 槽位 1-8 |
 | `Alt-!` / `Alt-@` / `Alt-#` / `Alt-$` | 选择任务面板（workbar）的面板：Tasks / Agents / Context / Files |
 | `Ctrl-Alt-0` | 关闭任务面板（workbar）/ 恢复到底部位置 |
-| `Alt-L` | 为最后一条消息打开分页器（输入框为空） |
-| `Alt-P` / `Alt-A` / `Alt-Y` | 跳到 Plan / Work，或请求 Full Access（`Alt-Y` 是旧的权限通道——Work + Full Access——不是独立模式；它遵循锁定的审批策略） |
+| `Alt-L` | 为最后一条消息打开分页器 |
+| `Alt-P` / `Alt-A` | 跳到 Plan / Work |
 | `Ctrl-X`（Activity 任务面板） | 取消所有正在运行的后台 shell 任务 |
-| `Esc` | 关闭最上层模态框 · 取消斜杠菜单 · 关闭 toast。当压缩正在为一个进行中的回合服务时，`Esc` 会停止该回合（压缩随之中断） |
+| `Esc` | 关闭最上层弹窗 · 取消斜杠菜单 · 关闭 toast。当压缩正在为一个进行中的回合服务时，`Esc` 会停止该回合（压缩随之中断） |
 
 ## 输入框（Composer）
 
@@ -46,9 +47,8 @@
 
 | 按键 | 操作 |
 |------|------|
-| `Enter` | 空闲时发送；忙碌时排队；输入框为空时，立即发送下一条已排队的后续消息 |
+| `Enter` | 空闲时发送；忙碌时排队；输入框为空时，立即发送最早一条已排队的后续消息。回合正常完成后会自动开始下一条排队消息；按 `Esc`、使用停止词或回合失败后，不会自动发送；在空输入框按 `Enter` 会逐条发送最早等待的消息 |
 | `Shift-Enter` / `Alt-Enter` / `Ctrl-J` | 插入换行而不发送（空闲或忙碌均可） |
-| `r` | 在 Work + Auto-Review 下且输入框为空并存在未批准的可重试 Auto-Review 阻断回执时，为最新一条被阻断调用授予一次性重试授权（也可运行 `/permissions blocked` 查看或批准任意回执） |
 | `Ctrl-Enter` / `Cmd-Enter` | 把内容发进当前回合；空闲时正常发送（终端能区分时） |
 | `Ctrl-U` | 清空整个草稿（可恢复——参见 `Ctrl-Z`） |
 | `Ctrl-Z` | 恢复已清空的草稿（仅当输入框为空时） |
@@ -79,7 +79,15 @@
 
 直接在输入框中粘贴时，HTML 剪贴板内容里的标题、列表、链接、表格和代码会被保留。纯文本保持原样，配置字段则始终粘贴为纯文本。没有转发图形显示的 SSH 会话使用终端的文本粘贴。复制整条回答时会保留其原始 Markdown，不含终端折行或装饰性边线；如何渲染由目标应用决定。默认情况下，对话记录中拖选的内容也以同样方式复制：Markdown 源码，整个单元之间用空行连接（见下文“对话记录”一节）；设置 `tui.selection_copy_markdown = false` 则恢复为复制渲染后的文本。HTML 为空或过大时会退回纯文本。
 
-设置 `composer_multiline_mode = true` 后，`Enter` 插入换行，`Alt-Enter` 发送。终端能够区分 `Shift-Enter` 时，它也会发送；传统终端可能将它报告为普通 `Enter`。`Ctrl-J` 始终插入换行，受支持的 `Ctrl-Enter` / `Cmd-Enter` 行为保持不变。关闭多行模式时，`Alt-Enter` 和受支持的 `Shift-Enter` 插入换行。
+设置 `composer_multiline_mode = true` 后，`Enter` 插入换行，`Alt-Enter` 发送。终端能够区分 `Shift-Enter` 时，它也会发送；传统终端可能将它报告为普通 `Enter`。`Ctrl-J` 始终插入换行，受支持的 `Ctrl-Enter` / `Cmd-Enter` 行为保持不变。输入框为空且有排队的后续消息时，`Enter` 仍会立即发送它。关闭多行模式时，`Alt-Enter` 和受支持的 `Shift-Enter` 插入换行。
+
+### Vim 编辑
+
+运行 `/config composer_vim_mode vim --save` 后，输入框进入 Vim 的普通模式。按 `i`
+在光标处开始插入，按 `a` 在光标后开始插入，按 `Esc` 返回普通模式。普通模式下，
+`0` 和 `$` 分别移到行首和行尾，`x` 删除光标处的字符。
+
+要恢复默认按键，可在插入模式下运行 `/config composer_vim_mode normal --save`。
 
 ### 选择语义
 
@@ -113,7 +121,7 @@ Hotbar 的触发键刻意只限 `Alt-1` 到 `Alt-8`。在 macOS 键盘上，这�
 | 输入框为空、有文本或仅有空白 | `Alt-1`-`Alt-8` 分发已配置的槽位 |
 | 任务面板（workbar）处于聚焦、隐藏或自动状态 | `Alt-1`-`Alt-8` 仍然分发已配置的槽位 |
 | 斜杠菜单或历史搜索打开 | 被阻止；内联选择器拥有该按键事件 |
-| 命令面板、帮助、审批、文件选择器、会话选择器、Fleet 设置或任何模态栈 | 被阻止；模态框拥有该按键事件 |
+| 命令面板、帮助、审批、文件选择器、会话选择器、Fleet 设置或任何模态栈 | 被阻止；弹窗拥有该按键事件 |
 | 引导流程 | 被阻止；引导流程拥有数字选择 |
 
 ### `@` 提及
@@ -211,6 +219,19 @@ Hotbar 的触发键刻意只限 `Alt-1` 到 `Alt-8`。在 macOS 键盘上，这�
 
 归档（`e`）非破坏性且无需确认：会话仍留在磁盘上且仍可加载，它只是离开默认列表并停止作为自动恢复候选。再按一次 `e` 把它带回来。删除（`d`）是破坏性的，并保留其确认。
 
+## 智能体面板（Agent Board）（`Ctrl-\` 或 `/dashboard`，别名 `/board`）
+
+| 按键 | 操作 |
+|------|------|
+| `↑` / `↓` / `j` / `k` | 在实时状态分组之间移动选择 |
+| `Enter` | 打开或恢复所选会话、子智能体、Fleet 或运行 |
+| `w` / `Ctrl-W` | 切换新启动智能体的隔离 git worktree 姿态 |
+| `n` | 向输入框插入新的 `/agent` 启动命令（遵循 worktree 姿态） |
+| `p` | 固定或取消固定所选条目（跨会话持久化） |
+| `/` | 按文本筛选条目（支持剪贴板粘贴） |
+| `c` | 将面板的 Markdown 进度摘要复制到剪贴板 |
+| `Esc` / `q` / `Ctrl-\` | 关闭面板 |
+
 ## 问题面板（`request_user_input`）
 
 当模型提出问题时，会在对话记录上方打开一个**固定在底部的面板**。对话仍然显示在它上方。面板会随问题和选项增高；如果仍然放不下，它会滚动，使高亮的选项和已输入的自定义回答始终留在屏幕上。无需调整窗口大小就能看到全部内容。
@@ -235,7 +256,7 @@ Hotbar 的触发键刻意只限 `Alt-1` 到 `Alt-8`。在 macOS 键盘上，这�
 
 **自定义回答。** 每个问题都包含一个“Other”行。进入该行，输入内容，然后按 `Enter` 提交，或按 `Esc` 返回选项而不发送。
 
-## 审批模态框（当工具请求审批时）
+## 审批弹窗（当工具请求审批时）
 
 | 按键 | 操作 |
 |------|------|
@@ -265,7 +286,7 @@ Hotbar 的触发键刻意只限 `Alt-1` 到 `Alt-8`。在 macOS 键盘上，这�
 - **Ctrl-S 是暂存，不是历史搜索。** 在此修订中修复——`Alt-R` 才是历史搜索。
 - **移除了幽灵 `Alt+Up`。** “Edit last queued message”绑定曾列在 README 中，但从未存在于按键分发代码中。
 - **输入框为空时，裸 Up/Down 方向键滚动对话记录（v0.8.13）。** 以前 `should_scroll_with_arrows` 开关被硬编码为 false，意味着即使输入框为空，裸方向键也总是在输入框历史中导航。虚拟终端（Ghostty、Codex、Kitty 协议）中的用户尤其受影响，因为他们无法使用 Cmd+Up / Alt+Up 快捷键。
-- **可配置键位（#436）和 `tui.toml`（#437）仍然延期。** `TuiPrefs` 结构体和加载器存在于 `settings.rs` 中，但未在启动时接线。允许 `~/.codewhale/tui.toml` 覆盖单个条目的命名绑定注册表仍然待办。
+- **按键绑定不会从 `tui.toml` 读取。** 旧的 `~/.codewhale/tui.toml`（#437）会在加载时并入 `settings.toml`，原文件改名为 `tui.toml.migrated-<YYYYMMDD>` 保留。只有其中的 `theme` 会沿用；`[keybinds]` 和 `font_size` 没有对应设置，只会列为保留在备份中，不会生效。
 - **未发现其他损坏的绑定。** 上面列出的每个其他组合都解析为 `crates/tui/src/tui/ui.rs`（按键事件分发）或 `crates/tui/src/tui/app.rs`（模式 + 状态转换）中的实时处理器。
 
 ## 实时终端 dock
@@ -275,4 +296,4 @@ Enter、Tab 和 Ctrl+C 会送达所选 shell。Esc 返回输入框。
 `Alt+Down` / `Alt+Up` 切换会话；`Ctrl+N` 启动新的 shell。
 鼠标滚轮和 PageUp/PageDown 滚动输出。
 
-权限边界、粘贴行为和支持的平台请参阅[终端 dock 指南](../GUIDE.md#live-terminal-dock)。
+权限边界、粘贴行为和支持的平台请参阅[终端面板指南](GUIDE.md#实时终端面板)。

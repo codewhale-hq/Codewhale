@@ -576,12 +576,6 @@ impl ComposerState {
         self.vim_enabled && self.vim_mode == VimMode::Normal
     }
 
-    /// Returns `true` when vim mode is active and the composer is in Visual mode.
-    #[must_use]
-    pub fn vim_is_visual_mode(&self) -> bool {
-        self.vim_enabled && self.vim_mode == VimMode::Visual
-    }
-
     pub fn stash_current_input_for_recovery(&mut self) {
         // Before stashing, expand any truncated paste so the saved draft
         // contains the full text, not the truncated preview (#3263).
@@ -785,7 +779,7 @@ impl App {
         for path in &paths {
             self.insert_media_attachment("image", path, None);
         }
-        self.status_message = Some(match paths.as_slice() {
+        self.show_input_hint(match paths.as_slice() {
             [path] => format!("Attached image: {}", path.display()),
             paths => format!("Attached {} images", paths.len()),
         });
@@ -835,7 +829,7 @@ impl App {
             .map_or(count.saturating_sub(1), |index| index.saturating_sub(1));
         self.selected_attachment_index = Some(next);
         self.cursor_position = 0;
-        self.status_message = Some("Attachment selected - Backspace/Delete removes it".to_string());
+        self.show_input_hint("Attachment selected - Backspace/Delete removes it");
         self.needs_redraw = true;
         true
     }
@@ -847,11 +841,10 @@ impl App {
         };
         if index + 1 < count {
             self.selected_attachment_index = Some(index + 1);
-            self.status_message =
-                Some("Attachment selected - Backspace/Delete removes it".to_string());
+            self.show_input_hint("Attachment selected - Backspace/Delete removes it");
         } else {
             self.selected_attachment_index = None;
-            self.status_message = Some("Composer focused".to_string());
+            self.show_input_hint("Composer focused");
         }
         self.needs_redraw = true;
         true
@@ -859,7 +852,7 @@ impl App {
 
     pub fn clear_composer_attachment_selection(&mut self) -> bool {
         if self.selected_attachment_index.take().is_some() {
-            self.status_message = Some("Composer focused".to_string());
+            self.show_input_hint("Composer focused");
             self.needs_redraw = true;
             true
         } else {
@@ -901,7 +894,7 @@ impl App {
         self.slash_menu_hidden = false;
         self.mention_menu_hidden = false;
         self.mention_menu_selected = 0;
-        self.status_message = Some(format!("Removed attachment: {}", reference.path));
+        self.show_input_hint(format!("Removed attachment: {}", reference.path));
         self.needs_redraw = true;
         true
     }
@@ -947,20 +940,6 @@ impl App {
         } else {
             None
         }
-    }
-
-    /// True when this paste is the other edge of the key press that just
-    /// pasted, so one key press cannot paste twice.
-    pub(crate) fn clipboard_paste_within_dedupe_window(&self) -> bool {
-        self.last_clipboard_paste
-            .is_some_and(|last| last.elapsed() < Duration::from_millis(600))
-    }
-
-    /// Stamp a finished clipboard paste. Measured after the read, not before
-    /// it: a read can take seconds, and a stamp taken before it would let the
-    /// second edge of the same key press fall outside the window.
-    pub(crate) fn note_clipboard_paste(&mut self) {
-        self.last_clipboard_paste = Some(Instant::now());
     }
 
     pub fn insert_char(&mut self, c: char) {
@@ -1515,7 +1494,7 @@ impl App {
         self.vim_mode = VimMode::Insert;
     }
 
-    /// Return to Normal mode from Insert or Visual (vim `Esc`).
+    /// Return to Normal mode from Insert (vim `Esc`).
     pub fn vim_enter_normal(&mut self) {
         self.vim_mode = VimMode::Normal;
         self.vim_pending_d = false;
@@ -1625,7 +1604,7 @@ impl App {
         self.slash_menu_hidden = true;
         self.mention_menu_hidden = true;
         self.paste_burst.clear_after_explicit_paste();
-        self.status_message = Some("History search: type to filter, Enter accepts".to_string());
+        self.show_input_hint("History search: type to filter, Enter accepts");
         self.needs_redraw = true;
     }
 
@@ -1633,7 +1612,7 @@ impl App {
         if let Some(search) = self.composer_history_search.as_mut() {
             search.query.push(ch);
             search.selected = 0;
-            self.status_message = Some("History search: Enter accepts, Esc restores".to_string());
+            self.show_input_hint("History search: Enter accepts, Esc restores");
             self.needs_redraw = true;
         }
     }
@@ -1645,7 +1624,7 @@ impl App {
         if let Some(search) = self.composer_history_search.as_mut() {
             search.query.push_str(&normalize_paste_text(text));
             search.selected = 0;
-            self.status_message = Some("History search: Enter accepts, Esc restores".to_string());
+            self.show_input_hint("History search: Enter accepts, Esc restores");
             self.needs_redraw = true;
         }
     }
@@ -1694,12 +1673,12 @@ impl App {
             self.resync_command_line_claim();
             self.cursor_position = char_count(&self.input);
             self.history_index = None;
-            self.status_message = Some("History match inserted into composer".to_string());
+            self.show_input_hint("History match inserted into composer");
             self.needs_redraw = true;
             true
         } else {
             self.composer_history_search = Some(search);
-            self.status_message = Some("No history matches".to_string());
+            self.show_input_hint("No history matches");
             self.needs_redraw = true;
             false
         }
@@ -1712,7 +1691,7 @@ impl App {
         self.input = search.pre_search_input;
         self.resync_command_line_claim();
         self.cursor_position = search.pre_search_cursor.min(char_count(&self.input));
-        self.status_message = Some("History search canceled".to_string());
+        self.show_input_feedback("History search canceled", StatusToastLevel::Warning, 5_000);
         self.needs_redraw = true;
     }
 
@@ -1723,7 +1702,6 @@ impl App {
     /// sends it. The hold exists so a line whose first bytes may be missing
     /// is read by a human before it is read by a model.
     fn hold_unproven_submit(&mut self, reason: &str) {
-        self.status_message = Some(reason.to_string());
         self.push_status_toast(reason, StatusToastLevel::Warning, Some(8_000));
         self.needs_redraw = true;
     }
@@ -1842,6 +1820,7 @@ impl App {
     /// Restore unsent user input to the composer; keep command-generated prompts
     /// as receipts that require invoking their original command again.
     pub fn restore_unsent_message(&mut self, message: QueuedMessage) {
+        let message = message.into_authored();
         if let Some((command, _)) = message.extension_command.as_ref() {
             self.add_message(crate::tui::history::HistoryCell::System {
                 content: format!(
@@ -2009,6 +1988,12 @@ impl App {
     #[must_use]
     pub fn composer_draft_is_submittable(&self) -> bool {
         !self.input.trim().is_empty()
+    }
+
+    pub(crate) fn composer_shows_send(&self) -> bool {
+        self.composer_draft_is_submittable()
+            || self.decide_composer_submit(ComposerSubmitChord::Enter)
+                == ComposerSubmitAction::SendQueuedNow
     }
 
     /// Public wrapper around [`Self::consolidate_large_input`] that no-ops

@@ -101,7 +101,6 @@ pub enum TrustState {
     Untrusted,
     // Matched by the skills manager ("n/a") but never constructed: no
     // discovery path yields a non-filesystem row yet.
-    #[allow(dead_code)]
     NotApplicable,
     Unknown,
 }
@@ -128,7 +127,6 @@ pub enum ProvenanceState {
     Cache,
     // Matched by the skills manager ("unknown") but never constructed: no
     // discovery path yields an unclassified logical source yet.
-    #[allow(dead_code)]
     Unknown,
 }
 
@@ -693,8 +691,7 @@ enum MarkerParse {
     Absent,
     V1(InstalledFromFile),
     V2(InstalledFromFile),
-    // Reason kept for Debug + future warning surfacing; matches bind `_`.
-    Broken(#[allow(dead_code)] String),
+    Broken,
 }
 
 fn read_installed_from(package_dir: &Path) -> MarkerParse {
@@ -704,18 +701,18 @@ fn read_installed_from(package_dir: &Path) -> MarkerParse {
         Err(_) => return MarkerParse::Absent,
     };
     if meta.file_type().is_symlink() {
-        return MarkerParse::Broken("symlink .installed-from".into());
+        return MarkerParse::Broken;
     }
     if !meta.is_file() {
-        return MarkerParse::Broken(".installed-from is not a regular file".into());
+        return MarkerParse::Broken;
     }
     let Ok(body) =
         codewhale_util::fs_confined::open_read(package_dir, &path).and_then(super::read_skill_text)
     else {
-        return MarkerParse::Broken("unreadable .installed-from".into());
+        return MarkerParse::Broken;
     };
     let Ok(parsed) = serde_json::from_str::<InstalledFromFile>(&body) else {
-        return MarkerParse::Broken("malformed .installed-from".into());
+        return MarkerParse::Broken;
     };
     match parsed.schema_version {
         Some(v) if v >= 2 => MarkerParse::V2(parsed),
@@ -789,7 +786,7 @@ fn classify_source(
     skill_md_content: Option<&str>,
     marker: &MarkerParse,
     digest: &DigestState,
-    _path_unsafe: bool,
+    path_unsafe: bool,
 ) -> (SkillSourceKind, ProvenanceState, IntegrityState) {
     if matches!(root.kind, SkillRootKind::RegistryCache) {
         return (
@@ -806,6 +803,22 @@ fn classify_source(
         );
     }
 
+    if root.kind == SkillRootKind::BuiltIn {
+        let integrity = if matches!(marker, MarkerParse::Absent)
+            && !path_unsafe
+            && skill_md_content
+                .is_some_and(|content| is_exact_bundled_skill(canonical_name, content))
+        {
+            IntegrityState::Healthy
+        } else {
+            IntegrityState::LocalContentDrift
+        };
+        return (
+            SkillSourceKind::BuiltIn,
+            ProvenanceState::BuiltIn,
+            integrity,
+        );
+    }
     if root.access != SkillRootAccess::WritableOwned {
         return (
             SkillSourceKind::CompatibleExternal,
@@ -814,31 +827,13 @@ fn classify_source(
         );
     }
 
-    // Managed markers win over bundled-name heuristics so a registry install
-    // that reuses a bundled command name (e.g. `pdf`) stays Update/Remove/Trust
-    // capable. Exact shipped body without a marker is still BuiltIn.
-    match marker {
-        MarkerParse::V1(_) | MarkerParse::V2(_) | MarkerParse::Broken(_) => {}
-        MarkerParse::Absent => {
-            if let Some(content) = skill_md_content
-                && is_exact_bundled_skill(canonical_name, content)
-            {
-                return (
-                    SkillSourceKind::BuiltIn,
-                    ProvenanceState::BuiltIn,
-                    IntegrityState::Healthy,
-                );
-            }
-        }
-    }
-
     match marker {
         MarkerParse::Absent => (
             SkillSourceKind::CodeWhaleManual,
             ProvenanceState::Manual,
             IntegrityState::Unknown,
         ),
-        MarkerParse::Broken(_) => (
+        MarkerParse::Broken => (
             SkillSourceKind::CodeWhaleManaged,
             ProvenanceState::Managed {
                 spec: None,
@@ -1385,21 +1380,32 @@ mod tests {
     }
 
     #[test]
-    fn exact_bundled_content_is_built_in() {
+    fn only_the_system_copy_of_a_starter_is_built_in() {
         let tmp = TempDir::new().unwrap();
         let workspace = tmp.path().join("ws");
         let home = tmp.path().join("home");
-        let root = workspace.join(".codewhale").join("skills");
-        fs::create_dir_all(root.join("pdf")).unwrap();
-        fs::write(
-            root.join("pdf").join("SKILL.md"),
-            include_str!("../assets/skills/pdf/SKILL.md"),
+        let owned = home.join(".codewhale/skills");
+        crate::install_system_skills(&owned, &Default::default()).unwrap();
+        let manual = workspace.join(".codewhale/skills/review");
+        fs::create_dir_all(&manual).unwrap();
+        fs::copy(
+            owned.join(".system/review/SKILL.md"),
+            manual.join("SKILL.md"),
         )
         .unwrap();
-
         let snap = scan(&workspace, Some(&home), SkillAuditMode::OwnedOnly, None);
-        assert_eq!(snap.skills[0].source_kind, SkillSourceKind::BuiltIn);
-        assert!(snap.skills[0].available_actions.is_empty());
+        assert!(
+            snap.skills
+                .iter()
+                .any(|row| row.source_kind == SkillSourceKind::CodeWhaleManual)
+        );
+        assert_eq!(
+            snap.skills
+                .iter()
+                .filter(|row| row.source_kind == SkillSourceKind::BuiltIn)
+                .count(),
+            6
+        );
     }
 
     #[cfg(unix)]

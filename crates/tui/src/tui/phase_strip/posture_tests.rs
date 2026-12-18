@@ -75,16 +75,35 @@ fn posture_retains_every_host_ink_including_the_pinned_right_fact() {
                 .find(|x| buf[(*x, area.y)].symbol() == symbol)
                 .unwrap_or_else(|| panic!("{ink:?}: {symbol} did not paint"))
         };
+        let expected = match ink {
+            ChromeInk::MetadataValue => theme.text_body,
+            ChromeInk::Metadata => theme.text_soft,
+            ChromeInk::MetadataHint => theme.text_muted,
+            _ => ink.color(&theme),
+        };
         for symbol in ["P", "W", "C", "S", "H", "R"] {
             let cell = &buf[(column(symbol), area.y)];
-            assert_eq!(cell.fg, ink.color(&theme), "{ink:?}: {symbol}");
+            assert_eq!(
+                cell.fg,
+                if symbol == "P" {
+                    theme.text_body
+                } else {
+                    expected
+                },
+                "{ink:?}: {symbol}"
+            );
+            assert!(!cell.modifier.contains(Modifier::REVERSED));
             assert_eq!(cell.bg, Color::Rgb(30, 40, 50));
             assert!(cell.modifier.contains(Modifier::ITALIC));
-            assert_eq!(cell.modifier.contains(Modifier::BOLD), symbol == "P");
+            assert_eq!(
+                cell.modifier.contains(Modifier::BOLD),
+                matches!(symbol, "P" | "W")
+            );
         }
-        assert_eq!(buf[(column("K"), area.y)].fg, theme.text_hint);
+        assert_eq!(buf[(column("●"), area.y)].fg, expected);
+        assert_eq!(buf[(column("K"), area.y)].fg, theme.text_muted);
         assert_eq!(targets, [(0, Rect::new(column("C"), area.y, 10, 1))]);
-        assert_eq!(buf[(column("C") + 2, area.y)].fg, theme.text_hint);
+        assert_eq!(buf[(column("C") + 2, area.y)].fg, theme.text_muted);
         assert_eq!(buf[(column("W") - 1, area.y)].fg, theme.text_dim);
         for position in [(3, 2), (102, 2), (60, 2), (3, 3), (109, 4)] {
             assert_eq!(buf[position], before[position], "{ink:?}: {position:?}");
@@ -165,5 +184,65 @@ fn posture_cap_warning_keeps_its_live_attention_ink_and_priority() {
         }
         assert_eq!(buf[(1, 0)].fg, theme.permission_full_access);
         assert_eq!(buf[(area.right() - 2, 0)].fg, theme.error_fg);
+    }
+}
+
+#[test]
+fn cap_warning_shares_a_narrow_row_with_an_urgent_notice_when_the_action_fits() {
+    let area = Rect::new(0, 0, 45, 1);
+    let mut buf = Buffer::empty(area);
+    let footer = TidelineFooter::new(&UI_THEME, ("Full Access", ChromeInk::PermissionFullAccess))
+        .context_percent(84)
+        .right(Some(("Tool failed", ChromeInk::Failure)));
+    render_tideline_footer(area, &mut buf, &footer);
+    let row: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+    for fact in ["Full Access", "/compact", "Tool failed"] {
+        assert!(row.contains(fact), "{row}");
+    }
+}
+
+#[test]
+fn compact_posture_keeps_a_pending_decision_without_a_running_clock() {
+    for (ask, permission, ascii) in [
+        ("needs you", "Full Access", false),
+        ("需要確認", "完全存取", true),
+    ] {
+        let area = Rect::new(2, 1, 42, 1);
+        let mut buf = Buffer::empty(area);
+        let footer = TidelineFooter::new(&UI_THEME, (permission, ChromeInk::PermissionFullAccess))
+            .turn_clock(Some((ask, ChromeInk::Waiting)))
+            .context_percent(85)
+            .compact(true)
+            .ascii_safe(ascii);
+        render_tideline_footer(area, &mut buf, &footer);
+        let row = buf
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        let words = row.replace(' ', "");
+        assert!(
+            words.contains(&ask.replace(' ', "")) && words.contains(&permission.replace(' ', "")),
+            "{row}"
+        );
+        assert!(row.contains(if ascii { " | " } else { " │ " }));
+        assert!(row.contains("/compact"), "{row}");
+        assert!(footer.working_clock_visible(area));
+        assert!(
+            buf.content
+                .iter()
+                .all(|cell| !cell.modifier.contains(Modifier::REVERSED))
+        );
+    }
+    let area = Rect::new(0, 0, 45, 1);
+    let mut buf = Buffer::empty(area);
+    let footer = TidelineFooter::new(&UI_THEME, ("Full Access", ChromeInk::PermissionFullAccess))
+        .turn_clock(Some(("needs you", ChromeInk::Waiting)))
+        .context_percent(85)
+        .right(Some(("Tool failed", ChromeInk::Failure)));
+    render_tideline_footer(area, &mut buf, &footer);
+    let row: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+    for fact in ["Full Access", "needs you", "Tool failed"] {
+        assert!(row.contains(fact), "{row}");
     }
 }

@@ -425,10 +425,14 @@ pub(crate) fn handle_composer_mouse(app: &mut App, mouse: MouseEvent, now: Insta
                 };
                 // PRIMARY often contains this very selection. Insert at the
                 // pointer, preserving the selected original rather than cutting it.
-                app.selection_anchor = None;
-                app.cursor_position = position;
                 crate::tui::work_surface::release_focus(app);
-                app.insert_paste_text(&text);
+                crate::tui::paste::handle_paste(
+                    app,
+                    crate::tui::paste::PasteSource::Primary {
+                        text: &text,
+                        position,
+                    },
+                );
             }
             true
         }
@@ -489,12 +493,6 @@ pub(crate) fn handle_mouse_event(app: &mut App, mouse: MouseEvent, now: Instant)
             && mouse_hits_rect(mouse, app.pet_watch.inspect_area)
         {
             crate::tui::pet_watch::open_habitat(app);
-            return Vec::new();
-        }
-        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
-            && mouse_hits_rect(mouse, app.pet_watch.view_area)
-        {
-            crate::tui::pet_watch::cycle_view(app, true);
             return Vec::new();
         }
         if mouse_hits_rect(mouse, app.pet_watch.area) {
@@ -628,8 +626,6 @@ pub(crate) fn handle_mouse_event(app: &mut App, mouse: MouseEvent, now: Instant)
             .and_then(|target| target.mouse_action)
     {
         crate::tui::work_surface::select_dock_panel(app, panel);
-        // Clicking the affordance teaches it just as well as the chord does.
-        app.note_footer_hint_used(crate::tui::footer_hints::DOCK_OPEN);
         return Vec::new();
     }
 
@@ -758,11 +754,77 @@ pub(crate) fn handle_mouse_event(app: &mut App, mouse: MouseEvent, now: Instant)
             }
 
             if let Some(point) = selection_point_from_mouse(app, mouse) {
-                app.viewport.transcript_selection.anchor = Some(point);
-                app.viewport.transcript_selection.head = Some(point);
-                app.viewport.transcript_selection.dragging = true;
-                app.viewport.transcript_selection.owner =
-                    app.transcript_owner_at_line(point.line_index);
+                let gesture = classify_composer_click(
+                    &mut app.viewport.transcript_click_trace,
+                    mouse.column,
+                    mouse.row,
+                );
+                match gesture {
+                    ComposerClickGesture::Word => {
+                        if let Some((start_col, end_col)) = transcript_double_click_span(app, point)
+                        {
+                            app.viewport.transcript_selection.anchor =
+                                Some(crate::tui::selection::TranscriptSelectionPoint {
+                                    line_index: point.line_index,
+                                    column: start_col,
+                                });
+                            app.viewport.transcript_selection.head =
+                                Some(crate::tui::selection::TranscriptSelectionPoint {
+                                    line_index: point.line_index,
+                                    column: end_col,
+                                });
+                            app.viewport.transcript_selection.dragging = false;
+                            app.viewport.transcript_selection.owner =
+                                app.transcript_owner_at_line(point.line_index);
+                            if selection_has_content(app) && !app.clipboard.uses_primary_selection()
+                            {
+                                copy_active_selection(app);
+                            }
+                        } else {
+                            app.viewport.transcript_selection.anchor = Some(point);
+                            app.viewport.transcript_selection.head = Some(point);
+                            app.viewport.transcript_selection.dragging = true;
+                            app.viewport.transcript_selection.owner =
+                                app.transcript_owner_at_line(point.line_index);
+                        }
+                    }
+                    ComposerClickGesture::Line => {
+                        if let Some((start_col, end_col)) =
+                            content_column_span(app, point.line_index)
+                        {
+                            app.viewport.transcript_selection.anchor =
+                                Some(crate::tui::selection::TranscriptSelectionPoint {
+                                    line_index: point.line_index,
+                                    column: start_col,
+                                });
+                            app.viewport.transcript_selection.head =
+                                Some(crate::tui::selection::TranscriptSelectionPoint {
+                                    line_index: point.line_index,
+                                    column: end_col,
+                                });
+                            app.viewport.transcript_selection.dragging = false;
+                            app.viewport.transcript_selection.owner =
+                                app.transcript_owner_at_line(point.line_index);
+                            if selection_has_content(app) && !app.clipboard.uses_primary_selection()
+                            {
+                                copy_active_selection(app);
+                            }
+                        } else {
+                            app.viewport.transcript_selection.anchor = Some(point);
+                            app.viewport.transcript_selection.head = Some(point);
+                            app.viewport.transcript_selection.dragging = true;
+                            app.viewport.transcript_selection.owner =
+                                app.transcript_owner_at_line(point.line_index);
+                        }
+                    }
+                    ComposerClickGesture::Caret => {
+                        app.viewport.transcript_selection.anchor = Some(point);
+                        app.viewport.transcript_selection.head = Some(point);
+                        app.viewport.transcript_selection.dragging = true;
+                        app.viewport.transcript_selection.owner =
+                            app.transcript_owner_at_line(point.line_index);
+                    }
+                }
                 app.needs_redraw = true;
 
                 if app.is_loading
@@ -775,6 +837,7 @@ pub(crate) fn handle_mouse_event(app: &mut App, mouse: MouseEvent, now: Instant)
                     app.viewport.transcript_scroll = anchor;
                 }
             } else {
+                app.viewport.transcript_click_trace = None;
                 clear_transcript_selection(app);
             }
         }
@@ -798,6 +861,15 @@ pub(crate) fn handle_mouse_event(app: &mut App, mouse: MouseEvent, now: Instant)
             app.viewport.selection_autoscroll = None;
             if selection_has_content(app) && !app.clipboard.uses_primary_selection() {
                 copy_active_selection(app);
+            } else if !mouse
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT)
+                && let Some(point) = app.viewport.transcript_selection.anchor
+                && app.viewport.transcript_selection.head == Some(point)
+                && selection_point_from_mouse(app, mouse) == Some(point)
+                && let Some(link) = transcript_link_at_point(app, point)
+            {
+                return activate_transcript_link(app, &link);
             }
         }
         MouseEventKind::Down(MouseButton::Right) => {
@@ -911,15 +983,16 @@ pub(crate) fn apply_sidebar_row_action(app: &mut App, action: SidebarRowAction) 
                 RailPanel::Agents => MessageId::SidebarShowingSubagents,
                 _ => MessageId::SidebarShowingTasks,
             };
-            app.status_message = Some(tr(app.ui_locale, message).into_owned());
+            app.show_input_hint(tr(app.ui_locale, message).into_owned());
             app.needs_redraw = true;
             Vec::new()
         }
         SidebarRowAction::OpenAgentDetail { agent_id } => {
             if !crate::tui::agent_details::open_agent_details(app, &agent_id) {
                 crate::tui::work_surface::agent_details_closed(app, &agent_id);
-                app.status_message =
-                    Some(tr(app.ui_locale, MessageId::SidebarAgentDetailsUnavailable).into_owned());
+                app.show_input_hint(
+                    tr(app.ui_locale, MessageId::SidebarAgentDetailsUnavailable).into_owned(),
+                );
             }
             app.needs_redraw = true;
             Vec::new()
@@ -1115,7 +1188,14 @@ fn agent_message_text(message: &Message) -> String {
                 let label = match is_error {
                     Some(true) => "← tool error",
                     Some(false) => "← tool result",
-                    None => "← tool result (status unknown)",
+                    None => {
+                        tracing::warn!(
+                            target: "codewhale_tui::mouse_ui",
+                            %tool_use_id,
+                            "worker tool result missing is_error flag"
+                        );
+                        "← tool result (status unknown)"
+                    }
                 };
                 text.push_str(&format!("{label} ({tool_use_id})\n{content}\n"));
             }
@@ -1325,15 +1405,269 @@ pub(crate) fn push_context_menu(
     app.needs_redraw = true;
 }
 
+fn transcript_link_at_point(
+    app: &App,
+    point: crate::tui::selection::TranscriptSelectionPoint,
+) -> Option<codewhale_tui_kit::osc8::LineLink> {
+    app.viewport
+        .transcript_cache
+        .line_links()
+        .get(point.line_index)?
+        .iter()
+        .find(|link| point.column >= link.col_start && point.column <= link.col_end)
+        .cloned()
+}
+
+fn transcript_double_click_span(
+    app: &App,
+    point: crate::tui::selection::TranscriptSelectionPoint,
+) -> Option<(usize, usize)> {
+    if let Some(link) = transcript_link_at_point(app, point) {
+        return Some((link.col_start, link.col_end.saturating_add(1)));
+    }
+    let line = app
+        .viewport
+        .transcript_cache
+        .lines()
+        .get(point.line_index)?;
+    let plain = line_to_plain(line);
+    transcript_token_span_at_column(&plain, point.column)
+}
+
+fn is_transcript_token_char(ch: char) -> bool {
+    !ch.is_whitespace()
+        && !matches!(
+            ch,
+            '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\'' | '`' | ',' | ';'
+        )
+}
+
+fn transcript_token_span_at_column(line: &str, target_col: usize) -> Option<(usize, usize)> {
+    let mut cols: Vec<(usize, usize, char)> = Vec::new();
+    let mut col = 0usize;
+    for ch in line.chars() {
+        let width = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        cols.push((col, col.saturating_add(width), ch));
+        col = col.saturating_add(width);
+    }
+    if cols.is_empty() {
+        return None;
+    }
+    let idx = cols
+        .iter()
+        .position(|(start, end, _)| target_col >= *start && target_col < (*end).max(*start + 1))
+        .unwrap_or_else(|| cols.len().saturating_sub(1));
+    let (_, _, ch) = cols[idx];
+    if !is_transcript_token_char(ch) {
+        return Some((cols[idx].0, cols[idx].1.max(cols[idx].0 + 1)));
+    }
+    let mut left = idx;
+    while left > 0 && is_transcript_token_char(cols[left - 1].2) {
+        left -= 1;
+    }
+    let mut right = idx;
+    while right + 1 < cols.len() && is_transcript_token_char(cols[right + 1].2) {
+        right += 1;
+    }
+    Some((cols[left].0, cols[right].1))
+}
+
+fn transcript_token_at_column(line: &str, target_col: usize) -> Option<String> {
+    let (start_col, end_col) = transcript_token_span_at_column(line, target_col)?;
+    let mut out = String::new();
+    let mut col = 0usize;
+    for ch in line.chars() {
+        let width = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        let next = col.saturating_add(width);
+        if col >= start_col && next <= end_col {
+            out.push(ch);
+        }
+        col = next;
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn activate_transcript_link(
+    app: &mut App,
+    link: &codewhale_tui_kit::osc8::LineLink,
+) -> Vec<ViewEvent> {
+    if link.target.starts_with("http://") || link.target.starts_with("https://") {
+        return vec![ViewEvent::ContextMenuSelected {
+            action: ContextMenuAction::OpenExternalUrl {
+                url: link.target.clone(),
+            },
+        }];
+    }
+    if link.target.starts_with("file://") {
+        if let Some(target) =
+            crate::tui::history::workspace_target_from_file_uri(&app.workspace, &link.target)
+        {
+            if target.is_dir {
+                return vec![ViewEvent::ContextMenuSelected {
+                    action: ContextMenuAction::OpenPath { path: target.path },
+                }];
+            }
+            return vec![ViewEvent::ContextMenuSelected {
+                action: ContextMenuAction::OpenFileAtLine {
+                    path: target.path,
+                    line: link.line.unwrap_or(1),
+                },
+            }];
+        }
+        app.push_status_toast(
+            app.tr(MessageId::CtxMenuEditorRefused)
+                .replace("{path}", &link.target),
+            StatusToastLevel::Warning,
+            Some(5_000),
+        );
+    }
+    Vec::new()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RightClickTarget {
+    File { path: std::path::PathBuf, line: u32 },
+    Directory { path: std::path::PathBuf },
+    Url { url: String },
+}
+
+fn reveal_label_id() -> MessageId {
+    if cfg!(target_os = "macos") {
+        MessageId::CtxMenuRevealInFinder
+    } else {
+        MessageId::CtxMenuRevealInFileManager
+    }
+}
+
+fn context_menu_target_at_mouse(
+    app: &App,
+    mouse: MouseEvent,
+    cell_index: usize,
+) -> Option<RightClickTarget> {
+    if let Some(point) = selection_point_from_mouse(app, mouse) {
+        if let Some(link) = transcript_link_at_point(app, point) {
+            if link.target.starts_with("http://") || link.target.starts_with("https://") {
+                return Some(RightClickTarget::Url { url: link.target });
+            }
+            if link.target.starts_with("file://")
+                && let Some(target) = crate::tui::history::workspace_target_from_file_uri(
+                    &app.workspace,
+                    &link.target,
+                )
+            {
+                return Some(if target.is_dir {
+                    RightClickTarget::Directory { path: target.path }
+                } else {
+                    RightClickTarget::File {
+                        path: target.path,
+                        line: link.line.unwrap_or(1),
+                    }
+                });
+            }
+        }
+        if let Some(line) = app.viewport.transcript_cache.lines().get(point.line_index) {
+            let plain = line_to_plain(line);
+            if let Some(token) = transcript_token_at_column(&plain, point.column) {
+                let cleaned = token
+                    .trim_start_matches(['`', '\'', '"', '(', '[', '<'])
+                    .trim_end_matches(['`', '\'', '"', ')', ']', '>', ',', ';', '.']);
+                if cleaned.starts_with("http://") || cleaned.starts_with("https://") {
+                    return Some(RightClickTarget::Url {
+                        url: cleaned.to_string(),
+                    });
+                }
+                if let Some((target, line_no)) =
+                    crate::tui::history::parse_workspace_link_candidate(cleaned, &app.workspace)
+                {
+                    return Some(if target.is_dir {
+                        RightClickTarget::Directory { path: target.path }
+                    } else {
+                        RightClickTarget::File {
+                            path: target.path,
+                            line: line_no.unwrap_or(1),
+                        }
+                    });
+                }
+            }
+        }
+    }
+    context_menu_file_reference(app, mouse, cell_index)
+        .map(|(path, line)| RightClickTarget::File { path, line })
+}
+
+fn context_menu_code_block_at_mouse(
+    app: &App,
+    mouse: MouseEvent,
+    cell_index: usize,
+) -> Option<String> {
+    let point = selection_point_from_mouse(app, mouse)?;
+    let clicked_line = app
+        .viewport
+        .transcript_cache
+        .lines()
+        .get(point.line_index)
+        .map(line_to_plain)?;
+    let clicked_trimmed = clicked_line.trim();
+    if clicked_trimmed.is_empty() {
+        return None;
+    }
+    let crate::tui::history::HistoryCell::Assistant { content, .. } =
+        app.cell_at_virtual_index(cell_index)?
+    else {
+        return None;
+    };
+    let mut in_fence: Option<char> = None;
+    let mut current_block: Vec<&str> = Vec::new();
+    let mut blocks: Vec<String> = Vec::new();
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim_start();
+        if let Some(fence_ch) = in_fence {
+            if trimmed.starts_with(fence_ch)
+                && trimmed.chars().take_while(|c| *c == fence_ch).count() >= 3
+                && trimmed.trim_matches(fence_ch).trim().is_empty()
+            {
+                if !current_block.is_empty() {
+                    blocks.push(current_block.join("\n"));
+                    current_block.clear();
+                }
+                in_fence = None;
+                continue;
+            }
+            current_block.push(raw_line);
+        } else if trimmed.starts_with("```") {
+            in_fence = Some('`');
+        } else if trimmed.starts_with("~~~") {
+            in_fence = Some('~');
+        }
+    }
+    if !current_block.is_empty() {
+        blocks.push(current_block.join("\n"));
+    }
+    blocks.into_iter().find(|block| {
+        block
+            .lines()
+            .any(|line| !line.trim().is_empty() && line.trim() == clicked_trimmed)
+    })
+}
+
 pub(crate) fn build_context_menu_entries(app: &App, mouse: MouseEvent) -> Vec<ContextMenuEntry> {
     let mut entries = Vec::new();
     let on_work_surface = mouse_hits_rect(mouse, app.work_surface.last_area);
+    let on_composer = mouse_hits_rect(mouse, app.viewport.last_composer_area);
+    let has_selection = selection_has_content(app);
+    let clicked_cell = (!on_work_surface && !on_composer)
+        .then(|| transcript_cell_index_from_mouse(app, mouse))
+        .flatten()
+        .map(|filtered| app.original_cell_index_for_rendered(filtered));
+    let clicked_target =
+        clicked_cell.and_then(|cell_index| context_menu_target_at_mouse(app, mouse, cell_index));
+    let clicked_code = clicked_cell
+        .and_then(|cell_index| context_menu_code_block_at_mouse(app, mouse, cell_index));
+    let paste_first = !on_work_surface && !has_selection && clicked_target.is_none();
 
     if on_work_surface {
         push_work_row_entries(app, mouse, &mut entries);
-    } else {
-        // Paste first — the most common action when right-clicking in the
-        // composer or transcript after copying text from the output area.
+    } else if paste_first {
         entries.push(
             ContextMenuEntry::new(
                 app.tr(MessageId::CtxMenuPaste),
@@ -1347,18 +1681,20 @@ pub(crate) fn build_context_menu_entries(app: &App, mouse: MouseEvent) -> Vec<Co
     }
     let mut targeted = !entries.is_empty() && on_work_surface;
 
-    if selection_has_content(app) {
+    if has_selection {
         targeted = true;
-        entries.push(
-            ContextMenuEntry::new(
-                app.tr(MessageId::CtxMenuCopySelection),
-                app.tr(MessageId::CtxMenuCopySelectionDesc),
-                ContextMenuAction::CopySelection,
-            )
-            .with_glyph("⎘")
-            .with_hint("y")
-            .section_start(),
-        );
+        let mut copy_entry = ContextMenuEntry::new(
+            app.tr(MessageId::CtxMenuCopySelection),
+            app.tr(MessageId::CtxMenuCopySelectionDesc),
+            ContextMenuAction::CopySelection,
+        )
+        .with_glyph("⎘")
+        .with_hint("y")
+        .primary();
+        if !entries.is_empty() {
+            copy_entry = copy_entry.section_start();
+        }
+        entries.push(copy_entry);
         entries.push(
             ContextMenuEntry::new(
                 app.tr(MessageId::CtxMenuOpenSelection),
@@ -1377,11 +1713,132 @@ pub(crate) fn build_context_menu_entries(app: &App, mouse: MouseEvent) -> Vec<Co
         );
     }
 
-    if !on_work_surface
-        && let Some(filtered_cell_index) = transcript_cell_index_from_mouse(app, mouse)
-    {
+    if let Some(target) = clicked_target {
         targeted = true;
-        let cell_index = app.original_cell_index_for_rendered(filtered_cell_index);
+        let target_is_primary = !has_selection;
+        let section_start = !entries.is_empty();
+        match target {
+            RightClickTarget::File { path, line } => {
+                let shown = path
+                    .strip_prefix(&app.workspace)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string();
+                let mut open_entry = ContextMenuEntry::new(
+                    app.tr(MessageId::CtxMenuOpenInEditor),
+                    format!("{shown}:{line}"),
+                    ContextMenuAction::OpenFileAtLine {
+                        path: path.clone(),
+                        line,
+                    },
+                )
+                .with_glyph("↗")
+                .with_hint("e");
+                if target_is_primary {
+                    open_entry = open_entry.primary();
+                }
+                if section_start {
+                    open_entry = open_entry.section_start();
+                }
+                entries.push(open_entry);
+                entries.push(
+                    ContextMenuEntry::new(
+                        app.tr(reveal_label_id()),
+                        shown.clone(),
+                        ContextMenuAction::RevealPath { path },
+                    )
+                    .with_glyph("◈"),
+                );
+                entries.push(
+                    ContextMenuEntry::new(
+                        app.tr(MessageId::CtxMenuCopyPath),
+                        shown.clone(),
+                        ContextMenuAction::CopyText { text: shown },
+                    )
+                    .with_glyph("⎘"),
+                );
+            }
+            RightClickTarget::Directory { path } => {
+                let shown = path
+                    .strip_prefix(&app.workspace)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string();
+                let mut open_entry = ContextMenuEntry::new(
+                    app.tr(MessageId::CtxMenuOpenFolder),
+                    shown.clone(),
+                    ContextMenuAction::OpenPath { path: path.clone() },
+                )
+                .with_glyph("↗")
+                .with_hint("o");
+                if target_is_primary {
+                    open_entry = open_entry.primary();
+                }
+                if section_start {
+                    open_entry = open_entry.section_start();
+                }
+                entries.push(open_entry);
+                entries.push(
+                    ContextMenuEntry::new(
+                        app.tr(reveal_label_id()),
+                        shown.clone(),
+                        ContextMenuAction::RevealPath { path },
+                    )
+                    .with_glyph("◈"),
+                );
+                entries.push(
+                    ContextMenuEntry::new(
+                        app.tr(MessageId::CtxMenuCopyPath),
+                        shown.clone(),
+                        ContextMenuAction::CopyText { text: shown },
+                    )
+                    .with_glyph("⎘"),
+                );
+            }
+            RightClickTarget::Url { url } => {
+                let desc = truncate_line_to_width(url.as_str(), 32);
+                let mut open_entry = ContextMenuEntry::new(
+                    app.tr(MessageId::CtxMenuOpenLink),
+                    desc.clone(),
+                    ContextMenuAction::OpenExternalUrl { url: url.clone() },
+                )
+                .with_glyph("↗")
+                .with_hint("o");
+                if target_is_primary {
+                    open_entry = open_entry.primary();
+                }
+                if section_start {
+                    open_entry = open_entry.section_start();
+                }
+                entries.push(open_entry);
+                entries.push(
+                    ContextMenuEntry::new(
+                        app.tr(MessageId::CtxMenuCopyLink),
+                        desc,
+                        ContextMenuAction::CopyText { text: url },
+                    )
+                    .with_glyph("⎘"),
+                );
+            }
+        }
+    }
+
+    if let Some(code) = clicked_code {
+        targeted = true;
+        let mut entry = ContextMenuEntry::new(
+            app.tr(MessageId::CtxMenuCopyCode),
+            "",
+            ContextMenuAction::CopyText { text: code },
+        )
+        .with_glyph("⎘");
+        if !entries.is_empty() {
+            entry = entry.section_start();
+        }
+        entries.push(entry);
+    }
+
+    if let Some(cell_index) = clicked_cell {
+        targeted = true;
         let target = detail_target_label(app, cell_index)
             .map(|label| truncate_line_to_width(label.as_str(), 28))
             .unwrap_or_else(|| "message".to_string());
@@ -1402,26 +1859,6 @@ pub(crate) fn build_context_menu_entries(app: &App, mouse: MouseEvent) -> Vec<Co
             )
             .with_glyph("⎘"),
         );
-        // Offered only when a `path:line` or bare file path on the clicked
-        // line (or, failing that, in the cell) resolves to a file inside the
-        // workspace. Model output is not trusted to name files outside it.
-        if let Some((path, line)) = context_menu_file_reference(app, mouse, cell_index) {
-            let shown = path
-                .strip_prefix(&app.workspace)
-                .unwrap_or(&path)
-                .display()
-                .to_string();
-            entries.push(
-                ContextMenuEntry::new(
-                    app.tr(MessageId::CtxMenuOpenInEditor),
-                    format!("{shown}:{line}"),
-                    ContextMenuAction::OpenFileAtLine { path, line },
-                )
-                .with_glyph("↗")
-                .with_hint("e"),
-            );
-        }
-        // Hide/show cell toggle.
         if app.collapsed_cells.contains(&cell_index) {
             entries.push(
                 ContextMenuEntry::new(
@@ -1441,6 +1878,19 @@ pub(crate) fn build_context_menu_entries(app: &App, mouse: MouseEvent) -> Vec<Co
                 .with_glyph("○"),
             );
         }
+    }
+
+    if !on_work_surface && !paste_first {
+        entries.push(
+            ContextMenuEntry::new(
+                app.tr(MessageId::CtxMenuPaste),
+                app.tr(MessageId::CtxMenuPasteDesc),
+                ContextMenuAction::Paste,
+            )
+            .with_glyph("📋")
+            .with_hint("p")
+            .section_start(),
+        );
     }
 
     // When cells are hidden, offer a way to show them all.
@@ -1724,25 +2174,27 @@ pub(crate) fn apply_context_menu_action(
         }
         ContextMenuAction::OpenSelection => {
             if !open_active_selection(app) {
-                app.status_message = Some("No selection to open".to_string());
+                app.show_input_hint(
+                    tr(app.ui_locale, MessageId::CtxMenuNoSelectionToOpen).into_owned(),
+                );
             }
         }
         ContextMenuAction::ClearSelection => {
-            app.status_message = Some(
-                if clear_active_selection(app) {
-                    "Selection cleared"
-                } else {
-                    "No selection to clear"
-                }
-                .to_string(),
-            );
+            let message = if clear_active_selection(app) {
+                MessageId::CtxMenuSelectionCleared
+            } else {
+                MessageId::CtxMenuNoSelectionToClear
+            };
+            app.show_input_hint(tr(app.ui_locale, message).into_owned());
         }
         ContextMenuAction::CopyCell { cell_index } => {
             copy_cell_to_clipboard(app, cell_index);
         }
         ContextMenuAction::OpenDetails { cell_index } => {
             if !open_details_pager_for_cell(app, cell_index) {
-                app.status_message = Some("No details available for that line".to_string());
+                app.show_input_hint(
+                    tr(app.ui_locale, MessageId::CtxMenuNoDetailsForLine).into_owned(),
+                );
             }
         }
         ContextMenuAction::Paste => {
@@ -1755,18 +2207,20 @@ pub(crate) fn apply_context_menu_action(
             match app.view_stack.extensions_menu_action(&item_id, verb) {
                 Some(events) => outcome = ContextMenuOutcome::Events(events),
                 None => {
-                    app.status_message = Some("That extension is no longer listed".to_string());
+                    app.show_input_hint(
+                        tr(app.ui_locale, MessageId::CtxMenuExtensionUnlisted).into_owned(),
+                    );
                 }
             }
         }
         ContextMenuAction::CopyText { text } => match app.clipboard.write_text_status(&text) {
             Ok(transport) => {
                 let receipt = copy_receipt(app, transport, app.tr(MessageId::ClipboardCopied));
-                app.push_status_toast(receipt, StatusToastLevel::Info, None);
+                app.show_copy_notice(receipt, StatusToastLevel::Info, 8_000);
             }
             Err(error) => {
                 let receipt = copy_failed_receipt(app, error);
-                app.push_status_toast(receipt, StatusToastLevel::Error, None);
+                app.show_copy_notice(receipt, StatusToastLevel::Error, App::STICKY_ERROR_TTL_MS);
             }
         },
         ContextMenuAction::ToggleWindowPin => {
@@ -1799,18 +2253,124 @@ pub(crate) fn apply_context_menu_action(
         ContextMenuAction::OpenFileAtLine { path, line } => {
             outcome = ContextMenuOutcome::OpenInEditor { path, line };
         }
+        ContextMenuAction::OpenExternalUrl { url } => {
+            if url.starts_with("http://") || url.starts_with("https://") {
+                match codewhale_runtime::browser::open_url(&url) {
+                    Ok(()) => {
+                        app.push_status_toast(
+                            app.tr(MessageId::CtxMenuLinkOpened)
+                                .replace("{target}", &url),
+                            StatusToastLevel::Info,
+                            Some(4_000),
+                        );
+                    }
+                    Err(error) => {
+                        app.push_status_toast(
+                            app.tr(MessageId::CtxMenuOpenFailed)
+                                .replace("{target}", &url)
+                                .replace("{error}", &error.to_string()),
+                            StatusToastLevel::Warning,
+                            Some(5_000),
+                        );
+                    }
+                }
+            }
+        }
+        ContextMenuAction::OpenPath { path } => {
+            let Some(target) = path
+                .to_str()
+                .and_then(|raw| crate::tui::history::workspace_target(&app.workspace, raw))
+            else {
+                app.push_status_toast(
+                    app.tr(MessageId::CtxMenuEditorRefused)
+                        .replace("{path}", &path.display().to_string()),
+                    StatusToastLevel::Warning,
+                    Some(5_000),
+                );
+                app.needs_redraw = true;
+                return outcome;
+            };
+            let shown = target
+                .path
+                .strip_prefix(&app.workspace)
+                .unwrap_or(&target.path)
+                .display()
+                .to_string();
+            match codewhale_runtime::browser::open_path(&target.path) {
+                Ok(()) => {
+                    app.push_status_toast(
+                        app.tr(MessageId::CtxMenuLinkOpened)
+                            .replace("{target}", &shown),
+                        StatusToastLevel::Info,
+                        Some(4_000),
+                    );
+                }
+                Err(error) => {
+                    app.push_status_toast(
+                        app.tr(MessageId::CtxMenuOpenFailed)
+                            .replace("{target}", &shown)
+                            .replace("{error}", &error.to_string()),
+                        StatusToastLevel::Warning,
+                        Some(5_000),
+                    );
+                }
+            }
+        }
+        ContextMenuAction::RevealPath { path } => {
+            let Some(target) = path
+                .to_str()
+                .and_then(|raw| crate::tui::history::workspace_target(&app.workspace, raw))
+            else {
+                app.push_status_toast(
+                    app.tr(MessageId::CtxMenuEditorRefused)
+                        .replace("{path}", &path.display().to_string()),
+                    StatusToastLevel::Warning,
+                    Some(5_000),
+                );
+                app.needs_redraw = true;
+                return outcome;
+            };
+            let shown = target
+                .path
+                .strip_prefix(&app.workspace)
+                .unwrap_or(&target.path)
+                .display()
+                .to_string();
+            match codewhale_runtime::browser::reveal_path(&target.path) {
+                Ok(()) => {
+                    app.push_status_toast(
+                        app.tr(MessageId::CtxMenuLinkOpened)
+                            .replace("{target}", &shown),
+                        StatusToastLevel::Info,
+                        Some(4_000),
+                    );
+                }
+                Err(error) => {
+                    app.push_status_toast(
+                        app.tr(MessageId::CtxMenuOpenFailed)
+                            .replace("{target}", &shown)
+                            .replace("{error}", &error.to_string()),
+                        StatusToastLevel::Warning,
+                        Some(5_000),
+                    );
+                }
+            }
+        }
         ContextMenuAction::HideCell { cell_index } => {
             app.collapsed_cells.insert(cell_index);
-            app.status_message = Some("Cell hidden".to_string());
+            app.show_input_hint(tr(app.ui_locale, MessageId::CtxMenuCellHidden).into_owned());
         }
         ContextMenuAction::ShowCell { cell_index } => {
             app.collapsed_cells.remove(&cell_index);
-            app.status_message = Some("Cell shown".to_string());
+            app.show_input_hint(tr(app.ui_locale, MessageId::CtxMenuCellShown).into_owned());
         }
         ContextMenuAction::ShowAllHidden => {
             let count = app.collapsed_cells.len();
             app.collapsed_cells.clear();
-            app.status_message = Some(format!("{count} hidden cell(s) restored"));
+            app.show_input_hint(
+                tr(app.ui_locale, MessageId::CtxMenuHiddenCellsRestored)
+                    .replace("{count}", &count.to_string()),
+            );
         }
     }
     app.needs_redraw = true;
@@ -1841,29 +2401,34 @@ pub(crate) fn open_file_in_editor(
     // The menu checked this path when it was built; a link can be swapped in
     // before the click, so check again right before the editor gets it.
     let Some(path) = editor_target(&app.workspace, path) else {
-        app.status_message = Some(
+        app.push_status_toast(
             app.tr(MessageId::CtxMenuEditorRefused)
                 .replace("{path}", &path.display().to_string()),
+            StatusToastLevel::Warning,
+            Some(5_000),
         );
         return;
     };
     let path = path.as_path();
     let outcome = crate::tui::external_editor::spawn_editor_for_path(
         terminal,
-        app.use_alt_screen(),
         app.use_mouse_capture,
         app.use_bracketed_paste,
         path,
         Some(line),
     );
     app.needs_redraw = true;
-    app.status_message = Some(match outcome {
+    match outcome {
         Ok(crate::tui::external_editor::EditorOutcome::Cancelled) => {
-            format!("Editor exited without opening {}", path.display())
+            app.show_input_hint(format!("Editor exited without opening {}", path.display()));
         }
-        Ok(_) => format!("Closed editor for {}:{line}", path.display()),
-        Err(error) => format!("Could not open the editor: {error}"),
-    });
+        Ok(_) => app.show_input_hint(format!("Closed editor for {}:{line}", path.display())),
+        Err(error) => app.set_sticky_status(
+            format!("Could not open the editor: {error}"),
+            StatusToastLevel::Error,
+            None,
+        ),
+    }
 }
 
 pub(crate) fn selection_point_from_mouse(
@@ -1959,6 +2524,25 @@ pub(crate) fn copy_receipt(
     }
 }
 
+pub(crate) fn report_copy_result(
+    app: &mut App,
+    result: anyhow::Result<crate::tui::clipboard::CopyTransport>,
+    native: impl Into<String>,
+    failure: impl Into<String>,
+) -> bool {
+    match result {
+        Ok(transport) => {
+            let text = copy_receipt(app, transport, native);
+            app.show_copy_notice(text, StatusToastLevel::Info, 4_000);
+            true
+        }
+        Err(_) => {
+            app.show_copy_notice(failure, StatusToastLevel::Error, App::STICKY_ERROR_TTL_MS);
+            false
+        }
+    }
+}
+
 pub(crate) fn copy_failed_receipt(app: &App, error: impl std::fmt::Display) -> String {
     app.tr(MessageId::ClipboardCopyFailed)
         .replace("{error}", &error.to_string())
@@ -1974,20 +2558,20 @@ pub(crate) fn cut_selection(app: &mut App) {
     }
     match app.clipboard.write_text_status(&sel) {
         Ok(crate::tui::clipboard::CopyTransport::Native) => {
-            app.push_status_toast(
+            app.show_copy_notice(
                 app.tr(MessageId::ClipboardCopied),
                 StatusToastLevel::Info,
-                None,
+                8_000,
             );
             app.delete_selection();
         }
         Ok(crate::tui::clipboard::CopyTransport::Terminal) => {
             let receipt = app.tr(MessageId::ClipboardCutKeptText).into_owned();
-            app.push_status_toast(receipt, StatusToastLevel::Info, None);
+            app.show_copy_notice(receipt, StatusToastLevel::Info, 8_000);
         }
         Err(error) => {
             let receipt = copy_failed_receipt(app, error);
-            app.push_status_toast(receipt, StatusToastLevel::Error, None);
+            app.show_copy_notice(receipt, StatusToastLevel::Error, App::STICKY_ERROR_TTL_MS);
         }
     }
 }
@@ -2083,17 +2667,22 @@ pub(crate) fn copy_active_selection(app: &mut App) {
         match app.clipboard.write_text_status(&sel) {
             Ok(transport) => {
                 let receipt = copy_receipt(app, transport, app.tr(MessageId::ClipboardCopied));
-                app.push_status_toast(receipt, StatusToastLevel::Info, None);
+                app.show_copy_notice(receipt, StatusToastLevel::Info, 8_000);
                 app.clear_selection();
             }
             Err(error) => {
                 let receipt = copy_failed_receipt(app, error);
-                app.push_status_toast(receipt, StatusToastLevel::Error, None);
+                app.show_copy_notice(receipt, StatusToastLevel::Error, App::STICKY_ERROR_TTL_MS);
             }
         }
         return;
     }
     if !app.viewport.transcript_selection.is_active() {
+        app.show_copy_notice(
+            app.tr(MessageId::CtxMenuNoSelectionToCopy).into_owned(),
+            StatusToastLevel::Info,
+            4_000,
+        );
         return;
     }
     // Markdown source first (#6156): project every intersected cell through
@@ -2121,16 +2710,20 @@ pub(crate) fn copy_active_selection(app: &mut App) {
                         copy_receipt(app, transport, app.tr(MessageId::ClipboardCopied))
                     }
                 };
-                app.push_status_toast(receipt, StatusToastLevel::Info, None);
+                app.show_copy_notice(receipt, StatusToastLevel::Info, 8_000);
             }
             Err(error) => {
                 let receipt = copy_failed_receipt(app, error);
-                app.push_status_toast(receipt, StatusToastLevel::Error, None);
+                app.show_copy_notice(receipt, StatusToastLevel::Error, App::STICKY_ERROR_TTL_MS);
             }
         }
     } else {
         clear_transcript_selection(app);
-        app.status_message = Some("No selection to copy".to_string());
+        app.show_copy_notice(
+            tr(app.ui_locale, MessageId::CtxMenuNoSelectionToCopy).into_owned(),
+            StatusToastLevel::Info,
+            4_000,
+        );
     }
 }
 
@@ -2384,6 +2977,10 @@ mod tests {
     use serde_json::json;
     use std::path::PathBuf;
     use tempfile::tempdir;
+
+    fn last_toast(app: &App) -> Option<&str> {
+        app.status_toasts.back().map(|toast| toast.text.as_str())
+    }
 
     pub(super) fn create_test_app() -> App {
         let options = TuiOptions {
@@ -3203,13 +3800,10 @@ mod tests {
         let mut app = create_test_app();
         super::apply_context_menu_action(&mut app, ContextMenuAction::HideCell { cell_index: 3 });
         assert!(app.collapsed_cells.contains(&3));
-        assert_eq!(app.status_message.as_deref(), Some("Cell hidden"));
+        assert_eq!(last_toast(&app), Some("Cell hidden"));
         super::apply_context_menu_action(&mut app, ContextMenuAction::ShowAllHidden);
         assert!(app.collapsed_cells.is_empty());
-        assert_eq!(
-            app.status_message.as_deref(),
-            Some("1 hidden cell(s) restored")
-        );
+        assert_eq!(last_toast(&app), Some("1 hidden cell(s) restored"));
     }
 
     #[test]
@@ -3223,10 +3817,7 @@ mod tests {
             },
         );
         assert!(matches!(outcome, super::ContextMenuOutcome::Done));
-        assert_eq!(
-            app.status_message.as_deref(),
-            Some("That extension is no longer listed")
-        );
+        assert_eq!(last_toast(&app), Some("That plugin is no longer listed"));
     }
 
     fn app_with_answer(workspace: &std::path::Path, content: &str) -> App {
@@ -3237,6 +3828,9 @@ mod tests {
             streaming: false,
         }];
         app.resync_history_revisions();
+        app.viewport
+            .transcript_cache
+            .set_workspace(Some(&app.workspace));
         app.viewport.transcript_cache.ensure(
             &app.history,
             &app.history_revisions,
@@ -3369,7 +3963,7 @@ mod tests {
             app.selected_text().is_empty(),
             "the composer selection cleared"
         );
-        assert_eq!(app.status_message.as_deref(), Some("Selection cleared"));
+        assert_eq!(last_toast(&app), Some("Selection cleared"));
         assert!(
             app.viewport.transcript_selection.is_active(),
             "Clear acts on the selection Copy would take, not both"
@@ -3378,7 +3972,7 @@ mod tests {
         super::clear_transcript_selection(&mut app);
         super::apply_context_menu_action(&mut app, ContextMenuAction::ClearSelection);
         assert_eq!(
-            app.status_message.as_deref(),
+            last_toast(&app),
             Some("No selection to clear"),
             "nothing cleared is not reported as cleared"
         );
@@ -3441,9 +4035,6 @@ mod tests {
             app.input = text.to_string();
             app.selection_anchor = Some(0);
             app.cursor_position = text.chars().count();
-        }
-        fn last_toast(app: &App) -> Option<&str> {
-            app.status_toasts.back().map(|toast| toast.text.as_str())
         }
 
         let mut app = create_test_app();
@@ -3517,10 +4108,6 @@ mod tests {
     /// the text was sent to the terminal, not that it was copied.
     #[test]
     fn copy_receipts_name_the_transport() {
-        fn last_toast(app: &App) -> Option<&str> {
-            app.status_toasts.back().map(|toast| toast.text.as_str())
-        }
-
         let mut app = create_test_app();
         super::apply_context_menu_action(
             &mut app,
@@ -3584,7 +4171,7 @@ mod tests {
         super::apply_context_menu_action(&mut app, ContextMenuAction::Paste);
         assert_eq!(app.input, "draft");
         assert_eq!(
-            app.status_message.as_deref(),
+            last_toast(&app),
             Some("Nothing to paste: the clipboard is empty or could not be read")
         );
     }
@@ -3607,6 +4194,98 @@ mod tests {
         assert!(transcript.contains("→ list_dir"));
         assert!(transcript.contains("I found the workspace."));
         assert!(!transcript.contains("private chain of thought"));
+    }
+
+    #[test]
+    fn worker_tool_result_missing_is_error_renders_as_unknown() {
+        let transcript = agent_transcript_text(&json!({
+            "message_count": 1,
+            "messages": [
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "call_ok", "content": "done", "is_error": false},
+                    {"type": "tool_result", "tool_use_id": "call_err", "content": "boom", "is_error": true},
+                    {"type": "tool_result", "tool_use_id": "call_unknown", "content": "maybe"}
+                ]}
+            ]
+        }));
+
+        assert!(transcript.contains("← tool result (call_ok)\ndone"));
+        assert!(transcript.contains("← tool error (call_err)\nboom"));
+        assert!(transcript.contains("← tool result (status unknown) (call_unknown)\nmaybe"));
+    }
+
+    #[test]
+    fn sidebar_and_context_menu_status_messages_respect_ui_locale() {
+        use codewhale_localization::{Locale, MessageId, tr};
+
+        let mut app = create_test_app();
+        app.ui_locale = Locale::Fr;
+
+        super::apply_sidebar_row_action(&mut app, SidebarRowAction::ShowSubagentsPanel);
+        assert_eq!(
+            last_toast(&app),
+            Some(tr(Locale::Fr, MessageId::SidebarShowingSubagents).as_ref())
+        );
+
+        super::apply_context_menu_action(&mut app, ContextMenuAction::OpenSelection);
+        assert_eq!(
+            last_toast(&app),
+            Some(tr(Locale::Fr, MessageId::CtxMenuNoSelectionToOpen).as_ref())
+        );
+
+        super::apply_context_menu_action(&mut app, ContextMenuAction::ClearSelection);
+        assert_eq!(
+            last_toast(&app),
+            Some(tr(Locale::Fr, MessageId::CtxMenuNoSelectionToClear).as_ref())
+        );
+
+        super::apply_context_menu_action(
+            &mut app,
+            ContextMenuAction::OpenDetails { cell_index: 99 },
+        );
+        assert_eq!(
+            last_toast(&app),
+            Some(tr(Locale::Fr, MessageId::CtxMenuNoDetailsForLine).as_ref())
+        );
+
+        super::apply_context_menu_action(&mut app, ContextMenuAction::HideCell { cell_index: 0 });
+        assert_eq!(
+            last_toast(&app),
+            Some(tr(Locale::Fr, MessageId::CtxMenuCellHidden).as_ref())
+        );
+
+        super::apply_context_menu_action(&mut app, ContextMenuAction::ShowCell { cell_index: 0 });
+        assert_eq!(
+            last_toast(&app),
+            Some(tr(Locale::Fr, MessageId::CtxMenuCellShown).as_ref())
+        );
+
+        app.collapsed_cells.insert(0);
+        super::apply_context_menu_action(&mut app, ContextMenuAction::ShowAllHidden);
+        assert_eq!(
+            last_toast(&app),
+            Some(
+                tr(Locale::Fr, MessageId::CtxMenuHiddenCellsRestored)
+                    .replace("{count}", "1")
+                    .as_str()
+            )
+        );
+
+        app.viewport.transcript_selection.anchor =
+            Some(crate::tui::selection::TranscriptSelectionPoint {
+                line_index: 0,
+                column: 0,
+            });
+        app.viewport.transcript_selection.head =
+            Some(crate::tui::selection::TranscriptSelectionPoint {
+                line_index: 0,
+                column: 1,
+            });
+        super::apply_context_menu_action(&mut app, ContextMenuAction::CopySelection);
+        assert_eq!(
+            last_toast(&app),
+            Some(tr(Locale::Fr, MessageId::CtxMenuNoSelectionToCopy).as_ref())
+        );
     }
 
     #[test]
@@ -3753,6 +4432,426 @@ mod tests {
                 ComposerClickGesture::Word
             );
         }
+    }
+
+    fn link_col_of(app: &App, row: u16, needle: &str) -> u16 {
+        let plain = super::line_to_plain(&app.viewport.transcript_cache.lines()[usize::from(row)]);
+        let byte_idx = plain
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing {needle:?} in {plain:?}"));
+        let col = unicode_width::UnicodeWidthStr::width(&plain[..byte_idx]);
+        u16::try_from(col).expect("u16 col")
+    }
+
+    fn left_event(
+        kind: MouseEventKind,
+        column: u16,
+        row: u16,
+        modifiers: KeyModifiers,
+    ) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn plain_left_click_activates_http_file_and_dir_links_and_guards_drag_and_modifiers() {
+        let root = tempdir().expect("tempdir");
+        let workspace = root.path().join("ws");
+        std::fs::create_dir_all(workspace.join("dynamis/build/support-final")).unwrap();
+        std::fs::write(workspace.join("src_main.rs"), "fn main() {}\n").unwrap();
+
+        let mut app = app_with_answer(
+            &workspace,
+            "see `src_main.rs:42` and `dynamis/build/support-final/` and `https://example.com`",
+        );
+        let row = line_of(&app, "src_main.rs:42");
+        let file_col = link_col_of(&app, row, "src_main.rs:42") + 2;
+        let dir_col = link_col_of(&app, row, "dynamis/build/support-final/") + 2;
+        let url_col = link_col_of(&app, row, "https://example.com") + 2;
+
+        let now = Instant::now();
+        let _ = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Down(MouseButton::Left),
+                file_col,
+                row,
+                KeyModifiers::NONE,
+            ),
+            now,
+        );
+        let events = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Up(MouseButton::Left),
+                file_col,
+                row,
+                KeyModifiers::NONE,
+            ),
+            now,
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [ViewEvent::ContextMenuSelected {
+                action: ContextMenuAction::OpenFileAtLine { path, line: 42 },
+            }] if *path == workspace.join("src_main.rs")
+        ));
+
+        app.viewport.transcript_click_trace = None;
+        let _ = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Down(MouseButton::Left),
+                dir_col,
+                row,
+                KeyModifiers::NONE,
+            ),
+            now,
+        );
+        let events = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Up(MouseButton::Left),
+                dir_col,
+                row,
+                KeyModifiers::NONE,
+            ),
+            now,
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [ViewEvent::ContextMenuSelected {
+                action: ContextMenuAction::OpenPath { path },
+            }] if *path == workspace.join("dynamis/build/support-final")
+        ));
+
+        app.viewport.transcript_click_trace = None;
+        let _ = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Down(MouseButton::Left),
+                url_col,
+                row,
+                KeyModifiers::NONE,
+            ),
+            now,
+        );
+        let events = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Up(MouseButton::Left),
+                url_col,
+                row,
+                KeyModifiers::NONE,
+            ),
+            now,
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [ViewEvent::ContextMenuSelected {
+                action: ContextMenuAction::OpenExternalUrl { url },
+            }] if url == "https://example.com"
+        ));
+
+        app.viewport.transcript_click_trace = None;
+        let _ = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Down(MouseButton::Left),
+                file_col,
+                row,
+                KeyModifiers::NONE,
+            ),
+            now,
+        );
+        let _ = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Drag(MouseButton::Left),
+                file_col + 4,
+                row,
+                KeyModifiers::NONE,
+            ),
+            now,
+        );
+        let drag_events = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Up(MouseButton::Left),
+                file_col + 4,
+                row,
+                KeyModifiers::NONE,
+            ),
+            now,
+        );
+        assert!(
+            drag_events.is_empty(),
+            "drag must select, not activate link"
+        );
+
+        app.viewport.transcript_click_trace = None;
+        super::clear_transcript_selection(&mut app);
+        let _ = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Down(MouseButton::Left),
+                file_col,
+                row,
+                KeyModifiers::CONTROL,
+            ),
+            now,
+        );
+        let mod_events = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Up(MouseButton::Left),
+                file_col,
+                row,
+                KeyModifiers::CONTROL,
+            ),
+            now,
+        );
+        assert!(mod_events.is_empty(), "modified click stays terminal-owned");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plain_click_refuses_file_link_replaced_by_symlink() {
+        let root = tempdir().expect("tempdir");
+        let workspace = root.path().join("ws");
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let file = workspace.join("target.rs");
+        let secret = outside.join("secret.rs");
+        std::fs::write(&file, "ok\n").unwrap();
+        std::fs::write(&secret, "secret\n").unwrap();
+
+        let mut app = app_with_answer(&workspace, "open `target.rs:3`");
+        let row = line_of(&app, "target.rs:3");
+        let col = link_col_of(&app, row, "target.rs:3") + 1;
+
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&secret, &file).unwrap();
+
+        let now = Instant::now();
+        let _ = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Down(MouseButton::Left),
+                col,
+                row,
+                KeyModifiers::NONE,
+            ),
+            now,
+        );
+        let events = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Up(MouseButton::Left),
+                col,
+                row,
+                KeyModifiers::NONE,
+            ),
+            now,
+        );
+        assert!(events.is_empty(), "symlink replacement must be refused");
+    }
+
+    #[test]
+    fn double_click_selects_full_link_or_word_and_triple_click_selects_line() {
+        let root = tempdir().expect("tempdir");
+        let workspace = root.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("app.rs"), "fn main() {}\n").unwrap();
+
+        let mut app = app_with_answer(&workspace, "alpha `app.rs:9` omega");
+        let row = line_of(&app, "app.rs:9");
+        let link_col = link_col_of(&app, row, "app.rs:9") + 2;
+        let now = Instant::now();
+
+        let _ = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Down(MouseButton::Left),
+                link_col,
+                row,
+                KeyModifiers::NONE,
+            ),
+            now,
+        );
+        let _ = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Down(MouseButton::Left),
+                link_col,
+                row,
+                KeyModifiers::NONE,
+            ),
+            now,
+        );
+        assert_eq!(super::selection_to_text(&app).as_deref(), Some("app.rs:9"));
+
+        let _ = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Down(MouseButton::Left),
+                link_col,
+                row,
+                KeyModifiers::NONE,
+            ),
+            now,
+        );
+        let line_selected = super::selection_to_text(&app).unwrap_or_default();
+        assert!(
+            line_selected.contains("alpha") && line_selected.contains("omega"),
+            "{line_selected:?}"
+        );
+
+        app.viewport.transcript_click_trace = None;
+        super::clear_transcript_selection(&mut app);
+        let word_col = link_col_of(&app, row, "omega") + 1;
+        let _ = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Down(MouseButton::Left),
+                word_col,
+                row,
+                KeyModifiers::NONE,
+            ),
+            now,
+        );
+        let _ = handle_mouse_event(
+            &mut app,
+            left_event(
+                MouseEventKind::Down(MouseButton::Left),
+                word_col,
+                row,
+                KeyModifiers::NONE,
+            ),
+            now,
+        );
+        assert_eq!(super::selection_to_text(&app).as_deref(), Some("omega"));
+    }
+
+    #[test]
+    fn right_click_menu_is_column_accurate_and_target_aware() {
+        let root = tempdir().expect("tempdir");
+        let workspace = root.path().join("ws");
+        std::fs::create_dir_all(workspace.join("src")).unwrap();
+        std::fs::create_dir_all(workspace.join("dynamis/build/support-final")).unwrap();
+        std::fs::write(workspace.join("src/a.rs"), "a\n").unwrap();
+        std::fs::write(workspace.join("src/b.rs"), "b\n").unwrap();
+
+        let app = app_with_answer(
+            &workspace,
+            "files `src/a.rs:3` and `src/b.rs:9`\ndir `dynamis/build/support-final/`\nurl `https://example.com/docs`\n```rust\nlet answer = 42;\n```",
+        );
+
+        let files_row = line_of(&app, "src/a.rs:3");
+        let col_a = link_col_of(&app, files_row, "src/a.rs:3") + 2;
+        let col_b = link_col_of(&app, files_row, "src/b.rs:9") + 2;
+
+        let entries_a = build_context_menu_entries(&app, right_click(col_a, files_row));
+        assert_eq!(
+            entries_a[0].action,
+            ContextMenuAction::OpenFileAtLine {
+                path: workspace.join("src/a.rs"),
+                line: 3,
+            }
+        );
+        assert!(entries_a[0].primary);
+        assert_eq!(entries_a[0].hint, "e");
+        assert!(matches!(
+            entries_a[1].action,
+            ContextMenuAction::RevealPath { .. }
+        ));
+        assert!(matches!(
+            entries_a[2].action,
+            ContextMenuAction::CopyText { .. }
+        ));
+
+        let entries_b = build_context_menu_entries(&app, right_click(col_b, files_row));
+        assert_eq!(
+            entries_b[0].action,
+            ContextMenuAction::OpenFileAtLine {
+                path: workspace.join("src/b.rs"),
+                line: 9,
+            }
+        );
+
+        let dir_row = line_of(&app, "dynamis/build/support-final/");
+        let dir_col = link_col_of(&app, dir_row, "dynamis/build/support-final/") + 2;
+        let dir_entries = build_context_menu_entries(&app, right_click(dir_col, dir_row));
+        assert_eq!(
+            dir_entries[0].action,
+            ContextMenuAction::OpenPath {
+                path: workspace.join("dynamis/build/support-final"),
+            }
+        );
+        assert!(dir_entries[0].primary);
+        assert_eq!(dir_entries[0].hint, "o");
+        assert!(matches!(
+            dir_entries[1].action,
+            ContextMenuAction::RevealPath { .. }
+        ));
+        assert!(matches!(
+            dir_entries[2].action,
+            ContextMenuAction::CopyText { .. }
+        ));
+
+        let url_row = line_of(&app, "https://example.com/docs");
+        let url_col = link_col_of(&app, url_row, "https://example.com/docs") + 2;
+        let url_entries = build_context_menu_entries(&app, right_click(url_col, url_row));
+        assert_eq!(
+            url_entries[0].action,
+            ContextMenuAction::OpenExternalUrl {
+                url: "https://example.com/docs".to_string(),
+            }
+        );
+        assert!(url_entries[0].primary);
+        assert_eq!(url_entries[0].hint, "o");
+        assert_eq!(
+            url_entries[1].action,
+            ContextMenuAction::CopyText {
+                text: "https://example.com/docs".to_string(),
+            }
+        );
+
+        let code_row = line_of(&app, "let answer = 42;");
+        let code_col = link_col_of(&app, code_row, "let answer = 42;") + 2;
+        let code_entries = build_context_menu_entries(&app, right_click(code_col, code_row));
+        assert!(code_entries.iter().any(|entry| {
+            entry.action
+                == ContextMenuAction::CopyText {
+                    text: "let answer = 42;".to_string(),
+                }
+        }));
+    }
+
+    #[test]
+    fn right_click_with_active_selection_makes_copy_selection_primary() {
+        let root = tempdir().expect("tempdir");
+        let mut app = app_with_answer(root.path(), "alpha beta gamma");
+        app.viewport.transcript_selection.anchor =
+            Some(crate::tui::selection::TranscriptSelectionPoint {
+                line_index: 0,
+                column: 2,
+            });
+        app.viewport.transcript_selection.head =
+            Some(crate::tui::selection::TranscriptSelectionPoint {
+                line_index: 0,
+                column: 7,
+            });
+
+        let entries = build_context_menu_entries(&app, right_click(4, 0));
+        assert_eq!(entries[0].action, ContextMenuAction::CopySelection);
+        assert!(entries[0].primary);
+        assert_eq!(entries[0].hint, "y");
     }
 }
 

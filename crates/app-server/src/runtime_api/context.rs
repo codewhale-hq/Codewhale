@@ -134,7 +134,7 @@ fn snake_case(name: &str) -> String {
     out
 }
 
-fn inert_text(text: &str) -> String {
+pub(super) fn inert_text(text: &str) -> String {
     text.chars()
         .map(|ch| {
             if ch.is_control() || matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') {

@@ -309,6 +309,7 @@ pub fn classify_error_message(message: &str) -> ErrorCategory {
     }
     if lower.contains("rate limit")
         || lower.contains("too many requests")
+        || lower.contains("request rate increased too quickly")
         // Status codes are standalone tokens, not digits inside a URL or ID.
         || lower.split_whitespace().any(|part| {
             part.trim_matches(['(', ')', '[', ']', '{', '}', ':', ';', ',', '.', '\'', '"'])
@@ -365,12 +366,14 @@ pub fn classify_error_message(message: &str) -> ErrorCategory {
         // wording (OpenRouter); it is the upstream being unreachable.
         || lower.contains("provider returned error")
         || lower.contains("provider returned an empty response")
+        || lower.contains("malformed_response")
+        || lower.contains("upstream sse stream failed")
         // Upstream 5xx wording, as a status or as the reason phrase.
         || lower.contains("bad gateway")
         || lower.contains("service unavailable")
         || lower.contains("internal server error")
         || lower.contains("overloaded")
-        || mentions_http_status(&lower, &[500, 502, 503, 504, 529])
+        || mentions_http_status(&lower, &[500, 502, 503, 504, 525, 529])
         || lower.contains(" 502 ")
         || lower.contains(" 503 ")
         || lower.contains(" 504 ")
@@ -664,6 +667,7 @@ mod tests {
             "upstream response (429)",
             "[429]: rejected",
             "HTTP 429: Invalid API key",
+            "Server error (503): The request rate increased too quickly",
         ] {
             assert_eq!(classify(msg), ErrorCategory::RateLimit, "{msg}");
         }
@@ -762,6 +766,9 @@ mod tests {
             "503 Service Unavailable",
             "Upstream returned 502 Bad Gateway",
             "Service temporarily unavailable",
+            "Gemini finished with MALFORMED_RESPONSE",
+            "OpenRouter: upstream SSE stream failed",
+            "HTTP 525 from gateway",
         ] {
             assert_eq!(
                 classify(msg),

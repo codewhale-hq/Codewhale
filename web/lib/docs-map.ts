@@ -11,6 +11,10 @@
  *   are locale-agnostic.
  */
 
+import { desktopDownloads } from "./desktop-release";
+
+const DESKTOP = desktopDownloads().length > 0;
+
 export interface DocTopic {
   /** Stable identifier used in routes and anchors. */
   id: string;
@@ -45,8 +49,12 @@ export const DOC_TOPICS: DocTopic[] = [
     slug: "first-time",
     label: { en: "Use Codewhale for the first time", zh: "第一次使用 Codewhale" },
     description: {
-      en: "Open a terminal, install, pick the folder Codewhale works in, connect a model and finish a first task.",
-      zh: "打开终端、安装、选择 Codewhale 工作的文件夹、连接模型并完成第一个任务。",
+      en: DESKTOP
+        ? "Open the desktop app or a terminal, pick the folder Codewhale works in, connect a model and finish a first task."
+        : "Open a terminal, install, pick the folder Codewhale works in, connect a model and finish a first task.",
+      zh: DESKTOP
+        ? "打开桌面应用或终端，选择 Codewhale 工作的文件夹，连接模型并完成第一个任务。"
+        : "打开终端、安装、选择 Codewhale 工作的文件夹、连接模型并完成第一个任务。",
     },
     repoSource: ["docs/GUIDE.md", "docs/INSTALL.md", "docs/MODES.md", "docs/SANDBOX.md", "docs/KEYBINDINGS.md"],
     hasPage: true,
@@ -57,8 +65,12 @@ export const DOC_TOPICS: DocTopic[] = [
     slug: "install",
     label: { en: "Install Codewhale", zh: "安装 Codewhale" },
     description: {
-      en: "The installer, npm, Homebrew tap, Cargo, and release binaries, with the output each step prints.",
-      zh: "安装脚本、npm、Homebrew tap、Cargo 与发布版二进制文件，以及每一步应有的输出。",
+      en: DESKTOP
+        ? "Download the desktop app, or install the terminal app with the installer, npm, Homebrew tap, Cargo or release binaries."
+        : "The installer, npm, Homebrew tap, Cargo, and release binaries, with the output each step prints.",
+      zh: DESKTOP
+        ? "下载桌面应用，或通过安装脚本、npm、Homebrew tap、Cargo 或发布版二进制文件安装终端应用。"
+        : "安装脚本、npm、Homebrew tap、Cargo 与发布版二进制文件，以及每一步应有的输出。",
     },
     repoSource: "docs/INSTALL.md",
     hasPage: true,
@@ -70,8 +82,12 @@ export const DOC_TOPICS: DocTopic[] = [
     slug: "guide",
     label: { en: "Start your first task", zh: "开始第一个任务" },
     description: {
-      en: "Install, connect a model, and give Codewhale a task in your project.",
-      zh: "安装、连接模型，然后在你的项目里交给 Codewhale 一项任务。",
+      en: DESKTOP
+        ? "Open the desktop app or the terminal app, connect a model, and give Codewhale a task in your project."
+        : "Install, connect a model, and give Codewhale a task in your project.",
+      zh: DESKTOP
+        ? "打开桌面应用或终端应用，连接模型，然后在你的项目里交给 Codewhale 一项任务。"
+        : "安装、连接模型，然后在你的项目里交给 Codewhale 一项任务。",
     },
     repoSource: ["docs/GUIDE.md", "docs/INSTALL.md", "docs/KEYBINDINGS.md"],
     hasPage: true,
@@ -94,8 +110,8 @@ export const DOC_TOPICS: DocTopic[] = [
     slug: "account",
     label: { en: "Sign in to Codewhale", zh: "登录 Codewhale" },
     description: {
-      en: "Sign in to an existing account from the web, the desktop app, or the terminal, sign out, and find data export and deletion.",
-      zh: "在网页、桌面应用或终端登录已有账户、退出登录，以及找到数据导出和删除的入口。",
+      en: "Sign in from the desktop app, recover a shared terminal session, sign out, and find data export and deletion.",
+      zh: "在桌面应用登录，恢复终端共享会话，退出登录，以及查找导出和删除数据的入口。",
     },
     repoSource: ["docs/CONFIGURATION.md", "docs/PROVIDERS.md"],
     hasPage: true,
@@ -165,7 +181,7 @@ export const DOC_TOPICS: DocTopic[] = [
   {
     id: "pet",
     slug: "pet",
-    label: { en: "Watch each session with pet mode", zh: "用 Pet 模式查看每个会话" },
+    label: { en: "Watch each session with the whale view", zh: "用鲸鱼视图查看每个会话" },
     description: {
       en: "A whale view per terminal that shows working, waiting for you, done, or failed, with replies and agents one key away.",
       zh: "每个终端一头鲸鱼，显示工作中、在等你、已完成或失败，回复和智能体只需按一个键即可查看。",

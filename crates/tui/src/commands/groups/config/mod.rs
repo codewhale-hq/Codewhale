@@ -59,13 +59,13 @@ static RAIL_INFO: CommandInfo = CommandInfo {
     // /rail and /sidebar are the names users already know; both now drive
     // the one workbar.
     aliases: &["rail", "sidebar"],
-    usage: "/workbar [bottom|top|left|right|off|tasks|agents|context|pinned] [--save]",
+    usage: config::WORKBAR_USAGE,
     description_key: "cmd_sidebar_description",
 };
-static PET_INFO: CommandInfo = CommandInfo {
-    name: "pet",
+static WHALE_INFO: CommandInfo = CommandInfo {
+    name: "whale",
     aliases: &[],
-    usage: config::PET_USAGE,
+    usage: config::WHALE_USAGE,
     description_key: "cmd_pet_description",
 };
 static SETTINGS_INFO: CommandInfo = CommandInfo {
@@ -82,21 +82,15 @@ static STATUSLINE_INFO: CommandInfo = CommandInfo {
 };
 static MODE_INFO: CommandInfo = CommandInfo {
     name: "mode",
-    aliases: &["jihua", "zidong"],
+    aliases: &["jihua"],
     usage: config::MODE_USAGE,
     description_key: "cmd_mode_description",
 };
-static FULLSCREEN_INFO: CommandInfo = CommandInfo {
-    name: "fullscreen",
-    aliases: &[],
-    usage: "/fullscreen",
-    description_key: "cmd_fullscreen_description",
-};
-static INLINE_INFO: CommandInfo = CommandInfo {
-    name: "inline",
-    aliases: &[],
-    usage: "/inline",
-    description_key: "cmd_inline_description",
+static VIEW_PLAN_INFO: CommandInfo = CommandInfo {
+    name: "view-plan",
+    aliases: &["view_plan"],
+    usage: "/view-plan [view|save|edit|build]",
+    description_key: "cmd_view_plan_description",
 };
 static THEME_INFO: CommandInfo = CommandInfo {
     name: "theme",
@@ -133,9 +127,9 @@ fn contextual(
     }
 }
 
-/// Complete group inventory (19 commands), shared by the host registration and
+/// Complete group inventory, shared by the host registration and
 /// the extraction proof. Order is the registration order.
-pub fn portable_handlers() -> [(&'static CommandInfo, CommandHandler<ConfigCommandResult>); 19] {
+pub fn portable_handlers() -> [(&'static CommandInfo, CommandHandler<ConfigCommandResult>); 18] {
     // The policy slice (permissions, status) already exposes a portable
     // inventory; re-publish its metadata through this group's inventory.
     let [permissions, status] = policy::portable_handlers();
@@ -163,7 +157,7 @@ pub fn portable_handlers() -> [(&'static CommandInfo, CommandHandler<ConfigComma
             &RAIL_INFO,
             contextual(config::WORK_SURFACE_CAPS, config::workbar),
         ),
-        (&PET_INFO, contextual(config::PET_CAPS, config::pet)),
+        (&WHALE_INFO, contextual(config::WHALE_CAPS, config::whale)),
         (
             &SETTINGS_INFO,
             contextual(config::CONFIG_PRESENTATION_CAPS, config::settings),
@@ -171,14 +165,6 @@ pub fn portable_handlers() -> [(&'static CommandInfo, CommandHandler<ConfigComma
         status,
         (&STATUSLINE_INFO, CommandHandler::Pure(config::statusline)),
         (&MODE_INFO, contextual(config::MODE_CAPS, config::mode)),
-        (
-            &FULLSCREEN_INFO,
-            contextual(config::CONFIG_ONLY_CAPS, config::fullscreen),
-        ),
-        (
-            &INLINE_INFO,
-            contextual(config::CONFIG_ONLY_CAPS, config::inline),
-        ),
         (
             &THEME_INFO,
             contextual(config::CONFIG_PRESENTATION_CAPS, config::theme),
@@ -189,5 +175,6 @@ pub fn portable_handlers() -> [(&'static CommandInfo, CommandHandler<ConfigComma
         ),
         (&TRUST_INFO, contextual(config::TRUST_CAPS, config::trust)),
         (&LOGOUT_INFO, contextual(config::LOGIN_CAPS, config::logout)),
+        (&VIEW_PLAN_INFO, CommandHandler::Pure(config::view_plan)),
     ]
 }

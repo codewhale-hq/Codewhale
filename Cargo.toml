@@ -44,7 +44,7 @@ members = [
     "crates/lsp",
     "crates/repl",
     "crates/workflow",
-    "crates/workflow-js",
+    "crates/workflow-py",
     "vendor/codewhale-ratatui",
     "tests/portable-session",
     "tests/portable-config",
@@ -54,13 +54,10 @@ default-members = ["crates/cli"]
 resolver = "2"
 
 [workspace.package]
-version = "0.10.4"
+version = "0.10.6"
 edition = "2024"
-# The floor is what CI's MSRV job builds (1.89): Rust 1.88 stabilized the
-# `let_chains` the codebase relies on, but a locked dependency
-# (serde-saphyr) needs 1.89. Cargo enforces this so users on older toolchains
-# get a clear "package requires rustc 1.89+" error.
-rust-version = "1.89"
+# The floor is what CI's MSRV job builds (1.98), required by monty 1.7.0.
+rust-version = "1.98"
 license = "MIT"
 repository = "https://github.com/codewhale-hq/CodeWhale"
 
@@ -82,14 +79,15 @@ clap = { version = "4.5.54", features = ["derive"] }
 clap_complete = "4.5"
 dirs = "7.0.0"
 encoding_rs = "0.8.35"
-# Users: crates/workflow-js and the extension host in crates/tui (schemaui is
+# Users: crates/workflow-py and the extension host in crates/engine (schemaui is
 # gone); keep the graph on one jsonschema/jsonschema-regex/referencing/
 # fancy-regex stack.
 jsonschema = { version = "0.61", default-features = false }
 libc = "0.2"
+monty = "1.7.0"
+monty-types = "1.7.0"
+ruff_python_parser = "=0.0.21"
 reqwest = { version = "0.13.1", default-features = false, features = ["json", "rustls-no-provider", "socks"] }
-# NOT "parallel": the Workflow VM stays single-threaded and bridges to the
-# multi-thread engine over channels (see crates/workflow-js).
 rquickjs = { version = "0.14", features = ["futures"] }
 rustls = { version = "0.23.36", default-features = false, features = ["ring", "std", "tls12"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
@@ -106,7 +104,7 @@ toml_edit = "0.25.12"
 sha2 = "0.11"
 tower-http = { version = "0.7", features = ["cors"] }
 tracing = "0.1"
-gix = { version = "=0.90.0", default-features = false, features = ["sha1", "sha256"] }
+gix = { version = "=0.91.0", default-features = false, features = ["sha1", "sha256"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1.11", features = ["v4"] }
 mimalloc = { version = "0.1", default-features = false }

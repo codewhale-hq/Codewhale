@@ -61,19 +61,18 @@ impl Engine {
             .as_ref()
             .filter(|_| ext_enabled || creator_eligible)
         {
+            let first_sync_wait = attachment.first_sync_wait(EXTENSION_FIRST_SYNC_WAIT);
             if ext_enabled {
                 if attachment.selection_settled()
                     && (!creator_eligible || !is_creator || attachment.creator_ready())
                 {
                     attachment.sync_in_background();
                 } else {
-                    attachment.sync_within(EXTENSION_FIRST_SYNC_WAIT).await;
+                    attachment.sync_within(first_sync_wait).await;
                 }
             } else if creator_eligible {
                 if is_creator && !attachment.creator_ready() {
-                    attachment
-                        .sync_creator_within(EXTENSION_FIRST_SYNC_WAIT)
-                        .await;
+                    attachment.sync_creator_within(first_sync_wait).await;
                 } else {
                     attachment.sync_creator_in_background();
                 }
@@ -131,10 +130,10 @@ impl Engine {
             })
             .map(Arc::from);
         let shell = authority.allow_shell
+            && self.shell_tool_enabled()
             && self.turn_acp_shell_ceiling.unwrap_or(authority.allow_shell)
             && authority.mode != AppMode::Plan
             && self.api_config.allow_shell()
-            && self.config.features.enabled(Feature::ShellTool)
             && (!requested || backend.is_some());
         context = context.with_shell_policy(if shell {
             codewhale_agent_contract::worker_profile::ShellPolicy::Full
@@ -262,30 +261,52 @@ impl Engine {
                 Some(catalog),
                 authority.mode,
                 &always_load,
-                &[],
                 false,
                 allowed,
-                self.config.disallowed_tools.clone(),
+                self.surface_denied_tools(),
                 self.config.max_tool_calls,
                 tool_catalog::ToolMode::Direct,
             )
             .with_extension_tool_names(extension_tool_names),
             mcp_tool_names,
             mcp,
+            #[cfg(test)]
             subagent_runtime_model: None,
             mailbox: None,
             plugin_tool_names,
         }
     }
+
+    pub(super) fn prune_context_turned_off(&self) -> bool {
+        self.api_config
+            .tools
+            .as_ref()
+            .and_then(|tools| tools.overrides.as_ref())
+            .is_some_and(|overrides| {
+                overrides.iter().any(|(name, value)| {
+                    name.eq_ignore_ascii_case(codewhale_tools::names::PRUNE_CONTEXT_NAME)
+                        && matches!(value, codewhale_runtime::config::ToolOverride::Disabled)
+                })
+            })
+    }
+
+    pub(super) fn surface_denied_tools(&self) -> Option<Vec<String>> {
+        let mut denied = self.config.disallowed_tools.clone();
+        if self.prune_context_turned_off() {
+            denied
+                .get_or_insert_default()
+                .push(codewhale_tools::names::PRUNE_CONTEXT_NAME.to_string());
+        }
+        denied
+    }
 }
 fn remove_acp_overridden_builtin(registry: &mut crate::tools::ToolRegistry, tool_name: &str) {
     let aliases: &[&str] = match tool_name {
-        "bash" | "Bash" | "exec_shell" => &["bash", "Bash", "exec_shell"],
+        "bash" | "Bash" | "exec_shell" => &["bash", "exec_shell"],
         "read" | "write" | "edit" | "File" | "read_file" | "write_file" | "edit_file" => &[
             "read",
             "write",
             "edit",
-            "File",
             "read_file",
             "write_file",
             "edit_file",
@@ -363,7 +384,6 @@ mod tests {
             "exec_shell",
             "exec_shell_interact",
             "code_execution",
-            "js_execution",
             "execute_tools",
             "tool_search",
             "Task",
@@ -402,7 +422,7 @@ mod tests {
                 build
                     .surface
                     .registry
-                    .execute_full("Bash", input)
+                    .execute_full("bash", input)
                     .await
                     .is_err()
             );
@@ -454,7 +474,6 @@ mod tests {
             "read",
             "write",
             "edit",
-            "File",
             "read_file",
             "write_file",
             "edit_file",

@@ -100,6 +100,7 @@ pub type OwnerAccountingOriginLookup =
 
 #[derive(Clone)]
 pub struct RuntimeToolServices {
+    pub fleet_authority: Option<FleetToolAuthority>,
     pub accounting_origin: Option<crate::cost_status::NativeUsageOrigin>,
     pub owner_accounting_origin: Option<OwnerAccountingOriginLookup>,
     pub runtime_mcp_servers: Option<(PathBuf, crate::mcp::SharedRuntimeMcpServers)>,
@@ -134,6 +135,7 @@ pub struct RuntimeToolServices {
 impl Default for RuntimeToolServices {
     fn default() -> Self {
         Self {
+            fleet_authority: None,
             accounting_origin: None,
             owner_accounting_origin: None,
             runtime_mcp_servers: None,
@@ -370,7 +372,6 @@ impl ToolAuthorityEnvelope {
             .normalized()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     fn is_within(&self, outer: &Self) -> bool {
         if self.shell > outer.shell
             || self.verification > outer.verification
@@ -424,7 +425,21 @@ impl ToolAuthorityEnvelope {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone)]
+pub struct FleetToolAuthority(Arc<ToolAuthorityEnvelope>);
+
+impl FleetToolAuthority {
+    pub(crate) fn new(envelope: ToolAuthorityEnvelope) -> Result<Self, String> {
+        let envelope = envelope.normalized()?;
+        if let Some(outer) = process_tool_authority()
+            && !envelope.is_within(&outer)
+        {
+            return Err("Fleet worker scope exceeds the process authority".to_string());
+        }
+        Ok(Self(Arc::new(envelope)))
+    }
+}
+
 fn authority_path_is_within_root(path: &str, root: &str) -> bool {
     root == "."
         || path == root
@@ -601,6 +616,7 @@ pub struct ToolExecutionState {
     pub child_host: Option<Arc<crate::tools::subagent::engine::ChildAuthority>>,
     /// Set only on the context of one call a person approved on a card.
     pub human_decision: Option<crate::core::engine::HumanDecision>,
+    pub(crate) team_approval: std::sync::Weak<crate::extension_host::TeamApproval>,
     /// Carried authorization for a changing `plugin_manager` call.
     pub creator_decision: Option<crate::extension_host::creator_policy::CreatorDecisionCarrier>,
     pub mcp_always_binding: Option<u64>,
@@ -626,8 +642,6 @@ pub struct ToolExecutionState {
     pub tool_authority: Option<Arc<ToolAuthorityEnvelope>>,
     /// Whether to allow paths outside workspace
     pub trust_mode: bool,
-    /// Path for notes file
-    pub notes_path: PathBuf,
     /// Explicit skills directory used for model-visible skill discovery.
     pub skills_dir: Option<PathBuf>,
     /// Session-pinned skill discovery, bundle policy and ambient index limits.
@@ -725,6 +739,7 @@ pub struct ToolExecutionState {
     pub search_api_key: Option<String>,
     /// Optional DuckDuckGo-compatible HTML endpoint override for `web_search`.
     pub search_base_url: Option<String>,
+    pub third_party_search: crate::tools::web::consent::ThirdPartySearchPermit,
     /// Opaque client for the active route's documented first-party search
     /// tool. It owns provider authentication internally and is attached only
     /// when the exact route capability says server-side search is supported.
@@ -770,26 +785,17 @@ impl ToolContext {
     /// boundary by itself.
     #[must_use]
     pub fn for_empty_registry() -> Self {
-        Self::with_options(PathBuf::new(), false, PathBuf::new())
+        Self::with_options(PathBuf::new(), false)
     }
 
     /// Create a new `ToolContext` with default settings.
     #[must_use]
     pub fn new(workspace: impl Into<PathBuf>) -> Self {
-        let workspace = workspace.into();
-        // Prefer .codewhale, fall back to .deepseek for project-local state
-        let notes_path = codewhale_config::resolve_project_state_dir(&workspace, "notes.md")
-            .expect("hardcoded project notes state path is valid")
-            .1;
-        Self::with_options(workspace, false, notes_path)
+        Self::with_options(workspace, false)
     }
 
     /// Create a `ToolContext` with all settings specified.
-    pub fn with_options(
-        workspace: impl Into<PathBuf>,
-        trust_mode: bool,
-        notes_path: impl Into<PathBuf>,
-    ) -> Self {
+    pub fn with_options(workspace: impl Into<PathBuf>, trust_mode: bool) -> Self {
         let workspace = workspace.into();
         let shell_manager = new_shared_shell_manager(workspace.clone());
         let tool_authority = process_tool_authority();
@@ -806,6 +812,7 @@ impl ToolContext {
                 acp_host: None,
                 child_host: None,
                 human_decision: None,
+                team_approval: std::sync::Weak::new(),
                 creator_decision: None,
                 mcp_always_binding: None,
                 account_fence: None,
@@ -817,7 +824,6 @@ impl ToolContext {
                 origin_turn_id: None,
                 tool_authority,
                 trust_mode,
-                notes_path: notes_path.into(),
                 skills_dir: None,
                 skills_config: Default::default(),
                 plugin_registry: None,
@@ -846,6 +852,7 @@ impl ToolContext {
                 search_provider: codewhale_runtime::config::SearchProvider::default(),
                 search_api_key: None,
                 search_base_url: None,
+                third_party_search: crate::tools::web::consent::ThirdPartySearchPermit::default(),
                 provider_native_search: None,
                 route_capabilities: codewhale_config::route::RouteCapabilities::default(),
                 nested_call_gate: None,
@@ -861,10 +868,9 @@ impl ToolContext {
     pub fn with_auto_approve(
         workspace: impl Into<PathBuf>,
         trust_mode: bool,
-        notes_path: impl Into<PathBuf>,
         auto_approve: bool,
     ) -> Self {
-        let mut context = Self::with_options(workspace, trust_mode, notes_path);
+        let mut context = Self::with_options(workspace, trust_mode);
         context.auto_approve = auto_approve;
         // The bit stands for a posture, so fold it here rather than leaving the
         // two fields to disagree. A turn-level builder overwrites this with the
@@ -883,6 +889,10 @@ impl ToolContext {
     /// Attach durable runtime services to tools.
     #[must_use]
     pub fn with_runtime_services(mut self, runtime: RuntimeToolServices) -> Self {
+        if let Some(cap) = &runtime.fleet_authority {
+            self.tool_authority = Some(cap.0.clone());
+            self.shell_policy = self.authority_clamped_shell_policy(self.shell_policy);
+        }
         self.runtime = runtime;
         self
     }
@@ -992,6 +1002,12 @@ impl ToolContext {
     }
 
     fn authority_clamped_shell_policy(&self, policy: ShellPolicy) -> ShellPolicy {
+        if !self
+            .features
+            .enabled(codewhale_runtime::features::Feature::ShellTool)
+        {
+            return ShellPolicy::None;
+        }
         let policy = match self.tool_authority.as_deref() {
             Some(cap) => policy.min_with(cap.shell.shell_policy()),
             None => policy,
@@ -1397,6 +1413,7 @@ impl ToolContext {
     /// Set feature flags for tool execution.
     pub fn with_features(mut self, features: Features) -> Self {
         self.features = features;
+        self.set_shell_policy(self.shell_policy);
         self
     }
 
@@ -1964,6 +1981,10 @@ pub fn resolve_home_path_with(
 /// The core trait that all tools must implement.
 #[async_trait]
 pub trait ToolSpec: Send + Sync {
+    fn native_user_input(&self) -> bool {
+        false
+    }
+
     fn delegated_mcp_read(&self) -> Option<Arc<crate::mcp::DelegatedMcpRead>> {
         None
     }
@@ -2085,6 +2106,10 @@ pub trait ToolSpec: Send + Sync {
     /// and MCP tool) changes nothing.
     fn extension_caller(&self) -> Option<crate::tools::codemode::ExtensionCaller> {
         None
+    }
+
+    fn allows_team_member(&self, _internal_id: &str, _workspace: &std::path::Path) -> bool {
+        false
     }
 
     /// Returns whether this tool should be excluded from the model-visible

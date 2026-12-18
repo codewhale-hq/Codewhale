@@ -174,7 +174,7 @@ FunctionEnd
 ; Only a reviewed release build defines COMPILED_HOST. The component is
 ; explicitly opt-in and never changes [extension_host] runtime = "node".
 !ifdef COMPILED_HOST
-Section /o "Compiled extension host (Bun, opt-in)" SecCompiledHost
+Section /o "Compiled plugin host (Bun, opt-in)" SecCompiledHost
   SetOutPath "$INSTDIR\bin"
   File "codewhale-extension-host.exe"
   File "codewhale-extension-host.LICENSES.txt"

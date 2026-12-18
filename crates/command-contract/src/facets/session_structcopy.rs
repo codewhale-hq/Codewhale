@@ -134,7 +134,6 @@ pub struct StructcopyWorkflow {
     pub source_file: Option<String>,
     pub workflow_id: Option<String>,
     pub workflow_goal: Option<String>,
-    pub token_budget: Option<u64>,
     pub child_count: usize,
     pub schema_error_count: usize,
     pub schema_repair_count: u64,
@@ -148,8 +147,11 @@ pub struct StructcopyWorkflow {
     pub branch_count: Option<usize>,
     pub control_count: Option<usize>,
     pub execution_status: Option<StructcopyExecutionStatus>,
+    #[serde(default)]
     pub gate_count: usize,
+    #[serde(default)]
     pub blocked_gate_count: usize,
+    #[serde(default)]
     pub gate_status: Vec<StructcopyGate>,
     pub error: Option<String>,
     pub usage: Option<StructcopyUsage>,

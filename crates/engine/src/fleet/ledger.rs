@@ -137,6 +137,8 @@ pub enum FleetLedgerRecord {
         timestamp: String,
         #[serde(default = "default_terminal_task_status")]
         status: FleetTaskLedgerStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restored: Option<FleetRestoredAttempt>,
     },
     /// Exact owner lifecycle high-water mark retained across compaction. Raw
     /// lifecycle records remain the normal source; this checkpoint prevents a
@@ -251,6 +253,31 @@ pub const BUDGET_ALERT_TASK: &str = "__run__";
 pub const BUDGET_ALERT_CHANNEL: &str = "budget_exceeded";
 
 impl FleetLedgerState {
+    #[must_use]
+    pub fn task_result(&self, run_id: &FleetRunId, task_id: &str) -> Option<&FleetReceipt> {
+        let key = task_key(&run_id.0, task_id);
+        let task = self.tasks.get(&key)?;
+        let receipt = self.receipts.get(&key)?;
+        ((matches!(
+            task.status,
+            FleetTaskLedgerStatus::Completed | FleetTaskLedgerStatus::Failed
+        ) || (task.status == FleetTaskLedgerStatus::Cancelled
+            && receipt.completion() == codewhale_protocol::fleet::FleetCompletion::Interrupted))
+            && &task.entry.run_id == run_id
+            && task.entry.task_id == task_id
+            && &receipt.run_id == run_id
+            && receipt.task_id == task_id
+            && !(task.status == FleetTaskLedgerStatus::Failed
+                && receipt.result == FleetTaskResult::Pass)
+            && !receipt.worker_id.trim().is_empty()
+            && task.leased_to.as_deref() == Some(receipt.worker_id.as_str())
+            && match receipt.attempt {
+                Some(attempt) => attempt > 0 && attempt == task.entry.attempts,
+                None => task.entry.attempts <= 1,
+            })
+        .then_some(receipt)
+    }
+
     /// Accumulated worker usage for one run; zero when nothing reported.
     #[must_use]
     pub fn run_usage(&self, run_id: &FleetRunId) -> FleetRunUsage {
@@ -295,6 +322,24 @@ pub enum FleetTaskLedgerStatus {
 
 fn default_terminal_task_status() -> FleetTaskLedgerStatus {
     FleetTaskLedgerStatus::Completed
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetRestoredAttempt {
+    pub attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leased_at: Option<String>,
+}
+
+#[must_use]
+#[derive(Debug, Clone)]
+pub struct FleetReviveLease {
+    pub run_id: FleetRunId,
+    pub task_id: String,
+    pub worker_id: String,
+    pub attempt: u32,
+    latest_seq: u64,
+    previous: Option<FleetTaskState>,
 }
 
 #[derive(Debug, Clone)]
@@ -380,6 +425,15 @@ impl FleetLedger {
         })
     }
 
+    pub fn inspect_existing_state(workspace: &Path) -> Result<FleetLedgerState> {
+        let mut state = FleetLedgerState::default();
+        Self::visit_diagnostic_records(workspace, |record| {
+            apply_record(&mut state, record?);
+            Ok(())
+        })?;
+        Ok(state)
+    }
+
     pub fn visit_diagnostic_records(
         workspace: &Path,
         mut visit: impl FnMut(Result<FleetLedgerRecord>) -> Result<()>,
@@ -393,7 +447,7 @@ impl FleetLedger {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.into()),
         };
-        match ledger_file.open_file() {
+        match ledger_file.open_file_shared() {
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.into()),
@@ -403,13 +457,13 @@ impl FleetLedger {
             &Path::new(FLEET_DIR).join(FLEET_LEDGER_LOCK_FILE),
             false,
         )?;
-        let lock = fd_lock::RwLock::new(lock_file.open_file()?);
+        let lock = fd_lock::RwLock::new(lock_file.open_file_shared()?);
         let (ledger, committed) = {
             let guard = lock.read()?;
-            if !same_file(&guard, &lock_file.open_file()?)? {
+            if !same_file(&guard, &lock_file.open_file_shared()?)? {
                 bail!("Fleet diagnostic lock was replaced");
             }
-            let ledger = ledger_file.open_file()?;
+            let ledger = ledger_file.open_file_shared()?;
             let committed = ledger.metadata()?.len();
             (ledger, committed)
         };
@@ -605,6 +659,98 @@ impl FleetLedger {
         })
     }
 
+    pub fn revive_worker_lease(
+        &self,
+        run_id: &FleetRunId,
+        task_id: &str,
+        worker_id: &str,
+        timestamp: &str,
+    ) -> Result<Option<FleetReviveLease>> {
+        self.with_write_lock(|| {
+            let state = self.rebuild_state_unlocked()?;
+            if state.workers.get(worker_id) == Some(&FleetWorkerStatus::Retired) {
+                return Ok(None);
+            }
+            let Some(task) = state.tasks.get(&task_key(&run_id.0, task_id)) else {
+                return Ok(None);
+            };
+            let already_leased = match task.status {
+                FleetTaskLedgerStatus::Enqueued => return Ok(None),
+                FleetTaskLedgerStatus::Leased => true,
+                FleetTaskLedgerStatus::Completed
+                | FleetTaskLedgerStatus::Failed
+                | FleetTaskLedgerStatus::Cancelled => false,
+            };
+            if already_leased && task.leased_to.as_deref() != Some(worker_id) {
+                return Ok(None);
+            }
+            if !already_leased {
+                self.append_record_unlocked(&FleetLedgerRecord::TaskLeased {
+                    run_id: run_id.clone(),
+                    task_id: task_id.to_string(),
+                    worker_id: worker_id.to_string(),
+                    leased_at: timestamp.to_string(),
+                    lease_expires_at: None,
+                })?;
+            }
+            Ok(Some(FleetReviveLease {
+                run_id: run_id.clone(),
+                task_id: task_id.to_string(),
+                worker_id: worker_id.to_string(),
+                attempt: task
+                    .entry
+                    .attempts
+                    .saturating_add(u32::from(!already_leased)),
+                latest_seq: state
+                    .latest_seq
+                    .get(&event_key(worker_id, &run_id.0, task_id))
+                    .copied()
+                    .unwrap_or(0),
+                previous: (!already_leased).then(|| task.clone()),
+            }))
+        })
+    }
+
+    pub fn withdraw_unstarted_revive(&self, lease: &FleetReviveLease) -> Result<bool> {
+        let Some(previous) = &lease.previous else {
+            return Ok(false);
+        };
+        self.with_write_lock(|| {
+            let state = self.rebuild_state_unlocked()?;
+            let Some(task) = state.tasks.get(&task_key(&lease.run_id.0, &lease.task_id)) else {
+                return Ok(false);
+            };
+            let latest_seq = state
+                .latest_seq
+                .get(&event_key(
+                    &lease.worker_id,
+                    &lease.run_id.0,
+                    &lease.task_id,
+                ))
+                .copied()
+                .unwrap_or(0);
+            if task.status != FleetTaskLedgerStatus::Leased
+                || task.leased_to.as_deref() != Some(lease.worker_id.as_str())
+                || task.entry.attempts != lease.attempt
+                || latest_seq != lease.latest_seq
+            {
+                return Ok(false);
+            }
+            self.append_record_unlocked(&FleetLedgerRecord::TaskCompletedOrFailed {
+                run_id: lease.run_id.clone(),
+                task_id: lease.task_id.clone(),
+                worker_id: previous.leased_to.clone().unwrap_or_default(),
+                timestamp: previous.completed_at.clone().unwrap_or_default(),
+                status: previous.status,
+                restored: Some(FleetRestoredAttempt {
+                    attempts: previous.entry.attempts,
+                    leased_at: previous.leased_at.clone(),
+                }),
+            })?;
+            Ok(true)
+        })
+    }
+
     /// Atomically lease one queued task to an idle logical worker.
     ///
     /// The queue snapshot, task/worker eligibility checks, run-capacity check,
@@ -775,6 +921,7 @@ impl FleetLedger {
             worker_id: worker_id.unwrap_or_default().to_string(),
             timestamp: timestamp.to_string(),
             status,
+            restored: None,
         })
     }
 
@@ -782,6 +929,7 @@ impl FleetLedger {
     /// observed by the verifier are still current. A concurrent restart changes
     /// both the attempt counter and lifecycle sequence, so late verification
     /// can never fail the replacement attempt.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn mark_task_terminal_status_if_unchanged(
         &self,
@@ -818,6 +966,7 @@ impl FleetLedger {
                 worker_id: worker_id.to_string(),
                 timestamp: timestamp.to_string(),
                 status,
+                restored: None,
             })?;
             Ok(true)
         })
@@ -1383,10 +1532,10 @@ impl FleetLedger {
         })
     }
 
-    /// Atomically cancel an active task, optionally requiring one exact lease.
+    /// Atomically cancel an active task, optionally matching its current worker.
     ///
     /// `expected_worker_id = Some` is a compare-and-set for an operator command
-    /// targeting a specific live worker. `None` expresses run-wide cancellation
+    /// targeting any attempt of a live worker. `None` expresses run-wide cancellation
     /// and accepts either a queued task or whichever worker leased it before
     /// this transaction acquired the lock.
     pub fn cancel_task_if_active(
@@ -1394,6 +1543,41 @@ impl FleetLedger {
         run_id: &FleetRunId,
         task_id: &str,
         expected_worker_id: Option<&str>,
+        timestamp: &str,
+        signal: Option<&str>,
+        cancelled_by: Option<&str>,
+    ) -> Result<bool> {
+        self.cancel_matching_task(
+            run_id,
+            task_id,
+            expected_worker_id.map(|worker| (worker, None)),
+            timestamp,
+            signal,
+            cancelled_by,
+        )
+    }
+
+    pub(super) fn interrupt_lease(
+        &self,
+        task: &FleetTaskState,
+        worker_id: &str,
+        timestamp: &str,
+    ) -> Result<bool> {
+        self.cancel_matching_task(
+            &task.entry.run_id,
+            &task.entry.task_id,
+            Some((worker_id, Some(task.entry.attempts))),
+            timestamp,
+            Some("operator"),
+            Some("operator"),
+        )
+    }
+
+    fn cancel_matching_task(
+        &self,
+        run_id: &FleetRunId,
+        task_id: &str,
+        lease: Option<(&str, Option<u32>)>,
         timestamp: &str,
         signal: Option<&str>,
         cancelled_by: Option<&str>,
@@ -1410,9 +1594,10 @@ impl FleetLedger {
             ) {
                 return Ok(false);
             }
-            if expected_worker_id.is_some_and(|expected| {
+            if lease.is_some_and(|(worker, attempt)| {
                 task.status != FleetTaskLedgerStatus::Leased
-                    || task.leased_to.as_deref() != Some(expected)
+                    || task.leased_to.as_deref() != Some(worker)
+                    || attempt.is_some_and(|expected| task.entry.attempts != expected)
             }) {
                 return Ok(false);
             }
@@ -1459,6 +1644,7 @@ impl FleetLedger {
                     worker_id: String::new(),
                     timestamp: timestamp.to_string(),
                     status: FleetTaskLedgerStatus::Cancelled,
+                    restored: None,
                 })?;
             }
             Ok(true)
@@ -1528,6 +1714,7 @@ impl FleetLedger {
         })
     }
 
+    #[cfg(test)]
     pub fn record_alert(
         &self,
         run_id: &FleetRunId,
@@ -1765,6 +1952,7 @@ impl FleetLedger {
 
     /// Claim the next available inbox task for `worker_id`. Returns the
     /// enqueued entry and appends a lease record.
+    #[cfg(test)]
     pub fn claim_next(
         &self,
         worker_id: &str,
@@ -1867,6 +2055,7 @@ impl FleetLedger {
                             worker_id: task.leased_to.clone().unwrap_or_default(),
                             timestamp: task.completed_at.clone().unwrap_or_default(),
                             status: task.status,
+                            restored: None,
                         },
                     )?);
                 }
@@ -2047,6 +2236,7 @@ fn runtime_events_from_record(
             worker_id,
             timestamp,
             status,
+            ..
         } => vec![FleetRuntimeEvent {
             cursor: fleet_runtime_cursor(run_id, "task_terminal", ledger_ordinal, replay_epoch),
             event: "fleet.task.terminal".to_string(),
@@ -2487,8 +2677,15 @@ pub fn apply_record(state: &mut FleetLedgerState, record: FleetLedgerRecord) {
             worker_id,
             timestamp,
             status,
+            restored,
         } => {
             mark_task_terminal(state, &run_id, &task_id, &worker_id, &timestamp, status);
+            if let Some(restored) = restored
+                && let Some(task) = state.tasks.get_mut(&task_key(&run_id.0, &task_id))
+            {
+                task.entry.attempts = restored.attempts;
+                task.leased_at = restored.leased_at;
+            }
         }
         FleetLedgerRecord::TaskLifecycleCheckpoint {
             run_id,
@@ -2846,8 +3043,14 @@ mod tests {
         );
     }
 
-    /// The workspace lock sidecar is created through the confined, private
-    /// file helper: owner-only, never umask-widened.
+    #[test]
+    fn inspecting_unused_workspace_does_not_create_a_fleet_ledger() {
+        let workspace = TempDir::new().unwrap();
+        let state = FleetLedger::inspect_existing_state(workspace.path()).unwrap();
+        assert!(state.runs.is_empty());
+        assert!(!workspace.path().join(".codewhale").exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn ledger_lock_file_is_owner_only() {
@@ -2995,6 +3198,7 @@ mod tests {
 
     fn sample_run(id: &str) -> FleetRun {
         FleetRun {
+            coordinator_thread_id: None,
             id: FleetRunId::from(id),
             name: "smoke".to_string(),
             status: FleetRunStatus::Running,
@@ -3182,6 +3386,7 @@ mod tests {
             .unwrap();
         ledger
             .record_receipt(FleetReceipt {
+                outcome: None,
                 run_id: run.id.clone(),
                 task_id: "task-a".to_string(),
                 worker_id: "worker-1".to_string(),
@@ -3289,6 +3494,111 @@ mod tests {
                 .iter()
                 .all(|event| !page.events.iter().any(|old| old.cursor == event.cursor)),
             "a compaction epoch must rotate every retained transition cursor"
+        );
+    }
+
+    #[test]
+    fn task_result_returns_only_the_current_attempt_receipt() {
+        let tmp = TempDir::new().unwrap();
+        let ledger = FleetLedger::open(tmp.path()).unwrap();
+        let run = sample_run("results");
+        ledger.create_run(&run).unwrap();
+        let receipt = |task: &str, worker: &str, attempt: Option<u32>, result: &str| {
+            serde_json::from_value::<FleetReceipt>(serde_json::json!({
+                "run_id": "results", "task_id": task, "worker_id": worker, "attempt": attempt,
+                "completed_at": "2026-12-13T08:00:02Z", "result": result, "artifacts": []
+            }))
+            .unwrap()
+        };
+        let finish = |task: &str, leases: u32, status: Option<FleetTaskLedgerStatus>| {
+            ledger.enqueue(sample_entry("results", task)).unwrap();
+            for _ in 0..leases {
+                ledger
+                    .lease_task(&run.id, task, "w", "2026-12-13T08:00:01Z", None)
+                    .unwrap();
+            }
+            if let Some(status) = status {
+                ledger
+                    .mark_task_terminal_status(
+                        &run.id,
+                        task,
+                        Some("w"),
+                        "2026-12-13T08:00:02Z",
+                        status,
+                    )
+                    .unwrap();
+            }
+        };
+        let done = Some(FleetTaskLedgerStatus::Completed);
+        finish("current", 1, done);
+        ledger
+            .record_receipt(receipt("current", "w", Some(1), "pass"))
+            .unwrap();
+        finish("legacy", 1, done);
+        ledger
+            .record_receipt(receipt("legacy", "w", None, "partial"))
+            .unwrap();
+        finish("stale", 2, done);
+        ledger
+            .record_receipt(receipt("stale", "w", Some(1), "pass"))
+            .unwrap();
+        finish("legacy-retried", 2, done);
+        ledger
+            .record_receipt(receipt("legacy-retried", "w", None, "pass"))
+            .unwrap();
+        finish("other-worker", 1, done);
+        ledger
+            .record_receipt(receipt("other-worker", "x", Some(1), "pass"))
+            .unwrap();
+        finish("running", 1, done);
+        ledger
+            .record_receipt(receipt("running", "w", Some(1), "pass"))
+            .unwrap();
+        ledger
+            .lease_task(&run.id, "running", "w", "2026-12-13T08:00:03Z", None)
+            .unwrap();
+        finish("contradiction", 1, Some(FleetTaskLedgerStatus::Failed));
+        ledger
+            .record_receipt(receipt("contradiction", "w", Some(1), "pass"))
+            .unwrap();
+        finish("failed", 1, Some(FleetTaskLedgerStatus::Failed));
+        ledger
+            .record_receipt(receipt("failed", "w", Some(1), "fail"))
+            .unwrap();
+        finish("timed-out", 1, Some(FleetTaskLedgerStatus::Cancelled));
+        ledger
+            .record_receipt(receipt("timed-out", "w", Some(1), "timeout"))
+            .unwrap();
+        finish("skipped", 1, Some(FleetTaskLedgerStatus::Cancelled));
+        ledger
+            .record_receipt(receipt("skipped", "w", Some(1), "skip"))
+            .unwrap();
+
+        let state = ledger.rebuild_state().unwrap();
+        let visible = |task: &str| state.task_result(&run.id, task).is_some();
+        for task in ["current", "legacy", "failed", "timed-out"] {
+            assert!(visible(task), "{task}");
+        }
+        for task in [
+            "stale",
+            "legacy-retried",
+            "other-worker",
+            "running",
+            "contradiction",
+            "skipped",
+            "absent",
+        ] {
+            assert!(!visible(task), "{task}");
+            assert_eq!(
+                state.receipts.contains_key(&task_key("results", task)),
+                task != "absent",
+                "{task}"
+            );
+        }
+        assert!(
+            state
+                .task_result(&FleetRunId::from("other"), "current")
+                .is_none()
         );
     }
 
@@ -3608,6 +3918,7 @@ mod tests {
         let state = ledger.rebuild_state().unwrap();
         let expected_seq = state.latest_seq["worker-1:run-1:task-a"];
         let expected_heartbeat = state.heartbeats["worker-1"].timestamp.clone();
+        let interrupted = &state.tasks["run-1:task-a"];
         let root = tmp.path().to_path_buf();
         let barrier = Arc::new(Barrier::new(2));
         let handles = (0..2)
@@ -3642,7 +3953,16 @@ mod tests {
             .count();
 
         assert_eq!(winners, 1);
+        assert!(
+            !ledger
+                .interrupt_lease(interrupted, "worker-1", "2026-06-12T17:03:00Z")
+                .unwrap()
+        );
         let state = ledger.rebuild_state().unwrap();
+        assert_eq!(
+            state.tasks["run-1:task-a"].status,
+            FleetTaskLedgerStatus::Leased
+        );
         assert_eq!(state.tasks["run-1:task-a"].entry.attempts, 2);
         assert_eq!(state.latest_seq["worker-1:run-1:task-a"], expected_seq + 2);
     }
@@ -3972,6 +4292,7 @@ mod tests {
         );
 
         let receipt = |attempt, result| FleetReceipt {
+            outcome: None,
             run_id: run_id.clone(),
             task_id: "task-a".to_string(),
             worker_id: "worker-1".to_string(),
@@ -4256,6 +4577,7 @@ mod tests {
             .unwrap();
         ledger
             .record_receipt(FleetReceipt {
+                outcome: None,
                 run_id: FleetRunId::from("run-1"),
                 task_id: "task-a".to_string(),
                 worker_id: "worker-1".to_string(),
@@ -4372,6 +4694,7 @@ mod tests {
                 },
                 Some(FleetTaskLedgerStatus::Failed),
                 FleetReceipt {
+                    outcome: None,
                     run_id: run_id.clone(),
                     task_id: "task-a".to_string(),
                     worker_id: "worker-1".to_string(),
@@ -4619,6 +4942,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let ledger = FleetLedger::open(tmp.path()).unwrap();
         let receipt = FleetReceipt {
+            outcome: None,
             run_id: FleetRunId::from("run-1"),
             task_id: "task-a".to_string(),
             worker_id: "worker-1".to_string(),

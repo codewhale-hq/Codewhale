@@ -23,7 +23,7 @@ export const RUNTIME: RuntimeInfo =
     : { name: 'node', version: process.versions.node }
 
 function refuse(what: string): never {
-  throw new Error(`${what} is not available to extensions`)
+  throw new Error(`${what} is not available to plugins`)
 }
 
 // ---------------------------------------------------------------------------
@@ -235,7 +235,7 @@ async function verifyBunLockdown(locked: Set<string>) {
       () => 'reachable',
       (error) => String((error as Error)?.message ?? error),
     )
-    if (outcome !== `${what} is not available to extensions`) {
+    if (outcome !== `${what} is not available to plugins`) {
       throw new Error(`native-code lockdown does not hold on Bun ${RUNTIME.version}: ${what} (${outcome})`)
     }
   }

@@ -88,15 +88,10 @@ fn start_in(workspace: SealedWorkspace, launch: Launch<'_>) -> (SealedWorkspace,
         no_color,
         keep_composer,
     } = launch;
-    let trust = workspace.workspace().join(".deepseek");
     let sessions = workspace.home().join(".codewhale/sessions");
-    for directory in [&trust, &sessions] {
-        std::fs::create_dir_all(directory).unwrap();
-    }
-    let mut fixtures = vec![
-        (workspace.home().join(".codewhale/.onboarded"), Vec::new()),
-        (trust.join("trusted"), Vec::new()),
-    ];
+    std::fs::create_dir_all(&sessions).unwrap();
+    workspace.trust_workspace().unwrap();
+    let mut fixtures = vec![(workspace.home().join(".codewhale/.onboarded"), Vec::new())];
     if let Some(theme) = theme {
         fixtures.push((
             workspace.home().join(".codewhale/settings.toml"),
@@ -174,7 +169,7 @@ fn start_in(workspace: SealedWorkspace, launch: Launch<'_>) -> (SealedWorkspace,
 }
 
 pub(crate) fn explore_offline_from_composer(tui: &mut Harness) {
-    wait(tui, "Type a message");
+    wait(tui, "Describe a task");
     tui.type_line("seed").expect("send a first message");
     wait(tui, "Choose your model provider");
     tui.send(keys::key::ctrl('o')).unwrap();
@@ -275,6 +270,18 @@ fn raw_slash_input_keeps_a_steady_submit_cue_and_runs_on_enter_without_another_k
 }
 
 #[test]
+fn clicking_send_on_fresh_home_opens_the_command_in_a_new_session() {
+    let (_workspace, mut tui) = start_with_titles(24, 80, false, &[]);
+    tui.paste("/mcp").unwrap();
+    wait(&mut tui, "[↵]");
+    click_text(&mut tui, "[↵]");
+    wait_for_plugins_screen(&mut tui);
+    tui.send(keys::key::esc()).unwrap();
+    wait(&mut tui, "What do you want to accomplish?");
+    tui.shutdown();
+}
+
+#[test]
 fn launch_recent_click_then_enter_resumes_without_another_mouse_event() {
     for (rows, cols) in SIZES {
         let (_workspace, mut tui) = start(rows, cols, false);
@@ -316,8 +323,7 @@ fn launch_mcp_summary_opens_manager_by_click_and_keyboard() {
         tui.send(keys::key::esc()).unwrap();
         wait(&mut tui, "New session");
         assert!(!tui.frame().contains("launch-proof"));
-        // New session, recent sessions, then MCP.
-        for _ in 0..3 {
+        for _ in 0..4 {
             tui.send(keys::key::down()).unwrap();
         }
         tui.send(keys::key::enter()).unwrap();
@@ -414,7 +420,7 @@ fn workbench_settings_visual_evidence() {
     for (command, title, name) in [
         ("/model", "route ·", "models"),
         ("/provider", "Provider", "providers"),
-        ("/fleet", "Coordinator", "fleet"),
+        ("/fleet members", "Coordinator", "fleet"),
         ("/plugin", "Installed", "plugins"),
         ("/config", "Settings", "settings"),
         ("/statusline", "Status", "statusline"),
@@ -472,24 +478,21 @@ fn launch_long_resume_title_preserves_warning_and_truthful_enter_hint() {
         wait(&mut tui, "resume");
         tui.wait_for_idle(Duration::from_millis(200), WAIT).unwrap();
         capture(&mut tui, "confirm-long");
-        let text = tui
-            .frame()
-            .text()
-            .chars()
-            .map(|ch| {
-                if ('\u{2500}'..='\u{257f}').contains(&ch) {
-                    ' '
-                } else {
-                    ch
-                }
+        let frame = tui.frame();
+        let (warning_row, _) = frame.find_text("This replaces").expect("resume warning");
+        let panel = (warning_row..frame.rows())
+            .map(|y| frame.row(y))
+            .map_while(|row| {
+                let (_, body) = row.split_once(['│', '|'])?;
+                let (body, _) = body.rsplit_once(['│', '|'])?;
+                Some(body.trim().to_owned())
             })
-            .collect::<String>()
-            .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
         assert!(
-            text.contains("This replaces the current context with that session's history."),
-            "{text}"
+            panel.starts_with("This replaces the current context with that session's history."),
+            "{}",
+            frame.text()
         );
         tui.send(keys::key::tab()).unwrap();
         tui.wait_for_idle(Duration::from_millis(200), WAIT).unwrap();
@@ -567,7 +570,7 @@ fn underwater_motion_visual_evidence() {
         for index in 0..360u64 {
             let frame = tui.frame();
             assert!(
-                frame.contains("Type a message")
+                frame.contains("Describe a task")
                     && frame.contains("What do you want to accomplish?"),
                 "motion cannot displace the conversation or composer"
             );
@@ -625,7 +628,7 @@ fn settings_catalog_controls_and_provider_search_work_with_mouse_and_keyboard() 
 fn fleet_roles_open_the_shared_model_picker_and_escape_returns_to_the_same_role() {
     for (rows, cols) in SIZES {
         let (_workspace, mut tui) = start(rows, cols, false);
-        tui.paste("/fleet").unwrap();
+        tui.paste("/fleet members").unwrap();
         tui.send(keys::key::enter()).unwrap();
         wait(&mut tui, "Coordinator");
         capture(&mut tui, "fleet-assignments");
@@ -681,7 +684,8 @@ fn no_color_keeps_home_navigation_and_submit_cues_without_color() {
     for (rows, cols) in SIZES {
         let (_workspace, mut tui) =
             start_with_options(rows, cols, false, &[TITLE], Some("shoreline"), false, true);
-        wait(&mut tui, "[·]");
+        wait(&mut tui, "Describe a task");
+        assert!(!tui.frame().contains("[·]"));
         tui.send(keys::key::up()).unwrap();
         wait(&mut tui, TITLE);
         tui.send(keys::key::up()).unwrap();

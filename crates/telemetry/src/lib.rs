@@ -4,7 +4,7 @@
 //! decides whether it may send anything is [`decision`]. Nothing else in the
 //! tree is permitted to construct a payload or to reach the wire, and nothing in
 //! here reads a prompt, a completion, a tool argument, a file, a path, a git
-//! remote, a branch, a model id, a provider table name, an MCP server name, an
+//! remote, a branch, a custom or private model id, a provider table name, an MCP server name, an
 //! approval rule, an error body, a panic message, or a credential.
 //!
 //! # The shape of the guarantee
@@ -280,8 +280,7 @@ pub fn record_blocking(event: Event) {
 ///
 /// Set by the panic hook, by the signal task before `std::process::exit`, and on
 /// the clean path from the run's termination reason. **Never derived from an
-/// exit code**: a cancelled turn and a SIGINT both exit 130, so a code-based
-/// derivation would report every Esc as a signal.
+/// exit code**.
 pub fn set_exit_class(class: ExitClass) {
     let Some(armed) = ARMED.get() else {
         return;

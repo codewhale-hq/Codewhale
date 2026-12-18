@@ -32,14 +32,15 @@ report is most likely to change the outcome.
 One Rust engine runs the turn, the tools, permissions, sessions and receipts.
 The terminal app, `codewhale exec`, the local web UI, the
 [Runtime API](RUNTIME_API.md), editors over the Agent Client Protocol and the
-desktop app in development are all clients of it. A fix in the engine reaches
+desktop app are all clients of it. A fix in the engine reaches
 every client, and no client grows a second agent loop.
 
 What is still open: the largest crates still need to be split
 ([#5316](https://github.com/codewhale-hq/CodeWhale/issues/5316),
 [#5586](https://github.com/codewhale-hq/CodeWhale/issues/5586)), and the desktop
-app has no public download yet
-([#4986](https://github.com/codewhale-hq/CodeWhale/issues/4986)).
+app is still being completed
+([#4986](https://github.com/codewhale-hq/CodeWhale/issues/4986)); Desktop is
+downloadable for macOS and Linux from `codewhale.net/app`.
 
 ### 2. Every model is a peer
 
@@ -126,8 +127,7 @@ holds the next one while it is being built.
 
 | Milestone | What it is for |
 | --- | --- |
-| [0.10.5](https://github.com/codewhale-hq/CodeWhale/milestone/76) | This release is in progress. It simplifies the whole product: each change removes a path that does the same job as another. Released versions, 0.10.4 and 0.10.3 among them, are in the [changelog](../CHANGELOG.md); [DSH compatibility](DSH_COMPATIBILITY.md) lists which DeepSeek Harness plugins activate. |
-| [0.11](https://github.com/codewhale-hq/CodeWhale/milestone/72) | This release reworks the architecture with smaller crates, provider profiles, one command contract and cache-stable context folding. |
+| [0.11](https://github.com/codewhale-hq/CodeWhale/milestone/72) | This release is in progress. It reworks the architecture with smaller crates, provider profiles, one command contract and cache-stable context folding. Released versions, 0.10.5 and 0.10.4 among them, are in the [changelog](../CHANGELOG.md); [DSH compatibility](DSH_COMPATIBILITY.md) lists which DeepSeek Harness plugins activate. |
 | [1.0](https://github.com/codewhale-hq/CodeWhale/milestone/66) | This longer-term release brings the desktop app to every platform and adds pluggable memory and approved skill learning. |
 | [Backlog](https://github.com/codewhale-hq/CodeWhale/milestone/69) | These are ideas we kept without a release, and nothing here blocks one. |
 

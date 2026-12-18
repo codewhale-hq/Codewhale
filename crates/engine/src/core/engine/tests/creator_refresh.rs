@@ -162,6 +162,8 @@ fn spawn_refresh_engine(
     (handle, task)
 }
 
+const CREATOR_REFRESH_EVENT_TIMEOUT: Duration = Duration::from_secs(60);
+
 async fn drive_refresh_turn(
     handle: &EngineHandle,
     op: Op,
@@ -173,7 +175,7 @@ async fn drive_refresh_turn(
     let mut plugin_changes = Vec::new();
     let mut prefix_events = Vec::new();
     let mut rx = handle.rx_event.write().await;
-    while let Some(event) = tokio::time::timeout(model_turn_event_timeout(), rx.recv())
+    while let Some(event) = tokio::time::timeout(CREATOR_REFRESH_EVENT_TIMEOUT, rx.recv())
         .await
         .expect("timed out waiting for engine event")
     {
@@ -253,7 +255,7 @@ async fn drive_refresh_turn(
 
 async fn shutdown_refresh_engine(handle: EngineHandle, task: tokio::task::JoinHandle<()>) {
     handle.send(Op::Shutdown).await.expect("shutdown");
-    tokio::time::timeout(model_turn_event_timeout(), task)
+    tokio::time::timeout(CREATOR_REFRESH_EVENT_TIMEOUT, task)
         .await
         .expect("shutdown timeout")
         .expect("engine task");
@@ -990,7 +992,7 @@ async fn a_new_tool_never_replaces_a_registered_name() {
     let warnings_2 = serde_json::to_string(&install_2["warnings"]).expect("warnings 2 json");
     assert!(
         warnings_2.contains(
-            "extension tool `safe_extra` from `shadow-second` skipped: the name is already registered"
+            "plugin tool `safe_extra` from `shadow-second` skipped: the name is already registered"
         ),
         "{warnings_2}"
     );

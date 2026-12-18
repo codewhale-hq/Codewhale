@@ -15,7 +15,7 @@ compact; request addressed detail when you need the transcript handle or ledger.
 The internal runtime type is `FleetRole` (formerly
 `SubAgentType`); the older role spellings (`worker`, `scout`, `plan`,
 `review`, `builder`, `verifier`, `consultant`, `oracle`, …) remain accepted only as a persisted/deserialize
-compatibility adapter during v0.9.x. New prompts and config should use fleet
+compatibility adapter. New prompts and config should use fleet
 names.
 
 Child assignments run through the same `Engine::run_turn` planner, executor,
@@ -28,7 +28,8 @@ preserves a partial-result receipt without an extra model reporting request.
 
 Transient provider failures use Core's dispatch and retry boundaries. An interrupted
 worker can resume from a continuable checkpoint using `agent` follow-up. An
-exhausted budget ends the worker. The receipt labels clipped assistant text and
+exhausted budget ends the worker; its saved transcript can still seed a new
+worker through `start` with `resume_from`. The receipt labels clipped assistant text and
 reports how many characters it shows. Use addressed `agent` status with
 `detail: true` and `handle_read` on the returned `transcript_handle` to
 inspect the retained record. Each actually dispatched attempt carries its original
@@ -40,8 +41,8 @@ process restarts, sleep or remote execution, use Fleet or a Workflow-backed run.
 Sub-agents inherit the parent's permitted tool registry, including `agent`
 coordination. Spawning obeys one absolute depth ceiling: the root is depth 0,
 its child is depth 1, and a child at `max_spawn_depth` cannot spawn again.
-The default has no product depth cap. Explicit operator, role and saved-profile
-limits still narrow descendant authority; model requests cannot choose caps. Recovery and transcript
+The default maximum delegation depth is 3 (`[subagents] max_depth`). Explicit operator, role and saved-profile
+limits may raise or lower descendant authority (`0` disables child delegation); model requests cannot choose caps. Recovery and transcript
 forking retain the source's position and bounds; they do not buy another
 generation. The removed `agent_open`/`agent_eval`/`agent_close` lifecycle tools
 are absent from every registry.
@@ -68,12 +69,12 @@ stance toward the work — not just a different label.
 Sub-agents help Codewhale move faster, but the parent agent still owns the
 maintainer decision. Use children to gather evidence, review patches, and run
 verification while keeping the community posture in
-[`AGENT_ETHOS.md`](AGENT_ETHOS.md): issues are open intake, PR gates are
-review-load controls, and harvested work needs clear contributor credit.
+[`AGENT_ETHOS.md`](AGENT_ETHOS.md): issues are open intake, and contributed
+work needs clear credit.
 
-When a child reviews community work, the parent should still inspect the PR
-diff, linked issues, tests, and CI before merging, harvesting, closing, or
-deferring it. A sub-agent's result is a working set, not a substitute for
+When a child reviews community work, the parent should still inspect the
+diff, linked issues, tests, and CI before landing, closing, or deferring the
+contribution. A sub-agent's result is a working set, not a substitute for
 stewardship.
 
 | Role          | Stance                                 | Writes? | Network? | Shell posture | Typical use                                  |
@@ -188,12 +189,9 @@ single list. A child To-do appears only when the runtime already represents
 that child as its own delegate card.
 
 The durable Runtime ledger (projected through fleet task status) still owns
-lifecycle state. `update_plan` is no
-longer reachable by a model: `model_visible()` returns `false`
-(`crates/engine/src/tools/plan.rs:408-413`), so it is filtered out of the API tool
-list and never appears to a child. It survives only to replay older transcripts.
-Strategy that used to go there now goes in the response body, and lifecycle
-state goes in `todo_write`.
+lifecycle state. `update_plan` is no longer registered. Strategy that used to
+go there now goes in the response body, and lifecycle state goes in
+`todo_write`.
 
 ## Worktree isolation
 
@@ -221,6 +219,28 @@ real isolated worktree may proceed in parallel. A `custom` role requires
 explicit write-capable authority to claim writes; otherwise it starts
 read-only.
 
+Worktree isolation inherits down the delegation chain: a child spawned by a
+worktree-isolated child without its own `worktree` request runs inside that
+same worktree, and its write claim is registered on the same isolated footing
+(worktree-relative roots) instead of against the shared coordination root. An
+explicit `cwd` inside the parent's worktree inherits the footing too; a
+self-requested worktree keys itself. The claim keys on the containing
+worktree — the nearest ancestor claim that records it, or, once the ledger
+row is swept or evicted, the launch manifest recorded at spawn — never on the
+child's own (possibly `cwd`-narrowed) subdirectory. Within one worktree the
+ledger serializes unrelated writers: a claim may overlap its ancestors' (the
+work was delegated downward), but parallel siblings with overlapping scope
+contend exactly as they would in the shared root, and the exemption runs
+along the new claimant's ancestor chain only. Shell work runs the same
+premise one gate deeper: a command that cannot prove a bounded file target is
+refused while an unrelated live writer holds a claim in the same worktree;
+the ancestor chain stays exempt, and a writer keyed on a different worktree
+is unaffected. Records persisted before claims carried a worktree key keep
+the never-contending footing. Scoped paths for a `cwd`-narrowed child are
+compared in the claim ledger's frame (NFC per path component), so natural
+in-scope spellings validate even when the OS spells the worktree
+subdirectory in a different Unicode form.
+
 A read-only role (`explore`, `planner`, `reviewer`, `test`, `advisor`) that is
 given `deliverables`, `write_roots`, `exact_files` or `coordination_contracts`
 is refused at start, before any model call, with the roles and saved profiles
@@ -238,7 +258,9 @@ the parent unless the brief assigns them.
 Read-only is not file-only. A normally write-capable agent narrowed with
 `write_authority: "read_only"` keeps the existing classifier-bounded inspection
 shell when its parent permits it: Git history/status, search, and allowed `gh`
-log reads, not arbitrary commands or test programs. Workflow read-only steps
+log reads, not arbitrary commands or test programs (with permission `deny`
+rules configured, dynamic shell forms such as loops, command substitutions, and
+globs are refused). Workflow read-only steps
 likewise use the effective role's tools instead of imposing a second File-only
 list; a `test` role retains its bounded verification interface. Explicit tool
 allowlists, `deny_all_tools`, parent denials, network limits, and mutation checks
@@ -312,6 +334,10 @@ shell grant all judge `bash` calls by the same read-only grammar:
   `echo`/`printf`;
 - with a network grant, `gh` issue/pr/release/repo/run/workflow view or list
   reads.
+
+When the shell refuses a probe, use `read` or `grep_files` if the agent
+has access to them. If the probe is essential, report the blocked command
+and the findings so far to the parent.
 
 `npm view` is refused even with a network grant: npm configuration can select
 executable helpers, so package metadata reads are outside this bounded grammar.
@@ -548,12 +574,10 @@ and aliases such as `glm` for Z.ai:
 max_concurrent = 20
 launch_concurrency = 20
 max_admitted = 200
-# Operator-selected Runtime delegation depth. Omit to leave it uncapped.
+# Operator-selected Runtime delegation depth (defaults to 3 when omitted; 0 disables child delegation).
 # This explicit value restricts descendants to six levels.
 max_depth = 6
-# Omitted or zero model-step budget is unbounded, except `explore` children,
-# which default to 24 steps. Set a positive value only when an operator
-# deliberately wants a per-child cap; it also replaces the explore default.
+# A positive value sets a step limit for each child. Zero leaves it unbounded.
 default_max_steps = 0
 default_wall_time_secs = 0
 
@@ -630,7 +654,9 @@ Bot conversation or a computer lease.
 Cost classes describe current uncached text input/output rates, not the total
 price of a future task. Missing or routing-dependent prices remain unknown;
 subscription/local routes are labelled not money metered. Discovery makes no
-provider request and reports reachability as unverified.
+provider request. A route equal to the session's own route reports
+`reachability` as `configured`; every other route reports `unverified` with a
+`reachability_note`.
 
 **Parse-accepted but unadvertised (compat).** Other inputs remain accepted
 for saved transcripts, ACP/MCP clients, fleet execution data, and
@@ -666,9 +692,9 @@ Models should specify the task, write scope, deliverables and acceptance criteri
 not guess how many turns or minutes completion will require.
 
 An operator can deliberately set `[subagents] default_max_steps` or
-`default_wall_time_secs`. Omission or zero means no limit, except that
-`explore` children default to a 24-step ceiling and to at most `medium`
-inherited reasoning effort (an explicit `thinking` value still wins). Positive owner
+`default_wall_time_secs`. Omission or zero leaves every role without a default step or time limit.
+`explore` children inherit at most `medium` reasoning effort unless an explicit
+`thinking` value is supplied. Positive owner
 limits and role, parent and saved-run bounds remain authoritative; a child
 cannot remove them. There is no additional 2,000-turn or 24-hour child ceiling.
 Continuations preserve an existing run's remaining steps and absolute deadline.
@@ -698,6 +724,10 @@ source; missing usage remains unknown. Context compaction lets a child
 continue as its conversation grows. Provider context windows and output limits
 still apply to individual requests, and incomplete tool arguments are never
 executed.
+
+Runtime `agent.completed` events and `/v1/agent-runs` worker records carry
+an optional `limit_kind` of `step` or `wall_time` when the host recorded that
+cause. Older receipts may omit it.
 
 When an explicit owner step or time limit ends a run, the existing hand-back
 path preserves partial work and attempts one tools-disabled report within the
@@ -773,7 +803,7 @@ for example `openrouter/deepseek/deepseek-v4-pro`. Legacy scalar and
 `[subagents.models]` values keep their full provider-owned id, including slashes;
 they do not change providers.
 
-The v0.9.x convenience keys `explorer_model`, `awaiter_model`, and
+The legacy convenience keys `explorer_model`, `awaiter_model`, and
 `review_model` remain accepted as deprecated aliases so existing config files
 do not break.
 
@@ -948,8 +978,12 @@ records are diagnostic detail, not repeated in every response.
 
 ### Continue an existing worker
 
-`message` queues a note without waking the child. `followup` wakes a running
-child or resumes a continuable checkpoint:
+`message` sends a note to a running child. A child with a live input channel
+receives it at its next step boundary without being interrupted, and the
+receipt says `delivered: "next_step"`. If that channel has closed, the note
+stays queued (`queued: true`) until a later `followup` delivers it. Children
+that are not running do not accept messages. `followup` wakes a running child
+or resumes a continuable checkpoint:
 
 ```json
 {"action":"followup","agent_id":"child-previous-id","message":"Continue the assignment using the recorded evidence."}
@@ -1002,16 +1036,33 @@ nonempty deliverable counts and a short warning when needed. Names, steps,
 routes, effective limits (including maximum depth), and token breakdowns remain
 available in the unchanged object projection when addressing one `agent_id`.
 Aggregate usage counts each worker's own reported tokens once and reports its
-coverage. Completion receipts additionally report measured descendant usage,
+coverage: `unreported_usage_workers` counts workers with a response whose usage
+is missing, `partially_reported_workers` counts those among them that also
+reported some, and `complete` is true only when every counted worker has
+reported usage, none has a missing response, and none is still running or
+waiting. Completion receipts additionally report measured descendant usage,
 deduplicate continuation lineage, and distinguish unknown usage from zero. A worker's
-`has_unreported_usage` and the descendant/subtree `unreported_usage_workers`
-counts identify missing responses even when later responses provide a measured subtotal.
+`has_unreported_usage` and the descendant/subtree `unreported_usage_workers` and
+`partially_reported_workers` counts identify missing responses even when later
+responses provide a measured subtotal. Their `complete` additionally requires
+every descendant to have finished.
 
 Request one worker's detail when investigating a failure:
 
 ```json
 {"action":"status","agent_id":"child-a","detail":true,"offset":0,"limit":20}
 ```
+
+Addressed `peek` (one `agent_id`) also reads that worker's live transcript and
+returns `recent_activity`: its last 12 tool calls in order, each with `tool`,
+`input_preview` (the command for shell calls, otherwise compact JSON),
+`result_preview`, and `is_error`. It adds `last_assistant_text` and a
+`work_summary` with `tool_calls_total`, per-tool `tool_counts`, `edit_calls`
+(file-writing calls) and `last_activity_at`. When the peek would pass its 8 KiB
+budget, the oldest calls are dropped first and `recent_activity_omitted` says
+how many. A missing or unreadable transcript leaves `recent_activity` empty and
+names the reason in `recent_activity_unavailable`; the peek itself still
+succeeds.
 
 Addressed `peek` also accepts `detail: true`. Detail remains bounded to 32 KiB;
 message/event archives and deliverable verdicts are paged, and omission fields
@@ -1062,7 +1113,7 @@ scouts and reviewers should be precise here.
 
 ## What a child knows at start
 
-A child's system prompt carries, after its role contract, memory and skills:
+A child's system prompt carries, after its role contract and memory:
 
 - **Inherited instructions.** The same user-level and project-level
   instructions pinned for the parent session (`AGENTS.md`/`CLAUDE.md` chain,
@@ -1116,8 +1167,7 @@ workspace-scoped memory (global memory still applies).
 (`crates/engine/src/tools/remember.rs`, schema enum plus scope handling) and
 writes through `NativeMemoryStore` to `~/.codewhale/memory/global/MEMORY.md`
 or `~/.codewhale/memory/workspace/<id>/MEMORY.md`. Writes do not go through
-the standard write-approval flow. The legacy single-file `memory.md` path was
-removed in v0.9.4; see `docs/MEMORY.md` for the full layout.
+the standard write-approval flow. See `docs/MEMORY.md` for the full layout.
 
 ## Implementation notes
 
@@ -1140,6 +1190,20 @@ removed in v0.9.4; see `docs/MEMORY.md` for the full layout.
 - `SharedSubAgentManager` is `Arc<RwLock<...>>` — read paths use
   read locks so `/agents` and the workbar projection don't block
   the main loop during multi-agent fan-out (#510).
+
+Personal and trusted workspace agent directories accept both TOML and Markdown files.
+A Markdown profile uses the same YAML frontmatter and instruction body as an imported
+Claude Code agent. Files in the same directory must declare unique names across both formats.
+
+```markdown
+---
+name: reviewer
+description: Inspect changes for regressions
+tools: Read, Grep
+---
+Review the changed behavior and cite the relevant source.
+```
+
 
 Personal profiles use the same format at
 `$CODEWHALE_HOME/agents/<id>.toml` (normally `~/.codewhale/agents/`). For example:

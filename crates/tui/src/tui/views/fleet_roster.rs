@@ -50,12 +50,13 @@ const FLEET_ROSTER_PAGE: usize = 10;
 use crate::tui::views::{
     ActionHint, ModalKind, ModalView, SurfaceFrame, ViewAction, ViewEvent,
     active_modal_accent_color, active_modal_border_color, render_modal_footer, render_modal_rule,
-    render_panel_scroll_rail, render_surface_frame, render_vertical_divider, truncate_view_text,
+    render_panel_scroll_rail, render_surface_frame, render_vertical_divider,
 };
 use crate::tui::whales;
 use codewhale_agent_contract::worker_profile::{ShellPolicy, WorkerRuntimeProfile};
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
+use codewhale_tui_kit::ui_text::{pad_to_display_width, truncate_line_to_width};
 
 /// The live session route — the operator the roster works for. Read once at
 /// open, the same way [`super::fleet_setup::FleetSetupSnapshot`] snapshots it.
@@ -508,7 +509,7 @@ impl ModalView for FleetRosterView {
                     .replace("{count}", &(self.members.len() + 1).to_string())
             );
             Paragraph::new(Line::from(Span::styled(
-                truncate_view_text(&summary, usize::from(chunks[0].width)),
+                truncate_line_to_width(&summary, usize::from(chunks[0].width)),
                 Style::default().fg(palette::TEXT_MUTED),
             )))
             .render(Rect::new(chunks[0].x, chunks[0].y, chunks[0].width, 1), buf);
@@ -648,13 +649,11 @@ impl FleetRosterView {
                         })
                 };
                 let role_width = (list_width / 2).clamp(14, 24);
-                let label = truncate_view_text(&text, role_width);
-                let pad = role_width
-                    .saturating_sub(unicode_width::UnicodeWidthStr::width(label.as_str()));
+                let label =
+                    pad_to_display_width(&truncate_line_to_width(&text, role_width), role_width);
                 format!(
-                    "{label}{}  {}",
-                    " ".repeat(pad),
-                    truncate_view_text(route, list_width.saturating_sub(role_width + 2))
+                    "{label}  {}",
+                    truncate_line_to_width(route, list_width.saturating_sub(role_width + 2))
                 )
             } else {
                 text
@@ -678,7 +677,7 @@ impl FleetRosterView {
                 );
             }
             list_lines.push(Line::from(Span::styled(
-                truncate_view_text(&text, list_width),
+                truncate_line_to_width(&text, list_width),
                 style,
             )));
         }

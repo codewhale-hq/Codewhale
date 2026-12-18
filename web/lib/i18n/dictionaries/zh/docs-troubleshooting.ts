@@ -33,9 +33,9 @@ codewhale auth status --provider deepseek     # which key is in use`,
           rows: [
             ["`codewhale: command not found`", "当前终端的 PATH 中没有 `~/.local/bin`。把 `export PATH=\"$HOME/.local/bin:$PATH\"` 加入 shell 配置文件，然后打开一个新终端。"],
             ["`npm error code EACCES`", "你的 Node 由系统管理。不要用 sudo：用 `npm config set prefix \"$HOME/.npm-global\"` 让 npm 安装到你自己的目录，把其中的 `bin` 加入 PATH，再重新安装。"],
-            ["`refusing to replace existing ~/.local/bin/codewhale`", "那里已经装了另一个版本。运行 `codewhale update`，或者先删除旧的二进制文件。"],
+            ["`is not a Codewhale release file this installer can upgrade`", "该路径上的文件是符号链接、属于其他用户，或是另一个程序；安装器没有改动它。请用 `CODEWHALE_INSTALL_DIR` 安装到一个新文件夹。"],
             ["`checksum mismatch`", "下载的文件损坏或被篡改，因此没有安装任何东西。请重试；如果一再出现，不要使用镜像源。"],
-            ["`The package-managed executable was not changed.`", "你是通过 npm、Cargo 或 Homebrew 安装的，请用对应的工具更新，例如 `npm install -g codewhale`。"],
+            ["`Not updated: use the command above.`", "你是通过 npm、Cargo 或 Homebrew 安装的。请运行这一行上方打印的命令，例如 `npm install -g codewhale`。`codewhale uninstall` 也以同样的方式结束：`Not removed: use the command above.`。0.10.5 之前的版本打印的是 `The package-managed executable was not changed.`。"],
           ],
         },
       ],
@@ -46,7 +46,7 @@ codewhale auth status --provider deepseek     # which key is in use`,
       blocks: [
         {
           rows: [
-            ["一直没有回复", "先运行 `codewhale --version` 查看版本：在 v0.10.2 中，未连接模型时消息会保留在输入框，并打开提供商设置，请连接模型后重新发送。如果已完成设置，先用 `codewhale auth status --provider <name>` 查看所选提供商的凭据状态，再用 `codewhale doctor --probe-api` 检查当前托管服务，或用 `codewhale doctor --probe-local` 检查本地模型；这些检查会连接相应服务。"],
+            ["一直没有回复", "先运行 `codewhale --version` 查看版本。未连接模型时，消息会保留在输入框并打开提供商设置，请连接模型后重新发送。如果已完成设置，先用 `codewhale auth status --provider <name>` 查看所选提供商的凭据状态，再用 `codewhale doctor --probe-api` 检查当前托管服务，或用 `codewhale doctor --probe-local` 检查本地模型；这些检查会连接相应服务。"],
             ["`API key not found`", "哪里都找不到密钥。用 `codewhale auth set --provider <name>` 保存一把。"],
             ["`Authentication Fails … is invalid`", "密钥错误或已被吊销。运行 `auth status` 查看用的是哪个来源——已保存的密钥优先于环境变量——然后保存正确的密钥，或运行 `codewhale auth clear --provider <name>`。"],
             ["`Network error: SSE stream request failed …`", "通常是连不上提供商。用 `curl -sI https://api.deepseek.com` 检查（返回 401 说明能连通）。在代理后面时请导出 `HTTPS_PROXY`；在 Windows 或限制严格的代理环境下，可以试试 `CODEWHALE_FORCE_HTTP1=1`。"],
@@ -81,7 +81,7 @@ codewhale -c                  # the latest session in this folder`,
           lang: "终端",
         },
         {
-          p: "在 Codewhale 中按 Ctrl-R 可以打开会话选择器。如果 `codewhale exec --continue` 报出 `No saved sessions found for workspace`，说明之前那次是普通的 `exec` 运行，它不会被保存；想接着运行的任务请使用 `--output-format stream-json`。",
+          p: "在 Codewhale 中按 Ctrl-R 可以打开会话选择器。如果 `codewhale exec --continue` 报出 `No saved sessions found for workspace`，说明之前那次是以文本或 `--json` 输出的仅作答 `exec --no-tools` 运行，它不会被保存；想接着运行的仅作答任务请加上 `--output-format stream-json`。",
         },
         {
           p: "离线时发送的消息会随会话一起保存在队列中，`/queue list` 可以查看。网络恢复后，用 `/queue edit <n>` 打开其中一条，按 Enter 发送。",
@@ -111,11 +111,11 @@ docker run --rm -it \\
   -e DEEPSEEK_API_KEY="$DEEPSEEK_API_KEY" \\
   -v codewhale-home:/home/codewhale/.codewhale \\
   -v "$PWD:/workspace" -w /workspace \\
-  ghcr.io/hmbown/codewhale:v0.10.0`,
+  ghcr.io/codewhale-hq/codewhale:latest`,
           lang: "终端",
         },
         {
-          p: "此处使用 [Docker 指南](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/DOCKER.md) 中记录的镜像与 v0.10.0 标签。镜像以非 root 用户运行；请将配置保存在命名卷中，每个项目使用独立卷，不要把密钥写入镜像。",
+          p: "此处使用 [Docker 指南](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/DOCKER.md) 中记录的已发布镜像（如需可复现安装，请固定到发布标签）。镜像以非 root 用户运行；请将配置保存在命名卷中，每个项目使用独立卷，不要把密钥写入镜像。",
         },
       ],
     },

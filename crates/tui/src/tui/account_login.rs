@@ -28,6 +28,8 @@ use crate::tui::views::{
     render_modal_footer, render_rounded_modal,
 };
 
+pub(crate) const ACCOUNT_SIGN_IN_ENABLED: bool = codewhale_account_cli::ACCOUNT_SIGN_IN_OPEN;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountOperationOutcome {
     Complete,
@@ -36,6 +38,7 @@ pub enum AccountOperationOutcome {
     ModelCancelled,
     Expired,
     Failed,
+    SignInClosed,
 }
 
 enum WorkerResult {
@@ -47,6 +50,7 @@ enum WorkerResult {
     SignedIn,
     Cancelled,
     Failed,
+    SignInClosed,
 }
 
 pub(crate) struct AccountLoginView {
@@ -55,6 +59,7 @@ pub(crate) struct AccountLoginView {
     connecting_models: bool,
     profile: Option<String>,
     models: Option<AccountModels>,
+    preferred_model: Option<String>,
     models_unavailable: bool,
     models_failed: bool,
     worker: Option<Receiver<WorkerResult>>,
@@ -75,6 +80,11 @@ impl AccountLoginView {
 
     pub(crate) fn connect(profile: Option<String>, locale: Locale) -> Self {
         Self::start(profile, false, true, locale)
+    }
+
+    pub(crate) fn with_preferred_model(mut self, model: Option<String>) -> Self {
+        self.preferred_model = model;
+        self
     }
 
     fn start(
@@ -100,19 +110,19 @@ impl AccountLoginView {
                     client
                         .logout_if_unchanged(&snapshot)
                         .map(WorkerResult::SignedOut)
-                } else if matches!(
-                    client.status()?.account.state,
-                    codewhale_secrets::account::AccountSessionState::Authenticated
-                        | codewhale_secrets::account::AccountSessionState::OfflineCached
-                ) {
+                } else if !client.interactive_login_required()? {
                     if connecting_models {
                         Ok(client
                             .connect_models_with_cancel(&worker_cancelled)
                             .map(WorkerResult::Models)
                             .unwrap_or(WorkerResult::ModelsFailed))
-                    } else {
+                    } else if client.fresh_auth(None)?.is_some() {
                         Ok(WorkerResult::SignedIn)
+                    } else {
+                        Ok(WorkerResult::Failed)
                     }
+                } else if !ACCOUNT_SIGN_IN_ENABLED {
+                    Ok(WorkerResult::SignInClosed)
                 } else {
                     client
                         .start_login_with_cancel(
@@ -126,12 +136,31 @@ impl AccountLoginView {
             });
             let _ = sender.send(result.unwrap_or(WorkerResult::Failed));
         });
+        Self::waiting(
+            profile,
+            signing_out,
+            connecting_models,
+            locale,
+            receiver,
+            cancelled,
+        )
+    }
+
+    fn waiting(
+        profile: Option<String>,
+        signing_out: bool,
+        connecting_models: bool,
+        locale: Locale,
+        receiver: Receiver<WorkerResult>,
+        cancelled: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             locale,
             signing_out,
             connecting_models,
             profile,
             models: None,
+            preferred_model: None,
             models_unavailable: false,
             models_failed: false,
             worker: Some(receiver),
@@ -147,6 +176,13 @@ impl AccountLoginView {
     }
 
     fn finish(&self, outcome: AccountOperationOutcome) -> ViewAction {
+        if outcome == AccountOperationOutcome::Cancelled && self.worker.is_some() {
+            self.cancelled.store(true, Ordering::Release);
+            if let Some(cancellation) = &self.cancellation {
+                cancellation.cancel();
+            }
+            return ViewAction::Redraw;
+        }
         if self.signing_out && outcome == AccountOperationOutcome::Cancelled {
             return ViewAction::Close;
         }
@@ -187,6 +223,11 @@ impl AccountLoginView {
         }
         if let Some(models) = &mut self.models {
             if let Some(model) = models.models.get(selected) {
+                if models.expires_at <= chrono::Utc::now().timestamp() {
+                    self.preferred_model = Some(model.id.clone());
+                    self.load_models();
+                    return ViewAction::Redraw;
+                }
                 let Some(key) = models.credential.take() else {
                     return self.finish(AccountOperationOutcome::Failed);
                 };
@@ -233,11 +274,13 @@ impl AccountLoginView {
         self.worker = Some(receiver);
         tokio::task::spawn_blocking(move || {
             let result = AccountClient::new(profile.as_deref(), None).and_then(|client| {
-                if !matches!(
-                    client.status()?.account.state,
-                    codewhale_secrets::account::AccountSessionState::Authenticated
-                        | codewhale_secrets::account::AccountSessionState::OfflineCached
-                ) {
+                if cancelled.load(Ordering::Acquire) {
+                    return Ok(WorkerResult::Cancelled);
+                }
+                if client.interactive_login_required()? {
+                    if !ACCOUNT_SIGN_IN_ENABLED {
+                        return Ok(WorkerResult::SignInClosed);
+                    }
                     return client
                         .start_login_with_cancel(
                             Duration::from_secs(
@@ -255,6 +298,18 @@ impl AccountLoginView {
             let _ = sender.send(result.unwrap_or(WorkerResult::ModelsFailed));
         });
     }
+}
+
+fn preferred_account_model_index(
+    models: &[codewhale_account_cli::AccountModel],
+    preferred: Option<&str>,
+    default: Option<&str>,
+) -> usize {
+    [preferred, default]
+        .into_iter()
+        .flatten()
+        .find_map(|id| models.iter().position(|model| model.id == id))
+        .unwrap_or(0)
 }
 
 impl Drop for AccountLoginView {
@@ -352,7 +407,8 @@ impl ModalView for AccountLoginView {
             area,
             popup,
             buf,
-            SurfaceFrame::new(tr(self.locale, title)).padding(Padding::uniform(1)),
+            SurfaceFrame::new(tr(self.locale, title))
+                .padding(Padding::symmetric(1, u16::from(popup.height >= 13))),
         );
         let dismiss_id = if self.signing_out {
             MessageId::CtxInspActionClose
@@ -500,7 +556,15 @@ impl ModalView for AccountLoginView {
             .render(text_area, buf);
         let mut buttons = self.buttons.borrow_mut();
         buttons.clear();
-        for (row, (index, id, shortcut)) in options.iter().enumerate() {
+        let start = self
+            .selected
+            .saturating_sub(usize::from(options_height.saturating_sub(1)));
+        for (row, (index, id, shortcut)) in options
+            .iter()
+            .skip(start)
+            .take(usize::from(options_height))
+            .enumerate()
+        {
             let rect = Rect::new(
                 content.x,
                 content.bottom().saturating_sub(options_height) + row as u16,
@@ -530,6 +594,16 @@ impl ModalView for AccountLoginView {
         match outcome {
             Some(Ok(result)) => {
                 self.worker = None;
+                if self.cancelled.load(Ordering::Acquire) {
+                    return self.finish(match result {
+                        WorkerResult::Polled(_, AccountLoginPoll::Complete { .. })
+                        | WorkerResult::SignedIn
+                        | WorkerResult::SignedOut(true) => AccountOperationOutcome::Complete,
+                        WorkerResult::SignedOut(false) => AccountOperationOutcome::LocalSignOut,
+                        WorkerResult::Failed => AccountOperationOutcome::Failed,
+                        _ => AccountOperationOutcome::Cancelled,
+                    });
+                }
                 match result {
                     WorkerResult::Started(login) => {
                         self.cancellation = Some(login.cancellation());
@@ -558,11 +632,11 @@ impl ModalView for AccountLoginView {
                         self.models_unavailable =
                             models.models.is_empty() || models.credential.is_none();
                         if !self.models_unavailable {
-                            self.selected = models
-                                .models
-                                .iter()
-                                .position(|model| Some(&model.id) == models.default_model.as_ref())
-                                .unwrap_or(0);
+                            self.selected = preferred_account_model_index(
+                                &models.models,
+                                self.preferred_model.as_deref(),
+                                models.default_model.as_deref(),
+                            );
                             self.models = Some(models);
                         }
                         return ViewAction::Redraw;
@@ -590,6 +664,9 @@ impl ModalView for AccountLoginView {
                         return self.finish(AccountOperationOutcome::Cancelled);
                     }
                     WorkerResult::Failed => return self.finish(AccountOperationOutcome::Failed),
+                    WorkerResult::SignInClosed => {
+                        return self.finish(AccountOperationOutcome::SignInClosed);
+                    }
                 }
             }
             Some(Err(TryRecvError::Disconnected)) => {
@@ -625,14 +702,14 @@ impl ConnectionSetupView {
     pub(crate) fn new(locale: Locale) -> Self {
         Self {
             locale,
-            selected: 0,
+            selected: usize::from(!ACCOUNT_SIGN_IN_ENABLED),
             buttons: RefCell::new(Vec::new()),
         }
     }
 
     fn choose(&self, selected: Option<usize>) -> ViewAction {
         ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice {
-            account: selected.map(|selected| selected == 0),
+            account: selected.map(|selected| ACCOUNT_SIGN_IN_ENABLED && selected == 0),
         })
     }
 }
@@ -666,7 +743,9 @@ impl ModalView for ConnectionSetupView {
             return ViewAction::None;
         }
         match key.code {
-            KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::BackTab => {
+            KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::BackTab
+                if ACCOUNT_SIGN_IN_ENABLED =>
+            {
                 self.selected = 1 - self.selected;
                 ViewAction::Redraw
             }
@@ -685,6 +764,14 @@ impl ModalView for ConnectionSetupView {
         selected.map_or(ViewAction::None, |selected| self.choose(Some(selected)))
     }
 
+    fn tick(&mut self) -> ViewAction {
+        if ACCOUNT_SIGN_IN_ENABLED {
+            ViewAction::None
+        } else {
+            self.choose(Some(1))
+        }
+    }
+
     fn occupied_region(&self, area: Rect) -> Rect {
         centered_modal_area(area, 76, 13, 28, 8)
     }
@@ -696,7 +783,7 @@ impl ModalView for ConnectionSetupView {
             popup,
             buf,
             SurfaceFrame::new(tr(self.locale, MessageId::ConnectionSetupTitle))
-                .padding(Padding::uniform(1)),
+                .padding(Padding::symmetric(1, u16::from(popup.height >= 13))),
         );
         let content = render_modal_footer(
             inner,
@@ -728,15 +815,23 @@ impl ModalView for ConnectionSetupView {
                 MessageId::ConnectionSetupLocalDetail,
             ),
         ];
-        let height = content.height / 2;
+        let visible = if ACCOUNT_SIGN_IN_ENABLED { 2 } else { 1 };
+        let height = content.height / visible;
         for (index, (label, detail)) in rows.into_iter().enumerate() {
+            if !ACCOUNT_SIGN_IN_ENABLED && index == 0 {
+                continue;
+            }
+            let is_selected = self.selected == index;
+            if height == 0 && !is_selected {
+                continue;
+            }
+            let row = index - (2 - visible as usize);
             let rect = Rect::new(
                 content.x,
-                content.y + index as u16 * height,
+                content.y + row as u16 * height,
                 content.width,
-                height,
+                height.max(1).min(content.height),
             );
-            let is_selected = self.selected == index;
             let pointer = codewhale_tui_kit::glyphs::selection_marker(is_selected);
             let style = if is_selected {
                 codewhale_tui_kit::menu_style::selected_row_style()
@@ -748,20 +843,145 @@ impl ModalView for ConnectionSetupView {
             } else {
                 Style::default().fg(palette::TEXT_MUTED)
             };
-            Paragraph::new(vec![
-                Line::from(Span::styled(
-                    format!(" {pointer} {}", tr(self.locale, label)),
-                    Style::default().add_modifier(Modifier::BOLD),
-                )),
-                Line::from(Span::styled(
-                    format!("   {}", tr(self.locale, detail)),
-                    detail_style,
-                )),
-            ])
-            .style(style)
-            .wrap(Wrap { trim: false })
-            .render(rect, buf);
+            let mut lines = vec![Line::from(Span::styled(
+                format!(" {pointer} {}", tr(self.locale, label)),
+                Style::default().add_modifier(Modifier::BOLD),
+            ))];
+            let detail = format!("   {}", tr(self.locale, detail));
+            if Paragraph::new(detail.as_str())
+                .wrap(Wrap { trim: false })
+                .line_count(rect.width.max(1))
+                < usize::from(rect.height)
+            {
+                lines.push(Line::from(Span::styled(detail, detail_style)));
+            }
+            Paragraph::new(lines)
+                .style(style)
+                .wrap(Wrap { trim: false })
+                .render(rect, buf);
             buttons.push((index, rect));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_refresh_prefers_an_available_intent_then_the_new_accounts_default() {
+        let models =
+            ["fallback", "wanted", "default"].map(|id| codewhale_account_cli::AccountModel {
+                id: id.into(),
+                label: id.into(),
+                provider: "fixture".into(),
+                model: id.into(),
+                protocol: String::new(),
+                billing_mode: String::new(),
+                is_default: id == "default",
+            });
+        assert_eq!(
+            preferred_account_model_index(&models, Some("wanted"), Some("default")),
+            1
+        );
+        assert_eq!(
+            preferred_account_model_index(&models, Some("old-account-only"), Some("default")),
+            2
+        );
+        assert_eq!(preferred_account_model_index(&models, None, None), 0);
+    }
+
+    #[test]
+    fn escape_waits_for_the_actual_account_worker_outcome() {
+        for (result, expected) in [
+            (WorkerResult::Cancelled, AccountOperationOutcome::Cancelled),
+            (WorkerResult::SignedIn, AccountOperationOutcome::Complete),
+            (WorkerResult::Failed, AccountOperationOutcome::Failed),
+        ] {
+            let (sender, receiver) = mpsc::channel();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let mut view = AccountLoginView::waiting(
+                None,
+                false,
+                false,
+                Locale::En,
+                receiver,
+                cancelled.clone(),
+            );
+            assert!(matches!(
+                view.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+                ViewAction::Redraw
+            ));
+            assert!(cancelled.load(Ordering::Acquire));
+            assert!(matches!(view.tick(), ViewAction::None));
+            assert!(sender.send(result).is_ok());
+            assert!(
+                matches!(view.tick(), ViewAction::EmitAndClose(ViewEvent::AccountOperationCompleted { signing_out: false, outcome }) if outcome == expected)
+            );
+        }
+    }
+
+    #[test]
+    fn connection_setup_waits_for_an_explicit_account_or_local_choice() {
+        const { assert!(ACCOUNT_SIGN_IN_ENABLED) };
+        let mut view = ConnectionSetupView::new(Locale::En);
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert!(matches!(view.tick(), ViewAction::None));
+        assert!(matches!(
+            view.handle_key(key(KeyCode::Enter)),
+            ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice {
+                account: Some(true)
+            })
+        ));
+        assert!(matches!(
+            view.handle_key(key(KeyCode::Tab)),
+            ViewAction::Redraw
+        ));
+        assert!(matches!(
+            view.handle_key(key(KeyCode::Enter)),
+            ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice {
+                account: Some(false)
+            })
+        ));
+        assert!(matches!(
+            view.handle_key(key(KeyCode::Esc)),
+            ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice { account: None })
+        ));
+    }
+
+    #[test]
+    fn connection_setup_shows_two_clickable_routes_on_compact_and_wide_terminals() {
+        for (width, height) in [(40, 12), (60, 16), (80, 24), (140, 40)] {
+            let mut view = ConnectionSetupView::new(Locale::En);
+            let area = Rect::new(0, 0, width, height);
+            let mut buf = Buffer::empty(area);
+            view.render(area, &mut buf);
+            let rows = view.buttons.borrow().clone();
+            assert_eq!(rows.len(), 2);
+            for (index, rect) in rows {
+                assert!(rect.height > 0 && rect.bottom() <= area.bottom());
+                let line = (rect.left()..rect.right())
+                    .map(|x| buf[(x, rect.top())].symbol())
+                    .collect::<String>();
+                let label = if index == 0 {
+                    MessageId::ConnectionSetupAccount
+                } else {
+                    MessageId::ConnectionSetupLocal
+                };
+                assert!(
+                    line.contains(tr(Locale::En, label).as_ref()),
+                    "{width}×{height}: {line}"
+                );
+                let action = view.handle_mouse(MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: rect.x,
+                    row: rect.y,
+                    modifiers: KeyModifiers::NONE,
+                });
+                assert!(matches!(action, ViewAction::EmitAndClose(
+                    ViewEvent::AccountConnectionChoice { account: Some(account) }
+                ) if account == (index == 0)));
+            }
         }
     }
 }

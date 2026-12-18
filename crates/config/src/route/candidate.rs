@@ -27,9 +27,18 @@ use super::offering::RouteLimits;
 use crate::ProviderKind;
 use crate::responses_dialect::ResponsesProfileId;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CatalogConnection {
+    pub binding: String,
+    pub identity: String,
+    pub base_url: String,
+}
+
 /// A concrete, resolved endpoint the route will talk to.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedEndpoint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_connection: Option<CatalogConnection>,
     /// Resolved base URL (after any override).
     pub base_url: String,
     /// Endpoint key (e.g. `"chat"`, `"responses"`).

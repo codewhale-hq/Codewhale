@@ -1,7 +1,7 @@
 //! File system engines for the lowercase `read`, `write`, and `edit` primitives
-//! plus deferred workspace helpers such as `list_dir`. The older `File`,
-//! `read_file`, `write_file`, and `edit_file` names remain registered but hidden
-//! so saved sessions can replay their original schemas and behavior.
+//! plus deferred workspace helpers such as `list_dir`. The older `read_file`,
+//! `write_file`, and `edit_file` names remain registered but hidden for
+//! protocol clients that call them by name.
 //!
 //! These tools provide safe file system operations within the workspace,
 //! with path validation to prevent escaping the workspace boundary.
@@ -10,7 +10,7 @@ use super::diff_format::make_unified_diff;
 use super::rust_format::{NORMALIZED_NOTE, normalize_edit};
 use super::spec::{
     ApprovalRequirement, RichToolResult, ToolCapability, ToolContext, ToolError, ToolResult,
-    ToolSpec, optional_str, optional_u64, required_str,
+    ToolSpec, optional_bool, optional_str, optional_u64, required_str,
 };
 use super::syntax_check::guard_edit;
 use async_trait::async_trait;
@@ -65,11 +65,6 @@ fn hash_reader_streaming(reader: &mut impl std::io::Read) -> std::io::Result<Str
     ))
 }
 
-fn hash_file_streaming(path: &Path) -> std::io::Result<String> {
-    let mut file = fs::File::open(path)?;
-    hash_reader_streaming(&mut file)
-}
-
 /// The one-line header that reports a snapshot hash to the model.
 ///
 /// This goes in `ToolResult::content`, not in `ToolResult::metadata`, and that
@@ -111,13 +106,33 @@ fn verify_expected_hash(
     )))
 }
 
+fn verify_expected_snapshot(
+    expected: &str,
+    current_bytes: Option<&[u8]>,
+    action: &str,
+    path_str: &str,
+) -> Result<(), ToolError> {
+    let Some(current_bytes) = current_bytes else {
+        return Err(ToolError::execution_failed(format!(
+            "File `{action}` refused: expected_hash was supplied but {path_str} does not exist, so there is no snapshot to verify and nothing was written. Recovery: drop `expected_hash` to create the file, or read the intended path first."
+        )));
+    };
+    verify_expected_hash(Some(expected), current_bytes, action, path_str)
+}
+
+pub(super) const DRY_RUN_DESCRIPTION: &str =
+    "Preview the change as a diff without writing; reports the current content_hash.";
+
+pub(super) const READ_COLUMN_DESCRIPTION: &str =
+    "Start character (1-based) within each line, for continuing a truncated long line.";
+
 /// Shared schema text for the optional guard parameter.
 ///
 /// The hidden compatibility schema still has a byte budget, so this is only the
 /// instruction the legacy caller needs: what to pass and what happens on a
 /// mismatch. The rationale stays in doc comments rather than schema bytes.
 pub(super) const EXPECTED_HASH_DESCRIPTION: &str =
-    "Prior read's content_hash; refuse the write if the file has changed.";
+    "Use content_hash from read metadata or a dry_run preview to refuse a stale write.";
 
 // === Cross-harness parameter aliases ===
 
@@ -147,24 +162,21 @@ const READ_ALIASES: &[ParamAlias] = &[
     alias("num_lines", "max_lines"),
 ];
 
-/// `search_name` spellings. The `File` wrapper advertises `max_results` for
-/// both search actions, but only `search_content` implements that name; on
-/// `search_name` the same number is spelled `limit`. Folding it here (rather
-/// than copying it inside the wrapper) keeps one alias mechanism, so the
-/// result-count cap a model asks for is the cap it gets whichever name it
-/// reaches for, and a direct `file_search` call behaves the same way.
+/// `file_search` spellings. `grep_files` names its result cap `max_results`;
+/// `file_search` spells the same number `limit`. Folding it here keeps the
+/// result-count cap a model asks for the cap it gets whichever name it reaches
+/// for.
 pub(super) const SEARCH_NAME_ALIASES: &[ParamAlias] = &[alias("max_results", "limit")];
 
-/// `search_content` spellings, mirroring `SEARCH_NAME_ALIASES` in the other
-/// direction: the wrapper advertises `query` and `limit` on the name-search
-/// side, and a model that carries them across to a content search means
-/// `pattern` and `max_results`.
+/// `grep_files` spellings, mirroring `SEARCH_NAME_ALIASES` in the other
+/// direction: a model that carries `file_search`'s `query` and `limit` across
+/// to a content search means `pattern` and `max_results`.
 pub(super) const SEARCH_CONTENT_ALIASES: &[ParamAlias] =
     &[alias("query", "pattern"), alias("limit", "max_results")];
 
 // === Per-action parameter contracts ===
 
-/// The parameter contract for one `File` action.
+/// The parameter contract for one file tool.
 ///
 /// #5209 taught `edit` to refuse a parameter it does not implement instead of
 /// dropping it and returning a success-shaped receipt. Only `edit` learned it.
@@ -176,7 +188,7 @@ pub(super) const SEARCH_CONTENT_ALIASES: &[ParamAlias] =
 ///
 /// One table, one error shape, every action.
 pub(super) struct ActionParams {
-    /// Action name as the model spells it on `File` (`read`, `write`, …).
+    /// Tool name the refusal names (`read`, `grep_files`, …).
     action: &'static str,
     /// Every parameter the action implements, canonical spellings only.
     /// Aliases are folded onto these by [`apply_param_aliases`] before
@@ -220,10 +232,10 @@ pub(super) const EDIT_PARAMS: ActionParams = params(
     &["path", "search", "replace"],
 );
 
-pub(super) const LIST_PARAMS: ActionParams = params("list", &["path"], &[]);
+pub(super) const LIST_PARAMS: ActionParams = params("list_dir", &["path"], &[]);
 
 pub(super) const SEARCH_NAME_PARAMS: ActionParams = params(
-    "search_name",
+    "file_search",
     &[
         "query",
         "path",
@@ -236,7 +248,7 @@ pub(super) const SEARCH_NAME_PARAMS: ActionParams = params(
 );
 
 pub(super) const SEARCH_CONTENT_PARAMS: ActionParams = params(
-    "search_content",
+    "grep_files",
     &[
         "pattern",
         "path",
@@ -252,7 +264,7 @@ pub(super) const SEARCH_CONTENT_PARAMS: ActionParams = params(
 );
 
 pub(super) const PATCH_PARAMS: ActionParams = ActionParams {
-    action: "patch",
+    action: "apply_patch",
     allowed: &[
         "path",
         "patch",
@@ -297,7 +309,7 @@ impl ActionParams {
 
         let Some(obj) = input.as_object() else {
             return Err(ToolError::invalid_input(format!(
-                "File {action} input must be an object. Allowed parameters are {}. Required: {required}. The {action} was not performed.",
+                "{action} input must be an object. Allowed parameters are {}. Required: {required}. The call was not performed.",
                 quoted_list(self.allowed, "and"),
             )));
         };
@@ -309,7 +321,7 @@ impl ActionParams {
             .collect();
         if !unexpected.is_empty() {
             return Err(ToolError::invalid_input(format!(
-                "unexpected File {action} parameter(s): {}. Allowed parameters are {}. Required: {required}. The {action} was not performed.",
+                "unexpected {action} parameter(s): {}. Allowed parameters are {}. Required: {required}. The call was not performed.",
                 unexpected.join(", "),
                 quoted_list(self.allowed, "and"),
             )));
@@ -325,7 +337,7 @@ impl ActionParams {
         for name in self.required {
             assert!(
                 self.allowed.contains(name),
-                "File {} requires `{name}` but does not allow it",
+                "{} requires `{name}` but does not allow it",
                 self.action
             );
         }
@@ -335,15 +347,31 @@ impl ActionParams {
 // === ReadFileTool ===
 
 fn canonical_path_for_credential_guard(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| {
-        if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            std::env::current_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join(path)
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    if let Ok(resolved) = fs::canonicalize(&absolute) {
+        return resolved;
+    }
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut cursor = absolute.as_path();
+    while let Some(parent) = cursor.parent() {
+        if let Some(name) = cursor.file_name() {
+            suffix.push(name.to_os_string());
         }
-    })
+        if let Ok(mut resolved) = fs::canonicalize(parent) {
+            for name in suffix.iter().rev() {
+                resolved.push(name);
+            }
+            return resolved;
+        }
+        cursor = parent;
+    }
+    absolute
 }
 
 fn config_backup_path_for_credential_guard(config_path: &Path) -> PathBuf {
@@ -362,7 +390,8 @@ fn is_config_or_backup(candidate: &Path, config_path: &Path) -> bool {
     let config_path = canonical_path_for_credential_guard(config_path);
     let backup_path =
         canonical_path_for_credential_guard(&config_backup_path_for_credential_guard(&config_path));
-    candidate == config_path || candidate == backup_path
+    codewhale_sandbox::read_guard::paths_match(candidate, &config_path)
+        || codewhale_sandbox::read_guard::paths_match(candidate, &backup_path)
 }
 
 /// Resolve a model-supplied path for an in-process read, applying every read
@@ -372,7 +401,7 @@ fn is_config_or_backup(candidate: &Path, config_path: &Path) -> bool {
 ///
 /// Every tool that reads a file's content in-process and hands it (or a
 /// derivative) to the model goes through this.
-pub fn resolve_guarded_read_path(
+fn resolve_guarded_read_path(
     context: &ToolContext,
     raw: &str,
     tool: &str,
@@ -394,7 +423,17 @@ fn guard_read_path(
     tool: &str,
     resolve: fn(&ToolContext, &str) -> Result<PathBuf, ToolError>,
 ) -> Result<PathBuf, ToolError> {
-    enforce_read_denylist(Path::new(raw), tool)?;
+    let raw_path = Path::new(raw);
+    enforce_read_denylist(raw_path, tool)?;
+    if !raw_path.is_absolute() && super::spec::resolve_home_path(raw)?.is_none() {
+        let workspace_candidate = context.workspace.join(raw_path);
+        if is_codewhale_credential_path(&workspace_candidate) {
+            return Err(ToolError::permission_denied(format!(
+                "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+            )));
+        }
+        enforce_read_denylist_with_display(&workspace_candidate, raw_path, tool)?;
+    }
     let path = if context.strict_workspace_confinement {
         context.resolve_path(raw)?
     } else {
@@ -405,7 +444,7 @@ fn guard_read_path(
             "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
         )));
     }
-    enforce_read_denylist(&path, tool)?;
+    enforce_read_denylist_with_display(&path, raw_path, tool)?;
     Ok(path)
 }
 
@@ -457,10 +496,15 @@ pub async fn user_attached_image_read_path(
 /// result, which would read as "the file is empty" and invite the model to
 /// probe siblings.
 pub fn enforce_read_denylist(path: &Path, tool: &str) -> Result<(), ToolError> {
-    // Expand the user's home before authorization, retaining the spelling they
-    // supplied in every denial. This shares the file tools' path resolution;
-    // expansion grants no additional access and never exposes a symlink target.
-    let home_path = path
+    enforce_read_denylist_with_display(path, path, tool)
+}
+
+fn enforce_read_denylist_with_display(
+    check_path: &Path,
+    display_path: &Path,
+    tool: &str,
+) -> Result<(), ToolError> {
+    let home_path = check_path
         .to_str()
         .map(super::spec::resolve_home_path)
         .transpose()?
@@ -473,10 +517,11 @@ pub fn enforce_read_denylist(path: &Path, tool: &str) -> Result<(), ToolError> {
             "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
         )));
     }
-    match codewhale_sandbox::read_guard::active().check(home_path.as_deref().unwrap_or(path)) {
+    match codewhale_sandbox::read_guard::active().check(home_path.as_deref().unwrap_or(check_path))
+    {
         Ok(()) => Ok(()),
         Err(mut denial) => {
-            denial.requested = path.to_path_buf();
+            denial.requested = display_path.to_path_buf();
             let message = denial.message(tool);
             tracing::warn!(
                 target: "codewhale::sandbox::read_guard",
@@ -530,7 +575,7 @@ pub fn is_codewhale_credential_path(path: &Path) -> bool {
         }
 
         let secrets_dir = canonical_path_for_credential_guard(&root.join("secrets"));
-        if candidate.starts_with(secrets_dir) {
+        if codewhale_sandbox::read_guard::path_is_within(&candidate, &secrets_dir) {
             return true;
         }
     }
@@ -540,22 +585,19 @@ pub fn is_codewhale_credential_path(path: &Path) -> bool {
 
 // === small-contract-compatible primitive implementation helpers ===
 
-/// Byte cap on selected output for one `read` call. Bytes are an internal
-/// safety valve, not a model knob: the model's only paging vocabulary is
-/// lines (`offset`/`limit`).
 const READ_DEFAULT_MAX_BYTES: usize = 50 * 1024;
+pub(super) const READ_MIN_REQUEST_BYTES: usize = 64;
 /// Default and maximum number of lines returned by one `read` call.
 const READ_LIMIT_LINES: usize = 2_000;
 /// Maximum characters returned for a single line; overflow is truncated
 /// with a marker suffix.
 const READ_MAX_LINE_CHARS: usize = 2_000;
 /// Outer bound on the operator's process-wide `[workshop] read_result_max_bytes`
-/// override, and therefore on any read result.
-const READ_RESULT_ABSOLUTE_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// override for text windows.
+pub(super) const READ_RESULT_ABSOLUTE_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// Whole-source processing bound, independent of the model-visible read budget.
-/// The lowercase primitives accept only regular, single-link files. Hidden
-/// compatibility readers and PDF extraction keep their existing contracts.
+/// Verified file readers accept only regular, single-link files.
 const CONTRACT_FILE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 fn check_contract_file_size(size: usize) -> Result<(), ToolError> {
@@ -605,48 +647,128 @@ pub(super) fn read_contract_source(
     }
 }
 
+fn map_contract_open_error(
+    error: std::io::Error,
+    display_path: &Path,
+    writable: bool,
+) -> ToolError {
+    let is_eloop = {
+        #[cfg(unix)]
+        {
+            error.raw_os_error() == Some(libc::ELOOP)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    };
+    if !is_eloop
+        && fs::symlink_metadata(display_path).is_ok_and(|meta| {
+            meta.is_dir() && !codewhale_util::path_identity::metadata_is_link_or_reparse(&meta)
+        })
+    {
+        return if writable {
+            ToolError::execution_failed(format!(
+                "Could not edit {}: path is a directory, not a file",
+                display_path.display()
+            ))
+        } else {
+            ToolError::execution_failed(format!(
+                "Failed to read {}: path is a directory; use file_search or list_dir to see its files",
+                display_path.display()
+            ))
+        };
+    }
+    if writable && error.kind() == std::io::ErrorKind::PermissionDenied {
+        return ToolError::execution_failed(format!(
+            "Could not edit file {}: target must be readable and writable ({error})",
+            display_path.display()
+        ));
+    }
+    if is_confined_policy_error(&error) {
+        return map_confined_io_error(error, display_path, if writable { "edit" } else { "read" });
+    }
+    if writable {
+        ToolError::execution_failed(format!(
+            "Could not edit file {}: target must be readable and writable ({error})",
+            display_path.display()
+        ))
+    } else {
+        ToolError::execution_failed(format!(
+            "Failed to read {}: {error}",
+            display_path.display()
+        ))
+    }
+}
+
 async fn load_contract_source(
-    path: &Path,
+    plan: ReadOpenPlan,
     writable: bool,
     context: &ToolContext,
 ) -> Result<Option<Vec<u8>>, ToolError> {
     check_file_operation_cancelled(context)?;
-    let path = path.to_path_buf();
     let cancel = context.cancel_token.clone();
     let mut worker = tokio::task::spawn_blocking(move || {
         check_contract_cancelled(cancel.as_ref())?;
-        let open_error = |error| {
-            if writable {
-                ToolError::execution_failed(format!(
-                    "Could not edit file {}: target must be readable and writable ({error})",
-                    path.display()
-                ))
-            } else {
-                ToolError::execution_failed(format!("Failed to read {}: {error}", path.display()))
+        let mut file = match &plan.target {
+            ReadOpenTarget::Workspace {
+                workspace_canonical,
+                relative,
+                display_path,
+            } => {
+                if relative.as_os_str().is_empty() {
+                    return Err(if writable {
+                        ToolError::execution_failed(format!(
+                            "Could not edit {}: path is a directory, not a file",
+                            display_path.display()
+                        ))
+                    } else {
+                        ToolError::execution_failed(format!(
+                            "Failed to read {}: path is a directory; use file_search or list_dir to see its files",
+                            display_path.display()
+                        ))
+                    });
+                }
+                let ws = match codewhale_util::files::WorkspaceFile::open_shared(
+                    workspace_canonical,
+                    relative,
+                    false,
+                ) {
+                    Ok(ws) => ws,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(error) => {
+                        return Err(map_confined_io_error(
+                            error,
+                            display_path,
+                            if writable { "edit" } else { "read" },
+                        ));
+                    }
+                };
+                let open_result = if writable {
+                    ws.open_update(false, false)
+                } else {
+                    ws.open_file_shared()
+                };
+                match open_result {
+                    Ok(file) => file,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(error) => {
+                        return Err(map_contract_open_error(error, display_path, writable));
+                    }
+                }
+            }
+            ReadOpenTarget::Outside { path } => {
+                match open_outside_regular_file_with_write(path, true, writable) {
+                    Ok(file) => file,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(error) => return Err(map_contract_open_error(error, path, writable)),
+                }
             }
         };
-        if std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
-            return Err(if writable {
-                ToolError::execution_failed(format!(
-                    "Could not edit {}: path is a directory, not a file",
-                    path.display()
-                ))
-            } else {
-                ToolError::execution_failed(format!(
-                    "Failed to read {}: path is a directory; use file_search or list_dir to see its files",
-                    path.display()
-                ))
-            });
-        }
-        let Some(mut file) =
-            codewhale_plugins::registry::open_existing_regular_file(&path, writable)
-                .map_err(open_error)?
-        else {
-            return Ok(None);
-        };
+        verify_opened_read_file(&file, &plan.boundary)?;
         let metadata = file
             .metadata()
-            .map_err(|error| open_error(error.to_string()))?;
+            .map_err(|error| map_contract_open_error(error, &plan.file_path, writable))?;
         if metadata.len() > CONTRACT_FILE_MAX_BYTES as u64 {
             check_contract_file_size(CONTRACT_FILE_MAX_BYTES + 1)?;
         }
@@ -667,7 +789,7 @@ async fn load_contract_source(
 /// Resolve the byte cap for one `read` call: the operator's process-wide
 /// `[workshop] read_result_max_bytes` override, clamped into
 /// `[READ_DEFAULT_MAX_BYTES, READ_RESULT_ABSOLUTE_MAX_BYTES]` (2 MiB), or
-/// [`READ_DEFAULT_MAX_BYTES`] when unset. The model cannot move it.
+/// [`READ_DEFAULT_MAX_BYTES`] when unset.
 fn effective_read_max_bytes() -> usize {
     codewhale_runtime::active_workshop::active_read_result_max_bytes()
         .map_or(READ_DEFAULT_MAX_BYTES, |configured| {
@@ -825,10 +947,28 @@ async fn resolve_confined_target_async(
     Ok((workspace_canonical, relative))
 }
 
+fn resolve_confined_target_sync(
+    context: &ToolContext,
+    raw: &str,
+    allow_root_dot: bool,
+) -> Result<(PathBuf, PathBuf), ToolError> {
+    let workspace_canonical = fs::canonicalize(&context.workspace).map_err(|error| {
+        ToolError::execution_failed(format!(
+            "Failed to canonicalize workspace {}: {error}",
+            context.workspace.display()
+        ))
+    })?;
+    let relative =
+        super::spec::resolve_confined_target(context, &workspace_canonical, raw, allow_root_dot)?;
+    Ok((workspace_canonical, relative))
+}
+
 async fn load_confined_prior_file(
     workspace_canonical: &Path,
     relative: &Path,
     display_path: &Path,
+    tool: &'static str,
+    raw_spelling: &str,
     max_bytes: Option<usize>,
     context: &ToolContext,
 ) -> Result<ConfinedPrior, ToolError> {
@@ -836,6 +976,15 @@ async fn load_confined_prior_file(
     let workspace = workspace_canonical.to_path_buf();
     let relative = relative.to_path_buf();
     let display = display_path.to_path_buf();
+    let boundary = OpenedReadBoundary::from_context(
+        context,
+        tool,
+        raw_spelling,
+        workspace_canonical.to_path_buf(),
+        None,
+        false,
+    )
+    .await;
     let cancel = context.cancel_token.clone();
     let mut worker = tokio::task::spawn_blocking(move || {
         use std::io::Read as _;
@@ -855,6 +1004,7 @@ async fn load_confined_prior_file(
             }
             Err(error) => return Err(map_confined_io_error(error, &display, "read")),
         };
+        verify_opened_read_file(&file, &boundary)?;
         let id = confined_file_id(&file)
             .map_err(|error| map_confined_io_error(error, &display, "inspect"))?;
         let bytes = if let Some(cap) = max_bytes {
@@ -1050,6 +1200,42 @@ fn contract_mutation_result(
     }))
 }
 
+fn contract_dry_run_result(
+    requested_path: &str,
+    prior: Option<&[u8]>,
+    before: &str,
+    after: &str,
+    written: &[u8],
+    action: &str,
+) -> ToolResult {
+    let diff = make_unified_diff(requested_path, before, after);
+    let outcome = if prior.is_some() {
+        "updated"
+    } else {
+        "created"
+    };
+    let hash = prior.map(content_hash);
+    let mut summary = format!(
+        "Dry run: `{action}` would {} {requested_path} ({} bytes); nothing was written.",
+        if prior.is_some() { "update" } else { "create" },
+        written.len()
+    );
+    if let Some(hash) = hash.as_deref() {
+        summary.push_str(&format!(
+            " Current content_hash=\"{hash}\"; pass it as expected_hash to apply exactly this change."
+        ));
+    }
+    let content = format_contract_mutation_content(&summary, outcome, after, &diff);
+    ToolResult::success(content).with_metadata(json!({
+        "dry_run": true,
+        "outcome": outcome,
+        "diff": diff,
+        "content_hash": hash,
+        "size": written.len(),
+        "sha256": codewhale_runtime::hashing::sha256_hex(written)
+    }))
+}
+
 pub(super) fn reject_primitive_unknown(
     input: &Value,
     tool: &str,
@@ -1089,12 +1275,49 @@ fn primitive_image_mime(bytes: &[u8]) -> Option<&'static str> {
     })
 }
 
+/// A leading UTF-16 byte-order mark: `read` decodes UTF-8 only, so such a
+/// file would come back as mojibake even when the text that follows happens
+/// to avoid NULs (the UTF-32 BOMs carry NULs themselves and are caught by
+/// the NUL scan).
+fn contract_read_payload_starts_with_utf16_bom(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF])
+}
+
+/// A payload the contract reader must refuse rather than decode lossily.
+/// Any NUL anywhere marks a binary container (zip-based Office documents,
+/// OLE2, executables, images without a sniffable magic) or UTF-16 text,
+/// whose ASCII range carries a NUL per code unit. The scan covers the
+/// complete payload, mirroring the web extractor's `reject_binary_nul` —
+/// neither a BOM nor a late byte may bypass the guard — because this path
+/// already holds the whole file in memory and the lossy decode touches
+/// every byte anyway, so a bounded window would only weaken the check. The
+/// guard remains a heuristic for everything else: a binary with no NUL and
+/// no UTF-16 BOM passes (most zips and executables carry a NUL early; a
+/// PDF's magic is ASCII and only its inner objects are binary, and it takes
+/// the extractor branch before this check runs). Known limit: BOM-less
+/// UTF-16 text (CJK code units encode NUL-free) slips past and decodes as
+/// CJK mojibake. Single stray high bytes are left to the lossy decode —
+/// Latin-1 text with `ÿ` is still text.
+fn contract_read_payload_is_binary(bytes: &[u8]) -> bool {
+    bytes.contains(&0)
+}
+
 #[derive(Debug)]
 struct ContractReadWindow {
     content: String,
     shown_lines: usize,
     truncated_by_bytes: bool,
     line_truncated: bool,
+    continue_at: Option<(usize, usize)>,
+}
+
+fn skip_line_chars(line: &str, skip: usize) -> &str {
+    if skip == 0 {
+        return line;
+    }
+    line.char_indices()
+        .nth(skip)
+        .map_or("", |(byte_index, _)| &line[byte_index..])
 }
 
 fn contract_read_window(
@@ -1103,17 +1326,18 @@ fn contract_read_window(
     selected_lines: usize,
     last_line_has_lf: bool,
     max_bytes: usize,
+    skip_chars: usize,
 ) -> ContractReadWindow {
     let mut window = ContractReadWindow {
         content: String::new(),
         shown_lines: 0,
         truncated_by_bytes: false,
         line_truncated: false,
+        continue_at: None,
     };
     if selected_lines == 0 {
         return window;
     }
-    let mut output_bytes = 0usize;
     for (idx, raw_line) in content.split('\n').take(selected_lines).enumerate() {
         let has_lf = idx + 1 < selected_lines || last_line_has_lf;
         let line = if has_lf {
@@ -1121,47 +1345,1047 @@ fn contract_read_window(
         } else {
             raw_line
         };
-        let (text, truncated) = truncate_read_line(line);
+        let line = skip_line_chars(line, skip_chars);
+        let mut text = truncate_read_line(line);
+        let mut suffix = if text.len() < line.len() {
+            Cow::Owned(format!(
+                "... [line truncated at {READ_MAX_LINE_CHARS} chars]"
+            ))
+        } else {
+            Cow::Borrowed("")
+        };
         let line_no = first_line + idx;
-        let rendered = format!("{line_no}: {text}");
-        let bytes = rendered.len() + usize::from(window.shown_lines > 0);
-        if window.shown_lines > 0 && output_bytes.saturating_add(bytes) > max_bytes {
-            window.truncated_by_bytes = true;
-            break;
+        let prefix = format!("{line_no}: ");
+        let separator_bytes = usize::from(window.shown_lines > 0);
+        let bytes = separator_bytes + prefix.len() + text.len() + suffix.len();
+        if window.content.len().saturating_add(bytes) > max_bytes {
+            if window.shown_lines > 0 {
+                window.truncated_by_bytes = true;
+                break;
+            }
+            suffix = Cow::Borrowed("... [line truncated by byte budget]");
+            text = truncate_utf8_prefix(text, max_bytes - prefix.len() - suffix.len());
         }
-        output_bytes += bytes;
         if window.shown_lines > 0 {
             window.content.push('\n');
         }
-        window.content.push_str(&rendered);
+        window.content.push_str(&prefix);
+        window.content.push_str(text);
+        window.content.push_str(&suffix);
         window.shown_lines += 1;
-        window.line_truncated |= truncated;
+        if !suffix.is_empty() && window.continue_at.is_none() {
+            window.continue_at = Some((line_no, skip_chars + text.chars().count() + 1));
+        }
+        window.line_truncated |= !suffix.is_empty();
     }
     window
 }
 
-fn truncate_read_line(line: &str) -> (std::borrow::Cow<'_, str>, bool) {
+fn truncate_read_line(line: &str) -> &str {
     if line.len() <= READ_MAX_LINE_CHARS {
-        return (std::borrow::Cow::Borrowed(line), false);
+        return line;
     }
-    match line.char_indices().nth(READ_MAX_LINE_CHARS) {
-        Some((byte_index, _)) => (
-            std::borrow::Cow::Owned(format!(
-                "{}... [line truncated at {READ_MAX_LINE_CHARS} chars]",
-                &line[..byte_index]
-            )),
-            true,
-        ),
-        None => (std::borrow::Cow::Borrowed(line), false),
+    line.char_indices()
+        .nth(READ_MAX_LINE_CHARS)
+        .map_or(line, |(byte_index, _)| &line[..byte_index])
+}
+
+#[cfg(target_vendor = "apple")]
+fn opened_file_canonical_path(file: &fs::File) -> std::io::Result<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let mut buffer = [0_u8; libc::PATH_MAX as usize];
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buffer.as_mut_ptr()) } == -1 {
+        return Err(std::io::Error::last_os_error());
     }
+    let path = CStr::from_bytes_until_nul(&buffer).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "opened file path was not NUL-terminated",
+        )
+    })?;
+    Ok(PathBuf::from(OsStr::from_bytes(path.to_bytes())))
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn opened_file_canonical_path(file: &fs::File) -> std::io::Result<PathBuf> {
+    use std::os::fd::AsRawFd as _;
+
+    fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+#[cfg(windows)]
+fn opened_file_canonical_path(file: &fs::File) -> std::io::Result<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
+    };
+
+    let handle = file.as_raw_handle();
+    let flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
+    let needed = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, flags) };
+    if needed == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut buffer = vec![0_u16; needed as usize + 1];
+    let written = unsafe {
+        GetFinalPathNameByHandleW(handle, buffer.as_mut_ptr(), buffer.len() as u32, flags)
+    };
+    if written == 0 || written as usize >= buffer.len() {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(PathBuf::from(OsString::from_wide(
+        &buffer[..written as usize],
+    )))
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn opened_file_canonical_path(_file: &fs::File) -> std::io::Result<PathBuf> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+
+fn opened_path_candidates(fd_path: PathBuf) -> Vec<PathBuf> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+        const DELETED_SUFFIX: &[u8] = b" (deleted)";
+        let bytes = fd_path.as_os_str().as_bytes();
+        if let Some(stripped) = bytes.strip_suffix(DELETED_SUFFIX)
+            && !stripped.is_empty()
+            && !fd_path.exists()
+        {
+            return vec![PathBuf::from(OsStr::from_bytes(stripped)), fd_path];
+        }
+    }
+    vec![fd_path]
+}
+
+#[derive(Clone)]
+pub(super) struct OpenedReadBoundary {
+    tool: &'static str,
+    raw_spelling: PathBuf,
+    trust_mode: bool,
+    strict_workspace_confinement: bool,
+    workspace_canonical: PathBuf,
+    allowed_roots: Vec<PathBuf>,
+    exact_allowed_file: Option<PathBuf>,
+}
+
+impl OpenedReadBoundary {
+    pub(super) async fn from_context(
+        context: &ToolContext,
+        tool: &'static str,
+        raw_spelling: &str,
+        workspace_canonical: PathBuf,
+        exact_allowed_file: Option<PathBuf>,
+        allow_read_only_roots: bool,
+    ) -> Self {
+        let mut allowed_roots = Vec::new();
+        if !context.strict_workspace_confinement {
+            let extra_roots = if allow_read_only_roots {
+                context.read_only_roots.as_slice()
+            } else {
+                &[]
+            };
+            let roots = context
+                .trusted_external_paths
+                .iter()
+                .chain(extra_roots.iter());
+            for root in roots {
+                let canonical = tokio::fs::canonicalize(root)
+                    .await
+                    .unwrap_or_else(|_| root.clone());
+                allowed_roots.push(canonical);
+            }
+        }
+        let exact_allowed_file = match exact_allowed_file {
+            Some(path) => Some(tokio::fs::canonicalize(&path).await.unwrap_or(path)),
+            None => None,
+        };
+        Self {
+            tool,
+            raw_spelling: PathBuf::from(raw_spelling),
+            trust_mode: context.trust_mode,
+            strict_workspace_confinement: context.strict_workspace_confinement,
+            workspace_canonical,
+            allowed_roots,
+            exact_allowed_file,
+        }
+    }
+
+    fn from_context_sync(
+        context: &ToolContext,
+        tool: &'static str,
+        raw_spelling: &str,
+        workspace_canonical: PathBuf,
+        exact_allowed_file: Option<PathBuf>,
+        allow_read_only_roots: bool,
+    ) -> Self {
+        let mut allowed_roots = Vec::new();
+        if !context.strict_workspace_confinement {
+            let extra_roots = if allow_read_only_roots {
+                context.read_only_roots.as_slice()
+            } else {
+                &[]
+            };
+            let roots = context
+                .trusted_external_paths
+                .iter()
+                .chain(extra_roots.iter());
+            for root in roots {
+                let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+                allowed_roots.push(canonical);
+            }
+        }
+        let exact_allowed_file =
+            exact_allowed_file.map(|path| fs::canonicalize(&path).unwrap_or(path));
+        Self {
+            tool,
+            raw_spelling: PathBuf::from(raw_spelling),
+            trust_mode: context.trust_mode,
+            strict_workspace_confinement: context.strict_workspace_confinement,
+            workspace_canonical,
+            allowed_roots,
+            exact_allowed_file,
+        }
+    }
+}
+
+fn verify_opened_read_file(
+    file: &fs::File,
+    boundary: &OpenedReadBoundary,
+) -> Result<PathBuf, ToolError> {
+    let fd_path = opened_file_canonical_path(file).map_err(|error| {
+        ToolError::permission_denied(format!(
+            "{} could not verify opened file path for {}: {error}",
+            boundary.tool,
+            boundary.raw_spelling.display()
+        ))
+    })?;
+    for candidate in opened_path_candidates(fd_path.clone()) {
+        if is_codewhale_credential_path(&candidate) {
+            return Err(ToolError::permission_denied(format!(
+                "{} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection",
+                boundary.tool
+            )));
+        }
+        enforce_read_denylist_with_display(&candidate, &boundary.raw_spelling, boundary.tool)?;
+        let within_workspace = !boundary.workspace_canonical.as_os_str().is_empty()
+            && codewhale_sandbox::read_guard::path_is_within(
+                &candidate,
+                &boundary.workspace_canonical,
+            );
+        let within_allowed_root = !boundary.strict_workspace_confinement
+            && boundary
+                .allowed_roots
+                .iter()
+                .any(|root| codewhale_sandbox::read_guard::path_is_within(&candidate, root));
+        let matches_exact_allowed = boundary
+            .exact_allowed_file
+            .as_deref()
+            .is_some_and(|allowed| codewhale_sandbox::read_guard::paths_match(&candidate, allowed));
+        let trust_allowed = !boundary.strict_workspace_confinement && boundary.trust_mode;
+        if !(within_workspace || within_allowed_root || matches_exact_allowed || trust_allowed) {
+            return Err(ToolError::permission_denied(format!(
+                "{} refused opened file outside allowed roots for {}",
+                boundary.tool,
+                boundary.raw_spelling.display()
+            )));
+        }
+    }
+    Ok(fd_path)
+}
+
+#[derive(Clone)]
+enum ReadOpenTarget {
+    Workspace {
+        workspace_canonical: PathBuf,
+        relative: PathBuf,
+        display_path: PathBuf,
+    },
+    Outside {
+        path: PathBuf,
+    },
+}
+
+#[derive(Clone)]
+pub(super) struct ReadOpenPlan {
+    target: ReadOpenTarget,
+    pub(super) file_path: PathBuf,
+    boundary: OpenedReadBoundary,
+}
+
+fn build_read_open_target(workspace_canonical: &Path, file_path: &Path) -> ReadOpenTarget {
+    if !workspace_canonical.as_os_str().is_empty()
+        && let Ok(relative) = file_path.strip_prefix(workspace_canonical)
+        && (relative.as_os_str().is_empty() || codewhale_util::files::path_is_confined(relative))
+    {
+        ReadOpenTarget::Workspace {
+            workspace_canonical: workspace_canonical.to_path_buf(),
+            relative: relative.to_path_buf(),
+            display_path: file_path.to_path_buf(),
+        }
+    } else {
+        ReadOpenTarget::Outside {
+            path: file_path.to_path_buf(),
+        }
+    }
+}
+
+pub(super) async fn resolve_read_open_plan(
+    context: &ToolContext,
+    raw: &str,
+    tool: &'static str,
+    allow_user_attached_image: bool,
+    allow_read_only_roots: bool,
+) -> Result<ReadOpenPlan, ToolError> {
+    if context.strict_workspace_confinement {
+        enforce_read_denylist(Path::new(raw), tool)?;
+        let (workspace_canonical, relative) =
+            resolve_confined_target_async(context, raw, false).await?;
+        let file_path = workspace_canonical.join(&relative);
+        if is_codewhale_credential_path(&file_path) {
+            return Err(ToolError::permission_denied(format!(
+                "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+            )));
+        }
+        enforce_read_denylist_with_display(&file_path, Path::new(raw), tool)?;
+        let boundary = OpenedReadBoundary::from_context(
+            context,
+            tool,
+            raw,
+            workspace_canonical.clone(),
+            None,
+            allow_read_only_roots,
+        )
+        .await;
+        return Ok(ReadOpenPlan {
+            target: ReadOpenTarget::Workspace {
+                workspace_canonical,
+                relative,
+                display_path: file_path.clone(),
+            },
+            file_path,
+            boundary,
+        });
+    }
+
+    let mut exact_allowed_file = None;
+    let resolved = if allow_read_only_roots {
+        resolve_guarded_display_path(context, raw, tool)
+    } else {
+        resolve_guarded_read_path(context, raw, tool)
+    };
+    let file_path = match resolved {
+        Ok(path) => path,
+        Err(error @ ToolError::PathEscape { .. }) if allow_user_attached_image => {
+            let admitted = user_attached_image_read_path(context, raw, tool)
+                .await?
+                .ok_or(error)?;
+            exact_allowed_file = Some(admitted.clone());
+            admitted
+        }
+        Err(error) => return Err(error),
+    };
+    if exact_allowed_file.is_none() && context.follow_symlinks {
+        exact_allowed_file = Some(file_path.clone());
+    }
+    let workspace_canonical = tokio::fs::canonicalize(&context.workspace)
+        .await
+        .unwrap_or_else(|_| context.workspace.clone());
+    let target = build_read_open_target(&workspace_canonical, &file_path);
+    let boundary = OpenedReadBoundary::from_context(
+        context,
+        tool,
+        raw,
+        workspace_canonical,
+        exact_allowed_file,
+        allow_read_only_roots,
+    )
+    .await;
+    Ok(ReadOpenPlan {
+        target,
+        file_path,
+        boundary,
+    })
+}
+
+pub(super) fn resolve_read_open_plan_sync(
+    context: &ToolContext,
+    raw: &str,
+    tool: &'static str,
+    allow_read_only_roots: bool,
+) -> Result<ReadOpenPlan, ToolError> {
+    if context.strict_workspace_confinement {
+        enforce_read_denylist(Path::new(raw), tool)?;
+        let (workspace_canonical, relative) = resolve_confined_target_sync(context, raw, false)?;
+        let file_path = workspace_canonical.join(&relative);
+        if is_codewhale_credential_path(&file_path) {
+            return Err(ToolError::permission_denied(format!(
+                "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+            )));
+        }
+        enforce_read_denylist_with_display(&file_path, Path::new(raw), tool)?;
+        let boundary = OpenedReadBoundary::from_context_sync(
+            context,
+            tool,
+            raw,
+            workspace_canonical.clone(),
+            None,
+            allow_read_only_roots,
+        );
+        return Ok(ReadOpenPlan {
+            target: ReadOpenTarget::Workspace {
+                workspace_canonical,
+                relative,
+                display_path: file_path.clone(),
+            },
+            file_path,
+            boundary,
+        });
+    }
+
+    let file_path = if allow_read_only_roots {
+        resolve_guarded_display_path(context, raw, tool)?
+    } else {
+        resolve_guarded_read_path(context, raw, tool)?
+    };
+    let exact_allowed_file = context.follow_symlinks.then(|| file_path.clone());
+    let workspace_canonical =
+        fs::canonicalize(&context.workspace).unwrap_or_else(|_| context.workspace.clone());
+    let target = build_read_open_target(&workspace_canonical, &file_path);
+    let boundary = OpenedReadBoundary::from_context_sync(
+        context,
+        tool,
+        raw,
+        workspace_canonical,
+        exact_allowed_file,
+        allow_read_only_roots,
+    );
+    Ok(ReadOpenPlan {
+        target,
+        file_path,
+        boundary,
+    })
+}
+
+async fn resolve_write_preread_plan(
+    context: &ToolContext,
+    raw: &str,
+    tool: &'static str,
+) -> Result<ReadOpenPlan, ToolError> {
+    if context.strict_workspace_confinement {
+        let (workspace_canonical, relative) =
+            resolve_confined_target_async(context, raw, false).await?;
+        let file_path = workspace_canonical.join(&relative);
+        if is_codewhale_credential_path(&file_path) {
+            return Err(ToolError::permission_denied(format!(
+                "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+            )));
+        }
+        let boundary = OpenedReadBoundary::from_context(
+            context,
+            tool,
+            raw,
+            workspace_canonical.clone(),
+            None,
+            false,
+        )
+        .await;
+        return Ok(ReadOpenPlan {
+            target: ReadOpenTarget::Workspace {
+                workspace_canonical,
+                relative,
+                display_path: file_path.clone(),
+            },
+            file_path,
+            boundary,
+        });
+    }
+
+    let raw_path = Path::new(raw);
+    if !raw_path.is_absolute() && super::spec::resolve_home_path(raw)?.is_none() {
+        let workspace_candidate = context.workspace.join(raw_path);
+        if is_codewhale_credential_path(&workspace_candidate) {
+            return Err(ToolError::permission_denied(format!(
+                "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+            )));
+        }
+    }
+    let file_path = context.resolve_path(raw)?;
+    if is_codewhale_credential_path(&file_path) {
+        return Err(ToolError::permission_denied(format!(
+            "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+        )));
+    }
+    let exact_allowed_file = context.follow_symlinks.then(|| file_path.clone());
+    let workspace_canonical = tokio::fs::canonicalize(&context.workspace)
+        .await
+        .unwrap_or_else(|_| context.workspace.clone());
+    let target = build_read_open_target(&workspace_canonical, &file_path);
+    let boundary = OpenedReadBoundary::from_context(
+        context,
+        tool,
+        raw,
+        workspace_canonical,
+        exact_allowed_file,
+        false,
+    )
+    .await;
+    Ok(ReadOpenPlan {
+        target,
+        file_path,
+        boundary,
+    })
+}
+
+pub(super) fn resolve_write_preread_plan_sync(
+    context: &ToolContext,
+    raw: &str,
+    tool: &'static str,
+) -> Result<ReadOpenPlan, ToolError> {
+    if context.strict_workspace_confinement {
+        let (workspace_canonical, relative) = resolve_confined_target_sync(context, raw, false)?;
+        let file_path = workspace_canonical.join(&relative);
+        if is_codewhale_credential_path(&file_path) {
+            return Err(ToolError::permission_denied(format!(
+                "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+            )));
+        }
+        let boundary = OpenedReadBoundary::from_context_sync(
+            context,
+            tool,
+            raw,
+            workspace_canonical.clone(),
+            None,
+            false,
+        );
+        return Ok(ReadOpenPlan {
+            target: ReadOpenTarget::Workspace {
+                workspace_canonical,
+                relative,
+                display_path: file_path.clone(),
+            },
+            file_path,
+            boundary,
+        });
+    }
+
+    let raw_path = Path::new(raw);
+    if !raw_path.is_absolute() && super::spec::resolve_home_path(raw)?.is_none() {
+        let workspace_candidate = context.workspace.join(raw_path);
+        if is_codewhale_credential_path(&workspace_candidate) {
+            return Err(ToolError::permission_denied(format!(
+                "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+            )));
+        }
+    }
+    let file_path = context.resolve_path(raw)?;
+    if is_codewhale_credential_path(&file_path) {
+        return Err(ToolError::permission_denied(format!(
+            "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+        )));
+    }
+    let exact_allowed_file = context.follow_symlinks.then(|| file_path.clone());
+    let workspace_canonical =
+        fs::canonicalize(&context.workspace).unwrap_or_else(|_| context.workspace.clone());
+    let target = build_read_open_target(&workspace_canonical, &file_path);
+    let boundary = OpenedReadBoundary::from_context_sync(
+        context,
+        tool,
+        raw,
+        workspace_canonical,
+        exact_allowed_file,
+        false,
+    );
+    Ok(ReadOpenPlan {
+        target,
+        file_path,
+        boundary,
+    })
+}
+
+pub(super) async fn resolve_guarded_search_root(
+    context: &ToolContext,
+    raw: &str,
+    tool: &'static str,
+    allow_read_only_roots: bool,
+) -> Result<(PathBuf, PathBuf), ToolError> {
+    if context.strict_workspace_confinement {
+        enforce_read_denylist(Path::new(raw), tool)?;
+        let (workspace_canonical, relative) =
+            resolve_confined_target_async(context, raw, true).await?;
+        let search_path = workspace_canonical.join(&relative);
+        if is_codewhale_credential_path(&search_path) {
+            return Err(ToolError::permission_denied(format!(
+                "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+            )));
+        }
+        enforce_read_denylist_with_display(&search_path, Path::new(raw), tool)?;
+        return Ok((search_path, workspace_canonical));
+    }
+    let search_path = if allow_read_only_roots {
+        resolve_guarded_display_path(context, raw, tool)?
+    } else {
+        resolve_guarded_read_path(context, raw, tool)?
+    };
+    let workspace_canonical = tokio::fs::canonicalize(&context.workspace)
+        .await
+        .unwrap_or_else(|_| context.workspace.clone());
+    Ok((search_path, workspace_canonical))
+}
+
+pub(super) async fn resolve_read_open_plan_for_media(
+    context: &ToolContext,
+    raw: &str,
+) -> Result<ReadOpenPlan, ToolError> {
+    let resolve_stored = || {
+        context
+            .runtime
+            .media_originals_dir
+            .as_deref()
+            .and_then(|dir| {
+                codewhale_runtime::media_originals::resolve_stored_original(
+                    raw,
+                    &context.workspace,
+                    dir,
+                )
+            })
+    };
+
+    if context.strict_workspace_confinement {
+        enforce_read_denylist(Path::new(raw), "read_media")?;
+        match resolve_confined_target_async(context, raw, false).await {
+            Ok((workspace_canonical, relative)) => {
+                let file_path = workspace_canonical.join(&relative);
+                if is_codewhale_credential_path(&file_path) {
+                    return Err(ToolError::permission_denied(
+                        "read_media cannot read Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection",
+                    ));
+                }
+                enforce_read_denylist_with_display(&file_path, Path::new(raw), "read_media")?;
+                let boundary = OpenedReadBoundary::from_context(
+                    context,
+                    "read_media",
+                    raw,
+                    workspace_canonical.clone(),
+                    None,
+                    false,
+                )
+                .await;
+                return Ok(ReadOpenPlan {
+                    target: ReadOpenTarget::Workspace {
+                        workspace_canonical,
+                        relative,
+                        display_path: file_path.clone(),
+                    },
+                    file_path,
+                    boundary,
+                });
+            }
+            Err(primary_err) => {
+                let Some(stored) = resolve_stored() else {
+                    return Err(primary_err);
+                };
+                if is_codewhale_credential_path(&stored) {
+                    return Err(ToolError::permission_denied(
+                        "read_media cannot read Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection",
+                    ));
+                }
+                enforce_read_denylist_with_display(&stored, Path::new(raw), "read_media")?;
+                let workspace_canonical = tokio::fs::canonicalize(&context.workspace)
+                    .await
+                    .unwrap_or_else(|_| context.workspace.clone());
+                let boundary = OpenedReadBoundary::from_context(
+                    context,
+                    "read_media",
+                    raw,
+                    workspace_canonical,
+                    Some(stored.clone()),
+                    false,
+                )
+                .await;
+                return Ok(ReadOpenPlan {
+                    target: ReadOpenTarget::Outside {
+                        path: stored.clone(),
+                    },
+                    file_path: stored,
+                    boundary,
+                });
+            }
+        }
+    }
+
+    enforce_read_denylist(Path::new(raw), "read_media")?;
+    let mut exact_allowed_file = None;
+    let file_path = match context.resolve_path(raw) {
+        Ok(path) => path,
+        Err(primary_err) => match resolve_stored() {
+            Some(stored) => {
+                exact_allowed_file = Some(stored.clone());
+                stored
+            }
+            None if matches!(primary_err, ToolError::PathEscape { .. }) => {
+                let admitted = user_attached_image_read_path(context, raw, "read_media")
+                    .await?
+                    .ok_or(primary_err)?;
+                exact_allowed_file = Some(admitted.clone());
+                admitted
+            }
+            None => return Err(primary_err),
+        },
+    };
+    if is_codewhale_credential_path(&file_path) {
+        return Err(ToolError::permission_denied(
+            "read_media cannot read Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection",
+        ));
+    }
+    enforce_read_denylist_with_display(&file_path, Path::new(raw), "read_media")?;
+    if exact_allowed_file.is_none() && context.follow_symlinks {
+        exact_allowed_file = Some(file_path.clone());
+    }
+    let workspace_canonical = tokio::fs::canonicalize(&context.workspace)
+        .await
+        .unwrap_or_else(|_| context.workspace.clone());
+    let target = build_read_open_target(&workspace_canonical, &file_path);
+    let boundary = OpenedReadBoundary::from_context(
+        context,
+        "read_media",
+        raw,
+        workspace_canonical,
+        exact_allowed_file,
+        false,
+    )
+    .await;
+    Ok(ReadOpenPlan {
+        target,
+        file_path,
+        boundary,
+    })
+}
+
+fn open_outside_regular_file(path: &Path, require_single_link: bool) -> std::io::Result<fs::File> {
+    open_outside_regular_file_with_write(path, require_single_link, false)
+}
+
+fn open_outside_regular_file_with_write(
+    path: &Path,
+    require_single_link: bool,
+    writable: bool,
+) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(writable);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.custom_flags(0x0020_0000);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "target must be a regular file",
+        ));
+    }
+    if require_single_link {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            if metadata.nlink() != 1 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "target must be a regular, non-hard-linked file",
+                ));
+            }
+        }
+        #[cfg(windows)]
+        {
+            if codewhale_util::path_identity::windows_file_identity(&file)?.links != 1 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "target must be a regular, non-hard-linked file",
+                ));
+            }
+        }
+    }
+    Ok(file)
+}
+
+fn map_read_open_error(
+    error: std::io::Error,
+    display_path: &Path,
+    confined: bool,
+    directory_hint: bool,
+) -> ToolError {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        return ToolError::execution_failed(format!(
+            "Failed to read {}: {error}",
+            display_path.display()
+        ));
+    }
+    let is_eloop = {
+        #[cfg(unix)]
+        {
+            error.raw_os_error() == Some(libc::ELOOP)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    };
+    if !is_eloop && fs::symlink_metadata(display_path).is_ok_and(|meta| meta.is_dir()) {
+        return if directory_hint {
+            ToolError::execution_failed(format!(
+                "Failed to read {}: path is a directory; use file_search or list_dir to see its files",
+                display_path.display()
+            ))
+        } else {
+            ToolError::execution_failed(format!(
+                "Failed to read {}: path is a directory",
+                display_path.display()
+            ))
+        };
+    }
+    if confined || is_confined_policy_error(&error) {
+        return map_confined_io_error(error, display_path, "read");
+    }
+    ToolError::execution_failed(format!(
+        "Failed to read {}: {error}",
+        display_path.display()
+    ))
+}
+
+pub(super) fn open_verified_read_handle(
+    plan: &ReadOpenPlan,
+    require_single_link: bool,
+    not_found_as_none: bool,
+    directory_hint: bool,
+) -> Result<Option<(fs::File, PathBuf)>, ToolError> {
+    let file = match &plan.target {
+        ReadOpenTarget::Workspace {
+            workspace_canonical,
+            relative,
+            display_path,
+        } => {
+            if relative.as_os_str().is_empty() {
+                return Err(if directory_hint {
+                    ToolError::execution_failed(format!(
+                        "Failed to read {}: path is a directory; use file_search or list_dir to see its files",
+                        display_path.display()
+                    ))
+                } else {
+                    ToolError::execution_failed(format!(
+                        "Failed to read {}: path is a directory",
+                        display_path.display()
+                    ))
+                });
+            }
+            let ws = match codewhale_util::files::WorkspaceFile::open_shared(
+                workspace_canonical,
+                relative,
+                false,
+            ) {
+                Ok(ws) => ws,
+                Err(error) if not_found_as_none && error.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(None);
+                }
+                Err(error) => {
+                    return Err(map_read_open_error(
+                        error,
+                        display_path,
+                        plan.boundary.strict_workspace_confinement,
+                        directory_hint,
+                    ));
+                }
+            };
+            match ws.open_file_shared() {
+                Ok(file) => file,
+                Err(error) if not_found_as_none && error.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(None);
+                }
+                Err(error) => {
+                    return Err(map_read_open_error(
+                        error,
+                        display_path,
+                        plan.boundary.strict_workspace_confinement,
+                        directory_hint,
+                    ));
+                }
+            }
+        }
+        ReadOpenTarget::Outside { path } => {
+            match open_outside_regular_file(path, require_single_link) {
+                Ok(file) => file,
+                Err(error) if not_found_as_none && error.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(None);
+                }
+                Err(error) => {
+                    return Err(map_read_open_error(error, path, false, directory_hint));
+                }
+            }
+        }
+    };
+    let fd_path = verify_opened_read_file(&file, &plan.boundary)?;
+    Ok(Some((file, fd_path)))
+}
+
+pub(super) async fn open_and_read_verified_bytes(
+    plan: ReadOpenPlan,
+    max_bytes: Option<u64>,
+    not_found_as_none: bool,
+    error_prefix: &'static str,
+) -> Result<Option<(Vec<u8>, PathBuf)>, ToolError> {
+    let join_path = plan.file_path.clone();
+    tokio::task::spawn_blocking(move || -> Result<Option<(Vec<u8>, PathBuf)>, ToolError> {
+        use std::io::Read as _;
+        let Some((mut file, fd_path)) =
+            open_verified_read_handle(&plan, true, not_found_as_none, false)?
+        else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        let read_result = match max_bytes {
+            Some(limit) => file.take(limit).read_to_end(&mut bytes),
+            None => file.read_to_end(&mut bytes),
+        };
+        read_result.map_err(|e| {
+            ToolError::execution_failed(format!("{error_prefix} {}: {e}", plan.file_path.display()))
+        })?;
+        Ok(Some((bytes, fd_path)))
+    })
+    .await
+    .map_err(|e| {
+        ToolError::execution_failed(format!(
+            "{error_prefix} {}: worker failed: {e}",
+            join_path.display()
+        ))
+    })?
+}
+
+pub(super) fn open_verified_search_file(
+    path: &Path,
+    boundary: &OpenedReadBoundary,
+    follow_symlinks: bool,
+) -> Result<fs::File, ToolError> {
+    if !follow_symlinks {
+        if !boundary.workspace_canonical.as_os_str().is_empty()
+            && let Ok(relative) = path.strip_prefix(&boundary.workspace_canonical)
+        {
+            if relative.as_os_str().is_empty() || !codewhale_util::files::path_is_confined(relative)
+            {
+                return Err(ToolError::permission_denied(format!(
+                    "{} refused confined path constraint for {}",
+                    boundary.tool,
+                    path.display()
+                )));
+            }
+            let ws = codewhale_util::files::WorkspaceFile::open_shared(
+                &boundary.workspace_canonical,
+                relative,
+                false,
+            )
+            .map_err(|error| {
+                map_read_open_error(error, path, boundary.strict_workspace_confinement, false)
+            })?;
+            let file = ws.open_file_shared().map_err(|error| {
+                map_read_open_error(error, path, boundary.strict_workspace_confinement, false)
+            })?;
+            verify_opened_read_file(&file, boundary)?;
+            return Ok(file);
+        }
+        if boundary.strict_workspace_confinement {
+            return Err(ToolError::permission_denied(format!(
+                "{} refused file outside workspace for {}",
+                boundary.tool,
+                path.display()
+            )));
+        }
+        let file = open_outside_regular_file(path, true)
+            .map_err(|error| map_read_open_error(error, path, false, false))?;
+        verify_opened_read_file(&file, boundary)?;
+        return Ok(file);
+    }
+
+    if boundary.strict_workspace_confinement {
+        return Err(ToolError::permission_denied(format!(
+            "{} refused symlink traversal under strict workspace confinement for {}",
+            boundary.tool,
+            path.display()
+        )));
+    }
+
+    let target =
+        fs::canonicalize(path).map_err(|error| map_read_open_error(error, path, false, false))?;
+    if is_codewhale_credential_path(&target) {
+        return Err(ToolError::permission_denied(format!(
+            "{} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection",
+            boundary.tool
+        )));
+    }
+    enforce_read_denylist_with_display(&target, path, boundary.tool)?;
+    let file = open_outside_regular_file(&target, true)
+        .map_err(|error| map_read_open_error(error, path, false, false))?;
+    let mut file_boundary = boundary.clone();
+    file_boundary.raw_spelling = path.to_path_buf();
+    file_boundary.exact_allowed_file = Some(target);
+    verify_opened_read_file(&file, &file_boundary)?;
+    Ok(file)
+}
+
+async fn load_verified_contract_read_bytes(
+    plan: ReadOpenPlan,
+    context: &ToolContext,
+) -> Result<Option<(Vec<u8>, PathBuf, String)>, ToolError> {
+    check_file_operation_cancelled(context)?;
+    let cancel = context.cancel_token.clone();
+    let mut worker = tokio::task::spawn_blocking(move || {
+        check_contract_cancelled(cancel.as_ref())?;
+        let Some((mut file, fd_path)) = open_verified_read_handle(&plan, true, true, true)? else {
+            return Ok(None);
+        };
+        let metadata = file.metadata().map_err(|error| {
+            ToolError::execution_failed(format!(
+                "Failed to read {}: {error}",
+                plan.file_path.display()
+            ))
+        })?;
+        if metadata.len() > CONTRACT_FILE_MAX_BYTES as u64 {
+            check_contract_file_size(CONTRACT_FILE_MAX_BYTES + 1)?;
+        }
+        let bytes = read_contract_source(&mut file, cancel.as_ref())?;
+        let hash = content_hash(&bytes);
+        Ok(Some((bytes, fd_path, hash)))
+    });
+    let result = if let Some(cancel) = context.cancel_token.as_ref() {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(ToolError::cancelled("Operation aborted")),
+            result = &mut worker => result,
+        }
+    } else {
+        worker.await
+    };
+    result.map_err(|error| ToolError::execution_failed(format!("File read task: {error}")))?
 }
 
 /// Tool for reading UTF-8 files from the workspace.
 pub struct ReadFileTool;
 
 impl ReadFileTool {
-    /// Execute the lowercase `read` primitive without leaking the hidden
-    /// Codewhale hash/snapshot protocol into its small-contract-shaped model contract.
+    /// Execute the lowercase `read` primitive. The whole-file `content_hash`
+    /// rides in result metadata, outside the small-contract-shaped text.
     pub(super) async fn execute_contract_read(
         input: Value,
         context: &ToolContext,
@@ -1179,42 +2403,42 @@ impl ReadFileTool {
         context: &ToolContext,
         pdf_command: super::pdf::PdfTextCommand<'_>,
     ) -> Result<RichToolResult, ToolError> {
-        reject_primitive_unknown(&input, "read", &["path", "offset", "limit", "pages"])?;
+        reject_primitive_unknown(
+            &input,
+            "read",
+            &["path", "offset", "limit", "pages", "max_bytes", "column"],
+        )?;
         let path_str = required_str(&input, "path")?;
         let offset = contract_nonnegative_int(&input, "offset")?;
         let limit = contract_nonnegative_int(&input, "limit")?;
+        let skip_chars = contract_nonnegative_int(&input, "column")?
+            .unwrap_or(1)
+            .saturating_sub(1);
         let pages = optional_str(&input, "pages")?;
         if limit.is_some_and(|limit| limit > READ_LIMIT_LINES) {
             return Err(ToolError::execution_failed(format!(
                 "limit must be less than or equal to {READ_LIMIT_LINES}"
             )));
         }
-        let max_bytes = effective_read_max_bytes();
-        // S1/F2: check the caller's own spelling BEFORE `resolve_path`
-        // canonicalizes it. A workspace symlink `notes.txt` -> a denied vault
-        // file resolves to the secret's absolute location, and a denial raised
-        // only on the resolved path would name that location in the error —
-        // answering the very question ("where is the secret?") the read was
-        // probing for. `read_guard::check` canonicalizes internally, so the
-        // raw spelling still matches by its target; the resolved check after
-        // `resolve_path` stays as defense in depth for callers whose process
-        // cwd is not the workspace.
-        let file_path = match resolve_guarded_display_path(context, path_str, "read") {
-            Ok(path) => path,
-            Err(error @ ToolError::PathEscape { .. }) => {
-                user_attached_image_read_path(context, path_str, "read")
-                    .await?
-                    .ok_or(error)?
-            }
-            Err(error) => return Err(error),
-        };
+        let operator_max_bytes = effective_read_max_bytes();
+        let requested_bytes = optional_u64(&input, "max_bytes", operator_max_bytes as u64)?;
+        if !(READ_MIN_REQUEST_BYTES as u64..=READ_RESULT_ABSOLUTE_MAX_BYTES as u64)
+            .contains(&requested_bytes)
+        {
+            return Err(ToolError::invalid_input(format!(
+                "max_bytes must be between {READ_MIN_REQUEST_BYTES} and {READ_RESULT_ABSOLUTE_MAX_BYTES}"
+            )));
+        }
+        let max_bytes = (requested_bytes as usize).min(operator_max_bytes);
+        let plan = resolve_read_open_plan(context, path_str, "read", true, true).await?;
+        let planned_path = plan.file_path.clone();
         check_file_operation_cancelled(context)?;
-        let bytes = load_contract_source(&file_path, false, context)
+        let (bytes, file_path, hash) = load_verified_contract_read_bytes(plan, context)
             .await?
             .ok_or_else(|| {
                 ToolError::execution_failed(format!(
                     "Failed to read {}: file not found",
-                    file_path.display()
+                    planned_path.display()
                 ))
             })?;
         // #6283: every read response carries the file's byte size, line
@@ -1242,15 +2466,38 @@ impl ReadFileTool {
             context.note_file_read(&file_path);
             return Ok(RichToolResult::with_content_blocks(
                 ToolResult::success(prepared.note).with_metadata(json!({
-                    "evidence_routing": "inline"
+                    "evidence_routing": "inline",
+                    "content_hash": hash
                 })),
                 prepared.block.into_iter().collect(),
             ));
         }
 
-        let text: Cow<'_, str> = if has_pdf_extension(&file_path) || bytes.starts_with(b"%PDF") {
+        // The lossy decode below is tolerance for text with a stray invalid
+        // byte, not a license to shovel binary payloads into the model: a
+        // .pptx/.docx/.zip or an executable decoded this way fills the whole
+        // read budget with replacement characters and tells the model
+        // nothing. Refuse those up front and point at the surfaces that can
+        // actually consume the payload. The guidance stays platform-neutral:
+        // the `bash` tool is the one constant; the named archive commands
+        // are examples covering both platform families, not requirements.
+        let is_pdf = has_pdf_extension(&file_path) || bytes.starts_with(b"%PDF");
+        if !is_pdf && contract_read_payload_starts_with_utf16_bom(&bytes) {
+            return Err(ToolError::execution_failed(format!(
+                "{} starts with a UTF-16 byte-order mark; read returns UTF-8 text only, so the bytes would come back as mojibake. The payload is likely encoded text rather than binary: convert or export it as UTF-8 — with a shell, `bash` with `iconv -f utf-16 -t utf-8`; otherwise re-save it as UTF-8 from the application that produced it — and read the converted copy.",
+                file_path.display()
+            )));
+        }
+        if !is_pdf && contract_read_payload_is_binary(&bytes) {
+            return Err(ToolError::execution_failed(format!(
+                "{} is a binary file ({}); read returns UTF-8 text only. Use `read_media` for images. Inspect it with the `bash` tool instead: identify it, and for zip-based documents (.pptx/.docx/.xlsx/.zip) list or extract members with an archive tool (`unzip -l`/`unzip -p` on Unix, `Expand-Archive` on Windows); without a shell, ask the user to provide the extracted text instead of re-reading.",
+                file_path.display(),
+                crate::image_attach::human_bytes(bytes.len())
+            )));
+        }
+        let text: Cow<'_, str> = if is_pdf {
             Cow::Owned(
-                extract_pdf_result(&file_path, pages, pdf_command)
+                extract_pdf_bytes_result(&bytes, pages, pdf_command)
                     .await?
                     .content,
             )
@@ -1281,7 +2528,8 @@ impl ReadFileTool {
                     "read_budget_bytes": max_bytes,
                     "size": size_bytes,
                     "truncated": false,
-                    "line_count": 0
+                    "line_count": 0,
+                    "content_hash": hash
                 })),
             ));
         }
@@ -1319,6 +2567,7 @@ impl ReadFileTool {
             selected_lines,
             last_line_has_lf,
             max_bytes,
+            skip_chars,
         );
         // Truncated means the file holds more than this response shows: the
         // byte cap stopped the window, a line was char-truncated, or the
@@ -1341,40 +2590,62 @@ impl ReadFileTool {
             format!("{header}\n{}", window.content)
         };
 
-        // Continuation speaks only in lines: the next offset is the whole
-        // instruction.
+        let column_hint = window.continue_at.map_or(String::new(), |(line, column)| {
+            format!(" Line {line} continues at offset={line} limit=1 column={column}.")
+        });
         if window.truncated_by_bytes {
             let last_display = first_display + window.shown_lines.saturating_sub(1);
             output.push_str(&format!(
-                "\n\n[Showing lines {first_display}-{last_display} of {line_count}; output cap reached. Continue with offset={}.]",
+                "\n\n[Showing lines {first_display}-{last_display} of {line_count}; output cap reached.{column_hint} Continue with offset={}.]",
                 last_display + 1
             ));
         } else if start + selected_lines < line_count && selected_lines > 0 {
             let last_display = start + selected_lines;
             output.push_str(&format!(
-                "\n\n[Showing lines {first_display}-{last_display} of {line_count}. Continue with offset={}.]",
+                "\n\n[Showing lines {first_display}-{last_display} of {line_count}.{column_hint} Continue with offset={}.]",
                 last_display + 1
+            ));
+        } else if let Some((line, column)) = window.continue_at {
+            output.push_str(&format!(
+                "\n\n[Line {line} is truncated. Continue with offset={line} limit=1 column={column}.]"
             ));
         }
 
-        // This internal observation keeps hidden legacy edit replay working,
-        // but no hash or read-before-edit ceremony reaches the lowercase
-        // schema or result.
+        // This internal observation keeps hidden legacy edit replay working;
+        // the snapshot hash stays in metadata, not the lowercase text.
         context.note_file_read(&file_path);
-        Ok(RichToolResult::plain(
-            ToolResult::success(output).with_metadata(json!({
+        let mut metadata = json!({
                 "evidence_routing": "inline",
-                // The budget this call actually enforced. The context
-                // compactor honors it so an already-bounded read is never
-                // truncated a second time on its way into the conversation.
-                "read_budget_bytes": max_bytes,
+                // The exact byte size this result was self-bounded to: the
+                // read budget bounds the window body, and the header and the
+                // continuation footer ride on top of it. Declaring the
+                // produced size rather than the nominal budget is what keeps
+                // the context compactor's `raw bytes <= budget` comparison
+                // true for a budget-full read, so an already-bounded read is
+                // never truncated a second time on its way into the
+                // conversation. Known cost: the comparison is a no-op for
+                // contract reads — the budget window bounds the body by
+                // construction, so the declared size always covers the
+                // produced payload. The guard's remaining teeth are the
+                // producers that declare nothing or overrun: every other
+                // tool, and the legacy `read_file` window renderer.
+                "read_budget_bytes": output.len(),
                 // #6283: paging contract. `size` is the whole file in bytes,
                 // `line_count` its total lines, `truncated` whether the file
                 // holds more than this response shows.
                 "size": size_bytes,
                 "truncated": truncated,
-                "line_count": line_count
-            })),
+                "line_count": line_count,
+                "content_hash": hash
+        });
+        if window.shown_lines != 0
+            && let Some(skill) = super::skill::implicit_skill_read(&file_path, context).await
+        {
+            metadata["skill_name"] = json!(skill);
+            metadata["skill_invocation"] = json!("implicit_read");
+        }
+        Ok(RichToolResult::plain(
+            ToolResult::success(output).with_metadata(metadata),
         ))
     }
 }
@@ -1390,7 +2661,7 @@ impl ToolSpec for ReadFileTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read a UTF-8 file from the workspace. Compared with `cat`, `head`, `tail`, or `sed -n '..p'` in `Bash`, it is faster, sandbox-aware, and needs no approval prompt. Plain text is returned as-is and records the file snapshot required before `edit` will make a narrow in-place edit. Text reads report the whole file's `content_hash=\"sha256:…\"`; pass that value back as `expected_hash` on a later `write`, `edit`, or `patch` to have the write refused if the file changed in between. Codewhale config files and file-backed credential stores cannot be read with this tool; use `codewhale config list` or `codewhale auth status` for safe inspection. PDFs are text-extracted when the optional `pdftotext` executable (Poppler) is installed. Image screenshots are OCR-extracted when local OCR is available. Cannot read other non-PDF binaries.\n\nFor large files, use `start_line` and `max_lines` to read in chunks. By default, returns up to 500 lines or 16KB, whichever comes first. If `truncated=\"true\"` and `next_start_line` is present, continue reading from there; a byte-limited window instead shows head + tail with a `[CONTENT TRUNCATED]` marker and its note says how to narrow the range. For PDFs, use `pages` instead — `start_line`/`max_lines` only apply to text files."
+        "Read a UTF-8 file from the workspace. Compared with `cat`, `head`, `tail`, or `sed -n '..p'` in `bash`, it is faster, sandbox-aware, and needs no approval prompt. Plain text is returned as-is and records the file snapshot required before `edit` will make a narrow in-place edit. Text reads report the whole file's `content_hash=\"sha256:…\"`; pass that value back as `expected_hash` on a later `write`, `edit`, or `patch` to have the write refused if the file changed in between. Codewhale config files and file-backed credential stores cannot be read with this tool; use `codewhale config list` or `codewhale auth status` for safe inspection. PDFs are text-extracted when the optional `pdftotext` executable (Poppler) is installed. Image screenshots are OCR-extracted when local OCR is available. Cannot read other non-PDF binaries.\n\nFor large files, use `start_line` and `max_lines` to read in chunks. By default, returns up to 500 lines or 16KB, whichever comes first. If `truncated=\"true\"` and `next_start_line` is present, continue reading from there; a byte-limited window instead shows head + tail with a `[CONTENT TRUNCATED]` marker and its note says how to narrow the range. For PDFs, use `pages` instead — `start_line`/`max_lines` only apply to text files."
     }
 
     fn input_schema(&self) -> Value {
@@ -1427,209 +2698,165 @@ impl ToolSpec for ReadFileTool {
     }
 
     async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
-        let mut input = input;
+        Self::execute_legacy_read_with_pdf(
+            input,
+            context,
+            super::pdf::PdfTextCommand::system(Some(context)),
+        )
+        .await
+    }
+}
+
+impl ReadFileTool {
+    async fn execute_legacy_read_with_pdf(
+        mut input: Value,
+        context: &ToolContext,
+        pdf_command: super::pdf::PdfTextCommand<'_>,
+    ) -> Result<ToolResult, ToolError> {
         apply_param_aliases(&mut input, PATH_ALIASES, "File read")?;
         apply_param_aliases(&mut input, READ_ALIASES, "File read")?;
         READ_PARAMS.reject_unknown(&input)?;
 
         let path_str = required_str(&input, "path")?;
-        if context.strict_workspace_confinement {
-            return execute_confined_read(&input, path_str, context).await;
-        }
-        // S1/F2: raw spelling first, resolved path after — see the matching
-        // comment in `execute_contract_read`. Only the raw-spelling denial can
-        // promise an error that never names the symlink target's location.
-        let file_path = resolve_guarded_display_path(context, path_str, "read_file")?;
+        let plan = resolve_read_open_plan(context, path_str, "read_file", false, true).await?;
         let pages = optional_str(&input, "pages")?;
-
-        if let Some(result) = read_pdf_if_detected(
-            &file_path,
-            pages,
-            super::pdf::PdfTextCommand::system(Some(context)),
-        )
-        .await?
-        {
-            return Ok(result);
-        }
-        if is_image_for_ocr(&file_path) {
-            return read_image_via_ocr(&file_path, path_str, context).await;
-        }
-
-        // Open before parameter parsing so a missing file keeps the
-        // historical "Failed to read …" error shape regardless of the other
-        // arguments. The open and size probe run on the blocking pool —
-        // tool handlers execute on the Tokio runtime (blocking-call
-        // convention, #6149).
-        let file_bytes = tokio::task::spawn_blocking({
-            let file_path = file_path.clone();
-            move || {
-                let file = fs::File::open(&file_path).map_err(|e| {
-                    ToolError::execution_failed(format!(
-                        "Failed to read {}: {}",
-                        file_path.display(),
-                        e
-                    ))
-                })?;
-                Ok::<_, ToolError>(file.metadata().map(|meta| meta.len()).unwrap_or(u64::MAX))
-            }
-        })
-        .await
-        .map_err(|e| ToolError::execution_failed(format!("File open task: {e}")))??;
-
         let explicit_range = input
             .get("start_line")
             .or_else(|| input.get("max_lines"))
             .is_some();
 
-        // Small-file fast path. Only applies when the caller didn't pass an
-        // explicit range — otherwise an explicit `start_line = 5` on a
-        // tiny file would silently ignore the request.
-        if !explicit_range && file_bytes <= SMALL_FILE_BYTES as u64 {
-            let contents = tokio::fs::read_to_string(&file_path).await.map_err(|e| {
+        check_file_operation_cancelled(context)?;
+        let cancel = context.cancel_token.clone();
+        let input_clone = input.clone();
+        let mut worker = tokio::task::spawn_blocking(move || {
+            use std::io::{Read as _, Seek as _};
+
+            check_contract_cancelled(cancel.as_ref())?;
+            let (mut file, fd_path) = open_verified_read_handle(&plan, true, false, false)?
+                .expect("not_found_as_none is false");
+            let read_err = |error| {
                 ToolError::execution_failed(format!(
-                    "Failed to read {}: {}",
-                    file_path.display(),
-                    e
+                    "Failed to read {}: {error}",
+                    plan.file_path.display()
                 ))
-            })?;
-            context.note_file_read(&file_path);
+            };
+            if is_pdf_handle(&mut file, &fd_path).map_err(read_err)? {
+                let metadata = file.metadata().map_err(read_err)?;
+                if metadata.len() > CONTRACT_FILE_MAX_BYTES as u64 {
+                    check_contract_file_size(CONTRACT_FILE_MAX_BYTES + 1)?;
+                }
+                let bytes = read_contract_source(&mut file, cancel.as_ref())?;
+                return Ok::<_, ToolError>((fd_path, LegacyReadOutput::Pdf(bytes)));
+            }
+            if is_image_for_ocr(&fd_path) {
+                let metadata = file.metadata().map_err(read_err)?;
+                if metadata.len() > CONTRACT_FILE_MAX_BYTES as u64 {
+                    check_contract_file_size(CONTRACT_FILE_MAX_BYTES + 1)?;
+                }
+                let bytes = read_contract_source(&mut file, cancel.as_ref())?;
+                return Ok((fd_path, LegacyReadOutput::Image(bytes)));
+            }
+            let file_bytes = file.metadata().map(|meta| meta.len()).unwrap_or(u64::MAX);
+            if !explicit_range && file_bytes <= SMALL_FILE_BYTES as u64 {
+                let mut contents = String::new();
+                file.read_to_string(&mut contents).map_err(read_err)?;
+                return Ok((fd_path, LegacyReadOutput::Small(contents)));
+            }
+            let (start_line, max_lines) = parse_read_range(&input_clone)?;
+            let (window, total_lines) =
+                read_window_streaming(&file, start_line, max_lines).map_err(read_err)?;
+            let hash = if file.seek(std::io::SeekFrom::Start(0)).is_ok() {
+                hash_reader_streaming(&mut file).ok()
+            } else {
+                None
+            };
+            Ok((
+                fd_path,
+                LegacyReadOutput::Window {
+                    window,
+                    total_lines,
+                    start_line,
+                    max_lines,
+                    hash,
+                },
+            ))
+        });
+        let joined = if let Some(cancel) = context.cancel_token.as_ref() {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(ToolError::cancelled("Operation aborted")),
+                result = &mut worker => result,
+            }
+        } else {
+            worker.await
+        };
+        let (file_path, output) =
+            joined.map_err(|e| ToolError::execution_failed(format!("File read task: {e}")))??;
 
-            let total_lines = contents.lines().count();
-            if total_lines <= SMALL_FILE_LINES {
-                // The whole file is in hand, so hash it directly rather than
-                // re-reading it. Prefixed as a header line because this branch
-                // returns the contents unwrapped — there is no `<file …>` tag
-                // to hang the attribute on.
+        match output {
+            LegacyReadOutput::Pdf(bytes) => {
+                extract_pdf_bytes_result(&bytes, pages, pdf_command).await
+            }
+            LegacyReadOutput::Image(bytes) => {
+                read_image_bytes_via_ocr(bytes, &file_path, path_str, context).await
+            }
+            LegacyReadOutput::Small(contents) => {
+                context.note_file_read(&file_path);
+                let total_lines = contents.lines().count();
+                if total_lines <= SMALL_FILE_LINES {
+                    let hash = content_hash(contents.as_bytes());
+                    let body = format!("{}{contents}", content_hash_header(&hash));
+                    return Ok(ToolResult::success(body).with_metadata(json!({
+                        "evidence_routing": "inline",
+                        "content_hash": hash
+                    })));
+                }
                 let hash = content_hash(contents.as_bytes());
-                let body = format!("{}{contents}", content_hash_header(&hash));
-                return Ok(ToolResult::success(body).with_metadata(json!({
-                    "evidence_routing": "inline",
-                    "content_hash": hash
-                })));
+                let window: Vec<String> = contents
+                    .lines()
+                    .take(DEFAULT_READ_LINES)
+                    .map(str::to_string)
+                    .collect();
+                Ok(render_line_window(
+                    path_str,
+                    &window,
+                    total_lines,
+                    1,
+                    DEFAULT_READ_LINES,
+                    Some(hash.as_str()),
+                ))
             }
-
-            // Small in bytes but too many lines: render the default window
-            // straight from the in-memory contents.
-            let hash = content_hash(contents.as_bytes());
-            let window: Vec<String> = contents
-                .lines()
-                .take(DEFAULT_READ_LINES)
-                .map(str::to_string)
-                .collect();
-            return Ok(render_line_window(
-                path_str,
-                &window,
+            LegacyReadOutput::Window {
+                window,
                 total_lines,
-                1,
-                DEFAULT_READ_LINES,
-                Some(hash.as_str()),
-            ));
+                start_line,
+                max_lines,
+                hash,
+            } => {
+                context.note_file_read(&file_path);
+                if start_line > total_lines {
+                    let hash_attr = hash
+                        .as_deref()
+                        .map(|hash| format!(" content_hash=\"{hash}\""))
+                        .unwrap_or_default();
+                    let output = format!(
+                        "<file path=\"{path_str}\" total_lines=\"{total_lines}\" shown_lines=\"none\" truncated=\"false\"{hash_attr}>\n\n[NO CONTENT] start_line {start_line} is beyond total_lines {total_lines}.\n</file>"
+                    );
+                    return Ok(ToolResult::success(output).with_metadata(json!({
+                        "evidence_routing": "inline",
+                        "content_hash": hash
+                    })));
+                }
+                Ok(render_line_window(
+                    path_str,
+                    &window,
+                    total_lines,
+                    start_line,
+                    max_lines,
+                    hash.as_deref(),
+                ))
+            }
         }
-
-        // Strict types (2026-08-04 review): a `start_line:"1200"` string or a
-        // negative/float value used to silently fall back to the defaults —
-        // returning the head of the file instead of the window the model
-        // asked for, the exact wrong-answer-shaped-like-a-right-one this
-        // action's alias/unknown-parameter hardening exists to prevent.
-        let start_line = match optional_u64(&input, "start_line", 1)? {
-            0 => {
-                return Err(ToolError::invalid_input(
-                    "start_line must be 1-based and greater than 0".to_string(),
-                ));
-            }
-            v => usize::try_from(v).map_err(|_| {
-                ToolError::invalid_input(
-                    "start_line exceeds platform addressable range".to_string(),
-                )
-            })?,
-        };
-
-        let max_lines = match optional_u64(&input, "max_lines", DEFAULT_READ_LINES as u64)? {
-            0 => {
-                return Err(ToolError::invalid_input(
-                    "max_lines must be greater than 0".to_string(),
-                ));
-            }
-            v => {
-                let converted = usize::try_from(v).map_err(|_| {
-                    ToolError::invalid_input(
-                        "max_lines exceeds platform addressable range".to_string(),
-                    )
-                })?;
-                std::cmp::min(converted, HARD_MAX_READ_LINES)
-            }
-        };
-
-        // Bounded read for ranged/large files: skip and take lines through a
-        // BufReader instead of materializing the whole file. The stream still
-        // runs to EOF so the total line count and whole-file UTF-8 validation
-        // match the historical read_to_string behavior. Open, stream, and hash
-        // all run on the blocking pool (blocking-call convention, #6149).
-        let (window, total_lines, hash) = tokio::task::spawn_blocking({
-            let file_path = file_path.clone();
-            move || {
-                let file = fs::File::open(&file_path).map_err(|e| {
-                    ToolError::execution_failed(format!(
-                        "Failed to read {}: {}",
-                        file_path.display(),
-                        e
-                    ))
-                })?;
-                let (window, total_lines) = read_window_streaming(&file, start_line, max_lines)
-                    .map_err(|e| {
-                        ToolError::execution_failed(format!(
-                            "Failed to read {}: {}",
-                            file_path.display(),
-                            e
-                        ))
-                    })?;
-                // The window is a slice; the guard needs the whole file. A
-                // second streaming pass digests the rest without ever
-                // materializing it. A failure here only costs the guard — the
-                // read itself already succeeded, so the window is still
-                // returned, just without a hash to pass back to `edit`.
-                // Special files are skipped: reopening a FIFO or device can
-                // block indefinitely (or re-consume a one-shot stream), and a
-                // stream has no stable content an edit guard could pin.
-                let hash = match fs::metadata(&file_path) {
-                    Ok(meta) if meta.is_file() => hash_file_streaming(&file_path).ok(),
-                    _ => None,
-                };
-                Ok::<_, ToolError>((window, total_lines, hash))
-            }
-        })
-        .await
-        .map_err(|e| ToolError::execution_failed(format!("File read task: {e}")))??;
-        context.note_file_read(&file_path);
-
-        // `start_line > total_lines` is not an error — it lets the model
-        // page past the end without raising. Returns an empty-content
-        // sentinel so subsequent reads can stop.
-        if start_line > total_lines {
-            let hash_attr = hash
-                .as_deref()
-                .map(|hash| format!(" content_hash=\"{hash}\""))
-                .unwrap_or_default();
-            let output = format!(
-                "<file path=\"{path_str}\" total_lines=\"{total_lines}\" shown_lines=\"none\" truncated=\"false\"{hash_attr}>\n\
-                 \n\
-                 [NO CONTENT] start_line {start_line} is beyond total_lines {total_lines}.\n\
-                 </file>"
-            );
-            return Ok(ToolResult::success(output).with_metadata(json!({
-                "evidence_routing": "inline",
-                "content_hash": hash
-            })));
-        }
-
-        Ok(render_line_window(
-            path_str,
-            &window,
-            total_lines,
-            start_line,
-            max_lines,
-            hash.as_deref(),
-        ))
     }
 }
 
@@ -1660,13 +2887,9 @@ fn parse_read_range(input: &Value) -> Result<(usize, usize), ToolError> {
     Ok((start_line, max_lines))
 }
 
-enum ConfinedReadOutput {
-    Pdf {
-        id: ConfinedFileId,
-    },
-    Image {
-        id: ConfinedFileId,
-    },
+enum LegacyReadOutput {
+    Pdf(Vec<u8>),
+    Image(Vec<u8>),
     Small(String),
     Window {
         window: Vec<String>,
@@ -1677,198 +2900,15 @@ enum ConfinedReadOutput {
     },
 }
 
-fn is_confined_pdf_handle(file: &mut fs::File, path: &Path) -> std::io::Result<bool> {
+fn is_pdf_handle(file: &mut fs::File, path: &Path) -> std::io::Result<bool> {
     use std::io::{Read as _, Seek as _};
-    if path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-    {
+    if has_pdf_extension(path) {
         return Ok(true);
     }
     let mut buf = [0u8; 4];
     let matched = file.read_exact(&mut buf).is_ok() && &buf == b"%PDF";
     file.seek(std::io::SeekFrom::Start(0))?;
     Ok(matched)
-}
-
-async fn execute_confined_read(
-    input: &Value,
-    path_str: &str,
-    context: &ToolContext,
-) -> Result<ToolResult, ToolError> {
-    enforce_read_denylist(Path::new(path_str), "read_file")?;
-    let (workspace_canonical, relative) =
-        resolve_confined_target_async(context, path_str, false).await?;
-    let file_path = workspace_canonical.join(&relative);
-    if is_codewhale_credential_path(&file_path) {
-        return Err(ToolError::permission_denied(
-            "read_file cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
-                .to_string(),
-        ));
-    }
-    enforce_read_denylist(&file_path, "read_file")?;
-    let pages = optional_str(input, "pages")?;
-    let explicit_range = input
-        .get("start_line")
-        .or_else(|| input.get("max_lines"))
-        .is_some();
-
-    let output = tokio::task::spawn_blocking({
-        let workspace_canonical = workspace_canonical.clone();
-        let relative = relative.clone();
-        let file_path = file_path.clone();
-        let input_clone = input.clone();
-        move || {
-            use std::io::{Read as _, Seek as _};
-            let ws = codewhale_util::files::WorkspaceFile::open_shared(
-                &workspace_canonical,
-                &relative,
-                false,
-            )
-            .map_err(|error| map_confined_io_error(error, &file_path, "read"))?;
-            let mut file = ws
-                .open_file_shared()
-                .map_err(|error| map_confined_io_error(error, &file_path, "read"))?;
-            let id = confined_file_id(&file)
-                .map_err(|error| map_confined_io_error(error, &file_path, "read"))?;
-            if is_confined_pdf_handle(&mut file, &file_path)
-                .map_err(|error| map_confined_io_error(error, &file_path, "read"))?
-            {
-                return Ok::<_, ToolError>(ConfinedReadOutput::Pdf { id });
-            }
-            if is_image_for_ocr(&file_path) {
-                return Ok(ConfinedReadOutput::Image { id });
-            }
-            let file_bytes = file.metadata().map(|meta| meta.len()).unwrap_or(u64::MAX);
-            if !explicit_range && file_bytes <= SMALL_FILE_BYTES as u64 {
-                let mut contents = String::new();
-                file.read_to_string(&mut contents)
-                    .map_err(|error| map_confined_io_error(error, &file_path, "read"))?;
-                return Ok(ConfinedReadOutput::Small(contents));
-            }
-            let (start_line, max_lines) = parse_read_range(&input_clone)?;
-            let (window, total_lines) = read_window_streaming(&file, start_line, max_lines)
-                .map_err(|error| map_confined_io_error(error, &file_path, "read"))?;
-            let hash = if file.seek(std::io::SeekFrom::Start(0)).is_ok() {
-                hash_reader_streaming(&mut file).ok()
-            } else {
-                None
-            };
-            Ok(ConfinedReadOutput::Window {
-                window,
-                total_lines,
-                start_line,
-                max_lines,
-                hash,
-            })
-        }
-    })
-    .await
-    .map_err(|e| ToolError::execution_failed(format!("File read task: {e}")))??;
-
-    match output {
-        ConfinedReadOutput::Pdf { id } => {
-            verify_confined_probe(&workspace_canonical, &relative, &file_path, id, "read")?;
-            if let Some(result) = read_pdf_if_detected(
-                &file_path,
-                pages,
-                super::pdf::PdfTextCommand::system(Some(context)),
-            )
-            .await?
-            {
-                return Ok(result);
-            }
-            Err(ToolError::execution_failed(format!(
-                "Failed to read {}",
-                file_path.display()
-            )))
-        }
-        ConfinedReadOutput::Image { id } => {
-            verify_confined_probe(&workspace_canonical, &relative, &file_path, id, "read")?;
-            read_image_via_ocr(&file_path, path_str, context).await
-        }
-        ConfinedReadOutput::Small(contents) => {
-            context.note_file_read(&file_path);
-            let total_lines = contents.lines().count();
-            if total_lines <= SMALL_FILE_LINES {
-                let hash = content_hash(contents.as_bytes());
-                let body = format!("{}{contents}", content_hash_header(&hash));
-                return Ok(ToolResult::success(body).with_metadata(json!({
-                    "evidence_routing": "inline",
-                    "content_hash": hash
-                })));
-            }
-            let hash = content_hash(contents.as_bytes());
-            let window: Vec<String> = contents
-                .lines()
-                .take(DEFAULT_READ_LINES)
-                .map(str::to_string)
-                .collect();
-            Ok(render_line_window(
-                path_str,
-                &window,
-                total_lines,
-                1,
-                DEFAULT_READ_LINES,
-                Some(hash.as_str()),
-            ))
-        }
-        ConfinedReadOutput::Window {
-            window,
-            total_lines,
-            start_line,
-            max_lines,
-            hash,
-        } => {
-            context.note_file_read(&file_path);
-            if start_line > total_lines {
-                let hash_attr = hash
-                    .as_deref()
-                    .map(|hash| format!(" content_hash=\"{hash}\""))
-                    .unwrap_or_default();
-                let output = format!(
-                    "<file path=\"{path_str}\" total_lines=\"{total_lines}\" shown_lines=\"none\" truncated=\"false\"{hash_attr}>\n\n[NO CONTENT] start_line {start_line} is beyond total_lines {total_lines}.\n</file>"
-                );
-                return Ok(ToolResult::success(output).with_metadata(json!({
-                    "evidence_routing": "inline",
-                    "content_hash": hash
-                })));
-            }
-            Ok(render_line_window(
-                path_str,
-                &window,
-                total_lines,
-                start_line,
-                max_lines,
-                hash.as_deref(),
-            ))
-        }
-    }
-}
-
-fn verify_confined_probe(
-    workspace_canonical: &Path,
-    relative: &Path,
-    display_path: &Path,
-    expected_id: ConfinedFileId,
-    action: &str,
-) -> Result<(), ToolError> {
-    let ws =
-        codewhale_util::files::WorkspaceFile::open_shared(workspace_canonical, relative, false)
-            .map_err(|error| map_confined_io_error(error, display_path, action))?;
-    let probe = ws
-        .identity_probe()
-        .map_err(|error| map_confined_io_error(error, display_path, action))?;
-    let current_id = confined_file_id(&probe)
-        .map_err(|error| map_confined_io_error(error, display_path, action))?;
-    if current_id != expected_id {
-        return Err(ToolError::permission_denied(format!(
-            "{action} target changed before inspection: {}",
-            display_path.display()
-        )));
-    }
-    Ok(())
 }
 
 // Bounded output for large files. The small-file fast path keeps the
@@ -2055,12 +3095,17 @@ fn render_line_window(
     }))
 }
 
-async fn read_image_via_ocr(
-    path: &Path,
+async fn read_image_bytes_via_ocr(
+    bytes: Vec<u8>,
+    source_path: &Path,
     requested_path: &str,
     context: &ToolContext,
 ) -> Result<ToolResult, ToolError> {
-    let text = crate::tools::image_ocr::ocr_image_path(path, context).await?;
+    let source_name = source_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string);
+    let text = crate::tools::image_ocr::ocr_image_bytes(bytes, source_name, context).await?;
     Ok(ToolResult::success(format!(
         "<image_ocr path=\"{requested_path}\">\n{text}\n</image_ocr>"
     )))
@@ -2070,20 +3115,6 @@ fn has_pdf_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-}
-
-/// Detect an existing PDF by extension or by sniffing `%PDF` magic bytes.
-async fn is_pdf(path: &Path) -> Result<bool, ToolError> {
-    let extension_matches = has_pdf_extension(path);
-    let mut file = tokio::fs::File::open(path).await.map_err(|error| {
-        ToolError::execution_failed(format!("Failed to read {}: {error}", path.display()))
-    })?;
-    if extension_matches {
-        return Ok(true);
-    }
-    let mut buf = [0u8; 4];
-    use tokio::io::AsyncReadExt;
-    Ok(file.read_exact(&mut buf).await.is_ok() && &buf == b"%PDF")
 }
 
 fn is_image_for_ocr(path: &Path) -> bool {
@@ -2163,8 +3194,8 @@ fn clean_pdf_text(raw: &str) -> String {
     }
 }
 
-async fn extract_pdf_result(
-    path: &Path,
+async fn extract_pdf_bytes_result(
+    bytes: &[u8],
     pages: Option<&str>,
     command: super::pdf::PdfTextCommand<'_>,
 ) -> Result<ToolResult, ToolError> {
@@ -2180,26 +3211,15 @@ async fn extract_pdf_result(
         None => None,
     };
 
-    read_pdf_with_command(path, page_range, command).await
+    read_pdf_bytes_with_command(bytes, page_range, command).await
 }
 
-async fn read_pdf_if_detected(
-    path: &Path,
-    pages: Option<&str>,
-    command: super::pdf::PdfTextCommand<'_>,
-) -> Result<Option<ToolResult>, ToolError> {
-    if !is_pdf(path).await? {
-        return Ok(None);
-    }
-    extract_pdf_result(path, pages, command).await.map(Some)
-}
-
-async fn read_pdf_with_command(
-    path: &Path,
+async fn read_pdf_bytes_with_command(
+    bytes: &[u8],
     page_range: Option<(u32, u32)>,
     command: super::pdf::PdfTextCommand<'_>,
 ) -> Result<ToolResult, ToolError> {
-    let text = super::pdf::extract_path(path, page_range, command)
+    let text = super::pdf::extract_bytes(bytes, page_range, command)
         .await
         .map_err(super::pdf::into_tool_error)?;
     Ok(ToolResult::success(clean_pdf_text(&text)))
@@ -2211,26 +3231,53 @@ async fn read_pdf_with_command(
 pub struct WriteFileTool;
 
 impl WriteFileTool {
-    /// Execute the small-contract-shaped lowercase writer. Compatibility-only hash
-    /// arguments remain on the hidden `write_file`/`File` paths.
+    /// Execute the small-contract-shaped lowercase writer, with optional
+    /// `expected_hash` and `dry_run`.
     pub(super) async fn execute_contract_write(
         input: Value,
         context: &ToolContext,
     ) -> Result<ToolResult, ToolError> {
-        reject_primitive_unknown(&input, "write", &["path", "content", "line_ending"])?;
+        reject_primitive_unknown(
+            &input,
+            "write",
+            &["path", "content", "line_ending", "expected_hash", "dry_run"],
+        )?;
         let line_ending = requested_line_ending(&input)?;
         let path_str = required_str(&input, "path")?;
         let file_content = required_str(&input, "content")?;
+        let expected_hash = optional_str(&input, "expected_hash")?;
+        let dry_run = optional_bool(&input, "dry_run", false)?;
         check_contract_file_size(file_content.len())?;
         let confined_target = if write_uses_confined_io(context) {
             Some(resolve_confined_target_async(context, path_str, false).await?)
         } else {
             None
         };
-        let file_path = match confined_target.as_ref() {
-            Some((workspace_canonical, relative)) => workspace_canonical.join(relative),
-            None => context.resolve_path(path_str)?,
+        let (file_path, non_strict_plan) = match confined_target.as_ref() {
+            Some((workspace_canonical, relative)) => {
+                let path = workspace_canonical.join(relative);
+                if is_codewhale_credential_path(&path) {
+                    return Err(ToolError::permission_denied(
+                        "write cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection",
+                    ));
+                }
+                if expected_hash.is_some() {
+                    enforce_read_denylist(Path::new(path_str), "write")?;
+                    enforce_read_denylist_with_display(&path, Path::new(path_str), "write")?;
+                }
+                (path, None)
+            }
+            None => {
+                let plan = if expected_hash.is_some() {
+                    resolve_read_open_plan(context, path_str, "write", false, false).await?
+                } else {
+                    resolve_write_preread_plan(context, path_str, "write").await?
+                };
+                let path = plan.file_path.clone();
+                (path, Some(plan))
+            }
         };
+        let recheck_plan = expected_hash.and_then(|_| non_strict_plan.clone());
         let mutation_guard = acquire_file_mutation(&file_path, context).await?;
         check_file_operation_cancelled(context)?;
 
@@ -2239,6 +3286,8 @@ impl WriteFileTool {
                 workspace_canonical,
                 relative,
                 &file_path,
+                "write",
+                path_str,
                 Some(CONTRACT_FILE_MAX_BYTES),
                 context,
             )
@@ -2249,11 +3298,18 @@ impl WriteFileTool {
             },
             None => (
                 None,
-                load_contract_source(&file_path, false, context).await?,
+                load_contract_source(
+                    non_strict_plan.expect("non-strict write plan"),
+                    false,
+                    context,
+                )
+                .await?,
             ),
         };
         let existed_before = prior.is_some();
-        if existed_before {
+        if let Some(expected) = expected_hash {
+            verify_expected_snapshot(expected, prior.as_deref(), "write", path_str)?;
+        } else if existed_before {
             context.require_fresh_read_before_write(&file_path, path_str)?;
         }
         let prior_bytes = prior.unwrap_or_default();
@@ -2280,6 +3336,45 @@ impl WriteFileTool {
         }
         check_contract_file_size(written.len())?;
         check_file_operation_cancelled(context)?;
+        if dry_run {
+            drop(mutation_guard);
+            return Ok(contract_dry_run_result(
+                path_str,
+                existed_before.then_some(prior_bytes.as_slice()),
+                prior_contents.as_ref(),
+                &written,
+                written.as_bytes(),
+                "write",
+            ));
+        }
+        if let Some(expected) = expected_hash {
+            let current = match confined_target.as_ref() {
+                Some((workspace_canonical, relative)) => match load_confined_prior_file(
+                    workspace_canonical,
+                    relative,
+                    &file_path,
+                    "write",
+                    path_str,
+                    Some(CONTRACT_FILE_MAX_BYTES),
+                    context,
+                )
+                .await?
+                {
+                    ConfinedPrior::Missing => None,
+                    ConfinedPrior::Existing { bytes, .. } => Some(bytes),
+                },
+                None => {
+                    load_contract_source(
+                        recheck_plan.expect("expected_hash recheck plan"),
+                        false,
+                        context,
+                    )
+                    .await?
+                }
+            };
+            verify_expected_snapshot(expected, current.as_deref(), "write", path_str)?;
+            check_file_operation_cancelled(context)?;
+        }
         if let Some((workspace_canonical, relative)) = confined_target.as_ref() {
             commit_confined_write(
                 workspace_canonical,
@@ -2338,7 +3433,7 @@ impl ToolSpec for WriteFileTool {
     }
 
     fn description(&self) -> &'static str {
-        "Write content to a UTF-8 file in the workspace. Unlike heredocs (`cat <<EOF > file`) or `echo > file` in `Bash`, its diffs render inline and its approval shows the change. Creates or overwrites; parent directories are auto-created. Pass `expected_hash` (the `content_hash` from a prior `read`) to have the overwrite refused if the file changed since that read."
+        "Write content to a UTF-8 file in the workspace. Unlike heredocs (`cat <<EOF > file`) or `echo > file` in `bash`, its diffs render inline and its approval shows the change. Creates or overwrites; parent directories are auto-created. Pass `expected_hash` (the `content_hash` from a prior `read`) to have the overwrite refused if the file changed since that read."
     }
 
     fn input_schema(&self) -> Value {
@@ -2394,9 +3489,29 @@ impl ToolSpec for WriteFileTool {
         } else {
             None
         };
-        let file_path = match confined_target.as_ref() {
-            Some((workspace_canonical, relative)) => workspace_canonical.join(relative),
-            None => context.resolve_path(path_str)?,
+        let (file_path, non_strict_plan) = match confined_target.as_ref() {
+            Some((workspace_canonical, relative)) => {
+                let path = workspace_canonical.join(relative);
+                if is_codewhale_credential_path(&path) {
+                    return Err(ToolError::permission_denied(
+                        "write_file cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection",
+                    ));
+                }
+                if expected_hash.is_some() {
+                    enforce_read_denylist(Path::new(path_str), "write_file")?;
+                    enforce_read_denylist_with_display(&path, Path::new(path_str), "write_file")?;
+                }
+                (path, None)
+            }
+            None => {
+                let plan = if expected_hash.is_some() {
+                    resolve_read_open_plan(context, path_str, "write_file", false, false).await?
+                } else {
+                    resolve_write_preread_plan(context, path_str, "write_file").await?
+                };
+                let path = plan.file_path.clone();
+                (path, Some(plan))
+            }
         };
         let mutation_guard = acquire_file_mutation(&file_path, context).await?;
 
@@ -2406,6 +3521,8 @@ impl ToolSpec for WriteFileTool {
                     workspace_canonical,
                     relative,
                     &file_path,
+                    "write_file",
+                    path_str,
                     None,
                     context,
                 )
@@ -2423,27 +3540,25 @@ impl ToolSpec for WriteFileTool {
                     }
                 }
             }
-            None => {
-                let existed_before = tokio::fs::try_exists(&file_path).await.map_err(|error| {
-                    ToolError::execution_failed(format!(
-                        "Failed to inspect {}: {error}",
-                        file_path.display()
-                    ))
-                })?;
-                let prior_contents = if existed_before {
-                    tokio::fs::read_to_string(&file_path)
-                        .await
-                        .map_err(|error| {
-                            ToolError::execution_failed(format!(
-                                "Failed to read {}: {error}",
-                                file_path.display()
-                            ))
-                        })?
-                } else {
-                    String::new()
-                };
-                (existed_before, None, prior_contents)
-            }
+            None => match open_and_read_verified_bytes(
+                non_strict_plan.expect("non-strict write_file plan"),
+                None,
+                true,
+                "Failed to read",
+            )
+            .await?
+            {
+                Some((bytes, _fd_path)) => {
+                    let contents = String::from_utf8(bytes).map_err(|error| {
+                        ToolError::execution_failed(format!(
+                            "Failed to read {}: {error}",
+                            file_path.display()
+                        ))
+                    })?;
+                    (true, None, contents)
+                }
+                None => (false, None, String::new()),
+            },
         };
 
         // Content-hash guard (#3979), checked against the same snapshot the
@@ -2643,7 +3758,7 @@ fn decode_bytes_losslessly(
     }
     let refuse = || {
         ToolError::execution_failed(format!(
-            "Could not edit file {path}: it is not valid UTF-8 and uses characters Codewhale needs to keep its raw bytes intact. The file was not changed; use File `patch` or a shell tool for this file."
+            "Could not edit file {path}: it is not valid UTF-8 and uses characters Codewhale needs to keep its raw bytes intact. The file was not changed; use `apply_patch` or a shell tool for this file."
         ))
     };
     if edits.iter().any(|edit| {
@@ -2909,11 +4024,11 @@ fn contract_edit_not_found(
 ) -> ToolError {
     let header = if total == 1 {
         format!(
-            "Could not find the exact text in {path}. The old text must match exactly including all whitespace and newlines."
+            "Could not find the text in {path}. The old text must match the file exactly; only NFKC Unicode folding, punctuation and Unicode-space mapping, line endings, and per-line trailing whitespace are normalized automatically."
         )
     } else {
         format!(
-            "Could not find edits[{index}] in {path}. The oldText must match exactly including all whitespace and newlines."
+            "Could not find edits[{index}] in {path}. The oldText must match the file exactly; only NFKC Unicode folding, punctuation and Unicode-space mapping, line endings, and per-line trailing whitespace are normalized automatically."
         )
     };
     let display_base: Cow<'_, str> = if has_raw_bytes {
@@ -3478,20 +4593,29 @@ impl EditFileTool {
         context: &ToolContext,
     ) -> Result<ToolResult, ToolError> {
         let input = prepare_contract_edit_input(input)?;
-        reject_primitive_unknown(&input, "edit", &["path", "edits"])?;
+        reject_primitive_unknown(
+            &input,
+            "edit",
+            &["path", "edits", "expected_hash", "dry_run"],
+        )?;
         let path_str = required_str(&input, "path")?;
+        let expected_hash = optional_str(&input, "expected_hash")?;
+        let dry_run = optional_bool(&input, "dry_run", false)?;
         let edits = parse_contract_edits(&input)?;
-        let file_path = context.resolve_path(path_str)?;
+        let read_plan = resolve_read_open_plan(context, path_str, "edit", false, false).await?;
+        let recheck_plan = expected_hash.map(|_| read_plan.clone());
+        let file_path = read_plan.file_path.clone();
         let mutation_guard = acquire_file_mutation(&file_path, context).await?;
         check_file_operation_cancelled(context)?;
 
-        let raw_bytes = load_contract_source(&file_path, true, context)
+        let raw_bytes = load_contract_source(read_plan, true, context)
             .await?
             .ok_or_else(|| {
                 ToolError::execution_failed(format!(
                     "Could not edit file {path_str}: file not found"
                 ))
             })?;
+        verify_expected_hash(expected_hash, &raw_bytes, "edit", path_str)?;
         check_file_operation_cancelled(context)?;
         // Bytes that are not UTF-8 ride through the edit as placeholders and
         // are written back unchanged (B6), instead of becoming U+FFFD.
@@ -3529,6 +4653,22 @@ impl EditFileTool {
         };
         check_contract_file_size(bytes.len())?;
         check_file_operation_cancelled(context)?;
+        if dry_run {
+            drop(mutation_guard);
+            return Ok(contract_dry_run_result(
+                path_str,
+                Some(raw_bytes.as_slice()),
+                &raw,
+                &final_content,
+                &bytes,
+                "edit",
+            ));
+        }
+        if let (Some(expected), Some(plan)) = (expected_hash, recheck_plan) {
+            let current = load_contract_source(plan, false, context).await?;
+            verify_expected_snapshot(expected, current.as_deref(), "edit", path_str)?;
+            check_file_operation_cancelled(context)?;
+        }
         // The mutation worker owns completion after atomic replacement starts.
         run_blocking_write_atomic(&file_path, bytes.clone()).await?;
         context.note_file_read(&file_path);
@@ -3559,7 +4699,7 @@ impl ToolSpec for EditFileTool {
     }
 
     fn description(&self) -> &'static str {
-        "Replace text in a single file via exact search/replace after the file has been read with File `read` in this session. It makes one unambiguous in-place edit, the File-tool counterpart of `sed -i` in `Bash`. `search` must match exactly one location by default; when no exact match is found the tool retries with leading-whitespace-tolerant fuzzy matching automatically. Returns a compact unified diff, not the full file. Pass `expected_hash` (the `content_hash` from that `read`) to have the edit refused, with the file untouched, if it changed in between. File `patch` handles structural, multi-block, or cross-file changes, and `write` replaces a whole file."
+        "Open the file with `read` in this session before exact search/replace. By default `search` must match once. Misses trigger leading-whitespace-tolerant fuzzy matching and punctuation/line-ending normalization fallbacks. Set `expected_hash` to the prior `content_hash` to reject stale edits. Returns a compact unified diff. `apply_patch` handles structural or multi-file edits. Use `write` for whole files."
     }
 
     fn input_schema(&self) -> Value {
@@ -3636,10 +4776,21 @@ impl ToolSpec for EditFileTool {
             )));
         }
 
-        let file_path = context.resolve_path(path_str)?;
+        let read_plan =
+            resolve_read_open_plan(context, path_str, "edit_file", false, false).await?;
+        let file_path = read_plan.file_path.clone();
         context.require_fresh_file_read(&file_path, path_str)?;
 
-        let contents = tokio::fs::read_to_string(&file_path).await.map_err(|e| {
+        let (content_bytes, _fd_path) =
+            open_and_read_verified_bytes(read_plan.clone(), None, false, "Failed to read")
+                .await?
+                .ok_or_else(|| {
+                    ToolError::execution_failed(format!(
+                        "Failed to read {}: file not found",
+                        file_path.display()
+                    ))
+                })?;
+        let contents = String::from_utf8(content_bytes).map_err(|e| {
             ToolError::execution_failed(format!("Failed to read {}: {}", file_path.display(), e))
         })?;
 
@@ -3783,7 +4934,16 @@ impl ToolSpec for EditFileTool {
         // actually applied. A fabricated "Replaced 1 occurrence" + diff is
         // worse than a hard error: models trust it and re-edit the same
         // span 3–5× before noticing nothing changed.
-        let on_disk = tokio::fs::read_to_string(&file_path).await.map_err(|e| {
+        let (on_disk_bytes, _fd_path) =
+            open_and_read_verified_bytes(read_plan, None, false, "Failed to verify write to")
+                .await?
+                .ok_or_else(|| {
+                    ToolError::execution_failed(format!(
+                        "Failed to verify write to {}: file not found",
+                        file_path.display()
+                    ))
+                })?;
+        let on_disk = String::from_utf8(on_disk_bytes).map_err(|e| {
             ToolError::execution_failed(format!(
                 "Failed to verify write to {}: {}",
                 file_path.display(),
@@ -4388,7 +5548,7 @@ impl ToolSpec for ListDirTool {
     }
 
     fn description(&self) -> &'static str {
-        "List entries in a workspace directory, bounded and sandbox-aware."
+        "List a workspace directory. Over 500 entries, returns an object with `entries`, `listed_entries`, `total_entries` and `truncated`."
     }
 
     fn input_schema(&self) -> Value {
@@ -4418,79 +5578,302 @@ impl ToolSpec for ListDirTool {
         LIST_PARAMS.reject_unknown(&input)?;
 
         let path_str = optional_str(&input, "path")?.unwrap_or(".");
-        // S1: enumerating a denied directory is a read of it — `list_dir ~/.ssh`
-        // hands back the key file names. Seatbelt's `deny file-read*` blocks
-        // readdir of denied dirs, so refusing here matches the OS layer. The
-        // raw spelling is checked first (F2) so the refusal names the caller's
-        // path, never a symlink target it might resolve to.
-        enforce_read_denylist(Path::new(path_str), "list_dir")?;
-        if context.strict_workspace_confinement {
-            let (workspace_canonical, relative) =
-                resolve_confined_target_async(context, path_str, true).await?;
-            let dir_path = if relative.as_os_str().is_empty() {
-                workspace_canonical.clone()
-            } else {
-                workspace_canonical.join(&relative)
-            };
-            enforce_read_denylist(&dir_path, "list_dir")?;
-            let worker_cancel_token = context.cancel_token.clone();
-            let entries =
-                run_blocking_list_dir(LIST_DIR_TIMEOUT, context.cancel_token.clone(), move || {
-                    check_list_dir_cancelled(worker_cancel_token.as_ref())?;
-                    let rel = (!relative.as_os_str().is_empty()).then_some(relative.as_path());
-                    let listing = codewhale_util::files::read_confined_dir(
-                        &workspace_canonical,
-                        rel,
-                        LIST_DIR_MAX_ENTRIES,
-                    )
-                    .map_err(|error| map_confined_io_error(error, &dir_path, "list"))?;
-                    check_list_dir_cancelled(worker_cancel_token.as_ref())?;
-                    let entries = listing
-                        .entries
-                        .into_iter()
-                        .map(|entry| {
-                            json!({
-                                "name": entry.name,
-                                "is_dir": entry.is_dir,
-                            })
-                        })
-                        .collect::<Vec<_>>();
-                    if listing.total_entries > entries.len() {
-                        Ok(json!({
-                            "entries": entries,
-                            "listed_entries": LIST_DIR_MAX_ENTRIES,
-                            "total_entries": listing.total_entries,
-                            "truncated": true,
-                        }))
-                    } else {
-                        Ok(Value::Array(entries))
-                    }
-                })
-                .await?;
-            return ToolResult::json(&entries)
-                .map_err(|e| ToolError::execution_failed(e.to_string()));
-        }
-        let dir_path = context.resolve_read_path(path_str)?;
-        enforce_read_denylist(&dir_path, "list_dir")?;
-
-        let entries =
-            list_dir_entries_async(dir_path, context.cancel_token.clone(), LIST_DIR_TIMEOUT)
-                .await?;
+        let plan = resolve_dir_open_plan(context, path_str).await?;
+        let cancel_token = context.cancel_token.clone();
+        let worker_cancel_token = cancel_token.clone();
+        let entries = run_blocking_list_dir(LIST_DIR_TIMEOUT, cancel_token, move || {
+            list_dir_from_plan(&plan, worker_cancel_token.as_ref())
+        })
+        .await?;
 
         ToolResult::json(&entries).map_err(|e| ToolError::execution_failed(e.to_string()))
     }
 }
 
-async fn list_dir_entries_async(
-    dir_path: PathBuf,
-    cancel_token: Option<CancellationToken>,
-    timeout: Duration,
-) -> Result<Value, ToolError> {
-    let worker_cancel_token = cancel_token.clone();
-    run_blocking_list_dir(timeout, cancel_token, move || {
-        list_dir_entries(&dir_path, worker_cancel_token.as_ref())
+enum DirOpenTarget {
+    Workspace {
+        workspace_canonical: PathBuf,
+        relative: PathBuf,
+        display_path: PathBuf,
+    },
+    Outside {
+        path: PathBuf,
+    },
+}
+
+struct DirOpenPlan {
+    target: DirOpenTarget,
+    display_path: PathBuf,
+    boundary: OpenedReadBoundary,
+}
+
+async fn resolve_dir_open_plan(
+    context: &ToolContext,
+    path_str: &str,
+) -> Result<DirOpenPlan, ToolError> {
+    enforce_read_denylist(Path::new(path_str), "list_dir")?;
+    if context.strict_workspace_confinement {
+        let (workspace_canonical, relative) =
+            resolve_confined_target_async(context, path_str, true).await?;
+        let dir_path = if relative.as_os_str().is_empty() {
+            workspace_canonical.clone()
+        } else {
+            workspace_canonical.join(&relative)
+        };
+        enforce_read_denylist_with_display(&dir_path, Path::new(path_str), "list_dir")?;
+        let boundary = OpenedReadBoundary::from_context(
+            context,
+            "list_dir",
+            path_str,
+            workspace_canonical.clone(),
+            None,
+            true,
+        )
+        .await;
+        return Ok(DirOpenPlan {
+            target: DirOpenTarget::Workspace {
+                workspace_canonical,
+                relative,
+                display_path: dir_path.clone(),
+            },
+            display_path: dir_path,
+            boundary,
+        });
+    }
+
+    let dir_path = context.resolve_read_path(path_str)?;
+    enforce_read_denylist_with_display(&dir_path, Path::new(path_str), "list_dir")?;
+    let workspace_canonical = tokio::fs::canonicalize(&context.workspace)
+        .await
+        .unwrap_or_else(|_| context.workspace.clone());
+    let target = if !context.follow_symlinks
+        && !workspace_canonical.as_os_str().is_empty()
+        && let Ok(relative) = dir_path.strip_prefix(&workspace_canonical)
+        && (relative.as_os_str().is_empty() || codewhale_util::files::path_is_confined(relative))
+    {
+        DirOpenTarget::Workspace {
+            workspace_canonical: workspace_canonical.clone(),
+            relative: relative.to_path_buf(),
+            display_path: dir_path.clone(),
+        }
+    } else {
+        DirOpenTarget::Outside {
+            path: dir_path.clone(),
+        }
+    };
+    let exact_allowed_dir = context.follow_symlinks.then(|| dir_path.clone());
+    let boundary = OpenedReadBoundary::from_context(
+        context,
+        "list_dir",
+        path_str,
+        workspace_canonical,
+        exact_allowed_dir,
+        true,
+    )
+    .await;
+    Ok(DirOpenPlan {
+        target,
+        display_path: dir_path,
+        boundary,
     })
-    .await
+}
+
+fn open_outside_dir(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.share_mode(1).custom_flags(0x0220_0000);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            #[cfg(unix)]
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOTDIR) | Some(libc::ELOOP)
+            ) && fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+            {
+                return Err(std::io::Error::from_raw_os_error(libc::ELOOP));
+            }
+            return Err(error);
+        }
+    };
+    let metadata = file.metadata()?;
+    if codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "target must not be a symlink or reparse point",
+        ));
+    }
+    if !metadata.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotADirectory,
+            "target must be a directory",
+        ));
+    }
+    Ok(file)
+}
+
+fn map_list_dir_open_error(error: std::io::Error, display_path: &Path) -> ToolError {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    ) {
+        return ToolError::execution_failed(format!(
+            "Failed to read directory {}: {error}",
+            display_path.display()
+        ));
+    }
+    if is_confined_policy_error(&error) {
+        return ToolError::permission_denied(format!(
+            "list refused symlink or confined path constraint for {}: {error}",
+            display_path.display()
+        ));
+    }
+    ToolError::execution_failed(format!(
+        "Failed to read directory {}: {error}",
+        display_path.display()
+    ))
+}
+
+#[cfg(unix)]
+fn list_outside_dir_entries(
+    dir_file: &fs::File,
+    verified_path: &Path,
+    plan: &DirOpenPlan,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<codewhale_util::files::ConfinedDirListing, ToolError> {
+    let _ = verified_path;
+    codewhale_util::files::read_dir_from_fd(dir_file, LIST_DIR_MAX_ENTRIES, || {
+        cancel_token.is_some_and(CancellationToken::is_cancelled)
+    })
+    .map_err(|error| {
+        if error.kind() == std::io::ErrorKind::Interrupted
+            && cancel_token.is_some_and(CancellationToken::is_cancelled)
+        {
+            return list_dir_cancelled();
+        }
+        map_list_dir_open_error(error, &plan.display_path)
+    })
+}
+
+#[cfg(windows)]
+fn list_outside_dir_entries(
+    dir_file: &fs::File,
+    verified_path: &Path,
+    plan: &DirOpenPlan,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<codewhale_util::files::ConfinedDirListing, ToolError> {
+    let fence = codewhale_util::files::WindowsDirectory::open(verified_path)
+        .map_err(|error| map_list_dir_open_error(error, &plan.display_path))?;
+    let fence_handle = fence
+        .acl_handle()
+        .map_err(|error| map_list_dir_open_error(error, &plan.display_path))?;
+    if !codewhale_util::files::same_handle(dir_file, fence_handle)
+        .map_err(|error| map_list_dir_open_error(error, &plan.display_path))?
+    {
+        return Err(ToolError::permission_denied(format!(
+            "list_dir refused swapped directory for {}",
+            plan.boundary.raw_spelling.display()
+        )));
+    }
+    let mut entries = Vec::new();
+    let mut total_entries = 0usize;
+    for entry in fs::read_dir(verified_path).map_err(|e| {
+        ToolError::execution_failed(format!(
+            "Failed to read directory {}: {}",
+            plan.display_path.display(),
+            e
+        ))
+    })? {
+        check_list_dir_cancelled(cancel_token)?;
+        let entry = entry.map_err(|e| ToolError::execution_failed(e.to_string()))?;
+        total_entries += 1;
+        if entries.len() >= LIST_DIR_MAX_ENTRIES {
+            continue;
+        }
+        let file_type = entry
+            .file_type()
+            .map_err(|e| ToolError::execution_failed(e.to_string()))?;
+        let is_reparse = file_type.is_symlink()
+            || fs::symlink_metadata(entry.path()).ok().is_some_and(|meta| {
+                codewhale_util::path_identity::metadata_is_link_or_reparse(&meta)
+            });
+        entries.push(codewhale_util::files::ConfinedDirEntry {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            is_dir: file_type.is_dir() && !is_reparse,
+        });
+    }
+    let _keep_fence = fence;
+    Ok(codewhale_util::files::ConfinedDirListing {
+        entries,
+        total_entries,
+    })
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn list_outside_dir_entries(
+    _dir_file: &fs::File,
+    _verified_path: &Path,
+    plan: &DirOpenPlan,
+    _cancel_token: Option<&CancellationToken>,
+) -> Result<codewhale_util::files::ConfinedDirListing, ToolError> {
+    Err(ToolError::execution_failed(format!(
+        "Failed to read directory {}: unsupported platform",
+        plan.display_path.display()
+    )))
+}
+
+fn list_dir_from_plan(
+    plan: &DirOpenPlan,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<Value, ToolError> {
+    check_list_dir_cancelled(cancel_token)?;
+    let listing = match &plan.target {
+        DirOpenTarget::Workspace {
+            workspace_canonical,
+            relative,
+            display_path,
+        } => {
+            let rel = (!relative.as_os_str().is_empty()).then_some(relative.as_path());
+            codewhale_util::files::read_confined_dir(workspace_canonical, rel, LIST_DIR_MAX_ENTRIES)
+                .map_err(|error| map_list_dir_open_error(error, display_path))?
+        }
+        DirOpenTarget::Outside { path } => {
+            let dir_file = open_outside_dir(path)
+                .map_err(|error| map_list_dir_open_error(error, &plan.display_path))?;
+            let verified_path = verify_opened_read_file(&dir_file, &plan.boundary)?;
+            list_outside_dir_entries(&dir_file, &verified_path, plan, cancel_token)?
+        }
+    };
+    check_list_dir_cancelled(cancel_token)?;
+    let entries = listing
+        .entries
+        .into_iter()
+        .map(|entry| {
+            json!({
+                "name": entry.name,
+                "is_dir": entry.is_dir,
+            })
+        })
+        .collect::<Vec<_>>();
+    if listing.total_entries > entries.len() {
+        Ok(json!({
+            "entries": entries,
+            "listed_entries": LIST_DIR_MAX_ENTRIES,
+            "total_entries": listing.total_entries,
+            "truncated": true,
+        }))
+    } else {
+        Ok(Value::Array(entries))
+    }
 }
 
 async fn run_blocking_list_dir<F>(
@@ -4524,53 +5907,6 @@ where
     joined.map_err(|err| {
         ToolError::execution_failed(format!("list_dir worker failed before completion: {err}"))
     })?
-}
-
-fn list_dir_entries(
-    dir_path: &Path,
-    cancel_token: Option<&CancellationToken>,
-) -> Result<Value, ToolError> {
-    check_list_dir_cancelled(cancel_token)?;
-
-    let mut entries = Vec::new();
-    let mut total_entries = 0usize;
-
-    for entry in fs::read_dir(dir_path).map_err(|e| {
-        ToolError::execution_failed(format!(
-            "Failed to read directory {}: {}",
-            dir_path.display(),
-            e
-        ))
-    })? {
-        check_list_dir_cancelled(cancel_token)?;
-
-        let entry = entry.map_err(|e| ToolError::execution_failed(e.to_string()))?;
-        total_entries += 1;
-        // Past the cap, keep counting for the truncation metadata but stop
-        // materializing entries.
-        if entries.len() >= LIST_DIR_MAX_ENTRIES {
-            continue;
-        }
-        let file_type = entry
-            .file_type()
-            .map_err(|e| ToolError::execution_failed(e.to_string()))?;
-
-        entries.push(json!({
-            "name": entry.file_name().to_string_lossy().to_string(),
-            "is_dir": file_type.is_dir(),
-        }));
-    }
-
-    if total_entries > entries.len() {
-        Ok(json!({
-            "entries": entries,
-            "listed_entries": LIST_DIR_MAX_ENTRIES,
-            "total_entries": total_entries,
-            "truncated": true,
-        }))
-    } else {
-        Ok(Value::Array(entries))
-    }
 }
 
 fn check_list_dir_cancelled(cancel_token: Option<&CancellationToken>) -> Result<(), ToolError> {

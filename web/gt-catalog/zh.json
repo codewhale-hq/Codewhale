@@ -2,7 +2,7 @@
   "project": {
     "oneEngineBehindEverySurface": "一个引擎，支撑所有入口",
     "theTerminalCodewhaleExecTheLocalBrowser": "终端、codewhale exec、本地浏览器界面和编辑器共用同一个 Rust 引擎。在引擎里修好一处，所有入口都受益。",
-    "theLargestCratesStillNeedToBe": "最大的几个 crate 还需要拆分，桌面应用也还没有公开下载。",
+    "theLargestCratesStillNeedToBe": "最大的几个 crate 还需要拆分。",
     "everyModelIsAPeer": "所有模型一视同仁",
     "useABuiltInProviderAnyOpenAI": "使用内置提供商、任意 OpenAI 兼容端点或本地模型。没有哪个提供商排在别人前面。",
     "providerBehaviorStillNeedsToMoveInto": "提供商的行为还需要整理成配置档，而且很多大家在用的提供商和模型还没有人验证过。",
@@ -55,7 +55,6 @@
     "giveFeedback": "提交反馈",
     "seeWhereToHelp": "看看哪里需要帮助",
     "mergedInTheLastFewDays": "最近几天合并的改动",
-    "eachOfThesePullRequestsMergedUnder": "这里的每个 pull request 都以作者本人的名义合并。",
     "pickUpSomethingOpenNow": "现在就可以认领的工作",
     "theseIssuesCarryTheHelpWantedLabel": "这些 issue 现在在 GitHub 上带有 help wanted 标签，你可以留言认领其中一个。",
     "closedOfTotalClosed": "已关闭 {closed} / {total}",
@@ -63,15 +62,15 @@
     "ifYouAreNotSureOpenAn": "如果拿不准，就直接提交 issue，维护者会把它转到合适的地方。",
     "newFeatures": "新功能",
     "startAFeatureWithAnIssue": "新功能从 issue 开始",
-    "theQuestionsThatDecideAFeatureAre": "决定一个功能的问题在于产品，而不在于 diff。先达成一致，你的 pull request 才能小而快地合并。",
+    "theQuestionsThatDecideAFeatureAre": "决定一个功能的问题在于产品，而不在于 diff。先达成一致，你的改动才能小而快地合入。",
     "openAFeatureRequest": "提交功能请求",
     "sayWhatYouAreTryingToDo": "说明你想做什么、被什么挡住了。欢迎附上设计，但不是必须。",
     "agreeOnTheShape": "确定方案",
     "aMaintainerAnswersWithWhatFitsOr": "维护者会回复合适的方案，或说明哪些地方还没有定论。",
-    "sendThePullRequest": "提交 pull request",
-    "linkTheIssueInYourPullRequest": "在 pull request 中关联对应的 issue，因为没有 issue 的功能 pull request 我们同样会看，但会更慢。",
+    "shareYourBranchOnTheIssue": "在该 issue 中分享你的分支",
+    "addADesignAFailingTestOrA": "在同一个 issue 中附上设计、失败的测试，或 fork 分支、补丁的链接。维护者会把采纳的内容合入 main，并在提交中为你署名。",
     "sendTheseWithoutAsking": "这些可以直接提交",
-    "theseStandingProjectsAreAlwaysOpenAnd": "这些长期项目始终开放，为它们提交 pull request 前不需要先开 issue。",
+    "theseStandingProjectsAreAlwaysOpenAnd": "这些长期项目始终开放。请通过贡献 issue 提交，无需事先另开 issue。",
     "seeWhereTheProjectIsHeaded": "看看项目的方向",
     "status": "状态",
     "aBugOrBehaviorThatSurprisedYou": "一个 bug，或出乎意料的行为",
@@ -84,8 +83,10 @@
     "qAOrDiscord": "问答区或 Discord",
     "aSecurityProblem": "一个安全问题",
     "privateAdvisory": "私密安全报告",
-    "aFixATranslationAProviderOr": "修复、翻译、提供商或文档改动",
-    "pullRequest": "Pull request",
+    "aFixATranslationAProviderOr": "修复、分支或补丁、翻译、提供商，或文档、网站改动",
+    "contributionIssue": "贡献 issue",
+    "aPluginCatalogEntry": "插件目录条目",
+    "pluginMarketplace": "插件市场",
     "aNewFeature": "一个新功能",
     "issueFirst": "先开 issue",
     "translations": "翻译",
@@ -95,7 +96,7 @@
     "documentation": "文档",
     "fixATypoAnUnclearStepOr": "修正错别字、不清楚的步骤，或与产品不再一致的说明。",
     "bugFixes": "Bug 修复",
-    "ifThereIsNoIssueYetDescribe": "如果还没有 issue，就在 pull request 里描述这个 bug，说明你运行了什么、发生了什么以及你期望什么。",
+    "ifThereIsNoIssueYetDescribe": "提交贡献 issue，附上失败的测试或分支链接，并说明你运行了什么、发生了什么以及你期望什么。",
     "plannedWork": "已规划的工作",
     "pickAnIssueLabelledHelpWantedOr": "选择带 help wanted 标签或属于某个里程碑的 issue，并留言认领。"
   },
@@ -232,7 +233,7 @@
             "note": "Codewhale 不会运行其他智能体的插件运行时。钩子、插件 LSP 声明、构建步骤与 TypeScript 智能体不在该导入器的支持范围内。"
           },
           {
-            "p": "[阅读兼容性限制](https://github.com/codewhale-hq/CodeWhale/blob/v0.10.2/docs/CLAUDE_PLUGIN_COMPAT.md)。在[模型设置](/models)中选择凭据与端点。"
+            "p": "[阅读兼容性限制](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/CLAUDE_PLUGIN_COMPAT.md)。在[模型设置](/models)中选择凭据与端点。"
           }
         ]
       }
@@ -305,31 +306,47 @@
     "stateInSource": "已在源码中，尚未发布",
     "numbersAsOf": "截至 {date}",
     "downloadMacos": "下载 macOS 版",
+    "downloadFile": "下载",
     "downloadVersion": "版本 {version}",
     "downloadSize": "大小 {size}",
     "downloadChecksum": "SHA-256 校验和",
-    "downloadSigned": "已签名并经过公证"
+    "downloadSigned": "已签名并经过公证",
+    "downloadLinux": "Linux",
+    "downloadAptTitle": "使用 apt 安装",
+    "downloadAptTrust": "apt 软件源使用 Codewhale 的密钥签名，更新通过 apt 安装。",
+    "downloadAppImage": "下载 AppImage",
+    "downloadAppImageTrust": "请对照所示的 SHA-256 校验和验证 AppImage。它目前不会自行更新。",
+    "downloadAptFingerprint": "签名密钥的指纹应为 {fingerprint}。请与您下载的密钥核对。"
   },
   "home": {
     "metaTitle": "Codewhale · 模型可以是任何人的。智能体应当属于你。",
-    "metaDescription": "Codewhale 是一个运行在终端里的开源编程智能体，用 Rust 编写。它支持任意模型，可以把一项任务分给多个智能体，而且它的每一行代码都任你阅读。",
+    "metaDescription": "Codewhale 是一个用 Rust 编写的开源编程智能体，可以在你的桌面和终端中使用。它支持任意模型，可以把一项任务分给多个智能体，而且智能体的每一行代码都任你阅读。",
     "heroTitle": "模型可以是任何人的。智能体应当属于你。",
     "heroTitleLead": "模型可以是任何人的。",
-    "heroIntro": "{brand} 是一个运行在终端里的开源编程智能体，用 Rust 编写。它支持任意模型，可以把一项任务分给多个智能体，而且它的每一行代码都任你阅读。",
+    "heroIntro": "{brand} 是一个用 Rust 编写的开源编程智能体，可以在你的桌面和终端中使用。它支持任意模型，可以把一项任务分给多个智能体，而且智能体的每一行代码都任你阅读。",
+    "heroIntroTerminal": "{brand} 是一个运行在终端里的开源编程智能体，用 Rust 编写。它支持任意模型，可以把一项任务分给多个智能体，而且它的每一行代码都任你阅读。",
+    "metaDescriptionTerminal": "Codewhale 是一个运行在终端里的开源编程智能体，用 Rust 编写。它支持任意模型，可以把一项任务分给多个智能体，而且它的每一行代码都任你阅读。",
     "readTheCode": "阅读代码",
     "installNote": "版本 {version} 已发布，无需账号。",
-    "captionReleased": "与实时模型的真实会话：通过 DeepSeek API 调用 deepseek-flash。修改由模型写出，修改和测试运行都如画面所示真实发生。录制于 0.10.3 开发版构建。",
+    "desktopNoteMac": "桌面应用 {version} 已签名并经过公证，无需账号。",
+    "desktopNoteLinux": "Linux 版桌面应用 {version} 无需账号，apt 软件包会随你的其他软件包一起更新。",
+    "heroWindowsNote": "Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。",
+    "heroDesktopLink": "下载桌面应用",
+    "installTerminalTitle": "安装终端应用",
+    "heroPreferTerminal": "更喜欢终端？用一条命令就能安装。",
+    "heroSurfacesAria": "桌面应用和终端中的 Codewhale",
+    "captionReleased": "与实时模型的真实会话：通过 StepFun API 调用 step-5。修改由模型写出，修改和测试运行都如画面所示真实发生。录制于已发布的 0.10.5 版本。",
     "captureFrameNoPosture": "“提示”和“结果”两帧显示了模型名称和审批模式。",
     "frameLabelPrompt": "提示",
     "frameLabelEdit": "编辑",
     "frameLabelApproval": "审批",
     "frameLabelResult": "结果",
-    "frameSummaryPrompt": "终端中的 Codewhale。请求“Add a --json flag to ls.py so the tests pass, then run the tests.”已发送，状态栏显示 Accept edits 和模型 deepseek-flash。",
-    "frameSummaryEdit": "终端中的 Codewhale，在命令等待时向上回看。它读取了 ls.py 和 test_ls.py，然后更新了 ls.py：差异为脚本添加了 --json 标志。",
+    "frameSummaryPrompt": "终端中的 Codewhale。请求“Add a --json flag to ls.py so the tests pass, then run python3 -m unittest -v test_ls.py.”已发送，状态栏显示 Accept Edits 和模型 step-5。",
+    "frameSummaryEdit": "终端中的 Codewhale，模型仍在工作。它读取了 ls.py 和 test_ls.py，然后更新了 ls.py：差异为脚本添加了 --json 标志。",
     "frameSummaryApproval": "终端中的 Codewhale。画面显示了对 ls.py 的修改，命令 python3 -m unittest -v test_ls.py 正在等待批准。卡片显示正在等待批准，并提供 Allow 和 Deny 两个选项。",
-    "frameSummaryResult": "终端中的 Codewhale。批准后命令运行了 2 个测试并输出 OK。模型 deepseek-flash 表示它为 ls.py 添加了 --json，两个测试都通过了。",
-    "frameSummaryProvider": "终端中的 Codewhale。模型选择器搜索“deepseek-flash”后，列出了来自 DeepSeek、Fireworks AI 和 OpenRouter 的 deepseek-flash，并选中了 DeepSeek。",
-    "frameSummaryReceipt": "终端中的 Codewhale。本次会话的回执：它修改的文件和运行的命令（由你批准）、token 总量和本次会话的预估费用；随后是这次修改和获批的命令。",
+    "frameSummaryResult": "终端中的 Codewhale。批准后命令运行了 2 个测试并输出 OK。模型 step-5 表示它为 ls.py 添加了 --json，两个测试都通过了。",
+    "frameSummaryProvider": "终端中的 Codewhale。模型选择器搜索“step-5”后，把来自 StepFun 的 step-5 列为当前模型，其下是其他提供商提供的 step-5。",
+    "frameSummaryReceipt": "终端中的 Codewhale。本次会话的回执：它修改的文件和运行的命令（由你批准）、token 总量和一条说明：该路由按订阅计费；随后是这次修改和获批的命令。",
     "getCodewhale": "安装 Codewhale",
     "heroInstallAria": "安装命令",
     "shotPreview": "终端会话录像",
@@ -346,15 +363,16 @@
     "agentRoleImplement": "用最小的改动完成一项具体修改。",
     "agentRoleReviewer": "阅读一处修改，并按严重程度评定发现的问题，不修改文件。",
     "agentsLink": "了解子智能体如何工作",
-    "directionShotAlt": "Codewhale 桌面应用。左侧是会话列表；中间一项修复失败测试的任务正在等待运行 python3 -m pytest 的许可，提供 Allow 和 Deny。",
-    "directionShotCaption": "开发中的桌面应用运行在同一个引擎上。这里它在 Accept Edits 模式下使用 DeepSeek V4.1 Flash，并在运行测试命令前先询问你的意见。",
+    "directionShotAlt": "Codewhale 桌面应用正在等待运行 python3 -m unittest 的许可，并提示需要你批准这条命令。",
+    "directionShotCaption": "桌面应用运行在同一个引擎上。这里它在 Accept Edits 模式下使用 step-5，并在运行测试命令前先询问你的意见。",
     "directionShotLink": "查看桌面应用",
     "sectionDirectionHeading": "这是你的智能体将要去的地方。",
     "sectionDirectionBody": "Codewhale 正在成为横跨你的终端、桌面应用、浏览器和云端计算机的统一环境，全部由同一个引擎驱动，所以你的工作可以在它们之间转移，并始终属于你。下面每个部分都说明了它今天所处的状态。",
     "sectionOpenHeading": "Codewhale 由使用它的人公开构建。",
     "sectionOpenBody": "它起初是一个只支持一种模型的开源终端工具，后来成为数以百计、使用多种语言的人共同构建的项目。你可以阅读它的代码、修改它，或让它自己解释自己。",
     "sectionStartHeading": "今天就让你的智能体属于你。",
-    "sectionStartBody": "安装 Codewhale，并在一个仓库中使用你已有的模型密钥，或你自己电脑上的模型来运行它。你无需账号，`codewhale update` 会让它保持最新。",
+    "sectionStartBody": "下载桌面应用或安装终端应用，然后用你已有的模型密钥，或你自己电脑上的模型，打开一个项目。两者都无需账号。",
+    "terminalStartBody": "安装 Codewhale，并在一个仓库中使用你已有的模型密钥，或你自己电脑上的模型来运行它。你无需账号，`codewhale update` 会让它保持最新。",
     "contributorsCount": {
       "other": "{n} 位贡献者"
     },
@@ -379,7 +397,7 @@
     "mapManyAgents": "多个智能体共同完成一项任务",
     "mapManyAgentsSentence": "子智能体、Fleet 和工作流让多个智能体各司其职，共同完成一项任务。",
     "mapDesktop": "桌面应用",
-    "mapDesktopSentence": "我们正在基于同一个引擎构建桌面应用，目前还没有公开下载。",
+    "mapDesktopSentence": "下载桌面应用，在与终端相同的引擎上并排运行多个会话。",
     "mapCloud": "云端计算机",
     "mapCloudSentence": "云端计算机仅限邀请，我们正在构建它们，让会话可以在云端的一台机器上持续工作。",
     "mapOneSession": "跨越它们的同一个会话",
@@ -387,10 +405,10 @@
   },
   "docs-guide": {
     "metaTitle": "开始第一个任务 · Codewhale 文档",
-    "metaDescription": "安装 Codewhale，连接模型，然后在你的项目里交给它一项任务。之后如果需要多个模型和角色，再配置 Fleet。",
+    "metaDescription": "你需要桌面应用或终端应用。获取其中一个，连接模型，然后在你的项目里交给 Codewhale 一项任务。之后如果需要多个模型和角色，再配置 Fleet。",
     "bodyClassName": "text-ink-soft leading-[1.9] tracking-wide",
     "overviewTitle": "开始第一个任务",
-    "overviewLead": "你需要一个终端、一个已有的项目文件夹，以及提供商密钥或正在运行的本地模型；请把 /path/to/your/project 替换为你的文件夹路径。安装 Codewhale、连接模型，再核对它对真实文件的说明，完成后可以按需配置 Fleet。",
+    "overviewLead": "你需要桌面应用或终端应用、一个已有的项目文件夹，以及提供商密钥或正在运行的本地模型；在终端中，请把 /path/to/your/project 替换为你的文件夹路径。安装 Codewhale、连接模型，再核对它对真实文件的说明，完成后可以按需配置 Fleet。",
     "sessionTitle": "看一次真实会话",
     "sessionLead": "查看一项任务从首次请求到完成的全过程。",
     "nextTitle": "下一步",
@@ -420,7 +438,6 @@
     "topicsHeading": "按主题",
     "webGuideTag": "网页指南",
     "sourceDocTag": "源文档",
-    "sourceDetails": "详情",
     "emptyTitle": "没有匹配的条目",
     "emptyBody": "换一个关键词试试——中英文都可以搜索——或浏览 GitHub 上的完整文档目录。",
     "emptyCta": "GitHub 文档目录 ↗",
@@ -676,16 +693,16 @@
                 "你的 Node 由系统管理。不要用 sudo：用 `npm config set prefix \"$HOME/.npm-global\"` 让 npm 安装到你自己的目录，把其中的 `bin` 加入 PATH，再重新安装。"
               ],
               [
-                "`refusing to replace existing ~/.local/bin/codewhale`",
-                "那里已经装了另一个版本。运行 `codewhale update`，或者先删除旧的二进制文件。"
+                "`is not a Codewhale release file this installer can upgrade`",
+                "该路径上的文件是符号链接、属于其他用户，或是另一个程序；安装器没有改动它。请用 `CODEWHALE_INSTALL_DIR` 安装到一个新文件夹。"
               ],
               [
                 "`checksum mismatch`",
                 "下载的文件损坏或被篡改，因此没有安装任何东西。请重试；如果一再出现，不要使用镜像源。"
               ],
               [
-                "`The package-managed executable was not changed.`",
-                "你是通过 npm、Cargo 或 Homebrew 安装的，请用对应的工具更新，例如 `npm install -g codewhale`。"
+                "`Not updated: use the command above.`",
+                "你是通过 npm、Cargo 或 Homebrew 安装的。请运行这一行上方打印的命令，例如 `npm install -g codewhale`。`codewhale uninstall` 也以同样的方式结束：`Not removed: use the command above.`。0.10.5 之前的版本打印的是 `The package-managed executable was not changed.`。"
               ]
             ]
           }
@@ -699,7 +716,7 @@
             "rows": [
               [
                 "一直没有回复",
-                "先运行 `codewhale --version` 查看版本：在 v0.10.2 中，未连接模型时消息会保留在输入框，并打开提供商设置，请连接模型后重新发送。如果已完成设置，先用 `codewhale auth status --provider <name>` 查看所选提供商的凭据状态，再用 `codewhale doctor --probe-api` 检查当前托管服务，或用 `codewhale doctor --probe-local` 检查本地模型；这些检查会连接相应服务。"
+                "先运行 `codewhale --version` 查看版本。未连接模型时，消息会保留在输入框并打开提供商设置，请连接模型后重新发送。如果已完成设置，先用 `codewhale auth status --provider <name>` 查看所选提供商的凭据状态，再用 `codewhale doctor --probe-api` 检查当前托管服务，或用 `codewhale doctor --probe-local` 检查本地模型；这些检查会连接相应服务。"
               ],
               [
                 "`API key not found`",
@@ -742,7 +759,7 @@
             "lang": "终端"
           },
           {
-            "p": "在 Codewhale 中按 Ctrl-R 可以打开会话选择器。如果 `codewhale exec --continue` 报出 `No saved sessions found for workspace`，说明之前那次是普通的 `exec` 运行，它不会被保存；想接着运行的任务请使用 `--output-format stream-json`。"
+            "p": "在 Codewhale 中按 Ctrl-R 可以打开会话选择器。如果 `codewhale exec --continue` 报出 `No saved sessions found for workspace`，说明之前那次是以文本或 `--json` 输出的仅作答 `exec --no-tools` 运行，它不会被保存；想接着运行的仅作答任务请加上 `--output-format stream-json`。"
           },
           {
             "p": "离线时发送的消息会随会话一起保存在队列中，`/queue list` 可以查看。网络恢复后，用 `/queue edit <n>` 打开其中一条，按 Enter 发送。"
@@ -767,11 +784,11 @@
         "title": "在 Docker 中运行",
         "blocks": [
           {
-            "code": "docker volume create codewhale-home\ndocker run --rm -it \\\n  -e DEEPSEEK_API_KEY=\"$DEEPSEEK_API_KEY\" \\\n  -v codewhale-home:/home/codewhale/.codewhale \\\n  -v \"$PWD:/workspace\" -w /workspace \\\n  ghcr.io/hmbown/codewhale:v0.10.0",
+            "code": "docker volume create codewhale-home\ndocker run --rm -it \\\n  -e DEEPSEEK_API_KEY=\"$DEEPSEEK_API_KEY\" \\\n  -v codewhale-home:/home/codewhale/.codewhale \\\n  -v \"$PWD:/workspace\" -w /workspace \\\n  ghcr.io/codewhale-hq/codewhale:latest",
             "lang": "终端"
           },
           {
-            "p": "此处使用 [Docker 指南](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/DOCKER.md) 中记录的镜像与 v0.10.0 标签。镜像以非 root 用户运行；请将配置保存在命名卷中，每个项目使用独立卷，不要把密钥写入镜像。"
+            "p": "此处使用 [Docker 指南](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/DOCKER.md) 中记录的已发布镜像（如需可复现安装，请固定到发布标签）。镜像以非 root 用户运行；请将配置保存在命名卷中，每个项目使用独立卷，不要把密钥写入镜像。"
           }
         ]
       }
@@ -878,10 +895,6 @@
               [
                 "max_subagents",
                 "减少并行子智能体的数量，范围 1 到 128。"
-              ],
-              [
-                "notes_path",
-                "把笔记保存在仓库里。"
               ]
             ],
             "codeTerms": true
@@ -933,7 +946,7 @@
             "lang": "Codewhale"
           },
           {
-            "p": "`/fleet setup` 每次保存一个角色配置。选择模型或沿用会话路由，再选择当前项目或个人配置。保存前先审阅完整文件。`/fleet` 显示当前团队；`/fleet saved` 用于切换已有的具名团队。接着用自然语言交代任务，并用 `/fleet workers` 查看该会话的智能体。"
+            "p": "`/fleet setup` 每次保存一个角色配置。选择模型或沿用会话路由，再选择当前项目或个人配置。保存前先审阅完整文件。`/fleet` 显示当前团队；`/fleet saved` 用于在已命名的现有团队之间切换。接着用自然语言交代任务，并用 `/fleet workers` 查看该会话的智能体。"
           },
           {
             "p": "Fleet 只决定由谁来做。一个智能体能读、能写、能运行什么，仍然取决于你的工作区信任、[审批设置](/docs/modes)和沙箱。"
@@ -945,17 +958,17 @@
         "title": "编写工作流",
         "blocks": [
           {
-            "p": "保存的 Workflow 描述智能体可以重复执行的流程。创建 `workflows/` 文件夹，将这个声明式示例保存为 `workflows/docs_readiness.workflow.js`。它先并行审查两个部分，再汇总结论。请把 `src` 和 `docs` 换成你的项目中确实存在的目录："
+            "p": "保存的 Workflow 描述智能体可以重复执行的流程。创建 `workflows/` 文件夹，将这个 Python 示例保存为 `workflows/docs_readiness.workflow.py`。它先并行审查两个部分，再汇总结论。请把 `src` 和 `docs` 换成你的项目中确实存在的目录："
           },
           {
-            "code": "export default workflow({\n  \"id\": \"docs-readiness\",\n  \"goal\": \"Review the docs and code for gaps, then summarize the next edit\",\n  \"nodes\": [\n    {\n      \"branch\": {\n        \"id\": \"parallel-review\",\n        \"parallel\": true,\n        \"children\": [\n          { \"agent\": { \"id\": \"code-review\", \"prompt\": \"Inspect src/ for undocumented behavior.\",\n                       \"agent_type\": \"review\", \"mode\": \"read_only\", \"file_scope\": [\"src\"] } },\n          { \"agent\": { \"id\": \"docs-review\", \"prompt\": \"Inspect docs/ for stale or missing steps.\",\n                       \"agent_type\": \"review\", \"mode\": \"read_only\", \"file_scope\": [\"docs\"] } }\n        ]\n      }\n    },\n    {\n      \"reduce\": {\n        \"id\": \"summary\",\n        \"inputs\": [\"code-review\", \"docs-review\"],\n        \"prompt\": \"Combine the findings into the safest next edit.\"\n      }\n    }\n  ]\n});",
-            "lang": "workflows/docs_readiness.workflow.js"
+            "code": "async def main(args):\n    code, docs = await parallel([\n        task(label=\"code-review\", type=\"review\",\n             prompt=\"Inspect src/ for undocumented behavior. Read-only.\"),\n        task(label=\"docs-review\", type=\"review\",\n             prompt=\"Inspect docs/ for stale or missing steps. Read-only.\"),\n    ])\n    return await task(\n        label=\"summary\",\n        type=\"review\",\n        prompt=f\"Combine the findings into the safest next edit.\\n\\nCode:\\n{code}\\n\\nDocs:\\n{docs}\",\n    )",
+            "lang": "workflows/docs_readiness.workflow.py"
           },
           {
-            "p": "这种声明式写法支持 `agent`、`branch`、`sequence`、`reduce`、`loop_until`、`cond`、`expand` 和 `teacher_review`。它会编译成经过验证的计划，拒绝 `import`、`fetch`、`eval`、`async` 等语法与调用。高级命令式 JavaScript 可在沙箱中通过异步 `task()` 和 `parallel()` 协调工作，但仍不能直接访问文件、shell 或网络；这些操作由智能体按当前策略执行。"
+            "p": "Workflow 脚本用 Python 编写，在沙箱中通过 `await task()`、`await parallel()` 和 `await pipeline()` 协调工作，不能直接访问文件系统、shell 或网络；这些操作由工作智能体按当前策略执行。"
           },
           {
-            "note": "Workflow 会限制同时运行的智能体数量；已接纳的工作等待空闲位置。默认不限制累计子智能体数量或计划结构深度，可用正数的 `[workflow] max_children` 或 `max_depth` 设置上限。运行时的智能体接纳和委派限制另行生效。循环必须声明 `max_iterations`。"
+            "note": "Workflow 会限制同时运行的智能体数量；已接纳的工作等待空闲位置。默认不限制累计子智能体数量或计划结构深度，可用正数的 `[workflow] max_children` 或 `max_depth` 设置上限。运行时的智能体接纳和委派限制另行生效。"
           }
         ]
       },
@@ -968,13 +981,13 @@
             "lang": "终端"
           },
           {
-            "p": "该命令找到 `workflows/docs_readiness.workflow.js`，验证后启动需要模型的运行，因此请先连接提供商。`--runtime inline` 在当前终端等待完成。默认后端要求主机已安装 `tmux`，并在独立会话中运行。启动时加上 `--verify`，可在成功完成后执行已配置的验证关卡；`--fleet <name>` 选择已有的具名 Fleet。"
+            "p": "该命令找到 `workflows/docs_readiness.workflow.py`，验证后启动需要模型的运行，因此请先连接提供商。`--runtime inline` 在当前终端等待完成。默认后端要求主机已安装 `tmux`，并在独立会话中运行。启动时加上 `--verify`，可在成功完成后执行已配置的验证门禁；`--fleet <name>` 选择已命名的现有 Fleet。"
           },
           {
             "p": "如果不想动到当前的工作副本，加上 `--worktree-repo . --branch <name>`：这次运行会拥有自己的 git 工作树和分支。"
           },
           {
-            "p": "在会话中，`/workflow <objective>` 只起草方案，不执行。要审阅这个已保存的文件，请用 `/workflow run workflows/docs_readiness.workflow.js`；等待审阅完成，再用 `/workflow confirm` 启动已审阅的方案。`/workflow status` 读取运行状态，`/workflow cancel <run-id>` 取消运行，`/workflows` 打开会话运行面板。"
+            "p": "在会话中，`/workflow <objective>` 只起草方案，不执行。要审阅这个已保存的文件，请用 `/workflow run workflows/docs_readiness.workflow.py`；等待审阅完成，再用 `/workflow confirm` 启动已审阅的方案。`/workflow status` 读取运行状态，`/workflow cancel <run-id>` 取消运行，`/workflows` 打开会话运行面板。"
           }
         ]
       },
@@ -1057,7 +1070,7 @@
             "p": "工具列表应包含 `search_cloudflare_documentation` 和 `migrate_pages_to_workers_guide`。如果 TUI 会话已在运行，请在其中执行 `/mcp reload`，把新配置加载到该会话。"
           },
           {
-            "note": "2026 年 11 月 7 日使用已发布的 CLI v0.10.2 检查：两条命令均成功退出，无需凭据即可列出上述两个工具。这验证了配置和发现流程，没有执行工具。[发布版指南](https://github.com/codewhale-hq/Codewhale/blob/v0.10.2/docs/MCP.md)对应此版本；[main 源码指南](https://github.com/codewhale-hq/Codewhale/blob/main/docs/MCP.md)可能包含尚未发布的变更。"
+            "note": "2026 年 11 月 7 日使用已发布的 CLI v0.10.2 检查：两条命令均成功退出，无需凭据即可列出上述两个工具。这验证了配置和发现流程，没有执行工具。最新细节请参阅 [MCP 源码指南](https://github.com/codewhale-hq/Codewhale/blob/main/docs/MCP.md)。"
           },
           {
             "p": "在会话中，`/mcp` 会打开 MCP 管理器：显示每个服务器的状态、传输方式、超时设置、错误信息和已发现的工具。同样的操作在那里也能完成，例如 `/mcp add stdio <name> <command>` 和 `/mcp add http <name> <url>`。"
@@ -1095,7 +1108,7 @@
               ],
               [
                 "可选扩展与 MCP Apps",
-                "尚不提供通用的 MCP Apps 界面支持。支持基本 MCP 传输不等于兼容所有可选扩展或服务器。"
+                "Codewhale 的 main 候选版本在桌面应用与 `codewhale web` 中支持 SEP-1865 MCP Apps（`ui://` 资源与 `text/html;profile=mcp-app`），并在沙箱 iframe 中渲染。当前已发布的版本不包含 MCP Apps 宿主渲染，且支持基本 MCP 传输不等于兼容所有可选扩展。"
               ],
               [
                 "服务器要求",
@@ -1185,7 +1198,7 @@
               ],
               [
                 "本地命令失败",
-                "检查服务器程序、参数、工作目录和运行时。Windows 上的包运行器可能需要使用 `.cmd` 名称。请遵循服务器提供方的操作系统和依赖说明。"
+                "检查服务器程序、参数、工作目录和运行时。Windows 上的包运行器可能需要使用 `.cmd` 名称。请遵循服务器厂商的操作系统和依赖说明。"
               ],
               [
                 "插件服务器缺失",
@@ -1216,7 +1229,7 @@
         "title": "用代码模式组合工具调用（实验性）",
         "blocks": [
           {
-            "note": "本节依据 main 候选版本的源码，可能包含比已发布 v0.10.2 更新的行为。"
+            "note": "本节依据 main 候选版本的源码，可能包含比最新已发布版本更新的行为。"
           },
           {
             "p": "代码模式让模型写一段简短的 JavaScript 程序，在其中调用多个工具、循环和筛选结果，而不必把每次调用都作为单独的一步。只有程序的最终结果会返回给模型，长时间的查找因此更紧凑。它默认开启——`execute_tools` 从第一条请求起就会提供——MCP 和插件工具与内置工具一样可以在程序中组合调用。关闭它并不会移除代码模式：`execute_tools` 会恢复为延迟加载，模型仍可通过 `tool_search` 找到它。要关闭它，可以只在一次会话中关闭，也可以在配置中关闭："
@@ -1227,10 +1240,30 @@
           },
           {
             "list": [
-              "程序中的嵌套调用——原生工具、MCP 和插件工具都一样——与直接调用走同一道关卡：允许/拒绝名单、ask 规则和审查照常生效。需要审批的调用会弹出常规审批卡片并暂停程序；允许后程序继续，拒绝只让该次调用失败。批准程序本身不会获得任何权限。",
+              "程序中的嵌套调用——原生工具、MCP 和插件工具都一样——与直接调用走同一道门禁：允许/拒绝名单、ask 规则和审查照常生效。需要审批的调用会弹出常规审批卡片并暂停程序；允许后程序继续，拒绝只让该次调用失败。批准程序本身不会获得任何权限。",
               "MCP 调用经由会话的 MCP 连接池执行，插件工具也可以像内置工具一样在程序中调用。",
-              "每个程序的上限：50 次嵌套调用、同时最多 4 次、返回 16 KiB。程序没有固定的 30 秒上限：它使用当前回合剩余的墙钟时间，除非设置了 `[tui].turn_wall_clock_secs`，否则不受限制。",
-              "Plan 模式下不能使用代码模式。"
+              "每个程序的上限：同时最多 4 次嵌套调用、返回 16 KiB。程序没有固定的 30 秒上限：它使用当前回合剩余的墙钟时间，除非设置了 `[tui].turn_wall_clock_secs`，否则不受限制。",
+              "Plan 模式下同样支持代码模式：程序内的每次嵌套调用仍须经过 Plan 的只读门禁。"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mcp-apps",
+        "title": "用 MCP Apps 渲染交互式工具视图（预览）",
+        "blocks": [
+          {
+            "note": "本节依据 main 候选版本的源码，可能包含比最新已发布版本更新的行为。"
+          },
+          {
+            "p": "实现 SEP-1865 MCP Apps 的服务器可以通过 `_meta.ui.resourceUri`（或旧版 `_meta[\"ui/resourceUri\"]`）为工具绑定交互式 HTML 视图。Codewhale 桌面应用和 `codewhale web` 会在专用的零网络 `sandbox=\"allow-scripts\"` 帧（`mcp-app-host.html`）中，于对话内联位置和侧边面板中渲染 `ui://` 资源。"
+          },
+          {
+            "list": [
+              "声明为 `visibility: [\"app\"]` 的仅限界面工具不会出现在模型的工具列表中，但仍可由所属服务器的界面帧调用。",
+              "界面发起的每次工具调用都经过 `POST /v1/apps/mcp/servers/{name}/tools/call`，严格限定在所属服务器内，遵守 `enabled_tools` / `disabled_tools` 与 `permissions.toml` 的拒绝或询问规则，并拒绝需要人工确认的 Computer Use 同意或脚本操作。",
+              "资源必须使用 `ui://` 协议并返回与请求 URI 匹配的 `text/html;profile=mcp-app`。Codewhale 作为对外 MCP 服务器（`codewhale serve --mcp`）时不声明 MCP Apps。",
+              "在 `main` 分支中，[Computer Use](/computer-use) 插件通过这一能力，将其隔离的 macOS 后台容器画面（`ui://codewhale-cu/viewport.html`）实时呈现在对话和侧边面板中，并提供 Live、Refresh、Return window 和 Stop 控制（Pause 与 Stop Sharing 仍在 macOS 菜单栏中）。"
             ]
           }
         ]
@@ -1253,14 +1286,14 @@
         "note": "通过 HTTP 从你自己的应用或脚本驱动 Codewhale。"
       }
     ],
-    "sourceNote": "来源文档：docs/MCP.md、crates/engine/src/tools/codemode.rs · 修改时同步更新 docs-map.ts。"
+    "sourceNote": "来源文档：docs/MCP.md、crates/engine/src/mcp.rs、crates/engine/src/tools/codemode.rs · 修改时同步更新 docs-map.ts。"
   },
   "docs-modes": {
     "metaTitle": "设置模式与审批 · Codewhale 文档",
-    "metaDescription": "选择 Plan、Work 或 Operate，并设置 Codewhale 何时询问审批。哪些操作可以不经询问，由你决定。",
+    "metaDescription": "选择 Plan 或 Work，并设置 Codewhale 何时询问审批。哪些操作可以不经询问，由你决定。",
     "bodyClassName": "text-ink-soft leading-[1.9] tracking-wide",
     "title": "设置模式与审批",
-    "lede": "Plan 让你先检查情况、商定方案，再开始修改。Work 和 Operate 可以在你选择的权限范围内修改文件和运行命令。哪些操作可以不经询问，由你决定。",
+    "lede": "Plan 让你先检查情况、商定方案，再开始修改。Work 可以在你选择的权限范围内修改文件和运行命令。哪些操作可以不经询问，由你决定。",
     "sections": [
       {
         "id": "versions",
@@ -1379,7 +1412,7 @@
             "p": "Workflow 计划卡片有不同的选项，包括编辑或取消计划。请按照该卡片上的标签操作，而非套用上面的普通工具快捷键。"
           },
           {
-            "p": "新审批卡片默认选中“拒绝”，所以除非你更改了设置，按 Enter 会拒绝调用。审批提示默认无限等待；可以在用户配置中设置超时，让未答复的提示在 300 秒后被拒绝："
+            "p": "新审批卡片默认选中“允许”，所以按 Enter 会允许所显示的这一个操作，仅此一次。设置 `default_selection = \"deny\"` 可让 Enter 改为拒绝调用。审批提示默认无限等待；可以在用户配置中设置超时，让未答复的提示在 300 秒后被拒绝："
           },
           {
             "code": "[approval]\ndefault_selection = \"deny\"\ntimeout_seconds = 300",
@@ -1402,6 +1435,18 @@
             "id": "source-modes",
             "title": "Plan 和 Work",
             "blocks": [
+              {
+                "rows": [
+                  [
+                    "Plan",
+                    "Codewhale 可以阅读工作区、进行策略允许的研究，但不能修改文件或运行 shell 命令。研究可能访问外部服务，会话状态也仍可保存。"
+                  ],
+                  [
+                    "Work",
+                    "Codewhale 在你设置的审批、沙箱和策略边界内阅读、修改文件和运行命令，也可以把独立任务交给其他智能体。"
+                  ]
+                ]
+              },
               {
                 "p": "Plan 和 Work 是仅有的两种模式。`/mode operate` 仍可作为 Work 的别名使用，并会说明 Operate 已退役。Tab 只补全命令、文件提及和建议，既不切换模式，也不发送文本。"
               },
@@ -1438,6 +1483,14 @@
                   [
                     "Accept Edits",
                     "工作区 Git 工作树内的普通文件修改可以不经提示执行。命令、网络和 MCP 操作仍会询问；修改敏感文件、工作区外的文件或不属于 Git 仓库的文件夹也会询问。ACP 会话将此设置按 Ask 处理。"
+                  ],
+                  [
+                    "Auto-Review",
+                    "能够确证安全的调用直接执行，确定性的安全规则会阻止发布操作和破坏性的后台操作。其余被拦下的调用交给一次独立的模型审查；高风险调用和审查失败的调用会被拒绝。Codewhale 仍可能请你作出用户选择。"
+                  ],
+                  [
+                    "Full Access",
+                    "命令无需审批提示即可访问这台计算机上的任何内容。托管策略与仓库规则仍然适用。"
                   ]
                 ]
               },
@@ -1446,6 +1499,9 @@
               },
               {
                 "p": "只要没有其他弹窗阻挡，回合运行期间也可使用权限拨盘。改动在智能体的下一步生效；已经批准的调用只有在新权限相同或更宽时才会运行。每次有效变化都会写入对话记录。"
+              },
+              {
+                "note": "通过[查看改动](/docs/review)检查修改和可用的恢复点。"
               }
             ]
           }
@@ -1483,11 +1539,11 @@
         "title": "在脚本中运行单个任务",
         "blocks": [
           {
-            "code": "codewhale exec \"Reply with exactly: pong\"\ncodewhale exec --auto --sandbox workspace-write \"fix the failing test and run it again\"\ncodewhale exec --auto --sandbox workspace-write --output-format stream-json \"update the changelog\"",
+            "code": "codewhale exec --no-tools \"Reply with exactly: pong\"\ncodewhale exec --auto --sandbox workspace-write \"fix the failing test and run it again\"\ncodewhale exec --auto --sandbox workspace-write --output-format stream-json \"update the changelog\"",
             "lang": "终端"
           },
           {
-            "p": "普通的 `exec` 只回答一次，不使用工具。`--auto` 默认启用 Full Access（完全访问）：工具无需批准即可运行，shell 命令没有 Codewhale 沙箱，信任模式允许文件工具写入工作区以外的路径。除 `danger-full-access` 外的任何 `--sandbox`（或配置中对应的 `sandbox_mode`）都会保持信任模式关闭。加上 `--sandbox workspace-write` 可在可用时启用 [shell 沙箱](/docs/sandbox)，并保留文件工具的工作区限制；`external-sandbox` 则依赖你自行提供的隔离。请把标志放在提示词前；提示词以 `-` 开头或包含需要按字面理解的 exec 标志时，应先加上 `--`。向模型提供工具的运行会在所有输出格式下保存。`--output-format stream-json` 每行输出一个 JSON 事件，也会保存仅作答的运行，以便之后用 `--continue` 接着运行。`--max-turns` 和 `--allowed-tools` 可以为一次运行设定限制。"
+            "p": "普通的 `exec` 会在你配置的沙箱和批准设置下以常规工具面运行智能体；`--no-tools` 只回答一次，不使用工具。`--auto` 默认启用 Full Access（完全访问）：工具无需批准即可运行，shell 命令没有 Codewhale 沙箱，信任模式允许文件工具写入工作区以外的路径。除 `danger-full-access` 外的任何 `--sandbox`（或配置中对应的 `sandbox_mode`）都会保持信任模式关闭。加上 `--sandbox workspace-write` 可在可用时启用 [shell 沙箱](/docs/sandbox)，并保留文件工具的工作区限制；`external-sandbox` 则依赖你自行提供的隔离。请把标志放在提示词前；提示词以 `-` 开头或包含需要按字面理解的 exec 标志时，应先加上 `--`。向模型提供工具的运行会在所有输出格式下保存。`--output-format stream-json` 每行输出一个 JSON 事件，也会保存仅作答的运行，以便之后用 `--continue` 接着运行。`--max-turns` 和 `--allowed-tools` 可以为一次运行设定限制。"
           }
         ]
       },
@@ -1496,7 +1552,7 @@
         "title": "启动 Runtime API",
         "blocks": [
           {
-            "p": "请使用具备 `curl`、`jq` 和 `openssl` 的 POSIX shell，以及支持 `app-server --http` 的 Codewhale 构建。在同一个终端中完成所有步骤，才能保留令牌、服务进程 id 和线程 id。"
+            "p": "请使用具备 `curl`、`jq` 和 `openssl` 的 bash 或 zsh，以及支持 `app-server --http` 的 Codewhale 构建。在同一个终端中完成所有步骤，才能保留令牌、服务进程 id 和线程 id。"
           },
           {
             "note": "本页的命令均存在于已发布版本；请先运行 `codewhale --version` 核对版本。下方回合需要已连接的提供商，并按其正常规则计费；启动服务和检查 `/health` 不发送模型请求。"
@@ -1515,11 +1571,11 @@
         "title": "发送一个回合并观察它",
         "blocks": [
           {
-            "code": "API=http://127.0.0.1:7878\nAUTH=\"Authorization: Bearer $CODEWHALE_RUNTIME_TOKEN\"\n\nTHREAD=$(curl -fsS -X POST \"$API/v1/threads\" -H \"$AUTH\" \\\n  -H \"Content-Type: application/json\" -d '{}' | jq -er .id)\n\ncurl -fsS -X POST \"$API/v1/threads/$THREAD/turns\" -H \"$AUTH\" \\\n  -H \"Content-Type: application/json\" -d '{\"prompt\": \"Summarize README.md\"}'\n\ncurl -fN \"$API/v1/threads/$THREAD/events?since_seq=0\" -H \"$AUTH\"",
+            "code": "API=http://127.0.0.1:7878\nauth() { printf 'Authorization: Bearer %s\\n' \"$CODEWHALE_RUNTIME_TOKEN\"; }\n\nTHREAD=$(curl -fsS -X POST \"$API/v1/threads\" -H @<(auth) \\\n  -H \"Content-Type: application/json\" -d '{}' | jq -er .id)\n\ncurl -fsS -X POST \"$API/v1/threads/$THREAD/turns\" -H @<(auth) \\\n  -H \"Content-Type: application/json\" -d '{\"prompt\": \"Summarize README.md\"}'\n\ncurl -fN \"$API/v1/threads/$THREAD/events?since_seq=0\" -H @<(auth)",
             "lang": "终端"
           },
           {
-            "p": "请确认创建线程后返回非空 id，回合请求返回已接受的回合，事件流随后应显示回合及其记录的结果。重新连接时保留最后接受的 `seq`，处理终止帧 `stream.end`，并遵循[回放约定](/docs/runtime-reference#ending-and-resuming-a-thread-stream)，不要假定所有断线都能恢复。"
+            "p": "请确认创建线程后返回非空 id，回合请求返回已接受的回合，事件流随后应显示回合及其记录的结果。重新连接时保留最后接受的 `seq`，处理终止帧 `stream.end`，并遵循[回放约定](/docs/runtime-reference#ending-and-resuming-a-thread-stream)，不要假定所有断线都能恢复。请求头通过文件描述符交给 curl，令牌不会出现在进程列表中；这种写法需要 bash 或 zsh，以及 curl 7.55 或更高版本。"
           },
           {
             "rows": [
@@ -1927,7 +1983,7 @@
     "metaDescription": "在你自己机器上的浏览器标签页里使用 Codewhale，或者用 /rc 在 Codewhale 网页应用中接着使用正在终端里运行的会话。",
     "bodyClassName": "text-ink-soft leading-[1.9] tracking-wide",
     "title": "打开浏览器客户端",
-    "lede": "比起终端，更喜欢浏览器窗口？Codewhale 可以在你的机器上提供自己的客户端。它只是同一个本地会话的另一种视图——审批相同、沙箱相同，也不需要账户。",
+    "lede": "比起终端，更喜欢浏览器窗口？Codewhale 可以在你的机器上提供自己的客户端。它只是同一个本地会话的另一种视图——审批相同、沙箱相同，也不需要账号。",
     "sections": [
       {
         "id": "start",
@@ -1972,7 +2028,7 @@
         "title": "在网页应用中接着使用会话",
         "blocks": [
           {
-            "p": "这是另一回事：它把已经在终端里运行的会话交给已登录的 Codewhale 网页应用，让你可以换一台设备继续。这需要一个 [Codewhale 账户](/docs/auth#account)。"
+            "p": "这是另一回事：它把已经在终端里运行的会话交给已登录的 Codewhale 网页应用，让你可以换一台设备继续。这需要一个 [Codewhale 账号](/docs/auth#account)。"
           },
           {
             "code": "/rc          # in the running session; approve the one-time code in your browser\n/rc status   # who controls the session now\n/rc link     # print the session link\n/rc stop     # hand control back to the terminal",
@@ -2031,10 +2087,10 @@
   },
   "docs-auth": {
     "metaTitle": "连接模型提供商 · Codewhale 文档",
-    "metaDescription": "为 Codewhale 接上模型：保存提供商密钥、查看当前使用的是哪把密钥，或者不用密钥直接运行本地模型。Codewhale 账户是可选的。",
+    "metaDescription": "为 Codewhale 接上模型：保存提供商密钥、查看当前使用的是哪把密钥，或者不用密钥直接运行本地模型。Codewhale 账号是可选的。",
     "bodyClassName": "text-ink-soft leading-[1.9] tracking-wide",
     "title": "连接模型提供商",
-    "lede": "Codewhale 需要一个模型来回答问题。你可以为云端提供商保存一把密钥，也可以让它连接你本机运行的模型。费用由你直接付给提供商，不经过 Codewhale 账户。",
+    "lede": "Codewhale 需要一个模型来回答问题。你可以为云端提供商保存一把密钥，也可以让它连接你本机运行的模型。费用由你直接付给提供商，不经过 Codewhale 账号。",
     "sections": [
       {
         "id": "save-key",
@@ -2113,10 +2169,10 @@
       },
       {
         "id": "account",
-        "title": "Codewhale 账户",
+        "title": "Codewhale 账号",
         "blocks": [
           {
-            "p": "提供商密钥和 Codewhale 账户是两回事。本地使用从不需要账户；任何人都可以登录，云端计算机仅限受邀使用。提供商密钥通过 `codewhale auth set` 保存在你的机器上。"
+            "p": "提供商密钥和 Codewhale 账号是两回事。本地使用从不需要账号。0.10.6 预览版支持使用已有账号登录。云端计算机仅限受邀使用。提供商密钥通过 `codewhale auth set` 保存在你的机器上。"
           },
           {
             "rows": [
@@ -2126,7 +2182,7 @@
               ],
               [
                 "codewhale account status",
-                "查看当前配置档登录的是哪个账户。"
+                "查看当前配置档登录的是哪个账号。"
               ],
               [
                 "codewhale account logout",
@@ -2136,7 +2192,7 @@
             "codeTerms": true
           },
           {
-            "p": "`codewhale login` 不接收提供商密钥，提供商密钥一律通过 `codewhale auth set` 保存。登录会话优先保存在操作系统的凭据管理器中；没有凭据管理器时（例如通过 SSH 或在容器里），则保存在 Codewhale 的私有密钥文件中。每个入口的登录步骤见[登录 Codewhale](/docs/account)。"
+            "p": "`codewhale login` 不接收提供商密钥，提供商密钥一律通过 `codewhale auth set` 保存。登录会话按配置档和服务地址保存在 Codewhale 的私有密钥文件中。每个入口的登录步骤见[登录 Codewhale](/docs/account)。"
           }
         ]
       }
@@ -2205,8 +2261,8 @@
                 "使用你自己运行的模型时，推理完全不离开你的机器。"
               ],
               [
-                "无需账户",
-                "在本地安装和运行 Codewhale 不需要 Codewhale 账户。"
+                "无需账号",
+                "在本地安装和运行 Codewhale 不需要 Codewhale 账号。"
               ],
               [
                 "Plan 模式",
@@ -2224,7 +2280,7 @@
         "title": "了解用量统计会发送什么",
         "blocks": [
           {
-            "p": "Codewhale 默认开启匿名用量统计，并在你第一次启动时明确告知，写明处理方是 Codewhale 和 PostHog。它具体包含："
+            "p": "Codewhale 默认开启匿名用量统计，并在你第一次启动时明确告知，由 Codewhale 第一方独立处理。它具体包含："
           },
           {
             "rows": [
@@ -2234,15 +2290,15 @@
               ],
               [
                 "开启时发送",
-                "版本与平台类别、会话时长与结果、以固定类别统计的功能与错误计数，以及一个每 90 天更换一次的随机安装 id。"
+                "版本与平台类别、会话时长与结果、内置提供商 ID、内置公开目录中的模型 ID（自定义/私有/本地模型记为 \"other\"）、汇总 token 数量、内置工具调用与错误计数、以固定类别统计的功能与错误计数，以及一个每 90 天更换一次的随机安装 id。"
               ],
               [
                 "发往哪里",
                 "`https://telemetry.codewhale.net/v1/telemetry`，一个第一方服务，源码就在仓库中。它不存储 IP 地址、国家或位置，不保留请求日志，原始数据保存三个月；只有不含安装 id 的每日聚合总数会保留更久。"
               ],
               [
-                "PostHog",
-                "只有在服务运营方另行配置后，才会转发给 PostHog；转发的字段完全相同，不会多出任何内容。"
+                "仅第一方",
+                "计数仅保存在 Codewhale 自己的 Cloudflare Analytics Engine 采集服务中，不使用任何第三方分析处理方。"
               ]
             ]
           }
@@ -2304,20 +2360,59 @@
   },
   "docs-first-time": {
     "metaTitle": "第一次使用 Codewhale · Codewhale 文档",
-    "metaDescription": "打开终端、安装 Codewhale、选择它工作的文件夹、连接模型并完成第一个任务，不需要任何终端经验。",
+    "metaDescription": "下载桌面应用或安装终端应用、选择 Codewhale 工作的文件夹、连接模型并完成第一个任务，不需要任何终端经验。",
     "bodyClassName": "text-ink-soft leading-[1.9] tracking-wide",
     "title": "第一次使用 Codewhale",
-    "lede": "这一页带你从第一次打开终端开始，一直到用 Codewhale 完成一个小任务。它还会说明应该从哪个文件夹启动，因为这个文件夹决定了 Codewhale 能修改什么。",
+    "lede": "这一页带你从下载桌面应用或第一次打开终端开始，一直到用 Codewhale 完成一个小任务。它还会说明应该从哪个文件夹启动，因为这个文件夹决定了 Codewhale 能修改什么。",
     "sections": [
       {
         "id": "what-you-need",
         "title": "确认你需要准备什么",
         "blocks": [
           {
-            "p": "你需要一台 Mac、一台 Windows x64 电脑或一台 Linux 电脑，安装时还需要联网。要得到回答，你还需要一个模型：来自 DeepSeek 等托管提供商的 API 密钥，或者用 Ollama 在你自己电脑上运行的模型。"
+            "p": "桌面应用需要一台装有 macOS 13 或更高版本的 Mac，或一台 Linux x64 电脑。终端应用可以在 Mac、Windows x64 电脑或 Linux 电脑上运行。无论用哪一个，你都需要一个项目文件夹；要得到回答，还需要一个模型：模型提供商的 API 密钥，或在你电脑上运行的 Ollama。"
           },
           {
-            "p": "Codewhale 免费，也不需要账号。托管提供商会按你的用量直接向你收费；你自己运行的模型不需要密钥。"
+            "p": "桌面应用和终端应用都不需要账号。托管提供商会按你的用量直接向你收费；你自己运行的模型不需要密钥。"
+          },
+          {
+            "note": "Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。"
+          }
+        ]
+      },
+      {
+        "id": "desktop-app",
+        "title": "从桌面应用开始",
+        "blocks": [
+          {
+            "p": "从[安装页面](/install#desktop)下载 macOS 或 Linux 版桌面应用。它自带一份智能体，因此不需要终端应用。"
+          },
+          {
+            "steps": [
+              "打开 Codewhale，选择你要工作的文件夹。",
+              "Codewhale 询问能否使用这个文件夹中的文件时，如果这是你了解的文件夹，请选择 Trust folder。",
+              "选择一个模型提供商并用它的 API 密钥连接，或者在你的电脑上运行着 Ollama 时选择 Ollama。",
+              "在消息框中输入任务。模型名称旁边的 Permissions 决定智能体无需询问就能做什么：Ask、Accept Edits、Plan、Auto-Review 或 Full Access。",
+              "Codewhale 请求运行命令时，选择 Allow 或 Deny。"
+            ]
+          },
+          {
+            "p": "Codewhale 修改文件后，在 Review 面板中打开这次改动，可以暂存、丢弃或提交它。"
+          },
+          {
+            "note": "桌面应用不会在你的终端里添加 `codewhale` 命令。如需该命令，请按下文安装终端应用。"
+          }
+        ]
+      },
+      {
+        "id": "terminal-app",
+        "title": "从终端应用开始",
+        "blocks": [
+          {
+            "p": "在 Windows 上，或者你更想输入命令时，请使用终端应用。它可以在 Mac、Windows x64 电脑或 Linux 电脑上运行，安装时需要联网。"
+          },
+          {
+            "p": "终端应用是免费的。下面几节带你从打开终端一直到停止、撤回和退出。"
           }
         ]
       },
@@ -2479,7 +2574,7 @@
       },
       {
         "id": "connect",
-        "title": "启动 Codewhale 并连接模型",
+        "title": "在终端中启动 Codewhale 并连接模型",
         "blocks": [
           {
             "code": "codewhale",
@@ -2498,7 +2593,7 @@
       },
       {
         "id": "first-task",
-        "title": "交给它第一个任务",
+        "title": "在终端中交给它第一个任务",
         "blocks": [
           {
             "p": "用平常的话写下你想做的事，然后按回车键。安全的第一个任务不修改任何东西，例如：`说明这个文件夹里有什么，以及每个文件的用途。不要修改任何内容。`"
@@ -2513,7 +2608,7 @@
       },
       {
         "id": "stop-undo-quit",
-        "title": "停止、撤回和退出",
+        "title": "在终端中停止、撤回和退出",
         "blocks": [
           {
             "codeTerms": true,
@@ -2551,7 +2646,7 @@
         "title": "获取帮助",
         "blocks": [
           {
-            "p": "在 Codewhale 中输入 `/help` 可以列出它的命令。你也可以[在 Codewhale Discord 中提问](https://discord.gg/37gfS3ksug)，或阅读[出现问题时怎么办](/docs/troubleshooting)。"
+            "p": "在终端应用中输入 `/help` 可以列出它的命令。你也可以[在 Codewhale Discord 中提问](https://discord.gg/37gfS3ksug)，或阅读[出现问题时怎么办](/docs/troubleshooting)。"
           }
         ]
       }
@@ -2632,49 +2727,51 @@
     "allReleasesLink": "全部版本"
   },
   "computer-use": {
-    "metaTitle": "Computer Use · Mac 测试版 · Codewhale",
-    "metaDescription": "智能体在 Mac 应用中后台操作，你可以继续使用电脑。下载经过 Apple 公证的 Computer Use 助手，并连接兼容的 MCP 宿主。",
+    "metaTitle": "Computer Use · macOS 与 Windows · Codewhale",
+    "metaDescription": "让智能体在 macOS 和 Windows 应用中工作。在 Mac 上，它工作时你可以继续使用电脑。下载 Computer Use 助手，或在 Codewhale 桌面应用中直接启用。",
     "title": "Computer Use",
-    "lead": "让智能体在 Mac 应用中工作，你可以继续使用电脑。",
+    "lead": "让智能体在 macOS 和 Windows 应用中工作。在 Mac 上，它工作时你可以继续使用电脑。",
     "publisher": "由 Codewhale 开发",
     "download": "下载 Mac 版",
     "downloadZip": "ZIP 压缩包（供应用内更新使用）",
-    "requirements": "macOS 13.5 或更高版本 · Apple 芯片与 Intel",
-    "included": "Mac 助手自带运行环境。请在 MCP 宿主中连接 Computer Use；宿主需要单独设置。",
-    "pendingTitle": "Mac 下载包准备中",
+    "downloadWindows": "下载 Windows 版（x64 预览版）",
+    "windowsReceipt": "Windows SHA-256 校验和",
+    "requirements": "macOS 13.5+（Apple 芯片与 Intel）· Windows 11 x64 预览版",
+    "included": "各平台助手均自带 Node 运行环境。Codewhale 桌面应用也已内置 Computer Use，你也可以将独立助手连接到任意兼容的 MCP 宿主。",
+    "pendingTitle": "下载包准备中",
     "pendingBody": "完成 Apple 公证和发布检查后，正式安装包将在此提供。",
     "unavailableTitle": "暂时无法查询下载状态",
     "unavailableBody": "请刷新页面重试，或通过下方链接查看已发布版本。",
     "releases": "已发布版本",
     "receipt": "下载校验信息",
-    "setup": "设置你的 Mac",
+    "setup": "设置 Computer Use",
     "steps": [
       {
-        "title": "安装应用",
-        "body": "打开下载的磁盘映像，将 Codewhale Computer Use 拖入“应用程序”。从“应用程序”中打开它，然后点击菜单栏中的鲸鱼图标，选择 Computer Use。"
+        "title": "安装助手",
+        "body": "在 macOS 上，打开磁盘映像将 Codewhale Computer Use 拖入“应用程序”并启动。在 Windows 上，解压 x64 预览版 ZIP 并启动 Codewhale Computer Use.exe。"
       },
       {
         "title": "检查权限",
-        "body": "通过设置按钮打开系统设置中的“辅助功能”和“屏幕录制”。由你决定授予哪些权限。"
+        "body": "在 macOS 上，使用设置按钮在系统设置中授予“辅助功能”和“屏幕录制”。在 Windows 上无需额外权限。"
       },
       {
         "title": "连接智能体",
-        "body": "选择下方适用于你的 CLI 版本的 Codewhale 设置方式。其他兼容 MCP 的宿主请参阅仓库中的设置指南。"
+        "body": "选择下方的 macOS 或 Windows MCP 设置命令。"
       }
     ],
     "controlsTitle": "随时掌握控制权",
-    "controlsBody": "授予 macOS 权限后，标准模式无需逐个应用询问。你禁用的应用仍不可访问；Pause 暂停电脑操作，Stop computer use 结束当前会话。也可选择严格审批模式。想观看操作过程时，再请求打开实时预览。",
+    "controlsBody": "标准模式无需逐个应用询问。你禁用的应用仍不可访问；Pause 暂停电脑操作，Stop computer use 结束当前会话，也可选择严格审批模式。",
     "updateTitle": "由你决定何时更新",
-    "updateBody": "在应用中选择 Check for updates。安装更新前，助手会校验下载文件、Codewhale 签名和 Apple 公证，并保留旧版应用以便恢复。",
+    "updateBody": "在 macOS 上可在应用中选择 Check for updates，校验下载、Codewhale 签名和 Apple 公证后再替换并保留旧版备份。在 Windows 上可下载最新 x64 预览版压缩包并核对 SHA-256 校验和。",
     "help": "设置与故障排查",
     "notes": "版本说明",
     "demo": "查看后台检查演示",
     "source": "在 GitHub 上查看",
-    "platforms": "Mac 助手为测试版，市场插件支持 Mac。已发布版本另含未签名的 Windows x64 实验性预览包；Linux 需要实验性源码或 Docker 设置。Windows 和 Linux 的输入使用共享桌面。",
+    "platforms": "macOS 应用已公证。Windows 11 x64 预览版未签名。Linux 为实验性支持，需从源码或 Docker 使用。在 Windows 和 Linux 上，部分操作会使用你真实的鼠标和键盘。",
     "connectTitle": "连接 Codewhale",
-    "connectVersion": "Codewhale 0.10.2 内置较旧的 Computer Use 插件，安装目录中的同名条目不会将其升级。请通过 MCP 直接连接已安装的 Mac 助手。",
+    "connectVersion": "Codewhale 0.10.2 内置较旧的 Computer Use 插件，安装目录中的同名条目不会将其升级。请通过 MCP 直接连接已安装的桌面助手。",
     "connectLimit": "直接连接 MCP 只添加工具，不包含插件技能。请勿与旧版内置插件同时使用；如果该插件已启用，请先运行 /plugin disable computer-use。",
-    "connectRuntime": "应用自带 Node，无需另行安装。如果应用安装在其他位置，请将 APP 设为实际应用包路径。",
+    "connectRuntime": "macOS 应用和 Windows 预览版均自带 Node，无需另行安装。如果安装在其他位置，请将 APP 设为实际助手目录。",
     "connectReload": "在正在运行的终端会话中执行 /mcp reload，然后输入：",
     "connectPrompt": "使用 request_access 检查 Computer Use 权限。不要发送任何输入。",
     "connectExpected": "检查回复中的 via: app、助手版本及缺少的权限。如果找不到助手，请停止并按设置提示操作。此步骤仅检查连接和权限。",

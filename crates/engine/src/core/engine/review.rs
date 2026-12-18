@@ -368,6 +368,9 @@ impl Engine {
             !self.cancel_token.is_cancelled(),
             "review cancelled before dispatch"
         );
+        self.send_event(Event::ToolExecutionStarted { id: id.to_string() })
+            .await
+            .map_err(|error| anyhow::anyhow!("review event delivery failed: {error:?}"))?;
         self.turn_heartbeat.enter(
             super::turn_heartbeat::TurnPhase::AwaitingModel,
             Some(self.session.model.clone()),
@@ -443,8 +446,18 @@ impl Engine {
             .stop_diagnostics
             .transport_retries
             .saturating_add(transport_retries.load(std::sync::atomic::Ordering::Relaxed));
+        let review_cause = result
+            .as_ref()
+            .err()
+            .filter(|_| !self.cancel_token.is_cancelled())
+            .map(|error| {
+                crate::llm_error_envelope::ProviderFailureCause::from_llm_error(
+                    error,
+                    Some("review"),
+                )
+            });
         let accounting = self
-            .settle_provider_request_receipt(
+            .settle_provider_request_receipt_with_cause(
                 &mut pending,
                 result.as_ref().ok().map(|value| &value.usage),
                 if result.is_ok() {
@@ -454,11 +467,15 @@ impl Engine {
                 } else {
                     "review_failed"
                 },
+                review_cause.as_ref(),
             )
             .await
             .ok()
             .flatten();
         let mut result = result?;
+        for warning in result.tool_projection_warnings {
+            let _ = self.send_event(warning.into()).await;
+        }
         let accounting = result.source_records.last().cloned().or(accounting);
         turn.add_parent_usage(&result.usage);
         let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);

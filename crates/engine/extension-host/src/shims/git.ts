@@ -56,7 +56,7 @@ export function installGitAdapter(inPluginContext: () => boolean): void {
     let userSignal: AbortSignal | undefined
     let gitExit = false
     const run = async () => {
-      if (!invocation || !invocation.live() || invocation.signal.aborted) throw new Error('Git review metadata requires a live extension tool invocation')
+      if (!invocation || !invocation.live() || invocation.signal.aborted) throw new Error('Git review metadata requires a live plugin tool invocation')
       if (typeof options !== 'object' || options === null || Array.isArray(options)) throw new TypeError('Invalid Git metadata options')
       const opts = options as Record<string, unknown>
       if (Object.keys(opts).some(key => !['cwd', 'signal', 'encoding', 'maxBuffer', 'timeout', 'windowsHide', 'env'].includes(key))) throw new TypeError('Unsupported Git metadata option')

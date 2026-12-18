@@ -29,6 +29,9 @@ use codewhale_engine::{
     git_status::normalize_observed_git_repo,
 };
 
+mod runner_account;
+use runner_account::{Binding, enroll_device};
+
 const PRODUCTION_CONTROL_PLANE: &str = "https://api.codewhale.net/";
 const ENROLLMENT_SECRET_SLOT: &str = "cwc-remote-control-enrollment-v1";
 /// Machine-stable device identity. It outlives individual enrollments so the
@@ -732,7 +735,7 @@ struct CommandAcknowledgement {
     error: Option<String>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PersistedEnrollment {
     schema_version: u64,
@@ -783,6 +786,7 @@ fn resolve_device_identity(
 
 #[derive(Clone)]
 struct LiveEnrollment {
+    binding: Option<Binding>,
     persisted: PersistedEnrollment,
     access_token: String,
 }
@@ -828,6 +832,7 @@ pub enum Status {
 
 /// UI-thread owner for remote-control state and typed transport channels.
 pub struct RemoteControlController {
+    runner_binding: Option<Binding>,
     status: Status,
     status_detail: String,
     account_ref: Option<String>,
@@ -881,6 +886,7 @@ pub struct RemoteControlController {
 impl Default for RemoteControlController {
     fn default() -> Self {
         Self {
+            runner_binding: None,
             status: Status::Off,
             status_detail: "off".to_string(),
             account_ref: None,
@@ -1199,7 +1205,7 @@ impl RemoteControlController {
     }
 
     pub fn start(&mut self, start: RemoteStart) -> Result<(), String> {
-        let result = self.start_inner_on(start, None);
+        let result = self.start_inner_on(start, None, None);
         if let Err(error) = &result {
             self.record_start_failure(error);
         }
@@ -1207,9 +1213,20 @@ impl RemoteControlController {
     }
 
     pub async fn start_async(&mut self, start: RemoteStart) -> Result<(), String> {
+        self.start_for_profile_async(start, None).await
+    }
+
+    pub async fn start_for_profile_async(
+        &mut self,
+        start: RemoteStart,
+        profile: Option<&str>,
+    ) -> Result<(), String> {
+        let profile = profile.map(str::to_owned);
         let runtime = tokio::runtime::Handle::current();
         let result = match self
-            .run_on_owner(move |controller| controller.start_inner_on(start, Some(runtime)))
+            .run_on_owner(move |controller| {
+                controller.start_inner_on(start, Some(runtime), profile.as_deref())
+            })
             .await
         {
             Some(result) => result,
@@ -1236,6 +1253,7 @@ impl RemoteControlController {
         &mut self,
         start: RemoteStart,
         runtime: Option<tokio::runtime::Handle>,
+        profile: Option<&str>,
     ) -> Result<(), String> {
         if matches!(
             self.status,
@@ -1277,6 +1295,7 @@ impl RemoteControlController {
         {
             return Err("This build or session does not have an enrollable identity.".to_string());
         }
+        let binding = Binding::capture(profile, &start.target_ref)?;
         if !self.pending_runtime_events.is_empty()
             && let Some(journal) = &self.journal
         {
@@ -1299,6 +1318,7 @@ impl RemoteControlController {
         let (worker_tx, worker_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         self.stop_worker();
+        self.runner_binding = Some(binding.clone());
         self.status = Status::Connecting;
         self.status_detail = "waiting for account authorization".to_string();
         self.target_ref = Some(start.target_ref.clone());
@@ -1314,8 +1334,15 @@ impl RemoteControlController {
         let runtime = runtime.unwrap_or_else(tokio::runtime::Handle::current);
         self.worker = Some(runtime.spawn(async move {
             let mut phase = RelayPhase::Enrolling;
-            if let Err(error) =
-                relay_worker(start, runtime_chat, worker_rx, event_tx.clone(), &mut phase).await
+            if let Err(error) = relay_worker(
+                start,
+                runtime_chat,
+                worker_rx,
+                event_tx.clone(),
+                &mut phase,
+                binding,
+            )
+            .await
             {
                 let _ = if phase.lease_confirmed() {
                     event_tx.send(RemoteEvent::Failed(error))
@@ -1555,6 +1582,7 @@ impl RemoteControlController {
     }
 
     fn stop_worker(&mut self) {
+        self.runner_binding = None;
         if let Some(worker) = self.worker.take() {
             worker.abort();
         }
@@ -1592,6 +1620,20 @@ impl RemoteControlController {
                 && self
                     .ownership_blocked_until
                     .is_some_and(|deadline| Instant::now() >= deadline))
+    }
+
+    pub async fn try_next_event_for_profile_async(
+        &mut self,
+        profile: Option<&str>,
+    ) -> Option<RemoteEvent> {
+        if self
+            .runner_binding
+            .as_ref()
+            .is_some_and(|binding| !binding.profile_matches(profile))
+        {
+            return Some(self.quarantine_rejected_authority(runner_account::STALE.into()));
+        }
+        self.try_next_event_async().await
     }
 
     pub async fn try_next_event_async(&mut self) -> Option<RemoteEvent> {
@@ -1641,6 +1683,17 @@ impl RemoteControlController {
             return Some(RemoteEvent::OwnershipRestored { approvals });
         }
         let event = self.event_rx.as_mut()?.try_recv().ok()?;
+        if matches!(
+            &event,
+            RemoteEvent::Command { .. }
+                | RemoteEvent::Connected { .. }
+                | RemoteEvent::Attachment { .. }
+                | RemoteEvent::RuntimeChatProjection(_)
+        ) && let Some(binding) = self.runner_binding.as_ref()
+            && let Err(error) = binding.validate()
+        {
+            return Some(self.quarantine_rejected_authority(error));
+        }
         match &event {
             RemoteEvent::Connected {
                 account_ref,
@@ -3260,7 +3313,7 @@ impl RemoteCommand {
 pub fn target_ref(workspace: &Path) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"codewhale-remote-target:v2\0");
-    hasher.update(workspace.to_string_lossy().as_bytes());
+    hasher.update(workspace.as_os_str().as_encoded_bytes());
     format!("target_{}", &bytes_to_hex(&hasher.finalize())[..32])
 }
 
@@ -3482,6 +3535,7 @@ async fn relay_worker(
     mut worker_rx: mpsc::UnboundedReceiver<WorkerCommand>,
     event_tx: mpsc::UnboundedSender<RemoteEvent>,
     phase: &mut RelayPhase,
+    binding: Binding,
 ) -> Result<(), String> {
     let base = runner_control_plane_base()?;
     let client = codewhale_net::proxy::install_loopback_proxy(
@@ -3493,33 +3547,15 @@ async fn relay_worker(
     .build()
     .map_err(|_| "Remote control could not initialize secure networking.".to_string())?;
 
-    let saved_enrollment = load_persisted_enrollment()?;
-    // The device id is stable across enrollments: it is what lets the control
-    // plane fold every folder enrolled from this terminal into one computer.
-    let device_id = stable_device_id(
-        saved_enrollment
-            .as_ref()
-            .map(|saved| saved.device_id.as_str()),
-    )?;
-    let mut enrollment = match saved_enrollment {
-        Some(saved) if saved.matches(&start, &base) => {
-            match refresh_enrollment(&client, saved).await {
-                Ok(enrollment) => enrollment,
-                Err(error) if error == "runner_enrollment_revoked" => {
-                    delete_persisted_enrollment();
-                    enroll_device(&client, &base, &start, &device_id, &event_tx).await?
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        Some(_) => {
-            delete_persisted_enrollment();
-            enroll_device(&client, &base, &start, &device_id, &event_tx).await?
-        }
-        None => enroll_device(&client, &base, &start, &device_id, &event_tx).await?,
-    };
+    let mut enrollment = runner_account::open(&client, &base, &start, &event_tx, &binding).await?;
 
-    let connection = connect_runner(&client, &enrollment, &start).await?;
+    let connection = connect_runner(&client, &enrollment, &start)
+        .await
+        .inspect_err(|error| {
+            if error == runner_account::STALE {
+                *phase = RelayPhase::Leased;
+            }
+        })?;
     // connect_runner answered with a server-confirmed attachment: a lease
     // exists from here on, and every later failure is a lost-after-lease
     // disconnect that must stay fail-closed.
@@ -3707,48 +3743,7 @@ async fn relay_worker(
             _ = sync_tick.tick() => {
                 if enrollment_needs_refresh(&enrollment) {
                     // Proactive refresh before expiry; reconnect to keep runner lease valid.
-                    match refresh_enrollment(&client, enrollment.persisted.clone()).await {
-                        Ok(new_enrollment) => {
-                            install_reconnected_enrollment(
-                                &mut enrollment,
-                                new_enrollment,
-                                &start,
-                            )?;
-                            reconnect_runner(
-                                &client,
-                                &enrollment,
-                                &mut runner_id,
-                                &start,
-                                &event_tx,
-                            )
-                            .await?;
-                        }
-                        Err(err) if err == "runner_enrollment_revoked" => {
-                            delete_persisted_enrollment();
-                            let device_id = enrollment.persisted.device_id.clone();
-                            let candidate =
-                                enroll_device(&client, &base, &start, &device_id, &event_tx).await?;
-                            if let Err(error) = install_reconnected_enrollment(
-                                &mut enrollment,
-                                candidate,
-                                &start,
-                            ) {
-                                // enroll_device persists its candidate. Never retain a
-                                // credential for authority the live worker rejected.
-                                delete_persisted_enrollment();
-                                return Err(error);
-                            }
-                            reconnect_runner(
-                                &client,
-                                &enrollment,
-                                &mut runner_id,
-                                &start,
-                                &event_tx,
-                            )
-                            .await?;
-                        }
-                        Err(err) => return Err(err),
-                    }
+                    refresh_enrollment_and_reconnect(&client, &mut enrollment, &mut runner_id, &start, &event_tx).await?;
                 }
                 if last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
                     let hb = post_heartbeat(&client, &enrollment, &runner_id, &start, "active").await;
@@ -4026,6 +4021,7 @@ async fn post_runtime_event(
         &["api", "local-runners", runner_id, "runs", run_id, "events"],
         &[],
     )?;
+    runner_account::verify(enrollment.binding.as_ref()).await?;
     let response = match client
         .post(url)
         .bearer_auth(&enrollment.access_token)
@@ -4059,6 +4055,7 @@ async fn post_runtime_event(
         Ok(value) => value,
         Err(_) => return Ok(RuntimePostOutcome::Retryable),
     };
+    runner_account::verify(enrollment.binding.as_ref()).await?;
     let Some(cursor) = value
         .get("cursor")
         .and_then(Value::as_u64)
@@ -4086,82 +4083,12 @@ impl PersistedEnrollment {
     }
 }
 
-async fn enroll_device(
-    client: &Client,
-    base: &str,
-    start: &RemoteStart,
-    device_id: &str,
-    event_tx: &mpsc::UnboundedSender<RemoteEvent>,
-) -> Result<LiveEnrollment, String> {
-    let value = public_request(
-        client,
-        Method::POST,
-        control_plane_url(base, &["api", "runner", "device", "start"], &[])?,
-        json!({
-            "deviceId": device_id,
-            "deviceLabel": "Codewhale terminal",
-            "targetRef": start.target_ref,
-            "targetLabel": start.workspace_label,
-            "runtimeVersion": start.runtime_version,
-            "runtimeCommit": start.runtime_commit,
-            "capabilities": CAPABILITIES,
-        }),
-    )
-    .await?;
-    let device_code = secret_field(&value, "deviceCode")?;
-    let user_code = string_field(&value, "userCode")?;
-    let verification_uri = string_field(&value, "verificationUriComplete")?;
-    let interval = value
-        .get("interval")
-        .and_then(Value::as_u64)
-        .filter(|value| (1..=30).contains(value))
-        .ok_or_else(|| {
-            "Codewhale returned an invalid device authorization interval.".to_string()
-        })?;
-    let expires_in = value
-        .get("expiresIn")
-        .and_then(Value::as_u64)
-        .filter(|value| (60..=1800).contains(value))
-        .ok_or_else(|| "Codewhale returned an invalid device authorization expiry.".to_string())?;
-    validate_authorization_url(&verification_uri, &user_code)?;
-    let _ = event_tx.send(RemoteEvent::Notice(format!(
-        "Authorize this terminal at {verification_uri} (code {user_code})."
-    )));
-    let _ = webbrowser::open(&verification_uri);
-    let deadline = Instant::now() + Duration::from_secs(expires_in);
-    loop {
-        if Instant::now() >= deadline {
-            return Err("Remote-control authorization expired; run /rc again.".to_string());
-        }
-        tokio::time::sleep(Duration::from_secs(interval)).await;
-        let response = client
-            .post(control_plane_url(
-                base,
-                &["api", "runner", "device", "token"],
-                &[],
-            )?)
-            .json(&json!({ "deviceCode": device_code }))
-            .send()
-            .await
-            .map_err(|_| "Remote-control authorization could not reach Codewhale.".to_string())?;
-        if response.status() == StatusCode::ACCEPTED {
-            continue;
-        }
-        if !response.status().is_success() {
-            return Err("Remote-control authorization was rejected.".to_string());
-        }
-        let exchange = read_bounded_json(response).await?;
-        let enrollment = enrollment_from_exchange(exchange, base, device_id, start)?;
-        save_persisted_enrollment(&enrollment.persisted)?;
-        return Ok(enrollment);
-    }
-}
-
 fn enrollment_from_exchange(
     value: Value,
     base: &str,
     device_id: &str,
     start: &RemoteStart,
+    binding: Option<&Binding>,
 ) -> Result<LiveEnrollment, String> {
     if value.get("status").and_then(Value::as_str) != Some("approved") {
         return Err("Codewhale returned an invalid runner credential.".to_string());
@@ -4200,7 +4127,11 @@ fn enrollment_from_exchange(
         .filter(|value| valid_opaque_ref(value))
         .ok_or_else(|| "Codewhale returned no grant for this session.".to_string())?
         .to_string();
+    if let Some(binding) = binding {
+        binding.verify_record(record, &start.target_ref, &target_grant_ref)?;
+    }
     Ok(LiveEnrollment {
+        binding: binding.cloned(),
         persisted: PersistedEnrollment {
             schema_version: 1,
             control_plane_base: base.to_string(),
@@ -4220,7 +4151,9 @@ fn enrollment_from_exchange(
 async fn refresh_enrollment(
     client: &Client,
     persisted: PersistedEnrollment,
+    binding: Option<&Binding>,
 ) -> Result<LiveEnrollment, String> {
+    let persisted = runner_account::renewal(binding, persisted).await?;
     let url = control_plane_url(
         &persisted.control_plane_base,
         &["api", "runner", "enrollments", "token"],
@@ -4260,7 +4193,12 @@ async fn refresh_enrollment(
     {
         return Err("Codewhale returned a mismatched refreshed credential.".to_string());
     }
+    if let Some(binding) = binding {
+        binding.verify_record(record, &persisted.target_ref, &persisted.target_grant_ref)?;
+    }
+    runner_account::verify(binding).await?;
     Ok(LiveEnrollment {
+        binding: binding.cloned(),
         persisted,
         access_token: access_token(&value)?,
     })
@@ -4837,6 +4775,7 @@ async fn runner_request(
     query: &[(&str, String)],
     body: Option<Value>,
 ) -> Result<Value, String> {
+    runner_account::verify(enrollment.binding.as_ref()).await?;
     let url = control_plane_url(&enrollment.persisted.control_plane_base, segments, query)?;
     let mut request = client
         .request(method, url)
@@ -4869,7 +4808,9 @@ async fn runner_request(
     } else {
         MAX_RESPONSE_BYTES
     };
-    read_bounded_json_with_limit(response, limit).await
+    let result = read_bounded_json_with_limit(response, limit).await?;
+    runner_account::verify(enrollment.binding.as_ref()).await?;
+    Ok(result)
 }
 
 async fn public_request(
@@ -5086,7 +5027,8 @@ fn install_reconnected_enrollment(
     candidate: LiveEnrollment,
     start: &RemoteStart,
 ) -> Result<(), String> {
-    if candidate.persisted.account_ref != current.persisted.account_ref
+    if !runner_account::same_authority(current.binding.as_ref(), candidate.binding.as_ref())
+        || candidate.persisted.account_ref != current.persisted.account_ref
         || candidate.persisted.target_ref != current.persisted.target_ref
         || candidate.persisted.target_ref != start.target_ref
         || candidate.persisted.device_id != current.persisted.device_id
@@ -5108,15 +5050,33 @@ async fn refresh_enrollment_and_reconnect(
     event_tx: &mpsc::UnboundedSender<RemoteEvent>,
 ) -> Result<(), String> {
     let base = enrollment.persisted.control_plane_base.clone();
-    match refresh_enrollment(client, enrollment.persisted.clone()).await {
+    match refresh_enrollment(
+        client,
+        enrollment.persisted.clone(),
+        enrollment.binding.as_ref(),
+    )
+    .await
+    {
         Ok(new_enrollment) => {
             install_reconnected_enrollment(enrollment, new_enrollment, start)?;
             reconnect_runner(client, enrollment, runner_id, start, event_tx).await
         }
         Err(err) if err == "runner_enrollment_revoked" => {
+            if enrollment.binding.as_ref().is_some_and(Binding::scoped) {
+                return Err(runner_account::STALE.into());
+            }
+            runner_account::verify(enrollment.binding.as_ref()).await?;
             delete_persisted_enrollment();
             let device_id = enrollment.persisted.device_id.clone();
-            let candidate = enroll_device(client, &base, start, &device_id, event_tx).await?;
+            let candidate = enroll_device(
+                client,
+                &base,
+                start,
+                &device_id,
+                event_tx,
+                enrollment.binding.as_ref(),
+            )
+            .await?;
             if let Err(error) = install_reconnected_enrollment(enrollment, candidate, start) {
                 delete_persisted_enrollment();
                 return Err(error);
@@ -5344,6 +5304,7 @@ mod tests {
 
     fn fixture_enrollment(base: &str) -> LiveEnrollment {
         LiveEnrollment {
+            binding: None,
             persisted: PersistedEnrollment {
                 schema_version: 1,
                 control_plane_base: base.to_string(),
@@ -5403,7 +5364,7 @@ mod tests {
             Some("Hmbown/cwc")
         );
         assert_eq!(
-            normalize_observed_git_repo("/Volumes/VIXinSSD/CW/codewhale"),
+            normalize_observed_git_repo("/Volumes/WorkSSD/project/codewhale"),
             None
         );
         for private_or_untrusted in [
@@ -5459,6 +5420,22 @@ mod tests {
         assert_eq!(
             current.access_token,
             "same-authority-refreshed-access-token"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_grants_preserve_non_utf8_path_identity() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let first = Path::new(OsStr::from_bytes(b"/project/\xff"));
+        let second = Path::new(OsStr::from_bytes(b"/project/\xfe"));
+        assert_ne!(target_ref(first), target_ref(second));
+        assert_ne!(target_ref(first), target_ref(Path::new("/project/�")));
+        assert_eq!(
+            target_ref(Path::new("/Users/alice/private/project")),
+            "target_2c71ba2103ce95c5e7094c8aeea5ec4e"
         );
     }
 
@@ -6110,9 +6087,10 @@ mod tests {
         let start = fixture_start();
         let (_worker_tx, worker_rx) = mpsc::unbounded_channel();
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let binding = Binding::capture(None, &start.target_ref).unwrap();
         let worker = tokio::spawn(async move {
             let mut phase = RelayPhase::Enrolling;
-            relay_worker(start, Some(host), worker_rx, event_tx, &mut phase).await
+            relay_worker(start, Some(host), worker_rx, event_tx, &mut phase, binding).await
         });
 
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -7962,6 +7940,7 @@ mod tests {
             .await;
 
         let enrollment = LiveEnrollment {
+            binding: None,
             persisted: PersistedEnrollment {
                 schema_version: 1,
                 control_plane_base: format!("{}/", server.uri()),
@@ -8026,6 +8005,7 @@ mod tests {
 
     fn turn_complete_event() -> EngineEvent {
         EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -8598,6 +8578,7 @@ mod tests {
             ..codewhale_models::Usage::default()
         };
         controller.observe_engine_event(&EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,

@@ -248,6 +248,7 @@ async fn an_undeliverable_user_input_request_fails_fast() {
                 user_input_request(),
                 withdrawal.clone(),
                 Some(&invocation_clock),
+                None,
             );
             tokio::pin!(wait);
             assert!(
@@ -343,6 +344,7 @@ async fn an_open_user_input_question_is_not_charged_to_the_turn() {
                 user_input_request(),
                 withdrawal.clone(),
                 Some(&invocation_clock),
+                None,
             );
             tokio::pin!(wait);
             assert!(
@@ -393,6 +395,115 @@ async fn an_open_user_input_question_is_not_charged_to_the_turn() {
             engine.turn_wall_clock.spent().saturating_sub(resumed) >= Duration::from_millis(15)
         );
     }
+}
+
+#[tokio::test]
+async fn open_human_waits_pause_tools_phase_stall_watchdog() {
+    let workspace = tempdir().unwrap();
+    let (mut engine, handle) = quiet_engine(EngineConfig {
+        user_input_responder: true,
+        ..deterministic_engine_config(workspace.path())
+    });
+    let heartbeat = Arc::clone(handle.turn_heartbeat());
+    heartbeat.begin_turn("turn-human-wait");
+    heartbeat.enter(
+        crate::core::engine::turn_heartbeat::TurnPhase::Tools,
+        Some("request_user_input".into()),
+        Some(crate::core::engine::turn_heartbeat::TOOLS_PHASE_BOUND),
+    );
+    let overdue = || {
+        tokio::time::Instant::now()
+            + crate::core::engine::turn_heartbeat::TOOLS_PHASE_BOUND
+            + Duration::from_secs(60)
+    };
+
+    let withdrawal = CancellationToken::new();
+    {
+        let wait = engine.await_user_input_withdrawal(
+            "ask-paused",
+            user_input_request(),
+            withdrawal.clone(),
+            None,
+            None,
+        );
+        tokio::pin!(wait);
+        let mut events = handle.rx_event.write().await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut wait => panic!("user input wait returned early: {result:?}"),
+                    event = events.recv() => {
+                        if matches!(event, Some(Event::UserInputRequired { ref id, .. }) if id == "ask-paused") {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("UserInputRequired must arrive");
+        drop(events);
+        assert!(heartbeat.detect_slow_at(overdue()).is_none());
+        assert!(heartbeat.detect_stall_at(overdue()).is_none());
+        withdrawal.cancel();
+        assert!(matches!(wait.await, Err(ToolError::Cancelled { .. })));
+    }
+    assert!(heartbeat.detect_stall_at(overdue()).is_some());
+
+    heartbeat.enter(
+        crate::core::engine::turn_heartbeat::TurnPhase::Tools,
+        Some("exec_shell".into()),
+        Some(crate::core::engine::turn_heartbeat::TOOLS_PHASE_BOUND),
+    );
+    let approval_withdraw = CancellationToken::new();
+    {
+        let event = Event::ApprovalRequired {
+            publication: None,
+            id: "approval-paused".into(),
+            tool_name: "exec_shell".into(),
+            approval_key: "exec_shell:test".into(),
+            approval_grouping_key: "exec_shell".into(),
+            input: serde_json::json!({}),
+            description: "run command".into(),
+            intent_summary: None,
+            approval_force_prompt: false,
+        };
+        let wait = engine.request_tool_approval_until(
+            "approval-paused",
+            "exec_shell",
+            event,
+            Some(&approval_withdraw),
+        );
+        tokio::pin!(wait);
+        let mut events = handle.rx_event.write().await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut wait => panic!("approval wait returned early: {result:?}"),
+                    event = events.recv() => {
+                        if matches!(event, Some(Event::ApprovalRequired { ref id, .. }) if id == "approval-paused") {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("ApprovalRequired must arrive");
+        drop(events);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut wait)
+                .await
+                .is_err()
+        );
+        assert!(heartbeat.detect_slow_at(overdue()).is_none());
+        assert!(heartbeat.detect_stall_at(overdue()).is_none());
+        approval_withdraw.cancel();
+        assert!(matches!(wait.await, Err(ToolError::Cancelled { .. })));
+    }
+    assert!(heartbeat.detect_stall_at(overdue()).is_some());
 }
 
 #[tokio::test]
@@ -530,6 +641,65 @@ async fn user_input_expired_deadline_or_cancellation_rejects_ready_reply() {
                 .is_err()
         );
     }
+}
+
+#[tokio::test]
+async fn a_declined_setup_offer_is_answered_without_asking_again() {
+    let _home = crate::test_support::SealedHome::new();
+    let _desktop = crate::test_support::EnvVarGuard::set("CODEWHALE_DESKTOP_CONNECTORS", "1");
+    let workspace = tempdir().unwrap();
+    let (mut engine, handle) = quiet_engine(EngineConfig {
+        user_input_responder: true,
+        ..deterministic_engine_config(workspace.path())
+    });
+    let offer = |id: &str| -> crate::tools::user_input::UserInputRequest {
+        serde_json::from_value(serde_json::json!({
+            "questions": [{
+                "id": id,
+                "question": "Connect GitHub to read the issue?",
+                "options": [{"label": "Connected"}, {"label": "Not now"}]
+            }]
+        }))
+        .unwrap()
+    };
+    let first = offer("connect:github");
+    let waiter = tokio::spawn(async move {
+        let answer = engine.await_user_input("first-offer", first).await;
+        (engine, answer)
+    });
+    assert!(matches!(
+        handle.rx_event.write().await.recv().await,
+        Some(Event::UserInputRequired { id, .. }) if id == "first-offer"
+    ));
+    handle
+        .submit_user_input(
+            "first-offer",
+            serde_json::from_value(serde_json::json!({
+                "answers": [{
+                    "id": "connect:github",
+                    "kind": "choice",
+                    "label": "Not now",
+                    "value": "Not now"
+                }]
+            }))
+            .unwrap(),
+        )
+        .await
+        .expect("the live offer takes the answer");
+    let (mut engine, answer) = waiter.await.unwrap();
+    let declined = answer.unwrap();
+    assert_eq!(declined.answers[0].value, "Not now");
+    while handle.rx_event.write().await.try_recv().is_ok() {}
+
+    let repeated = tokio::time::timeout(
+        Duration::from_secs(5),
+        engine.await_user_input("second-offer", offer("connect:github:search_issues")),
+    )
+    .await
+    .expect("a declined offer must not wait for an answer")
+    .unwrap();
+    assert_eq!(repeated.answers[0].value, "Not now");
+    assert!(handle.rx_event.write().await.try_recv().is_err());
 }
 
 #[tokio::test]

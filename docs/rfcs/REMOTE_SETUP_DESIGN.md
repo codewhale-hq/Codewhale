@@ -89,16 +89,25 @@ runtime, and documents the verified current-binary variant when the mobile page
 is required:
 
 ```bash
+# With CODEWHALE_RUNTIME_TOKEN exported (see "Common runtime base").
 # Runtime API only, verified:
-codewhale app-server --http --host 127.0.0.1 --port 7878 --auth-token "$CODEWHALE_RUNTIME_TOKEN"
+codewhale app-server --http --host 127.0.0.1 --port 7878
 
 # Runtime API plus /mobile, verified:
-codewhale app-server --mobile --host 127.0.0.1 --port 7878 --auth-token "$CODEWHALE_RUNTIME_TOKEN"
+codewhale app-server --mobile --host 127.0.0.1 --port 7878
 ```
 
 ## Common runtime base
 
 Every path starts from the same local runtime trust boundary.
+
+The runtime reads its token from the exported `CODEWHALE_RUNTIME_TOKEN`. Every
+command below leaves out `--auth-token` on purpose: a command-line argument is
+visible to other local users in the process list, and the environment is not.
+Under a service manager, supply the token with an environment file, not with an
+argument. The validation `curl` calls hand the header over through a file
+descriptor for the same reason; that form needs bash or zsh and curl 7.55 or
+newer.
 
 ```bash
 CODEWHALE_RUNTIME_TOKEN="$(openssl rand -hex 32)"
@@ -106,8 +115,7 @@ export CODEWHALE_RUNTIME_TOKEN
 
 codewhale app-server --http \
   --host 127.0.0.1 \
-  --port 7878 \
-  --auth-token "$CODEWHALE_RUNTIME_TOKEN"
+  --port 7878
 ```
 
 For the current binary, use `--mobile --host 127.0.0.1` instead of `--http` if
@@ -119,7 +127,7 @@ Doctor-style local validation:
 codewhale doctor --json
 curl -fsS http://127.0.0.1:7878/health
 curl -fsS \
-  -H "Authorization: Bearer $CODEWHALE_RUNTIME_TOKEN" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$CODEWHALE_RUNTIME_TOKEN") \
   http://127.0.0.1:7878/v1/runtime/info
 ```
 
@@ -147,8 +155,7 @@ export CODEWHALE_RUNTIME_TOKEN
 
 codewhale app-server --http \
   --host 127.0.0.1 \
-  --port 7878 \
-  --auth-token "$CODEWHALE_RUNTIME_TOKEN"
+  --port 7878
 ```
 
 Env template:
@@ -164,7 +171,7 @@ Validation:
 codewhale doctor --json
 curl -fsS http://127.0.0.1:7878/health
 curl -fsS \
-  -H "Authorization: Bearer $CODEWHALE_RUNTIME_TOKEN" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$CODEWHALE_RUNTIME_TOKEN") \
   http://127.0.0.1:7878/v1/runtime/info
 ```
 
@@ -189,8 +196,7 @@ export CODEWHALE_RUNTIME_TOKEN
 
 codewhale app-server --http \
   --host 127.0.0.1 \
-  --port 7878 \
-  --auth-token "$CODEWHALE_RUNTIME_TOKEN"
+  --port 7878
 
 tailscale serve --bg --https=443 localhost:7878
 ```
@@ -202,8 +208,7 @@ variant:
 ```bash
 codewhale app-server --mobile \
   --host 127.0.0.1 \
-  --port 7878 \
-  --auth-token "$CODEWHALE_RUNTIME_TOKEN"
+  --port 7878
 ```
 
 Then open (put the token in the URL **fragment**, not a query param — the
@@ -230,7 +235,7 @@ codewhale doctor --json
 curl -fsS http://127.0.0.1:7878/health
 curl -fsS https://<machine>.<tailnet>.ts.net/health
 curl -fsS \
-  -H "Authorization: Bearer $CODEWHALE_RUNTIME_TOKEN" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$CODEWHALE_RUNTIME_TOKEN") \
   https://<machine>.<tailnet>.ts.net/v1/runtime/info
 tailscale serve status
 ```
@@ -258,8 +263,7 @@ export CODEWHALE_RUNTIME_TOKEN
 
 codewhale app-server --http \
   --host 127.0.0.1 \
-  --port 7878 \
-  --auth-token "$CODEWHALE_RUNTIME_TOKEN"
+  --port 7878
 
 cd integrations/telegram-bridge
 npm install --omit=dev
@@ -338,8 +342,7 @@ export CODEWHALE_RUNTIME_TOKEN
 
 codewhale app-server --http \
   --host 127.0.0.1 \
-  --port 7878 \
-  --auth-token "$CODEWHALE_RUNTIME_TOKEN"
+  --port 7878
 
 cd integrations/feishu-bridge
 npm install --omit=dev
@@ -415,8 +418,7 @@ export CODEWHALE_RUNTIME_TOKEN
 
 codewhale app-server --http \
   --host 127.0.0.1 \
-  --port 7878 \
-  --auth-token "$CODEWHALE_RUNTIME_TOKEN"
+  --port 7878
 
 cd integrations/weixin-bridge
 npm install --omit=dev
@@ -484,8 +486,7 @@ export CODEWHALE_RUNTIME_TOKEN
 
 codewhale app-server --mobile \
   --host 127.0.0.1 \
-  --port 7878 \
-  --auth-token "$CODEWHALE_RUNTIME_TOKEN"
+  --port 7878
 
 tailscale funnel --bg --https=443 localhost:7878
 ```
@@ -505,7 +506,7 @@ codewhale doctor --json
 curl -fsS http://127.0.0.1:7878/health
 curl -fsS https://<public-name>/health
 curl -fsS \
-  -H "Authorization: Bearer $CODEWHALE_RUNTIME_TOKEN" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$CODEWHALE_RUNTIME_TOKEN") \
   https://<public-name>/v1/runtime/info
 tailscale funnel status
 ```
@@ -742,8 +743,8 @@ New tests for this revision:
 
 Verified against Codewhale code/docs in this worktree:
 
-- `codewhale app-server --http --host 127.0.0.1 --port 7878 --auth-token TOKEN`
-- `codewhale app-server --mobile --host 127.0.0.1 --port 7878 --auth-token TOKEN`
+- `CODEWHALE_RUNTIME_TOKEN=TOKEN codewhale app-server --http --host 127.0.0.1 --port 7878`
+- `CODEWHALE_RUNTIME_TOKEN=TOKEN codewhale app-server --mobile --host 127.0.0.1 --port 7878`
 - `codewhale doctor --json`
 - `curl /health` and authenticated `curl /v1/runtime/info`
 - `npm run validate:config` for Telegram and Feishu bridges

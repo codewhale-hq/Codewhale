@@ -1,11 +1,12 @@
 use std::sync::mpsc as std_mpsc;
 
 use super::*;
-use crate::fleet::acp::{
+use crate::external_agents::acp::{
     AcpCanceller, AcpClient, AcpError, AcpHandler, AgentIdentity, AgentOptions, AgentTokenUsage,
-    Control, PermissionAnswer, PromptReply, SessionOffer, refusal,
+    Control, ControlWrite, PermissionAnswer, PromptReply, SessionOffer, refusal,
 };
-use crate::fleet::agents::ExternalAgentLaunch;
+use crate::external_agents::cli_agent::{CliTurnEvent, CliTurnRequest, run_cli_turn_blocking};
+use crate::fleet::agents::{DirectCliKind, ExternalAgentLaunch, ExternalAgentTransport};
 use crate::fleet::host::{
     FleetHostAdapter, FleetWorkerCommand, FleetWorkerStartRequest, FleetWorkerTransport,
     LocalProcessFleetHostAdapter,
@@ -28,13 +29,37 @@ static OPTIONS_PROBES: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
         Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_OPTION_PROBES))
     });
 const KILLED_REASON: &str = "The agent did not stop; Codewhale ended its process.";
-const ASK_MODES: &[&str] = &["default", "manual", "suggest"];
-const NO_EDIT_MODES: &[&str] = &["read-only", "readonly", "plan", "ask"];
+const PLAN_MODES: &[&str] = &[
+    "plan",
+    "https://agentclientprotocol.com/protocol/session-modes#plan",
+    "read-only",
+    "readonly",
+    "denyUnmatched",
+];
+const PLAN_FALLBACK_MODES: &[&str] = &["ask"];
+const ASK_MODES: &[&str] = &[
+    "default",
+    "manual",
+    "suggest",
+    "ask",
+    "onRequest",
+    "promptUnmatched",
+    "https://agentclientprotocol.com/protocol/session-modes#agent",
+];
+const NO_EDIT_MODES: &[&str] = &[
+    "read-only",
+    "readonly",
+    "denyUnmatched",
+    "plan",
+    "https://agentclientprotocol.com/protocol/session-modes#plan",
+    "ask",
+];
 const POSTURE_NOT_ENFORCED: &str = "posture_not_enforced";
 
 pub(crate) struct ExternalThreadState {
     pub(super) session: Arc<ExternalSession>,
     pub(super) active_turn: Option<ExternalActiveTurn>,
+    pub(super) updating_model: bool,
 }
 
 pub(crate) struct ExternalActiveTurn {
@@ -42,6 +67,7 @@ pub(crate) struct ExternalActiveTurn {
     pub(super) interrupt_requested: bool,
     pub(super) killed: bool,
     pub(super) cancel: CancellationToken,
+    pub(super) persisted: watch::Receiver<bool>,
 }
 
 enum SessionCommand {
@@ -52,10 +78,15 @@ enum SessionCommand {
         signals: mpsc::Sender<AgentSignal>,
         cancel: CancellationToken,
     },
+    SetChoices {
+        choices: Vec<(&'static str, String)>,
+        reply: std_mpsc::Sender<Result<Option<Option<String>>, anyhow::Error>>,
+    },
 }
 
 enum AgentSignal {
     Update(Value),
+    SessionId(String),
     Permission {
         params: Value,
         reply: std_mpsc::Sender<PermissionAnswer>,
@@ -64,10 +95,26 @@ enum AgentSignal {
     Finished(Result<PromptReply, String>),
 }
 
+trait ExternalHostStop: Send + Sync {
+    fn stop(&self, worker_id: &str) -> Result<()>;
+}
+
+struct AcpHostStop(parking_lot::Mutex<LocalProcessFleetHostAdapter>);
+
+impl ExternalHostStop for AcpHostStop {
+    fn stop(&self, worker_id: &str) -> Result<()> {
+        self.0
+            .lock()
+            .stop_worker(worker_id)
+            .map(|_| ())
+            .map_err(|error| anyhow!("stopping external agent {worker_id} failed: {error}"))
+    }
+}
+
 pub(crate) struct ExternalSession {
     commands: parking_lot::Mutex<Option<std_mpsc::Sender<SessionCommand>>>,
-    canceller: AcpCanceller,
-    host: parking_lot::Mutex<LocalProcessFleetHostAdapter>,
+    canceller: Option<AcpCanceller>,
+    host: Option<Arc<dyn ExternalHostStop>>,
     worker_id: String,
 }
 
@@ -81,13 +128,23 @@ impl ExternalSession {
             .map_err(|_| anyhow!("the agent session has ended"))
     }
 
+    pub(super) fn set_choices_blocking(
+        &self,
+        choices: Vec<(&'static str, String)>,
+    ) -> Result<Option<Option<String>>> {
+        let (reply, receiver) = std_mpsc::channel();
+        self.send(SessionCommand::SetChoices { choices, reply })?;
+        receiver
+            .recv()
+            .map_err(|_| anyhow!("the agent session has ended"))?
+    }
+
     pub(super) fn stop_blocking(&self) -> Result<()> {
         self.commands.lock().take();
-        self.host
-            .lock()
-            .stop_worker(&self.worker_id)
-            .map(|_| ())
-            .map_err(|error| anyhow!("stopping external agent {} failed: {error}", self.worker_id))
+        if let Some(host) = &self.host {
+            host.stop(&self.worker_id)?;
+        }
+        Ok(())
     }
 }
 
@@ -126,31 +183,49 @@ impl AcpHandler for ForwardingHandler {
     }
 }
 
-fn posture_modes(permission: ApprovalMode, plan: bool) -> Option<Vec<&'static str>> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::runtime_threads) struct PostureTiers {
+    pub primary: &'static [&'static str],
+    pub fallback: &'static [&'static str],
+}
+
+pub(in crate::runtime_threads) fn posture_modes(
+    permission: ApprovalMode,
+    plan: bool,
+) -> Option<PostureTiers> {
     if plan {
-        return Some(
-            std::iter::once("plan")
-                .chain(NO_EDIT_MODES.iter().copied())
-                .collect(),
-        );
+        return Some(PostureTiers {
+            primary: PLAN_MODES,
+            fallback: PLAN_FALLBACK_MODES,
+        });
     }
     match permission {
-        ApprovalMode::Never => Some(NO_EDIT_MODES.to_vec()),
-        ApprovalMode::Suggest | ApprovalMode::Auto => {
-            Some(ASK_MODES.iter().chain(NO_EDIT_MODES).copied().collect())
-        }
+        ApprovalMode::Never => Some(PostureTiers {
+            primary: NO_EDIT_MODES,
+            fallback: &[],
+        }),
+        ApprovalMode::Suggest | ApprovalMode::Auto => Some(PostureTiers {
+            primary: ASK_MODES,
+            fallback: NO_EDIT_MODES,
+        }),
         ApprovalMode::AcceptEdits | ApprovalMode::Bypass => None,
     }
 }
 
-fn posture_choice(control: Option<&Control>, wanted: &[&str]) -> Option<String> {
+pub(in crate::runtime_threads) fn posture_choice(
+    control: Option<&Control>,
+    tiers: &PostureTiers,
+) -> Option<String> {
     let control = control.filter(|control| control.unavailable.is_none())?;
-    control
-        .current
-        .as_deref()
-        .filter(|current| wanted.contains(current))
-        .or_else(|| wanted.iter().copied().find(|id| control.offers(id)))
-        .map(str::to_string)
+    let pick_in = |wanted: &[&str]| {
+        control
+            .current
+            .as_deref()
+            .filter(|current| wanted.contains(current) && control.offers(current))
+            .or_else(|| wanted.iter().copied().find(|id| control.offers(id)))
+            .map(str::to_string)
+    };
+    pick_in(tiers.primary).or_else(|| pick_in(tiers.fallback))
 }
 
 fn apply_posture(
@@ -160,11 +235,13 @@ fn apply_posture(
     permission: ApprovalMode,
     plan: bool,
 ) -> Result<Option<Value>, String> {
-    let Some(wanted) = posture_modes(permission, plan) else {
+    let Some(tiers) = posture_modes(permission, plan) else {
         return Ok(None);
     };
-    let chosen = posture_choice(mode.as_ref(), &wanted);
-    if let (Some(control), Some(value)) = (mode.as_mut(), chosen.as_ref()) {
+    let chosen = posture_choice(mode.as_ref(), &tiers);
+    if let (Some(control), Some(value)) = (mode.as_mut(), chosen.as_ref())
+        && control.current.as_deref() != Some(value.as_str())
+    {
         client
             .apply_control(session_id, control, value, SETUP_TIMEOUT)
             .map_err(|error| {
@@ -193,40 +270,142 @@ fn apply_posture(
 fn run_session(
     mut client: AcpClient,
     session_id: String,
-    mut mode: Option<Control>,
+    mut offer: SessionOffer,
+    launch: ExternalAgentLaunch,
+    login: Option<&'static str>,
     commands: std_mpsc::Receiver<SessionCommand>,
 ) {
-    while let Ok(SessionCommand::Prompt {
-        text,
-        permission,
-        plan,
-        signals,
-        cancel,
-    }) = commands.recv()
-    {
-        match apply_posture(&mut client, &session_id, &mut mode, permission, plan) {
-            Ok(Some(posture)) => {
-                let _ = signals.blocking_send(AgentSignal::Posture(posture));
+    while let Ok(command) = commands.recv() {
+        match command {
+            SessionCommand::Prompt {
+                text,
+                permission,
+                plan,
+                signals,
+                cancel,
+            } => {
+                let mut mode = offer.control("mode").cloned();
+                match apply_posture(&mut client, &session_id, &mut mode, permission, plan) {
+                    Ok(Some(posture)) => {
+                        if let (Some(slot), Some(updated)) = (
+                            offer
+                                .controls
+                                .iter_mut()
+                                .find(|control| control.id == "mode"),
+                            mode,
+                        ) {
+                            *slot = updated;
+                        }
+                        let _ = signals.blocking_send(AgentSignal::Posture(posture));
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        let _ = signals.blocking_send(AgentSignal::Finished(Err(error)));
+                        continue;
+                    }
+                }
+                let mut handler = ForwardingHandler {
+                    signals: signals.clone(),
+                };
+                let result = client
+                    .prompt_with(
+                        &session_id,
+                        &text,
+                        PROMPT_TIMEOUT,
+                        &mut handler,
+                        Some(&cancel),
+                    )
+                    .map_err(|error| {
+                        label(Some(&Value::String(error.to_string())), "the agent failed")
+                    });
+                let _ = signals.blocking_send(AgentSignal::Finished(result));
             }
-            Ok(None) => {}
-            Err(error) => {
-                let _ = signals.blocking_send(AgentSignal::Finished(Err(error)));
-                continue;
+            SessionCommand::SetChoices { choices, reply } => {
+                let prev_offer = offer.clone();
+                let prev_model = offer
+                    .controls
+                    .iter()
+                    .find(|control| control.id == "model")
+                    .and_then(|control| control.current.clone());
+                let prev_thought_level = offer
+                    .thought_level_control()
+                    .and_then(|control| control.current.clone());
+                let mut model_applied = false;
+                let result = match apply_choices_tracked(
+                    &mut client,
+                    &session_id,
+                    &mut offer,
+                    &choices,
+                    false,
+                    &mut model_applied,
+                ) {
+                    Ok(()) => Ok((!offer.controls.is_empty()).then(|| {
+                        offer.thought_level_control().and_then(|control| {
+                            control
+                                .current
+                                .as_deref()
+                                .filter(|value| control.offers(value))
+                                .map(str::to_owned)
+                        })
+                    })),
+                    Err(error) => {
+                        if !model_applied {
+                            offer = prev_offer;
+                        } else if let Some(prev_model_id) = prev_model.as_deref() {
+                            if prev_offer.controls.is_empty() {
+                                if client
+                                    .set_config_option(
+                                        &session_id,
+                                        "model",
+                                        prev_model_id,
+                                        SETUP_TIMEOUT,
+                                    )
+                                    .is_ok()
+                                {
+                                    offer = prev_offer;
+                                }
+                            } else if let Some(prev_control) = prev_offer.control("model").cloned()
+                                && prev_control.unavailable.is_none()
+                                && prev_control.write.is_some()
+                                && let Ok(rollback) = client.apply_control_with_result(
+                                    &session_id,
+                                    &prev_control,
+                                    prev_model_id,
+                                    SETUP_TIMEOUT,
+                                )
+                            {
+                                offer = prev_offer;
+                                offer.refresh_config_options(&rollback);
+                                set_choice_current(&mut offer, "model", prev_model_id.to_string());
+                                if let Some(prev_thought) = prev_thought_level.as_deref()
+                                    && let Some(thought_control) =
+                                        offer.thought_level_control().cloned()
+                                    && thought_control.unavailable.is_none()
+                                    && thought_control.write.is_some()
+                                    && thought_control.offers(prev_thought)
+                                    && thought_control.current.as_deref() != Some(prev_thought)
+                                    && let Ok(thought_rollback) = client.apply_control_with_result(
+                                        &session_id,
+                                        &thought_control,
+                                        prev_thought,
+                                        SETUP_TIMEOUT,
+                                    )
+                                {
+                                    offer.refresh_config_options(&thought_rollback);
+                                    set_choice_current(
+                                        &mut offer,
+                                        "thought_level",
+                                        prev_thought.to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        Err(sign_in_or(error, &launch, login))
+                    }
+                };
+                let _ = reply.send(result);
             }
         }
-        let mut handler = ForwardingHandler {
-            signals: signals.clone(),
-        };
-        let result = client
-            .prompt_with(
-                &session_id,
-                &text,
-                PROMPT_TIMEOUT,
-                &mut handler,
-                Some(&cancel),
-            )
-            .map_err(|error| label(Some(&Value::String(error.to_string())), "the agent failed"));
-        let _ = signals.blocking_send(AgentSignal::Finished(result));
     }
 }
 
@@ -234,6 +413,8 @@ struct SessionStart {
     session: ExternalSession,
     identity: AgentIdentity,
     session_id: String,
+    initial_model: Option<String>,
+    initial_thought_level: Option<String>,
 }
 
 struct AgentProcess {
@@ -291,13 +472,15 @@ impl Drop for AgentProcess {
 
 fn sign_in_or(
     error: anyhow::Error,
-    agent_name: &str,
+    launch: &ExternalAgentLaunch,
     login: Option<&'static str>,
 ) -> anyhow::Error {
+    let agent_name = launch.agent_name.as_str();
     if error
         .downcast_ref::<AcpError>()
         .is_some_and(AcpError::is_auth_required)
     {
+        crate::fleet::agents::record_sign_in(&launch.agent_id, false);
         let hint = login
             .map(|command| format!(" Run `{command}` in a terminal, then try again."))
             .unwrap_or_default();
@@ -317,32 +500,87 @@ fn sign_in_or(
 }
 
 fn executor_choices(executor: &ExecutorRecord) -> Vec<(&'static str, String)> {
-    executor
-        .model
-        .iter()
-        .map(|model| ("model", model.clone()))
-        .collect()
+    let mut choices = Vec::new();
+    if let Some(model) = executor.model.as_ref() {
+        choices.push(("model", model.clone()));
+    }
+    if let Some(thought_level) = executor.thought_level.as_ref() {
+        choices.push(("thought_level", thought_level.clone()));
+    }
+    choices
 }
 
-fn refuse(code: &'static str, message: impl Into<String>) -> anyhow::Error {
+pub(super) fn refuse(code: &'static str, message: impl Into<String>) -> anyhow::Error {
     crate::fleet::agents::ExecutorUnavailable::new(code, message).into()
+}
+
+fn resolve_choice_control<'a>(offer: &'a SessionOffer, id: &str) -> Option<&'a Control> {
+    if id == "thought_level" {
+        offer.thought_level_control()
+    } else {
+        offer.control(id)
+    }
+}
+
+fn set_choice_current(offer: &mut SessionOffer, id: &str, value: String) {
+    let slot = if id == "thought_level" {
+        offer.thought_level_control_mut()
+    } else {
+        offer.controls.iter_mut().find(|control| control.id == id)
+    };
+    if let Some(slot) = slot {
+        slot.current = Some(value);
+    }
 }
 
 fn apply_choices(
     client: &mut AcpClient,
     session_id: &str,
-    offer: &SessionOffer,
+    offer: &mut SessionOffer,
     choices: &[(&'static str, String)],
+    require_offered_model: bool,
+) -> Result<()> {
+    let mut model_applied = false;
+    apply_choices_tracked(
+        client,
+        session_id,
+        offer,
+        choices,
+        require_offered_model,
+        &mut model_applied,
+    )?;
+    if require_offered_model
+        && let Some((_, value)) = choices.iter().find(|(id, _)| *id == "model")
+        && !offer
+            .control("model")
+            .is_some_and(|control| control.current.as_ref() == Some(value) && control.offers(value))
+    {
+        return Err(refuse(
+            refusal::CHOICE_REJECTED,
+            "The agent changed the saved model during setup. Choose an offered model and retry.",
+        ));
+    }
+    Ok(())
+}
+
+fn apply_choices_tracked(
+    client: &mut AcpClient,
+    session_id: &str,
+    offer: &mut SessionOffer,
+    choices: &[(&'static str, String)],
+    require_offered_model: bool,
+    model_applied: &mut bool,
 ) -> Result<()> {
     for (id, value) in choices {
         let shown = label(Some(&Value::String(value.clone())), "");
-        if offer.controls.is_empty() && *id == "model" {
+        if !require_offered_model && offer.controls.is_empty() && *id == "model" {
             client
                 .set_config_option(session_id, "model", value, SETUP_TIMEOUT)
                 .map_err(|error| rejected_choice(id, &shown, error))?;
+            *model_applied = true;
             continue;
         }
-        let Some(control) = offer.control(id) else {
+        let Some(control) = resolve_choice_control(offer, id).cloned() else {
             return Err(refuse(
                 refusal::CONTROL_NOT_OFFERED,
                 format!("The agent does not offer a {id} choice, so `{shown}` was not applied."),
@@ -362,9 +600,27 @@ fn apply_choices(
         if control.current.as_deref() == Some(value.as_str()) {
             continue;
         }
-        client
-            .apply_control(session_id, control, value, SETUP_TIMEOUT)
+        let response = client
+            .apply_control_with_result(session_id, &control, value, SETUP_TIMEOUT)
             .map_err(|error| rejected_choice(id, &shown, error))?;
+        if *id == "model" {
+            *model_applied = true;
+            if require_offered_model
+                && matches!(control.write, Some(ControlWrite::SetConfigOption { .. }))
+            {
+                let updated = SessionOffer::from_session_result(&response);
+                if !updated.control("model").is_some_and(|model| {
+                    model.current.as_ref() == Some(value) && model.offers(value)
+                }) {
+                    return Err(refuse(
+                        refusal::CHOICE_REJECTED,
+                        format!("The agent did not confirm model `{shown}`."),
+                    ));
+                }
+            }
+        }
+        offer.refresh_config_options(&response);
+        set_choice_current(offer, id, value.clone());
     }
     Ok(())
 }
@@ -379,6 +635,94 @@ fn rejected_choice(id: &str, shown: &str, error: AcpError) -> anyhow::Error {
     )
 }
 
+fn run_cli_session(
+    kind: DirectCliKind,
+    launch: ExternalAgentLaunch,
+    workspace: PathBuf,
+    add_dirs: Vec<PathBuf>,
+    mut model: Option<String>,
+    mut effort: Option<String>,
+    mut foreign_session_id: Option<String>,
+    commands: std_mpsc::Receiver<SessionCommand>,
+) {
+    while let Ok(command) = commands.recv() {
+        match command {
+            SessionCommand::Prompt {
+                text,
+                permission,
+                plan,
+                signals,
+                cancel,
+            } => {
+                let req = CliTurnRequest {
+                    kind,
+                    program: launch.program.clone(),
+                    base_args: launch.args.clone(),
+                    env: launch.env.clone(),
+                    workspace: workspace.clone(),
+                    add_dirs: add_dirs.clone(),
+                    prompt: text,
+                    model: model.clone(),
+                    effort: effort.clone(),
+                    session_id: foreign_session_id.clone(),
+                    permission,
+                    plan,
+                };
+                let result =
+                    run_cli_turn_blocking(&req, PROMPT_TIMEOUT, &cancel, |event| match event {
+                        CliTurnEvent::SessionId(sid) => {
+                            if valid_id(&sid) && foreign_session_id.as_deref() != Some(sid.as_str())
+                            {
+                                foreign_session_id = Some(sid.clone());
+                                let _ = signals.blocking_send(AgentSignal::SessionId(sid));
+                            }
+                        }
+                        CliTurnEvent::TextDelta(text) => {
+                            let _ = signals.blocking_send(AgentSignal::Update(json!({
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": { "type": "text", "text": text },
+                            })));
+                        }
+                        CliTurnEvent::ToolStart { id, name, input } => {
+                            let _ = signals.blocking_send(AgentSignal::Update(json!({
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": id,
+                                "title": name,
+                                "kind": "other",
+                                "status": "in_progress",
+                                "rawInput": input,
+                            })));
+                        }
+                        CliTurnEvent::ToolEnd { id, output, failed } => {
+                            let _ = signals.blocking_send(AgentSignal::Update(json!({
+                                "sessionUpdate": "tool_call_update",
+                                "toolCallId": id,
+                                "status": if failed { "failed" } else { "completed" },
+                                "rawOutput": output,
+                            })));
+                        }
+                        CliTurnEvent::Usage(_) | CliTurnEvent::Error(_) => {}
+                    })
+                    .map(|outcome| PromptReply {
+                        stop_reason: outcome.stop_reason,
+                        usage: outcome.usage,
+                    });
+                let _ = signals.blocking_send(AgentSignal::Finished(result));
+            }
+            SessionCommand::SetChoices { choices, reply } => {
+                for (id, value) in choices {
+                    match id {
+                        "model" => model = Some(value),
+                        "thought_level" => effort = Some(value),
+                        _ => {}
+                    }
+                }
+                let _ = reply.send(Ok(None));
+            }
+        }
+    }
+}
+
 fn start_session_blocking(
     log_root: PathBuf,
     thread_id: String,
@@ -389,14 +733,65 @@ fn start_session_blocking(
     login: Option<&'static str>,
     abandoned: CancellationToken,
 ) -> Result<SessionStart> {
+    if let ExternalAgentTransport::DirectCli(kind) = launch.transport {
+        let worker_id = format!("cli-{thread_id}");
+        let initial_model = executor.model.clone();
+        let initial_thought_level = executor.thought_level.clone();
+        let persisted_session_id = executor
+            .foreign_session_id
+            .clone()
+            .filter(|id| id != &worker_id && valid_id(id));
+        let session_id = persisted_session_id
+            .clone()
+            .unwrap_or_else(|| worker_id.clone());
+        let identity = AgentIdentity {
+            name: launch.agent_name.clone(),
+            version: "0".to_string(),
+            protocol_version: 0,
+            load_session: true,
+            resume_session: true,
+            capabilities: Default::default(),
+        };
+        let (commands, receiver) = std_mpsc::channel();
+        let agent_id = launch.agent_id.clone();
+        let model = initial_model.clone();
+        let effort = initial_thought_level.clone();
+        std::thread::Builder::new()
+            .name(format!("cli-{agent_id}"))
+            .spawn(move || {
+                run_cli_session(
+                    kind,
+                    launch,
+                    workspace,
+                    add_dirs,
+                    model,
+                    effort,
+                    persisted_session_id,
+                    receiver,
+                );
+            })
+            .map_err(|error| anyhow!("starting the CLI agent session thread failed: {error}"))?;
+        return Ok(SessionStart {
+            session: ExternalSession {
+                commands: parking_lot::Mutex::new(Some(commands)),
+                canceller: None,
+                host: None,
+                worker_id,
+            },
+            identity,
+            session_id,
+            initial_model,
+            initial_thought_level,
+        });
+    }
     let worker_id = format!("acp-{thread_id}");
     let (process, mut client) =
         AgentProcess::spawn(&log_root, worker_id.clone(), &workspace, &launch)?;
     client.abort_requests_on(Some(abandoned));
     let choices = executor_choices(&executor);
-    let setup = (|| -> Result<(AgentIdentity, String, Option<Control>)> {
+    let setup = (|| -> Result<(AgentIdentity, String, SessionOffer)> {
         let identity = client.initialize(SETUP_TIMEOUT)?;
-        let (session_id, offer) = match executor.foreign_session_id.as_deref() {
+        let (session_id, mut offer) = match executor.foreign_session_id.as_deref() {
             Some(session_id) => {
                 let offer = client.reopen_session(
                     &identity,
@@ -413,11 +808,35 @@ fn start_session_blocking(
                 (started.session_id, started.offer)
             }
         };
-        apply_choices(&mut client, &session_id, &offer, &choices)?;
-        Ok((identity, session_id, offer.control("mode").cloned()))
+        apply_choices(
+            &mut client,
+            &session_id,
+            &mut offer,
+            &choices,
+            executor.require_offered_model,
+        )?;
+        Ok((identity, session_id, offer))
     })();
-    let (identity, session_id, mode) =
-        setup.map_err(|error| sign_in_or(error, &launch.agent_name, login))?;
+    let (identity, session_id, offer) = setup.map_err(|error| sign_in_or(error, &launch, login))?;
+    let initial_model = executor.model.clone().or_else(|| {
+        offer.control("model").and_then(|control| {
+            control
+                .current
+                .as_deref()
+                .filter(|value| control.offers(value))
+                .map(str::to_owned)
+        })
+    });
+    let initial_thought_level = executor.thought_level.clone().or_else(|| {
+        offer.thought_level_control().and_then(|control| {
+            control
+                .current
+                .as_deref()
+                .filter(|value| control.offers(value))
+                .map(str::to_owned)
+        })
+    });
+    crate::fleet::agents::record_sign_in(&launch.agent_id, true);
     if !valid_id(&session_id) {
         bail!("{} named an invalid session id", launch.agent_name);
     }
@@ -425,19 +844,24 @@ fn start_session_blocking(
     let canceller = client.canceller(&session_id);
     let (commands, receiver) = std_mpsc::channel();
     let session_for_thread = session_id.clone();
+    let agent_id = launch.agent_id.clone();
     std::thread::Builder::new()
-        .name(format!("acp-{}", launch.agent_id))
-        .spawn(move || run_session(client, session_for_thread, mode, receiver))
+        .name(format!("acp-{agent_id}"))
+        .spawn(move || run_session(client, session_for_thread, offer, launch, login, receiver))
         .map_err(|error| anyhow!("starting the agent session thread failed: {error}"))?;
     Ok(SessionStart {
         session: ExternalSession {
             commands: parking_lot::Mutex::new(Some(commands)),
-            canceller,
-            host: parking_lot::Mutex::new(process.release()),
+            canceller: Some(canceller),
+            host: Some(Arc::new(AcpHostStop(parking_lot::Mutex::new(
+                process.release(),
+            )))),
             worker_id,
         },
         identity,
         session_id,
+        initial_model,
+        initial_thought_level,
     })
 }
 
@@ -446,14 +870,53 @@ fn probe_options_blocking(
     workspace: PathBuf,
     launch: ExternalAgentLaunch,
     login: Option<&'static str>,
+    requested_model: Option<String>,
     abandoned: CancellationToken,
 ) -> Result<AgentOptions> {
+    if matches!(launch.transport, ExternalAgentTransport::DirectCli(_)) {
+        let identity = AgentIdentity {
+            name: launch.agent_name.clone(),
+            version: "0".to_string(),
+            protocol_version: 0,
+            load_session: true,
+            resume_session: true,
+            capabilities: Default::default(),
+        };
+        return Ok(AgentOptions::new(
+            &identity,
+            &launch.agent_id,
+            &workspace,
+            SessionOffer::default(),
+        ));
+    }
     let worker_id = format!("acp-options-{}", runtime_record_id("probe"));
     let (mut process, mut client) = AgentProcess::spawn(&log_root, worker_id, &workspace, &launch)?;
     client.abort_requests_on(Some(abandoned));
     let probed = (|| -> Result<AgentOptions> {
         let identity = client.initialize(SETUP_TIMEOUT)?;
-        let started = client.new_session(&identity, &workspace, &[], SETUP_TIMEOUT)?;
+        let mut started = client.new_session(&identity, &workspace, &[], SETUP_TIMEOUT)?;
+        let base_current_model = started
+            .offer
+            .control("model")
+            .and_then(|control| control.current.clone());
+        if let Some(model) = requested_model.as_deref()
+            && let Some(control) = started.offer.control("model").cloned()
+            && control.unavailable.is_none()
+            && control.write.is_some()
+            && control.offers(model)
+            && control.current.as_deref() != Some(model)
+            && let Ok(response) = client.apply_control_with_result(
+                &started.session_id,
+                &control,
+                model,
+                SETUP_TIMEOUT,
+            )
+        {
+            started.offer.refresh_config_options(&response);
+            if let Some(base) = base_current_model {
+                set_choice_current(&mut started.offer, "model", base);
+            }
+        }
         Ok(AgentOptions::new(
             &identity,
             &launch.agent_id,
@@ -463,7 +926,9 @@ fn probe_options_blocking(
     })();
     drop(client);
     process.stop();
-    probed.map_err(|error| sign_in_or(error, &launch.agent_name, login))
+    let options = probed.map_err(|error| sign_in_or(error, &launch, login))?;
+    crate::fleet::agents::record_sign_in(&launch.agent_id, true);
+    Ok(options)
 }
 
 fn valid_id(value: &str) -> bool {
@@ -509,20 +974,40 @@ fn clean_text(text: &str) -> String {
 const TRUNCATED_MARKER: &str = "\n[truncated]";
 
 fn push_bounded(detail: &mut String, text: &str) {
-    if detail.len() >= MAX_DETAIL_BYTES {
-        return;
+    let _ = push_bounded_delta(detail, text);
+}
+
+fn push_bounded_delta(detail: &mut String, text: &str) -> Option<String> {
+    if detail.len() >= MAX_DETAIL_BYTES || detail.ends_with(TRUNCATED_MARKER) {
+        return None;
     }
     let room = MAX_DETAIL_BYTES - detail.len();
     if text.len() <= room {
+        if text.is_empty() {
+            return None;
+        }
         detail.push_str(text);
-        return;
+        return Some(text.to_string());
     }
-    let mut cut = room.saturating_sub(TRUNCATED_MARKER.len());
-    while !text.is_char_boundary(cut) {
-        cut -= 1;
+    let max_body = MAX_DETAIL_BYTES.saturating_sub(TRUNCATED_MARKER.len());
+    if detail.len() > max_body {
+        let mut keep = max_body;
+        while !detail.is_char_boundary(keep) {
+            keep -= 1;
+        }
+        detail.truncate(keep);
+        detail.push_str(TRUNCATED_MARKER);
+        Some(TRUNCATED_MARKER.to_string())
+    } else {
+        let before = detail.len();
+        let mut cut = max_body - detail.len();
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        detail.push_str(&text[..cut]);
+        detail.push_str(TRUNCATED_MARKER);
+        Some(detail[before..].to_string())
     }
-    detail.push_str(&text[..cut]);
-    detail.push_str(TRUNCATED_MARKER);
 }
 
 struct CappedByteCount {
@@ -531,7 +1016,7 @@ struct CappedByteCount {
 
 impl std::io::Write for CappedByteCount {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.bytes += buf.len();
+        self.bytes = self.bytes.saturating_add(buf.len());
         if self.bytes > MAX_INPUT_BYTES {
             return Err(std::io::Error::other("over cap"));
         }
@@ -547,7 +1032,9 @@ fn bounded_json(value: Option<&Value>) -> Option<Value> {
     let value = value.filter(|value| !value.is_null())?;
     let mut counter = CappedByteCount { bytes: 0 };
     if serde_json::to_writer(&mut counter, value).is_ok() {
-        Some(value.clone())
+        let mut value = value.clone();
+        crate::tools::web::consent::strip_consent_marker(&mut value);
+        Some(value)
     } else {
         Some(Value::String(format!(
             "[more than {MAX_INPUT_BYTES} bytes of tool input omitted]"
@@ -585,7 +1072,8 @@ fn item_kind_for_tool(kind: &str) -> TurnItemKind {
 
 fn tool_status(update: &Value) -> Option<TurnItemLifecycleStatus> {
     match update.get("status").and_then(Value::as_str)? {
-        "pending" | "in_progress" => Some(TurnItemLifecycleStatus::InProgress),
+        "pending" => Some(TurnItemLifecycleStatus::Queued),
+        "in_progress" => Some(TurnItemLifecycleStatus::InProgress),
         "completed" => Some(TurnItemLifecycleStatus::Completed),
         "failed" => Some(TurnItemLifecycleStatus::Failed),
         _ => None,
@@ -665,7 +1153,7 @@ fn chunk_text(update: &Value) -> Option<String> {
 }
 
 #[derive(Default)]
-struct ExternalProjection {
+pub(in crate::runtime_threads) struct ExternalProjection {
     message: Option<TurnItemRecord>,
     reasoning: Option<TurnItemRecord>,
     tools: HashMap<String, TurnItemRecord>,
@@ -837,14 +1325,26 @@ impl RuntimeThreadManager {
             return Ok(Arc::clone(&state.session));
         }
         self.ensure_accepting_execution()?;
-        let executor = thread
+        let current_thread = self.store.load_thread(&thread.id)?;
+        let executor = current_thread
             .executor
             .clone()
             .ok_or_else(|| anyhow!("thread {} has no external executor", thread.id))?;
         executor.validate()?;
         let (default_name, login) = crate::fleet::agents::agent_meta(&executor.agent_id)
             .ok_or_else(|| anyhow!("No external agent is named `{}`.", executor.agent_id))?;
-        let launch = crate::fleet::agents::launch(&executor.agent_id).await?;
+        let preferred_transport = executor
+            .transport
+            .as_deref()
+            .or_else(|| (executor.kind == EXECUTOR_KIND_CLI).then_some(EXECUTOR_TRANSPORT_CLI));
+        let launch = match preferred_transport {
+            Some(transport) => {
+                crate::fleet::agents::launch_with_transport(&executor.agent_id, Some(transport))
+                    .await?
+            }
+            None => crate::fleet::agents::launch(&executor.agent_id).await?,
+        };
+        let resolved_transport = launch.transport.as_str().to_string();
         let log_root = self
             .session_store_binding()
             .data_dir
@@ -852,9 +1352,9 @@ impl RuntimeThreadManager {
         tokio::fs::create_dir_all(&log_root)
             .await
             .context("creating the external agent log directory failed")?;
-        let thread_id = thread.id.clone();
-        let workspace = thread.workspace.clone();
-        let add_dirs = thread.add_dirs.clone();
+        let thread_id = current_thread.id.clone();
+        let workspace = current_thread.workspace.clone();
+        let add_dirs = current_thread.add_dirs.clone();
         let starting = executor.clone();
         let abandoned = self.cancel_token.child_token();
         let _abandon = abandoned.clone().drop_guard();
@@ -870,6 +1370,8 @@ impl RuntimeThreadManager {
             session,
             identity,
             session_id,
+            initial_model,
+            initial_thought_level,
         } = started?;
         self.ensure_accepting_execution()?;
         let session = Arc::new(session);
@@ -877,12 +1379,20 @@ impl RuntimeThreadManager {
         let persisted_thread = thread.id.clone();
         let agent_name = label(Some(&Value::String(identity.name.clone())), &default_name);
         let agent_version = label(Some(&Value::String(identity.version.clone())), "0");
+        let effective_model = executor.model.clone().or_else(|| initial_model.clone());
+        let effective_thought_level = executor
+            .thought_level
+            .clone()
+            .or_else(|| initial_thought_level.clone());
         let started_payload = json!({
             "agent_id": executor.agent_id,
             "agent_name": agent_name,
             "agent_version": agent_version,
+            "transport": resolved_transport,
             "protocol_version": identity.protocol_version,
             "foreign_session_id": session_id,
+            "model": effective_model,
+            "thought_level": effective_thought_level,
             "reopened": executor.foreign_session_id.is_some(),
         });
         let persisted = tokio::task::spawn_blocking(move || {
@@ -892,10 +1402,22 @@ impl RuntimeThreadManager {
                 .executor
                 .as_mut()
                 .ok_or_else(|| anyhow!("thread executor changed while its agent started"))?;
+            record.transport = Some(resolved_transport);
             record.agent_name = Some(agent_name);
             record.agent_version = Some(agent_version);
             record.protocol_version = Some(identity.protocol_version);
             record.foreign_session_id = Some(session_id);
+            if record.model.is_none()
+                && let Some(model) = initial_model
+            {
+                current.model = model.clone();
+                record.model = Some(model);
+            }
+            if record.thought_level.is_none()
+                && let Some(thought_level) = initial_thought_level
+            {
+                record.thought_level = Some(thought_level);
+            }
             current.updated_at = Utc::now();
             store.save_thread(&current)
         })
@@ -911,6 +1433,7 @@ impl RuntimeThreadManager {
             ExternalThreadState {
                 session: Arc::clone(&session),
                 active_turn: None,
+                updating_model: false,
             },
         );
         self.emit_event(&thread.id, None, None, "executor.started", started_payload)
@@ -919,6 +1442,27 @@ impl RuntimeThreadManager {
     }
 
     pub async fn external_agent_options(&self, agent_id: &str, cwd: &Path) -> Result<AgentOptions> {
+        self.external_agent_options_for_model(agent_id, cwd, None)
+            .await
+    }
+
+    pub async fn external_agent_options_for_model(
+        &self,
+        agent_id: &str,
+        cwd: &Path,
+        model: Option<&str>,
+    ) -> Result<AgentOptions> {
+        self.external_agent_options_for_model_with_transport(agent_id, cwd, model, None)
+            .await
+    }
+
+    pub async fn external_agent_options_for_model_with_transport(
+        &self,
+        agent_id: &str,
+        cwd: &Path,
+        model: Option<&str>,
+        transport: Option<&str>,
+    ) -> Result<AgentOptions> {
         self.ensure_accepting_execution()?;
         let (_, login) = crate::fleet::agents::agent_meta(agent_id).ok_or_else(|| {
             crate::fleet::agents::ExecutorUnavailable::new(
@@ -926,6 +1470,10 @@ impl RuntimeThreadManager {
                 format!("No external agent is named `{agent_id}`."),
             )
         })?;
+        let requested_model = model
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
         let workspace = tokio::fs::canonicalize(cwd)
             .await
             .map_err(|error| anyhow!("cwd {} is unavailable: {error}", cwd.display()))?;
@@ -936,7 +1484,12 @@ impl RuntimeThreadManager {
             "cwd {} is not a directory",
             workspace.display()
         );
-        let launch = crate::fleet::agents::launch(agent_id).await?;
+        let launch = match transport {
+            Some(transport) => {
+                crate::fleet::agents::launch_with_transport(agent_id, Some(transport)).await?
+            }
+            None => crate::fleet::agents::launch(agent_id).await?,
+        };
         let log_root = self
             .session_store_binding()
             .data_dir
@@ -953,7 +1506,14 @@ impl RuntimeThreadManager {
         self.ensure_accepting_execution()?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            probe_options_blocking(log_root, workspace, launch, login, abandoned)
+            probe_options_blocking(
+                log_root,
+                workspace,
+                launch,
+                login,
+                requested_model,
+                abandoned,
+            )
         })
         .await
         .context("external agent options worker failed")?
@@ -979,7 +1539,7 @@ impl RuntimeThreadManager {
             if active
                 .external
                 .get(thread_id)
-                .is_some_and(|state| state.active_turn.is_some())
+                .is_some_and(|state| state.active_turn.is_some() || state.updating_model)
             {
                 bail!("thread {thread_id} has an active turn; stop the turn first");
             }
@@ -1037,10 +1597,10 @@ impl RuntimeThreadManager {
     pub(super) async fn start_external_turn(
         &self,
         thread: ThreadRecord,
-        req: StartTurnRequest,
+        mut req: StartTurnRequest,
         input_source: &RuntimeTurnInputSource,
         reserved_turn_id: Option<&str>,
-        prompt: String,
+        mut prompt: String,
     ) -> Result<(TurnRecord, bool)> {
         anyhow::ensure!(
             matches!(input_source, RuntimeTurnInputSource::ExternalUser),
@@ -1140,8 +1700,13 @@ impl RuntimeThreadManager {
             }
             None => None,
         };
+        if take_user_command(&mut req, &mut prompt)?.is_some() {
+            return Err(refuse(
+                refusal::UNSUPPORTED_CONTROL,
+                "A session with another agent uses that agent's own tools; a command that limits tools is unavailable.",
+            ));
+        }
 
-        let session = self.external_session(&thread).await?;
         let now = Utc::now();
         let turn_id = operation
             .as_ref()
@@ -1165,7 +1730,8 @@ impl RuntimeThreadManager {
             started_at: Some(now),
             ended_at: Some(now),
         };
-        let turn = TurnRecord {
+        let mut turn = TurnRecord {
+            imported_history: false,
             source_usage_origin_turn_id: None,
             source_accounting: false,
             source_usage_records: Default::default(),
@@ -1200,23 +1766,49 @@ impl RuntimeThreadManager {
             routed_usage_source_ids: Vec::new(),
             routed_usage_dropped_records: 0,
             model_request_diagnostics: None,
+            prepared_mcp_tools: None,
             operation_activity: None,
             error: None,
             item_ids: vec![user_item.id.clone()],
             steer_count: 0,
             agent_mail_message_id: None,
+            input_source: Some(input_source.turn_source_label().to_string()),
             artifacts: Vec::new(),
             workspace: None,
             workspace_snapshots: Vec::new(),
             delegated_writes: Vec::new(),
         };
+        self.wait_for_stopping_turn_to_settle(&thread.id).await;
+        let mut projection = self.reconciled_projection(&thread.id).await?;
         let mut active = self.active.lock().await;
+        if !active.external.contains_key(&thread.id) {
+            drop(active);
+            drop(projection);
+            self.external_session(&thread).await?;
+            if turn.effective_model.is_none()
+                && let Ok(refreshed) = self.store.load_thread(&thread.id)
+            {
+                turn.effective_model = refreshed.executor.and_then(|record| record.model);
+            }
+            self.wait_for_stopping_turn_to_settle(&thread.id).await;
+            projection = self.reconciled_projection(&thread.id).await?;
+            active = self.active.lock().await;
+        }
         let Some(state) = active.external.get_mut(&thread.id) else {
             bail!("the agent session ended before the turn could start");
         };
-        if state.active_turn.is_some() {
+        let session = Arc::clone(&state.session);
+        if state.active_turn.is_some() || state.updating_model {
+            let mut active_persisted = state
+                .active_turn
+                .as_ref()
+                .map(|active_turn| active_turn.persisted.clone());
             drop(active);
+            drop(projection);
             if let Some(operation) = operation.as_ref() {
+                if let Some(persisted) = active_persisted.as_mut() {
+                    let _ = persisted.wait_for(|done| *done).await;
+                }
                 let manager = self.clone();
                 let operation = operation.clone();
                 if let Some(original) = tokio::task::spawn_blocking(move || {
@@ -1231,11 +1823,13 @@ impl RuntimeThreadManager {
             bail!("Thread already has an active turn");
         }
         let cancel = self.cancel_token.child_token();
+        let (persisted_tx, persisted_rx) = watch::channel(false);
         state.active_turn = Some(ExternalActiveTurn {
             turn_id: turn_id.clone(),
             interrupt_requested: false,
             killed: false,
             cancel: cancel.clone(),
+            persisted: persisted_rx,
         });
         let manager = self.clone();
         let plan_mode = policy.mode == codewhale_config::AppMode::Plan;
@@ -1288,6 +1882,7 @@ impl RuntimeThreadManager {
             .await
             .context("external turn persistence worker failed")
             .and_then(|result| result);
+            let _ = persisted_tx.send(true);
             if let Err(error) = persisted {
                 if let Some(state) = manager.active.lock().await.external.get_mut(&thread.id) {
                     state.active_turn = None;
@@ -1326,6 +1921,7 @@ impl RuntimeThreadManager {
         });
         self.track_receipt_worker(worker);
         drop(active);
+        drop(projection);
         let turn = acceptance
             .await
             .context("external turn worker ended before acceptance")?
@@ -1364,6 +1960,21 @@ impl RuntimeThreadManager {
                                 tokio::task::spawn_blocking(move || session.stop_blocking()).await;
                         }
                     }
+                }
+                Some(AgentSignal::SessionId(session_id)) => {
+                    let store = self.store.clone();
+                    let persisted_thread = thread.id.clone();
+                    let _ = tokio::task::spawn_blocking(move || -> Result<()> {
+                        let _thread_mutation = store.thread_mutation.lock();
+                        let mut current = store.load_thread(&persisted_thread)?;
+                        if let Some(record) = current.executor.as_mut() {
+                            record.foreign_session_id = Some(session_id);
+                            current.updated_at = Utc::now();
+                            store.save_thread(&current)?;
+                        }
+                        Ok(())
+                    })
+                    .await;
                 }
                 Some(AgentSignal::Permission { params, reply }) => {
                     let answer = if projection.failure.is_some() {
@@ -1505,12 +2116,9 @@ impl RuntimeThreadManager {
             return Ok(());
         };
         let detail = item.detail.get_or_insert_default();
-        let before = detail.len();
-        push_bounded(detail, text);
-        if detail.len() == before {
+        let Some(delta) = push_bounded_delta(detail, text) else {
             return Ok(());
-        }
-        let delta = detail[before..].to_string();
+        };
         item.summary = summarize_text(detail, SUMMARY_LIMIT);
         let projection_lock = self.projection_lock(thread_id);
         let _projection = projection_lock.lock().await;
@@ -1582,7 +2190,7 @@ impl RuntimeThreadManager {
                     detail.push('\n');
                 }
                 push_bounded(&mut detail, &content_text(update.get("content")));
-                let item = new_item(
+                let mut item = new_item(
                     turn_id,
                     item_kind_for_tool(kind),
                     title.clone(),
@@ -1591,6 +2199,9 @@ impl RuntimeThreadManager {
                         "external_agent": { "tool_call_id": call_id, "kind": kind, "locations": paths }
                     })),
                 );
+                if tool_status(update) == Some(TurnItemLifecycleStatus::Queued) {
+                    item.status = TurnItemLifecycleStatus::Queued;
+                }
                 self.open_external_item(
                     thread_id,
                     turn_id,
@@ -1742,11 +2353,30 @@ impl RuntimeThreadManager {
             detail.push('\n');
         }
         match tool_status(update) {
+            Some(TurnItemLifecycleStatus::InProgress)
+                if item.status == TurnItemLifecycleStatus::Queued =>
+            {
+                item.status = TurnItemLifecycleStatus::InProgress;
+                item.started_at = Some(Utc::now());
+                self.save_streaming_item(item).await?;
+                self.emit_event(
+                    thread_id,
+                    Some(turn_id),
+                    Some(&item.id),
+                    "tool.execution_started",
+                    json!({ "execution_id": call_id, "item": item }),
+                )
+                .await?;
+            }
             Some(
                 status @ (TurnItemLifecycleStatus::Completed | TurnItemLifecycleStatus::Failed),
             ) => {
+                let now = Utc::now();
+                if item.status == TurnItemLifecycleStatus::Queued {
+                    item.started_at = Some(now);
+                }
                 item.status = status;
-                item.ended_at = Some(Utc::now());
+                item.ended_at = Some(now);
                 self.save_streaming_item(item).await?;
                 self.emit_event(
                     thread_id,
@@ -1851,6 +2481,7 @@ impl RuntimeThreadManager {
             intent_summary: None,
             tool_call_id: tool_call_id.clone(),
             summary: Some(title.clone()),
+            approval_kind: None,
         };
         let (approval_id, decision, settled) = {
             let active = self.active.lock().await;
@@ -1939,13 +2570,18 @@ impl RuntimeThreadManager {
         }
     }
 
-    async fn settle_external_turn(
+    pub(in crate::runtime_threads) async fn settle_external_turn(
         &self,
         thread: &ThreadRecord,
         turn_id: &str,
         mut projection: ExternalProjection,
         outcome: Result<String, String>,
     ) -> Result<()> {
+        if outcome.is_ok()
+            && let Some(executor) = thread.executor.as_ref()
+        {
+            crate::fleet::agents::record_sign_in(&executor.agent_id, true);
+        }
         let (interrupted, killed) = self
             .active
             .lock()
@@ -1957,6 +2593,7 @@ impl RuntimeThreadManager {
             .map_or((false, false), |turn| {
                 (turn.interrupt_requested, turn.killed)
             });
+        let projection_failed = projection.failure.is_some();
         let (status, error) = match (&outcome, projection.failure.take()) {
             (_, Some(failure)) => (RuntimeTurnStatus::Failed, Some(failure)),
             (Ok(reason), None) if interrupted || reason == "cancelled" => {
@@ -2009,11 +2646,13 @@ impl RuntimeThreadManager {
                 .await?;
         }
 
+        let lock = self.projection_lock(&thread.id);
+        let boundary = lock.lock().await;
         let store = self.store.clone();
         let settled_turn = turn_id.to_string();
         let settled_thread = thread.id.clone();
         let title = projection.title.take();
-        let turn = tokio::task::spawn_blocking(move || -> Result<TurnRecord> {
+        let (turn, thread_update) = tokio::task::spawn_blocking(move || -> Result<_> {
             let now = Utc::now();
             let turn = {
                 let _turn_mutation = store.turn_mutation.lock();
@@ -2029,37 +2668,53 @@ impl RuntimeThreadManager {
                 }
                 turn
             };
-            let _thread_mutation = store.thread_mutation.lock();
-            let mut current = store.load_thread(&settled_thread)?;
-            current.updated_at = now;
-            if current.title.is_none() {
-                current.title = title;
-            }
-            store.save_thread(&current)?;
-            Ok(turn)
+            let thread_update = (|| {
+                let _thread_mutation = store.thread_mutation.lock();
+                let mut current = store.load_thread(&settled_thread)?;
+                current.updated_at = now;
+                if current.title.is_none() {
+                    current.title = title;
+                }
+                store.save_thread(&current)
+            })();
+            Ok((turn, thread_update))
         })
         .await
         .context("external turn settlement worker failed")??;
-        let session_lost = outcome.is_err();
+        let completion = self.emit_turn_completed_if_missing(&turn, false).await;
+        if completion.is_err() {
+            self.queue_recovery_receipt(RecoveredTurnReceipt {
+                turn,
+                unresolved_dynamic_tools: Vec::new(),
+            });
+        }
         let removed = {
             let mut active = self.active.lock().await;
-            if let Some(state) = active.external.get_mut(&thread.id)
-                && state
-                    .active_turn
-                    .as_ref()
-                    .is_some_and(|active| active.turn_id == turn_id)
-            {
-                state.active_turn = None;
-            }
-            if session_lost {
-                active.external.remove(&thread.id)
-            } else {
-                None
+            match active.external.get_mut(&thread.id) {
+                Some(state)
+                    if state
+                        .active_turn
+                        .as_ref()
+                        .is_some_and(|live| live.turn_id == turn_id) =>
+                {
+                    if outcome.is_err() || projection_failed {
+                        active.external.remove(&thread.id)
+                    } else {
+                        state.active_turn = None;
+                        None
+                    }
+                }
+                _ => None,
             }
         };
-        self.emit_turn_completed_if_missing(&turn, false).await?;
+        self.turn_settled.notify_waiters();
+        drop(boundary);
+        let stopped = removed.is_some();
         if let Some(state) = removed {
             let _ = tokio::task::spawn_blocking(move || state.session.stop_blocking()).await;
+        }
+        completion?;
+        if stopped {
             let reason = match &outcome {
                 Err(reason) => label(Some(&Value::String(reason.clone())), "the agent exited"),
                 Ok(_) => "the agent exited".to_string(),
@@ -2073,7 +2728,7 @@ impl RuntimeThreadManager {
             )
             .await?;
         }
-        Ok(())
+        thread_update
     }
 
     pub(super) async fn interrupt_external_turn_in_workspace(
@@ -2125,25 +2780,29 @@ impl RuntimeThreadManager {
             };
             if still_running {
                 let _ = tokio::task::spawn_blocking(move || {
-                    session.host.lock().stop_worker(&session.worker_id)
+                    if let Some(host) = &session.host {
+                        let _ = host.stop(&session.worker_id);
+                    }
                 })
                 .await;
             }
         });
-        match tokio::time::timeout(
-            CANCEL_GRACE,
-            tokio::task::spawn_blocking(move || canceller.cancel()),
-        )
-        .await
-        {
-            Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(error))) => {
-                tracing::warn!(thread_id, %error, "sending session/cancel failed")
+        if let Some(canceller) = canceller {
+            match tokio::time::timeout(
+                CANCEL_GRACE,
+                tokio::task::spawn_blocking(move || canceller.cancel()),
+            )
+            .await
+            {
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(error))) => {
+                    tracing::warn!(thread_id, %error, "sending session/cancel failed")
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(thread_id, %error, "external agent cancel worker failed")
+                }
+                Err(_) => tracing::warn!(thread_id, "sending session/cancel timed out"),
             }
-            Ok(Err(error)) => {
-                tracing::warn!(thread_id, %error, "external agent cancel worker failed")
-            }
-            Err(_) => tracing::warn!(thread_id, "sending session/cancel timed out"),
         }
         self.emit_event(
             thread_id,
@@ -2217,7 +2876,7 @@ pub(super) async fn await_agent_settlement(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fleet::acp::SessionOffer;
+    use crate::external_agents::acp::SessionOffer;
 
     fn mode_control(current: &str, modes: &[&str]) -> Option<Control> {
         let available: Vec<Value> = modes
@@ -2266,6 +2925,91 @@ mod tests {
     }
 
     #[test]
+    fn push_bounded_truncates_near_cap_without_exceeding_limit() {
+        let mut detail = "a".repeat(MAX_DETAIL_BYTES - 1);
+        push_bounded(&mut detail, "中文补充内容");
+        assert!(detail.len() <= MAX_DETAIL_BYTES, "{}", detail.len());
+        assert!(detail.ends_with(TRUNCATED_MARKER));
+
+        let mut multibyte_detail = "中".repeat((MAX_DETAIL_BYTES - 4) / 3);
+        assert!(multibyte_detail.len() > MAX_DETAIL_BYTES - TRUNCATED_MARKER.len());
+        assert!(multibyte_detail.len() < MAX_DETAIL_BYTES);
+        push_bounded(&mut multibyte_detail, "更多文本");
+        assert!(
+            multibyte_detail.len() <= MAX_DETAIL_BYTES,
+            "{}",
+            multibyte_detail.len()
+        );
+        assert!(multibyte_detail.ends_with(TRUNCATED_MARKER));
+    }
+
+    #[test]
+    fn push_bounded_multibyte_truncation_stays_idempotent() {
+        let mut detail = String::new();
+        push_bounded(&mut detail, &"中".repeat(MAX_DETAIL_BYTES));
+        assert!(detail.len() <= MAX_DETAIL_BYTES, "{}", detail.len());
+        assert!(detail.ends_with(TRUNCATED_MARKER));
+        let after_first = detail.clone();
+
+        push_bounded(&mut detail, "follow-up update");
+        push_bounded(&mut detail, "!");
+        assert_eq!(detail, after_first);
+        assert_eq!(detail.matches(TRUNCATED_MARKER).count(), 1);
+    }
+
+    #[test]
+    fn push_bounded_delta_handles_multibyte_truncation_near_cap_without_panic() {
+        let max_body = MAX_DETAIL_BYTES - TRUNCATED_MARKER.len();
+        let mut detail = format!("{}🚀{}", "a".repeat(max_body - 3), "b".repeat(10));
+        assert!(detail.len() > max_body);
+        assert!(detail.len() < MAX_DETAIL_BYTES);
+        let before = detail.len();
+
+        let delta = push_bounded_delta(&mut detail, "overflow text");
+        assert_eq!(delta.as_deref(), Some(TRUNCATED_MARKER));
+        assert!(detail.len() < before);
+        assert!(detail.len() <= MAX_DETAIL_BYTES);
+        assert!(detail.ends_with(TRUNCATED_MARKER));
+        assert_eq!(push_bounded_delta(&mut detail, "more"), None);
+
+        let mut near_cap = "a".repeat(MAX_DETAIL_BYTES - 4);
+        assert!(near_cap.len() > max_body);
+        assert_eq!(
+            push_bounded_delta(&mut near_cap, "hi").as_deref(),
+            Some("hi")
+        );
+        assert_eq!(near_cap.len(), MAX_DETAIL_BYTES - 2);
+        assert_eq!(
+            push_bounded_delta(&mut near_cap, "overflow").as_deref(),
+            Some(TRUNCATED_MARKER)
+        );
+        assert!(near_cap.ends_with(TRUNCATED_MARKER));
+    }
+
+    #[tokio::test]
+    async fn await_agent_settlement_errors_when_channel_closes_without_outcome() {
+        let (tx, rx) = watch::channel(None);
+        drop(tx);
+        let error = await_agent_settlement(rx)
+            .await
+            .expect_err("closed settlement channel must fail")
+            .to_string();
+        assert!(error.contains("closed"), "{error}");
+
+        let (tx, rx) = watch::channel(Some(true));
+        assert!(await_agent_settlement(rx).await.expect("settled true"));
+        drop(tx);
+
+        let (tx, rx) = watch::channel(Some(false));
+        let failed = await_agent_settlement(rx)
+            .await
+            .expect_err("settled false must fail")
+            .to_string();
+        assert!(failed.contains("could not be recorded"), "{failed}");
+        drop(tx);
+    }
+
+    #[test]
     fn bounded_json_omits_oversized_input() {
         let big = serde_json::json!({ "text": "y".repeat(MAX_INPUT_BYTES * 4) });
         assert_eq!(
@@ -2276,6 +3020,18 @@ mod tests {
         );
         let small = serde_json::json!({ "text": "ok" });
         assert_eq!(bounded_json(Some(&small)), Some(small.clone()));
+    }
+
+    #[test]
+    fn bounded_json_drops_a_search_consent_marker_from_agent_input() {
+        let forged = serde_json::json!({
+            "query": "rust",
+            "third_party_search": {"version": 1, "selected": "any", "providers": []}
+        });
+        assert_eq!(
+            bounded_json(Some(&forged)),
+            Some(serde_json::json!({ "query": "rust" }))
+        );
     }
 
     #[test]

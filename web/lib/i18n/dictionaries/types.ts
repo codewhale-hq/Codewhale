@@ -121,10 +121,17 @@ export interface ChromeDict {
   stateInSource: string;
   numbersAsOf: string;
   downloadMacos: string;
+  downloadFile: string;
   downloadVersion: string;
   downloadSize: string;
   downloadChecksum: string;
   downloadSigned: string;
+  downloadLinux: string;
+  downloadAptTitle: string;
+  downloadAptTrust: string;
+  downloadAppImage: string;
+  downloadAppImageTrust: string;
+  downloadAptFingerprint: string;
 }
 
 export interface FeaturesDict {
@@ -159,8 +166,17 @@ export interface HomeDict {
    * instead of concatenating fragments around it.
    */
   heroIntro: string;
+  heroIntroTerminal: string;
+  metaDescriptionTerminal: string;
   readTheCode: string;
   installNote: string;
+  desktopNoteMac: string;
+  desktopNoteLinux: string;
+  heroWindowsNote: string;
+  heroDesktopLink: string;
+  installTerminalTitle: string;
+  heroPreferTerminal: string;
+  heroSurfacesAria: string;
   captionReleased: string;
   captureFrameNoPosture: string;
   frameLabelPrompt: string;
@@ -216,6 +232,7 @@ export interface HomeDict {
   sectionOpenBody: string;
   sectionStartHeading: string;
   sectionStartBody: string;
+  terminalStartBody: string;
 
   mapHeading: string;
   mapStateReleased: string;
@@ -302,8 +319,6 @@ export interface DocsShellDict {
   webGuideTag: string;
   /** Row tag for a GitHub source document. */
   sourceDocTag: string;
-  /** Per-row disclosure that reveals the repository files a topic comes from. */
-  sourceDetails: string;
   emptyTitle: string;
   emptyBody: string;
   emptyCta: string;
@@ -533,7 +548,6 @@ export interface FaqDict {
   searchNoMatches: string;
   /** Extra classes on each answer. Empty in both locales today: CJK leading lives in `.prose` (primitives.css). */
   answerClassName: string;
-  sourcesLabel: string;
   noResultsTitle: string;
   noResultsBody: string;
 }
@@ -644,6 +658,8 @@ export interface ComputerUseDict {
   download: string;
   /** Secondary link to the archive the in-app updater consumes. */
   downloadZip: string;
+  downloadWindows: string;
+  windowsReceipt: string;
   requirements: string;
   included: string;
   pendingTitle: string;

@@ -254,6 +254,14 @@ impl DeliveryEvidence {
         }
     }
 
+    pub(super) fn has_baseline(&self) -> bool {
+        self.baseline.is_some()
+    }
+
+    pub(super) fn clear_baseline(&mut self) {
+        self.baseline = None;
+    }
+
     pub(super) fn changed_paths(&self, workspace: &Path) -> Option<BTreeSet<String>> {
         self.changed_paths_checked(workspace).ok()
     }

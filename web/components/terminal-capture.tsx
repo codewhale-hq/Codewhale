@@ -23,13 +23,15 @@ function runStyle(style: TerminalCaptureStyle): CSSProperties {
  * A real terminal frame as live HTML text: the PTY cells the terminal
  * emulator parsed (lib/terminal-captures/released, compacted by
  * scripts/render-released-capture.mjs), drawn as styled runs in the system
- * monospace font. Nothing is retouched or staged.
+ * monospace font. Nothing is staged and no character is changed; cells
+ * whose colours are within COLOR_TOLERANCE of each other share a run.
  *
  * The frame or a contiguous detail scales with the frame's width and the
  * grid's column count, staying live, selectable text.
  * Assistive technology gets one summary (`label`); the glyph-by-glyph grid
  * is presentation. Braille cells (the whale mark) are pinned to one column
- * each, because system monospace fonts draw them from a fallback font.
+ * each, and double-width cells such as emoji to two, because system
+ * monospace fonts draw them from a fallback font.
  */
 export function TerminalCapture({
   label,
@@ -64,7 +66,9 @@ export function TerminalCapture({
           <span key={row} className="term-capture-row">
             {runs.map(([text, index], run) => (
               <span key={run} style={runStyle(styles[index])}>
-                {BRAILLE.test(text)
+                {styles[index].wide ? (
+                  <span className="term-capture-cell term-capture-wide">{text}</span>
+                ) : BRAILLE.test(text)
                   ? [...text].map((ch, i) =>
                       BRAILLE.test(ch) ? (
                         <span key={i} className="term-capture-cell">

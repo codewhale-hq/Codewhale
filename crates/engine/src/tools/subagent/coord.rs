@@ -1,8 +1,8 @@
-//! Narrow model-facing agent coordination tools.
+//! Agent coordination handlers behind the `agent` tool's actions.
 //!
-//! Keeps `agent` as the creation surface. These five tools wrap existing
-//! SubAgentManager / mailbox / checkpoint machinery without restoring the
-//! retired lifecycle theater (`agent_open` / `agent_eval` / …).
+//! These wrap existing SubAgentManager / mailbox / checkpoint machinery
+//! without restoring the retired lifecycle theater (`agent_open` /
+//! `agent_eval` / …). None of them is registered as a tool of its own.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,7 +16,6 @@ use super::{
     subagent_session_projection, subagent_status_name, take_new_needs_person,
     wait_for_subagents_from_input,
 };
-use crate::tools::registry::ToolRegistryBuilder;
 use crate::tools::spec::{
     ApprovalRequirement, ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec,
 };
@@ -66,21 +65,12 @@ impl AgentsListTool {
 
 #[async_trait]
 impl ToolSpec for AgentsListTool {
-    fn model_visible(&self) -> bool {
-        // #5462: `agent` is the sole model-facing sub-agent surface. These
-        // narrow tools stay registered and executable by name so a persisted
-        // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by `tool_search` — the same
-        // shape `rlm` and `exec_shell` already use.
-        false
-    }
-
     fn name(&self) -> &'static str {
         "agents/list"
     }
 
     fn description(&self) -> &'static str {
-        "List child agents: ids, parent hierarchy, state, bounded recent progress, and token budget. Read-only coordination view — does not spawn or wake workers."
+        "List child agents: ids, parent hierarchy, state, and bounded recent progress. Read-only coordination view — does not spawn or wake workers."
     }
 
     fn input_schema(&self) -> Value {
@@ -185,21 +175,12 @@ impl AgentsMessageTool {
 
 #[async_trait]
 impl ToolSpec for AgentsMessageTool {
-    fn model_visible(&self) -> bool {
-        // #5462: `agent` is the sole model-facing sub-agent surface. These
-        // narrow tools stay registered and executable by name so a persisted
-        // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by `tool_search` — the same
-        // shape `rlm` and `exec_shell` already use.
-        false
-    }
-
     fn name(&self) -> &'static str {
         "agents/message"
     }
 
     fn description(&self) -> &'static str {
-        "Queue a parent message onto a running child without waking it. The message stays queued until a later agents/followup delivers it through the child's live input channel. Use agents/followup directly when you want immediate delivery."
+        "Send a parent note to a running child. A child with a live input channel receives it at its next step boundary without being interrupted (delivered: \"next_step\"). If the channel is closed the note stays queued (queued: true) until a later agents/followup delivers it. Non-running children do not accept messages; use agents/followup to resume an interrupted child."
     }
 
     fn input_schema(&self) -> Value {
@@ -214,7 +195,7 @@ impl ToolSpec for AgentsMessageTool {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": super::MAX_PARENT_MESSAGE_BYTES,
-                    "description": "Message text to queue."
+                    "description": "Message text to deliver."
                 }
             },
             "required": ["agent_id", "message"]
@@ -255,7 +236,7 @@ impl ToolSpec for AgentsMessageTool {
                     &context.state_namespace,
                     &agent_ref,
                     self.caller_agent_id.as_deref(),
-                    "agents/message",
+                    "agent action=message",
                 )
                 .map_err(|err| ToolError::invalid_input(err.to_string()))?;
             manager
@@ -267,21 +248,29 @@ impl ToolSpec for AgentsMessageTool {
                 .map_err(|err| ToolError::invalid_input(err.to_string()))?
         };
 
-        let payload = json!({
+        let mut payload = json!({
             "action": "message",
             "agent_id": receipt.agent_id,
-            "queued": true,
+            "queued": !receipt.woke,
             "woke": false,
             "queue_depth": receipt.queue_depth,
             "status": receipt.status,
-            "note": "Message queued without waking the child.",
+            "note": if receipt.woke {
+                "Delivered to the running child at its next step boundary without interrupting it."
+            } else {
+                "Message queued; the child's live input channel is closed. A later agents/followup delivers it."
+            },
         });
+        if receipt.woke {
+            payload["delivered"] = json!("next_step");
+        }
         let mut tool_result = ToolResult::json(&payload)
             .map_err(|err| ToolError::execution_failed(err.to_string()))?;
         tool_result.metadata = Some(json!({
             "action": "message",
             "agent_id": receipt.agent_id,
             "woke": false,
+            "delivered": receipt.woke.then_some("next_step"),
             "queue_depth": receipt.queue_depth,
         }));
         Ok(tool_result)
@@ -343,7 +332,7 @@ impl AgentsFollowupTool {
                         &session,
                         &agent_ref,
                         caller.as_deref(),
-                        "agents/followup",
+                        "agent action=followup",
                     )
                     .map_err(|error| ToolError::invalid_input(error.to_string()))?;
                 let snapshot = manager
@@ -407,21 +396,12 @@ impl AgentsFollowupTool {
 
 #[async_trait]
 impl ToolSpec for AgentsFollowupTool {
-    fn model_visible(&self) -> bool {
-        // #5462: `agent` is the sole model-facing sub-agent surface. These
-        // narrow tools stay registered and executable by name so a persisted
-        // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by `tool_search` — the same
-        // shape `rlm` and `exec_shell` already use.
-        false
-    }
-
     fn name(&self) -> &'static str {
         "agents/followup"
     }
 
     fn description(&self) -> &'static str {
-        "Queue a message and attempt to resume an idle or interrupted child. Running children receive the message on their next step; interrupted_continuable children are resumed from their checkpoint into a fresh agent loop (new agent id, original prompt plus prior conversation tail) when a runtime is attached, and otherwise keep queue-only semantics with the continuation_handle returned."
+        "Queue a message and attempt to resume an idle or interrupted child. Running children receive the message at their next step boundary, like agents/message; interrupted_continuable children are resumed from their checkpoint into a fresh agent loop (new agent id, original prompt plus prior conversation tail) when a runtime is attached, and otherwise keep queue-only semantics with the continuation_handle returned."
     }
 
     fn input_schema(&self) -> Value {
@@ -507,7 +487,7 @@ impl ToolSpec for AgentsFollowupTool {
                             .ensure_caller_controls_descendant(
                                 &agent.id,
                                 self.caller_agent_id.as_deref(),
-                                "agents/followup",
+                                "agent action=followup",
                             )
                             .is_ok()
                         && manager
@@ -567,7 +547,6 @@ impl AgentsInterruptTool {
     }
 
     #[must_use]
-    #[allow(dead_code)] // arms self-interrupt fail-closed when child registries thread caller (P1.2)
     pub fn with_caller(mut self, caller_agent_id: impl Into<String>) -> Self {
         self.caller_agent_id = Some(caller_agent_id.into());
         self
@@ -582,15 +561,6 @@ impl AgentsInterruptTool {
 
 #[async_trait]
 impl ToolSpec for AgentsInterruptTool {
-    fn model_visible(&self) -> bool {
-        // #5462: `agent` is the sole model-facing sub-agent surface. These
-        // narrow tools stay registered and executable by name so a persisted
-        // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by `tool_search` — the same
-        // shape `rlm` and `exec_shell` already use.
-        false
-    }
-
     fn name(&self) -> &'static str {
         "agents/interrupt"
     }
@@ -632,7 +602,7 @@ impl ToolSpec for AgentsInterruptTool {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("interrupted by parent via agents/interrupt")
+            .unwrap_or("interrupted by parent via agent action=interrupt")
             .to_string();
 
         let manager = self.manager.clone();
@@ -695,15 +665,6 @@ impl AgentsWaitTool {
 
 #[async_trait]
 impl ToolSpec for AgentsWaitTool {
-    fn model_visible(&self) -> bool {
-        // #5462: `agent` is the sole model-facing sub-agent surface. These
-        // narrow tools stay registered and executable by name so a persisted
-        // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by `tool_search` — the same
-        // shape `rlm` and `exec_shell` already use.
-        false
-    }
-
     fn name(&self) -> &'static str {
         "agents/wait"
     }
@@ -1130,35 +1091,6 @@ async fn wait_for_activity(
     }
 }
 
-/// Register the narrow coordination tools alongside `agent`.
-pub fn register_coordination_tools(
-    builder: ToolRegistryBuilder,
-    manager: SharedSubAgentManager,
-    runtime: SubAgentRuntime,
-) -> ToolRegistryBuilder {
-    // `runtime.parent_agent_id` is the identity of the agent this registry is
-    // being built FOR: `runtime_for_nested_agent_tools` stamps the child's own
-    // id there before `new_with_owner` registers tools, so anything that agent
-    // spawns records it as parent. Thread that identity through every mutating
-    // hierarchy tool: a child may control only its own descendants, while the
-    // root registry (`None`) may control any child (TUI-DOG-017).
-    let caller = runtime.parent_agent_id.clone();
-    let message = AgentsMessageTool::new(Arc::clone(&manager)).with_optional_caller(caller.clone());
-    let followup = AgentsFollowupTool::new(Arc::clone(&manager))
-        .with_optional_caller(caller.clone())
-        .with_runtime(runtime.clone());
-    let interrupt =
-        AgentsInterruptTool::new(Arc::clone(&manager)).with_optional_caller(caller.clone());
-    let coordinate = AgentsCoordinateTool::new(Arc::clone(&manager), caller);
-    builder
-        .with_tool(Arc::new(AgentsListTool::new(Arc::clone(&manager))))
-        .with_tool(Arc::new(message))
-        .with_tool(Arc::new(followup))
-        .with_tool(Arc::new(interrupt))
-        .with_tool(Arc::new(coordinate))
-        .with_tool(Arc::new(AgentsWaitTool::new(manager)))
-}
-
 pub struct AgentsCoordinateTool {
     manager: SharedSubAgentManager,
     caller: Option<String>,
@@ -1384,15 +1316,6 @@ impl AgentsCoordinateTool {
 
 #[async_trait]
 impl ToolSpec for AgentsCoordinateTool {
-    fn model_visible(&self) -> bool {
-        // #5462: `agent` is the sole model-facing sub-agent surface. These
-        // narrow tools stay registered and executable by name so a persisted
-        // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by `tool_search` — the same
-        // shape `rlm` and `exec_shell` already use.
-        false
-    }
-
     fn name(&self) -> &'static str {
         "agents/coordinate"
     }
@@ -1537,6 +1460,7 @@ mod tests {
         let followup = AgentsFollowupTool::new(manager);
 
         assert!(!message.description().contains("natural resume"));
+        assert!(message.description().contains("next step boundary"));
         assert!(message.description().contains("stays queued"));
         assert!(followup.description().contains("attempt to resume"));
         assert!(
@@ -1589,7 +1513,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn message_queues_without_waking() {
+    async fn message_queues_when_running_child_has_no_live_channel() {
         let tmp = tempdir().unwrap();
         let (manager, agent_id) = manager_with_running_child(tmp.path()).await;
         let tool = AgentsMessageTool::new(Arc::clone(&manager));
@@ -1603,6 +1527,7 @@ mod tests {
         let body: Value = serde_json::from_str(&result.content).unwrap();
         assert_eq!(body["woke"], json!(false));
         assert_eq!(body["queued"], json!(true));
+        assert!(body.get("delivered").is_none(), "{body}");
         assert_eq!(body["queue_depth"], json!(1));
 
         let guard = manager.read().await;
@@ -1777,6 +1702,71 @@ mod tests {
         assert_eq!(
             replayed.coordination.decisions[0].decision_id,
             "durable-decision"
+        );
+    }
+
+    /// A `None` worktree root predates serialization and names no worktree,
+    /// so legacy isolated claims keep the documented never-contending footing
+    /// instead of `None == None` matching every other `None` — including one
+    /// in a different worktree. Rooted claims still serialize by their root.
+    #[tokio::test]
+    async fn legacy_none_root_isolated_claims_never_contend() {
+        let tmp = tempdir().unwrap();
+        let mut manager = super::super::SubAgentManager::new(tmp.path().to_path_buf(), 4);
+        let claim = |owner: &str| WriteScopeClaim {
+            owner: owner.to_string(),
+            roots: vec![".".into()],
+            exact_files: Vec::new(),
+            contracts: Vec::new(),
+        };
+        manager
+            .coordination
+            .register_claim(claim("legacy-a"), true, |_| true)
+            .expect("first legacy isolated claim");
+        manager
+            .coordination
+            .register_claim(claim("legacy-b"), true, |_| true)
+            .expect("legacy claims never contend with each other");
+        manager
+            .coordination
+            .register_claim_in_scope(
+                claim("elsewhere"),
+                true,
+                None,
+                None,
+                Some("/other-wt".into()),
+                &[],
+                |_| true,
+            )
+            .expect("a different worktree never contends with a legacy record");
+
+        manager
+            .coordination
+            .register_claim_in_scope(
+                claim("rooted-a"),
+                true,
+                None,
+                None,
+                Some("/wt".into()),
+                &[],
+                |_| true,
+            )
+            .expect("first rooted isolated claim");
+        let error = manager
+            .coordination
+            .register_claim_in_scope(
+                claim("rooted-b"),
+                true,
+                None,
+                None,
+                Some("/wt".into()),
+                &[],
+                |_| true,
+            )
+            .expect_err("equal rooted siblings contend");
+        assert!(
+            error.contains("write-scope contention with rooted-a"),
+            "the refusal names the rooted sibling: {error}"
         );
     }
 
@@ -2186,7 +2176,9 @@ mod tests {
         assert_eq!(body["continuation_handle"], json!(handle));
         let note = body["note"].as_str().unwrap_or_default();
         assert!(
-            note.contains("attach a runtime") && note.contains(&handle),
+            note.contains("with a runtime attached")
+                && note.contains("agent action=followup")
+                && note.contains(&handle),
             "note must point at the resume path with the continuation handle: {note}"
         );
 

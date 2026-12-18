@@ -1,4 +1,4 @@
-function replaceExactlyOnce(source, pattern, replacement, label) {
+export function replaceExactlyOnce(source, pattern, replacement, label) {
   const matches = [...source.matchAll(pattern)]
   if (matches.length !== 1) {
     throw new Error(`Expected one ${label} in the MCP SDK bundle, found ${matches.length}`)

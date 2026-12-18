@@ -1047,8 +1047,9 @@ fn plugins_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                 }
             } else {
                 format!(
-                    "{} · {}",
+                    "{} · Enter runs /plugin trust {} to confirm content hash · {}",
                     tr(locale, MessageId::ExtensionsReviewExplainer),
+                    plugin.name(),
                     inventory_summary(&plugin.inventory, locale)
                 )
             },
@@ -1192,10 +1193,18 @@ fn marketplace_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                                         ReviewTextContext::Plain,
                                     );
                                     let extra = plugin_attribution_parts(locale, plugin);
-                                    if extra.is_empty() {
-                                        path
+                                    let base = if !plugin.trusted() {
+                                        format!(
+                                            "Staged (disabled until trusted) · Enter runs /plugin trust {} to confirm content hash · {path}",
+                                            plugin.name()
+                                        )
                                     } else {
-                                        format!("{path} · {}", extra.join(" · "))
+                                        path
+                                    };
+                                    if extra.is_empty() {
+                                        base
+                                    } else {
+                                        format!("{base} · {}", extra.join(" · "))
                                     }
                                 },
                                 action: Some(plugin_row_action(locale, plugin)),
@@ -1223,7 +1232,7 @@ fn marketplace_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                             .into_owned(),
                             detail: {
                                 let unknown = tr(locale, MessageId::CmdCostUnknownValue);
-                                localize(
+                                let base = localize(
                                     locale,
                                     MessageId::ExtensionsMarketplaceDetail,
                                     &[
@@ -1244,7 +1253,15 @@ fn marketplace_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                                         ),
                                         ("installable", &localized_bool(locale, installable)),
                                     ],
-                                )
+                                );
+                                if installable {
+                                    format!(
+                                        "{base} · Enter stages disabled; confirm content hash with /plugin trust {}",
+                                        candidate.name
+                                    )
+                                } else {
+                                    base
+                                }
                             },
                             action: if installable {
                                 Some(ExtensionAction::Command {
@@ -2279,6 +2296,21 @@ fn item_matches(item: &ExtensionItem, query: &str) -> bool {
 impl ModalView for ExtensionsView {
     fn kind(&self) -> ModalKind {
         ModalKind::Extensions
+    }
+
+    fn handle_paste(&mut self, text: &str) -> bool {
+        if self.focus != ExtensionsFocus::Search {
+            return false;
+        }
+        let sanitized = text
+            .trim_end_matches(['\r', '\n'])
+            .replace("\r\n", "\n")
+            .replace(char::is_control, " ");
+        if !sanitized.is_empty() {
+            self.query.push_str(&sanitized);
+            self.clamp_selection();
+        }
+        true
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> ViewAction {
@@ -3385,8 +3417,19 @@ mod tests {
         let mut view = ExtensionsView::new(&app, ExtensionsTab::Plugins);
         assert_eq!(
             view.selected_item().map(|item| item.label.as_str()),
+            Some("agent-teams"),
+            "the Plugins tab lists the bundled Agent Teams plugin first"
+        );
+        for _ in 0..4 {
+            if view.selected_item().map(|item| item.label.as_str()) == Some("computer-use") {
+                break;
+            }
+            let _ = view.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        assert_eq!(
+            view.selected_item().map(|item| item.label.as_str()),
             Some("computer-use"),
-            "the Plugins tab opens on the installed row"
+            "navigating down selects the installed row"
         );
         let action = view.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
         assert!(
@@ -3461,6 +3504,45 @@ mod tests {
             )),
             "an absent catalog bundle should still offer installation"
         );
+        assert!(
+            row.detail.contains("Staged (disabled until trusted)")
+                && row.detail.contains("/plugin trust computer-use")
+                && row.detail.contains("content hash"),
+            "staged untrusted marketplace row must surface /plugin trust hash confirmation: {}",
+            row.detail
+        );
+        let installable_row = group
+            .items
+            .iter()
+            .find(|item| {
+                matches!(
+                    &item.action,
+                    Some(ExtensionAction::Command { command, .. })
+                        if command == "/plugin marketplace install codewhale whalewiki"
+                )
+            })
+            .expect("installable marketplace row");
+        assert!(
+            installable_row.detail.contains("Enter stages disabled")
+                && installable_row.detail.contains("/plugin trust whalewiki"),
+            "available marketplace row must explain staged install and /plugin trust hash step: {}",
+            installable_row.detail
+        );
+        let plugins_tab = plugins_model(&app, Locale::En);
+        let untrusted_plugin_row = plugins_tab
+            .groups
+            .iter()
+            .flat_map(|g| &g.items)
+            .find(|item| item.label == "computer-use")
+            .expect("untrusted plugin row");
+        assert!(
+            untrusted_plugin_row
+                .detail
+                .contains("/plugin trust computer-use")
+                && untrusted_plugin_row.detail.contains("content hash"),
+            "untrusted plugin row must surface /plugin trust hash confirmation: {}",
+            untrusted_plugin_row.detail
+        );
     }
 
     #[test]
@@ -3530,6 +3612,26 @@ mod tests {
             "each tone must be visually separable: {inks:?}"
         );
         assert_eq!(ExtensionTone::default(), ExtensionTone::Idle);
+    }
+
+    #[test]
+    fn extensions_search_consumes_paste_while_focused() {
+        let mut stack = crate::tui::views::ViewStack::new();
+        stack.push(ExtensionsView::from_snapshot_with_locale(
+            ExtensionsSnapshot::default(),
+            ExtensionsTab::Skills,
+            Locale::En,
+        ));
+        assert!(!stack.handle_paste("outside search"));
+
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        stack.handle_key(key(KeyCode::Char('/')));
+        stack.handle_key(key(KeyCode::Char('n')));
+        assert!(stack.handle_paste("eedle\r\n"));
+
+        let mut modal = stack.pop().unwrap();
+        let view = modal.as_any_mut().downcast_mut::<ExtensionsView>().unwrap();
+        assert_eq!(view.query, "needle");
     }
 
     /// The grokbuild grammar: Tab / Shift+Tab move across the tab bar, even
@@ -4274,5 +4376,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn extensions_search_accepts_sanitized_paste_only_when_focused() {
+        use crate::tui::views::ModalView;
+        let mut view = ExtensionsView::from_snapshot_with_locale(
+            ExtensionsSnapshot::default(),
+            ExtensionsTab::Plugins,
+            Locale::En,
+        );
+        assert!(!view.handle_paste("git\r\n"));
+        assert!(view.query.is_empty());
+
+        view.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        assert!(view.handle_paste("git\thub\r\n"));
+        assert_eq!(view.query, "git hub");
+        assert!(view.handle_paste("\n"));
+        assert_eq!(view.query, "git hub");
     }
 }

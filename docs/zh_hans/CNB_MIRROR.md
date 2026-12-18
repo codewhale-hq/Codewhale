@@ -64,7 +64,7 @@ sha256sum -c codewhale-artifacts-sha256.txt --ignore-missing
 
 CNB 流水线配置也纳入 GitHub 的源码管理，位置是
 [`/.cnb.yml`](../../.cnb.yml)。这是刻意的：同步工作流会把 GitHub 的 ref 强制
-镜像到 CNB，所以只在 CNB 侧创建的流水线文件会被覆盖。请通过 GitHub PR 提交
+镜像到 CNB，所以只在 CNB 侧创建的流水线文件会被覆盖。请通过 GitHub 提交
 `.cnb.yml` 改动，让单向镜像把它们带到 CNB。
 
 ## CNB 标签发布

@@ -4,7 +4,6 @@ import { getFacts } from "@/lib/facts";
 import { buildPageMetadata } from "@/lib/page-meta";
 import {
   MODELS_COPY,
-  ROUTE_PROVIDERS,
   formatModelDate,
   formatModelTokens,
   latestFirstPartyModels,
@@ -45,11 +44,6 @@ export default async function ModelsPage({ params }: { params: Promise<{ locale:
   const dateLocale = bodyDateLocale("/models", locale);
   const latest = latestFirstPartyModels(released.models);
   const providers = sortProvidersFirstPartyFirst(released.providers);
-  const routeEnv = ROUTE_PROVIDERS.flatMap((route) => {
-    const provider = released.providers.find((p) => p.id === route.id);
-    return provider ? [{ ...route, env: provider.env }] : [];
-  });
-  const deepseekEnv = released.providers.find((p) => p.id === "deepseek")?.env;
 
   return (
     <FallbackRegion path="/models" locale={locale}>
@@ -85,7 +79,7 @@ export default async function ModelsPage({ params }: { params: Promise<{ locale:
           <div className="models-picker">
             <figure className="figure">
               <div className="home-frame home-only-wide">
-                <TerminalCapture data={RELEASED_CAPTURE_FRAMES["cols100/01-model-picker"]} label={t(MODELS_COPY.pickerTerminalLabel)} regionLabel={t(MODELS_COPY.pickerTerminalCaption)} rows={[6, 16]} />
+                <TerminalCapture data={RELEASED_CAPTURE_FRAMES["cols100/01-model-picker"]} label={t(MODELS_COPY.pickerTerminalLabel)} regionLabel={t(MODELS_COPY.pickerTerminalCaption)} rows={[6, 18]} />
               </div>
               <div className="home-frame home-only-narrow">
                 <TerminalCapture data={RELEASED_CAPTURE_FRAMES["cols48/01-model-picker"]} label={t(MODELS_COPY.pickerTerminalLabel)} regionLabel={t(MODELS_COPY.pickerTerminalCaption)} rows={[7, 17]} />
@@ -122,23 +116,6 @@ export default async function ModelsPage({ params }: { params: Promise<{ locale:
             ))}
           </ol>
           <div className="models-routes">
-            <div className="tile">
-              <h3 className="models-route-title">{t(MODELS_COPY.routeDeepseekTitle)}</h3>
-              <p>{t(MODELS_COPY.routeDeepseekBody)}</p>
-              {deepseekEnv ? <code>{deepseekEnv}</code> : null}
-            </div>
-            <div className="tile">
-              <h3 className="models-route-title">{t(MODELS_COPY.routeFirstPartyTitle)}</h3>
-              <p>{t(MODELS_COPY.routeFirstPartyBody)}</p>
-              <dl className="models-env">
-                {routeEnv.map((route) => (
-                  <div key={route.id}>
-                    <dt>{route.label}</dt>
-                    <dd><code>{route.env}</code></dd>
-                  </div>
-                ))}
-              </dl>
-            </div>
             <div className="tile">
               <h3 className="models-route-title">{t(MODELS_COPY.routeCompatTitle)}</h3>
               <p>{t(MODELS_COPY.routeCompatBody)}</p>

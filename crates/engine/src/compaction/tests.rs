@@ -213,6 +213,7 @@ fn oversized_tool_pair(id: &str, content: String) -> Vec<Message> {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: id.to_string(),
                 content,

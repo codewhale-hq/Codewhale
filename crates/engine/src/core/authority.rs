@@ -171,7 +171,6 @@ pub struct TurnAuthority {
     pub approval_mode: ApprovalMode,
     run_origin: RunOrigin,
     owner_present: bool,
-    pub dynamic_active_tools: Vec<&'static str>,
     /// Structured record of any narrowing applied to this turn (#3947). The
     /// UI status line, `<turn_meta>`, and doctor all render from here, so a
     /// narrowing that reaches one surface reaches all of them.
@@ -210,7 +209,6 @@ impl TurnAuthority {
             approval_mode,
             run_origin: RunOrigin::Background,
             owner_present: false,
-            dynamic_active_tools: Vec::new(),
             narrowing: None,
         }
     }
@@ -344,7 +342,6 @@ pub fn effective_input_policy(
         approval_mode,
         run_origin: RunOrigin::Background,
         owner_present: false,
-        dynamic_active_tools: Vec::new(),
         narrowing,
     }
 }
@@ -1105,10 +1102,10 @@ pub enum ApprovalRequestDisposition {
 /// closed), then the full-access policy-hold denial, then the `Never` denial —
 /// the live posture wins over any remembered grant (approvals J) — then
 /// auto-approval (full access or a session grant), and only finally a modal.
-/// Extension-origin and creator human-decision forced calls reach that modal
-/// under Full Access and interactive Auto-Review with the owner present; no
-/// remembered grant can satisfy them. `approval_key` is a Rust-minted key,
-/// never an extension label or a claim supplied by the host.
+/// Extension-origin, creator human-decision, search-consent and DeepSeek
+/// page-address forced calls reach that modal under Full Access and interactive Auto-Review with the
+/// owner present; no remembered grant can satisfy them. `approval_key` is a
+/// Rust-minted key, never an extension label or a claim supplied by the host.
 #[must_use]
 pub fn resolve_approval_request_disposition(
     authority: &TurnAuthority,
@@ -1216,7 +1213,6 @@ pub fn get_tool_category(name: &str) -> ToolCategory {
             | "todo_write"
             | "todo_read"
             | "checklist_write"
-            | "note"
             | "update_plan"
             | "search"
             | "file_search"
@@ -1229,16 +1225,12 @@ pub fn get_tool_category(name: &str) -> ToolCategory {
             | "git_commit_plan"
             | "git_review_scope"
             | "project"
-            | "project_map"
-            | "diagnostics"
             | "load_skill"
             | "handle_read"
             | "retrieve_tool_result"
-            | "context_archive_get"
+            | codewhale_tools::names::PRUNE_CONTEXT_NAME
             | "context_archive_search"
-            | "session_get"
             | "session_search"
-            | "memory_get"
             | "memory_search"
             | "validate_data"
             | "tui_help"
@@ -2092,17 +2084,11 @@ mod tests {
         for name in [
             "load_skill",
             "tool_search",
-            "tool_search_tool_regex",
-            "tool_search_tool_bm25",
             "handle_read",
             "retrieve_tool_result",
-            "context_archive_get",
             "context_archive_search",
-            "session_get",
             "session_search",
-            "memory_get",
             "memory_search",
-            "project_map",
             "validate_data",
             "tui_help",
             "show_data",
@@ -2168,8 +2154,6 @@ mod tests {
             "image_ocr",
             "image_analyze",
             "pandoc_convert",
-            "finance",
-            "verify",
             "review",
             "github_issue_context",
             "github_pr_context",

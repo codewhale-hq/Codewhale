@@ -2,17 +2,19 @@ import Link from "next/link";
 import { AUTO_ROUTING_COPY } from "./faq-routing";
 import { GETTING_STARTED_STEPS } from "./getting-started";
 import { releaseView } from "../capabilities";
+import { desktopDownloads, linuxDownloads } from "../desktop-release";
 import { FACTS } from "../facts.generated";
 
 const RELEASED = releaseView(FACTS);
 const ROUTES = RELEASED.counts?.providerRoutes ?? null;
 const RELEASE_TAG = FACTS.latestPublishedRelease?.tag ?? "";
+const DESKTOP = desktopDownloads().length > 0;
+const DESKTOP_LINUX = linuxDownloads() !== null;
 import { pickText } from "../i18n/dictionaries";
 
 interface FaqItem {
   q: string;
   a: React.ReactNode;
-  sources?: string[];
 }
 
 /** `p` prefixes a site path with the reader's locale. */
@@ -23,16 +25,22 @@ export const faqEn = (p: SitePath): FaqItem[] => [
     q: "What is Codewhale?",
     a: (
       <>
-        Codewhale is an open-source agent for building apps and tools, automating workflows, and working across files, terminal commands and connected apps. Add tools through plugins and MCP servers, or use APIs from your own scripts. Each service needs its own setup and authentication. Use the model APIs you already have or local and self-hosted inference. Start it with <code className="inline">codewhale</code> and choose the access and approvals for its work. DeepSeek is the bundled default route; the model and provider are yours to choose.
+        Codewhale is an open-source agent for building apps and tools, automating workflows, and working across files, terminal commands and connected apps. Add tools through plugins and MCP servers, or use APIs from your own scripts. Each service needs its own setup and authentication. Use the model APIs you already have or local and self-hosted inference. {DESKTOP
+          ? <>Start it by opening the desktop app or by running <code className="inline">codewhale</code> in a terminal, and choose the access and approvals for its work.</>
+          : <>Start it with <code className="inline">codewhale</code> and choose the access and approvals for its work.</>} DeepSeek is the bundled default route; the model and provider are yours to choose.
       </>
     ),
-    sources: ["README.md", "docs/GUIDE.md", "docs/PLUGINS.md", "docs/MCP.md", "docs/PROVIDERS.md"],
   },
   {
     q: "How do I install Codewhale?",
     a: (
       <>
-        <p className="mb-2">Published channels differ in timing and platform support:</p>
+        {DESKTOP && (
+          <p className="mb-2">
+            On a Mac{DESKTOP_LINUX ? " or a Linux x64 computer" : ""}, download the desktop app from the <Link href={p("/install#desktop")} className="body-link">install page</Link>, or install the terminal app if you prefer it. Codewhale Desktop has no Windows download. On Windows, install the terminal app.
+          </p>
+        )}
+        <p className="mb-2">{DESKTOP ? "The terminal app's published channels differ in timing and platform support:" : "Published channels differ in timing and platform support:"}</p>
         <pre tabIndex={0} className="code-block mb-2">
 {`# GitHub release binaries (recommended on macOS / Linux)
 ${GETTING_STARTED_STEPS[0].commands[0]}
@@ -57,17 +65,17 @@ brew install Hmbown/deepseek-tui/codewhale
         </p>
       </>
     ),
-    sources: ["README.md", "docs/INSTALL.md", "#1860", "#1914"],
   },
   {
     q: "Is Codewhale free? Do I need an account?",
     a: (
       <>
-        Codewhale is free and MIT licensed, and the terminal app needs no account. With your own API key you pay the provider directly; a model you run yourself needs no key.
+        {DESKTOP
+          ? "The agent and the terminal app are free and MIT licensed. Neither the desktop app nor the terminal app needs an account."
+          : "Codewhale is free and MIT licensed, and the terminal app needs no account."} With your own API key you pay the provider directly; a model you run yourself needs no key.
         Keys you add with <code className="inline">/provider</code> stay on your machine. The footer and <code className="inline">/cost</code> show what a session has cost when the price is known, and an unknown price is shown as unknown, never as free.
       </>
     ),
-    sources: ["README.md", "LICENSE"],
   },
   {
     q: "I use Claude Code, Cursor, or Copilot. What carries over?",
@@ -78,18 +86,17 @@ brew install Hmbown/deepseek-tui/codewhale
         See <Link href={p("/docs/claude-code")} className="body-link">Move from Claude Code</Link>.
       </>
     ),
-    sources: ["README.md", "docs/CLAUDE_PLUGIN_COMPAT.md"],
   },
   {
     q: "Which operating systems does Codewhale run on?",
     a: (
       <>
-        Release binaries cover Linux, macOS and Windows on x64 and arm64; the Linux binaries are static (musl). Android arm64 / Termux is preview support.
+        {DESKTOP && `The desktop app is available for macOS 13 or later on Apple silicon and Intel${DESKTOP_LINUX ? ", and for Linux x64" : ""}. Codewhale Desktop has no Windows download. On Windows, install the terminal app. `}
+        {DESKTOP ? "The terminal app's release binaries" : "Release binaries"} cover Linux, macOS and Windows on x64 and arm64; the Linux binaries are static (musl). Android arm64 / Termux is preview support.
         The OS command sandbox is Seatbelt on macOS and bubblewrap on Linux when it is installed. Windows has no OS sandbox yet, and Full Access turns the sandbox off on every platform.
         See the <Link href={p("/install")} className="body-link">install guide</Link> for each platform.
       </>
     ),
-    sources: ["README.md", "docs/INSTALL.md", "docs/SANDBOX.md"],
   },
   {
     q: "Can I use Codewhale from VS Code?",
@@ -98,18 +105,6 @@ brew install Hmbown/deepseek-tui/codewhale
         Yes. CodeWhale GUI (VS Code) is the community-maintained graphical frontend for the same engine: agent chat, threads, and file changes in a VS Code sidebar, over the local Runtime you already run. Install it from the <a href="https://marketplace.visualstudio.com/items?itemName=HengQuWorld.brotherwhale-vscode" className="body-link">VS Code Marketplace</a>; the source is on <a href="https://github.com/HengQuWorld/CodeWhale-VSCode" className="body-link">GitHub</a>.
       </>
     ),
-    sources: ["README.md"],
-  },
-  {
-    q: "What's the difference between codewhale and codewhale-tui?",
-    a: (
-      <>
-        Since v0.9.5 there is one compiled runtime: the <code className="inline">codewhale</code> command contains the terminal UI directly — there is no separate TUI executable to install.
-        Release installers also expose <code className="inline">codew</code> as a byte-identical short name, and <code className="inline">codewhale update</code> refreshes any legacy <code className="inline">codewhale-tui</code> command path from the same verified bytes.
-        <code className="inline">codewhale-tui</code> survives as the internal TUI crate compiled into the <code className="inline">codewhale-cli</code> Cargo package, so Cargo users install just <code className="inline">codewhale-cli</code>.
-      </>
-    ),
-    sources: ["README.md", "CHANGELOG.md"],
   },
   {
     q: "Is Codewhale the same as DeepSeek TUI? What about the rename?",
@@ -121,7 +116,6 @@ brew install Hmbown/deepseek-tui/codewhale
         DeepSeek is not deprecated. The rename reflects a mission idea put in this version: Codewhale as an agentic terminal for open models across providers, not a narrowing away from DeepSeek.
       </>
     ),
-    sources: ["docs/REBRAND.md", "README.md"],
   },
   {
     q: "How do I set my API key?",
@@ -148,7 +142,6 @@ codewhale doctor         # offline configuration checks`}
         </p>
       </>
     ),
-    sources: ["#907", "#1545", "docs/CONFIGURATION.md"],
   },
   {
     q: "Which providers does Codewhale support?",
@@ -167,14 +160,13 @@ codewhale doctor         # offline configuration checks`}
         </p>
       </>
     ),
-    sources: ["docs/CONFIGURATION.md", "#1978", "#1710"],
   },
   {
     q: "How do I use a gateway or custom endpoint?",
     a: (
       <>
         <p className="mb-2">
-          Use the <code className="inline">openai</code> provider with your endpoint. Put the provider and model before the provider table in <code className="inline">~/.codewhale/config.toml</code>:
+          The <code className="inline">ollama</code>, <code className="inline">vllm</code> and <code className="inline">sglang</code> providers are built in. For any other OpenAI-compatible server, use the <code className="inline">openai</code> provider with your endpoint. Put the provider and model before the provider table in <code className="inline">~/.codewhale/config.toml</code>:
         </p>
         <pre tabIndex={0} className="code-block mb-2">
 {`# ~/.codewhale/config.toml
@@ -190,54 +182,24 @@ base_url = "https://your-gateway.example/v1"`}
         </p>
       </>
     ),
-    sources: ["docs/CONFIGURATION.md"],
   },
   {
-    q: "Can I use a self-hosted model or my own endpoint?",
-    a: (
-      <>
-        Yes. Point the <code className="inline">openai</code> provider at any OpenAI-compatible server (llama.cpp, text-generation-webui, Aphrodite and others) with a custom <code className="inline">base_url</code>.
-        The <code className="inline">vllm</code> and <code className="inline">sglang</code> providers are built in, and <code className="inline">ollama</code> works too.
-        Codewhale also respects <code className="inline">DEEPSEEK_ALLOW_INSECURE_HTTP=true</code> for local HTTP endpoints.
-        Hugging Face Inference Providers are also available through the <code className="inline">huggingface</code> provider. Broader Hub discovery, model cards, datasets, and Jobs belong to Model Lab.
-      </>
-    ),
-    sources: ["#574", "#1303", "docs/CONFIGURATION.md"],
-  },
-  {
-    q: "What are Plan, Work, and Operate modes?",
+    q: "What are Plan and Work modes?",
     a: (
       <>
         <ul className="list-disc pl-5 space-y-2 text-sm text-ink-soft">
-          <li><strong>Plan</strong> — Read-only investigation. Can grep, read files, list directories, fetch URLs. Cannot write or execute shell.</li>
-          <li><strong>Work</strong> — Interactive work with files, commands and connected tools. Tool availability and approval prompts follow the active configuration and permission posture.</li>
-          <li><strong>Operate</strong> — Direct tools follow the same permission, sandbox, shell, and safety rules as Work. Fleet workers are preferred for independent, parallel, background, or long-running work, but delegation is not mandatory. Workflow is optional for ordered phases and gates.</li>
+          <li><strong>Plan</strong>: Read-only investigation. Codewhale can grep, read files, list directories, and perform permitted research, but refuses file edits and shell commands.</li>
+          <li><strong>Work</strong>: Interactive work with files, commands, and connected tools. Tool availability and approval prompts follow your active configuration and permission posture.</li>
         </ul>
         <p className="mt-2">
-          When the composer is empty, press <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Tab</kbd> to cycle modes.
-          Press <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Shift+Tab</kbd> to cycle the independent Ask / Auto-Review / Full Access permission posture; Plan remains read-only.
+          Press <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Shift+Tab</kbd> to step the permission dial: Ask → Accept Edits → Plan → Auto-Review → Full Access. Plan selects Plan mode; every other stop runs Work with that permission posture. <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Tab</kbd> completes commands, file mentions, and suggestions without changing modes. Operate was retired; <code className="inline">/mode operate</code> maps to Work.
         </p>
       </>
     ),
-    sources: ["docs/MODES.md"],
   },
   {
     q: pickText(AUTO_ROUTING_COPY.question, "en"),
     a: pickText(AUTO_ROUTING_COPY.answer, "en"),
-    sources: ["docs/CONFIGURATION.md"],
-  },
-  {
-    q: "What does /goal do?",
-    a: (
-      <>
-        <code className="inline">/goal</code> sets a goal for the current TUI session.
-        App-server clients can also persist a thread-scoped goal through the
-        <code className="inline">thread/goal/*</code> methods. It does not add another
-        app mode; the mode switcher remains Plan, Work, and Operate, while permission posture is selected independently.
-        Track progress in <a href="https://github.com/codewhale-hq/CodeWhale/issues/891" className="body-link">#891</a>.
-      </>
-    ),
-    sources: ["#891"],
   },
   {
     q: "Is my code safe? What sandboxing does Codewhale use?",
@@ -251,9 +213,8 @@ base_url = "https://your-gateway.example/v1"`}
         and closed enums to a first-party endpoint at telemetry.codewhale.net,
         a Cloudflare Worker whose full source is in the repository. Its storage has no IP,
         country, or geo column, records no request logs,
-        and retains records for three months. Optional PostHog forwarding requires
-        separate operator configuration and verified IP-safe egress; its retention
-        is a separate project setting. Source support does not establish activation. Set{" "}
+        and retains records for three months. Counts stay first-party only and are not
+        forwarded to third-party analytics processors. Set{" "}
         <code className="inline">telemetry_endpoint = &quot;&quot;</code> to stay
         enabled and contact nobody. It never carries conversations, code, prompts,
         files, file/repo/branch names, model content, credentials, or a per-turn or
@@ -270,7 +231,6 @@ base_url = "https://your-gateway.example/v1"`}
         Permission posture is configurable per session.
       </>
     ),
-    sources: [".github/SECURITY.md", "docs/PROVIDERS.md", "docs/RUNTIME_API.md"],
   },
   {
     q: "How do MCP servers work?",
@@ -281,18 +241,16 @@ base_url = "https://your-gateway.example/v1"`}
         See the <Link href={p("/docs/mcp")} className="body-link">docs page</Link> for configuration examples.
       </>
     ),
-    sources: ["docs/MCP.md"],
   },
   {
     q: "How do I contribute?",
     a: (
       <>
-        No CLA required. Fork, branch with conventional commits (<code className="inline">feat:</code>, <code className="inline">fix:</code>, etc.), run the local checks, open a PR.
+        No CLA required. Open a Contribution issue with a design, a failing test, or a link to your branch or patch; a maintainer brings it onto main, runs the checks, and credits you as author or co-author.
         The maintainer reads everything personally. Start with issues labeled <code className="inline">good first issue</code>.
         See the <Link href={p("/contribute")} className="body-link">contribute page</Link> and <a href="https://github.com/codewhale-hq/CodeWhale/blob/main/CONTRIBUTING.md" className="body-link">CONTRIBUTING.md</a>.
       </>
     ),
-    sources: ["CONTRIBUTING.md"],
   },
   {
     q: "I'm in China — how do I install? Downloads are slow.",
@@ -317,7 +275,6 @@ registry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"`}
         </p>
       </>
     ),
-    sources: ["README.md", "#1914", "docs/CNB_MIRROR.md"],
   },
   {
     q: "Is codewhale.net the official site? What about mirrors?",
@@ -346,39 +303,10 @@ registry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"`}
         </p>
       </>
     ),
-    sources: ["#2624", "#3421", "docs/CNB_MIRROR.md"],
-  },
-  {
-    q: "My API key was rejected or I get auth errors on first run.",
-    a: (
-      <>
-        <p className="mb-2">Start with <code className="inline">codewhale doctor</code> for an offline report of configuration paths, declared credential sources and tool setup. It does not test live connectivity by default.</p>
-        <p className="mb-2">Use <code className="inline">codewhale doctor --probe-api</code> to explicitly test your hosted provider, or <code className="inline">codewhale doctor --probe-local</code> for a local endpoint. A local probe may start a managed local service.</p>
-        <p className="mb-2">Common causes:</p>
-        <ul className="list-disc pl-5 space-y-1 text-sm text-ink-soft">
-          <li>Stale <code className="inline">DEEPSEEK_API_KEY</code> in shell startup file — open a fresh shell or use <code className="inline">codewhale auth set</code></li>
-          <li>Key from wrong provider — make sure the key matches the provider you're using</li>
-          <li>Network connectivity — check <code className="inline">curl https://api.deepseek.com/v1/models</code></li>
-        </ul>
-      </>
-    ),
-    sources: ["#907", "#1545", "docs/CONFIGURATION.md"],
-  },
-  {
-    q: "What is Model Lab? What Hugging Face pieces are available?",
-    a: (
-      <>
-        The <code className="inline">huggingface</code> provider is the shipped OpenAI-compatible route for Hugging Face Inference Providers.
-        Model Lab is the planned open-model infrastructure layer for Hub discovery, model cards, datasets, safetensors adapters, and Jobs.
-        Track broader progress in <a href="https://github.com/codewhale-hq/CodeWhale/issues/1977" className="body-link">#1977</a>.
-      </>
-    ),
-    sources: ["#1977", "docs/MODEL_LAB.md"],
   },
   {
     q: "Why is token consumption so high? / Why is cache hit rate low?",
     a: pickText(AUTO_ROUTING_COPY.cache, "en"),
-    sources: ["docs/CONFIGURATION.md"],
   },
   {
     q: "How do I update Codewhale?",
@@ -403,7 +331,6 @@ brew update && brew upgrade codewhale`}
         </p>
       </>
     ),
-    sources: ["README.md", "#1869", "#1914"],
   },
 ];
 
@@ -412,16 +339,22 @@ export const faqZh = (p: SitePath): FaqItem[] => [
     q: "Codewhale 是什么？",
     a: (
       <>
-        Codewhale 是一个开源智能体，用于构建应用和工具、自动化工作流，并在文件、终端命令和已连接的应用之间完成任务。通过插件和 MCP 服务添加工具，或在自己的脚本中使用 API。每项服务都需要单独配置并完成身份验证。使用你已有的模型 API，或连接本地、自托管推理服务。运行 <code className="inline">codewhale</code> 启动，并设定访问范围和审批方式。DeepSeek 是内置默认路由，模型与提供商仍由你选择。
+        Codewhale 是一个开源智能体，用于构建应用和工具、自动化工作流，并在文件、终端命令和已连接的应用之间完成任务。通过插件和 MCP 服务添加工具，或在自己的脚本中使用 API。每项服务都需要单独配置并完成身份验证。使用你已有的模型 API，或连接本地、自托管推理服务。{DESKTOP
+          ? <>打开桌面应用，或在终端中运行 <code className="inline">codewhale</code> 启动，并设定访问范围和审批方式。</>
+          : <>运行 <code className="inline">codewhale</code> 启动，并设定访问范围和审批方式。</>}DeepSeek 是内置默认路由，模型与提供商仍由你选择。
       </>
     ),
-    sources: ["README.md", "docs/GUIDE.md", "docs/PLUGINS.md", "docs/MCP.md", "docs/PROVIDERS.md"],
   },
   {
     q: "如何安装 Codewhale？",
     a: (
       <>
-        <p className="mb-2">已发布渠道的更新时间与平台覆盖各不相同：</p>
+        {DESKTOP && (
+          <p className="mb-2">
+            在 Mac{DESKTOP_LINUX ? " 或 Linux x64 电脑" : " "}上，可以从<Link href={p("/install#desktop")} className="body-link">安装页面</Link>下载桌面应用；如果你更喜欢终端，也可以安装终端应用。Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。
+          </p>
+        )}
+        <p className="mb-2">{DESKTOP ? "终端应用各发布渠道的更新时间与平台覆盖各不相同：" : "已发布渠道的更新时间与平台覆盖各不相同："}</p>
         <pre tabIndex={0} className="code-block mb-2">
 {`# GitHub Releases 二进制（macOS / Linux 推荐方式）
 ${GETTING_STARTED_STEPS[0].commands[0]}
@@ -445,17 +378,17 @@ brew install Hmbown/deepseek-tui/codewhale
         </p>
       </>
     ),
-    sources: ["README.md", "docs/INSTALL.md", "#1860", "#1914"],
   },
   {
     q: "Codewhale 免费吗？需要注册账号吗？",
     a: (
       <>
-        Codewhale 免费，采用 MIT 许可证，终端应用无需账号。使用你自己的 API 密钥时，费用直接付给提供商；你自己运行的模型无需密钥。
+        {DESKTOP
+          ? "智能体和终端应用免费，采用 MIT 许可证。桌面应用和终端应用都无需账号。"
+          : "Codewhale 免费，采用 MIT 许可证，终端应用无需账号。"}使用你自己的 API 密钥时，费用直接付给提供商；你自己运行的模型无需密钥。
         通过 <code className="inline">/provider</code> 添加的密钥只保存在你的机器上。价格已知时，页脚和 <code className="inline">/cost</code> 会显示本次会话的花费；价格未知时显示为未知，绝不显示为免费。
       </>
     ),
-    sources: ["README.md", "LICENSE"],
   },
   {
     q: "我在用 Claude Code、Cursor 或 Copilot，哪些设置可以沿用？",
@@ -466,18 +399,17 @@ brew install Hmbown/deepseek-tui/codewhale
         详见<Link href={p("/docs/claude-code")} className="body-link">从 Claude Code 迁移</Link>。
       </>
     ),
-    sources: ["README.md", "docs/CLAUDE_PLUGIN_COMPAT.md"],
   },
   {
     q: "Codewhale 支持哪些操作系统？",
     a: (
       <>
-        发布的二进制文件覆盖 x64 和 arm64 上的 Linux、macOS 和 Windows；Linux 二进制为静态链接（musl）。Android arm64 / Termux 为预览支持。
+        {DESKTOP && `桌面应用支持 macOS 13 或更高版本（Apple 芯片和 Intel）${DESKTOP_LINUX ? "，以及 Linux x64" : ""}。Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。`}
+        {DESKTOP ? "终端应用发布的二进制文件" : "发布的二进制文件"}覆盖 x64 和 arm64 上的 Linux、macOS 和 Windows；Linux 二进制为静态链接（musl）。Android arm64 / Termux 为预览支持。
         命令的系统沙箱在 macOS 上使用 Seatbelt，在 Linux 上安装了 bubblewrap 时使用 bubblewrap。Windows 目前没有系统沙箱，Full Access 在所有平台上都会关闭沙箱。
         各平台的安装方式见<Link href={p("/install")} className="body-link">安装指南</Link>。
       </>
     ),
-    sources: ["README.md", "docs/INSTALL.md", "docs/SANDBOX.md"],
   },
   {
     q: "可以在 VS Code 中使用 Codewhale 吗？",
@@ -486,18 +418,6 @@ brew install Hmbown/deepseek-tui/codewhale
         可以。CodeWhale GUI（VS Code）是社区维护的图形前端，运行同一个引擎：在 VS Code 侧边栏中对话、管理线程并查看文件变更，连接你本机已在运行的 Runtime。可从 <a href="https://marketplace.visualstudio.com/items?itemName=HengQuWorld.brotherwhale-vscode" className="body-link">VS Code Marketplace</a> 安装；源码见 <a href="https://github.com/HengQuWorld/CodeWhale-VSCode" className="body-link">GitHub</a>。
       </>
     ),
-    sources: ["README.md"],
-  },
-  {
-    q: "codewhale 和 codewhale-tui 有什么区别？",
-    a: (
-      <>
-        自 v0.9.5 起只有一个编译好的运行时：<code className="inline">codewhale</code> 命令直接内置终端 UI——不再有需要单独安装的 TUI 可执行文件。
-        发布安装器同时提供字节完全相同的 <code className="inline">codew</code> 短名称，<code className="inline">codewhale update</code> 会用同一份经过校验的字节刷新任何遗留的 <code className="inline">codewhale-tui</code> 命令路径。
-        <code className="inline">codewhale-tui</code> 仅以内部 TUI crate 的形式存在，编译进 <code className="inline">codewhale-cli</code> Cargo 包，因此 Cargo 用户只需安装 <code className="inline">codewhale-cli</code>。
-      </>
-    ),
-    sources: ["README.md", "CHANGELOG.md"],
   },
   {
     q: "Codewhale 和 DeepSeek TUI 是什么关系？改名是怎么回事？",
@@ -508,7 +428,6 @@ brew install Hmbown/deepseek-tui/codewhale
         DeepSeek 并未被弃用。改名是为了体现 Codewhale 更广泛的使命——成为面向所有提供商的开放模型智能体终端，而非弱化 DeepSeek 的地位。
       </>
     ),
-    sources: ["docs/REBRAND.md", "README.md"],
   },
   {
     q: "如何设置 API 密钥？",
@@ -535,7 +454,6 @@ codewhale doctor         # 离线配置检查`}
         </p>
       </>
     ),
-    sources: ["#907", "#1545", "docs/CONFIGURATION.md"],
   },
   {
     q: "Codewhale 支持哪些提供商？",
@@ -554,14 +472,13 @@ codewhale doctor         # 离线配置检查`}
         </p>
       </>
     ),
-    sources: ["docs/CONFIGURATION.md", "#1978", "#1710"],
   },
   {
     q: "如何使用网关或自定义端点？",
     a: (
       <>
         <p className="mb-2">
-          使用 <code className="inline">openai</code> 提供商并指向你的端点。请在 <code className="inline">~/.codewhale/config.toml</code> 中把提供商和模型设置放在提供商配置表之前：
+          <code className="inline">ollama</code>、<code className="inline">vllm</code> 和 <code className="inline">sglang</code> 提供商已内置。其他兼容 OpenAI 的服务器，请使用 <code className="inline">openai</code> 提供商并指向你的端点。请在 <code className="inline">~/.codewhale/config.toml</code> 中把提供商和模型设置放在提供商配置表之前：
         </p>
         <pre tabIndex={0} className="code-block mb-2">
 {`# ~/.codewhale/config.toml
@@ -577,53 +494,24 @@ base_url = "https://your-gateway.example/v1"`}
         </p>
       </>
     ),
-    sources: ["docs/CONFIGURATION.md"],
   },
   {
-    q: "可以使用自托管模型或我自己的端点吗？",
-    a: (
-      <>
-        可以。把 <code className="inline">openai</code> 提供商指向任何 OpenAI 兼容服务（llama.cpp、text-generation-webui、Aphrodite 等），并设置自定义 <code className="inline">base_url</code>。
-        <code className="inline">vllm</code> 和 <code className="inline">sglang</code> 提供商已内置，<code className="inline">ollama</code> 同样可用。
-        Codewhale 也支持 <code className="inline">DEEPSEEK_ALLOW_INSECURE_HTTP=true</code> 用于本地 HTTP 端点。
-        Hugging Face Inference Providers 也可以通过 <code className="inline">huggingface</code> provider 使用。更完整的 Hub 发现、模型卡片、数据集和 Jobs 属于 Model Lab。
-      </>
-    ),
-    sources: ["#574", "#1303", "docs/CONFIGURATION.md"],
-  },
-  {
-    q: "Plan、Work、Operate 三种模式有什么区别？",
+    q: "Plan 和 Work 两种模式有什么区别？",
     a: (
       <>
         <ul className="list-disc pl-5 space-y-2 text-sm text-ink-soft">
-          <li><strong>Plan（计划）</strong> — 只读调查。可以 grep、读文件、列目录、抓取 URL。不能写入或执行 Shell。</li>
-          <li><strong>Work（执行）</strong> — 交互式执行任务，可处理文件、运行命令并使用已连接的工具。工具是否可用以及何时请求批准，取决于当前配置和权限姿态。</li>
-          <li><strong>Operate（编排）</strong> — 直接工具遵循与 Work 相同的权限、沙箱、Shell 和安全规则。独立、并行、后台或长时间工作会优先交给 fleet worker，但不强制委派；只有需要有序阶段和门禁时才需要 Workflow。</li>
+          <li><strong>Plan（计划）</strong>：只读调查。Codewhale 可以 grep、读文件、列目录并进行策略允许的研究，但会拒绝文件修改与 Shell 命令。</li>
+          <li><strong>Work（执行）</strong>：交互式执行任务，可处理文件、运行命令并使用已连接的工具。工具是否可用以及何时请求批准，取决于当前配置和权限姿态。</li>
         </ul>
         <p className="mt-2">
-          输入区为空时，按 <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Tab</kbd> 切换模式。
-          按 <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Shift+Tab</kbd> 循环独立的 Ask / Auto-Review / Full Access 权限姿态；Plan 始终只读。
+          按 <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Shift+Tab</kbd> 切换权限拨盘：Ask → Accept Edits → Plan → Auto-Review → Full Access。Plan 档使用 Plan 模式，其余各档以对应权限姿态运行 Work。<kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Tab</kbd> 只补全命令、文件提及和建议，不会切换模式。Operate 已退役，<code className="inline">/mode operate</code> 会映射到 Work。
         </p>
       </>
     ),
-    sources: ["docs/MODES.md"],
   },
   {
     q: pickText(AUTO_ROUTING_COPY.question, "zh"),
     a: pickText(AUTO_ROUTING_COPY.answer, "zh"),
-    sources: ["docs/CONFIGURATION.md"],
-  },
-  {
-    q: "什么是 Goal 模式？现在可用吗？",
-    a: (
-      <>
-        <code className="inline">/goal</code> 为当前 TUI 会话设置目标，支持 <code className="inline">pause</code>、<code className="inline">resume</code>、<code className="inline">complete</code>、<code className="inline">blocked</code> 和 <code className="inline">clear</code> 控制。
-        App-server 客户端也可以通过 <code className="inline">thread/goal/*</code> 方法持久化线程范围的目标，支持 <code className="inline">set</code>、<code className="inline">get</code> 和 <code className="inline">clear</code>。
-        它不会新增一个应用模式；模式切换器仍然是 Plan、Work 和 Operate，权限姿态独立选择。
-        跟踪进展：<a href="https://github.com/codewhale-hq/CodeWhale/issues/891" className="body-link">#891</a>。
-      </>
-    ),
-    sources: ["#891"],
   },
   {
     q: "我的代码安全吗？Codewhale 使用什么沙箱机制？",
@@ -633,7 +521,7 @@ base_url = "https://your-gateway.example/v1"`}
         关闭是会被后续版本保留的选择；显示告知绝不会代你记录任何同意。开启时，会话只会把聚合的会话、功能与错误计数以及封闭枚举 POST 到 telemetry.codewhale.net 上的第一方端点，
         那是一个 Cloudflare Worker，完整源码就在仓库里。
         它的存储中没有 IP、国家或地理位置列，不记录请求日志，保留期固定为三个月。
-        可选的 PostHog 转发需要运营方单独配置，并验证出口不会转发客户端 IP；其保留期由项目另行设置。源码支持不代表已启用。
+        计数仅保留在第一方，不转发给任何第三方分析处理方。
         若想保持启用但不联系任何服务器，设置 <code className="inline">telemetry_endpoint = &quot;&quot;</code>。
         它永远不会携带对话、代码、prompt、文件、文件/仓库/分支名、模型内容、凭据，也不发送逐轮或逐工具时间线（见<a href="https://github.com/codewhale-hq/CodeWhale/blob/main/docs/TELEMETRY.md" className="body-link">遥测 schema</a>；
         可用 <code className="inline">codewhale config set telemetry false</code> 或
@@ -644,7 +532,6 @@ base_url = "https://your-gateway.example/v1"`}
         权限姿态可按会话配置。
       </>
     ),
-    sources: [".github/SECURITY.md", "docs/PROVIDERS.md", "docs/RUNTIME_API.md"],
   },
   {
     q: "MCP 服务器如何工作？",
@@ -655,18 +542,16 @@ base_url = "https://your-gateway.example/v1"`}
         查看 <Link href={p("/docs/mcp")} className="body-link">文档页面</Link> 了解配置示例。
       </>
     ),
-    sources: ["docs/MCP.md"],
   },
   {
     q: "如何参与贡献？",
     a: (
       <>
-        无需签署 CLA。Fork、用约定式提交（<code className="inline">feat:</code>、<code className="inline">fix:</code> 等）创建分支、通过本地检查、提交 PR。
+        无需签署 CLA。提交贡献 issue，附上设计、失败的测试，或你的分支、补丁的链接；维护者会把它合入 main、运行检查，并把你署为作者或共同作者。
         维护者亲自阅读每一条内容。从标记为 <code className="inline">good first issue</code> 的议题开始。
         查看 <Link href={p("/contribute")} className="body-link">贡献页面</Link> 和 <a href="https://github.com/codewhale-hq/CodeWhale/blob/main/CONTRIBUTING.md" className="body-link">CONTRIBUTING.md</a>。
       </>
     ),
-    sources: ["CONTRIBUTING.md"],
   },
   {
     q: "我在国内，安装很慢怎么办？",
@@ -691,7 +576,6 @@ registry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"`}
         </p>
       </>
     ),
-    sources: ["README.md", "#1914", "docs/CNB_MIRROR.md"],
   },
   {
     q: "codewhale.net 是官方网站吗？镜像站点呢？",
@@ -719,39 +603,10 @@ registry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"`}
         </p>
       </>
     ),
-    sources: ["#2624", "#3421", "docs/CNB_MIRROR.md"],
-  },
-  {
-    q: "首次运行时提示 API 密钥被拒绝或认证错误？",
-    a: (
-      <>
-        <p className="mb-2">先运行 <code className="inline">codewhale doctor</code>，查看配置路径、已声明的凭据来源和工具设置的离线报告。默认情况下，它不测试实际连接。</p>
-        <p className="mb-2">用 <code className="inline">codewhale doctor --probe-api</code> 明确测试托管提供商，或用 <code className="inline">codewhale doctor --probe-local</code> 检查本地端点。本地探针可能启动由桌面应用管理的本地服务。</p>
-        <p className="mb-2">常见原因：</p>
-        <ul className="list-disc pl-5 space-y-1 text-sm text-ink-soft">
-          <li>Shell 启动文件中的 <code className="inline">DEEPSEEK_API_KEY</code> 已过期——打开新 Shell 或使用 <code className="inline">codewhale auth set</code></li>
-          <li>密钥来自错误的提供商——确保密钥与你使用的提供商匹配</li>
-          <li>网络连接问题——检查 <code className="inline">curl https://api.deepseek.com/v1/models</code></li>
-        </ul>
-      </>
-    ),
-    sources: ["#907", "#1545", "docs/CONFIGURATION.md"],
-  },
-  {
-    q: "Model Lab 是什么？Hugging Face 哪些部分可用？",
-    a: (
-      <>
-        <code className="inline">huggingface</code> provider 是已经接入的 OpenAI 兼容 Hugging Face Inference Providers 路由。
-        Model Lab 是规划中的开放模型基础设施层：Hub 发现、模型卡片、数据集、safetensors 适配器和 Jobs。
-        更完整的进展见 <a href="https://github.com/codewhale-hq/CodeWhale/issues/1977" className="body-link">#1977</a>。
-      </>
-    ),
-    sources: ["#1977", "docs/MODEL_LAB.md"],
   },
   {
     q: "为什么 token 消耗这么大？/ 缓存命中率为什么低？",
     a: pickText(AUTO_ROUTING_COPY.cache, "zh"),
-    sources: ["docs/CONFIGURATION.md"],
   },
   {
     q: "如何更新 Codewhale？",
@@ -776,7 +631,6 @@ brew update && brew upgrade codewhale`}
         </p>
       </>
     ),
-    sources: ["README.md", "#1869", "#1914"],
   },
 ];
 

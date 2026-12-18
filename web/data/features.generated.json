@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "feba1b6f8871d7a7769aaa57d67497816a7786bc72319980f32a98ae1406a86f"
+    "sha256": "b5135982e4451a637315fa85662ad6cae7d21a1d68e07bf8ec56de6872e4cc83"
   },
   "features": [
     {
@@ -60,7 +60,7 @@
     {
       "id": "cloud-computer-dispatch",
       "name": "Cloud computer conversations",
-      "summary": "Dispatch, inspect, continue and stop one account cloud conversation from terminal and desktop, saved whales included.",
+      "summary": "Confirm EU compute with --eu-compute-opt-in when creating a computer. Run cloud conversations from terminal and Desktop.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -73,7 +73,7 @@
     {
       "id": "shell-tool",
       "name": "Shell tool",
-      "summary": "Runs shell commands for the agent through the approval gate and sandbox.",
+      "summary": "Runs commands under approval and sandbox rules. Disabling shell_tool removes it from delegated sessions too.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -99,7 +99,7 @@
     {
       "id": "subagents",
       "name": "Sub-agents",
-      "summary": "Delegates bounded work to background child agents with their own budgets.",
+      "summary": "Child agents have their own budgets, get file-tool hints after read-only shell refusals and report back to Whale homes.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -124,9 +124,23 @@
       "registryLine": 121
     },
     {
+      "id": "web-search-consent",
+      "name": "Third-party web search consent",
+      "summary": "Asks once before a search goes to a third-party search service; [search] third_party = ask, on or off.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable",
+        "api": "stable"
+      },
+      "since": "0.10.5",
+      "flag": null,
+      "docs": "docs/CONFIGURATION.md#web-search-provider",
+      "registryLine": 132
+    },
+    {
       "id": "apply-patch",
       "name": "apply_patch",
-      "summary": "Edits files with structured patches the user can review and undo.",
+      "summary": "Applies reviewable, reversible edits and suggests rereading files when patch context is missing or ambiguous.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -134,12 +148,12 @@
       "since": "0.1.0",
       "flag": "apply_patch",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 132
+      "registryLine": 142
     },
     {
       "id": "mcp-client",
       "name": "MCP connectors",
-      "summary": "A plugin kind: connects MCP servers, exposes permitted tools and records connection status for the model.",
+      "summary": "Connects MCP servers, exposes their tools and status, and reconnects or switches an OAuth account.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -148,7 +162,7 @@
       "since": "0.1.0",
       "flag": "mcp",
       "docs": "docs/MCP.md",
-      "registryLine": 143
+      "registryLine": 153
     },
     {
       "id": "mcp-tool-approval",
@@ -162,7 +176,22 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/MCP.md",
-      "registryLine": 154
+      "registryLine": 164
+    },
+    {
+      "id": "mcp-apps",
+      "name": "MCP Apps",
+      "summary": "Sandboxed SEP-1865 ui:// views in chat and the side panel. App-only tools stay hidden from the model.",
+      "status": "experimental",
+      "surfaces": {
+        "desktop": "preview",
+        "web": "preview",
+        "api": "preview"
+      },
+      "since": null,
+      "flag": null,
+      "docs": "docs/MCP.md#mcp-apps",
+      "registryLine": 174
     },
     {
       "id": "exec-policy",
@@ -176,7 +205,7 @@
       "since": "0.1.0",
       "flag": "exec_policy",
       "docs": "docs/AUTHORIZATION_ORDER.md",
-      "registryLine": 164
+      "registryLine": 183
     },
     {
       "id": "vision-model",
@@ -189,25 +218,12 @@
       "since": "0.8.32",
       "flag": "vision_model",
       "docs": "docs/CONFIGURATION.md",
-      "registryLine": 175
-    },
-    {
-      "id": "verify-tool",
-      "name": "verify tool",
-      "summary": "Lets the agent ask for an adversarial self-critique of its own work.",
-      "status": "stable",
-      "surfaces": {
-        "tui": "stable"
-      },
-      "since": "0.9.2",
-      "flag": "verify_tool",
-      "docs": "docs/CONFIGURATION.md#feature-flags",
-      "registryLine": 186
+      "registryLine": 194
     },
     {
       "id": "code-mode",
       "name": "Code mode",
-      "summary": "execute_tools programs compose MCP, plugin and native tool calls under the normal gate.",
+      "summary": "Python programs discover and call tools under normal permissions.",
       "status": "experimental",
       "surfaces": {
         "tui": "stable"
@@ -215,11 +231,24 @@
       "since": "0.10.0",
       "flag": "code_mode",
       "docs": "docs/TOOL_SURFACE.md#code-mode-execute_tools",
-      "registryLine": 197
+      "registryLine": 205
+    },
+    {
+      "id": "context-pruning",
+      "name": "Context pruning",
+      "summary": "prune_context offloads older messages in the root session and states the cache cost; [tools.overrides] turns it off.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable"
+      },
+      "since": "0.10.5",
+      "flag": null,
+      "docs": "docs/CONFIGURATION.md#turn-off-prune_context",
+      "registryLine": 216
     },
     {
       "id": "extension-host",
-      "name": "Extension host",
+      "name": "Plugin host",
       "summary": "Runs reviewed TypeScript/JavaScript tools, commands and bounded Git review scopes through Engine approvals in a sidecar.",
       "status": "flagged",
       "surfaces": {
@@ -230,7 +259,7 @@
       "since": "0.10.1",
       "flag": "extension_host",
       "docs": "docs/EXTENSIONS.md",
-      "registryLine": 208
+      "registryLine": 226
     },
     {
       "id": "plugin-creator",
@@ -244,22 +273,8 @@
       },
       "since": "0.10.3",
       "flag": "plugin_creator",
-      "docs": "docs/MODES.md",
-      "registryLine": 219
-    },
-    {
-      "id": "finance-host",
-      "name": "Finance host",
-      "summary": "Routes opted-in finance tools through the bundled Native host under the existing permission and sandbox gates.",
-      "status": "flagged",
-      "surfaces": {
-        "tui": "preview",
-        "api": "preview"
-      },
-      "since": "0.10.1",
-      "flag": "finance_host",
-      "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 230
+      "docs": "docs/CREATOR_MODE.md",
+      "registryLine": 237
     },
     {
       "id": "data-host",
@@ -273,12 +288,25 @@
       "since": "0.10.1",
       "flag": "data_host",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 241
+      "registryLine": 248
+    },
+    {
+      "id": "minimax-speech",
+      "name": "MiniMax speech synthesis",
+      "summary": "Generates audio with the speech tool on the configured MiniMax HTTP route.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable"
+      },
+      "since": "0.10.5",
+      "flag": null,
+      "docs": "docs/MEDIA_MODELS.md",
+      "registryLine": 259
     },
     {
       "id": "speech-host",
       "name": "Speech host",
-      "summary": "Routes opted-in speech tools through the bundled Native host while Rust retains credentials and permissions.",
+      "summary": "Prepares speech options, including MiniMax models and formats, in the bundled host. Rust owns credentials and files.",
       "status": "flagged",
       "surfaces": {
         "tui": "preview",
@@ -287,7 +315,7 @@
       "since": "0.10.1",
       "flag": "speech_host",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 252
+      "registryLine": 269
     },
     {
       "id": "pdf-host",
@@ -301,7 +329,7 @@
       "since": "0.10.1",
       "flag": "pdf_host",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 263
+      "registryLine": 280
     },
     {
       "id": "ocr-host",
@@ -315,7 +343,7 @@
       "since": "0.10.1",
       "flag": "ocr_host",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 274
+      "registryLine": 291
     },
     {
       "id": "github-host",
@@ -329,7 +357,7 @@
       "since": "0.10.1",
       "flag": "github_host",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 285
+      "registryLine": 302
     },
     {
       "id": "web-search-host",
@@ -343,7 +371,7 @@
       "since": "0.10.1",
       "flag": "web_search_host",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 296
+      "registryLine": 313
     },
     {
       "id": "web-extract-host",
@@ -357,7 +385,7 @@
       "since": "0.10.1",
       "flag": "web_extract_host",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 307
+      "registryLine": 324
     },
     {
       "id": "review-host",
@@ -371,7 +399,7 @@
       "since": "0.10.1",
       "flag": "review_host",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 318
+      "registryLine": 335
     },
     {
       "id": "modes",
@@ -385,7 +413,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/MODES.md",
-      "registryLine": 331
+      "registryLine": 348
     },
     {
       "id": "permission-postures",
@@ -399,7 +427,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/MODES.md#permission-posture",
-      "registryLine": 340
+      "registryLine": 357
     },
     {
       "id": "sandbox",
@@ -412,12 +440,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/SANDBOX.md",
-      "registryLine": 349
+      "registryLine": 366
     },
     {
       "id": "providers",
       "name": "Providers",
-      "summary": "Provider routes including Tinker, Runcrate and Tencent TokenHub, with scoped facts, limits and price estimates.",
+      "summary": "Provider routes including Tinker, Tencent TokenHub and Cysuo, with scoped facts, limits and prices.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -426,7 +454,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/PROVIDERS.md",
-      "registryLine": 358
+      "registryLine": 375
     },
     {
       "id": "model-routing",
@@ -439,7 +467,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/CONFIGURATION.md#auto-model-routing-auto-autorouter",
-      "registryLine": 367
+      "registryLine": 384
     },
     {
       "id": "model-catalog-refresh",
@@ -453,7 +481,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CATALOG_REFRESH.md",
-      "registryLine": 376
+      "registryLine": 393
     },
     {
       "id": "output-limit-answer-recovery",
@@ -467,12 +495,25 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#reasoning-only-recovery-reasoning_only",
-      "registryLine": 386
+      "registryLine": 403
+    },
+    {
+      "id": "slash-command-discovery",
+      "name": "Slash command discovery",
+      "summary": "Slash completion, /help and codewhale docs-manifest expose registered commands, aliases and supported command forms.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable"
+      },
+      "since": null,
+      "flag": null,
+      "docs": "docs/GUIDE.md#6-slash-commands",
+      "registryLine": 413
     },
     {
       "id": "fleet",
       "name": "Fleet",
-      "summary": "Runs and supervises groups of worker agents with receipts and a pre-spend check.",
+      "summary": "Coordinate workers in Fleet mode, review changes and check results, watch progress, and preview local web builds.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -481,7 +522,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/FLEET.md",
-      "registryLine": 396
+      "registryLine": 422
     },
     {
       "id": "environment-placement",
@@ -495,12 +536,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/ENVIRONMENTS.md#environment-aware-fleet-placement-preview",
-      "registryLine": 405
+      "registryLine": 431
     },
     {
       "id": "workflows",
       "name": "Workflows",
-      "summary": "Checked-in .workflow.js scripts coordinate agents step by step.",
+      "summary": "Checked-in .workflow.py scripts coordinate agents step by step in a pure-Rust Monty Python sandbox.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -508,12 +549,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/WORKFLOW_AUTHORING.md",
-      "registryLine": 414
+      "registryLine": 440
     },
     {
       "id": "automatic-workflows",
       "name": "Automatic workflows",
-      "summary": "Turns a broad request into a compact Workflow plan without writing a script.",
+      "summary": "Turns a broad request into a sandboxed Python Workflow script.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -521,12 +562,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/AUTOMATIC_WORKFLOWS.md",
-      "registryLine": 423
+      "registryLine": 449
     },
     {
       "id": "goals",
       "name": "Goals",
-      "summary": "/goal keeps the agent on one objective across turns; optional [goal] judges can independently check complete or blocked.",
+      "summary": "/goal keeps one objective across turns; optional [goal] judges verify complete/blocked with a read-only sub-agent.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -535,7 +576,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/CONFIGURATION.md#goal-loop-goal",
-      "registryLine": 432
+      "registryLine": 458
     },
     {
       "id": "thread-scheduled-turns",
@@ -548,7 +589,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/RUNTIME_API.md",
-      "registryLine": 441
+      "registryLine": 467
     },
     {
       "id": "task-suggestions",
@@ -561,7 +602,7 @@
       "since": "unreleased",
       "flag": null,
       "docs": null,
-      "registryLine": 451
+      "registryLine": 477
     },
     {
       "id": "todos",
@@ -575,7 +616,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 460
+      "registryLine": 486
     },
     {
       "id": "composer-queue-steer",
@@ -589,7 +630,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/KEYBINDINGS.md",
-      "registryLine": 469
+      "registryLine": 495
     },
     {
       "id": "receipts",
@@ -603,7 +644,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/RECEIPTS.md",
-      "registryLine": 478
+      "registryLine": 504
     },
     {
       "id": "preview-request",
@@ -616,7 +657,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/PREVIEW_REQUEST.md",
-      "registryLine": 488
+      "registryLine": 514
     },
     {
       "id": "present-handoff",
@@ -630,7 +671,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": null,
-      "registryLine": 497
+      "registryLine": 523
     },
     {
       "id": "show-data",
@@ -644,7 +685,21 @@
       "since": "0.10.3",
       "flag": null,
       "docs": null,
-      "registryLine": 506
+      "registryLine": 532
+    },
+    {
+      "id": "read-byte-limit",
+      "name": "Byte limit for text reads",
+      "summary": "Pass max_bytes to read for a smaller numbered text window and use the returned line offset to continue.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable",
+        "api": "stable"
+      },
+      "since": "0.10.6",
+      "flag": null,
+      "docs": "docs/TOOL_SURFACE.md",
+      "registryLine": 541
     },
     {
       "id": "read-media",
@@ -657,7 +712,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/READ_MEDIA.md",
-      "registryLine": 515
+      "registryLine": 551
     },
     {
       "id": "clipboard-image-preview",
@@ -670,7 +725,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/READ_MEDIA.md",
-      "registryLine": 524
+      "registryLine": 560
     },
     {
       "id": "clipboard-image-prune",
@@ -683,7 +738,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/READ_MEDIA.md#pasted-image-storage",
-      "registryLine": 533
+      "registryLine": 569
     },
     {
       "id": "sessions-migrate",
@@ -696,7 +751,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/GUIDE.md#how-do-i-continue-previous-work",
-      "registryLine": 543
+      "registryLine": 579
     },
     {
       "id": "memory",
@@ -710,12 +765,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/MEMORY.md",
-      "registryLine": 553
+      "registryLine": 589
     },
     {
       "id": "skills",
       "name": "Skill plugins",
-      "summary": "Trusted instruction packages with bundle policy, invocation controls, and project-first catalog lookup.",
+      "summary": "Install six starter skills, discover optional packs, and track native skill reads and verified companion launches.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -724,12 +779,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/SKILLS.md",
-      "registryLine": 564
+      "registryLine": 600
     },
     {
       "id": "plugins",
       "name": "Plugins",
-      "summary": "Install, review and trust bundles, preview and import local DSH packages, and restore reviewed snapshots.",
+      "summary": "Install, review and trust bundles, see their source, authorize bundled DSH UI, preview packages, and restore snapshots.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -738,21 +793,23 @@
       "since": null,
       "flag": null,
       "docs": "docs/PLUGINS.md",
-      "registryLine": 573
+      "registryLine": 609
     },
     {
       "id": "computer-use",
       "name": "Computer Use",
-      "summary": "Reviewed app control: one approval covers background and foreground use, fresh targets, bounded batches.",
+      "summary": "Isolated Mac background container with window-scoped sharing, virtual display parking and a live MCP App viewport.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",
+        "desktop": "preview",
+        "web": "preview",
         "api": "preview"
       },
       "since": null,
       "flag": null,
       "docs": "docs/PLUGIN_BUNDLES.md",
-      "registryLine": 582
+      "registryLine": 618
     },
     {
       "id": "script-tools",
@@ -765,7 +822,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/CONFIGURATION.md#script-tools-and-overrides",
-      "registryLine": 591
+      "registryLine": 627
     },
     {
       "id": "claude-plugin-compat",
@@ -778,7 +835,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/CLAUDE_PLUGIN_COMPAT.md",
-      "registryLine": 600
+      "registryLine": 636
     },
     {
       "id": "claude-settings-import",
@@ -791,7 +848,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 609
+      "registryLine": 645
     },
     {
       "id": "hooks",
@@ -805,12 +862,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/HOOKS.md",
-      "registryLine": 617
+      "registryLine": 653
     },
     {
       "id": "lsp",
       "name": "LSP diagnostics",
-      "summary": "Feeds language-server diagnostics to the agent; custom servers can be added.",
+      "summary": "Feeds language-server diagnostics to the agent once you approve each server for a folder; custom servers can be added.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -819,12 +876,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/LSP_PHP_CUSTOM.md",
-      "registryLine": 626
+      "registryLine": 662
     },
     {
       "id": "runtime-api",
       "name": "Runtime API",
-      "summary": "Local API: replay-safe thread creation, events, approvals, project trust, workspace leases, Unix sockets, device tokens.",
+      "summary": "The local API serves threads, approvals, Fleet receipts, scoped MCP tools and reviewed plugin access status.",
       "status": "stable",
       "surfaces": {
         "api": "stable"
@@ -832,12 +889,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/RUNTIME_API.md",
-      "registryLine": 635
+      "registryLine": 671
     },
     {
       "id": "runtime-watch-events",
       "name": "Attested watch events",
-      "summary": "Master-bearer watch turns retain typed non-person provenance, exact replay and read-only operation recovery.",
+      "summary": "Watch events preserve source, exact replay and read-only recovery. Only the master bearer can start a watch turn.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"
@@ -845,7 +902,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/RUNTIME_API.md",
-      "registryLine": 644
+      "registryLine": 680
     },
     {
       "id": "compatibility-tool-free-turns",
@@ -858,7 +915,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#compatibility-execution-limits",
-      "registryLine": 654
+      "registryLine": 690
     },
     {
       "id": "runtime-provider-keys",
@@ -871,12 +928,12 @@
       "since": "0.10.2",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#put-v1providersidkey--write-only-credential",
-      "registryLine": 664
+      "registryLine": 700
     },
     {
       "id": "headless-exec",
       "name": "Headless exec",
-      "summary": "codewhale exec runs one headless turn from a script and streams JSON.",
+      "summary": "codewhale exec runs one headless turn from a script and ends every JSON run with a usage receipt.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -884,7 +941,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/RUNTIME_API.md",
-      "registryLine": 674
+      "registryLine": 710
     },
     {
       "id": "github-review",
@@ -897,7 +954,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/GITHUB_APP.md",
-      "registryLine": 683
+      "registryLine": 719
     },
     {
       "id": "web-client",
@@ -910,7 +967,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/WEB.md",
-      "registryLine": 694
+      "registryLine": 730
     },
     {
       "id": "keybindings",
@@ -923,12 +980,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/KEYBINDINGS.md",
-      "registryLine": 703
+      "registryLine": 739
     },
     {
       "id": "settings",
       "name": "Settings",
-      "summary": "/config and codewhale config edit settings declared once in the settings schema.",
+      "summary": "Inspect and reset preference overrides in Settings. The CLI generates an editor schema and locates TOML errors.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -937,7 +994,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/CONFIGURATION.md",
-      "registryLine": 712
+      "registryLine": 748
     },
     {
       "id": "whats-new-notice",
@@ -950,7 +1007,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#whats-new-after-an-update",
-      "registryLine": 721
+      "registryLine": 757
     },
     {
       "id": "themes",
@@ -963,7 +1020,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/schemas/user-theme.schema.json",
-      "registryLine": 731
+      "registryLine": 767
     },
     {
       "id": "chat-color",
@@ -976,12 +1033,12 @@
       "since": "0.10.2",
       "flag": null,
       "docs": "docs/GUIDE.md",
-      "registryLine": 740
+      "registryLine": 776
     },
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "Interface text in 15 locales, including tool activity, file receipts and language-aware transcript caches.",
+      "summary": "15 locales cover preference sources, saved ACP agent selection, tool activity and file receipts.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -989,7 +1046,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/LOCALIZATION.md",
-      "registryLine": 750
+      "registryLine": 786
     },
     {
       "id": "voice",
@@ -1003,21 +1060,20 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 759
+      "registryLine": 795
     },
     {
       "id": "pet",
-      "name": "Pet",
-      "summary": "Shared whale activity and reply views; desktop and app-server turns can follow an idle existing companion.",
+      "name": "Whale view",
+      "summary": "/whale shows this session as a dot whale drawn locally, with replies and agents on F5; /pet is an alias.",
       "status": "stable",
       "surfaces": {
-        "tui": "stable",
-        "api": "partial"
+        "tui": "stable"
       },
       "since": null,
       "flag": null,
       "docs": "docs/PET_MODE.md",
-      "registryLine": 767
+      "registryLine": 803
     },
     {
       "id": "overview",
@@ -1030,12 +1086,38 @@
       "since": null,
       "flag": null,
       "docs": "docs/PROVIDERS.md",
-      "registryLine": 776
+      "registryLine": 812
+    },
+    {
+      "id": "home-question-resume",
+      "name": "Answer-required row on Home",
+      "summary": "An unanswered request_user_input shows a row on Home that reopens the same question sheet.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable"
+      },
+      "since": "0.10.6",
+      "flag": null,
+      "docs": "docs/GUIDE.md",
+      "registryLine": 821
+    },
+    {
+      "id": "answer-message",
+      "name": "Answer as a transcript message",
+      "summary": "A chosen request_user_input answer becomes the person's own message and a pinned jump target, rebuilt on resume.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable"
+      },
+      "since": "0.10.6",
+      "flag": null,
+      "docs": "docs/GUIDE.md",
+      "registryLine": 831
     },
     {
       "id": "account-login",
       "name": "Account login",
-      "summary": "Cancellable account sign-in inside the TUI; account sign-out preserves local model connections and work.",
+      "summary": "Sign in with codewhale login or /login. Opt in to device approval for short-lived access to account models.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1043,7 +1125,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 785
+      "registryLine": 841
     },
     {
       "id": "claude-org-billing",
@@ -1057,7 +1139,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/PROVIDERS.md",
-      "registryLine": 793
+      "registryLine": 849
     },
     {
       "id": "account-computer-files",
@@ -1070,7 +1152,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": null,
-      "registryLine": 802
+      "registryLine": 858
     },
     {
       "id": "context-anchors",
@@ -1083,7 +1165,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 811
+      "registryLine": 867
     },
     {
       "id": "window-pin",
@@ -1096,7 +1178,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 819
+      "registryLine": 875
     },
     {
       "id": "structured-copy",
@@ -1109,7 +1191,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 827
+      "registryLine": 883
     },
     {
       "id": "conversation-export",
@@ -1122,7 +1204,7 @@
       "since": "0.3.31",
       "flag": null,
       "docs": "docs/GUIDE.md#exporting-a-conversation",
-      "registryLine": 835
+      "registryLine": 891
     },
     {
       "id": "live-thinking",
@@ -1135,7 +1217,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 845
+      "registryLine": 901
     },
     {
       "id": "local-model-reasoning",
@@ -1150,7 +1232,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/LOCAL_MODEL_REASONING.md",
-      "registryLine": 853
+      "registryLine": 909
     },
     {
       "id": "workbar",
@@ -1163,7 +1245,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 863
+      "registryLine": 919
     },
     {
       "id": "terminal-dock",
@@ -1176,7 +1258,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": null,
-      "registryLine": 871
+      "registryLine": 927
     },
     {
       "id": "telemetry",
@@ -1189,7 +1271,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/TELEMETRY.md",
-      "registryLine": 882
+      "registryLine": 938
     },
     {
       "id": "docker",
@@ -1202,7 +1284,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/DOCKER.md",
-      "registryLine": 891
+      "registryLine": 947
     },
     {
       "id": "termux",
@@ -1215,7 +1297,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/TERMUX.md",
-      "registryLine": 900
+      "registryLine": 956
     },
     {
       "id": "harmonyos-native",
@@ -1228,7 +1310,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/HarmonyOS.md",
-      "registryLine": 909
+      "registryLine": 965
     },
     {
       "id": "chatgpt-plan-sign-in",
@@ -1243,7 +1325,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/PROVIDERS.md#sign-in-with-chatgpt",
-      "registryLine": 918
+      "registryLine": 974
     },
     {
       "id": "plugin-oauth-providers",
@@ -1258,7 +1340,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/PLUGIN_PROVIDERS.md",
-      "registryLine": 928
+      "registryLine": 984
     },
     {
       "id": "orcarouter-sign-in",
@@ -1273,7 +1355,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/PROVIDERS.md",
-      "registryLine": 938
+      "registryLine": 994
     },
     {
       "id": "merch-interest",
@@ -1288,7 +1370,7 @@
       "since": "unreleased",
       "flag": null,
       "docs": "web/lib/merch/README.md",
-      "registryLine": 949
+      "registryLine": 1005
     },
     {
       "id": "local-whale-voice",
@@ -1302,12 +1384,38 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#local-whale-voice",
-      "registryLine": 959
+      "registryLine": 1015
+    },
+    {
+      "id": "local-specialist-whales",
+      "name": "Local specialist whales",
+      "summary": "A thread started with whale_id loads that local whale's SOUL.md, MEMORY.md and defaults.",
+      "status": "experimental",
+      "surfaces": {
+        "api": "preview"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/RUNTIME_API.md#whale-bound-threads",
+      "registryLine": 1025
+    },
+    {
+      "id": "whale-cards",
+      "name": "Whale cards",
+      "summary": "Tool items carry a structured card for Markdown reports, failed maintenance commands and connector sign-ins.",
+      "status": "experimental",
+      "surfaces": {
+        "api": "preview"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/RUNTIME_API.md#whale-cards",
+      "registryLine": 1035
     },
     {
       "id": "profile-constitution",
       "name": "Profile constitution",
-      "summary": "Account preferences are captured per turn and previewed by the Engine.",
+      "summary": "The Engine previews account preferences per turn and checks profile identity for temporary plugin access.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",
@@ -1316,7 +1424,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#profile-constitution",
-      "registryLine": 969
+      "registryLine": 1045
     },
     {
       "id": "plugin-shell-install",
@@ -1329,7 +1437,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": "docs/PLUGINS.md",
-      "registryLine": 979
+      "registryLine": 1055
     },
     {
       "id": "herdr-agent-state",
@@ -1342,7 +1450,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": null,
-      "registryLine": 989
+      "registryLine": 1065
     },
     {
       "id": "instruction-budgets",
@@ -1355,7 +1463,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#instruction-budget-instruction_budget-6526",
-      "registryLine": 998
+      "registryLine": 1074
     },
     {
       "id": "github-action-review",
@@ -1368,7 +1476,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/GITHUB_ACTION.md",
-      "registryLine": 1008
+      "registryLine": 1084
     },
     {
       "id": "telegram-agent",
@@ -1381,7 +1489,7 @@
       "since": "0.8.53",
       "flag": null,
       "docs": "integrations/telegram-bridge/README.md",
-      "registryLine": 1018
+      "registryLine": 1094
     },
     {
       "id": "dingtalk-agent",
@@ -1394,12 +1502,12 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "integrations/dingtalk-bridge/README.md",
-      "registryLine": 1028
+      "registryLine": 1104
     },
     {
       "id": "compaction-archive-recall",
       "name": "Compaction archive recall",
-      "summary": "context_archive_search and context_archive_get read the pre-compaction transcript a summary replaced.",
+      "summary": "context_archive_search searches and reads the pre-compaction transcript a summary replaced.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -1407,12 +1515,12 @@
       "since": "0.10.3",
       "flag": null,
       "docs": null,
-      "registryLine": 1038
+      "registryLine": 1114
     },
     {
       "id": "usage-statistics",
       "name": "Usage statistics",
-      "summary": "Read-only native usage subtotals and execution diagnostics; missing coverage stays explicit.",
+      "summary": "Read-only usage subtotals, per-model cache, Fleet role usage and execution diagnostics; gaps stay explicit.",
       "status": "experimental",
       "surfaces": {
         "tui": "partial"
@@ -1420,7 +1528,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#usage-and-execution-statistics",
-      "registryLine": 1047
+      "registryLine": 1123
     },
     {
       "id": "cache-call-receipts",
@@ -1433,7 +1541,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#usage-and-execution-statistics",
-      "registryLine": 1057
+      "registryLine": 1133
     },
     {
       "id": "local-proxy-fallback",
@@ -1447,7 +1555,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/INSTALL.md#a-local-proxy-that-closed-after-the-session-started",
-      "registryLine": 1067
+      "registryLine": 1143
     },
     {
       "id": "rate-limit-recovery",
@@ -1462,7 +1570,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/rate-limit-retries.md",
-      "registryLine": 1077
+      "registryLine": 1153
     },
     {
       "id": "custom-responses-profile",
@@ -1475,7 +1583,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md",
-      "registryLine": 1086
+      "registryLine": 1162
     },
     {
       "id": "native-runtime-attachment",
@@ -1488,7 +1596,20 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/NATIVE_RUNTIME.md",
-      "registryLine": 1096
+      "registryLine": 1172
+    },
+    {
+      "id": "workspace-customizations",
+      "name": "Workspace customizations",
+      "summary": "Shows workspace rules, skill/agent budgets, and MCP tool estimates by server for threads with a recorded request.",
+      "status": "experimental",
+      "surfaces": {
+        "api": "preview"
+      },
+      "since": "0.10.5",
+      "flag": null,
+      "docs": "docs/RUNTIME_API.md",
+      "registryLine": 1182
     }
   ]
 }

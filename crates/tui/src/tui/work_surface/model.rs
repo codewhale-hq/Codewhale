@@ -907,13 +907,61 @@ fn agents_view_rows(app: &mut App) -> Vec<WorkRow> {
         }
     }
     let agents = retained;
-    let mut out = Vec::with_capacity(agents.len() + 1);
+    let mut out = Vec::with_capacity(agents.len() + 8);
+    if let Some(plan) = app.fleet_board.plan.as_ref()
+        && let Some(goal) = plan.goal.as_ref()
+        && !goal.title.trim().is_empty()
+    {
+        let summary = if goal.line.trim().is_empty() {
+            format!("Goal: {}", goal.title.trim())
+        } else {
+            format!("Goal: {} — {}", goal.title.trim(), goal.line.trim())
+        };
+        out.push(WorkRow {
+            id: WorkRowId("fleet:goal".to_string()),
+            mark: "◆",
+            label: summary,
+            detail: String::new(),
+            tone: WorkTone::Live,
+            selectable: true,
+            primary_action: Some(SidebarRowAction::Command("/fleet board".to_string())),
+            agent: None,
+        });
+    }
     if !agents.is_empty() {
         out.push(agents_section_heading(&format!(
             "Subagents {}",
             agents.len()
         )));
         out.extend(agents);
+    }
+    if !app.fleet_board.posts.is_empty() {
+        out.push(agents_section_heading(&format!(
+            "Board {}",
+            app.fleet_board.posts.len()
+        )));
+        let total = app.fleet_board.posts.len();
+        let skip = total.saturating_sub(4);
+        for post in app.fleet_board.posts.iter().skip(skip) {
+            let preview: String = post
+                .body
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(72)
+                .collect();
+            out.push(WorkRow {
+                id: WorkRowId(format!("fleet:board:{}", post.seq)),
+                mark: "·",
+                label: format!("#{} @{}", post.seq, post.author),
+                detail: preview,
+                tone: WorkTone::Muted,
+                selectable: true,
+                primary_action: Some(SidebarRowAction::Command("/fleet board".to_string())),
+                agent: None,
+            });
+        }
     }
     app.work_surface.latest_rows = out.clone();
     out
@@ -1041,7 +1089,7 @@ pub(crate) fn auto_work_rows(app: &mut App) -> usize {
 
 fn view_has_work(app: &mut App, panel: RailPanel) -> bool {
     match panel {
-        RailPanel::Agents => live_agent_row_count(app) > 0,
+        RailPanel::Agents => live_agent_row_count(app) > 0 || !app.fleet_board.is_empty(),
         // To-dos are the plan steps. A side rail also folds a summary of
         // running work into this view; that summary is not a reason to
         // open on TODO when the workers themselves live one tab over.
@@ -2836,13 +2884,16 @@ fn shell_work_rows(app: &App) -> Vec<WorkRow> {
                 entry.status.as_str()
             };
             let elapsed_secs = entry.duration_ms.map(|ms| ms / 1_000);
-            let objective = command.to_string();
+            let preview = app.live_shell_previews.get(&entry.id).filter(|_| {
+                app.task_panel_session_id == app.current_session_id && !app.task_panel_unavailable
+            });
+            let objective = preview.map_or(command, String::as_str).to_string();
             WorkRow {
                 id: WorkRowId(format!("shell:{}", entry.id)),
                 mark: agent_mark(WorkBucket::Active),
                 // The command is what a person recognises; the id stays in
                 // the detail and the inspector (#6565).
-                label: objective.clone(),
+                label: command.to_string(),
                 detail: format!("{status} · {}", entry.id),
                 tone: WorkTone::Live,
                 selectable: true,
@@ -4534,6 +4585,24 @@ mod tests {
             role: None,
             files_touched: 0,
         }
+    }
+
+    #[test]
+    fn live_shell_preview_keeps_the_command_and_drops_output_on_session_change() {
+        let mut app = test_app();
+        app.current_session_id = Some("active".into());
+        app.task_panel_session_id = app.current_session_id.clone();
+        app.task_panel
+            .push(running_shell_entry("shell_123", "make check"));
+        app.live_shell_previews
+            .insert("shell_123".into(), "12/19 passed".into());
+        let row = shell_work_rows(&app).pop().unwrap();
+        assert_eq!(row.label, "make check");
+        assert_eq!(row.agent.unwrap().objective, "12/19 passed");
+        app.set_current_session_id(Some("other".into()));
+        assert!(app.live_shell_previews.is_empty());
+        let row = shell_work_rows(&app).pop().unwrap();
+        assert_eq!(row.agent.unwrap().objective, "make check");
     }
 
     #[test]

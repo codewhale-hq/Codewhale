@@ -174,13 +174,20 @@ fn skill_source(
     path: Option<&PathBuf>,
     is_bundled: bool,
     skills_dir: &FsPath,
+    directory_scope: codewhale_skills::SkillScope,
     workspace: &FsPath,
 ) -> &'static str {
     if is_bundled {
         return "built_in";
     }
     match path {
-        Some(path) if path.starts_with(skills_dir) => "user",
+        Some(path) if path.starts_with(skills_dir) => {
+            if directory_scope == codewhale_skills::SkillScope::Project {
+                "project"
+            } else {
+                "user"
+            }
+        }
         Some(path) if path.starts_with(workspace) => "project",
         Some(_) => "other_app",
         None => "plugin",
@@ -320,6 +327,7 @@ pub(super) async fn get_plugin_index(
                         skill.path.as_ref(),
                         skill.is_bundled,
                         &response.directory,
+                        response.directory_scope,
                         &state.workspace,
                     ),
                     state: if skill.enabled { "enabled" } else { "disabled" },
@@ -448,4 +456,35 @@ pub(super) async fn get_plugin_index(
         unavailable,
         problems,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configured_project_and_personal_roots_retain_their_discovered_scope() -> std::io::Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let workspace = temp.path().join("project");
+        let home = temp.path().join("home");
+        let project_dir = workspace.join(".agents/skills");
+        let personal_dir = home.join(".agents/skills");
+        for (directory, workspace, expected) in [
+            (&project_dir, workspace.as_path(), "project"),
+            (&personal_dir, workspace.as_path(), "user"),
+            (&personal_dir, temp.path(), "user"),
+        ] {
+            let entry = directory.join("readback/SKILL.md");
+            std::fs::create_dir_all(entry.parent().unwrap())?;
+            std::fs::write(&entry, "# Readback")?;
+            let (_, _, scope) =
+                codewhale_skills::classify_configured_skills_dir(workspace, Some(&home), directory);
+            assert_eq!(
+                skill_source(Some(&entry), false, directory, scope, workspace),
+                expected
+            );
+        }
+        Ok(())
+    }
 }

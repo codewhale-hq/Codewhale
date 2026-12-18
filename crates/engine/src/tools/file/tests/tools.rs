@@ -560,7 +560,8 @@ async fn pdf_detected_by_extension() {
     let tmp = tempdir().expect("tempdir");
     let path = tmp.path().join("paper.PDF");
     fs::write(&path, b"not really a pdf, but extension says yes").unwrap();
-    assert!(is_pdf(&path).await.unwrap());
+    let mut file = fs::File::open(&path).unwrap();
+    assert!(is_pdf_handle(&mut file, &path).unwrap());
 }
 
 #[tokio::test]
@@ -568,7 +569,8 @@ async fn pdf_detected_by_magic_bytes_without_extension() {
     let tmp = tempdir().expect("tempdir");
     let path = tmp.path().join("blob");
     fs::write(&path, b"%PDF-1.7\nrest of bytes").unwrap();
-    assert!(is_pdf(&path).await.unwrap());
+    let mut file = fs::File::open(&path).unwrap();
+    assert!(is_pdf_handle(&mut file, &path).unwrap());
 }
 
 #[tokio::test]
@@ -576,7 +578,8 @@ async fn non_pdf_not_detected() {
     let tmp = tempdir().expect("tempdir");
     let path = tmp.path().join("notes.txt");
     fs::write(&path, "hello").unwrap();
-    assert!(!is_pdf(&path).await.unwrap());
+    let mut file = fs::File::open(&path).unwrap();
+    assert!(!is_pdf_handle(&mut file, &path).unwrap());
 }
 
 #[test]
@@ -812,8 +815,13 @@ async fn write_file_over_crlf_file_preserves_crlf_line_endings() {
         .await
         .expect("explicit LF");
     assert_eq!(fs::read(&path).expect("read LF"), b"one\ntwo\nthree\n");
-    let wrapper = crate::tools::file_tool::FileTool::with_patch("File");
-    wrapper.execute(json!({"action": "write", "path": "crlf.txt", "content": "one\ntwo\n", "line_ending": "crlf"}), &ctx).await.expect("File CRLF");
+    WriteFileTool
+        .execute(
+            json!({"path": "crlf.txt", "content": "one\ntwo\n", "line_ending": "crlf"}),
+            &ctx,
+        )
+        .await
+        .expect("explicit CRLF");
     assert_eq!(fs::read(&path).expect("read CRLF"), b"one\r\ntwo\r\n");
     assert!(
         WriteFileTool
@@ -2094,35 +2102,6 @@ async fn edit_file_accepts_every_cross_harness_edit_alias() {
     }
 }
 
-/// The unified `File` tool takes the same alias path as the inner tool, so
-/// the model-facing surface and the dispatch target cannot disagree.
-#[tokio::test]
-async fn file_tool_action_edit_accepts_new_str_alias() {
-    use crate::tools::file_tool::FileTool;
-
-    let tmp = tempdir().expect("tempdir");
-    let ctx = ToolContext::new(tmp.path().to_path_buf());
-    let path = tmp.path().join("doc.md");
-    fs::write(&path, "old text line\n").expect("write");
-    read_before_edit(&ctx, "doc.md").await;
-
-    let result = FileTool::with_patch("File")
-        .execute(
-            json!({
-                "action": "edit",
-                "path": "doc.md",
-                "search": "old text line",
-                "new_str": "new text line",
-            }),
-            &ctx,
-        )
-        .await
-        .expect("File action=edit with new_str must apply");
-
-    assert!(result.success);
-    assert_eq!(fs::read_to_string(&path).expect("read"), "new text line\n");
-}
-
 /// An alias that contradicts an explicitly supplied canonical value is
 /// ambiguous. Picking one would be the guess this whole path exists to
 /// avoid, so it fails and changes nothing.
@@ -2819,12 +2798,6 @@ async fn expected_hash_is_advertised_on_every_mutating_action() {
 /// applies to the built-in defaults with no config required.
 #[test]
 fn read_tools_refuse_paths_under_the_default_sandbox_read_denylist() {
-    // Take the env lock WITHOUT rebinding `HOME`. The sandbox denylist is a
-    // process-wide `OnceLock` (sandbox/read_guard.rs:346-347, 411-416) that
-    // snapshots the home directory the first time it is built, so pointing
-    // `HOME` at a fixture here could never match the cached table. What this
-    // test needs is mutual exclusion against siblings that DO rebind `HOME`,
-    // not a home of its own.
     let _env_lock = crate::test_support::lock_test_env();
     let Some(home) = dirs::home_dir() else {
         // No home directory: only machine-wide rules exist and the assertion
@@ -2832,8 +2805,11 @@ fn read_tools_refuse_paths_under_the_default_sandbox_read_denylist() {
         return;
     };
 
-    let error = enforce_read_denylist(&home.join(".ssh").join("id_ed25519"), "read_file")
-        .expect_err("~/.ssh must be denied by the built-in defaults");
+    let defaults = codewhale_sandbox::read_guard::ReadDenylist::build(true, &[], &[]);
+    let error = codewhale_sandbox::read_guard::with_test_active_denylist(defaults, || {
+        enforce_read_denylist(&home.join(".ssh").join("id_ed25519"), "read_file")
+            .expect_err("~/.ssh must be denied by the built-in defaults")
+    });
     assert!(
         matches!(error, ToolError::PermissionDenied { .. }),
         "a denied read must be an explicit refusal, never an empty or missing-file result: {error:?}"
@@ -3371,8 +3347,7 @@ async fn write_file_refuses_symlinks_to_git_hooks_and_strict_trust_escape() {
         );
     }
 
-    let mut strict_trusted =
-        ToolContext::with_options(&workspace, true, workspace.join("notes.md"));
+    let mut strict_trusted = ToolContext::with_options(&workspace, true);
     strict_trusted.execution.follow_symlinks = true;
     strict_trusted
         .execution

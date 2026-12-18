@@ -5,9 +5,11 @@
 
 pub mod config;
 pub mod config_policy;
+pub mod constitution;
 pub mod elapsed;
 pub mod facets;
 pub mod handler;
+pub mod hooks;
 pub mod metadata;
 pub mod navigation;
 pub mod outcome;
@@ -24,3 +26,10 @@ mod tests;
 pub mod metrics;
 pub mod money;
 pub mod tool_outputs;
+pub mod whale_identity;
+
+pub mod fleet_lane;
+pub mod model_setup;
+
+pub mod core_policy;
+pub mod workflow;

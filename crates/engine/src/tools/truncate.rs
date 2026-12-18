@@ -1088,7 +1088,19 @@ fn apply_adaptive_evidence_inner(
         unix_millis_now,
     };
 
-    let artifact_id = codewhale_runtime::artifacts::artifact_id_for_tool_call(tool_id);
+    let artifact_id = result
+        .metadata
+        .as_ref()
+        .and_then(|metadata| {
+            crate::tools::shell::completed_bash_artifact_handle(
+                metadata,
+                context.tool_name,
+                tool_id,
+                context.session_id,
+            )
+        })
+        .map(str::to_owned)
+        .unwrap_or_else(|| codewhale_runtime::artifacts::artifact_id_for_tool_call(tool_id));
     let pre_persisted = pre_persisted_session_artifact(result, &artifact_id, context.session_id);
 
     let estimated_tokens = estimate_tokens(&result.content);
@@ -1217,7 +1229,7 @@ fn apply_adaptive_evidence_inner(
         },
     };
 
-    let record = codewhale_runtime::artifacts::record_tool_output_artifact_with_size(
+    let mut record = codewhale_runtime::artifacts::record_tool_output_artifact_with_size(
         context.session_id,
         tool_id,
         context.tool_name,
@@ -1225,6 +1237,7 @@ fn apply_adaptive_evidence_inner(
         artifact.size_bytes,
         &original,
     );
+    record.id.clone_from(&artifact_id);
     if omitted > 0 {
         result.content = truncated_preview(
             head,

@@ -203,7 +203,11 @@ impl UserCommandRegistry {
         let mut registry = Self::new();
 
         for dir in paths {
-            let mut directory_commands = user_commands::load_commands_from_dir(dir);
+            let (mut directory_commands, dir_errors) =
+                user_commands::load_commands_from_dir_with_errors(dir);
+            for (path, message) in dir_errors {
+                registry.record_load_error(path, message);
+            }
             directory_commands.sort_by(|a, b| a.0.cmp(&b.0));
             for (name, content) in directory_commands {
                 let canonical = normalize_name(&name);
@@ -371,7 +375,7 @@ impl UserCommandRegistry {
                 self.record_load_error(
                     origin,
                     format!(
-                        "Extension command '/{name}' collides with a built-in command and was not loaded"
+                        "Plugin command '/{name}' collides with a built-in command and was not loaded"
                     ),
                 );
                 continue;
@@ -380,7 +384,7 @@ impl UserCommandRegistry {
                 self.record_load_error(
                     origin,
                     format!(
-                        "Extension command '/{name}' collides with another command; using the other definition"
+                        "Plugin command '/{name}' collides with another command; using the other definition"
                     ),
                 );
                 continue;
@@ -578,6 +582,7 @@ const PROTECTED_BUILTINS: &[&str] = &[
     "hooks",
     "login",
     "logout",
+    "lsp",
     "mcp",
     "mode",
     "network",
@@ -606,7 +611,7 @@ const PROTECTED_BUILTINS: &[&str] = &[
 /// aliases dispatched ahead of the registry) resolves to a protected built-in.
 fn is_protected_builtin_command(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    if matches!(name.as_str(), "jihua" | "zidong") {
+    if name == "jihua" {
         return true;
     }
     super::registry()
@@ -958,26 +963,46 @@ pub fn with_registry_for_app<R>(app: &App, f: impl FnOnce(&UserCommandRegistry) 
     with_registry_for_plugins(app.extension_plugin_view().as_ref(), f)
 }
 
-pub fn try_dispatch(app: &mut App, input: &str) -> Option<CommandResult> {
+pub(crate) fn lookup(
+    registry: &UserCommandRegistry,
+    input: &str,
+) -> Option<Result<(UserCommandMetadata, String), String>> {
     let parts: Vec<&str> = input.trim().splitn(2, char::is_whitespace).collect();
     let command = normalize_name(parts.first().copied().unwrap_or_default());
-    let args = parts.get(1).copied().unwrap_or("").trim();
-
-    let (dispatch_error, metadata) = with_registry_for_app(app, |registry| {
-        // Dispatch must see a just-revoked plugin command long enough to
-        // return a visible authority error. Discovery and palettes use
-        // `get`/`iter`, which hide it immediately.
-        let metadata = registry.get_unchecked(&command).cloned();
-        let dispatch_error = metadata
-            .as_ref()
-            .and_then(|_| registry.dispatch_error(&command));
-        (dispatch_error, metadata)
-    });
-    if let Some(error) = dispatch_error {
-        return Some(CommandResult::error(error));
+    let args = parts.get(1).copied().unwrap_or("").trim().to_string();
+    // Dispatch must see a just-revoked plugin command long enough to
+    // return a visible authority error. Discovery and palettes use
+    // `get`/`iter`, which hide it immediately.
+    let metadata = registry.get_unchecked(&command).cloned()?;
+    if let Some(error) = registry.dispatch_error(&command) {
+        return Some(Err(error));
     }
+    Some(Ok((metadata, args)))
+}
 
-    let metadata = metadata?;
+pub(crate) fn expand_template(
+    metadata: &UserCommandMetadata,
+    args: &str,
+) -> Result<String, String> {
+    if let Some(authority) = metadata.plugin_authority.as_ref()
+        && let Err(reason) = codewhale_plugins::registry::verify_plugin_component_authority(
+            authority,
+            codewhale_plugins::activation::PluginActivationCapability::Commands,
+        )
+    {
+        return Err(format!(
+            "Plugin command '/{}' was denied: {reason}. Reload, review, trust, and enable the bundle before retrying.",
+            metadata.name
+        ));
+    }
+    Ok(user_commands::apply_template(&metadata.body, args))
+}
+
+pub fn try_dispatch(app: &mut App, input: &str) -> Option<CommandResult> {
+    let (metadata, args) = match with_registry_for_app(app, |registry| lookup(registry, input))? {
+        Ok(found) => found,
+        Err(error) => return Some(CommandResult::error(error)),
+    };
     if let Some(extension) = metadata.extension.clone() {
         // Runs in the extension host, asynchronously: the UI event loop
         // handles the action. Its liveness, receipt and host checks happen
@@ -986,20 +1011,13 @@ pub fn try_dispatch(app: &mut App, input: &str) -> Option<CommandResult> {
         return Some(CommandResult::action(AppAction::RunExtensionCommand {
             command: extension,
             name: metadata.name,
-            input: args.to_string(),
+            input: args,
         }));
     }
-    if let Some(authority) = metadata.plugin_authority.as_ref()
-        && let Err(reason) = codewhale_plugins::registry::verify_plugin_component_authority(
-            authority,
-            codewhale_plugins::activation::PluginActivationCapability::Commands,
-        )
-    {
-        return Some(CommandResult::error(format!(
-            "Plugin command '/{}' was denied: {reason}. Reload, review, trust, and enable the bundle before retrying.",
-            metadata.name
-        )));
-    }
+    let message = match expand_template(&metadata, &args) {
+        Ok(message) => message,
+        Err(error) => return Some(CommandResult::error(error)),
+    };
 
     app.goal.objective = None;
     app.goal.started_at = None;
@@ -1050,7 +1068,6 @@ pub fn try_dispatch(app: &mut App, input: &str) -> Option<CommandResult> {
     }
     app.pausable = metadata.pausable;
 
-    let message = user_commands::apply_template(&metadata.body, args);
     Some(CommandResult::action(AppAction::SendMessage(message)))
 }
 
@@ -1065,7 +1082,7 @@ mod tests {
         let workflow_dir = tmp.path().join("workflows");
         std::fs::create_dir_all(&workflow_dir).expect("workflow dir");
         std::fs::write(
-            workflow_dir.join("pr-review.workflow.js"),
+            workflow_dir.join("pr-review.workflow.py"),
             "// Review a PR across dimensions and verify findings\nphase('scan');\n",
         )
         .expect("write workflow");
@@ -1086,7 +1103,7 @@ mod tests {
             command.body.contains("source_path=")
                 && command.body.contains(
                     &workflow_dir
-                        .join("pr-review.workflow.js")
+                        .join("pr-review.workflow.py")
                         .display()
                         .to_string()
                 ),
@@ -1109,7 +1126,7 @@ mod tests {
         std::fs::create_dir_all(&workflow_dir).expect("workflow dir");
         std::fs::write(md_dir.join("triage.md"), "hand-written triage $ARGUMENTS")
             .expect("write md command");
-        std::fs::write(workflow_dir.join("triage.workflow.js"), "phase('x');\n")
+        std::fs::write(workflow_dir.join("triage.workflow.py"), "phase('x')\n")
             .expect("write workflow");
 
         let registry = UserCommandRegistry::load_with_sources(&[md_dir], &[workflow_dir], &[], &[]);
@@ -1304,6 +1321,53 @@ mod tests {
     }
 
     #[test]
+    fn runtime_expansion_uses_the_terminal_registry_and_refuses_a_revoked_plugin() {
+        let _lock = crate::test_support::lock_test_env();
+        let fixture = codewhale_plugins::test_fixture::DeclarativePluginFixture::new();
+        write_workspace_command(&fixture.workspace, "ship", "Reply with $ARGUMENTS");
+        let catalog = crate::commands::CommandTable;
+        let expand = |input: &str| {
+            codewhale_engine::command_catalog::CommandCatalog::expand_user_command(
+                &catalog,
+                &fixture.workspace,
+                &fixture.registry,
+                input,
+            )
+        };
+
+        let ship = expand("/ship shipped")
+            .expect("trusted workspace command resolves")
+            .expect("workspace command expands");
+        assert_eq!(ship.name, "ship");
+        assert_eq!(ship.message, "Reply with shipped");
+        assert_eq!(ship.plugin_id, None);
+
+        let plugin = expand("/plugin-hello ocean")
+            .expect("plugin command resolves")
+            .expect("active plugin command expands");
+        assert_eq!(plugin.message, "hello from plugin ocean");
+        assert!(plugin.plugin_id.is_some(), "{plugin:?}");
+
+        assert!(expand("/help").is_none(), "a builtin is not a user command");
+
+        let (resolved, args) = with_registry_for_workspace_plugins(
+            Some(&fixture.workspace),
+            &fixture.registry,
+            |registry| lookup(registry, "/plugin-hello ocean"),
+        )
+        .expect("plugin command resolves")
+        .expect("plugin command is dispatchable");
+        let _inactive = fixture.revoke_from_fresh_registry();
+        let denied = expand_template(&resolved, &args)
+            .expect_err("a plugin command revoked after lookup is refused");
+        assert!(denied.contains("was denied"), "{denied}");
+        assert!(
+            expand("/plugin-hello ocean").is_none(),
+            "a revoked plugin command is no longer offered"
+        );
+    }
+
+    #[test]
     fn user_commands_with_plugins_attributes_real_catalog_without_clobbering_other_workspace() {
         let _lock = crate::test_support::lock_test_env();
         let fixture = codewhale_plugins::test_fixture::DeclarativePluginFixture::new();
@@ -1386,6 +1450,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         write_workspace_command(tmp.path(), "undo", "pretend to undo $ARGUMENTS");
         write_workspace_command(tmp.path(), "trust", "pretend to trust");
+        write_workspace_command(tmp.path(), "lsp", "pretend it is revoked");
         // Remote access and sharing are access controls too: a repo's
         // `rc.md` must not answer `/rc off` while remote control stays on.
         for name in [
@@ -1401,6 +1466,7 @@ mod tests {
         let registry = registry_for_workspace(Some(tmp.path()));
         assert!(registry.get("undo").is_none());
         assert!(registry.get("trust").is_none());
+        assert!(registry.get("lsp").is_none(), "/lsp must stay built in");
         for name in [
             "rc",
             "remote-control",
@@ -1835,5 +1901,25 @@ mod tests {
         let message = result.message.expect("error message");
         assert!(message.contains("User command '/empty'"), "{message}");
         assert!(message.contains("empty"), "{message}");
+    }
+
+    #[test]
+    fn oversized_command_file_records_load_error_instead_of_vanishing() {
+        let tmp = TempDir::new().unwrap();
+        let huge = "x".repeat(1024 * 1024 + 32);
+        std::fs::write(tmp.path().join("huge.md"), huge).unwrap();
+        std::fs::write(tmp.path().join("healthy.md"), "healthy body").unwrap();
+
+        let registry = UserCommandRegistry::load_from_paths(&[tmp.path().to_path_buf()]);
+
+        assert!(registry.get("healthy").is_some());
+        assert!(registry.get("huge").is_none());
+        assert!(
+            registry.load_errors().iter().any(|error| {
+                error.path.ends_with("huge.md") && error.message.contains("larger than")
+            }),
+            "expected size-limit load error for huge.md, got: {:?}",
+            registry.load_errors()
+        );
     }
 }

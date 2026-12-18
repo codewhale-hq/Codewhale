@@ -65,6 +65,7 @@ fn image_blocks_fixture() -> Vec<codewhale_models::Message> {
         codewhale_models::Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "call_1".to_string(),
                 content: "Read image file [image/png]".to_string(),
@@ -221,6 +222,7 @@ fn blind_route_removes_nested_tool_result_image() {
     let mut messages = vec![codewhale_models::Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: "call-image".to_string(),
             content: "Read image file [image/png]".to_string(),
@@ -834,6 +836,7 @@ fn only_images_since_the_latest_prompt_count_as_this_turns() {
     let tool_image = codewhale_models::Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: "call".to_string(),
             content: "Read image".to_string(),
@@ -1056,5 +1059,101 @@ fn a_message_that_only_mentions_an_image_is_left_alone() {
         "shot.png what".to_string(),
     ] {
         assert_eq!(leading_dropped_image(&message), None, "{message}");
+    }
+}
+
+#[test]
+fn computer_screenshots_are_withheld_only_from_routes_known_to_refuse_images() {
+    let mut messages = image_blocks_fixture();
+    messages.insert(
+        1,
+        codewhale_models::Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: "call_1".into(),
+                name: "mcp_codewhale-cu_screenshot".into(),
+                input: serde_json::json!({}),
+                execution_id: None,
+                caller: None,
+                thought_signature: None,
+            }],
+        },
+    );
+    for vision in [SupportState::Supported, SupportState::Unknown] {
+        let mut outbound = messages.clone();
+        assert_eq!(
+            strip_images_when_unsupported(&mut outbound, vision, "custom"),
+            0
+        );
+        assert!(matches!(
+            &outbound[2].content[0],
+            ContentBlock::ToolResult {
+                content_blocks: Some(images),
+                ..
+            } if !images.is_empty()
+        ));
+    }
+    assert!(strip_images_when_unsupported(&mut messages, SupportState::Unsupported, "text") > 0);
+    assert!(matches!(
+        messages[2].content[0],
+        ContentBlock::ToolResult {
+            content_blocks: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn approved_screen_pixels_stay_on_the_original_route() {
+    let mut original = image_blocks_fixture();
+    let ContentBlock::ToolResult {
+        content_blocks: Some(blocks),
+        ..
+    } = &mut original[1].content[0]
+    else {
+        panic!()
+    };
+    bind_screen_images(
+        blocks,
+        "deepseek",
+        "https://api.deepseek.com/",
+        "deepseek-flash",
+    );
+    for (provider, endpoint, model, allowed) in [
+        (
+            "deepseek",
+            "https://api.deepseek.com",
+            "deepseek-flash",
+            true,
+        ),
+        ("deepseek", "https://example.com", "deepseek-flash", false),
+        (
+            "deepseek",
+            "https://api.deepseek.com",
+            "deepseek-v4-pro",
+            false,
+        ),
+        (
+            "custom",
+            "https://api.deepseek.com",
+            "deepseek-flash",
+            false,
+        ),
+    ] {
+        let mut outbound = original.clone();
+        project_screen_images(&mut outbound, provider, endpoint, model);
+        let ContentBlock::ToolResult {
+            content_blocks: Some(images),
+            ..
+        } = &outbound[1].content[0]
+        else {
+            panic!()
+        };
+        assert_eq!(!images.is_empty(), allowed);
+        assert!(images.iter().all(|b| b.get(SCREEN_SCOPE).is_none()));
+        assert!(matches!(
+            outbound[0].content[1],
+            ContentBlock::ImageUrl { .. }
+        ));
     }
 }

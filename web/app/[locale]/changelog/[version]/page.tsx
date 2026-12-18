@@ -2,6 +2,9 @@ import Link from "next/link";
 import { notFound, permanentRedirect } from "next/navigation";
 import { Icon } from "@/components/icon";
 import { PageHeader } from "@/components/page-header";
+import { changelogStatus } from "@/lib/changelog-status";
+import { getFacts } from "@/lib/facts";
+import { getReleaseUpdates } from "@/lib/release-updates";
 import { RELEASE_NOTES } from "@/lib/release-notes.generated";
 import { changelogAnchor } from "@/scripts/changelog-lib.mjs";
 import { fill, getChangelog } from "@/lib/i18n/dictionaries";
@@ -12,9 +15,7 @@ import { FallbackRegion } from "@/components/fallback-region";
 
 type PageParams = Promise<{ locale: string; version: string }>;
 
-export function generateStaticParams() {
-  return [];
-}
+export const dynamic = "force-dynamic";
 
 function findRelease(version: string) {
   return RELEASE_NOTES.find((release) => release.version === version);
@@ -42,8 +43,11 @@ export default async function ReleaseNotesPage({ params }: { params: PageParams 
     notFound();
   }
   const t = getChangelog(locale);
-  const date = release.date
-    ? new Date(release.date).toLocaleDateString(bodyDateLocale("/changelog", locale), {
+  const facts = await getFacts();
+  const updates = await getReleaseUpdates(facts.latestPublishedRelease);
+  const { candidate, date: publishedDate } = changelogStatus(release, updates.terminal.release, facts.version);
+  const date = publishedDate
+    ? new Date(publishedDate).toLocaleDateString(bodyDateLocale("/changelog", locale), {
         year: "numeric",
         month: "long",
         day: "numeric",
@@ -55,9 +59,9 @@ export default async function ReleaseNotesPage({ params }: { params: PageParams 
   return (
     <FallbackRegion path="/changelog" locale={locale}>
       <PageHeader
-        kicker={t.versionKicker}
-        title={`Codewhale ${release.version}`}
-        lede={date ? fill(t.versionLead, { date }) : t.versionLeadUndated}
+        kicker={candidate ? t.candidateLabel : t.versionKicker}
+        title={candidate ? fill(t.candidateValue, { version: `Codewhale ${release.version}` }) : `Codewhale ${release.version}`}
+        lede={candidate ? t.unreleasedNote : date ? fill(t.versionLead, { date }) : t.versionLeadUndated}
         pose="write"
         actions={
           <>

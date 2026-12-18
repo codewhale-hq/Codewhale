@@ -20,6 +20,7 @@
   "overrides": {
     "sharp": "0.35.5",
     "undici": "7.30.1",
-    "source-map-js": "1.2.2"
+    "source-map-js": "1.2.2",
+    "ws": "8.23.1"
   }
 }

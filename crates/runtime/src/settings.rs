@@ -11,12 +11,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::config::expand_path;
 use codewhale_config::resolve::Layer;
 use codewhale_localization::normalize_configured_locale;
 use codewhale_palette::{normalize_hex_rgb_color, normalize_theme_setting};
 
 const SETTINGS_FILE_NAME: &str = "settings.toml";
+static LAUNCH_CONFIG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Fresh terminal installs and explicit theme resets share one default.
 use codewhale_config::settings_schema::DEFAULT_TUI_THEME;
@@ -27,6 +27,11 @@ use codewhale_config::settings_schema::DEFAULT_TUI_THEME;
 /// content row and could hide every actionable item behind the goal title.
 pub const WORK_SURFACE_TOP_HEIGHT_MIN: u16 = 5;
 pub const WORK_SURFACE_TOP_HEIGHT_MAX: u16 = 16;
+pub(crate) const WORK_SURFACE_SIDE_WIDTH_MIN: u16 = 26;
+pub(crate) const WORK_SURFACE_SIDE_WIDTH_MAX: u16 = 80;
+pub(crate) const THINKING_PREVIEW_LINES_MAX: usize = 40;
+pub(crate) const COMPACT_THRESHOLD_MIN: u8 = 10;
+pub(crate) const COMPACT_THRESHOLD_MAX: u8 = 100;
 const TUI_PREFS_FILE_NAME: &str = "tui.toml";
 
 /// How successful structured file mutations are represented in the live
@@ -144,6 +149,10 @@ fn tui_prefs_path_from_settings_candidates(
     [primary, legacy_home]
         .into_iter()
         .flatten()
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name == SETTINGS_FILE_NAME)
+        })
         .map(|path| path.with_file_name(TUI_PREFS_FILE_NAME))
         .find(|path| path.exists())
 }
@@ -224,6 +233,23 @@ fn fold_tui_prefs(
         }
     }
     Some(receipt)
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChromeDensity {
+    #[default]
+    Comfortable,
+    Quiet,
+}
+
+impl ChromeDensity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Comfortable => "comfortable",
+            Self::Quiet => "quiet",
+        }
+    }
 }
 
 /// User settings with defaults
@@ -360,6 +386,7 @@ pub struct Settings {
     pub theme: String,
     /// Optional main TUI background color as a 6-digit hex RGB value.
     pub background_color: Option<String>,
+    pub chrome_density: ChromeDensity,
     /// Composer layout density: compact, comfortable, spacious
     pub composer_density: String,
     /// Show a border around the composer input area
@@ -429,6 +456,10 @@ pub struct Settings {
     /// never confused with unrestricted filesystem writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whale_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whale_color: Option<String>,
     /// Archived provider model choices used only by the config selection
     /// migration. Preserve them on unrelated settings saves until migrated.
     pub provider_models: Option<std::collections::HashMap<String, String>>,
@@ -664,6 +695,7 @@ impl Default for Settings {
             locale: "auto".to_string(),
             theme: DEFAULT_TUI_THEME.to_string(),
             background_color: None,
+            chrome_density: ChromeDensity::default(),
             composer_density: "comfortable".to_string(),
             composer_border: true,
             composer_multiline_mode: false,
@@ -681,6 +713,8 @@ impl Default for Settings {
             default_model: None,
             reasoning_effort: None,
             permission_posture: None,
+            whale_name: None,
+            whale_color: None,
             sandbox_mode: None,
             provider_models: None,
             enabled_models: None,
@@ -808,7 +842,8 @@ fn migrate_sidebar_settings_to_rail(s: &mut Settings) {
     }
     if s.sidebar_width_percent != 28 {
         let cols = (u32::from(s.sidebar_width_percent) * 120 / 100) as u16;
-        s.work_surface_side_width = cols.clamp(26, 80);
+        s.work_surface_side_width =
+            cols.clamp(WORK_SURFACE_SIDE_WIDTH_MIN, WORK_SURFACE_SIDE_WIDTH_MAX);
     }
 }
 
@@ -827,6 +862,11 @@ pub fn preset_fields(name: &str) -> Option<&'static [(&'static str, &'static str
     }
 }
 
+enum ObservedOverride<'a> {
+    Value(Option<&'a str>),
+    DefaultMode(&'a str),
+}
+
 impl Settings {
     /// Get the canonical settings file path.
     ///
@@ -838,6 +878,24 @@ impl Settings {
         primary.or(legacy_config_dir).ok_or_else(|| {
             anyhow::anyhow!("Failed to resolve settings path: no config directory found.")
         })
+    }
+
+    pub fn read_path() -> Result<PathBuf> {
+        let (primary, legacy_home, legacy_config) = settings_path_candidates();
+        resolve_settings_path_from_candidates(primary, legacy_home, legacy_config)
+    }
+
+    pub fn select_launch_config(path: &Path) -> Result<()> {
+        let path = codewhale_config::resolve_config_path(Some(path.to_owned()))?;
+        let (primary, _, _) = settings_path_candidates_for_config(&path);
+        if let Some(primary) = primary {
+            codewhale_config::resolve_config_path(Some(primary))?;
+        }
+        anyhow::ensure!(
+            LAUNCH_CONFIG.get_or_init(|| path.clone()) == &path,
+            "settings profile already selected for this process"
+        );
+        Ok(())
     }
 
     /// Load settings from disk, or return defaults if not found
@@ -893,7 +951,7 @@ impl Settings {
 
     /// Load normalized disk values for a diagnostic without creating a
     /// primary settings file from a legacy fallback.
-    fn load_persisted_read_only() -> Result<Self> {
+    pub fn load_persisted_read_only() -> Result<Self> {
         let (primary, legacy_home, legacy_config_dir) = settings_path_candidates();
         Self::load_persisted_from_candidates_with_migration(
             primary,
@@ -901,6 +959,17 @@ impl Settings {
             legacy_config_dir,
             false,
         )
+    }
+
+    pub fn diagnostic_for_config(config: &Path) -> Result<Option<String>> {
+        let (primary, legacy_home, legacy_config_dir) = settings_path_candidates_for_config(config);
+        let settings = Self::load_persisted_from_candidates_with_migration(
+            primary,
+            legacy_home,
+            legacy_config_dir,
+            false,
+        )?;
+        Ok(settings.load_error)
     }
 
     fn load_persisted_from_candidates(
@@ -971,14 +1040,15 @@ impl Settings {
             let mut s: Settings = match toml::from_str(&content) {
                 Ok(s) => s,
                 Err(e) => {
-                    tracing::warn!(
-                        "Failed to parse {} (using defaults): {e:#}",
-                        read_path.display()
+                    let path = codewhale_config::quote_os_path(&read_path);
+                    let location = e.span().map_or_else(
+                        || "position unknown".to_owned(),
+                        |span| codewhale_config::masked_toml_location(&content, span.start),
                     );
-                    // Keep the app running on defaults, but carry the failure
-                    // so a settings surface never labels them as saved.
+                    let diagnostic = format!("{path}: invalid settings at {location}");
+                    tracing::warn!("{diagnostic} (using defaults)");
                     Self {
-                        load_error: Some(format!("{}: {e}", read_path.display())),
+                        load_error: Some(diagnostic),
                         ..Self::default()
                     }
                 }
@@ -1073,7 +1143,9 @@ impl Settings {
             s.work_surface_top_height = s
                 .work_surface_top_height
                 .clamp(WORK_SURFACE_TOP_HEIGHT_MIN, WORK_SURFACE_TOP_HEIGHT_MAX);
-            s.work_surface_side_width = s.work_surface_side_width.clamp(26, 80);
+            s.work_surface_side_width = s
+                .work_surface_side_width
+                .clamp(WORK_SURFACE_SIDE_WIDTH_MIN, WORK_SURFACE_SIDE_WIDTH_MAX);
             s.inline_diffs = normalize_inline_diffs(&s.inline_diffs).to_string();
             s.synchronized_output =
                 normalize_synchronized_output(&s.synchronized_output).to_string();
@@ -1112,6 +1184,12 @@ impl Settings {
             s.sandbox_mode = s.sandbox_mode.as_deref().and_then(normalize_sandbox_mode);
             s
         };
+        // The provenance ledger: keys the document named itself came from
+        // user config; everything else is the schema default until `set()`,
+        // a CLI flag, or a higher layer says otherwise.
+        for key in &explicit_keys {
+            settings.provenance.insert(key.clone(), Layer::UserConfig);
+        }
         if migrate_legacy_file {
             migrate_settings_file_to_primary_if_needed(&write_path, &read_path);
         }
@@ -1138,12 +1216,6 @@ impl Settings {
             if !receipt.is_empty() {
                 settings.tui_prefs_migration = Some(receipt);
             }
-        }
-        // The provenance ledger: keys the document named itself came from
-        // user config; everything else is the schema default until `set()`,
-        // a CLI flag, or a higher layer says otherwise.
-        for key in &explicit_keys {
-            settings.provenance.insert(key.clone(), Layer::UserConfig);
         }
         Ok(settings)
     }
@@ -1185,7 +1257,7 @@ impl Settings {
     /// The persisted field name behind a canonical schema key. Two schema
     /// keys predate their persisted names and cannot be renamed without a
     /// settings.toml migration.
-    fn persisted_field_name(canonical: &str) -> &str {
+    pub(crate) fn persisted_field_name(canonical: &str) -> &str {
         match canonical {
             "tool_collapse" => "tool_collapse_mode",
             "max_history" => "max_input_history",
@@ -1521,12 +1593,20 @@ impl Settings {
 
         let mut serialized =
             toml::to_string_pretty(self).context("Failed to serialize settings")?;
-        if !self.auto_compact_explicit {
+        let inherited_default_mode = self.default_mode
+            == codewhale_config::AppMode::Agent.as_setting()
+            && self.provenance("default_mode") == Layer::Default;
+        if !self.auto_compact_explicit || inherited_default_mode {
             let mut document = serialized
                 .parse::<toml_edit::DocumentMut>()
                 .context("Failed to prepare settings for persistence")?;
-            document.remove("auto_compact");
-            document.remove("auto_compact_threshold_percent");
+            if !self.auto_compact_explicit {
+                document.remove("auto_compact");
+                document.remove("auto_compact_threshold_percent");
+            }
+            if inherited_default_mode {
+                document.remove("default_mode");
+            }
             serialized = document.to_string();
         }
         let body = if path.exists() {
@@ -1542,7 +1622,6 @@ impl Settings {
         atomically_replace_settings_file(path, body.as_bytes())
     }
 
-    /// Set a single setting by key
     /// Canonical schema key for a `set()` spelling: the first pattern of each
     /// match arm below. `None` means `set()` rejects the spelling, so the
     /// ledger never learns it. Keep in sync with the arms — the
@@ -1584,6 +1663,7 @@ impl Settings {
             "locale" | "language" => "locale",
             "theme" | "ui_theme" => "theme",
             "background_color" | "background" | "bg" => "background_color",
+            "chrome_density" => "chrome_density",
             "composer_density" | "composer" => "composer_density",
             "composer_border" | "border" => "composer_border",
             "composer_multiline_mode" | "multiline_mode" | "multiline" => "composer_multiline_mode",
@@ -1602,7 +1682,113 @@ impl Settings {
             "reasoning_effort" | "effort" => "reasoning_effort",
             "permission_posture" | "permissions" => "permission_posture",
             "sandbox_mode" | "sandbox" | "filesystem_sandbox" => "sandbox_mode",
+            "whale_name" => "whale_name",
+            "whale_color" | "whale_colour" => "whale_color",
             _ => return None,
+        })
+    }
+
+    pub fn remove_observed_override(key: &str, expected: Option<&str>) -> Result<PathBuf> {
+        Self::edit_observed_key(key, None, Some(ObservedOverride::Value(expected)))
+    }
+
+    pub fn remove_observed_default_mode(expected: &str) -> Result<PathBuf> {
+        Self::edit_observed_key(
+            "default_mode",
+            None,
+            Some(ObservedOverride::DefaultMode(expected)),
+        )
+    }
+
+    pub fn edit_persisted_key(key: &str, value: Option<&str>) -> Result<PathBuf> {
+        Self::edit_observed_key(key, value, None)
+    }
+
+    fn edit_observed_key(
+        key: &str,
+        value: Option<&str>,
+        expected: Option<ObservedOverride<'_>>,
+    ) -> Result<PathBuf> {
+        let key = key.trim();
+        let canonical = Self::canonical_key(key).context("unknown settings key")?;
+        let field = Self::persisted_field_name(canonical);
+        with_settings_transaction(|transaction| {
+            let mut settings = transaction.load()?;
+            anyhow::ensure!(settings.load_error.is_none(), "settings.toml: invalid TOML");
+            if let Some(expected) = &expected {
+                let value = match expected {
+                    ObservedOverride::Value(value) => *value,
+                    ObservedOverride::DefaultMode(value) => Some(*value),
+                };
+                anyhow::ensure!(
+                    settings.is_set(canonical) && settings.value(canonical).as_deref() == value,
+                    "the saved setting changed; select the override again"
+                );
+            }
+            let path = &transaction.path;
+            let raw = match std::fs::read_to_string(path) {
+                Ok(raw) => raw,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(error) => return Err(error).context("failed to read settings"),
+            };
+            let mut doc = raw
+                .parse::<toml_edit::DocumentMut>()
+                .map_err(|_| anyhow::anyhow!("settings.toml: invalid TOML"))?;
+            anyhow::ensure!(
+                !matches!(expected, Some(ObservedOverride::DefaultMode(_)))
+                    || !doc
+                        .get(field)
+                        .and_then(toml_edit::Item::as_str)
+                        .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("yolo")),
+                "the saved mode also controls legacy permissions"
+            );
+            anyhow::ensure!(
+                expected.is_none()
+                    || doc.contains_key(field)
+                    || (canonical == "auto_compact_threshold_percent"
+                        && doc.contains_key("auto_compact_threshold")),
+                "the observed field is not in the writable settings document"
+            );
+            if let Some(input) = value {
+                settings.set(key, input)?;
+                let values = toml::to_string(&settings)?.parse::<toml_edit::DocumentMut>()?;
+                if let Some(value) = values.get(field).and_then(toml_edit::Item::as_value) {
+                    codewhale_config::set_config_document_value(&mut doc, &[field], value.clone())?;
+                } else {
+                    codewhale_config::unset_config_document_value(&mut doc, &[field])?;
+                }
+                if canonical == "work_surface_placement" {
+                    codewhale_config::set_config_document_value(
+                        &mut doc,
+                        &["work_surface_bottom_migrated"],
+                        true,
+                    )?;
+                }
+                if canonical == "theme" {
+                    codewhale_config::unset_config_document_value(&mut doc, &["ocean_treatment"])?;
+                }
+                if canonical == "auto_compact_threshold_percent" && doc.contains_key("auto_compact")
+                {
+                    codewhale_config::set_config_document_value(
+                        &mut doc,
+                        &["auto_compact"],
+                        settings.auto_compact,
+                    )?;
+                }
+            } else {
+                codewhale_config::unset_config_document_value(&mut doc, &[field])?;
+            }
+            if canonical == "auto_compact_threshold_percent" {
+                codewhale_config::unset_config_document_value(
+                    &mut doc,
+                    &["auto_compact_threshold"],
+                )?;
+            }
+            let body = doc.to_string();
+            if body != raw {
+                atomically_replace_settings_file(path, body.as_bytes())?;
+            }
+            Ok(path.clone())
         })
     }
 
@@ -1697,8 +1883,12 @@ impl Settings {
                 )?;
             }
             "work_surface_side_width" | "work_side_width" => {
-                self.work_surface_side_width =
-                    parse_u16_range("work_surface_side_width", value, 26, 80)?;
+                self.work_surface_side_width = parse_u16_range(
+                    "work_surface_side_width",
+                    value,
+                    WORK_SURFACE_SIDE_WIDTH_MIN,
+                    WORK_SURFACE_SIDE_WIDTH_MAX,
+                )?;
             }
             "bracketed_paste" | "paste" => {
                 self.bracketed_paste = parse_bool(value)?;
@@ -1722,8 +1912,8 @@ impl Settings {
                 self.thinking_default_expanded = parse_bool(value)?;
             }
             "thinking_preview_lines" | "thinking_preview" => {
-                self.thinking_preview_lines =
-                    parse_usize_setting("thinking_preview_lines", value)?.min(40);
+                self.thinking_preview_lines = parse_usize_setting("thinking_preview_lines", value)?
+                    .min(THINKING_PREVIEW_LINES_MAX);
             }
             "thinking_highlight" | "reasoning_highlight" => {
                 self.thinking_highlight = parse_bool(value)?;
@@ -1763,6 +1953,13 @@ impl Settings {
             }
             "background_color" | "background" | "bg" => {
                 self.background_color = normalize_background_color_setting(value)?;
+            }
+            "chrome_density" => {
+                self.chrome_density = match value.trim().to_ascii_lowercase().as_str() {
+                    "comfortable" => ChromeDensity::Comfortable,
+                    "quiet" => ChromeDensity::Quiet,
+                    _ => anyhow::bail!("Expected chrome_density to be comfortable or quiet"),
+                };
             }
             "composer_density" | "composer" => {
                 let normalized = normalize_composer_density(value);
@@ -1883,6 +2080,16 @@ impl Settings {
                         "Failed to update setting: invalid sandbox_mode '{value}'. Expected: read-only, workspace-write, danger-full-access, or external-sandbox."
                     );
                 }
+            }
+            "whale_name" => {
+                self.whale_name =
+                    codewhale_command_contract::whale_identity::normalize_whale_name(value)
+                        .map_err(|error| anyhow::anyhow!("Failed to update setting: {error}."))?;
+            }
+            "whale_color" | "whale_colour" => {
+                self.whale_color =
+                    codewhale_command_contract::whale_identity::normalize_whale_color(value)
+                        .map_err(|error| anyhow::anyhow!("Failed to update setting: {error}"))?;
             }
             quota if quota.starts_with(AGENT_QUOTA_KEY_PREFIX) => {
                 self.agents.set_quota_key(quota, value)?;
@@ -2114,6 +2321,11 @@ impl Settings {
                 .as_deref()
                 .unwrap_or("(default)")
                 .to_string(),
+            label_width: 20,
+        });
+        rows.push(codewhale_command_contract::config::CommandSettingsRow {
+            label: "chrome_density:".to_string(),
+            value: self.chrome_density.as_str().to_owned(),
             label_width: 20,
         });
         rows.push(codewhale_command_contract::config::CommandSettingsRow {
@@ -2827,14 +3039,43 @@ fn settings_path_candidates_for_scope(
 
 fn settings_path_candidates_from_environment() -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>)
 {
-    // Allow tests to override the settings directory via the same env vars
-    // used for config. CODEWHALE_CONFIG_PATH is canonical; the legacy alias
-    // remains a read-only fallback for existing installs.
-    if let Some(parent) = config_override_parent() {
-        return (Some(parent.join(SETTINGS_FILE_NAME)), None, None);
+    if let Some(path) = LAUNCH_CONFIG.get() {
+        return settings_path_candidates_for_config(path);
     }
-
+    if let Ok(Some(path)) = codewhale_paths::config_path_override() {
+        return settings_path_candidates_for_config(&path);
+    }
     home_settings_path_candidates_from_environment()
+}
+
+fn settings_path_candidates_for_config(
+    config: &Path,
+) -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
+    if codewhale_config::config_path_is_workspace_scoped(config) {
+        return home_settings_path_candidates_from_environment();
+    }
+    if config.file_name().is_some_and(|name| name == "config.toml") {
+        let home = home_settings_path_candidates_from_environment();
+        let path = config.with_file_name(SETTINGS_FILE_NAME);
+        let matches = |candidate: &PathBuf| {
+            let left = candidate.parent();
+            let right = path.parent();
+            left == right
+                || left
+                    .and_then(|p| p.canonicalize().ok())
+                    .is_some_and(|p| Some(p) == right.and_then(|p| p.canonicalize().ok()))
+        };
+        if home.0.as_ref().is_some_and(matches) || home.1.as_ref().is_some_and(matches) {
+            return home;
+        }
+        return (Some(path), None, None);
+    }
+    let path = config.file_name().map(|name| {
+        let mut companion = name.to_os_string();
+        companion.push(".settings.toml");
+        config.with_file_name(companion)
+    });
+    (path, None, None)
 }
 
 fn home_settings_path_candidates_from_environment()
@@ -2852,29 +3093,6 @@ fn home_settings_path_candidates_from_environment()
         dirs::config_dir().map(|dir| dir.join("deepseek").join(SETTINGS_FILE_NAME));
 
     (primary, legacy_home, legacy_config_dir)
-}
-
-fn config_override_parent() -> Option<PathBuf> {
-    fn read() -> Option<PathBuf> {
-        for var in ["CODEWHALE_CONFIG_PATH", "DEEPSEEK_CONFIG_PATH"] {
-            if let Ok(config_path) = std::env::var(var) {
-                let config_path = config_path.trim();
-                if !config_path.is_empty() {
-                    return expand_path(config_path).parent().map(Path::to_path_buf);
-                }
-            }
-        }
-        None
-    }
-
-    #[cfg(any(test, all(feature = "test-thread-scoped-state", debug_assertions)))]
-    {
-        crate::test_support::with_test_env_lock(read)
-    }
-    #[cfg(not(any(test, all(feature = "test-thread-scoped-state", debug_assertions))))]
-    {
-        read()
-    }
 }
 
 fn migrate_settings_file_to_primary_if_needed(primary: &Path, active_read_path: &Path) {
@@ -3043,7 +3261,7 @@ fn parse_percent_setting(key: &str, value: &str) -> Result<f64> {
             "Failed to update setting: invalid {key} '{value}'. Expected a number from 10 to 100."
         )
     })?;
-    if !(10.0..=100.0).contains(&percent) {
+    if !(f64::from(COMPACT_THRESHOLD_MIN)..=f64::from(COMPACT_THRESHOLD_MAX)).contains(&percent) {
         anyhow::bail!(
             "Failed to update setting: invalid {key} '{value}'. Expected a number from 10 to 100."
         );
@@ -3780,6 +3998,57 @@ mod tests {
     }
 
     #[test]
+    fn whale_name_and_color_persist_validate_and_clear() {
+        let _g = config_path_test_guard();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let settings_path = tmp.path().join("settings.toml");
+        let _config_override =
+            EnvVarRestore::set("DEEPSEEK_CONFIG_PATH", tmp.path().join("config.toml"));
+        std::fs::write(&settings_path, "calm_mode = false\n").expect("old settings");
+        let old = Settings::load().expect("a file without whale keys loads");
+        assert!(!old.calm_mode);
+        assert_eq!(
+            (old.whale_name.as_deref(), old.whale_color.as_deref()),
+            (None, None)
+        );
+        assert!(!old.is_set("whale_name"));
+
+        Settings::transact(|settings| {
+            settings.set("whale_name", "  Moby   Dick ")?;
+            settings.set("whale_color", "#7FB2E0")
+        })
+        .expect("save identity");
+        let saved = Settings::load().expect("reload");
+        assert_eq!(saved.whale_name.as_deref(), Some("Moby Dick"));
+        assert_eq!(saved.whale_color.as_deref(), Some("#7fb2e0"));
+        assert_eq!(saved.value("whale_color").as_deref(), Some("#7fb2e0"));
+        assert!(saved.is_set("whale_name") && !saved.calm_mode);
+
+        for (key, value) in [
+            ("whale_color", "blue"),
+            ("whale_name", "Mo\u{202e}by"),
+            ("whale_name", &"x".repeat(33)),
+        ] {
+            let error = Settings::transact(|settings| settings.set(key, value))
+                .expect_err("rejected")
+                .to_string();
+            assert!(error.contains(key), "{error}");
+        }
+        assert_eq!(
+            Settings::load().expect("reload").whale_name.as_deref(),
+            Some("Moby Dick")
+        );
+
+        Settings::transact(|settings| {
+            settings.set("whale_name", "")?;
+            settings.set("whale_color", "default")
+        })
+        .expect("clear identity");
+        let cleared = std::fs::read_to_string(&settings_path).expect("read");
+        assert!(!cleared.contains("whale_"), "{cleared}");
+    }
+
+    #[test]
     fn thinking_shows_by_default_and_a_saved_choice_survives_reload_and_other_saves() {
         let _g = config_path_test_guard();
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -3980,6 +4249,24 @@ mod tests {
         assert_eq!(settings.tool_collapse_mode, "compact");
         assert!(settings.show_thinking);
         assert!(!settings.thinking_default_expanded);
+    }
+
+    #[test]
+    fn density_hints_match_selectable_values() {
+        use codewhale_localization::{Locale, tr_key};
+
+        for key in ["transcript_spacing", "composer_density"] {
+            let setting = codewhale_config::setting(key).expect("density setting");
+            let expected = setting.values().expect("density choices").join(" | ");
+            let hint = setting.ui.expect("density setting row").description;
+            for &locale in Locale::shipped() {
+                assert_eq!(
+                    tr_key(locale, hint).as_ref(),
+                    expected.as_str(),
+                    "hint for {key} ({locale:?})"
+                );
+            }
+        }
     }
 
     #[test]
@@ -5678,6 +5965,155 @@ zai = ["GLM-5.2", "GLM-5.3"]
     }
 
     #[test]
+    fn unrelated_settings_save_preserves_inherited_default_mode() -> Result<()> {
+        let _lock = config_path_test_guard();
+        let root = tempfile::tempdir()?;
+        let _home = EnvVarRestore::set("CODEWHALE_HOME", root.path());
+        let _config = EnvVarRestore::set("CODEWHALE_CONFIG_PATH", root.path().join("config.toml"));
+        let path = root.path().join("settings.toml");
+        std::fs::write(&path, "default_mode = 'plan'\ncalm_mode = false\n")?;
+
+        Settings::remove_observed_default_mode("plan")?;
+        Settings::transact(|settings| settings.set("show_tool_details", "true"))?;
+        let settings = Settings::load_persisted_read_only()?;
+        assert_eq!(settings.default_mode, "agent");
+        assert!(!settings.is_set("default_mode"));
+        assert!(!settings.calm_mode);
+        assert!(settings.show_tool_details);
+        assert!(!std::fs::read_to_string(&path)?.contains("default_mode"));
+
+        Settings::transact(|settings| settings.set("default_mode", "agent"))?;
+        Settings::transact(|settings| settings.set("show_tool_details", "false"))?;
+        let settings = Settings::load_persisted_read_only()?;
+        assert_eq!(settings.default_mode, "agent");
+        assert!(settings.is_set("default_mode"));
+        assert!(!settings.show_tool_details);
+
+        std::fs::write(&path, "default_mode = 'agent'\n")?;
+        std::fs::write(root.path().join("tui.toml"), "theme = 'light'\n")?;
+        assert!(Settings::load_persisted()?.tui_prefs_migration().is_some());
+        let settings = Settings::load_persisted_read_only()?;
+        assert_eq!(settings.theme, "light");
+        assert_eq!(settings.default_mode, "agent");
+        assert!(settings.is_set("default_mode"));
+
+        std::fs::write(&path, "default_mode = 'yolo'\n")?;
+        Settings::transact(|settings| settings.set("show_tool_details", "true"))?;
+        let settings = Settings::load_persisted_read_only()?;
+        assert_eq!(settings.default_mode, "agent");
+        assert_eq!(settings.permission_posture.as_deref(), Some("full-access"));
+        assert!(settings.is_set("default_mode"));
+        assert!(settings.is_set("permission_posture"));
+        Ok(())
+    }
+
+    #[test]
+    fn named_config_edits_only_its_companion_and_unsets_persisted_aliases() {
+        let _lock = config_path_test_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = EnvVarRestore::set("CODEWHALE_HOME", tmp.path());
+        let _config = EnvVarRestore::set("CODEWHALE_CONFIG_PATH", tmp.path().join("demo.toml"));
+        let primary = tmp.path().join("settings.toml");
+        let named = tmp.path().join("demo.toml.settings.toml");
+        let old_tui = tmp.path().join("tui.toml");
+        std::fs::write(&primary, "max_input_history = 77\n").unwrap();
+        std::fs::write(&old_tui, "theme = 'light'\n").unwrap();
+        let original = "# untouched\nfuture_field = 'keep' # keep too\n";
+        std::fs::write(&named, original).unwrap();
+        assert_eq!(Settings::path().unwrap(), named);
+        Settings::edit_persisted_key("history", Some("25")).unwrap();
+        let saved = Settings::load_persisted_read_only().unwrap();
+        assert_eq!(saved.value("max_history").as_deref(), Some("25"));
+        assert!(saved.is_set("history"));
+        assert!(!saved.is_set("calm_mode"));
+        assert!(Settings::edit_persisted_key("history", Some("invalid")).is_err());
+        assert!(Settings::remove_observed_override("history", Some("24")).is_err());
+        assert_eq!(
+            Settings::load_persisted()
+                .unwrap()
+                .value("history")
+                .as_deref(),
+            Some("25")
+        );
+        Settings::remove_observed_override("history", Some("25")).unwrap();
+        assert!(!Settings::load_persisted().unwrap().is_set("history"));
+        Settings::edit_persisted_key("max_history", None).unwrap();
+        Settings::edit_persisted_key("history", None).unwrap();
+        assert_eq!(std::fs::read_to_string(&named).unwrap(), original);
+        assert_eq!(
+            std::fs::read_to_string(&primary).unwrap(),
+            "max_input_history = 77\n"
+        );
+        assert!(old_tui.exists());
+        assert!(
+            !Settings::load_persisted_read_only()
+                .unwrap()
+                .is_set("history")
+        );
+        Settings::edit_persisted_key("work_surface", Some("top")).unwrap();
+        assert_eq!(
+            Settings::load_persisted_read_only()
+                .unwrap()
+                .work_surface_placement,
+            "top"
+        );
+    }
+
+    #[test]
+    fn explicit_launch_settings_scope_reaches_interactive_writer_threads() {
+        const CHILD: &str = "CODEWHALE_TEST_LAUNCH_SETTINGS";
+        if let Some(root) = std::env::var_os(CHILD) {
+            crate::test_support::resolve_state_from_environment();
+            Settings::select_launch_config(Path::new("example.toml")).unwrap();
+            assert_eq!(Settings::load().unwrap().theme, "light");
+            std::thread::spawn(|| Settings::transact(|prefs| prefs.set("theme", "dark")))
+                .join()
+                .unwrap()
+                .unwrap();
+            assert_eq!(Settings::load_persisted_read_only().unwrap().theme, "dark");
+            assert_eq!(
+                Settings::path().unwrap(),
+                Path::new(&root)
+                    .canonicalize()
+                    .unwrap()
+                    .join("example.toml.settings.toml")
+            );
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let profile = root.join("global");
+        std::fs::create_dir(&profile).unwrap();
+        let global = profile.join("settings.toml");
+        let ambient = root.join("settings.toml");
+        let sentinel = "theme = 'underwater'\n";
+        std::fs::write(&global, sentinel).unwrap();
+        std::fs::write(&ambient, sentinel).unwrap();
+        std::fs::write(root.join("example.toml.settings.toml"), "theme = 'light'\n").unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "settings::tests::explicit_launch_settings_scope_reaches_interactive_writer_threads"])
+            .current_dir(root)
+            .env(CHILD, root)
+            .env("HOME", root)
+            .env("USERPROFILE", root)
+            .env("CODEWHALE_HOME", &profile)
+            .env("CODEWHALE_CONFIG_PATH", root.join("config.toml"))
+            .output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        assert!(
+            std::fs::read_to_string(root.join("example.toml.settings.toml"))
+                .unwrap()
+                .contains("theme = \"dark\"")
+        );
+        assert_eq!(std::fs::read_to_string(global).unwrap(), sentinel);
+        assert_eq!(std::fs::read_to_string(ambient).unwrap(), sentinel);
+    }
+
+    #[test]
     fn settings_path_defaults_to_codewhale_home_for_new_writes() {
         let _g = config_path_test_guard();
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -6196,6 +6632,8 @@ zai = ["GLM-5.2", "GLM-5.3"]
                 &["sandbox_mode", "sandbox", "filesystem_sandbox"],
                 "read-only",
             ),
+            (&["whale_name"], "Moby"),
+            (&["whale_color", "whale_colour"], "harbor"),
         ];
         for (spellings, value) in cases {
             let canonical = spellings[0];

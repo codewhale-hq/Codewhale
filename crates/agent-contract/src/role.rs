@@ -256,7 +256,6 @@ pub const NETWORK_TOOL_DENYLIST: &[&str] = &[
     "browser",
     // Networked service tools.
     "github",
-    "finance",
     // The RLM session family's two reaching actions.
     //
     // `rlm_open` accepts a `url` and fetches it by calling `FetchUrlTool`
@@ -337,13 +336,11 @@ pub const MUTATING_TOOL_DENYLIST: &[&str] = &[
 /// remains the authority for that narrow exception.
 ///
 /// That surface is bounded only in its **default** form, and the distinction is
-/// load-bearing: `run_verifiers` accepts a `commands` array of arbitrary
-/// `program` + `args` pairs, and `run_tests` accepts a raw `args` string. Either
-/// one is a general command primitive by another name — `{"program": "bash",
-/// "args": ["-lc", "..."]}` is precisely the raw shell this list just removed.
-/// Denying the tools outright would take the verifier's whole purpose with
-/// them, so the *unbounded arguments* are refused at the execution seam
-/// instead; see `reject_unbounded_verification` in
+/// load-bearing: `run_tests` accepts a raw `args` string, a general command
+/// primitive by another name — `--config target.runner="sh -c ..."` is
+/// precisely the raw shell this list just removed. Denying the tools outright
+/// would take the verifier's whole purpose with them, so the *unbounded
+/// arguments* are refused at the execution seam instead; see `reject_unbounded_verification` in
 /// `crate::tools::subagent`. The name deny list and that guard are one
 /// contract split across the only two places that can each see half of it.
 pub const RAW_SHELL_DENYLIST: &[&str] = &[

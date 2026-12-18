@@ -175,6 +175,7 @@ export function callbackAction(data) {
 }
 
 const MARKDOWN_V2_SPECIALS = /([_*\[\]()~`>#+\-=|{}.!\\])/g;
+const FENCED_CODE_BLOCK = /^ {0,3}```([^\r\n`]*)\r?\n([\s\S]*?)^ {0,3}```[ \t]*$/gm;
 const BLOCK_PLACEHOLDER_PREFIX = "\u0000mdv2:block:";
 const INLINE_PLACEHOLDER_PREFIX = "\u0000mdv2:inline:";
 const PLACEHOLDER_SUFFIX = "\u0000";
@@ -197,7 +198,7 @@ export function telegramMessageBody(text, options = {}) {
 export function telegramMarkdownV2(text) {
   const placeholders = [];
   const source = String(text || "");
-  const fenced = source.replace(/```([^\n`]*)\n?([\s\S]*?)```/g, (_match, language, body) =>
+  const fenced = source.replace(FENCED_CODE_BLOCK, (_match, language, body) =>
     markdownPlaceholder(
       placeholders,
       `\`\`\`${safeFenceLanguage(language)}\n${escapeMarkdownV2Code(removeClosingFenceNewline(body))}\n\`\`\``,
@@ -208,16 +209,36 @@ export function telegramMarkdownV2(text) {
 }
 
 export function plainTelegramText(text) {
-  const source = String(text || "");
-  return renderPlainLines(
-    source
-      .replace(/```[^\n`]*\n?([\s\S]*?)```/g, "$1")
-      .replace(/`([^`\n]+)`/g, "$1")
-      .replace(/\[([^\]\n]+)\]\(([^ \n]+)\)/g, "$1 ($2)")
-      .replace(/\*\*([^*\n]+)\*\*/g, "$1")
-      .replace(/__([^_\n]+)__/g, "$1")
-      .replace(/[*_~]/g, "")
+  const placeholders = [];
+  const fenced = String(text || "").replace(FENCED_CODE_BLOCK, (_match, _language, code) =>
+    markdownPlaceholder(placeholders, code, BLOCK_PLACEHOLDER_PREFIX)
   );
+  return restoreMarkdownPlaceholders(renderPlainLines(fenced), placeholders, BLOCK_PLACEHOLDER_PREFIX);
+}
+
+function stripPlainInlineMarkers(text) {
+  return String(text || "")
+    .replace(/\*\*([^*\n]+)\*\*/g, "$1")
+    .replace(/__([^_\n]+)__/g, "$1")
+    .replace(/[*_~]/g, "");
+}
+
+function renderPlainInline(text) {
+  const placeholders = [];
+  let plain = String(text || "").replace(/`([^`\n]+)`/g, (_match, code) =>
+    markdownPlaceholder(placeholders, code, INLINE_PLACEHOLDER_PREFIX)
+  );
+  plain = replaceBalancedMarkdownLinks(plain, (label, url) => {
+    const cleanLabel = restoreMarkdownPlaceholders(
+      stripPlainInlineMarkers(label),
+      placeholders,
+      INLINE_PLACEHOLDER_PREFIX
+    );
+    const cleanUrl = restoreMarkdownPlaceholders(url, placeholders, INLINE_PLACEHOLDER_PREFIX);
+    return markdownPlaceholder(placeholders, `${cleanLabel} (${cleanUrl})`, INLINE_PLACEHOLDER_PREFIX);
+  });
+  plain = stripPlainInlineMarkers(plain);
+  return restoreMarkdownPlaceholders(plain, placeholders, INLINE_PLACEHOLDER_PREFIX);
 }
 
 function boundedPlainTelegramText(text, maxChars) {
@@ -263,7 +284,7 @@ function renderPlainLines(text) {
       output.push(rendered);
       index = nextIndex - 1;
     } else {
-      output.push(lines[index]);
+      output.push(renderPlainInline(lines[index]));
     }
   }
   return output.join("\n");
@@ -271,14 +292,7 @@ function renderPlainLines(text) {
 
 function renderMarkdownInline(text) {
   const placeholders = [];
-  let value = String(text || "");
-  value = value.replace(/\[([^\]\n]+)\]\(([^ \n]+)\)/g, (_match, label, url) =>
-    markdownPlaceholder(
-      placeholders,
-      `[${escapeMarkdownV2Text(label)}](${escapeMarkdownV2Url(url)})`,
-      INLINE_PLACEHOLDER_PREFIX
-    )
-  );
+  let value = replaceMarkdownLinks(String(text || ""), placeholders);
   value = value.replace(/`([^`\n]+)`/g, (_match, code) =>
     markdownPlaceholder(placeholders, `\`${escapeMarkdownV2Code(code)}\``, INLINE_PLACEHOLDER_PREFIX)
   );
@@ -287,6 +301,49 @@ function renderMarkdownInline(text) {
   );
   value = escapeMarkdownV2Text(value);
   return restoreMarkdownPlaceholders(value, placeholders, INLINE_PLACEHOLDER_PREFIX);
+}
+
+function replaceMarkdownLinks(text, placeholders) {
+  return replaceBalancedMarkdownLinks(text, (rawLabel, rawUrl) => {
+    const label = escapeMarkdownV2Text(rawLabel);
+    const url = escapeMarkdownV2Url(rawUrl);
+    return markdownPlaceholder(placeholders, `[${label}](${url})`, INLINE_PLACEHOLDER_PREFIX);
+  });
+}
+
+function replaceBalancedMarkdownLinks(text, renderLink) {
+  if (!text.includes("](")) return text;
+
+  const openings = [];
+  const closings = new Map();
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "\\" && /[\\()]/.test(text[index + 1] ?? "")) {
+      index += 1;
+    } else if (char === "(") {
+      openings.push(index);
+    } else if (char === ")" && openings.length) {
+      closings.set(openings.pop(), index);
+    } else if (/\s/.test(char)) {
+      openings.length = 0;
+    }
+  }
+
+  let offset = 0;
+  let result = "";
+  const codeOrLink = /`[^`\n]+`|\[([^\]\n]+)\]\(/g;
+  for (let match = codeOrLink.exec(text); match; match = codeOrLink.exec(text)) {
+    if (match[1] === undefined) continue;
+    const start = match.index + match[0].length;
+    const end = closings.get(start - 1);
+    if (end === undefined || end === start) continue;
+    const url = text.slice(start, end).replace(/\\([\\()])/g, "$1");
+    result += text.slice(offset, match.index);
+    result += renderLink(match[1], url);
+    offset = end + 1;
+    codeOrLink.lastIndex = offset;
+  }
+  return result + text.slice(offset);
 }
 
 function renderMarkdownTable(lines, startIndex) {
@@ -310,11 +367,11 @@ function renderMarkdownTable(lines, startIndex) {
 }
 
 function renderPlainTable(lines, startIndex) {
-  const headers = tableCells(lines[startIndex]);
+  const headers = tableCells(lines[startIndex]).map(renderPlainInline);
   const rows = [];
   let index = startIndex + 2;
   while (index < lines.length && looksLikeTableRow(lines[index])) {
-    rows.push(tableCells(lines[index]));
+    rows.push(tableCells(lines[index]).map(renderPlainInline));
     index += 1;
   }
   const rendered = [headers.join(" / ")];
@@ -345,11 +402,18 @@ function looksLikeTableSeparator(line) {
 function tableCells(line) {
   const trimmed = String(line || "").trim();
   if (!trimmed.includes("|")) return [];
-  return trimmed
-    .replace(/^\|/, "")
-    .replace(/\|$/, "")
-    .split("|")
-    .map((cell) => cell.trim());
+  const cells = [""];
+  // Read escape pairs together so an escaped backslash cannot escape the next pipe.
+  for (const [token] of trimmed.matchAll(/\\[\\|]|[^\\|]+|[\\|]/g)) {
+    if (token === "|") {
+      cells.push("");
+    } else {
+      cells[cells.length - 1] += token === "\\|" ? "|" : token;
+    }
+  }
+  if (trimmed.startsWith("|")) cells.shift();
+  if (cells.at(-1) === "") cells.pop();
+  return cells.map((cell) => cell.trim());
 }
 
 function escapeMarkdownV2Text(text) {

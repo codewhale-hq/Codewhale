@@ -56,22 +56,7 @@ mod recovery {
     }
 
     async fn close_engines(manager: &RuntimeThreadManager) -> Result<()> {
-        let handles = manager
-            .active
-            .lock()
-            .await
-            .engines
-            .drain()
-            .map(|(_, state)| state.engine)
-            .collect::<Vec<_>>();
-        for handle in handles {
-            handle.send(Op::Shutdown).await?;
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while handle.rx_event.write().await.recv().await.is_some() {}
-            })
-            .await?;
-        }
-        Ok(())
+        manager.shutdown_and_wait().await
     }
 
     async fn history_case(restart: bool) -> Result<()> {
@@ -739,6 +724,167 @@ mod recovery {
         assert_eq!(threads[0].id, thread.id);
         assert_eq!(skipped.len(), 1);
         assert_eq!(manager.store.list_threads()?.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn damaged_thread_record_rebuilds_from_event_log_on_load_and_list() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manager = RuntimeThreadManager::open(
+            config(),
+            dir.path().to_path_buf(),
+            test_manager_config(dir.path().join("runtime")),
+        )?;
+        let thread = manager
+            .create_thread(CreateThreadRequest {
+                ..CreateThreadRequest::default()
+            })
+            .await?;
+        let thread_path = dir
+            .path()
+            .join("runtime")
+            .join("threads")
+            .join(format!("{}.json", thread.id));
+
+        std::fs::write(&thread_path, b"{{{corrupt thread record")?;
+        let loaded = manager.store.load_thread(&thread.id)?;
+        assert_eq!(loaded.id, thread.id);
+        assert_eq!(loaded.workspace, thread.workspace);
+        assert_eq!(loaded.model, thread.model);
+        assert_eq!(loaded.title, thread.title);
+        assert_eq!(
+            serde_json::from_str::<ThreadRecord>(&std::fs::read_to_string(&thread_path)?)?.id,
+            thread.id
+        );
+
+        std::fs::write(&thread_path, b"truncated-garbage")?;
+        let (threads, skipped) = manager.store.list_threads_lenient()?;
+        assert!(
+            skipped.is_empty(),
+            "expected rebuild, got skipped={skipped:?}"
+        );
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].id, thread.id);
+        assert_eq!(threads[0].model, thread.model);
+        assert_eq!(threads[0].title, thread.title);
+
+        std::fs::write(
+            dir.path()
+                .join("runtime")
+                .join("threads")
+                .join("thr_mismatched.json"),
+            b"not-json",
+        )?;
+        let wrong_event = serde_json::json!({
+            "seq": 1,
+            "thread_id": "thr_mismatched",
+            "event": "thread.started",
+            "payload": { "thread": thread },
+            "timestamp": Utc::now(),
+        });
+        std::fs::write(
+            dir.path()
+                .join("runtime")
+                .join("events")
+                .join("thr_mismatched.jsonl"),
+            format!("{wrong_event}\n"),
+        )?;
+        assert!(manager.store.load_thread("thr_mismatched").is_err());
+        let (_, skipped) = manager.store.list_threads_lenient()?;
+        assert_eq!(skipped.len(), 1);
+
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("outside-symlink-target.json");
+            std::fs::write(&target, b"{}")?;
+            let symlink_path = dir
+                .path()
+                .join("runtime")
+                .join("threads")
+                .join("thr_symlink.json");
+            std::os::unix::fs::symlink(&target, &symlink_path)?;
+            let symlink_event = serde_json::json!({
+                "seq": 1,
+                "thread_id": "thr_symlink",
+                "event": "thread.started",
+                "payload": { "thread": {
+                    "schema_version": 1,
+                    "id": "thr_symlink",
+                    "created_at": thread.created_at,
+                    "updated_at": thread.updated_at,
+                    "model": thread.model,
+                    "workspace": thread.workspace,
+                    "mode": thread.mode,
+                    "allow_shell": thread.allow_shell,
+                    "trust_mode": thread.trust_mode,
+                    "auto_approve": thread.auto_approve,
+                } },
+                "timestamp": Utc::now(),
+            });
+            std::fs::write(
+                dir.path()
+                    .join("runtime")
+                    .join("events")
+                    .join("thr_symlink.jsonl"),
+                format!("{symlink_event}\n"),
+            )?;
+            let (listed, skipped) = manager.store.list_threads_lenient()?;
+            assert!(listed.iter().all(|t| t.id != "thr_symlink"));
+            assert_eq!(skipped.len(), 2);
+            assert!(
+                std::fs::symlink_metadata(&symlink_path)?
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_eq!(std::fs::read_to_string(&target)?, "{}");
+        }
+
+        let future_path = dir
+            .path()
+            .join("runtime")
+            .join("threads")
+            .join("thr_future.json");
+        let future_raw = format!(
+            "{{\"schema_version\":{},\"id\":\"thr_future\"}}",
+            MAX_SUPPORTED_RUNTIME_SCHEMA_VERSION + 1
+        );
+        std::fs::write(&future_path, &future_raw)?;
+        let future_event = serde_json::json!({
+            "seq": 1,
+            "thread_id": "thr_future",
+            "event": "thread.started",
+            "payload": { "thread": {
+                "schema_version": 1,
+                "id": "thr_future",
+                "created_at": thread.created_at,
+                "updated_at": thread.updated_at,
+                "model": thread.model,
+                "workspace": thread.workspace,
+                "mode": thread.mode,
+                "allow_shell": thread.allow_shell,
+                "trust_mode": thread.trust_mode,
+                "auto_approve": thread.auto_approve,
+            } },
+            "timestamp": Utc::now(),
+        });
+        std::fs::write(
+            dir.path()
+                .join("runtime")
+                .join("events")
+                .join("thr_future.jsonl"),
+            format!("{future_event}\n"),
+        )?;
+        let err = manager.store.load_thread("thr_future").unwrap_err();
+        assert!(
+            err.to_string().contains("is newer than supported"),
+            "{err:#}"
+        );
+        let err = manager.store.list_threads_lenient().unwrap_err();
+        assert!(
+            err.to_string().contains("is newer than supported"),
+            "{err:#}"
+        );
+        assert_eq!(std::fs::read_to_string(&future_path)?, future_raw);
         Ok(())
     }
 
@@ -2895,6 +3041,7 @@ impl Drop for EventAppendFaultGuard {
 fn sample_thread(thread_id: &str) -> ThreadRecord {
     let now = Utc::now();
     ThreadRecord {
+        origin: None,
         schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
         id: thread_id.to_string(),
         created_at: now,
@@ -2907,6 +3054,8 @@ fn sample_thread(thread_id: &str) -> ThreadRecord {
         add_dirs: Vec::new(),
         workspace: PathBuf::from("."),
         mode: AppMode::Agent.as_setting().to_string(),
+        whale_id: None,
+        child_posture: None,
         permission_posture: Some("ask".to_string()),
         allow_shell: false,
         trust_mode: false,
@@ -2917,6 +3066,8 @@ fn sample_thread(thread_id: &str) -> ThreadRecord {
         system_prompt: None,
         task_id: None,
         parent_thread_id: None,
+        parent_edge_kind: None,
+        run_id: None,
         title: None,
         session_id: None,
         saved_session_checkpoint: None,
@@ -2924,7 +3075,7 @@ fn sample_thread(thread_id: &str) -> ThreadRecord {
         executor: None,
         environment: None,
         agent_preset: None,
-        whale_id: None,
+        pull_request: None,
         disallowed_tools: Vec::new(),
     }
 }
@@ -2932,6 +3083,7 @@ fn sample_thread(thread_id: &str) -> ThreadRecord {
 fn sample_turn(thread_id: &str, turn_id: &str, status: RuntimeTurnStatus) -> TurnRecord {
     let now = Utc::now();
     TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -2968,11 +3120,13 @@ fn sample_turn(thread_id: &str, turn_id: &str, status: RuntimeTurnStatus) -> Tur
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: Vec::new(),
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -3002,6 +3156,101 @@ fn agent_mail_request(
         trigger_turn: delivery_mode == AgentMailDeliveryMode::WakeAtSafeBoundary,
         hop_count: 0,
     }
+}
+
+#[tokio::test]
+async fn agent_mail_recovers_the_admitted_turn_at_the_attempt_limit() -> Result<()> {
+    let root = test_runtime_dir();
+    let manager = test_manager(root.clone())?;
+    let request = |name: &str| CreateThreadRequest {
+        workspace: Some(root.clone()),
+        task_id: Some(name.to_string()),
+        ..CreateThreadRequest::default()
+    };
+    let source = manager.create_thread(request("task_a")).await?;
+    let target = manager.create_thread(request("task_b")).await?;
+    let worker = install_mock_engine(&manager, &target.id).await;
+    let mut claim = manager
+        .queue_agent_mail(agent_mail_request(
+            "mail_final_claim",
+            &source.id,
+            &target.id,
+            "task_a",
+            "Review the progress report",
+            AgentMailDeliveryMode::QueueOnly,
+        ))
+        .await?
+        .envelope;
+    claim.attempt_count = MAX_AGENT_MAIL_DELIVERY_ATTEMPTS - 1;
+    manager.store.save_agent_mail(&claim)?;
+    let (delivered, _) = manager
+        .deliver_agent_mail(&target.id, &claim.message_id)
+        .await?;
+    let turn_id = delivered
+        .delivery_turn_id
+        .context("missing delivery turn")?;
+    claim.status = AgentMailStatus::Delivering;
+    claim.attempt_count = MAX_AGENT_MAIL_DELIVERY_ATTEMPTS;
+    manager.store.save_agent_mail(&claim)?;
+    drop(worker);
+    tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
+    drop(manager);
+
+    let reopened = test_manager(root)?;
+    let (recovered, _) = reopened
+        .deliver_agent_mail(&target.id, &claim.message_id)
+        .await?;
+    assert_eq!(recovered.status, AgentMailStatus::Delivered);
+    assert_eq!(
+        recovered.delivery_turn_id.as_deref(),
+        Some(turn_id.as_str())
+    );
+    assert_eq!(recovered.attempt_count, MAX_AGENT_MAIL_DELIVERY_ATTEMPTS);
+    assert_eq!(reopened.store.list_turns_for_thread(&target.id)?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_mail_interrupted_claim_is_eligible_for_wake_after_restart() -> Result<()> {
+    let root = test_runtime_dir();
+    let manager = test_manager(root.clone())?;
+    let request = |name: &str| CreateThreadRequest {
+        workspace: Some(root.clone()),
+        task_id: Some(name.to_string()),
+        ..CreateThreadRequest::default()
+    };
+    let source = manager.create_thread(request("task_a")).await?;
+    let target = manager.create_thread(request("task_b")).await?;
+    let mut claim = manager
+        .queue_agent_mail(agent_mail_request(
+            "mail_interrupted_claim",
+            &source.id,
+            &target.id,
+            "task_a",
+            "Review the progress report",
+            AgentMailDeliveryMode::QueueOnly,
+        ))
+        .await?
+        .envelope;
+    claim.delivery_mode = AgentMailDeliveryMode::WakeAtSafeBoundary;
+    claim.trigger_turn = true;
+    claim.status = AgentMailStatus::Delivering;
+    claim.attempt_count = 1;
+    manager.store.save_agent_mail(&claim)?;
+    drop(manager);
+
+    let store = RuntimeThreadStore::open(root)?;
+    let recovered = store.load_agent_mail(&claim.message_id)?;
+    assert_eq!(recovered.status, AgentMailStatus::Failed);
+    assert_eq!(recovered.attempt_count, 1);
+    assert!(recovered.failure.is_some_and(|receipt| receipt.retryable));
+    assert_eq!(
+        store
+            .mail_store
+            .list_pending_wake_thread_ids(&store.owner_id)?,
+        vec![target.id]
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -4043,6 +4292,7 @@ async fn caller_cancellation_after_engine_acceptance_keeps_owned_turn_lifecycle(
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -4162,6 +4412,7 @@ async fn operation_key_replays_torn_response_survives_restart_and_rejects_mismat
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -4202,6 +4453,7 @@ async fn operation_key_replays_torn_response_survives_restart_and_rejects_mismat
     );
 
     drop(harness);
+    tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
     drop(manager);
     let reopened = test_manager(runtime_dir)?;
     let replay_after_restart = reopened.start_turn(&thread.id, request.clone()).await?;
@@ -4689,6 +4941,7 @@ async fn thread_updates_while_start_waits_for_capacity_survive_latest_turn_write
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -4858,6 +5111,7 @@ async fn compact_lifecycle_outlives_caller_and_preserves_concurrent_thread_updat
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -5696,6 +5950,39 @@ async fn update_thread_switches_provider_and_keeps_the_loaded_engine() -> Result
         }
         other => panic!("expected send on the switched route, got {other:?}"),
     }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let _ = harness
+                .tx_event
+                .send(EngineEvent::TurnComplete {
+                    error_source: None,
+                    source_accounting: false,
+                    turn_id: Some(turn.id.clone()),
+                    submission_id: None,
+                    compaction_id: None,
+                    usage: Usage::default(),
+                    parent_route_usage: Usage::default(),
+                    routed_usage_dropped_records: 0,
+                    status: TurnOutcomeStatus::Completed,
+                    error: None,
+                    tool_catalog: None,
+                    base_url: None,
+                })
+                .await;
+            let active = manager.active.lock().await;
+            if active
+                .engines
+                .get(&thread.id)
+                .and_then(|state| state.active_turn.as_ref())
+                .is_none()
+            {
+                break Ok::<_, anyhow::Error>(());
+            }
+            drop(active);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
 
     // The exact-id form with an explicit model, as JSON clients send it.
     let patch: UpdateThreadRequest = serde_json::from_value(serde_json::json!({
@@ -8358,11 +8645,20 @@ async fn seed_thread_keeps_tool_results_on_preceding_turn() -> Result<()> {
                     caller: None,
                     thought_signature: None,
                 },
+                ContentBlock::ToolUse {
+                    execution_id: None,
+                    id: "tool-3".to_string(),
+                    name: "shell".to_string(),
+                    input: json!({ "cmd": "three" }),
+                    caller: None,
+                    thought_signature: None,
+                },
             ],
         },
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "tool-1".to_string(),
                 content: "one".to_string(),
@@ -8376,10 +8672,22 @@ async fn seed_thread_keeps_tool_results_on_preceding_turn() -> Result<()> {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "tool-2".to_string(),
                 content: "two".to_string(),
                 is_error: Some(true),
+                content_blocks: None,
+            }],
+        },
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                execution: None,
+                execution_id: None,
+                tool_use_id: "tool-3".to_string(),
+                content: "three".to_string(),
+                is_error: Some(false),
                 content_blocks: None,
             }],
         },
@@ -8404,7 +8712,11 @@ async fn seed_thread_keeps_tool_results_on_preceding_turn() -> Result<()> {
         .map(|message| message.role.as_str())
         .collect::<Vec<_>>();
     assert_eq!(roles, vec!["user", "assistant", "user", "assistant"]);
-    assert_eq!(restored[2].content.len(), 2);
+    assert_eq!(restored[2].content.len(), 3);
+    assert!(matches!(
+        &restored[2].content[2],
+        ContentBlock::ToolResult { tool_use_id, is_error: Some(false), .. } if tool_use_id == "tool-3"
+    ));
 
     match &restored[2].content[0] {
         ContentBlock::ToolResult {
@@ -8489,6 +8801,7 @@ async fn seeded_session_records_carry_a_total_order() -> Result<()> {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "tool-1".to_string(),
                 content: "listing".to_string(),
@@ -8978,6 +9291,7 @@ async fn thread_lifecycle_persists_across_restart() -> Result<()> {
                 .await;
             let _ = tx_event
                 .send(EngineEvent::TurnComplete {
+                    error_source: None,
                     source_accounting: false,
 
                     turn_id: None,
@@ -9021,6 +9335,7 @@ async fn thread_lifecycle_persists_across_restart() -> Result<()> {
     let completed = wait_for_terminal_turn(&manager, &turn.id).await?;
     assert_eq!(completed.status, RuntimeTurnStatus::Completed);
 
+    tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
     drop(manager);
 
     let reopened = test_manager(runtime_dir)?;
@@ -9141,6 +9456,7 @@ async fn initial_classifier_usage_is_persisted_before_terminal_and_merged_exactl
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -9638,6 +9954,7 @@ async fn terminal_settlement_preserves_late_sink_receipts_during_pending_request
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -9814,6 +10131,7 @@ async fn monitor_deduplicates_sink_and_metadata_and_persists_metadata_only_missi
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -9977,6 +10295,7 @@ async fn monitor_separates_lifecycle_start_from_billing_dispatch_and_unverified_
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -10123,6 +10442,7 @@ async fn monitor_separates_lifecycle_start_from_billing_dispatch_and_unverified_
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -10327,10 +10647,17 @@ async fn monitor_persists_request_snapshots_and_matching_terminal_diagnostics() 
         })
         .await?;
     let mut terminal_request =
-        crate::tool_inspection::ToolInspectionSnapshot::from_prepared_request(
+        crate::tool_inspection::ToolInspectionSnapshot::from_prepared_request_with_surface(
             engine_turn_id,
             1,
-            None,
+            Some(&[catalog_tool("mcp_my_server_lookup")]),
+            Some(&crate::tool_inspection::ToolSurfaceContext {
+                mcp_servers: std::collections::BTreeMap::from([(
+                    "mcp_my_server_lookup".to_string(),
+                    "my_server".to_string(),
+                )]),
+                ..Default::default()
+            }),
         );
     terminal_request.terminal = Some(crate::tool_inspection::TurnStopDiagnostics {
         model_requests_started: 2,
@@ -10350,6 +10677,7 @@ async fn monitor_persists_request_snapshots_and_matching_terminal_diagnostics() 
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -10416,6 +10744,16 @@ async fn monitor_persists_request_snapshots_and_matching_terminal_diagnostics() 
                 && event.payload["observed_at"].is_string())
     );
     assert!(operations[3].seq > active_detail.latest_seq);
+    let (root, directory) =
+        codewhale_util::workspace_dir::open_workspace_directory(&thread.workspace)?;
+    let estimate = manager
+        .latest_prepared_mcp_tools(&manager.read_thread_record(&thread.id)?, &root, &directory)
+        .context("settled MCP measurement")?;
+    assert_eq!(estimate.step, 1);
+    assert_eq!(estimate.items.len(), 1);
+    assert_eq!(estimate.items[0].server, "my_server");
+    assert_eq!(estimate.items[0].tool_count, 1);
+    assert!(estimate.tokens > 0);
     assert_eq!(
         completed.model_request_diagnostics,
         Some(RuntimeTurnRequestDiagnostics {
@@ -10542,6 +10880,7 @@ async fn monitor_persists_request_snapshots_and_matching_terminal_diagnostics() 
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -10620,6 +10959,7 @@ async fn completed_turn_without_engine_output_fails() -> Result<()> {
                 .await;
             let _ = tx_event
                 .send(EngineEvent::TurnComplete {
+                    error_source: None,
                     source_accounting: false,
 
                     turn_id: None,
@@ -10723,6 +11063,7 @@ async fn worker_lifecycle_receipts_preserve_owner_outcome_and_durable_replay() -
     let (late_tx, late_rx) = oneshot::channel::<()>();
     let mut events_rx = manager.subscribe_events();
     let completed = EngineEvent::AgentComplete {
+        limit_kind: None,
         display_name: Some("audit docs".into()),
         owner_session_id: thread.id.clone(),
         id: "worker_completed".into(),
@@ -10778,6 +11119,7 @@ async fn worker_lifecycle_receipts_preserve_owner_outcome_and_durable_replay() -
         }
         let _ = tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -10834,11 +11176,22 @@ async fn worker_lifecycle_receipts_preserve_owner_outcome_and_durable_replay() -
                 ),
                 ("worker_cancelled", Some(SubAgentStatus::Cancelled)),
                 ("worker_budget", Some(SubAgentStatus::BudgetExhausted)),
+                ("worker_step", Some(SubAgentStatus::BudgetExhausted)),
+                ("worker_wall", Some(SubAgentStatus::BudgetExhausted)),
                 ("worker_legacy", None),
                 ("worker_unknown_origin", Some(SubAgentStatus::Completed)),
             ] {
                 let _ = tx_event
                     .send(EngineEvent::AgentComplete {
+                        limit_kind: match id {
+                            "worker_step" => {
+                                Some(codewhale_protocol::agent_run::AgentLimitKind::Step)
+                            }
+                            "worker_wall" => {
+                                Some(codewhale_protocol::agent_run::AgentLimitKind::WallTime)
+                            }
+                            _ => None,
+                        },
                         display_name: None,
                         owner_session_id: owner.to_string(),
                         id: id.into(),
@@ -10855,6 +11208,7 @@ async fn worker_lifecycle_receipts_preserve_owner_outcome_and_durable_replay() -
         let _ = tx_event.send(completed).await;
         let _ = tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -10888,6 +11242,8 @@ async fn worker_lifecycle_receipts_preserve_owner_outcome_and_durable_replay() -
             "worker_interrupted",
             "worker_cancelled",
             "worker_budget",
+            "worker_step",
+            "worker_wall",
             "worker_legacy",
             "worker_unknown_origin",
         ] {
@@ -10972,7 +11328,7 @@ async fn worker_lifecycle_receipts_preserve_owner_outcome_and_durable_replay() -
         .collect();
     assert_eq!(
         workers.len(),
-        8,
+        10,
         "foreign, unknown-origin and duplicate envelopes must not enter this journal"
     );
     assert!(
@@ -10984,11 +11340,17 @@ async fn worker_lifecycle_receipts_preserve_owner_outcome_and_durable_replay() -
     assert_eq!(workers[1].payload["worker_status"], "running_tool");
     assert_eq!(workers[1].payload["step"], 3);
     assert!(workers[1].payload.get("tool_name").is_none());
+    assert!(workers[6].payload.get("limit_kind").is_none());
+    assert_eq!(workers[7].payload["limit_kind"], "step");
+    assert_eq!(workers[8].payload["limit_kind"], "wall_time");
+    assert!(workers[9].payload.get("limit_kind").is_none());
     for (event, expected) in workers[2..].iter().zip([
         Some("completed"),
         Some("failed"),
         Some("interrupted"),
         Some("cancelled"),
+        Some("budget_exhausted"),
+        Some("budget_exhausted"),
         Some("budget_exhausted"),
         None,
     ]) {
@@ -11001,7 +11363,7 @@ async fn worker_lifecycle_receipts_preserve_owner_outcome_and_durable_replay() -
         );
     }
     assert!(
-        workers[7].payload["item"]["summary"]
+        workers[9].payload["item"]["summary"]
             .as_str()
             .unwrap()
             .contains("outcome unconfirmed")
@@ -11080,6 +11442,7 @@ async fn preturn_control_status_does_not_make_empty_turn_succeed() -> Result<()>
         if matches!(rx_op.recv().await, Some(Op::SendMessage(TurnSpec { .. }))) {
             let _ = tx_event
                 .send(EngineEvent::AgentComplete {
+                    limit_kind: None,
                     display_name: None,
                     owner_session_id: thread_id,
                     id: "stale_agent".to_string(),
@@ -11105,6 +11468,7 @@ async fn preturn_control_status_does_not_make_empty_turn_succeed() -> Result<()>
                 .await;
             let _ = tx_event
                 .send(EngineEvent::TurnComplete {
+                    error_source: None,
                     source_accounting: false,
 
                     turn_id: None,
@@ -11174,6 +11538,7 @@ async fn engine_error_remains_failed_after_nominal_turn_complete() -> Result<()>
                 .await;
             let _ = tx_event
                 .send(EngineEvent::TurnComplete {
+                    error_source: None,
                     source_accounting: false,
 
                     turn_id: None,
@@ -11767,6 +12132,7 @@ async fn compact_interrupt_persists_canceled_item_for_the_exact_request() -> Res
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -12018,6 +12384,7 @@ async fn multi_turn_continuity_same_thread() -> Result<()> {
                 .await;
             let _ = tx_event
                 .send(EngineEvent::TurnComplete {
+                    error_source: None,
                     source_accounting: false,
 
                     turn_id: None,
@@ -12270,6 +12637,7 @@ async fn host_goal_loop_kickoff_arms_one_continuation_and_parks_at_engine_cap() 
                 .await;
             let _ = tx_event
                 .send(EngineEvent::TurnComplete {
+                    error_source: None,
                     source_accounting: false,
 
                     turn_id: None,
@@ -12395,6 +12763,7 @@ async fn host_goal_loop_skips_rearm_without_update_goal_and_after_failed_pass() 
                 .await;
             let _ = tx_event
                 .send(EngineEvent::TurnComplete {
+                    error_source: None,
                     source_accounting: false,
 
                     turn_id: None,
@@ -12480,6 +12849,7 @@ async fn host_goal_loop_skips_rearm_without_update_goal_and_after_failed_pass() 
                 .await;
             let _ = failed_tx_event
                 .send(EngineEvent::TurnComplete {
+                    error_source: None,
                     source_accounting: false,
 
                     turn_id: None,
@@ -12584,6 +12954,7 @@ async fn host_goal_loop_mirrors_terminal_snapshot_and_does_not_rearm() -> Result
                     .await;
                 let _ = tx_event
                     .send(EngineEvent::TurnComplete {
+                        error_source: None,
                         source_accounting: false,
 
                         turn_id: None,
@@ -12700,6 +13071,7 @@ async fn model_created_goal_persists_through_adopted_revision() -> Result<()> {
                 .await;
             let _ = tx_event
                 .send(EngineEvent::TurnComplete {
+                    error_source: None,
                     source_accounting: false,
 
                     turn_id: None,
@@ -12790,6 +13162,7 @@ async fn model_created_goal_never_overwrites_concurrent_explicit_goal() -> Resul
                 .await;
             let _ = tx_event
                 .send(EngineEvent::TurnComplete {
+                    error_source: None,
                     source_accounting: false,
 
                     turn_id: None,
@@ -12897,6 +13270,7 @@ async fn live_goal_progress_is_revision_fenced_and_settled_once() -> Result<()> 
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -12941,12 +13315,126 @@ async fn live_goal_progress_is_revision_fenced_and_settled_once() -> Result<()> 
 }
 
 #[tokio::test]
+async fn imported_history_and_legacy_completions_recover_across_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let manager = test_manager(dir.path().to_path_buf())?;
+    let thread = manager
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let messages: Vec<Message> = serde_json::from_value(json!([
+        {"role":"user","content":[{"type":"text","text":"Imported prompt"}]},
+        {"role":"assistant","content":[{"type":"text","text":"Imported answer"}]}
+    ]))?;
+    manager
+        .seed_thread_from_messages(&thread.id, &messages)
+        .await?;
+    let historical = manager.store.list_turns_for_thread(&thread.id)?;
+    assert_eq!(historical.len(), 1);
+    assert!(historical[0].imported_history);
+    let mut legacy_ids = HashSet::new();
+    for n in 0..35 {
+        let id = format!("turn_legacy_{n}");
+        let turn = sample_turn(&thread.id, &id, RuntimeTurnStatus::Completed);
+        manager.store.save_turn(&turn)?;
+        if n == 0 {
+            manager.emit_turn_completed_if_missing(&turn, false).await?;
+        }
+        legacy_ids.insert(id);
+    }
+    drop(manager);
+    for attempt in 0..2 {
+        let manager = test_manager(dir.path().to_path_buf())?;
+        if attempt == 0 {
+            let fault = EventAppendFaultGuard::arm(&thread.id, EventAppendTestFault::AfterSync);
+            assert!(
+                manager
+                    .flush_recovery_receipts_for_thread(&thread.id)
+                    .await
+                    .is_err()
+            );
+            drop(fault);
+            let events = manager.events_since(&thread.id, None)?;
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| event.event == "turn.completed")
+                    .count(),
+                1
+            );
+        }
+        manager
+            .flush_recovery_receipts_for_thread(&thread.id)
+            .await?;
+        let events = manager.events_since(&thread.id, None)?;
+        assert!(events.windows(2).all(|pair| pair[0].seq < pair[1].seq));
+        let completed: Vec<_> = events
+            .into_iter()
+            .filter(|event| event.event == "turn.completed")
+            .map(|event| event.turn_id.unwrap())
+            .collect();
+        assert_eq!(completed.len(), legacy_ids.len());
+        assert_eq!(completed.into_iter().collect::<HashSet<_>>(), legacy_ids);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovered_thread_reservation_without_records_can_be_prepared_again() -> Result<()> {
+    let manager = test_manager(test_runtime_dir())?;
+    let operation = "reserved-coordinator-fixture";
+    let id = "thr_unpublished_coordinator";
+    let fingerprint = runtime_turn_operation_key_fingerprint(
+        &manager.store.owner_id,
+        ":thread-create:",
+        operation,
+    )?;
+    let path = manager.store.thread_create_operation_path(&fingerprint)?;
+    write_json_atomic(
+        &path,
+        &RuntimeThreadCreateBinding {
+            schema_version: 1,
+            operation_key_fingerprint: fingerprint,
+            request_fingerprint: codewhale_runtime::hashing::sha256_hex(b"previous request"),
+            thread_id: id.to_owned(),
+            created_at: Utc::now(),
+            committed: false,
+        },
+    )?;
+    assert!(
+        manager
+            .recover_reserved_thread_create(operation, id)
+            .await?
+            .is_none()
+    );
+    let thread = manager
+        .create_thread_with_reserved_id(
+            CreateThreadRequest {
+                operation_key: Some(operation.to_owned()),
+                allow_shell: Some(false),
+                ..Default::default()
+            },
+            None,
+            None,
+            Some(id.to_owned()),
+        )
+        .await?;
+    assert_eq!(thread.id, id);
+    assert_eq!(
+        manager.thread_create_reservation(operation).await?,
+        Some((id.to_owned(), true))
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn startup_discards_an_unpublished_partial_seed_and_keeps_a_committed_one() -> Result<()> {
     let runtime_dir = test_runtime_dir();
     let manager = test_manager(runtime_dir.clone())?;
     let messages: Vec<Message> = serde_json::from_value(json!([
         {"role":"user","content":[{"type":"text","text":"SEEDED"}]},
-        {"role":"assistant","content":[{"type":"text","text":"SEEDED ANSWER"}]}
+        {"role":"assistant","content":[{"type":"text","text":"SEEDED ANSWER"}]},
+        {"role":"user","content":[{"type":"text","text":"SECOND PROMPT"}]},
+        {"role":"assistant","content":[{"type":"text","text":"SECOND ANSWER"}]}
     ]))?;
     let mut fixtures = Vec::new();
     for _ in 0..2 {
@@ -12961,9 +13449,14 @@ async fn startup_discards_an_unpublished_partial_seed_and_keeps_a_committed_one(
             "a committed seed leaves no journal"
         );
         let turns = manager.store.list_turns_for_thread(&thread.id)?;
-        assert_eq!(turns.len(), 1);
-        let items = manager.store.list_items_for_turn(&turns[0].id)?;
-        assert_eq!(items.len(), 2);
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].input_summary, "SEEDED");
+        assert_eq!(turns[1].input_summary, "SECOND PROMPT");
+        let mut items = Vec::new();
+        for turn in &turns {
+            items.extend(manager.store.list_items_for_turn(&turn.id)?);
+        }
+        assert_eq!(items.len(), 4);
         // Fault fixture: the journal the seed wrote before its first record.
         manager.store.save_seed_journal(&SeedJournal {
             thread_id: thread.id.clone(),
@@ -12989,7 +13482,9 @@ async fn startup_discards_an_unpublished_partial_seed_and_keeps_a_committed_one(
     for item in partial_items {
         assert!(!reopened.store.item_path(&item.id)?.exists());
     }
-    assert!(!reopened.store.turn_path(&partial_turns[0].id)?.exists());
+    for turn in partial_turns {
+        assert!(!reopened.store.turn_path(&turn.id)?.exists());
+    }
     assert_eq!(reopened.store.load_thread(partial_id)?.latest_turn_id, None);
     assert!(!reopened.store.seed_journal_path(partial_id)?.exists());
 
@@ -12997,12 +13492,12 @@ async fn startup_discards_an_unpublished_partial_seed_and_keeps_a_committed_one(
     let (committed_id, committed_turns, _) = &fixtures[1];
     assert_eq!(
         reopened.store.list_turns_for_thread(committed_id)?.len(),
-        1,
+        2,
         "a committed seed survives recovery"
     );
     assert_eq!(
         reopened.store.load_thread(committed_id)?.latest_turn_id,
-        Some(committed_turns[0].id.clone())
+        committed_turns.last().map(|turn| turn.id.clone())
     );
     assert!(!reopened.store.seed_journal_path(committed_id)?.exists());
     Ok(())
@@ -13635,6 +14130,7 @@ async fn approval_required_with_stale_active_turn_is_denied() -> Result<()> {
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -13885,8 +14381,149 @@ async fn approval_required_awaits_external_decision_allow() -> Result<()> {
         harness
             .tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
+                turn_id: None,
+                submission_id: None,
+                compaction_id: None,
+                usage: Usage::default(),
+                parent_route_usage: Usage::default(),
+                routed_usage_dropped_records: 0,
+                status: TurnOutcomeStatus::Completed,
+                error: None,
+                tool_catalog: None,
+                base_url: None,
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_engine_keyed_consent_approvals_carry_approval_kind() -> Result<()> {
+    let marker = json!({
+        "version": 1,
+        "selected": "any",
+        "providers": [{"id": "any", "label": "Any", "keyless": true}]
+    });
+    for (engine_id, call_id, tool_name, approval_key, consent) in [
+        (
+            "search-consent:call_search",
+            "call_search",
+            "Web",
+            "search-consent:call_search",
+            true,
+        ),
+        (
+            "call_fetch",
+            "call_fetch",
+            "Web",
+            "web:fetch:example.invalid",
+            false,
+        ),
+        ("call_shell", "call_shell", "exec_shell", "shell:ls", false),
+        (
+            "call_mcp",
+            "call_mcp",
+            "mcp__files__upload",
+            "mcp:files:upload",
+            false,
+        ),
+    ] {
+        let manager = test_manager(test_runtime_dir())?;
+        let thread = manager
+            .create_thread(CreateThreadRequest::default())
+            .await?;
+        let mut harness = install_mock_engine(&manager, &thread.id).await;
+        let _turn = manager
+            .start_turn(
+                &thread.id,
+                StartTurnRequest {
+                    prompt: "search".to_string(),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage(TurnSpec { .. }))
+        ));
+        let input = json!({"action": "search", "query": "rust", "third_party_search": marker});
+        harness
+            .tx_event
+            .send(EngineEvent::ApprovalRequired {
+                publication: None,
+                approval_key: approval_key.to_string(),
+                approval_grouping_key: approval_key.to_string(),
+                id: engine_id.to_string(),
+                tool_name: tool_name.to_string(),
+                description: "search".to_string(),
+                input,
+                intent_summary: None,
+                approval_force_prompt: consent,
+            })
+            .await?;
+
+        let approval_id = await_approval_identity(&manager, &thread.id, call_id).await?;
+        let events = manager.events_since(&thread.id, None)?;
+        let event = events
+            .iter()
+            .rev()
+            .find(|event| event.event == "approval.required")
+            .context("missing approval.required event")?;
+        let detail = manager.get_thread_detail(&thread.id).await?;
+        assert_eq!(detail.pending_approvals.len(), 1);
+        let pending = serde_json::to_value(&detail.pending_approvals[0])?;
+        assert_eq!(pending["tool_call_id"], call_id, "{tool_name}");
+        if consent {
+            assert_eq!(event.payload["approval_kind"], "third_party_search");
+            assert_eq!(pending["approval_kind"], "third_party_search");
+            assert_eq!(event.payload["input"]["third_party_search"], marker);
+            assert_eq!(event.payload["standing_rule_candidates"], json!([]));
+        } else {
+            assert!(event.payload.get("approval_kind").is_none(), "{tool_name}");
+            assert!(pending.get("approval_kind").is_none(), "{tool_name}");
+            assert!(
+                event.payload["input"].get("third_party_search").is_none(),
+                "{tool_name}"
+            );
+            assert!(
+                pending["input"].get("third_party_search").is_none(),
+                "{tool_name}"
+            );
+        }
+        assert_eq!(
+            manager.check_approval_answer(
+                &approval_id,
+                ExternalApprovalDecision::Allow { remember: false },
+                None,
+            )?,
+            Some(consent),
+            "{tool_name}"
+        );
+
+        assert!(
+            manager
+                .deliver_approval_from(
+                    &approval_id,
+                    None,
+                    ExternalApprovalDecision::Deny { remember: false },
+                    Some(ApprovalResponder::Desktop),
+                )
+                .await?
+        );
+        assert_eq!(
+            harness.recv_approval_event().await,
+            Some(MockApprovalEvent::Denied {
+                id: engine_id.to_string(),
+            })
+        );
+        harness
+            .tx_event
+            .send(EngineEvent::TurnComplete {
+                error_source: None,
+                source_accounting: false,
                 turn_id: None,
                 submission_id: None,
                 compaction_id: None,
@@ -14128,6 +14765,7 @@ async fn user_input_snapshot_survives_reload_and_clears_after_submission() -> Re
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -14381,6 +15019,7 @@ async fn user_input_tool_timeout_and_cancel_clear_snapshot_before_turn_end() -> 
         harness
             .tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -15029,6 +15668,7 @@ async fn thread_detail_cursor_precedes_projection_reads_at_terminal_boundary() -
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -15288,6 +15928,7 @@ async fn thread_detail_materializes_stream_prefixes_before_their_delta_cursor() 
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -15394,6 +16035,7 @@ async fn superseded_reasoning_segment_closes_when_the_retried_stream_starts() ->
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -15511,6 +16153,7 @@ async fn turn_end_closes_a_tool_call_that_never_completed() -> Result<()> {
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -15762,6 +16405,7 @@ async fn thread_detail_delta_boundary_is_replay_idempotent() -> Result<()> {
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -15841,6 +16485,7 @@ async fn terminal_turn_cancels_pending_user_input_and_clears_snapshot() -> Resul
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -15951,6 +16596,7 @@ async fn interrupted_turn_cancels_pending_user_input_and_clears_snapshot() -> Re
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -16156,6 +16802,7 @@ async fn dynamic_tool_result_settles_snapshot_and_emits_one_safe_resolution() ->
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -16349,6 +16996,7 @@ async fn dynamic_tool_result_receipt_outlives_canceled_delivery_future() -> Resu
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -17186,6 +17834,7 @@ async fn dynamic_tool_timeout_clears_snapshot_and_emits_once() -> Result<()> {
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -17280,6 +17929,7 @@ async fn terminal_turn_cancels_pending_dynamic_tool_exactly_once() -> Result<()>
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -17466,6 +18116,7 @@ async fn engine_withdrawal_retires_approval_and_unblocks_queued_events() -> Resu
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -17572,6 +18223,7 @@ async fn approval_wait_heartbeat_is_never_sequenced_after_the_decision() -> Resu
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -17706,6 +18358,7 @@ async fn approval_required_external_deny_is_denied() -> Result<()> {
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -17876,6 +18529,7 @@ async fn identical_raw_tool_call_ids_on_two_threads_stay_independently_gated() -
         harness
             .tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -18060,6 +18714,7 @@ async fn runtime_approval_disposition_auto_paths_obey_force_and_posture() -> Res
         harness
             .tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -18213,6 +18868,7 @@ async fn runtime_approval_disposition_forced_requests_require_human() -> Result<
         harness
             .tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -18333,6 +18989,7 @@ async fn auto_review_force_prompt_is_denied_without_opening_a_modal() -> Result<
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -18494,6 +19151,7 @@ async fn approval_interrupt_revokes_waiter_and_rejects_late_actions() -> Result<
         harness
             .tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -18647,6 +19305,7 @@ async fn approval_timeout_denies_clears_ui_and_next_turn_can_start() -> Result<(
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -18747,6 +19406,7 @@ async fn thinking_delta_emits_agent_reasoning_item() -> Result<()> {
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -19176,6 +19836,7 @@ async fn elevation_required_with_stale_active_turn_is_denied() -> Result<()> {
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -19254,6 +19915,7 @@ async fn steer_turn_on_active_turn_records_item_and_event() -> Result<()> {
                 .await;
             let _ = tx_event
                 .send(EngineEvent::TurnComplete {
+                    error_source: None,
                     source_accounting: false,
 
                     turn_id: None,
@@ -19452,6 +20114,7 @@ async fn steer_receipts_outlive_caller_cancellation_after_engine_acceptance() ->
         .await?;
     tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -19572,6 +20235,7 @@ async fn steer_dropped_by_the_engine_is_reported_as_undelivered() -> Result<()> 
         .await?;
     tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -19668,6 +20332,7 @@ async fn steer_rejects_a_terminal_durable_turn_without_dispatch_or_item() -> Res
         .await?;
     tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -20056,6 +20721,7 @@ async fn compaction_lifecycle_emits_item_events_with_compaction_counts() -> Resu
                         .await;
                     let _ = tx_event
                         .send(EngineEvent::TurnComplete {
+                            error_source: None,
                             source_accounting: false,
 
                             turn_id: None,
@@ -20105,6 +20771,7 @@ async fn compaction_lifecycle_emits_item_events_with_compaction_counts() -> Resu
                         .await;
                     let _ = tx_event
                         .send(EngineEvent::TurnComplete {
+                            error_source: None,
                             source_accounting: false,
 
                             turn_id: None,
@@ -20236,6 +20903,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
     let created_at = started_at - chrono::Duration::seconds(1);
 
     let thread = ThreadRecord {
+        origin: None,
         schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
         id: "thr_restart".to_string(),
         created_at,
@@ -20248,6 +20916,8 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         add_dirs: Vec::new(),
         workspace: PathBuf::from("."),
         mode: "agent".to_string(),
+        whale_id: None,
+        child_posture: None,
         permission_posture: None,
         allow_shell: false,
         trust_mode: false,
@@ -20258,6 +20928,8 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         system_prompt: None,
         task_id: None,
         parent_thread_id: None,
+        parent_edge_kind: None,
+        run_id: None,
         title: None,
         session_id: None,
         saved_session_checkpoint: None,
@@ -20265,7 +20937,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         executor: None,
         environment: None,
         agent_preset: None,
-        whale_id: None,
+        pull_request: None,
         disallowed_tools: Vec::new(),
     };
     manager.store.save_thread(&thread)?;
@@ -20317,6 +20989,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
     manager.store.save_item(&queued_item)?;
 
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -20353,17 +21026,20 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![completed_item.id.clone(), in_progress_item.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
         delegated_writes: Vec::new(),
     })?;
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -20400,11 +21076,13 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![queued_item.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -20569,6 +21247,7 @@ fn seed_turns_with_user_messages(
             ended_at: Some(created_at),
         })?;
         manager.store.save_turn(&TurnRecord {
+            imported_history: false,
             source_usage_origin_turn_id: None,
 
             source_accounting: false,
@@ -20605,11 +21284,13 @@ fn seed_turns_with_user_messages(
             routed_usage_source_ids: Vec::new(),
             routed_usage_dropped_records: 0,
             model_request_diagnostics: None,
+            prepared_mcp_tools: None,
             operation_activity: None,
             error: None,
             item_ids: vec![user_item_id, asst_item_id],
             steer_count: 0,
             agent_mail_message_id: None,
+            input_source: None,
             artifacts: Vec::new(),
             workspace: None,
             workspace_snapshots: Vec::new(),
@@ -21008,7 +21689,7 @@ async fn fork_at_user_message_does_not_mutate_source() -> Result<()> {
 
 /// Release acceptance: the full two-task Agent Mail matrix in one run, with
 /// evidence written to disk. Run explicitly:
-///   CODEWHALE_MAIL_ACCEPTANCE_DIR=/Volumes/VIXinSSD/CW/artifacts/... \
+///   CODEWHALE_MAIL_ACCEPTANCE_DIR=/tmp/codewhale-mail-acceptance \
 ///     cargo test -p codewhale-tui --lib agent_mail_release_acceptance -- --ignored
 #[tokio::test]
 #[ignore = "release acceptance: run explicitly with CODEWHALE_MAIL_ACCEPTANCE_DIR"]
@@ -21144,6 +21825,7 @@ async fn agent_mail_release_acceptance_two_task_matrix() -> Result<()> {
     harness_b
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -21415,6 +22097,7 @@ fn restart_rebuild_restores_tool_call_identity_from_persisted_items() -> Result<
     manager.store.save_item(&user_item)?;
     manager.store.save_item(&call_item)?;
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -21451,11 +22134,13 @@ fn restart_rebuild_restores_tool_call_identity_from_persisted_items() -> Result<
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![user_item.id.clone(), call_item.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -21709,6 +22394,7 @@ fn restart_rebuild_keeps_in_flight_tool_call_identity() -> Result<()> {
     };
     manager.store.save_item(&call_item)?;
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -21745,11 +22431,13 @@ fn restart_rebuild_keeps_in_flight_tool_call_identity() -> Result<()> {
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![call_item.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -21818,6 +22506,7 @@ fn restart_rebuild_skips_steers_the_engine_never_delivered() -> Result<()> {
     manager.store.save_item(&dropped)?;
     manager.store.save_item(&pending)?;
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -21854,11 +22543,13 @@ fn restart_rebuild_skips_steers_the_engine_never_delivered() -> Result<()> {
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![delivered.id.clone(), dropped.id.clone(), pending.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -21928,6 +22619,7 @@ fn restart_rebuild_skips_legacy_tool_items_without_identity() -> Result<()> {
     manager.store.save_item(&user_item)?;
     manager.store.save_item(&legacy_tool_item)?;
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -21964,11 +22656,13 @@ fn restart_rebuild_skips_legacy_tool_items_without_identity() -> Result<()> {
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![user_item.id.clone(), legacy_tool_item.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -22145,10 +22839,245 @@ async fn report_store_failure_names_the_item_file_without_terminalizing() -> Res
     Ok(())
 }
 
+#[cfg(unix)]
+mod acp_hooks {
+    use super::*;
+    use crate::llm_client::mock::{MockLlmClient, canned};
+    use codewhale_config::hooks::{Hook, HookEvent, HooksConfig};
+
+    #[test]
+    fn acp_gate_scope_survives_rebinding_without_enabling_observers() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = HooksConfig {
+            enabled: true,
+            hooks: vec![
+                Hook::new(HookEvent::ToolCallBefore, "gate"),
+                Hook::new(HookEvent::ToolCallBefore, "observer").background(),
+                Hook::new(HookEvent::ShellEnv, "shell"),
+                Hook::new(HookEvent::ToolCallAfter, "after"),
+            ],
+            ..HooksConfig::default()
+        };
+        let original = crate::hooks::HookExecutor::new(config.clone(), dir.path().into());
+        let gates = original.tool_gates_only().rebind(config, dir.path().into());
+        assert!(gates.has_hooks_for_event(HookEvent::ToolCallBefore));
+        assert!(!gates.has_background_hooks_for_event(HookEvent::ToolCallBefore));
+        assert!(!gates.has_hooks_for_event(HookEvent::ShellEnv));
+        assert!(!gates.has_hooks_for_event(HookEvent::ToolCallAfter));
+        assert!(original.has_background_hooks_for_event(HookEvent::ToolCallBefore));
+        assert!(original.has_hooks_for_event(HookEvent::ShellEnv));
+    }
+
+    #[tokio::test]
+    async fn acp_turn_propagates_thread_hooks_and_denies_tool_before_effects() -> Result<()> {
+        let _env = crate::test_support::lock_test_env();
+        let dir = tempfile::tempdir()?;
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+        let workspace = dir.path().join("workspace");
+        fs::create_dir(&workspace)?;
+        let hook_log = workspace.join("hook.log");
+        let after_log = workspace.join("after.log");
+        let error_log = workspace.join("error.log");
+        let target = workspace.join("denied.txt");
+        let command = format!(
+            "printf '%s %s\\n' \"$DEEPSEEK_TOOL_NAME\" \"$CODEWHALE_TOOL_CALL_ID\" >> {}; printf '%s' '{{\"decision\":\"deny\",\"reason\":\"ACP gate denied\"}}'",
+            hook_log.display()
+        );
+        let mut config =
+            Config::default().with_legacy_root(Some("acp-hook-fixture-key".into()), None);
+        config.hooks = Some(HooksConfig {
+            enabled: true,
+            hooks: vec![
+                Hook::new(
+                    HookEvent::ToolCallBefore,
+                    &format!("touch {}", workspace.join("observer").display()),
+                )
+                .background(),
+                Hook::new(HookEvent::ToolCallBefore, &command),
+                Hook::new(
+                    HookEvent::ToolCallAfter,
+                    &format!(
+                        "printf '%s %s\\n' \"$DEEPSEEK_TOOL_NAME\" \"$CODEWHALE_TOOL_CALL_ID\" >> {}",
+                        after_log.display()
+                    ),
+                ),
+                Hook::new(
+                    HookEvent::OnError,
+                    &format!(
+                        "printf '%s %s %s\\n' \"$DEEPSEEK_TOOL_NAME\" \"$CODEWHALE_TOOL_CALL_ID\" \"$DEEPSEEK_TOOL_SUCCESS\" >> {}",
+                        error_log.display()
+                    ),
+                ),
+            ],
+            ..HooksConfig::default()
+        });
+        config.set_feature("mcp", false)?;
+        config.set_feature("subagents", false)?;
+        let manager = RuntimeThreadManager::open(
+            config.clone(),
+            workspace.clone(),
+            test_manager_config(dir.path().join("runtime")),
+        )?;
+        let model = Arc::new(MockLlmClient::new(vec![
+            canned::tool_call_turn(
+                "call_acp_denied",
+                "write_file",
+                &json!({"path": "denied.txt", "content": "must not be written"}).to_string(),
+            ),
+            canned::simple_text_turn("the hook denied the write"),
+        ]));
+        manager.set_test_model_client(model);
+        let thread = manager
+            .create_thread(CreateThreadRequest::default())
+            .await?;
+        let turn = manager
+            .start_acp_turn(
+                &thread.id,
+                StartTurnRequest {
+                    prompt: "write denied.txt".into(),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let terminal = wait_for_terminal_turn(&manager, &turn.id).await?;
+        assert_eq!(
+            terminal.status,
+            RuntimeTurnStatus::Completed,
+            "{terminal:?}"
+        );
+        let hook_entries = fs::read_to_string(&hook_log)?;
+        let mut hook_fields = hook_entries.split_whitespace();
+        assert_eq!(hook_fields.next(), Some("write_file"));
+        let hook_call_id = hook_fields.next().context("hook call id")?;
+        assert!(!hook_call_id.is_empty());
+        assert!(hook_fields.next().is_none());
+        assert!(!target.exists(), "denied tool call produced a file");
+        let items = manager.store.list_items_for_turn(&turn.id)?;
+        let denied = items
+            .iter()
+            .find(|item| {
+                item.status == TurnItemLifecycleStatus::Failed
+                    && item.detail.as_deref().is_some_and(|detail| {
+                        detail.contains("ToolCallBefore hook denied tool 'write_file'")
+                    })
+            })
+            .expect("denied tool call receipt");
+        assert!(
+            denied
+                .detail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("ACP gate denied")
+        );
+        manager.shutdown_and_wait().await?;
+        let after = fs::read_to_string(&after_log).unwrap_or_default();
+        let error = fs::read_to_string(&error_log).unwrap_or_default();
+        assert!(!workspace.join("observer").exists());
+        assert!(after.is_empty(), "ACP fired completion hook: {after}");
+        assert!(error.is_empty(), "ACP fired error hook: {error}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn structured_review_suppresses_pre_tool_and_completion_hooks() -> Result<()> {
+        let _env = crate::test_support::lock_test_env();
+        let dir = tempfile::tempdir()?;
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+        let workspace = dir.path().join("workspace");
+        fs::create_dir(&workspace)?;
+        let hook_log = workspace.join("hook.log");
+        let before_command = format!(
+            "printf '%s %s\\n' \"$DEEPSEEK_EVENT\" \"$DEEPSEEK_TOOL_NAME\" >> {}; printf '%s' '{{\"decision\":\"deny\",\"reason\":\"review hook must not run\"}}'",
+            hook_log.display()
+        );
+        let completion_command = |event: &str| {
+            format!(
+                "printf '%s %s\\n' {event} \"$DEEPSEEK_TOOL_NAME\" >> {}",
+                hook_log.display()
+            )
+        };
+        let mut config =
+            Config::default().with_legacy_root(Some("review-hook-fixture-key".into()), None);
+        config.hooks = Some(HooksConfig {
+            enabled: true,
+            hooks: vec![
+                Hook::new(HookEvent::ToolCallBefore, &before_command),
+                Hook::new(HookEvent::ToolCallAfter, &completion_command("after")),
+                Hook::new(HookEvent::OnError, &completion_command("error")),
+            ],
+            ..HooksConfig::default()
+        });
+        config.set_feature("mcp", false)?;
+        config.set_feature("subagents", false)?;
+        let manager = RuntimeThreadManager::open(
+            config,
+            workspace.clone(),
+            test_manager_config(dir.path().join("runtime")),
+        )?;
+        let model = Arc::new(MockLlmClient::new(vec![canned::simple_text_turn(
+            r#"{"summary":"No findings.","issues":[],"suggestions":[],"overall_assessment":"No issues in this pass."}"#,
+        )]));
+        manager.set_test_model_client(model);
+        let thread = manager
+            .create_thread(CreateThreadRequest::default())
+            .await?;
+        let diff = "diff --git a/reviewed.txt b/reviewed.txt\n--- a/reviewed.txt\n+++ b/reviewed.txt\n@@ -1 +1 @@\n-old\n+new\n";
+        let (turn, _) = manager
+            .start_review_turn(
+                &thread.id,
+                StartReviewRequest {
+                    operation_key: "review-hooks-suppressed".into(),
+                    model: thread.model.clone(),
+                    max_output_tokens: std::num::NonZeroU32::new(1024).expect("nonzero"),
+                    account_model_owner: None,
+                    model_provider: None,
+                    model_provider_id: None,
+                    reasoning_effort: None,
+                    review: serde_json::from_value(json!({
+                        "version": 1,
+                        "repository": "owner/repo",
+                        "pr_number": 1,
+                        "head_sha": "b".repeat(40),
+                        "base_sha": "a".repeat(40),
+                        "diff": diff,
+                        "intent": {
+                            "title": "Review hooks",
+                            "description": "",
+                            "commits": "",
+                            "linked_issue": ""
+                        },
+                        "guidance": "",
+                        "max_claims": 3,
+                        "max_nits": 0,
+                        "max_chars": 60_000
+                    }))?,
+                },
+            )
+            .await?;
+        let terminal = wait_for_terminal_turn(&manager, &turn.id).await?;
+        assert_eq!(
+            terminal.status,
+            RuntimeTurnStatus::Completed,
+            "{terminal:?}"
+        );
+        manager.shutdown_and_wait().await?;
+        let hook_log = fs::read_to_string(&hook_log).unwrap_or_default();
+        assert!(
+            hook_log.is_empty(),
+            "structured review fired hooks: {hook_log}"
+        );
+        Ok(())
+    }
+}
+
+mod child_outcomes;
 mod conversation_modes;
 mod external_agent;
+mod literal_auto;
+mod setup_offers;
 mod task_ownership;
 mod whale_runtime;
+mod workspace_mcp;
 
 mod runtime_image_inputs {
     use super::*;
@@ -22688,6 +23617,7 @@ mod runtime_image_inputs {
                 },
                 EngineEvent::MessageComplete { index: 0 },
                 EngineEvent::TurnComplete {
+                    error_source: None,
                     source_accounting: false,
 
                     turn_id: None,
@@ -22894,6 +23824,7 @@ async fn notices_raise_from_engine_events_and_clear_on_settle_or_ack() -> Result
     harness
         .tx_event
         .send(EngineEvent::AgentComplete {
+            limit_kind: None,
             display_name: None,
             owner_session_id: thread.id.clone(),
             id: "agent_done".to_string(),
@@ -22994,6 +23925,7 @@ async fn notices_raise_from_engine_events_and_clear_on_settle_or_ack() -> Result
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -23525,6 +24457,115 @@ async fn thread_list_facts_reads_each_preview_from_its_own_turn() -> Result<()> 
     );
 
     let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_list_facts_projects_latest_completed_prompt() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let manager = test_manager(dir.path().to_path_buf())?;
+    let thread = manager
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let empty = manager
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let base = Utc::now();
+    let at = |seconds| base + chrono::Duration::seconds(seconds);
+    let mut direct = sample_turn(
+        &thread.id,
+        "turn_direct_prompt",
+        RuntimeTurnStatus::Completed,
+    );
+    direct.mode = Some("agent".into());
+    direct.created_at = at(0);
+    direct.steer_count = 1;
+    for (id, offset, kind, status) in [
+        (
+            "item_direct",
+            0,
+            TurnItemKind::UserMessage,
+            TurnItemLifecycleStatus::Completed,
+        ),
+        (
+            "item_steer",
+            1,
+            TurnItemKind::UserMessage,
+            TurnItemLifecycleStatus::Completed,
+        ),
+        (
+            "item_dropped",
+            2,
+            TurnItemKind::UserMessage,
+            TurnItemLifecycleStatus::Canceled,
+        ),
+        (
+            "item_answer",
+            3,
+            TurnItemKind::AgentMessage,
+            TurnItemLifecycleStatus::Completed,
+        ),
+    ] {
+        let mut item = sample_item(&direct.id, id, status);
+        item.kind = kind;
+        item.started_at = Some(at(offset));
+        if id == "item_steer" {
+            item.ended_at = Some(at(offset + 1));
+        }
+        manager.store.save_item(&item)?;
+        direct.item_ids.push(item.id);
+    }
+    manager.store.save_turn(&direct)?;
+
+    let mut automatic = sample_turn(
+        &thread.id,
+        "turn_scheduled_prompt",
+        RuntimeTurnStatus::Completed,
+    );
+    automatic.mode = Some("agent".into());
+    automatic.created_at = at(4);
+    let mut scheduled = sample_item(
+        &automatic.id,
+        "item_scheduled",
+        TurnItemLifecycleStatus::Completed,
+    );
+    scheduled.kind = TurnItemKind::UserMessage;
+    scheduled.metadata = Some(json!({"input_provenance": "scheduled", "task_id": "task_1"}));
+    scheduled.started_at = Some(at(4));
+    automatic.item_ids.push(scheduled.id.clone());
+    manager.store.save_item(&scheduled)?;
+    manager.store.save_turn(&automatic)?;
+
+    let mut imported = sample_turn(
+        &thread.id,
+        "turn_imported_prompt",
+        RuntimeTurnStatus::Completed,
+    );
+    imported.created_at = at(5);
+    let mut imported_message = sample_item(
+        &imported.id,
+        "item_imported",
+        TurnItemLifecycleStatus::Completed,
+    );
+    imported_message.kind = TurnItemKind::UserMessage;
+    imported_message.started_at = Some(at(5));
+    imported.item_ids.push(imported_message.id.clone());
+    manager.store.save_item(&imported_message)?;
+    manager.store.save_turn(&imported)?;
+
+    manager.reset_whole_store_scan_file_reads();
+    let row_ids = [thread.id.clone(), empty.id.clone()];
+    let indexed = manager.thread_list_facts(&row_ids).await?;
+    assert_eq!(indexed[&thread.id].last_prompt_at, Some(at(2)));
+    assert_eq!(indexed[&empty.id].last_prompt_at, None);
+    assert_eq!(manager.whole_store_scan_file_reads().1, 0);
+
+    let mut compaction = sample_turn(&thread.id, "turn_compaction", RuntimeTurnStatus::Completed);
+    compaction.mode = Some("agent".into());
+    compaction.created_at = at(6);
+    manager.store.save_turn(&compaction)?;
+    let after_compaction = manager.thread_list_facts(&row_ids).await?;
+    assert_eq!(after_compaction[&thread.id].last_prompt_at, Some(at(2)));
     Ok(())
 }
 
@@ -24396,6 +25437,7 @@ async fn engine_plumbing_items_are_tagged_internal_and_retry_hints_are_dropped()
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -25169,6 +26211,7 @@ async fn runtime_thread_title_comes_from_the_first_prompt_only() -> Result<()> {
         harness
             .tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
                 turn_id: None,
                 submission_id: None,
@@ -25254,6 +26297,7 @@ async fn runtime_provider_last_check_reports_the_last_call_failure() -> Result<(
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
             turn_id: None,
             submission_id: None,
@@ -25362,8 +26406,8 @@ async fn runtime_receipts_mask_configured_secrets() -> Result<()> {
                 thought_signature: None,
             }),
             id: "tool-error".into(),
-            name: "exec_command".into(),
-            input: json!({"cmd": "false"}),
+            name: "bash".into(),
+            input: json!({"command": "false"}),
         })
         .await?;
     harness
@@ -25371,13 +26415,21 @@ async fn runtime_receipts_mask_configured_secrets() -> Result<()> {
         .send(EngineEvent::ToolCallComplete {
             model_call: None,
             id: "tool-error".into(),
-            name: "exec_command".into(),
+            name: "bash".into(),
             result: Err(
                 crate::tools::spec::ToolError::execution_failed_with_metadata(
                     format!("failed with {EXACT}"),
                     json!({
                         "exit_code": 1,
                         "status": "Failed",
+                        "artifact_origin_tool_call_id": "tool-error",
+                        "task_id": "shell_a2f90352d4ed4ebcb91d01631eb0c5ee",
+                        "artifact_id": "art_shell_a2f90352d4ed4ebcb91d01631eb0c5ee",
+                        "artifact_complete": true,
+                        "artifact_session_id": thread.id,
+                        "artifact_relative_path": "artifacts/art_shell_a2f90352d4ed4ebcb91d01631eb0c5ee.txt",
+                        "artifact_byte_size": 42000,
+                        "artifact_digest": "a".repeat(64),
                         "stderr_summary": format!("failed with {EXACT}"),
                         "execution_receipt": {"stdout_preview": "x"},
                     }),
@@ -25388,6 +26440,7 @@ async fn runtime_receipts_mask_configured_secrets() -> Result<()> {
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -25439,6 +26492,14 @@ async fn runtime_receipts_mask_configured_secrets() -> Result<()> {
         failed_meta.get("execution_receipt").is_none(),
         "{failed_meta}"
     );
+    let [artifact] = failed.artifacts.as_slice() else {
+        anyhow::bail!("expected the failed Bash call's single output artifact");
+    };
+    assert_eq!(artifact.id, "art_shell_a2f90352d4ed4ebcb91d01631eb0c5ee");
+    assert_eq!(artifact.tool_call_id.as_deref(), Some("tool-error"));
+    assert_eq!(artifact.session_id.as_deref(), Some(thread.id.as_str()));
+    assert_eq!(artifact.size, Some(42000));
+    assert_eq!(artifact.revision, Some("a".repeat(64)));
     let events = serde_json::to_string(&manager.events_since(&thread.id, None)?)?;
     assert!(!events.contains(TOKEN), "the event log holds no live token");
     assert!(
@@ -25660,6 +26721,7 @@ async fn tool_completion_items_carry_typed_artifact_refs() -> Result<()> {
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -25927,6 +26989,7 @@ async fn run_workspace_turn(
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -26436,6 +27499,37 @@ mod execution_identity {
         Ok(())
     }
 
+    #[test]
+    fn execution_record_redacts_local_secrets_and_keeps_private_answers_out_of_runtime_history()
+    -> Result<()> {
+        let mut history: Vec<Message> = serde_json::from_value(json!([
+            {"role":"assistant","content":[{"type":"tool_use","id":"wire","execution_id":"host","name":"request-user-input","input":{}}]},
+            {"role":"user","content":[{
+                "type":"tool_result","tool_use_id":"wire","execution_id":"host",
+                "content":"private answer","content_blocks":[{"type":"text","text":"private detail"}],
+                "execution":{
+                    "resolved_name":"request_user_input","native_user_input":true,
+                    "request":{"questions":[{"id":"q","question":"private secret","options":[{"label":"secret"}]}]},
+                    "answers":[{"kind":"custom","id":"q","label":"","value":"private secret"}]
+                }
+            }]},
+            {"role":"assistant","content":[{"type":"tool_use","id":"legacy","name":"REQUEST_USER_INPUT","input":{}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"legacy","content":"private legacy answer"}]}
+        ]))?;
+        crate::core::engine::redact_tool_blocks(&mut history[1], |text| {
+            text.replace("secret", "[redacted]")
+        });
+        let local = serde_json::to_string(&history)?;
+        assert!(!local.contains("secret"));
+        assert!(local.contains("private [redacted]"));
+        redact_runtime_tool_history(&mut history, &[]);
+        let shared = serde_json::to_string(&history)?;
+        assert!(!shared.contains("private"));
+        assert!(shared.contains(REDACTED_USER_INPUT_RECEIPT));
+        assert!(shared.contains("request_user_input"));
+        Ok(())
+    }
+
     #[tokio::test]
     async fn monitor_preserves_admitted_correlation_and_redacts_private_answers() -> Result<()> {
         let manager = test_manager(test_runtime_dir())?;
@@ -26522,6 +27616,7 @@ mod execution_identity {
         harness
             .tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -26734,6 +27829,7 @@ mod execution_identity {
         harness
             .tx_event
             .send(EngineEvent::TurnComplete {
+                error_source: None,
                 source_accounting: false,
 
                 turn_id: None,
@@ -26769,6 +27865,7 @@ mod execution_identity {
         // Restart on the same home: the next request is rebuilt from the
         // persisted records alone.
         drop(harness);
+        tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
         drop(manager);
         let manager = test_manager(runtime)?;
         let reopened = manager.get_thread(&thread.id).await?;
@@ -27089,6 +28186,7 @@ async fn profile_constitution_runtime_admission_binds_the_complete_snapshot_to_r
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
 
             turn_id: None,
@@ -27144,6 +28242,7 @@ async fn async_completion_wake_coalesces_rapid_idle_subagent_completions() -> Re
         }
         tx_event
             .send(EngineEvent::AgentComplete {
+                limit_kind: None,
                 display_name: Some("worker".into()),
                 owner_session_id: thread.id.clone(),
                 id: agent_id,
@@ -27192,6 +28291,7 @@ async fn async_completion_wake_coalesces_rapid_idle_subagent_completions() -> Re
         .await?;
     tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
             turn_id: None,
             submission_id: None,
@@ -27291,6 +28391,7 @@ async fn async_completion_wake_skips_cancelled_and_archived_threads() -> Result<
     archived_harness
         .tx_event
         .send(EngineEvent::AgentComplete {
+            limit_kind: None,
             display_name: None,
             owner_session_id: archived_thread.id.clone(),
             id: sub_archived,
@@ -27305,6 +28406,7 @@ async fn async_completion_wake_skips_cancelled_and_archived_threads() -> Result<
     cancelled_harness
         .tx_event
         .send(EngineEvent::AgentComplete {
+            limit_kind: None,
             display_name: None,
             owner_session_id: cancelled_thread.id.clone(),
             id: sub_cancelled,
@@ -27332,6 +28434,19 @@ async fn async_completion_wake_skips_cancelled_and_archived_threads() -> Result<
             .list_turns_for_thread(&cancelled_thread.id)?
             .is_empty()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn wake_manager_shares_the_turn_accounting_origins() -> Result<()> {
+    let manager = test_manager(test_runtime_dir())?;
+    let Some(wake) = manager.weak_wake_manager()() else {
+        bail!("the wake manager was not rebuilt while its owner is alive");
+    };
+    assert!(Arc::ptr_eq(
+        &manager.turn_accounting_origins,
+        &wake.turn_accounting_origins
+    ));
     Ok(())
 }
 
@@ -27391,6 +28506,7 @@ async fn async_completion_wake_waits_for_busy_turn_settlement_and_wakes_once() -
     };
     tx_event
         .send(EngineEvent::AgentComplete {
+            limit_kind: None,
             display_name: None,
             owner_session_id: thread.id.clone(),
             id: sub_busy,
@@ -27421,6 +28537,7 @@ async fn async_completion_wake_waits_for_busy_turn_settlement_and_wakes_once() -
         .await?;
     tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
             turn_id: None,
             submission_id: None,
@@ -27471,6 +28588,7 @@ async fn async_completion_wake_waits_for_busy_turn_settlement_and_wakes_once() -
         .await?;
     tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
             turn_id: None,
             submission_id: None,
@@ -27557,6 +28675,7 @@ async fn async_completion_wake_skips_turn_that_already_drained_subagent() -> Res
     };
     tx_event
         .send(EngineEvent::AgentComplete {
+            limit_kind: None,
             display_name: None,
             owner_session_id: thread.id.clone(),
             id: sub_drained,
@@ -27587,6 +28706,7 @@ async fn async_completion_wake_skips_turn_that_already_drained_subagent() -> Res
         .await?;
     tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
             turn_id: None,
             submission_id: None,
@@ -27679,6 +28799,7 @@ async fn async_completion_wake_monitors_background_shell_after_turn_settlement()
                     .await;
                 let _ = tx_event
                     .send(EngineEvent::TurnComplete {
+                        error_source: None,
                         source_accounting: false,
                         turn_id: None,
                         submission_id: None,
@@ -27816,6 +28937,7 @@ async fn subagent_mailbox_file_writes_are_attributed_for_turn_undo() -> Result<(
                     .await;
                 let _ = tx_event
                     .send(EngineEvent::TurnComplete {
+                        error_source: None,
                         source_accounting: false,
                         turn_id: None,
                         submission_id: None,
@@ -28039,6 +29161,7 @@ async fn runtime_auto_review_blocks_approve_owner_only_and_paused_posture() -> R
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
             turn_id: None,
             submission_id: None,
@@ -28171,6 +29294,7 @@ async fn runtime_threads_syncs_child_auto_review_blocks_without_retry_grant() ->
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
             turn_id: None,
             submission_id: None,
@@ -28334,6 +29458,7 @@ async fn a_runtime_thread_turn_finishes_when_an_inherited_usage_receipt_is_missi
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
             turn_id: None,
             submission_id: None,
@@ -28428,6 +29553,7 @@ async fn plugin_changed_emits_status_item_and_thread_plugin_changed_event() -> R
     harness
         .tx_event
         .send(EngineEvent::TurnComplete {
+            error_source: None,
             source_accounting: false,
             turn_id: None,
             submission_id: None,
@@ -28727,6 +29853,48 @@ async fn workspace_remember_scope_saves_exact_repo_rule_and_live_threads_follow_
         vec![None, None],
         "revoking takes effect on the next matching request in live threads"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn list_permission_rules_exposes_unreachable_rule_warnings() -> Result<()> {
+    use crate::runtime_threads::manager::PermissionRulesListing;
+
+    let tmp = tempfile::tempdir()?;
+    let workspace = tmp.path().join("workspace");
+    std::fs::create_dir_all(&workspace)?;
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home)?;
+    std::fs::write(
+        home.join("permissions.toml"),
+        "[[rules]]\ntool = \"write\"\npath = \"src/lib.rs\"\naction = \"deny\"\n\n[[rules]]\ntool = \"write_file\"\npath = \"src/lib.rs\"\naction = \"deny\"\n",
+    )?;
+    let mut config = Config::default();
+    config.loaded_config_path = Some(home.join("config.toml"));
+    let owner = RuntimeThreadManager::open_owner_host(
+        config,
+        workspace.clone(),
+        test_manager_config(tmp.path().join("owner")),
+        Arc::new(codewhale_plugins::PluginRegistry::empty(&workspace)),
+        None,
+        None,
+    )?;
+
+    let PermissionRulesListing::Ok { exists, rules, .. } = owner.list_permission_rules().await
+    else {
+        panic!("permission rules should be readable");
+    };
+    assert!(exists);
+    assert_eq!(rules.len(), 2);
+    assert!(
+        rules[0]
+            .warning
+            .as_deref()
+            .is_some_and(|w| w.contains("write_file")),
+        "{:?}",
+        rules[0].warning
+    );
+    assert_eq!(rules[1].warning, None);
     Ok(())
 }
 
@@ -29081,4 +30249,753 @@ fn bench_item_index_against_a_real_store() {
         (by_turn.values().map(Vec::len).sum::<usize>(), by_turn.len())
     };
     println!("[bench] index={elapsed:?} items={items} turns={turns}");
+}
+
+#[test]
+fn sanitize_agent_mail_text_bounds_oversized_tokens_and_redacts_case_insensitively() {
+    let huge_ascii = "A".repeat(256 * 1024);
+    let capped = sanitize_agent_mail_text(&huge_ascii, 2048);
+    assert_eq!(capped.len(), 2048);
+    assert!(capped.bytes().all(|b| b == b'A'));
+
+    let huge_multibyte = "中".repeat(1024);
+    let capped_utf8 = sanitize_agent_mail_text(&huge_multibyte, 10);
+    assert_eq!(capped_utf8, "中中中");
+
+    assert!(agent_mail_token_is_credential("SK-123456"));
+    assert!(agent_mail_token_is_credential("(GitHub_Pat_abc)"));
+    assert!(agent_mail_token_is_credential("MY-API-KEY=secret"));
+    assert!(agent_mail_token_is_credential("Db-Passwd:hunter2"));
+    assert!(agent_mail_token_is_credential("auth_Token=xyz"));
+    assert!(!agent_mail_token_is_credential("hello=world"));
+    assert!(!agent_mail_token_is_credential("密钥=123"));
+
+    let redacted = sanitize_agent_mail_text(
+        "Use BEARER topsecret and Proxy-Authorization: nextval at https://example.com /etc/hosts",
+        2048,
+    );
+    assert_eq!(
+        redacted,
+        "Use [redacted-credential] [redacted-credential] and [redacted-credential] [redacted-credential] at [redacted-url] [redacted-path]"
+    );
+
+    assert!(agent_mail_looks_like_raw_transcript(
+        "prefix <TURN_META> body"
+    ));
+    assert!(agent_mail_looks_like_raw_transcript(
+        "{\"Role\": \"Assistant\"}"
+    ));
+    assert!(agent_mail_looks_like_raw_transcript(
+        "summary\n   TOOL_RESULT: ok"
+    ));
+    assert!(!agent_mail_looks_like_raw_transcript(
+        "Finished the bounded handoff cleanly."
+    ));
+}
+
+async fn wait_for_wake_delivery(
+    events: &mut tokio::sync::broadcast::Receiver<RuntimeEventRecord>,
+    thread: &str,
+    message: &str,
+) -> Result<()> {
+    tokio::time::timeout(TURN_SETTLEMENT_DEADLOCK_TIMEOUT, async {
+        loop {
+            let event = events.recv().await?;
+            if event.thread_id == thread
+                && event.event == AGENT_MAIL_EVENT_DELIVERED
+                && event.payload["mail"]["message_id"] == message
+            {
+                return Ok(());
+            }
+        }
+    })
+    .await
+    .with_context(|| format!("no delivery event for {message} in thread {thread}"))?
+}
+
+#[tokio::test]
+async fn agent_mail_wake_sweeper_wakes_idle_thread_and_reads_never_wake() -> Result<()> {
+    let dir = test_runtime_dir();
+    let workspace = dir.join("ws-idle");
+    fs::create_dir_all(&workspace)?;
+    let manager = test_manager(dir)?;
+    let task_a = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace.clone()),
+            task_id: Some("task_a".into()),
+            ..Default::default()
+        })
+        .await?;
+    let task_b = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace),
+            task_id: Some("task_b".into()),
+            ..Default::default()
+        })
+        .await?;
+    let _harness_b = install_mock_engine(&manager, &task_b.id).await;
+
+    assert!(
+        manager
+            .list_agent_mail_for_thread(&task_b.id)
+            .await?
+            .is_empty()
+    );
+    assert!(manager.store.list_turns_for_thread(&task_b.id)?.is_empty());
+
+    let mut events = manager.subscribe_events();
+    manager
+        .queue_agent_mail(agent_mail_request(
+            "mail_idle_wake_1",
+            &task_a.id,
+            &task_b.id,
+            "task_a",
+            "Wake idle worker B for follow-up.",
+            AgentMailDeliveryMode::WakeAtSafeBoundary,
+        ))
+        .await?;
+
+    wait_for_wake_delivery(&mut events, &task_b.id, "mail_idle_wake_1").await?;
+    let inbox = manager.list_agent_mail_for_thread(&task_b.id).await?;
+    let delivered = inbox
+        .iter()
+        .find(|mail| mail.message_id.as_str() == "mail_idle_wake_1")
+        .context("delivered mail missing from inbox")?;
+    assert_eq!(delivered.status, AgentMailStatus::Delivered);
+    assert!(delivered.delivery_turn_id.is_some());
+    assert_eq!(manager.store.list_turns_for_thread(&task_b.id)?.len(), 1);
+
+    let _ = manager.list_agent_mail_for_thread(&task_b.id).await?;
+    let _ = manager
+        .mark_agent_mail_read(&task_b.id, &delivered.message_id)
+        .await?;
+    assert_eq!(manager.store.list_turns_for_thread(&task_b.id)?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_agent_mail_delivery_racing_the_wake_sweeper_reports_the_one_turn() -> Result<()> {
+    let dir = test_runtime_dir();
+    let workspace = dir.join("ws-race");
+    fs::create_dir_all(&workspace)?;
+    let manager = test_manager(dir)?;
+    let source = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace.clone()),
+            task_id: Some("race_src".into()),
+            ..Default::default()
+        })
+        .await?;
+    let worker = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace),
+            task_id: Some("race_dst".into()),
+            ..Default::default()
+        })
+        .await?;
+    let _harness = install_mock_engine(&manager, &worker.id).await;
+
+    manager
+        .queue_agent_mail(agent_mail_request(
+            "mail_race_1",
+            &source.id,
+            &worker.id,
+            "race_src",
+            "Race the sweeper.",
+            AgentMailDeliveryMode::WakeAtSafeBoundary,
+        ))
+        .await?;
+    let message_id = AgentMailMessageId::parse("mail_race_1")?;
+    let (direct, swept) = tokio::join!(
+        manager.deliver_agent_mail(&worker.id, &message_id),
+        manager.sweep_idle_agent_mail(),
+    );
+    swept?;
+    let (envelope, _) = direct?;
+    assert_eq!(envelope.status, AgentMailStatus::Delivered);
+    let turn_id = envelope
+        .delivery_turn_id
+        .clone()
+        .context("direct delivery reported no turn")?;
+    let turns: Vec<_> = manager
+        .store
+        .list_turns_for_thread(&worker.id)?
+        .into_iter()
+        .filter(|turn| turn.agent_mail_message_id.as_deref() == Some("mail_race_1"))
+        .collect();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].id, turn_id);
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_mail_wake_sweeper_skips_busy_thread_and_delivers_after_settle() -> Result<()> {
+    let dir = test_runtime_dir();
+    let workspace = dir.join("ws-busy");
+    fs::create_dir_all(&workspace)?;
+    let manager = test_manager(dir)?;
+    let task_a = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace.clone()),
+            task_id: Some("task_a".into()),
+            ..Default::default()
+        })
+        .await?;
+    let task_b = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace),
+            task_id: Some("task_b".into()),
+            ..Default::default()
+        })
+        .await?;
+    let harness_b = install_mock_engine(&manager, &task_b.id).await;
+
+    let active_turn = manager
+        .start_turn(
+            &task_b.id,
+            StartTurnRequest {
+                prompt: "busy work".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+
+    let mut events = manager.subscribe_events();
+    manager
+        .queue_agent_mail(agent_mail_request(
+            "mail_busy_wake_1",
+            &task_a.id,
+            &task_b.id,
+            "task_a",
+            "Wait until busy turn settles.",
+            AgentMailDeliveryMode::WakeAtSafeBoundary,
+        ))
+        .await?;
+
+    assert_eq!(manager.sweep_idle_agent_mail().await?, 0);
+    let queued = manager.list_agent_mail_for_thread(&task_b.id).await?;
+    assert_eq!(queued[0].status, AgentMailStatus::Queued);
+    assert_eq!(manager.store.list_turns_for_thread(&task_b.id)?.len(), 1);
+
+    harness_b
+        .tx_event
+        .send(EngineEvent::MessageComplete { index: 0 })
+        .await?;
+    harness_b
+        .tx_event
+        .send(EngineEvent::TurnComplete {
+            error_source: None,
+            source_accounting: false,
+            turn_id: None,
+            submission_id: None,
+            compaction_id: None,
+            usage: Usage::default(),
+            parent_route_usage: Usage::default(),
+            routed_usage_dropped_records: 0,
+            status: TurnOutcomeStatus::Completed,
+            error: None,
+            tool_catalog: None,
+            base_url: None,
+        })
+        .await?;
+    wait_for_terminal_turn(&manager, &active_turn.id).await?;
+
+    wait_for_wake_delivery(&mut events, &task_b.id, "mail_busy_wake_1").await?;
+    let turns = manager.store.list_turns_for_thread(&task_b.id)?;
+    let mail_turns = turns
+        .iter()
+        .filter(|turn| turn.agent_mail_message_id.as_deref() == Some("mail_busy_wake_1"))
+        .count();
+    assert_eq!(mail_turns, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_mail_wake_sweeper_retries_retryable_failure_and_stops_at_attempt_cap() -> Result<()>
+{
+    let dir = test_runtime_dir();
+    let workspace = dir.join("ws-retry");
+    fs::create_dir_all(&workspace)?;
+    let manager = test_manager(dir)?;
+    let task_a = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace.clone()),
+            task_id: Some("task_a".into()),
+            ..Default::default()
+        })
+        .await?;
+    let task_b = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace),
+            task_id: Some("task_b".into()),
+            ..Default::default()
+        })
+        .await?;
+    let _harness_b = install_mock_engine(&manager, &task_b.id).await;
+
+    let msg_id = AgentMailMessageId::parse("mail_retry_wake_1")?;
+    manager
+        .queue_agent_mail(agent_mail_request(
+            msg_id.as_str(),
+            &task_a.id,
+            &task_b.id,
+            "task_a",
+            "Retryable failure then succeed.",
+            AgentMailDeliveryMode::QueueOnly,
+        ))
+        .await?;
+    {
+        let _mail_mutation = manager.store.mail_mutation.lock();
+        let mut envelope = manager.store.load_agent_mail(&msg_id)?;
+        envelope.delivery_mode = AgentMailDeliveryMode::WakeAtSafeBoundary;
+        envelope.trigger_turn = true;
+        envelope.status = AgentMailStatus::Failed;
+        envelope.attempt_count = 1;
+        envelope.failure = Some(codewhale_protocol::agent_mail::AgentMailFailureReceipt {
+            code: codewhale_protocol::agent_mail::AgentMailFailureCode::DestinationUnavailable,
+            message: "transient".into(),
+            retryable: true,
+            failed_at: Utc::now(),
+        });
+        manager.store.save_agent_mail(&envelope)?;
+    }
+    let swept = manager.sweep_idle_agent_mail().await?;
+    assert!(swept >= 1);
+    let inbox = manager.list_agent_mail_for_thread(&task_b.id).await?;
+    let delivered = inbox
+        .iter()
+        .find(|mail| mail.message_id == msg_id)
+        .expect("retried mail present");
+    assert_eq!(
+        delivered.status,
+        AgentMailStatus::Delivered,
+        "failure={:?}",
+        delivered.failure
+    );
+    assert!(delivered.delivery_turn_id.is_some());
+
+    let task_c = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(manager.get_thread(&task_a.id).await?.workspace.clone()),
+            task_id: Some("task_c".into()),
+            ..Default::default()
+        })
+        .await?;
+    let cap_id = AgentMailMessageId::parse("mail_cap_wake_1")?;
+    manager
+        .queue_agent_mail(agent_mail_request(
+            cap_id.as_str(),
+            &task_a.id,
+            &task_c.id,
+            "task_a",
+            "Capped delivery.",
+            AgentMailDeliveryMode::WakeAtSafeBoundary,
+        ))
+        .await?;
+    {
+        let _mail_mutation = manager.store.mail_mutation.lock();
+        let mut envelope = manager.store.load_agent_mail(&cap_id)?;
+        envelope.status = AgentMailStatus::Failed;
+        envelope.attempt_count = MAX_AGENT_MAIL_DELIVERY_ATTEMPTS;
+        envelope.failure = Some(codewhale_protocol::agent_mail::AgentMailFailureReceipt {
+            code: codewhale_protocol::agent_mail::AgentMailFailureCode::DestinationUnavailable,
+            message: "transient".into(),
+            retryable: true,
+            failed_at: Utc::now(),
+        });
+        manager.store.save_agent_mail(&envelope)?;
+    }
+    let _ = manager.sweep_idle_agent_mail().await?;
+    let capped = manager.store.load_agent_mail(&cap_id)?;
+    assert_eq!(capped.status, AgentMailStatus::Failed);
+    assert_eq!(
+        capped.failure.as_ref().map(|f| (f.code, f.retryable)),
+        Some((
+            codewhale_protocol::agent_mail::AgentMailFailureCode::AttemptLimit,
+            false
+        ))
+    );
+    assert_eq!(manager.sweep_idle_agent_mail().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn continue_thread_from_checkpoint_keeps_identity_records_source_and_refuses_retired_or_unprovable()
+-> Result<()> {
+    let dir = test_runtime_dir();
+    let workspace = dir.join("ws-checkpoint");
+    fs::create_dir_all(&workspace)?;
+    let manager = test_manager(dir)?;
+    let thread = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace),
+            ..Default::default()
+        })
+        .await?;
+    let _harness = install_mock_engine(&manager, &thread.id).await;
+
+    let unprovable = manager
+        .continue_thread_from_checkpoint(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "revive before any checkpoint".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("thread without prior turn or session must refuse");
+    assert!(unprovable.is::<CheckpointWorkerUnprovableError>());
+
+    let first_turn = manager
+        .start_turn(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "initial checkpoint turn".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(first_turn.input_summary, "initial checkpoint turn");
+    let _harness2 = install_mock_engine(&manager, &thread.id).await;
+    {
+        let mut active = manager.active.lock().await;
+        if let Some(state) = active.engines.get_mut(&thread.id) {
+            state.active_turn = None;
+        }
+    }
+
+    let revived_turn = manager
+        .continue_thread_from_checkpoint(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "continue from checkpoint".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(revived_turn.thread_id, thread.id);
+    assert_eq!(
+        revived_turn.input_source.as_deref(),
+        Some("continued from checkpoint")
+    );
+
+    manager
+        .update_thread(
+            &thread.id,
+            UpdateThreadRequest {
+                archived: Some(true),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let retired = manager
+        .continue_thread_from_checkpoint(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "revive archived".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("archived thread must refuse as retired");
+    assert!(retired.is::<CheckpointThreadRetiredError>());
+    Ok(())
+}
+
+async fn collect_replay_events(
+    manager: &RuntimeThreadManager,
+    thread_id: &str,
+) -> Result<Vec<RuntimeEventRecord>> {
+    let mut replay = manager.replay_events(thread_id, None, None).await?;
+    let mut events = Vec::new();
+    while let Some(batch) = replay.batches.recv().await {
+        events.extend(batch.map_err(anyhow::Error::msg)?);
+    }
+    Ok(events)
+}
+
+#[tokio::test]
+async fn update_thread_bare_model_preflights_before_save_and_emits_model_changed() -> Result<()> {
+    let mut config = two_custom_route_config();
+    config.provider = Some("ollama".to_string());
+    if let Some(providers) = config.providers.as_mut() {
+        providers.ollama = codewhale_runtime::config::ProviderConfig {
+            kind: Some("ollama".to_string()),
+            base_url: Some("http://127.0.0.1:9/v1".to_string()),
+            ..Default::default()
+        };
+    }
+    let manager = RuntimeThreadManager::open(
+        config.clone(),
+        PathBuf::from("."),
+        test_manager_config(test_runtime_dir()),
+    )?;
+    let ollama_thread = manager
+        .create_thread(CreateThreadRequest {
+            model_provider: Some("ollama".to_string()),
+            model: Some("local-default".to_string()),
+            ..Default::default()
+        })
+        .await?;
+    let err = manager
+        .update_thread(
+            &ollama_thread.id,
+            UpdateThreadRequest {
+                model: Some("auto".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("unresolved local ollama auto route must be refused before saving");
+    assert!(!err.to_string().is_empty());
+    assert_eq!(
+        manager.get_thread(&ollama_thread.id).await?.model,
+        "local-default"
+    );
+
+    let thread = manager
+        .create_thread(CreateThreadRequest {
+            model_provider: Some("custom-a".to_string()),
+            ..Default::default()
+        })
+        .await?;
+    assert_eq!(thread.model, "model-a");
+    let updated = manager
+        .update_thread(
+            &thread.id,
+            UpdateThreadRequest {
+                model: Some("model-a-large".to_string()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(updated.model, "model-a-large");
+    let events = collect_replay_events(&manager, &thread.id).await?;
+    let changed = events
+        .iter()
+        .find(|event| event.event == "thread.model_changed")
+        .expect("thread.model_changed event emitted");
+    assert_eq!(changed.payload["from"], "model-a");
+    assert_eq!(changed.payload["to"], "model-a-large");
+    Ok(())
+}
+
+#[tokio::test]
+async fn update_thread_defers_mid_turn_model_switch_to_next_turn_boundary() -> Result<()> {
+    let mut config = two_custom_route_config();
+    if let Some(providers) = config.providers.as_mut()
+        && let Some(custom_b) = providers.custom.get_mut("custom-b")
+    {
+        custom_b.context_window = Some(65_536);
+    }
+    let manager = RuntimeThreadManager::open(
+        config,
+        PathBuf::from("."),
+        test_manager_config(test_runtime_dir()),
+    )?;
+    let thread = manager
+        .create_thread(CreateThreadRequest {
+            model_provider: Some("custom-a".to_string()),
+            ..Default::default()
+        })
+        .await?;
+    let mut harness = install_mock_engine(&manager, &thread.id).await;
+    let turn1 = manager
+        .start_turn(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "turn one".to_string(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let _ = harness.rx_op.recv().await;
+
+    let deferred = manager
+        .update_thread(
+            &thread.id,
+            UpdateThreadRequest {
+                model_provider: Some("custom-b".to_string()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(deferred.model, "model-a");
+    assert_eq!(deferred.model_provider_id.as_deref(), Some("custom-a"));
+    let pre_events = collect_replay_events(&manager, &thread.id).await?;
+    assert!(
+        !pre_events
+            .iter()
+            .any(|event| event.event == "thread.model_changed")
+    );
+
+    harness
+        .tx_event
+        .send(EngineEvent::TurnComplete {
+            error_source: None,
+            source_accounting: false,
+            turn_id: Some(turn1.id.clone()),
+            submission_id: None,
+            compaction_id: None,
+            usage: Usage::default(),
+            parent_route_usage: Usage::default(),
+            routed_usage_dropped_records: 0,
+            status: TurnOutcomeStatus::Completed,
+            error: None,
+            tool_catalog: None,
+            base_url: None,
+        })
+        .await?;
+
+    let (settled, post_events) = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let current = manager.get_thread(&thread.id).await?;
+            let events = collect_replay_events(&manager, &thread.id).await?;
+            if current.model == "model-b"
+                && events.iter().any(|ev| ev.event == "thread.model_changed")
+            {
+                break Ok::<_, anyhow::Error>((current, events));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    assert_eq!(settled.model_provider_id.as_deref(), Some("custom-b"));
+    assert_eq!(settled.model, "model-b");
+
+    let changed = post_events
+        .iter()
+        .find(|event| event.event == "thread.model_changed")
+        .expect("thread.model_changed emitted at turn boundary");
+    assert_eq!(changed.payload["from"], "model-a");
+    assert_eq!(changed.payload["to"], "model-b");
+    assert!(post_events.iter().any(|event| {
+        event.event == "item.completed"
+            && event.payload["item"]["kind"] == "status"
+            && event.payload["item"]["metadata"]["model_changed"]["to"] == "model-b"
+    }));
+
+    let turn2 = manager
+        .start_turn(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "turn two".to_string(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(turn2.effective_provider_id.as_deref(), Some("custom-b"));
+    assert_eq!(turn2.effective_model.as_deref(), Some("model-b"));
+    match harness.rx_op.recv().await {
+        Some(Op::SendMessage(TurnSpec {
+            route, compaction, ..
+        })) => {
+            assert_eq!(route.identity.key.as_str(), "custom-b");
+            assert_eq!(route.model, "model-b");
+            assert_eq!(compaction.effective_context_window, Some(65_536));
+        }
+        other => panic!("expected send on custom-b after boundary, got {other:?}"),
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn update_fleet_worker_thread_model_enforces_worker_pool_before_save() -> Result<()> {
+    let _home = crate::test_support::SealedHome::new();
+    let mut config = two_custom_route_config();
+    let identity_b = config
+        .resolve_provider_pin_identity("custom-b")
+        .map_err(anyhow::Error::msg)?;
+    let (binding_b, _) = crate::provider_catalog_live::inventory_scope(&config, &identity_b)
+        .map_err(anyhow::Error::msg)?;
+    let base_b = config.base_url_for_route(&identity_b);
+    let fingerprint_b = codewhale_config::catalog::base_url_fingerprint(&base_b);
+    let ticket_b = crate::provider_catalog_live::begin_refresh_for_identity(
+        identity_b.provider,
+        identity_b.key.as_str(),
+        &base_b,
+    );
+    let _ = crate::provider_catalog_live::record_success_if_current(
+        &ticket_b,
+        codewhale_config::catalog::ProviderCatalogDelta {
+            provider: identity_b.key.to_string(),
+            base_url_fingerprint: fingerprint_b,
+            fetched_at: codewhale_config::catalog::now_unix(),
+            offerings: vec![codewhale_config::catalog::CatalogOffering {
+                provider: identity_b.key.to_string(),
+                wire_model_id: "allowed-b".to_string(),
+                endpoint_key: "chat".to_string(),
+                tool_call: Some(true),
+                model_type: Some("chat".to_string()),
+                ..Default::default()
+            }],
+        },
+    );
+    crate::worker_model_pool::update(
+        &config,
+        &identity_b,
+        crate::worker_model_pool::SetWorkerPool {
+            mode: crate::worker_model_pool::WorkerPoolMode::Selected,
+            models: std::collections::BTreeSet::from(["allowed-b".to_string()]),
+            expected_revision: 0,
+            binding_id: binding_b,
+        },
+        &Default::default(),
+    )?;
+
+    if let Some(providers) = config.providers.as_mut()
+        && let Some(custom_b) = providers.custom.get_mut("custom-b")
+    {
+        custom_b.model = Some("model-b".to_string());
+    }
+
+    let manager = RuntimeThreadManager::open(
+        config,
+        PathBuf::from("."),
+        test_manager_config(test_runtime_dir()),
+    )?;
+    let worker_thread = manager
+        .create_thread(CreateThreadRequest {
+            model_provider: Some("custom-a".to_string()),
+            ..Default::default()
+        })
+        .await?;
+    assert_eq!(worker_thread.model, "model-a");
+
+    let disallowed = manager
+        .update_fleet_worker_thread_model(
+            &worker_thread.id,
+            UpdateThreadRequest {
+                model_provider: Some("custom-b".to_string()),
+                model: Some("model-b".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("disallowed pool model must be refused before saving");
+    assert!(disallowed.to_string().contains("worker pool"));
+    let persisted = manager.get_thread(&worker_thread.id).await?;
+    assert_eq!(persisted.model_provider_id.as_deref(), Some("custom-a"));
+    assert_eq!(persisted.model, "model-a");
+
+    let allowed = manager
+        .update_fleet_worker_thread_model(
+            &worker_thread.id,
+            UpdateThreadRequest {
+                model_provider: Some("custom-b".to_string()),
+                model: Some("allowed-b".to_string()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(allowed.id, worker_thread.id);
+    assert_eq!(allowed.model_provider_id.as_deref(), Some("custom-b"));
+    assert_eq!(allowed.model, "allowed-b");
+    let events = manager.events_since(&worker_thread.id, None);
+    assert!(events.into_iter().flatten().any(|ev| {
+        ev.event == "thread.model_changed"
+            && ev.payload["from"] == "model-a"
+            && ev.payload["to"] == "allowed-b"
+    }));
+    Ok(())
 }

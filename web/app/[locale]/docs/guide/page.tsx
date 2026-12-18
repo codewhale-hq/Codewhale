@@ -1,11 +1,9 @@
 import Link from "next/link";
 import { GettingStartedSteps } from "@/components/getting-started-steps";
-import { SessionMedia } from "@/components/session-media";
 import { SessionFrames, type SessionFrame } from "@/components/route/session-frames";
 import { TerminalCapture } from "@/components/terminal-capture";
 import { GUIDE_NEXT_LINKS } from "@/lib/content/getting-started";
 import { getDocsGuide, getHome, pickText } from "@/lib/i18n/dictionaries";
-import { getMediaAsset } from "@/lib/media-manifest";
 import { RELEASED_CAPTURE_FRAMES } from "@/lib/released-capture.generated";
 import { buildPageMetadata } from "@/lib/page-meta";
 import { getNativeTerminalCopy } from "@/lib/content/native-terminal";
@@ -24,7 +22,6 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
 export default async function GuidePage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
   const t = getDocsGuide(locale);
-  const session = getMediaAsset("first-fleet-session");
   const terminal = getNativeTerminalCopy(locale);
   const home = getHome(locale);
   const views: SessionFrame[] = terminal.views.map((view) => ({
@@ -65,14 +62,6 @@ export default async function GuidePage({ params }: { params: Promise<{ locale: 
         <p className={`${t.bodyClassName} mt-3 mb-4`}>{terminal.description}</p>
         <SessionFrames frames={views} initial={views.length - 2} label={terminal.viewsLabel} caption={null} note="" />
       </section>
-
-      {session?.status === "published" && (
-        <section id="session-media" className="scroll-mt-32">
-          <h2 className="font-display text-2xl mb-1">{t.sessionTitle}</h2>
-          <p className={`${t.bodyClassName} mt-3 mb-4`}>{t.sessionLead}</p>
-          <SessionMedia asset={session} locale={locale} />
-        </section>
-      )}
 
       <section id="next" className="scroll-mt-32">
         <h2 className="font-display text-2xl mb-1">{t.nextTitle}</h2>

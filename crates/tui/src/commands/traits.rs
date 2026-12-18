@@ -3,7 +3,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use crate::tui::app::App;
 use codewhale_localization::{Locale, MessageId, tr};
 
 use super::CommandResult;
@@ -48,7 +47,7 @@ pub(crate) const ADVANCED_DISCOVERY_COMMANDS: &[&str] = &[
     "verbose",
 ];
 
-pub(crate) const COMPATIBILITY_DISCOVERY_COMMANDS: &[&str] = &["subagents"];
+pub(crate) const COMPATIBILITY_DISCOVERY_COMMANDS: &[&str] = &[];
 
 /// Commands that exist and run, but are not advertised anywhere the operator
 /// browses: not in slash completion, not in `/help`, not in the palette.
@@ -62,11 +61,6 @@ pub(crate) const COMPATIBILITY_DISCOVERY_COMMANDS: &[&str] = &["subagents"];
 /// "remove /lane".
 pub(crate) const UNLISTED_COMMANDS: &[&str] = &["lane"];
 
-/// Small, task-oriented starting set for a bare `/` in the composer.
-///
-/// The full command catalog remains searchable through `/help`, the command
-/// palette, and by typing any command prefix. `agents` is the preferred alias
-/// for the compatibility-owned `subagents` command.
 pub(crate) const BARE_SLASH_DISCOVERY_COMMANDS: &[&str] =
     &["help", "setup", "model", "settings", "resume", "rc"];
 
@@ -220,7 +214,7 @@ fn leading_literal_token(alternative: &str) -> Option<&str> {
     {
         return None;
     }
-    if USAGE_METAVARIABLES.contains(&token) {
+    if USAGE_METAVARIABLES.contains(&token) && !trailing.trim_start().starts_with('<') {
         return None;
     }
     Some(token)
@@ -343,71 +337,19 @@ impl CommandInfo {
 
 pub trait Command: Send + Sync {
     fn info(&self) -> &'static CommandInfo;
-    fn execute(&self, app: &mut App, args: Option<&str>) -> CommandResult;
 
-    /// FEAT-015 dual-path seam: if the entry carries a capability-scoped
-    /// handler, the dispatcher builds the envelope from `app` and calls it
-    /// here; otherwise the legacy `execute(app, args)` path is used. The
-    /// default keeps every existing entry legacy (D2).
     fn contextual_handler(
         &self,
-    ) -> Option<codewhale_command_contract::handler::CommandHandler<CommandResult>> {
-        None
-    }
+    ) -> Option<codewhale_command_contract::handler::CommandHandler<CommandResult>>;
 }
 
 pub trait CommandGroup: Send + Sync {
     fn commands(&self) -> &'static [Box<dyn Command>];
 }
 
-pub(crate) type CommandHandler = fn(&mut App, Option<&str>) -> CommandResult;
-
-/// Trait implemented by focused built-in command modules.
-///
-/// A command module owns its metadata and exposes a static execution function
-/// that the group registry can wire into [`FunctionCommand`].
-pub trait RegisterCommand {
-    fn info() -> &'static CommandInfo;
-    fn execute(app: &mut App, arg: Option<&str>) -> CommandResult;
-}
-
-pub(crate) struct FunctionCommand {
-    info: &'static CommandInfo,
-    handler: CommandHandler,
-}
-
-impl FunctionCommand {
-    pub(crate) const fn new(info: &'static CommandInfo, handler: CommandHandler) -> Self {
-        Self { info, handler }
-    }
-}
-
-impl Command for FunctionCommand {
-    fn info(&self) -> &'static CommandInfo {
-        self.info
-    }
-
-    fn execute(&self, app: &mut App, args: Option<&str>) -> CommandResult {
-        (self.handler)(app, args)
-    }
-}
-
-/// A registry entry that carries an optional capability-scoped handler.
-///
-/// FEAT-015's dual-path seam (D2): migrated registrations may supply a
-/// `CommandHandler<CommandResult>` (App-free; built from `CommandContexts`),
-/// while unmigrated registrations keep the legacy `execute(app, args)` path.
-/// This entry type is App-free — only the dispatcher in `commands/mod.rs`
-/// touches `App` when it builds the envelope from the bundle.
-///
-/// FEAT-015 ships no production contextual registration, so in production
-/// builds this type is only referenced through the trait; the test fixture
-/// (D6) constructs it under `#[cfg(test)]`. The allow is removed once a
-/// production group migrates (FEAT-018+).
 pub(crate) struct ContextualCommand {
     info: &'static CommandInfo,
-    handler: Option<codewhale_command_contract::handler::CommandHandler<CommandResult>>,
-    legacy: Option<CommandHandler>,
+    handler: codewhale_command_contract::handler::CommandHandler<CommandResult>,
 }
 
 impl ContextualCommand {
@@ -415,18 +357,9 @@ impl ContextualCommand {
         info: &'static CommandInfo,
         handler: codewhale_command_contract::handler::CommandHandler<CommandResult>,
     ) -> Self {
-        Self {
-            info,
-            handler: Some(handler),
-            legacy: None,
-        }
+        Self { info, handler }
     }
 
-    /// Bridge one portable contract registration into the TUI-owned registry.
-    ///
-    /// The command supplies only contract metadata and an App-free handler;
-    /// the TUI resolves the localization key and owns the resulting registry
-    /// entry. This is the dependency inversion later command crates reuse.
     pub(crate) fn from_contract<C>() -> Result<Self, String>
     where
         C: codewhale_command_contract::metadata::RegisterCommand<CommandResult>,
@@ -453,17 +386,10 @@ impl Command for ContextualCommand {
         self.info
     }
 
-    fn execute(&self, app: &mut App, args: Option<&str>) -> CommandResult {
-        match self.legacy {
-            Some(legacy) => legacy(app, args),
-            None => CommandResult::error("command has no executable handler"),
-        }
-    }
-
     fn contextual_handler(
         &self,
     ) -> Option<codewhale_command_contract::handler::CommandHandler<CommandResult>> {
-        self.handler.clone()
+        Some(self.handler.clone())
     }
 }
 pub struct CommandRegistry {
@@ -516,10 +442,7 @@ impl CommandRegistry {
     }
 
     /// FEAT-015: whether the named entry has a capability-scoped handler.
-    /// Used by test assertions under `#[cfg(test)]`; production builds have
-    /// no contextual entries, so the method is dead there until a group
-    /// migrates (FEAT-018+).
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
     pub(crate) fn has_contextual_handler(&self, name: &str) -> bool {
         self.get(name)
             .is_some_and(|command| command.contextual_handler().is_some())
@@ -554,7 +477,28 @@ mod usage_subcommand_tests {
             ("workspace", vec!["worktrees"]),
             (
                 "fleet",
-                vec!["members", "setup", "teams", "workers", "help"],
+                vec![
+                    "on",
+                    "off",
+                    "board",
+                    "status",
+                    "watch",
+                    "changes",
+                    "checks",
+                    "resources",
+                    "select",
+                    "build",
+                    "builds",
+                    "compare",
+                    "restore",
+                    "reopen",
+                    "members",
+                    "setup",
+                    "teams",
+                    "workers",
+                    "context",
+                    "help",
+                ],
             ),
             (
                 "sessions",

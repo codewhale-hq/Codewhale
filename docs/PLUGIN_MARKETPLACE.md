@@ -1,5 +1,7 @@
 # First-party plugin marketplace
 
+> 阅读简体中文版：[zh_hans/PLUGIN_MARKETPLACE.md](zh_hans/PLUGIN_MARKETPLACE.md)
+
 Codewhale includes an offline snapshot of the `codewhale` catalog in the same
 marketplace store consumed by the terminal screen, recommendations, and
 Runtime API. Browse the [public first-party marketplace](https://github.com/codewhale-hq/codewhale-plugin-marketplace)
@@ -33,14 +35,11 @@ so `/plugin update` retains the same bundle selector and reviewed revision.
 
 ## Catalog freshness and pinned installs
 
-The published v0.10.2 CLI contains the 19-entry catalog from marketplace revision
-`2e3a6fba453c9b34d5b1444ab5bd6edc7b119189`. Current source and the public
-marketplace include later additions, such as Office and Studio; that does not
-make them part of the v0.10.2 snapshot. Use `/plugin marketplace show codewhale`
-to inspect the catalog your session actually has.
+The bundled catalog is a build-time snapshot and can trail the public
+marketplace. Use `/plugin marketplace show codewhale` to inspect the catalog
+your session actually has.
 
-The bundled catalog is a build-time snapshot. It does not poll the public
-repository. To use a separately reviewed catalog revision, obtain a local copy
+It does not poll the public repository. To use a separately reviewed catalog revision, obtain a local copy
 of the public marketplace, inspect its changes, then add its local document:
 
 ```text
@@ -84,21 +83,17 @@ silently inherit an earlier receipt.
 
 ## Computer Use across versions
 
-For the current helper with published CLI v0.10.2, follow the [direct MCP setup](https://github.com/codewhale-hq/codewhale-cu-plugin#codewhale-cli-setup), which uses the app’s bundled runtime. Disable an enabled older built-in before using that connection. Direct MCP supplies tools separately from plugin commands and skills.
+Current Codewhale installs `computer-use` from the catalog as an ordinary user
+plugin, then reviews, trusts, and enables it. It no longer creates or discovers
+an embedded built-in copy; any old built-in snapshots and receipts remain
+intact, and a built-in receipt cannot authorize a downloaded bundle.
 
-The published v0.10.2 CLI embeds Computer Use 0.12.1. To inspect that older bundle, start with
-`/plugin show computer-use`, review with `/plugin trust computer-use`, run the
-printed hash-bound confirmation, then `/plugin enable computer-use`. A catalog
-install of the same name reports that the built-in already exists; it does not
-replace it with a newer release. Direct installation of a second bundle with
-that name is refused. Built-in bundles cannot be updated or uninstalled through
-the user-plugin commands.
-
-The current Engine source candidate no longer creates or discovers the embedded
-copy. On that layout, install `computer-use` from the catalog as an ordinary
-user plugin, then review, trust and enable it. Its old snapshots and receipts
-remain intact; a built-in receipt cannot authorize the downloaded bundle.
-This source transition does not establish a published CLI migration path.
+Older CLI releases (such as `v0.10.2`) embedded an older built-in copy of
+Computer Use. On those older releases, follow the
+[direct MCP setup](https://github.com/codewhale-hq/codewhale-cu-plugin#codewhale-cli-setup)
+(disabling any enabled built-in first) or upgrade Codewhale to install the
+catalog bundle. Built-in bundles cannot be updated or uninstalled through the
+user-plugin commands.
 
 Computer Use has its own [published releases](https://github.com/codewhale-hq/codewhale-cu-plugin/releases)
 and [contribution guide](https://github.com/codewhale-hq/codewhale-cu-plugin/blob/main/CONTRIBUTING.md).
@@ -122,7 +117,8 @@ until you review it.
 | Content | Authoritative source | Copies to check |
 | --- | --- | --- |
 | Catalog, WhaleWiki, Whalesong, Cloudflare Docs | `codewhale-hq/codewhale-plugin-marketplace` | Core catalog snapshot |
-| Bundled skills | Core active catalog and `crates/tui/assets/skills` | Marketplace `skills` and `skills/upstream.json` |
+| Six starter skills | Engine `crates/skills/assets/skills` | Shared marketplace copies listed in `skills/upstream.json` |
+| Optional skills | Marketplace `skills/` and plugin skill directories | Engine marketplace catalog snapshot |
 | Computer Use | `codewhale-hq/codewhale-cu-plugin` | Versioned release archive and checksum in the catalog; no current runtime mirror |
 
 The `Marketplace connection` workflow validates the exact catalog revision on
@@ -154,7 +150,15 @@ npm test && npm run check:web
 
 Review the generated snapshot and rebuild Core. Its provenance records the
 exact marketplace commit. Local bundle URLs pin that immutable revision; remote
-entries retain their declared source. Updating the bundled catalog requires a
+entries retain their declared source. Remote archives require a version, SHA-256
+and an explicit host OS filter. A DSH npm archive can omit the filter when its
+canonical URL, version and digest match an admitted Engine intake pin whose
+package manifest declares no OS filter. The snapshot preserves cost-meter’s
+declared macOS, Linux and Windows list. Host eligibility describes where a
+package can be considered for installation. Activation, native dependencies and
+client panels have separate [qualification results](DSH_COMPATIBILITY.md).
+
+Updating the bundled catalog requires a
 new Core snapshot; users may explicitly add a reviewed local catalog without
 rebuilding Core. Neither change retargets an existing pinned install. Push the
 reviewed marketplace revision before publishing a Core release that references it. Hosted CI must be green for the

@@ -17,15 +17,19 @@ use anyhow::{Context, Result, bail};
 use reqwest::{Method, Request, Response, Url, header};
 
 use super::headers::{apply_safe_custom_headers, with_default_mcp_http_headers};
-use super::{ReviewedPluginMcpSource, oauth};
+use super::{McpCredentialConfigurationError, ReviewedPluginMcpSource, account_connector, oauth};
 use codewhale_mcp::config::McpServerConfig;
 use codewhale_net::guard::{guarded_reqwest_client_builder, is_restricted_ip};
 use codewhale_net::network_policy::{Decision, NetworkPolicyDecider};
+use codewhale_runtime::credentials::AuthContext;
 
 #[derive(Clone)]
 pub(super) struct McpHttpAuth {
     pub(super) auth_context: Arc<dyn codewhale_runtime::credentials::AuthContext>,
     pub(super) server_name: String,
+    pub(super) workspace_bearer_url: Option<String>,
+    pub(super) plugin_binding: Option<String>,
+    pub(super) workspace_generation: Option<u64>,
     pub(super) headers: HashMap<String, String>,
     pub(super) env_headers: HashMap<String, String>,
     pub(super) bearer_token_env_var: Option<String>,
@@ -52,6 +56,9 @@ impl Default for McpHttpAuth {
         Self {
             auth_context: super::process_mcp_auth_context(),
             server_name: String::new(),
+            workspace_bearer_url: None,
+            plugin_binding: None,
+            workspace_generation: None,
             headers: HashMap::new(),
             env_headers: HashMap::new(),
             bearer_token_env_var: None,
@@ -84,9 +91,29 @@ impl McpHttpAuth {
         oauth: Option<oauth::McpOAuthRuntime>,
         auth_context: Arc<dyn codewhale_runtime::credentials::AuthContext>,
     ) -> Self {
+        let plugin_binding =
+            super::plugin_bearer::binding(auth_context.as_ref(), server_name, config);
         Self {
+            workspace_generation: Self::generation(auth_context.as_ref(), server_name, config),
             auth_context,
             server_name: server_name.to_string(),
+            workspace_bearer_url: config
+                .url
+                .as_ref()
+                .filter(|url| {
+                    !config.runtime_added
+                        && (config.reviewed_plugin.is_none() || plugin_binding.is_some())
+                        && config.command.is_none()
+                        && config.transport.is_none()
+                        && config.bearer_token_env_var.is_some()
+                        && config.oauth.is_none()
+                        && oauth.is_none()
+                        && !url.contains("${")
+                        && !mcp_headers_have_authorization(&config.headers)
+                        && !mcp_headers_have_authorization(&config.env_headers)
+                })
+                .cloned(),
+            plugin_binding,
             headers: config.headers.clone(),
             env_headers: config.env_headers.clone(),
             bearer_token_env_var: config.bearer_token_env_var.clone(),
@@ -97,8 +124,86 @@ impl McpHttpAuth {
         }
     }
 
+    pub(super) fn generation(
+        context: &dyn codewhale_runtime::credentials::AuthContext,
+        server: &str,
+        config: &McpServerConfig,
+    ) -> Option<u64> {
+        if server == account_connector::SERVER {
+            return context.mcp_account_connector()?.generation();
+        }
+        if config.reviewed_plugin.is_some() {
+            let binding = super::plugin_bearer::binding(context, server, config)?;
+            return context.plugin_mcp_generation(server, &binding);
+        }
+        context.mcp_bearer_generation(
+            server,
+            config.url.as_deref()?,
+            config.bearer_token_env_var.as_deref()?,
+        )
+    }
+
+    fn workspace_bearer(&self, target: &Url) -> Result<Option<header::HeaderValue>> {
+        let (Some(url), Some(env)) = (&self.workspace_bearer_url, &self.bearer_token_env_var)
+        else {
+            return Ok(None);
+        };
+        let grant = match &self.plugin_binding {
+            Some(binding) => self
+                .auth_context
+                .plugin_mcp_bearer(&self.server_name, binding),
+            None => self.auth_context.mcp_bearer(&self.server_name, url, env),
+        };
+        if grant.as_ref().map(|(generation, _)| *generation) != self.workspace_generation {
+            bail!("Workspace MCP authorization changed; reconnect before dispatch");
+        }
+        let Some((_, token)) = grant else {
+            return Ok(None);
+        };
+        if Url::parse(url).ok().as_ref() != Some(target) {
+            bail!("Workspace MCP bearer requires its configured URL");
+        }
+        let mut value = header::HeaderValue::from_str(&format!("Bearer {}", token.trim()))
+            .map_err(|_| {
+                super::McpCredentialConfigurationError("Invalid workspace MCP bearer".to_string())
+            })?;
+        value.set_sensitive(true);
+        Ok(Some(value))
+    }
+
+    fn rejected_plugin_call(&self, request: &Request) {
+        let (Some(binding), Some(generation)) = (&self.plugin_binding, self.workspace_generation)
+        else {
+            return;
+        };
+        if request.method() != Method::POST
+            || !request
+                .headers()
+                .get(header::AUTHORIZATION)
+                .is_some_and(header::HeaderValue::is_sensitive)
+        {
+            return;
+        }
+        let Some(bytes) = request.body().and_then(reqwest::Body::as_bytes) else {
+            return;
+        };
+        let Ok(frame) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+            return;
+        };
+        if frame["jsonrpc"] == "2.0"
+            && frame["method"] == "tools/call"
+            && (frame["id"].is_string() || frame["id"].is_number())
+            && frame["params"]["name"].is_string()
+        {
+            self.auth_context
+                .reject_plugin_mcp_bearer(&self.server_name, binding, generation);
+        }
+    }
+
     pub(super) fn server_error_preview(&self, preview: &str) -> String {
-        if self.suppress_server_error_details {
+        if self.server_name == account_connector::SERVER {
+            "<account connector details suppressed>".to_string()
+        } else if self.suppress_server_error_details {
             "<server details suppressed for reviewed plugin>".to_string()
         } else {
             preview.to_string()
@@ -225,6 +330,58 @@ impl McpHttpClient {
         })
     }
 
+    pub(super) async fn with_mcp_config(
+        self,
+        name: &str,
+        config: &McpServerConfig,
+        auth_context: Arc<dyn AuthContext>,
+        cancel_token: &tokio_util::sync::CancellationToken,
+    ) -> Result<Self> {
+        let client = self;
+        if name == account_connector::SERVER {
+            let generation = account_connector::bind(&auth_context, config).await?;
+            let mut auth =
+                McpHttpAuth::from_config_with_auth_context(name, config, None, auth_context);
+            auth.workspace_generation = Some(generation);
+            auth.suppress_server_error_details = true;
+            return Ok(client.with_mcp_auth(auth));
+        }
+        let oauth_runtime = if config.reviewed_plugin.is_some() {
+            None
+        } else {
+            let default_headers =
+                oauth::build_default_headers_with_auth_context(config, auth_context.as_ref())
+                    .map_err(|error| {
+                        error.context(McpCredentialConfigurationError(
+                            "Configured MCP request headers could not be built".to_string(),
+                        ))
+                    })?;
+            let prepared = tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => {
+                    anyhow::bail!("MCP OAuth setup cancelled after plugin authority changed")
+                }
+                prepared = oauth::McpOAuthRuntime::from_server_config_with_client(
+                    name, config, default_headers, client.clone(),
+                ) => prepared,
+            };
+            prepared.with_context(|| {
+                format!("preparing stored OAuth credentials for MCP server '{name}'")
+            })?
+        };
+        let client = client.with_mcp_auth(McpHttpAuth::from_config_with_auth_context(
+            name,
+            config,
+            oauth_runtime,
+            auth_context,
+        ));
+        Ok(client)
+    }
+
+    pub(super) fn workspace_generation(&self) -> Option<u64> {
+        self.mcp_auth.workspace_generation
+    }
+
     /// Bind the server's request-time credentials to its guarded HTTP session.
     pub(super) fn with_mcp_auth(mut self, auth: McpHttpAuth) -> Self {
         self.mcp_auth = auth;
@@ -270,20 +427,33 @@ impl McpHttpClient {
         request: reqwest::RequestBuilder,
         json_body: bool,
     ) -> Result<reqwest::RequestBuilder> {
-        self.validate_request_transport(
-            &request
-                .try_clone()
-                .context("MCP request body cannot be replayed")?
-                .build()?,
-        )?;
-        let modern = request
+        let probe = request
             .try_clone()
             .context("MCP request body cannot be replayed")?
-            .build()?
+            .build()?;
+        self.validate_request_transport(&probe)?;
+        if self.mcp_auth.server_name == account_connector::SERVER {
+            account_connector::validate_target(&probe)?;
+            return Ok(with_default_mcp_http_headers(request, json_body));
+        }
+        let modern = probe
             .headers()
             .get("mcp-protocol-version")
             .is_some_and(|value| value == super::MCP_MODERN_PROTOCOL_VERSION);
-        let mut headers = self.mcp_auth.resolved_headers().await?;
+        let (request, mut headers) =
+            if let Some(value) = self.mcp_auth.workspace_bearer(probe.url())? {
+                if probe.headers().contains_key(header::AUTHORIZATION) {
+                    bail!("Workspace MCP bearer conflicts with an existing authorization header");
+                }
+                let mut auth = self.mcp_auth.clone();
+                auth.bearer_token_env_var = None;
+                (
+                    request.header(header::AUTHORIZATION, value),
+                    auth.resolved_headers().await?,
+                )
+            } else {
+                (request, self.mcp_auth.resolved_headers().await?)
+            };
         if modern {
             headers.retain(|name, _| {
                 ![
@@ -490,11 +660,22 @@ impl McpHttpClient {
             let url = request.url().clone();
             validate()?;
             self.validate_request_transport(&request)?;
+            if self.mcp_auth.server_name == account_connector::SERVER {
+                account_connector::validate_target(&request)?;
+                let client = self.client_for_target(&url).await?;
+                validate()?;
+                return account_connector::dispatch(
+                    &self.mcp_auth,
+                    async move |request| client.execute(request).await,
+                    request,
+                    validate,
+                )
+                .await;
+            }
             let client = self.client_for_target(&url).await?;
             // DNS/guarded-client selection yielded. Owner generation, exact
             // operation expiry and reviewed source must still authorize the
             // write that follows, including every guarded redirect hop.
-            validate()?;
             if let Some(source) = self.mcp_auth.reviewed_plugin.as_ref() {
                 source.validate_before_use(
                     &self.mcp_auth.server_name,
@@ -506,8 +687,25 @@ impl McpHttpClient {
             let next_request = request
                 .try_clone()
                 .context("MCP request body cannot be replayed")?;
+            validate()?;
+            if let Some(source) = self.mcp_auth.reviewed_plugin.as_ref() {
+                codewhale_plugins::registry::verify_plugin_state_authority(&source.authority)
+                    .map_err(anyhow::Error::msg)?;
+            }
+            if self.mcp_auth.workspace_bearer_url.is_some() {
+                let expected = self.mcp_auth.workspace_bearer(&url)?;
+                if let Some(value) = request.headers().get(header::AUTHORIZATION)
+                    && value.is_sensitive()
+                    && expected.as_ref() != Some(value)
+                {
+                    bail!("Workspace MCP authorization changed before dispatch");
+                }
+            }
             let response = client.execute(request).await?;
             validate()?;
+            if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+                self.mcp_auth.rejected_plugin_call(&next_request);
+            }
             if !follow_redirects
                 || !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308)
             {
@@ -740,6 +938,156 @@ mod tests {
             Duration::from_secs(2),
         )
         .unwrap()
+    }
+
+    struct ScopedTestBearer {
+        active: std::sync::atomic::AtomicBool,
+        ambient: Option<String>,
+    }
+
+    impl codewhale_runtime::credentials::AuthContext for ScopedTestBearer {
+        fn env(&self, _: &str) -> Option<String> {
+            self.ambient.clone()
+        }
+
+        fn mcp_bearer(&self, server: &str, _: &str, env: &str) -> Option<(u64, String)> {
+            (self.active.load(std::sync::atomic::Ordering::SeqCst)
+                && server == "fixture"
+                && env == "TOKEN")
+                .then(|| (1, "scoped-fixture".to_owned()))
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_mcp_bearer_is_sensitive_and_rechecked_before_http_dispatch() {
+        codewhale_release::tls::ensure_rustls_crypto_provider();
+        let url = "http://127.0.0.1:1/mcp";
+        let config = serde_json::from_value::<McpServerConfig>(serde_json::json!({
+            "url":url, "bearer_token_env_var":"TOKEN"
+        }))
+        .unwrap();
+        let context = Arc::new(ScopedTestBearer {
+            active: true.into(),
+            ambient: None,
+        });
+        let http = client(url, false).with_mcp_auth(McpHttpAuth::from_config_with_auth_context(
+            "fixture",
+            &config,
+            None,
+            context.clone(),
+        ));
+        let request = http
+            .prepare_mcp_request(http.post(url), true)
+            .await
+            .unwrap()
+            .build()
+            .unwrap();
+        let header = &request.headers()[header::AUTHORIZATION];
+        assert_eq!(header, "Bearer scoped-fixture");
+        assert!(header.is_sensitive());
+        assert!(!format!("{request:?}").contains("scoped-fixture"));
+        assert!(
+            http.prepare_mcp_request(http.post("http://127.0.0.1:1/other"), true)
+                .await
+                .is_err()
+        );
+        let mut redirected = request.try_clone().unwrap();
+        redirected.url_mut().set_path("/other");
+        assert!(
+            http.execute(redirected, false)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("configured URL")
+        );
+        let mut checks = 0;
+        let error = http
+            .execute_with_guard(request.try_clone().unwrap(), false, &mut || {
+                checks += 1;
+                if checks == 2 {
+                    context
+                        .active
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+                Ok(())
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(checks, 2);
+        assert!(error.to_string().contains("authorization changed"));
+        assert!(
+            http.execute(request, false)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("authorization changed")
+        );
+        assert!(
+            http.prepare_mcp_request(http.post(url), true)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_mcp_bearer_never_supplies_custom_headers_or_plugin_authority() {
+        codewhale_release::tls::ensure_rustls_crypto_provider();
+        let url = "https://example.invalid/mcp";
+        let config = serde_json::from_value::<McpServerConfig>(serde_json::json!({
+            "url":url, "bearer_token_env_var":"TOKEN", "env_headers":{"X-Other":"TOKEN"}
+        }))
+        .unwrap();
+        let context = Arc::new(ScopedTestBearer {
+            active: true.into(),
+            ambient: Some("ambient".into()),
+        });
+        let make = |cfg: &McpServerConfig| {
+            client(url, false).with_mcp_auth(McpHttpAuth::from_config_with_auth_context(
+                "fixture",
+                cfg,
+                None,
+                context.clone(),
+            ))
+        };
+        let http = make(&config);
+        let request = http
+            .prepare_mcp_request(http.post(url), true)
+            .await
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(
+            request.headers()[header::AUTHORIZATION],
+            "Bearer scoped-fixture"
+        );
+        assert_eq!(request.headers()["X-Other"], "ambient");
+        let mut runtime = config.clone();
+        runtime.runtime_added = true;
+        let mut plugin = config.clone();
+        plugin.reviewed_plugin = Some(codewhale_mcp::config::McpProvenance::new(()));
+        let mut sse = config.clone();
+        sse.transport = Some("sse".to_string());
+        let mut command = config.clone();
+        command.command = Some("fixture".into());
+        for excluded in [runtime, plugin, sse, command] {
+            assert!(make(&excluded).mcp_auth.workspace_bearer_url.is_none());
+        }
+        context
+            .active
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            http.prepare_mcp_request(http.post(url), true)
+                .await
+                .is_err()
+        );
+        let http = make(&config);
+        let request = http
+            .prepare_mcp_request(http.post(url), true)
+            .await
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(request.headers()[header::AUTHORIZATION], "Bearer ambient");
     }
 
     async fn reply_once(listener: TcpListener, response: String) -> String {

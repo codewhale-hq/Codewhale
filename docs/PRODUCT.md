@@ -32,8 +32,8 @@ Bring your own model. Codewhale is provider-neutral: use your model API
 accounts, compatible gateways, or local and self-hosted inference, with a
 different model per role. The user's model inventory is the
 **Fleet** (`codewhale fleet`, `/fleet`; `pod` remains a compatibility alias).
-Modes are Plan, Work, Operate; permission levels are Ask, Auto-Review, Full
-Access. Plugins and MCP servers add tools; scripts can use service APIs.
+Modes are Plan and Work; Operate is retired. The permission dial is Ask,
+Accept Edits (the default), Plan, Auto-Review and Full Access. Plugins and MCP servers add tools; scripts can use service APIs.
 Each external service requires its own setup and authentication. General MCP
 support does not establish that a particular service has been connected or
 qualified with Codewhale. Terminal, local browser, native
@@ -95,7 +95,7 @@ Runtime model: source readiness is not deployment or customer acceptance.
   superlatives, fabricated transcripts and reasoning traces.
 - "It doesn't need to look special — it needs to look like Codewhale."
 - Assets: the canonical vector family lives in the CWC repo at
-  `codewhale-apps/packages/brand/svg/` (mark, mark-gradient, mark-mono,
+  `codewhale-platform/packages/brand/svg/` (mark, mark-gradient, mark-mono,
   mark-reversed, wordmark, wordmark-inverted); `brand/` and
   `web/public/brand/` carry byte-identical copies — sync from there, never
   re-trace. The founder's brand sheet `brand/codewhalemarkfinal.png` remains

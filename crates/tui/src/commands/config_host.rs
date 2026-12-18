@@ -7,7 +7,7 @@
 //! and back for the host helpers that still return a TUI `CommandResult`.
 //!
 
-use crate::tui::app::{AppAction, ScreenMode};
+use crate::tui::app::AppAction;
 use codewhale_command_contract::config::{
     CommandCapabilityState, CommandCompactionConfig, CommandCompletionSound,
     CommandNotificationCondition, CommandNotificationEvent, CommandNotificationMethod,
@@ -15,7 +15,7 @@ use codewhale_command_contract::config::{
     CommandSubagentRuntimeConfig,
 };
 use codewhale_command_contract::outcome::ConfigAction;
-use codewhale_command_contract::types::{CommandMode, CommandProviderId, CommandScreenMode};
+use codewhale_command_contract::types::{CommandMode, CommandProviderId};
 use codewhale_config::AppMode;
 use codewhale_config::ProviderId;
 use codewhale_config::notifications::{
@@ -44,13 +44,13 @@ pub(crate) fn config_action_to_app_action(action: ConfigAction) -> AppAction {
         ConfigAction::StartOrcarouterRevoke => AppAction::StartOrcarouterRevoke,
         ConfigAction::OpenConfigView => AppAction::OpenConfigView,
         ConfigAction::OpenModePicker => AppAction::OpenModePicker,
+        ConfigAction::OpenPlanArtifact { arg } => AppAction::OpenPlanArtifact { arg },
         ConfigAction::SetConversationMode { id } => AppAction::SetConversationMode { id },
         ConfigAction::OpenThemePicker => AppAction::OpenThemePicker,
         ConfigAction::OpenStatusPicker => AppAction::OpenStatusPicker,
         ConfigAction::OpenProviderPicker => AppAction::OpenProviderPicker,
         ConfigAction::StartPluginLogin { provider } => AppAction::StartPluginLogin { provider },
         ConfigAction::StartPluginLogout { provider } => AppAction::StartPluginLogout { provider },
-        ConfigAction::SetScreenMode(mode) => AppAction::SetScreenMode(to_screen_mode(mode)),
         ConfigAction::SetWorkspaceTrust { trusted, save } => {
             AppAction::SetWorkspaceTrust { trusted, save }
         }
@@ -116,7 +116,6 @@ pub(crate) fn app_action_to_config_action(action: AppAction) -> Option<ConfigAct
         AppAction::OpenProviderPicker => ConfigAction::OpenProviderPicker,
         AppAction::StartPluginLogin { provider } => ConfigAction::StartPluginLogin { provider },
         AppAction::StartPluginLogout { provider } => ConfigAction::StartPluginLogout { provider },
-        AppAction::SetScreenMode(mode) => ConfigAction::SetScreenMode(from_screen_mode(mode)),
         AppAction::SetWorkspaceTrust { trusted, save } => {
             ConfigAction::SetWorkspaceTrust { trusted, save }
         }
@@ -165,20 +164,6 @@ pub(crate) fn app_action_to_config_action(action: AppAction) -> Option<ConfigAct
     })
 }
 
-fn to_screen_mode(mode: CommandScreenMode) -> ScreenMode {
-    match mode {
-        CommandScreenMode::Fullscreen => ScreenMode::Fullscreen,
-        CommandScreenMode::Inline => ScreenMode::Inline,
-    }
-}
-
-fn from_screen_mode(mode: ScreenMode) -> CommandScreenMode {
-    match mode {
-        ScreenMode::Fullscreen => CommandScreenMode::Fullscreen,
-        ScreenMode::Inline => CommandScreenMode::Inline,
-    }
-}
-
 fn to_app_mode(mode: CommandMode) -> AppMode {
     match mode {
         CommandMode::Agent => AppMode::Agent,
@@ -209,7 +194,7 @@ fn from_capability_state(state: CapabilityState) -> CommandCapabilityState {
     }
 }
 
-fn to_compaction_config(config: CommandCompactionConfig) -> CompactionConfig {
+pub(super) fn to_compaction_config(config: CommandCompactionConfig) -> CompactionConfig {
     CompactionConfig {
         enabled: config.enabled,
         token_threshold: config.token_threshold,
@@ -225,7 +210,7 @@ fn to_compaction_config(config: CommandCompactionConfig) -> CompactionConfig {
     }
 }
 
-fn from_compaction_config(config: CompactionConfig) -> CommandCompactionConfig {
+pub(super) fn from_compaction_config(config: CompactionConfig) -> CommandCompactionConfig {
     CommandCompactionConfig {
         enabled: config.enabled,
         token_threshold: config.token_threshold,

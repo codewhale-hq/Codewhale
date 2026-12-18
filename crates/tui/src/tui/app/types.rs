@@ -28,7 +28,7 @@ pub enum SettingSelection {
     /// is the normal shape after a session restore, where the live value and
     /// the startup default legitimately disagree.
     PersistedSame,
-    /// Refused by the turn lock (#2982). Nothing was written anywhere.
+    /// Refused by the turn lock or the Work receipt store.
     Refused,
 }
 
@@ -199,17 +199,7 @@ pub struct TuiOptions {
     pub config_path: Option<PathBuf>,
     pub config_profile: Option<String>,
     pub allow_shell: bool,
-    /// Screen the TUI starts on (alternate screen, or a full-height inline
-    /// viewport that leaves the host scrollback intact).
-    pub screen_mode: ScreenMode,
-    /// Capture mouse input for internal scrolling/selection, on the screen
-    /// the session starts on.
     pub use_mouse_capture: bool,
-    /// The user's mouse-capture answer with the screen factored out (CLI
-    /// flag, `tui.mouse_capture`, or the host default). `/fullscreen` and
-    /// `/inline` re-derive `use_mouse_capture` from it, so the documented
-    /// default keeps applying after a runtime switch.
-    pub mouse_capture_preference: bool,
     /// Enable terminal bracketed-paste mode (OSC `?2004h` / `?2004l`). Defaults
     /// on; settable via `bracketed_paste = false` in `settings.toml` for the
     /// rare terminal that mishandles it.
@@ -218,8 +208,6 @@ pub struct TuiOptions {
     pub max_subagents: usize,
     pub skills_dir: PathBuf,
     pub memory_path: PathBuf,
-    #[expect(dead_code)]
-    pub notes_path: PathBuf,
     pub mcp_config_path: PathBuf,
     pub use_memory: bool,
     /// Start in agent mode (defaults to agent; --yolo starts in YOLO)
@@ -230,10 +218,7 @@ pub struct TuiOptions {
     pub yolo: bool,
     /// Resume a previous session by ID
     pub resume_session_id: Option<String>,
-    /// Pre-populate the composer with this text when the TUI starts.
-    /// Used by `deepseek pr <N>` (#451) to drop the model into a
-    /// session with the PR context already typed — the user can edit
-    /// before sending or hit Enter to fire as-is.
+    /// Startup input: a prompt to submit, or remote control to begin.
     pub initial_input: Option<InitialInput>,
     /// One-line receipt to show once at startup.
     ///
@@ -246,11 +231,6 @@ pub struct TuiOptions {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InitialInput {
-    /// Pre-populate the composer and wait for the user to press Enter.
-    ///
-    /// Used by `codewhale pr <N>` (#451) to drop the model into a session
-    /// with the PR context already typed so the user can edit before sending.
-    Prefill(String),
     /// Pre-populate the composer, submit it once startup is ready, then keep
     /// the interactive session open for follow-up messages (#2370).
     Submit(String),
@@ -266,8 +246,7 @@ pub enum InitialInput {
 /// composer vim mode is active the user starts in `Normal` mode and presses
 /// `i`, `a`, or `o` to enter `Insert` mode.  `Esc` from `Insert` returns to
 /// `Normal`.  Standard vim motions (`h`/`j`/`k`/`l`, `w`/`b`, `0`/`$`, `x`,
-/// `dd`) work in `Normal` mode.  `Visual` is reserved for future selection
-/// support and currently behaves like `Normal`.
+/// `dd`) work in `Normal` mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VimMode {
     /// Normal / command mode — motions and operators, no text insertion.
@@ -275,8 +254,6 @@ pub enum VimMode {
     Normal,
     /// Insert mode — characters are appended at the cursor as typed.
     Insert,
-    /// Visual mode — reserved for future selection support.
-    Visual,
 }
 
 impl VimMode {}
@@ -286,6 +263,7 @@ impl VimMode {}
 pub struct QueuedMessage {
     pub display: String,
     pub skill_instruction: Option<String>,
+    pub fleet_coordination: bool,
     pub skill_provenance: Option<codewhale_skills::SkillProvenance>,
     pub extension_command: Option<(
         codewhale_engine::extension_host::command::ExtensionCommandRef,
@@ -297,6 +275,22 @@ pub struct QueuedMessage {
     /// Queue/offline submit echoes before the model runs; Immediate prepare skips
     /// a second paint when this is set so drained queued turns do not double.
     pub history_echoed: bool,
+    pub submit_rewrite: Option<SubmitRewrite>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SubmitRewrite {
+    pub original: String,
+    pub owner_input: bool,
+}
+
+impl std::fmt::Debug for SubmitRewrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubmitRewrite")
+            .field("original", &"<redacted>")
+            .field("owner_input", &self.owner_input)
+            .finish()
+    }
 }
 
 /// The message the current turn was dispatched with, and the transcript cell
@@ -335,12 +329,6 @@ pub struct InflightSteer {
     pub references: Vec<codewhale_core::ContextReference>,
 }
 
-/// Prefix for the bounded, tool-less model turn produced by `/workflow`.
-///
-/// The marker travels with the queued message so a draft that waits behind an
-/// active turn keeps the same no-tools policy when it is eventually sent.
-pub(crate) const WORKFLOW_DRAFT_INSTRUCTION_PREFIX: &str = "[codewhale.workflow-draft.v1]";
-
 /// How a freshly-typed user input should be sent.
 ///
 /// Picked by [`App::decide_composer_submit`] when the user submits a
@@ -353,10 +341,6 @@ pub enum SubmitDisposition {
     Queue,
     /// Amend the active turn immediately (#382).
     Steer,
-    /// Park on `queued_messages` for dispatch after TurnComplete.
-    /// Legacy path; #382 unified busy states under `Queue`.
-    #[expect(dead_code)]
-    QueueFollowUp,
 }
 
 /// Enter-shaped gestures understood by the composer state machine.
@@ -370,7 +354,8 @@ pub enum ComposerSubmitChord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposerSubmitAction {
     Submit(SubmitDisposition),
-    /// Promote the oldest already-queued message into the active turn.
+    /// Send the oldest queued message now: into the active turn while one
+    /// runs, otherwise as a new turn.
     SendQueuedNow,
     Noop,
 }
@@ -416,12 +401,41 @@ impl QueuedMessage {
         Self {
             display,
             skill_instruction,
+            fleet_coordination: false,
             skill_provenance: None,
             extension_command: None,
             approved_plan: None,
             owner_input: true,
             history_echoed: false,
+            submit_rewrite: None,
         }
+    }
+
+    #[must_use]
+    pub fn authored_text(&self) -> &str {
+        self.submit_rewrite
+            .as_ref()
+            .map_or(self.display.as_str(), |rewrite| rewrite.original.as_str())
+    }
+
+    pub fn apply_submit_rewrite(&mut self, replacement: String) {
+        let original = std::mem::replace(&mut self.display, replacement);
+        let owner_input = std::mem::replace(&mut self.owner_input, false);
+        if self.submit_rewrite.is_none() {
+            self.submit_rewrite = Some(SubmitRewrite {
+                original,
+                owner_input,
+            });
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn into_authored(mut self) -> Self {
+        if let Some(rewrite) = self.submit_rewrite.take() {
+            self.display = rewrite.original;
+            self.owner_input = rewrite.owner_input;
+        }
+        self
     }
 
     #[must_use]
@@ -452,10 +466,14 @@ impl QueuedMessage {
     pub(crate) fn is_workflow_draft(&self) -> bool {
         self.skill_instruction
             .as_deref()
-            .is_some_and(|instruction| instruction.starts_with(WORKFLOW_DRAFT_INSTRUCTION_PREFIX))
+            .is_some_and(|instruction| {
+                instruction.starts_with(
+                    codewhale_command_contract::workflow::WORKFLOW_DRAFT_INSTRUCTION_PREFIX,
+                )
+            })
     }
 
-    #[allow(dead_code)] // Tests and queue helpers use the display-only form; send path resolves @mentions.
+    #[cfg(test)]
     pub fn content(&self) -> String {
         if let Some(skill_instruction) = self.skill_instruction.as_ref() {
             format!(
@@ -495,64 +513,6 @@ pub(crate) struct PendingGoalControl {
     pub dispatched: bool,
 }
 
-/// Which screen the TUI paints on.
-///
-/// This is the single source of truth for the alternate screen: `App` stores
-/// the mode and derives `use_alt_screen()` from it, so a switch cannot leave
-/// the flag and the live terminal disagreeing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ScreenMode {
-    /// Alternate screen buffer. The TUI owns the whole terminal; the host
-    /// scrollback is preserved but unreachable until the session exits.
-    #[default]
-    Fullscreen,
-    /// A ratatui inline viewport the full height of the terminal, with no
-    /// alternate screen. The shell's scrollback stays intact and scrollable
-    /// after exit, at the cost of the TUI no longer owning a private buffer.
-    Inline,
-}
-
-impl ScreenMode {
-    /// Whether this mode runs on the alternate screen buffer.
-    #[must_use]
-    pub const fn uses_alt_screen(self) -> bool {
-        matches!(self, Self::Fullscreen)
-    }
-
-    /// Whether mouse capture is on for this screen, given the user's
-    /// preference. This is the one rule: startup and the `/fullscreen` ·
-    /// `/inline` switch both ask it. Capture needs the alternate screen —
-    /// inline mode exists so the terminal owns selection and scrollback.
-    #[must_use]
-    pub const fn mouse_capture(self, preferred: bool) -> bool {
-        self.uses_alt_screen() && preferred
-    }
-
-    /// Canonical name, as `/screen` prints it and `parse` accepts it.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Fullscreen => "fullscreen",
-            Self::Inline => "inline",
-        }
-    }
-
-    /// Parse a user-supplied mode word, including the legacy
-    /// `tui.alternate_screen` vocabulary (`auto`/`always` → fullscreen,
-    /// `never` → inline) so the existing config key keeps selecting a real
-    /// behaviour instead of being parsed and ignored.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "fullscreen" | "full" | "alt" | "alt-screen" | "auto" | "always" => {
-                Some(Self::Fullscreen)
-            }
-            "inline" | "scrollback" | "never" | "off" => Some(Self::Inline),
-            _ => None,
-        }
-    }
-}
-
 /// Actions emitted by the UI event loop.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppAction {
@@ -590,6 +550,10 @@ pub enum AppAction {
     EditProjectHooks,
     /// Open the native git worktree manager.
     OpenWorktreeManager,
+    OpenAgentBoard,
+    OpenPlanArtifact {
+        arg: Option<String>,
+    },
     /// Open the `/model` two-pane picker (Pro/Flash + Off/High/Max).
     OpenModelPicker,
     /// Open the `/provider` picker modal — DeepSeek / NVIDIA NIM / OpenRouter
@@ -626,10 +590,6 @@ pub enum AppAction {
     StartOrcarouterRevoke,
     /// Open the `/mode` picker modal for Act / Plan / Operate.
     OpenModePicker,
-    /// Switch the live terminal between `/fullscreen` and `/inline`. Handled
-    /// where the ratatui `Terminal` lives, because stock ratatui cannot change
-    /// an existing terminal's viewport — the switch rebuilds it behind a probe.
-    SetScreenMode(ScreenMode),
     /// Refresh the engine prompt after the UI operating mode changes.
     ModeChanged(AppMode),
     /// Synchronize a saved top-level approval policy into the live Config,
@@ -665,7 +625,13 @@ pub enum AppAction {
     OpenExtensions {
         tab: crate::tui::views::extensions::ExtensionsTab,
     },
-    /// Open `/fleet` — the saved named-Fleet list (the primary Fleet surface).
+    CoordinateFleet(Option<String>),
+    EndFleetCoordination,
+    BuildFleetPreview(String),
+    ReviewFleetMission(codewhale_command_contract::fleet_lane::FleetReview),
+    FleetHistory(codewhale_command_contract::fleet_lane::FleetHistory),
+    ReopenFleetPreview,
+    OpenFleetMissions,
     OpenFleetList,
     /// Open the `/fleet` roster — the saved-party view of the agent team.
     OpenFleetRoster,
@@ -761,6 +727,9 @@ pub enum AppAction {
         token_budget: Option<u32>,
     },
     ListSubAgents,
+    AgentProfiles {
+        arguments: String,
+    },
     /// Ask the engine to describe the exact next outbound request
     /// (`/preview-request`, #1004). The engine is the authority: only it can
     /// rebuild the current tool catalog, MCP state, gates, and resolved route.
@@ -850,6 +819,9 @@ pub enum AppAction {
     /// Open the whole-turn inspector (Ctrl+Alt+O, /turn inspect).
     OpenTurnInspector,
     OpenContextInspector,
+    SetActiveModelContextWindow {
+        tokens: Option<u32>,
+    },
     CompactContext {
         /// Optional user focus from `/compact <focus>`, forwarded into the
         /// successor-brief summary prompt.
@@ -953,6 +925,12 @@ pub enum McpUiAction {
     Login {
         name: String,
         scopes: Vec<String>,
+    },
+    Reconnect {
+        name: String,
+    },
+    SwitchAccount {
+        name: String,
     },
     Logout {
         name: String,

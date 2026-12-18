@@ -142,18 +142,20 @@ pub fn with_provider_write_locks<T>(
 /// Default in-memory store. Real stores are injected; this one backs tests and
 /// keeps the trait honest about its own contract — including the serialization
 /// guarantee, which is only observable through `modify`.
+#[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct InMemoryCredentialStore {
     entries: Mutex<HashMap<String, Credential>>,
 }
 
+#[cfg(test)]
 impl InMemoryCredentialStore {
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn new() -> Self {
         Self::default()
     }
 }
 
+#[cfg(test)]
 impl CredentialStore for InMemoryCredentialStore {
     fn read(&self, provider_id: &str) -> Result<Option<Credential>> {
         Ok(self

@@ -3,9 +3,8 @@
 
 Everything you add to Codewhale is a plugin. A hook in `config.toml` or a
 project `hooks.toml` is a plugin of the kind **Hook**, and a plugin bundle can
-also carry hooks. Hooks are still managed under Plugins → Hooks in the
-terminal and Customize › Hooks on the desktop; one Plugins list that shows every
-kind together is planned for 0.10.3 and is not in this build. Configuration and
+also carry hooks. Hooks are managed under Plugins → Hooks in the
+terminal and Customize › Hooks on the desktop. Configuration and
 the `/hooks` commands are unchanged.
 
 Hooks run a shell command when the Codewhale **TUI** reaches a lifecycle
@@ -26,10 +25,11 @@ Runtime API threads behind the desktop app and web drive as well.
 | Surface | Fires hooks |
 | --- | --- |
 | `codewhale` / `codew` interactive TUI | yes |
-| `codewhale exec` (headless one-shot) | opt-in: `--hooks` fires `tool_call_before` and `shell_env` |
-| Runtime API threads (desktop app, web) | yes: `tool_call_before`, `shell_env`, `tool_call_after`, `on_error`; `GET /v1/hooks` lists the set |
+| `codewhale exec` (headless one-shot) | opt-in: `--hooks` fires `tool_call_before` for the root agent's calls, and `shell_env` |
+| Runtime API threads (desktop app, web) | yes: `tool_call_before` for the root agent's calls, `shell_env`, `tool_call_after`, `on_error`; `GET /v1/hooks` lists the set |
 | the `codewhale` CLI dispatcher and its subcommands | no |
-| app-server / ACP | no |
+| app-server | no |
+| ACP editor sessions | foreground `tool_call_before` only |
 | the `workflow` tool and sub-agent *internals* | no — but the TUI fires `subagent_spawn` / `subagent_complete` around them |
 | public API | there is none |
 
@@ -39,16 +39,18 @@ contract with the hooks described here.
 
 ### `codewhale exec --hooks`
 
-Headless runs fire no hooks by default — a CI job should not start paging an
-on-call rotation merely because a config exists. `codewhale exec --hooks`
+Headless runs fire no hooks by default (a CI job should not start paging an
+on-call rotation merely because a config exists). `codewhale exec --hooks`
 opts the run in. The engine-side events are `tool_call_before` (exit code 2
 still denies the call; `ask` resolves fail-closed because nothing can prompt
-headlessly) and `shell_env`. UI-driven events such as `session_start`,
-`message_submit`, and `turn_end` do not fire — they live in the interactive
-shell, not the turn loop. Fleet worker subprocesses never fire operator
-hooks. Independently of this flag, `permissions.toml` typed rules already
-apply to `exec` — the run drives the same turn loop, and a `deny` blocks in
-every mode.
+headlessly) and `shell_env`. `tool_call_before` fires for the root agent's calls only and its
+operator hooks do not run for sub-agent tool calls; whether plugin
+hooks reach sub-agent calls is not determined. UI-driven events such as `session_start`,
+`message_submit`, and `turn_end` do not fire because they live in the
+interactive shell, not the turn loop. Fleet worker subprocesses never fire
+operator hooks. Independently of this flag, `permissions.toml` typed rules
+already apply to `exec` (and `deny` rules reach sub-agents too): the run drives
+the same turn loop, and a `deny` blocks in every mode.
 
 ## Quick start
 
@@ -76,7 +78,7 @@ default_timeout_secs = 30      # see the timeout note below
 working_dir = "/path/to/dir"   # default: the session workspace
 
 [[hooks.hooks]]
-event = "tool_call_before"     # required; one of the 15 names below
+event = "tool_call_before"     # required; one of the 16 names below
 command = "~/.codewhale/hooks/gate.sh"  # required; `sh -c` on Unix, `cmd /C` on Windows
 name = "gate"                  # optional label for /hooks and log lines
 timeout_secs = 30              # optional, default 30
@@ -235,7 +237,7 @@ trusted project file logs a warning and Codewhale falls back to global hooks
 only. Validation runs over the merged set, so a rejected project hook is
 reported the same way a rejected global one is.
 
-## The 15 events
+## The 16 events
 
 | Event | Fires | Steering |
 | --- | --- | --- |
@@ -243,7 +245,7 @@ reported the same way a rejected global one is.
 | `session_end` | once, on graceful shutdown | observer |
 | `turn_end` | after a turn completes and post-turn state is updated | observer |
 | `message_submit` | before a submitted message reaches history or the model | **can replace or block the text** |
-| `tool_call_before` | before each tool call executes | **can allow / deny / ask, rewrite input, add context** |
+| `tool_call_before` | before each root-agent tool call executes (operator hooks do not run for sub-agent tool calls) | **can allow / deny / ask, rewrite input, add context** |
 | `tool_call_after` | after each tool result settles, including completions the transcript does not redraw | observer |
 | `mode_change` | on every applied Plan/Work transition (`Act` is a compatibility alias for Work) | observer |
 | `on_error` | on transport, capacity, and auth errors, and on tool failures | observer |
@@ -254,6 +256,7 @@ reported the same way a rejected global one is.
 | `session_error` | when a turn ends in a terminal failure; transient tool failures the agent absorbs never fire it | observer |
 | `waiting_for_user` | when the agent starts waiting on you: an approval prompt opens, a `request_user_input` question is presented, or a goal continuation is parked between passes | observer |
 | `session_busy` | when an idle or waiting session begins or resumes work; startup and repeated observations of the same state stay silent | observer |
+| `pre_compact` | before context compaction summarizes and trims conversation history | observer |
 
 `waiting_for_user`'s payload carries `reason`: `approval`, `user_input`, or
 `goal_continuation`. All three state events carry `from`/`to` transition fields;
@@ -394,7 +397,8 @@ continues to receive the environment receipt only.
 
 **Mode-spelling note.** UI-fired events (`session_start`, `session_end`,
 `message_submit`, `tool_call_after`, `mode_change`, `on_error`, `turn_end`,
-`subagent_*`, `session_busy`, `session_idle`, `session_error`, `waiting_for_user`)
+`subagent_*`, `session_busy`, `session_idle`, `session_error`, `waiting_for_user`,
+`pre_compact`)
 set `DEEPSEEK_MODE` to the hook label: `ACT` in Work mode, `PLAN` in Plan mode.
 `tool_call_before` fires inside the engine and uses the engine's own mode
 spelling (`Agent` in Work mode, `Plan`). `mode` conditions compare
@@ -454,6 +458,9 @@ hook's output.
 
 ### `tool_call_before`
 
+Gates the root agent's tool calls only; operator hooks configured here do not
+run for sub-agent tool calls, and plugin hooks for sub-agents are not
+determined (use `permissions.toml` `deny` rules to block tools across sub-agents).
 Receives the tool context in environment variables and may print a JSON
 decision on stdout with exit `0`:
 
@@ -573,7 +580,7 @@ condition = { type = "tool_category", category = "shell" }
 ## Structured observer payloads
 
 `turn_end`, `subagent_spawn`, `subagent_complete`, `session_busy`, `session_idle`,
-`session_error`, and `waiting_for_user` receive JSON on stdin in addition to the
+`session_error`, `waiting_for_user`, and `pre_compact` receive JSON on stdin in addition to the
 environment variables. Their stdout is ignored. Background forms of these
 events receive the same payload on stdin.
 
@@ -678,6 +685,25 @@ than shipping full prompts or results. These hooks are observer-only — failure
 do not affect sub-agent scheduling, prompts, or results, and `continue_on_error`
 has no effect because later matching hooks always run.
 
+### `pre_compact`
+
+Fires before context compaction summarizes and trims conversation history.
+Observer-only: stdout is ignored and failures do not block compaction.
+
+```json
+{
+  "event": "pre_compact",
+  "trigger": "auto",
+  "message_count": 42,
+  "token_count": 4096,
+  "session_id": "sess_12345678",
+  "workspace": "/path/to/workspace",
+  "mode": "ACT",
+  "model": "deepseek-chat",
+  "total_tokens": 4096
+}
+```
+
 ## Failure behavior
 
 - A non-zero exit is logged at `warn` under the `hooks` tracing target with the
@@ -687,7 +713,7 @@ has no effect because later matching hooks always run.
   that event; except on `tool_call_before` (above) it does not roll back the
   action that fired them.
 - Structured observer events (`turn_end`, `subagent_*`, `session_busy`,
-  `session_idle`, `session_error`, `waiting_for_user`) always continue to the
+  `session_idle`, `session_error`, `waiting_for_user`, `pre_compact`) always continue to the
   next matching hook.
 - Observer events use a bounded persistent dispatcher. Queue-full and
   dispatcher-unavailable submissions are not retried silently; the TUI keeps

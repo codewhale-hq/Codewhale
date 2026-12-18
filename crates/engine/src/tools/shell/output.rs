@@ -3,7 +3,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use encoding_rs::{CoderResult, Decoder, UTF_8};
+use encoding_rs::{CoderResult, Decoder, Encoding, UTF_8};
 
 const BOUNDED_OUTPUT_MAX_LINES: usize = 400;
 const BOUNDED_OUTPUT_MAX_BYTES: usize = 16 * 1024;
@@ -771,63 +771,292 @@ pub(super) fn new_shared_raw_output() -> SharedRawOutput {
     Arc::new(Mutex::new(RawOutputBuffer::new()))
 }
 
+/// Stateful decoder for the raw byte streams of a shell job.
+///
+/// A read can land in the middle of a multi-byte UTF-8 character, and an
+/// excerpt decoded in isolation renders such a character as U+FFFD
+/// replacement glyphs. The raw delta path already guarded against that by
+/// parking an incomplete trailing sequence at the read cursor (the #1675
+/// holdback in the previous `take_delta_from_buffer`); this decoder carries
+/// the same holdback per stream instead of per read, so every consumer —
+/// deltas, full output, tails — shares the state, and a `last` flag flushes
+/// the buffered sequence as U+FFFD exactly once, at true end-of-stream.
+#[derive(Default)]
+pub(super) struct ShellStreamDecoder {
+    pending_utf8: Vec<u8>,
+    finished: bool,
+}
+
+impl ShellStreamDecoder {
+    /// Decode the next chunk of a raw stream. `last` marks end-of-stream: it
+    /// flushes a buffered incomplete trailing sequence as replacement
+    /// characters instead of holding it for input that will never arrive.
+    /// After a `last` call the decoder is spent and returns empty strings.
+    pub(super) fn decode(&mut self, bytes: &[u8], last: bool) -> String {
+        if self.finished {
+            return String::new();
+        }
+        self.pending_utf8.extend_from_slice(bytes);
+        let mut decoded = String::new();
+        match std::str::from_utf8(&self.pending_utf8) {
+            Ok(valid) => {
+                decoded.push_str(valid);
+                self.pending_utf8.clear();
+                self.finished = last;
+                decoded
+            }
+            // The buffered suffix is an incomplete sequence: keep waiting for
+            // the bytes that complete it.
+            Err(error) if error.error_len().is_none() && !last => {
+                let valid_up_to = error.valid_up_to();
+                let valid_prefix = std::str::from_utf8(&self.pending_utf8[..valid_up_to])
+                    .expect("Utf8Error::valid_up_to must delimit valid UTF-8");
+                decoded.push_str(valid_prefix);
+                self.pending_utf8.drain(..valid_up_to);
+                decoded
+            }
+            // Genuinely invalid bytes, or an incomplete sequence at
+            // end-of-stream: render the lossy view now.
+            Err(_) => {
+                decoded.push_str(&String::from_utf8_lossy(&self.pending_utf8));
+                self.pending_utf8.clear();
+                self.finished = last;
+                decoded
+            }
+        }
+    }
+}
+
+/// Decode a one-shot byte slice: a fully collected sync-lane stream, or a
+/// tail window. `last = false` keeps an incomplete trailing sequence out of
+/// the output instead of showing a replacement character for a character the
+/// stream has not finished writing yet.
+pub(super) fn decode_shell_bytes(bytes: &[u8], last: bool) -> String {
+    decode_shell_bytes_with_legacy(bytes, last, system_legacy_encoding())
+}
+
+fn decode_shell_bytes_with_legacy(
+    bytes: &[u8],
+    last: bool,
+    legacy_encoding: Option<&'static Encoding>,
+) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(valid) => valid.to_owned(),
+        Err(err) if !last && err.error_len().is_none() => {
+            ShellStreamDecoder::default().decode(bytes, false)
+        }
+        Err(_) => match legacy_encoding {
+            Some(encoding) => decode_legacy_bytes(encoding, bytes),
+            None => ShellStreamDecoder::default().decode(bytes, last),
+        },
+    }
+}
+
+fn decode_legacy_bytes(encoding: &'static Encoding, bytes: &[u8]) -> String {
+    let mut decoder = encoding.new_decoder_without_bom_handling();
+    let capacity = decoder
+        .max_utf8_buffer_length(bytes.len())
+        .unwrap_or(bytes.len().saturating_mul(3).saturating_add(3));
+    let mut decoded = String::with_capacity(capacity);
+    let mut offset = 0;
+    loop {
+        let (result, read, _) = decoder.decode_to_string(&bytes[offset..], &mut decoded, true);
+        offset += read;
+        if result == CoderResult::InputEmpty {
+            return decoded;
+        }
+        decoded.reserve(capacity.max(4));
+    }
+}
+
+#[cfg(windows)]
+fn system_legacy_encoding() -> Option<&'static Encoding> {
+    #[cfg(test)]
+    if let Some(encoding) = system_legacy_encoding_override() {
+        return Some(encoding);
+    }
+    // SAFETY: GetACP takes no arguments and has no caller-owned lifetime.
+    legacy_encoding_for_code_page(unsafe { windows::Win32::Globalization::GetACP() })
+}
+
+#[cfg(not(windows))]
+fn system_legacy_encoding() -> Option<&'static Encoding> {
+    #[cfg(test)]
+    if let Some(encoding) = system_legacy_encoding_override() {
+        return Some(encoding);
+    }
+    None
+}
+
+#[cfg(test)]
+fn system_legacy_encoding_override() -> Option<&'static Encoding> {
+    SYSTEM_LEGACY_ENCODING_OVERRIDE.with(|slot| *slot.borrow())
+}
+
+/// Test seam: makes [`system_legacy_encoding`] report `encoding` until the
+/// returned guard drops, so platform-neutral tests can drive the real decode
+/// paths as if a legacy mapping were available on hosts whose real mapping is
+/// `None` (every non-Windows host). Only the in-crate tests drive it, so
+/// unlike the `test-support` seams it is gated `#[cfg(test)]` and compiled
+/// out of every non-test build. Thread-local, so concurrent tests keep the
+/// platform's real mapping; do not nest overrides on one thread.
+#[cfg(test)]
+pub(super) fn override_system_legacy_encoding(
+    encoding: &'static Encoding,
+) -> SystemLegacyEncodingOverride {
+    SYSTEM_LEGACY_ENCODING_OVERRIDE.with(|slot| *slot.borrow_mut() = Some(encoding));
+    SystemLegacyEncodingOverride
+}
+
+/// Resets the mapping override on drop; see
+/// [`override_system_legacy_encoding`].
+#[cfg(test)]
+pub(super) struct SystemLegacyEncodingOverride;
+
+#[cfg(test)]
+impl Drop for SystemLegacyEncodingOverride {
+    fn drop(&mut self) {
+        SYSTEM_LEGACY_ENCODING_OVERRIDE.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SYSTEM_LEGACY_ENCODING_OVERRIDE: std::cell::RefCell<Option<&'static Encoding>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Best-effort mapping for the Windows ANSI process code page. This is only a
+/// fallback after UTF-8 decoding fails: it cannot identify OEM code pages or
+/// arbitrary encodings selected independently by a child program.
+// Only the Windows `system_legacy_encoding` calls this in production; the
+// mapping table itself is exercised cross-platform by the unit tests.
+#[cfg(any(windows, test))]
+fn legacy_encoding_for_code_page(code_page: u32) -> Option<&'static Encoding> {
+    match code_page {
+        65001 => None,
+        874 => Some(encoding_rs::WINDOWS_874),
+        932 => Some(encoding_rs::SHIFT_JIS),
+        936 => Some(encoding_rs::GBK),
+        949 => Some(encoding_rs::EUC_KR),
+        950 => Some(encoding_rs::BIG5),
+        1250 => Some(encoding_rs::WINDOWS_1250),
+        1251 => Some(encoding_rs::WINDOWS_1251),
+        1252 => Some(encoding_rs::WINDOWS_1252),
+        1253 => Some(encoding_rs::WINDOWS_1253),
+        1254 => Some(encoding_rs::WINDOWS_1254),
+        1255 => Some(encoding_rs::WINDOWS_1255),
+        1256 => Some(encoding_rs::WINDOWS_1256),
+        1257 => Some(encoding_rs::WINDOWS_1257),
+        1258 => Some(encoding_rs::WINDOWS_1258),
+        _ => None,
+    }
+}
+
+/// Decode and remove the next delta of a raw output stream.
+///
+/// Returns the decoded delta, how many raw bytes it consumed (bytes parked in
+/// the decoder's incomplete-sequence buffer included, so callers keep honest
+/// progress accounting), and the stream's total length including bytes the
+/// memory bound already discarded. The cursor is an absolute offset into the
+/// stream; bytes the bound already discarded can never be delivered as a
+/// delta, so the read skips forward over them rather than re-sending the
+/// retained tail as if it were new.
 pub(super) fn take_delta_from_buffer(
     buffer: &SharedRawOutput,
     cursor: &mut usize,
-) -> (Vec<u8>, usize) {
+    decoder: &mut ShellStreamDecoder,
+    last: bool,
+) -> (String, usize, usize) {
     let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
     let total = guard.total_len();
-    // The cursor is an absolute offset into the stream. Bytes the bound already
-    // discarded can never be delivered as a delta, so skip forward over them
-    // rather than re-sending the retained tail as if it were new.
     let start_abs = (*cursor).max(guard.dropped()).min(total);
     let start = start_abs - guard.dropped();
     let retained = guard.retained();
     // Clone only the unread portion (the delta), not the entire accumulated buffer.
     // Long-running processes can produce megabytes of output; cloning the full
     // buffer on every poll held the ShellManager mutex for O(total_bytes) time.
-    let unread = &retained[start..];
-    // A poll can land mid-character: the caller decodes this delta as UTF-8, so
-    // handing back a truncated multibyte sequence renders it as replacement
-    // glyphs and corrupts the next delta's leading byte too (the streaming-client
-    // bug from #1675, in the shell preview path). Leave an incomplete trailing
-    // sequence in the buffer for the next poll. Bytes that are genuinely invalid
-    // rather than merely unfinished still pass through, so binary output cannot
-    // stall the cursor, and the final result is read from the whole buffer.
-    let consumed = match std::str::from_utf8(unread) {
-        Ok(_) => unread.len(),
-        Err(error) if error.error_len().is_none() => error.valid_up_to(),
-        Err(_) => unread.len(),
-    };
-    let delta = unread[..consumed].to_vec();
-    *cursor = start_abs + consumed;
-    (delta, total)
+    let delta = retained[start..].to_vec();
+    *cursor = start_abs + delta.len();
+    drop(guard);
+    let delta_len = delta.len();
+    (decoder.decode(&delta, last), delta_len, total)
 }
 
-/// Read only the tail of a byte buffer and return (total_len, tail_string).
+/// Read only the tail of a raw output buffer and return (total_len, tail).
 ///
 /// Avoids cloning the full buffer when only a trailing excerpt is needed
 /// (e.g. for the job-panel display). `max_tail_chars` is in Unicode scalar
-/// values; we read at most `max_tail_chars * 4` bytes from the end to account
-/// for multi-byte UTF-8 sequences.
-pub(super) fn tail_from_buffer(buffer: &SharedRawOutput, max_tail_chars: usize) -> (usize, String) {
+/// values; the byte window over-reads by a small margin so the alignment
+/// logic in [`stable_utf8_tail_start`] can keep whole characters instead of
+/// cutting one at the window edge. While the stream is running
+/// (`last = false`) an incomplete trailing sequence is held back rather than
+/// shown as a replacement character.
+pub(super) fn tail_from_buffer(
+    buffer: &SharedRawOutput,
+    max_tail_chars: usize,
+    last: bool,
+) -> (usize, String) {
     let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
     // The reported length is the stream's total, not what is still held: a
     // released or clipped buffer must not make the model believe the command
     // printed less than it did.
     let total = guard.total_len();
-    let retained = guard.retained();
-    let retained_len = retained.len();
-    // Over-estimate byte count (4 bytes per char worst case for UTF-8).
-    let mut tail_start = retained_len.saturating_sub(max_tail_chars.saturating_mul(4));
-    // Snap forward to the next valid UTF-8 codepoint boundary so we don't
-    // pass a slice beginning with continuation bytes (0x80-0xBF) to
-    // from_utf8_lossy, which would emit a leading U+FFFD replacement char.
-    while tail_start < retained_len && (retained[tail_start] & 0xC0) == 0x80 {
-        tail_start += 1;
+    let tail = tail_from_bytes(guard.retained(), max_tail_chars, last);
+    (total, tail)
+}
+
+/// Same alignment and decode rules as [`tail_from_buffer`] for an already
+/// copied byte slice.
+pub(super) fn tail_from_bytes(bytes: &[u8], max_tail_chars: usize, last: bool) -> String {
+    // Over-estimate byte count (4 bytes per char worst case for UTF-8) plus a
+    // margin so a window-edge character can be recognized and kept whole.
+    let bytes_to_read = max_tail_chars.saturating_mul(4).saturating_add(16);
+    let raw_start = bytes.len().saturating_sub(bytes_to_read);
+    let tail_str = match stable_utf8_tail_start(bytes, raw_start, last) {
+        Some(aligned_start) => decode_shell_bytes(&bytes[aligned_start..], last),
+        None => decode_shell_bytes(&bytes[raw_start..], last),
+    };
+    tail_text(&tail_str, max_tail_chars)
+}
+
+/// Where a tail window may start so its first byte is not a stray UTF-8
+/// continuation byte (`Some`), or `None` when the window edge genuinely cuts
+/// broken bytes and the lossy view of `bytes[raw_start..]` is the honest
+/// rendering.
+fn stable_utf8_tail_start(bytes: &[u8], raw_start: usize, last: bool) -> Option<usize> {
+    let mut aligned_start = raw_start;
+    while aligned_start < bytes.len() && (bytes[aligned_start] & 0xC0) == 0x80 {
+        aligned_start += 1;
     }
-    let tail_str = String::from_utf8_lossy(&retained[tail_start..]).into_owned();
-    (total, tail_text(&tail_str, max_tail_chars))
+
+    if aligned_start != raw_start {
+        if aligned_start == bytes.len() {
+            return None;
+        }
+        // The window edge cut into a character: back up onto its start byte
+        // and treat it as a clean cut only when those bytes are one whole,
+        // valid character. A cut-but-valid character is dropped silently (the
+        // window over-reads, and the display trims from the end anyway); a
+        // broken one must stay visible as replacement bytes.
+        let mut character_start = raw_start;
+        let lower_bound = raw_start.saturating_sub(3);
+        while character_start > lower_bound && (bytes[character_start] & 0xC0) == 0x80 {
+            character_start -= 1;
+        }
+        if std::str::from_utf8(&bytes[character_start..aligned_start]).is_err() {
+            return None;
+        }
+    }
+
+    match std::str::from_utf8(&bytes[aligned_start..]) {
+        Ok(_) => Some(aligned_start),
+        // Valid so far with an incomplete trailing sequence: while the stream
+        // is running that trailing sequence belongs to a character still being
+        // written, not to broken output.
+        Err(error) if !last && error.error_len().is_none() => Some(aligned_start),
+        Err(_) => None,
+    }
 }
 
 pub(super) fn tail_text(text: &str, max_chars: usize) -> String {
@@ -850,7 +1079,9 @@ mod tests {
     use super::{
         BOUNDED_OUTPUT_MAX_BYTES, BOUNDED_OUTPUT_MAX_LINES, BOUNDED_OUTPUT_RETAIN_BYTES,
         BoundedOutputAccumulator, RAW_STREAM_MAX_BYTES, RawOutputBuffer, SessionArtifactSpec,
-        SharedRawOutput, tail_from_buffer, take_delta_from_buffer,
+        SharedRawOutput, ShellStreamDecoder, decode_shell_bytes, decode_shell_bytes_with_legacy,
+        legacy_encoding_for_code_page, stable_utf8_tail_start, tail_from_buffer,
+        take_delta_from_buffer,
     };
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
@@ -908,32 +1139,73 @@ mod tests {
         let buffer = raw(b"ok ");
         append(&buffer, &wide[..2]);
         let mut cursor = 0usize;
+        let mut decoder = ShellStreamDecoder::default();
 
-        let (delta, total) = take_delta_from_buffer(&buffer, &mut cursor);
-        assert_eq!(
-            String::from_utf8(delta).expect("delta must be whole characters"),
-            "ok "
-        );
+        let (delta, delta_len, total) =
+            take_delta_from_buffer(&buffer, &mut cursor, &mut decoder, false);
+        assert_eq!(delta, "ok ", "the split character stays buffered");
+        assert_eq!(delta_len, 5, "the raw cursor consumed every buffered byte");
         assert_eq!(total, 5, "total still reports every buffered byte");
-        assert_eq!(cursor, 3, "the split character stays unread");
+        assert_eq!(cursor, 5);
 
         append(&buffer, &wide[2..]);
-        let (delta, _) = take_delta_from_buffer(&buffer, &mut cursor);
-        assert_eq!(
-            String::from_utf8(delta).expect("delta must be whole characters"),
-            "宽"
-        );
+        let (delta, delta_len, _) =
+            take_delta_from_buffer(&buffer, &mut cursor, &mut decoder, false);
+        assert_eq!(delta, "宽");
+        assert_eq!(delta_len, 1, "only the completing bytes count as new");
     }
 
     #[test]
     fn delta_does_not_stall_on_genuinely_invalid_bytes() {
-        // A lone 0xFF is never a valid start byte: passing it through keeps
-        // binary output flowing instead of parking the cursor forever.
+        // A lone 0xFF is never a valid start byte: passing it through as a
+        // replacement character keeps binary output flowing instead of
+        // parking the cursor forever.
         let buffer = raw(&[b'a', 0xFF, b'b']);
         let mut cursor = 0usize;
-        let (delta, total) = take_delta_from_buffer(&buffer, &mut cursor);
-        assert_eq!(delta, vec![b'a', 0xFF, b'b']);
+        let mut decoder = ShellStreamDecoder::default();
+        let (delta, delta_len, total) =
+            take_delta_from_buffer(&buffer, &mut cursor, &mut decoder, false);
+        assert_eq!(delta, "a\u{FFFD}b");
+        assert_eq!(delta_len, 3);
         assert_eq!(cursor, total);
+    }
+
+    #[test]
+    fn stream_decoder_preserves_utf8_split_across_poll_boundaries() {
+        // 中 = E4 B8 AD, 文 = E6 96 87; every poll lands mid-character and
+        // the final poll carries `last`.
+        let bytes = "中文".as_bytes();
+        let mut decoder = ShellStreamDecoder::default();
+        let first = decoder.decode(&bytes[..1], false);
+        let second = decoder.decode(&bytes[1..4], false);
+        let third = decoder.decode(&bytes[4..], true);
+
+        let combined = format!("{first}{second}{third}");
+        assert_eq!(combined, "中文");
+        assert!(!combined.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn stream_decoder_renders_truncated_utf8_only_at_end_of_stream() {
+        assert_eq!(
+            decode_shell_bytes_with_legacy(b"ready \xE4", false, None),
+            "ready ",
+            "a running stream must not show a replacement character for a \
+             character it has not finished writing"
+        );
+        assert_eq!(
+            decode_shell_bytes_with_legacy(b"ready \xE4", true, None),
+            "ready \u{FFFD}",
+            "true end-of-stream renders the truncated character as U+FFFD"
+        );
+        assert_eq!(
+            ShellStreamDecoder::default().decode(b"ready \xE4", false),
+            "ready "
+        );
+        assert_eq!(
+            ShellStreamDecoder::default().decode(b"ready \xE4", true),
+            "ready \u{FFFD}"
+        );
     }
 
     // === #5472: in-memory retention bounds for the raw `Bash` streams ===
@@ -1003,23 +1275,23 @@ mod tests {
         let buffer = Arc::new(Mutex::new(RawOutputBuffer::with_cap(16)));
         append(&buffer, b"first-chunk-that-will-be-dropped-entirely");
         let mut cursor = 0usize;
-        let (delta, total) = take_delta_from_buffer(&buffer, &mut cursor);
+        let mut decoder = ShellStreamDecoder::default();
+        let (_, delta_len, total) =
+            take_delta_from_buffer(&buffer, &mut cursor, &mut decoder, false);
         let dropped = buffer.lock().unwrap().dropped();
         assert!(dropped > 0, "the cap must have clipped the front");
         assert_eq!(cursor, total, "cursor lands at the stream's true position");
         assert_eq!(
-            delta.len(),
+            delta_len,
             total - dropped,
             "only bytes still held can be delivered"
         );
 
         append(&buffer, b"tail");
-        let (delta, _) = take_delta_from_buffer(&buffer, &mut cursor);
-        assert_eq!(
-            delta,
-            b"tail".to_vec(),
-            "subsequent deltas continue from the corrected cursor"
-        );
+        let (delta, delta_len, _) =
+            take_delta_from_buffer(&buffer, &mut cursor, &mut decoder, false);
+        assert_eq!(delta, "tail");
+        assert_eq!(delta_len, 4);
     }
 
     #[test]
@@ -1027,9 +1299,47 @@ mod tests {
         let buffer = Arc::new(Mutex::new(RawOutputBuffer::new()));
         append(&buffer, b"abcdefghij");
         buffer.lock().unwrap().release_to_tail(4);
-        let (total, tail) = tail_from_buffer(&buffer, 100);
+        let (total, tail) = tail_from_buffer(&buffer, 100, true);
         assert_eq!(total, 10, "stdout_len must not shrink when memory is freed");
         assert_eq!(tail, "ghij");
+    }
+
+    #[test]
+    fn tail_decoder_does_not_split_utf8_character() {
+        let buffer = raw("prefix中文尾部".as_bytes());
+        let (_, tail) = tail_from_buffer(&buffer, 4, true);
+        assert_eq!(tail, "...中文尾部");
+        assert!(!tail.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn long_utf8_tail_starts_on_a_character_boundary() {
+        let text = format!("{}中文尾部", "界".repeat(64));
+        let bytes = text.into_bytes();
+        let unaligned = bytes.len() - 31;
+        assert_eq!(bytes[unaligned] & 0xC0, 0x80);
+        let aligned = stable_utf8_tail_start(&bytes, unaligned, true)
+            .expect("UTF-8 continuation must align to the next character");
+        assert!(std::str::from_utf8(&bytes[aligned..]).is_ok());
+        let buffer = raw(&bytes);
+
+        let (_, tail) = tail_from_buffer(&buffer, 4, true);
+
+        assert_eq!(tail, "...中文尾部");
+        assert!(!tail.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn running_tail_holds_back_incomplete_trailing_utf8() {
+        let buffer = raw(b"progress \xE4");
+        let (_, tail) = tail_from_buffer(&buffer, 100, false);
+        assert_eq!(tail, "progress ");
+        assert!(!tail.contains('\u{FFFD}'));
+
+        append(&buffer, &[0xB8, 0xAD]);
+        let (_, tail) = tail_from_buffer(&buffer, 100, true);
+        assert_eq!(tail, "progress 中");
+        assert!(!tail.contains('\u{FFFD}'));
     }
 
     #[test]
@@ -1294,5 +1604,114 @@ mod tests {
         assert!(
             super::resource_exhaustion_hint(&Error::from(ErrorKind::PermissionDenied)).is_none()
         );
+    }
+
+    // === Windows ANSI code page fallback for raw shell output ===
+
+    #[test]
+    fn ansi_code_page_mapping_includes_supported_encodings() {
+        let cases = [
+            (874, Some(encoding_rs::WINDOWS_874)),
+            (932, Some(encoding_rs::SHIFT_JIS)),
+            (936, Some(encoding_rs::GBK)),
+            (949, Some(encoding_rs::EUC_KR)),
+            (950, Some(encoding_rs::BIG5)),
+            (1250, Some(encoding_rs::WINDOWS_1250)),
+            (1251, Some(encoding_rs::WINDOWS_1251)),
+            (1252, Some(encoding_rs::WINDOWS_1252)),
+            (1253, Some(encoding_rs::WINDOWS_1253)),
+            (1254, Some(encoding_rs::WINDOWS_1254)),
+            (1255, Some(encoding_rs::WINDOWS_1255)),
+            (1256, Some(encoding_rs::WINDOWS_1256)),
+            (1257, Some(encoding_rs::WINDOWS_1257)),
+            (1258, Some(encoding_rs::WINDOWS_1258)),
+            // UTF-8 is handled by the strict path, not a legacy decoder.
+            (65001, None),
+            // OEM code pages are deliberately unmapped: the fallback covers
+            // only the ANSI code page.
+            (437, None),
+        ];
+
+        for (code_page, expected) in cases {
+            assert_eq!(legacy_encoding_for_code_page(code_page), expected);
+        }
+    }
+
+    #[test]
+    fn decode_shell_bytes_returns_valid_utf8_unchanged_on_every_platform() {
+        assert_eq!(decode_shell_bytes(b"plain ascii\n", true), "plain ascii\n");
+        assert_eq!(decode_shell_bytes("中文\n".as_bytes(), true), "中文\n");
+    }
+
+    #[test]
+    fn decode_shell_bytes_prefers_strict_utf8_over_the_legacy_encoding() {
+        // These bytes decode under GBK too; strict UTF-8 must win and stay
+        // byte-exact.
+        let text = "中文 exits\n";
+        assert_eq!(
+            decode_shell_bytes_with_legacy(text.as_bytes(), true, Some(encoding_rs::GBK)),
+            text
+        );
+    }
+
+    #[test]
+    fn decode_shell_bytes_falls_back_to_the_legacy_encoding_on_invalid_utf8() {
+        let (encoded, _, had_errors) = encoding_rs::GBK.encode("错误: 中文输出\n");
+        assert!(!had_errors);
+        assert!(
+            std::str::from_utf8(&encoded).is_err(),
+            "GBK bytes must not be valid UTF-8 for this test"
+        );
+        assert_eq!(
+            decode_shell_bytes_with_legacy(&encoded, true, Some(encoding_rs::GBK)),
+            "错误: 中文输出\n"
+        );
+    }
+
+    #[test]
+    fn decode_shell_bytes_without_a_mapping_degrades_to_lossy_replacement() {
+        let (encoded, _, had_errors) = encoding_rs::GBK.encode("错误\n");
+        assert!(!had_errors);
+        let decoded = decode_shell_bytes_with_legacy(&encoded, true, None);
+        assert!(decoded.contains('\u{FFFD}'), "{decoded}");
+    }
+
+    /// Runs only on Windows CI: exercises the real process ANSI code page.
+    /// Proves the wiring end to end — bytes that are not valid UTF-8 must
+    /// decode through the mapped ACP encoding, and must keep the previous
+    /// lossy behavior when the ACP is unmapped (UTF-8 or OEM). The mapped
+    /// expectation composes the production entry point with a direct legacy
+    /// decode of the same bytes, so this asserts that the ACP is engaged;
+    /// the decode semantics themselves are covered by the platform-neutral
+    /// tests above and by upstream Windows CI.
+    #[cfg(windows)]
+    #[test]
+    fn decode_shell_bytes_engages_the_process_ansi_code_page_on_windows() {
+        // SAFETY: GetACP takes no arguments and has no caller-owned lifetime.
+        let acp = unsafe { windows::Win32::Globalization::GetACP() };
+        let mapped = legacy_encoding_for_code_page(acp);
+        assert_eq!(super::system_legacy_encoding(), mapped);
+
+        // 0xD6 is a UTF-8 lead byte and 0xD0 starts with the same prefix
+        // bits, so these two bytes are never valid UTF-8 together and the
+        // code page alone decides the result.
+        let bytes = [0xD6, 0xD0];
+        let decoded = decode_shell_bytes(&bytes, true);
+        match mapped {
+            Some(encoding) => {
+                assert_eq!(
+                    decoded,
+                    super::decode_legacy_bytes(encoding, &bytes),
+                    "ACP {acp} must drive the fallback"
+                );
+            }
+            None => {
+                assert_eq!(
+                    decoded,
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                    "unmapped ACP {acp} must keep the lossy behavior"
+                );
+            }
+        }
     }
 }

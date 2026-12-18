@@ -191,9 +191,6 @@ pub enum VerificationBound {
 
 /// Classify a call to the built-in verification surface, or `None` if the call
 /// is not one.
-///
-/// `run_verifiers{commands}` is *always* unbounded: every entry names a
-/// `program`, so there is no bounded form of it to admit.
 #[must_use]
 pub fn classify_verification(canonical: &str, input: &Value) -> Option<VerificationBound> {
     match canonical {
@@ -205,11 +202,7 @@ pub fn classify_verification(canonical: &str, input: &Value) -> Option<Verificat
             // error explain the shape.
             Some(_) => VerificationBound::Unbounded,
         }),
-        "run_verifiers" => Some(match input.get("commands") {
-            None | Some(Value::Null) => VerificationBound::Default,
-            Some(Value::Array(commands)) if commands.is_empty() => VerificationBound::Default,
-            Some(_) => VerificationBound::Unbounded,
-        }),
+        "run_verifiers" => Some(VerificationBound::Default),
         _ => None,
     }
 }
@@ -407,7 +400,7 @@ pub fn enforce_execution_envelope(
                 Ok(())
             } else {
                 Err(format!(
-                    "[execution_envelope.verification.unbounded] Tool {name} was called with operator-supplied commands or arguments that can \
+                    "[execution_envelope.verification.unbounded] Tool {name} was called with operator-supplied arguments that can \
                      name a program or redirect what runs, which is arbitrary execution however \
                      it is spelled. This agent runs read-only under its clamped permission \
                      ceiling. The default verification gates, and test-selection arguments \
@@ -659,12 +652,10 @@ mod tests {
     #[test]
     fn a_shell_less_posture_cannot_start_a_verification_process() {
         let verifier = executes("run_verifiers", None);
-        for input in [json!({}), json!({"commands": []})] {
-            let error =
-                enforce_execution_envelope("run_verifiers", &input, &verifier, NO_SHELL, false)
-                    .expect_err("an analyst was granted no authority to start a process");
-            assert!(error.contains("shell authority"), "{error}");
-        }
+        let error =
+            enforce_execution_envelope("run_verifiers", &json!({}), &verifier, NO_SHELL, false)
+                .expect_err("an analyst was granted no authority to start a process");
+        assert!(error.contains("shell authority"), "{error}");
 
         let tests = executes("run_tests", None);
         for input in [json!({}), json!({"args": "  "}), json!({"args": "-p tui"})] {
@@ -675,13 +666,13 @@ mod tests {
         // The unbounded form was already refused and stays refused, with its own
         // wording — the two failures must not collapse into one.
         let error = enforce_execution_envelope(
-            "run_verifiers",
-            &json!({"commands": [{"program": "bash", "args": ["-lc", "id"]}]}),
-            &verifier,
+            "run_tests",
+            &json!({"args": "--manifest-path ../evil/Cargo.toml"}),
+            &tests,
             NO_SHELL,
             false,
         )
-        .expect_err("operator command lines are refused first");
+        .expect_err("redirecting arguments are refused first");
         assert!(error.contains("arbitrary execution"), "{error}");
     }
 
@@ -790,10 +781,8 @@ mod tests {
         .expect("durable task bookkeeping is read-only");
 
         let verifier = executes("run_verifiers", None);
-        for input in [json!({}), json!({"commands": []})] {
-            enforce_execution_envelope("run_verifiers", &input, &verifier, READ_ONLY, false)
-                .expect("the default verification gate is what a verifier is for");
-        }
+        enforce_execution_envelope("run_verifiers", &json!({}), &verifier, READ_ONLY, false)
+            .expect("the default verification gate is what a verifier is for");
         let tests = executes("run_tests", None);
         for input in [json!({}), json!({"args": "  "})] {
             enforce_execution_envelope("run_tests", &input, &tests, READ_ONLY, false)
@@ -886,19 +875,6 @@ mod tests {
             )
             .expect_err("`{args}` is not a test selection");
             assert!(error.contains("read-only"), "{args}: {error}");
-        }
-
-        let verifier = executes("run_verifiers", None);
-        for input in [
-            json!({"commands": [{"program": "bash", "args": ["-lc", "rm -rf src"]}]}),
-            // Wrongly-typed values fail closed rather than reading as absent.
-            json!({"commands": "bash -lc whoami"}),
-        ] {
-            assert!(
-                enforce_execution_envelope("run_verifiers", &input, &verifier, READ_ONLY, false)
-                    .is_err(),
-                "run_verifiers names programs and must be refused: {input}"
-            );
         }
     }
 

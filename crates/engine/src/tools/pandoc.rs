@@ -64,8 +64,7 @@ pub const SUPPORTED_TARGET_FORMATS: &[&str] = &[
 
 /// Wall-clock bound for one pandoc conversion: a pathological document
 /// (giant epub, pathological LaTeX) would otherwise hold the call for as
-/// long as pandoc felt like taking. Mirrors the 600s interpreter budget
-/// used by js_execution.
+/// long as pandoc felt like taking.
 const PANDOC_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Bound for the one-shot `pandoc --version` probe. A probe that cannot
@@ -140,19 +139,24 @@ impl ToolSpec for PandocConvertTool {
             )));
         }
 
-        // pandoc reads the source in full and its output goes to the model,
-        // so it takes the same read guards as `read`.
-        let source_path = crate::tools::file::resolve_guarded_read_path(
+        let plan = crate::tools::file::resolve_read_open_plan(
             context,
             source_path_str,
             "pandoc_convert",
-        )?;
-        if !source_path.exists() {
-            return Err(ToolError::execution_failed(format!(
-                "source_path does not exist: {}",
-                source_path.display()
-            )));
-        }
+            false,
+            false,
+        )
+        .await?;
+        let source_path = plan.file_path.clone();
+        let (source_bytes, verified_fd_path) =
+            crate::tools::file::open_and_read_verified_bytes(plan, None, true, "Failed to read")
+                .await?
+                .ok_or_else(|| {
+                    ToolError::execution_failed(format!(
+                        "source_path does not exist: {}",
+                        source_path.display()
+                    ))
+                })?;
 
         let resolved_output_path: Option<PathBuf> = match output_path_str {
             Some(p) => Some(context.resolve_path(p)?),
@@ -199,9 +203,18 @@ impl ToolSpec for PandocConvertTool {
         };
         let staged_output = staging.as_ref().map(|dir| dir.path().join("converted"));
 
+        let staged_source_path = source_path.clone();
+        let staged_input = tokio::task::spawn_blocking(move || {
+            stage_pandoc_input_sync(&source_bytes, &verified_fd_path, &staged_source_path)
+        })
+        .await
+        .map_err(|e| {
+            ToolError::execution_failed(format!("pandoc input staging worker failed: {e}"))
+        })??;
+
         let mut cmd = TokioCommand::new(&pandoc);
         cmd.args(pandoc_args(
-            &source_path,
+            &staged_input,
             &target_format,
             staged_output.as_deref(),
         ));
@@ -321,6 +334,41 @@ async fn require_sandbox_support(pandoc: &str) -> Result<(), ToolError> {
 /// renders to UTF-8 text.
 pub fn format_is_binary(target_format: &str) -> bool {
     matches!(target_format, "docx" | "odt" | "epub")
+}
+
+fn stage_pandoc_input_sync(
+    source_bytes: &[u8],
+    verified_fd_path: &Path,
+    source_path: &Path,
+) -> Result<tempfile::TempPath, ToolError> {
+    use std::io::Write as _;
+
+    let ext_suffix = verified_fd_path
+        .extension()
+        .or_else(|| source_path.extension())
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| {
+            !ext.is_empty()
+                && ext
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        })
+        .map(|ext| format!(".{ext}"))
+        .unwrap_or_default();
+    let mut staged = tempfile::Builder::new()
+        .prefix("codewhale-pandoc-in-")
+        .suffix(&ext_suffix)
+        .tempfile()
+        .map_err(|e| {
+            ToolError::execution_failed(format!("failed to prepare pandoc input staging: {e}"))
+        })?;
+    staged.write_all(source_bytes).map_err(|e| {
+        ToolError::execution_failed(format!("failed to write staged pandoc input: {e}"))
+    })?;
+    staged.flush().map_err(|e| {
+        ToolError::execution_failed(format!("failed to flush staged pandoc input: {e}"))
+    })?;
+    Ok(staged.into_temp_path())
 }
 
 #[cfg(test)]
@@ -607,5 +655,67 @@ mod tests {
             err.to_string().contains("source_path") && err.to_string().contains("does not exist"),
             "error must call out missing source; got {err}"
         );
+    }
+
+    #[test]
+    fn stage_pandoc_input_preserves_extension_and_verified_bytes() {
+        let md =
+            stage_pandoc_input_sync(b"# Hello\n", Path::new("/tmp/doc.md"), Path::new("doc.md"))
+                .expect("stage md");
+        assert_eq!(md.extension().and_then(|e| e.to_str()), Some("md"));
+        assert_eq!(fs::read(&md).expect("read staged md"), b"# Hello\n");
+
+        let rst = stage_pandoc_input_sync(
+            b"Title\n=====\n",
+            Path::new("/tmp/noext"),
+            Path::new("spec.rst"),
+        )
+        .expect("stage rst fallback");
+        assert_eq!(rst.extension().and_then(|e| e.to_str()), Some("rst"));
+        assert_eq!(fs::read(&rst).expect("read staged rst"), b"Title\n=====\n");
+
+        let plain = stage_pandoc_input_sync(b"plain", Path::new("/tmp/plain"), Path::new("plain"))
+            .expect("stage extensionless");
+        assert_eq!(plain.extension(), None);
+        assert_eq!(fs::read(&plain).expect("read staged plain"), b"plain");
+    }
+
+    #[tokio::test]
+    async fn pandoc_convert_refuses_read_only_root_and_outside_hardlink() {
+        let workspace = tempdir().expect("workspace");
+        let ro_root = tempdir().expect("read-only root");
+        let ro_file = ro_root.path().join("guide.md");
+        fs::write(&ro_file, "# guide\n").expect("write ro");
+        let ro_canon = ro_root.path().canonicalize().expect("canon ro");
+        let ctx = ToolContext::new(workspace.path()).with_read_only_roots(vec![ro_canon]);
+        let ro_err = PandocConvertTool
+            .execute(
+                json!({"source_path": ro_file.to_string_lossy(), "target_format": "html"}),
+                &ctx,
+            )
+            .await
+            .expect_err("pandoc_convert must not read from read_only_roots");
+        assert!(matches!(ro_err, ToolError::PathEscape { .. }), "{ro_err:?}");
+
+        #[cfg(unix)]
+        {
+            let outside = tempdir().expect("outside");
+            let original = outside.path().join("orig.md");
+            let linked = outside.path().join("alias.md");
+            fs::write(&original, "# secret\n").expect("write orig");
+            fs::hard_link(&original, &linked).expect("hardlink");
+            let trusted_ctx = ToolContext::new(workspace.path()).with_trust_mode(true);
+            let link_err = PandocConvertTool
+                .execute(
+                    json!({"source_path": linked.to_string_lossy(), "target_format": "html"}),
+                    &trusted_ctx,
+                )
+                .await
+                .expect_err("outside hardlink must be refused by verified-handle reader");
+            assert!(
+                matches!(link_err, ToolError::PermissionDenied { .. }),
+                "{link_err:?}"
+            );
+        }
     }
 }

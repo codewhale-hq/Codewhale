@@ -3,7 +3,7 @@
 import { useState, useMemo, useRef, useCallback, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { searchDocSections, type DocSearchSection } from "@/lib/doc-search-match";
+import { normalizeDocSearchText, searchDocSections, type DocSearchSection } from "@/lib/doc-search-match";
 import {
   DOC_CATEGORY_LABELS,
   DOC_TOPICS,
@@ -18,16 +18,14 @@ import { Status } from "./status-badge";
 import { readBoundedBody } from "@/lib/bounded-body";
 import { recordFunnel } from "./usage-counting";
 import { docTopicHaystack, highlightSpan } from "@/lib/search-utils";
-import { isSlashShortcut } from "@/lib/slash-shortcut";
+import { isSlashShortcut, type ShortcutKeyEvent } from "@/lib/slash-shortcut";
 import { EmptyState } from "./surface-state";
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
 /* ------------------------------------------------------------------ */
 
-function topicSources(topic: DocTopic): string[] {
-  return Array.isArray(topic.repoSource) ? topic.repoSource : [topic.repoSource];
-}
+const FEATURED_TASKS = 8;
 
 function highlight(text: string, query: string): React.ReactNode {
   // Index arithmetic lives in search-utils: lowercasing can change a
@@ -66,7 +64,6 @@ function TopicRow({
   query,
   webGuideTag,
   sourceDocTag,
-  sourceDetails,
   onSelect,
 }: {
   topic: DocTopic;
@@ -74,16 +71,11 @@ function TopicRow({
   query: string;
   webGuideTag: string;
   sourceDocTag: string;
-  sourceDetails: string;
   onSelect?: () => void;
 }) {
   const href = docTopicHref(topic, locale);
   const isExternal = docTopicIsExternal(topic);
-  const sources = topicSources(topic);
 
-  // The row is a link; its provenance (the repository files the entry is
-  // written from) sits beside it behind a disclosure, so it is there for
-  // maintainers without crowding the index.
   return (
     <div className="docs-topic-item">
       <Link
@@ -102,17 +94,6 @@ function TopicRow({
         </div>
         <span className="docs-topic-arrow" aria-hidden="true">{isExternal ? "↗" : "→"}</span>
       </Link>
-      <details className="docs-topic-details">
-        <summary>{sourceDetails}</summary>
-        <p className="docs-topic-source">
-          {sources.map((s, i) => (
-            <span key={s}>
-              {i > 0 && ", "}
-              <code>{highlight(s, query)}</code>
-            </span>
-          ))}
-        </p>
-      </details>
     </div>
   );
 }
@@ -126,6 +107,12 @@ function TopicRow({
  * Topic and task metadata match both English and Chinese; article sections
  * follow the active dictionary. Every string is dictionary-driven.
  */
+export function isDocsSearchShortcut(e: ShortcutKeyEvent & { shiftKey?: boolean }): boolean {
+  if (isSlashShortcut(e)) return true;
+  if (e.defaultPrevented || e.altKey || e.shiftKey || e.isComposing) return false;
+  return (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k";
+}
+
 function isSearchSection(value: unknown): value is DocSearchSection {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const row = value as Record<string, unknown>;
@@ -156,10 +143,16 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
     request.current = { locale, controller };
     setLoadingLocale(locale);
     setErrorLocale(null);
+    const timeout = setTimeout(() => {
+      if (!controller.signal.aborted) {
+        setErrorLocale(locale);
+        controller.abort();
+      }
+    }, 8000);
     try {
       const response = await fetch(`/api/docs/search/${encodeURIComponent(locale)}`, {
         credentials: "omit", referrerPolicy: "no-referrer",
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+        signal: controller.signal,
       });
       if (!response.ok) throw new Error("unavailable");
       const bytes = await readBoundedBody(response, 2 * 1024 * 1024);
@@ -170,12 +163,13 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
     } catch {
       if (!controller.signal.aborted) setErrorLocale(locale);
     } finally {
+      clearTimeout(timeout);
       if (request.current?.controller === controller) { request.current = null; setLoadingLocale(null); }
     }
   }, [locale, loaded]);
   useEffect(() => () => request.current?.controller.abort(), []);
   const sectionMatches = useMemo(() => searchDocSections(sections, query), [sections, query]);
-  const q = query.trim().toLowerCase();
+  const q = normalizeDocSearchText(query);
   const filteredTasks = useMemo(
     () => (q ? DOC_TASKS.filter((_, i) => taskHaystacks[i].includes(q)) : DOC_TASKS),
     [q, taskHaystacks],
@@ -185,7 +179,7 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
     [q, topicHaystacks],
   );
   const filteredFeatures = useMemo(() => q ? FEATURE_CATALOGUE.features.filter((feature) =>
-    [feature.id, feature.name, feature.summary, feature.flag, feature.docs, ...Object.entries(feature.surfaces).flat()].join(" ").toLowerCase().includes(q)
+    normalizeDocSearchText([feature.id, feature.name, feature.summary, feature.flag, feature.docs, ...Object.entries(feature.surfaces).flat()].filter(Boolean).join(" ")).includes(q)
   ) : [], [q]);
 
   // Group filtered topics by category (preserve DOC_TOPICS order).
@@ -199,11 +193,11 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
     return map;
   }, [filteredTopics]);
 
-  // Keyboard shortcut: focus search on an unmodified "/" typed outside a field.
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
-    if (isSlashShortcut(e)) {
+    if (isDocsSearchShortcut(e)) {
       e.preventDefault();
       inputRef.current?.focus();
+      inputRef.current?.select();
     }
   }, []);
 
@@ -253,13 +247,22 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onFocus={() => void loadSections()}
-            aria-keyshortcuts="/"
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              e.preventDefault();
+              if (query.length > 0) {
+                setQuery("");
+              } else {
+                e.currentTarget.blur();
+              }
+            }}
+            aria-keyshortcuts="/ Control+k Meta+k"
             placeholder={t.searchPlaceholder}
             className="search-input docs-search-input w-full"
             aria-label={t.searchLabel}
             autoComplete="off"
           />
-          {hasQuery && (
+          {hasQuery ? (
             <button
               type="button"
               onClick={() => setQuery("")}
@@ -268,6 +271,11 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
             >
               ✕
             </button>
+          ) : (
+            <span className="docs-search-shortcut" aria-hidden="true">
+              <kbd>Ctrl+K</kbd>
+              <kbd>/</kbd>
+            </span>
           )}
         </div>
         {hasQuery && ready && (
@@ -307,11 +315,11 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
             <section id="tasks" className="docs-result-group docs-task-group">
               <div className="docs-result-heading">
                 <h2>{t.tasksHeading}</h2>
-                <span>{filteredTasks.length}</span>
+                {hasQuery ? <span>{filteredTasks.length}</span> : null}
               </div>
               {!hasQuery && <p className="docs-result-lead">{t.tasksLead}</p>}
               <div className="docs-topic-list">
-                {filteredTasks.map((task) => (
+                {(hasQuery ? filteredTasks : filteredTasks.slice(0, FEATURED_TASKS)).map((task) => (
                   <TaskRow key={task.id} task={task} locale={locale} query={query} onSelect={hasQuery ? selectSearchResult : undefined} />
                 ))}
               </div>
@@ -324,14 +332,14 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
               {!hasQuery && (
                 <div className="docs-result-heading docs-result-heading-topics">
                   <h2>{t.topicsHeading}</h2>
-                  <span>{filteredTopics.length}</span>
+                  {hasQuery ? <span>{filteredTopics.length}</span> : null}
                 </div>
               )}
               {[...grouped.entries()].map(([category, topics]) => (
                 <section key={category} id={category} className="docs-result-group">
                   <div className="docs-result-heading">
                     <h3>{pickText(DOC_CATEGORY_LABELS[category], locale)}</h3>
-                    <span>{topics.length}</span>
+                    {hasQuery ? <span>{topics.length}</span> : null}
                   </div>
                   <div className="docs-topic-list">
                     {topics.map((topic) => (
@@ -342,7 +350,6 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
                         query={query}
                         webGuideTag={t.webGuideTag}
                         sourceDocTag={t.sourceDocTag}
-                        sourceDetails={t.sourceDetails}
                       onSelect={hasQuery ? selectSearchResult : undefined}
                       />
                     ))}

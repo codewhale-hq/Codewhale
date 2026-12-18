@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "runtimeVersion": "0.10.4",
+  "runtimeVersion": "0.10.6",
   "routes": [
     {
       "id": "anthropic",
@@ -217,16 +217,16 @@
       "models": [
         {
           "id": "deepseek-flash",
-          "canonical": "deepseek/deepseek-v4.1-flash-1017",
+          "canonical": "deepseek/deepseek-v4.1-flash-1214",
           "default": true
         },
         {
           "id": "deepseek-v4-flash",
-          "canonical": "deepseek/deepseek-v4.1-flash-1017"
+          "canonical": "deepseek/deepseek-v4.1-flash-1214"
         },
         {
           "id": "deepseek-v4-flash-vision-exp",
-          "canonical": "deepseek/deepseek-v4.1-flash-1017"
+          "canonical": "deepseek/deepseek-v4.1-flash-1214"
         },
         {
           "id": "deepseek-v4-pro",
@@ -308,8 +308,8 @@
       "id": "google",
       "family": "google",
       "label": "Google Gemini",
-      "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/",
-      "wire": "chat-completions",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta",
+      "wire": "generate-content",
       "defaultModel": "gemini-3.1-pro-preview",
       "envVars": [
         "GOOGLE_API_KEY",
@@ -377,7 +377,7 @@
           "id": "gemma-4-31b-it"
         }
       ],
-      "transport": "chat-completions"
+      "transport": "generate-content"
     },
     {
       "id": "huggingface",
@@ -783,7 +783,7 @@
         },
         {
           "id": "kimi-k2.7-code-highspeed",
-          "canonical": "moonshotai/kimi-k2.7-code"
+          "canonical": "moonshotai/kimi-k2.7-code-highspeed"
         },
         {
           "id": "kimi-k3",
@@ -795,7 +795,7 @@
         },
         {
           "id": "kimi-k3.1-pro-highspeed",
-          "canonical": "moonshotai/kimi-k3.1-pro"
+          "canonical": "moonshotai/kimi-k3.1-pro-highspeed"
         }
       ],
       "transport": "chat-completions"
@@ -951,6 +951,10 @@
         {
           "id": "gpt-6.2-sol",
           "canonical": "openai/gpt-6.2-sol"
+        },
+        {
+          "id": "gpt-6.3-astra",
+          "canonical": "openai/gpt-6.3-astra"
         }
       ],
       "transport": "chat-completions"
@@ -1056,7 +1060,12 @@
           "default": true
         },
         {
-          "id": "dots-studio/dots-3-note-preview:free"
+          "id": "deepseek/deepseek-v4.1-flash-1214",
+          "canonical": "deepseek/deepseek-v4.1-flash-1214"
+        },
+        {
+          "id": "meta/muse-ember-1.1:free",
+          "canonical": "meta/muse-ember-1.1"
         },
         {
           "id": "minimax/minimax-m3",
@@ -1140,6 +1149,7 @@
         },
         {
           "id": "deepseek/deepseek-v4.1-flash-1017",
+          "canonical": "deepseek/deepseek-v4.1-flash-1017",
           "default": true
         },
         {
@@ -1297,7 +1307,7 @@
       "label": "StepFun / StepFlash",
       "endpoint": "https://api.stepfun.ai/v1",
       "wire": "chat-completions",
-      "defaultModel": "step-5-preview",
+      "defaultModel": "step-5",
       "envVars": [
         "STEPFUN_API_KEY",
         "STEP_API_KEY"
@@ -1322,9 +1332,13 @@
           "canonical": "stepfun/step-3.7-flash"
         },
         {
-          "id": "step-5-preview",
-          "canonical": "stepfun/step-5-preview",
+          "id": "step-5",
+          "canonical": "stepfun/step-5",
           "default": true
+        },
+        {
+          "id": "step-5-preview",
+          "canonical": "stepfun/step-5-preview"
         }
       ],
       "transport": "chat-completions"
@@ -1543,6 +1557,10 @@
         {
           "id": "GLM-5.3-Flash",
           "canonical": "zhipuai/glm-5.3-flash"
+        },
+        {
+          "id": "GLM-5.4",
+          "canonical": "zhipuai/glm-5.4"
         },
         {
           "id": "glm-5.1",

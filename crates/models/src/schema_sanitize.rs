@@ -15,6 +15,109 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value};
 
+const SCHEMA_MAP_KEYWORDS: [&str; 5] = [
+    "properties",
+    "$defs",
+    "definitions",
+    "patternProperties",
+    "dependentSchemas",
+];
+
+const SCHEMA_VALUE_KEYWORDS: [&str; 9] = [
+    "additionalProperties",
+    "not",
+    "if",
+    "then",
+    "else",
+    "contains",
+    "propertyNames",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+];
+
+const SCHEMA_ARRAY_KEYWORDS: [&str; 4] = ["prefixItems", "anyOf", "oneOf", "allOf"];
+
+fn any_schema_child(obj: &Map<String, Value>, mut predicate: impl FnMut(&Value) -> bool) -> bool {
+    for key in SCHEMA_MAP_KEYWORDS {
+        if let Some(map) = obj.get(key).and_then(Value::as_object)
+            && map
+                .values()
+                .any(|child| child.is_object() && predicate(child))
+        {
+            return true;
+        }
+    }
+    if let Some(items) = obj.get("items") {
+        if items.is_object() && predicate(items) {
+            return true;
+        }
+        if let Some(arr) = items.as_array()
+            && arr
+                .iter()
+                .any(|child| child.is_object() && predicate(child))
+        {
+            return true;
+        }
+    }
+    for key in SCHEMA_VALUE_KEYWORDS {
+        if let Some(child) = obj.get(key)
+            && child.is_object()
+            && predicate(child)
+        {
+            return true;
+        }
+    }
+    for key in SCHEMA_ARRAY_KEYWORDS {
+        if let Some(arr) = obj.get(key).and_then(Value::as_array)
+            && arr
+                .iter()
+                .any(|child| child.is_object() && predicate(child))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn visit_schema_children_mut(obj: &mut Map<String, Value>, mut visitor: impl FnMut(&mut Value)) {
+    for key in SCHEMA_MAP_KEYWORDS {
+        if let Some(map) = obj.get_mut(key).and_then(Value::as_object_mut) {
+            for child in map.values_mut() {
+                if child.is_object() {
+                    visitor(child);
+                }
+            }
+        }
+    }
+    if let Some(items) = obj.get_mut("items") {
+        if items.is_object() {
+            visitor(items);
+        } else if let Some(arr) = items.as_array_mut() {
+            for child in arr {
+                if child.is_object() {
+                    visitor(child);
+                }
+            }
+        }
+    }
+    for key in SCHEMA_VALUE_KEYWORDS {
+        if let Some(child) = obj.get_mut(key)
+            && child.is_object()
+        {
+            visitor(child);
+        }
+    }
+    for key in SCHEMA_ARRAY_KEYWORDS {
+        if let Some(arr) = obj.get_mut(key).and_then(Value::as_array_mut) {
+            for child in arr {
+                if child.is_object() {
+                    visitor(child);
+                }
+            }
+        }
+    }
+}
+
 /// Sanitize a JSON Schema in-place for DeepSeek strict-tool compatibility.
 ///
 /// Applies a sequence of normalisations chosen to be semantics-preserving:
@@ -28,15 +131,8 @@ pub fn sanitize(schema: &mut Value) {
     inject_properties_on_bare_objects(schema);
     prune_dangling_required(schema);
     collapse_single_element_unions(schema);
-    // Recurse into all sub-schemas
     if let Some(obj) = schema.as_object_mut() {
-        for (_, v) in obj.iter_mut() {
-            sanitize(v);
-        }
-    } else if let Some(arr) = schema.as_array_mut() {
-        for v in arr.iter_mut() {
-            sanitize(v);
-        }
+        visit_schema_children_mut(obj, sanitize);
     }
 }
 
@@ -48,20 +144,6 @@ pub fn sanitize(schema: &mut Value) {
 pub fn sanitize_for_strict(schema: &mut Value) {
     sanitize(schema);
     enforce_strict_subset(schema);
-}
-
-/// Sanitize a tool `parameters` schema for xAI chat completions.
-///
-/// xAI validates that the parameters root is an object schema and rejects a
-/// root-level `anyOf`/`oneOf` union with any non-object branch
-/// ("tool parameter root must be an object type"). The built-in `apply_patch`
-/// schema's `oneOf: [{required:["patch"]}, {required:["changes"]}]` trips this
-/// with a 400 on the first tool-bearing request. The Responses-API pass
-/// performs exactly the required normalization — merge root composition
-/// properties, force `type: object`, drop root-only composition keywords —
-/// so reuse it and surface the dropped constraint as a description note.
-pub fn sanitize_for_xai_parameters(parameters: &mut Value) -> Option<String> {
-    sanitize_for_responses(parameters)
 }
 
 /// Sanitize a schema for OpenAI Responses function tools.
@@ -78,6 +160,7 @@ pub fn sanitize_for_responses(schema: &mut Value) -> Option<String> {
     let constraint_note = schema
         .as_object()
         .and_then(root_composition_constraint_note);
+    let bare_required_note = bare_object_required_constraint_note(schema);
     let dependent_note = drop_dependent_keywords(schema);
 
     sanitize(schema);
@@ -87,7 +170,10 @@ pub fn sanitize_for_responses(schema: &mut Value) -> Option<String> {
     }
 
     let Some(obj) = schema.as_object_mut() else {
-        return combine_constraint_notes(constraint_note, dependent_note);
+        return combine_constraint_notes(
+            combine_constraint_notes(constraint_note, bare_required_note),
+            dependent_note,
+        );
     };
 
     merge_root_composition_properties(obj);
@@ -99,33 +185,219 @@ pub fn sanitize_for_responses(schema: &mut Value) -> Option<String> {
     obj.remove("not");
     ensure_properties_object(obj);
     prune_dangling_required(schema);
-    combine_constraint_notes(constraint_note, dependent_note)
+    combine_constraint_notes(
+        combine_constraint_notes(constraint_note, bare_required_note),
+        dependent_note,
+    )
+}
+
+/// Whether a schema root is a union (`oneOf` / `anyOf`) whose every branch
+/// is an object schema.
+///
+/// xAI's function-calling API documents this shape as a valid parameters
+/// root, so the xAI chat lane keeps it through instead of applying the
+/// Responses flattening pass, which would fold the variants into one merged
+/// object and drop each branch's `required` group. Composite roots
+/// (`allOf`, `enum`, `not`, both union keywords at once, a declared
+/// non-object root type) and malformed union values stay ineligible and
+/// keep the flattening behavior.
+pub(crate) fn root_union_is_all_objects(schema: &Value) -> bool {
+    let Some(obj) = schema.as_object() else {
+        return false;
+    };
+    // A composite root never qualifies: the flattening pass removes these
+    // keywords from the wire, so shipping them through would send xAI a
+    // root shape it never sees today.
+    if obj.contains_key("allOf") || obj.contains_key("enum") || obj.contains_key("not") {
+        return false;
+    }
+    // A declared non-object root cannot satisfy an object branch, so
+    // pass-through would ship a root whose every instance fails the union.
+    // An explicit `type: "object"` beside the union stays eligible; the
+    // preserved branches force the effective object shape either way.
+    if obj
+        .get("type")
+        .is_some_and(|declared| declared.as_str() != Some("object"))
+    {
+        return false;
+    }
+    let mut unions = 0;
+    for key in ["oneOf", "anyOf"] {
+        let Some(branches) = obj.get(key).and_then(Value::as_array) else {
+            if obj.contains_key(key) {
+                // Present but not an array: the flattening pass removes the
+                // malformed keyword instead of shipping it to the wire.
+                return false;
+            }
+            continue;
+        };
+        if branches.is_empty() || branches.iter().any(|branch| !is_object_branch(branch)) {
+            return false;
+        }
+        unions += 1;
+    }
+    unions == 1
+}
+
+fn is_object_branch(branch: &Value) -> bool {
+    branch.get("type").and_then(Value::as_str) == Some("object")
+}
+
+/// Whether the shared normalization pass keeps every branch `required` of
+/// the root union intact.
+///
+/// `prune_dangling_required` drops `required` entries the branch's own
+/// `properties` does not declare, and `inject_properties_on_bare_objects`
+/// gives a bare object branch an empty `properties` first — so a branch
+/// whose group constraint is a bare `required` over the root's shared
+/// `properties` reaches the wire constraint-free. In an exactly-one
+/// `oneOf`, identically gutted branches accept the same instances, so the
+/// union admits no instance at all; such a union must fall back to the
+/// flattening pass, which discloses the dropped groups in its note instead
+/// of losing them silently.
+pub(crate) fn root_union_branches_keep_required(schema: &Value) -> bool {
+    let Some(obj) = schema.as_object() else {
+        return true;
+    };
+    for key in ["oneOf", "anyOf"] {
+        let branches_keep_required = obj
+            .get(key)
+            .and_then(Value::as_array)
+            // A present-but-malformed union value never reaches here
+            // (`root_union_is_all_objects` already rejected the shape).
+            .map(|branches| {
+                branches
+                    .iter()
+                    .all(|branch| !branch_required_would_be_pruned(branch))
+            })
+            .unwrap_or(true);
+        if !branches_keep_required {
+            return false;
+        }
+    }
+    true
+}
+
+/// Mirror [`prune_dangling_required`]: `true` when at least one `required`
+/// entry of this schema node would be pruned because it is not a key of the
+/// node's own `properties`.
+fn branch_required_would_be_pruned(branch: &Value) -> bool {
+    let Some(obj) = branch.as_object() else {
+        return false;
+    };
+    let Some(required) = obj.get("required").and_then(Value::as_array) else {
+        return false;
+    };
+    let known_keys: Vec<&String> = obj
+        .get("properties")
+        .and_then(Value::as_object)
+        .map(|props| props.keys().collect())
+        .unwrap_or_default();
+    required.iter().any(|entry| {
+        !entry
+            .as_str()
+            .is_some_and(|name| known_keys.iter().any(|known| *known == name))
+    })
 }
 
 pub fn strict_schema_supported(schema: &Value) -> bool {
+    if has_bare_object_required(schema) {
+        return false;
+    }
     let mut normalized = schema.clone();
     sanitize(&mut normalized);
     !has_strict_incompatible_composition(&normalized, true)
 }
 
-fn has_strict_incompatible_composition(schema: &Value, is_root: bool) -> bool {
-    if let Some(obj) = schema.as_object() {
-        if obj.contains_key("oneOf")
-            || obj.contains_key("allOf")
-            || obj.contains_key("dependentSchemas")
-        {
-            return true;
-        }
-        if is_root && obj.contains_key("anyOf") {
-            return true;
-        }
-        return obj
-            .values()
-            .any(|value| has_strict_incompatible_composition(value, false));
+fn has_bare_object_required(schema: &Value) -> bool {
+    let Some(obj) = schema.as_object() else {
+        return false;
+    };
+    let is_bare_object_with_required = obj.get("type").and_then(Value::as_str) == Some("object")
+        && !obj.contains_key("properties")
+        && obj
+            .get("required")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(|v| v.as_str().is_some()));
+    if is_bare_object_with_required {
+        return true;
     }
-    schema.as_array().is_some_and(|arr| {
-        arr.iter()
-            .any(|value| has_strict_incompatible_composition(value, false))
+    any_schema_child(obj, has_bare_object_required)
+}
+
+fn collect_bare_object_required_names(schema: &Value, out: &mut Vec<String>) {
+    let Some(obj) = schema.as_object() else {
+        return;
+    };
+    if obj.get("type").and_then(Value::as_str) == Some("object")
+        && !obj.contains_key("properties")
+        && let Some(required) = obj.get("required").and_then(Value::as_array)
+    {
+        for entry in required {
+            if let Some(name) = entry.as_str()
+                && !out.iter().any(|existing| existing == name)
+            {
+                out.push(name.to_string());
+            }
+        }
+    }
+    for key in SCHEMA_MAP_KEYWORDS {
+        if let Some(map) = obj.get(key).and_then(Value::as_object) {
+            for child in map.values() {
+                collect_bare_object_required_names(child, out);
+            }
+        }
+    }
+    for key in SCHEMA_VALUE_KEYWORDS {
+        if let Some(child) = obj.get(key)
+            && child.is_object()
+        {
+            collect_bare_object_required_names(child, out);
+        }
+    }
+    for key in SCHEMA_ARRAY_KEYWORDS {
+        if let Some(arr) = obj.get(key).and_then(Value::as_array) {
+            for child in arr {
+                if child.is_object() {
+                    collect_bare_object_required_names(child, out);
+                }
+            }
+        }
+    }
+}
+
+fn bare_object_required_constraint_note(schema: &Value) -> Option<String> {
+    let mut names = Vec::new();
+    collect_bare_object_required_names(schema, &mut names);
+    if names.is_empty() {
+        return None;
+    }
+    let formatted = names
+        .iter()
+        .take(12)
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "Parameter constraint: object schema without declared `properties` requires field(s) {formatted}."
+    ))
+}
+
+fn has_strict_incompatible_composition(schema: &Value, is_root: bool) -> bool {
+    let Some(obj) = schema.as_object() else {
+        return false;
+    };
+    if obj.contains_key("oneOf")
+        || obj.contains_key("allOf")
+        || obj.contains_key("dependentSchemas")
+    {
+        return true;
+    }
+    if is_root && obj.contains_key("anyOf") {
+        return true;
+    }
+    any_schema_child(obj, |child| {
+        has_strict_incompatible_composition(child, false)
     })
 }
 
@@ -197,8 +469,7 @@ fn inject_properties_on_bare_objects(schema: &mut Value) {
 /// whose `required` names properties declared by the enclosing schema —
 /// `oneOf: [{"required": ["patch"]}, ...]` (#6561 D04-11). Its list is kept:
 /// pruning emptied every branch, turning apply_patch's "exactly one of"
-/// into an unsatisfiable `oneOf` of three `{}` and the finance tool's
-/// "ticker or symbol" into no constraint.
+/// into an unsatisfiable `oneOf` of three `{}`.
 ///
 /// Known limitation: a `type: "object"` schema without `properties` still
 /// loses `required` entries (a bare object gets `properties: {}` injected
@@ -256,37 +527,32 @@ fn collapse_single_element_unions(schema: &mut Value) {
 }
 
 fn enforce_strict_subset(schema: &mut Value) {
-    if let Some(obj) = schema.as_object_mut() {
-        strip_unsupported_strict_keywords(obj);
-        if is_object_schema(obj) {
-            let originally_required = required_names(obj);
-            let properties = ensure_properties_object(obj);
-            let mut property_names: Vec<String> = properties.keys().cloned().collect();
-            property_names.sort();
-            for property_name in &property_names {
-                if !originally_required
-                    .iter()
-                    .any(|required| required == property_name)
-                    && let Some(property_schema) = properties.get_mut(property_name)
-                {
-                    mark_nullable(property_schema);
-                }
+    let Some(obj) = schema.as_object_mut() else {
+        return;
+    };
+    strip_unsupported_strict_keywords(obj);
+    if is_object_schema(obj) {
+        let originally_required = required_names(obj);
+        let properties = ensure_properties_object(obj);
+        let mut property_names: Vec<String> = properties.keys().cloned().collect();
+        property_names.sort();
+        for property_name in &property_names {
+            if !originally_required
+                .iter()
+                .any(|required| required == property_name)
+                && let Some(property_schema) = properties.get_mut(property_name)
+            {
+                mark_nullable(property_schema);
             }
-            obj.insert(
-                "required".into(),
-                Value::Array(property_names.into_iter().map(Value::String).collect()),
-            );
-            obj.insert("additionalProperties".into(), Value::Bool(false));
         }
-
-        for value in obj.values_mut() {
-            enforce_strict_subset(value);
-        }
-    } else if let Some(arr) = schema.as_array_mut() {
-        for value in arr {
-            enforce_strict_subset(value);
-        }
+        obj.insert(
+            "required".into(),
+            Value::Array(property_names.into_iter().map(Value::String).collect()),
+        );
+        obj.insert("additionalProperties".into(), Value::Bool(false));
     }
+
+    visit_schema_children_mut(obj, enforce_strict_subset);
 }
 
 fn strip_unsupported_strict_keywords(obj: &mut Map<String, Value>) {
@@ -390,7 +656,7 @@ fn root_composition_constraint_note(obj: &Map<String, Value>) -> Option<String> 
 /// MFJS validates each node against a closed keyword allow-list, so a schema
 /// carrying either keyword would otherwise be omitted by route projection.
 /// Keep the remaining schema and disclose the lost conditional constraints.
-fn drop_dependent_keywords(schema: &mut Value) -> Option<String> {
+pub(crate) fn drop_dependent_keywords(schema: &mut Value) -> Option<String> {
     strip_dependent_keywords(schema).then(|| {
         "This provider cannot express conditional requirements from the original schema. \
          Honor any such requirements documented by the tool when calling it."
@@ -407,24 +673,15 @@ fn combine_constraint_notes(first: Option<String>, second: Option<String>) -> Op
 }
 
 fn strip_dependent_keywords(schema: &mut Value) -> bool {
-    match schema {
-        Value::Object(obj) => {
-            let mut dropped = obj.remove("dependentRequired").is_some();
-            dropped |= obj.remove("dependentSchemas").is_some();
-            for value in obj.values_mut() {
-                dropped |= strip_dependent_keywords(value);
-            }
-            dropped
-        }
-        Value::Array(items) => {
-            let mut dropped = false;
-            for item in items {
-                dropped |= strip_dependent_keywords(item);
-            }
-            dropped
-        }
-        _ => false,
-    }
+    let Some(obj) = schema.as_object_mut() else {
+        return false;
+    };
+    let mut dropped = obj.remove("dependentRequired").is_some();
+    dropped |= obj.remove("dependentSchemas").is_some();
+    visit_schema_children_mut(obj, |child| {
+        dropped |= strip_dependent_keywords(child);
+    });
+    dropped
 }
 
 fn required_group_label(item: &Value) -> Option<String> {
@@ -952,6 +1209,252 @@ mod tests {
             Some("Exactly one of these parameter groups must be provided: `a` + `b` | `c`.")
         );
     }
+
+    #[test]
+    fn schema_keyword_named_parameters_are_not_corrupted_or_downgraded() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "properties": {"type": "string"},
+                "dependentRequired": {"type": "boolean"},
+                "dependentSchemas": {
+                    "type": "object",
+                    "properties": {
+                        "flag": {"type": "boolean"}
+                    }
+                },
+                "oneOf": {"type": "string"},
+                "allOf": {
+                    "type": "array",
+                    "items": {"type": "string"}
+                }
+            },
+            "required": ["properties"]
+        });
+
+        assert!(strict_schema_supported(&schema));
+
+        let mut strict = schema.clone();
+        sanitize_for_strict(&mut strict);
+        let props = strict["properties"].as_object().expect("properties object");
+        assert_eq!(props.len(), 5);
+        assert!(props.contains_key("properties"));
+        assert!(props.contains_key("dependentRequired"));
+        assert!(props.contains_key("dependentSchemas"));
+        assert!(props.contains_key("oneOf"));
+        assert!(props.contains_key("allOf"));
+        assert!(!props.contains_key("required"));
+        assert!(!props.contains_key("additionalProperties"));
+        assert_eq!(
+            strict["required"],
+            json!([
+                "allOf",
+                "dependentRequired",
+                "dependentSchemas",
+                "oneOf",
+                "properties"
+            ])
+        );
+        assert_eq!(strict["additionalProperties"], false);
+        assert_eq!(
+            strict["properties"]["dependentSchemas"]["additionalProperties"],
+            false
+        );
+        assert_eq!(
+            strict["properties"]["dependentSchemas"]["required"],
+            json!(["flag"])
+        );
+
+        let mut responses = schema;
+        let note = sanitize_for_responses(&mut responses);
+        assert_eq!(note, None);
+        let rprops = responses["properties"]
+            .as_object()
+            .expect("properties object");
+        assert_eq!(rprops.len(), 5);
+        assert!(rprops.contains_key("properties"));
+        assert!(rprops.contains_key("dependentRequired"));
+        assert!(rprops.contains_key("dependentSchemas"));
+        assert!(rprops.contains_key("oneOf"));
+        assert!(rprops.contains_key("allOf"));
+    }
+
+    #[test]
+    fn literal_keyword_values_are_untouched_across_passes() {
+        let literal_default = json!({
+            "type": "object",
+            "properties": {"a": 1},
+            "oneOf": [1, 2],
+            "dependentRequired": {"a": ["b"]}
+        });
+        let literal_const = json!({
+            "type": "object",
+            "allOf": [{"x": 1}],
+            "dependentSchemas": {"k": {"type": "string"}}
+        });
+        let literal_enum = json!([
+            {"type": "object", "anyOf": [{"type": "string"}, {"type": "null"}]}
+        ]);
+        let literal_examples = json!([
+            {"type": "object", "oneOf": [{"required": ["x"]}]}
+        ]);
+
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "payload": {
+                    "type": "object",
+                    "properties": {"mode": {"type": "string"}},
+                    "default": literal_default.clone(),
+                    "const": literal_const.clone(),
+                    "enum": literal_enum.clone(),
+                    "examples": literal_examples.clone()
+                }
+            }
+        });
+
+        assert!(strict_schema_supported(&schema));
+
+        let mut plain = schema.clone();
+        sanitize(&mut plain);
+        assert_eq!(plain["properties"]["payload"]["default"], literal_default);
+        assert_eq!(plain["properties"]["payload"]["const"], literal_const);
+        assert_eq!(plain["properties"]["payload"]["enum"], literal_enum);
+        assert_eq!(plain["properties"]["payload"]["examples"], literal_examples);
+
+        let mut strict = schema.clone();
+        sanitize_for_strict(&mut strict);
+        assert_eq!(strict["properties"]["payload"]["default"], literal_default);
+        assert_eq!(strict["properties"]["payload"]["const"], literal_const);
+        assert_eq!(strict["properties"]["payload"]["enum"], literal_enum);
+        assert_eq!(
+            strict["properties"]["payload"]["examples"],
+            literal_examples
+        );
+        assert_eq!(
+            strict["properties"]["payload"]["additionalProperties"],
+            false
+        );
+
+        let mut responses = schema;
+        let note = sanitize_for_responses(&mut responses);
+        assert_eq!(note, None);
+        assert_eq!(
+            responses["properties"]["payload"]["default"],
+            literal_default
+        );
+        assert_eq!(responses["properties"]["payload"]["const"], literal_const);
+        assert_eq!(responses["properties"]["payload"]["enum"], literal_enum);
+        assert_eq!(
+            responses["properties"]["payload"]["examples"],
+            literal_examples
+        );
+    }
+
+    #[test]
+    fn schema_position_walker_traverses_nested_schema_keywords() {
+        let mut schema = json!({
+            "type": "object",
+            "$defs": {
+                "a": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+            },
+            "definitions": {
+                "b": {
+                    "type": "object",
+                    "properties": {"k": {"type": "string"}},
+                    "dependentRequired": {"k": ["v"]}
+                }
+            },
+            "properties": {
+                "tuple": {
+                    "type": "array",
+                    "prefixItems": [{"anyOf": [{"type": "integer"}, {"type": "null"}]}]
+                }
+            },
+            "if": {"type": "object"},
+            "then": {"unevaluatedProperties": {"anyOf": [{"type": "boolean"}, {"type": "null"}]}}
+        });
+
+        let note = sanitize_for_responses(&mut schema);
+        assert!(note.is_some());
+        assert_eq!(schema["$defs"]["a"]["type"], "string");
+        assert_eq!(schema["$defs"]["a"]["nullable"], true);
+        assert!(
+            schema["definitions"]["b"]
+                .get("dependentRequired")
+                .is_none()
+        );
+        assert_eq!(
+            schema["properties"]["tuple"]["prefixItems"][0]["type"],
+            "integer"
+        );
+        assert_eq!(
+            schema["properties"]["tuple"]["prefixItems"][0]["nullable"],
+            true
+        );
+        assert_eq!(schema["if"]["properties"], json!({}));
+        assert_eq!(schema["then"]["unevaluatedProperties"]["type"], "boolean");
+        assert_eq!(schema["then"]["unevaluatedProperties"]["nullable"], true);
+
+        let unsupported = json!({
+            "type": "object",
+            "properties": {"x": {"type": "string"}},
+            "not": {
+                "oneOf": [{"type": "string"}, {"type": "integer"}]
+            }
+        });
+        assert!(!strict_schema_supported(&unsupported));
+    }
+
+    #[test]
+    fn root_union_gate_accepts_only_a_single_union_of_object_branches() {
+        let eligible = json!({
+            "oneOf": [
+                {"type": "object", "properties": {"a": {"type": "string"}}},
+                {"type": "object", "properties": {"b": {"type": "string"}}}
+            ]
+        });
+        assert!(root_union_is_all_objects(&eligible));
+
+        // A mixed-branch union, a composite root, a declared non-object
+        // root type, both union keywords at once, a malformed union value,
+        // and a non-object root all stay ineligible.
+        let mixed = json!({"oneOf": [{"type": "object"}, {"type": "string"}]});
+        assert!(!root_union_is_all_objects(&mixed));
+        let with_all_of = json!({"oneOf": [{"type": "object"}], "allOf": [{"type": "object"}]});
+        assert!(!root_union_is_all_objects(&with_all_of));
+        let declared_string = json!({"type": "string", "oneOf": [{"type": "object"}]});
+        assert!(!root_union_is_all_objects(&declared_string));
+        let both_unions = json!({"oneOf": [{"type": "object"}], "anyOf": [{"type": "object"}]});
+        assert!(!root_union_is_all_objects(&both_unions));
+        let malformed = json!({"oneOf": {"type": "object"}});
+        assert!(!root_union_is_all_objects(&malformed));
+        let empty_union = json!({"oneOf": []});
+        assert!(!root_union_is_all_objects(&empty_union));
+        let non_object_root = json!("not a schema object");
+        assert!(!root_union_is_all_objects(&non_object_root));
+    }
+
+    #[test]
+    fn root_union_required_guard_detects_branches_the_prune_would_gut() {
+        // A bare typed object branch declares its group without carrying
+        // the properties: `prune_dangling_required` empties its `required`.
+        let gutted = json!({
+            "oneOf": [
+                {"type": "object", "required": ["patch"]},
+                {"type": "object", "properties": {"changes": {"type": "array"}}, "required": ["changes"]}
+            ]
+        });
+        assert!(!root_union_branches_keep_required(&gutted));
+
+        let intact = json!({
+            "oneOf": [
+                {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]},
+                {"type": "object"}
+            ]
+        });
+        assert!(root_union_branches_keep_required(&intact));
+    }
 }
 
 /// Normalize a tool's function schema for Kimi / Moonshot API compatibility.
@@ -1406,12 +1909,15 @@ pub fn validate_mfjs_parameters(parameters: &Value) -> Result<(), KimiParameterS
     Ok(())
 }
 
-const MFJS_MAX_ANY_OF_ITEMS: usize = 10;
-const MFJS_MAX_OBJECT_DEPTH: usize = 5;
-const MFJS_MAX_TOTAL_PROPERTIES: usize = 100;
-const MFJS_MAX_TOTAL_ENUM_VALUES: usize = 500;
+// Values mirror the walle validator defaults; provenance, scope caveats
+// (document-wide enum total, arming threshold, engine-only depth guard),
+// and the deferred worst-case work-cap follow-up live in the commit message.
+const MFJS_MAX_ANY_OF_ITEMS: usize = 500;
+const MFJS_MAX_OBJECT_DEPTH: usize = 30;
+const MFJS_MAX_TOTAL_PROPERTIES: usize = 3_000;
+const MFJS_MAX_TOTAL_ENUM_VALUES: usize = 1_000;
 const MFJS_ENUM_LENGTH_CHECK_THRESHOLD: usize = 250;
-const MFJS_MAX_ENUM_STRING_LENGTH: usize = 7_500;
+const MFJS_MAX_ENUM_STRING_LENGTH: usize = 75_000;
 const MFJS_MAX_SCHEMA_BYTES: usize = 120_000;
 const MFJS_MAX_STRUCTURAL_DEPTH: usize = 64;
 const MFJS_MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
@@ -2599,40 +3105,57 @@ mod kimi_tests {
 
     #[test]
     fn kimi_parameters_enforces_anyof_and_aggregate_resource_limits() {
-        let mut too_many_branches = json!({
-            "type": "object",
-            "properties": {
-                "choice": {
-                    "anyOf": (0..11)
-                        .map(|_| json!({"type": "string"}))
-                        .collect::<Vec<_>>()
+        // Each boundary mirrors the walle validator's own default (see the
+        // commit message for provenance and scope caveats). The aligned value
+        // itself must ship — the limit exists to drop only what the server's
+        // own validator would also refuse, so an engine-local tightening
+        // cannot silently re-emerge here.
+        let branches_schema = |count: usize| {
+            json!({
+                "type": "object",
+                "properties": {
+                    "choice": {
+                        "anyOf": (0..count)
+                            .map(|_| json!({"type": "string"}))
+                            .collect::<Vec<_>>()
+                    }
                 }
-            }
-        });
+            })
+        };
+        let mut at_any_of_budget = branches_schema(500);
+        sanitize_for_kimi_parameters(&mut at_any_of_budget)
+            .expect("500 anyOf branches is the aligned budget and must ship");
+        let mut too_many_branches = branches_schema(501);
         assert_eq!(
             sanitize_for_kimi_parameters(&mut too_many_branches).unwrap_err(),
             KimiParameterSchemaError::ResourceLimitExceeded
         );
 
         let string_property = || json!({"type": "string"});
-        let mut root_properties = Map::new();
-        for index in 0..51 {
-            root_properties.insert(format!("root_{index}"), string_property());
-        }
-        let mut definition_properties = Map::new();
-        for index in 0..50 {
-            definition_properties.insert(format!("definition_{index}"), string_property());
-        }
-        let mut too_many_properties = json!({
-            "type": "object",
-            "properties": Value::Object(root_properties),
-            "$defs": {
-                "Holder": {
-                    "type": "object",
-                    "properties": Value::Object(definition_properties)
-                }
+        let properties_schema = |root_count: usize, definition_count: usize| {
+            let mut root_properties = Map::new();
+            for index in 0..root_count {
+                root_properties.insert(format!("root_{index}"), string_property());
             }
-        });
+            let mut definition_properties = Map::new();
+            for index in 0..definition_count {
+                definition_properties.insert(format!("definition_{index}"), string_property());
+            }
+            json!({
+                "type": "object",
+                "properties": Value::Object(root_properties),
+                "$defs": {
+                    "Holder": {
+                        "type": "object",
+                        "properties": Value::Object(definition_properties)
+                    }
+                }
+            })
+        };
+        let mut at_property_budget = properties_schema(3000, 0);
+        sanitize_for_kimi_parameters(&mut at_property_budget)
+            .expect("3000 total properties is the aligned budget and must ship");
+        let mut too_many_properties = properties_schema(1501, 1500);
         assert_eq!(
             sanitize_for_kimi_parameters(&mut too_many_properties).unwrap_err(),
             KimiParameterSchemaError::ResourceLimitExceeded
@@ -2641,13 +3164,18 @@ mod kimi_tests {
         let enum_values = |start: usize, count: usize| {
             Value::Array((start..start + count).map(|value| json!(value)).collect())
         };
-        let mut too_many_enum_values = json!({
-            "type": "object",
-            "properties": {
-                "first": {"type": "integer", "enum": enum_values(0, 250)},
-                "second": {"type": "integer", "enum": enum_values(250, 251)}
-            }
-        });
+        let enum_schema = |count: usize| {
+            json!({
+                "type": "object",
+                "properties": {
+                    "choice": {"type": "integer", "enum": enum_values(0, count)}
+                }
+            })
+        };
+        let mut at_enum_budget = enum_schema(1000);
+        sanitize_for_kimi_parameters(&mut at_enum_budget)
+            .expect("1000 enum values is the aligned budget and must ship");
+        let mut too_many_enum_values = enum_schema(1001);
         assert_eq!(
             sanitize_for_kimi_parameters(&mut too_many_enum_values).unwrap_err(),
             KimiParameterSchemaError::ResourceLimitExceeded
@@ -2655,34 +3183,110 @@ mod kimi_tests {
     }
 
     #[test]
-    fn kimi_parameters_enforces_depth_and_enum_text_limits() {
-        let mut too_deep = json!({"type": "string"});
-        for index in (0..6).rev() {
-            let mut properties = Map::new();
-            properties.insert(format!("level_{index}"), too_deep);
-            too_deep = json!({
+    fn kimi_parameters_total_enum_budget_accumulates_across_nodes() {
+        // The enum budget is document-wide (state.total_enum_values), while
+        // walle's MaxEnumItems counts per node — a disclosed scope caveat
+        // (see the commit message). This pins the accumulation itself: two
+        // 500-value nodes ship at the 1000 total, and one extra value
+        // anywhere fails the whole tool.
+        let enum_values =
+            |count: usize| Value::Array((0..count).map(|value| json!(value)).collect());
+        let schema = |left: usize, right: usize| {
+            json!({
                 "type": "object",
-                "properties": Value::Object(properties)
-            });
-        }
+                "properties": {
+                    "left": {"type": "integer", "enum": enum_values(left)},
+                    "right": {"type": "integer", "enum": enum_values(right)}
+                }
+            })
+        };
+        let mut at_total_budget = schema(500, 500);
+        sanitize_for_kimi_parameters(&mut at_total_budget)
+            .expect("1000 total enum values across two nodes ship");
+        let mut over_total_budget = schema(500, 501);
+        assert_eq!(
+            sanitize_for_kimi_parameters(&mut over_total_budget).unwrap_err(),
+            KimiParameterSchemaError::ResourceLimitExceeded
+        );
+    }
+
+    #[test]
+    fn kimi_parameters_enforces_depth_and_enum_text_limits() {
+        let nest_properties = |depth: usize| {
+            let mut nested = json!({"type": "string"});
+            for index in (0..depth).rev() {
+                let mut properties = Map::new();
+                properties.insert(format!("level_{index}"), nested);
+                nested = json!({
+                    "type": "object",
+                    "properties": Value::Object(properties)
+                });
+            }
+            nested
+        };
+        let mut at_depth_budget = nest_properties(30);
+        sanitize_for_kimi_parameters(&mut at_depth_budget)
+            .expect("30 property levels is the aligned budget and must ship");
+        let mut too_deep = nest_properties(31);
         assert_eq!(
             sanitize_for_kimi_parameters(&mut too_deep).unwrap_err(),
             KimiParameterSchemaError::ResourceLimitExceeded
         );
 
-        let long_values = Value::Array(
-            (0..251)
-                .map(|index| Value::String(format!("private-enum-{index:04}-xxxxxxxxxxxxxx")))
-                .collect(),
-        );
+        // The encoded-length budget only arms past the check threshold, so
+        // both probes below carry enough values to reach it: 1000 values of
+        // 74 encoded chars total just under the aligned 75000 budget and
+        // must ship; the same count at 88 chars oversteps it and must not.
+        let long_enum = |padding: usize| {
+            Value::Array(
+                (0..1000)
+                    .map(|index| {
+                        Value::String(format!("private-enum-{index:04}-{}", "x".repeat(padding)))
+                    })
+                    .collect(),
+            )
+        };
+        let mut at_enum_text_budget = json!({
+            "type": "object",
+            "properties": {"choice": {"type": "string", "enum": long_enum(56)}}
+        });
+        sanitize_for_kimi_parameters(&mut at_enum_text_budget)
+            .expect("74000 encoded enum chars sit inside the aligned budget");
         let mut too_much_enum_text = json!({
             "type": "object",
-            "properties": {
-                "choice": {"type": "string", "enum": long_values}
-            }
+            "properties": {"choice": {"type": "string", "enum": long_enum(70)}}
         });
         assert_eq!(
             sanitize_for_kimi_parameters(&mut too_much_enum_text).unwrap_err(),
+            KimiParameterSchemaError::ResourceLimitExceeded
+        );
+
+        // Exactly 75000 encoded chars across 251 values (250 probes of 299
+        // chars plus one of `padding` chars) sits on the budget — the check
+        // refuses only strictly-greater totals — and must ship; a single
+        // extra character tips the total to 75001 and must not.
+        let enum_text_exact = |padding: usize| {
+            Value::Array(
+                (0..250)
+                    .map(|index| {
+                        Value::String(format!("private-enum-{index:04}-{}", "x".repeat(281)))
+                    })
+                    .chain(std::iter::once(Value::String("y".repeat(padding))))
+                    .collect(),
+            )
+        };
+        let mut on_enum_text_budget = json!({
+            "type": "object",
+            "properties": {"choice": {"type": "string", "enum": enum_text_exact(250)}}
+        });
+        sanitize_for_kimi_parameters(&mut on_enum_text_budget)
+            .expect("75000 encoded enum chars is exactly the aligned budget");
+        let mut one_over_enum_text = json!({
+            "type": "object",
+            "properties": {"choice": {"type": "string", "enum": enum_text_exact(251)}}
+        });
+        assert_eq!(
+            sanitize_for_kimi_parameters(&mut one_over_enum_text).unwrap_err(),
             KimiParameterSchemaError::ResourceLimitExceeded
         );
     }
@@ -2953,5 +3557,71 @@ mod kimi_tests {
         assert_eq!(error, KimiParameterSchemaError::ReferencedRootMustBeObject);
         assert!(!error.to_string().contains("private-scalar-name-4831"));
         assert_eq!(schema, original, "a rejected schema must never be emitted");
+    }
+
+    #[test]
+    fn typed_bare_object_required_is_preserved_on_exact_and_reported_when_relaxed() {
+        use crate::tool_projection::{
+            RouteToolProjection, ToolSchemaProjection, project_tool_schema,
+        };
+
+        let typed_bare = json!({
+            "type": "object",
+            "required": ["patch", "target"]
+        });
+        assert!(!strict_schema_supported(&typed_bare));
+
+        match project_tool_schema(
+            RouteToolProjection::Exact {
+                strict_honored: true,
+            },
+            &typed_bare,
+            Some(true),
+        ) {
+            ToolSchemaProjection::Exact { parameters, .. }
+            | ToolSchemaProjection::Relaxed { parameters, .. } => {
+                assert_eq!(parameters["required"], json!(["patch", "target"]));
+            }
+            ToolSchemaProjection::Omitted { reason } => {
+                panic!("exact route should not omit typed bare object: {reason:?}");
+            }
+        }
+
+        let relaxed = project_tool_schema(
+            RouteToolProjection::Relaxed {
+                strict_honored: true,
+            },
+            &typed_bare,
+            Some(true),
+        );
+        match relaxed {
+            ToolSchemaProjection::Relaxed {
+                strict,
+                constraint_note,
+                ..
+            } => {
+                assert_ne!(strict, Some(true));
+                let note = constraint_note.expect("relaxed route must report dropped required");
+                assert!(note.contains("`patch`"), "{note}");
+                assert!(note.contains("`target`"), "{note}");
+            }
+            other => panic!("expected Relaxed with constraint_note, got {other:?}"),
+        }
+
+        let untyped_branch = json!({
+            "type": "object",
+            "properties": {
+                "patch": { "type": "string" },
+                "file": { "type": "string" }
+            },
+            "oneOf": [
+                { "required": ["patch"] },
+                { "required": ["file"] }
+            ]
+        });
+        let mut sanitized = untyped_branch.clone();
+        sanitize(&mut sanitized);
+        assert_eq!(sanitized["oneOf"][0]["required"], json!(["patch"]));
+        assert_eq!(sanitized["oneOf"][1]["required"], json!(["file"]));
     }
 }

@@ -618,6 +618,26 @@ impl OwnerRegistry {
         self.owners.get(plugin_id)
     }
 
+    pub(super) fn route_owner(
+        &self,
+        authority: &PluginAuthority,
+    ) -> Result<Option<&OwnerEntry>, &'static str> {
+        let Some(entry) = self.owner(authority.plugin_id.as_str()) else {
+            return Ok(None);
+        };
+        match entry.authority.as_ref() {
+            Some(current) if current == authority => Ok(Some(entry)),
+            Some(current)
+                if current.state_path == authority.state_path
+                    && current.workspace != authority.workspace
+                    && entry.state != OwnerState::Revoked =>
+            {
+                Err("workspace_conflict")
+            }
+            _ => Ok(None),
+        }
+    }
+
     #[must_use]
     pub fn cohort_of_plugin_id(&self, plugin_id: &str) -> Option<HostCohort> {
         self.owners.get(plugin_id).map(|entry| entry.cohort.clone())
@@ -1324,18 +1344,29 @@ impl OwnerRegistry {
     fn register_hook(&mut self, params: &RegisterParams) -> Result<u64, String> {
         self.check_scope(&params.owner, params.scope.as_ref(), false)?;
         params.check_spec()?;
-        if !matches!(
-            params.spec.name.as_str(),
-            "tools/pre-execute" | "tools/post-execute"
-        ) {
+        let entry = self
+            .current(&params.owner)
+            .ok_or_else(|| "stale or unknown owner".to_string())?;
+        let bundled_pre_step = params.spec.name == "agent/pre-step"
+            && entry.authority.as_ref().is_some_and(|authority| {
+                authority.plugin_id.as_str() == entry.owner.plugin_id
+                    && authority.plugin_name == entry.plugin_name
+                    && codewhale_plugins::builtin::is_bundled_agent_teams_id(
+                        authority.plugin_id.as_str(),
+                        &entry.plugin_name,
+                    )
+            });
+        if !bundled_pre_step
+            && !matches!(
+                params.spec.name.as_str(),
+                "tools/pre-execute" | "tools/post-execute"
+            )
+        {
             return Err(
                 "only `tools/pre-execute` and `tools/post-execute` listeners are supported"
                     .to_string(),
             );
         }
-        let entry = self
-            .current(&params.owner)
-            .ok_or_else(|| "stale or unknown owner".to_string())?;
         if self.hooks.len() >= 1024
             || self
                 .hooks
@@ -1344,7 +1375,7 @@ impl OwnerRegistry {
                 .count()
                 >= 128
         {
-            return Err("extension hook registration limit reached".to_string());
+            return Err("plugin hook registration limit reached".to_string());
         }
         let registration = HookRegistration {
             handle: self.next_handle + 1,
@@ -1387,7 +1418,7 @@ impl OwnerRegistry {
         // name against, so the registration is refused, not accepted unchecked.
         let Some(catalog) = crate::command_catalog::installed() else {
             return Err(format!(
-                "command `/{name}` cannot be checked against the built-in commands: no built-in command catalog is installed, so extension commands are refused"
+                "command `/{name}` cannot be checked against the built-in commands: no built-in command catalog is installed, so plugin commands are refused"
             ));
         };
         let alias = if catalog.answers_to(name) {
@@ -1448,7 +1479,7 @@ impl OwnerRegistry {
         {
             if existing.owner.plugin_id != params.owner.plugin_id {
                 return Err(format!(
-                    "command `/{name}` is already registered by extension `{}`; use a plugin-specific name",
+                    "command `/{name}` is already registered by plugin `{}`; use a plugin-specific name",
                     existing.plugin_name
                 ));
             }
@@ -1468,12 +1499,12 @@ impl OwnerRegistry {
             - usize::from(replaced.is_some());
         if owned >= MAX_COMMANDS_PER_OWNER {
             return Err(format!(
-                "an extension may register at most {MAX_COMMANDS_PER_OWNER} commands"
+                "a plugin may register at most {MAX_COMMANDS_PER_OWNER} commands"
             ));
         }
         if self.commands.len() - usize::from(replaced.is_some()) >= MAX_COMMANDS_PER_HOST {
             return Err(format!(
-                "the extension host holds at most {MAX_COMMANDS_PER_HOST} commands"
+                "the plugin host holds at most {MAX_COMMANDS_PER_HOST} commands"
             ));
         }
         if let Some(old) = replaced {
@@ -1540,18 +1571,19 @@ impl OwnerRegistry {
             ));
         }
         if self.native_names.contains(&plain_key)
-            || (params.owner.plugin_id != "host:creator"
-                && crate::conversation_modes::CREATOR_TOOL_NAMES
-                    .iter()
-                    .any(|reserved| reserved.eq_ignore_ascii_case(name)))
+            || (crate::tools::registry::is_reserved_tool_name(name)
+                && !(params.owner.plugin_id == "host:creator"
+                    && crate::conversation_modes::CREATOR_TOOL_NAMES
+                        .iter()
+                        .any(|reserved| reserved.eq_ignore_ascii_case(name))))
         {
             return Err(format!(
-                "tool name `{name}` collides with a built-in tool; extensions never shadow core tools; {NAME_HINT}"
+                "tool name `{name}` collides with a built-in tool; plugins never shadow core tools; {NAME_HINT}"
             ));
         }
         if let Some(reason) = core_special_case(name) {
             return Err(format!(
-                "tool name `{name}` is reserved: {reason}; extension tools never borrow a built-in's approval identity; {NAME_HINT}"
+                "tool name `{name}` is reserved: {reason}; plugin tools never borrow a built-in's approval identity; {NAME_HINT}"
             ));
         }
         if spec.description.len() > MAX_DESCRIPTION_BYTES {
@@ -1588,7 +1620,7 @@ impl OwnerRegistry {
         {
             if existing.owner.plugin_id != params.owner.plugin_id {
                 return Err(format!(
-                    "tool name `{name}` is already registered by extension `{}`; {NAME_HINT}",
+                    "tool name `{name}` is already registered by plugin `{}`; {NAME_HINT}",
                     existing.plugin_name
                 ));
             }
@@ -1603,12 +1635,12 @@ impl OwnerRegistry {
             - usize::from(replaced.is_some());
         if owned >= MAX_TOOLS_PER_OWNER {
             return Err(format!(
-                "an extension may register at most {MAX_TOOLS_PER_OWNER} tools"
+                "a plugin may register at most {MAX_TOOLS_PER_OWNER} tools"
             ));
         }
         if self.tools.len() - usize::from(replaced.is_some()) >= MAX_TOOLS_PER_HOST {
             return Err(format!(
-                "the extension host holds at most {MAX_TOOLS_PER_HOST} tools"
+                "the plugin host holds at most {MAX_TOOLS_PER_HOST} tools"
             ));
         }
         if let Some(old) = replaced {
@@ -2131,6 +2163,36 @@ mod shell_hook_tests {
             )
             .unwrap()
     }
+    #[test]
+    fn pre_step_registration_is_exclusive_to_the_reviewed_agent_teams_bundle() {
+        for (id, name, allowed) in [
+            ("builtin/123/agent-teams", "agent-teams", true),
+            ("user/123/agent-teams", "agent-teams", false),
+            ("builtin/123/other", "other", false),
+        ] {
+            let mut registry = OwnerRegistry::new();
+            let mut authority = super::super::test_support::fake_authority(id);
+            authority.plugin_name = name.into();
+            let owner = registry
+                .begin_owner(HostCohort::reviewed(), id, name, Some(authority), "build")
+                .unwrap();
+            let params = RegisterParams {
+                owner: owner.clone(),
+                scope: None,
+                kind: RegisterKind::Hook,
+                spec: RegisterSpecWire {
+                    name: "agent/pre-step".into(),
+                    description: "Check admission".into(),
+                    input_schema: None,
+                    argument_hint: None,
+                },
+            };
+            assert_eq!(registry.register(&params).is_ok(), allowed, "{id}");
+            registry.mark_active(&owner);
+            assert_eq!(!registry.live_hooks().is_empty(), allowed, "{id}");
+        }
+    }
+
     #[test]
     fn native_shell_hooks_withdraw_exact_scope_and_host_exit_releases_budget() {
         let mut registry = OwnerRegistry::new();

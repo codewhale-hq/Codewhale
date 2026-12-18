@@ -22,19 +22,20 @@ Global key chords are not yet user-configurable — tracked for a future release
 | `Ctrl-T`             | Cycle reasoning effort for the active model. Walks the same ladder as `/model` and `/effort` (catalog or documented route dialect). Always-thinking models omit `off`; Grok 4.6 includes `xhigh`. |
 | `Ctrl-Shift-T`       | Toggle live transcript overlay (sticky-tail auto-scroll)                       |
 | `Ctrl-R`             | Open the resume-session picker                                 |
+| `Ctrl-\`             | Open or toggle the Agent Board (`/dashboard`, alias `/board`)  |
 | `Ctrl-L`             | Compact the conversation context (status line shows progress; no-op while a compaction is already running) |
 | `Ctrl-O`             | Open the reasoning detail for the selected or current turn, regardless of composer contents |
 | `Ctrl-Alt-O`         | Open the whole-turn Turn Inspector, regardless of composer contents |
 | `Alt-V` / `Option-V` (macOS) | Open the details pager for the selected tool/sub-agent card; with nothing selected, the newest visible error, else the first visible card with details, else the most recent one. Click a card first to keep Alt-V on it while newer cards arrive. Terminals that emit the legacy Option-V glyph are also handled |
 | `Ctrl-Shift-E` / `Cmd-Shift-E` | Toggle the file tree in the workbar                   |
-| `Ctrl-]` or `Ctrl-Tab` | Cycle the pet view while the pet main view is showing; otherwise cycle the work dock: TODO → Agents → Jobs → Background. `Ctrl-]` is portable; `Ctrl-Tab` requires the kitty keyboard protocol. Terminal.app uses it to switch terminal tabs |
-| `Ctrl-Shift-Tab`     | Cycle the pet view or work dock backwards where the terminal sends the kitty keyboard chord. Terminal.app uses it to switch terminal tabs |
-| `Alt-G` / `Alt-Shift-G` | Scroll transcript to top / bottom when the composer is empty |
+| `Ctrl-]` or `Ctrl-Tab` | Cycle the work dock: TODO → Agents → Jobs → Background. `Ctrl-]` is portable; `Ctrl-Tab` requires the kitty keyboard protocol. Terminal.app uses it to switch terminal tabs |
+| `Ctrl-Shift-Tab`     | Cycle the work dock backwards where the terminal sends the kitty keyboard chord. Terminal.app uses it to switch terminal tabs |
+| `Alt-G` / `Alt-Shift-G` | Scroll transcript to top / bottom |
 | `Alt-1`-`Alt-8`      | Dispatch Hotbar slots 1-8 when no modal or inline picker is open |
 | `Alt-!` / `Alt-@` / `Alt-#` / `Alt-$` | Select the workbar panel: Tasks / Agents / Context / Files |
 | `Ctrl-Alt-0`         | Toggle the workbar off / back to the bottom placement          |
-| `Alt-L`              | Open the pager for the last message (composer empty)             |
-| `Alt-P` / `Alt-A` / `Alt-Y` | Jump to Plan / Work, or request Full Access (`Alt-Y` is the legacy permission channel — Work + Full Access — not a separate mode; it honors a locked approval policy) |
+| `Alt-L`              | Open the pager for the last message                              |
+| `Alt-P` / `Alt-A` | Jump to Plan / Work |
 | `Ctrl-X` (Activity workbar) | Cancel all running background shell jobs                  |
 | `Esc`                | Close topmost modal · cancel slash menu · dismiss toast. During a compact that is serving an in-flight turn, Esc stops the turn (the compact is collateral). |
 
@@ -44,10 +45,9 @@ Editing the message you're about to send.
 
 | Chord                       | Action                                                  |
 |-----------------------------|---------------------------------------------------------|
-| `Enter`                     | Send when idle; queue while busy; with an empty composer, send the next queued follow-up now |
+| `Enter`                     | Send when idle; queue while busy; with an empty composer, send the oldest queued follow-up now. A turn that completes starts the next queued follow-up; after `Esc`, a stop word or a failed turn nothing starts on its own; each `Enter` on an empty prompt sends the oldest waiting message |
 | `Shift-Enter` / `Alt-Enter` / `Ctrl-J` | Insert a newline without sending (idle or busy) |
-| `r`                         | Approve a one-use retry of the latest Auto-Review-blocked call (only when composer is empty in Work + Auto-Review with an unapproved retry receipt; `/permissions blocked` lists and approves any receipt) |
-| `Ctrl-Enter` / `Cmd-Enter`  | Steer: send into the current turn, closing the in-flight model request at once (reasoning, text or tool call) and continuing the same turn with your message; send normally when idle (when the terminal reports it distinctly). Text already shown is kept; unfinished reasoning and partial tool calls are discarded, never run. A second `Enter` within 500 ms of queueing a message while busy steers too |
+| `Ctrl-Enter` / `Cmd-Enter`  | Steer: send into the current turn, closing the in-flight model request at once (reasoning, text or tool call) and continuing the same turn with your message; send normally when idle (when the terminal reports it distinctly). Text already shown is kept; unfinished reasoning and partial tool calls are discarded, never run. An empty `Enter` with a queued follow-up while busy steers it too |
 | `Ctrl-U`                    | Clear the whole draft (recoverable — see `Ctrl-Z`)      |
 | `Ctrl-Z`                    | Restore the cleared draft (only while the composer is empty) |
 | `Ctrl-C`                    | Clear the whole draft when no turn is running (recoverable — see `Ctrl-Z`) |
@@ -90,7 +90,18 @@ Set `composer_multiline_mode = true` for `Enter` to insert a newline and
 `Alt-Enter` to send. `Shift-Enter` also sends when the terminal reports it
 distinctly; legacy terminals may report it as plain `Enter`. `Ctrl-J` always
 inserts a newline. Supported `Ctrl-Enter` / `Cmd-Enter` behavior stays unchanged.
+On an empty composer with a queued follow-up, `Enter` still sends it now.
 With multiline mode off, `Alt-Enter` and supported `Shift-Enter` insert newlines.
+
+### Vim editing
+
+Run `/config composer_vim_mode vim --save` to enable Vim editing. The composer
+starts in Normal mode. Press `i` to insert at the cursor or `a` to append after
+it. Press `Esc` to return to Normal mode, where `0` and `$` move to the start
+and end of the line and `x` deletes the character at the cursor.
+
+To restore the default keymap, enter Insert mode and run
+`/config composer_vim_mode normal --save`.
 
 ### Selection semantics
 
@@ -143,9 +154,9 @@ Since #3807 a missing `hotbar` key renders **no bar** — fresh configs show no 
 
 ### `@` mentions
 
-Type `@<partial>` to open the file mention popup. `↑`/`↓` cycle the entries, `Tab` or `Enter` accepts. `Esc` hides the popup. As of v0.8.10 (#441), completions are re-ranked by mention frecency — files you mention often + recently float to the top.
+Type `@<partial>` to open the file mention popup. `↑`/`↓` cycle the entries, `Tab` or `Enter` accepts. `Esc` hides the popup. Completions are re-ranked by mention frecency — files you mention often + recently float to the top.
 
-Two mentions resolve to curated git context instead of a path (v0.9.2, #4067):
+Two mentions resolve to curated git context instead of a path:
 
 | Mention | Inlines | Byte budget |
 |---------|---------|-------------|
@@ -238,12 +249,6 @@ panel and placement. `Alt-!`/`Alt-@`/`Alt-#`/`Alt-$` switch panels.
 | `Enter` / `Tab`                | Run / complete the highlighted command             |
 | `Esc`                          | Dismiss palette                                     |
 
-## Provider and model pickers
-
-| Chord | Action |
-|---|---|
-| `F7` | Opened the OrcaRouter partner offer in `/provider` or `/model` while its campaign ran. The campaign ended on 2026-11-21, so the key now does nothing and Help no longer lists it |
-
 ## Session Picker (`Ctrl-R` or `/sessions`)
 
 | Chord                | Action                                              |
@@ -264,6 +269,19 @@ Archive (`e`) is undestructive and needs no confirmation: the session stays on
 disk and stays loadable, it just leaves the default list and stops being an
 auto-resume candidate. Press `e` again to bring it back. Delete (`d`) is the
 destructive one and keeps its confirmation.
+
+## Agent Board (`Ctrl-\` or `/dashboard`, alias `/board`)
+
+| Chord                | Action                                                          |
+|----------------------|-----------------------------------------------------------------|
+| `↑` / `↓` / `j` / `k`| Move selection across live state groups                         |
+| `Enter`              | Open or resume the selected session, sub-agent, fleet, or run   |
+| `w` / `Ctrl-W`       | Toggle isolated git worktree posture for new-agent launches     |
+| `n`                  | Insert a new `/agent` launch into the composer (honors worktree)|
+| `p`                  | Pin or unpin the selected entry (persisted across sessions)     |
+| `/`                  | Filter entries by text (supports clipboard paste)               |
+| `c`                  | Copy a Markdown catch-up digest of the board to the clipboard   |
+| `Esc` / `q` / `Ctrl-\`| Close the board                                                |
 
 ## Question sheet (`request_user_input`)
 
@@ -302,9 +320,13 @@ then `Enter` to submit or `Esc` to return to the options without sending.
 
 | Chord                | Action                                              |
 |----------------------|-----------------------------------------------------|
+| `Enter`              | Commit the highlighted control; a new bar highlights Allow, so it allows the one action shown, once (ignored briefly after the bar appears) |
 | `y` / `Y`            | Approve once                                        |
 | `a` / `A`            | Approve all (auto-approve subsequent calls)        |
-| `n` / `N` / `Esc`    | Deny                                                |
+| `n` / `N`            | Deny the action; the turn carries on                |
+| `Esc`                | Refuse the action and stop the turn                 |
+| `d` / `Tab`          | Open the details                                    |
+| `m`                  | Open the scope menu (`1` once, `2` this conversation, `3` always in this repo where offered) |
 | `e`                  | Edit the approved input before running              |
 
 ## Onboarding (first-run flow)
@@ -319,17 +341,12 @@ then `Enter` to submit or `Esc` to return to the options without sending.
 | `2`                  | Continue without trusting (Trust step)             |
 | `3` / `Esc`          | Quit Codewhale (Trust step); letters do nothing there |
 
-## v0.8.29 audit notes
+## Platform and terminal notes
 
-- **`Shift+Enter` / `Alt+Enter` newlines now work in VSCode on Windows (#1359).** crossterm's `PushKeyboardEnhancementFlags` command unconditionally returns `Unsupported` on Windows (`is_ansi_code_supported() == false`), so the Kitty keyboard protocol escape was never written to the terminal. Without it, VSCode's xterm.js stays in legacy mode where `Shift+Enter` is indistinguishable from plain `Enter`, causing the composer to send the message instead of inserting a newline. The fix writes the push/pop escapes (`\x1b[>1u` / `\x1b[<1u`) directly on Windows, bypassing crossterm's capability gate. VSCode integrated terminal and Windows Terminal ≥1.17 both honour the Kitty keyboard protocol; terminals that do not understand the sequences silently discard them.
-
-## v0.8.13 audit notes
-
-- **Ctrl-S is stash, not history search.** Fixed in this revision — `Alt-R` is history search.
-- **Phantom `Alt+Up` removed.** The "Edit last queued message" binding was listed in README but never existed in the key dispatch code.
-- **Bare Up/Down arrows scroll transcript when composer empty (v0.8.13).** Previously the `should_scroll_with_arrows` gate was hardcoded to false, meaning bare arrows always navigated composer history even when the composer was empty. Users in virtual terminals (Ghostty, Codex, Kitty-protocol) were especially affected because they couldn't use Cmd+Up / Alt+Up shortcuts.
-- **Configurable keymap (#436) and `tui.toml` (#437) remain deferred.** The `TuiPrefs` struct and loader exist in `settings.rs` but are not wired at startup. The named-binding registry that would let `~/.codewhale/tui.toml` override individual entries is still pending.
-- **No other broken bindings found.** Every other chord listed above resolves to a live handler in `crates/tui/src/tui/ui.rs` (key-event dispatch) or `crates/tui/src/tui/app.rs` (mode + state transitions).
+- **`Shift+Enter` / `Alt+Enter` newlines in VSCode on Windows (#1359).** Codewhale writes the Kitty keyboard protocol push/pop escapes (`\x1b[>1u` / `\x1b[<1u`) directly on Windows, bypassing crossterm's capability gate. VSCode integrated terminal and Windows Terminal ≥1.17 both honour the Kitty keyboard protocol; terminals that do not understand the sequences silently discard them.
+- **Ctrl-S is stash, not history search.** `Alt-R` is history search.
+- **Bare Up/Down arrows scroll transcript when composer is empty.** When the composer is empty, bare Up/Down arrows scroll the transcript instead of navigating composer history, which helps in virtual terminals where Cmd+Up / Alt+Up are intercepted.
+- **Keybindings are not read from `tui.toml`.** A legacy `~/.codewhale/tui.toml` (#437) is folded into `settings.toml` on load and moved aside to `tui.toml.migrated-<YYYYMMDD>`. Only its `theme` carries over; `[keybinds]` and `font_size` have no setting, so they are listed as kept in the backup and not applied.
 
 ## Live Terminal dock
 

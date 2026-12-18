@@ -338,6 +338,7 @@ fn run_blob_facts(
         let _ = tree.kill();
         let _ = child.kill();
         let _ = child.wait();
+        tree.disarm();
         return Err(io::Error::other("cat-file stdio unavailable"));
     };
     let request: String = blobs.iter().map(|(_, oid)| format!("{oid}\n")).collect();
@@ -392,6 +393,7 @@ fn run_blob_facts(
                     let _ = watchdog.join();
                     let _ = writer.join();
                     let _ = child.wait();
+                    tree.disarm();
                     drop(tree);
                 });
                 return Err(io::Error::new(

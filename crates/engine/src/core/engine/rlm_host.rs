@@ -725,7 +725,6 @@ impl Engine {
                 Some(catalog),
                 authority.mode,
                 &HashSet::new(),
-                &[],
                 false,
                 allowed,
                 None,
@@ -734,6 +733,7 @@ impl Engine {
             ),
             mcp_tool_names: Vec::new(),
             mcp: McpToolState::Disabled,
+            #[cfg(test)]
             subagent_runtime_model: None,
             mailbox: None,
             plugin_tool_names: HashSet::new(),

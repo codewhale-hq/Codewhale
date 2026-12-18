@@ -40,7 +40,7 @@
       packages = forEachSystem (
         { pkgs, system }:
         let
-          codewhale = pkgs.callPackage ./nix/package.nix {
+          codewhale = pkgs.callPackage ./packaging/nix/package.nix {
             inherit rev;
             rustPlatform = pkgs.makeRustPlatform {
               cargo = pkgs.rustToolchain;

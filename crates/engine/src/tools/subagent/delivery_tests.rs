@@ -46,6 +46,7 @@ fn worker(root: &Path, write: bool, paths: &[&str], scope: &[&str]) -> (SubAgent
         resume_identity: None,
         generation: 1,
         resume_from_agent_id: None,
+        worktree_root: None,
     });
     record.delivery_evidence = DeliveryEvidence::capture(&record.spec);
     if write && !scope.is_empty() {

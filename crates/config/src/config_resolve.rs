@@ -59,6 +59,7 @@ impl ConfigToml {
             .filter(|id| {
                 if self.provider == ProviderKind::Custom {
                     self.providers.extras.contains_key(*id)
+                        || crate::descriptors::bundled_provider_descriptor(id).is_some()
                 } else {
                     ProviderKind::parse_config_identity(id) == Some(self.provider)
                         && self.providers.extras.get(*id).is_none_or(|value| {
@@ -96,48 +97,72 @@ impl ConfigToml {
         (self.provider == ProviderKind::Custom)
             .then_some(self.selected_provider_id.as_deref())
             .flatten()
-            .filter(|id| self.providers.extras.contains_key(*id))
-    }
-
-    fn named_custom_provider_table(&self, provider_id: &str) -> Result<&toml::value::Table> {
-        let table = self
-            .providers
-            .extras
-            .get(provider_id)
-            .and_then(toml::Value::as_table)
-            .with_context(|| {
-                format!(
-                    "custom provider '{provider_id}' requires a matching [providers.{provider_id}] table"
-                )
-            })?;
-        let compatible = table
-            .get("kind")
-            .and_then(toml::Value::as_str)
-            .is_some_and(|kind| {
-                kind.trim()
-                    .to_ascii_lowercase()
-                    .replace('_', "-")
-                    .eq("openai-compatible")
-            });
-        if !compatible {
-            bail!(
-                "custom provider '{provider_id}' must set [providers.{provider_id}].kind = \"openai-compatible\""
-            );
-        }
-        Ok(table)
+            .filter(|id| {
+                self.providers.extras.contains_key(*id)
+                    || crate::descriptors::bundled_provider_descriptor(id).is_some()
+            })
     }
 
     /// The typed `[providers.<id>]` table of a named custom provider. A table
     /// that fails validation is an error, never a reason to read another one.
     fn named_custom_provider_config_for(&self, provider_id: &str) -> Result<ProviderConfigToml> {
-        let table = self.named_custom_provider_table(provider_id)?;
+        let bundled = ProviderKind::parse_config_identity(provider_id)
+            .is_none()
+            .then(|| crate::descriptors::bundled_provider_descriptor(provider_id))
+            .flatten();
+        let Some(raw_entry) = self.providers.extras.get(provider_id) else {
+            let Some(desc) = bundled else {
+                bail!(
+                    "custom provider '{provider_id}' requires a matching [providers.{provider_id}] table"
+                );
+            };
+            return Ok(ProviderConfigToml {
+                base_url: Some(desc.base_url.clone()),
+                api_key_env: Some(desc.api_key_env.clone()),
+                ..Default::default()
+            });
+        };
+        let table = raw_entry.as_table().with_context(|| {
+            format!(
+                "custom provider '{provider_id}' requires a matching [providers.{provider_id}] table"
+            )
+        })?;
+        let compatible = match table.get("kind") {
+            Some(kind) => kind.as_str().is_some_and(|kind| {
+                kind.trim()
+                    .to_ascii_lowercase()
+                    .replace('_', "-")
+                    .eq("openai-compatible")
+            }),
+            None => bundled.is_some(),
+        };
+        if !compatible {
+            bail!(
+                "custom provider '{provider_id}' must set [providers.{provider_id}].kind = \"openai-compatible\""
+            );
+        }
         // The deserializer error can quote the offending value, which may be a
         // credential, so report only which table is wrong.
-        toml::Value::Table(table.clone()).try_into().map_err(|_| {
-            anyhow::anyhow!(
-                "custom provider '{provider_id}' has an invalid [providers.{provider_id}] table: a field has the wrong type"
-            )
-        })
+        let mut config: ProviderConfigToml =
+            toml::Value::Table(table.clone()).try_into().map_err(|_| {
+                anyhow::anyhow!(
+                    "custom provider '{provider_id}' has an invalid [providers.{provider_id}] table: a field has the wrong type"
+                )
+            })?;
+        if let Some(desc) = bundled {
+            if config.base_url.is_none() {
+                config.base_url = Some(desc.base_url.clone());
+            }
+            if config.api_key_env.is_none()
+                && config.base_url.as_deref().is_some_and(|base_url| {
+                    base_url.trim().trim_end_matches('/')
+                        == desc.base_url.trim().trim_end_matches('/')
+                })
+            {
+                config.api_key_env = Some(desc.api_key_env.clone());
+            }
+        }
+        Ok(config)
     }
 
     /// Mutable access to a custom provider's `[providers.<id>]` table,
@@ -354,6 +379,7 @@ impl ConfigToml {
             && custom_table
                 .and_then(toml::Value::as_table)
                 .is_some_and(|table| !table.contains_key("kind"));
+        let mut selected_id = provider_id.to_string();
         let provider = if parsed != Some(ProviderKind::Antigravity)
             && custom_table.is_some()
             && !kindless_alias
@@ -363,14 +389,20 @@ impl ConfigToml {
         } else if let Some(provider) = parsed {
             provider
         } else {
-            self.named_custom_provider_config_for(provider_id)?;
+            if let Some(canonical_id) =
+                crate::descriptors::bundled_provider_canonical_id(provider_id)
+            {
+                selected_id = canonical_id;
+            }
+            self.named_custom_provider_config_for(&selected_id)?;
             ProviderKind::Custom
         };
         self.provider = provider;
-        self.selected_provider_id = (provider_id != provider.as_str()
+        self.selected_provider_id = (selected_id != provider.as_str()
             && (provider != ProviderKind::Custom
-                || self.providers.extras.contains_key(provider_id)))
-        .then(|| provider_id.to_string());
+                || self.providers.extras.contains_key(selected_id.as_str())
+                || crate::descriptors::bundled_provider_descriptor(&selected_id).is_some()))
+        .then_some(selected_id);
         Ok(())
     }
 
@@ -540,6 +572,7 @@ impl ConfigToml {
                 let max = if matches!(
                     field,
                     "open_retries"
+                        | "unknown_outcome_retries"
                         | "max_resumes"
                         | "max_transparent_retries"
                         | "max_stream_errors"
@@ -830,7 +863,9 @@ impl ConfigToml {
 
     /// Resolve runtime options using an explicit secrets façade.
     ///
-    /// API-key precedence is **CLI flag → config-file → secret store → environment**.
+    /// API-key precedence is **CLI flag → config-file `api_key` → the variable
+    /// named by `api_key_env` → secret store → environment**. The two file-owned
+    /// sources apply only while the file owns the endpoint.
     #[must_use]
     pub fn resolve_runtime_options_with_secrets(
         &self,
@@ -890,6 +925,10 @@ impl ConfigToml {
             .or_else(|| provider_cfg.auth_mode.clone())
             .or_else(|| self.auth_mode.clone());
         let from_file = provider_cfg.api_key.clone();
+        let bound_env_api_key = provider_cfg
+            .api_key_env_name()
+            .and_then(|name| std::env::var(name).ok())
+            .filter(|value| !value.trim().is_empty());
         let cli_base_url = cli.base_url.clone();
         let env_base_url = env.base_url_for(provider);
         let file_base_url = provider_cfg.base_url.clone();
@@ -917,6 +956,7 @@ impl ConfigToml {
             .or(from_file.as_deref().filter(|value| {
                 classify_config_api_key_value(value) == ConfigApiKeyValueKind::Literal
             }))
+            .or(bound_env_api_key.as_deref())
             .or(xiaomi_mimo_env_api_key.as_deref());
         let provider_wire = provider_cfg.wire.as_deref();
         let base_url = if provider == ProviderKind::XiaomiMimo {
@@ -970,6 +1010,12 @@ impl ConfigToml {
             })
         {
             (Some(value), Some(RuntimeApiKeySource::ConfigFile))
+        } else if (!custom_endpoint || base_url_from_file)
+            && let Some(value) = bound_env_api_key
+        {
+            (Some(value), Some(RuntimeApiKeySource::Env))
+        } else if provider == ProviderKind::Custom && provider_cfg.api_key_env_name().is_some() {
+            (None, None)
         } else if !custom_endpoint
             && let Some(value) = xiaomi_mimo_env_api_key.filter(|v| !v.trim().is_empty())
         {
@@ -1006,6 +1052,9 @@ impl ConfigToml {
         });
         let env_provider_model = env.model_for(provider, &base_url);
         let env_model = env.model.as_deref().or(env_provider_model.as_deref());
+        let descriptor_default = named_custom_provider
+            .and_then(crate::descriptors::bundled_provider_descriptor)
+            .map(|descriptor| descriptor.default_model.as_str());
         let selection = resolve_configured_model(&ConfiguredModelInputs {
             provider,
             provider_identity,
@@ -1017,8 +1066,9 @@ impl ConfigToml {
             default_text_model: self.default_text_model.as_deref(),
             legacy_root_model: self.model.as_deref(),
             custom_models: self.custom_models.as_deref(),
+            literal_auto: provider_cfg.literal_auto.unwrap_or(false),
             codex_preferred_model: None,
-            descriptor_default: None,
+            descriptor_default,
         });
         let model_source = selection.source;
         let (model, model_error, route) = match selection.resolved {
@@ -1037,8 +1087,14 @@ impl ConfigToml {
                     Some(models) if !models.is_empty() => crate::route::RouteResolver::bundled()
                         .clone()
                         .with_configured_models(models, provider_identity, provider, &base_url)
-                        .resolve(&route_request),
-                    _ => crate::route::RouteResolver::bundled().resolve(&route_request),
+                        .resolve_with_literal_auto(
+                            &route_request,
+                            provider_cfg.literal_auto.unwrap_or(false),
+                        ),
+                    _ => crate::route::RouteResolver::bundled().resolve_with_literal_auto(
+                        &route_request,
+                        provider_cfg.literal_auto.unwrap_or(false),
+                    ),
                 };
                 (wire_id, None, route)
             }
@@ -1143,6 +1199,7 @@ pub struct ConfiguredModelInputs<'a> {
     pub default_text_model: Option<&'a str>,
     pub legacy_root_model: Option<&'a str>,
     pub custom_models: Option<&'a [crate::catalog::configured::ConfiguredModel]>,
+    pub literal_auto: bool,
     pub codex_preferred_model: Option<&'a dyn Fn() -> Option<String>>,
     pub descriptor_default: Option<&'a str>,
 }
@@ -1188,12 +1245,13 @@ pub fn resolve_model_for_configured_route(
     base_url: &str,
     custom_models: Option<&[crate::catalog::configured::ConfiguredModel]>,
     raw: &str,
+    literal_auto: bool,
 ) -> std::result::Result<crate::route::ResolvedModel, crate::route::RouteError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(crate::route::RouteError::EmptyModel);
     }
-    if !trimmed.eq_ignore_ascii_case("auto")
+    if (!trimmed.eq_ignore_ascii_case("auto") || literal_auto)
         && let Some(declared) = declared_configured_model(
             provider,
             provider_identity,
@@ -1215,7 +1273,7 @@ pub fn resolve_model_for_configured_route(
             is_auto: false,
         });
     }
-    crate::route::resolve_model(provider, raw, Some(base_url))
+    crate::route::resolve_model_with_literal_auto(provider, raw, Some(base_url), literal_auto)
 }
 
 #[must_use]
@@ -1303,6 +1361,7 @@ pub fn resolve_configured_model(inputs: &ConfiguredModelInputs<'_>) -> Configure
         base_url,
         inputs.custom_models,
         &raw,
+        inputs.literal_auto,
     );
     ConfiguredModelSelection {
         raw,

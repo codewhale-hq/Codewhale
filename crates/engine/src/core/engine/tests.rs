@@ -41,6 +41,9 @@ mod profile_constitution;
 #[path = "tests/child_host.rs"]
 mod child_host;
 
+#[path = "tests/turn_wire_shape.rs"]
+mod turn_wire_shape;
+
 include!("tests/test_cases_01.rs");
 
 mod compaction;
@@ -84,6 +87,7 @@ mod admission_gates;
 mod redacted_thinking;
 mod runtime_state;
 mod sse_turn_recovery;
+mod third_party_search;
 mod tool_cancellation;
 include!("tests/test_cases_20.rs");
 

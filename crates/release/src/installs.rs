@@ -300,9 +300,10 @@ fn classify(
         .unwrap_or(name);
     let exact = COMMAND_NAMES.contains(&stem);
     let leftover_name = is_backup_name(name);
-    let leftover_dir = LEFTOVER_DIR_PREFIXES
-        .iter()
-        .any(|prefix| name.starts_with(prefix));
+    let leftover_dir = name != RECEIPT_FILE
+        && LEFTOVER_DIR_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix));
     let host_recovery = name.starts_with(".codewhale-host-recovery-");
     let related = exact
         || leftover_name
@@ -317,10 +318,10 @@ fn classify(
     if method == InstallMethod::DesktopApp {
         return Some(InstallClass::AppBundle);
     }
-    // Cargo owns only the names its record lists; other files in its `bin`
-    // (old backups, renamed copies) are judged below like any directory.
     if !method.supports_self_update()
-        && (method != InstallMethod::Cargo || meta.is_symlink() || cargo_lists(path, name))
+        && (method != InstallMethod::Cargo
+            || meta.is_symlink()
+            || cargo_record_lists(path, name) == Some(true))
     {
         return Some(InstallClass::PackageManaged(method));
     }
@@ -547,30 +548,24 @@ fn cargo_root_beside(path: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn cargo_owns_a_command_beside(path: &Path) -> bool {
-    let Some(root) = cargo_root_beside(path) else {
-        return false;
-    };
-    [".crates.toml", ".crates2.json"].iter().any(|file| {
-        let record = root.join(file);
-        if fs::symlink_metadata(&record).is_err() {
-            return false;
-        }
-        read_small(&record, 4 * 1024 * 1024).map_or(true, |text| {
-            RECEIPT_COMMANDS
-                .iter()
-                .any(|name| text.contains(&format!("\"{name}\"")))
-        })
-    })
+    RECEIPT_COMMANDS
+        .iter()
+        .any(|name| cargo_record_lists(path, name) == Some(true))
 }
 
-fn cargo_lists(path: &Path, name: &str) -> bool {
-    let Some(root) = cargo_root_beside(path) else {
-        return false;
-    };
+pub(crate) fn cargo_record_lists(path: &Path, name: &str) -> Option<bool> {
+    let root = cargo_root_beside(path)?;
     let quoted = format!("\"{name}\"");
-    [".crates.toml", ".crates2.json"].iter().any(|file| {
-        read_small(&root.join(file), 4 * 1024 * 1024).is_ok_and(|text| text.contains(&quoted))
-    })
+    for file in [".crates.toml", ".crates2.json"] {
+        let record = root.join(file);
+        if fs::symlink_metadata(&record).is_err() {
+            continue;
+        }
+        if read_small(&record, 4 * 1024 * 1024).map_or(true, |text| text.contains(&quoted)) {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 #[cfg(unix)]
@@ -1588,5 +1583,113 @@ mod npm_family_tests {
         );
         let bun = Path::new("/home/u/.bun/install/global/node_modules/codewhale/bin/codewhale");
         assert!(update_answer(InstallMethod::Npm, bun).contains("`bun add -g codewhale@latest`"));
+    }
+}
+
+#[cfg(test)]
+mod cargo_record_tests {
+    use super::*;
+
+    fn cargo_bin(record: impl FnOnce(&Path)) -> (tempfile::TempDir, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let cargo = root.path().join(".cargo");
+        let bin = cargo.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        record(&cargo);
+        let exe = bin.join("codewhale");
+        fs::write(&exe, b"binary").unwrap();
+        (root, exe)
+    }
+
+    fn agree(exe: &Path) -> (InstallMethod, Option<InstallClass>) {
+        (
+            InstallMethod::detect(exe),
+            classify(exe, "codewhale", None, None),
+        )
+    }
+
+    #[test]
+    fn unreadable_cargo_record_is_cargo_for_update_and_inventory() {
+        let (_root, exe) = cargo_bin(|cargo| fs::create_dir(cargo.join(".crates.toml")).unwrap());
+        let (method, class) = agree(&exe);
+        assert_eq!(method, InstallMethod::Cargo);
+        assert_eq!(
+            class,
+            Some(InstallClass::PackageManaged(InstallMethod::Cargo))
+        );
+    }
+
+    #[test]
+    fn record_listing_another_crate_leaves_the_file_ours_for_update_and_inventory() {
+        let (_root, exe) = cargo_bin(|cargo| {
+            fs::write(
+                cargo.join(".crates.toml"),
+                b"[v1]\n\"other 0.1.0 (path+file:///src/other)\" = [\"other-bin\"]\n",
+            )
+            .unwrap();
+        });
+        let (method, class) = agree(&exe);
+        assert!(method.supports_self_update());
+        assert!(!matches!(class, Some(InstallClass::PackageManaged(_))));
+    }
+
+    #[test]
+    fn cargo_owns_only_the_names_its_record_lists_in_the_inventory() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let name = format!("codewhale{}", std::env::consts::EXE_SUFFIX);
+        fs::write(
+            root.path().join(".crates.toml"),
+            format!(
+                "[v1]\n\"codewhale-cli 0.10.5 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"{name}\"]\n"
+            ),
+        )
+        .unwrap();
+        let listed = bin.join(&name);
+        let backup = bin.join("codewhale.bak-1");
+        let staging = bin.join(".codewhale-update-1");
+        fs::write(&listed, b"binary").unwrap();
+        fs::write(&backup, b"binary").unwrap();
+        fs::create_dir(&staging).unwrap();
+        assert_eq!(
+            classify(&listed, &name, None, None),
+            Some(InstallClass::PackageManaged(InstallMethod::Cargo))
+        );
+        for (path, name) in [
+            (&backup, "codewhale.bak-1"),
+            (&staging, ".codewhale-update-1"),
+        ] {
+            assert!(
+                !matches!(
+                    classify(path, name, None, None),
+                    Some(InstallClass::PackageManaged(_))
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn cargo_bin_without_a_record_is_judged_by_name_in_the_inventory() {
+        let (_root, exe) = cargo_bin(|_| {});
+        assert_eq!(InstallMethod::detect(&exe), InstallMethod::Cargo);
+        assert!(!matches!(
+            classify(&exe, "codewhale", None, None),
+            Some(InstallClass::PackageManaged(_))
+        ));
+    }
+}
+
+#[cfg(test)]
+mod receipt_file_tests {
+    use super::*;
+
+    #[test]
+    fn the_install_receipt_is_not_a_leftover() {
+        let dir = tempfile::tempdir().unwrap();
+        let receipt = dir.path().join(RECEIPT_FILE);
+        fs::write(&receipt, b"abc  codewhale\n").unwrap();
+        assert_eq!(classify(&receipt, RECEIPT_FILE, None, None), None);
     }
 }

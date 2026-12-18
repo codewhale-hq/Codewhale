@@ -201,6 +201,8 @@ struct RuntimeResolverCacheEntry {
     generation: u64,
     cloud_generation: u64,
     status_is_fresh: bool,
+    go_requires_live_proof: bool,
+    go_binding: Option<String>,
     endpoint_catalog_authoritative: bool,
     resolver: RouteResolver,
 }
@@ -274,6 +276,13 @@ fn provider_parse_memo() -> impl FnMut(&str) -> bool {
 /// Canonicalize one OpenCode Go row onto its documented protocol roster.
 /// `None` means the row is not on that roster and must be dropped.
 fn canonicalize_opencode_go_row(offering: &mut CatalogOffering) -> Option<()> {
+    if matches!(
+        offering.source,
+        codewhale_config::catalog::CatalogSource::Live { .. }
+    ) && offering.model_type.is_some()
+    {
+        return Some(());
+    }
     let canonical = opencode_go_model_id(&offering.wire_model_id)?;
     let endpoint_key = codewhale_config::opencode_go_endpoint_key(canonical)?;
     offering.provider = ProviderKind::OpencodeGo.as_str().to_string();
@@ -908,16 +917,19 @@ fn current_local_context(provider: ProviderKind, mut row: CatalogOffering) -> Ca
     if provider != ProviderKind::Ollama {
         return row;
     }
+    let Some(ps_source) = row.fact_sources.get("limit.context.ps") else {
+        return row;
+    };
     let now = codewhale_config::catalog::now_unix();
     let current = matches!(
-        row.fact_source("limit.context"),
+        ps_source,
         CatalogSource::Live { base_url_fingerprint, fetched_at }
             if row_matches_endpoint_fingerprint(&row, base_url_fingerprint)
                 && *fetched_at <= now
                 && now - *fetched_at < 60
     );
     if !current && let Some(limit) = row.limit.as_mut() {
-        limit.context = None;
+        limit.context = limit.input;
     }
     row
 }
@@ -951,12 +963,26 @@ pub fn runtime_catalog_resolver_for_identity(
         fingerprint
     );
 
+    let go_binding = (provider == ProviderKind::OpencodeGo)
+        .then(|| {
+            crate::provider_catalog_live::current_catalog_binding(
+                provider,
+                provider_identity.unwrap_or(provider.as_str()),
+                base_url,
+            )
+        })
+        .flatten();
+    let go_requires_live_proof = provider == ProviderKind::OpencodeGo
+        && crate::client::opencode_catalog::official_listing(base_url)
+        && (go_binding.is_some() || !matches!(status, CatalogStatus::Unknown));
     if provider != ProviderKind::Ollama
         && let Ok(cache) = RUNTIME_RESOLVER_CACHE.read()
         && let Some(cached) = cache.get(&cache_key)
         && cached.generation == generation
         && cached.cloud_generation == cloud_generation
         && cached.status_is_fresh == status_is_fresh
+        && cached.go_requires_live_proof == go_requires_live_proof
+        && cached.go_binding == go_binding
     {
         return RuntimeCatalogResolver {
             resolver: cached.resolver.clone(),
@@ -1012,6 +1038,23 @@ pub fn runtime_catalog_resolver_for_identity(
     // Nonselected providers retain the bundled/curated resolver baseline.
     // Another endpoint's live roster must not alter this route's ownership
     // checks (including strict-direct rejection of known foreign model ids).
+    let go_routes = (go_requires_live_proof
+        || (provider == ProviderKind::OpencodeGo
+            && endpoint_catalog_authoritative
+            && selected_rows.iter().any(|row| row.model_type.is_some())))
+    .then(|| {
+        selected_rows
+            .iter()
+            .filter(|row| row.model_type.as_deref() == Some("chat"))
+            .filter_map(|row| {
+                Some((
+                    row.wire_model_id.clone(),
+                    (row.endpoint_key.clone(), row.provider_api.clone()?),
+                ))
+            })
+            .collect()
+    });
+
     let mut source_rows: BTreeMap<(String, String), CatalogOffering> = bundled_snapshot()
         .offerings
         .iter()
@@ -1096,7 +1139,10 @@ pub fn runtime_catalog_resolver_for_identity(
         };
         route_offerings.retain(|_, offering| offering.provider.as_str() != transport_provider);
         for mut row in selected_rows {
-            if let Some(lower) = lower_rows.get(&(row.provider.clone(), row.wire_model_id.clone()))
+            let typed_go = provider == ProviderKind::OpencodeGo && row.model_type.is_some();
+            if !typed_go
+                && let Some(lower) =
+                    lower_rows.get(&(row.provider.clone(), row.wire_model_id.clone()))
             {
                 row.complete_from(lower, Some(base_url));
             }
@@ -1123,7 +1169,15 @@ pub fn runtime_catalog_resolver_for_identity(
         }
     }
 
-    let resolver = RouteResolver::from_offerings(route_offerings.into_values().collect());
+    let mut resolver = RouteResolver::from_offerings(route_offerings.into_values().collect());
+    if let Some(routes) = go_routes {
+        resolver = resolver.with_go_catalog_routes(
+            provider_identity.unwrap_or(provider.as_str()),
+            go_binding.clone().unwrap_or_default(),
+            base_url,
+            routes,
+        );
+    }
     if provider != ProviderKind::Ollama
         && let Ok(mut cache) = RUNTIME_RESOLVER_CACHE.write()
     {
@@ -1139,6 +1193,8 @@ pub fn runtime_catalog_resolver_for_identity(
                 generation,
                 cloud_generation,
                 status_is_fresh,
+                go_requires_live_proof,
+                go_binding,
                 endpoint_catalog_authoritative,
                 resolver: resolver.clone(),
             },
@@ -1576,6 +1632,12 @@ pub fn catalog_models_for_route(
     if let Some(entry) = cached.as_ref().filter(|_| cached_is_authoritative) {
         let mut models = Vec::with_capacity(entry.offerings.len());
         for row in &entry.offerings {
+            if provider == ProviderKind::OpencodeGo
+                && row.model_type.is_some()
+                && (row.model_type.as_deref() != Some("chat") || row.endpoint_key == "unproven")
+            {
+                continue;
+            }
             push_unique_model(&mut models, &row.wire_model_id);
         }
         // Appended, never interleaved: the roster keeps its own order and its
@@ -1875,15 +1937,9 @@ pub async fn update_provider_catalog(
         receipt.error = Some("oauth_catalog_unavailable");
         return receipt;
     }
-    // Ordinary model listing never constructs a client. Explicit refresh uses
-    // the existing read-only resolver: no secret migration or OAuth refresh.
     let account_owner = route_config.account_model_access.read().clone();
     let prepared =
-        if crate::client::CodewhaleClient::public_catalog_for_route(&route_config, identity) {
-            Ok(route_config.clone())
-        } else {
-            route_config.with_read_only_api_key_for_diagnostic()
-        };
+        crate::client::CodewhaleClient::prepare_catalog_route(&route_config, identity).await;
     let credential = prepared
         .as_ref()
         .ok()
@@ -2098,14 +2154,14 @@ pub async fn refresh_unverified_local_context(
     }
 }
 
-pub async fn refresh_account_catalog_before_first_request(config: &Config) {
+pub async fn refresh_account_catalog_before_first_request(config: &Config) -> bool {
     let Ok(identity) = config.active_provider_identity() else {
-        return;
+        return false;
     };
     if !crate::provider_catalog_live::route_is_account_scoped(config, &identity)
         || live_catalog_unavailable(config, &identity)
     {
-        return;
+        return false;
     }
     let handle = tokio::runtime::Handle::current();
     let refresh_config = config.clone();
@@ -2133,179 +2189,69 @@ pub async fn refresh_account_catalog_before_first_request(config: &Config) {
             reason,
             "account model listing unavailable before the first request"
         );
-        eprintln!(
-            "codewhale: could not read the {} account model listing ({reason}); requesting with built-in model limits.",
-            identity.key
-        );
+        if identity.provider == ProviderKind::OpencodeGo
+            && crate::client::opencode_catalog::official_listing(&config.active_route_base_url())
+        {
+            eprintln!(
+                "codewhale: could not read the {} account model listing ({reason}); refresh the exact connection before dispatch.",
+                identity.key
+            );
+        } else {
+            eprintln!(
+                "codewhale: could not read the {} account model listing ({reason}); requesting with built-in model limits.",
+                identity.key
+            );
+        }
     }
+    true
 }
 
-pub async fn run_models(
-    config: &Config,
-    update: bool,
-    selected: Option<&str>,
-    json: bool,
-) -> anyhow::Result<()> {
-    use codewhale_localization::{MessageId, resolve_locale, tr};
-    let locale = resolve_locale(
-        &codewhale_runtime::settings::Settings::load_persisted()
-            .unwrap_or_default()
-            .locale,
-    );
-    let identities = catalog_identities(config, selected, update)?;
-    crate::models_dev_live::maybe_load_persisted_cache();
-    if update {
-        let mut receipts = Vec::new();
-        if selected.is_none() {
-            let result = crate::models_dev_live::refresh(true).await;
-            let status = crate::models_dev_live::status();
-            receipts.push(CatalogUpdateReceipt {
-                provider: "models.dev".to_string(),
-                source: "models.dev",
-                outcome: if result.is_ok() { "updated" } else { "failed" },
-                status: if result.is_ok() {
-                    CatalogStatus::Fresh
-                } else {
-                    CatalogStatus::Unknown
-                },
-                fetched_at: status.fetched_at,
-                observed_at: None,
-                base_url_fingerprint: None,
-                model_count: status.offering_count,
-                error: result.err().map(|error| match error {
-                    crate::models_dev_live::ModelsDevRefreshError::Disabled => "fetch_disabled",
-                    crate::models_dev_live::ModelsDevRefreshError::Network(_) => "network",
-                    crate::models_dev_live::ModelsDevRefreshError::HttpStatus(_) => "http_status",
-                    crate::models_dev_live::ModelsDevRefreshError::InvalidResponse(_) => {
-                        "invalid_response"
-                    }
-                    crate::models_dev_live::ModelsDevRefreshError::EmptyCatalog => "empty_catalog",
-                    crate::models_dev_live::ModelsDevRefreshError::Io(_) => "cache_io",
-                }),
-            });
-        }
-        use futures_util::StreamExt;
-        receipts.extend(
-            futures_util::stream::iter(&identities)
-                .map(|identity| update_provider_catalog(config, identity))
-                .buffered(4)
-                .collect::<Vec<_>>()
-                .await,
-        );
-        let updated = receipts
-            .iter()
-            .filter(|receipt| receipt.outcome == "updated")
-            .count();
-        let loaded = receipts
-            .iter()
-            .filter(|receipt| receipt.outcome == "loaded")
-            .count();
-        let failed = receipts
-            .iter()
-            .filter(|receipt| receipt.outcome == "failed")
-            .count();
-        let skipped = receipts
-            .iter()
-            .filter(|receipt| receipt.outcome == "skipped")
-            .count();
-        if json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "updated": updated, "loaded": loaded, "failed": failed, "skipped": skipped,
-                    "catalogs": receipts,
-                }))?
-            );
+mod list_models;
+pub use list_models::run_models;
+
+fn format_epoch_freshness(epoch_secs: u64, now_secs: u64) -> String {
+    let utc = i64::try_from(epoch_secs)
+        .ok()
+        .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+        .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_else(|| epoch_secs.to_string());
+    let age = if now_secs >= epoch_secs {
+        let diff = now_secs - epoch_secs;
+        if diff < 60 {
+            format!("{diff}s ago")
+        } else if diff < 3600 {
+            format!("{}m ago", diff / 60)
+        } else if diff < 86_400 {
+            format!("{}h ago", diff / 3600)
         } else {
-            println!(
-                "{}",
-                tr(locale, MessageId::ModelsUpdateSummary)
-                    .replace("{updated}", &updated.to_string())
-                    .replace("{loaded}", &loaded.to_string())
-                    .replace("{failed}", &failed.to_string())
-                    .replace("{skipped}", &skipped.to_string())
-            );
-            for receipt in &receipts {
-                println!(
-                    "{}\t{}\tmodels={}\tfetched_at={}\tobserved_at={}\tsource={}\tstatus={}{}",
-                    receipt.provider,
-                    receipt.outcome,
-                    receipt.model_count,
-                    receipt
-                        .fetched_at
-                        .map_or_else(|| "unknown".to_string(), |timestamp| timestamp.to_string()),
-                    receipt
-                        .observed_at
-                        .map_or_else(|| "unknown".to_string(), |timestamp| timestamp.to_string()),
-                    receipt.source,
-                    serde_json::to_string(&receipt.status)?,
-                    receipt
-                        .error
-                        .map_or_else(String::new, |error| format!("\terror={error}"))
-                );
-            }
+            format!("{}d ago", diff / 86_400)
         }
-        if failed > 0 {
-            anyhow::bail!("{}", tr(locale, MessageId::ModelsUpdatePartial));
-        }
-        return Ok(());
-    }
-    let identity = &identities[0];
-    let mut route_config = config.clone();
-    route_config
-        .scope_to_provider_identity(identity)
-        .map_err(anyhow::Error::msg)?;
-    let models = listed_models_for_route(&route_config, identity);
-    let default_model = route_config.default_model();
-    if json {
-        // Preserve the existing array + AvailableModel field shape.
-        let chatgpt_roster = (identity.provider == ProviderKind::OpenaiCodex)
-            .then(|| codex_model_cache::model_roster_for(&route_config));
-        let rows: Vec<_> = models
-            .iter()
-            .map(|id| crate::client::AvailableModel {
-                id: id.clone(),
-                display_name: chatgpt_roster
-                    .as_ref()
-                    .and_then(|roster| roster.metadata_for(id))
-                    .and_then(|model| model.display_name.clone()),
-                owned_by: None,
-                created: None,
-            })
-            .collect();
-        println!("{}", serde_json::to_string_pretty(&rows)?);
     } else {
-        println!(
-            "{}",
-            tr(locale, MessageId::ModelsListHeader)
-                .replace("{provider}", identity.key.as_str())
-                .replace("{model}", &default_model)
-        );
-        let receipt = if identity.provider == ProviderKind::OpenaiCodex {
-            codex_receipt(&route_config, identity)
-        } else {
-            roster_receipt(&route_config, identity, models.len())
-        };
-        println!(
-            "source={}\tstatus={}\tfetched_at={}\tobserved_at={}",
-            receipt.source,
-            serde_json::to_string(&receipt.status)?,
-            receipt
-                .fetched_at
-                .map_or_else(|| "unknown".to_string(), |timestamp| timestamp.to_string()),
-            receipt
-                .observed_at
-                .map_or_else(|| "unknown".to_string(), |timestamp| timestamp.to_string())
-        );
-        if receipt.model_count == 0 {
-            println!("{}", tr(locale, MessageId::ModelsSourceFallback));
-        }
-        for model in models {
-            println!("{} {model}", if model == default_model { "*" } else { " " });
-        }
-        println!("{}", tr(locale, MessageId::ModelsListHint));
+        "in future".to_string()
+    };
+    format!("{utc} ({age})")
+}
+
+fn format_receipt_freshness_fields(
+    fetched_at: Option<u64>,
+    observed_at: Option<u64>,
+    now_secs: u64,
+) -> String {
+    let mut parts = Vec::new();
+    match fetched_at {
+        Some(ts) => parts.push(format!(
+            "fetched_at={}",
+            format_epoch_freshness(ts, now_secs)
+        )),
+        None => parts.push("fetched_at=unknown".to_string()),
     }
-    Ok(())
+    if let Some(ts) = observed_at {
+        parts.push(format!(
+            "observed_at={}",
+            format_epoch_freshness(ts, now_secs)
+        ));
+    }
+    parts.join("\t")
 }
 
 // ============================================================================
@@ -2361,6 +2307,7 @@ pub enum RequestPayloadMode {
     Responses,
     /// Native Anthropic Messages API `/v1/messages` payload (#3014).
     AnthropicMessages,
+    GenerateContent,
 }
 
 /// Resolve the provider capability for a given [`ProviderKind`] and resolved
@@ -2384,6 +2331,9 @@ const fn payload_mode_for_wire(
         codewhale_config::provider::WireFormat::AnthropicMessages => {
             RequestPayloadMode::AnthropicMessages
         }
+        codewhale_config::provider::WireFormat::GenerateContent => {
+            RequestPayloadMode::GenerateContent
+        }
     }
 }
 
@@ -2394,6 +2344,22 @@ pub(crate) fn provider_uses_anthropic_messages_floor(provider: ProviderKind) -> 
             codewhale_config::provider::WireFormat::AnthropicMessages,
         )
         && matches!(descriptor.family(), "anthropic" | "minimax" | "openmodel")
+}
+
+fn prioritized_catalog_limit(
+    offering: Option<&CatalogOffering>,
+    field: &str,
+    catalog_value: Option<u32>,
+    route_value: Option<u32>,
+    intrinsic_value: Option<u32>,
+) -> Option<u32> {
+    match offering.map(|row| row.fact_source(field)) {
+        Some(CatalogSource::Bundled) | None => intrinsic_value.or(route_value).or(catalog_value),
+        Some(CatalogSource::ModelsDevLive { .. }) => {
+            intrinsic_value.or(catalog_value).or(route_value)
+        }
+        Some(_) => catalog_value.or(route_value).or(intrinsic_value),
+    }
 }
 
 pub(crate) fn catalog_max_output_for_route(provider: ProviderKind, model: &str) -> Option<u32> {
@@ -2409,23 +2375,26 @@ pub(crate) fn catalog_max_output_for_route(provider: ProviderKind, model: &str) 
         .and_then(|row| row.model.as_ref())
         .map(|id| id.as_str());
     let route_offering = resolved.as_ref().and_then(|row| row.offering.as_ref());
-    let catalog_offering = bundled_catalog_offering_for_model(provider, wire_id);
-
-    codewhale_models::max_output_tokens_for_model(wire_id)
+    let catalog_offering = catalog_offering_for_model(provider, wire_id);
+    let catalog_output = catalog_offering
+        .as_ref()
+        .and_then(|offering| offering.limit.as_ref())
+        .and_then(|limit| limit.output)
+        .and_then(|limit| u32::try_from(limit).ok());
+    let route_output = route_offering
+        .and_then(|offering| offering.limits.output_tokens)
+        .and_then(|limit| u32::try_from(limit).ok());
+    let intrinsic_output = codewhale_models::max_output_tokens_for_model(wire_id)
         .or_else(|| logical.and_then(codewhale_models::max_output_tokens_for_model))
-        .or_else(|| canonical.and_then(codewhale_models::max_output_tokens_for_model))
-        .or_else(|| {
-            route_offering
-                .and_then(|offering| offering.limits.output_tokens)
-                .and_then(|limit| u32::try_from(limit).ok())
-        })
-        .or_else(|| {
-            catalog_offering
-                .as_ref()
-                .and_then(|offering| offering.limit.as_ref())
-                .and_then(|limit| limit.output)
-                .and_then(|limit| u32::try_from(limit).ok())
-        })
+        .or_else(|| canonical.and_then(codewhale_models::max_output_tokens_for_model));
+
+    prioritized_catalog_limit(
+        catalog_offering.as_ref(),
+        "limit.output",
+        catalog_output,
+        route_output,
+        intrinsic_output,
+    )
 }
 
 #[must_use]
@@ -2447,13 +2416,15 @@ pub fn provider_capability_with_wire(
         .and_then(|row| row.model.as_ref())
         .map(|id| id.as_str());
     let route_offering = resolved.as_ref().and_then(|row| row.offering.as_ref());
-    let catalog_offering = bundled_catalog_offering_for_model(provider, wire_id);
+    let catalog_offering = catalog_offering_for_model(provider, wire_id);
 
     let request_payload_mode = if provider == ProviderKind::Custom {
         if codewhale_config::provider::wire_dialect_prefers_anthropic(wire) {
             RequestPayloadMode::AnthropicMessages
         } else if codewhale_config::provider::wire_dialect_prefers_responses(wire) {
             RequestPayloadMode::Responses
+        } else if codewhale_config::provider::wire_dialect_prefers_generate_content(wire) {
+            RequestPayloadMode::GenerateContent
         } else {
             RequestPayloadMode::ChatCompletions
         }
@@ -2489,7 +2460,13 @@ pub fn provider_capability_with_wire(
         return ProviderCapability {
             provider,
             resolved_model: resolved_model.to_string(),
-            context_window: codewhale_runtime::config::OPENAI_CODEX_EFFECTIVE_CONTEXT_WINDOW_TOKENS,
+            context_window: if wire_id
+                == codewhale_config::catalog::reviewed::constants::OPENAI_GPT_6_3_ASTRA_MODEL
+            {
+                272_000
+            } else {
+                codewhale_runtime::config::OPENAI_CODEX_EFFECTIVE_CONTEXT_WINDOW_TOKENS
+            },
             max_output: Some(4096),
             thinking_supported: true,
             cache_telemetry_supported: false,
@@ -2511,23 +2488,37 @@ pub fn provider_capability_with_wire(
             .filter(|_| codewhale_models::name_suffix_context_window_hint(candidate).is_none())
     };
     let context_window = if provider == ProviderKind::Ollama {
-        8192
-    } else {
-        intrinsic_window(wire_id)
-            .or_else(|| logical.and_then(intrinsic_window))
-            .or_else(|| canonical.and_then(intrinsic_window))
-            .or_else(|| {
-                route_offering
-                    .and_then(|offering| offering.limits.context_tokens)
-                    .and_then(|window| u32::try_from(window).ok())
-            })
+        route_offering
+            .and_then(|offering| offering.limits.context_tokens)
+            .and_then(|window| u32::try_from(window).ok())
             .or_else(|| {
                 catalog_offering
                     .as_ref()
                     .and_then(|offering| offering.limit.as_ref())
-                    .and_then(|limit| limit.context)
+                    .and_then(|limit| limit.context.or(limit.input))
                     .and_then(|window| u32::try_from(window).ok())
             })
+            .unwrap_or(8192)
+    } else {
+        let catalog_context = catalog_offering
+            .as_ref()
+            .and_then(|offering| offering.limit.as_ref())
+            .and_then(|limit| limit.context.or(limit.input))
+            .and_then(|window| u32::try_from(window).ok());
+        let route_context = route_offering
+            .and_then(|offering| offering.limits.context_tokens)
+            .and_then(|window| u32::try_from(window).ok());
+        let intrinsic = intrinsic_window(wire_id)
+            .or_else(|| logical.and_then(intrinsic_window))
+            .or_else(|| canonical.and_then(intrinsic_window));
+        let prioritized = prioritized_catalog_limit(
+            catalog_offering.as_ref(),
+            "limit.context",
+            catalog_context,
+            route_context,
+            intrinsic,
+        );
+        prioritized
             .or_else(|| codewhale_models::name_suffix_context_window_hint(wire_id))
             .unwrap_or(if anthropic_floor {
                 200_000
@@ -2555,13 +2546,28 @@ pub fn provider_capability_with_wire(
         || logical.is_some_and(codewhale_models::model_supports_reasoning)
         || canonical.is_some_and(codewhale_models::model_supports_reasoning);
 
-    let cache_telemetry_supported = matches!(
-        provider,
-        ProviderKind::Anthropic
-            | ProviderKind::Deepseek
-            | ProviderKind::NvidiaNim
-            | ProviderKind::Volcengine
-    );
+    let cache_telemetry_supported = catalog_offering
+        .as_ref()
+        .and_then(|offering| offering.cost.as_ref())
+        .is_some_and(|cost| cost.cache_read.is_some())
+        || matches!(
+            provider,
+            ProviderKind::Anthropic
+                | ProviderKind::Deepseek
+                | ProviderKind::NvidiaNim
+                | ProviderKind::Volcengine
+                | ProviderKind::Openai
+                | ProviderKind::OpenaiCodex
+                | ProviderKind::Google
+                | ProviderKind::Moonshot
+                | ProviderKind::Zai
+                | ProviderKind::Stepfun
+                | ProviderKind::Minimax
+                | ProviderKind::XiaomiMimo
+                | ProviderKind::Xai
+                | ProviderKind::Openrouter
+                | ProviderKind::Orcarouter
+        );
 
     ProviderCapability {
         provider,
@@ -3582,6 +3588,36 @@ mod tests {
             after_clear.offerings, bundled_only.offerings,
             "clearing live must restore the bundled-only merge content"
         );
+    }
+
+    #[test]
+    fn official_go_requires_current_account_proof_after_empty_or_denied_refresh() {
+        use codewhale_config::catalog::CatalogRefreshError;
+        use codewhale_config::route::{LogicalModelRef, RouteRequest};
+
+        let _live = lock_live_snapshot();
+        clear_live_snapshot();
+        let provider = ProviderKind::OpencodeGo;
+        let base = "https://opencode.ai/inference/go/v1";
+        let request = RouteRequest {
+            explicit_provider: Some(provider),
+            model_selector: Some(LogicalModelRef::from(provider.provider().default_model())),
+            saved_provider_model: None,
+            base_url_override: Some(base.to_string()),
+            limit_overrides: Vec::new(),
+            wire_override: None,
+            responses_profile_override: None,
+        };
+        for status in [
+            CatalogStatus::Fresh,
+            CatalogStatus::Stale { age_secs: 1 },
+            CatalogStatus::Failed {
+                reason: CatalogRefreshError::Forbidden,
+            },
+        ] {
+            let catalog = runtime_catalog_resolver_for_identity(provider, None, base, status);
+            assert!(catalog.resolver.resolve(&request).is_err());
+        }
     }
 
     #[test]
@@ -5149,5 +5185,140 @@ mod tests {
             provider_capability(ProviderKind::Concentrate, "deepseek-v4-pro").request_payload_mode,
             RequestPayloadMode::Responses
         );
+    }
+
+    #[test]
+    fn provider_capability_prefers_live_limits_and_preserves_ollama_show_context() {
+        let _live = lock_live_snapshot();
+        clear_live_snapshot();
+
+        merge_live_offerings(vec![
+            CatalogOffering {
+                provider: "ollama".to_string(),
+                wire_model_id: "qwen3:32b".to_string(),
+                endpoint_key: "chat".to_string(),
+                default_for_provider: true,
+                limit: Some(codewhale_config::models_dev::ModelsDevLimit {
+                    context: Some(131_072),
+                    input: Some(131_072),
+                    output: None,
+                }),
+                reasoning: Some(true),
+                source: CatalogSource::Live {
+                    base_url_fingerprint: "ollama-fp".to_string(),
+                    fetched_at: 1,
+                },
+                ..Default::default()
+            },
+            CatalogOffering {
+                provider: "sglang".to_string(),
+                wire_model_id: "deepseek-ai/DeepSeek-V4-Pro".to_string(),
+                endpoint_key: "chat".to_string(),
+                limit: Some(codewhale_config::models_dev::ModelsDevLimit {
+                    context: Some(131_072),
+                    input: None,
+                    output: Some(16_384),
+                }),
+                source: CatalogSource::Live {
+                    base_url_fingerprint: "sglang-fp".to_string(),
+                    fetched_at: 1,
+                },
+                ..Default::default()
+            },
+        ]);
+
+        let ollama_cap = provider_capability(ProviderKind::Ollama, "qwen3:32b");
+        assert_eq!(ollama_cap.context_window, 131_072);
+        assert!(ollama_cap.thinking_supported);
+
+        let mut stale_ps_row = CatalogOffering {
+            provider: "ollama".to_string(),
+            wire_model_id: "qwen3:32b".to_string(),
+            endpoint_key: "chat".to_string(),
+            limit: Some(codewhale_config::models_dev::ModelsDevLimit {
+                context: Some(16_384),
+                input: Some(131_072),
+                output: None,
+            }),
+            source: CatalogSource::Live {
+                base_url_fingerprint: "ollama-fp".to_string(),
+                fetched_at: 1,
+            },
+            ..Default::default()
+        };
+        stale_ps_row
+            .fact_sources
+            .insert("limit.context.ps".to_string(), stale_ps_row.source.clone());
+        let expired_ps = current_local_context(ProviderKind::Ollama, stale_ps_row);
+        assert_eq!(
+            expired_ps.limit.as_ref().and_then(|limit| limit.context),
+            Some(131_072)
+        );
+
+        let show_only_row = CatalogOffering {
+            provider: "ollama".to_string(),
+            wire_model_id: "qwen3:32b".to_string(),
+            endpoint_key: "chat".to_string(),
+            limit: Some(codewhale_config::models_dev::ModelsDevLimit {
+                context: Some(131_072),
+                input: Some(131_072),
+                output: None,
+            }),
+            source: CatalogSource::Live {
+                base_url_fingerprint: "ollama-fp".to_string(),
+                fetched_at: 1,
+            },
+            ..Default::default()
+        };
+        let retained_show = current_local_context(ProviderKind::Ollama, show_only_row);
+        assert_eq!(
+            retained_show.limit.as_ref().and_then(|limit| limit.context),
+            Some(131_072)
+        );
+
+        let sglang_live_cap = provider_capability(ProviderKind::Sglang, "deepseek-v4-pro");
+        assert_eq!(sglang_live_cap.context_window, 131_072);
+        assert_eq!(sglang_live_cap.max_output, Some(16_384));
+
+        set_live_snapshot(
+            CatalogSnapshot {
+                offerings: vec![CatalogOffering {
+                    provider: "google".to_string(),
+                    wire_model_id: "gemma-4-31b-it".to_string(),
+                    endpoint_key: "chat".to_string(),
+                    limit: Some(codewhale_config::models_dev::ModelsDevLimit {
+                        context: Some(524_288),
+                        input: None,
+                        output: Some(65_536),
+                    }),
+                    source: CatalogSource::ModelsDevLive { fetched_at: 10 },
+                    ..Default::default()
+                }],
+            },
+            LiveSource::ModelsDev,
+        );
+        let models_dev_live_cap = provider_capability(ProviderKind::Google, "gemma-4-31b-it");
+        assert_eq!(models_dev_live_cap.context_window, 524_288);
+        assert_eq!(models_dev_live_cap.max_output, Some(65_536));
+
+        clear_live_snapshot();
+    }
+
+    #[test]
+    fn format_receipt_freshness_renders_utc_age_and_omits_unknown_observed_at() {
+        let epoch = 1_796_107_052;
+        let now = epoch + 300;
+        let only_fetched = format_receipt_freshness_fields(Some(epoch), None, now);
+        assert_eq!(only_fetched, "fetched_at=2026-12-01T06:37:32Z (5m ago)");
+        assert!(!only_fetched.contains("observed_at"));
+
+        let both = format_receipt_freshness_fields(Some(epoch), Some(epoch + 240), now);
+        assert_eq!(
+            both,
+            "fetched_at=2026-12-01T06:37:32Z (5m ago)\tobserved_at=2026-12-01T06:41:32Z (1m ago)"
+        );
+
+        let unknown = format_receipt_freshness_fields(None, None, now);
+        assert_eq!(unknown, "fetched_at=unknown");
     }
 }

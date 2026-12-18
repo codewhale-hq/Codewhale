@@ -17,9 +17,10 @@ use serde_json::json;
 
 use crate::tools::spec::{
     ResourceClaim, ToolError, ToolExecutionOutcome, ToolResult, ToolResultContentBlock,
-    schedule_non_conflicting,
+    ToolTerminalStatus, schedule_non_conflicting,
 };
 use codewhale_models::{Tool, ToolCaller};
+use codewhale_tools::names::REQUEST_USER_INPUT_NAME;
 
 use super::ToolUseState;
 
@@ -52,17 +53,20 @@ pub const FLEET_FINAL_REPORT_NOTICE: &str = "Fleet no-progress final report: per
 pub const FLEET_NO_PROGRESS_STOP: &str = "Fleet worker stopped after repeated permission denials without new evidence. Work and tool results are retained in the transcript; review the blocker before resuming.";
 
 /// Progress observations for one provider response, independent of tool finish
-/// order. Only typed permission denials contribute to the retry guard (#6015).
+/// order. Permission denials and failed requests have separate retry budgets.
 #[derive(Default)]
 pub struct FleetDenialBatch {
     denied: std::collections::HashSet<String>,
     made_progress: bool,
+    failed: std::collections::HashSet<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FleetDenialAction {
     Continue,
     SwitchStrategy,
+    RepeatedFailure,
+    StopFailures,
     FinalReport,
 }
 
@@ -73,6 +77,7 @@ pub enum FleetDenialAction {
 /// Fleet sub-agent workers run the same guard in their own loop (#6015).
 #[derive(Default)]
 pub struct FleetDenialGuard {
+    failures: std::collections::HashMap<[u8; 32], u8>,
     denied_rounds: std::collections::HashMap<String, u8>,
     switch_requested: bool,
     recovery_denied_rounds: u8,
@@ -153,6 +158,28 @@ impl FleetDenialGuard {
             batch.denied.insert(action.to_owned());
             return;
         }
+        if matches!(
+            status,
+            ToolTerminalStatus::Failed | ToolTerminalStatus::InvalidArguments
+        ) && matches!(
+            action,
+            "read_file"
+                | "write_file"
+                | "edit_file"
+                | "multi_edit"
+                | "apply_patch"
+                | "read"
+                | "write"
+                | "edit"
+        ) {
+            use sha2::{Digest, Sha256};
+            let mut hash = Sha256::new();
+            hash.update(action.as_bytes());
+            hash.update([0]);
+            hash.update(codewhale_runtime::hashing::canonical_json(input).as_bytes());
+            batch.failed.insert(hash.finalize().into());
+            return;
+        }
         let Ok(output) = result else { return };
         if status != ToolTerminalStatus::Succeeded
             || !output.success
@@ -173,12 +200,7 @@ impl FleetDenialGuard {
         // neither new evidence nor a failure. Its own timeouts still govern it.
         if matches!(
             action,
-            "exec_shell_wait"
-                | "exec_wait"
-                | "terminal_wait"
-                | "terminal/wait"
-                | "wait_for_dev_server"
-                | "sleep"
+            "exec_shell_wait" | "exec_wait" | "terminal_wait" | "wait_for_dev_server" | "sleep"
         ) || name == "agent"
             && input
                 .get("action")
@@ -231,11 +253,26 @@ impl FleetDenialGuard {
             return FleetDenialAction::Continue;
         }
         if batch.made_progress {
+            self.failures.clear();
             self.denied_rounds.clear();
             self.switch_requested = false;
             self.recovery_denied_rounds = 0;
             self.denial_rounds_without_progress = 0;
             return FleetDenialAction::Continue;
+        }
+        let mut repeated = 0;
+        for key in batch.failed {
+            if self.failures.len() < Self::MAX_OBSERVATIONS || self.failures.contains_key(&key) {
+                let count = self.failures.entry(key).or_default();
+                *count = count.saturating_add(1);
+                repeated = repeated.max(*count);
+            }
+        }
+        if repeated >= 4 {
+            return FleetDenialAction::StopFailures;
+        }
+        if repeated == 2 && batch.denied.is_empty() {
+            return FleetDenialAction::RepeatedFailure;
         }
         if batch.denied.is_empty() {
             return FleetDenialAction::Continue;
@@ -293,6 +330,7 @@ pub(super) struct ToolExecutionPlan {
     pub(super) guard_result: Option<ToolResult>,
     pub(super) grants_outside_workspace_read: bool,
     pub(super) creator_gate: Option<crate::extension_host::creator_policy::CreatorGatePlan>,
+    pub(super) search_consent: bool,
 }
 
 pub(super) enum ToolExecutionBatch {
@@ -386,8 +424,12 @@ pub fn content_without_approval_note(result: &ToolResult) -> &str {
 // Hold the lock guard for the duration of a tool execution.
 // The inner guards are held for RAII purposes (dropped when the guard is dropped).
 pub(super) enum ToolExecGuard<'a> {
-    Read(#[allow(dead_code)] tokio::sync::RwLockReadGuard<'a, ()>),
-    Write(#[allow(dead_code)] tokio::sync::RwLockWriteGuard<'a, ()>),
+    Read {
+        _guard: tokio::sync::RwLockReadGuard<'a, ()>,
+    },
+    Write {
+        _guard: tokio::sync::RwLockWriteGuard<'a, ()>,
+    },
 }
 
 // === Caller policy and errors ========================================
@@ -423,7 +465,8 @@ fn mentions_mode_word(lower: &str) -> bool {
 
 #[cfg(test)]
 pub(super) fn format_tool_error(err: &ToolError, tool_name: &str) -> String {
-    format_tool_error_with_schema(err, tool_name, None)
+    let status = ToolExecutionOutcome::from_legacy(Err(err.clone())).status;
+    format_tool_error_with_schema(err, tool_name, status, None)
 }
 
 const VALID_SHAPE_MAX_BYTES: usize = 2 * 1024;
@@ -431,8 +474,10 @@ const VALID_SHAPE_MAX_BYTES: usize = 2 * 1024;
 pub(super) fn format_tool_error_with_schema(
     err: &ToolError,
     tool_name: &str,
+    terminal_status: ToolTerminalStatus,
     input_schema: Option<&serde_json::Value>,
 ) -> String {
+    let mut feedback = json!({ "terminal_status": terminal_status.as_str() });
     let message = match err {
         ToolError::InvalidInput { message } => {
             format!("Invalid input for tool '{tool_name}': {message}")
@@ -441,13 +486,49 @@ pub(super) fn format_tool_error_with_schema(
             format!("Tool '{tool_name}' is missing required field '{field}'")
         }
         ToolError::PathEscape { path } => format!(
-            "Path escapes workspace: {}. Use a workspace-relative path or enable trust mode.",
+            "Path escapes workspace: {}. Use a permitted workspace-relative path.",
             path.display()
         ),
-        ToolError::ExecutionFailed { message, .. } => message.clone(),
-        ToolError::Timeout { seconds } => format!(
-            "Tool '{tool_name}' timed out after {seconds}s. Try a narrower scope or a longer timeout."
-        ),
+        ToolError::ExecutionFailed { message, metadata } => {
+            if tool_name == "bash"
+                && let Some(metadata) = metadata
+                && let Some(process_status) =
+                    match metadata.get("status").and_then(serde_json::Value::as_str) {
+                        Some("Failed") => Some("failed"),
+                        Some("Killed") => Some("killed"),
+                        Some("TimedOut") => Some("timed_out"),
+                        _ => None,
+                    }
+            {
+                feedback["process_status"] = json!(process_status);
+                if let Some(exit_code) = metadata
+                    .get("exit_code")
+                    .and_then(serde_json::Value::as_i64)
+                {
+                    feedback["exit_code"] = json!(exit_code);
+                }
+                if process_status == "timed_out" {
+                    feedback["timeout_phase"] = json!("execution");
+                }
+                if matches!(process_status, "killed" | "timed_out") {
+                    feedback["next_action"] = json!("check_partial_effects");
+                }
+            }
+            message.clone()
+        }
+        ToolError::Timeout { seconds } if tool_name == REQUEST_USER_INPUT_NAME => {
+            feedback["timeout_phase"] = json!("user_input");
+            feedback["next_action"] = json!("report_or_wait_for_user");
+            format!(
+                "The user input request expired after {seconds}s without an answer. Continue only with the information already available, or report the blocker and wait for instructions."
+            )
+        }
+        ToolError::Timeout { seconds } => {
+            feedback["next_action"] = json!("check_partial_effects");
+            format!(
+                "Tool '{tool_name}' timed out after {seconds}s. Check whether any work is still running or left partial effects before retrying."
+            )
+        }
         ToolError::Cancelled { message } => message.clone(),
         ToolError::NotAvailable { message } => {
             let lower = message.to_ascii_lowercase();
@@ -470,18 +551,17 @@ pub(super) fn format_tool_error_with_schema(
         }
         ToolError::PermissionDenied { message } => {
             let lower = message.to_ascii_lowercase();
-            // #3020: messages that already name the denial cause get no
-            // conflicting "Adjust approval mode" suffix. They keep the
-            // `Tool '…' was denied:` lead, which is how a receipt tells a
-            // call Codewhale blocked from one that ran and failed; an
-            // approval denial already starts `Tool '…' denied by user`.
+            // #3020: An approval denial preserves the user's decision verbatim.
+            // Other denials keep the lead that distinguishes a blocked call
+            // from one that ran and failed.
             if lower.contains("denied by user") {
-                message.clone()
+                return message.clone();
             } else if mentions_mode_word(&lower) || lower.contains("allow_shell") {
                 format!("Tool '{tool_name}' was denied: {message}")
             } else {
+                feedback["next_action"] = json!("use_permitted_approach_or_report");
                 format!(
-                    "Tool '{tool_name}' was denied: {message}. Adjust approval mode or request permission."
+                    "Tool '{tool_name}' was denied: {message}. Use another permitted approach or report the blocker."
                 )
             }
         }
@@ -492,7 +572,7 @@ pub(super) fn format_tool_error_with_schema(
         ToolError::MissingField { field } => ("missing_field", Some(field.as_str())),
         ToolError::PathEscape { .. } => ("path_escape", Some("path")),
         ToolError::NotAvailable { .. } => ("tool_not_available", Some("tool_name")),
-        _ => return message,
+        _ => return format!("{message}\nTool terminal feedback: {feedback}"),
     };
     let valid_shape = match input_schema {
         Some(schema) if schema.to_string().len() <= VALID_SHAPE_MAX_BYTES => schema.clone(),
@@ -506,16 +586,20 @@ pub(super) fn format_tool_error_with_schema(
                 .unwrap_or_default(),
             "guidance": format!("Full field types are in the advertised input schema for '{tool_name}'")
         }),
+        None if matches!(err, ToolError::NotAvailable { .. }) => serde_json::json!({
+            "type": "object",
+            "guidance": "Check which tools are available and use an advertised name."
+        }),
         None => serde_json::json!({
             "type": "object",
             "guidance": format!("Use the advertised input schema for '{tool_name}'")
         }),
     };
-    let feedback = serde_json::json!({
+    let feedback = json!({
         "category": category,
         "bad_field": bad_field,
         "valid_shape": valid_shape,
-        "retryable": true,
+        "retryable": matches!(err, ToolError::InvalidInput { .. } | ToolError::MissingField { .. }),
         "side_effect_status": "not_started"
     });
     format!("{message}\nTool validation feedback: {feedback}")
@@ -674,6 +758,16 @@ pub(super) fn malformed_tool_arguments_error(buffer: &str) -> String {
     format!("malformed tool arguments from model: expected valid JSON, got {buffer:?}")
 }
 
+pub(super) fn tool_input_log_line(
+    event: &str,
+    name: &str,
+    id: &str,
+    input: &serde_json::Value,
+) -> String {
+    let bytes = serde_json::to_vec(input).map_or(0, |encoded| encoded.len());
+    format!("{event} '{name}' (id='{id}'): input {bytes} bytes")
+}
+
 fn strip_code_fences(text: &str) -> Option<String> {
     if !text.contains("```") {
         return None;
@@ -740,6 +834,7 @@ pub(super) fn tool_plan_is_parallel_safe(plan: &ToolExecutionPlan) -> bool {
 
 pub(super) fn tool_plan_can_join_parallel_batch(plan: &ToolExecutionPlan) -> bool {
     plan.blocked_error.is_none()
+        && !plan.search_consent
         && (tool_plan_is_parallel_safe(plan)
             || (plan.detached_start && !plan.approval_required && !plan.interactive))
 }
@@ -773,26 +868,14 @@ pub(super) fn plan_tool_execution_batches(
     batches
 }
 
+/// Parallel-safety gate for MCP tool names, on [`crate::mcp::MCP_READ_HELPER_TOOLS`].
 pub(super) fn mcp_tool_is_parallel_safe(name: &str) -> bool {
-    matches!(
-        name,
-        "list_mcp_resources"
-            | "list_mcp_resource_templates"
-            | "mcp_read_resource"
-            | "read_mcp_resource"
-            | "mcp_get_prompt"
-    )
+    crate::mcp::is_mcp_read_helper(name)
 }
 
+/// Dispatch-path read-only classification, on [`crate::mcp::MCP_READ_HELPER_TOOLS`].
 pub(super) fn mcp_tool_is_read_only(name: &str) -> bool {
-    matches!(
-        name,
-        "list_mcp_resources"
-            | "list_mcp_resource_templates"
-            | "mcp_read_resource"
-            | "read_mcp_resource"
-            | "mcp_get_prompt"
-    )
+    crate::mcp::is_mcp_read_helper(name)
 }
 
 pub(super) fn mcp_tool_approval_description(name: &str, input: &serde_json::Value) -> String {
@@ -886,6 +969,37 @@ pub(super) fn mcp_tool_approval_description(name: &str, input: &serde_json::Valu
 }
 
 #[cfg(test)]
+mod tool_input_log_line_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn log_line_reports_name_call_id_and_size_but_never_argument_values() {
+        let input = json!({
+            "command": "curl -H 'Authorization: Bearer sentinel-secret-value' https://example.test",
+            "nested": { "token": "sentinel-secret-value", "items": ["sentinel-secret-value"] }
+        });
+        let size = serde_json::to_vec(&input).unwrap().len();
+        let line = tool_input_log_line("Planning tool", "exec_shell", "call_1", &input);
+        assert_eq!(
+            line,
+            format!("Planning tool 'exec_shell' (id='call_1'): input {size} bytes")
+        );
+        assert!(!line.contains("sentinel-secret-value"));
+        assert!(!line.contains("command"));
+    }
+
+    #[test]
+    fn log_line_reports_the_size_of_an_empty_input() {
+        let line = tool_input_log_line("Tool block start", "read_file", "call_2", &json!({}));
+        assert_eq!(
+            line,
+            "Tool block start 'read_file' (id='call_2'): input 2 bytes"
+        );
+    }
+}
+
+#[cfg(test)]
 mod schema_json_container_tests {
     use super::*;
     use crate::tools::spec::ToolSpec;
@@ -937,5 +1051,50 @@ mod schema_json_container_tests {
 
         assert_eq!(normalize_schema_json_containers(&mut input, &schema), 0);
         assert_eq!(input, before);
+    }
+}
+
+#[cfg(test)]
+mod mcp_read_helper_classification_tests {
+    use super::{mcp_tool_is_parallel_safe, mcp_tool_is_read_only};
+
+    /// All three classification paths must agree on every shared read-helper name.
+    #[test]
+    fn mcp_read_helper_paths_agree_on_every_shared_name() {
+        for name in crate::mcp::MCP_READ_HELPER_TOOLS {
+            let registry = crate::tools::registry::is_mcp_read_helper(name);
+            let dispatch_read_only = mcp_tool_is_read_only(name);
+            let dispatch_parallel_safe = mcp_tool_is_parallel_safe(name);
+            assert_eq!(
+                registry, dispatch_read_only,
+                "{name}: registry and dispatch read-only classification must agree"
+            );
+            assert_eq!(
+                dispatch_read_only, dispatch_parallel_safe,
+                "{name}: dispatch read-only and parallel-safe classification must agree"
+            );
+            assert!(
+                registry,
+                "{name} is in MCP_READ_HELPER_TOOLS, so every path must classify it as a read helper"
+            );
+        }
+    }
+
+    /// A write-shaped name stays off every read-helper path.
+    #[test]
+    fn mcp_write_shaped_name_is_not_a_read_helper_on_any_path() {
+        let name = "mcp_server_write_file";
+        assert!(
+            !crate::tools::registry::is_mcp_read_helper(name),
+            "{name} must not classify as a read helper in the registry"
+        );
+        assert!(
+            !mcp_tool_is_read_only(name),
+            "{name} must not classify read-only in dispatch"
+        );
+        assert!(
+            !mcp_tool_is_parallel_safe(name),
+            "{name} must not be parallel-safe in dispatch"
+        );
     }
 }

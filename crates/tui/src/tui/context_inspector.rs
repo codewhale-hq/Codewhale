@@ -132,6 +132,28 @@ struct PromptTextLayer<'a> {
     body: &'a str,
 }
 
+fn context_window_source_label(
+    source: codewhale_engine::route_runtime::ContextWindowSource,
+    locale: Locale,
+) -> Cow<'static, str> {
+    use codewhale_engine::route_runtime::ContextWindowSource;
+    if locale == Locale::En {
+        return Cow::Owned(source.display_label());
+    }
+    let id = match source {
+        ContextWindowSource::Configured | ContextWindowSource::UserDeclared => {
+            MessageId::StatusContextSourceConfigured
+        }
+        ContextWindowSource::ConfiguredModel => MessageId::StatusContextSourceConfiguredModel,
+        ContextWindowSource::ProviderReported => MessageId::StatusContextSourceProviderReported,
+        ContextWindowSource::StaticKimiCodeSafeFloor => MessageId::StatusContextSourceKimiSafeFloor,
+        ContextWindowSource::Catalog => MessageId::StatusContextSourceCatalog,
+        ContextWindowSource::NameSuffixHint => MessageId::StatusContextSourceModelHint,
+        ContextWindowSource::Fallback => MessageId::StatusContextSourceFallback,
+    };
+    tr(locale, id)
+}
+
 fn restored_window_label(app: &App, locale: Locale) -> Option<String> {
     let budget = app
         .matching_auto_budget()
@@ -216,9 +238,10 @@ pub fn build_context_inspector_text(app: &App, locale: Locale) -> String {
         ContextPressure::Ok => tr(locale, MessageId::CtxInspOk),
     };
     let tokens_unit = tr(locale, MessageId::CtxInspTokens);
+    let source_label = context_window_source_label(app.effective_context_window_source(), locale);
     let _ = writeln!(
         out,
-        "{ctx_label}: {status_label} - ~{used}/{max} {tokens_unit} ({percent:.1}%)",
+        "{ctx_label}: {status_label} - ~{used}/{max} {tokens_unit} ({percent:.1}% · {source_label})",
         ctx_label = tr(locale, MessageId::CtxInspContext),
     );
     let cells = tr(locale, MessageId::CtxInspCells);
@@ -783,11 +806,13 @@ pub(crate) struct ContextInspectorView {
     used: usize,
     max: u32,
     percent: f64,
+    window_source: codewhale_engine::route_runtime::ContextWindowSource,
     model: String,
     workspace: String,
     restored_window: Option<String>,
     auto_compact: bool,
     threshold: f64,
+    compact_threshold_tokens: usize,
     rows: Vec<ContextBucket>,
     selected: usize,
     hitboxes: RefCell<Vec<(u16, usize)>>,
@@ -801,11 +826,13 @@ impl ContextInspectorView {
             used: 0,
             max: 0,
             percent: 0.0,
+            window_source: app.effective_context_window_source(),
             model: String::new(),
             workspace: String::new(),
             restored_window: None,
             auto_compact: app.auto_compact,
             threshold: 0.0,
+            compact_threshold_tokens: 0,
             rows: Vec::new(),
             selected: 0,
             hitboxes: RefCell::new(Vec::new()),
@@ -826,10 +853,12 @@ impl ContextInspectorView {
         self.used = used;
         self.max = max;
         self.percent = percent;
+        self.window_source = app.effective_context_window_source();
         self.model = app.model_display_label();
         self.restored_window = restored_window_label(app, app.ui_locale);
         self.workspace = codewhale_util::utils::display_path(&app.workspace);
         self.auto_compact = app.auto_compact;
+        self.compact_threshold_tokens = app.compact_threshold;
         self.threshold = if app.auto_compact && max > 0 {
             (app.compact_threshold as f64 * 100.0 / f64::from(max)).clamp(0.0, 100.0)
         } else {
@@ -987,6 +1016,12 @@ impl ModalView for ContextInspectorView {
         );
         let width = usize::from(content.width);
         let ascii = crate::tui::color_compat::ascii_safe_enabled();
+        let source_label = context_window_source_label(self.window_source, self.locale);
+        let source_style = if self.window_source.is_verified() {
+            Style::default().fg(palette::TEXT_MUTED)
+        } else {
+            Style::default().fg(palette::STATUS_WARNING)
+        };
         let mut lines = vec![
             Line::from(vec![
                 Span::styled(
@@ -998,9 +1033,10 @@ impl ModalView for ContextInspectorView {
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
-                    format!(" · {:.1}% · {}", self.percent, self.model),
+                    format!(" · {:.1}% · {} · ", self.percent, self.model),
                     Style::default().fg(palette::TEXT_MUTED),
                 ),
+                Span::styled(source_label.into_owned(), source_style),
             ]),
             Line::from(Span::styled(
                 crate::tui::workspace_context::truncate_left(&self.workspace, width),
@@ -1012,45 +1048,42 @@ impl ModalView for ContextInspectorView {
             )),
         ];
 
+        let mut meter_row_y: Option<u16> = None;
         if content.height >= 11 && content.width >= 24 {
-            let cells = usize::from(content.width.saturating_sub(2)).min(60);
-            let system_cells = ((self.rows[0].percent / 100.0) * cells as f64).round() as usize;
-            let message_cells = ((self.rows[1].percent / 100.0) * cells as f64).round() as usize;
-            let system_cells = system_cells.min(cells);
-            let message_cells = message_cells.min(cells.saturating_sub(system_cells));
-            let free_cells = cells.saturating_sub(system_cells + message_cells);
-            let (sys_ch, msg_ch, free_ch) = if ascii {
-                ("#", "=", ".")
-            } else {
-                ("█", "▓", "░")
-            };
-            lines.push(Line::from(vec![
-                Span::styled(
-                    sys_ch.repeat(system_cells),
-                    Style::default().fg(palette::WHALE_ACTION),
-                ),
-                Span::styled(
-                    msg_ch.repeat(message_cells),
-                    Style::default().fg(palette::WHALE_LIVE),
-                ),
-                Span::styled(
-                    free_ch.repeat(free_cells),
-                    Style::default().fg(palette::BORDER_COLOR),
-                ),
-            ]));
-            lines.push(Line::from(Span::styled(
-                if self.auto_compact {
-                    tr(self.locale, MessageId::CtxInspAutoCompactAt)
-                        .replace("{threshold}", &format!("{:.0}", self.threshold))
+            meter_row_y = Some(
+                content
+                    .y
+                    .saturating_add(u16::try_from(lines.len()).unwrap_or(u16::MAX)),
+            );
+            lines.push(Line::default());
+            lines.push(if self.auto_compact {
+                let base = tr(self.locale, MessageId::CtxInspAutoCompactAt)
+                    .replace("{threshold}", &format!("{:.0}", self.threshold));
+                if self.used >= self.compact_threshold_tokens {
+                    Line::from(vec![
+                        Span::styled(base, Style::default().fg(palette::TEXT_MUTED)),
+                        Span::styled(
+                            " · threshold reached",
+                            Style::default().fg(palette::STATUS_WARNING),
+                        ),
+                    ])
                 } else {
+                    let headroom = self.compact_threshold_tokens.saturating_sub(self.used);
+                    Line::from(Span::styled(
+                        format!("{base} · {headroom} tokens headroom"),
+                        Style::default().fg(palette::TEXT_MUTED),
+                    ))
+                }
+            } else {
+                Line::from(Span::styled(
                     format!(
                         "{}: {}",
                         tr(self.locale, MessageId::ConfigLabelAutoCompact),
                         tr(self.locale, MessageId::SubagentsValueOff),
-                    )
-                },
-                Style::default().fg(palette::TEXT_MUTED),
-            )));
+                    ),
+                    Style::default().fg(palette::TEXT_MUTED),
+                ))
+            });
             lines.push(Line::from(Span::styled(
                 if ascii { "-" } else { "─" }.repeat(width),
                 Style::default().fg(palette::BORDER_COLOR),
@@ -1096,6 +1129,47 @@ impl ModalView for ContextInspectorView {
             }
         }
         Paragraph::new(lines).render(content, buf);
+
+        if let Some(y) = meter_row_y
+            && self.rows.len() >= 2
+        {
+            use codewhale_ratatui::{
+                Caps, MeterSegment, Paint, Role, SegmentedMeter, Theme, color::ColorDepth,
+                detect::Appearance,
+            };
+            let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+            let meter_ascii = ascii || no_color;
+            let caps = Caps {
+                depth: if no_color {
+                    ColorDepth::Monochrome
+                } else if meter_ascii {
+                    ColorDepth::Ansi16
+                } else {
+                    ColorDepth::TrueColor
+                },
+                ascii: meter_ascii,
+                appearance: Appearance::Dark,
+            };
+            let theme = Theme::new(caps);
+            let segments = [
+                MeterSegment::new(
+                    self.rows[0].label.as_str(),
+                    self.rows[0].percent,
+                    Role::Accent,
+                ),
+                MeterSegment::new(
+                    self.rows[1].label.as_str(),
+                    self.rows[1].percent,
+                    Role::Live,
+                ),
+            ];
+            let mut meter = SegmentedMeter::new(&segments, 100.0);
+            if self.auto_compact {
+                meter = meter.threshold((self.threshold / 100.0) as f32);
+            }
+            let meter_rect = Rect::new(content.x, y, content.width.min(68), 1);
+            meter.paint(meter_rect, buf, &theme);
+        }
     }
 }
 
@@ -1155,7 +1229,6 @@ mod tests {
             TuiOptions {
                 model: "unknown-model".to_string(),
                 skills_dir: PathBuf::from("/tmp/skills"),
-                notes_path: PathBuf::from("notes.md"),
                 ..crate::tui::test_support::test_tui_options(PathBuf::from("/tmp/project"))
             },
             &Config::default(),
@@ -1632,5 +1705,309 @@ mod tests {
         let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
         assert!(rendered.contains("Auto compact: off"), "{rendered}");
         assert!(!rendered.contains("makes room at"), "{rendered}");
+    }
+
+    #[test]
+    fn push_tools_keeps_details_hint_when_active_tools_fill_cap() {
+        let mut app = test_app();
+        for index in 0..=MAX_TOOL_ROWS {
+            let tool_id = format!("tool-{index}");
+            app.active_tool_details.insert(
+                tool_id.clone(),
+                ToolDetailRecord {
+                    tool_id,
+                    tool_name: format!("read_file_{index}"),
+                    input: serde_json::json!({}),
+                    output: None,
+                },
+            );
+        }
+        let mut out = String::new();
+        push_tools(&mut out, &app, Locale::En);
+        let details = crate::tui::shell_key_routing::display_chord(
+            crate::tui::shell_key_routing::binding(
+                crate::tui::shell_key_routing::ShellBindingId::ToolDetails,
+            )
+            .footer_chord,
+        );
+        let expected_hint =
+            tr(Locale::En, MessageId::CtxInspVHint).replace("{details}", details.as_ref());
+        assert!(out.contains(&expected_hint), "{out}");
+    }
+
+    #[test]
+    fn chatgpt_models_contract_propagates_verified_context_and_surfaces_unverified_fallback() {
+        let _lock = codewhale_engine::test_support::lock_test_env();
+        let home = tempfile::tempdir().expect("tempdir");
+        let root = home.path().canonicalize().expect("canonical tempdir");
+        let _home = codewhale_engine::test_support::EnvVarGuard::set("CODEWHALE_HOME", &root);
+
+        let parsed = codewhale_engine::client::parse_models_response_for_provider(
+            r#"{"models":[
+                {
+                    "slug":"gpt-6.2-sol",
+                    "display_name":"GPT-6.2-Sol",
+                    "visibility":"list",
+                    "context_window":500000,
+                    "max_context_window":872000,
+                    "effective_context_window_percent":95,
+                    "supported_reasoning_levels":[
+                        {"effort":"low","description":"Fast"},
+                        {"effort":"medium","description":"Balanced"},
+                        {"effort":"high","description":"Deep"},
+                        {"effort":"xhigh","description":"Extra"},
+                        {"effort":"max","description":"Max"},
+                        {"effort":"ultra","description":"Ultra"}
+                    ]
+                },
+                {
+                    "slug":"gpt-missing-window",
+                    "display_name":"GPT Missing Window",
+                    "visibility":"list"
+                },
+                {
+                    "slug":"gpt-zero-window",
+                    "display_name":"GPT Zero Window",
+                    "visibility":"list",
+                    "context_window":0
+                },
+                {
+                    "slug":"gpt-oversize-window",
+                    "display_name":"GPT Oversize Window",
+                    "visibility":"list",
+                    "context_window":99000000
+                }
+            ]}"#,
+            codewhale_config::ProviderKind::OpenaiCodex,
+        )
+        .expect("parse ChatGPT models");
+
+        let metadata: Vec<_> = parsed
+            .into_iter()
+            .map(
+                |model| codewhale_runtime::codex_model_roster::CodexModelMetadata {
+                    id: model.id,
+                    display_name: model.display_name,
+                    context_window: model.context_window,
+                    image_input: model.image_input,
+                    reasoning: model.reasoning,
+                    efforts: model.efforts,
+                },
+            )
+            .collect();
+        assert_eq!(metadata[0].context_window, Some(500_000));
+        assert_eq!(
+            metadata[0].efforts,
+            vec!["low", "medium", "high", "xhigh", "max", "ultra"]
+        );
+        assert_eq!(metadata[1].context_window, None);
+        assert_eq!(metadata[2].context_window, None);
+        assert_eq!(metadata[3].context_window, None);
+
+        let mut config = Config::default();
+        config.provider = Some(codewhale_config::ProviderKind::OpenaiCodex.as_str().into());
+        codewhale_runtime::oauth::install_test_chatgpt_registration(&mut config)
+            .expect("test ChatGPT grant");
+        codewhale_runtime::codex_model_roster::install_test_chatgpt_roster_with_metadata(
+            &config, metadata,
+        )
+        .expect("install roster");
+
+        let roster = codewhale_engine::codex_model_cache::model_roster_for(&config);
+        assert_eq!(
+            roster.metadata_for("gpt-6.2-sol").unwrap().efforts,
+            vec!["low", "medium", "high", "xhigh", "max", "ultra"]
+        );
+
+        let sol_route = codewhale_engine::route_runtime::resolve_runtime_route(
+            &config,
+            codewhale_config::ProviderKind::OpenaiCodex,
+            Some("gpt-6.2-sol"),
+        )
+        .expect("resolve gpt-6.2-sol");
+        assert_eq!(sol_route.context_window.tokens, 500_000);
+        assert_eq!(
+            sol_route.context_window.source,
+            codewhale_engine::route_runtime::ContextWindowSource::ProviderReported
+        );
+        assert!(sol_route.context_window.source.is_verified());
+
+        let inventory =
+            codewhale_engine::model_inventory::ModelInventory::from_config(&config).unwrap();
+        let sol_candidate = inventory
+            .candidates
+            .iter()
+            .find(|c| c.model == "gpt-6.2-sol")
+            .unwrap();
+        assert_eq!(sol_candidate.context_window, 500_000);
+        assert!(!sol_candidate.context_window_unverified);
+
+        let mut app = test_app();
+        app.api_provider = codewhale_config::ProviderKind::OpenaiCodex;
+        app.model = "gpt-6.2-sol".to_string();
+        app.last_billed_input_tokens = Some(20_546);
+        app.set_active_route_resolution(
+            sol_route.candidate.endpoint().base_url.clone(),
+            sol_route.candidate.limits(),
+            sol_route.context_window,
+        );
+        let sol_text = build_context_inspector_text(&app, Locale::En);
+        assert!(
+            sol_text.contains("~20546/500000 tokens (4.1% · provider-reported)"),
+            "{sol_text}"
+        );
+        assert!(!sol_text.contains("unverified"), "{sol_text}");
+        let sol_view = ContextInspectorView::new(&app);
+        let area = Rect::new(0, 0, 100, 24);
+        let mut buffer = Buffer::empty(area);
+        sol_view.render(area, &mut buffer);
+        let sol_rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(
+            sol_rendered.contains("~20546/500000 tokens"),
+            "{sol_rendered}"
+        );
+        assert!(sol_rendered.contains("provider-reported"), "{sol_rendered}");
+        assert!(!sol_rendered.contains("unverified"), "{sol_rendered}");
+
+        for fallback_id in [
+            "gpt-missing-window",
+            "gpt-zero-window",
+            "gpt-oversize-window",
+        ] {
+            let fallback_route = codewhale_engine::route_runtime::resolve_runtime_route(
+                &config,
+                codewhale_config::ProviderKind::OpenaiCodex,
+                Some(fallback_id),
+            )
+            .expect("resolve fallback ChatGPT route");
+            assert_eq!(fallback_route.context_window.tokens, 128_000);
+            assert_eq!(
+                fallback_route.context_window.source,
+                codewhale_engine::route_runtime::ContextWindowSource::Fallback
+            );
+            assert!(!fallback_route.context_window.source.is_verified());
+
+            let candidate = inventory
+                .candidates
+                .iter()
+                .find(|c| c.model == fallback_id)
+                .unwrap();
+            assert_eq!(candidate.context_window, 128_000);
+            assert!(candidate.context_window_unverified);
+
+            app.model = fallback_id.to_string();
+            app.set_active_route_resolution(
+                fallback_route.candidate.endpoint().base_url.clone(),
+                fallback_route.candidate.limits(),
+                fallback_route.context_window,
+            );
+            let fb_text = build_context_inspector_text(&app, Locale::En);
+            assert!(
+                fb_text.contains("~20546/128000 tokens (16.1% · fallback (unverified))"),
+                "{fb_text}"
+            );
+            let fb_view = ContextInspectorView::new(&app);
+            let mut fb_buf = Buffer::empty(area);
+            fb_view.render(area, &mut fb_buf);
+            let fb_rendered: String = fb_buf.content().iter().map(|cell| cell.symbol()).collect();
+            assert!(
+                fb_rendered.contains("~20546/128000 tokens"),
+                "{fb_rendered}"
+            );
+            assert!(
+                fb_rendered.contains("fallback (unverified)"),
+                "{fb_rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_compact_line_shows_exact_headroom_and_threshold_reached() {
+        let mut app = test_app();
+        app.auto_compact = true;
+        app.last_billed_input_tokens = Some(20_000);
+        app.compact_threshold = 50_000;
+        let mut view = ContextInspectorView::new(&app);
+        let area = Rect::new(0, 0, 100, 24);
+        let mut buffer = Buffer::empty(area);
+        view.render(area, &mut buffer);
+        let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(rendered.contains("30000 tokens headroom"), "{rendered}");
+        assert!(!rendered.contains("threshold reached"), "{rendered}");
+
+        app.last_billed_input_tokens = Some(50_000);
+        view.refresh_from_app(&app);
+        let mut buffer = Buffer::empty(area);
+        view.render(area, &mut buffer);
+        let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(rendered.contains("threshold reached"), "{rendered}");
+        assert!(!rendered.contains("tokens headroom"), "{rendered}");
+    }
+
+    #[test]
+    fn context_inspector_segmented_meter_renders_unicode_eighths_and_threshold_tick() {
+        let _lock = codewhale_engine::test_support::lock_test_env();
+        let _no_color = codewhale_engine::test_support::EnvVarGuard::remove("NO_COLOR");
+        let _ascii = codewhale_engine::test_support::EnvVarGuard::remove("CODEWHALE_ASCII_SAFE");
+
+        let mut app = test_app();
+        app.auto_compact = true;
+        app.last_billed_input_tokens = Some(37_500);
+        app.compact_threshold = 80_000;
+        let view = ContextInspectorView::new(&app);
+        let area = Rect::new(0, 0, 100, 24);
+        let mut buffer = Buffer::empty(area);
+        view.render(area, &mut buffer);
+        let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        let has_eighth_block = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█']
+            .into_iter()
+            .any(|ch| rendered.contains(ch));
+        assert!(has_eighth_block, "expected eighth-cell meter:\n{rendered}");
+        assert!(
+            rendered.contains('▕'),
+            "expected Unicode threshold tick:\n{rendered}"
+        );
+
+        app.auto_compact = false;
+        let view_off = ContextInspectorView::new(&app);
+        let mut buf_off = Buffer::empty(area);
+        view_off.render(area, &mut buf_off);
+        let rendered_off: String = buf_off.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(
+            !rendered_off.contains('▕'),
+            "threshold tick should be hidden when auto_compact is off:\n{rendered_off}"
+        );
+    }
+
+    #[test]
+    fn context_inspector_segmented_meter_falls_back_to_ascii_under_no_color() {
+        let _lock = codewhale_engine::test_support::lock_test_env();
+        let _no_color = codewhale_engine::test_support::EnvVarGuard::set("NO_COLOR", "1");
+
+        let mut app = test_app();
+        app.auto_compact = true;
+        app.last_billed_input_tokens = Some(45_000);
+        app.compact_threshold = 80_000;
+        let view = ContextInspectorView::new(&app);
+        let area = Rect::new(0, 0, 100, 24);
+        let mut buffer = Buffer::empty(area);
+        view.render(area, &mut buffer);
+        let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(
+            rendered.contains('[') && rendered.contains(']'),
+            "expected bracketed ASCII meter under NO_COLOR:\n{rendered}"
+        );
+        assert!(
+            rendered.contains('#') || rendered.contains('='),
+            "expected ASCII fill marks under NO_COLOR:\n{rendered}"
+        );
+        assert!(
+            rendered.contains('|'),
+            "expected ASCII threshold tick under NO_COLOR:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains('█') && !rendered.contains('▕'),
+            "ASCII fallback should not emit Unicode meter glyphs:\n{rendered}"
+        );
     }
 }

@@ -17,16 +17,9 @@
  * or construct the DSH tool runtime fails to link, loudly.
  */
 import { assertNever, isJsonValue, snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
+import { HarnessError } from './dsh-message-compat.js'
 
-/** Local stand-in for `@deepseek-ai/dsh-llm` `HarnessError` (same shape). */
-export class HarnessError extends Error {
-  code
-  constructor(message, code, options) {
-    super(message, options)
-    this.code = code
-    this.name = new.target.name
-  }
-}
+export { HarnessError }
 
 // ---- VERBATIM @deepseek-ai/dsh-tools@0.2.2-rc.1 lib/shared-DTdn5dXO.js:22-548 ----
 //#region lib/types/json-schema.js

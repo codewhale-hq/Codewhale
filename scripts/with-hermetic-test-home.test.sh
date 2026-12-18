@@ -26,7 +26,7 @@ run_fixture() {
     RUST_MIN_STACK="$fixture_stack" \
     CARGO_HOME="$fixture/cargo" RUSTUP_HOME="$fixture/rustup" \
     TEST_FIXTURE="$fixture" TEST_TOOLCHAIN="$fixture/toolchain" \
-    TMPDIR="$fixture/tmp with spaces" \
+    TMPDIR="$fixture/tmp with spaces//" \
     CODEWHALE_DEV_CACHE_QUIET=1 CODEWHALE_SCCACHE=0 \
     PATH="$fixture/bin:/usr/bin:/bin" "$@"
 }
@@ -38,6 +38,7 @@ run_isolated() {
 run_isolated sh -c '
   set -eu
   test "$HOME" != "$1/outer/home"
+  case "$HOME" in "$1/tmp with spaces"/codewhale-test-home.*/home) ;; *) exit 1 ;; esac
   test "$USERPROFILE" = "$HOME"
   test -d "$HOME/.codewhale"
   test -d "$HOME/AppData/Roaming"
@@ -112,6 +113,7 @@ test "$CARGO_BUILD_BUILD_DIR" = "$TEST_FIXTURE/outer/home/.cache/codewhale/build
 test "$CARGO_BUILD_BUILD_DIR" = "$CODEWHALE_CACHE_ROOT/build/{workspace-path-hash}"
 printf '%s\n' "$HOME" > "$TEST_FIXTURE/dev-home"
 printf '%s\n' "$@" > "$TEST_FIXTURE/dev-argv"
+printf '%s\n' "$@" >> "$TEST_FIXTURE/dev-argv-log"
 # A real libtest run prints this; dev-test.sh refuses a filtered green without
 # it. TEST_CARGO_SILENT drops it so the refusal itself can be exercised.
 if [ -z "${TEST_CARGO_SILENT:-}" ]; then
@@ -128,23 +130,43 @@ ln -s "$fixture/toolchain/rustc" "$fixture/bin/rustc"
 count=3
 for runner in 0 1; do
   for area in config tui-integration; do
+    : > "$fixture/dev-argv-log"
     run_fixture env CODEWHALE_DEV_NEXTEST="$runner" \
       "$repo_root/scripts/dev-test.sh" "$area" 'one argument $(not run)' > "$fixture/dev-output"
-    {
-      printf '%s\n' --config "build.build-dir = \"$fixture/outer/home/.cache/codewhale/build/{workspace-path-hash}\""
-      if [ "$runner" -eq 1 ]; then
-        printf '%s\n' nextest run
-      else
-        printf '%s\n' test
-      fi
+    if [ "$runner" -eq 1 ] && command -v python3 >/dev/null 2>&1; then
+      {
+        printf '%s\n' nextest run \
+          --cargo-metadata '<tmp>/cw-nextest/cargo-metadata.json' \
+          --binaries-metadata '<tmp>/cw-nextest/binaries-metadata.json' \
+          --config "build.build-dir = \"$fixture/outer/home/.cache/codewhale/build/{workspace-path-hash}\"" \
+          'one argument $(not run)'
+      } > "$fixture/expected-argv"
+      sed 's|^.*/cw-nextest-[^/]*/|<tmp>/cw-nextest/|' "$fixture/dev-argv" > "$fixture/dev-argv-norm"
+      cmp "$fixture/expected-argv" "$fixture/dev-argv-norm"
+      grep -Fx -- '--locked' "$fixture/dev-argv-log" >/dev/null
       if [ "$area" = config ]; then
-        printf '%s\n' -p codewhale-config --lib
+        grep -Fx -- 'codewhale-config' "$fixture/dev-argv-log" >/dev/null
+        grep -Fx -- '--lib' "$fixture/dev-argv-log" >/dev/null
       else
-        printf '%s\n' -p codewhale-tui --test integration
+        grep -Fx -- 'codewhale-tui' "$fixture/dev-argv-log" >/dev/null
+        grep -Fx -- 'integration' "$fixture/dev-argv-log" >/dev/null
       fi
-      printf '%s\n' --locked 'one argument $(not run)'
-    } > "$fixture/expected-argv"
-    cmp "$fixture/expected-argv" "$fixture/dev-argv"
+    else
+      {
+        if [ "$runner" -eq 1 ]; then
+          printf '%s\n' nextest run --config "build.build-dir = \"$fixture/outer/home/.cache/codewhale/build/{workspace-path-hash}\""
+        else
+          printf '%s\n' --config "build.build-dir = \"$fixture/outer/home/.cache/codewhale/build/{workspace-path-hash}\"" test
+        fi
+        if [ "$area" = config ]; then
+          printf '%s\n' -p codewhale-config --lib
+        else
+          printf '%s\n' -p codewhale-tui --test integration
+        fi
+        printf '%s\n' --locked 'one argument $(not run)'
+      } > "$fixture/expected-argv"
+      cmp "$fixture/expected-argv" "$fixture/dev-argv"
+    fi
     child_home=$(cat "$fixture/dev-home")
     test ! -d "${child_home%/*}"
     test -d "$fixture/outer/home/.cache/codewhale/build"
@@ -232,4 +254,34 @@ run_fixture env CODEWHALE_DEV_NEXTEST=1 TEST_CARGO_SILENT=1 \
   > "$fixture/dev-output" 2>&1
 printf '%s\n' 'ok 10 - a filtered libtest run with no test result refuses green'
 
-printf '%s\n' 'test result: 10 passed; 0 failed'
+for test_dir in \
+  crates/tui/tests crates/tui/tests/ \
+  crates/tui/tests/integration crates/tui/tests/integration/ \
+  crates/tui/tests/cucumber crates/tui/tests/cucumber/
+do
+  case $test_dir in
+    */cucumber|*/cucumber/) harness=cucumber ;;
+    *) harness=integration ;;
+  esac
+  run_fixture env CODEWHALE_DEV_NEXTEST=0 \
+    "$repo_root/scripts/dev-test.sh" "$test_dir" > "$fixture/dev-output"
+  printf '%s\n' --config "build.build-dir = \"$fixture/outer/home/.cache/codewhale/build/{workspace-path-hash}\"" \
+    test -p codewhale-tui --test "$harness" --locked > "$fixture/expected-argv"
+  cmp "$fixture/expected-argv" "$fixture/dev-argv"
+done
+printf '%s\n' 'ok 11 - dev-test runs the full harness for TUI test directories'
+
+(
+  cd "$fixture"
+  for test_path in crates/command-contract/src/elapsed.rs crates/tui/tests/cucumber/; do
+    run_fixture env CODEWHALE_DEV_NEXTEST=0 \
+      "$repo_root/scripts/dev-test.sh" "$test_path" > "$fixture/dev-output"
+    cp "$fixture/dev-argv" "$fixture/relative-argv"
+    run_fixture env CODEWHALE_DEV_NEXTEST=0 \
+      "$repo_root/scripts/dev-test.sh" "$repo_root/$test_path" > "$fixture/dev-output"
+    cmp "$fixture/relative-argv" "$fixture/dev-argv"
+  done
+)
+printf '%s\n' 'ok 12 - dev-test accepts absolute source and test directory paths from outside the repository'
+
+printf '%s\n' 'test result: 12 passed; 0 failed'

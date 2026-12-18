@@ -32,6 +32,7 @@ mod message;
 mod plan;
 pub(crate) mod text;
 mod thinking;
+mod tool_failure;
 mod tool_output;
 mod tool_run;
 mod turn_fold;
@@ -59,13 +60,15 @@ use constants::{TOOL_RUNNING_SYMBOLS, TOOL_STATUS_SYMBOL_MS};
 use message::{
     RenderedTranscriptLine, assistant_label_style_for, escape_note_backslashes,
     hard_break_copy_lines, message_body_style, render_message,
-    render_message_with_copy_metadata_for_palette, render_plain_message, render_user_message,
-    system_body_style, system_label_style, update_streaming_message_render, user_body_style,
-    user_label_style,
+    render_message_with_copy_metadata_for_palette,
+    render_message_with_copy_metadata_for_palette_and_links, render_plain_message,
+    render_user_message, system_body_style, system_label_style, update_streaming_message_render,
+    user_body_style, user_label_style,
 };
 #[cfg(test)]
 pub(super) use thinking::render_thinking_with_analysis;
 use thinking::{render_hidden_thinking_activity, render_thinking};
+use tool_failure::{render_error_output, render_missing_tool, render_status_output};
 use tool_output::{
     for_each_wrapped_text, render_exec_output_mode, render_tool_output_mode, wrap_plain_line,
     wrap_text,
@@ -86,8 +89,8 @@ pub use tool_run::detect_tool_runs;
 pub use tool_run::{ToolRun, detect_tool_runs_from_slices, tool_run_summary};
 pub(crate) use turn_fold::superseded_todo_write_indices;
 pub use turn_fold::{
-    TurnFold, TurnFoldProjection, detect_turn_folds, turn_fold_changes, turn_fold_diff,
-    turn_fold_headline,
+    TurnFold, TurnFoldProjection, detect_turn_folds, turn_fold_changes, turn_fold_changes_in,
+    turn_fold_diff, turn_fold_headline,
 };
 
 #[cfg(test)]
@@ -158,6 +161,19 @@ pub(crate) struct CellFoldActionTarget {
 #[derive(Debug, Clone)]
 pub enum HistoryCell {
     User {
+        content: String,
+    },
+    /// The choice a person made in a `request_user_input` sheet, rejoined to
+    /// the transcript under the call that asked.
+    ///
+    /// A distinct variant rather than `User` because several surfaces treat
+    /// every `User` cell as a real prompt that has a matching entry in
+    /// `api_messages`: `/undo` truncates at one, `Esc Esc` backtrack counts
+    /// them to find its cut index, and turn ranges start at one. An answer has
+    /// no such record — the engine holds it as a tool result — so counting it
+    /// as a prompt desyncs all three. It still renders and copies as a
+    /// message, and it is still a pinned-header jump target.
+    Answer {
         content: String,
     },
     Assistant {
@@ -234,6 +250,7 @@ impl SubAgentCell {
 pub struct TranscriptRenderOptions {
     pub locale: Locale,
     pub show_thinking: bool,
+    pub(crate) thinking_checkpoints: super::thinking_checkpoint::Checkpoints,
     pub thinking_default_expanded: bool,
     /// Collapsed completed-thought preview rows (settings.toml).
     pub thinking_preview_lines: usize,
@@ -278,6 +295,7 @@ impl Default for TranscriptRenderOptions {
             newest_user_turn: false,
             locale: Locale::En,
             show_thinking: true,
+            thinking_checkpoints: Default::default(),
             thinking_highlight: true,
             thinking_default_expanded: false,
             thinking_preview_lines: 2,
@@ -326,8 +344,9 @@ impl HistoryCell {
                 false
             }
             HistoryCell::Tool(ToolCell::Exec(exec)) if exec.waiting.is_some() => false,
-            HistoryCell::Tool(tool) => tool.is_running(),
+            HistoryCell::Tool(tool) => tool.status() == Some(ToolStatus::Running),
             HistoryCell::User { .. }
+            | HistoryCell::Answer { .. }
             | HistoryCell::System { .. }
             | HistoryCell::Error { .. }
             | HistoryCell::Thinking { .. }
@@ -423,6 +442,7 @@ impl HistoryCell {
     pub fn lines(&self, width: u16) -> Vec<Line<'static>> {
         match self {
             HistoryCell::User { content } => render_user_message(content, width, false),
+            HistoryCell::Answer { content } => render_user_message(content, width, false),
             HistoryCell::Assistant { content, streaming } => render_message(
                 ASSISTANT_GLYPH,
                 assistant_label_style_for(*streaming, /*low_motion*/ false),
@@ -530,6 +550,7 @@ impl HistoryCell {
                         options.thinking_preview_lines
                     },
                     options.palette_mode,
+                    options.thinking_checkpoints,
                 );
                 fold_action = expandable.then_some(if collapsed {
                     CellFoldAction::Expand
@@ -584,6 +605,9 @@ impl HistoryCell {
                 cell.lines_with_motion_and_locale(width, options.low_motion, options.locale)
             }
             HistoryCell::User { content } => {
+                render_user_message(content, width, options.newest_user_turn)
+            }
+            HistoryCell::Answer { content } => {
                 render_user_message(content, width, options.newest_user_turn)
             }
             HistoryCell::Assistant { content, streaming } => {
@@ -646,6 +670,16 @@ impl HistoryCell {
         options: TranscriptRenderOptions,
         fold: Option<TranscriptFold>,
     ) -> (Vec<RenderedTranscriptLine>, Option<CellFoldAction>) {
+        self.lines_with_copy_metadata_folded_and_links(width, options, fold, None)
+    }
+
+    pub(crate) fn lines_with_copy_metadata_folded_and_links(
+        &self,
+        width: u16,
+        options: TranscriptRenderOptions,
+        fold: Option<TranscriptFold>,
+        link_resolver: Option<&mut codewhale_tui_kit::markdown_render::WorkspaceLinkResolver<'_>>,
+    ) -> (Vec<RenderedTranscriptLine>, Option<CellFoldAction>) {
         if matches!(self, HistoryCell::Thinking { .. }) {
             let (lines, action) =
                 self.lines_with_options_folded(options.prose_width(width), options, fold);
@@ -657,29 +691,39 @@ impl HistoryCell {
                 options.prose_width(width),
                 options.newest_user_turn,
             )),
+            HistoryCell::Answer { content } => hard_break_copy_lines(render_user_message(
+                content,
+                options.prose_width(width),
+                options.newest_user_turn,
+            )),
             HistoryCell::Assistant { content, streaming } => {
                 let width = options.prose_width(width);
-                let mut rendered = render_message_with_copy_metadata_for_palette(
+                let resolver = if *streaming { None } else { link_resolver };
+                let mut rendered = render_message_with_copy_metadata_for_palette_and_links(
                     ASSISTANT_GLYPH,
                     assistant_label_style_for(*streaming, options.low_motion),
                     message_body_style(),
                     content,
                     width,
                     options.palette_mode,
+                    resolver,
                 );
                 if *streaming && let Some(last) = rendered.last_mut() {
                     apply_hot_tail_to_line(&mut last.line, options.low_motion);
                 }
                 rendered
             }
-            HistoryCell::System { content } => render_message_with_copy_metadata_for_palette(
-                "Note",
-                system_label_style(),
-                system_body_style(),
-                &escape_note_backslashes(content),
-                width,
-                options.palette_mode,
-            ),
+            HistoryCell::System { content } => {
+                render_message_with_copy_metadata_for_palette_and_links(
+                    "Note",
+                    system_label_style(),
+                    system_body_style(),
+                    &escape_note_backslashes(content),
+                    width,
+                    options.palette_mode,
+                    link_resolver,
+                )
+            }
             HistoryCell::Tool(_) => self
                 .lines_with_options_folded(width, options, None)
                 .0
@@ -739,6 +783,13 @@ impl HistoryCell {
                 content,
                 width,
             ),
+            HistoryCell::Answer { content } => render_plain_message(
+                USER_GLYPH,
+                user_label_style(),
+                user_body_style(),
+                content,
+                width,
+            ),
             HistoryCell::Assistant { content, streaming } => render_message(
                 ASSISTANT_GLYPH,
                 // Pager / clipboard surface — pin the glyph at full
@@ -789,6 +840,19 @@ pub fn history_cells_from_message_with_results(
     msg: &Message,
     messages: &[Message],
 ) -> Vec<HistoryCell> {
+    history_cells_from_message_in_workspace(msg, messages, Path::new(""), Locale::En)
+}
+
+/// Same projection as [`history_cells_from_message_with_results`], but the tool
+/// cards it rebuilds name paths the way the live transcript did. `/resume`
+/// replays the whole conversation through this function, so a saved session
+/// keeps the workspace-relative labels and locale its cards were shown with.
+pub fn history_cells_from_message_in_workspace(
+    msg: &Message,
+    messages: &[Message],
+    workspace: &Path,
+    locale: Locale,
+) -> Vec<HistoryCell> {
     // Model-facing Operate contract; the live receipt is the goal line.
     if codewhale_engine::runtime_handoff::is_operate_contract_message(msg) {
         return Vec::new();
@@ -834,7 +898,14 @@ pub fn history_cells_from_message_with_results(
     }
 
     let mut cells = Vec::new();
+    // Answers trail every card the message drew, where the live path leaves
+    // them: it appends to an active cell that already holds the whole message.
+    let mut deferred_answers: Vec<String> = Vec::new();
+    // A request whose choice could not be rebuilt: its card is already drawn,
+    // and saying so beats leaving a gap where a jump target used to be.
+    let mut unrebuildable_answers = 0usize;
     let runtime_owned = codewhale_models::turn_classify::is_runtime_owned_user_message(msg);
+    let mut submit_rewritten = false;
 
     for (block_index, block) in msg.content.iter().enumerate() {
         match block {
@@ -868,6 +939,9 @@ pub fn history_cells_from_message_with_results(
                         }
                     }
                     "user" => {
+                        let recorded = codewhale_models::turn_classify::submit_rewrite_text(text);
+                        submit_rewritten |= recorded.is_some();
+                        let text = recorded.unwrap_or(text);
                         if let Some(HistoryCell::User { content }) = cells.last_mut() {
                             if !content.is_empty() {
                                 content.push('\n');
@@ -875,7 +949,7 @@ pub fn history_cells_from_message_with_results(
                             content.push_str(text);
                         } else {
                             cells.push(HistoryCell::User {
-                                content: text.clone(),
+                                content: text.to_string(),
                             });
                         }
                     }
@@ -934,26 +1008,32 @@ pub fn history_cells_from_message_with_results(
                 }
             }
             ContentBlock::ToolUse { name, input, .. } if name == "update_plan" => {
-                let key = block.tool_call_key();
-                let failed = messages
-                    .iter()
-                    .flat_map(|message| &message.content)
-                    .find_map(|candidate| match candidate {
-                        ContentBlock::ToolResult { is_error, .. }
-                            if key.is_some() && candidate.tool_call_key() == key =>
-                        {
-                            Some(is_error.unwrap_or(false))
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or(false);
+                let status = if messages.is_empty() {
+                    ToolStatus::Success
+                } else {
+                    let key = block
+                        .tool_call_key()
+                        .filter(|key| !key.as_str().trim().is_empty());
+                    match key.and_then(|key| {
+                        messages
+                            .iter()
+                            .flat_map(|message| &message.content)
+                            .find_map(|candidate| match candidate {
+                                ContentBlock::ToolResult { is_error, .. }
+                                    if candidate.tool_call_key() == Some(key) =>
+                                {
+                                    Some(is_error.unwrap_or(false))
+                                }
+                                _ => None,
+                            })
+                    }) {
+                        Some(false) => ToolStatus::Success,
+                        Some(true) | None => ToolStatus::Failed,
+                    }
+                };
                 cells.push(HistoryCell::Tool(ToolCell::PlanUpdate(PlanUpdateCell {
                     snapshot: PlanSnapshot::from_tool_input(input),
-                    status: if failed {
-                        ToolStatus::Failed
-                    } else {
-                        ToolStatus::Success
-                    },
+                    status,
                 })));
             }
             ContentBlock::ToolUse { name, input, .. } if name == "show_data" => {
@@ -961,11 +1041,129 @@ pub fn history_cells_from_message_with_results(
                     DataDisplayCell::from_history(block, input, messages),
                 )));
             }
+            ContentBlock::ToolUse { name, input, .. } => {
+                let key = block
+                    .tool_call_key()
+                    .filter(|key| !key.as_str().trim().is_empty());
+                let restored = key.and_then(|key| {
+                    messages
+                        .iter()
+                        .flat_map(|message| &message.content)
+                        .find_map(|candidate| match candidate {
+                            ContentBlock::ToolResult {
+                                content,
+                                is_error,
+                                execution,
+                                ..
+                            } if candidate.tool_call_key() == Some(key) => {
+                                Some(crate::tui::tool_routing::RestoredToolResult {
+                                    execution: execution.as_deref(),
+                                    content: content.as_str(),
+                                    is_error: *is_error,
+                                })
+                            }
+                            _ => None,
+                        })
+                });
+                let execution = restored.and_then(|result| result.execution);
+                let resolved_name = execution.and_then(|record| record.resolved_name.as_deref());
+                let native_question = execution.is_some_and(|record| {
+                    record.native_user_input
+                        && resolved_name == Some(codewhale_tools::names::REQUEST_USER_INPUT_NAME)
+                        && matches!(key, Some(codewhale_models::ToolCallKey::Execution(_)))
+                });
+                let executed_input = execution
+                    .filter(|_| native_question)
+                    .and_then(|record| record.request.as_ref())
+                    .and_then(|request| serde_json::to_value(request).ok());
+                cells.push(crate::tui::tool_routing::restored_tool_cell(
+                    resolved_name.unwrap_or(name),
+                    executed_input
+                        .as_ref()
+                        .or_else(|| execution.and_then(|record| record.hook_input.as_ref()))
+                        .unwrap_or(input),
+                    restored,
+                    workspace,
+                    locale,
+                ));
+                // A provider id is only unique within one request. Legacy
+                // history falls back to it, so two turns can carry the same
+                // one and a plain first-match would replay the other turn's
+                // choice as this person's words. Both halves have to be unique
+                // for this key: one call and one result. Counting only results
+                // still pairs a reused id when the later call has no result yet.
+                if !(native_question || (execution.is_none() && is_request_user_input(name))) {
+                    continue;
+                }
+                let (Some(key), Some(result)) = (key, restored) else {
+                    continue;
+                };
+                if result.is_error == Some(true) {
+                    continue;
+                }
+                let mut calls = 0;
+                let mut replies = 0;
+                for candidate in messages.iter().flat_map(|message| &message.content) {
+                    if candidate.tool_call_key() != Some(key) {
+                        continue;
+                    }
+                    match candidate {
+                        ContentBlock::ToolUse { .. } => calls += 1,
+                        ContentBlock::ToolResult { .. } => replies += 1,
+                        _ => {}
+                    }
+                    if calls > 1 || replies > 1 {
+                        break;
+                    }
+                }
+                if calls != 1 || replies != 1 {
+                    continue;
+                }
+                let answer = match execution {
+                    Some(record) => executed_input.zip(record.answers.as_deref()).and_then(
+                        |(request, answers)| {
+                            crate::tui::user_input::recorded_answer(request, answers)
+                        },
+                    ),
+                    None => crate::tui::user_input::restored_answer(input, result.content),
+                };
+                if let Some((request, response)) = answer {
+                    if let Some(answer) =
+                        crate::tui::user_input::answer_transcript_text(Some(&request), &response)
+                    {
+                        deferred_answers.push(answer);
+                    }
+                } else {
+                    unrebuildable_answers += 1;
+                }
+            }
             _ => {}
         }
     }
 
+    if submit_rewritten {
+        cells.push(HistoryCell::System {
+            content: crate::tui::ui::SUBMIT_REWRITE_NOTICE.to_string(),
+        });
+    }
+    cells.extend(
+        deferred_answers
+            .into_iter()
+            .map(|content| HistoryCell::Answer { content }),
+    );
+    if unrebuildable_answers > 0 {
+        cells.push(HistoryCell::System {
+            content: tr(locale, MessageId::UserInputAnswerUnrebuildable).to_string(),
+        });
+    }
+
     cells
+}
+
+/// Only legacy calls without an execution record use a reserved spelling.
+/// Case is reserved, but aliases with other separators may belong to plugins.
+fn is_request_user_input(name: &str) -> bool {
+    name.eq_ignore_ascii_case(codewhale_tools::names::REQUEST_USER_INPUT_NAME)
 }
 
 // === Tool Cells ===
@@ -1023,7 +1221,7 @@ impl ToolCell {
 
     #[must_use]
     pub fn is_running(&self) -> bool {
-        self.status() == Some(ToolStatus::Running)
+        self.status().is_some_and(ToolStatus::is_active)
     }
 
     #[must_use]
@@ -1125,6 +1323,7 @@ impl ToolCell {
 /// Overall status for a tool execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolStatus {
+    Queued,
     Running,
     Success,
     Hydrated,
@@ -1134,10 +1333,16 @@ pub enum ToolStatus {
     Failed,
 }
 
+impl ToolStatus {
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Queued | Self::Running)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecWait {
     Approval,
-    Queue,
 }
 
 /// Shell command execution rendering data.
@@ -1170,7 +1375,7 @@ impl ExecCell {
 
     /// Foreground `exec_shell` blocking the turn.
     fn is_foreground_shell_wait(&self) -> bool {
-        self.status == ToolStatus::Running
+        self.status.is_active()
             && self.source == ExecSource::Assistant
             && self.interaction.is_none()
     }
@@ -1251,12 +1456,18 @@ impl ExecCell {
         // two closing rows) so they take less space in the live transcript.
         // Failures and expanded display keep a larger bounded preview.
         if mode == RenderMode::Live
-            && self
-                .output
-                .as_deref()
-                .is_some_and(is_truncated_output_preview)
+            && let Some(output) = self.output.as_deref()
+            && is_truncated_output_preview(output)
         {
-            lines.push(render_spillover_annotation(width, locale));
+            lines.extend(render_status_output(
+                output,
+                self.status,
+                width,
+                TOOL_OUTPUT_LINE_LIMIT,
+                mode,
+                Some("output"),
+                locale,
+            ));
             return wrap_card_rail(lines, self.status);
         }
         if mode == RenderMode::Live && self.status == ToolStatus::Success {
@@ -1334,15 +1545,16 @@ impl ExecCell {
 
         if self.interaction.is_none() || mode == RenderMode::Source {
             if let Some(output) = self.output.as_ref().or(self.live_output.as_ref()) {
-                lines.extend(render_exec_output_mode(
+                lines.extend(render_status_output(
                     output,
+                    self.status,
                     width,
                     TOOL_OUTPUT_LINE_LIMIT,
                     mode,
+                    Some("output"),
                     locale,
-                    true,
                 ));
-            } else if self.status != ToolStatus::Running && mode != RenderMode::Live {
+            } else if !self.status.is_active() && mode != RenderMode::Live {
                 // #3031: Suppress "(no output)" in compact/Live mode;
                 // the success header is enough signal.
                 lines.push(Line::from(Span::styled(
@@ -1384,7 +1596,9 @@ impl ExecCell {
                 ToolStatus::Failed => {
                     description.is_some() || headline_clipped || multi_line_command
                 }
-                ToolStatus::Running | ToolStatus::Success => multi_line_command,
+                ToolStatus::Queued | ToolStatus::Running | ToolStatus::Success => {
+                    multi_line_command
+                }
                 ToolStatus::Hydrated | ToolStatus::Stopped | ToolStatus::Warning => false,
             };
             if show_command {
@@ -1411,12 +1625,18 @@ impl ExecCell {
         if self.is_foreground_shell_wait() {
             return lines;
         }
-        if self
-            .output
-            .as_deref()
-            .is_some_and(is_truncated_output_preview)
+        if let Some(output) = self.output.as_deref()
+            && is_truncated_output_preview(output)
         {
-            lines.push(render_spillover_annotation(width, locale));
+            lines.extend(render_status_output(
+                output,
+                self.status,
+                width,
+                TOOL_OUTPUT_LINE_LIMIT,
+                RenderMode::Live,
+                None,
+                locale,
+            ));
             return lines;
         }
         let output = self
@@ -1460,13 +1680,14 @@ impl ExecCell {
             ));
         }
         if let Some(output) = output {
-            lines.extend(render_exec_output_mode(
+            lines.extend(render_status_output(
                 output,
+                self.status,
                 width,
                 TOOL_OUTPUT_LINE_LIMIT,
                 RenderMode::Live,
+                None,
                 locale,
-                false,
             ));
         }
         lines
@@ -1568,17 +1789,10 @@ impl ExecCell {
 
     fn held_status(&self, locale: Locale) -> Option<String> {
         match (self.waiting, self.status) {
-            (Some(ExecWait::Approval), ToolStatus::Running) => Some(
+            (Some(ExecWait::Approval), status) if status.is_active() => Some(
                 codewhale_localization::tr(
                     locale,
                     codewhale_localization::MessageId::ToolStatusWaitingForApproval,
-                )
-                .into_owned(),
-            ),
-            (Some(ExecWait::Queue), ToolStatus::Running) => Some(
-                codewhale_localization::tr(
-                    locale,
-                    codewhale_localization::MessageId::ToolStatusQueued,
                 )
                 .into_owned(),
             ),
@@ -1611,7 +1825,7 @@ impl ExecCell {
     }
 
     fn finished_duration(&self) -> Option<String> {
-        if self.status == ToolStatus::Running {
+        if self.status.is_active() {
             return None;
         }
         self.duration_ms
@@ -1649,6 +1863,8 @@ impl ExploringCell {
         let any = |wanted: ToolStatus| self.entries.iter().any(|entry| entry.status == wanted);
         if any(ToolStatus::Running) {
             ToolStatus::Running
+        } else if any(ToolStatus::Queued) {
+            ToolStatus::Queued
         } else if any(ToolStatus::Failed) {
             ToolStatus::Failed
         } else if any(ToolStatus::Warning) {
@@ -1687,23 +1903,18 @@ impl ExploringCell {
     ) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
         let status = self.status();
-        let all_done = status != ToolStatus::Running;
         let header_summary = exploring_header_summary(&self.entries);
         let multi_entry = self.entries.len() > 1;
-        let header_state: Cow<'static, str> = if multi_entry {
-            Cow::Borrowed("")
-        } else if all_done {
-            if status == ToolStatus::Success {
+        let header_state: Option<Cow<'static, str>> = (status == ToolStatus::Success).then(|| {
+            if multi_entry {
+                Cow::Borrowed("")
+            } else {
                 codewhale_localization::tr(
                     locale,
                     codewhale_localization::MessageId::ToolReceiptDone,
                 )
-            } else {
-                tool_status_label(status, locale)
             }
-        } else {
-            tr(locale, MessageId::ToolReceiptRunning)
-        };
+        });
         // Search-only exploration cards read with the `find` verb so a
         // completed grep renders `find done · Searching for …` instead of the
         // incoherent `read done · Searching …` (#4145). Read/list or mixed
@@ -1712,11 +1923,7 @@ impl ExploringCell {
         let header = render_tool_header_with_family_and_summary(
             family,
             header_summary.as_deref(),
-            if status == ToolStatus::Success {
-                Some(header_state.as_ref())
-            } else {
-                None
-            },
+            header_state.as_deref(),
             status,
             None,
             low_motion,
@@ -1736,7 +1943,7 @@ impl ExploringCell {
                 |(d, r, f, s), e| match e.status {
                     ToolStatus::Success | ToolStatus::Hydrated => (d + 1, r, f, s),
                     ToolStatus::Warning | ToolStatus::Failed => (d, r, f + 1, s),
-                    ToolStatus::Running => (d, r + 1, f, s),
+                    ToolStatus::Queued | ToolStatus::Running => (d, r + 1, f, s),
                     ToolStatus::Stopped => (d, r, f, s + 1),
                 },
             );
@@ -1749,7 +1956,7 @@ impl ExploringCell {
                 let glyph = match e.status {
                     ToolStatus::Success | ToolStatus::Hydrated => "\u{25CF}",
                     ToolStatus::Warning => "!",
-                    ToolStatus::Stopped => codewhale_tui_kit::glyphs::NEUTRAL,
+                    ToolStatus::Queued | ToolStatus::Stopped => codewhale_tui_kit::glyphs::NEUTRAL,
                     ToolStatus::Running => "\u{25D0}",
                     ToolStatus::Failed => "\u{2715}",
                 };
@@ -1816,13 +2023,7 @@ impl ExploringCell {
                         ));
                     }
                 } else {
-                    lines.extend(render_tool_output_mode(
-                        error,
-                        width,
-                        TOOL_FAILURE_PREVIEW_LINES,
-                        mode,
-                        locale,
-                    ));
+                    lines.extend(render_error_output(error, width, mode, locale));
                 }
             }
         }
@@ -1903,13 +2104,7 @@ impl PatchSummaryCell {
             ));
         }
         if let Some(error) = self.error.as_ref() {
-            lines.extend(render_tool_output_mode(
-                error,
-                width,
-                TOOL_COMMAND_LINE_LIMIT,
-                mode,
-                locale,
-            ));
+            lines.extend(render_error_output(error, width, mode, locale));
         }
         lines
     }
@@ -1951,18 +2146,12 @@ impl ReviewCell {
             ));
         }
 
-        if self.status == ToolStatus::Running {
+        if self.status.is_active() {
             return lines;
         }
 
         if let Some(error) = self.error.as_ref() {
-            lines.extend(render_tool_output_mode(
-                error,
-                width,
-                TOOL_COMMAND_LINE_LIMIT,
-                mode,
-                locale,
-            ));
+            lines.extend(render_error_output(error, width, mode, locale));
             return lines;
         }
 
@@ -2092,12 +2281,9 @@ impl McpToolCell {
         }
 
         if let Some(content) = self.content.as_ref() {
-            if mode == RenderMode::Live && is_truncated_output_preview(content) {
-                lines.push(render_spillover_annotation(width, locale));
-                return lines;
-            }
-            lines.extend(render_tool_output_mode(
+            lines.extend(render_status_output(
                 content,
+                self.status,
                 width,
                 if self.status == ToolStatus::Failed {
                     TOOL_FAILURE_PREVIEW_LINES
@@ -2105,6 +2291,7 @@ impl McpToolCell {
                     TOOL_COMMAND_LINE_LIMIT
                 },
                 mode,
+                Some("result"),
                 locale,
             ));
         }
@@ -2260,7 +2447,112 @@ fn should_show_raw_tool_name(
         || name.starts_with("mcp_")
 }
 
+fn execute_tools_header_summary(output: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(output).ok()?;
+    let calls = codewhale_engine::receipts::parse_nested_calls(&value);
+    if calls.is_empty() {
+        return None;
+    }
+    let mut tool_counts: Vec<(&str, usize)> = Vec::new();
+    for call in &calls {
+        if let Some((_, count)) = tool_counts
+            .iter_mut()
+            .find(|(name, _)| *name == call.tool.as_str())
+        {
+            *count += 1;
+        } else {
+            tool_counts.push((call.tool.as_str(), 1));
+        }
+    }
+    let tool_list = tool_counts
+        .iter()
+        .map(|(name, count)| {
+            if *count > 1 {
+                format!("{name} x{count}")
+            } else {
+                (*name).to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let failed = calls.iter().filter(|call| !call.ok).count();
+    let total = calls.len();
+    let call_word = if total == 1 { "call" } else { "calls" };
+    if failed > 0 {
+        Some(format!(
+            "{total} {call_word}: {tool_list} · {failed} failed"
+        ))
+    } else {
+        Some(format!("{total} {call_word}: {tool_list}"))
+    }
+}
+
+fn format_execute_tools_failure(output: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(output).ok()?;
+    let obj = value.as_object()?;
+    let body_error = obj
+        .get("body")
+        .and_then(|body| body.get("error"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let failed_calls: Vec<String> = obj
+        .get("calls")
+        .and_then(serde_json::Value::as_array)
+        .map(|calls| {
+            calls
+                .iter()
+                .filter_map(|call| {
+                    let status = call.get("status").and_then(serde_json::Value::as_str);
+                    let ok = call
+                        .get("ok")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    let is_failed_or_refused =
+                        matches!(status, Some("failed" | "refused")) || (status.is_none() && !ok);
+                    if !is_failed_or_refused {
+                        return None;
+                    }
+                    let tool = call.get("tool").and_then(serde_json::Value::as_str)?;
+                    let label = status.unwrap_or("failed");
+                    let note = call
+                        .get("note")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    Some(match note {
+                        Some(note) => format!("{tool} ({label}): {note}"),
+                        None => format!("{tool} ({label})"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if body_error.is_none() && failed_calls.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::new();
+    if let Some(error) = body_error {
+        lines.push(error.to_string());
+    }
+    lines.extend(failed_calls);
+    Some(lines.join("\n"))
+}
+
 impl GenericToolCell {
+    fn header_summary(&self) -> Option<String> {
+        if self.name == "execute_tools"
+            && let Some(output) = self.output.as_deref()
+            && let Some(summary) = execute_tools_header_summary(output)
+        {
+            return Some(format!("execute_tools · {summary}"));
+        }
+        crate::tui::widgets::tool_card::tool_header_summary_for_name(
+            &self.name,
+            self.input_summary.as_deref(),
+        )
+    }
+
     /// Render the generic tool cell into lines.
     ///
     /// `mode` controls multi-line output handling: `Live` caps at
@@ -2315,38 +2607,20 @@ impl GenericToolCell {
         // that owns the live action tree, status, and final summary (#4133).
         // Spawns therefore render nothing here in either mode — one visible
         // artifact per delegated unit. Inspection/join calls (peek/status/
-        // wait) stay as a single compact line (#4112 dogfood A5).
+        // wait) stay as a single compact line (#4112 dogfood A5). A call that
+        // failed before an agent existed has no card, so it says why here.
         if mode != RenderMode::Source && self.name == "agent" {
-            if agent_activity::is_agent_inspection(self) {
-                return agent_activity::render_agent_compact(self, low_motion, locale);
+            if agent_activity::is_agent_inspection(self)
+                || agent_activity::agent_never_started(self)
+            {
+                return agent_activity::render_agent_compact(self, width, low_motion, mode, locale);
             }
             // Spawn / start / run: suppress the generic tool card entirely.
             return Vec::new();
         }
 
-        // A call to a tool that doesn't exist carries exactly one useful
-        // fact: the catalog error. The full name:/args:/result: block turns
-        // each model slip into a four-line card (dogfood A5) — collapse it
-        // to a single header line in both render modes.
-        if mode != RenderMode::Source
-            && self.status == ToolStatus::Failed
-            && let Some(output) = self.output.as_deref()
-            && output.contains("is not available in the current tool catalog")
-        {
-            let family = crate::tui::widgets::tool_card::tool_family_for_name(&self.name);
-            let summary = truncate_text(output.trim(), 200);
-            return wrap_card_rail(
-                vec![render_tool_header_with_family_and_summary(
-                    family,
-                    Some(summary.as_str()),
-                    None,
-                    self.status,
-                    None,
-                    low_motion,
-                    locale,
-                )],
-                self.status,
-            );
+        if let Some(lines) = render_missing_tool(self, width, low_motion, mode, locale) {
+            return lines;
         }
 
         // Live mode stays calm: successful tool calls collapse to one header
@@ -2361,11 +2635,10 @@ impl GenericToolCell {
             );
             let should_collapse = self.status == ToolStatus::Success
                 || (self.status != ToolStatus::Failed && !is_read_family);
-            if should_collapse || self.spillover_path.is_some() {
-                let header_summary = crate::tui::widgets::tool_card::tool_header_summary_for_name(
-                    &self.name,
-                    self.input_summary.as_deref(),
-                );
+            if should_collapse
+                || (self.spillover_path.is_some() && self.status != ToolStatus::Failed)
+            {
+                let header_summary = self.header_summary();
                 let mut collapsed = vec![render_tool_header_with_family_and_summary(
                     family,
                     header_summary.as_deref(),
@@ -2391,10 +2664,7 @@ impl GenericToolCell {
         // gives a `GenericToolCell` the right verb glyph (◐ delegate, ⋮⋮
         // fanout, etc.) instead of falling back to the neutral bullet.
         let family = crate::tui::widgets::tool_card::tool_family_for_name(&self.name);
-        let header_summary = crate::tui::widgets::tool_card::tool_header_summary_for_name(
-            &self.name,
-            self.input_summary.as_deref(),
-        );
+        let header_summary = self.header_summary();
         let header = render_tool_header_with_family_and_summary(
             family,
             header_summary.as_deref(),
@@ -2422,7 +2692,7 @@ impl GenericToolCell {
         // Prefer per-prompt rows over the generic args summary when the tool
         // exposes a list of child prompts. One row per child with a `[i]`
         // index makes the fan-out legible without expanding JSON.
-        let show_prompts = matches!(self.status, ToolStatus::Running) || self.output.is_none();
+        let show_prompts = self.status.is_active() || self.output.is_none();
         if show_prompts
             && let Some(prompts) = self.prompts.as_ref()
             && !prompts.is_empty()
@@ -2438,8 +2708,10 @@ impl GenericToolCell {
                 ));
             }
         } else {
-            let show_args = (matches!(self.status, ToolStatus::Running | ToolStatus::Failed)
-                || self.output.is_none())
+            let show_args = (matches!(
+                self.status,
+                ToolStatus::Queued | ToolStatus::Running | ToolStatus::Failed
+            ) || self.output.is_none())
                 && !header_has_args;
             if show_args && let Some(summary) = self.input_summary.as_ref() {
                 lines.extend(render_compact_kv(
@@ -2509,10 +2781,37 @@ impl GenericToolCell {
                 } else {
                     TOOL_OUTPUT_LINE_LIMIT
                 };
-                lines.extend(render_tool_output_mode(output, width, limit, mode, locale));
+                if self.name == "execute_tools"
+                    && self.status == ToolStatus::Failed
+                    && mode != RenderMode::Source
+                    && let Some(formatted) = format_execute_tools_failure(output)
+                {
+                    lines.extend(render_status_output(
+                        &formatted,
+                        self.status,
+                        width,
+                        limit,
+                        mode,
+                        Some("result"),
+                        locale,
+                    ));
+                } else {
+                    lines.extend(render_status_output(
+                        output,
+                        self.status,
+                        width,
+                        limit,
+                        mode,
+                        Some("result"),
+                        locale,
+                    ));
+                }
             }
 
-            if matches!(mode, RenderMode::Live) && self.spillover_path.is_some() {
+            if matches!(mode, RenderMode::Live)
+                && self.spillover_path.is_some()
+                && !is_truncated_output_preview(output)
+            {
                 lines.push(render_spillover_annotation(width, locale));
             }
         }
@@ -2689,7 +2988,7 @@ impl GenericToolCell {
         // carries its own finish; a detached start is finished by the card
         // `App::announce_settled_workflows` writes later.
         let owns_finish =
-            finish_card || (self.status != ToolStatus::Running && panel.lifecycle.is_terminal());
+            finish_card || (!self.status.is_active() && panel.lifecycle.is_terminal());
         if !owns_finish {
             // The start line: the run's name. Its progress lives in the
             // workbar, never here. A card that already holds the settled
@@ -3136,7 +3435,7 @@ fn status_symbol(
             codewhale_tui_kit::spinner::braille_spinner_frame(started_at, low_motion).to_string()
         }
         ToolStatus::Success => TOOL_DONE_SYMBOL.to_string(),
-        ToolStatus::Hydrated | ToolStatus::Stopped => {
+        ToolStatus::Queued | ToolStatus::Hydrated | ToolStatus::Stopped => {
             codewhale_tui_kit::glyphs::NEUTRAL.to_string()
         }
         ToolStatus::Warning => "!".to_string(),
@@ -3154,27 +3453,8 @@ fn details_affordance_line(text: &str, style: Style) -> Line<'static> {
     ])
 }
 
-/// Truncate to `max_len` display cells, cutting only at grapheme-cluster
-/// boundaries. Counting chars let CJK text overflow a width budget and could
-/// split a ZWJ or combining sequence (U04-m5); ASCII output is unchanged.
 fn truncate_text(text: &str, max_len: usize) -> String {
-    use unicode_segmentation::UnicodeSegmentation;
-    if codewhale_tui_kit::ui_text::text_display_width(text) <= max_len {
-        return text.to_string();
-    }
-    let budget = max_len.saturating_sub(3);
-    let mut out = String::new();
-    let mut used = 0usize;
-    for grapheme in text.graphemes(true) {
-        let width = codewhale_tui_kit::ui_text::text_display_width(grapheme);
-        if used + width > budget {
-            break;
-        }
-        used += width;
-        out.push_str(grapheme);
-    }
-    out.push_str("...");
-    out
+    codewhale_tui_kit::ui_text::truncate_line_to_width(text, max_len)
 }
 
 /// Label glyph for an error cell. `Critical`/`Error` get the loudest marker;
@@ -3681,7 +3961,7 @@ fn tool_rail_color(status: ToolStatus) -> Color {
     match status {
         ToolStatus::Running => palette::WHALE_ACTION,
         ToolStatus::Success | ToolStatus::Stopped => palette::TEXT_MUTED,
-        ToolStatus::Hydrated => palette::TEXT_DIM,
+        ToolStatus::Queued | ToolStatus::Hydrated => palette::TEXT_DIM,
         ToolStatus::Warning => palette::WHALE_HUMAN,
         ToolStatus::Failed => palette::WHALE_ERROR,
     }
@@ -3699,6 +3979,7 @@ pub(crate) fn tool_status_label(status: ToolStatus, locale: Locale) -> Cow<'stat
     tr(
         locale,
         match status {
+            ToolStatus::Queued => MessageId::ToolStatusQueued,
             ToolStatus::Running => MessageId::ToolReceiptRunning,
             ToolStatus::Success => MessageId::ToolReceiptDone,
             ToolStatus::Hydrated => MessageId::ToolReceiptHydrated,
@@ -3826,6 +4107,46 @@ fn reference_tokens(line: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkspaceTarget {
+    pub path: PathBuf,
+    pub is_dir: bool,
+}
+
+pub(crate) fn workspace_target(workspace: &Path, raw: &str) -> Option<WorkspaceTarget> {
+    let trailing_sep = raw.ends_with(['/', '\\']);
+    let trimmed = raw.trim_end_matches(['/', '\\']);
+    let trimmed = trimmed
+        .strip_prefix("./")
+        .or_else(|| trimmed.strip_prefix(".\\"))
+        .unwrap_or(trimmed);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let resolved_workspace = workspace.canonicalize().ok()?;
+    let relative = codewhale_snapshot::workspace_relative_path(workspace, trimmed)
+        .or_else(|| codewhale_snapshot::workspace_relative_path(&resolved_workspace, trimmed))?;
+    let mut path = workspace.to_path_buf();
+    let mut is_file = false;
+    let mut is_dir = false;
+    let mut has_component = false;
+    for component in relative.components() {
+        has_component = true;
+        path.push(component);
+        let metadata = std::fs::symlink_metadata(&path).ok()?;
+        if codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata) {
+            return None;
+        }
+        is_file = metadata.is_file();
+        is_dir = metadata.is_dir();
+    }
+    if !has_component || (!is_file && !is_dir) || (trailing_sep && !is_dir) {
+        return None;
+    }
+    let inside = path.canonicalize().ok()?.starts_with(&resolved_workspace);
+    inside.then_some(WorkspaceTarget { path, is_dir })
+}
+
 /// The regular file `raw` names inside `workspace`, as
 /// `workspace.join(relative)`, or `None`.
 ///
@@ -3837,20 +4158,153 @@ fn reference_tokens(line: &str) -> impl Iterator<Item = &str> {
 /// must still sit under the resolved workspace. Callers that act later check
 /// again at that point: this is a check at one moment, not a lock.
 pub(crate) fn workspace_file(workspace: &Path, raw: &str) -> Option<PathBuf> {
-    let relative = codewhale_snapshot::workspace_relative_path(workspace, raw)?;
-    let mut path = workspace.to_path_buf();
-    let mut is_file = false;
-    for component in relative.components() {
-        path.push(component);
-        let metadata = std::fs::symlink_metadata(&path).ok()?;
-        if codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata) {
+    workspace_target(workspace, raw)
+        .filter(|target| !target.is_dir)
+        .map(|target| target.path)
+}
+
+pub(crate) fn parse_workspace_link_candidate(
+    raw: &str,
+    workspace: &Path,
+) -> Option<(WorkspaceTarget, Option<u32>)> {
+    let candidate = raw.trim();
+    if candidate.is_empty() {
+        return None;
+    }
+    if let Some((path_part, line)) = split_hash_line_fragment(candidate)
+        && let Some(target) = workspace_target(workspace, path_part)
+    {
+        return (!target.is_dir).then_some((target, Some(line)));
+    }
+    if let Some((path_part, line)) = split_strict_path_line_col(candidate)
+        && let Some(target) = workspace_target(workspace, path_part)
+    {
+        return (!target.is_dir).then_some((target, Some(line)));
+    }
+    workspace_target(workspace, candidate).map(|target| (target, None))
+}
+
+fn split_hash_line_fragment(candidate: &str) -> Option<(&str, u32)> {
+    let (path_part, fragment) = candidate.rsplit_once('#')?;
+    if path_part.is_empty() {
+        return None;
+    }
+    let rest = fragment
+        .strip_prefix('L')
+        .or_else(|| fragment.strip_prefix('l'))?;
+    let (start_part, end_part) = match rest.split_once('-') {
+        Some((start, end)) => (
+            start,
+            Some(
+                end.strip_prefix('L')
+                    .or_else(|| end.strip_prefix('l'))
+                    .unwrap_or(end),
+            ),
+        ),
+        None => (rest, None),
+    };
+    if start_part.is_empty() || !start_part.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if let Some(end) = end_part {
+        if end.is_empty() || !end.chars().all(|c| c.is_ascii_digit()) {
             return None;
         }
-        is_file = metadata.is_file();
+        let end_line: u32 = end.parse().ok()?;
+        if end_line == 0 {
+            return None;
+        }
     }
-    let resolved_workspace = workspace.canonicalize().ok()?;
-    let inside = path.canonicalize().ok()?.starts_with(&resolved_workspace);
-    (is_file && inside).then_some(path)
+    let line = start_part.parse::<u32>().ok().filter(|line| *line > 0)?;
+    Some((path_part, line))
+}
+
+fn split_strict_path_line_col(candidate: &str) -> Option<(&str, u32)> {
+    let (before_last, last) = candidate.rsplit_once(':')?;
+    if last.is_empty() || !last.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if let Some((before_prev, prev)) = before_last.rsplit_once(':')
+        && !before_prev.is_empty()
+        && !prev.is_empty()
+        && prev.chars().all(|c| c.is_ascii_digit())
+    {
+        let line = prev.parse::<u32>().ok().filter(|line| *line > 0)?;
+        let _col = last.parse::<u32>().ok().filter(|col| *col > 0)?;
+        return Some((before_prev, line));
+    }
+    if before_last.is_empty() {
+        return None;
+    }
+    let line = last.parse::<u32>().ok().filter(|line| *line > 0)?;
+    Some((before_last, line))
+}
+
+pub(crate) fn file_uri_for_path(path: &Path) -> Option<String> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let raw = path.to_str()?;
+    let normalized = raw.replace('\\', "/");
+    let mut uri = String::with_capacity(normalized.len() + 8);
+    uri.push_str("file://");
+    if !normalized.starts_with('/') {
+        uri.push('/');
+    }
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for &byte in normalized.as_bytes() {
+        let keep =
+            byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'.' | b'_' | b'~' | b':');
+        if keep {
+            uri.push(byte as char);
+        } else {
+            uri.push('%');
+            uri.push(HEX[usize::from(byte >> 4)] as char);
+            uri.push(HEX[usize::from(byte & 0x0f)] as char);
+        }
+    }
+    Some(uri)
+}
+
+pub(crate) fn workspace_target_from_file_uri(
+    workspace: &Path,
+    uri: &str,
+) -> Option<WorkspaceTarget> {
+    let path_str = uri.strip_prefix("file://")?;
+    let path_str = path_str.strip_prefix("localhost").unwrap_or(path_str);
+    let path_str = path_str.split('#').next().unwrap_or(path_str);
+    let path_str = path_str.split('?').next().unwrap_or(path_str);
+    let decoded = decode_percent_encoded_uri_path(path_str)?;
+    let decoded = if cfg!(windows) {
+        decoded
+            .strip_prefix('/')
+            .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+            .unwrap_or(&decoded)
+    } else {
+        &decoded
+    };
+    workspace_target(workspace, decoded)
+}
+
+fn decode_percent_encoded_uri_path(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// Split `path:N`, `path:N:C` or `path:N:text` at the first all-digit
@@ -4082,3 +4536,19 @@ pub(crate) fn apply_hot_tail_to_line(line: &mut Line<'static>, low_motion: bool)
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod truncate_text_tests {
+    use super::truncate_text;
+
+    #[test]
+    fn truncate_text_keeps_cjk_and_zwj_whole() {
+        let cjk = truncate_text("日本語のテキストです", 9);
+        assert_eq!(cjk, "日本語...");
+        let family = "a👨‍👩‍👧‍👦👨‍👩‍👧‍👦👨‍👩‍👧‍👦";
+        let out = truncate_text(family, 6);
+        let body = out.strip_suffix("...").expect("ellipsis");
+        assert_eq!(body.chars().filter(|c| *c == '\u{200d}').count(), 3);
+        assert!(family.starts_with(body));
+    }
+}

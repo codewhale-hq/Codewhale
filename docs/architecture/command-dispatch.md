@@ -22,7 +22,7 @@ intentional:
 |------|--------|----------|
 | 0 | `$skill` compatibility | `$name` is resolved as `/skill name` before slash parsing. |
 | 1 | User commands | `user_registry::try_dispatch()` checks workspace and global markdown commands first, so user commands can shadow built-ins. Workspace commands (`.codewhale`, `.deepseek`, `.claude`, `.cursor`) load only in a trusted workspace and never under the name or alias of a protected built-in — the commands that grant or revoke authority, hold credentials, or undo work, such as `/trust`, `/undo`, `/permissions`, `/mode`, `/config` (`PROTECTED_BUILTINS` in `user_registry.rs`); such a definition is skipped with a load error. |
-| 2 | Permanent mode compatibility aliases | `/jihua` and `/zidong` route through config mode dispatch so each selects its fixed legacy mode. They remain registered aliases for discovery, but bypass normal `/mode` execution. |
+| 2 | Permanent mode compatibility alias | `/jihua` routes through config mode dispatch so it selects Plan mode directly. It remains a registered alias for discovery, bypassing normal `/mode` execution. |
 | 3 | Built-in registry | `CommandRegistry` resolves group-owned built-in commands by canonical name or alias. |
 | 4 | Legacy migration hints | Retired commands such as `/set` and `/deepseek` return targeted replacement guidance. |
 | 5 | Skills fallback | If no command matches, a skill with the same name may run before unknown-command suggestions are shown. |
@@ -33,7 +33,10 @@ intentional:
 |--------|----------------|
 | `crates/tui/src/commands/mod.rs` | Central dispatch gate, registry initialization, public command lookup helpers, and unknown-command suggestions. |
 | `crates/tui/src/commands/traits.rs` | Built-in command metadata, trait-backed command objects, command groups, and registry lookup. |
-| `crates/tui/src/commands/groups/` | Group-owned built-in command areas. Each group owns its command metadata and handlers. |
+| `crates/tui/src/commands/groups/` | Built-in group registration and group-owned command handlers. |
+| `crates/command-contract/` | Capability declarations, dispatch envelopes and typed host interfaces. |
+| `crates/commands/` | Extracted portable handlers, including core policy, router, workflow, fleet and lane commands. |
+| `crates/tui/src/commands/contract/` | TUI adapters that supply each command’s declared capabilities. |
 | `crates/tui/src/commands/user_registry.rs` | User-command registry boundary: markdown metadata, aliases, hidden entries, validation errors, dispatch state resets, and shadowing behavior. |
 | `crates/tui/src/commands/discovery.rs` | Shared discovery-shadowing contract consumed by both the command palette and slash completion: canonical-token shadowing, alias-token shadowing, and unshadowed-alias projection. Both discovery surfaces interpret user-command ownership identically through this module. |
 | `crates/tui/src/commands/user_commands.rs` | Lower-level file scanning, frontmatter parsing, allowed-tools parsing, and template substitution used by the registry. |
@@ -125,7 +128,7 @@ count, allowed tools, pause state, todos, and plan state.
 
 | Exception | Rationale |
 |-----------|-----------|
-| `/jihua`, `/zidong` | Backward-compatible mode aliases that predate the group-owned registry. They route through config mode dispatch to preserve their fixed mode selection. |
+| `/jihua` | Backward-compatible mode alias that predates the group-owned registry. It routes through config mode dispatch to preserve its fixed Plan mode selection. |
 | `/set` and `/deepseek` migration hints | Retired commands kept only as direct typed guidance. They are excluded from registry and autocomplete. |
 | `#[allow(clippy::module_inception)]` in matching group modules | Group directories intentionally contain same-named child modules such as `core/core.rs`. |
 | `user_commands.rs` lower layer | The registry owns runtime behavior, while this module remains the shared filesystem and parser layer. |

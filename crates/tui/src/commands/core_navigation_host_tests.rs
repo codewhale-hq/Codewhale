@@ -122,7 +122,7 @@ fn test_help_links_topic_shows_aliases() {
     assert!(msg.contains("links"));
     assert!(msg.contains("Show Codewhale, community, and provider links"));
     assert!(msg.contains("Usage: /links"));
-    assert!(msg.contains("Aliases: dashboard, api"));
+    assert!(msg.contains("Aliases: api, lianjie"));
 
     let root = tempdir().unwrap();
     crate::test_support::trust_workspace(root.path());
@@ -150,9 +150,24 @@ fn test_help_links_topic_shows_aliases() {
     }
     let text = help(&mut app, Some("links")).message.unwrap();
     assert!(text.starts_with("links\n\n"));
-    assert!(text.contains("Aliases: dashboard, lianjie"));
-    assert!(!text.contains("Aliases: dashboard, api"));
+    assert!(text.contains("Aliases: lianjie"));
+    assert!(!text.contains("Aliases: api"));
     assert!(!text.contains("Wrong builtin fallback"));
+}
+
+#[test]
+fn dashboard_and_board_dispatch_open_agent_board() {
+    let mut app = create_test_app();
+    for cmd in ["/dashboard", "/board"] {
+        let result = crate::commands::execute(cmd, &mut app);
+        assert!(!result.is_error, "{cmd}: {result:?}");
+        assert!(matches!(result.action, Some(AppAction::OpenAgentBoard)));
+    }
+    let help_msg = help(&mut app, Some("dashboard"))
+        .message
+        .expect("dashboard help message");
+    assert!(help_msg.contains("Usage: /dashboard"), "{help_msg}");
+    assert!(help_msg.contains("Aliases: board"), "{help_msg}");
 }
 
 #[test]
@@ -360,7 +375,46 @@ fn home_dashboard_localizes_in_zh_hans() {
 
 #[cfg(test)]
 mod home {
+    use crate::tui::views::ModalKind;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    #[test]
+    fn revisited_home_sends_queued_work_unless_a_painted_row_owns_enter() {
+        use crate::tui::app::QueuedMessage;
+        use crate::tui::underwater::{LaunchComposerKey, handle_launch_composer_key};
+        let mut app = crate::tui::test_support::test_app_with_options(
+            crate::tui::test_support::test_tui_options("."),
+        );
+        app.launch.dismiss();
+        app.offline_mode = false;
+        app.queue_message(QueuedMessage::new("queued question".into(), None));
+        let result = crate::commands::execute("/home", &mut app);
+        assert!(!result.is_error);
+        assert!(app.launch.return_to_session);
+        crate::tui::underwater::refresh_launch_row_hitboxes(
+            &mut app,
+            ratatui::layout::Rect::new(0, 0, 80, 20),
+        );
+        assert!(!app.launch.row_hitboxes.is_empty());
+        for (selected, expected) in [
+            (Some(0), LaunchComposerKey::MenuRun),
+            (None, LaunchComposerKey::Submit),
+            (
+                Some(app.launch.row_hitboxes.len()),
+                LaunchComposerKey::Submit,
+            ),
+        ] {
+            app.launch.menu_selected = selected;
+            assert_eq!(
+                handle_launch_composer_key(
+                    &mut app,
+                    KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+                ),
+                expected
+            );
+            assert_eq!(app.queued_message_count(), 1);
+        }
+    }
 
     #[test]
     fn home_preserves_session_draft_and_reveal_and_escape_returns() {
@@ -446,6 +500,53 @@ mod home {
         assert!(result.is_error);
         assert!(!app.launch.visible);
     }
+
+    /// A question parked on the person is a wait on them, not work Home could
+    /// disturb. Home must open so its "Action required" row can carry the way
+    /// back to a card that was buried or dropped; the row then raises the
+    /// question and the answer still reaches the same engine request.
+    #[test]
+    fn home_opens_on_an_unanswered_question_and_the_row_raises_it() {
+        let mut app = crate::tui::test_support::test_app_with_options(
+            crate::tui::test_support::test_tui_options("."),
+        );
+        app.launch.dismiss();
+        app.is_loading = true;
+        app.pending_user_input_prompt = Some((
+            "tool-call-home".to_string(),
+            codewhale_engine::tools::user_input::UserInputRequest {
+                require_typed_answers: false,
+                questions: vec![codewhale_engine::tools::user_input::UserInputQuestion {
+                    id: "pick".into(),
+                    header: "Which provider".into(),
+                    question: "Pick one".into(),
+                    detail: None,
+                    intent: None,
+                    options: Vec::new(),
+                    multi_select: false,
+                    allow_free_text: true,
+                }],
+            },
+        ));
+
+        let result = crate::commands::execute("/home", &mut app);
+        assert!(!result.is_error, "a pending question must not block Home");
+        assert!(app.launch.visible);
+
+        // The card owns a row for the question, and running it brings the
+        // card that answers it back to the front.
+        crate::tui::underwater::refresh_launch_row_hitboxes(
+            &mut app,
+            ratatui::layout::Rect::new(0, 0, 100, 30),
+        );
+        let rows = crate::tui::underwater::launch_rows_for_app(&app);
+        assert_eq!(
+            rows.first().map(|row| row.id.clone()),
+            Some(crate::tui::app::LaunchRowId::AnswerQuestion)
+        );
+        assert!(crate::tui::underwater::reopen_pending_question(&mut app));
+        assert_eq!(app.view_stack.top_kind(), Some(ModalKind::UserInput));
+    }
 }
 
 fn workspace_switch(app: &mut App, arg: Option<&str>) -> CommandResult {
@@ -453,6 +554,21 @@ fn workspace_switch(app: &mut App, arg: Option<&str>) -> CommandResult {
         .map(|arg| format!("/workspace {arg}"))
         .unwrap_or_else(|| "/workspace".into());
     crate::commands::execute(&input, app)
+}
+
+#[test]
+fn worktree_and_workspace_worktrees_open_the_same_manager() {
+    let mut app = create_test_app();
+    for command in ["/worktree", "/workspace worktrees", "/cwd wt"] {
+        let result = crate::commands::execute(command, &mut app);
+        assert_eq!(
+            result.action,
+            Some(AppAction::OpenWorktreeManager),
+            "{command}"
+        );
+    }
+    let invalid = crate::commands::execute("/worktree create", &mut app);
+    assert!(invalid.is_error && invalid.action.is_none());
 }
 
 #[test]
@@ -607,7 +723,6 @@ mod anchor {
         let options = TuiOptions {
             skills_dir: tmpdir.path().join("skills"),
             memory_path: tmpdir.path().join("memory.md"),
-            notes_path: tmpdir.path().join("notes.txt"),
             mcp_config_path: tmpdir.path().join("mcp.json"),
             ..crate::tui::test_support::test_tui_options(tmpdir.path())
         };

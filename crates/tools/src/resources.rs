@@ -33,7 +33,7 @@ impl ResourceClaim {
             (ReadOnly, _) | (_, ReadOnly) => false,
             (WorkspaceRead, WritePath(_) | WriteTree(_))
             | (WritePath(_) | WriteTree(_), WorkspaceRead) => true,
-            (ToolCatalogWrite, ToolCatalogWrite) => true,
+            (ToolCatalogWrite, ToolCatalogWrite) => false,
             (Terminal(left), Terminal(right)) => left == right,
             (ReadPath(_), ReadPath(_)) => false,
             (ReadPath(left), WritePath(right)) | (WritePath(right), ReadPath(left)) => {
@@ -214,9 +214,10 @@ mod tests {
                     "bash_ro",
                     "load_skill",
                     "tool_search_1",
-                    "grep"
+                    "grep",
+                    "tool_search_2"
                 ],
-                vec!["tool_search_2", "edit"],
+                vec!["edit"],
                 vec!["git_diff"],
                 vec!["mutating_bash"],
                 vec!["session_search"],

@@ -51,17 +51,28 @@ const SAFE_ENV_KEYS: &[&str] = &[
 const MAX_ENV_VALUE_LEN: usize = 200;
 
 fn read_bounded_json(path: &Path) -> Result<Value, CommandSourceStatus> {
-    let meta = std::fs::metadata(path).map_err(|e| match e.kind() {
+    use std::io::Read;
+
+    let file = std::fs::File::open(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => CommandSourceStatus::NotFound,
         _ => CommandSourceStatus::Unreadable(e.to_string()),
     })?;
+    let meta = file
+        .metadata()
+        .map_err(|e| CommandSourceStatus::Unreadable(e.to_string()))?;
     if !meta.is_file() {
         return Err(CommandSourceStatus::NotFound);
     }
     if meta.len() > MAX_SOURCE_BYTES {
         return Err(CommandSourceStatus::Oversize(meta.len()));
     }
-    let raw = std::fs::read(path).map_err(|e| CommandSourceStatus::Unreadable(e.to_string()))?;
+    let mut raw = Vec::new();
+    file.take(MAX_SOURCE_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| CommandSourceStatus::Unreadable(e.to_string()))?;
+    if raw.len() as u64 > MAX_SOURCE_BYTES {
+        return Err(CommandSourceStatus::Oversize(raw.len() as u64));
+    }
     serde_json::from_slice::<Value>(&raw)
         .map_err(|e| CommandSourceStatus::InvalidJson(e.to_string()))
 }
@@ -320,5 +331,15 @@ mod tests {
         );
         assert!(rendered.contains("line 1"), "{rendered}");
         assert!(rendered.contains("column 2"), "{rendered}");
+
+        let oversize = vec![b' '; (MAX_SOURCE_BYTES + 1) as usize];
+        std::fs::write(home.join(".claude.json"), oversize).expect("oversize json");
+        let (sources, claude, _settings) = read_sources(&home);
+        assert!(claude.is_none());
+        assert!(
+            sources.iter().any(
+                |(_, s)| matches!(s, CommandSourceStatus::Oversize(n) if *n > MAX_SOURCE_BYTES)
+            )
+        );
     }
 }

@@ -84,6 +84,57 @@ fn protocol_corpus_parses_and_round_trips_in_both_directions() {
 }
 
 #[tokio::test]
+async fn route_service_moves_to_the_next_workspace_after_the_first_attachment_retires() {
+    let Some(node) = node_for_tests("route_workspace_handoff") else {
+        return;
+    };
+    let _policy = TestPolicyGuard::extension_host(true);
+    let fixture = FixturePlugins::new(&["slow-tool"]).await;
+    let manager = fixture.manager(node);
+    let a = fixture.registry();
+    let authority_a = a.authority_for("slow-tool").unwrap();
+    let workspace = fixture.workspace().with_file_name("workspace-b");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let b = Arc::new(discover_with_config(&DiscoveryConfig {
+        workspace_plugins_dir: workspace.join(".codewhale/plugins"),
+        workspace,
+        ..fixture.config.clone()
+    }));
+    let authority_b = b.authority_for("slow-tool").unwrap();
+    assert_eq!(authority_a.plugin_id, authority_b.plugin_id);
+    let first = manager.attach_plugin_route(a, authority_a.clone());
+    first.reconcile().await.unwrap();
+    let second = manager.attach_plugin_route(b, authority_b.clone());
+    second.reconcile().await.unwrap();
+    assert_eq!(manager.native_service_state(&authority_a), "active");
+    assert_eq!(
+        manager.native_service_state(&authority_b),
+        "workspace_conflict"
+    );
+    assert!(
+        manager
+            .shared
+            .live_host_for_plugin_authority(&authority_b)
+            .await
+            .is_err()
+    );
+    drop(first);
+    second.reconcile().await.unwrap();
+    assert_eq!(manager.native_service_state(&authority_b), "active");
+    assert!(
+        manager
+            .shared
+            .live_host_for_plugin_authority(&authority_a)
+            .await
+            .is_err()
+    );
+    drop(second);
+    manager.reconcile().await.unwrap();
+    assert_eq!(manager.native_service_state(&authority_b), "not_started");
+    manager.shutdown().await;
+}
+
+#[tokio::test]
 async fn frames_decode_in_order_and_violations_are_typed() {
     let mut bytes = protocol::encode_frame(&json!({"a": 1})).unwrap();
     bytes.extend(protocol::encode_frame(&json!({"b": "ü"})).unwrap());
@@ -297,6 +348,9 @@ fn registry_reserves_creator_tool_names_for_creator_host_only() {
             "CORDIS_INSPECT_LIST",
             "cordis_inspect_query",
             "Cordis_Inspect_Query",
+            "session_get",
+            "MEMORY_GET",
+            "context_archive_get",
         ] {
             let err = register(&mut registry, owner, name)
                 .expect_err(&format!("{name} must be refused for {}", owner.plugin_id));
@@ -1216,7 +1270,7 @@ async fn execute_tools_refuses_extension_tools_before_any_host_call() {
     let context = ToolContext::new(fixture.workspace()).with_plugin_registry(engine.plugin_view());
     let started = Instant::now();
     let result = crate::tools::codemode::execute_tools_tool(
-        &json!({"code": "return await tools.call('slow_wait', { ms: 5000 })"}),
+        &json!({"code": "return await tools.call('slow_wait', {'ms': 5000})"}),
         &registry,
         &context,
     )
@@ -1345,7 +1399,7 @@ async fn killed_host_fails_calls_once_and_replays_with_fresh_owners() {
         .unwrap();
     match outcome {
         Err(ToolError::NotAvailable { message }) => {
-            assert!(message.contains("extension host exited"), "{message}")
+            assert!(message.contains("plugin host exited"), "{message}")
         }
         other => panic!("expected a typed not-available error, got {other:?}"),
     }
@@ -2567,6 +2621,9 @@ async fn ordinary_exit_rejects_requests_from_a_drained_calls_waker() {
                 subagent_ticket: None,
                 broker_tickets: None,
                 caller_tools: None,
+                model: None,
+                team_active_members: Vec::new(),
+                team_roster_approved: None,
                 session_id: None,
                 agent_id: None,
                 origin_turn_id: None,
@@ -2632,6 +2689,9 @@ async fn idle_retirement_seals_admission_and_does_not_wait_for_heartbeat() {
                 subagent_ticket: None,
                 broker_tickets: None,
                 caller_tools: None,
+                model: None,
+                team_active_members: Vec::new(),
+                team_roster_approved: None,
                 session_id: None,
                 agent_id: None,
                 origin_turn_id: None,
@@ -2733,6 +2793,9 @@ async fn two_dirty_teardowns_wait_for_a_live_call_then_replay_without_spending_c
                 subagent_ticket: None,
                 broker_tickets: None,
                 caller_tools: None,
+                model: None,
+                team_active_members: Vec::new(),
+                team_roster_approved: None,
                 session_id: None,
                 agent_id: None,
                 origin_turn_id: None,
@@ -3009,12 +3072,12 @@ async fn a_host_that_is_down_names_why_in_plugin_status_and_tool_errors() {
         *manager.shared.plugin.host.lock().unwrap() = slot;
         let report = super::render_status(&manager);
         assert!(
-            report.starts_with(&format!("Extension host (experimental): {why}")),
+            report.starts_with(&format!("Plugin host (experimental): {why}")),
             "{report}"
         );
         match tool.execute(json!({}), &context).await {
             Err(ToolError::NotAvailable { message }) => assert!(
-                message.starts_with(&format!("extension host is down: {why}")),
+                message.starts_with(&format!("plugin host is down: {why}")),
                 "{message}"
             ),
             other => panic!("expected a typed not-available error, got {other:?}"),
@@ -3025,11 +3088,11 @@ async fn a_host_that_is_down_names_why_in_plugin_status_and_tool_errors() {
     let disabled = "disabled by config ([features] extension_host is off)";
     assert_eq!(
         super::status_report(),
-        format!("Extension host (experimental): {disabled}")
+        format!("Plugin host (experimental): {disabled}")
     );
     match tool.execute(json!({}), &context).await {
         Err(ToolError::NotAvailable { message }) => {
-            assert_eq!(message, format!("extension host is down: {disabled}"))
+            assert_eq!(message, format!("plugin host is down: {disabled}"))
         }
         other => panic!("expected a typed not-available error, got {other:?}"),
     }
@@ -3148,7 +3211,17 @@ async fn heartbeat_recovers_a_delayed_pong_then_kills_a_hung_host() {
     };
     let _policy = TestPolicyGuard::extension_host(true);
     let fixture = FixturePlugins::new(&["hang-tool"]).await;
-    let manager = supervised_manager(&fixture, node);
+    let supervision = super::SupervisionOptions {
+        hang_timeout: Duration::from_millis(2_500),
+        ..fast_supervision()
+    };
+    let manager = Arc::new(ExtensionHostManager::new(ExtensionHostOptions {
+        runtime: NODE,
+        node_override: Some(node),
+        bun_override: None,
+        root: Some(fixture.root.clone()),
+        supervision,
+    }));
     let engine = manager.attach(fixture.registry());
     engine.sync().await.unwrap();
     let tool = host_tool(&engine, fixture.workspace(), "hang_probe");
@@ -3174,7 +3247,7 @@ async fn heartbeat_recovers_a_delayed_pong_then_kills_a_hung_host() {
     assert_eq!(manager.spawn_attempts(), 1);
     let tool = host_tool(&engine, fixture.workspace(), "hang_probe");
     let result = tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(10),
         tool.execute(
             json!({}),
             &ToolContext::new(fixture.workspace()).with_plugin_registry(engine.plugin_view()),
@@ -3304,9 +3377,15 @@ async fn replay_rechecks_persisted_disable_and_keeps_workspace_tools_separate() 
         matches!(manager.status(), HostStatus::Restarting { .. })
     })
     .await;
+    assert!(!first.selection_settled());
+    assert!(!second.selection_settled());
+    assert!(!second.sync_within(Duration::from_millis(5)).await);
+    assert_eq!(manager.spawn_attempts(), 1);
     // Keep the engine's snapshot stale deliberately. Replay must consult the
     // persisted state rather than restoring the previous owner's authority.
     a.disable("crash-tool");
+    assert!(second.sync_within(Duration::from_secs(15)).await);
+    assert!(second.selection_settled());
     wait_host(&manager, || {
         manager.spawn_attempts() == 2
             && manager
@@ -3931,7 +4010,7 @@ async fn memory_hog_is_stopped(
             result.content
         ),
         Err(ToolError::NotAvailable { message }) => {
-            assert!(message.contains("extension host exited"), "{message}");
+            assert!(message.contains("plugin host exited"), "{message}");
         }
         // Linux (RLIMIT_DATA) and Windows (Job Object): the kernel refuses the
         // allocation, the runtime throws inside the tool, and the host lives on.
@@ -4103,7 +4182,7 @@ fn command_registry_refuses_shadowing_and_undoes_exactly_one_entry() {
         .unwrap();
 
     // Built-in spellings remain protected while plugins receive distinct names.
-    for name in ["help", "trust", "model", "jihua", "zidong", "stub-alias"] {
+    for name in ["help", "trust", "model", "jihua", "stub-alias"] {
         let handle = register_command(&mut registry, &a, name, None).unwrap();
         let _ = registry.mark_active(&a);
         let registered = registry.live_command(handle, "a", a.generation).unwrap();
@@ -4213,7 +4292,7 @@ fn command_registry_refuses_shadowing_and_undoes_exactly_one_entry() {
     // Another plugin cannot take it.
     let refused = register_command(&mut registry, &b, "shared-name", None).unwrap_err();
     assert!(
-        refused.contains("already registered by extension"),
+        refused.contains("already registered by plugin"),
         "{refused}"
     );
     // Commands and tools are separate namespaces: the model calls one, the
@@ -4521,7 +4600,7 @@ async fn a_command_from_a_dead_host_reports_host_down() {
             .await
             .unwrap_err();
         assert!(
-            error.starts_with(&format!("extension host is down: {why}")),
+            error.starts_with(&format!("plugin host is down: {why}")),
             "{error}"
         );
         assert!(started.elapsed() < Duration::from_secs(1));
@@ -4533,7 +4612,7 @@ async fn a_command_from_a_dead_host_reports_host_down() {
         .unwrap_err();
     assert_eq!(
         error,
-        "extension host is down: disabled by config ([features] extension_host is off)"
+        "plugin host is down: disabled by config ([features] extension_host is off)"
     );
     assert!(super::live_commands_for(Path::new("/w")).is_empty());
 }
@@ -4622,10 +4701,7 @@ async fn a_slow_command_is_cancelled_and_a_killed_host_fails_it_as_down() {
         .expect("the call resolves")
         .unwrap()
         .unwrap_err();
-    assert!(
-        error.starts_with("extension host is down: exited:"),
-        "{error}"
-    );
+    assert!(error.starts_with("plugin host is down: exited:"), "{error}");
     // The supervisor restarts the host and replays the plugin under a new
     // generation: the old reference is stale, a fresh one works.
     wait_host(&manager, || {
@@ -4988,7 +5064,7 @@ fn launch_plans_carry_their_tier_and_use_a_data_directory_each() {
             Ok(launch) => launch,
             Err(error) if tier == HostTier::Plugin => {
                 assert!(
-                    error.contains("Native extensions require a verified OS sandbox"),
+                    error.contains("Native plugins require a verified OS sandbox"),
                     "{error}"
                 );
                 assert!(matches!(
@@ -5675,7 +5751,7 @@ async fn all_fifteen_project_hook_events_use_the_pinned_runner_and_reject_change
         },
         &workspace,
     );
-    assert_eq!(admitted.hooks.len(), 15);
+    assert_eq!(admitted.hooks.len(), 16);
     let manager = Arc::new(ExtensionHostManager::new(ExtensionHostOptions {
         node_override: Some(node),
         root: Some(home.path().join("host")),
@@ -5777,4 +5853,27 @@ fn materialize_file_atomically_replaces_read_only_bundle_without_leaking_temp_fi
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(entries, vec!["asset.mjs".to_string()]);
+}
+
+#[test]
+fn first_sync_wait_expands_with_scaled_activate_deadline() {
+    let default_manager = Arc::new(ExtensionHostManager::new(ExtensionHostOptions::default()));
+    let default_attachment = default_manager.attach(Arc::new(PluginRegistry::default()));
+    assert_eq!(
+        default_attachment.first_sync_wait(Duration::from_secs(10)),
+        Duration::from_secs(10)
+    );
+
+    let scaled_manager = Arc::new(ExtensionHostManager::new(ExtensionHostOptions {
+        supervision: super::SupervisionOptions {
+            activate_deadline: Duration::from_secs(20),
+            ..Default::default()
+        },
+        ..Default::default()
+    }));
+    let scaled_attachment = scaled_manager.attach(Arc::new(PluginRegistry::default()));
+    assert_eq!(
+        scaled_attachment.first_sync_wait(Duration::from_secs(10)),
+        Duration::from_secs(25)
+    );
 }

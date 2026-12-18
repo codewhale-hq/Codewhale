@@ -32,7 +32,7 @@ codewhale mcp tools cloudflare-docs`,
           p: "The tool list should include `search_cloudflare_documentation` and `migrate_pages_to_workers_guide`. In an existing TUI session, run `/mcp reload` to load the new configuration into that session.",
         },
         {
-          note: "Checked on November 7, 2026 with published CLI v0.10.2: both commands exited successfully and listed those two tools without credentials. This checked setup and discovery, not tool execution. The [released guide](https://github.com/codewhale-hq/Codewhale/blob/v0.10.2/docs/MCP.md) describes that version; the [main source guide](https://github.com/codewhale-hq/Codewhale/blob/main/docs/MCP.md) may include unreleased changes.",
+          note: "Checked on November 7, 2026 with published CLI v0.10.2: both commands exited successfully and listed those two tools without credentials. This checked setup and discovery, not tool execution. See the [MCP source guide](https://github.com/codewhale-hq/Codewhale/blob/main/docs/MCP.md) for current details.",
         },
         {
           p: "Inside a session, `/mcp` opens the MCP manager: each server's state, transport, timeouts, errors, and discovered tools. The same actions are available there, for example `/mcp add stdio <name> <command>` and `/mcp add http <name> <url>`.",
@@ -53,7 +53,7 @@ codewhale mcp tools cloudflare-docs`,
             ["Direct remote authentication", "Your own MCP configuration can use environment-backed headers, bearer tokens or OAuth. OAuth needs compatible server metadata and client registration."],
             ["Plugin-contributed MCP", "A reviewed, enabled plugin can supply stdio or remote MCP servers. Plugin MCP supports environment-backed authentication, but plugin-contributed MCP OAuth is unsupported."],
             ["Tools, resources and prompts", "Codewhale discovers what the server actually advertises. Resources, templates and prompts are available when the server implements them."],
-            ["Optional extensions and MCP Apps", "General MCP Apps UI support is not available. Basic MCP transport support does not guarantee support for every optional extension or server."],
+            ["Optional extensions and MCP Apps", "Codewhale's main candidate supports SEP-1865 MCP Apps (`ui://` resources with `text/html;profile=mcp-app`) in Codewhale Desktop and `codewhale web`, rendered inside a sandboxed iframe. Current published releases do not include MCP Apps host rendering, and basic MCP transport support does not guarantee every optional extension."],
             ["Server requirements", "Each server keeps its own OS, executable, browser, dependency and account requirements. A local server runs on the computer hosting Codewhale; Computer Use has its own platform limits."],
           ],
         },
@@ -160,7 +160,7 @@ codewhale mcp tools codewhale`,
       title: "Compose tool calls with code mode (experimental)",
       blocks: [
         {
-          note: "This section follows the main candidate's source and can include behavior newer than published v0.10.2.",
+          note: "This section follows the main candidate's source and can include behavior newer than the latest published release.",
         },
         {
           p: "Code mode lets the model write one short JavaScript program that calls several tools, loops, and filters results, instead of making each call as a separate step. Only the program's final value goes back to the model, which keeps long lookups compact. It is on by default — `execute_tools` is advertised from the first request — and MCP and plugin tools compose inside a program the same way built-in ones do. Turning it off does not remove code mode: `execute_tools` goes back to being deferred, and the model can still find it through `tool_search`. To turn it off for one session, or in config:",
@@ -177,8 +177,28 @@ code_mode = false`,
           list: [
             "Nested native, MCP and plugin calls pass the same gate as a direct call: allow/deny lists, ask-rules, and review still apply. A call that needs approval raises the normal approval card and pauses the program; allow resumes it, deny fails only that call. Approving the program itself grants nothing.",
             "MCP calls run through the session's MCP pool, and plugin tools are callable inside a program just like built-in ones.",
-            "Limits per program: 50 nested calls, 4 at a time, and 16 KiB returned. There is no fixed 30-second cap: a program runs on the turn's remaining wall clock, unbounded unless `[tui].turn_wall_clock_secs` is set.",
-            "Code mode is not available in Plan mode.",
+            "Limits per program: 4 nested calls at a time and 16 KiB returned. There is no fixed 30-second cap: a program runs on the turn's remaining wall clock, unbounded unless `[tui].turn_wall_clock_secs` is set.",
+            "Code mode works in Plan mode too: every nested call still passes Plan's read-only gates.",
+          ],
+        },
+      ],
+    },
+    {
+      id: "mcp-apps",
+      title: "Render interactive tool views with MCP Apps (preview)",
+      blocks: [
+        {
+          note: "This section follows the main candidate's source and can include behavior newer than the latest published release.",
+        },
+        {
+          p: "MCP servers that implement SEP-1865 MCP Apps can attach an interactive HTML view to their tools through `_meta.ui.resourceUri` (or legacy `_meta[\"ui/resourceUri\"]`). Codewhale Desktop and `codewhale web` render `ui://` resources inline in chat and in the side panel inside a dedicated zero-network `sandbox=\"allow-scripts\"` frame (`mcp-app-host.html`).",
+        },
+        {
+          list: [
+            "App-only tools declared with `visibility: [\"app\"]` stay hidden from the model's tool list while remaining callable by the owning server's UI frame.",
+            "Every UI-initiated tool call runs through `POST /v1/apps/mcp/servers/{name}/tools/call`, stays confined to that server, honors `enabled_tools` / `disabled_tools` and `permissions.toml` deny or ask rules, and refuses user-gated Computer Use consent or script actions.",
+            "Resources must use the `ui://` scheme and return `text/html;profile=mcp-app` matching the requested URI. Codewhale as an outbound MCP server (`codewhale serve --mcp`) does not advertise MCP Apps.",
+            "On `main`, the [Computer Use](/computer-use) plugin uses this surface to stream its isolated macOS background container (`ui://codewhale-cu/viewport.html`) into chat and the side panel with Live, Refresh, Return window, and Stop controls (Pause and Stop Sharing remain in the macOS menu bar).",
           ],
         },
       ],
@@ -202,5 +222,5 @@ code_mode = false`,
     },
   ],
   sourceNote:
-    "Source documents: docs/MCP.md, crates/engine/src/tools/codemode.rs · Update docs-map.ts when changing.",
+    "Source documents: docs/MCP.md, crates/engine/src/mcp.rs, crates/engine/src/tools/codemode.rs · Update docs-map.ts when changing.",
 };

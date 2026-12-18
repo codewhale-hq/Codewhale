@@ -2,10 +2,6 @@ use super::*;
 use serde_json::json;
 use tempfile::tempdir;
 
-fn tool() -> FileTool {
-    FileTool::with_patch("File")
-}
-
 #[tokio::test]
 async fn lowercase_read_returns_a_typed_image_block() {
     let tmp = tempdir().expect("tempdir");
@@ -25,153 +21,132 @@ async fn lowercase_read_returns_a_typed_image_block() {
         codewhale_tools::ToolResultContentBlock::Image { mime_type, data }
             if mime_type == "image/png" && !data.is_empty()
     ));
-}
-
-async fn err(tool: &FileTool, input: Value) -> String {
-    let tmp = tempdir().expect("tempdir");
-    let ctx = ToolContext::new(tmp.path().to_path_buf());
-    tool.execute(input, &ctx)
+    let budgeted = ReadTool
+        .execute_rich(
+            json!({ "path": "shot.png", "max_bytes": READ_MIN_REQUEST_BYTES }),
+            &context,
+        )
         .await
-        .expect_err("call must be refused")
-        .to_string()
+        .expect("text budget does not change image delivery");
+    assert_eq!(budgeted.result.content, rich.result.content);
+    assert_eq!(budgeted.content_blocks, rich.content_blocks);
 }
 
-/// #5209's shape one level up: `File{path, content}` used to answer an
-/// intended write with the file's contents under a success receipt.
 #[tokio::test]
-async fn missing_action_is_refused_instead_of_silently_reading() {
-    let message = err(&tool(), json!({"path": "a.rs", "content": "fn main() {}"})).await;
+async fn lowercase_read_byte_budget_retries_omitted_lines_with_utf8_safe_progress() {
+    let temporary = tempdir().expect("tempdir");
+    let path = temporary.path().join("lines.txt");
+    let large_line = "🙂".repeat(2_500);
+    std::fs::write(&path, format!("head\r\n{large_line}\r\ntail")).expect("fixture");
+    let path = path.canonicalize().expect("verified path");
+    let context = ToolContext::new(temporary.path());
+
+    let first = ReadTool
+        .execute(json!({"path": "lines.txt", "max_bytes": 64}), &context)
+        .await
+        .expect("first window");
+    assert!(first.content.contains("\n1: head\n\n[Showing"));
+    assert!(first.content.ends_with("Continue with offset=2.]"));
+    context
+        .require_fresh_file_read(&path, "lines.txt")
+        .expect("observe a successful budgeted read");
+
+    let second = ReadTool
+        .execute(
+            json!({"path": "lines.txt", "offset": 2, "max_bytes": 64}),
+            &context,
+        )
+        .await
+        .expect("the first omitted line is retried");
+    let (body_with_header, footer) = second.content.rsplit_once("\n\n").expect("footer");
+    let (_, body) = body_with_header.split_once('\n').expect("header");
+    assert_eq!(
+        body,
+        format!("2: {}... [line truncated by byte budget]", "🙂".repeat(6))
+    );
+    assert!(body.len() <= 64);
+    assert!(footer.ends_with("Continue with offset=3.]"));
+
+    let last = ReadTool
+        .execute(
+            json!({"path": "lines.txt", "offset": 3, "max_bytes": 64}),
+            &context,
+        )
+        .await
+        .expect("final window");
+    assert!(last.content.ends_with("truncated=false]\n3: tail"));
+}
+
+#[tokio::test]
+async fn lowercase_read_byte_budget_validates_input_and_leaves_legacy_unchanged() {
+    let temporary = tempdir().expect("tempdir");
+    let path = temporary.path().join("lines.txt");
+    std::fs::write(&path, "one\ntwo\n").expect("fixture");
+    let path = path.canonicalize().expect("verified path");
+    let context = ToolContext::new(temporary.path());
+    let schema = ReadTool.input_schema();
+    assert_eq!(schema["properties"]["max_bytes"]["type"], "integer");
+    assert_eq!(schema["properties"]["max_bytes"]["minimum"], 64);
+    assert_eq!(schema["properties"]["max_bytes"]["maximum"], 2_097_152);
     assert!(
-        message.contains("requires an `action`"),
-        "must say what is missing: {message}"
+        !schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("max_bytes"))
     );
     assert!(
-        message.contains("nothing was run"),
-        "must deny having done work: {message}"
+        ReadFileTool.input_schema()["properties"]
+            .get("max_bytes")
+            .is_none()
     );
-    for action in [
-        "read",
-        "list",
-        "search_name",
-        "search_content",
-        "write",
-        "edit",
-        "patch",
+
+    for invalid in [
+        json!(0),
+        json!(63),
+        json!(2_097_153),
+        json!(-1),
+        json!(64.5),
+        json!("64"),
     ] {
-        assert!(message.contains(action), "must name `{action}`: {message}");
+        let error = ReadTool
+            .execute(json!({"path": "lines.txt", "max_bytes": invalid}), &context)
+            .await
+            .expect_err("invalid budget");
+        assert!(matches!(error, ToolError::InvalidInput { .. }));
+        assert!(error.to_string().contains("max_bytes"));
     }
+    let legacy = ReadFileTool
+        .execute(json!({"path": "lines.txt", "max_bytes": 64}), &context)
+        .await
+        .expect_err("legacy schema rejects the new budget");
+    assert!(legacy.to_string().contains("max_bytes"));
+    assert!(context.require_fresh_file_read(&path, "lines.txt").is_err());
+
+    let exact_float = ReadTool
+        .execute(json!({"path": "lines.txt", "max_bytes": 64.0}), &context)
+        .await
+        .expect("integral floats use the existing provider normalization");
+    assert!(exact_float.content.ends_with("1: one\n2: two"));
+
+    let explicit_null = ReadTool
+        .execute(json!({"path": "lines.txt", "max_bytes": null}), &context)
+        .await
+        .expect("nullable provider schema is equivalent to omission");
+    let omitted = ReadTool
+        .execute(json!({"path": "lines.txt"}), &context)
+        .await
+        .expect("omitted budget");
+    assert_eq!(explicit_null.content, omitted.content);
+    assert_eq!(explicit_null.metadata, omitted.metadata);
 }
 
-#[tokio::test]
-async fn non_string_action_is_refused_with_the_valid_values() {
-    let message = err(&tool(), json!({"action": 3, "path": "a.rs"})).await;
-    assert!(message.contains("to be a string"), "{message}");
-    assert!(message.contains("read"), "{message}");
-}
-
-#[tokio::test]
-async fn unknown_action_names_the_actions_that_dispatch() {
-    let message = err(&tool(), json!({"action": "str_replace", "path": "a.rs"})).await;
-    assert!(
-        message.contains("str_replace"),
-        "must quote the bad value: {message}"
-    );
-    assert!(message.contains("nothing was run"), "{message}");
-    assert!(
-        message.contains("edit"),
-        "must name the real action: {message}"
-    );
-}
-
-/// A refusal must never advertise an action this instance cannot run.
-#[tokio::test]
-async fn read_only_instances_do_not_suggest_write_actions() {
-    let message = err(&FileTool::read_only("File"), json!({"path": "a.rs"})).await;
-    assert!(message.contains("read"), "{message}");
-    assert!(
-        !message.contains("write"),
-        "read-only File must not offer write: {message}"
-    );
-    assert!(
-        !message.contains("edit"),
-        "read-only File must not offer edit: {message}"
-    );
-}
-
-#[tokio::test]
-async fn disabled_write_refusal_states_what_is_available() {
-    let message = err(
-        &FileTool::read_only("File"),
-        json!({"action": "write", "path": "a.rs", "content": "x"}),
-    )
-    .await;
-    assert!(message.contains("nothing was written"), "{message}");
-    assert!(message.contains("Available actions here"), "{message}");
-}
-
-/// The wrapper is the only schema the model reads. Every per-action
-/// description must come from the tool that implements the action, so the
-/// stale-copy drift that produced "default 200" cannot recur.
-#[test]
-fn wrapper_borrows_every_inner_description() {
-    let schema = tool().input_schema();
-    let properties = schema["properties"].as_object().expect("properties");
-    for (name, property) in properties {
-        let text = if name == "replace" {
-            property.to_string()
-        } else {
-            property["description"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string()
-        };
-        assert!(
-            !text.trim().is_empty(),
-            "`{name}` lost its description — an inner parameter was probably renamed"
-        );
-    }
-}
-
-#[test]
-fn read_parameters_state_the_defaults_the_code_actually_uses() {
-    let schema = tool().input_schema();
-    let max_lines = schema["properties"]["max_lines"]["description"]
-        .as_str()
-        .expect("max_lines description");
-    let inner = ReadFileTool.input_schema()["properties"]["max_lines"]["description"]
-        .as_str()
-        .expect("inner max_lines description")
-        .to_string();
-    assert!(
-        max_lines.contains(inner.trim_end_matches('.')),
-        "wrapper must quote the implementing tool verbatim: {max_lines}"
-    );
-    assert!(
-        !max_lines.contains("200"),
-        "the retired 200-line default must not be advertised: {max_lines}"
-    );
-    assert!(
-        !max_lines.contains("blame"),
-        "`File` has no blame action; blame lives on `Git`: {max_lines}"
-    );
-}
-
-/// `fuzz` belongs to `patch` alone. `edit` read it into a discarded
-/// binding while the schema kept advertising it, and a live model read
-/// that as "an optional fuzzy-matching flag for the search" — a
-/// capability claim no code honored. The advertisement is gone; what
-/// remains must describe only the integer `patch` really uses.
+/// `fuzz` belongs to `apply_patch` alone; `edit_file` must not advertise a
+/// parameter it does not implement.
 #[test]
 fn fuzz_is_advertised_only_for_patch() {
-    let schema = tool().input_schema();
-    assert_eq!(schema["properties"]["fuzz"]["type"], "integer");
-    let fuzz = schema["properties"]["fuzz"]["description"]
-        .as_str()
-        .expect("fuzz description");
-    assert!(fuzz.contains("action=patch"), "{fuzz}");
-    assert!(
-        !fuzz.contains("action=edit"),
-        "edit no longer accepts fuzz: {fuzz}"
+    assert_eq!(
+        crate::tools::apply_patch::ApplyPatchTool.input_schema()["properties"]["fuzz"]["type"],
+        "integer"
     );
     assert!(
         EditFileTool.input_schema()["properties"]
@@ -181,52 +156,50 @@ fn fuzz_is_advertised_only_for_patch() {
     );
 }
 
-/// `File` is in the active catalog in every mode, so its schema is re-sent
-/// on every turn of every session. Borrowing the implementing tools'
-/// descriptions buys accuracy with bytes; this bounds what that costs and
-/// prints the per-parameter breakdown when it trips, so the next increase
-/// is a decision rather than a drift.
-///
-/// Raised 3000 → 3100 in v0.9.7 for the `expected_hash` content-hash guard
-/// (#3979) — a new parameter on three actions, kept to instruction-only
-/// text. That is a decision, not drift: the budget exists to price schema
-/// bytes, not to forbid new capability.
-///
-/// Raised 3100 → 3200 in v0.10.2 for the file-search repair's `exclude`
-/// parameter (#6934): the same decision, one new parameter, borrowed here
-/// the same way the others are. `exclude` carries its glob examples as
-/// instruction rather than explanation — without them the parameter's
-/// replacement semantics are guessable only by reading the source.
-#[test]
-fn schema_stays_within_its_catalog_byte_budget() {
-    const BUDGET_BYTES: usize = 3_200;
-
-    let schema = FileTool::with_patch("File").input_schema();
-    let mut rows: Vec<(usize, String)> = schema["properties"]
-        .as_object()
-        .expect("properties")
-        .iter()
-        .map(|(name, property)| (property.to_string().len(), name.clone()))
-        .collect();
-    rows.sort_by_key(|row| std::cmp::Reverse(row.0));
-    let total: usize = rows.iter().map(|(bytes, _)| bytes).sum();
-
-    assert!(
-        total <= BUDGET_BYTES,
-        "File schema is {total} bytes against a {BUDGET_BYTES} budget; \
-         trim explanation, keep instruction. Breakdown: {rows:?}"
-    );
-}
-
-// === Per-action parameter validation ===
+// === Per-tool parameter validation ===
 //
 // #5209 taught `edit` to refuse a parameter it does not implement. Only
-// `edit` learned it, so every other action still dropped unknown keys and
-// answered anyway: a misspelled `start_line` on `read` returned the head
+// `edit` learned it, so every other file tool still dropped unknown keys and
+// answered anyway: a misspelled `start_line` on `read_file` returned the head
 // of the file with nothing in the response admitting the requested window
-// was never honored. These cover the refusal on every action, and — the
-// half that keeps a refusal honest — that each action still accepts its
-// full legitimate parameter set, optional names and aliases included.
+// was never honored. These cover the refusal on every file tool, and — the
+// half that keeps a refusal honest — that each still accepts its full
+// legitimate parameter set, optional names and aliases included.
+
+fn file_tool(action: &str) -> Box<dyn ToolSpec> {
+    match action {
+        "read" => Box::new(ReadFileTool),
+        "list" => Box::new(crate::tools::file::ListDirTool),
+        "search_name" => Box::new(crate::tools::file_search::FileSearchTool),
+        "search_content" => Box::new(crate::tools::search::GrepFilesTool),
+        "write" => Box::new(WriteFileTool),
+        "edit" => Box::new(EditFileTool),
+        "patch" => Box::new(crate::tools::apply_patch::ApplyPatchTool),
+        other => panic!("no file tool for {other}"),
+    }
+}
+
+fn refusal_name(action: &str) -> &'static str {
+    match action {
+        "read" => "read",
+        "list" => "list_dir",
+        "search_name" => "file_search",
+        "search_content" => "grep_files",
+        "write" => "write",
+        "edit" => "edit",
+        "patch" => "apply_patch",
+        other => panic!("no file tool for {other}"),
+    }
+}
+
+async fn dispatch(
+    action: &str,
+    mut input: Value,
+    ctx: &ToolContext,
+) -> Result<ToolResult, ToolError> {
+    input.as_object_mut().expect("object").remove("action");
+    file_tool(action).execute(input, ctx).await
+}
 
 /// A workspace with one file, already read, so `edit` and `patch` are
 /// past their freshness precondition and reach parameter validation.
@@ -234,8 +207,7 @@ async fn workspace() -> (tempfile::TempDir, ToolContext) {
     let tmp = tempdir().expect("tempdir");
     let ctx = ToolContext::new(tmp.path().to_path_buf());
     std::fs::write(tmp.path().join("doc.txt"), "alpha\nbeta\ngamma\n").expect("write");
-    tool()
-        .execute(json!({"action": "read", "path": "doc.txt"}), &ctx)
+    dispatch("read", json!({"path": "doc.txt"}), &ctx)
         .await
         .expect("seed read");
     (tmp, ctx)
@@ -278,15 +250,15 @@ fn with_key(mut input: Value, key: &str, value: Value) -> Value {
 }
 
 /// The gap this closes. A parameter with no known meaning is refused by
-/// every action, not just `edit`, and the refusal carries the same four
+/// every file tool, not just `edit`, and the refusal carries the same four
 /// facts everywhere: what was wrong, what is allowed, what is required,
 /// and that nothing was done.
 #[tokio::test]
 async fn every_action_refuses_an_unknown_parameter() {
     for (action, call) in minimal_calls() {
         let (_tmp, ctx) = workspace().await;
-        let message = tool()
-            .execute(with_key(call, "bogus_param", json!(true)), &ctx)
+        let tool = refusal_name(action);
+        let message = dispatch(action, with_key(call, "bogus_param", json!(true)), &ctx)
             .await
             .expect_err("an unknown parameter must be refused")
             .to_string();
@@ -295,8 +267,8 @@ async fn every_action_refuses_an_unknown_parameter() {
             "{action} must name the offending parameter: {message}"
         );
         assert!(
-            message.contains(&format!("unexpected File {action} parameter")),
-            "{action} must name the action it refused: {message}"
+            message.contains(&format!("unexpected {tool} parameter")),
+            "{action} must name the tool that refused: {message}"
         );
         assert!(
             message.contains("Allowed parameters are"),
@@ -307,7 +279,7 @@ async fn every_action_refuses_an_unknown_parameter() {
             "{action} must name the required set: {message}"
         );
         assert!(
-            message.contains(&format!("The {action} was not performed")),
+            message.contains("The call was not performed"),
             "{action} must deny having done the work: {message}"
         );
     }
@@ -319,11 +291,7 @@ async fn every_action_refuses_an_unknown_parameter() {
 #[tokio::test]
 async fn a_misspelled_read_window_is_refused_rather_than_answered_with_the_head() {
     let (_tmp, ctx) = workspace().await;
-    let message = tool()
-        .execute(
-            json!({"action": "read", "path": "doc.txt", "start_lien": 2}),
-            &ctx,
-        )
+    let message = dispatch("read", json!({"path": "doc.txt", "start_lien": 2}), &ctx)
         .await
         .expect_err("a misspelled window must not silently return the head")
         .to_string();
@@ -332,8 +300,8 @@ async fn a_misspelled_read_window_is_refused_rather_than_answered_with_the_head(
 }
 
 /// A refusal is only worth having if the legitimate call still lands.
-/// Every action's full parameter set — every optional name included —
-/// must survive validation.
+/// Every tool's full parameter set — every optional name included — must
+/// survive validation.
 #[tokio::test]
 async fn every_action_accepts_its_full_legitimate_parameter_set() {
     let full: Vec<(&str, Value)> = vec![
@@ -372,8 +340,7 @@ async fn every_action_accepts_its_full_legitimate_parameter_set() {
 
     for (action, call) in full {
         let (_tmp, ctx) = workspace().await;
-        let result = tool()
-            .execute(call, &ctx)
+        let result = dispatch(action, call, &ctx)
             .await
             .unwrap_or_else(|error| panic!("{action} must accept its own parameters: {error}"));
         assert!(result.success, "{action}: {}", result.content);
@@ -415,7 +382,7 @@ async fn every_alias_survives_validation() {
             "read",
             json!({"action": "read", "path": "doc.txt", "num_lines": 1}),
         ),
-        // Search spellings the wrapper advertises across both actions.
+        // Search spellings folded across both search tools.
         (
             "search_name",
             json!({"action": "search_name", "query": "doc", "max_results": 5}),
@@ -428,8 +395,7 @@ async fn every_alias_survives_validation() {
 
     for (action, call) in aliased {
         let (_tmp, ctx) = workspace().await;
-        let result = tool()
-            .execute(call.clone(), &ctx)
+        let result = dispatch(action, call.clone(), &ctx)
             .await
             .unwrap_or_else(|error| panic!("{action} must accept {call}: {error}"));
         assert!(result.success, "{action} / {call}: {}", result.content);
@@ -443,29 +409,28 @@ async fn every_alias_survives_validation() {
         ("old_text", "new_text"),
     ] {
         let (_tmp, ctx) = workspace().await;
-        let result = tool()
-            .execute(
-                json!({"action": "edit", "path": "doc.txt",
-                       search: "alpha", replace: "delta"}),
-                &ctx,
-            )
-            .await
-            .unwrap_or_else(|error| panic!("edit must accept {search}/{replace}: {error}"));
-        assert!(result.success, "{search}/{replace}: {}", result.content);
-    }
-    let (_tmp, ctx) = workspace().await;
-    let result = tool()
-        .execute(
-            json!({"action": "edit", "path": "doc.txt", "search": "alpha", "replacement": "delta"}),
+        let result = dispatch(
+            "edit",
+            json!({"path": "doc.txt", search: "alpha", replace: "delta"}),
             &ctx,
         )
         .await
-        .expect("edit must accept `replacement`");
+        .unwrap_or_else(|error| panic!("edit must accept {search}/{replace}: {error}"));
+        assert!(result.success, "{search}/{replace}: {}", result.content);
+    }
+    let (_tmp, ctx) = workspace().await;
+    let result = dispatch(
+        "edit",
+        json!({"path": "doc.txt", "search": "alpha", "replacement": "delta"}),
+        &ctx,
+    )
+    .await
+    .expect("edit must accept `replacement`");
     assert!(result.success, "{}", result.content);
 }
 
-/// A parameter that belongs to a *different* action is still unknown to
-/// this one. Silently dropping it is how a model learns a call worked
+/// A parameter that belongs to a *different* tool is still unknown to this
+/// one. Silently dropping it is how a model learns a call worked
 /// when the argument it cared about was discarded.
 #[tokio::test]
 async fn parameters_do_not_leak_between_actions() {
@@ -492,13 +457,12 @@ async fn parameters_do_not_leak_between_actions() {
         ),
     ] {
         let (_tmp, ctx) = workspace().await;
-        let message = tool()
-            .execute(call, &ctx)
+        let message = dispatch(action, call, &ctx)
             .await
-            .expect_err("another action's parameter must be refused")
+            .expect_err("another tool's parameter must be refused")
             .to_string();
         assert!(
-            message.contains(&format!("The {action} was not performed")),
+            message.contains("The call was not performed"),
             "{action}: {message}"
         );
     }
@@ -527,20 +491,14 @@ fn every_required_parameter_is_also_an_allowed_one() {
 }
 
 #[test]
-fn advertised_actions_match_the_actions_that_dispatch() {
-    for (tool, expected) in [
-        (FileTool::with_patch("File"), 7),
-        (FileTool::new("File"), 6),
-        (FileTool::read_only("File"), 4),
-    ] {
-        let schema = tool.input_schema();
-        let advertised = schema["properties"]["action"]["enum"]
-            .as_array()
-            .expect("action enum")
-            .len();
-        assert_eq!(advertised, expected);
-        assert_eq!(advertised, tool.available_actions().len());
-    }
+fn edit_description_discloses_only_the_contract_fallback() {
+    let d = EditTool.description();
+    assert!(d.contains("NFKC"));
+    assert!(d.contains("punctuation"));
+    assert!(d.contains("Unicode spaces"));
+    assert!(d.contains("trailing whitespace"));
+    assert!(d.contains("indentation is preserved"));
+    assert!(!d.contains("leading-whitespace-tolerant"));
 }
 
 #[test]
@@ -555,7 +513,7 @@ fn primitive_schemas_are_separate_and_small_contract_shaped() {
             .keys()
             .cloned()
             .collect::<std::collections::BTreeSet<_>>(),
-        ["limit", "offset", "pages", "path"]
+        ["column", "limit", "max_bytes", "offset", "pages", "path"]
             .into_iter()
             .map(str::to_string)
             .collect()
@@ -567,7 +525,7 @@ fn primitive_schemas_are_separate_and_small_contract_shaped() {
             .keys()
             .cloned()
             .collect::<std::collections::BTreeSet<_>>(),
-        ["content", "line_ending", "path"]
+        ["content", "dry_run", "expected_hash", "line_ending", "path"]
             .into_iter()
             .map(str::to_string)
             .collect()
@@ -576,7 +534,66 @@ fn primitive_schemas_are_separate_and_small_contract_shaped() {
         EditTool.input_schema()["required"],
         json!(["path", "edits"])
     );
-    assert!(!tool().model_visible(), "legacy File must stay hidden");
+    let edit = EditTool.input_schema();
+    assert_eq!(edit["properties"]["expected_hash"]["type"], "string");
+    assert_eq!(edit["properties"]["dry_run"]["type"], "boolean");
+}
+
+#[tokio::test]
+async fn primitive_tools_accept_their_advertised_guard_and_preview_parameters() {
+    let tmp = tempdir().expect("tempdir");
+    std::fs::write(tmp.path().join("doc.txt"), "alpha\n").expect("write");
+    let ctx = ToolContext::new(tmp.path().to_path_buf());
+
+    let read = ReadTool
+        .execute(json!({"path": "doc.txt", "column": 2}), &ctx)
+        .await
+        .expect("read with column");
+    assert!(read.content.ends_with("1: lpha"), "{}", read.content);
+    let hash = read.metadata.expect("read metadata")["content_hash"]
+        .as_str()
+        .expect("content_hash")
+        .to_string();
+
+    let preview = EditTool
+        .execute(
+            json!({"path": "doc.txt", "edits": [{"oldText": "alpha", "newText": "beta"}], "dry_run": true}),
+            &ctx,
+        )
+        .await
+        .expect("edit dry run");
+    assert!(
+        preview.content.starts_with("Dry run:"),
+        "{}",
+        preview.content
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("doc.txt")).unwrap(),
+        "alpha\n"
+    );
+
+    EditTool
+        .execute(
+            json!({"path": "doc.txt", "edits": [{"oldText": "alpha", "newText": "beta"}], "expected_hash": hash}),
+            &ctx,
+        )
+        .await
+        .expect("guarded edit");
+    let stale = WriteTool
+        .execute(
+            json!({"path": "doc.txt", "content": "gamma\n", "expected_hash": hash}),
+            &ctx,
+        )
+        .await
+        .expect_err("the pre-edit hash is stale");
+    assert!(
+        stale.to_string().contains("changed since it was read"),
+        "{stale}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("doc.txt")).unwrap(),
+        "beta\n"
+    );
 }
 
 #[tokio::test]

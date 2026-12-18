@@ -17,7 +17,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@1.100.0
       - name: Install cargo-audit
         run: cargo install cargo-audit@0.23.0 --locked
@@ -41,16 +41,18 @@ jobs:
           - { name: telemetry-stats, directory: telemetry-stats }
           - { name: extension-host, directory: crates/engine/extension-host }
           - { name: vscode, directory: extensions/vscode }
+          - { name: dingtalk-bridge, directory: integrations/dingtalk-bridge }
           - { name: feishu-bridge, directory: integrations/feishu-bridge }
           - { name: telegram-bridge, directory: integrations/telegram-bridge }
           - { name: wecom-bridge, directory: integrations/wecom-bridge }
           - { name: pet, directory: pet }
+          - { name: whalenet-reuse, directory: docs/examples/whalenet-reuse }
     defaults:
       run:
         working-directory: ${{ matrix.directory }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: '22'
       # Audit the complete committed lock, including build dependencies, and

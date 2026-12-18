@@ -188,7 +188,7 @@ fn live(
         );
     }
     if !super::activation::extension_host_policy_enabled() {
-        return Err("extension host is disabled".to_string());
+        return Err("plugin host is disabled".to_string());
     }
     let cohort = manager
         .shared
@@ -373,6 +373,7 @@ mod tests {
             description: "focused fixture".to_string(),
             localized_descriptions: HashMap::new(),
             invocation: SkillInvocation::ModelAndUser,
+            dependencies: Default::default(),
             aliases: Vec::new(),
             argument_hint: None,
             body,

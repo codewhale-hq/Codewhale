@@ -6,8 +6,7 @@ name: CI test suite
 # ran exactly the tests the archive lists. Running per OS means Linux reports
 # as soon as Linux is done instead of waiting for the slowest build.
 #
-# Trust boundary: this runs with the caller's event. For a pull request from a
-# fork that is the read-only token and no secrets; nothing here writes a cache
+# Trust boundary: this runs with the caller's event. Nothing here writes a cache
 # (rust-cache and sccache save only on main) or uses a write permission. The
 # artifacts passed between jobs live inside one run. With self_hosted, which
 # ci.yml sets only for a dispatch in this repository, the macOS build and its
@@ -86,7 +85,7 @@ jobs:
             echo "TMPDIR=${job_tmp}"
             echo "CW_JOB_TMP=${job_tmp}"
           } >> "${GITHUB_ENV}"
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Test Windows installer PATH helper
         if: inputs.os == 'windows-latest'
         shell: pwsh
@@ -139,14 +138,14 @@ jobs:
       - name: Install Linux system dependencies
         if: inputs.os == 'ubuntu-latest'
         run: |
-          bash scripts/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
-          sh scripts/prepare-linux-test-sandbox.sh
+          bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
+          sh scripts/ci/prepare-linux-test-sandbox.sh
       - name: Ubuntu build headroom
         # Reuse the same fixed hosted-runner provisioning as Safety and Lint.
         # Exit 143 is a shutdown observation, not proof of OOM or timeout.
         if: inputs.os == 'ubuntu-latest'
         shell: bash
-        run: bash scripts/prepare-ubuntu-build-headroom.sh
+        run: bash scripts/ci/prepare-ubuntu-build-headroom.sh
       - uses: Swatinem/rust-cache@v2
         if: runner.environment != 'self-hosted'
         with:
@@ -156,7 +155,7 @@ jobs:
       - uses: taiki-e/install-action@b6620ca104fb7b50dafa1109be9622abc1fdd381
         with:
           tool: cargo-nextest@0.9.151
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
       - name: Hold this machine's build lock (self-hosted)
@@ -188,6 +187,14 @@ jobs:
         run: sh scripts/with-hermetic-test-home.sh cargo test --workspace --all-features --locked --no-run --test help_dispatch
         env:
           RUSTC_WRAPPER: ${{ inputs.os != 'windows-latest' && env.RUSTC_WRAPPER || '' }}
+      - name: Retain Apple Silicon executable for native pairing
+        if: inputs.os == 'macos-latest'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-engine-macos-latest
+          path: ${{ env.CARGO_TARGET_DIR || 'target' }}/debug/codewhale
+          if-no-files-found: error
+          retention-days: 1
       - name: Windows Terminal clipboard-to-draft acceptance
         if: inputs.os == 'windows-latest'
         timeout-minutes: 5
@@ -283,7 +290,7 @@ jobs:
       # on the shared-process step above and in scripts/dev-cargo.sh.
       RUST_MIN_STACK: '16777216'
       # The exact-image Native containment tests (and, on Windows, the LPAC
-      # owner and profile tests) that scripts/compiled-host-native-receipt.py
+      # owner and profile tests) that scripts/ci/compiled-host-native-receipt.py
       # requires in ONE JUnit report. Shard 1 runs them in their own nextest
       # invocation and every shard excludes them from its partition, so each
       # still runs exactly once. release-workflows.test.js keeps this list equal
@@ -316,7 +323,7 @@ jobs:
             echo "CW_JOB_TMP=${job_tmp}"
             echo "NEXTEST_TEST_THREADS=8"
           } >> "${GITHUB_ENV}"
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Point terminal failure diagnostics at the runner temp directory
         shell: bash
         run: echo "QA_PTY_DIAGNOSTICS_DIR=${RUNNER_TEMP}/pty-failures" >> "${GITHUB_ENV}"
@@ -324,12 +331,12 @@ jobs:
       - name: Install Linux system dependencies
         if: inputs.os == 'ubuntu-latest'
         run: |
-          bash scripts/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
-          sh scripts/prepare-linux-test-sandbox.sh
+          bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
+          sh scripts/ci/prepare-linux-test-sandbox.sh
       - uses: taiki-e/install-action@b6620ca104fb7b50dafa1109be9622abc1fdd381
         with:
           tool: cargo-nextest@0.9.151
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         # The extension-host integration tests spawn the real bundle under
         # Node >= 22.19; CODEWHALE_EXT_HOST_TESTS makes a missing Node a
         # failure instead of a silent skip.
@@ -427,6 +434,14 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
+      - name: Retain shard JUnit report on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: shard-junit-${{ inputs.os }}-${{ matrix.shard }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Export exact compiled-image Native containment receipt
         # JUnit is from the same archive's native invocation: no second
         # compile. The official entire CI run must be green before release can
@@ -439,7 +454,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git diff --exit-code
           git diff --cached --exit-code
-          python3 scripts/compiled-host-native-receipt.py \
+          python3 scripts/ci/compiled-host-native-receipt.py \
             --junit "$RUNNER_TEMP/native-junit.xml" \
             --compiled-image "$CODEWHALE_COMPILED_HOST_TEST_BINARY" \
             --bundle crates/engine/extension-host/dist/codewhale-extension-host.mjs \
@@ -481,7 +496,7 @@ jobs:
     timeout-minutes: 10
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           sparse-checkout: scripts/ci
       - name: Every build and shard succeeded

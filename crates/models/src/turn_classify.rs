@@ -55,6 +55,13 @@ pub const RESTORED_RUNNING_HEADER: &str = "[Codewhale restored sub-agent runtime
 
 pub const RESTORED_TOPOLOGY_HEADER: &str = "[Codewhale restored Agent topology checkpoint]";
 
+pub const SUBMIT_REWRITE_NOTE: &str = "[Runtime notice: a configured message_submit hook replaced the user's submitted message. The text above is the hook's output.]";
+
+#[must_use]
+pub fn submit_rewrite_text(text: &str) -> Option<&str> {
+    text.strip_suffix(SUBMIT_REWRITE_NOTE).map(str::trim_end)
+}
+
 /// Return the user-safe display body for an already projected checkpoint.
 /// The exact metadata marker keeps arbitrary user-authored text on the normal
 /// conversation path.

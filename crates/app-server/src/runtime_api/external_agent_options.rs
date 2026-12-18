@@ -4,25 +4,19 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use serde::Deserialize;
 
-use codewhale_engine::fleet::acp::AgentOptions;
+use codewhale_engine::external_agents::acp::AgentOptions;
 use codewhale_engine::fleet::agents::ExecutorUnavailable;
 
 use super::{ApiError, RuntimeApiState, external_agent_refusal};
 
-const MAX_AGENT_ID_BYTES: usize = 64;
+use codewhale_engine::external_agents::valid_agent_id;
 const MAX_CWD_BYTES: usize = 4096;
+const MAX_MODEL_BYTES: usize = 128;
 
 #[derive(Debug, Deserialize)]
 pub(super) struct OptionsQuery {
     cwd: Option<PathBuf>,
-}
-
-fn valid_agent_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= MAX_AGENT_ID_BYTES
-        && id
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+    model: Option<String>,
 }
 
 pub(super) async fn get_external_agent_options(
@@ -53,9 +47,20 @@ pub(super) async fn get_external_agent_options(
             "cwd is not a directory on this computer",
         ));
     }
+    let requested_model = match query.model.as_deref().map(str::trim) {
+        Some("") | None => None,
+        Some(model) if model.len() <= MAX_MODEL_BYTES && !model.chars().any(char::is_control) => {
+            Some(model)
+        }
+        Some(_) => {
+            return Err(ApiError::bad_request(
+                "model must be the agent's own option value",
+            ));
+        }
+    };
     match state
         .runtime_threads
-        .external_agent_options(&id, &cwd)
+        .external_agent_options_for_model(&id, &cwd, requested_model)
         .await
     {
         Ok(options) => Ok(Json(options)),

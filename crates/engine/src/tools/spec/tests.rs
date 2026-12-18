@@ -108,7 +108,7 @@ fn legacy_auto_approve_bit_folds_into_the_context_posture() {
         "a context with no authority runs under Ask"
     );
 
-    let yolo = ToolContext::with_auto_approve(".", false, "notes.md", true);
+    let yolo = ToolContext::with_auto_approve(".", false, true);
     assert!(yolo.auto_approve);
     assert_eq!(
         yolo.approval_mode,
@@ -410,6 +410,32 @@ fn read_only_machine_authority_clamps_live_shell_policy() {
 }
 
 #[test]
+fn native_fleet_authority_is_scoped_to_its_runtime() {
+    let tmp = tempdir().expect("tempdir");
+    let services = RuntimeToolServices {
+        fleet_authority: Some(FleetToolAuthority::new(scoped_authority(&["src"], &[])).unwrap()),
+        ..Default::default()
+    };
+    let worker = ToolContext::with_auto_approve(tmp.path().to_path_buf(), false, true)
+        .with_runtime_services(services)
+        .with_shell_policy(ShellPolicy::Full);
+    let cap = worker
+        .tool_authority
+        .as_ref()
+        .expect("native worker authority");
+    assert!(
+        cap.permits_mutation_path(&worker, "src/output.txt")
+            .unwrap()
+    );
+    assert!(
+        !cap.permits_mutation_path(&worker, "other/output.txt")
+            .unwrap()
+    );
+    assert_eq!(worker.shell_policy, ShellPolicy::None);
+    assert!(ToolContext::new(tmp.path()).tool_authority.is_none());
+}
+
+#[test]
 fn process_tool_authority_inherits_into_all_context_constructors() {
     const CHILD_ENV: &str = "CODEWHALE_TEST_PROCESS_TOOL_AUTHORITY_CHILD";
     if std::env::var_os(CHILD_ENV).is_some() {
@@ -426,11 +452,11 @@ fn process_tool_authority_inherits_into_all_context_constructors() {
             coordination_contracts: Vec::new(),
         })
         .expect("install process authority once in isolated child");
-        let notes = tmp.path().join("notes.md");
+        assert!(FleetToolAuthority::new(scoped_authority(&["src"], &[])).is_err());
         let contexts = [
             ToolContext::new(tmp.path().to_path_buf()),
-            ToolContext::with_options(tmp.path().to_path_buf(), false, notes.clone()),
-            ToolContext::with_auto_approve(tmp.path().to_path_buf(), false, notes, true),
+            ToolContext::with_options(tmp.path().to_path_buf(), false),
+            ToolContext::with_auto_approve(tmp.path().to_path_buf(), false, true),
         ];
         for context in contexts {
             let authority = context

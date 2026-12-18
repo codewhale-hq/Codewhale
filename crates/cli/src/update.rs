@@ -55,6 +55,17 @@ const STAGED_SIGNATURE: &str = "codewhale-artifacts-sha256.txt.sig";
 #[cfg(target_os = "android")]
 const ANDROID_PROC_SELF_MAPS: &str = "/proc/self/maps";
 
+#[derive(Debug)]
+pub(crate) struct PackageManaged(pub(crate) &'static str);
+
+impl std::fmt::Display for PackageManaged {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for PackageManaged {}
+
 /// Run the self-update workflow.
 ///
 /// OpenHarmony (HarmonyOS) won't compile this file, so no need to handle
@@ -86,7 +97,7 @@ pub fn run_update(beta: bool, check_only: bool, proxy_arg: Option<String>) -> Re
         println!();
         println!("{}", installs::update_answer(install_method, &current_exe));
         if !check_only {
-            bail!("The package-managed executable was not changed.");
+            return Err(PackageManaged("Not updated: use the command above.").into());
         }
     }
 
@@ -292,7 +303,7 @@ fn divergent_aliases(plan: &UpdatePlan, identity: &UpdateExecutableIdentity) -> 
             };
             meta.is_file()
                 && same_owner(&meta, &identity.path)
-                && InstallMethod::from_path(target).supports_self_update()
+                && InstallMethod::owner(target).supports_self_update()
                 && std::fs::read(target).is_ok_and(|bytes| sha256_hex(&bytes) != identity.file_hash)
                 && installs::is_codewhale_binary(target)
         })
@@ -1126,7 +1137,7 @@ fn validate_primary_update_identity(identity: &UpdateExecutableIdentity) -> Resu
 /// Only the running binary and copies of those exact bytes are ours to update.
 /// Command names alone do not establish ownership of an existing sibling.
 fn validate_update_target(target: &Path, identity: &UpdateExecutableIdentity) -> Result<()> {
-    if !InstallMethod::from_path(target).supports_self_update() {
+    if !InstallMethod::owner(target).supports_self_update() {
         bail!(
             "Refusing to replace managed/system path {}.\n\n{GITHUB_MIGRATION_HELP}",
             target.display()
@@ -2799,7 +2810,9 @@ mod tests {
         codewhale_release::LEGACY_UPDATE_VERSION_ENV,
         codewhale_release::install::INSTALL_METHOD_ENV,
         UPDATE_ALLOWED_HOSTS_ENV,
+        TEST_RELEASE_PUBLIC_KEY_ENV,
     ];
+    const TEST_RELEASE_PUBLIC_KEY_ENV: &str = "CODEWHALE_TEST_RELEASE_PUBLIC_KEY";
 
     struct UpdateEnvGuard {
         previous: Vec<(&'static str, Option<OsString>)>,
@@ -3450,6 +3463,68 @@ mod tests {
         assert!(error.to_string().contains("bytes differ"), "{error:#}");
         assert_eq!(std::fs::read(primary).unwrap(), b"running bytes");
         assert_eq!(std::fs::read(alias).unwrap(), b"unrelated executable");
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn cargo_bin_write_follows_the_cargo_record_like_detection() {
+        let _env = UpdateEnvGuard::clear();
+        let root = tempfile::TempDir::new().unwrap();
+        let cargo = root.path().join(".cargo");
+        let bin = cargo.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let primary = bin.join("codewhale");
+        let sibling = bin.join("codew");
+        for path in [&primary, &sibling] {
+            std::fs::write(path, b"running bytes").unwrap();
+        }
+        let identity = test_update_identity(&primary);
+        let agrees = |target: &Path| {
+            let writable = validate_update_target(target, &identity).is_ok();
+            assert_eq!(
+                writable,
+                InstallMethod::detect(target).supports_self_update(),
+                "{}",
+                target.display()
+            );
+            writable
+        };
+
+        assert!(
+            !agrees(&primary),
+            "no Cargo record: a .cargo/bin file stays Cargo's"
+        );
+
+        std::fs::write(
+            cargo.join(".crates.toml"),
+            b"[v1]\n\"ripgrep 14.1.0 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"rg\"]\n",
+        )
+        .unwrap();
+        assert!(agrees(&primary), "a record that lists only other crates");
+        assert!(agrees(&sibling));
+
+        std::fs::write(
+            cargo.join(".crates.toml"),
+            b"[v1]\n\"codewhale-cli 0.10.5 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"codewhale\"]\n",
+        )
+        .unwrap();
+        assert!(!agrees(&primary), "Cargo lists this command");
+        let error = replace_verified_downloads(
+            &[sibling.clone(), primary.clone()],
+            b"new bytes",
+            |target| validate_update_target(target, &identity),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("managed/system path"),
+            "{error:#}"
+        );
+        assert_eq!(std::fs::read(&primary).unwrap(), b"running bytes");
+        assert_eq!(std::fs::read(&sibling).unwrap(), b"running bytes");
+
+        std::fs::remove_file(cargo.join(".crates.toml")).unwrap();
+        std::fs::create_dir(cargo.join(".crates.toml")).unwrap();
+        assert!(!agrees(&primary), "an unreadable record fails closed");
     }
 
     #[cfg(not(target_os = "android"))]
@@ -4999,6 +5074,53 @@ E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855  *codewhale-win
             "got {binary_request:?}"
         );
         handle.join().expect("test server thread");
+    }
+
+    #[test]
+    fn a_release_is_refused_unless_a_trusted_key_signed_its_manifest() {
+        const TEST_KEY: &str = "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
+        const TEST_KEY_SIGNATURE: &[u8] = b"vX9KZ7maFenoVCheguRaHu1npjRjKTa09ZCVvF6pbL3Yad5kNHvjWBIGZZbUQM9sO5Mnp86CxWJu82jhKZDADg==";
+        const OTHER_KEY_SIGNATURE: &[u8] = b"r34Q5uHYyc0fKHFUWH67MgTo/4o/F3V4cNM4hsgO3y/qWWZDWKMLHrElZGvApccUVItI0n+D2XTx/GyvhV5QDQ==";
+        let _env = UpdateEnvGuard::clear();
+        assert!(!signing::trusted_keys().is_empty());
+        let manifest = format!("{}  codewhale-linux-x64\n", "a".repeat(64)).into_bytes();
+        let check = |status: &'static str, signature: &[u8]| {
+            let (url, request_rx, handle) =
+                serve_http_owned_responses(vec![(status, "text/plain", signature.to_vec())]);
+            let origin = url.trim_end_matches("/release").to_string();
+            let plan = DownloadPlan {
+                source: UpdateReleaseSource::Mirror {
+                    base_url: origin.clone(),
+                },
+                binary_name: "codewhale-linux-x64".to_string(),
+                binary_url: mirror_asset_url(&origin, "codewhale-linux-x64"),
+                checksums: HashMap::from([("codewhale-linux-x64".to_string(), "a".repeat(64))]),
+                manifest_url: mirror_asset_url(&origin, CHECKSUM_MANIFEST_ASSET),
+                manifest_bytes: manifest.clone(),
+                fallback_binaries: Vec::new(),
+            };
+            let result = fetch_signature(&plan, "v9.9.9", None);
+            let request = request_rx.recv().expect("signature request");
+            assert!(
+                request.starts_with("GET /codewhale-artifacts-sha256.txt.sig "),
+                "got {request:?}"
+            );
+            handle.join().expect("test server thread");
+            result.map_err(|error| format!("{error:#}"))
+        };
+
+        let missing = check("404 Not Found", b"").expect_err("an unsigned release");
+        assert!(missing.contains("requires signed releases"), "{missing}");
+        let unknown = check("200 OK", TEST_KEY_SIGNATURE).expect_err("an untrusted signer");
+        assert!(unknown.contains("does not verify"), "{unknown}");
+
+        set_update_env(TEST_RELEASE_PUBLIC_KEY_ENV, TEST_KEY);
+        assert_eq!(
+            check("200 OK", TEST_KEY_SIGNATURE),
+            Ok(SignatureCheck::Verified)
+        );
+        let other = check("200 OK", OTHER_KEY_SIGNATURE).expect_err("another key's signature");
+        assert!(other.contains("does not verify"), "{other}");
     }
 
     #[test]

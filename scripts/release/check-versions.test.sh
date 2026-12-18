@@ -21,7 +21,6 @@ mkdir -p \
   "${root}/npm/deepseek-tui" \
   "${root}/npm/runtime-sdk" \
   "${root}/scripts/release" \
-  "${root}/scripts/remote-smoke" \
   "${root}/vendor/codewhale-ratatui" \
   "${root}/web/lib"
 
@@ -29,6 +28,7 @@ cp "${repo_root}/scripts/release/check-versions.sh" "${root}/scripts/release/che
 cp "${repo_root}/scripts/release/check-npm-binary-version.sh" "${root}/scripts/release/check-npm-binary-version.sh"
 cp "${repo_root}/scripts/release/check-feature-release-notes.sh" "${root}/scripts/release/check-feature-release-notes.sh"
 cp "${repo_root}/scripts/sync-changelog.sh" "${root}/scripts/sync-changelog.sh"
+cp "${repo_root}/scripts/check-docs-drift.py" "${root}/scripts/check-docs-drift.py"
 
 cat >"${root}/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
@@ -90,12 +90,11 @@ EOF
 cat >"${root}/package-lock.json" <<'EOF'
 {"name":"fixture","packages":{"npm/codewhale":{"version":"0.10.3"},"npm/runtime-sdk":{"version":"0.10.3"}}}
 EOF
-printf 'Security: hmbown@gmail.com\n' >"${root}/.github/SECURITY.md"
+printf 'Security: hunter@shannonlabs.dev\n' >"${root}/.github/SECURITY.md"
 printf 'export const FACTS = { "version": "0.10.3" };\n' >"${root}/web/lib/facts.generated.ts"
 printf 'Install Codewhale.\n' >"${root}/README.md"
 printf 'Install Codewhale.\n' >"${root}/docs/i18n/README.de.md"
 printf 'Install guide for v0.10.3 source candidate.\n' >"${root}/docs/INSTALL.md"
-printf 'RELEASE_TAG="${RELEASE_TAG:-v0.10.3}"\n' >"${root}/scripts/remote-smoke/setup-vm.sh"
 printf '{"runtimeVersion":"0.10.3"}\n' >"${root}/crates/config/src/route/providers-export.golden.json"
 printf '{"message":"codewhale 0.10.3\\n"}\n' >"${root}/crates/tui/src/commands/contract/fixtures/config_policy/status.json"
 printf 'Old archive\n' >"${root}/docs/CHANGELOG_ARCHIVE.md"
@@ -203,5 +202,36 @@ EOF
 
 "${root}/scripts/sync-changelog.sh" >/dev/null
 PATH="${root}/bin:${PATH}" "${root}/scripts/release/check-versions.sh" --require-dated-release >/dev/null
+
+printf 'docker run ghcr.io/hmbown/codewhale:v0.10.0\n' >"${root}/docs/DOCKER.md"
+set +e
+drift_err="$(PATH="${root}/bin:${PATH}" "${root}/scripts/release/check-versions.sh" --require-dated-release 2>&1)"
+drift_rc=$?
+set -e
+[[ "${drift_rc}" -ne 0 ]]
+grep -Fq "stale Docker image tag" <<<"${drift_err}"
+rm -f "${root}/docs/DOCKER.md"
+
+printf 'Security: hunter@shannonlabs.dev or personal@gmail.com\n' >"${root}/.github/SECURITY.md"
+set +e
+gmail_err="$(PATH="${root}/bin:${PATH}" "${root}/scripts/release/check-versions.sh" --require-dated-release 2>&1)"
+gmail_rc=$?
+set -e
+[[ "${gmail_rc}" -ne 0 ]]
+grep -Fq "personal @gmail.com address" <<<"${gmail_err}"
+printf 'Security: hunter@shannonlabs.dev\n' >"${root}/.github/SECURITY.md"
+
+mkdir -p "${root}/changes"
+printf '# Fragments\n' >"${root}/changes/README.md"
+PATH="${root}/bin:${PATH}" "${root}/scripts/release/check-versions.sh" --require-dated-release >/dev/null
+printf -- '---\nsection: Fixed\n---\nLate fix.\n' >"${root}/changes/late-fix.md"
+set +e
+fragment_err="$(PATH="${root}/bin:${PATH}" "${root}/scripts/release/check-versions.sh" --require-dated-release 2>&1)"
+fragment_rc=$?
+set -e
+[[ "${fragment_rc}" -ne 0 ]]
+grep -Fq "pending changelog fragments to be folded" <<<"${fragment_err}"
+PATH="${root}/bin:${PATH}" "${root}/scripts/release/check-versions.sh" >/dev/null
+rm -f "${root}/changes/late-fix.md"
 
 echo "check-versions tests passed"

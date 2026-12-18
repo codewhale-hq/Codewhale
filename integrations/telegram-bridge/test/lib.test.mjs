@@ -264,10 +264,66 @@ test("telegramMarkdownV2 escapes text while preserving useful markdown", () => {
   );
 });
 
+test("Telegram replies preserve triple backticks inside fenced code", () => {
+  const reply = [
+    "**Example**",
+    "```js",
+    'const marker = "```";',
+    "console.log(marker);",
+    "```",
+    "**Done**"
+  ].join("\n");
+  assert.deepEqual(
+    [telegramMessageBody(reply), telegramMessageBody(reply, { markdown: false })],
+    [
+      {
+        text: [
+          "*Example*",
+          "```js",
+          'const marker = "\\`\\`\\`";',
+          "console.log(marker);",
+          "```",
+          "*Done*"
+        ].join("\n"),
+        parse_mode: "MarkdownV2"
+      },
+      { text: 'Example\nconst marker = "```";\nconsole.log(marker);\n\nDone' }
+    ]
+  );
+});
+
+test("telegramMarkdownV2 keeps link examples inside inline code literal", () => {
+  assert.equal(
+    telegramMarkdownV2("Use `[Guide](https://example.invalid/literal)` literally. [Docs](https://example.invalid/real)."),
+    "Use `[Guide](https://example.invalid/literal)` literally\\. [Docs](https://example.invalid/real)\\."
+  );
+});
+
 test("telegramMarkdownV2 rewrites pipe tables into phone-readable bullets", () => {
   assert.equal(
     telegramMarkdownV2("| Gate | Result |\n| --- | --- |\n| Lint | Pass |\n| Tests | Fail |"),
     "*Gate / Result*\n• Gate: Lint; Result: Pass\n• Gate: Tests; Result: Fail"
+  );
+});
+
+test("Telegram table replies keep escaped pipes in the original cells", () => {
+  const table = [
+    "| Command | Result |",
+    "| --- | --- |",
+    String.raw`| printf A \| wc -c | Passed |`,
+    String.raw`| Last cell | ends with \|`,
+  ].join("\n");
+  assert.deepEqual(telegramMessageBody(table, { markdown: true }), {
+    text: "*Command / Result*\n• Command: printf A \\| wc \\-c; Result: Passed\n• Command: Last cell; Result: ends with \\|",
+    parse_mode: "MarkdownV2"
+  });
+  assert.deepEqual(telegramMessageBody(table, { markdown: false }), {
+    text: "Command / Result\n- Command: printf A | wc -c; Result: Passed\n- Command: Last cell; Result: ends with |"
+  });
+  const escapedBackslashRow = String.raw`| C:\\| Valid |`;
+  assert.equal(
+    plainTelegramText(`| Command | Result |\n| --- | --- |\n${escapedBackslashRow}`),
+    "Command / Result\n- Command: C:\\\\; Result: Valid"
   );
 });
 
@@ -287,6 +343,27 @@ test("telegram message bodies can fall back from MarkdownV2 to plain text", () =
     isTelegramMarkdownParseError({ errorCode: 400, description: "Bad Request: can't parse entities" }),
     true
   );
+});
+
+test("Telegram plain-text replies preserve inline and fenced code", () => {
+  const markdown = [
+    "**Run** `ls ~/my_repo/*.js`.",
+    "",
+    "```sh",
+    "cd ~/my_repo",
+    String.raw`printf '%s\n' foo_bar *.js`,
+    "```",
+  ].join("\n");
+  assert.deepEqual(telegramMessageBody(markdown, { markdown: false }), {
+    text: "Run ls ~/my_repo/*.js.\n\ncd ~/my_repo\nprintf '%s\\n' foo_bar *.js\n",
+  });
+
+  const table = [
+    "| Command | Result |",
+    "| --- | --- |",
+    "| `printf foo_bar \\| wc -c` | **Passed** |",
+  ].join("\n");
+  assert.equal(plainTelegramText(table), "Command / Result\n- Command: printf foo_bar | wc -c; Result: Passed");
 });
 
 test("telegramRetryDelayMs honors retry_after", () => {

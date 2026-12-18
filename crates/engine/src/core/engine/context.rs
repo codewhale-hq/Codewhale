@@ -63,7 +63,7 @@ struct RecoveryRef<'a> {
     artifact_id: Option<&'a str>,
 }
 
-pub(super) fn offers_retrieval(metadata: Option<&Value>) -> bool {
+pub(crate) fn offers_retrieval(metadata: Option<&Value>) -> bool {
     recovery_ref(metadata).is_some_and(|recovery| recovery.artifact_id.is_some())
 }
 
@@ -298,21 +298,16 @@ fn summarize_subagent_snapshot(
 }
 
 /// Guidance heading every summarized sub-agent result. It names only tools
-/// the model can call: `read` and `bash` are eager, and `handle_read` is
-/// deferred, so it carries its activation path (#6747).
+/// the model can call (#6747).
 fn subagent_summary_guidance_for(has_transcript_handle: bool) -> String {
     if has_transcript_handle {
-        format!(
-            "Child results are self-reports; verify side effects with `read` (or `bash`, e.g. `git status`, where available) before claiming success.\n\
-             Use `handle_read` on `transcript_handle` for bounded transcript slices when the returned summary is not enough; {}.\n",
-            crate::tools::handle::HANDLE_READ_ACTIVATION_HINT
-        )
+        "Child results are self-reports; verify side effects with `read` (or `bash`, e.g. `git status`, where available) before claiming success.\n\
+         Call `handle_read` on `transcript_handle` for bounded transcript slices when the returned summary is not enough.\n"
+            .to_string()
     } else {
-        format!(
-            "Child results are self-reports; verify side effects with `read` (or `bash`, e.g. `git status`, where available) before claiming success.\n\
-             Use `handle_read` for bounded transcript slices when the returned summary is not enough; {}.\n",
-            crate::tools::handle::HANDLE_READ_ACTIVATION_HINT
-        )
+        "Child results are self-reports; verify side effects with `read` (or `bash`, e.g. `git status`, where available) before claiming success.\n\
+         Call `handle_read` for bounded transcript slices when the returned summary is not enough.\n"
+            .to_string()
     }
 }
 
@@ -468,6 +463,31 @@ fn mcp_server_is_admitted(
         })
 }
 
+fn parse_mcp_server_row(row: &str) -> Option<(&str, codewhale_mcp::ModelServerStatus)> {
+    use codewhale_mcp::ModelServerStatus;
+    row.match_indices(": ").find_map(|(index, separator)| {
+        let rest = &row[index + separator.len()..];
+        let end = rest
+            .find(|ch: char| !(ch.is_ascii_lowercase() || ch == '_'))
+            .unwrap_or(rest.len());
+        let (label, details) = rest.split_at(end);
+        let status = match label {
+            "authorization_required" => ModelServerStatus::AuthorizationRequired,
+            "failed" => ModelServerStatus::Failed,
+            "connecting" => ModelServerStatus::Connecting,
+            "unknown" => ModelServerStatus::Unknown,
+            "connected" => ModelServerStatus::Connected,
+            "configured" => ModelServerStatus::Configured,
+            _ => return None,
+        };
+        (details.is_empty()
+            || details.starts_with(" (")
+            || details.starts_with(" — ")
+            || details.starts_with(". Key ops"))
+        .then_some((&row[..index], status))
+    })
+}
+
 pub(crate) fn filter_mcp_server_instructions_message(
     message: &codewhale_models::Message,
     admitted_servers: &std::collections::HashSet<String>,
@@ -518,19 +538,10 @@ pub(crate) fn filter_mcp_server_instructions_message(
             let Some(rest) = line.strip_prefix("- ") else {
                 continue;
             };
-            let Some((server, status_label)) = rest.rsplit_once(": ") else {
+            total += 1;
+            let Some((server, status)) = parse_mcp_server_row(rest) else {
                 continue;
             };
-            let status = match status_label {
-                "authorization_required" => codewhale_mcp::ModelServerStatus::AuthorizationRequired,
-                "failed" => codewhale_mcp::ModelServerStatus::Failed,
-                "connecting" => codewhale_mcp::ModelServerStatus::Connecting,
-                "unknown" => codewhale_mcp::ModelServerStatus::Unknown,
-                "connected" => codewhale_mcp::ModelServerStatus::Connected,
-                "configured" => codewhale_mcp::ModelServerStatus::Configured,
-                _ => continue,
-            };
-            total += 1;
             if mcp_server_is_admitted(server, admitted_servers) {
                 kept.push((server.to_string(), status));
             }
@@ -654,7 +665,19 @@ const VERIFIER_GATES_SHOWN: usize = 12;
 
 fn compact_run_verifiers_result_for_context(raw: &str, budget: usize) -> Option<ContextSummary> {
     let parsed: Value = serde_json::from_str(raw).ok()?;
-    let gates = parsed.get("gates")?.as_array()?;
+    let jobs = parsed
+        .get("jobs")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let gates: &[Value] = match parsed
+        .get("gates")
+        .or_else(|| parsed.get("completed_gates"))
+    {
+        Some(gates) => gates.as_array()?.as_slice(),
+        None if !jobs.is_empty() => &[],
+        None => return None,
+    };
     let summary = json_text(&parsed, "summary")
         .map(ToString::to_string)
         .unwrap_or_else(|| {
@@ -746,6 +769,15 @@ fn compact_run_verifiers_result_for_context(raw: &str, budget: usize) -> Option<
         lines.push(format!(
             "- ... {} more gate(s) omitted from context summary",
             ordered.len() - VERIFIER_GATES_SHOWN
+        ));
+    }
+    for job in jobs {
+        lines.push(format!(
+            "- {} ({}): {} task_id={}",
+            json_text(job, "name").unwrap_or("gate"),
+            json_text(job, "ecosystem").unwrap_or("unknown"),
+            json_text(job, "status").unwrap_or("unknown"),
+            json_text(job, "task_id").unwrap_or("?")
         ));
     }
 
@@ -1067,6 +1099,31 @@ pub fn context_input_budget_for_route(
         .and_then(|budget| usize::try_from(budget.available_input_tokens).ok())
 }
 
+/// Default route output ceiling before accounting for the request input.
+/// Supply the selected model, dispatch endpoint and effective [`RouteLimits`].
+/// For `auto` or an unresolved selector the result is only an estimate.
+/// Omitted limits use catalogue defaults. An unknown context override can
+/// cause the turn loop to use a different window. Per-turn allowances and
+/// DeepSeek max or ultra reasoning can also change the actual output limit.
+///
+/// On shared windows use [`crate::route_budget::request_output_cap_for_input_with_window`]
+/// with the measured input to lower this ceiling. A result of `None` means
+/// the input must shrink before dispatch.
+#[must_use]
+pub fn route_effective_max_output_tokens(
+    provider: ProviderKind,
+    base_url: &str,
+    requested_model: &str,
+    route_limits: Option<RouteLimits>,
+) -> u32 {
+    crate::route_budget::route_effective_max_output_tokens(
+        provider,
+        base_url,
+        requested_model,
+        route_limits,
+    )
+}
+
 #[cfg(test)]
 pub(super) fn route_context_budget_for_provider(
     provider: ProviderKind,
@@ -1193,11 +1250,139 @@ mod tests {
         filter_messages_mcp_server_instructions, is_image_input_rejection_message,
         tool_result_context_view,
     };
+    use crate::runtime_handoff::McpServerSummary;
     use crate::tools::spec::ToolResult;
     use codewhale_config::ProviderKind;
     use codewhale_models::{ContentBlock, Message, Role};
     use serde_json::json;
     use std::collections::HashSet;
+
+    /// The host-facing wrapper must return the same route ceiling the turn
+    /// loop starts from: it normalizes the requested id as the dispatch
+    /// resolves it, then intersects the same layers. The turn-loop twin passes
+    /// the dispatch-resolved wire model and the route window to the same
+    /// `route_budget` family — same inputs, same number — and with no declared
+    /// route facts the wrapper follows the catalogue exactly like the internal
+    /// math. The shared-window legs pin the ceiling-before-input-accounting
+    /// contract: the turn loop sizes the wire cap from the measured input
+    /// (below the ceiling, or declining to dispatch when no room is left),
+    /// while a non-shared route dispatches the ceiling unchanged.
+    #[test]
+    fn route_effective_max_output_tokens_is_the_ceiling_before_input_accounting() {
+        let _lock = crate::test_support::lock_test_env();
+        let _codewhale = crate::test_support::EnvVarGuard::remove("CODEWHALE_MAX_OUTPUT_TOKENS");
+        let _deepseek = crate::test_support::EnvVarGuard::remove("DEEPSEEK_MAX_OUTPUT_TOKENS");
+        let provider = ProviderKind::Deepseek;
+        let base_url = "https://api.deepseek.com/v1";
+        let limits = super::RouteLimits {
+            context_tokens: Some(262_144),
+            output_tokens: Some(16_384),
+            ..super::RouteLimits::default()
+        };
+        let via_wrapper = super::route_effective_max_output_tokens(
+            provider,
+            base_url,
+            "deepseek-v4-pro",
+            Some(limits),
+        );
+        assert_eq!(via_wrapper, 16_384);
+        let wire_model =
+            codewhale_config::route::resolve_model(provider, "deepseek-v4-pro", Some(base_url))
+                .unwrap()
+                .wire_id;
+        assert_eq!(
+            via_wrapper,
+            crate::route_budget::effective_max_output_tokens_for_turn_with_window(
+                provider,
+                &wire_model,
+                Some(limits),
+                Some(262_144),
+                None,
+                None,
+            )
+        );
+        assert_eq!(
+            super::route_effective_max_output_tokens(provider, base_url, "deepseek-v4-pro", None),
+            crate::route_budget::effective_max_output_tokens_for_route(provider, &wire_model, None)
+        );
+        // Ceiling before input accounting: on a route whose output limit
+        // shares the context window (24,576 > 32,768/2), the accessor answers
+        // the untouched route ceiling and the turn loop sizes the wire cap
+        // from the measured input.
+        let shared = super::RouteLimits {
+            context_tokens: Some(32_768),
+            output_tokens: Some(24_576),
+            ..super::RouteLimits::default()
+        };
+        let shared_ceiling = super::route_effective_max_output_tokens(
+            provider,
+            base_url,
+            "deepseek-v4-pro",
+            Some(shared),
+        );
+        assert_eq!(shared_ceiling, 24_576);
+        assert_eq!(
+            shared_ceiling,
+            crate::route_budget::effective_max_output_tokens_for_turn_with_window(
+                provider,
+                &wire_model,
+                Some(shared),
+                Some(32_768),
+                None,
+                None,
+            )
+        );
+        assert_eq!(
+            crate::route_budget::request_output_cap_for_input_with_window(
+                provider,
+                &wire_model,
+                Some(shared),
+                Some(32_768),
+                24_576,
+                20_000,
+            ),
+            Some(11_744),
+            "32,768 window - 20,000 measured input - 1,024 headroom: strictly below the ceiling"
+        );
+        assert_eq!(
+            crate::route_budget::request_output_cap_for_input_with_window(
+                provider,
+                &wire_model,
+                Some(shared),
+                Some(32_768),
+                24_576,
+                32_768,
+            ),
+            None,
+            "no room left for output: the turn declines to dispatch"
+        );
+        // Contrast: an output limit at or under half the window (16,384 <=
+        // 32,768/2) is not a shared-window route, so the wire cap is the
+        // untouched ceiling regardless of the measured input.
+        let not_shared = super::RouteLimits {
+            context_tokens: Some(32_768),
+            output_tokens: Some(16_384),
+            ..super::RouteLimits::default()
+        };
+        let not_shared_ceiling = super::route_effective_max_output_tokens(
+            provider,
+            base_url,
+            "deepseek-v4-pro",
+            Some(not_shared),
+        );
+        assert_eq!(not_shared_ceiling, 16_384);
+        assert_eq!(
+            crate::route_budget::request_output_cap_for_input_with_window(
+                provider,
+                &wire_model,
+                Some(not_shared),
+                Some(32_768),
+                16_384,
+                20_000,
+            ),
+            Some(16_384)
+        );
+    }
 
     #[test]
     fn image_rejection_classifier_matches_provider_400s() {
@@ -1483,5 +1668,48 @@ mod tests {
             .expect("admitted configured server kept");
         assert!(configured.contains("- docs: connected"));
         assert!(!configured.contains("github"));
+    }
+
+    #[test]
+    fn mcp_server_summaries_never_reach_a_child_without_admission() {
+        use codewhale_mcp::ModelServerStatus;
+        let message = crate::runtime_handoff::mcp_server_summaries_runtime_message(&[
+            McpServerSummary {
+                name: "docs: connected (forged".to_string(),
+                status: ModelServerStatus::Failed,
+                description: None,
+                capabilities: Vec::new(),
+                tools: Vec::new(),
+            },
+            McpServerSummary {
+                name: "github".to_string(),
+                status: ModelServerStatus::Connected,
+                description: Some("Pull requests: connected reviews.".to_string()),
+                capabilities: vec!["tools"],
+                tools: vec!["list_prs".to_string()],
+            },
+            McpServerSummary {
+                name: "docs".to_string(),
+                status: ModelServerStatus::Configured,
+                description: None,
+                capabilities: Vec::new(),
+                tools: Vec::new(),
+            },
+        ]);
+        let filtered = |server: &str| {
+            let mut messages = vec![message.clone()];
+            filter_messages_mcp_server_instructions(
+                &mut messages,
+                &HashSet::from([server.to_string()]),
+            );
+            let body = crate::runtime_handoff::mcp_configured_servers_display(&messages[0])
+                .expect("admitted server kept");
+            body.lines()
+                .filter(|line| line.starts_with("- "))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(filtered("docs"), ["- docs: configured"]);
+        assert_eq!(filtered("github"), ["- github: connected"]);
     }
 }

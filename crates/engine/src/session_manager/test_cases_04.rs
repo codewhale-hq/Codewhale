@@ -613,6 +613,7 @@
         workspace: &Path,
     ) -> crate::runtime_threads::ThreadRecord {
         crate::runtime_threads::ThreadRecord {
+            origin: None,
             schema_version: 2,
             id: thread_id.to_string(),
             created_at: Utc::now(),
@@ -626,6 +627,8 @@
             add_dirs: Vec::new(),
             workspace: workspace.to_path_buf(),
             mode: "agent".to_string(),
+            whale_id: None,
+            child_posture: None,
             permission_posture: None,
             allow_shell: false,
             trust_mode: false,
@@ -636,6 +639,8 @@
             system_prompt: None,
             task_id: None,
             parent_thread_id: None,
+            parent_edge_kind: None,
+            run_id: None,
             title: None,
             session_id: Some(session_id.to_string()),
             saved_session_checkpoint: None,
@@ -643,7 +648,7 @@
             executor: None,
             environment: None,
             agent_preset: None,
-            whale_id: None,
+            pull_request: None,
         }
     }
 
@@ -830,5 +835,72 @@
                 .as_ref()
                 .and_then(|cp| cp.publication_observation.as_ref()),
             Some(&stale_obs)
+        );
+    }
+
+    #[test]
+    fn delete_session_removes_sidecars_and_preserves_shared_runtime_store() {
+        let tmp = tempdir().expect("tempdir");
+        let sessions_dir = tmp.path().join("sessions");
+        let manager = SessionManager::new(sessions_dir.clone()).expect("manager");
+        let id = Uuid::new_v4().to_string();
+        write_empty_session_record(&manager, &id, tmp.path(), Utc::now());
+
+        let runtime = GoalSnapshot {
+            goal_id: None,
+            objective: Some("verify durable delete".to_string()),
+            status: "paused".to_string(),
+            token_budget: None,
+            tokens_used: 0,
+            time_used_seconds: 0,
+            continuation_count: 0,
+            elapsed_seconds: None,
+            evidence: None,
+            blocker: None,
+            pause_reason: Some(GoalPauseReason::User),
+            completion_verification: None,
+            advisories: Vec::new(),
+            last_gap_fingerprint: None,
+            repeated_gap_count: 0,
+            last_gap_pass: None,
+            progress: None,
+        };
+        let durable = SessionGoalState::from_runtime(&runtime)
+            .expect("valid runtime goal")
+            .expect("non-empty goal");
+        manager
+            .save_session_goal(&id, Some(&durable))
+            .expect("save goal");
+
+        let session_dir = sessions_dir.join(&id);
+        let shared_store = session_dir.join("runtime");
+        fs::create_dir_all(&shared_store).expect("create runtime store dir");
+        fs::write(shared_store.join("keep.txt"), "shared").expect("write store marker");
+        let sidecar = session_dir.join("ephemeral.txt");
+        fs::write(&sidecar, "remove me").expect("write sidecar");
+
+        manager.delete_session(&id).expect("delete session");
+
+        assert!(
+            !manager.validated_session_path(&id).expect("path").exists(),
+            "session document must be removed"
+        );
+        assert_eq!(
+            manager.load_session_goal(&id).expect("load goal"),
+            None,
+            "session goal sidecar must be removed"
+        );
+        assert!(!sidecar.exists(), "non-store sidecar must be removed");
+        assert!(
+            shared_store.join("keep.txt").exists(),
+            "shared runtime store directory must be preserved"
+        );
+        assert!(
+            manager
+                .list_sessions()
+                .expect("list sessions")
+                .iter()
+                .all(|session| session.id != id),
+            "deleted session must not be listed"
         );
     }

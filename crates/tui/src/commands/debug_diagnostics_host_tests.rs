@@ -817,6 +817,7 @@ fn push_repeated_shell_results(app: &mut App, output: &str) {
         app.api_messages_mut().push(Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: id.to_string(),
                 content: output.to_string(),

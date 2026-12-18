@@ -1,11 +1,10 @@
 # Release Checklist
 
-Follow this sequence from the canonical `/Volumes/VIXinSSD/CW/codewhale`
-checkout on `main`. Agent-owned preparation is built in a short-lived agent
-worktree and lands as verified slices on `main` (CURRENT_DECISIONS §93); it
+Follow this sequence from the canonical checkout on `main`. Agent-owned
+preparation is built in a short-lived agent worktree and lands as verified
+slices on `main`; it
 needs no release branch, nested clone or preparation PR. Freezing, tagging and
-publication run from the clean canonical `main`. Contributor PRs still land as
-PRs. Treat any unchecked required gate as a release blocker.
+publication run from the clean canonical `main`. Treat any unchecked required gate as a release blocker.
 
 For deeper context on the underlying tools (preflight scripts, npm smoke,
 publish-crates), see [`RELEASE_RUNBOOK.md`](RELEASE_RUNBOOK.md).
@@ -41,8 +40,16 @@ known limitations and publication approval. These proofs are separate.
 
 ## 1. CHANGELOG entry exists for the version
 
+- [ ] Fold the pending `changes/*.md` fragments: `prepare-release.sh X.Y.Z`
+      (section 2) runs `scripts/release/compile-changelog.py X.Y.Z`, which
+      merges them and any `## [Unreleased]` lines into `## [X.Y.Z]` in Keep a
+      Changelog order, adds the compare link, deletes the fragments and
+      regenerates `crates/tui/CHANGELOG.md`. Preview first with
+      `python3 scripts/release/compile-changelog.py X.Y.Z --dry-run`, or run it
+      on its own (`--date YYYY-MM-DD` to set the heading date). Then write the
+      summary paragraph under the heading by hand.
 - [ ] `CHANGELOG.md` has a `## [X.Y.Z] - YYYY-MM-DD` heading at the top
-- [ ] The entry credits every external contributor, harvested PR author,
+- [ ] The entry credits every external contributor, integrated contributor,
       linked issue reporter, reproduction/log provider, reviewer, and
       verification helper whose work materially shaped this version. Get the
       commit list with:
@@ -51,7 +58,7 @@ known limitations and publication approval. These proofs are separate.
         | grep -v '<your-email@…>'
       ```
       For each contributor, link both their display name and (when known)
-      `@github-handle`. Then inspect linked issues and harvested PRs so
+      `@github-handle`. Then inspect linked issues and Contribution issues so
       reporters/helpers are not lost just because they did not author commits.
       Keep `docs/CONTRIBUTORS.md` and `web/lib/release-credits.ts` consistent.
 - [ ] The entry uses the Keep a Changelog headers — `Added`, `Changed`,
@@ -64,8 +71,8 @@ known limitations and publication approval. These proofs are separate.
       not edit that file by hand, and do not copy the full root changelog
       into it — older entries live in `docs/CHANGELOG_ARCHIVE.md`.
 - [ ] Run `scripts/release/check-feature-release-notes.sh vPREV HEAD`. Every
-      issue-linked `feat` commit must leave a receipt in `CHANGELOG.md` or the
-      archive; the Version drift CI gate runs the same check with full history.
+      issue-linked `feat` commit must leave a receipt in `CHANGELOG.md`, the
+      archive or a pending fragment; the Version drift CI gate runs the same check with full history.
 - [ ] Stamp `docs/features.toml`: every row with `since = "unreleased"` whose
       feature is in this release's binary or tagged tree gets
       `since = "X.Y.Z"`, decided row by row against the code and this
@@ -89,15 +96,16 @@ known limitations and publication approval. These proofs are separate.
       when those sources are already current. The helper bumps the
       workspace version, every per-crate dependency pin, the npm wrapper
       (`version` + `codewhaleBinaryVersion`), Runtime SDK, VS Code extension
-      and lock, remote-smoke default, public source-candidate facts, and README
+      and lock, public source-candidate facts, and README
       install-tag examples; it refreshes the Cargo/npm locks, regenerates
       `crates/tui/CHANGELOG.md` and `web/lib/facts.generated.ts`, and ends
-      by running the version and OHOS gates. Write the CHANGELOG entry
-      **before** running it. The helper is safe to rerun at the requested
+      by running the version and OHOS gates. It folds pending changelog
+      fragments into the `## [X.Y.Z]` section first; write the summary
+      paragraph after it runs. The helper is safe to rerun at the requested
       workspace version; it skips replacements but refreshes both generated
       files and reruns the gates.
-- [ ] `npm/deepseek-tui/package.json` remains private/compatibility-only and
-      is **not** bumped or published.
+- [ ] Legacy `npm/deepseek-tui/` is retired from the repository; npmjs
+      `deepseek-tui` stays deprecated and is **not** republished.
 - [ ] `./scripts/release/check-versions.sh` reports
       `Version state OK: workspace=X.Y.Z, npm=X.Y.Z, npm-binary=X.Y.Z, lockfile in sync.`
 - [ ] `./scripts/release/check-ohos-deps.sh` reports that the OpenHarmony
@@ -123,11 +131,12 @@ known limitations and publication approval. These proofs are separate.
 - [ ] Commit verified owned paths directly to `main` and push normally. Resolve
       push rejection with the other writer while preserving dirty work; never
       force-push. Reuse valid receipts instead of rebuilding merely to commit
-      or push. Existing contributor PRs retain their review and merge process.
-- [ ] The live milestone and PR queue no longer contain work intended for this
+      or push.
+- [ ] The live milestone, Contribution issues and PR queue no longer contain work intended for this
       version:
       ```
       gh issue list --repo codewhale-hq/CodeWhale --milestone "vX.Y.Z" --state open
+      gh issue list --repo codewhale-hq/CodeWhale --label contribution --state open
       gh pr list --repo codewhale-hq/CodeWhale --state open --limit 100
       ```
 - [ ] Any remaining same-theme work is explicitly retargeted to a later
@@ -161,6 +170,33 @@ known limitations and publication approval. These proofs are separate.
 
 ## 4. Exact-SHA full CI and release candidate
 
+### Regression pass before freezing
+
+- [ ] Read the **Regression report** job summary of the latest release
+      candidate run on `main` (the nightly one is enough): the
+      provider-free list of fix/feat/perf/refactor commits since the last
+      release with no `Behaviour:` or `No-behaviour-change:` line, and of
+      feature rows whose owner changed without their summary or docs. It never
+      fails the candidate; use it to choose the slices below.
+- [ ] Optional: run a review pass per slice, not as one release-wide diff
+      (a local `--base` run is capped by `--max-chars`, and `--max-passes` is
+      refused outside `--pr`). A release does not require a review receipt.
+      ```bash
+      last_release="$(git describe --tags --abbrev=0)"
+      codewhale review --base "${last_release}" --path crates/skills --write-receipt
+      codewhale review --base "${last_release}" --path crates/engine --write-receipt
+      codewhale review --check-receipt --receipt-path <receipt>
+      ```
+      One receipt per crate or path. The pass answers one question: *which
+      documented behaviours did this slice change, and which of those changes
+      are unstated?*
+- [ ] If you wrote receipts, a maintainer reads any non-empty
+      `unresolved_risk` before freezing and records the decision on the issue.
+      `--check-receipt` reads a receipt without a provider; `--write-receipt`
+      costs a model call and stays a maintainer action, not a bot.
+- [ ] Per-path receipts do not prove that separately reviewed changes work
+      together; the full-suite run below is the gate.
+
 - [ ] If the frozen SHA already has a green `Nightly release candidate` run
       of `release-candidate.yml`, that run is its RC receipt; do not dispatch
       another.
@@ -174,8 +210,8 @@ known limitations and publication approval. These proofs are separate.
 - [ ] The two macOS shipping builds run on the self-hosted `codewhale-mac`
       runner only for a `v*` tag push or a dispatch in this repository, and
       only with `-f macos_runner=self-hosted` (release candidate) or the
-      `CW_SELF_HOSTED_MAC` repository variable set to `true`; anything else,
-      including every pull request, builds on hosted `macos-latest`. There each
+      `CW_SELF_HOSTED_MAC` repository variable set to `true`; anything else
+      builds on hosted `macos-latest`. There each
       build installs a fresh rustup, toolchain and Cargo home under the job's
       temp directory, starts from an empty `target/`, skips rust-cache, holds
       the machine build lock and builds with six Cargo jobs. Set the variable
@@ -186,7 +222,7 @@ known limitations and publication approval. These proofs are separate.
       jobs ran for the exact candidate SHA. `main-landing.yml` dispatches full
       exact-SHA CI on every push to `main` unless that SHA already has a green
       full `ci.yml` dispatch (for example from its `ci/*` branch), which is
-      then its full-CI receipt; a landing or pull-request CI receipt does not
+      then its full-CI receipt; a landing CI receipt does not
       replace release-candidate acceptance.
 - [ ] The candidate's Parity job succeeds, and its artifact jobs report all eight
       targets and the complete 38-file asset inventory, including Android
@@ -243,11 +279,14 @@ known limitations and publication approval. These proofs are separate.
 A semver prerelease such as `0.11.0-beta.1` is prepared and tagged like a stable
 version, but it publishes only a GitHub prerelease and the npm `next` dist-tag.
 The support stays in the tree for an optional checkpoint that the founder
-requests. The Engine 0.10.3 release does not use it: there is no
-`0.10.3-beta.2` and the next Engine release is the full `0.10.3`
-(CURRENT_DECISIONS §96). The plain `X.Y.Z` path is unchanged and remains the
+requests. Routine engine releases do not use it; each ships as the
+full `X.Y.Z`. The plain `X.Y.Z` path is unchanged and remains the
 authority.
 
+- [ ] `prepare-release.sh` does not fold changelog fragments for a prerelease;
+      they stay pending for the stable `X.Y.Z`. Preview the notes with
+      `python3 scripts/release/compile-changelog.py X.Y.Z --dry-run` and copy
+      what the checkpoint ships into the prerelease section by hand.
 - [ ] Write the CHANGELOG section as `## [X.Y.Z-prerelease] - YYYY-MM-DD` with a
       compare link from the last published tag, for example
       `[0.11.0-beta.1]: https://github.com/codewhale-hq/CodeWhale/compare/v0.10.3...v0.11.0-beta.1`.
@@ -325,6 +364,10 @@ authority.
       gh release view vX.Y.Z --repo codewhale-hq/CodeWhale --json body \
         --jq '.body | test("## (Contributors|Credits)")'
       ```
+- [ ] Verify that the signed release assets include
+      `codewhale-artifacts-sha256.txt.sig`. The tag release fails when the
+      signing key secret is absent; a candidate run may still be unsigned. A
+      missing `.sig` on a published release is a release blocker.
 - [ ] `npm view codewhale@X.Y.Z version codewhaleBinaryVersion --json`
       reports the new version on the npm registry.
 - [ ] `npm view deepseek-tui deprecated` is non-empty. The legacy npm package
@@ -368,7 +411,11 @@ authority.
       communication rules in [AGENTS.md](../AGENTS.md). Handle the existing
       `sync-release-record` workflow's
       metadata proposal after publication: it currently opens a bot PR, not a
-      required preparation branch. A source record does not prove deployment.
+      required preparation branch. Pull requests do not run the test suite, so
+      dispatch `ci.yml` on that branch's head, then fast-forward the same commit
+      to `main` within 24 hours of publication; after that
+      `check:latest-release` fails. Other bot PRs in this repository land the
+      same way. A source record does not prove deployment.
 - [ ] Report canonical path, branch, SHA, upstream state and dirty/stranded
       work. Historical branch/checkout removal needs explicit cleanup approval
       and does not block a release whose source is already reconciled.

@@ -8,7 +8,6 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use super::paths::snapshot_git_dir;
 use super::repo::SnapshotRepo;
 
 /// Prune snapshots older than `max_age` for the given workspace.
@@ -16,11 +15,9 @@ use super::repo::SnapshotRepo;
 /// If no snapshot repo exists yet (first run) this is a cheap no-op.
 /// Returns the number of snapshots removed.
 pub fn prune_older_than(workspace: &Path, max_age: Duration) -> io::Result<usize> {
-    let git_dir = snapshot_git_dir(workspace)?;
-    if !git_dir.exists() {
+    let Some(repo) = SnapshotRepo::open_existing(workspace)? else {
         return Ok(0);
-    }
-    let repo = SnapshotRepo::open_or_init(workspace)?;
+    };
     let removed = repo.prune_older_than(max_age)?;
     // `git prune --expire=now` walks the whole object store — seconds on a
     // large snapshot repo. Nothing removed means nothing newly unreachable,
@@ -63,5 +60,23 @@ mod tests {
 
         let removed = prune_older_than(&workspace, Duration::from_secs(0)).unwrap();
         assert!(removed >= 1);
+    }
+
+    #[test]
+    fn prune_with_uninitialized_git_dir_is_noop_without_creating_head() {
+        let tmp = tempdir().unwrap();
+        let _lock = lock_test_env();
+        let _profile = EnvVarGuard::set("CODEWHALE_HOME", tmp.path().join("profile"));
+        let workspace = tmp.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let git_dir = super::super::paths::snapshot_git_dir(&workspace).unwrap();
+        std::fs::create_dir_all(&git_dir).unwrap();
+
+        let removed = prune_older_than(&workspace, Duration::from_secs(0)).unwrap();
+        assert_eq!(removed, 0);
+        assert!(
+            !git_dir.join("HEAD").exists(),
+            "boot-time prune must not initialize a half-created side repo"
+        );
     }
 }

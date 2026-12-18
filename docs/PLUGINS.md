@@ -5,7 +5,7 @@
 To create a bundle, start with [Write your first Codewhale plugin](PLUGIN_AUTHORING.md)
 and its runnable Skills example.
 
-This is the walkthrough for the `/plugin install` on-ramp (v0.9.4, #5182).
+This is the walkthrough for the `/plugin install` on-ramp.
 [PLUGIN_BUNDLES.md](PLUGIN_BUNDLES.md) remains the contract for the bundle
 format (`plugin.json`, compatible `kimi.plugin.json` or
 `.claude-plugin/plugin.json`, or legacy `plugin.toml`), discovery, validation, and
@@ -16,11 +16,10 @@ Everything you add to Codewhale is a plugin. A skill, an MCP connector and a hoo
 are each a plugin, or part of one, and each has a kind: Skill, Connector, Hook,
 Command. A skill you set up by hand is a plugin of the kind Skill, a server you
 configure is a plugin of the kind Connector, and a hook you configure is a plugin
-of the kind Hook. They are still managed where they are today: Plugins →
+of the kind Hook. They are managed under Plugins →
 Skills, Connectors and Hooks in the terminal, and Customize › Skills, Connectors and
 Hooks on the desktop. Their files, trust rules and commands (`/skills`, `/mcp`,
-`/hooks`) do not change. One Plugins list that shows every kind together is
-planned for 0.10.3 and is not in this build; today the kind labels appear on the
+`/hooks`) do not change. Kind labels also appear on the
 parts inside a plugin bundle's detail. "Connection" is the word for a model
 provider or another agent; it is not a kind of plugin.
 
@@ -34,7 +33,7 @@ provider or another agent; it is not a kind of plugin.
 
 A plugin can combine skills, Markdown commands, Fleet agent profiles, hooks,
 MCP servers and AI-provider declarations. Tools come from an MCP server or an
-experimental native extension; there is no generic application-UI component in
+experimental native plugin; there is no generic application-UI component in
 the bundle manifest. Computer Use's Mac helper and Chromewhale's browser
 extension have their own setup after plugin review.
 
@@ -71,10 +70,9 @@ run `/mcp reload` after changing configuration.
 | `kimi.plugin.json` | Compatible skills, commands, agents and MCP declarations; unsupported runtime fields fail closed |
 | Local DSH package | Explicit preview and exact-hash import through `/plugin import dsh`; experimental native runtime, not blanket DSH compatibility or release qualification; [current evidence and limits](DSH_PLUGIN_COMPAT.md) |
 
-Native TypeScript extensions require `extension_host = true` under `[features]`
+Native TypeScript plugins require `extension_host = true` under `[features]`
 and fresh capability review. LSP, requested filesystem roots and lifecycle mutation
-remain inventory-only. Current DSH adapters include work beyond the published
-v0.10.2 CLI; third-party DSH plugins' complete workflows are not established by
+remain inventory-only. Third-party DSH plugins' complete workflows are not established by
 an import succeeding. An imported DSH plugin's UI is served only on the seats the Engine admits ([details](DSH_PLUGIN_COMPAT.md#plugin-ui-dshclient)). Other applications' plugin
 directories and credentials are not borrowed.
 
@@ -89,21 +87,31 @@ step, but never installs, trusts, or enables a bundle on its own.
 
 Codewhale is helpful about plugins, not pushy. The rules:
 
-- **One proactive surface.** Sending a task can show one quiet toast when the
-  prompt matches an installed-but-idle plugin or a catalog candidate you do
-  not have yet, for example `/plugin trust supabase` or
+- **One proactive surface.** In the terminal, sending a task can show one quiet
+  toast when the prompt matches an installed-but-idle plugin or a catalog
+  candidate you do not have yet, for example `/plugin trust supabase` or
   `/plugin marketplace install <catalog> supabase`. Nothing appears while you
   type, and nothing is appended to your message to advertise plugins.
 - **One switch.** With `contextual_tips` off, no plugin guidance appears
-  anywhere. Required notices and your own `/plugin` commands still work.
+  anywhere. Required notices and your own `/plugin` commands still work. Saved
+  with `/config contextual_tips off --save`, the switch covers Desktop too:
+  agents are not told how to offer a setup, and an offer that arrives anyway is
+  answered **Not now** without being shown.
 - **One budget.** Plugin offers share the per-session guidance budget with
   other tips. In the interactive TUI the model can call
   `request_plugin_install` once per session to ask you to review a plugin the
   task needs; a second call fails. Exec, ACP, and runtime-API sessions do not
   get the tool.
+- **Desktop asks in the conversation.** A Desktop agent can ask one question to
+  connect a service from the connector list or to review a plugin from
+  Codewhale's catalog, and Desktop shows it as a setup card. **Not now**
+  settles that service or plugin for the session: a repeated offer is answered
+  **Not now** without being shown. You can still set it up in Connectors or
+  Plugins. Codewhale forgets the answer when it restarts. Computer Use is not
+  set up this way: the card sends you to Settings to turn it on.
 - **Built-ins are never advertised.** Inspect existing bundles in `/plugin list`
-  and Plugins before installing another copy. The published v0.10.2 CLI
-  includes Computer Use; its layout differs from the current source candidate.
+  and Plugins before installing another copy. Older CLI releases embedded
+  Computer Use as a built-in; current releases install it from the catalog.
   See [Computer Use across versions](PLUGIN_MARKETPLACE.md#computer-use-across-versions).
 - **Specific terms only.** Generic words (accessibility, browser, chrome,
   docs, screenshot, web, wiki, …) and Codewhale's own vocabulary (agent, code,
@@ -294,3 +302,4 @@ codewhale plugins restage <name> [--json]
   install.
 - Newly installed bits are always **disabled and untrusted**; enablement only
   ever happens through the explicit trust review above.
+- Bundled first-party plugins (such as `agent-teams`) materialize a read-only staged snapshot with their verified `CONVERSION.json` closure and authorize `GET /v1/apps/plugins/{selector}/ui` on a fresh profile before `plugins/state.json` exists, while honoring managed-policy blocks, `CODEWHALE_DISABLE_BUNDLED_AGENT_TEAMS`, and immediate `412` revocation on disable.

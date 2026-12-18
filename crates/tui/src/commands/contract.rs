@@ -32,9 +32,18 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod composer;
 mod config_main;
+pub(crate) mod constitution;
 mod core_navigation;
+mod core_policy;
+mod fleet_lane;
+mod hooks;
+mod model_reference;
+mod model_setup;
+mod workflow;
 use core_navigation::{NavigationAdapter, VoiceInputAdapter};
+use fleet_lane::{FleetAdapter, LaneAdapter};
 pub(in crate::commands) mod config_policy;
 #[cfg(test)]
 mod config_policy_baseline;
@@ -110,8 +119,8 @@ use codewhale_net::network_policy::NetworkPolicy;
 /// Not referenced by production dispatch code — the fail-closed Python gate
 /// (`scripts/check-command-migration-manifest.py`) reads this exact
 /// declaration by source regex and the Rust frontier tests assert it.
-#[cfg_attr(not(test), expect(dead_code))]
-pub(crate) const PENDING_GROUPS: &[&str] = &["core"];
+#[cfg(test)]
+pub(crate) const PENDING_GROUPS: &[&str] = &[];
 
 // ---------------------------------------------------------------------------
 // Boundary-value mappings (D8)
@@ -185,6 +194,7 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_branch_description" => MessageId::CmdBranchDescription,
         "cmd_cache_description" => MessageId::CmdCacheDescription,
         "cmd_change_description" => MessageId::CmdChangeDescription,
+        "cmd_copy_description" => MessageId::CmdCopyDescription,
         "cmd_clear_description" => MessageId::CmdClearDescription,
         "cmd_color_description" => MessageId::CmdColorDescription,
         "cmd_compact_description" => MessageId::CmdCompactDescription,
@@ -194,6 +204,7 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_constitution_description" => MessageId::CmdConstitutionDescription,
         "cmd_context_description" => MessageId::CmdContextDescription,
         "cmd_cost_description" => MessageId::CmdCostDescription,
+        "cmd_dashboard_description" => MessageId::CmdDashboardDescription,
         "cmd_diff_description" => MessageId::CmdDiffDescription,
         "cmd_edit_description" => MessageId::CmdEditDescription,
         "cmd_effort_description" => MessageId::CmdEffortDescription,
@@ -202,7 +213,6 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_feedback_description" => MessageId::CmdFeedbackDescription,
         "cmd_fleet_description" => MessageId::CmdFleetDescription,
         "cmd_fork_description" => MessageId::CmdForkDescription,
-        "cmd_fullscreen_description" => MessageId::CmdFullscreenDescription,
         "cmd_goal_description" => MessageId::CmdGoalDescription,
         "cmd_help_description" => MessageId::CmdHelpDescription,
         "cmd_hf_description" => MessageId::CmdHfDescription,
@@ -210,7 +220,6 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_overview_description" => MessageId::CmdOverviewDescription,
         "cmd_hooks_description" => MessageId::CmdHooksDescription,
         "cmd_import_claude_description" => MessageId::CmdImportClaudeDescription,
-        "cmd_inline_description" => MessageId::CmdInlineDescription,
         "cmd_hotbar_description" => MessageId::CmdHotbarDescription,
         "cmd_init_description" => MessageId::CmdInitDescription,
         "cmd_jobs_description" => MessageId::CmdJobsDescription,
@@ -224,6 +233,7 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_memory_description" => MessageId::CmdMemoryDescription,
         "cmd_mode_description" => MessageId::CmdModeDescription,
         "cmd_model_db_description" => MessageId::CmdModelDbDescription,
+        "cmd_router_description" => MessageId::CmdRouterDescription,
         "cmd_model_description" => MessageId::CmdModelDescription,
         "cmd_models_description" => MessageId::CmdModelsDescription,
         "cmd_network_description" => MessageId::CmdNetworkDescription,
@@ -261,6 +271,7 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_status_description" => MessageId::CmdStatusDescription,
         "cmd_statusline_description" => MessageId::CmdStatuslineDescription,
         "cmd_structcopy_description" => MessageId::CmdStructcopyDescription,
+        "cmd_agent_profiles_description" => MessageId::CmdAgentProfilesDescription,
         "cmd_subagents_description" => MessageId::CmdSubagentsDescription,
         "cmd_system_description" => MessageId::CmdSystemDescription,
         "cmd_task_description" => MessageId::CmdTaskDescription,
@@ -281,6 +292,8 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_voice_send_description" => MessageId::CmdVoiceSendDescription,
         "cmd_workflow_description" => MessageId::CmdWorkflowDescription,
         "cmd_workflows_description" => MessageId::CmdWorkflowsDescription,
+        "cmd_view_plan_description" => MessageId::CmdViewPlanDescription,
+        "cmd_worktree_description" => MessageId::CmdWorktreeDescription,
         "cmd_workspace_description" => MessageId::CmdWorkspaceDescription,
         _ => return None,
     })
@@ -426,9 +439,21 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
             .collect();
         app.session_artifacts = session.artifacts.clone();
         app.session_context_references = session.context_references.clone();
-        app.extend_history(session.messages.iter().flat_map(|message| {
-            crate::tui::history::history_cells_from_message_with_results(message, &session.messages)
-        }));
+        let restore_workspace = app.workspace.clone();
+        let restore_locale = app.ui_locale;
+        let restored_cells: Vec<_> = session
+            .messages
+            .iter()
+            .flat_map(|message| {
+                crate::tui::history::history_cells_from_message_in_workspace(
+                    message,
+                    &session.messages,
+                    &restore_workspace,
+                    restore_locale,
+                )
+            })
+            .collect();
+        app.extend_history(restored_cells);
         app.scroll_to_bottom();
         Ok(SessionBranchOutcome {
             leaf_display,
@@ -461,14 +486,20 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
                     return Ok(None);
                 };
                 let mut rendered = codewhale_runtime::session_tree::render_tree(journal);
-                match manager.load_journal_archive(&session_id) {
-                    Ok(archived) if !archived.is_empty() => {
+                match manager.journal_archive_summary(&session_id) {
+                    Ok(Some(summary)) if summary.unique_entries > 0 => {
+                        let size = if summary.total_bytes >= 1_048_576 {
+                            format!("{:.1} MiB", summary.total_bytes as f64 / 1_048_576.0)
+                        } else if summary.total_bytes >= 1_024 {
+                            format!("{:.1} KiB", summary.total_bytes as f64 / 1_024.0)
+                        } else {
+                            format!("{} B", summary.total_bytes)
+                        };
                         rendered.push_str(&format!(
-                            "{} older off-branch entries are archived in {}/{}.jsonl \
-                                 (not drawn); `/branch <id>` restores one.\n",
-                            archived.len(),
+                            "{} archived entries are stored in {}/ ({size}, {} segment(s), not drawn); `/branch <id>` restores one.\n",
+                            summary.unique_entries,
                             codewhale_engine::session_manager::JOURNAL_ARCHIVE_DIR,
-                            session_id,
+                            summary.segment_count,
                         ));
                     }
                     Ok(_) => {}
@@ -619,12 +650,16 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         app.session_write_receipt = session.write_receipt.clone();
         app.current_session_metadata = Some(session.metadata.clone());
         app.session_title = Some(session.metadata.title.clone());
-        if let Err(err) =
-            app.publish_saved_work_state(work_owner.as_deref(), session.work_state.as_ref())
-        {
-            return Err(format!(
-                "Session saved, but Work views were not published: {err}"
-            ));
+        match app.publish_saved_work_state(work_owner.as_deref(), session.work_state.as_ref()) {
+            Ok(crate::tui::app::WorkProjectionPublish::PendingNewerUpdate) => {
+                app.surface_work_projection_pending();
+            }
+            Ok(_) => {}
+            Err(err) => {
+                return Err(format!(
+                    "Session saved, but Work views were not published: {err}"
+                ));
+            }
         }
         Ok(SessionSaveReceipt {
             display_path,
@@ -689,6 +724,7 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         forked.approval_receipts.clear();
         forked.window_title = None;
         forked.composer_color = None;
+        forked.fleet_coordination_mode = false;
         forked.metadata.spawn_depth = parent.metadata.spawn_depth.saturating_add(1);
         forked.metadata.mark_forked_from(&parent.metadata);
         if let Some(journal) = forked.journal.as_mut() {
@@ -705,13 +741,20 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
             Ok((forked, publication))
         })?;
         forked.adopt_publication(&publication);
-        if let Err(err) =
-            app.publish_saved_work_state(work_owner.as_deref(), parent.work_state.as_ref())
-        {
-            return Err(format!(
-                "Parent and fork {} were saved; the active session did not change because Work views were not published: {err}",
-                forked.metadata.id
-            ));
+        match app.publish_saved_work_state(work_owner.as_deref(), parent.work_state.as_ref()) {
+            Ok(crate::tui::app::WorkProjectionPublish::PendingNewerUpdate) => {
+                return Err(format!(
+                    "Parent and fork {} were saved; the active session did not change because a newer Work update remains pending",
+                    forked.metadata.id
+                ));
+            }
+            Ok(_) => {}
+            Err(err) => {
+                return Err(format!(
+                    "Parent and fork {} were saved; the active session did not change because Work views were not published: {err}",
+                    forked.metadata.id
+                ));
+            }
         }
 
         crate::tui::ui::install_offline_queue_transition(&mut app, queue_transition);
@@ -722,6 +765,7 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         // A fork starts as its own session: no inherited tab/window title.
         app.window_title = None;
         app.composer_color = None;
+        app.fleet_coordination_mode = false;
         let fork_id = forked.metadata.id.clone();
         let parent_label =
             codewhale_engine::session_manager::truncate_id(&parent.metadata.id).to_string();
@@ -915,7 +959,7 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
 
         let read_path = load_path.clone();
         run_owner_blocking(move || {
-            let content = std::fs::read_to_string(&read_path)
+            let content = read_session_file_capped(&read_path)
                 .map_err(|e| format!("Failed to read session file: {e}"))?;
             let _session: codewhale_engine::session_manager::SavedSession =
                 serde_json::from_str(&content)
@@ -1358,12 +1402,16 @@ impl CommandSessionControlContext for SessionControlAdapter<'_> {
         app.session_write_receipt = session.write_receipt.clone();
         app.current_session_metadata = Some(session.metadata.clone());
         app.session_title = Some(new_title.to_string());
-        if let Err(err) =
-            app.publish_saved_work_state(Some(&session_id), session.work_state.as_ref())
-        {
-            return Err(format!(
-                "Session renamed, but Work views were not published: {err}"
-            ));
+        match app.publish_saved_work_state(Some(&session_id), session.work_state.as_ref()) {
+            Ok(crate::tui::app::WorkProjectionPublish::PendingNewerUpdate) => {
+                app.surface_work_projection_pending();
+            }
+            Ok(_) => {}
+            Err(err) => {
+                return Err(format!(
+                    "Session renamed, but Work views were not published: {err}"
+                ));
+            }
         }
         Ok(SessionTitleReceipt {
             title: new_title.to_string(),
@@ -1476,6 +1524,24 @@ fn persist_composer_color(app: &mut App, color: Option<String>) -> Result<(), St
     )
 }
 
+pub(crate) fn persist_fleet_coordination_mode(app: &mut App, enabled: bool) {
+    if app.current_session_id.is_none() {
+        app.fleet_coordination_mode = enabled;
+        return;
+    }
+    if persist_session_display(
+        app,
+        "fleet coordination mode",
+        "Fleet coordination mode",
+        |session| session.fleet_coordination_mode = enabled,
+        |app| app.fleet_coordination_mode = enabled,
+    )
+    .is_err()
+    {
+        app.fleet_coordination_mode = enabled;
+    }
+}
+
 fn persist_session_display(
     app: &mut App,
     setting: &str,
@@ -1548,11 +1614,16 @@ fn persist_session_display(
     app.current_session_metadata = Some(session.metadata.clone());
     commit(app);
     app.needs_redraw = true;
-    if let Err(error) = app.publish_saved_work_state(Some(&session_id), session.work_state.as_ref())
-    {
-        return Err(format!(
-            "{saved} saved, but Work views were not published: {error}"
-        ));
+    match app.publish_saved_work_state(Some(&session_id), session.work_state.as_ref()) {
+        Ok(crate::tui::app::WorkProjectionPublish::PendingNewerUpdate) => {
+            app.surface_work_projection_pending();
+        }
+        Ok(_) => {}
+        Err(error) => {
+            return Err(format!(
+                "{saved} saved, but Work views were not published: {error}"
+            ));
+        }
     }
     Ok(())
 }
@@ -1608,7 +1679,7 @@ fn plan_snapshot_to_sections(
 fn import_foreign_file(app: &mut App, path: &Path) -> Result<ResumeImportReceipt, String> {
     let read_path = path.to_path_buf();
     let container = run_owner_blocking(move || {
-        let content = std::fs::read_to_string(&read_path)
+        let content = read_session_file_capped(&read_path)
             .map_err(|e| format!("failed to read import file {}: {e}", read_path.display()))?;
         if let Ok(container) =
             codewhale_runtime::session_tree::SessionImportContainer::from_json(&content)
@@ -1732,6 +1803,7 @@ fn import_session_container(
     app.current_session_metadata = Some(imported.metadata.clone());
     app.window_title.clone_from(&imported.window_title);
     app.composer_color.clone_from(&imported.composer_color);
+    app.fleet_coordination_mode = imported.fleet_coordination_mode && app.external_agent.is_none();
     app.restore_api_messages(imported.messages.clone(), &imported);
     let picker = crate::tui::session_picker::SessionPickerView::new_selecting(
         &app.workspace,
@@ -1777,6 +1849,40 @@ fn import_session_container(
 // ---------------------------------------------------------------------------
 pub(crate) struct SessionExportAdapter<'a> {
     host: SharedCommandHost<'a>,
+}
+
+impl codewhale_command_contract::navigation::CommandResponseCopyContext
+    for SessionExportAdapter<'_>
+{
+    fn copy_completed_response(
+        &mut self,
+    ) -> Option<codewhale_command_contract::navigation::ResponseCopyDelivery> {
+        let content = self
+            .host
+            .app
+            .borrow()
+            .completed_assistant_output_receipt()?
+            .to_owned();
+        Some(
+            codewhale_command_contract::navigation::ResponseCopyDelivery {
+                requires_terminal_paste: self.clipboard_requires_terminal_paste(),
+                recovery_path: self.write_recovery_copy(&content),
+                clipboard_result: self.write_clipboard(&content),
+            },
+        )
+    }
+
+    fn show_copy_receipt(&mut self, message: &str, is_error: bool) {
+        use crate::tui::app::{StatusToast, StatusToastLevel};
+        let level = if is_error {
+            StatusToastLevel::Error
+        } else {
+            StatusToastLevel::Info
+        };
+        self.host.app.borrow_mut().push_status_toast_record(
+            StatusToast::new(message.to_owned(), level, Some(8_000)).for_command_receipt(),
+        );
+    }
 }
 
 impl CommandSessionExportContext for SessionExportAdapter<'_> {
@@ -2088,10 +2194,12 @@ fn project_block(block: &ContentBlock) -> ExportBlock {
 
 fn project_history_cell(cell: &HistoryCell) -> HistoryEntry {
     match cell {
-        HistoryCell::User { content } => HistoryEntry::Sanitized {
-            role: "user".to_string(),
-            body: content.clone(),
-        },
+        HistoryCell::User { content } | HistoryCell::Answer { content } => {
+            HistoryEntry::Sanitized {
+                role: "user".to_string(),
+                body: content.clone(),
+            }
+        }
         HistoryCell::Assistant { content, .. } => HistoryEntry::Sanitized {
             role: "assistant".to_string(),
             body: content.clone(),
@@ -2411,15 +2519,6 @@ impl CommandModePolicyContext for ModePolicyAdapter<'_> {
         }
     }
 
-    fn select_yolo_compat(&mut self) -> codewhale_command_contract::facets::CommandModeSelection {
-        use codewhale_command_contract::facets::CommandModeSelection;
-        match self.host.app.borrow_mut().select_yolo_compat() {
-            crate::tui::app::SettingSelection::Changed => CommandModeSelection::Changed,
-            crate::tui::app::SettingSelection::PersistedSame => CommandModeSelection::PersistedSame,
-            crate::tui::app::SettingSelection::Refused => CommandModeSelection::Refused,
-        }
-    }
-
     fn mode_startup_default_receipt(&self, mode: CommandMode) -> String {
         self.host
             .app
@@ -2440,11 +2539,6 @@ impl CommandModePolicyContext for ModePolicyAdapter<'_> {
         from_command_mode(mode)
             .display_name_localized(locale)
             .to_string()
-    }
-
-    fn yolo_compat_label(&self) -> String {
-        let locale = self.host.app.borrow().ui_locale;
-        codewhale_localization::tr(locale, MessageId::HotbarActionModeYoloName).to_string()
     }
 }
 
@@ -2502,16 +2596,15 @@ impl CommandWorkspaceContext for WorkspaceAdapter<'_> {
         candidate: &Path,
     ) -> codewhale_command_contract::navigation::WorkspaceTarget {
         use codewhale_command_contract::navigation::WorkspaceTarget;
-        if !candidate.exists() {
-            WorkspaceTarget::Missing
-        } else if !candidate.is_dir() {
-            WorkspaceTarget::NotDirectory
-        } else {
-            WorkspaceTarget::Directory {
+        match candidate.metadata() {
+            Ok(metadata) if metadata.is_file() => WorkspaceTarget::File,
+            Ok(metadata) if metadata.is_dir() => WorkspaceTarget::Directory {
                 canonical_or_candidate: candidate
                     .canonicalize()
-                    .unwrap_or_else(|_| candidate.to_path_buf()),
-            }
+                    .unwrap_or_else(|_| candidate.to_owned()),
+            },
+            Ok(_) => WorkspaceTarget::NotDirectory,
+            Err(_) => WorkspaceTarget::Missing,
         }
     }
 
@@ -2575,6 +2668,7 @@ pub(crate) fn resolve_message_id(key: &str) -> Option<MessageId> {
         .or_else(|| config_policy_messages::resolve(key))
         .or_else(|| config_messages::resolve(key))
         .or_else(|| core_navigation::resolve_message(key))
+        .or_else(|| core_policy::resolve_message(key))
 }
 
 impl CommandPresentationContext for PresentationAdapter<'_> {
@@ -2709,6 +2803,9 @@ pub(crate) fn key_to_plugin_message_id(key: &str) -> Option<MessageId> {
 /// Resolve a stable utility message key to the current catalog id.
 fn key_to_utility_message_id(key: &str) -> Option<MessageId> {
     Some(match key {
+        "auto_receipt_on" => MessageId::AutoReceiptOn,
+        "auto_receipt_plan_note" => MessageId::AutoReceiptPlanNote,
+        "auto_receipt_broad_allows_paused" => MessageId::AutoReceiptBroadAllowsPaused,
         "automation_usage" => MessageId::AutomationUsage,
         "mcp_recommended_unknown_id" => MessageId::McpRecommendedUnknownId,
         "mcp_recommendations_heading" => MessageId::McpRecommendationsHeading,
@@ -3040,19 +3137,54 @@ fn portable_session_goal_status(
 }
 
 impl CommandProjectContext for ProjectAdapter<'_> {
-    fn lsp_enabled(&self) -> bool {
-        self.host.app.borrow().lsp_enabled
+    fn lsp_status(&self) -> String {
+        let app = self.host.app.borrow();
+        codewhale_lsp::approval::render_status(app.lsp_config.as_ref(), &app.workspace)
     }
 
-    fn lsp_set(&mut self, enabled: bool) -> Result<(), String> {
-        // Cross-group LSP behavior stays host-side (D3): the adapter owns the
-        // `config::config::lsp_command` invocation. The portable handler
-        // composes the byte-identical user-facing message from the typed
-        // state, so the formatted result is intentionally not forwarded.
-        let mut app = self.host.app.borrow_mut();
-        let arg = if enabled { "on" } else { "off" };
-        let _ = crate::commands::config_main_host::lsp_command(&mut app, Some(arg));
-        Ok(())
+    fn lsp_approve(&mut self, names: &[&str]) -> Result<String, String> {
+        let app = self.host.app.borrow();
+        let config = app.lsp_config.as_ref().ok_or_else(|| {
+            "No `[lsp]` table in your config, so no language server is configured.".to_owned()
+        })?;
+        if !config.enabled {
+            return Err("Language servers are disabled (`[lsp] enabled = false`).".to_owned());
+        }
+        if names.is_empty() {
+            let mut text = codewhale_lsp::approval::approval_explanation(
+                &codewhale_lsp::approval::configured_servers(config),
+            );
+            text.push_str("\nApprove one with `/lsp approve <name>`.");
+            return Ok(text);
+        }
+        let specs = codewhale_lsp::approval::resolve_names(config, names)?;
+        for spec in &specs {
+            codewhale_lsp::approval::approve(&app.workspace, spec)?;
+        }
+        let mut text = codewhale_lsp::approval::approval_explanation(&specs);
+        text.push_str("\nApproved for this folder. Withdraw it with `/lsp revoke <name>`.");
+        Ok(text)
+    }
+
+    fn lsp_revoke(&mut self, names: &[&str]) -> Result<String, String> {
+        let app = self.host.app.borrow();
+        let config = app.lsp_config.as_ref().ok_or_else(|| {
+            "No `[lsp]` table in your config, so no language server is configured.".to_owned()
+        })?;
+        if names.is_empty() {
+            return Err("Name the server to revoke, for example `/lsp revoke rust`.".to_owned());
+        }
+        let specs = codewhale_lsp::approval::resolve_names(config, names)?;
+        let mut lines = Vec::new();
+        for spec in &specs {
+            let removed = codewhale_lsp::approval::revoke(&app.workspace, spec)?;
+            lines.push(if removed {
+                format!("Revoked {}; it stops at its next use.", spec.name)
+            } else {
+                format!("{} had no approval in this folder.", spec.name)
+            });
+        }
+        Ok(lines.join("\n"))
     }
 
     fn goal_state(&self) -> ProjectGoalState {
@@ -3130,13 +3262,42 @@ where
     }
 }
 
+pub(crate) const MAX_LOAD_SESSION_BYTES: u64 = 256 * 1024 * 1024;
+
+pub(crate) fn read_session_file_capped(path: &Path) -> Result<String, String> {
+    use std::io::Read as _;
+    let len = std::fs::metadata(path)
+        .map_err(|err| err.to_string())?
+        .len();
+    if len > MAX_LOAD_SESSION_BYTES {
+        return Err(format!(
+            "session file is {len} bytes, over the {MAX_LOAD_SESSION_BYTES}-byte load limit"
+        ));
+    }
+    let mut raw = String::new();
+    std::fs::File::open(path)
+        .map_err(|err| err.to_string())?
+        .take(MAX_LOAD_SESSION_BYTES + 1)
+        .read_to_string(&mut raw)
+        .map_err(|err| err.to_string())?;
+    if raw.len() as u64 > MAX_LOAD_SESSION_BYTES {
+        return Err(format!(
+            "session file is over the {MAX_LOAD_SESSION_BYTES}-byte load limit"
+        ));
+    }
+    Ok(raw)
+}
+
 /// Read the active config knobs for the installer (network policy, max size,
-/// registry URL). `Config::load` is cheap and `App` does not carry a `Config`;
-/// on parse failure we fall back to defaults so the user still gets a
-/// network-gated install rather than a silent crash. Mirrors
-/// `groups/skills/skills.rs::installer_settings`.
-fn installer_settings() -> (NetworkPolicy, u64, String) {
-    let cfg = codewhale_plugins::providers::load_config(None, None).unwrap_or_default();
+/// registry URL). `Config::load` is cheap and `App` does not carry a `Config`.
+/// A config that cannot be loaded refuses the mutation: defaults would drop
+/// the user's network policy, size cap and registry URL, the same refusal the
+/// Skills Manager path gives.
+fn installer_settings() -> Result<(NetworkPolicy, u64, String), String> {
+    let cfg = codewhale_plugins::providers::load_config(None, None).map_err(|err| {
+        tracing::warn!(error = %err, "skills config unavailable; refusing skill mutation");
+        format!("Skill mutation refused: config could not be loaded ({err:#})")
+    })?;
     let network = cfg
         .network
         .clone()
@@ -3149,7 +3310,7 @@ fn installer_settings() -> (NetworkPolicy, u64, String) {
     let registry_url = skills_cfg
         .and_then(|s| s.registry_url.clone())
         .unwrap_or_else(|| codewhale_skill_install::install::DEFAULT_REGISTRY_URL.to_string());
-    (network, max_size, registry_url)
+    Ok((network, max_size, registry_url))
 }
 
 /// Resolve the cache destination before loading settings or entering the network bridge.
@@ -3157,7 +3318,7 @@ fn sync_registry_to_cache(cache_dir: Option<PathBuf>) -> Result<SkillSyncOutcome
     use codewhale_skill_install::install::{SkillSyncOutcome as TuiSyncOutcome, SyncResult};
     let cache_dir =
         cache_dir.ok_or_else(|| "global skill mutations require a home directory".to_string())?;
-    let (network, max_size, registry_url) = run_owner_blocking(|| Ok(installer_settings()))?;
+    let (network, max_size, registry_url) = run_owner_blocking(installer_settings)?;
     let result = run_async(async move {
         codewhale_skill_install::install::sync_registry(
             &network,
@@ -3548,7 +3709,7 @@ impl CommandSkillGroupContext for SkillGroupAdapter<'_> {
             portable_scope(scope).unwrap_or(codewhale_skills::mutation::SkillTargetScope::Global);
         let workspace = self.host.app.borrow().workspace.clone();
         let home = codewhale_paths::user_home();
-        let (network, max_size, registry_url) = run_owner_blocking(|| Ok(installer_settings()))?;
+        let (network, max_size, registry_url) = run_owner_blocking(installer_settings)?;
         let outcome = run_async(async move {
             let ctx = MutationContext {
                 workspace: &workspace,
@@ -3578,7 +3739,7 @@ impl CommandSkillGroupContext for SkillGroupAdapter<'_> {
         use codewhale_skills::mutation::{MutationContext, SkillMutationRequest};
         let workspace = self.host.app.borrow().workspace.clone();
         let home = codewhale_paths::user_home();
-        let (network, max_size, registry_url) = run_owner_blocking(|| Ok(installer_settings()))?;
+        let (network, max_size, registry_url) = run_owner_blocking(installer_settings)?;
         let owned_name = name.to_string();
         let scope = portable_scope(scope);
         let outcome = run_async(async move {
@@ -3620,7 +3781,7 @@ impl CommandSkillGroupContext for SkillGroupAdapter<'_> {
             expected_digest: None,
         };
         run_owner_blocking(move || {
-            let (network, max_size, registry_url) = installer_settings();
+            let (network, max_size, registry_url) = installer_settings()?;
             let ctx = MutationContext {
                 workspace: &workspace,
                 home: home.as_deref(),
@@ -3649,7 +3810,7 @@ impl CommandSkillGroupContext for SkillGroupAdapter<'_> {
             expected_digest: None,
         };
         run_owner_blocking(move || {
-            let (network, max_size, registry_url) = installer_settings();
+            let (network, max_size, registry_url) = installer_settings()?;
             let ctx = MutationContext {
                 workspace: &workspace,
                 home: home.as_deref(),
@@ -3665,7 +3826,7 @@ impl CommandSkillGroupContext for SkillGroupAdapter<'_> {
     }
 
     fn fetch_remote_registry(&mut self) -> Result<RemoteRegistryOutcome, String> {
-        let (network, _max_size, registry_url) = run_owner_blocking(|| Ok(installer_settings()))?;
+        let (network, _max_size, registry_url) = run_owner_blocking(installer_settings)?;
         let registry = run_async(async move {
             codewhale_skill_install::install::fetch_registry(&network, &registry_url).await
         });
@@ -3686,7 +3847,7 @@ impl CommandSkillGroupContext for SkillGroupAdapter<'_> {
     }
 
     fn recommend_skills(&mut self, task: &str) -> Result<Vec<SkillRecommendation>, String> {
-        let (network, _max_size, registry_url) = run_owner_blocking(|| Ok(installer_settings()))?;
+        let (network, _max_size, registry_url) = run_owner_blocking(installer_settings)?;
         let registry = run_async(async move {
             codewhale_skill_install::install::fetch_registry(&network, &registry_url).await
         });
@@ -5463,7 +5624,16 @@ fn default_codewhale_tools_dir() -> Option<PathBuf> {
 /// be called sequentially without exposing TUI types across the boundary.
 pub(crate) struct CommandContextBundle<'a> {
     session: SessionAdapter<'a>,
+    composer: composer::ComposerAdapter<'a>,
     model: ModelAdapter<'a>,
+    feedback: core_policy::PolicyAdapter<'a>,
+    effort: core_policy::PolicyAdapter<'a>,
+    clear: core_policy::PolicyAdapter<'a>,
+    provider_routes: ModelAdapter<'a>,
+    workflow_review: workflow::WorkflowAdapter<'a>,
+    workflow: workflow::WorkflowAdapter<'a>,
+    auto_review: workflow::WorkflowAdapter<'a>,
+    model_selection: ModelAdapter<'a>,
     cost: CostAdapter<'a>,
     mode_policy: ModePolicyAdapter<'a>,
     system_prompt: SystemPromptAdapter<'a>,
@@ -5477,6 +5647,7 @@ pub(crate) struct CommandContextBundle<'a> {
     plugin: PluginAdapter<'a>,
     lifecycle: SessionLifecycleAdapter<'a>,
     control: SessionControlAdapter<'a>,
+    response_copy: SessionExportAdapter<'a>,
     export: SessionExportAdapter<'a>,
     structcopy: SessionStructcopyAdapter<'a>,
     debug_receipts: DebugOperationsAdapter<'a>,
@@ -5494,6 +5665,10 @@ pub(crate) struct CommandContextBundle<'a> {
     work_surface: WorkSurfaceAdapter<'a>,
     navigation: NavigationAdapter<'a>,
     voice_input: VoiceInputAdapter<'a>,
+    fleet: FleetAdapter<'a>,
+    lane: LaneAdapter<'a>,
+    constitution: constitution::ConstitutionAdapter<'a>,
+    hooks: hooks::HooksAdapter<'a>,
 }
 
 impl<'a> CommandContextBundle<'a> {
@@ -5502,6 +5677,30 @@ impl<'a> CommandContextBundle<'a> {
         let mut contexts = CommandContexts::empty();
         if capabilities.contains(CommandCapabilities::SESSION) {
             contexts = contexts.with_session(&mut self.session);
+        }
+        if capabilities.contains(CommandCapabilities::PROVIDER_ROUTES) {
+            contexts = contexts.with_provider_routes(&mut self.provider_routes);
+        }
+        if capabilities.contains(CommandCapabilities::FEEDBACK) {
+            contexts = contexts.with_feedback(&mut self.feedback);
+        }
+        if capabilities.contains(CommandCapabilities::EFFORT) {
+            contexts = contexts.with_effort(&mut self.effort);
+        }
+        if capabilities.contains(CommandCapabilities::CLEAR) {
+            contexts = contexts.with_clear(&mut self.clear);
+        }
+        if capabilities.contains(CommandCapabilities::WORKFLOW_REVIEW) {
+            contexts = contexts.with_workflow_review(&self.workflow_review);
+        }
+        if capabilities.contains(CommandCapabilities::WORKFLOW_CONTROL) {
+            contexts = contexts.with_workflow(&mut self.workflow);
+        }
+        if capabilities.contains(CommandCapabilities::AUTO_REVIEW) {
+            contexts = contexts.with_auto_review(&mut self.auto_review);
+        }
+        if capabilities.contains(CommandCapabilities::MODEL_SELECTION) {
+            contexts = contexts.with_model_selection(&mut self.model_selection);
         }
         if capabilities.contains(CommandCapabilities::MODEL) {
             contexts = contexts.with_model(&mut self.model);
@@ -5548,6 +5747,9 @@ impl<'a> CommandContextBundle<'a> {
         if capabilities.contains(CommandCapabilities::SESSION_STRUCTCOPY) {
             contexts = contexts.with_structcopy(&mut self.structcopy);
         }
+        if capabilities.contains(CommandCapabilities::RESPONSE_COPY) {
+            contexts = contexts.with_response_copy(&mut self.response_copy);
+        }
         if capabilities.contains(CommandCapabilities::SESSION_EXPORT) {
             contexts = contexts.with_export(&mut self.export);
         }
@@ -5590,11 +5792,26 @@ impl<'a> CommandContextBundle<'a> {
         if capabilities.contains(CommandCapabilities::WORK_SURFACE) {
             contexts = contexts.with_work_surface(&mut self.work_surface);
         }
+        if capabilities.contains(CommandCapabilities::COMPOSER) {
+            contexts = contexts.with_composer(&mut self.composer);
+        }
         if capabilities.contains(CommandCapabilities::NAVIGATION) {
             contexts = contexts.with_navigation(&mut self.navigation);
         }
         if capabilities.contains(CommandCapabilities::VOICE_INPUT) {
             contexts = contexts.with_voice_input(&mut self.voice_input);
+        }
+        if capabilities.contains(CommandCapabilities::FLEET) {
+            contexts = contexts.with_fleet(&mut self.fleet);
+        }
+        if capabilities.contains(CommandCapabilities::LANE) {
+            contexts = contexts.with_lane(&mut self.lane);
+        }
+        if capabilities.contains(CommandCapabilities::CONSTITUTION) {
+            contexts = contexts.with_constitution(&mut self.constitution);
+        }
+        if capabilities.contains(CommandCapabilities::HOOKS) {
+            contexts = contexts.with_hooks(&mut self.hooks);
         }
         contexts
     }
@@ -5656,7 +5873,16 @@ impl App {
         });
         CommandContextBundle {
             session: SessionAdapter { host: host.clone() },
+            composer: composer::ComposerAdapter { host: host.clone() },
             model: ModelAdapter { host: host.clone() },
+            feedback: core_policy::PolicyAdapter { host: host.clone() },
+            effort: core_policy::PolicyAdapter { host: host.clone() },
+            clear: core_policy::PolicyAdapter { host: host.clone() },
+            provider_routes: ModelAdapter { host: host.clone() },
+            workflow_review: workflow::WorkflowAdapter { host: host.clone() },
+            workflow: workflow::WorkflowAdapter { host: host.clone() },
+            auto_review: workflow::WorkflowAdapter { host: host.clone() },
+            model_selection: ModelAdapter { host: host.clone() },
             cost: CostAdapter { host: host.clone() },
             mode_policy: ModePolicyAdapter { host: host.clone() },
             system_prompt: SystemPromptAdapter { host: host.clone() },
@@ -5670,6 +5896,7 @@ impl App {
             plugin: PluginAdapter { host: host.clone() },
             lifecycle: SessionLifecycleAdapter { host: host.clone() },
             control: SessionControlAdapter { host: host.clone() },
+            response_copy: SessionExportAdapter { host: host.clone() },
             export: SessionExportAdapter { host: host.clone() },
             structcopy: SessionStructcopyAdapter { host: host.clone() },
             debug_receipts: DebugOperationsAdapter { host: host.clone() },
@@ -5686,7 +5913,11 @@ impl App {
             login: LoginAdapter { host: host.clone() },
             work_surface: WorkSurfaceAdapter { host: host.clone() },
             navigation: NavigationAdapter { host: host.clone() },
-            voice_input: VoiceInputAdapter { host },
+            voice_input: VoiceInputAdapter { host: host.clone() },
+            fleet: FleetAdapter { host: host.clone() },
+            lane: LaneAdapter { host: host.clone() },
+            constitution: constitution::ConstitutionAdapter { host: host.clone() },
+            hooks: hooks::HooksAdapter { host },
         }
     }
 }
@@ -5821,11 +6052,13 @@ mod tests {
         app.queue_message(crate::tui::app::QueuedMessage {
             display: "q".to_string(),
             skill_instruction: None,
+            fleet_coordination: false,
             skill_provenance: None,
             extension_command: None,
             approved_plan: None,
             owner_input: false,
             history_echoed: false,
+            submit_rewrite: None,
         });
         {
             let mut bundle = app.command_contexts();
@@ -6727,24 +6960,45 @@ mod tests {
     }
 
     #[test]
-    fn project_adapter_maps_lsp_state() {
+    fn project_adapter_reports_lsp_state_from_the_config() {
         let mut app = test_app();
-        app.lsp_enabled = false;
-        assert!(!app.lsp_enabled);
-        {
-            let mut bundle = app.command_contexts();
-            let project = bundle
-                .parts()
-                .project
-                .expect("project facet must be present");
-            assert!(!project.lsp_enabled());
+        app.lsp_config = None;
+        let mut bundle = app.command_contexts();
+        let project = bundle
+            .parts()
+            .project
+            .expect("project facet must be present");
+        assert!(project.lsp_status().contains("no `[lsp]` table"));
+        assert!(project.lsp_approve(&["rust"]).is_err());
+    }
 
-            project.lsp_set(true).unwrap();
-            assert!(project.lsp_enabled());
-            project.lsp_set(false).unwrap();
-            assert!(!project.lsp_enabled());
-        }
-        assert!(!app.lsp_enabled);
+    #[test]
+    fn project_adapter_approves_and_revokes_servers_for_the_trusted_workspace() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = test_app();
+        app.workspace = folder.path().to_path_buf();
+        app.lsp_config = Some(codewhale_lsp::LspConfig::default());
+        let mut bundle = app.command_contexts();
+        let project = bundle
+            .parts()
+            .project
+            .expect("project facet must be present");
+
+        assert!(project.lsp_approve(&["rust"]).is_err(), "needs saved trust");
+        codewhale_runtime::test_support::trust_workspace(folder.path());
+        assert!(project.lsp_approve(&["nonsense"]).is_err());
+        assert!(project.lsp_approve(&[]).unwrap().contains("rust-analyzer"));
+        project.lsp_approve(&["rust"]).unwrap();
+        let status = project.lsp_status();
+        let rust_line = status
+            .lines()
+            .find(|line| line.trim_start().starts_with("rust "))
+            .unwrap();
+        assert!(rust_line.contains("approved") && !rust_line.contains("not approved"));
+        assert!(status.contains("/lsp approve go"));
+        assert!(project.lsp_revoke(&["rust"]).unwrap().contains("Revoked"));
+        assert!(project.lsp_status().contains("/lsp approve rust"));
+        assert!(project.lsp_revoke(&[]).is_err());
     }
 
     #[test]
@@ -7916,6 +8170,20 @@ mod tests {
                 .load_session(bad.display().to_string().as_str())
                 .expect_err("invalid json");
             assert!(parse.contains("Failed to parse session file"), "{parse}");
+            let oversized = tmpdir.path().join("oversized.json");
+            std::fs::File::create(&oversized)
+                .unwrap()
+                .set_len(MAX_LOAD_SESSION_BYTES + 1)
+                .unwrap();
+            let limit = facet
+                .load_session(oversized.display().to_string().as_str())
+                .expect_err("oversized file");
+            assert!(
+                limit.contains(&format!(
+                    "over the {MAX_LOAD_SESSION_BYTES}-byte load limit"
+                )),
+                "{limit}"
+            );
             let resolved = facet
                 .load_session(save_path.display().to_string().as_str())
                 .expect("valid session resolves");

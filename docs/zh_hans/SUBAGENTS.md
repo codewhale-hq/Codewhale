@@ -3,13 +3,13 @@
 > 英文原文：[SUBAGENTS.md](../SUBAGENTS.md)。
 > 最后与英文同步日期（last synced with English revision）：2026-10-02。
 
-Fleet 管理这些子智能体所用的已保存模型和角色分配。单项委派使用 `agent`；带有阶段、依赖和完成检查的工作使用 `workflow`。使用 Fleet 模型候选列表的计划，参见 [Workflow 编写指南](WORKFLOW_AUTHORING.md)。
+Fleet 管理这些子智能体所用的已保存模型和角色分配。单项委派使用 `agent`；带有阶段、依赖和完成检查的工作使用 `workflow`。使用 Fleet 模型候选列表的计划，参见 [工作流编写指南](WORKFLOW_AUTHORING.md)。
 
 Fleet 角色是委派工作面向用户的词汇：父智能体通过 `agent` 启动一个专注的 `general`、`explore`、`planner`、`reviewer`、`implement`、`test` 或 `advisor`，`worker` 运行期间会拿回 `agent_id`、声明的交付文件和有效限制。默认回执是紧凑的；需要转录句柄或账本时，再按 ID 请求详情。内部运行时类型是 `FleetRole`（以前叫 `SubAgentType`）；旧的角色拼写（`worker`、`scout`、`plan`、`review`、`builder`、`verifier`、`consultant`、`oracle` 等）在 v0.9.x 期间仅作为持久化/反序列化的兼容适配层继续被接受。新的提示词和配置应使用 Fleet 的规范名称。
 
 子任务与普通回合使用同一个 `Engine::run_turn` 规划器、执行器、Session 和审批收件箱。私有的已捕获 ChildGrant 在最终执行边界收窄工具动作、shell、工作区、网络和后代深度。原有 SubAgentManager 继续管理启动名额、协调、worker 检查点和终态交付，不再运行另一个模型/工具循环。工作回合与唯一的有界汇报回合共享这个已配置的子 Engine 和原始截止时间。
 
-提供商瞬态失败使用 Core 的分发与重试边界。中断的 worker 可通过 `agent` 的跟进操作从可延续的检查点恢复。预算耗尽会结束 worker。回执会标明截断的助手文本及显示的字符数。要检查保留的记录，请通过 `agent` 按 ID 查询状态，设置 `detail: true`，再用 `handle_read` 读取返回的 `transcript_handle`。每次实际分发的请求都携带原始会话、路由和来源标识：提供商用量只计费一次，然后投影到 worker 账本。成功但没有用量的响应与结果未知的请求分别保留覆盖缺口，均不会被标为零成本。需要经受进程重启、休眠或远程执行的工作请使用 Fleet 或由 Workflow 支撑的运行。
+提供商瞬态失败使用 Core 的分发与重试边界。中断的 worker 可通过 `agent` 的跟进操作从可延续的检查点恢复。预算耗尽会结束 worker。回执会标明截断的助手文本及显示的字符数。要检查保留的记录，请通过 `agent` 按 ID 查询状态，设置 `detail: true`，再用 `handle_read` 读取返回的 `transcript_handle`。每次实际分发的请求都携带原始会话、路由和来源标识：提供商用量只计费一次，然后投影到 worker 账本。成功但没有用量的响应与结果未知的请求分别保留覆盖缺口，均不会被标为零成本。需要经受进程重启、休眠或远程执行的工作请使用 Fleet 或由工作流支撑的运行。
 
 子智能体继承父智能体被允许使用的工具注册表，包括 `agent` 协调。生成遵守同一个绝对深度上限：根为深度 0，它的子智能体为深度 1，处于 `max_spawn_depth` 的子智能体不能再生成。默认不设置产品深度上限。操作者、角色及已保存的 profile 仍可收窄后代权限；模型请求不能自行选择上限。恢复和转录分叉会保留来源的位置和限制，不会多换来一代。已移除的 `agent_open`/`agent_eval`/`agent_close` 生命周期工具不会出现在任何注册表中。
 
@@ -23,9 +23,9 @@ Fleet 角色是委派工作面向用户的词汇：父智能体通过 `agent` �
 
 ## 维护者姿态
 
-子智能体帮助 Codewhale 更快推进，但维护者的决策仍归父智能体所有。用子智能体收集证据、审查补丁、运行验证，同时保持 [`AGENT_ETHOS.md`](AGENT_ETHOS.md) 中的社区姿态：issue 是开放的接收入口，PR 门禁是审查负载的控制手段，被收割的工作需要明确的贡献者署名。
+子智能体帮助 Codewhale 更快推进，但维护者的决策仍归父智能体所有。用子智能体收集证据、审查补丁、运行验证，同时保持 [`AGENT_ETHOS.md`](AGENT_ETHOS.md) 中的社区姿态：issue 是开放的接收入口，贡献者的工作需要明确的署名。
 
-当子智能体审查社区贡献时，父智能体在合并、收割、关闭或搁置之前，仍应亲自检查 PR diff、关联 issue、测试和 CI。子智能体的结果是一份工作集，不能替代管家式的把关责任。
+当子智能体审查社区贡献时，父智能体在合入、关闭或搁置该贡献之前，仍应亲自检查 diff、关联 issue、测试和 CI。子智能体的结果是一份工作集，不能替代管家式的把关责任。
 
 | 角色 | 姿态 | 可写？ | 联网？ | Shell 姿态 | 典型用途 |
 |---|---|---|---|---|---|
@@ -42,7 +42,7 @@ Fleet 角色是委派工作面向用户的词汇：父智能体通过 `agent` �
 
 **委派转移的是工作，绝不是权限。** 只读的父智能体可以委派给 `implement`，但子智能体的有效写入、网络、shell 和工具权限仍在父智能体的实时姿态范围之内。检查类角色可以使用分类过的只读 shell 界面；在具备原生强制隔离的平台上，还可以使用下文所述的显式只读分析模式。换一个角色名，或加一个 `read_only` 标志，都不能授予调用方本来没有的 shell 工具。`fleet/exact.rs` 中的 `ChildAuthority::clamp` 让每个字段都与较窄的一方取交集。拒绝列表取并集，因此 `inherit_disallowed_tools: false` 无法丢掉任何操作者或祖先的拒绝规则。恢复已保存的 `worker` 时，会再次把它保存的姿态与当前调用方的姿态取交集。这一约束由 `crates/engine/src/fleet/exact.rs` 测试中的 `a_read_only_parents_delegation_never_widens_authority` 钉住。
 
-在进程内部，解析后的权限是一个对象——`crates/agent-contract/src/worker_profile.rs` 中的 `ChildGrant`：`files`（none/read/write）、`shell`（none/inspect/verify/full）、`network`、`desktop`（绝不授予子智能体）、具名工具 `surface`、调用方的显式 `scope`，以及剩余的 `spawn` 深度。角色是这个对象上的一组预设（`ChildGrant::for_role`）；`ChildGrant::resolve` 把它与由父智能体派生的 profile 取交集。子智能体的工具目录、分发时的拒绝和能力包络读取的是同一组字段——可见的工具就可以调用，被拒绝的工具永远不会出现。
+在进程内部，解析后的权限是一个对象——`crates/agent-contract/src/worker_profile.rs` 中的 `ChildGrant`：`files`（none/read/write）、`shell`（none/inspect/verify/full）、`network`、`desktop`（绝不授予子智能体）、已命名的工具 `surface`、调用方的显式 `scope`，以及剩余的 `spawn` 深度。角色是这个对象上的一组预设（`ChildGrant::for_role`）；`ChildGrant::resolve` 把它与由父智能体派生的 profile 取交集。子智能体的工具目录、分发时的拒绝和能力信封读取的是同一组字段——可见的工具就可以调用，被拒绝的工具永远不会出现。
 
 会话的**权限姿态**在每个子智能体内部的适用方式，与它在父回合上完全一致：在 Auto-Review 下，同一个确定性底线和一次性的模型守护者来裁决 `worker` 被扣留的调用（从不弹提示；守护者不可用时拒绝，即 fail closed），并在运行过工具调用的子智能体返回时对照根所有者请求对其纯调用动作列表做一次审查——发现风险或审查不可用时在返回报告顶部前置经过清洗的 `[Auto-Review warning: ...]` 提示，并将子智能体阻断同步到父会话的已阻断动作列表中（不授予重试许可）；在 Ask 下，角色无法代为决定的被扣留调用，会作为审批提示出现在父智能体的 UI 中，`worker` 显式地等待（`waiting for user`），在无法弹提示的主机上则带着原因被拒绝；Full Access 与父回合完全一致地生效，用户已授予的调用不会再被 Auto-Review 底线拦下。每一次无人被提示的裁决，都是该 `worker` 转录中的一行备注（聚焦它时可见）和一条审计日志记录。参见 `docs/MODES.md`。
 
@@ -60,17 +60,19 @@ Fleet 角色是委派工作面向用户的词汇：父智能体通过 `agent` �
 
 子智能体转录内卡片显示的正是这份私有列表。一张委派卡片渲染的是**它自己**那个智能体 To-do 的有界投影——已完成/总数计数、始终包含进行中的条目、最多三行，以及当界限省略其余部分时显式的 `… +N more`——由 `card_todo_projection` 用与面向模型的正文相同的快照、优先级顺序和清洗器构建。卡片只会消费 `agent_id` 与自己匹配的信封，因此父智能体的列表绝不会出现在子智能体名下，也没有兄弟智能体的列表会出现在另一个名下。没有陈述任何工作的智能体完全不显示 To-do 行，而不是显示占位任务；终态卡片保留它的智能体实际发布的最后一份快照。扇出（fanout）卡片保持为圆点网格，不显示子智能体的 To-do：一张卡片背后有许多 `worker` 时，没有一个能如实挂载单一列表的位置。只有当运行时已经把该子智能体表示为它自己的委派卡片时，才会出现子智能体的 To-do。
 
-持久化的 Runtime 账本（通过 Fleet 任务状态投影）仍然拥有生命周期状态。模型已经无法触达 `update_plan`：`model_visible()` 返回 `false`（`crates/engine/src/tools/plan.rs:408-413`），因此它会从 API 工具列表中被过滤掉，永远不会出现在子智能体面前。它只为重放更早的转录而保留。以前放在那里的策略，现在放进响应正文；生命周期状态则放进 `todo_write`。
+持久化的运行时账本（通过 Fleet 任务状态投影）仍然拥有生命周期状态。`update_plan` 已不再注册。以前放在那里的策略，现在放进响应正文；生命周期状态则放进 `todo_write`。
 
 ## Worktree 隔离
 
 对于并行的编辑通道，用 `worktree: true` 启动子智能体。Codewhale 会为该子智能体创建一个全新的 git worktree 和分支，从隔离的检出中运行它，并在返回的会话投影和 `worker` 记录里报告得到的 workspace/分支。默认分支是 `codex/agent-<name>-<id>`，检出位于父仓库旁边的 `.codewhale-worktrees/` 之下，因此父检出保持干净。
 
-隔离不等于写入权限。没有指定角色/profile 或写入声明的纯提示词启动仍保持只读，而只读角色不需要写入作用域。显式选择的可写角色（如 `general` 和 `implement`）继承父智能体的写入上限，并在没有被收窄时默认作用于工作区（`write_roots: ["."]`）。并行工作应优先声明显式且互不相交的 `exact_files` 或 `write_roots`；`coordination_contracts` 可以预留具名的共享契约。如果写入者的作用域只由 `deliverables` 提供，这些文件就成为精确文件作用域。
+隔离不等于写入权限。没有指定角色/profile 或写入声明的纯提示词启动仍保持只读，而只读角色不需要写入作用域。显式选择的可写角色（如 `general` 和 `implement`）继承父智能体的写入上限，并在没有被收窄时默认作用于工作区（`write_roots: ["."]`）。并行工作应优先声明显式且互不相交的 `exact_files` 或 `write_roots`；`coordination_contracts` 可以预留已命名的共享契约。如果写入者的作用域只由 `deliverables` 提供，这些文件就成为精确文件作用域。
 
 `write_authority` 是可选的类型化收窄：`read_only` 不接受任何写入作用域，`workspace_write` 使用共享检出，`worktree_write` 要求实际的 worktree 隔离。不兼容的角色/作用域声明会在准入之前失败。处于活跃状态、相互重叠的共享声明会在变更之前失败；真正隔离的 worktree 可以并行进行。`custom` 角色需要显式的、具备写入能力的权限才能申领写入；否则它以只读方式启动。
 
-只读不等于只能读文件。一个通常具备写入能力、被 `write_authority: "read_only"` 收窄的智能体，只要其父智能体允许，就仍保有现有的、由分类器界定的检查 shell：Git 历史/状态、搜索，以及被允许的 `gh` 日志读取，而不是任意命令或测试程序。Workflow 的只读步骤同样使用有效角色的工具，而不是再强加一份仅限文件的列表；`test` 角色保留其有界的验证接口。显式的工具 allowlist、`deny_all_tools`、父智能体的拒绝、网络限制和变更检查依然适用。没有 shell 访问权的父智能体无法委派它。
+worktree 隔离沿委派链继承：worktree 子智能体在未指定自己的 `worktree` 时派发的下一级子智能体，运行在同一个 worktree 内，其写入声明也按同样的隔离方式登记（根路径相对于 worktree），而不是对照共享的协调根目录。显式 `cwd` 落在父 worktree 内时同样继承该口径；自行请求的 worktree 则以自身为键。声明键落在所属 worktree 上——即最近一个记录了该 worktree 的祖先声明（账本行被清扫或逐出后，则退回到派生时记录的启动清单）——而不是它自己的（可能经 `cwd` 收窄的）子目录。在同一个 worktree 内，账本仍然串行互不相关的写入者：声明可以与祖先链重叠（工作自上而下委派），但并行兄弟的范围重叠时照样争用，与共享根目录的规则一致；豁免只沿新声明方的祖先链生效。shell 工作沿同一前提多一道门：在同一 worktree 内有互不相关的活跃写入者持有声明时，无法证明有界的命令会被拒绝；祖先链仍然豁免，键在其他 worktree 的写入者不受影响。早于该字段出现的历史账本记录保持互不争用的旧口径。经 `cwd` 收窄的子智能体的作用域路径在账本帧（逐路径组件 NFC）中比较，因此即便操作系统以不同 Unicode 形式拼写 worktree 子目录，其在范围内的自然拼写也能通过校验。
+
+只读不等于只能读文件。一个通常具备写入能力、被 `write_authority: "read_only"` 收窄的智能体，只要其父智能体允许，就仍保有现有的、由分类器界定的检查 shell：Git 历史/状态、搜索，以及被允许的 `gh` 日志读取，而不是任意命令或测试程序。工作流的只读步骤同样使用有效角色的工具，而不是再强加一份仅限文件的列表；`test` 角色保留其有界的验证接口。显式的工具 allowlist、`deny_all_tools`、父智能体的拒绝、网络限制和变更检查依然适用。没有 shell 访问权的父智能体无法委派它。
 
 可选字段：
 
@@ -97,7 +99,7 @@ Fleet 角色是委派工作面向用户的词汇：父智能体通过 `agent` �
 
 最多接受 16 个仓库相对的文件路径。绝对路径、路径穿越、仓库元数据路径和符号链接穿越都会被拒绝。完成时会对照已准入的作用域检查每个文件，并在可用时报告它的路径、状态和字节数。终态状态有 `present`、`missing`、`empty`、`not_file`、`out_of_scope`、`invalid_path` 和 `unreadable`。`present` 表示存在一个非空的常规文件；它不能证明报告是正确的，也不能证明测试通过了。
 
-缺失或无效的必需文件会把 `verification.status` 设为 `deliverable_missing`，并附上各文件的判定。成功的文件检查可以产生 `deliverables_present`；它们不会把子智能体的自我报告变成独立的质量关卡。完成通知包含实际的判定，包括 `worker` 失败或耗尽预算的情形。
+缺失或无效的必需文件会把 `verification.status` 设为 `deliverable_missing`，并附上各文件的判定。成功的文件检查可以产生 `deliverables_present`；它们不会把子智能体的自我报告变成独立的质量门禁。完成通知包含实际的判定，包括 `worker` 失败或耗尽预算的情形。
 
 编辑声明会针对生成时的 git HEAD 和脏文件内容单独检查。显式的改动文件声明，在被声明的文件实际没有改动，或一次成功的有界写入回执改动了子智能体没有声明的文件时，可以产生 `claim_mismatch`。同级智能体在某个 `worker` 宽泛作用域内的改动，不足以把那次写入归到该 `worker` 头上。`path:LINE` 和 `path:LINE-LINE` 形式的证据引用（包括带句末标点和 Markdown 链接的写法）永远不算编辑声明。
 
@@ -109,6 +111,8 @@ Scout、reviewer 和 planner 智能体、被 `write_authority: "read_only"` 收�
 - `git status`、`log`、`diff`、`show`、`ls-files`、`blame` 和 `grep`，可以在其前面带 `-C <dir>` 或 `--no-pager`；
 - 文本过滤器 `sort`、`uniq`、`cut`、`tr` 和 `comm`，以及字面量的 `echo`/`printf`；
 - 有网络授权时，`gh` 的 issue/pr/release/repo/run/workflow 的 view 或 list 读取。
+
+shell 拒绝某次探测时，如果智能体可以使用 `read` 或 `grep_files`，请改用它们。如果这次探测必不可少，请把被拦截的命令和目前的发现报告给父智能体。
 
 即使有网络授权，`npm view` 也会被拒绝：npm 配置可以选择可执行的辅助程序，因此包元数据读取不在这套有界语法之内。
 
@@ -184,7 +188,7 @@ OUTPUT: VERDICT, EVIDENCE, GAPS, NEXT.
 
 - **`general`** —— 当任务是“把这整件事做完”，而不是“去看看”“去设计”或“去验证”。这是正确的默认；只有当姿态重要时，才改用更具体的角色。
 - **`explore`** —— 当父智能体在决定下一步之前需要证据。Scout 便宜又快；对相互独立的区域可以并行开 2–3 个。它们应当先定位：确认项目根目录，在不熟悉的目录树中阅读相关的 `AGENTS.md`/`README.md` 指引，只搜索可能的范围，并返回 `path:line-range` 形式的证据，而不是一篇叙述式的导览。要使用的角色名是 `explore`。
-- **`planner`** —— 当父智能体有目标但没有可执行的分解。Planner 写工件（`todo_write` 条目、响应正文里的策略），但不去执行它们。
+- **`planner`** —— 当父智能体有目标但没有可执行的分解。Planner 写产物（`todo_write` 条目、响应正文里的策略），但不去执行它们。
 - **`reviewer`** —— 当已经有一个变更，父智能体想让它被评分。Reviewer 在只读姿态下运行，所以运行时会拒绝补丁尝试——请在发现中描述修复方案，当结论是“修它”时由父智能体派出一个 builder。
 - **`implement`** —— 当变更已经明确，只需要落地。Builder 保持严格的范围：最小改动，不顺手重构，交回之前先跑一次快速验证。
 - **`test`** —— 当父智能体需要对测试套件或其他验证给出权威的通过/失败结论。Verifier 姿态永不写入——运行时会拒绝修复尝试——所以请记录失败的断言和栈，把修复候选放在 RISKS 之下，交由父智能体去派发。Shell 被收窄到有界的内置验证界面：Run tests/verifiers（检查位于子目录时传 `cwd`）、用于远端引用的 Git fetch、用于合并结果的 Git merge_tree。写入上限是只读，无界的 shell 形式会被拒绝（#5186）。被拒绝的探测会上报给父智能体，绝不绕行（#6298）。
@@ -212,20 +216,20 @@ OUTPUT: VERDICT, EVIDENCE, GAPS, NEXT.
 
 默认最多有 **64** 个子智能体并发运行（`DEFAULT_MAX_SUBAGENTS`），可通过 `~/.codewhale/config.toml` 中的 `[subagents].max_concurrent` 配置，最高不超过 **128** 的硬上限（`MAX_SUBAGENTS`）。会话默认准入一个有界队列，运行中加排队中的子智能体最多 **1024** 个（`MAX_SUBAGENT_ADMISSION`，`crates/tui/src/config/subagent_limits.rs:21`），因此一个回合可以请求广泛的扇出，让管理器逐步消化，而不会造成无界的数量。
 
-默认情况下，每个被准入的子智能体都可以立即启动——除了下面描述的速率限制调节器之外，没有任何人为的节流。请按工作实际需要的扇出来请求，让运行时排队并逐步消化；上面的上限是强制执行，不是预先拒绝合理工作的理由。如果想要更温和的扇出，请调低 `[subagents].launch_concurrency`（一次启动多少个直接子智能体）；超出该限制的子智能体会**排队**等待启动槽位，而不是一拥而上。`launch_concurrency` 默认为解析后的 `max_subagents` 上限。（v0.8.61 之前的 `interactive_max_launch` 键仍作为已弃用的别名被接受；两者同时设置时，新键生效。）
+默认情况下，每个被准入的子智能体都可以立即启动——除了下面描述的限流调节器之外，没有任何人为的节流。请按工作实际需要的扇出来请求，让运行时排队并逐步消化；上面的上限是强制执行，不是预先拒绝合理工作的理由。如果想要更温和的扇出，请调低 `[subagents].launch_concurrency`（一次启动多少个直接子智能体）；超出该限制的子智能体会**排队**等待启动槽位，而不是一拥而上。`launch_concurrency` 默认为解析后的 `max_subagents` 上限。（v0.8.61 之前的 `interactive_max_launch` 键仍作为已弃用的别名被接受；两者同时设置时，新键生效。）
 
-高扇出的 Workflow 可以用 `[subagents] max_admitted`（别名：`max_total`、`admission_limit`）调节这个有界的数量。该总量上限同时计入**运行中**和**排队中**的智能体，而 `launch_concurrency` 让瞬时的执行数量保持有界。已完成/失败/已取消的记录会保留供检查，但不占用准入槽位。丢失了 `task_handle` 的智能体（例如跨进程重启之后）同样不计入该上限。
+高扇出的工作流可以用 `[subagents] max_admitted`（别名：`max_total`、`admission_limit`）调节这个有界的数量。该总量上限同时计入**运行中**和**排队中**的智能体，而 `launch_concurrency` 让瞬时的执行数量保持有界。已完成/失败/已取消的记录会保留供检查，但不占用准入槽位。丢失了 `task_handle` 的智能体（例如跨进程重启之后）同样不计入该上限。
 
-### 速率限制调节器
+### 限流调节器
 
-唯一的自动节流是速率限制调节器。它在 60 秒的窗口内观察提供商的速率限制（HTTP 429）。反复触发限制之后，它会减少启动槽位的数量；在持续的突发之下，它会完全暂停新的启动。持续的成功会一次一个地把槽位加回来。它绝不会打断已经在运行的智能体，配额耗尽也不被视为节流。
+唯一的自动节流是限流调节器。它在 60 秒的窗口内观察提供商的限流（HTTP 429）。反复触发限制之后，它会减少启动槽位的数量；在持续的突发之下，它会完全暂停新的启动。持续的成功会一次一个地把槽位加回来。它绝不会打断已经在运行的智能体，配额耗尽也不被视为节流。
 
 当调节器压住启动时，它会在两个地方说明：
 
 - 排队中的智能体所在行会给出原因，例如 `launch slots throttled to 4/8 after 2 provider rate limit(s) in the last 60s` 或 `launches paused after 4 provider rate limit(s) in the last 60s`，以及它的墙钟预算结束的时间；
 - `GET /v1/agent-runs` 会在 `runs` 旁边返回一个 `governor` 对象，包含 `launch_slots`、`max_launch_slots`、`paused`、`recent_rate_limits`，以及启动被压住期间的一行 `status`。它描述的是处理该请求的运行时所发起的启动（Fleet 运行）。
 
-已知限制：`/subagents` 登记表头目前还不显示调节器那一行；TUI 从 Engine 收到的智能体列表不带调节器状态。
+已知限制：`/subagents` 注册表头目前还不显示调节器那一行；TUI 从 Engine 收到的智能体列表不带调节器状态。
 
 提供商 profile 可以让一份配置对直连 API 路由保持激进，同时对订阅式或聚合路由保持温和。`[subagents.providers.<provider>]` 下的每个键在省略时都继承 `[subagents]`。提供商键接受规范名称（如 `deepseek`、`zai`、`openrouter`）以及别名（如 Z.ai 的 `glm`）：
 
@@ -238,9 +242,7 @@ max_admitted = 200
 # Operator-selected Runtime delegation depth. Omit to leave it uncapped.
 # This explicit value restricts descendants to six levels.
 max_depth = 6
-# Omitted or zero model-step budget is unbounded, except `explore` children,
-# which default to 24 steps. Set a positive value only when an operator
-# deliberately wants a per-child cap; it also replaces the explore default.
+# 正数为每个子智能体设置步数上限。零表示不限步数。
 default_max_steps = 0
 default_wall_time_secs = 0
 
@@ -272,7 +274,7 @@ max_admitted = 12
 
 用 `/config subagents status` 可以同时看到全局值和当前提供商解析后的扇出、深度和超时 profile。
 
-## 对外公布的 agent 工具字段
+## 对外公布的 `agent` 工具字段
 
 面向模型的 `agent` schema 公开以下控制项：
 
@@ -289,7 +291,7 @@ max_admitted = 12
 
 `profiles` 行展示来自已选定的 Fleet，或受信任的配置/个人/工作区/插件层里已保存的成员，带有有界的身份和同样的路由/成本证据。`profile="bug-hunter"` 会加载该成员的指令、角色、提供商/模型固定选择和深度限制。冲突的 type 或 model 请求会被拒绝；显式的 `thinking` 会覆盖保存的层级。缺失的提供商、被撤销的插件权限和被禁用的项目 profile，都会在子智能体准入之前失败。发现（discovery）绝不会创建 profile 或登记模型。这些身份选择使用现有的子智能体生命周期；仅有一个已保存的 profile，并不会创建持续的 Bot 对话或计算机租约。
 
-成本类别描述的是当前未缓存的文本输入/输出费率，而不是未来某个任务的总价。缺失的或取决于路由的价格保持未知；订阅式/本地路由标注为不按金额计量。发现不会向提供商发出任何请求，并将可达性报告为未验证。
+成本类别描述的是当前未缓存的文本输入/输出费率，而不是未来某个任务的总价。缺失的或取决于路由的价格保持未知；订阅式/本地路由标注为不按金额计量。发现不会向提供商发出任何请求。与会话自身路由相同的路由，其 `reachability` 报告为 `configured`；其他路由一律报告为 `unverified`，并附带 `reachability_note`。
 
 **可解析但不公布（兼容）。** 其他输入仍被接受，用于已保存的转录、ACP/MCP 客户端、Fleet 执行数据，以及内部/操作者的兼容。运行时会校验它们，并与实时策略取交集：
 
@@ -369,7 +371,7 @@ builder = "deepseek-v4-pro"
 model = "deepseek/deepseek-v4-pro"
 ```
 
-这些是针对直接启动和 Workflow `agent` 启动的手动固定选择。任务可以重申同一个模型或确切的 provider/model 组合，但不能用 `model` 或 `model_strength` 改变这个固定选择。显式保存的 profile 优先于手动的角色固定选择。在没有手动覆盖时，只指定类型的启动也会选中唯一的已保存角色固定选择；有歧义的已保存角色会失败，而不是随便选一个。持久化的 Fleet 运行保留所选成员冻结下来的路由。
+这些是针对直接启动和工作流 `agent` 启动的手动固定选择。任务可以重申同一个模型或确切的提供商/模型组合，但不能用 `model` 或 `model_strength` 改变这个固定选择。显式保存的 profile 优先于手动的角色固定选择。在没有手动覆盖时，只指定类型的启动也会选中唯一的已保存角色固定选择；有歧义的已保存角色会失败，而不是随便选一个。持久化的 Fleet 运行保留所选成员冻结下来的路由。
 
 结构化的角色固定选择可以列出获准的替换路由：
 
@@ -479,7 +481,7 @@ Pending → Running → (Completed | Failed(reason) | Cancelled | Interrupted(re
 
 ## 运行回执、后续消息与接管
 
-每个兼容的子智能体在 `.codewhale/state/subagents.v1.json` 中都有一条持久化的 `worker` 记录。在这些通道直接由 Fleet 账本支撑之前，这条记录是子智能体通道当前的运行账本切片：它存储 `run_id`、目标、角色/模型、workspace/分支、生命周期事件、工件引用、后续目标、接管目标、用量来源和验证来源。
+每个兼容的子智能体在 `.codewhale/state/subagents.v1.json` 中都有一条持久化的 `worker` 记录。在这些通道直接由 Fleet 账本支撑之前，这条记录是子智能体通道当前的运行账本切片：它存储 `run_id`、目标、角色/模型、workspace/分支、生命周期事件、产物引用、后续目标、接管目标、用量来源和验证来源。
 
 正常的父智能体流程是继续工作并消费完成事件。默认的启动和状态回执是紧凑的；完整快照和 `worker` 记录属于诊断细节，不会在每个响应里重复出现。
 
@@ -509,7 +511,7 @@ Pending → Running → (Completed | Failed(reason) | Cancelled | Interrupted(re
 
 ### 紧凑状态与完整转录获取
 
-未限定范围的 `agent(action="status")` 返回一页以会话为范围、上限为 8 KiB 的结果。`offset` 和 `limit` 对名册分页；默认值和最大值都是 20。请沿着 `next_offset` 继续，因为字节上限可能使返回的行数少于请求的数量。面向模型的名册传输格式使用一个稳定的 `columns` 表头，`agents` 中每个条目是一个值数组；请把每一行与表头配对，而不要把它当作对象来读。`null` 表示缺失或未报告，测得的零则保持为数值 `0`。即使是空页，表头也会出现。这些行包含 `worker` 和父智能体的 ID、当前深度、状态、耗时、自身的 token 总量、最近的活动、待处理的输入，以及续接谱系（`resumed_from` / `resumed_as`）。验证信息包含判定、非空交付物的计数，以及必要时的一条简短警告。名称、步数、路由、有效限制（包括最大深度）和 token 明细，在寻址某一个 `agent_id` 时，仍然通过未改变的对象投影提供。汇总用量把每个 `worker` 自己报告的 token 只计一次，并报告其覆盖范围。完成回执还会报告测得的后代用量，对续接谱系去重，并把未知用量与零区分开。`worker` 的 `has_unreported_usage`，以及后代/子树的 `unreported_usage_workers` 计数，即使后来的响应提供了已测得的小计，也能标识出缺失的响应。
+未限定范围的 `agent(action="status")` 返回一页以会话为范围、上限为 8 KiB 的结果。`offset` 和 `limit` 对名册分页；默认值和最大值都是 20。请沿着 `next_offset` 继续，因为字节上限可能使返回的行数少于请求的数量。面向模型的名册传输格式使用一个稳定的 `columns` 表头，`agents` 中每个条目是一个值数组；请把每一行与表头配对，而不要把它当作对象来读。`null` 表示缺失或未报告，测得的零则保持为数值 `0`。即使是空页，表头也会出现。这些行包含 `worker` 和父智能体的 ID、当前深度、状态、耗时、自身的 token 总量、最近的活动、待处理的输入，以及续接谱系（`resumed_from` / `resumed_as`）。验证信息包含判定、非空交付物的计数，以及必要时的一条简短警告。名称、步数、路由、有效限制（包括最大深度）和 token 明细，在寻址某一个 `agent_id` 时，仍然通过未改变的对象投影提供。汇总用量把每个 `worker` 自己报告的 token 只计一次，并报告其覆盖范围：`unreported_usage_workers` 统计有响应缺失用量的 `worker`，`partially_reported_workers` 统计其中同时报告过部分用量的 `worker`；只有当每个被计入的 `worker` 都报告了用量、没有缺失的响应，且没有仍在运行或等待的 `worker` 时，`complete` 才为 true。完成回执还会报告测得的后代用量，对续接谱系去重，并把未知用量与零区分开。`worker` 的 `has_unreported_usage`，以及后代/子树的 `unreported_usage_workers` 和 `partially_reported_workers` 计数，即使后来的响应提供了已测得的小计，也能标识出缺失的响应。它们的 `complete` 还要求每个后代都已结束。
 
 调查失败时，可以请求某一个 `worker` 的详情：
 
@@ -519,7 +521,7 @@ Pending → Running → (Completed | Failed(reason) | Cancelled | Interrupted(re
 
 被寻址的 `peek` 同样接受 `detail: true`。详情仍以 32 KiB 为界；消息/事件归档和交付物判定是分页的，省略字段会标出被截断的详情。使用返回的类型化 `transcript_handle` 配合 `handle_read`，读取完整保留的转录。即使诊断性文字被省略，句柄的查找坐标也会被保留。未限定范围的 `detail: true` 不会把整个名册展开成转录。
 
-工件是符号引用。请把 `result_summary` 视为子智能体的自我报告，并在依赖它之前，先检查具体的 `verification.status` 及其证据。`usage.status` 在提供商报告用量之前保持 `unknown`，之后对已耗尽的 token 作用域变为 `reported` 或 `budget_exhausted`。无论是文件的 `present` 判定，还是已完成的生命周期状态，都不能证明测试关卡已通过。
+产物是符号引用。请把 `result_summary` 视为子智能体的自我报告，并在依赖它之前，先检查具体的 `verification.status` 及其证据。`usage.status` 在提供商报告用量之前保持 `unknown`，之后对已耗尽的 token 作用域变为 `reported` 或 `budget_exhausted`。无论是文件的 `present` 判定，还是已完成的生命周期状态，都不能证明测试门禁已通过。
 
 ## 输出契约
 

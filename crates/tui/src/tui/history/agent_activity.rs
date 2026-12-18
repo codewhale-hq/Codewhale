@@ -6,11 +6,17 @@ use ratatui::text::{Line, Span};
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
 
-use super::{GenericToolCell, render_tool_header_with_family_and_summary, truncate_text};
+use super::constants::TOOL_FAILURE_PREVIEW_LINES;
+use super::tool_failure::render_status_output;
+use super::{
+    GenericToolCell, RenderMode, render_tool_header_with_family_and_summary, truncate_text,
+};
 
 pub(super) fn render_agent_compact(
     cell: &GenericToolCell,
+    width: u16,
     low_motion: bool,
+    mode: RenderMode,
     locale: Locale,
 ) -> Vec<Line<'static>> {
     let family = crate::tui::widgets::tool_card::ToolFamily::Delegate;
@@ -39,7 +45,7 @@ pub(super) fn render_agent_compact(
         }
         _ => None,
     };
-    vec![render_tool_header_with_family_and_summary(
+    let mut lines = vec![render_tool_header_with_family_and_summary(
         family,
         Some(agent_id.as_str()),
         state_label.as_deref(),
@@ -47,7 +53,29 @@ pub(super) fn render_agent_compact(
         None,
         low_motion,
         locale,
-    )]
+    )];
+    if cell.status == super::ToolStatus::Failed
+        && let Some(reason) = cell.output.as_deref()
+    {
+        lines.extend(render_status_output(
+            reason,
+            cell.status,
+            width,
+            TOOL_FAILURE_PREVIEW_LINES,
+            mode,
+            None,
+            locale,
+        ));
+    }
+    lines
+}
+
+pub(super) fn agent_never_started(cell: &GenericToolCell) -> bool {
+    cell.status == super::ToolStatus::Failed
+        && cell
+            .output
+            .as_deref()
+            .is_some_and(|output| extract_agent_id(output).is_none())
 }
 
 enum AgentCompactAction {

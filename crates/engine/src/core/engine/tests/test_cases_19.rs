@@ -376,9 +376,18 @@ fn every_effective_mode_change_carries_a_structured_narrowing_event() {
     }
 
     assert!(!UserInputProvenance::GoalContinuation.can_authorize_work());
-    for provenance in [UserInputProvenance::Runtime, UserInputProvenance::GoalContinuation] {
+    for provenance in [
+        UserInputProvenance::Runtime,
+        UserInputProvenance::GoalContinuation,
+    ] {
         let authority = effective_input_policy(
-            provenance, AppMode::Agent, "continue", true, true, true, ApprovalMode::Bypass,
+            provenance,
+            AppMode::Agent,
+            "continue",
+            true,
+            true,
+            true,
+            ApprovalMode::Bypass,
         );
         assert!(authority.allow_shell && authority.trust_mode && authority.auto_approve);
         assert_eq!(authority.approval_mode, ApprovalMode::Bypass);
@@ -585,9 +594,11 @@ async fn background_completion_after_a_turn_is_delivered_once_on_the_next_turn()
             codewhale_runtime::artifacts::set_test_artifact_sessions_root(self.0.take());
         }
     }
-    let _artifact_root = ArtifactRootReset(codewhale_runtime::artifacts::set_test_artifact_sessions_root(
-        Some(tmp.path().join("sessions")),
-    ));
+    let _artifact_root = ArtifactRootReset(
+        codewhale_runtime::artifacts::set_test_artifact_sessions_root(Some(
+            tmp.path().join("sessions"),
+        )),
+    );
 
     // The next turn boundary picks it up — no wait/poll tool call involved.
     let first = engine.drain_shell_completion_events();
@@ -868,7 +879,9 @@ async fn task_shell_wait_suppresses_duplicate_background_shell_completion_event(
     assert!(!expected_artifact.exists());
 
     let message = crate::runtime_handoff::shell_completion_runtime_message(&delivered);
-    assert!(crate::runtime_handoff::is_internal_runtime_handoff(&message));
+    assert!(crate::runtime_handoff::is_internal_runtime_handoff(
+        &message
+    ));
     let codewhale_models::ContentBlock::Text { text, .. } = &message.content[0] else {
         panic!("expected runtime event text");
     };
@@ -1142,17 +1155,9 @@ async fn user_prompt_reaches_the_model_exactly_once_per_request() {
     fs::write(workspace.path().join("README.md"), "once-only-proof\n").expect("write fixture");
 
     let mock = std::sync::Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn(
-            "call-read-turn-1",
-            "File",
-            r#"{"action":"read","path":"README.md"}"#,
-        ),
+        canned::tool_call_turn("call-read-turn-1", "read", r#"{"path":"README.md"}"#),
         canned::simple_text_turn("First turn complete."),
-        canned::tool_call_turn(
-            "call-read-turn-2",
-            "File",
-            r#"{"action":"read","path":"README.md"}"#,
-        ),
+        canned::tool_call_turn("call-read-turn-2", "read", r#"{"path":"README.md"}"#),
         canned::simple_text_turn("Second turn complete."),
     ]));
     let client: crate::core::model_client::SharedModelClient = mock.clone();
@@ -1320,7 +1325,9 @@ async fn idle_engine_routes_child_approval_decisions_to_the_waiting_child() {
                     "agent_child",
                     &format!("agent:agent_child:approval:{}", uuid::Uuid::new_v4()),
                     "bash",
-                    "fixture", None)
+                    "fixture",
+                    None,
+                )
                 .unwrap();
             let expected = if approved {
                 handle.approve_tool_call_by(approval_id, by).await.unwrap();
@@ -1338,7 +1345,6 @@ async fn idle_engine_routes_child_approval_decisions_to_the_waiting_child() {
         }
     }
 
-
     let (approval_id, receiver) = manager
         .write()
         .await
@@ -1346,14 +1352,17 @@ async fn idle_engine_routes_child_approval_decisions_to_the_waiting_child() {
             "agent_child",
             &format!("agent:agent_child:approval:{}", uuid::Uuid::new_v4()),
             "bash",
-            "fixture", None)
+            "fixture",
+            None,
+        )
         .unwrap();
     handle.deny_tool_call_timed_out(approval_id).await.unwrap();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), receiver)
             .await
             .expect("child timeout is delivered")
-            .expect("child prompt resolved").outcome,
+            .expect("child prompt resolved")
+            .outcome,
         ChildApprovalOutcome::TimedOut
     );
 
@@ -1518,6 +1527,137 @@ async fn model_step_ceiling_fires_and_reports_the_limit() {
         error.contains("Maximum model steps reached"),
         "the stop must name the limit: {error}"
     );
+    assert!(
+        mock.call_count() <= 4,
+        "the ceiling must bound requests, saw {}",
+        mock.call_count()
+    );
+}
+
+/// A stream that never opens is the provider/model transport failing: the
+/// terminal `TurnComplete` names that source so a host can retry the turn or
+/// re-derive its route instead of reporting a local engine bug.
+#[tokio::test]
+async fn model_transport_failure_is_model_terminal_error() {
+    use crate::llm_client::mock::MockLlmClient;
+
+    let workspace = tempdir().expect("tempdir");
+    let mock = std::sync::Arc::new(MockLlmClient::new(Vec::new()));
+    mock.push_error("connection refused: provider unreachable");
+    let client: crate::core::model_client::SharedModelClient = mock.clone();
+    let (engine, handle) = Engine::new_with_model_client(
+        deterministic_engine_config(workspace.path()),
+        &Config::default(),
+        client,
+    );
+    let task = tokio::spawn(engine.run());
+
+    handle
+        .send(external_user_message_op(
+            "Answer this question.",
+            AppMode::Agent,
+            &Config::default(),
+        ))
+        .await
+        .expect("send turn");
+
+    let mut rx = handle.rx_event.write().await;
+    loop {
+        let event = tokio::time::timeout(model_turn_event_timeout(), rx.recv())
+            .await
+            .expect("timed out waiting for turn")
+            .expect("engine event stream closed");
+        if let Event::TurnComplete {
+            status,
+            error,
+            error_source,
+            ..
+        } = event
+        {
+            assert_eq!(status, TurnOutcomeStatus::Failed, "{error:?}");
+            assert_eq!(
+                error_source,
+                Some(crate::core::events::TurnErrorSource::Model),
+                "a stream-open failure must classify as a model transport failure"
+            );
+            let error = error.expect("the terminal carries the provider failure");
+            assert!(
+                error.contains("connection refused"),
+                "the provider's own failure must stay first: {error}"
+            );
+            break;
+        }
+    }
+    drop(rx);
+    task.abort();
+}
+
+/// The step ceiling is local engine policy, not a provider failure: the
+/// terminal `TurnComplete` names `Runtime` so a host reports the budget stop
+/// instead of retrying the model route.
+#[tokio::test]
+async fn step_budget_exhaustion_is_a_runtime_terminal_error() {
+    use crate::llm_client::mock::{MockLlmClient, canned};
+
+    let workspace = tempdir().expect("tempdir");
+    let mock = std::sync::Arc::new(MockLlmClient::new(
+        (0..8)
+            .map(|index| {
+                canned::tool_call_turn(&format!("call_{index}"), "definitely_not_a_real_tool", "{}")
+            })
+            .collect(),
+    ));
+    let client: crate::core::model_client::SharedModelClient = mock.clone();
+    let engine_config = EngineConfig {
+        max_steps: 2,
+        ..deterministic_engine_config(workspace.path())
+    };
+    let (engine, handle) =
+        Engine::new_with_model_client(engine_config, &Config::default(), client);
+    let task = tokio::spawn(engine.run());
+
+    handle
+        .send(external_user_message_op(
+            "Keep working until stopped.",
+            AppMode::Agent,
+            &Config::default(),
+        ))
+        .await
+        .expect("send turn");
+
+    let mut rx = handle.rx_event.write().await;
+    loop {
+        let event = tokio::time::timeout(model_turn_event_timeout(), rx.recv())
+            .await
+            .expect("timed out waiting for turn")
+            .expect("engine event stream closed");
+        if let Event::TurnComplete {
+            status,
+            error,
+            error_source,
+            ..
+        } = event
+        {
+            assert_eq!(
+                status,
+                TurnOutcomeStatus::Failed,
+                "a model that never stops must not report success: {error:?}"
+            );
+            assert_eq!(
+                error_source,
+                Some(crate::core::events::TurnErrorSource::Runtime),
+                "step-budget exhaustion is local engine policy, not a model failure"
+            );
+            let error = error.expect("the ceiling must carry a reason");
+            assert!(
+                error.contains("Maximum model steps reached"),
+                "the stop must name the limit: {error}"
+            );
+            break;
+        }
+    }
+    drop(rx);
+    task.abort();
     assert!(
         mock.call_count() <= 4,
         "the ceiling must bound requests, saw {}",

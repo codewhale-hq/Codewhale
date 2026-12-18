@@ -480,7 +480,7 @@ fn doctor_shows_plain_value_errors_with_a_fix_and_hides_the_rest() {
     let text = doctor_config_error_text(&wrapped);
     assert_eq!(
         text,
-        "doctor configuration validation failed: Invalid verbosity (value not shown): expected normal or concise.\nfix: codewhale config set verbosity normal (if a profile or managed config sets it, correct it there)"
+        "doctor configuration validation failed: Invalid verbosity (value not shown): expected normal, concise, or lean.\nfix: codewhale config set verbosity normal (if a profile or managed config sets it, correct it there)"
     );
     assert!(!text.contains("chatty"), "{text}");
 
@@ -771,25 +771,6 @@ fn inline_issue_comment_neutralizes_model_suggestion_fences_in_issue_text() {
 }
 
 #[test]
-fn pr_prompt_preserves_the_last_patch_beyond_the_old_200kib_cutoff() {
-    let diff = format!(
-        "{}\ndiff --git a/last.rs b/last.rs\n+LAST_PATCH\n",
-        "x".repeat(210 * 1024)
-    );
-    let view = GhPullRequest {
-        head_sha: "b".repeat(40),
-        base_sha: "a".repeat(40),
-        changed_files: 301,
-        ..Default::default()
-    };
-    let prompt = format_pr_prompt(6002, &view, &diff);
-    assert!(prompt.contains(&diff));
-    assert!(prompt.contains("+LAST_PATCH"));
-    assert!(prompt.contains(&view.head_sha));
-    assert!(!prompt.contains("diff truncated"));
-}
-
-#[test]
 fn pr_review_unreviewed_note_names_budget_stops_and_plan_skips() {
     assert_eq!(pr_review_unreviewed_note(None, 0), "the entire diff");
     fn patch(name: &str, content: &str) -> String {
@@ -905,11 +886,6 @@ async fn actual_cli_review_report_host_matches_legacy_and_core_keeps_inline_auth
             .unwrap(),
         "plain prose"
     );
-    let prompt =
-        codewhale_engine::tools::review_host::interactive(7, &view, &review_test_diff(), &context)
-            .await
-            .unwrap();
-    assert_eq!(prompt, format_pr_prompt(7, &view, &review_test_diff()));
     manager.shutdown().await;
 }
 
@@ -1133,6 +1109,62 @@ fn saved_reasoning_preference_overrides_config_for_non_tui_runtimes() {
 }
 
 #[test]
+fn launch_reasoning_reset_recovers_the_profile_then_the_project_source() {
+    use crate::test_support::{EnvVarGuard, lock_test_env};
+    use codewhale_engine::reasoning_preference::ReasoningEffort;
+    use codewhale_runtime::config::PreferenceConfigSource;
+    let _lock = lock_test_env();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let _config = EnvVarGuard::set("CODEWHALE_CONFIG_PATH", &path);
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+    std::fs::write(
+        &path,
+        "reasoning_effort = 'medium'\n[profiles.work]\nreasoning_effort = 'high'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("settings.toml"),
+        "reasoning_effort = 'low'\n",
+    )
+    .unwrap();
+    let cli = parse_cli(&["codewhale"]);
+    let mut config =
+        load_config_with_cli_preferences(Some(path), Some("work"), &cli.options).unwrap();
+    assert_eq!(config.reasoning_effort(), Some("low"));
+    codewhale_runtime::settings::Settings::remove_observed_override(
+        "reasoning_effort",
+        Some("low"),
+    )
+    .unwrap();
+    let resolve = |config: &Config| {
+        crate::tui::app::App::inherited_reasoning_effort(
+            config,
+            None,
+            true,
+            codewhale_config::ProviderKind::Deepseek,
+            "",
+            "",
+            "auto",
+        )
+        .0
+    };
+    assert_eq!(resolve(&config), ReasoningEffort::High);
+    let workspace = dir.path().join("workspace");
+    let project = workspace
+        .join(codewhale_config::CODEWHALE_APP_DIR)
+        .join("config.toml");
+    std::fs::create_dir_all(project.parent().unwrap()).unwrap();
+    std::fs::write(&project, "reasoning_effort = 'max'\n").unwrap();
+    merge_project_config_with_approval_baseline(&mut config, &workspace, None).unwrap();
+    assert_eq!(resolve(&config), ReasoningEffort::Max);
+    assert_eq!(
+        config.preference_sources.get("reasoning_effort"),
+        Some(&PreferenceConfigSource::Project(project))
+    );
+}
+
+#[test]
 fn exec_accepts_resume_session_flags_for_harnesses() {
     let cli = parse_cli(&[
         "codewhale",
@@ -1268,7 +1300,10 @@ fn exec_help_discloses_full_access_and_session_persistence() {
         .find_subcommand_mut("exec")
         .expect("exec command")
         .render_help()
-        .to_string();
+        .to_string()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(help.contains("--auto"));
     assert!(help.contains("--sandbox"));
     assert!(help.contains("--allow-sandbox-elevation"));
@@ -1276,11 +1311,11 @@ fn exec_help_discloses_full_access_and_session_persistence() {
     assert!(help.contains("no shell sandbox"));
     assert!(help.contains("trust mode on"));
     assert!(help.contains("--sandbox workspace-write"));
-    assert!(help.contains("Any --sandbox other than danger-full-access"));
+    assert!(help.contains("any --sandbox other than danger-full-access"));
     assert!(help.contains("equivalent sandbox_mode in config"));
     assert!(help.contains("Put -- before a prompt starting with -"));
-    assert!(help.contains("Runs that offer tools"));
-    assert!(help.contains("codewhale receipts <id>"));
+    assert!(help.contains("--no-tools"));
+    assert!(help.contains("--prompt-file"));
 }
 
 #[test]

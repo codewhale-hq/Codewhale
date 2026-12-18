@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fails CI if version state is inconsistent across the workspace, npm
-# wrapper, and Cargo.lock. Run on every push/PR so silent drift can't ship.
+# wrapper, and Cargo.lock. Every full ci.yml run includes it so silent drift
+# can't ship.
 #
 # Checks performed:
 #   1. No `crates/*/Cargo.toml` carries a literal `version = "x.y.z"`; every
@@ -10,13 +11,14 @@
 #   3. Release package manifests, the npm wrapper's binary pin, and their
 #      workspace lock records match the workspace `version` in the root
 #      `Cargo.toml`.
-#      (`npm/deepseek-tui/` still exists only as an unpublished compatibility
-#      notice and must stay private.)
+#      (If legacy `npm/deepseek-tui/package.json` is present, it must stay
+#      private and unpublished.)
 #   4. Internal `codewhale-*` path dependency pins match the workspace version.
 #   5. The TUI crate's packaged changelog copy matches root `CHANGELOG.md`.
 #   6. The current version has either an explicit source-candidate entry or a
 #      dated Keep a Changelog release entry and a matching compare link.
-#   7. README contributor additions are mentioned in the current release entry.
+#   7. README contributor additions are mentioned in the current release entry
+#      or a pending changes/*.md fragment.
 #   8. `.github/SECURITY.md` keeps the dedicated security contact.
 #   9. Generated website facts carry the workspace version.
 #  10. Public install and version snippets point at the current release.
@@ -31,10 +33,9 @@ set -euo pipefail
 
 require_dated_release=0
 # Checks 7 and 12 audit a *commit range* (previous tag..HEAD), not the working
-# tree. Debt left by an already-merged commit therefore reddens this gate for
-# every unrelated open pull request, and the PR that gets blamed is innocent.
-# The per-PR CI job passes --range-audit-advisory so that class of failure
-# reports without blocking; every release path (release-candidate.yml,
+# tree. Debt left by an already-landed commit therefore reddens this gate for
+# every unrelated run. ci.yml passes --range-audit-advisory so that class of
+# failure reports without blocking; every release path (release-candidate.yml,
 # auto-tag.yml, release.yml, prepare-release.sh) still runs them blocking, so
 # nothing can be published without its receipt.
 range_audit_advisory=0
@@ -132,7 +133,7 @@ fi
 # 4) Internal path dependency pins.
 internal_dep_drift="$(
   grep -nE 'codewhale-[a-z-]+[[:space:]]*=[[:space:]]*\{[^}]*version[[:space:]]*=[[:space:]]*"' crates/*/Cargo.toml vendor/codewhale-ratatui/Cargo.toml \
-    | grep -vF 'codewhale-ratatui = { path = "../../vendor/codewhale-ratatui", version = "0.2.1" }' \
+    | grep -vF 'codewhale-ratatui = { path = "../../vendor/codewhale-ratatui", version = "0.2.2" }' \
     | grep -v "version[[:space:]]*=[[:space:]]*\"${workspace_version}\"" || true
 )"
 if [[ -n "${internal_dep_drift}" ]]; then
@@ -223,6 +224,11 @@ if [[ "${require_dated_release}" == "1" ]]; then
     fail=1
   fi
   if [[ "${workspace_version}" != *-* ]]; then
+    for fragment in changes/*.md; do
+      [[ -f "${fragment}" && "$(basename "${fragment}")" != README.md ]] || continue
+      echo "::error::Publication requires pending changelog fragments to be folded into ${workspace_version} before tagging (${fragment}). Run: python3 scripts/release/compile-changelog.py ${workspace_version}" >&2
+      fail=1
+    done
     if [[ -f docs/CONTRIBUTORS.md ]] && (
       grep -qF '<summary><strong>Unreleased' docs/CONTRIBUTORS.md ||
         grep -qF "<summary><strong>v${workspace_version} — unreleased candidate" docs/CONTRIBUTORS.md
@@ -237,8 +243,15 @@ if [[ "${require_dated_release}" == "1" ]]; then
     fi
   fi
 fi
+pending_fragments=""
+for fragment in changes/*.md; do
+  [[ "${require_dated_release}" == "1" ]] && break
+  [[ -f "${fragment}" && "$(basename "${fragment}")" != README.md ]] || continue
+  pending_fragments+="$(cat "${fragment}")"$'\n'
+done
 credit_sections="${current_section}
-${unreleased_section}"
+${unreleased_section}
+${pending_fragments}"
 
 # 7) Contributor-credit cross-check for README additions on the release branch.
 # This cannot prove every external PR author has been credited, but it does
@@ -252,8 +265,11 @@ if [[ "${compare_line}" =~ compare/(v[0-9]+\.[0-9]+\.[0-9]+)\.\.\.${current_tag}
   previous_tag="${BASH_REMATCH[1]}"
 fi
 if [[ -n "${previous_tag}" ]]; then
+  if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || echo false)" == "true" ]]; then
+    git fetch --quiet --unshallow origin || true
+  fi
   if ! git rev-parse -q --verify "refs/tags/${previous_tag}" >/dev/null; then
-    git fetch --quiet --depth=1 origin "refs/tags/${previous_tag}:refs/tags/${previous_tag}" || true
+    git fetch --quiet origin "refs/tags/${previous_tag}:refs/tags/${previous_tag}" || true
   fi
   if git rev-parse -q --verify "refs/tags/${previous_tag}" >/dev/null; then
     if ! ./scripts/release/check-feature-release-notes.sh "${previous_tag}" HEAD; then
@@ -269,9 +285,9 @@ if [[ -n "${previous_tag}" ]]; then
       if [[ -n "${handle}" && "${handle}" != "${line}" ]]; then
         if ! grep -Fq "github.com/${handle}" <<<"${credit_sections}" && ! grep -Fq "@${handle}" <<<"${credit_sections}"; then
           if [[ "${range_audit_advisory}" == "1" ]]; then
-            echo "::warning::README.md adds contributor @${handle}, but CHANGELOG.md ${workspace_version} or [Unreleased] does not mention that credit. Advisory here; blocking on every release path." >&2
+            echo "::warning::README.md adds contributor @${handle}, but CHANGELOG.md ${workspace_version}, [Unreleased] or changes/*.md does not mention that credit. Advisory here; blocking on every release path." >&2
           else
-            echo "::error::README.md adds contributor @${handle}, but CHANGELOG.md ${workspace_version} or [Unreleased] does not mention that credit." >&2
+            echo "::error::README.md adds contributor @${handle}, but CHANGELOG.md ${workspace_version}, [Unreleased] or changes/*.md does not mention that credit." >&2
             fail=1
           fi
         fi
@@ -296,13 +312,13 @@ if [[ -n "${previous_tag}" ]]; then
 fi
 
 # 8) Security contact guard.
-security_email="hmbown@gmail.com"
+security_email="hunter@shannonlabs.dev"
 if ! grep -qF "${security_email}" .github/SECURITY.md; then
   echo "::error::.github/SECURITY.md must list ${security_email} as the security contact." >&2
   fail=1
 fi
-if grep -qF "hmbown.dev@gmail.com" .github/SECURITY.md; then
-  echo "::error::.github/SECURITY.md must not use the alternate personal fallback email; use ${security_email}." >&2
+if grep -qiF "@gmail.com" .github/SECURITY.md; then
+  echo "::error::.github/SECURITY.md must not list a personal @gmail.com address; use ${security_email}." >&2
   fail=1
 fi
 
@@ -361,10 +377,10 @@ if [[ -n "${wrapper_pointer_version}" && "${wrapper_pointer_version}" != "v${wor
   fail=1
 fi
 
-remote_smoke_tag="$(grep -oE 'RELEASE_TAG:-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' scripts/remote-smoke/setup-vm.sh | head -n1 | sed 's/.*:-//' || true)"
-if [[ "${remote_smoke_tag}" != "v${workspace_version}" ]]; then
-  echo "::error::scripts/remote-smoke/setup-vm.sh defaults to ${remote_smoke_tag:-<missing>}, want v${workspace_version}." >&2
-  fail=1
+if [[ -f scripts/check-docs-drift.py ]]; then
+  if ! python3 scripts/check-docs-drift.py --version-drift-only; then
+    fail=1
+  fi
 fi
 
 # 11) App-server is not a standalone binary.

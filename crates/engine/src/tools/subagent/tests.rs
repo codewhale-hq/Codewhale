@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tempfile::{Builder as TempDirBuilder, tempdir};
 
 mod launch_receipt;
+mod peek_activity;
 mod roster_routes;
 mod route_replacement;
 
@@ -245,6 +246,7 @@ fn make_write_worker_spec(worker_id: &str, workspace: PathBuf, root: &str) -> Ag
         resume_identity: Some(worker_id.to_string()),
         generation: 1,
         resume_from_agent_id: None,
+        worktree_root: None,
     });
     spec
 }
@@ -1227,13 +1229,13 @@ fn runtime_mount_and_parallel_sessions_both_append_durably() {
     let tmp = tempdir().expect("tempdir");
     let runtime_authority = new_shared_runtime_subagent_manager(tmp.path().to_path_buf(), 8)
         .expect("admit TUI runtime writer");
-    let session = SubAgentManager::new(tmp.path().to_path_buf(), 8)
+    let mut session = SubAgentManager::new(tmp.path().to_path_buf(), 8)
         .with_state_path(default_state_path(tmp.path()).expect("state path"));
     assert!(session.store_authority.is_some());
     session
         .persist_state_synchronously()
         .expect("session append");
-    let runtime = runtime_authority.try_write().expect("runtime lock");
+    let mut runtime = runtime_authority.try_write().expect("runtime lock");
     assert!(runtime.store_authority.is_some());
     runtime
         .persist_state_synchronously()
@@ -1284,6 +1286,7 @@ fn headless_worker_registration_enforces_live_claims_and_projects_context() {
             resume_identity: Some(format!("fleet-{id}")),
             generation: 1,
             resume_from_agent_id: None,
+            worktree_root: None,
         });
         spec
     };
@@ -1732,7 +1735,7 @@ fn a_second_session_loads_the_workspace_ledger() {
     // The second session's next persist must not blank the ledger it inherited.
     drop(first);
     {
-        let guard = second.blocking_write();
+        let mut guard = second.blocking_write();
         guard
             .persist_state_synchronously()
             .expect("second session persists after the first exits");
@@ -4322,6 +4325,907 @@ fn declared_write_scope_is_normalized_and_rejects_traversal() {
     );
 }
 
+/// Reproduces a live session (2026-10-24): a `general` child running in an
+/// isolated worktree asked for a write-capable child of its own (no worktree
+/// request, so the grandchild keeps the worktree as its workspace). Worktrees
+/// are created as siblings of the checkout, so namespacing the grandchild's
+/// claim against the shared coordination root failed:
+/// "shared writer workspace '<worktree>' must remain inside coordination
+/// root '<workspace>'". A read-only grandchild from the same worktree was
+/// fine, which is how the refusal was pinned to claim registration.
+#[tokio::test]
+async fn write_capable_grandchild_of_a_worktree_child_inherits_isolation() {
+    let tmp = tempdir().expect("tempdir");
+    let coordination_root = tmp.path().join("workspace");
+    let worktree = tmp
+        .path()
+        .join(".codewhale-worktrees")
+        .join("workspace")
+        .join("agent-wt-parent");
+    for dir in [&coordination_root, &worktree] {
+        std::fs::create_dir_all(dir).expect("mkdir");
+    }
+    let manager = new_shared_subagent_manager(coordination_root.clone(), 4);
+    let claim = || WriteScopeClaim {
+        owner: String::new(),
+        roots: vec![".".into()],
+        exact_files: vec![],
+        contracts: vec![],
+    };
+
+    let mut guard = manager.write().await;
+    // The worktree child itself: spawned with isolation, workspace rebased
+    // to the worktree (as the agent-tool seam does after creating it). Its
+    // origin is captured against the coordination root first, exactly as the
+    // seam captures it before creating the worktree.
+    let mut parent_runtime = stub_runtime();
+    parent_runtime.manager = Arc::clone(&manager);
+    let parent_origin = guard
+        .capture_direct_worker_origin_for_runtime(
+            &coordination_root,
+            parent_runtime.context.state_namespace.as_str(),
+            None,
+        )
+        .expect("worktree parent origin captures against the coordination root");
+    parent_runtime.context = ToolContext::new(&worktree);
+    let parent = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            parent_runtime,
+            FleetRole::Builder,
+            "work in the worktree".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("worktree-parent".into()),
+                origin: Some(parent_origin),
+                write_claim: Some(claim()),
+                isolated_worktree: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("worktree child admitted");
+    // Mark the parent live: a stub-spawned background child never enters
+    // its runtime loop, so without this the parent's claim is inactive, an
+    // inactive owner cannot contend, and the grandchild would be admitted
+    // even with the ancestor exemption removed — leaving the exemption
+    // unpinned. With the parent live, admission succeeds only through the
+    // exemption; breaking it turns this spawn into a contention refusal.
+    if let Some(agent) = guard.agents.get_mut(&parent.agent_id) {
+        agent.status = SubAgentStatus::Running;
+    }
+
+    // Its grandchild: issued from inside the worktree with no worktree/cwd
+    // request of its own, so the runtime carries the worktree as workspace
+    // and the parent's id.
+    let mut child_runtime = stub_runtime();
+    child_runtime.manager = Arc::clone(&manager);
+    child_runtime.context = ToolContext::new(&worktree);
+    child_runtime.parent_agent_id = Some(parent.agent_id.clone());
+    let grandchild = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            child_runtime,
+            FleetRole::Builder,
+            "edit inside the worktree".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("worktree-grandchild".into()),
+                write_claim: Some(claim()),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("a write-capable grandchild of a worktree child must be admitted");
+
+    let snapshot = guard.coordination_snapshot();
+    let record = snapshot
+        .write_claims
+        .iter()
+        .find(|record| record.claim.owner == grandchild.agent_id)
+        .expect("grandchild claim registered");
+    assert!(
+        record.isolated_worktree,
+        "the grandchild's claim stands on the parent's isolated footing"
+    );
+    assert_eq!(
+        record.claim.roots,
+        vec![".".to_string()],
+        "an isolated claim is worktree-relative, not namespaced against the coordination root"
+    );
+    let manifest = guard
+        .get_worker_record(&grandchild.agent_id)
+        .expect("worker record")
+        .spec
+        .launch_manifest
+        .clone()
+        .expect("launch manifest");
+    assert!(
+        manifest.worktree,
+        "the durable manifest records the inherited isolation for resume"
+    );
+    assert!(
+        manifest
+            .prompt
+            .contains("Write scope (enforced; worktree-relative)"),
+        "an isolated claim is described to the child as worktree-relative: {}",
+        manifest.prompt
+    );
+
+    // A write-capable child of a *shared* parent keeps the old rule: its
+    // workspace must sit inside the coordination root.
+    let mut shared_runtime = stub_runtime();
+    shared_runtime.manager = Arc::clone(&manager);
+    shared_runtime.context = ToolContext::new(&coordination_root);
+    let shared_parent = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            shared_runtime,
+            FleetRole::Builder,
+            "work in the checkout".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("shared-parent".into()),
+                write_claim: Some(WriteScopeClaim {
+                    owner: String::new(),
+                    roots: vec!["docs".into()],
+                    exact_files: vec![],
+                    contracts: vec![],
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("shared writer admitted");
+    let mut stray_runtime = stub_runtime();
+    stray_runtime.manager = Arc::clone(&manager);
+    stray_runtime.context = ToolContext::new(&worktree);
+    stray_runtime.parent_agent_id = Some(shared_parent.agent_id.clone());
+    let error = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            stray_runtime,
+            FleetRole::Builder,
+            "escape".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("stray".into()),
+                write_claim: Some(claim()),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect_err("a shared parent does not confer isolation on an out-of-root workspace")
+        .to_string();
+    assert!(
+        error.contains("must remain inside coordination root"),
+        "{error}"
+    );
+}
+
+/// Isolation inherits down the chain, and the ledger still serializes
+/// unrelated writers inside ONE worktree: a worktree child may claim "."
+/// while its parent holds "." (the work was delegated downward), but two
+/// parallel siblings with overlapping scope contend — the same rule the
+/// shared root applies, keyed on the canonical worktree root.
+#[tokio::test]
+async fn worktree_sibling_grandchildren_contend_while_a_descendant_chain_does_not() {
+    let tmp = tempdir().expect("tempdir");
+    let coordination_root = tmp.path().join("workspace");
+    let worktree = tmp
+        .path()
+        .join(".codewhale-worktrees")
+        .join("workspace")
+        .join("agent-wt-parent");
+    for dir in [&coordination_root, &worktree] {
+        std::fs::create_dir_all(dir).expect("mkdir");
+    }
+    let manager = new_shared_subagent_manager(coordination_root.clone(), 4);
+    let claim = || WriteScopeClaim {
+        owner: String::new(),
+        roots: vec![".".into()],
+        exact_files: vec![],
+        contracts: vec![],
+    };
+
+    let mut guard = manager.write().await;
+    let mut parent_runtime = stub_runtime();
+    parent_runtime.manager = Arc::clone(&manager);
+    let parent_origin = guard
+        .capture_direct_worker_origin_for_runtime(
+            &coordination_root,
+            parent_runtime.context.state_namespace.as_str(),
+            None,
+        )
+        .expect("worktree parent origin captures against the coordination root");
+    parent_runtime.context = ToolContext::new(&worktree);
+    let parent = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            parent_runtime,
+            FleetRole::Builder,
+            "work in the worktree".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("worktree-parent".into()),
+                origin: Some(parent_origin),
+                write_claim: Some(claim()),
+                isolated_worktree: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("worktree child admitted");
+    // Mark the parent live: a stub-spawned background child has not entered
+    // its runtime loop, and a nested child's origin capture also demands a
+    // live parent. Without this the exemption chain below would be exercised
+    // only against inactive claims, which cannot contend — breaking the
+    // exemption would not change any outcome in this test.
+    if let Some(agent) = guard.agents.get_mut(&parent.agent_id) {
+        agent.status = SubAgentStatus::Running;
+    }
+
+    let first = {
+        let mut child_runtime = stub_runtime();
+        child_runtime.manager = Arc::clone(&manager);
+        child_runtime.context = ToolContext::new(&worktree);
+        child_runtime.parent_agent_id = Some(parent.agent_id.clone());
+        let first = guard
+            .spawn_background_with_assignment_options(
+                Arc::clone(&manager),
+                child_runtime,
+                FleetRole::Builder,
+                "edit inside the worktree".into(),
+                make_assignment(),
+                Some(vec![]),
+                SubAgentSpawnOptions {
+                    name: Some("sibling-a".into()),
+                    write_claim: Some(claim()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("a descendant of the worktree parent is exempt from its ancestors' claims");
+        // Live for the nested origin capture of its own child below (and so
+        // the sibling refusal names it as a live peer).
+        if let Some(agent) = guard.agents.get_mut(&first.agent_id) {
+            agent.status = SubAgentStatus::Running;
+        }
+        first
+    };
+
+    // A deeper descendant may still overlap the whole chain: parent → child
+    // → grandchild all holding "." in the same worktree is one delegated
+    // work unit, not a contention.
+    let deep = {
+        let mut inner_runtime = stub_runtime();
+        inner_runtime.manager = Arc::clone(&manager);
+        inner_runtime.context = ToolContext::new(&worktree);
+        inner_runtime.parent_agent_id = Some(first.agent_id.clone());
+        guard
+            .spawn_background_with_assignment_options(
+                Arc::clone(&manager),
+                inner_runtime,
+                FleetRole::Builder,
+                "keep editing".into(),
+                make_assignment(),
+                Some(vec![]),
+                SubAgentSpawnOptions {
+                    name: Some("depth-three".into()),
+                    write_claim: Some(claim()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("a depth-3 descendant overlaps its whole ancestor chain, not a peer")
+    };
+
+    // A parallel sibling with overlapping scope is refused, naming the live
+    // sibling it would race — exactly what the shared root refuses.
+    let error = {
+        let mut child_runtime = stub_runtime();
+        child_runtime.manager = Arc::clone(&manager);
+        child_runtime.context = ToolContext::new(&worktree);
+        child_runtime.parent_agent_id = Some(parent.agent_id.clone());
+        guard
+            .spawn_background_with_assignment_options(
+                Arc::clone(&manager),
+                child_runtime,
+                FleetRole::Builder,
+                "edit inside the worktree".into(),
+                make_assignment(),
+                Some(vec![]),
+                SubAgentSpawnOptions {
+                    name: Some("sibling-b".into()),
+                    write_claim: Some(claim()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect_err("overlapping siblings in one worktree must contend")
+            .to_string()
+    };
+    assert!(
+        error.contains("write-scope contention with") && error.contains(&first.agent_id),
+        "the refusal names the live sibling: {error}"
+    );
+
+    // The deep descendant's claim is registered isolated against the same
+    // canonical worktree root, and the sibling refusal left the ledger
+    // holding exactly the chain's claims.
+    let snapshot = guard.coordination_snapshot();
+    let deep_record = snapshot
+        .write_claims
+        .iter()
+        .find(|record| record.claim.owner == deep.agent_id)
+        .expect("depth-3 claim registered");
+    assert!(deep_record.isolated_worktree);
+    let expected_root = worktree.canonicalize().expect("canonical worktree");
+    assert_eq!(
+        deep_record.worktree_root.as_deref(),
+        Some(expected_root.to_string_lossy().as_ref()),
+        "same-worktree serialization keys on the canonical worktree root"
+    );
+    let live_owners: Vec<&str> = snapshot
+        .write_claims
+        .iter()
+        .map(|record| record.claim.owner.as_str())
+        .collect();
+    assert_eq!(
+        live_owners.len(),
+        3,
+        "parent, first sibling, and depth-3 hold claims; the refused sibling does not: {live_owners:?}"
+    );
+}
+
+/// An explicit `cwd` inside the parent's worktree inherits the isolated
+/// footing instead of failing shared-lane containment: the child's writes
+/// land in the worktree, so its claim keys on the containing worktree rather
+/// than the child's own subdirectory — keying on the workspace would hand
+/// two children of one worktree disjoint keys and let them race the checkout
+/// unchecked. A root-level sibling of the same worktree covers the whole
+/// checkout exactly like the narrowed child does, so the two contend; a
+/// child that requested its own worktree gets a sibling worktree outside its
+/// parent's root (nesting is forbidden) and keys on that worktree instead.
+#[tokio::test]
+async fn cwd_narrowed_children_of_a_worktree_serialize_against_the_worktree() {
+    let tmp = tempdir().expect("tempdir");
+    let coordination_root = tmp.path().join("workspace");
+    let worktree = tmp
+        .path()
+        .join(".codewhale-worktrees")
+        .join("workspace")
+        .join("agent-wt-parent");
+    let narrowed = worktree.join("crates").join("app");
+    let sibling_worktree = tmp
+        .path()
+        .join(".codewhale-worktrees")
+        .join("workspace")
+        .join("agent-wt-sibling");
+    for dir in [&coordination_root, &worktree, &narrowed, &sibling_worktree] {
+        std::fs::create_dir_all(dir).expect("mkdir");
+    }
+    let manager = new_shared_subagent_manager(coordination_root.clone(), 4);
+    let claim = || WriteScopeClaim {
+        owner: String::new(),
+        roots: vec![".".into()],
+        exact_files: vec![],
+        contracts: vec![],
+    };
+
+    let mut guard = manager.write().await;
+    let mut parent_runtime = stub_runtime();
+    parent_runtime.manager = Arc::clone(&manager);
+    let parent_origin = guard
+        .capture_direct_worker_origin_for_runtime(
+            &coordination_root,
+            parent_runtime.context.state_namespace.as_str(),
+            None,
+        )
+        .expect("worktree parent origin captures against the coordination root");
+    parent_runtime.context = ToolContext::new(&worktree);
+    let parent = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            parent_runtime,
+            FleetRole::Builder,
+            "work in the worktree".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("worktree-parent".into()),
+                origin: Some(parent_origin),
+                write_claim: Some(claim()),
+                isolated_worktree: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("worktree child admitted");
+    // Live parent: admission below must pass through the ancestor exemption
+    // against an active claim, and a nested child's origin capture demands a
+    // live parent.
+    if let Some(agent) = guard.agents.get_mut(&parent.agent_id) {
+        agent.status = SubAgentStatus::Running;
+    }
+
+    // A `cwd: crates/app` child of the worktree parent: admitted into the
+    // isolated lane (no containment error), with its claim keyed on the
+    // containing worktree rather than its subdirectory workspace.
+    let narrowed_child = {
+        let mut child_runtime = stub_runtime();
+        child_runtime.manager = Arc::clone(&manager);
+        child_runtime.context = ToolContext::new(&narrowed);
+        child_runtime.parent_agent_id = Some(parent.agent_id.clone());
+        guard
+            .spawn_background_with_assignment_options(
+                Arc::clone(&manager),
+                child_runtime,
+                FleetRole::Builder,
+                "edit the crate".into(),
+                make_assignment(),
+                Some(vec![]),
+                SubAgentSpawnOptions {
+                    name: Some("cwd-child".into()),
+                    write_claim: Some(claim()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("a cwd-narrowed descendant is admitted and exempt from its ancestors' claims")
+    };
+    let expected_root = worktree.canonicalize().expect("canonical worktree");
+    let snapshot = guard.coordination_snapshot();
+    let narrowed_record = snapshot
+        .write_claims
+        .iter()
+        .find(|record| record.claim.owner == narrowed_child.agent_id)
+        .expect("cwd-narrowed claim registered");
+    assert_eq!(
+        narrowed_record.worktree_root.as_deref(),
+        Some(expected_root.to_string_lossy().as_ref()),
+        "the cwd-narrowed child serializes against the containing worktree"
+    );
+
+    // A root-level sibling of the same worktree covers the whole checkout
+    // exactly like the narrowed child does: the two must contend.
+    let error = {
+        let mut child_runtime = stub_runtime();
+        child_runtime.manager = Arc::clone(&manager);
+        child_runtime.context = ToolContext::new(&worktree);
+        child_runtime.parent_agent_id = Some(parent.agent_id.clone());
+        guard
+            .spawn_background_with_assignment_options(
+                Arc::clone(&manager),
+                child_runtime,
+                FleetRole::Builder,
+                "edit inside the worktree".into(),
+                make_assignment(),
+                Some(vec![]),
+                SubAgentSpawnOptions {
+                    name: Some("root-sibling".into()),
+                    write_claim: Some(claim()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect_err("a root sibling overlaps the narrowed child's whole-checkout claim")
+            .to_string()
+    };
+    assert!(
+        error.contains("write-scope contention with") && error.contains(&narrowed_child.agent_id),
+        "the refusal names the narrowed child it would race: {error}"
+    );
+
+    // A child that requested its own worktree keys on that worktree and does
+    // not contend with the parent's claim.
+    let own_worktree_child = {
+        let mut child_runtime = stub_runtime();
+        child_runtime.manager = Arc::clone(&manager);
+        child_runtime.context = ToolContext::new(&sibling_worktree);
+        child_runtime.parent_agent_id = Some(parent.agent_id.clone());
+        guard
+            .spawn_background_with_assignment_options(
+                Arc::clone(&manager),
+                child_runtime,
+                FleetRole::Builder,
+                "work in my own worktree".into(),
+                make_assignment(),
+                Some(vec![]),
+                SubAgentSpawnOptions {
+                    name: Some("own-worktree-child".into()),
+                    write_claim: Some(claim()),
+                    isolated_worktree: true,
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("a child in its own worktree does not contend with the parent's claim")
+    };
+    let expected_own_root = sibling_worktree
+        .canonicalize()
+        .expect("canonical sibling worktree");
+    let snapshot = guard.coordination_snapshot();
+    let own_record = snapshot
+        .write_claims
+        .iter()
+        .find(|record| record.claim.owner == own_worktree_child.agent_id)
+        .expect("own-worktree claim registered");
+    assert_eq!(
+        own_record.worktree_root.as_deref(),
+        Some(expected_own_root.to_string_lossy().as_ref()),
+        "an own worktree keys itself, not the parent's worktree"
+    );
+}
+
+/// The manifest-fallback leg of isolation inheritance: a worktree child whose
+/// claim was never registered (or has been released) still passes its
+/// isolation to a grandchild through the durable launch manifest.
+#[tokio::test]
+async fn claim_less_worktree_child_still_confers_isolation_through_its_manifest() {
+    let tmp = tempdir().expect("tempdir");
+    let coordination_root = tmp.path().join("workspace");
+    let worktree = tmp
+        .path()
+        .join(".codewhale-worktrees")
+        .join("workspace")
+        .join("agent-wt-parent");
+    for dir in [&coordination_root, &worktree] {
+        std::fs::create_dir_all(dir).expect("mkdir");
+    }
+    let manager = new_shared_subagent_manager(coordination_root.clone(), 4);
+    let mut guard = manager.write().await;
+
+    // The worktree child: write-capable, but spawned without a claim of its
+    // own, so inheritance must resolve through the launch manifest.
+    let mut parent_runtime = stub_runtime();
+    parent_runtime.manager = Arc::clone(&manager);
+    let parent_origin = guard
+        .capture_direct_worker_origin_for_runtime(
+            &coordination_root,
+            parent_runtime.context.state_namespace.as_str(),
+            None,
+        )
+        .expect("worktree parent origin captures against the coordination root");
+    parent_runtime.context = ToolContext::new(&worktree);
+    let parent = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            parent_runtime,
+            FleetRole::Builder,
+            "work in the worktree".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("worktree-parent".into()),
+                origin: Some(parent_origin),
+                isolated_worktree: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("claim-less worktree child admitted");
+    assert!(
+        guard
+            .coordination_snapshot()
+            .write_claims
+            .iter()
+            .all(|record| record.claim.owner != parent.agent_id),
+        "fixture premise: the parent holds no claim"
+    );
+
+    let mut child_runtime = stub_runtime();
+    child_runtime.manager = Arc::clone(&manager);
+    child_runtime.context = ToolContext::new(&worktree);
+    child_runtime.parent_agent_id = Some(parent.agent_id.clone());
+    let grandchild = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            child_runtime,
+            FleetRole::Builder,
+            "edit inside the worktree".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("worktree-grandchild".into()),
+                write_claim: Some(WriteScopeClaim {
+                    owner: String::new(),
+                    roots: vec![".".into()],
+                    exact_files: vec![],
+                    contracts: vec![],
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("the manifest's worktree flag confers isolation without a claim");
+
+    let snapshot = guard.coordination_snapshot();
+    let record = snapshot
+        .write_claims
+        .iter()
+        .find(|record| record.claim.owner == grandchild.agent_id)
+        .expect("grandchild claim registered");
+    assert!(
+        record.isolated_worktree,
+        "the manifest fallback still puts the claim on the isolated footing"
+    );
+}
+
+/// The isolated lane carries the same contention premise as the shared one:
+/// the same-worktree admission chain lets several unrelated writers share ONE
+/// checkout on disjoint claims (overlapping same-root scopes are refused at
+/// admission, so a live peer here always holds a disjoint share), and an
+/// unbounded shell command cannot prove it stays inside the owner's share —
+/// so a live same-worktree peer blocks it, naming that peer. The old
+/// assumption "isolated means sole writer of the worktree" no longer holds
+/// once a worktree parent can fan children out into its own checkout.
+#[test]
+fn same_worktree_disjoint_sibling_blocks_unbounded_shell() {
+    run_worker_fixture(same_worktree_disjoint_sibling_blocks_unbounded_shell_body);
+}
+
+async fn same_worktree_disjoint_sibling_blocks_unbounded_shell_body() {
+    let tmp = tempdir().expect("tempdir");
+    let worktree = tmp.path().join("wt-blocked");
+    std::fs::create_dir_all(worktree.join("a-dir")).expect("worktree layout");
+    let canonical_worktree = worktree.canonicalize().expect("canonical worktree");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 4);
+    {
+        let mut guard = manager.write().await;
+        assert_eq!(guard.insert_test_running_agent("a", &worktree), "agent_a");
+        assert_eq!(guard.insert_test_running_agent("b", &worktree), "agent_b");
+        let live: HashSet<String> = ["agent_a".to_string(), "agent_b".to_string()]
+            .into_iter()
+            .collect();
+        for (owner, root) in [("agent_a", "a-dir"), ("agent_b", "b-dir")] {
+            guard
+                .coordination
+                .register_claim_in_scope(
+                    WriteScopeClaim {
+                        owner: owner.into(),
+                        roots: vec![root.into()],
+                        exact_files: vec![],
+                        contracts: vec![],
+                    },
+                    true,
+                    None,
+                    None,
+                    Some(canonical_worktree.to_string_lossy().into_owned()),
+                    &[],
+                    |candidate| live.contains(candidate),
+                )
+                .expect("disjoint same-worktree claims admit both live writers");
+        }
+    }
+    let registry = contended_builder_registry(&manager, &worktree, "agent_a");
+    let err = registry
+        .execute(
+            "agent_a",
+            "bash",
+            json!({"command": "touch a-dir/unbounded.txt"}),
+        )
+        .await
+        .expect_err("unbounded shell against a live same-worktree peer must be refused")
+        .to_string();
+    assert!(
+        err.contains("cannot prove a bounded file target"),
+        "refusal kind: {err}"
+    );
+    assert!(
+        err.contains("this same worktree") && err.contains("agent_b"),
+        "refusal must name the same-worktree blocking peer: {err}"
+    );
+    assert!(
+        !worktree.join("a-dir/unbounded.txt").exists(),
+        "the refused command must not have run"
+    );
+}
+
+/// The ancestor chain keeps its unbounded shell inside the shared worktree:
+/// admission deliberately admits a descendant overlapping its ancestors (one
+/// delegated work unit), so the parent's live claim must not gate the child
+/// the way an unrelated sibling does. Dropping the exemption turns this into
+/// a contention refusal and a delegation chain could never run ordinary
+/// shell work at all.
+#[test]
+fn same_worktree_ancestor_chain_keeps_unbounded_shell() {
+    run_worker_fixture(same_worktree_ancestor_chain_keeps_unbounded_shell_body);
+}
+
+async fn same_worktree_ancestor_chain_keeps_unbounded_shell_body() {
+    let tmp = tempdir().expect("tempdir");
+    let coordination_root = tmp.path().join("workspace");
+    let worktree = tmp
+        .path()
+        .join(".codewhale-worktrees")
+        .join("workspace")
+        .join("agent-wt-parent");
+    std::fs::create_dir_all(worktree.join("c-dir")).expect("worktree layout");
+    let manager = new_shared_subagent_manager(coordination_root.clone(), 4);
+    let claim = |root: &str| WriteScopeClaim {
+        owner: String::new(),
+        roots: vec![root.into()],
+        exact_files: vec![],
+        contracts: vec![],
+    };
+
+    let mut guard = manager.write().await;
+    let mut parent_runtime = stub_runtime();
+    parent_runtime.manager = Arc::clone(&manager);
+    let parent_origin = guard
+        .capture_direct_worker_origin_for_runtime(
+            &coordination_root,
+            parent_runtime.context.state_namespace.as_str(),
+            None,
+        )
+        .expect("worktree parent origin captures against the coordination root");
+    parent_runtime.context = ToolContext::new(&worktree);
+    let parent = guard
+        .spawn_background_with_assignment_options(
+            Arc::clone(&manager),
+            parent_runtime,
+            FleetRole::Builder,
+            "work in the worktree".into(),
+            make_assignment(),
+            Some(vec![]),
+            SubAgentSpawnOptions {
+                name: Some("shell-worktree-parent".into()),
+                origin: Some(parent_origin),
+                write_claim: Some(claim(".")),
+                isolated_worktree: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("worktree parent admitted");
+    // Live parent: without this the peer never exists (an inactive owner
+    // cannot contend) and the test passes with the exemption removed.
+    if let Some(agent) = guard.agents.get_mut(&parent.agent_id) {
+        agent.status = SubAgentStatus::Running;
+    }
+    let child = {
+        let mut child_runtime = stub_runtime();
+        child_runtime.manager = Arc::clone(&manager);
+        child_runtime.context = ToolContext::new(&worktree);
+        child_runtime.parent_agent_id = Some(parent.agent_id.clone());
+        guard
+            .spawn_background_with_assignment_options(
+                Arc::clone(&manager),
+                child_runtime,
+                FleetRole::Builder,
+                "run shell in the delegated share".into(),
+                make_assignment(),
+                Some(vec![]),
+                SubAgentSpawnOptions {
+                    name: Some("shell-child".into()),
+                    write_claim: Some(claim("c-dir")),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("a disjoint descendant of the live worktree parent is admitted")
+    };
+    drop(guard);
+
+    let registry = contended_builder_registry(&manager, &worktree, &child.agent_id);
+    registry
+        .execute(
+            &child.agent_id,
+            "bash",
+            json!({"command": "touch c-dir/chain.txt"}),
+        )
+        .await
+        .unwrap_or_else(|err| {
+            panic!(
+                "the parent's live claim must not gate the delegated child's unbounded shell: {err}"
+            )
+        });
+    assert!(
+        worktree.join("c-dir/chain.txt").exists(),
+        "the admitted command must actually have run"
+    );
+}
+
+/// Liveness and the worktree boundary stay load-bearing in the isolated
+/// gate: a settled sibling's claim cannot block (a terminal owner cannot
+/// write), a peer keyed on a DIFFERENT worktree never shared this checkout,
+/// and a legacy row with no recorded root predates same-worktree
+/// serialization entirely.
+#[test]
+fn same_worktree_gate_ignores_settled_and_foreign_worktree_peers() {
+    run_worker_fixture(same_worktree_gate_ignores_settled_and_foreign_worktree_peers_body);
+}
+
+async fn same_worktree_gate_ignores_settled_and_foreign_worktree_peers_body() {
+    let tmp = tempdir().expect("tempdir");
+    let worktree = tmp.path().join("wt-live");
+    let other_worktree = tmp.path().join("wt-other");
+    std::fs::create_dir_all(worktree.join("a-dir")).expect("worktree layout");
+    std::fs::create_dir_all(worktree.join("d-dir")).expect("legacy writer layout");
+    std::fs::create_dir_all(&other_worktree).expect("other worktree layout");
+    let canonical_worktree = worktree.canonicalize().expect("canonical worktree");
+    let canonical_other = other_worktree.canonicalize().expect("canonical other");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 4);
+    {
+        let mut guard = manager.write().await;
+        assert_eq!(guard.insert_test_running_agent("a", &worktree), "agent_a");
+        assert_eq!(guard.insert_test_running_agent("b", &worktree), "agent_b");
+        assert_eq!(guard.insert_test_running_agent("c", &worktree), "agent_c");
+        assert_eq!(guard.insert_test_running_agent("d", &worktree), "agent_d");
+        let live: HashSet<String> = ["agent_a".to_string(), "agent_b".to_string()]
+            .into_iter()
+            .collect();
+        for (owner, scope, root) in [
+            (
+                "agent_a",
+                "a-dir",
+                Some(canonical_worktree.to_string_lossy().into_owned()),
+            ),
+            (
+                "agent_b",
+                "b-dir",
+                Some(canonical_worktree.to_string_lossy().into_owned()),
+            ),
+            (
+                "agent_c",
+                ".",
+                Some(canonical_other.to_string_lossy().into_owned()),
+            ),
+            ("agent_d", "d-dir", None),
+        ] {
+            guard
+                .coordination
+                .register_claim_in_scope(
+                    WriteScopeClaim {
+                        owner: owner.into(),
+                        roots: vec![scope.into()],
+                        exact_files: vec![],
+                        contracts: vec![],
+                    },
+                    true,
+                    None,
+                    None,
+                    root,
+                    &[],
+                    |candidate| live.contains(candidate),
+                )
+                .expect("same-worktree, foreign-worktree, and legacy claims admit");
+        }
+        // Settle the same-worktree sibling completely: a terminal owner
+        // cannot write, so neither its agent nor its worker record may speak
+        // for it.
+        if let Some(agent) = guard.agents.get_mut("agent_b") {
+            agent.status = SubAgentStatus::Completed;
+        }
+        if let Some(record) = guard.worker_records.get_mut("agent_b") {
+            record.status = AgentWorkerStatus::Completed;
+        }
+    }
+    let registry = contended_builder_registry(&manager, &worktree, "agent_a");
+    registry
+        .execute(
+            "agent_a",
+            "bash",
+            json!({"command": "touch a-dir/kept.txt"}),
+        )
+        .await
+        .unwrap_or_else(|err| {
+            panic!(
+                "a settled sibling, a foreign-worktree peer, and a legacy row must not gate the shell: {err}"
+            )
+        });
+    assert!(
+        worktree.join("a-dir/kept.txt").exists(),
+        "the admitted command must actually have run"
+    );
+}
+
 /// A write-capable child that spells its target as an absolute path inside
 /// its own workspace is writing the same file the relative spelling names,
 /// and that is the path the write tool would resolve it to — the claim lane
@@ -6399,15 +7303,26 @@ fn subagent_tool_schemas_advertise_real_type_and_role_vocabulary() {
         "agent_ids",
         "all_parked",
         "allowed_tools",
+        "body",
+        "channel",
         "coordination_contracts",
+        "count",
         "cwd",
         "deliverables",
         "detail",
         "detached",
         "exact_files",
         "expected_artifact",
+        "fork",
         "fork_context",
+        "goal",
+        "include_status",
         "limit",
+        "mentions",
+        "timeout_secs",
+        "reason",
+        "verbose",
+        "mentions_only",
         "message",
         "model",
         "model_strength",
@@ -6416,9 +7331,14 @@ fn subagent_tool_schemas_advertise_real_type_and_role_vocabulary() {
         "profile",
         "prompt",
         "resume_from",
+        "shards",
+        "since",
         "thinking",
+        "threads",
+        "title",
         "type",
         "until",
+        "worker_tasks",
         "worktree",
         "write_authority",
         "write_roots",
@@ -6443,8 +7363,6 @@ fn subagent_tool_schemas_advertise_real_type_and_role_vocabulary() {
         "deliberate",
         "dependencies",
         "acceptance",
-        "timeout_secs",
-        "reason",
         "include_archived",
         // Pre-#5324 precedent: parse-accepted but never advertised.
     ] {
@@ -6839,10 +7757,98 @@ fn agent_tool_schema_advertises_lifecycle_and_coordination_actions() {
     assert!(action.contains("cancel"));
     assert!(agent_schema["properties"].get("agent_id").is_some());
     assert!(agent_schema["properties"].get("message").is_some());
-    // `reason` (interrupt), `timeout_secs` (wait) and `include_archived`
-    // (status) moved off the advertised schema with #5324; the pinning test
-    // above asserts their absence and the compat test below their continued
-    // parse-acceptance.
+}
+
+#[test]
+fn agent_schema_text_documents_parse_accepted_coordination_fields() {
+    let tmp = tempdir().expect("tempdir");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 1);
+    let agent_schema = AgentTool::new(manager, stub_runtime()).input_schema();
+    let action = schema_property_description(&agent_schema, "action");
+    let board_timeout = format!(
+        "wait_board blocks up to timeout_secs (integer, default {}, max {})",
+        board::DEFAULT_BOARD_WAIT_TIMEOUT_SECS,
+        board::MAX_BOARD_WAIT_TIMEOUT_SECS
+    );
+    for documented in [
+        "verbose=true returns the full receipt",
+        "interrupt stops the current turn while preserving the child checkpoint; an optional reason string",
+        "post_board also accepts mentions (array of extra @names beyond those in body)",
+        board_timeout.as_str(),
+        "switch_model resumes a worker on a new model keeping history, with an optional reason string",
+        "other fields are rejected with the closest accepted spelling",
+    ] {
+        assert!(
+            action.contains(documented),
+            "action description must document {documented:?}: {action}"
+        );
+    }
+    let until = schema_property_description(&agent_schema, "until");
+    assert!(
+        until.contains(&format!(
+            "timeout_secs (integer, default {}s, max {}s)",
+            SUBAGENT_WAIT_DEFAULT_TIMEOUT_SECS, SUBAGENT_WAIT_MAX_TIMEOUT_SECS
+        )) && until.contains("agent_id narrows it to one child")
+            && until.contains("returns at once when no matching child is running"),
+        "until description must document the wait bound and scope: {until}"
+    );
+    for (key, kind) in [
+        ("timeout_secs", "integer"),
+        ("reason", "string"),
+        ("verbose", "boolean"),
+        ("mentions", "array"),
+    ] {
+        assert_eq!(agent_schema["properties"][key]["type"], kind);
+    }
+    assert_eq!(
+        agent_schema["properties"]["goal"]["required"],
+        json!(["title", "line"])
+    );
+}
+
+#[tokio::test]
+async fn agent_tool_refuses_unknown_and_malformed_fields_before_dispatch() {
+    let tmp = tempdir().expect("tempdir");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 1);
+    let tool = AgentTool::new(manager, stub_runtime());
+    let context = ToolContext::new(tmp.path());
+    for (input, expected) in [
+        (
+            json!({"action": "wait", "timout_secs": 5}),
+            "Did you mean 'timeout_secs'?",
+        ),
+        (
+            json!({"action": "roster", "agent_id": "a"}),
+            "agent action=roster does not accept 'agent_id'.",
+        ),
+        (
+            json!({"action": "plan", "title": "t", "goal": {"title": "g", "line_ok": "x"}}),
+            "goal.line_ok",
+        ),
+        (
+            json!({"op": "wait_board", "timeout_secs": "soon"}),
+            "timeout_secs",
+        ),
+    ] {
+        let error = tool
+            .execute(input.clone(), &context)
+            .await
+            .expect_err("invalid agent input must be refused")
+            .to_string();
+        assert!(error.contains(expected), "{input}: {error}");
+    }
+    let accepted = tool
+        .execute(
+            json!({"action": "wait", "timeout": 1, "until": "all", "id": null}),
+            &context,
+        )
+        .await
+        .expect("legacy wait aliases and null placeholders stay accepted");
+    assert!(
+        accepted.content.contains("nothing to join"),
+        "{}",
+        accepted.content
+    );
 }
 
 #[test]
@@ -7019,7 +8025,7 @@ fn agent_tool_schema_rejects_empty_input_across_provider_forms() {
 }
 
 #[tokio::test]
-async fn agent_message_queues_and_followup_delivers_as_user_provenance() {
+async fn agent_message_delivers_to_running_child_next_step_as_user_provenance() {
     let tmp = tempdir().expect("tempdir");
     let mut inner = SubAgentManager::new(tmp.path().to_path_buf(), 2);
     let (agent_id, mut input_rx) =
@@ -7033,19 +8039,23 @@ async fn agent_message_queues_and_followup_delivers_as_user_provenance() {
             json!({
                 "action": "message",
                 "agent_id": agent_id,
-                "message": "first queued note"
+                "message": "first steer note"
             }),
             &context,
         )
         .await
-        .expect("queue parent message");
-    let queued: Value = serde_json::from_str(&queued.content).expect("queued receipt JSON");
-    assert_eq!(queued["queued"], json!(true));
+        .expect("deliver parent message");
+    let queued: Value = serde_json::from_str(&queued.content).expect("message receipt JSON");
+    assert_eq!(queued["delivered"], json!("next_step"));
+    assert_eq!(queued["queued"], json!(false));
     assert_eq!(queued["woke"], json!(false));
-    assert!(matches!(
-        input_rx.try_recv(),
-        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-    ));
+    assert_eq!(queued["queue_depth"], json!(0));
+    let steer = input_rx
+        .try_recv()
+        .expect("message reaches the live channel");
+    assert!(!steer.interrupt, "message steers without interrupting");
+    assert_eq!(manager.read().await.queued_mail_depth(&agent_id), None);
+    let mut pending_inputs = VecDeque::from([steer]);
 
     let followed_up = tool
         .execute(
@@ -7063,10 +8073,7 @@ async fn agent_message_queues_and_followup_delivers_as_user_provenance() {
     assert_eq!(followed_up["woke"], json!(true));
     assert_eq!(followed_up["queue_depth"], json!(0));
 
-    let mut pending_inputs = VecDeque::from([
-        input_rx.try_recv().expect("queued note delivered"),
-        input_rx.try_recv().expect("followup note delivered"),
-    ]);
+    pending_inputs.push_back(input_rx.try_recv().expect("followup note delivered"));
     let mut messages = Vec::new();
     append_subagent_inputs_as_user_messages(&mut messages, &mut pending_inputs);
     assert_eq!(messages.len(), 2);
@@ -7079,7 +8086,25 @@ async fn agent_message_queues_and_followup_delivers_as_user_provenance() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(delivered, vec!["first queued note", "wake with this steer"]);
+    assert_eq!(delivered, vec!["first steer note", "wake with this steer"]);
+
+    drop(input_rx);
+    let closed = tool
+        .execute(
+            json!({
+                "action": "message",
+                "agent_id": agent_id,
+                "message": "held for later"
+            }),
+            &context,
+        )
+        .await
+        .expect("closed channel still queues");
+    let closed: Value = serde_json::from_str(&closed.content).expect("queued receipt JSON");
+    assert_eq!(closed["queued"], json!(true));
+    assert!(closed.get("delivered").is_none(), "{closed}");
+    assert_eq!(closed["queue_depth"], json!(1));
+    assert_eq!(manager.read().await.queued_mail_depth(&agent_id), Some(1));
 
     {
         let mut manager = manager.write().await;
@@ -7965,13 +8990,7 @@ async fn issue_5633_catalog_and_dispatch_are_one_grant() {
                 "{role:?}: {name} visibility must equal the shell grant"
             );
         }
-        for name in [
-            "Bash",
-            "exec_shell",
-            "terminal_run",
-            "terminal/run",
-            "task_shell_start",
-        ] {
+        for name in ["Bash", "exec_shell", "terminal_run", "task_shell_start"] {
             assert!(!catalog.contains(name) || full_shell, "{role:?}: {name}");
             if !full_shell {
                 let dispatch = registry
@@ -8038,7 +9057,7 @@ async fn issue_5633_catalog_and_dispatch_are_one_grant() {
         // could mistake for a typo.
         if !full_shell {
             let error = registry
-                .execute("child", "terminal/run", json!({"command": "echo probe"}))
+                .execute("child", "terminal_run", json!({"command": "echo probe"}))
                 .await
                 .expect_err("a grant-blocked tool must fail at dispatch")
                 .to_string();
@@ -8280,7 +9299,7 @@ fn test_subagent_tool_registry_reports_unavailable_tools() {
         runtime,
         FleetRole::Scout,
         Some(vec![
-            "File".to_string(),
+            "read".to_string(),
             "update_goal".to_string(),
             "missing_tool".to_string(),
         ]),
@@ -8342,69 +9361,55 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "Web",
         "agent",
         "bash",
-        "context_archive_get",
         "context_archive_search",
-        "diagnostics",
         "file_search",
-        "finance",
         "get_goal",
         "grep_files",
         "handle_read",
         "list_dir",
         "load_skill",
         "lsp",
-        "memory_get",
         "memory_search",
         "notify",
         "present",
-        "project_map",
         "read",
         "read_media",
         "request_plugin_install",
         "request_user_input",
         "retrieve_tool_result",
-        "session_get",
         "session_search",
         "show_data",
         "todo_write",
         "tui_help",
         "validate_data",
-        "verify",
         "web.run",
     ];
     const COUNSEL: &[&str] = &[
         "Git",
         "Web",
         "agent",
-        "context_archive_get",
         "context_archive_search",
-        "diagnostics",
         "file_search",
-        "finance",
         "get_goal",
         "grep_files",
         "handle_read",
         "list_dir",
         "load_skill",
         "lsp",
-        "memory_get",
         "memory_search",
         "notify",
         "present",
-        "project_map",
         "read",
         "read_media",
         "request_plugin_install",
         "request_user_input",
         "retrieve_tool_result",
         "review",
-        "session_get",
         "session_search",
         "show_data",
         "todo_write",
         "tui_help",
         "validate_data",
-        "verify",
         "web.run",
     ];
     const VERIFICATION: &[&str] = &[
@@ -8413,38 +9418,31 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "Web",
         "agent",
         "automation",
-        "context_archive_get",
         "context_archive_search",
-        "diagnostics",
         "file_search",
-        "finance",
         "get_goal",
         "github",
         "grep_files",
         "handle_read",
-        "harness",
         "list_dir",
         "load_skill",
         "lsp",
-        "memory_get",
         "memory_search",
         "notify",
         "present",
-        "project_map",
         "read",
         "read_media",
         "request_plugin_install",
         "request_user_input",
         "retrieve_tool_result",
         "review",
-        "session_get",
+        "rlm",
         "session_search",
         "show_data",
         "tasks",
         "todo_write",
         "tui_help",
         "validate_data",
-        "verify",
         "web.run",
     ];
     const DOER: &[&str] = &[
@@ -8455,26 +9453,19 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "apply_patch",
         "automation",
         "bash",
-        "context_archive_get",
         "context_archive_search",
-        "diagnostics",
         "edit",
         "file_search",
-        "finance",
         "get_goal",
         "github",
         "grep_files",
         "handle_read",
-        "harness",
         "list_dir",
         "load_skill",
         "lsp",
-        "memory_get",
         "memory_search",
-        "note",
         "notify",
         "present",
-        "project_map",
         "read",
         "read_media",
         "remember",
@@ -8483,8 +9474,8 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "retrieve_tool_result",
         "revert_turn",
         "review",
+        "rlm",
         "send_later",
-        "session_get",
         "session_search",
         "show_data",
         "speech",
@@ -8499,7 +9490,6 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         // `tts` is a hidden compat alias for `speech` since #5941.
         "tui_help",
         "validate_data",
-        "verify",
         "web.run",
         "workflow",
         "write",
@@ -8713,6 +9703,137 @@ fn model_tool_names(tools: Vec<Tool>) -> BTreeSet<String> {
 }
 
 #[test]
+fn team_member_coordination_remains_bound_to_the_live_child_and_requires_approval() {
+    struct Coordination {
+        owner: String,
+        workspace: PathBuf,
+    }
+    #[async_trait::async_trait]
+    impl ToolSpec for Coordination {
+        fn name(&self) -> &str {
+            "agent_teams_update_task"
+        }
+        fn description(&self) -> &str {
+            "Update assigned work"
+        }
+        fn input_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        fn capabilities(&self) -> Vec<ToolCapability> {
+            vec![
+                ToolCapability::ExecutesCode,
+                ToolCapability::RequiresApproval,
+            ]
+        }
+        fn allows_team_member(&self, id: &str, workspace: &Path) -> bool {
+            self.owner == id && self.workspace == workspace
+        }
+        async fn execute(&self, _: Value, _: &ToolContext) -> Result<ToolResult, ToolError> {
+            unreachable!()
+        }
+    }
+    let mut child = small_surface_registry(FleetRole::Scout);
+    let owner = child.owner_agent_id.clone();
+    let workspace = child.runtime.context.workspace.clone();
+    child
+        .registry
+        .register(Arc::new(Coordination { owner, workspace }));
+    let name = "agent_teams_update_task";
+    let input = json!({"task_id":"t1", "status":"in_progress"});
+    assert!(child.write_is_denied());
+    assert!(model_tool_names(child.tools_for_model(&FleetRole::Scout)).contains(name));
+    assert!(
+        child
+            .authority
+            .validate(&child.registry, name, &input)
+            .is_ok()
+    );
+    assert!(child.delegation_refusal(name, &input).is_some());
+    child.disallowed_tools.push(name.to_string());
+    assert!(
+        child
+            .authority
+            .validate(&child.registry, name, &input)
+            .is_err()
+    );
+    child.disallowed_tools.pop();
+    child.grant.scope = Some(vec!["read".to_string()]);
+    assert!(
+        child
+            .authority
+            .validate(&child.registry, name, &input)
+            .is_err()
+    );
+    child.grant.scope = None;
+    child.owner_agent_id = "other-child".into();
+    assert!(
+        child
+            .authority
+            .validate(&child.registry, name, &input)
+            .is_err()
+    );
+    assert!(!model_tool_names(child.tools_for_model(&FleetRole::Scout)).contains(name));
+}
+
+#[test]
+fn team_member_approvals_require_a_live_interactive_parent() {
+    use crate::core::authority::auto_review::RunOrigin;
+    let mut request = parse_spawn_request(&json!({"prompt":"check"})).unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    let mut runtime = stub_runtime().with_parent_origin(RunOrigin::Interactive, true);
+    let check = |runtime: &mut SubAgentRuntime, request: &SpawnRequest, expected: bool| {
+        runtime.parent_can_prompt = !expected;
+        bind_team_session_route(runtime, request).unwrap();
+        assert_eq!(runtime.parent_can_prompt, expected);
+    };
+    runtime.event_tx = Some(tx.clone());
+    check(&mut runtime, &request, false);
+    runtime = runtime.with_foreground_children(Arc::new(ForegroundChildRegistry::new()));
+    check(&mut runtime, &request, true);
+    request.detached = true;
+    check(&mut runtime, &request, false);
+    request.detached = false;
+    runtime = runtime.with_parent_origin(RunOrigin::Interactive, false);
+    check(&mut runtime, &request, false);
+    runtime = runtime.with_parent_origin(RunOrigin::Background, true);
+    check(&mut runtime, &request, false);
+    runtime = runtime.with_parent_origin(RunOrigin::Interactive, true);
+    runtime.event_tx = None;
+    check(&mut runtime, &request, false);
+    runtime.event_tx = Some(tx);
+    drop(rx);
+    check(&mut runtime, &request, false);
+}
+
+#[test]
+fn team_member_initial_and_continued_routes_ignore_worker_overrides() {
+    for continuation in [false, true] {
+        let mut runtime = stub_runtime();
+        let original = runtime_route_label(&runtime);
+        runtime
+            .role_models
+            .insert("general".into(), "different-model".into());
+        runtime
+            .role_models
+            .insert("worker".into(), "other-model".into());
+        let mut input = json!({"prompt":"check", "fork_context":continuation});
+        if continuation {
+            input["resume_from"] = json!("agent_member");
+        }
+        let request = parse_spawn_request(&input).unwrap();
+        let (route, source, note) = bind_team_session_route(&mut runtime, &request).unwrap();
+        assert_eq!(route, ModelRoute::Inherit);
+        assert_eq!(source, SpawnRouteSource::RunModel);
+        assert_eq!(runtime_route_label(&runtime), original);
+        assert!(note.is_none());
+        assert!(runtime.route_replacements.is_empty());
+        input["model"] = json!("another-model");
+        let reroute = parse_spawn_request(&input).unwrap();
+        assert!(bind_team_session_route(&mut runtime, &reroute).is_err());
+    }
+}
+
+#[test]
 fn small_surface_legacy_rules_cover_lowercase_primitives_with_deny_wins() {
     let file = vec!["File".to_string()];
     for name in ["read", "write", "edit"] {
@@ -8809,6 +9930,7 @@ fn small_surface_starts_with_core_tools_and_read_only_goal_control() {
             "agent",
             "bash",
             "edit",
+            "execute_tools",
             "file_search",
             "grep_files",
             "list_dir",
@@ -8816,7 +9938,6 @@ fn small_surface_starts_with_core_tools_and_read_only_goal_control() {
             "present",
             "read",
             "todo_write",
-            "tool_search",
             "write",
         ]
         .into_iter()
@@ -8995,6 +10116,7 @@ async fn small_surface_fork_context_survives_fresh_child_discovery() {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "search-1".to_string(),
                     content: json!({
@@ -9195,6 +10317,7 @@ fn small_surface_depth_cap_removes_only_agent() {
         [
             "bash",
             "edit",
+            "execute_tools",
             "file_search",
             "grep_files",
             "list_dir",
@@ -9202,7 +10325,6 @@ fn small_surface_depth_cap_removes_only_agent() {
             "present",
             "read",
             "todo_write",
-            "tool_search",
             "write"
         ]
         .into_iter()
@@ -9234,7 +10356,6 @@ fn subagent_general_catalog_keeps_parent_surface_except_root_goal_mutators() {
             runtime.clone(),
             runtime.agent_tool_surface_options.clone(),
             todo_list.clone(),
-            plan_state.clone(),
         )
         .build(runtime.context.clone());
     let child_registry =
@@ -9276,7 +10397,6 @@ fn subagent_feature_gates_match_parent_agent_surface() {
             runtime.clone(),
             runtime.agent_tool_surface_options.clone(),
             todo_list.clone(),
-            plan_state.clone(),
         )
         .build(runtime.context.clone());
     let child_registry =
@@ -9356,8 +10476,8 @@ fn scout_posture_gate_admits_agent_readonly_bash_commands() {
 
     // The exact command shapes the live dogfood was denied (issue #5426):
     let admitted = [
-        "git -C /Volumes/VIXinSSD/CW/worktrees/demo log --oneline -3",
-        "find /Volumes/VIXinSSD/CW/worktrees/demo/crates -name offering.rs -maxdepth 4 | head -3",
+        "git -C /Volumes/WorkSSD/project/worktrees/demo log --oneline -3",
+        "find /Volumes/WorkSSD/project/worktrees/demo/crates -name offering.rs -maxdepth 4 | head -3",
     ];
     for command in admitted {
         let input = serde_json::json!({ "command": command });
@@ -9381,18 +10501,10 @@ fn scout_posture_gate_admits_agent_readonly_bash_commands() {
         assert!(!registry.envelope_permits("bash", &input), "{command}");
     }
 
-    // Mutation still refused at the gate, legacy `Bash` stays raw-shell-denied
-    // (exact-name match, per the carve-out contract), and a read-only planner
-    // keeps the same bounded admission.
     let touch = serde_json::json!({ "command": "touch .dogfood-should-be-denied" });
     assert!(
         !registry.posture_permits_tool("bash", Some(&touch)),
         "mutating command must stay denied for a scout"
-    );
-    let git_log = serde_json::json!({ "command": "git -C /repo log --oneline -3" });
-    assert!(
-        !registry.posture_permits_tool("Bash", Some(&git_log)),
-        "legacy `Bash` is the raw-shell alias; the carve-out is exact-name `bash` only"
     );
 
     // The execution envelope must agree with the gate (#5438 follow-up):
@@ -9415,10 +10527,6 @@ fn scout_posture_gate_admits_agent_readonly_bash_commands() {
     assert!(
         !registry.envelope_permits("bash", &touch),
         "mutating command must stay refused by the scout envelope"
-    );
-    assert!(
-        !registry.envelope_permits("Bash", &git_log),
-        "legacy `Bash` is not the carve-out name; the envelope must keep refusing it"
     );
 }
 
@@ -9794,34 +10902,27 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
             "Web",
             "agent",
             "bash",
-            "context_archive_get",
             "context_archive_search",
-            "diagnostics",
             "file_search",
-            "finance",
             "get_goal",
             "grep_files",
             "handle_read",
             "list_dir",
             "load_skill",
             "lsp",
-            "memory_get",
             "memory_search",
             "notify",
             "present",
-            "project_map",
             "read",
             "read_media",
             "request_plugin_install",
             "request_user_input",
             "retrieve_tool_result",
-            "session_get",
             "session_search",
             "show_data",
             "todo_write",
             "tui_help",
             "validate_data",
-            "verify",
             "web.run",
         ]
         .into_iter()
@@ -9894,20 +10995,7 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
             .unwrap_or_else(|error| panic!("{role:?} must dispatch a bounded read: {error}"));
         assert_eq!(output, sentinel);
 
-        // ...while the legacy alias is refused at dispatch, not merely hidden.
-        let error = registry
-            .execute(
-                "agent_read_only",
-                "Bash",
-                json!({"command": "cat sentinel.txt"}),
-            )
-            .await
-            .expect_err("legacy Bash must stay denied")
-            .to_string();
-        assert!(
-            error.contains("hardened evidence boundary"),
-            "{role:?} legacy Bash refusal: {error}"
-        );
+        assert!(!registry.registry.contains("Bash"));
 
         // Repository-configured and process-running helpers stay outside the
         // boundary even when their friendly name sounds observational.
@@ -9930,16 +11018,12 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
         // Ordinary statically read-only tools use the same capability flag at
         // catalog and dispatch boundaries; Scout is not a bash-only role.
         for name in [
-            "diagnostics",
             "file_search",
             "grep_files",
             "list_dir",
             "lsp",
-            "memory_get",
             "memory_search",
-            "project_map",
             "validate_data",
-            "verify",
         ] {
             assert!(registry.is_tool_allowed(name), "{role:?} must allow {name}");
             assert!(
@@ -9974,10 +11058,7 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
         );
         assert!(
             registry
-                .envelope_refusal(
-                    "File",
-                    &json!({"action": "write", "path": "src/lib.rs", "content": "nope"})
-                )
+                .envelope_refusal("write", &json!({"path": "src/lib.rs", "content": "nope"}))
                 .is_some(),
             "agent-owned notes must not widen workspace writes"
         );
@@ -10175,7 +11256,6 @@ fn every_fleet_role_catalog_advertises_one_executable_load_skill() {
             runtime.clone(),
             runtime.agent_tool_surface_options.clone(),
             todo_list.clone(),
-            plan_state.clone(),
         )
         .build(runtime.context.clone());
     let parent_load_skills = parent_registry
@@ -10343,9 +11423,8 @@ async fn plan_parent_profile_narrows_even_implementer_child_to_read_only() {
     let err = registry
         .execute(
             "agent_test",
-            "File",
+            "write",
             json!({
-                "action": "write",
                 "path": "plan-parent-write.txt",
                 "content": "denied"
             }),
@@ -10353,7 +11432,7 @@ async fn plan_parent_profile_narrows_even_implementer_child_to_read_only() {
         .await
         .expect_err("Plan parent profile must block writes even for implementer children");
     assert!(
-        err.to_string().contains("not permitted"),
+        err.to_string().contains("not permitted") && err.to_string().contains("read-only"),
         "expected posture rejection, got: {err}"
     );
     assert!(!workspace.join("plan-parent-write.txt").exists());
@@ -12302,6 +13381,69 @@ fn state_writes_follow_a_relocated_state_root() {
         resolved_target.display(),
         writer.path.display()
     );
+
+    let shared = new_shared_subagent_manager(workspace, 1);
+    assert!(
+        shared.blocking_read().store_authority.is_some(),
+        "delegated store admission must succeed under a relocated junction root"
+    );
+    assert!(resolved_target.join("state").join(".gitignore").exists());
+}
+
+#[cfg(windows)]
+fn assert_store_cutover_admits_a_linked_state_root(
+    link: &std::path::Path,
+    relocated: &std::path::Path,
+) {
+    let workspace = link
+        .parent()
+        .expect("link sits under the workspace")
+        .to_path_buf();
+
+    let state_dir = relocated.join("state");
+    std::fs::create_dir_all(&state_dir).expect("mkdir state");
+    std::fs::write(
+        state_dir.join(LEGACY_SUBAGENT_STATE_FILE),
+        serde_json::to_string(&PersistedSubAgentState::default()).expect("legacy store json"),
+    )
+    .expect("write legacy store");
+
+    let state_path = default_state_path(&workspace).expect("state path under the link");
+    assert!(
+        state_path.starts_with(relocated.canonicalize().expect("canonical target")),
+        "the store must land in the link target: {}",
+        state_path.display()
+    );
+
+    let manager = SubAgentManager::new(workspace, 1).with_state_path(state_path);
+    assert!(
+        manager.store_authority.is_some(),
+        "a state root behind a user link must admit its store"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn store_cutover_admits_a_state_root_relocated_behind_a_junction() {
+    let tmp = tempdir().expect("tempdir");
+    let root = tmp.path().canonicalize().expect("canonical root");
+    let workspace = root.join("workspace");
+    let relocated = root.join("relocated-state");
+    std::fs::create_dir_all(&workspace).expect("mkdir workspace");
+    let link = workspace.join(codewhale_config::CODEWHALE_APP_DIR);
+    let output = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&relocated)
+        .output()
+        .expect("invoke Windows junction creation");
+    assert!(
+        output.status.success(),
+        "failed to create junction: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert_store_cutover_admits_a_linked_state_root(&link, &relocated);
 }
 
 #[test]
@@ -12410,6 +13552,46 @@ fn a_linked_codewhale_admission_writes_no_gitignore_through_it() {
     assert!(
         !outside.join("state").join(".gitignore").exists(),
         "a refused admission writes no .gitignore through the link"
+    );
+    assert!(
+        !outside.join("state").exists(),
+        "a refused admission creates no state directory through the link"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_workspace_admits_store_and_refuses_symlinked_gitignore() {
+    let tmp = tempdir().expect("tempdir");
+    let root = tmp.path().canonicalize().expect("canonical root");
+    let real_workspace = root.join("real-workspace");
+    let linked_workspace = root.join("linked-workspace");
+    let outside_target = root.join("outside-gitignore");
+    std::fs::create_dir_all(&real_workspace).expect("mkdir real workspace");
+    std::fs::write(&outside_target, b"keep\n").expect("write outside target");
+    std::os::unix::fs::symlink(&real_workspace, &linked_workspace).expect("link workspace");
+
+    let manager = new_shared_subagent_manager(linked_workspace.clone(), 4);
+    assert!(manager.blocking_read().store_authority.is_some());
+    assert!(
+        real_workspace
+            .join(".codewhale")
+            .join("state")
+            .join(".gitignore")
+            .exists()
+    );
+
+    let state_path = default_state_path(&linked_workspace).expect("state path");
+    let gitignore = state_path.with_file_name(".gitignore");
+    std::fs::remove_file(&gitignore).expect("remove generated gitignore");
+    std::os::unix::fs::symlink(&outside_target, &gitignore).expect("symlink gitignore");
+    assert!(
+        write_state_gitignore(&linked_workspace, &state_path).is_err(),
+        "write_state_gitignore must refuse a symlinked .gitignore"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&outside_target).expect("read outside target"),
+        "keep\n"
     );
 }
 
@@ -13595,6 +14777,35 @@ fn stamp_subagent_summary_truncates_when_over_budget() {
 }
 
 #[test]
+fn truncated_completed_child_sentinel_names_saved_report_ref() {
+    let mut result = make_snapshot(SubAgentStatus::Completed);
+    result.result = Some("r".repeat(subagent_summary_char_budget() + 5_000));
+    let reference = "art_sa_agent_test_report";
+
+    let sentinel_json = |payload: &str| -> serde_json::Value {
+        let start = payload
+            .rfind("<codewhale:subagent.done>")
+            .expect("sentinel")
+            + "<codewhale:subagent.done>".len();
+        let end = payload.rfind("</codewhale:subagent.done>").expect("close");
+        serde_json::from_str(&payload[start..end]).expect("sentinel JSON")
+    };
+
+    let saved = subagent_completion_from_result_with_ref(&result, Some(reference));
+    let parsed = sentinel_json(&saved.payload);
+    assert_eq!(parsed["summary_kind"], "truncated");
+    assert_eq!(parsed["report_ref"], reference);
+    assert!(saved.payload.contains(reference));
+
+    let unsaved = subagent_completion_from_result_with_ref(&result, None);
+    assert!(sentinel_json(&unsaved.payload).get("report_ref").is_none());
+
+    result.result = Some("short report".to_string());
+    let short = subagent_completion_from_result_with_ref(&result, Some(reference));
+    assert!(sentinel_json(&short.payload).get("report_ref").is_none());
+}
+
+#[test]
 fn subagent_failed_sentinel_format_is_well_formed() {
     let mut result = make_snapshot(SubAgentStatus::Failed("boom".to_string()));
     result.agent_id = "agent_zzz".to_string();
@@ -13839,9 +15050,97 @@ fn child_launch_error_names_provider_model_and_route_source() {
 }
 
 #[test]
-fn subagent_runtime_default_depth_does_not_restrict_delegation() {
-    // Sanity-check the constant — bumping it without a test means stale docs.
-    assert_eq!(DEFAULT_MAX_SPAWN_DEPTH, u32::MAX);
+fn subagent_runtime_default_depth_is_bounded() {
+    assert_eq!(DEFAULT_MAX_SPAWN_DEPTH, 3);
+}
+
+#[test]
+fn subagent_completion_emits_distinct_events_for_interrupted_and_cancelled() {
+    let mut interrupted = make_snapshot(SubAgentStatus::Interrupted("API timeout".to_string()));
+    interrupted.checkpoint = Some(build_subagent_checkpoint(
+        &interrupted.agent_id,
+        "API timeout",
+        &[Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "hi".to_string(),
+                cache_control: None,
+            }],
+        }],
+        2,
+        true,
+    ));
+    let interrupted_completion = subagent_completion_from_result(&interrupted);
+    assert!(!interrupted_completion.is_high_priority_failure());
+    let interrupted_json = interrupted_completion
+        .payload
+        .lines()
+        .last()
+        .unwrap()
+        .trim_start_matches("<codewhale:subagent.done>")
+        .trim_end_matches("</codewhale:subagent.done>");
+    let parsed: serde_json::Value = serde_json::from_str(interrupted_json).unwrap();
+    assert_eq!(parsed["event"], "subagent.interrupted");
+    assert_eq!(parsed["status"], "interrupted");
+    assert_eq!(parsed["summary_kind"], "interrupted");
+    assert_ne!(parsed["summary_kind"], "complete");
+    assert_eq!(parsed["continuable"], true);
+    assert_eq!(
+        parsed["transcript_handle"],
+        format!("agent:{}/full_transcript", interrupted.agent_id)
+    );
+
+    let truncated_interrupted_sentinel =
+        subagent_stopped_sentinel(&interrupted, "subagent.interrupted", true);
+    let truncated_interrupted_json = truncated_interrupted_sentinel
+        .trim_start_matches("<codewhale:subagent.done>")
+        .trim_end_matches("</codewhale:subagent.done>");
+    let parsed_truncated: serde_json::Value =
+        serde_json::from_str(truncated_interrupted_json).unwrap();
+    assert_eq!(parsed_truncated["summary_kind"], "truncated");
+    assert_ne!(parsed_truncated["summary_kind"], "complete");
+
+    let cancelled = make_snapshot(SubAgentStatus::Cancelled);
+    let cancelled_completion = subagent_completion_from_result(&cancelled);
+    assert!(!cancelled_completion.is_high_priority_failure());
+    let cancelled_json = cancelled_completion
+        .payload
+        .lines()
+        .last()
+        .unwrap()
+        .trim_start_matches("<codewhale:subagent.done>")
+        .trim_end_matches("</codewhale:subagent.done>");
+    let parsed: serde_json::Value = serde_json::from_str(cancelled_json).unwrap();
+    assert_eq!(parsed["event"], "subagent.cancelled");
+    assert_eq!(parsed["status"], "cancelled");
+    assert_eq!(parsed["summary_kind"], "cancelled");
+    assert_ne!(parsed["summary_kind"], "complete");
+}
+
+#[test]
+fn write_authority_schema_documents_read_only_shell_clamp() {
+    let manager = Arc::new(RwLock::new(SubAgentManager::new(PathBuf::from("."), 1)));
+    let schema = AgentTool::new(manager, stub_runtime()).input_schema();
+    let description = schema["properties"]["write_authority"]["description"]
+        .as_str()
+        .expect("write_authority description");
+    assert!(
+        description.contains("read-only inspection"),
+        "{description}"
+    );
+    assert!(description.contains("deny rules"), "{description}");
+}
+
+#[test]
+fn terminal_mailbox_message_preserves_budget_exhausted_variant() {
+    let mut snap = make_snapshot(SubAgentStatus::BudgetExhausted);
+    snap.result = Some("step budget exhausted".to_string());
+    let msg = terminal_mailbox_message(&snap, None);
+    assert!(matches!(
+        msg,
+        MailboxMessage::BudgetExhausted { ref agent_id, ref summary }
+            if agent_id == &snap.agent_id && summary.contains("step budget exhausted")
+    ));
 }
 
 #[test]
@@ -14305,17 +15604,13 @@ async fn subagent_registry_blocks_approval_tools_without_parent_auto_approve() {
     let registry = ChildCoreProbe::new(
         runtime,
         FleetRole::Worker,
-        Some(vec!["Bash".to_string()]),
+        Some(vec!["bash".to_string()]),
         Arc::new(Mutex::new(TodoList::new())),
         Arc::new(Mutex::new(PlanState::default())),
     );
 
     let err = registry
-        .execute(
-            "agent_test",
-            "Bash",
-            json!({"action": "run", "command": "echo hi"}),
-        )
+        .execute("agent_test", "bash", json!({"command": "echo hi"}))
         .await
         .expect_err("approval-gated child tool should be blocked");
 
@@ -14353,22 +15648,21 @@ async fn prompt_only_general_cannot_mutate_under_parent_auto_approve() {
     let write_error = registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "forbidden.txt", "content": "no"}),
+            "write",
+            json!({"path": "forbidden.txt", "content": "no"}),
         )
         .await
         .expect_err("read-only General must not write under auto approval");
     assert!(write_error.to_string().contains("not permitted"));
     let shell_error = registry
-        .execute(
-            "agent_test",
-            "Bash",
-            json!({"action": "run", "command": "touch shell.txt"}),
-        )
+        .execute("agent_test", "bash", json!({"command": "touch shell.txt"}))
         .await
         .expect_err("read-only General must not receive mutating shell");
     assert!(
-        shell_error.to_string().contains("not available"),
+        matches!(
+            shell_error.downcast_ref::<ToolError>(),
+            Some(ToolError::PermissionDenied { .. })
+        ),
         "got: {shell_error}"
     );
     assert!(!tmp.path().join("forbidden.txt").exists());
@@ -14478,8 +15772,7 @@ async fn child_write_tool_fails_closed_outside_registered_scope_body() {
             "File".into(),
             "Bash".into(),
             "Run".into(),
-            "agents/coordinate".into(),
-            "work_update".into(),
+            "todo_write".into(),
             "agent".into(),
         ]),
         Arc::new(Mutex::new(TodoList::new())),
@@ -14488,24 +15781,24 @@ async fn child_write_tool_fails_closed_outside_registered_scope_body() {
     registry
         .execute(
             "agent_scoped",
-            "File",
-            json!({"action": "write", "path": "src/ok.txt", "content": "ok"}),
+            "write",
+            json!({"path": "src/ok.txt", "content": "ok"}),
         )
         .await
         .expect("in-scope write");
     registry
         .execute(
             "agent_scoped",
-            "agents/coordinate",
-            json!({"action": "claim", "roots": ["docs/guides"]}),
+            "agent",
+            json!({"action": "claim", "write_roots": ["docs/guides"]}),
         )
         .await
         .expect("coordination-only non-overlapping scope expansion stays available");
     let claim_collision = registry
         .execute(
             "agent_scoped",
-            "agents/coordinate",
-            json!({"action": "claim", "roots": ["conflict/nested"]}),
+            "agent",
+            json!({"action": "claim", "write_roots": ["conflict/nested"]}),
         )
         .await
         .expect_err("coordination scope expansion still rejects live overlap")
@@ -14517,7 +15810,7 @@ async fn child_write_tool_fails_closed_outside_registered_scope_body() {
     registry
         .execute(
             "agent_scoped",
-            "work_update",
+            "todo_write",
             json!({
                 "todos": [{"content": "bounded edit", "status": "in_progress"}]
             }),
@@ -14571,8 +15864,8 @@ async fn child_write_tool_fails_closed_outside_registered_scope_body() {
     let err = registry
         .execute(
             "agent_scoped",
-            "File",
-            json!({"action": "write", "path": "docs/no.txt", "content": "no"}),
+            "write",
+            json!({"path": "docs/no.txt", "content": "no"}),
         )
         .await
         .expect_err("out-of-scope write must fail")
@@ -14587,26 +15880,14 @@ async fn child_write_tool_fails_closed_outside_registered_scope_body() {
     assert!(!err.contains("agents/coordinate"), "{err}");
     assert!(!tmp.path().join("docs/no.txt").exists());
     let run_err = registry
-        .execute(
-            "agent_scoped",
-            "Run",
-            json!({
-                "action": "verifiers",
-                "commands": [{
-                    "name": "escape",
-                    "program": "/bin/sh",
-                    "args": ["-c", "touch docs/run-escape.txt"]
-                }]
-            }),
-        )
+        .execute("agent_scoped", "Run", json!({"action": "verifiers"}))
         .await
-        .expect_err("custom verifier commands cannot bypass shared write ownership")
+        .expect_err("verifier gates cannot bypass shared write ownership")
         .to_string();
     assert!(
         run_err.contains("cannot prove a bounded file target"),
         "{run_err}"
     );
-    assert!(!tmp.path().join("docs/run-escape.txt").exists());
 }
 
 /// A lone writer in the shared checkout keeps its shell.
@@ -14648,12 +15929,7 @@ async fn lone_shared_writer_keeps_unbounded_shell_body() {
         FleetRole::Builder,
         "agent_solo".into(),
         "implementer".into(),
-        Some(vec![
-            "File".into(),
-            "Bash".into(),
-            "Run".into(),
-            "agents/coordinate".into(),
-        ]),
+        Some(vec!["File".into(), "Bash".into(), "Run".into()]),
         Arc::new(Mutex::new(TodoList::new())),
         Arc::new(Mutex::new(PlanState::default())),
     );
@@ -14661,8 +15937,8 @@ async fn lone_shared_writer_keeps_unbounded_shell_body() {
     let result = registry
         .execute(
             "agent_solo",
-            "Bash",
-            json!({"action": "run", "command": "echo solo > solo.txt"}),
+            "bash",
+            json!({"command": "echo solo > solo.txt"}),
         )
         .await;
     if let Err(err) = &result {
@@ -14710,7 +15986,12 @@ fn contended_builder_registry(
         FleetRole::Builder,
         owner.to_string(),
         "implementer".into(),
-        Some(vec!["File".into(), "Bash".into()]),
+        Some(vec![
+            "read".into(),
+            "write".into(),
+            "edit".into(),
+            "bash".into(),
+        ]),
         Arc::new(Mutex::new(TodoList::new())),
         Arc::new(Mutex::new(PlanState::default())),
     )
@@ -14757,7 +16038,7 @@ async fn contended_shared_writers_keep_proven_readonly_shell_body() {
     for owner in ["agent_a", "agent_b"] {
         let registry = contended_builder_registry(&manager, tmp.path(), owner);
         registry
-            .execute(owner, "Bash", json!({"action": "run", "command": "ls src"}))
+            .execute(owner, "bash", json!({"command": "ls src"}))
             .await
             .unwrap_or_else(|err| {
                 panic!("proven read-only shell must survive contention for {owner}: {err}")
@@ -14802,11 +16083,7 @@ async fn contended_shared_writer_keeps_its_shell_body() {
     }
     let registry = contended_builder_registry(&manager, tmp.path(), "agent_a");
     if let Err(err) = registry
-        .execute(
-            "agent_a",
-            "Bash",
-            json!({"action": "run", "command": "touch src/a2.txt"}),
-        )
+        .execute("agent_a", "bash", json!({"command": "touch src/a2.txt"}))
         .await
     {
         assert!(
@@ -14887,7 +16164,9 @@ async fn panicked_child_task_terminalizes_and_stops_gating_peers() {
 /// reaches `WaitingForUser` can never be answered — nothing will resume or
 /// finalize it — so it must not count as a live coordination owner, and a
 /// claim leaked by a settled headless worker must still be sweepable by
-/// `release`. A *paired* child waiting on the user is untouched.
+/// `release`. A *paired* child whose loop is still alive is untouched; an
+/// interrupted one follows its agent and stops gating — see
+/// [`interrupted_child_stops_gating_later_writers`].
 #[test]
 fn waiting_for_user_headless_worker_is_not_a_live_coordination_owner() {
     let tmp = tempdir().expect("tempdir");
@@ -14926,14 +16205,10 @@ fn waiting_for_user_headless_worker_is_not_a_live_coordination_owner() {
         "release must actually clear the claim a settled headless worker leaks"
     );
 
-    // The interactive case is preserved: a paired child waiting on the user
-    // keeps its claim — the user can still answer and the child will write.
+    // The interactive case is preserved: a paired child parked on an
+    // approval prompt is still Running — the user can still answer and the
+    // same loop will write again.
     let paired = manager.insert_test_running_agent("paired", &workspace);
-    manager
-        .agents
-        .get_mut(&paired)
-        .expect("paired agent")
-        .status = SubAgentStatus::Interrupted("awaiting user input".to_string());
     manager
         .worker_records
         .get_mut(&paired)
@@ -14941,7 +16216,20 @@ fn waiting_for_user_headless_worker_is_not_a_live_coordination_owner() {
         .status = AgentWorkerStatus::WaitingForUser;
     assert!(
         manager.is_live_coordination_owner(&paired),
-        "an interactive child waiting on the user stays live"
+        "a Running child waiting on an approval stays live"
+    );
+
+    // An interrupted child also parks its record in WaitingForUser, but its
+    // loop is gone and a resume runs under a new id: nothing can write under
+    // this id again, so it must not gate later writers.
+    manager
+        .agents
+        .get_mut(&paired)
+        .expect("paired agent")
+        .status = SubAgentStatus::Interrupted("interrupted by parent".to_string());
+    assert!(
+        !manager.is_live_coordination_owner(&paired),
+        "an interrupted child must not stay live through its parked worker record"
     );
 }
 
@@ -14959,6 +16247,8 @@ fn claim_shared_root(manager: &mut SubAgentManager, owner: &str, root: &str) -> 
             },
             false,
             &workspace,
+            None,
+            &[],
         )
         .map(|_| ())
 }
@@ -15046,6 +16336,127 @@ async fn a_parked_child_stops_holding_its_write_claim() {
     );
 }
 
+/// A parent interrupt that lands while a child sits on an approval prompt
+/// (or before its terminal commit) leaves the paired worker record parked in
+/// `WaitingForUser` next to an `Interrupted` agent carrying a continuable
+/// checkpoint. Counting that record as a live writer kept the interrupted
+/// child's claim gating every later writer in the session — including the
+/// child's own resume, which contends for the same scope. Nothing can write
+/// under the interrupted id again: a resume (`followup` on an interrupted
+/// child) re-dispatches a fresh loop under a new agent id that registers its
+/// own claim, and approval delivery is rejected once a stop was requested.
+#[tokio::test]
+async fn interrupted_child_stops_gating_later_writers() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    std::fs::create_dir_all(workspace.join("src/shared")).expect("claimed tree");
+    let mut manager = SubAgentManager::new(workspace.clone(), 8);
+
+    let first = manager.insert_test_running_agent("writer_a", &workspace);
+    claim_shared_root(&mut manager, &first, "src/shared").expect("initial claim");
+    assert!(
+        manager.is_live_coordination_owner(&first),
+        "a running writer holds its claim"
+    );
+    claim_shared_root(&mut manager, "agent_peer", "src/shared")
+        .expect_err("a live writer's overlapping scope must still contend");
+
+    // The exact pairing a parent interrupt leaves behind: the agent leaves
+    // `Running` with a continuable checkpoint while its worker record stays
+    // parked in `WaitingForUser`.
+    manager.agents.get_mut(&first).expect("agent").status =
+        SubAgentStatus::Interrupted("interrupted by parent".to_string());
+    manager.agents.get_mut(&first).expect("agent").checkpoint = Some(build_subagent_checkpoint(
+        &first,
+        "interrupted by parent",
+        &[text_message("user", "prior work")],
+        1,
+        true,
+    ));
+    manager
+        .worker_records
+        .get_mut(&first)
+        .expect("worker record")
+        .status = AgentWorkerStatus::WaitingForUser;
+    assert!(
+        !manager.is_live_coordination_owner(&first),
+        "an interrupted child cannot write again under its own id"
+    );
+    assert!(
+        !manager.admissible_coordination_owners().contains(&first),
+        "admission and the liveness predicate share one answer"
+    );
+
+    // A later writer overlapping the interrupted claim must be admitted —
+    // the slot the child's own resume takes, since `followup` on an
+    // interrupted child re-dispatches under a new id.
+    claim_shared_root(&mut manager, "agent_resume", "src/shared")
+        .expect("a later writer must not be gated by the interrupted claim");
+    assert!(
+        manager
+            .live_peer_shared_write_claim_owners("agent_resume")
+            .is_empty(),
+        "and the interrupted owner must not gate the resumed child's shell"
+    );
+
+    // The answer is re-evaluated live in both directions: a record that
+    // returns to an active status under an agent that is still `Interrupted`
+    // stays dead, and a re-dispatch that restores the agent to `Running`
+    // re-arms the claim through the same predicate.
+    manager.record_worker_event(&first, AgentWorkerStatus::Running, None, None, None);
+    assert!(
+        !manager.is_live_coordination_owner(&first),
+        "an active record cannot outlive its interrupted agent's liveness"
+    );
+    manager.agents.get_mut(&first).expect("agent").status = SubAgentStatus::Running;
+    assert!(
+        manager.is_live_coordination_owner(&first),
+        "a re-dispatched id is a live writer again"
+    );
+}
+
+/// Negative for the interrupted-child rule: the #5906 park/ask carve-out is
+/// unchanged. A `parked_at_turn_end` record is still excluded by its own
+/// flag even when the interrupted rule does not apply (the paired agent is
+/// not `Interrupted`), and a paired waiting record next to a non-Running,
+/// non-interrupted agent keeps the answer it had before this fix.
+#[test]
+fn parked_at_turn_end_exclusion_unchanged_by_the_interrupted_child_rule() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let mut manager = SubAgentManager::new(workspace.clone(), 8);
+
+    let parked = manager.insert_test_running_agent("parked_flag", &workspace);
+    {
+        let record = manager
+            .worker_records
+            .get_mut(&parked)
+            .expect("worker record");
+        record.status = AgentWorkerStatus::WaitingForUser;
+        record.parked_at_turn_end = true;
+    }
+    manager.agents.get_mut(&parked).expect("agent").status = SubAgentStatus::Completed;
+    assert!(
+        !manager.is_live_coordination_owner(&parked),
+        "the parked carve-out still refuses liveness on its own flag"
+    );
+
+    // Boundary control: the fix is scoped to interrupted agents. The same
+    // pairing without the park flag keeps its pre-fix answer, so the
+    // interrupted rule has not widened into "any settled pairing is dead".
+    {
+        let record = manager
+            .worker_records
+            .get_mut(&parked)
+            .expect("worker record");
+        record.parked_at_turn_end = false;
+    }
+    assert!(
+        manager.is_live_coordination_owner(&parked),
+        "a non-interrupted pairing keeps its prior liveness answer"
+    );
+}
+
 /// #5906: `cancel` is the release path the contention refusal names, and it was
 /// a no-op on exactly the records that leak — `cancel_agent` returned early
 /// because the child had already left `Running`, leaving a non-terminal worker
@@ -15059,8 +16470,10 @@ async fn cancelling_a_settled_waiting_child_terminalizes_it_and_releases_its_cla
 
     let waiting = manager.insert_test_running_agent("waiting", &workspace);
     claim_shared_root(&mut manager, &waiting, "src/shared").expect("initial claim");
-    // A paired child that genuinely asked the user something: still live,
-    // because the user can answer and the child will write again.
+    // A settled child that asked the user something: its agent has already
+    // left `Running`, so the loop that would consume an answer is gone. The
+    // question is answered by resuming under a new agent id, so the claim
+    // must stop gating that resume's scope before any cancel.
     manager.agents.get_mut(&waiting).expect("agent").status =
         SubAgentStatus::Interrupted("awaiting user input".to_string());
     manager.agents.get_mut(&waiting).expect("agent").needs_input = Some(SubAgentNeedsInput {
@@ -15072,11 +16485,11 @@ async fn cancelling_a_settled_waiting_child_terminalizes_it_and_releases_its_cla
         .expect("worker record")
         .status = AgentWorkerStatus::WaitingForUser;
     assert!(
-        manager.is_live_coordination_owner(&waiting),
-        "an unanswered question is not a leak"
+        !manager.is_live_coordination_owner(&waiting),
+        "an interrupted child's question is answered by a resume under a new id"
     );
     claim_shared_root(&mut manager, "agent_peer", "src/shared")
-        .expect_err("its claim legitimately blocks while the question stands");
+        .expect("the interrupted child's claim must stop refusing the peer");
 
     manager.cancel_agent(&waiting).expect("cancel");
 
@@ -15099,10 +16512,8 @@ async fn cancelling_a_settled_waiting_child_terminalizes_it_and_releases_its_cla
     );
     assert!(
         !manager.is_live_coordination_owner(&waiting),
-        "and the claim releases through the one liveness predicate"
+        "and the claim stays released through the one liveness predicate"
     );
-    claim_shared_root(&mut manager, "agent_peer", "src/shared")
-        .expect("the cancelled child's claim must stop refusing the peer");
 }
 
 /// #5906: the reported claim named a worktree that had since been deleted with
@@ -15231,8 +16642,8 @@ async fn implementer_delegation_allows_suggest_write_without_parent_auto_approve
     let result = registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "delegated.txt", "content": "hello"}),
+            "write",
+            json!({"path": "delegated.txt", "content": "hello"}),
         )
         .await
         .expect("delegated write should be allowed for implementer");
@@ -15267,9 +16678,8 @@ async fn workflow_accept_edits_allows_general_file_write_without_parent_auto_app
     let result = registry
         .execute(
             "agent_test",
-            "File",
+            "write",
             json!({
-                "action": "write",
                 "path": "workflow_edit.txt",
                 "content": "from workflow"
             }),
@@ -15282,11 +16692,7 @@ async fn workflow_accept_edits_allows_general_file_write_without_parent_auto_app
     assert!(!result.contains("requires approval"), "{result}");
 
     let err = registry
-        .execute(
-            "agent_test",
-            "Bash",
-            json!({"action": "run", "command": "echo hi"}),
-        )
+        .execute("agent_test", "bash", json!({"command": "echo hi"}))
         .await
         .expect_err("shell must still require parent auto-approve");
     assert!(
@@ -15314,8 +16720,8 @@ async fn general_delegation_still_blocks_suggest_write_without_parent_auto_appro
     let err = registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "general.txt", "content": "ok"}),
+            "write",
+            json!({"path": "general.txt", "content": "ok"}),
         )
         .await
         .expect_err("general agent should not silently gain write permission");
@@ -15351,9 +16757,8 @@ async fn explore_role_still_blocks_suggest_writes_without_parent_auto_approve() 
     let err = registry
         .execute(
             "agent_test",
-            "File",
+            "write",
             json!({
-                "action": "write",
                 "path": "should_not_appear.txt",
                 "content": "denied"
             }),
@@ -15362,7 +16767,7 @@ async fn explore_role_still_blocks_suggest_writes_without_parent_auto_approve() 
         .expect_err("explore agents must not write");
     let msg = err.to_string();
     assert!(
-        msg.contains("explore") && msg.contains("not permitted"),
+        msg.contains("read-only worker") && msg.contains("not available"),
         "explore writes should be rejected with a role-aware message: {msg}"
     );
     assert!(
@@ -15390,11 +16795,7 @@ async fn explore_role_blocks_writes_even_under_parent_auto_approve() {
 
     std::fs::write(tmp.path().join("allowed.txt"), "visible").unwrap();
     let read = registry
-        .execute(
-            "agent_test",
-            "File",
-            json!({"action": "read", "path": "allowed.txt"}),
-        )
+        .execute("agent_test", "read", json!({"path": "allowed.txt"}))
         .await
         .expect("Explore should retain canonical read access");
     assert!(read.contains("visible"));
@@ -15402,13 +16803,13 @@ async fn explore_role_blocks_writes_even_under_parent_auto_approve() {
     let err = registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "nope.txt", "content": "denied"}),
+            "write",
+            json!({"path": "nope.txt", "content": "denied"}),
         )
         .await
         .expect_err("explore must not write even under parent auto-approve");
     assert!(
-        err.to_string().contains("not permitted"),
+        err.to_string().contains("read-only worker") && err.to_string().contains("not available"),
         "expected posture rejection, got: {err}"
     );
     assert!(
@@ -15429,17 +16830,13 @@ async fn delegated_write_role_still_blocks_required_tools() {
     let registry = ChildCoreProbe::new(
         runtime,
         FleetRole::Builder,
-        Some(vec!["Bash".to_string()]),
+        Some(vec!["bash".to_string()]),
         Arc::new(Mutex::new(TodoList::new())),
         Arc::new(Mutex::new(PlanState::default())),
     );
 
     let err = registry
-        .execute(
-            "agent_test",
-            "Bash",
-            json!({"action": "run", "command": "echo hi"}),
-        )
+        .execute("agent_test", "bash", json!({"command": "echo hi"}))
         .await
         .expect_err("Required-level shell must still need parent auto-approve");
     assert!(
@@ -15587,8 +16984,8 @@ async fn worker_child_inherits_workspace_write_carve_out_without_parent_auto_app
     registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "carveout.txt", "content": "hi"}),
+            "write",
+            json!({"path": "carveout.txt", "content": "hi"}),
         )
         .await
         .expect("in-workspace write should take the carve-out");
@@ -15600,12 +16997,12 @@ async fn worker_child_inherits_workspace_write_carve_out_without_parent_auto_app
     // Sensitive files, `.git` internals, and out-of-tree paths keep the
     // delegation error.
     for input in [
-        json!({"action": "write", "path": ".env", "content": "x"}),
-        json!({"action": "write", "path": ".git/config", "content": "x"}),
-        json!({"action": "write", "path": "../escape.txt", "content": "x"}),
+        json!({"path": ".env", "content": "x"}),
+        json!({"path": ".git/config", "content": "x"}),
+        json!({"path": "../escape.txt", "content": "x"}),
     ] {
         let err = registry
-            .execute("agent_test", "File", input.clone())
+            .execute("agent_test", "write", input.clone())
             .await
             .expect_err("excluded targets must stay gated");
         assert!(
@@ -15635,8 +17032,8 @@ async fn worker_child_write_carve_out_requires_a_git_work_tree() {
     let err = registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "nope.txt", "content": "x"}),
+            "write",
+            json!({"path": "nope.txt", "content": "x"}),
         )
         .await
         .expect_err("non-git workspace keeps the delegation gate");
@@ -15675,11 +17072,7 @@ async fn builder_child_verification_asks_like_shell() {
         "unexpected error: {verification_err}"
     );
     let shell_err = registry
-        .execute(
-            "agent_test",
-            "Bash",
-            json!({"action": "run", "command": "echo nope"}),
-        )
+        .execute("agent_test", "bash", json!({"command": "echo nope"}))
         .await
         .expect_err("arbitrary shell stays gated for children of non-auto parents");
     assert!(
@@ -15803,8 +17196,8 @@ async fn auto_approved_parent_runs_required_tools_in_subagent() {
     registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "auto.txt", "content": "auto"}),
+            "write",
+            json!({"path": "auto.txt", "content": "auto"}),
         )
         .await
         .expect("auto-approved parent should allow writes");
@@ -15822,6 +17215,7 @@ fn subagent_request_budget_inherits_the_resolved_route_allowance() {
 #[test]
 fn incomplete_response_failure_keeps_the_provider_stop_cause() {
     let response = MessageResponse {
+        tool_projection_warning: None,
         id: "response_incomplete".to_string(),
         r#type: "message".to_string(),
         role: "assistant".to_string(),
@@ -16474,6 +17868,7 @@ pub fn stub_runtime() -> SubAgentRuntime {
     SubAgentRuntime {
         client: stub_client(),
         api_config: Some(std::sync::Arc::new(stub_config)),
+        provider_health: Default::default(),
         model: "deepseek-v4-flash".to_string(),
         locale_tag: "en".to_string(),
         auto_model: false,
@@ -16513,6 +17908,7 @@ pub fn stub_runtime() -> SubAgentRuntime {
         root_approved_plan: None,
         parent_pinned_project_instructions: std::sync::Arc::default(),
         isolated_worktree: false,
+        fleet_coordination: false,
         parent_auto_review_state: None,
         approval_receipt_store: Some(Ok(crate::approval_log::ApprovalReceiptStore::new(
             crate::test_support::test_scratch_dir("codewhale-child-approval-tests"),
@@ -16894,14 +18290,16 @@ fn active_session_owns_every_roster_and_control_resolution() {
         "a child must not cancel a sibling even within the same session"
     );
 
-    manager
+    let receipt = manager
         .queue_running_parent_message_for_session(
             "session-a",
             &agent_a,
             "same-session message".to_string(),
         )
         .expect("same-session message");
-    assert_eq!(manager.queued_mail_depth(&agent_a), Some(1));
+    assert!(receipt.woke);
+    assert_eq!(receipt.queue_depth, 0);
+    assert_eq!(manager.queued_mail_depth(&agent_a), None);
     manager
         .cancel_agent_for_session("session-a", &agent_a)
         .expect("same-session cancel");
@@ -17654,6 +19052,7 @@ async fn run_subagent_task_claims_before_delivery_and_then_finalizes() {
         .expect("prepare caller-owned child");
     let identity = prepared.identity().clone();
     let configuration = FrozenChildConfiguration {
+        member_name: None,
         persona: Some("Exact persona\nincluding spacing  ".to_string()),
         denied_tools: vec!["write".to_string()],
         delivery: ChildActivationDelivery::Caller,
@@ -17696,6 +19095,26 @@ async fn run_subagent_task_claims_before_delivery_and_then_finalizes() {
     );
     assert!(completion_rx.try_recv().is_err());
     let mut held = manager.write().await;
+    assert!(
+        !held
+            .activation_running(&identity)
+            .expect("exact settled activation")
+    );
+    assert!(
+        held.try_followup_running_activation(&identity, "late prompt".to_string())
+            .expect("a settled member is not an error")
+            .is_none()
+    );
+    assert!(!held.queued_mail.contains_key(&identity.child_id));
+    assert!(held.activation_running(&wrong).is_err());
+    assert!(
+        held.try_followup_running_activation(&wrong, "late prompt".to_string())
+            .is_err()
+    );
+    assert!(
+        held.followup_activation(&wrong, "late prompt".to_string())
+            .is_err()
+    );
     assert!(
         held.terminal_results_excluding_for_session("activation-session", &HashSet::new())
             .is_empty()
@@ -19120,6 +20539,33 @@ fn operator_model_for_subagent_enumerates_from_catalog_facade() {
 }
 
 #[test]
+fn operator_model_for_subagent_preserves_custom_base_url_model_without_live_catalog() {
+    let _env = crate::test_support::lock_test_env();
+    let _live = crate::provider_lake::lock_live_snapshot();
+    crate::provider_lake::clear_live_snapshot();
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut config = codewhale_runtime::config::Config::default().with_legacy_root(
+        Some("test-key".to_string()),
+        Some("http://127.0.0.1:8080/v1".to_string()),
+    );
+    config.default_text_model = Some("mock-fleet-model".to_string());
+    let client = CodewhaleClient::new(&config).expect("custom base_url client");
+    let mut runtime = stub_runtime();
+    runtime.client = client;
+    runtime.api_config = Some(std::sync::Arc::new(config));
+    runtime.model = "mock-fleet-model".to_string();
+
+    assert_eq!(operator_model_for_subagent(&runtime), "mock-fleet-model");
+    let inherited = ensure_subagent_model_for_provider(
+        &runtime,
+        &ModelRoute::Inherit,
+        "mock-fleet-model".to_string(),
+    )
+    .expect("inherit on custom base_url should preserve parent model");
+    assert_eq!(inherited, "mock-fleet-model");
+}
+
+#[test]
 fn normalize_requested_subagent_model_is_provider_aware() {
     assert_eq!(
         normalize_requested_subagent_model(
@@ -20226,10 +21672,7 @@ async fn worker_stops_with_typed_wall_time_reason_body() {
         .expect("wall-budget checkpoint")
         .reason;
     assert_eq!(reason, "child wall-time work budget exhausted");
-    assert_eq!(
-        subagent_failure_class(&result.status, reason),
-        "wall_time_budget"
-    );
+    assert_eq!(subagent_failure_class(&result, reason), "wall_time_budget");
 }
 
 /// Scripted provider for the child-compaction test. Task steps call
@@ -21852,7 +23295,7 @@ async fn test_disallowed_tools_execute_rejects_denied_tool() {
     let registry = new_registry_with_disallowed(runtime, None);
 
     // The inherited legacy deny applies to both available shell spellings.
-    for name in ["bash", "Bash"] {
+    for name in ["bash"] {
         let result = registry
             .execute(
                 "agent_test",
@@ -22631,14 +24074,14 @@ fn the_unified_rlm_action_cannot_bypass_a_denied_alias() {
         );
     }
 
-    // Visibility: new model turns use the single session-persistent kernel,
-    // so the compatibility action family is never advertised to a child.
-    assert!(
-        registry
-            .tools_for_model(&FleetRole::Builder)
-            .iter()
-            .all(|tool| tool.name != "rlm"),
-        "the compatibility RLM family must stay hidden from new child turns"
+    let rlm_tool = registry
+        .tools_for_model(&FleetRole::Builder)
+        .into_iter()
+        .find(|tool| tool.name == "rlm")
+        .expect("canonical rlm tool stays visible with bounded actions");
+    assert_eq!(
+        rlm_tool.input_schema["properties"]["action"]["enum"],
+        json!(["session_objects", "configure", "close"]),
     );
 }
 
@@ -22716,34 +24159,18 @@ fn a_network_denied_child_cannot_address_a_remote_location_through_any_tool() {
     }
 }
 
-/// A read-only member keeps `Run.verifiers` so it can do its job, but the
-/// `commands` array spawns arbitrary programs — `bash -lc 'rm -rf src'` is the
-/// raw shell the deny list just removed, re-entered through the door left open
-/// for honest verification. The tool stays; the escape hatch does not.
+/// A read-only member keeps `Run` so it can do its job, but a raw cargo argv
+/// can name a program — the raw shell the deny list just removed, re-entered
+/// through the door left open for honest verification. The tool stays; the
+/// escape hatch does not.
 #[test]
 fn a_read_only_member_cannot_smuggle_commands_through_the_verifier_surface() {
     for (name, input) in [
         (
             "Run",
-            json!({
-                "action": "verifiers",
-                "commands": [{
-                    "name": "x",
-                    "program": "bash",
-                    "args": ["-lc", "rm -rf src"]
-                }]
-            }),
-        ),
-        (
-            "Run",
             json!({"action": "tests", "args": "--manifest-path /tmp/evil.toml"}),
         ),
         ("Run", json!({"action": "tests", "args": "--all"})),
-        // Wrong-typed values fail closed rather than reading as "absent".
-        (
-            "Run",
-            json!({"action": "verifiers", "commands": "bash -lc whoami"}),
-        ),
     ] {
         assert!(
             reject_unbounded_verification(name, &input, false).is_err(),
@@ -22754,10 +24181,7 @@ fn a_read_only_member_cannot_smuggle_commands_through_the_verifier_surface() {
     // The bounded default form — what the member is actually for — still runs.
     for (name, input) in [
         ("Run", json!({"action": "verifiers"})),
-        (
-            "Run",
-            json!({"action": "verifiers", "commands": [], "level": "full"}),
-        ),
+        ("Run", json!({"action": "verifiers", "level": "full"})),
         ("Run", json!({"action": "verifiers", "profile": "rust"})),
         ("Run", json!({"action": "tests", "args": "   "})),
         ("Run", json!({"action": "tests", "all_features": true})),
@@ -22817,13 +24241,6 @@ fn a_shell_capable_read_only_member_keeps_test_selection_arguments() {
             json!({"action": "tests", "args": "--config target.runner=sh"}),
         ),
         ("Run", json!({"action": "tests", "args": "a; rm -rf ."})),
-        (
-            "Run",
-            json!({
-                "action": "verifiers",
-                "commands": [{"name": "x", "program": "bash"}]
-            }),
-        ),
     ] {
         assert!(
             reject_unbounded_verification(name, &input, true).is_err(),
@@ -23009,15 +24426,14 @@ fn the_in_process_verifier_keeps_its_default_runs_under_its_raw_shell_denial() {
         )
         .is_ok()
     );
-    for input in [
-        json!({"action":"tests", "args":"--config build.rustc=x"}),
-        json!({"action":"verifiers", "commands":[{"program":"sh"}]}),
-    ] {
-        assert!(
-            enforce_tool_denial(&context, "Run", &input).is_err(),
-            "{input}"
-        );
-    }
+    assert!(
+        enforce_tool_denial(
+            &context,
+            "Run",
+            &json!({"action":"tests", "args":"--config build.rustc=x"})
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -23151,8 +24567,7 @@ fn a_verifier_runs_bounded_test_selections_and_nothing_else_at_dispatch() {
     }
 
     for (name, input) in [
-        // Arbitrary execution, however it is spelled.
-        ("Bash", json!({"action": "run", "command": "cargo test"})),
+        ("bash", json!({"command": "cargo test"})),
         (
             "Run",
             json!({"action": "tests", "args": "--manifest-path ../evil.toml"}),
@@ -23161,18 +24576,7 @@ fn a_verifier_runs_bounded_test_selections_and_nothing_else_at_dispatch() {
             "Run",
             json!({"action": "tests", "args": "--lib && curl https://x.test"}),
         ),
-        (
-            "Run",
-            json!({
-                "action": "verifiers",
-                "commands": [{"name": "x", "program": "bash", "args": ["-lc", "id"]}]
-            }),
-        ),
-        // …and workspace mutation, through the canonical write family.
-        (
-            "File",
-            json!({"action": "write", "path": "a.rs", "content": "b"}),
-        ),
+        ("write", json!({"path": "a.rs", "content": "b"})),
     ] {
         assert!(
             registry.envelope_refusal(name, &input).is_some(),
@@ -23212,10 +24616,7 @@ async fn a_verifier_is_refused_arbitrary_execution_at_the_real_execute_boundary(
         ("Bash", json!({"action": "run", "command": "rm -rf src"})),
         (
             "Run",
-            json!({
-                "action": "verifiers",
-                "commands": [{"name": "x", "program": "bash", "args": ["-lc", "id"]}]
-            }),
+            json!({"action": "tests", "args": "--manifest-path ../evil.toml"}),
         ),
     ] {
         let result = registry.execute("agent-1", name, input.clone()).await;
@@ -23295,7 +24696,6 @@ fn bounded_read_only_and_verification_paths_survive_the_ceiling() {
         ("automation", json!({"action": "read", "id": "a1"})),
         ("Run", json!({"action": "tests"})),
         ("Run", json!({"action": "verifiers"})),
-        ("Run", json!({"action": "verifiers", "commands": []})),
     ] {
         assert!(
             registry.envelope_refusal(name, &input).is_none(),
@@ -23594,7 +24994,7 @@ fn the_launched_authority_is_the_one_the_spawn_boundary_accepts() {
 /// send — the real assembled payloads and pin them to measured-current +10%.
 /// Growth past the ceiling must be a deliberate, reviewed act, not drift.
 /// Ceilings are in serialized bytes (deterministic, unlike token estimates);
-/// the stale token figure in workflows/stopship.workflow.js:1-5 is
+/// the stale token figure in .codewhale/workflows/stopship.workflow.py:1-5 is
 /// superseded by these tests.
 /// Measured 80,856B on 2026-08-02; the ceiling includes the display-only bash description.
 const READ_ONLY_CHILD_ENVELOPE_BYTE_CEILING: usize = 89_112;
@@ -23604,8 +25004,8 @@ const READ_ONLY_CHILD_ENVELOPE_BYTE_CEILING: usize = 89_112;
 /// fetch / merge_tree verify tools (b89349286f) and this slice's grant
 /// text both in the shared catalog.
 // Re-measured when `load_skill` joined the eager catalog: +244B for its
-// name, description and schema, against the `## Skills` index the prefix
-// already carries and a `change:tool_surface` re-pin per skill use avoided.
+// name, description and schema, against a `change:tool_surface` re-pin per
+// skill use avoided.
 // Re-measured 2026-09-22 at 88,715B on Linux (88,702B on macOS), +73B: the
 // base prompt's progress-narration rule (E4, 5cf9db3d6) and the workflow
 // Fleet origin list (26cfaf8de), net of the read/bash wording trims
@@ -23638,8 +25038,10 @@ const READ_ONLY_CHILD_ENVELOPE_BYTE_CEILING: usize = 89_112;
 // schema edits, plus 112B for the display-only bash description. The
 // context_archive_search and context_archive_get specs (#7173) add 751B. The
 // 0.10.3 tool-text batch adds the rest; the ceiling now matches the measured
-// 94,121B on this machine.
-const PARENT_SURFACE_BYTE_CEILING: usize = 95_779;
+// 94,121B on this machine. The finance description's `quote_age_seconds`
+// sentence adds 45B. Wave 1 Code Mode discovery and tool-description updates
+// move the measured ceiling to 98,360B (+266B).
+const PARENT_SURFACE_BYTE_CEILING: usize = 98_643;
 
 #[tokio::test]
 async fn read_only_child_envelope_stays_within_measured_ceiling() {
@@ -23681,7 +25083,6 @@ async fn parent_agent_surface_stays_within_measured_ceiling() {
         stub_runtime().with_agent_tool_surface_options(enabled_agent_surface_options());
     runtime.context = ToolContext::new(tmp.path().to_path_buf());
     let todo_list = crate::tools::todo::new_shared_todo_list();
-    let plan_state = crate::tools::plan::new_shared_plan_state();
 
     let parent_registry = ToolRegistryBuilder::new()
         .with_full_agent_surface_options(
@@ -23691,7 +25092,6 @@ async fn parent_agent_surface_stays_within_measured_ceiling() {
             runtime.clone(),
             runtime.agent_tool_surface_options.clone(),
             todo_list,
-            plan_state,
         )
         .build(runtime.context.clone());
 
@@ -24512,9 +25912,9 @@ fn validate_resume_from_source(
 fn a_same_process_engine_handover_keeps_both_managers_admitted() {
     let tmp = tempdir().expect("tempdir");
     let state_path = default_state_path(tmp.path()).expect("state path");
-    let first =
+    let mut first =
         SubAgentManager::new(tmp.path().to_path_buf(), 1).with_state_path(state_path.clone());
-    let second = SubAgentManager::new(tmp.path().to_path_buf(), 1).with_state_path(state_path);
+    let mut second = SubAgentManager::new(tmp.path().to_path_buf(), 1).with_state_path(state_path);
     assert!(
         first
             .coordination_detail_projection(None, 8)
@@ -25852,7 +27252,7 @@ mod child_permission_gate {
                 ExecPolicyEngine::with_rulesets(vec![typed_deny_rules(vec![
                     ToolAskRule::exec_shell("touch"),
                 ])]);
-            for name in ["bash", "Bash"] {
+            for name in ["bash"] {
                 let err = registry
                     .execute(
                         "agent_gate",
@@ -25957,13 +27357,10 @@ mod child_permission_gate {
             for (name, action) in [
                 ("read", "read"),
                 ("read_file", "read"),
-                ("File", "read"),
                 ("write", "write"),
                 ("write_file", "write"),
-                ("File", "write"),
                 ("edit", "edit"),
                 ("edit_file", "edit"),
-                ("File", "edit"),
             ] {
                 let err = registry
                     .execute(
@@ -25985,7 +27382,7 @@ mod child_permission_gate {
                     "original"
                 );
             }
-            for name in ["apply_patch", "File"] {
+            for name in ["apply_patch"] {
                 let err = registry.execute("agent_gate", name, json!({
                     "action": "patch",
                     "patch": "--- /dev/null\n+++ b/allowed.txt\n@@ -0,0 +1 @@\n+allowed\n--- a/protected.txt\n+++ b/protected.txt\n@@ -1 +1 @@\n-original\n+changed\n"
@@ -27511,12 +28908,10 @@ fn subagent_registry_for_catalog(tmp: &std::path::Path) -> crate::tools::ToolReg
         .build(crate::tools::spec::ToolContext::new(tmp.to_path_buf()))
 }
 
-/// The narrow tools must vanish from the advertised catalog while staying
-/// registered: a persisted transcript that replays `agents/followup` has to
-/// keep dispatching to the same implementation, exactly as `rlm` and
-/// `exec_shell` do.
+/// The narrow tools are not registered: `agent` dispatches to their
+/// implementations by action, and nothing replays a saved call.
 #[test]
-fn retired_agents_tools_stay_registered_but_leave_the_model_catalog() {
+fn retired_agents_tools_are_not_registered() {
     let tmp = tempdir().expect("tempdir");
     let registry = subagent_registry_for_catalog(tmp.path());
 
@@ -27535,16 +28930,7 @@ fn retired_agents_tools_stay_registered_but_leave_the_model_catalog() {
             !advertised.iter().any(|name| name == retired),
             "{retired} must not be advertised: {advertised:?}"
         );
-        assert!(
-            registry.contains(retired),
-            "{retired} must stay registered for transcript replay"
-        );
-        assert!(
-            registry
-                .get(retired)
-                .is_some_and(|spec| !spec.model_visible()),
-            "{retired} must declare itself model-invisible"
-        );
+        assert!(!registry.contains(retired), "{retired} is registered");
     }
 }
 
@@ -27691,8 +29077,8 @@ async fn agent_claim_expands_the_callers_write_scope() {
     let refused = registry
         .execute(
             "agent_scoped",
-            "File",
-            json!({"action": "write", "path": "docs/note.txt", "content": "no"}),
+            "write",
+            json!({"path": "docs/note.txt", "content": "no"}),
         )
         .await
         .expect_err("docs/ is outside the registered claim")
@@ -27729,8 +29115,8 @@ async fn agent_claim_expands_the_callers_write_scope() {
     registry
         .execute(
             "agent_scoped",
-            "File",
-            json!({"action": "write", "path": "docs/note.txt", "content": "ok"}),
+            "write",
+            json!({"path": "docs/note.txt", "content": "ok"}),
         )
         .await
         .expect("the expanded scope admits the previously refused write");
@@ -27862,13 +29248,7 @@ async fn scout_surface_keeps_tool_search_grep_files_activation_path() {
     runtime.context = ToolContext::new(tmp.path().to_path_buf());
     let todo_list = crate::tools::todo::new_shared_todo_list();
     let plan_state = crate::tools::plan::new_shared_plan_state();
-    let registry = ChildCoreProbe::new(
-        runtime,
-        FleetRole::Scout,
-        Some(vec!["File".to_string()]),
-        todo_list,
-        plan_state,
-    );
+    let registry = ChildCoreProbe::new(runtime, FleetRole::Scout, None, todo_list, plan_state);
 
     let catalog = registry.deferred_catalog_for_model(&FleetRole::Scout);
     let search = catalog
@@ -27903,12 +29283,8 @@ async fn scout_surface_keeps_tool_search_grep_files_activation_path() {
 // bundled-skills `File` citations stalled real reasoning loops.
 #[test]
 fn workflow_briefs_name_catalog_visible_tools() {
-    const STOPSHIP: &str = include_str!("../../../../../workflows/stopship.workflow.js");
-    // Guard the fixture definition, not the maintainer header comment.
-    let body = STOPSHIP
-        .split_once("export default")
-        .expect("workflow module must export its definition")
-        .1;
+    const STOPSHIP: &str = include_str!("../../../../../.codewhale/workflows/stopship.workflow.py");
+    let body = STOPSHIP;
     assert!(
         body.contains("`grep_files`"),
         "the scout brief must name the eager content-search tool:\n{body}"
@@ -27965,11 +29341,11 @@ async fn scout_activation_makes_grep_files_dispatchable() {
             "agent_unknown",
             "",
             &mut surface,
-            "File",
-            serde_json::json!({"action": "search_content", "path": ".", "pattern": "stopship"}),
+            "grep_files",
+            serde_json::json!({"pattern": "stopship", "path": "."}),
         )
         .await
-        .expect("saved File evidence calls retain their hidden registered handler");
+        .expect("scout grep_files executes");
     assert!(file_read.result.success, "{file_read:?}");
     assert!(
         file_read.result.content.contains("stopship"),
@@ -27981,8 +29357,8 @@ async fn scout_activation_makes_grep_files_dispatchable() {
             "agent_unknown",
             "",
             &mut surface,
-            "File",
-            serde_json::json!({"action": "write", "path": "evidence.txt", "content": "replaced"}),
+            "write",
+            serde_json::json!({"path": "evidence.txt", "content": "replaced"}),
         )
         .await
         .expect_err("hidden compatibility cannot grant scout write authority");
@@ -28595,7 +29971,7 @@ mod readonly_shell_6015 {
         let results = tool_results(&result);
         assert_eq!(results.len(), 3, "{results:?}");
         for (is_error, content) in &results {
-            assert_eq!(*is_error, None, "a read must not be refused: {content}");
+            assert_eq!(*is_error, Some(false), "a read must succeed: {content}");
         }
         assert!(results[0].1.contains("listed.txt"), "{}", results[0].1);
         assert!(results[1].1.contains("needle"), "{}", results[1].1);
@@ -28634,7 +30010,11 @@ mod readonly_shell_6015 {
         assert_eq!(*is_error, Some(true), "{content}");
         assert!(content.contains("[shell.readonly.command]"), "{content}");
         assert!(content.contains("program: `touch`"), "{content}");
-        assert!(content.contains("File tool"), "{content}");
+        assert!(
+            content.contains("read or search files with `read` or `grep_files`"),
+            "{content}"
+        );
+        assert!(!content.contains("the File tool"), "{content}");
         for absent in ["Git", "Run tests", "/mode"] {
             assert!(!content.contains(absent), "{absent} in {content}");
         }
@@ -28686,7 +30066,7 @@ mod readonly_shell_6015 {
         let executor = ToolContext::new(tmp.path())
             .with_shell_policy(ShellPolicy::ReadOnly)
             .with_owner_agent("agent_gate", "gate");
-        let bash = crate::tools::shell::BashTool::new("Bash");
+        let bash = crate::tools::shell::BashTool::new("bash");
 
         for (command, admitted) in [
             ("ls", true),
@@ -28711,16 +30091,15 @@ mod readonly_shell_6015 {
             ("gh issue close 1", false),
         ] {
             let lower = json!({"command": command});
-            let upper = json!({"action": "run", "command": command});
             assert_eq!(
                 crate::tools::shell::agent_readonly_bash_input(&lower),
                 admitted,
                 "{command}"
             );
             let authority =
-                crate::tools::registry::enforce_tool_authority("Bash", &upper, &bash, &durable);
+                crate::tools::registry::enforce_tool_authority("bash", &lower, &bash, &durable);
             let posture = child.execute("gate_call", "bash", lower.clone()).await;
-            let executed = bash.execute(upper.clone(), &executor).await;
+            let executed = bash.execute(lower.clone(), &executor).await;
             if admitted {
                 authority.unwrap_or_else(|error| panic!("{command}: {error}"));
                 for outcome in [
@@ -28761,25 +30140,22 @@ mod readonly_shell_6015 {
 }
 
 /// #6015: a child that waits for a launch slot gets its full work budget
-/// from the moment it launches. Under the old shared deadline, the queue wait
-/// below would leave too little time for the one slow model response.
+/// from the moment it launches.
 #[tokio::test]
 async fn late_launch_permit_still_gets_the_full_work_budget() {
     use tokio_util::sync::CancellationToken;
 
-    const WALL_TIME: Duration = Duration::from_millis(4_000);
-    const QUEUE_HOLD: Duration = Duration::from_millis(3_500);
-    const MODEL_DELAY: Duration = Duration::from_millis(900);
+    const WALL_TIME: Duration = Duration::from_secs(120);
+    const ELAPSED_BEFORE_QUEUE: Duration = Duration::from_secs(60);
 
-    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let observed_requests = Arc::clone(&requests);
+    let first_request_ms = Arc::new(std::sync::OnceLock::new());
+    let observed_request_ms = Arc::clone(&first_request_ms);
     let app = Router::new().route(
         "/{*path}",
         post(move |Json(body): Json<Value>| {
-            let requests = Arc::clone(&observed_requests);
+            let observed_request_ms = Arc::clone(&observed_request_ms);
             async move {
-                requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                tokio::time::sleep(MODEL_DELAY).await;
+                observed_request_ms.get_or_init(epoch_millis_now);
                 chat_fixture_response(
                     body.get("stream").and_then(Value::as_bool).unwrap_or(false),
                     json!({
@@ -28825,7 +30201,7 @@ async fn late_launch_permit_still_gets_the_full_work_budget() {
         Some("test-key".to_string()),
         Some(format!("http://{addr}/v1")),
     );
-    let client = CodewhaleClient::new(&fixture_config).expect("delayed chat client");
+    let client = CodewhaleClient::new(&fixture_config).expect("fixture chat client");
 
     let tmp = tempdir().expect("tempdir");
     let manager = Arc::new(RwLock::new(SubAgentManager::new(
@@ -28847,7 +30223,9 @@ async fn late_launch_permit_still_gets_the_full_work_budget() {
         "boot_test".to_string(),
     );
     agent.status = SubAgentStatus::Running;
+    let (event_tx, mut event_rx) = mpsc::channel(64);
     let mut runtime = stub_runtime();
+    runtime.event_tx = Some(event_tx);
     runtime.client = client;
     runtime.api_config = Some(Arc::new(fixture_config));
     runtime.manager = Arc::clone(&manager);
@@ -28861,7 +30239,7 @@ async fn late_launch_permit_still_gets_the_full_work_budget() {
 
     let gate = Arc::new(governor::DynamicGate::new(1));
     let held = Arc::clone(&gate).try_acquire().expect("hold the only slot");
-    let spawned_at_ms = epoch_millis_now();
+    let started_at = Instant::now() - ELAPSED_BEFORE_QUEUE;
     let task_handle = tokio::spawn(run_subagent_task(SubAgentTask {
         manager_handle: Arc::clone(&manager),
         runtime,
@@ -28871,7 +30249,7 @@ async fn late_launch_permit_still_gets_the_full_work_budget() {
         assignment: make_assignment(),
         allowed_tools: Some(vec![]),
         fork_context: false,
-        started_at: Instant::now(),
+        started_at,
         max_steps: 1,
         wall_time: Some(WALL_TIME),
         wall_ceiling_ms: None,
@@ -28879,9 +30257,21 @@ async fn late_launch_permit_still_gets_the_full_work_budget() {
         launch_gate: Some(Arc::clone(&gate)),
         _foreground_child_registration: None,
     }));
-    tokio::time::sleep(QUEUE_HOLD).await;
+    tokio::time::timeout_at((started_at + WALL_TIME).into(), async {
+        while let Some(event) = event_rx.recv().await {
+            if matches!(event, Event::AgentProgress { id, activity, .. }
+                if id == agent_id && activity.worker_status == AgentWorkerStatus::Queued)
+            {
+                return;
+            }
+        }
+        panic!("worker event channel closed before the launch queued");
+    })
+    .await
+    .expect("child queues before its original deadline");
+    let permit_released_ms = epoch_millis_now();
     drop(held);
-    tokio::time::timeout(Duration::from_secs(10), task_handle)
+    tokio::time::timeout(WALL_TIME, task_handle)
         .await
         .expect("child finishes")
         .expect("child task exits cleanly");
@@ -28893,10 +30283,9 @@ async fn late_launch_permit_still_gets_the_full_work_budget() {
         .expect("child remains inspectable");
     assert!(
         matches!(snapshot.status, SubAgentStatus::Completed),
-        "a late launch must still get its full budget: {:?}; retained result {:?}; model requests {}",
+        "a late launch must still get its full budget: {:?}; retained result {:?}",
         snapshot.status,
-        snapshot.result,
-        requests.load(std::sync::atomic::Ordering::Relaxed)
+        snapshot.result
     );
     assert_eq!(snapshot.result.as_deref(), Some("done after launch"));
 
@@ -28911,10 +30300,10 @@ async fn late_launch_permit_still_gets_the_full_work_budget() {
         .and_then(|record| record.spec.runtime_profile.wall_deadline_ms)
         .expect("launch saves the restarted deadline");
     let wall_ms = u64::try_from(WALL_TIME.as_millis()).expect("wall ms");
-    let hold_ms = u64::try_from(QUEUE_HOLD.as_millis()).expect("hold ms");
+    let request_ms = *first_request_ms.get().expect("worker reached the model");
     assert!(
-        saved_deadline_ms >= spawned_at_ms + hold_ms + wall_ms,
-        "saved deadline {saved_deadline_ms} must start from launch, not spawn ({spawned_at_ms})"
+        (permit_released_ms + wall_ms..=request_ms + wall_ms).contains(&saved_deadline_ms),
+        "saved deadline {saved_deadline_ms} must grant the full work budget at launch"
     );
 }
 
@@ -30008,6 +31397,7 @@ async fn subagent_return_check_skips_non_auto_modes_and_zero_actions_and_deliver
             .commit_prepared_child(
                 prepared,
                 FrozenChildConfiguration {
+                    member_name: None,
                     persona: None,
                     denied_tools: Vec::new(),
                     delivery: ChildActivationDelivery::Caller,
@@ -30173,4 +31563,1603 @@ fn child_capability_block_states_workspace_worktree_and_blocker_rule() {
         block.contains("as a BLOCKER naming the exact command"),
         "{block}"
     );
+}
+
+#[tokio::test]
+async fn completed_agent_persists_compact_json_without_inline_checkpoint_messages() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let mut manager =
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+    let agent_id = manager.insert_test_running_agent("compact_done", &workspace);
+    let messages = vec![
+        text_message("user", "inspect repository"),
+        text_message("assistant", "found the bug and prepared summary"),
+    ];
+    let mut terminal = manager.get_result(&agent_id).expect("snapshot");
+    terminal.status = SubAgentStatus::Completed;
+    terminal.result = Some("done".to_string());
+    terminal.steps_taken = 2;
+    terminal.checkpoint = Some(build_subagent_checkpoint(
+        &agent_id,
+        "completed",
+        &messages,
+        2,
+        false,
+    ));
+    assert!(
+        manager
+            .with_store_transaction(|held| {
+                held.finish_terminal_result(&agent_id, terminal, true, true)
+            })
+            .expect("commit completed terminal")
+    );
+
+    let raw = std::fs::read_to_string(&state_path).expect("read state file");
+    assert!(
+        !raw.contains('\n'),
+        "non-empty subagents store must serialize as compact JSON"
+    );
+    let parsed: Value = serde_json::from_str(&raw).expect("parse store json");
+    let persisted_agent = parsed["state"]["agents"]
+        .as_array()
+        .expect("agents array")
+        .iter()
+        .find(|entry| entry["id"] == agent_id)
+        .expect("persisted agent");
+    let persisted_cp = &persisted_agent["checkpoint"];
+    assert_eq!(persisted_cp["continuable"], json!(false));
+    assert_eq!(persisted_cp["message_count"], json!(messages.len()));
+    assert_eq!(persisted_cp["omitted_messages"], json!(messages.len()));
+    assert!(persisted_cp.get("messages").is_none());
+
+    drop(manager);
+    let mut reloaded = SubAgentManager::new(workspace, 4).with_state_path(state_path);
+    reloaded.load_state().expect("reload state");
+    let restored = reloaded.get_result(&agent_id).expect("reloaded agent");
+    let restored_cp = restored.checkpoint.expect("checkpoint metadata retained");
+    assert!(!restored_cp.continuable);
+    assert!(restored_cp.messages.is_empty());
+    assert_eq!(restored_cp.omitted_messages, restored_cp.message_count);
+}
+
+#[tokio::test]
+async fn interrupted_transcript_backed_agent_resumes_after_reload_without_inline_messages() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let mut manager =
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+    let messages = vec![
+        text_message("user", "original research prompt"),
+        text_message("assistant", "already discovered key insight alpha"),
+    ];
+    let (agent_id, _) = manager.insert_test_interrupted_continuable_agent(
+        "transcript_resume",
+        &workspace,
+        messages.clone(),
+    );
+    if let Some(agent) = manager.agents.get_mut(&agent_id) {
+        agent.model = "deepseek-v4-flash".to_string();
+        agent.agent_type = FleetRole::Scout;
+    }
+    if let Some(record) = manager.worker_records.get_mut(&agent_id) {
+        record.status = AgentWorkerStatus::WaitingForUser;
+        record.parent_run_id = None;
+        record.spec.parent_run_id = None;
+        record.spec.model = "deepseek-v4-flash".to_string();
+        record.spec.agent_type = FleetRole::Scout;
+        record.spec.runtime_profile = WorkerRuntimeProfile::for_role(FleetRole::Scout);
+    }
+    write_subagent_transcript_artifact_for_test(&workspace, &agent_id, &messages)
+        .expect("write transcript artifact");
+    manager
+        .with_store_transaction(|held| held.persist_state_synchronously())
+        .expect("persist interrupted agent");
+
+    let persisted_raw: Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).expect("read state"))
+            .expect("parse state");
+    let persisted_cp = &persisted_raw["state"]["agents"]
+        .as_array()
+        .expect("agents")
+        .iter()
+        .find(|entry| entry["id"] == agent_id)
+        .expect("persisted interrupted agent")["checkpoint"];
+    assert_eq!(persisted_cp["continuable"], json!(true));
+    assert_eq!(persisted_cp["omitted_messages"], json!(messages.len()));
+    assert!(persisted_cp.get("messages").is_none());
+
+    drop(manager);
+    let reloaded = Arc::new(RwLock::new(
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path),
+    ));
+    reloaded.write().await.load_state().expect("reload state");
+
+    let snap = reloaded
+        .read()
+        .await
+        .get_result(&agent_id)
+        .expect("reloaded interrupted snapshot");
+    let cp = snap.checkpoint.as_ref().expect("reloaded checkpoint");
+    assert!(cp.continuable);
+    assert!(cp.messages.is_empty());
+    assert_eq!(cp.omitted_messages, messages.len());
+    assert!(subagent_checkpoint_is_continuable(&snap));
+    assert!(
+        subagent_stopped_sentinel(&snap, "subagent.interrupted", false)
+            .contains("\"continuable\":true")
+    );
+
+    let mut runtime = stub_runtime();
+    runtime.context = ToolContext::new(workspace.clone());
+    runtime.manager = Arc::clone(&reloaded);
+    let receipt = reloaded
+        .write()
+        .await
+        .resume_from_checkpoint(
+            Arc::clone(&reloaded),
+            runtime.clone(),
+            &agent_id,
+            "continue from insight alpha",
+        )
+        .expect("resume from transcript-backed checkpoint");
+    assert_ne!(receipt.agent_id, agent_id);
+    {
+        let guard = reloaded.read().await;
+        let successor = guard
+            .agents
+            .get(&receipt.agent_id)
+            .expect("resumed successor");
+        assert!(
+            successor
+                .prompt
+                .contains("already discovered key insight alpha"),
+            "{}",
+            successor.prompt
+        );
+        assert!(
+            successor.prompt.contains("continue from insight alpha"),
+            "{}",
+            successor.prompt
+        );
+    }
+    let _ = reloaded.write().await.cancel_agent(&receipt.agent_id);
+
+    let missing_id = {
+        let mut guard = reloaded.write().await;
+        let (id, _) = guard.insert_test_interrupted_continuable_agent(
+            "missing_transcript",
+            &workspace,
+            messages.clone(),
+        );
+        if let Some(cp) = guard
+            .agents
+            .get_mut(&id)
+            .and_then(|agent| agent.checkpoint.as_mut())
+        {
+            cp.messages.clear();
+            cp.omitted_messages = cp.message_count;
+        }
+        id
+    };
+    let missing_err = reloaded
+        .write()
+        .await
+        .resume_from_checkpoint(Arc::clone(&reloaded), runtime, &missing_id, "retry")
+        .expect_err("missing transcript must fail closed");
+    assert!(
+        missing_err
+            .to_string()
+            .contains("no continuable checkpoint"),
+        "{missing_err}"
+    );
+}
+
+#[tokio::test]
+async fn delivery_evidence_baseline_clears_after_verification_and_cancel_preservation() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    init_claim_repo(&workspace);
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let manager = Arc::new(RwLock::new(
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone()),
+    ));
+
+    let normal_terminal = {
+        let mut guard = manager.write().await;
+        let mut spec = make_worker_spec("worker_normal", workspace.clone());
+        spec.runtime_profile.permissions.write = true;
+        guard.register_worker(spec);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let agent = SubAgent::new(
+            "worker_normal".to_string(),
+            FleetRole::Worker,
+            "edit file".to_string(),
+            make_assignment(),
+            "deepseek-v4-flash".to_string(),
+            None,
+            None,
+            tx,
+            workspace.clone(),
+            guard.current_session_boot_id.clone(),
+        );
+        guard.agents.insert("worker_normal".to_string(), agent);
+        let record = guard
+            .worker_records
+            .get_mut("worker_normal")
+            .expect("normal worker");
+        record
+            .delivery_evidence
+            .observed_writes
+            .insert("src/lib.rs".to_string());
+        assert!(record.delivery_evidence.has_baseline());
+        let mut snap = guard.get_result("worker_normal").expect("normal snapshot");
+        snap.status = SubAgentStatus::Completed;
+        snap.result = Some("CHANGES: src/lib.rs".to_string());
+        snap
+    };
+    ensure_worker_delivery_verified(&manager, "worker_normal", &normal_terminal).await;
+    {
+        let mut guard = manager.write().await;
+        let record = &guard.worker_records["worker_normal"];
+        assert!(record.delivery_evidence.checked);
+        assert!(!record.delivery_evidence.has_baseline());
+        assert!(
+            record
+                .delivery_evidence
+                .observed_writes
+                .contains("src/lib.rs")
+        );
+        assert!(
+            guard
+                .with_store_transaction(|held| {
+                    held.finish_terminal_result("worker_normal", normal_terminal, false, true)
+                })
+                .expect("commit normal worker")
+        );
+    }
+
+    let cancelled_terminal = {
+        let mut guard = manager.write().await;
+        let mut spec = make_worker_spec("worker_cancelled", workspace.clone());
+        spec.runtime_profile.permissions.write = true;
+        guard.register_worker(spec);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut agent = SubAgent::new(
+            "worker_cancelled".to_string(),
+            FleetRole::Worker,
+            "edit before stop".to_string(),
+            make_assignment(),
+            "deepseek-v4-flash".to_string(),
+            None,
+            None,
+            tx,
+            workspace.clone(),
+            guard.current_session_boot_id.clone(),
+        );
+        agent.requested_stop = Some((
+            SubAgentStatus::Cancelled,
+            Some(CANCELLED_BY_PARENT_RESULT.to_string()),
+        ));
+        guard.agents.insert("worker_cancelled".to_string(), agent);
+        assert!(
+            guard.worker_records["worker_cancelled"]
+                .delivery_evidence
+                .has_baseline()
+        );
+        std::fs::write(workspace.join("src/lib.rs"), "pub fn cancelled_wip() {}\n")
+            .expect("write workspace edit");
+        let mut snap = guard
+            .get_result("worker_cancelled")
+            .expect("cancelled snapshot");
+        snap.status = SubAgentStatus::Cancelled;
+        snap.result = Some(CANCELLED_BY_PARENT_RESULT.to_string());
+        snap
+    };
+    ensure_worker_delivery_verified(&manager, "worker_cancelled", &cancelled_terminal).await;
+    let stopped = {
+        let mut guard = manager.write().await;
+        let record = &guard.worker_records["worker_cancelled"];
+        assert!(record.delivery_evidence.checked);
+        assert!(record.delivery_evidence.has_baseline());
+        assert!(
+            guard
+                .with_store_transaction(|held| {
+                    held.finish_terminal_result("worker_cancelled", cancelled_terminal, false, true)
+                })
+                .expect("commit cancelled worker")
+        );
+        let disk_before: Value =
+            serde_json::from_str(&std::fs::read_to_string(&state_path).expect("read state"))
+                .expect("parse state");
+        let workers = disk_before["state"]["workers"]
+            .as_array()
+            .expect("workers array");
+        let normal_disk = workers
+            .iter()
+            .find(|entry| entry["spec"]["worker_id"] == "worker_normal")
+            .expect("normal worker on disk");
+        assert!(normal_disk["delivery_evidence"].get("baseline").is_none());
+        let cancelled_disk = workers
+            .iter()
+            .find(|entry| entry["spec"]["worker_id"] == "worker_cancelled")
+            .expect("cancelled worker on disk");
+        assert!(
+            cancelled_disk["delivery_evidence"]
+                .get("baseline")
+                .is_some()
+        );
+        guard
+            .get_result("worker_cancelled")
+            .expect("stopped snapshot")
+    };
+
+    let preserved = preserve_cancelled_work(&manager, stopped).await;
+    assert!(
+        preserved
+            .result
+            .as_deref()
+            .unwrap_or_default()
+            .contains("src/lib.rs"),
+        "{:?}",
+        preserved.result
+    );
+    {
+        let mut guard = manager.write().await;
+        assert!(
+            !guard.worker_records["worker_cancelled"]
+                .delivery_evidence
+                .has_baseline()
+        );
+        guard
+            .with_store_transaction(|held| held.persist_state_synchronously())
+            .expect("persist cleared baseline");
+    }
+    let disk_after: Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).expect("read state"))
+            .expect("parse state");
+    let cancelled_disk = disk_after["state"]["workers"]
+        .as_array()
+        .expect("workers array")
+        .iter()
+        .find(|entry| entry["spec"]["worker_id"] == "worker_cancelled")
+        .expect("cancelled worker on disk");
+    assert!(
+        cancelled_disk["delivery_evidence"]
+            .get("baseline")
+            .is_none()
+    );
+}
+
+#[test]
+fn reclaimable_waiting_and_prior_session_agents_evict_past_retention_after_reload() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let expired_ms = epoch_millis_now().saturating_sub(2 * 60 * 60 * 1000);
+
+    {
+        let mut manager =
+            SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+        let boot = manager.current_session_boot_id.clone();
+
+        let (tx_done, _rx_done) = mpsc::unbounded_channel();
+        let mut prior_done = SubAgent::new(
+            "prior_completed".to_string(),
+            FleetRole::Worker,
+            "done".to_string(),
+            make_assignment(),
+            "deepseek-v4-flash".to_string(),
+            None,
+            None,
+            tx_done,
+            workspace.clone(),
+            boot.clone(),
+        );
+        prior_done.status = SubAgentStatus::Completed;
+        prior_done.result = Some("finished long ago".to_string());
+        prior_done.persisted_updated_at_ms = expired_ms;
+        manager
+            .agents
+            .insert("prior_completed".to_string(), prior_done);
+        manager.register_worker(make_worker_spec("prior_completed", workspace.clone()));
+        if let Some(record) = manager.worker_records.get_mut("prior_completed") {
+            record.status = AgentWorkerStatus::Completed;
+            record.completed_at_ms = Some(expired_ms);
+            record.updated_at_ms = expired_ms;
+        }
+
+        let (tx_parked, _rx_parked) = mpsc::unbounded_channel();
+        let mut parked_agent = SubAgent::new(
+            "parked_waiting".to_string(),
+            FleetRole::Worker,
+            "parked".to_string(),
+            make_assignment(),
+            "deepseek-v4-flash".to_string(),
+            None,
+            None,
+            tx_parked,
+            workspace.clone(),
+            boot,
+        );
+        parked_agent.status = SubAgentStatus::Interrupted("turn ended".to_string());
+        parked_agent.persisted_updated_at_ms = expired_ms;
+        manager
+            .agents
+            .insert("parked_waiting".to_string(), parked_agent);
+        manager.register_worker(make_worker_spec("parked_waiting", workspace.clone()));
+        if let Some(record) = manager.worker_records.get_mut("parked_waiting") {
+            record.status = AgentWorkerStatus::WaitingForUser;
+            record.parked_at_turn_end = true;
+            record.updated_at_ms = expired_ms;
+        }
+
+        manager.register_worker(make_worker_spec("headless_waiting", workspace.clone()));
+        if let Some(record) = manager.worker_records.get_mut("headless_waiting") {
+            record.status = AgentWorkerStatus::WaitingForUser;
+            record.updated_at_ms = expired_ms;
+        }
+
+        manager
+            .with_store_transaction(|held| held.persist_state_synchronously())
+            .expect("persist prior session records");
+    }
+
+    let mut reloaded =
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+    reloaded.load_state().expect("reload prior session");
+    assert_eq!(
+        reloaded.agents["prior_completed"].persisted_updated_at_ms,
+        expired_ms
+    );
+    assert_eq!(
+        reloaded
+            .get_worker_record("parked_waiting")
+            .expect("parked record")
+            .status,
+        AgentWorkerStatus::WaitingForUser
+    );
+    assert_eq!(
+        reloaded
+            .get_worker_record("headless_waiting")
+            .expect("headless record")
+            .status,
+        AgentWorkerStatus::WaitingForUser
+    );
+
+    let (tx_live, _rx_live) = mpsc::unbounded_channel();
+    let live_waiting = SubAgent::new(
+        "live_waiting".to_string(),
+        FleetRole::Worker,
+        "awaiting approval".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx_live,
+        workspace.clone(),
+        reloaded.current_session_boot_id.clone(),
+    );
+    reloaded
+        .agents
+        .insert("live_waiting".to_string(), live_waiting);
+    reloaded.register_worker(make_worker_spec("live_waiting", workspace.clone()));
+    if let Some(record) = reloaded.worker_records.get_mut("live_waiting") {
+        record.status = AgentWorkerStatus::WaitingForUser;
+        record.updated_at_ms = expired_ms;
+    }
+
+    let (tx_recent, _rx_recent) = mpsc::unbounded_channel();
+    let mut long_run_recent_done = SubAgent::new(
+        "long_run_recent_done".to_string(),
+        FleetRole::Worker,
+        "long run just finished".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx_recent,
+        workspace.clone(),
+        reloaded.current_session_boot_id.clone(),
+    );
+    long_run_recent_done.status = SubAgentStatus::Completed;
+    long_run_recent_done.started_at = instant_from_duration(Duration::from_secs(2 * 60 * 60));
+    long_run_recent_done.persisted_updated_at_ms = epoch_millis_now();
+    reloaded
+        .agents
+        .insert("long_run_recent_done".to_string(), long_run_recent_done);
+    reloaded.register_worker(make_worker_spec("long_run_recent_done", workspace.clone()));
+    if let Some(record) = reloaded.worker_records.get_mut("long_run_recent_done") {
+        record.status = AgentWorkerStatus::Completed;
+        record.completed_at_ms = Some(epoch_millis_now());
+        record.updated_at_ms = epoch_millis_now();
+    }
+
+    reloaded
+        .cleanup(Duration::from_secs(60 * 60))
+        .expect("cleanup expired records after reload");
+
+    assert!(!reloaded.agents.contains_key("prior_completed"));
+    assert!(reloaded.get_worker_record("prior_completed").is_none());
+    assert!(!reloaded.agents.contains_key("parked_waiting"));
+    assert!(reloaded.get_worker_record("parked_waiting").is_none());
+    assert!(reloaded.get_worker_record("headless_waiting").is_none());
+    assert!(reloaded.agents.contains_key("live_waiting"));
+    assert!(reloaded.get_worker_record("live_waiting").is_some());
+    assert!(reloaded.agents.contains_key("long_run_recent_done"));
+    assert!(reloaded.get_worker_record("long_run_recent_done").is_some());
+
+    drop(reloaded);
+    let mut after = SubAgentManager::new(workspace, 4).with_state_path(state_path);
+    after.load_state().expect("reload after cleanup");
+    assert!(!after.agents.contains_key("prior_completed"));
+    assert!(after.get_worker_record("parked_waiting").is_none());
+    assert!(after.get_worker_record("headless_waiting").is_none());
+    assert!(after.agents.contains_key("live_waiting"));
+}
+
+#[test]
+fn near_cap_store_compacts_automatically_during_terminal_commit() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let mut manager =
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+    let boot = manager.current_session_boot_id.clone();
+
+    let filler = "a".repeat(900_000);
+    for index in 0..8_u64 {
+        let id = format!("old_settled_{index:02}");
+        let ts = 1_000 + index * 1_000;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut agent = SubAgent::new(
+            id.clone(),
+            FleetRole::Worker,
+            "old task".to_string(),
+            make_assignment(),
+            "deepseek-v4-flash".to_string(),
+            None,
+            None,
+            tx,
+            workspace.clone(),
+            boot.clone(),
+        );
+        agent.status = SubAgentStatus::Completed;
+        agent.result = Some(filler.clone());
+        agent.persisted_updated_at_ms = ts;
+        manager.agents.insert(id.clone(), agent);
+        manager.register_worker(make_worker_spec(&id, workspace.clone()));
+        if let Some(record) = manager.worker_records.get_mut(&id) {
+            record.status = AgentWorkerStatus::Completed;
+            record.result_summary = Some(filler.clone());
+            record.completed_at_ms = Some(ts);
+            record.updated_at_ms = ts;
+        }
+    }
+    manager
+        .resume_targets
+        .insert("old_settled_00".to_string(), "old_settled_06".to_string());
+    manager
+        .resume_targets
+        .insert("old_settled_07".to_string(), "old_settled_00".to_string());
+    manager
+        .with_store_transaction(|held| held.persist_state_synchronously())
+        .expect("seed near-cap store");
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let finishing = SubAgent::new(
+        "agent_finishing".to_string(),
+        FleetRole::Worker,
+        "finish under pressure".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx,
+        workspace.clone(),
+        boot,
+    );
+    manager
+        .agents
+        .insert("agent_finishing".to_string(), finishing);
+    manager.register_worker(make_worker_spec("agent_finishing", workspace.clone()));
+    let mut terminal = manager
+        .get_result("agent_finishing")
+        .expect("finishing snapshot");
+    let final_payload = "z".repeat(2_000_000);
+    terminal.status = SubAgentStatus::Completed;
+    terminal.result = Some(final_payload.clone());
+
+    assert!(
+        manager
+            .with_store_transaction(|held| {
+                held.finish_terminal_result("agent_finishing", terminal, false, true)
+            })
+            .expect("compaction must allow terminal completion to commit")
+    );
+    assert!(!manager.agents.contains_key("old_settled_00"));
+    assert!(manager.get_worker_record("old_settled_00").is_none());
+    assert!(!manager.worker_origins.contains_key("old_settled_00"));
+    assert!(!manager.resume_targets.contains_key("old_settled_00"));
+    assert!(!manager.resume_targets.contains_key("old_settled_07"));
+    manager
+        .persist_state_synchronously()
+        .expect("follow-up persist must not resurrect evicted records");
+    let file_len = std::fs::metadata(&state_path)
+        .expect("state metadata")
+        .len();
+    assert!(
+        file_len <= MAX_SUBAGENT_STATE_BYTES,
+        "compacted store must stay within 16 MiB, got {file_len}"
+    );
+
+    drop(manager);
+    let mut reloaded = SubAgentManager::new(workspace, 4).with_state_path(state_path);
+    reloaded.load_state().expect("compacted store must reload");
+    let finished = reloaded
+        .get_result("agent_finishing")
+        .expect("terminal worker preserved");
+    assert_eq!(finished.status, SubAgentStatus::Completed);
+    assert_eq!(finished.result.as_deref(), Some(final_payload.as_str()));
+    assert!(!reloaded.agents.contains_key("old_settled_00"));
+    assert!(reloaded.get_worker_record("old_settled_00").is_none());
+    assert!(!reloaded.resume_targets.contains_key("old_settled_00"));
+    assert!(!reloaded.resume_targets.contains_key("old_settled_07"));
+    assert!(reloaded.agents.contains_key("old_settled_07"));
+}
+
+#[test]
+fn cleanup_evicts_expired_records_before_retrying_pending_terminal_result() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let mut manager =
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+    let boot = manager.current_session_boot_id.clone();
+    let expired_ms = epoch_millis_now().saturating_sub(2 * 60 * 60 * 1000);
+
+    let (tx_old, _rx_old) = mpsc::unbounded_channel();
+    let mut old_agent = SubAgent::new(
+        "expired_old".to_string(),
+        FleetRole::Worker,
+        "expired".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx_old,
+        workspace.clone(),
+        boot.clone(),
+    );
+    old_agent.status = SubAgentStatus::Completed;
+    old_agent.result = Some("old output".to_string());
+    old_agent.persisted_updated_at_ms = expired_ms;
+    manager.agents.insert("expired_old".to_string(), old_agent);
+    manager.register_worker(make_worker_spec("expired_old", workspace.clone()));
+    if let Some(record) = manager.worker_records.get_mut("expired_old") {
+        record.status = AgentWorkerStatus::Completed;
+        record.completed_at_ms = Some(expired_ms);
+        record.updated_at_ms = expired_ms;
+    }
+
+    let (tx_trapped, _rx_trapped) = mpsc::unbounded_channel();
+    let trapped_agent = SubAgent::new(
+        "trapped_terminal".to_string(),
+        FleetRole::Worker,
+        "trapped".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx_trapped,
+        workspace.clone(),
+        boot,
+    );
+    manager
+        .agents
+        .insert("trapped_terminal".to_string(), trapped_agent);
+    manager.register_worker(make_worker_spec("trapped_terminal", workspace.clone()));
+    manager
+        .with_store_transaction(|held| held.persist_state_synchronously())
+        .expect("seed store before cleanup");
+
+    let mut oversized = manager
+        .get_result("trapped_terminal")
+        .expect("trapped snapshot");
+    oversized.status = SubAgentStatus::Completed;
+    oversized.result = Some("x".repeat(9_000_000));
+    if let Some(agent) = manager.agents.get_mut("trapped_terminal") {
+        agent.completion_claimed = true;
+        agent.persisted_updated_at_ms = expired_ms;
+        agent.started_at = instant_from_duration(Duration::from_secs(7200));
+        agent.pending_terminal_result = Some(PendingTerminalResult {
+            result: oversized,
+            worker: None,
+            prepared: false,
+        });
+    }
+
+    let err = manager
+        .cleanup(Duration::from_secs(60 * 60))
+        .expect_err("oversized pending terminal must still fail");
+    assert!(
+        err.to_string().contains(SUBAGENT_STORE_SIZE_LIMIT_MARKER),
+        "{err}"
+    );
+    assert!(!manager.agents.contains_key("expired_old"));
+    assert!(manager.get_worker_record("expired_old").is_none());
+    assert!(manager.agents.contains_key("trapped_terminal"));
+    assert!(manager.get_worker_record("trapped_terminal").is_some());
+
+    let mut recovered = manager
+        .get_result("trapped_terminal")
+        .expect("trapped snapshot");
+    recovered.status = SubAgentStatus::Completed;
+    recovered.result = Some("recovered summary".to_string());
+    if let Some(agent) = manager.agents.get_mut("trapped_terminal") {
+        agent.pending_terminal_result = Some(PendingTerminalResult {
+            result: recovered,
+            worker: None,
+            prepared: false,
+        });
+    }
+    manager
+        .cleanup(Duration::from_secs(60 * 60))
+        .expect("cleanup retries pending terminal cleanly");
+    let committed = manager
+        .get_result("trapped_terminal")
+        .expect("committed trapped terminal");
+    assert_eq!(committed.status, SubAgentStatus::Completed);
+    assert_eq!(committed.result.as_deref(), Some("recovered summary"));
+    assert!(
+        manager.agents["trapped_terminal"]
+            .pending_terminal_result
+            .is_none()
+    );
+}
+
+#[test]
+fn unprunable_oversized_store_emits_non_transient_state_error_envelope() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let mut manager = SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut agent = SubAgent::new(
+        "agent_oversized_terminal".to_string(),
+        FleetRole::Worker,
+        "oversized".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx,
+        workspace.clone(),
+        manager.current_session_boot_id.clone(),
+    );
+    let (event_tx, mut event_rx) = mpsc::channel(8);
+    let mut runtime = stub_runtime();
+    runtime.event_tx = Some(event_tx);
+    agent.terminal_delivery = Some(SubAgentTerminalDeliveryContext::from_runtime(&runtime));
+    manager
+        .agents
+        .insert("agent_oversized_terminal".to_string(), agent);
+    manager.register_worker(make_worker_spec("agent_oversized_terminal", workspace));
+
+    let mut terminal = manager
+        .get_result("agent_oversized_terminal")
+        .expect("oversized snapshot");
+    terminal.status = SubAgentStatus::Completed;
+    terminal.result = Some("x".repeat(9_000_000));
+
+    let err = manager
+        .with_store_transaction(|held| {
+            held.finish_terminal_result("agent_oversized_terminal", terminal, false, true)
+        })
+        .expect_err("unprunable >16 MiB store must fail");
+    assert!(
+        err.to_string().contains(SUBAGENT_STORE_SIZE_LIMIT_MARKER),
+        "{err}"
+    );
+    let event = event_rx
+        .try_recv()
+        .expect("failed terminal commit must emit Event::Error");
+    let Event::Error {
+        envelope,
+        recoverable,
+    } = event
+    else {
+        panic!("expected Event::Error, got {event:?}");
+    };
+    assert!(recoverable);
+    assert!(envelope.recoverable);
+    assert_eq!(
+        envelope.category,
+        codewhale_error_taxonomy::ErrorCategory::State
+    );
+    assert_eq!(
+        envelope.severity,
+        codewhale_error_taxonomy::ErrorSeverity::Error
+    );
+    assert_eq!(envelope.code, "subagent_store_limit_exceeded");
+    assert_ne!(envelope.code, "transient");
+    assert!(envelope.message.contains(SUBAGENT_STORE_SIZE_LIMIT_MARKER));
+}
+
+#[tokio::test]
+async fn delegated_subagent_refuses_saved_acp_profile_in_start_and_roster() {
+    let _home = crate::test_support::SealedHome::new();
+    let agents_dir =
+        crate::fleet::profile::personal_agent_profile_dir().expect("personal agents dir");
+    std::fs::create_dir_all(&agents_dir).expect("agents dir");
+    let profile_path = agents_dir.join("acp-devin.toml");
+    let profile_toml = "id = \"acp-devin\"\nmodel = \"model-b\"\n[whale]\nexternal_agent_id = \"devin\"\nexternal_agent_transport = \"acp\"\n";
+    std::fs::write(&profile_path, profile_toml).expect("write acp profile");
+
+    let member = crate::fleet::profile::parse_agent_profile_text(&profile_path, profile_toml)
+        .expect("parse acp profile");
+    let mut spawn_request =
+        parse_spawn_request(&json!({"prompt": "check", "profile": "acp-devin"}))
+            .expect("parse spawn request");
+    let err = apply_spawn_profile(&mut spawn_request, &member)
+        .expect_err("delegated start of saved ACP profile must fail closed");
+    assert!(
+        matches!(err, ToolError::PermissionDenied { .. }),
+        "expected PermissionDenied, got {err:?}"
+    );
+    assert!(
+        err.to_string()
+            .contains(crate::saved_whales::ACP_FLEET_UNAVAILABLE),
+        "{err}"
+    );
+
+    let tmp = tempdir().expect("tempdir");
+    let ws_agents = tmp.path().join(".codewhale").join("agents");
+    std::fs::create_dir_all(&ws_agents).expect("workspace agents dir");
+    std::fs::write(ws_agents.join("acp-devin.toml"), profile_toml).expect("write ws acp profile");
+    let plugins = codewhale_plugins::PluginRegistry::empty(tmp.path());
+    let roster = crate::fleet::roster::FleetRoster::load_agent_library(
+        &codewhale_runtime::config::Config::default().fleet_config(),
+        tmp.path(),
+        &plugins,
+    );
+    let mut runtime = stub_runtime();
+    runtime.context.workspace = tmp.path().to_path_buf();
+    let entry = resolved_profile_roster_entry(&runtime, &roster, &member).await;
+    assert!(
+        entry
+            .to_string()
+            .contains(crate::saved_whales::ACP_FLEET_UNAVAILABLE),
+        "{entry}"
+    );
+}
+
+#[test]
+fn compact_durable_store_serialization_shrinks_pretty_payload_and_preserves_last_good_on_overflow()
+{
+    let tmp = tempdir().expect("tempdir");
+    let state_dir = tmp.path().join(".codewhale").join("state");
+    std::fs::create_dir_all(&state_dir).expect("state dir");
+    let store_path = state_dir.join("subagents.v3.custom.json");
+
+    let mut manager =
+        SubAgentManager::new(tmp.path().to_path_buf(), 4).with_state_path(store_path.clone());
+    let (input_tx, _input_rx) = mpsc::unbounded_channel();
+    let mut agent = SubAgent::new(
+        "worker-compact".into(),
+        FleetRole::Reviewer,
+        "compact check".into(),
+        make_assignment(),
+        "deepseek-v4-flash".into(),
+        None,
+        None,
+        input_tx,
+        tmp.path().to_path_buf(),
+        manager.session_boot_id().into(),
+    );
+    agent.status = SubAgentStatus::Completed;
+    agent.result = Some("o".repeat(64 * 1024));
+    manager.agents.insert("worker-compact".into(), agent);
+    manager
+        .persist_state_synchronously()
+        .expect("initial compact persist");
+
+    let committed_bytes = std::fs::read(&store_path).expect("read committed");
+    let committed_store: DurableSubAgentStore =
+        serde_json::from_slice(&committed_bytes).expect("parse committed store");
+    let pretty = serde_json::to_vec_pretty(&committed_store).expect("pretty");
+    let compact = serialize_durable_store(&committed_store).expect("compact");
+    assert!(
+        compact.len() < pretty.len(),
+        "non-empty durable store must serialize compactly (compact={} pretty={})",
+        compact.len(),
+        pretty.len()
+    );
+    assert_eq!(committed_bytes, compact);
+
+    let mut oversized = committed_store.clone();
+    oversized.state.agents[0].result = Some("x".repeat((MAX_SUBAGENT_STATE_BYTES as usize) + 1024));
+    assert!(
+        write_json_atomic(tmp.path(), &store_path, &oversized).is_err(),
+        "compact payload exceeding 16 MiB must fail closed"
+    );
+    assert_eq!(
+        std::fs::read(&store_path).expect("re-read committed"),
+        committed_bytes,
+        "failed oversized write must leave last committed file byte-for-byte intact"
+    );
+}
+
+#[tokio::test]
+async fn durable_admission_under_write_lock_preserves_ordering_and_measures_contention() {
+    let tmp = tempdir().expect("tempdir");
+    let state_dir = tmp.path().join(".codewhale").join("state");
+    std::fs::create_dir_all(&state_dir).expect("state dir");
+    let store_path = state_dir.join("subagents.v3.contention.json");
+    let manager = Arc::new(tokio::sync::RwLock::new(
+        SubAgentManager::new(tmp.path().to_path_buf(), 4).with_state_path(store_path.clone()),
+    ));
+
+    let started = std::time::Instant::now();
+    {
+        let mut guard = manager.write().await;
+        guard
+            .admitted_store_authority()
+            .expect("admit durable store");
+        guard
+            .persist_state_synchronously()
+            .expect("initial synchronous durable persist");
+    }
+    let persist_elapsed = started.elapsed();
+
+    let reader_manager = Arc::clone(&manager);
+    let reader = tokio::spawn(async move {
+        let t0 = std::time::Instant::now();
+        let guard = reader_manager.read().await;
+        let count = guard.agents.len();
+        (count, t0.elapsed())
+    });
+
+    let (count, read_wait) = reader.await.expect("reader join");
+    assert_eq!(count, 0);
+    assert!(store_path.is_file());
+    assert!(
+        persist_elapsed < Duration::from_secs(5) && read_wait < Duration::from_secs(5),
+        "durable admission ({persist_elapsed:?}) and subsequent read ({read_wait:?}) stayed bounded"
+    );
+}
+
+#[tokio::test]
+async fn fleet_board_post_read_plan_and_wait_wake_roundtrip() {
+    let tmp = tempdir().expect("tempdir");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 4);
+    let (tx_event, mut rx_event) = mpsc::channel(32);
+    let mut ctx = ToolContext::new(tmp.path().to_path_buf());
+    ctx.state_namespace = "session-fleet-1".to_string();
+    let runtime = SubAgentRuntime::new(
+        stub_client(),
+        "test-model".to_string(),
+        ctx.clone(),
+        false,
+        Some(tx_event),
+        Arc::clone(&manager),
+    )
+    .with_fleet_coordination(true);
+    let tool = AgentTool::new(Arc::clone(&manager), runtime.clone());
+
+    let plan_res = tool
+        .execute(
+            json!({
+                "action": "plan",
+                "title": "0.10.5 Release Audit",
+                "goal": {"title": "Audit 0.10.5", "line": "Verify changelog and CI"},
+                "worker_tasks": {"scout-a": "Check engine", "verifier-b": "Run tests"},
+                "threads": [{"id": "t1", "title": "Release readiness", "goal": "Green CI", "tasks": ["scout-a", "verifier-b"]}]
+            }),
+            &ctx,
+        )
+        .await
+        .expect("plan succeeds");
+    let plan_json: Value = serde_json::from_str(&plan_res.content).expect("plan json");
+    assert_eq!(plan_json["action"], "plan");
+    assert_eq!(plan_json["plan"]["goal"]["title"], "Audit 0.10.5");
+
+    let mut worker_rt = runtime.clone();
+    worker_rt.parent_agent_id = Some("scout-a".to_string());
+    let worker_tool = AgentTool::new(Arc::clone(&manager), worker_rt);
+    let worker_ctx = ctx.clone();
+
+    let wait_handle = tokio::spawn(async move {
+        worker_tool
+            .execute(
+                json!({
+                    "action": "wait_board",
+                    "since": 1,
+                    "mentions_only": true,
+                    "timeout_secs": 5
+                }),
+                &worker_ctx,
+            )
+            .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    {
+        let mgr = manager.read().await;
+        let snap = mgr
+            .fleet_board_snapshot("session-fleet-1")
+            .expect("board snapshot");
+        let scout = snap
+            .members
+            .iter()
+            .find(|m| m.name == "scout-a")
+            .expect("scout-a member");
+        assert_eq!(scout.state, FleetBoardMemberState::Waiting);
+        assert_eq!(scout.parked_on.as_deref(), Some("@mentions"));
+    }
+
+    let post_res = tool
+        .execute(
+            json!({
+                "action": "post_board",
+                "channel": "#ci",
+                "body": "@scout-a please inspect crates/engine"
+            }),
+            &ctx,
+        )
+        .await
+        .expect("post_board succeeds");
+    let post_json: Value = serde_json::from_str(&post_res.content).expect("post json");
+    assert_eq!(post_json["seq"], 2);
+    assert_eq!(post_json["channel"], "ci");
+
+    let wait_res = wait_handle
+        .await
+        .expect("join wait")
+        .expect("wait_board ok");
+    let wait_json: Value = serde_json::from_str(&wait_res.content).expect("wait json");
+    assert_eq!(wait_json["timed_out"], false);
+    assert_eq!(wait_json["posts"].as_array().expect("posts").len(), 1);
+    assert_eq!(wait_json["posts"][0]["seq"], 2);
+
+    let read_res = tool
+        .execute(
+            json!({
+                "action": "read_board",
+                "since": 0,
+                "include_status": true
+            }),
+            &ctx,
+        )
+        .await
+        .expect("read_board ok");
+    let read_json: Value = serde_json::from_str(&read_res.content).expect("read json");
+    assert_eq!(read_json["head_seq"], 2);
+    assert!(read_json["members"].is_array());
+    assert_eq!(read_json["plan"]["goal"]["title"], "Audit 0.10.5");
+
+    let mut saw_plan = false;
+    let mut saw_post = false;
+    let mut saw_member = false;
+    while let Ok(ev) = rx_event.try_recv() {
+        if let Event::SubAgentMailbox { message, .. } = ev {
+            match message {
+                MailboxMessage::FleetPlanUpdated { .. } => saw_plan = true,
+                MailboxMessage::FleetBoardPost { .. } => saw_post = true,
+                MailboxMessage::FleetMemberState { .. } => saw_member = true,
+                _ => {}
+            }
+        }
+    }
+    assert!(saw_plan && saw_post && saw_member);
+}
+
+#[tokio::test]
+async fn fleet_board_authority_gates_non_spawning_fleet_workers_and_blocks_non_fleet_workers() {
+    let tmp = tempdir().expect("tempdir");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 4);
+    let ctx = ToolContext::new(tmp.path().to_path_buf());
+
+    let mut fleet_rt = SubAgentRuntime::new(
+        stub_client(),
+        "test-model".to_string(),
+        ctx.clone(),
+        false,
+        None,
+        Arc::clone(&manager),
+    )
+    .with_fleet_coordination(true);
+    fleet_rt.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Scout);
+    fleet_rt.spawn_depth = fleet_rt.max_spawn_depth;
+    let fleet_auth = engine::ChildAuthority::capture(
+        fleet_rt,
+        FleetRole::Scout,
+        "agent-scout".to_string(),
+        "scout".to_string(),
+        None,
+    );
+    assert!(!fleet_auth.grant.spawn);
+    assert!(fleet_auth.is_tool_allowed("agent"));
+    let registry = ToolRegistry::new(ctx.clone());
+    for allowed in ["read_board", "post_board", "wait_board", "status", "roster"] {
+        assert!(
+            fleet_auth.agent_action_permitted(allowed),
+            "fleet worker should be permitted {allowed}"
+        );
+        assert!(
+            fleet_auth
+                .validate(&registry, "agent", &json!({"action": allowed}))
+                .is_ok(),
+            "execution gate must admit {allowed}"
+        );
+    }
+    for denied in [
+        "start",
+        "cancel",
+        "message",
+        "followup",
+        "interrupt",
+        "plan",
+        "switch_model",
+        "claim",
+        "release",
+    ] {
+        assert!(
+            !fleet_auth.agent_action_permitted(denied),
+            "non-spawning read-only fleet worker must be denied {denied}"
+        );
+        assert!(
+            fleet_auth
+                .validate(&registry, "agent", &json!({"action": denied}))
+                .is_err(),
+            "execution gate must refuse {denied}"
+        );
+    }
+
+    let mut plain_rt = SubAgentRuntime::new(
+        stub_client(),
+        "test-model".to_string(),
+        ctx,
+        false,
+        None,
+        manager,
+    )
+    .with_fleet_coordination(false);
+    plain_rt.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Scout);
+    plain_rt.spawn_depth = plain_rt.max_spawn_depth;
+    let plain_auth = engine::ChildAuthority::capture(
+        plain_rt,
+        FleetRole::Scout,
+        "agent-plain".to_string(),
+        "scout".to_string(),
+        None,
+    );
+    assert!(!plain_auth.is_tool_allowed("agent"));
+    assert!(!plain_auth.agent_action_permitted("read_board"));
+    assert!(!plain_auth.agent_action_permitted("post_board"));
+}
+
+#[tokio::test]
+async fn fleet_board_route_mentions_delivers_to_mentioned_running_peers_only() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    let session = "session-peer-routing";
+    let mut receivers = HashMap::new();
+    for (id, name) in [
+        ("agent_a", "scout-a"),
+        ("agent_b", "scout-b"),
+        ("agent_c", "scout-c"),
+    ] {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut agent = SubAgent::new(
+            id.to_string(),
+            FleetRole::Scout,
+            "inspect".to_string(),
+            SubAgentAssignment::new("inspect".to_string(), None),
+            "test-model".to_string(),
+            None,
+            None,
+            tx,
+            tmp.path().to_path_buf(),
+            "boot-1".to_string(),
+        );
+        agent.session_name = name.to_string();
+        agent.owner_session_id = session.to_string();
+        manager.agents.insert(id.to_string(), agent);
+        receivers.insert(name.to_string(), rx);
+    }
+
+    let post = manager.fleet_board_post(
+        session,
+        "scout-b".to_string(),
+        None,
+        Vec::new(),
+        "@scout-a check the parser".to_string(),
+        FleetBoardPostKind::Message,
+    );
+    let routed = manager.fleet_board_route_mentions(session, &post);
+    assert_eq!(routed, vec!["scout-a"]);
+
+    let msg_a = receivers
+        .get_mut("scout-a")
+        .expect("rx a")
+        .try_recv()
+        .expect("scout-a received mention");
+    assert!(
+        msg_a.text.contains("[fleet board #1 from @scout-b]")
+            && msg_a.text.contains("check the parser")
+    );
+    assert!(
+        receivers
+            .get_mut("scout-b")
+            .expect("rx b")
+            .try_recv()
+            .is_err()
+    );
+    assert!(
+        receivers
+            .get_mut("scout-c")
+            .expect("rx c")
+            .try_recv()
+            .is_err()
+    );
+
+    let broadcast = manager.fleet_board_post(
+        session,
+        "scout-b".to_string(),
+        None,
+        Vec::new(),
+        "@all sync point".to_string(),
+        FleetBoardPostKind::Message,
+    );
+    let routed_all = manager.fleet_board_route_mentions(session, &broadcast);
+    assert_eq!(routed_all.len(), 2);
+    assert!(routed_all.contains(&"scout-a".to_string()));
+    assert!(routed_all.contains(&"scout-c".to_string()));
+    assert!(
+        receivers
+            .get_mut("scout-a")
+            .expect("rx a")
+            .try_recv()
+            .is_ok()
+    );
+    assert!(
+        receivers
+            .get_mut("scout-c")
+            .expect("rx c")
+            .try_recv()
+            .is_ok()
+    );
+    assert!(
+        receivers
+            .get_mut("scout-b")
+            .expect("rx b")
+            .try_recv()
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn fleet_board_switch_model_refuses_unknown_provider_route() {
+    let tmp = tempdir().expect("tempdir");
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 4);
+    let mut ctx = ToolContext::new(tmp.path().to_path_buf());
+    ctx.state_namespace = "session-switch-1".to_string();
+    let runtime = SubAgentRuntime::new(
+        stub_client(),
+        "test-model".to_string(),
+        ctx.clone(),
+        false,
+        None,
+        Arc::clone(&manager),
+    )
+    .with_fleet_coordination(true);
+    let tool = AgentTool::new(Arc::clone(&manager), runtime);
+
+    let err = tool
+        .execute(
+            json!({
+                "action": "switch_model",
+                "agent_id": "nonexistent-worker",
+                "model": "unknown-provider/foo",
+                "reason": "429 rate limit"
+            }),
+            &ctx,
+        )
+        .await
+        .expect_err("switch_model on missing worker must fail closed");
+    assert!(!err.to_string().is_empty());
+}
+
+#[test]
+fn fleet_board_fork_alias_and_sharded_fanout_parsers_validate_inputs() {
+    let mut coord = json!({"action": "start", "prompt": "audit", "fork": "coordinator"});
+    normalize_fork_start_input(&mut coord).expect("coordinator fork");
+    assert_eq!(coord["fork_context"], true);
+
+    let mut peer = json!({"action": "start", "prompt": "audit", "fork": "scout-1"});
+    normalize_fork_start_input(&mut peer).expect("peer fork");
+    assert_eq!(peer["resume_from"], "scout-1");
+
+    let mut conflict =
+        json!({"action": "start", "prompt": "audit", "fork": "coordinator", "fork_context": false});
+    assert!(normalize_fork_start_input(&mut conflict).is_err());
+
+    let mut conflict_camel =
+        json!({"action": "start", "prompt": "audit", "fork": "coordinator", "forkContext": false});
+    assert!(normalize_fork_start_input(&mut conflict_camel).is_err());
+
+    let mut conflict_resume =
+        json!({"action": "start", "prompt": "audit", "fork": "scout-1", "resume_from": "scout-2"});
+    assert!(normalize_fork_start_input(&mut conflict_resume).is_err());
+
+    let mut conflict_resume_camel = json!({"action": "start", "prompt": "audit", "fork": "coordinator", "resumeFrom": "scout-1"});
+    assert!(normalize_fork_start_input(&mut conflict_resume_camel).is_err());
+
+    assert_eq!(
+        parse_start_fanout(&json!({"shards": null, "count": null})).expect("nulls ignored"),
+        None
+    );
+
+    let shards = parse_start_fanout(&json!({"shards": ["crates/a", "crates/b"]}))
+        .expect("valid shards")
+        .expect("some fanout");
+    assert_eq!(
+        shards,
+        vec![Some("crates/a".to_string()), Some("crates/b".to_string())]
+    );
+
+    let count = parse_start_fanout(&json!({"n": 3}))
+        .expect("valid count")
+        .expect("some fanout");
+    assert_eq!(count, vec![None, None, None]);
+
+    assert!(parse_start_fanout(&json!({"shards": ["a"], "count": 2})).is_err());
+    assert!(parse_start_fanout(&json!({"count": 17})).is_err());
+    assert!(parse_start_fanout(&json!({"shards": []})).is_err());
+}
+
+#[test]
+fn fleet_board_mailbox_messages_roundtrip_serde() {
+    let post = FleetBoardPost {
+        seq: 7,
+        author: "scout-1".to_string(),
+        mentions: vec!["coordinator".to_string()],
+        channel: Some("audit".to_string()),
+        body: "@coordinator [done] checked 3 crates".to_string(),
+        kind: FleetBoardPostKind::Message,
+        created_at_ms: 1_700_000_000_000,
+    };
+    let msg = MailboxMessage::FleetBoardPost {
+        agent_id: "scout-1".to_string(),
+        post: post.clone(),
+    };
+    let encoded = serde_json::to_value(&msg).expect("serialize");
+    let decoded: MailboxMessage = serde_json::from_value(encoded).expect("deserialize");
+    assert_eq!(decoded, msg);
+    assert_eq!(decoded.agent_id(), "scout-1");
+}
+
+#[test]
+fn parent_outcome_obligation_survives_history_retention_until_posted() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    manager.register_worker(make_worker_spec("owed-child", tmp.path().to_path_buf()));
+    manager
+        .settle_test_worker_for_parent_outcome(
+            "owed-child",
+            Some("thr_home"),
+            AgentWorkerStatus::Completed,
+            "done",
+        )
+        .expect("settle owed child");
+    for index in 0..=MAX_AGENT_WORKER_RECORDS {
+        let id = format!("settled-{index:03}");
+        manager.register_worker(make_worker_spec(&id, tmp.path().to_path_buf()));
+        manager.record_worker_event(&id, AgentWorkerStatus::Completed, None, None, None);
+    }
+    manager.register_worker(make_worker_spec("trigger", tmp.path().to_path_buf()));
+    let owed = manager
+        .get_worker_record("owed-child")
+        .expect("owed outcome record is retained");
+    assert!(owed.parent_outcome_due());
+    let terminal_seq = owed.terminal_seq().expect("terminal");
+    manager
+        .mark_parent_outcome_posted("owed-child", terminal_seq)
+        .expect("mark posted");
+    let posted = manager
+        .get_worker_record("owed-child")
+        .expect("still present");
+    assert!(!posted.parent_outcome_due());
+    assert_eq!(
+        posted.parent_outcome.as_ref().and_then(|o| o.posted_seq),
+        Some(terminal_seq)
+    );
+    for index in 0..4 {
+        let id = format!("later-{index}");
+        manager.register_worker(make_worker_spec(&id, tmp.path().to_path_buf()));
+        manager.record_worker_event(&id, AgentWorkerStatus::Completed, None, None, None);
+    }
+    assert!(manager.get_worker_record("owed-child").is_none());
+}
+
+#[test]
+fn parent_outcome_marker_is_optional_on_the_ledger_record() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    manager.register_worker(make_worker_spec("legacy-child", tmp.path().to_path_buf()));
+    manager.record_worker_event(
+        "legacy-child",
+        AgentWorkerStatus::Completed,
+        None,
+        None,
+        None,
+    );
+    let record = manager.get_worker_record("legacy-child").expect("record");
+    let value = serde_json::to_value(&record).expect("serialize");
+    assert!(value.get("parent_outcome").is_none());
+    let restored: AgentWorkerRecord = serde_json::from_value(value).expect("legacy shape loads");
+    assert_eq!(restored.parent_outcome, None);
+    assert!(!restored.parent_outcome_due());
+}
+
+#[test]
+fn resumed_worker_owes_a_second_parent_outcome() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    manager.register_worker(make_worker_spec("resumed-child", tmp.path().to_path_buf()));
+    manager
+        .settle_test_worker_for_parent_outcome(
+            "resumed-child",
+            Some("thr_home"),
+            AgentWorkerStatus::Completed,
+            "first",
+        )
+        .expect("first settle");
+    let first = manager
+        .get_worker_record("resumed-child")
+        .and_then(|record| record.terminal_seq())
+        .expect("first terminal");
+    manager
+        .mark_parent_outcome_posted("resumed-child", first)
+        .expect("post first");
+    manager
+        .settle_test_worker_for_parent_outcome(
+            "resumed-child",
+            None,
+            AgentWorkerStatus::Completed,
+            "repeat",
+        )
+        .expect("repeated terminal event");
+    assert!(
+        !manager
+            .get_worker_record("resumed-child")
+            .expect("record")
+            .parent_outcome_due(),
+        "a repeated terminal event is not a new outcome"
+    );
+    manager.record_worker_event(
+        "resumed-child",
+        AgentWorkerStatus::Running,
+        None,
+        None,
+        None,
+    );
+    manager
+        .settle_test_worker_for_parent_outcome(
+            "resumed-child",
+            None,
+            AgentWorkerStatus::Failed,
+            "second",
+        )
+        .expect("second settle");
+    let record = manager.get_worker_record("resumed-child").expect("record");
+    assert!(record.parent_outcome_due());
+    assert!(record.terminal_seq().expect("second terminal") > first);
+}
+
+#[test]
+fn parent_outcome_identity_survives_compacted_terminal_and_resume_events() {
+    let tmp = tempdir().expect("tempdir");
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 4);
+    let id = "compacted";
+    manager.register_worker(make_worker_spec(id, tmp.path().to_path_buf()));
+    manager
+        .settle_test_worker_for_parent_outcome(
+            id,
+            Some("thr_home"),
+            AgentWorkerStatus::Failed,
+            "initial",
+        )
+        .expect("settled");
+    let first = manager
+        .get_worker_record(id)
+        .unwrap()
+        .terminal_seq()
+        .unwrap();
+    manager.record_worker_event(id, AgentWorkerStatus::Cancelled, None, None, None);
+    let compacted = |mut worker: AgentWorkerRecord| {
+        let last = worker.events.pop_back().unwrap();
+        worker.events.truncate(1);
+        worker.events.push_back(last);
+        serde_json::from_value::<AgentWorkerRecord>(serde_json::to_value(worker).unwrap()).unwrap()
+    };
+    let retry = compacted(manager.get_worker_record(id).unwrap());
+    assert_eq!(retry.terminal_seq(), Some(first));
+    assert!(retry.parent_outcome_due());
+    manager.mark_parent_outcome_posted(id, first).unwrap();
+    assert!(!compacted(manager.get_worker_record(id).unwrap()).parent_outcome_due());
+    manager.record_worker_event(id, AgentWorkerStatus::Running, None, None, None);
+    manager.record_worker_event(id, AgentWorkerStatus::Completed, None, None, None);
+    let resumed = compacted(manager.get_worker_record(id).unwrap());
+    assert!(resumed.terminal_seq().unwrap() > first);
+    assert!(resumed.parent_outcome_due());
+}
+
+#[tokio::test]
+async fn parent_outcome_is_registered_durably_before_a_child_starts() -> Result<()> {
+    struct Home;
+    impl SubAgentThreadHost for Home {
+        fn ensure_subagent_thread(
+            &self,
+            _: SubAgentThreadRegistration,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>> {
+            unreachable!()
+        }
+
+        fn reports_child_outcomes(&self, parent: &str) -> Result<bool> {
+            Ok(parent == "thr_home")
+        }
+    }
+
+    let workspace = tempdir()?;
+    let path = workspace.path().join(SUBAGENT_STATE_FILE);
+    let manager = Arc::new(RwLock::new(
+        SubAgentManager::new(workspace.path().to_path_buf(), 4).with_state_path(path.clone()),
+    ));
+    manager.write().await.set_thread_host(Arc::new(Home));
+    let mut runtime = runtime_with_depth(1, None);
+    runtime.context.workspace = workspace.path().to_path_buf();
+    runtime.context.state_namespace = "thr_home".to_string();
+    runtime.manager = manager.clone();
+    let prepared = manager
+        .write()
+        .await
+        .prepare_background_with_assignment_options(
+            manager.clone(),
+            runtime,
+            FleetRole::Scout,
+            "inspect the local files".to_string(),
+            make_assignment(),
+            None,
+            SubAgentSpawnOptions::default(),
+            None,
+            Some("home-child".to_string()),
+        )?;
+    let store = read_durable_subagent_store(workspace.path(), &path)?;
+    let child = store
+        .state
+        .workers
+        .iter()
+        .find(|worker| worker.spec.worker_id == prepared.identity().child_id)
+        .expect("child registered");
+    assert_eq!(child.status, AgentWorkerStatus::Starting);
+    assert_eq!(
+        child.parent_outcome.as_ref().unwrap().parent_thread_id,
+        "thr_home"
+    );
+    assert!(!child.parent_outcome_due());
+    let abandoned = ChildActivationContext {
+        identity: prepared.identity().clone(),
+        configuration: FrozenChildConfiguration::default(),
+        state: prepared.activation.as_ref().unwrap().clone(),
+    };
+    drop(prepared);
+    let cancelled = tokio::time::timeout(Duration::from_secs(30), abandoned.settled())
+        .await?
+        .expect("cancelled");
+    assert_eq!(cancelled.status, SubAgentStatus::Cancelled);
+    Ok(())
 }

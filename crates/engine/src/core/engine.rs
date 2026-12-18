@@ -26,7 +26,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::approval_log::ApprovalReceiptStore;
 use crate::client::CodewhaleClient;
-use crate::compaction::{CompactionConfig, PreparedCompactionEnvelope, compact_messages_safe};
+use crate::compaction::{
+    CompactionConfig, PreparedCompactionEnvelope, compact_messages_with_todos,
+};
 use crate::core::model_client::SharedModelClient;
 use crate::mcp::{McpPool, McpSupervisorUpdate};
 use crate::prompts;
@@ -82,7 +84,7 @@ use super::authority::agent_approval_mode_for_turn;
 use super::authority::{
     PolicyNarrowingEvent, RunOrigin, TurnAuthority, effective_input_policy, shell_policy_for_mode,
 };
-use super::events::{Event, TurnOutcomeStatus, TurnRoute};
+use super::events::{Event, TurnErrorSource, TurnOutcomeStatus, TurnRoute};
 use super::ops::{
     McpManagerUpdate, Op, ProviderRuntimeStatus, SessionContextBudget, SessionSnapshot,
     TurnInputAuthorship, TurnSpec, USER_SHELL_TOOL_ID_PREFIX, UserInputProvenance,
@@ -106,6 +108,7 @@ const SUBAGENT_COMPLETION_CHANNEL_CAPACITY: usize = 256;
 const MCP_BOOT_CHANNEL_CAPACITY: usize = 64;
 const EXTENSION_FIRST_SYNC_WAIT: Duration = Duration::from_secs(10);
 const RESTORE_POINT_TIMEOUT: Duration = Duration::from_secs(180);
+const RESTORE_POINT_ORDER_WAIT: Duration = Duration::from_secs(30);
 const TURN_META_GIT_TIMEOUT: Duration = Duration::from_secs(30);
 const TURN_POOL_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 const GOAL_CONTINUATION_FAILURE_DETAIL_MAX_BYTES: usize = 512;
@@ -306,12 +309,11 @@ pub struct EngineConfig {
     /// distinct state roots for the same workspace must coordinate conflicting
     /// writes themselves or isolate writers with worktrees.
     pub subagent_state_root: Option<PathBuf>,
+    pub child_posture: Option<ApprovalMode>,
     /// Allow shell tool execution when true.
     pub allow_shell: bool,
     /// Enable trust mode (skip approvals) when true.
     pub trust_mode: bool,
-    /// Path to the notes file used by the notes tool.
-    pub notes_path: PathBuf,
     /// Path to the MCP configuration file.
     pub mcp_config_path: PathBuf,
     pub mcp_auth_context: crate::mcp::McpAuthContext,
@@ -404,9 +406,10 @@ pub struct EngineConfig {
     /// - reports on each receipt the paths changed since the turn's previous
     ///   one.
     ///
-    /// Interactive hosts keep `false`: the TUI does not record receipts,
-    /// keeps the post-turn snapshot off its input path (#234), and snapshots
-    /// only before file-writing tools.
+    /// The TUI and `codewhale exec` set it too, so `/undo` finds each
+    /// file-writing call closed by a `post_tool` snapshot. A host that keeps
+    /// `false` takes the post-turn snapshot after `TurnComplete`, off its
+    /// input path (#234), and snapshots only before file-writing tools.
     pub record_restore_points: bool,
     /// Post-edit LSP diagnostics injection (#136). When `None`, the engine
     /// constructs a disabled manager so the field is always present.
@@ -495,6 +498,8 @@ pub struct EngineConfig {
     /// `Config::search_native`: `None` lets provider-native search lead on
     /// routes that offer it; `Some(false)` keeps the chosen provider first.
     pub search_native: Option<bool>,
+    pub search_third_party: Option<codewhale_runtime::config::SearchThirdParty>,
+    pub search_consent_implied: bool,
     /// Per-step DeepSeek API timeout for sub-agent `create_message` requests.
     /// Resolved from `[subagents] api_timeout_secs` (clamped to 1..=3600)
     /// once at engine construction, then threaded onto every
@@ -518,8 +523,9 @@ pub struct EngineConfig {
     /// from `[tui].stream_max_duration_secs`. Pre-R1 this was the hard-coded
     /// `DEFAULT_STREAM_MAX_DURATION_SECS`.
     pub stream_max_duration: Duration,
-    /// Proven pre-dispatch open retries from `[stream].max_resumes` and
-    /// response-header-timeout retries from `[stream].open_retries`.
+    /// Proven pre-dispatch open retries from `[stream].max_resumes`,
+    /// response-header-timeout retries from `[stream].open_retries`, and
+    /// pre-output unknown-outcome retries from `[stream].unknown_outcome_retries`.
     /// The parsed max_transparent_retries/max_errors values are inactive
     /// compatibility fields and cannot authorize an inference POST replay.
     pub stream_retry_limits: turn_budget::StreamRetryLimits,
@@ -601,9 +607,9 @@ impl Default for EngineConfig {
             workspace: PathBuf::from("."),
             session_id: None,
             subagent_state_root: None,
+            child_posture: None,
             allow_shell: true,
             trust_mode: false,
-            notes_path: PathBuf::from("notes.txt"),
             mcp_config_path: PathBuf::from("mcp.json"),
             mcp_auth_context: Default::default(),
             mcp_oauth_callback_port: None,
@@ -667,6 +673,8 @@ impl Default for EngineConfig {
             search_api_key: None,
             search_base_url: None,
             search_native: None,
+            search_third_party: None,
+            search_consent_implied: true,
             subagent_api_timeout: Duration::from_secs(
                 codewhale_runtime::config::DEFAULT_SUBAGENT_API_TIMEOUT_SECS,
             ),
@@ -761,8 +769,11 @@ pub struct EngineHandle {
     pub tx_op: mpsc::Sender<Op>,
     /// Receive events from the engine
     pub rx_event: Arc<RwLock<mpsc::Receiver<Event>>>,
-    /// Shared pointer to the cancellation token for the current request.
-    cancel_token: Arc<StdMutex<CancellationToken>>,
+    /// Shared pointer to the cancellation slot for the current request. The
+    /// engine swaps the whole slot (identity + token) at every turn start;
+    /// `cancel` cancels whatever token currently occupies it, `cancel_turn`
+    /// cancels only the named turn's token.
+    cancel_token: handle::SharedTurnCancelSlot,
     /// Latched reason for the most recent cancellation. Read by the
     /// approval / user-input handlers to enrich their error strings.
     /// Cleared by the engine when a fresh turn starts.
@@ -969,8 +980,40 @@ pub fn redact_tool_blocks(message: &mut Message, redact: impl Fn(&str) -> String
             ContentBlock::ToolResult {
                 content,
                 content_blocks,
+                execution,
                 ..
             } => {
+                if let Some(record) = execution {
+                    if let Some(request) = &mut record.request {
+                        for question in &mut request.questions {
+                            question.header = redact(&question.header);
+                            question.id = redact(&question.id);
+                            question.question = redact(&question.question);
+                            if let Some(detail) = &mut question.detail {
+                                *detail = redact(detail);
+                            }
+                            if let Some(codewhale_protocol::UserInputIntentEvent::PlanReview {
+                                approve,
+                                call_id,
+                            }) = &mut question.intent
+                            {
+                                *approve = redact(approve);
+                                if let Some(id) = call_id {
+                                    *id = redact(id);
+                                }
+                            }
+                            for option in &mut question.options {
+                                option.label = redact(&option.label);
+                                option.description = redact(&option.description);
+                            }
+                        }
+                    }
+                    for answer in record.answers.iter_mut().flatten() {
+                        answer.id = redact(&answer.id);
+                        answer.label = redact(&answer.label);
+                        answer.value = redact(&answer.value);
+                    }
+                }
                 *content = redact(content);
                 for value in content_blocks.iter_mut().flatten() {
                     if value.get("type").and_then(serde_json::Value::as_str) == Some("text")
@@ -1043,12 +1086,15 @@ pub fn project_history_for_restore(
 pub struct Engine {
     rlm_host: Option<rlm_host::RlmHostState>,
     whale_id: Option<String>,
+    third_party_search: crate::tools::web::consent::ThirdPartySearchPermit,
     host_profile: EngineHostProfile,
     owner_surface_attached: bool,
     turn_run_origin: RunOrigin,
     turn_owner_present: bool,
     child_host: Option<child_host::ChildHostState>,
     turn_narrowing: TurnNarrowing,
+    turn_fleet_coordination: bool,
+    fleet_coordinator_session: Option<String>,
     turn_acp_shell_ceiling: Option<bool>,
     active_turn_accounting_origin: Option<crate::cost_status::NativeUsageOrigin>,
     config: EngineConfig,
@@ -1058,6 +1104,7 @@ pub struct Engine {
     /// descriptor (goal continuation, idle child completion, `/edit`). Active
     /// turns keep their already-installed immutable descriptor.
     authoritative_route_config: Option<Arc<parking_lot::RwLock<Config>>>,
+    provider_health: crate::provider_readiness::ProviderReadinessHandle,
     codewhale_client: Option<CodewhaleClient>,
     /// Provider-neutral client used by the canonical main turn loop. Concrete
     /// clients remain temporarily available to provider-specific helper tools
@@ -1134,6 +1181,7 @@ pub struct Engine {
     /// and for engines without a plugin snapshot of their own (isolated
     /// chats), which must never revoke another engine's plugins.
     extension_host: Option<crate::extension_host::HostAttachment>,
+    team_approval: std::sync::Weak<crate::extension_host::TeamApproval>,
     /// Immutable contribution snapshot for the running turn. Re-delivery after
     /// compaction uses these same bytes, never a mid-turn host re-sampling.
     extension_prompt_block: Option<String>,
@@ -1143,6 +1191,8 @@ pub struct Engine {
     /// The local-fallback notice for an unavailable account profile is shown
     /// once per engine; later turns only log it.
     profile_constitution_fallback_noticed: bool,
+    profile_constitution_pending_noticed: bool,
+    account_constitution: crate::profile_constitution::AccountConstitution,
     turn_account_fence: Option<Arc<crate::profile_constitution::AccountFence>>,
     /// Model requests in a row that failed with the same upstream HTTP
     /// status on the same model (#6889). Cleared when a request opens its
@@ -1198,7 +1248,7 @@ pub struct Engine {
     /// delivery.
     delivered_subagent_completion_ids: HashSet<String>,
     cancel_token: CancellationToken,
-    shared_cancel_token: Arc<StdMutex<CancellationToken>>,
+    shared_cancel_token: handle::SharedTurnCancelSlot,
     /// Latched reason for the current cancellation, mirrored to
     /// `EngineHandle::cancel_reason`. Read by `approval.rs` when
     /// surfacing the "Request cancelled while awaiting …" error so the
@@ -1211,6 +1261,7 @@ pub struct Engine {
     /// turn's first snapshot and after one failed, so a span that cannot be
     /// accounted for is reported as unknown rather than folded into the next.
     restore_point_since: Option<codewhale_snapshot::SnapshotId>,
+    restore_point_landing: Option<tokio::sync::oneshot::Receiver<()>>,
     /// Post-edit LSP diagnostics injection (#136). Populated unconditionally
     /// — when LSP is disabled in config, this is an inert manager that
     /// always returns `None` from `diagnostics_for`.
@@ -1319,15 +1370,6 @@ impl LiveRuntimeAuthority {
     /// A call the user approved under `prior` stays approved under a posture
     /// that is equal or broader; only a narrowing sends it back for a retry.
     pub fn narrows(&self, prior: &Self) -> bool {
-        fn posture_rank(mode: ApprovalMode) -> u8 {
-            match mode {
-                ApprovalMode::Never => 0,
-                ApprovalMode::Suggest => 1,
-                ApprovalMode::AcceptEdits => 2,
-                ApprovalMode::Auto => 3,
-                ApprovalMode::Bypass => 4,
-            }
-        }
         fn sandbox_rank(mode: Option<&str>) -> Option<u8> {
             match mode {
                 Some("read-only") => Some(0),
@@ -1350,7 +1392,7 @@ impl LiveRuntimeAuthority {
             };
         mode_narrowed
             || sandbox_narrowed
-            || posture_rank(self.approval_mode) < posture_rank(prior.approval_mode)
+            || prior.approval_mode.capped_at(self.approval_mode) != prior.approval_mode
             || (prior.allow_shell && !self.allow_shell)
             || (prior.trust_mode && !self.trust_mode)
             || (prior.auto_approve && !self.auto_approve)
@@ -1413,6 +1455,7 @@ impl LiveRuntimeAuthorityState {
 /// the parent turn uses (trust, approval, shell policy, sandbox).
 #[derive(Clone)]
 pub struct LivePosture {
+    ceiling: Option<ApprovalMode>,
     state: Arc<StdMutex<LiveRuntimeAuthorityState>>,
     workspace: PathBuf,
     network_access: crate::core::authority::SandboxNetworkAccess,
@@ -1421,11 +1464,20 @@ pub struct LivePosture {
 impl LivePosture {
     /// The posture the person last chose.
     pub fn read(&self) -> LiveRuntimeAuthority {
-        self.state
+        let mut live = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .authority
-            .clone()
+            .clone();
+        if let Some(ceiling) = self.ceiling {
+            live.approval_mode = live.approval_mode.capped_at(ceiling);
+            if live.approval_mode != ApprovalMode::Bypass {
+                live.auto_approve = false;
+                live.trust_mode = false;
+            }
+        }
+        live
     }
 
     /// Project the live posture onto one agent call — the same projection the
@@ -1475,6 +1527,7 @@ impl LivePosture {
     /// A posture cell a test switches the way the TUI does.
     pub fn for_tests(workspace: &Path, approval_mode: ApprovalMode) -> Self {
         let posture = Self {
+            ceiling: None,
             state: Arc::new(StdMutex::new(LiveRuntimeAuthorityState::new(
                 LiveRuntimeAuthority::from_fields(
                     AppMode::Agent,
@@ -1687,6 +1740,94 @@ enum McpConnectRefresh {
     Force,
 }
 
+fn drain_steer_channel_in(
+    turn_controls: &StdMutex<handle::TurnControls>,
+    rx_steer: &mut mpsc::Receiver<handle::SteerInput>,
+    queued_steers: &mut std::collections::VecDeque<handle::SteerInput>,
+) -> Option<u64> {
+    let active_id = turn_controls
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .active
+        .as_ref()
+        .map(|control| control.id);
+    while queued_steers.len() < rx_steer.max_capacity() {
+        let Ok(steer) = rx_steer.try_recv() else {
+            break;
+        };
+        enqueue_steer_in(queued_steers, steer);
+    }
+    queued_steers.retain(|steer| match (steer.turn_id, active_id) {
+        (Some(target), Some(active)) => target >= active,
+        (None, Some(_)) => false,
+        _ => true,
+    });
+    active_id
+}
+
+fn enqueue_steer_in(
+    queued_steers: &mut std::collections::VecDeque<handle::SteerInput>,
+    steer: handle::SteerInput,
+) {
+    if steer.replace_pending {
+        queued_steers.retain(|older| older.turn_id != steer.turn_id);
+    }
+    queued_steers.push_back(steer);
+}
+
+fn install_turn_cancel_slot_in(
+    slot_cell: &StdMutex<handle::TurnCancelSlot>,
+    turn_id: Option<String>,
+    token: &CancellationToken,
+) {
+    let slot = handle::TurnCancelSlot {
+        turn_id,
+        token: token.clone(),
+    };
+    match slot_cell.lock() {
+        Ok(mut shared) => *shared = slot,
+        Err(poisoned) => *poisoned.into_inner() = slot,
+    }
+}
+
+async fn receive_steer_in(
+    rx_steer: &mut mpsc::Receiver<handle::SteerInput>,
+    queued_steers: &mut std::collections::VecDeque<handle::SteerInput>,
+) {
+    if queued_steers.len() >= rx_steer.max_capacity() {
+        return std::future::pending().await;
+    }
+    let Some(steer) = rx_steer.recv().await else {
+        return std::future::pending().await;
+    };
+    enqueue_steer_in(queued_steers, steer);
+}
+
+fn has_pending_turn_steer_in(
+    turn_controls: &StdMutex<handle::TurnControls>,
+    rx_steer: &mut mpsc::Receiver<handle::SteerInput>,
+    queued_steers: &mut std::collections::VecDeque<handle::SteerInput>,
+    owner_only: bool,
+) -> bool {
+    let active_id = drain_steer_channel_in(turn_controls, rx_steer, queued_steers);
+    queued_steers.iter().any(|steer| {
+        steer.turn_id == active_id
+            && (!owner_only || steer.owner_steer)
+            && !steer.content.trim().is_empty()
+    })
+}
+
+async fn wait_for_pending_steer_in(
+    turn_controls: &StdMutex<handle::TurnControls>,
+    rx_steer: &mut mpsc::Receiver<handle::SteerInput>,
+    queued_steers: &mut std::collections::VecDeque<handle::SteerInput>,
+    owner_only: bool,
+) {
+    while !has_pending_turn_steer_in(turn_controls, rx_steer, queued_steers, owner_only) {
+        receive_steer_in(rx_steer, queued_steers).await;
+    }
+}
+
 impl Engine {
     /// Surface the snapshots-disabled notice a blocking snapshot task parked
     /// (#5930). Called at turn boundaries; each session gets its own notice.
@@ -1739,6 +1880,15 @@ impl Engine {
         self.begin_turn_control_for_provenance(UserInputProvenance::ExternalUser)
     }
 
+    fn settle_turn_cancel_slot(&self, status: TurnOutcomeStatus) -> TurnOutcomeStatus {
+        let mut slot = self
+            .shared_cancel_token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.turn_id = None;
+        terminal_turn_status_at_settlement(status, slot.token.is_cancelled())
+    }
+
     fn begin_turn_control_for_provenance(
         &mut self,
         provenance: UserInputProvenance,
@@ -1758,21 +1908,22 @@ impl Engine {
                 // stops siblings launched before the ordinary parent reply.
                 control.cancel = self.cancel_token.clone();
                 control.reason = Arc::clone(&self.cancel_reason);
+                if provenance == UserInputProvenance::SubAgentHandoff {
+                    control.fleet_coordination = self.fleet_coordinator_active();
+                }
             }
             control
         });
         self.cancel_token = control.cancel.clone();
         self.cancel_reason = Arc::clone(&control.reason);
-        *self
-            .shared_cancel_token
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = control.cancel.clone();
+        install_turn_cancel_slot_in(&self.shared_cancel_token, None, &self.cancel_token);
         *self
             .shared_paused
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = false;
         controls.active = Some(control.clone());
         handle::TurnControlGuard {
+            fleet_coordination: control.fleet_coordination,
             controls: Arc::clone(&self.turn_controls),
             id: control.id,
             narrowing: control.narrowing,
@@ -1835,7 +1986,13 @@ impl Engine {
         &mut self,
         pending: handle::PendingSteer,
     ) -> (String, Option<String>) {
+        if let Some(enabled) = pending.fleet_coordination {
+            self.turn_fleet_coordination = enabled;
+        }
         let (text, owner_steer, person_text) = pending.commit_with_owner_intent();
+        if let Some(approval) = self.team_approval.upgrade() {
+            approval.invalidate();
+        }
         if owner_steer
             && self.owner_surface_attached
             && matches!(self.host_profile, EngineHostProfile::Normal)
@@ -1890,39 +2047,24 @@ impl Engine {
     /// the caller must `commit()` it once the text is in the turn's record,
     /// and dropping it otherwise reports `Dropped` too.
     fn next_turn_steer(&mut self) -> Option<handle::PendingSteer> {
-        let active_id = self
-            .turn_controls
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .active
-            .as_ref()
-            .map(|control| control.id);
-        // Future-control inputs must retain their exact target, and remain
-        // bounded even while another turn drains this channel repeatedly.
-        // At most one channel-capacity of local lookahead is retained.
-        while self.queued_steers.len() < self.rx_steer.max_capacity() {
-            let Ok(steer) = self.rx_steer.try_recv() else {
-                break;
-            };
-            if steer.replace_pending {
-                // Drop only not-yet-committed inputs addressed to this exact
-                // control. Their original senders receive Dropped via RAII.
-                self.queued_steers
-                    .retain(|older| older.turn_id != steer.turn_id);
-            }
-            self.queued_steers.push_back(steer);
-        }
-        self.queued_steers
-            .retain(|steer| match (steer.turn_id, active_id) {
-                (Some(target), Some(active)) => target >= active,
-                (None, Some(_)) => false,
-                _ => true,
-            });
+        let active_id = self.drain_steer_channel();
         self.queued_steers
             .iter()
             .position(|steer| steer.turn_id == active_id)
             .and_then(|index| self.queued_steers.remove(index))
             .map(handle::SteerInput::into_pending)
+    }
+
+    fn drain_steer_channel(&mut self) -> Option<u64> {
+        drain_steer_channel_in(
+            &self.turn_controls,
+            &mut self.rx_steer,
+            &mut self.queued_steers,
+        )
+    }
+
+    async fn receive_steer(&mut self) {
+        receive_steer_in(&mut self.rx_steer, &mut self.queued_steers).await;
     }
 
     async fn wait_turn_steer(&mut self) -> handle::PendingSteer {
@@ -1932,18 +2074,27 @@ impl Engine {
                     return pending;
                 }
             }
-            if self.queued_steers.len() >= self.rx_steer.max_capacity() {
-                return std::future::pending().await;
-            }
-            let Some(steer) = self.rx_steer.recv().await else {
-                return std::future::pending().await;
-            };
-            if steer.replace_pending {
-                self.queued_steers
-                    .retain(|older| older.turn_id != steer.turn_id);
-            }
-            self.queued_steers.push_back(steer);
+            self.receive_steer().await;
         }
+    }
+
+    fn has_pending_turn_steer(&mut self) -> bool {
+        has_pending_turn_steer_in(
+            &self.turn_controls,
+            &mut self.rx_steer,
+            &mut self.queued_steers,
+            false,
+        )
+    }
+
+    async fn wait_for_pending_turn_steer(&mut self) {
+        wait_for_pending_steer_in(
+            &self.turn_controls,
+            &mut self.rx_steer,
+            &mut self.queued_steers,
+            false,
+        )
+        .await;
     }
 
     fn env_only_api_key_recovery_hint(api_config: &Config) -> Option<String> {
@@ -2056,6 +2207,11 @@ impl Engine {
             .get(&(provider.to_string(), model.to_string()))
         {
             Some(0) => (CapabilityState::Unsupported, None),
+            cap if matches!(provider, "deepseek" | "deepseek-anthropic")
+                && route_image_input == CapabilityState::Supported =>
+            {
+                (route_image_input, Some(cap.copied().unwrap_or(14).min(14)))
+            }
             cap => (route_image_input, cap.copied()),
         }
     }
@@ -2322,6 +2478,27 @@ impl Engine {
         resolve_runtime_route_for_identity(&config, identity, Some(&self.session.model))
     }
 
+    /// Whether `auto` may act as auto-routing for `model` on the current
+    /// route.
+    ///
+    /// Providers with `literal_auto` give the `auto` model name a
+    /// provider-specific meaning, so every spelling stays a fixed model
+    /// selection. SetModel, SetRoute and SyncSession converge here so the
+    /// engine-side session state agrees with the route resolver.
+    fn effective_auto_model_for(&self, model: &str) -> bool {
+        let config = self
+            .authoritative_route_config
+            .as_ref()
+            .map(|config| config.read().clone())
+            .unwrap_or_else(|| self.api_config.clone());
+        let literal_auto = self
+            .api_provider_identity
+            .as_ref()
+            .map(|identity| config.literal_auto_for(identity))
+            .unwrap_or(false);
+        !literal_auto && model.trim().eq_ignore_ascii_case("auto")
+    }
+
     /// Create a new engine with the given configuration
     pub fn new(config: EngineConfig, api_config: &Config) -> (Self, EngineHandle) {
         Self::new_admitted(config, api_config, None)
@@ -2382,7 +2559,10 @@ impl Engine {
         let cancel_token = host.as_ref().map_or_else(CancellationToken::new, |host| {
             host.cancel_token().child_token()
         });
-        let shared_cancel_token = Arc::new(StdMutex::new(cancel_token.clone()));
+        let shared_cancel_token = Arc::new(StdMutex::new(handle::TurnCancelSlot {
+            turn_id: None,
+            token: cancel_token.clone(),
+        }));
         let cancel_reason: Arc<StdMutex<Option<CancelReason>>> = Arc::new(StdMutex::new(None));
         let shared_paused = Arc::new(StdMutex::new(false));
         let initial_authority = host.as_ref().map_or_else(
@@ -2424,7 +2604,8 @@ impl Engine {
                 .as_ref()
                 .filter(|_| {
                     config.features.enabled(Feature::ExtensionHost)
-                        || (config.features.enabled(Feature::PluginCreator)
+                        || ((config.features.enabled(Feature::PluginCreator)
+                            || crate::tools::user_input::desktop_host())
                             && !api_config.runtime_chat_isolated)
                 })
                 .map(|registry| {
@@ -2468,7 +2649,6 @@ impl Engine {
             config.workspace.clone(),
             config.allow_shell,
             config.trust_mode,
-            config.notes_path.clone(),
             config.mcp_config_path.clone(),
         );
         if let Some(session_id) = config
@@ -2720,19 +2900,13 @@ impl Engine {
             None => codewhale_lsp::LspManager::disabled(),
         });
 
-        // External sandbox backend (#516). Logged but non-fatal: if the
-        // backend fails to construct, the engine continues with local
-        // execution as the fallback.
+        // External sandbox backend (#516). Keep a fail-closed backend when
+        // construction fails so shell execution never falls back to local.
         let sandbox_backend = host
             .as_ref()
             .map(|host| host.context().sandbox_backend.clone())
             .unwrap_or_else(|| {
-                codewhale_sandbox::backend::create_backend(api_config)
-                    .unwrap_or_else(|e| {
-                        tracing::warn!("Failed to create sandbox backend: {e}");
-                        None
-                    })
-                    .map(std::sync::Arc::from)
+                sandbox_backend_from_result(codewhale_sandbox::backend::create_backend(api_config))
             });
         let sandbox_enforcement = if sandbox_backend.is_some() {
             codewhale_sandbox::policy::SandboxEnforcement::ExternalBackend
@@ -2792,6 +2966,12 @@ impl Engine {
         if let Some(EngineHostSetup::Child(child)) = host.as_ref() {
             Self::apply_child_parent_intent(&mut session, &child.authority.runtime);
         }
+        let provider_health = match host.as_ref() {
+            Some(EngineHostSetup::Child(child)) => {
+                Arc::clone(&child.authority.runtime.provider_health)
+            }
+            _ => Default::default(),
+        };
         let (child_host, rlm_host) = match host {
             Some(EngineHostSetup::Child(child)) => {
                 (Some(child_host::ChildHostState::from(child)), None)
@@ -2802,15 +2982,19 @@ impl Engine {
         let engine = Engine {
             rlm_host,
             whale_id: None,
+            third_party_search: crate::tools::web::consent::ThirdPartySearchPermit::default(),
             config,
             api_config: api_config.clone(),
             instruction_settings,
             authoritative_route_config: None,
+            provider_health,
             host_profile,
             owner_surface_attached: false,
             turn_run_origin: RunOrigin::Background,
             turn_owner_present: false,
             turn_narrowing: TurnNarrowing::Inherit,
+            turn_fleet_coordination: false,
+            fleet_coordinator_session: None,
             turn_acp_shell_ceiling: None,
             active_turn_accounting_origin: None,
             codewhale_client,
@@ -2845,11 +3029,14 @@ impl Engine {
             mcp_event_generation: 0,
             plugin_registry,
             extension_host,
+            team_approval: std::sync::Weak::new(),
             extension_prompt_block: None,
             creator_available: false,
             creator_unavailable_noted: None,
             constitution_block: None,
             profile_constitution_fallback_noticed: false,
+            profile_constitution_pending_noticed: false,
+            account_constitution: Default::default(),
             turn_account_fence: None,
             repeated_upstream_failure: None,
             api_provider,
@@ -2884,6 +3071,7 @@ impl Engine {
             tool_exec_lock,
             turn_counter: 0,
             restore_point_since: None,
+            restore_point_landing: None,
             lsp_manager,
             pending_lsp_blocks: Vec::new(),
             sandbox_backend,
@@ -3001,9 +3189,15 @@ impl Engine {
             USER_SHELL_TOOL_ID_PREFIX,
             seq = self.turn_counter
         );
+        install_turn_cancel_slot_in(
+            &self.shared_cancel_token,
+            Some(turn_id.clone()),
+            &self.cancel_token,
+        );
         let tool_id = turn_id.clone();
-        let tool_name = "Bash".to_string();
-        let tool_input = json!({ "action": "run", "command": command, "source": "user" });
+        let tool_name = "bash".to_string();
+        let event_input = json!({ "command": command, "source": "user" });
+        let tool_input = json!({ "command": command });
         let snapshot_prompt = tool_input["command"]
             .as_str()
             .unwrap_or_default()
@@ -3057,7 +3251,7 @@ impl Engine {
                 model_call: None,
                 id: tool_id.clone(),
                 name: tool_name.clone(),
-                input: tool_input.clone(),
+                input: event_input,
             })
             .await;
 
@@ -3120,7 +3314,7 @@ impl Engine {
             }
         } else {
             Err(ToolError::not_available(
-                "tool 'Bash' is not registered".to_string(),
+                "tool 'bash' is not registered".to_string(),
             ))
         };
 
@@ -3161,7 +3355,8 @@ impl Engine {
         self.post_turn_snapshot_before_complete(&snapshot_prompt)
             .await;
         let pending_post_turn = self.reserve_post_turn_snapshot();
-        let status = terminal_turn_status_at_settlement(status, self.cancel_token.is_cancelled());
+        let status = self.settle_turn_cancel_slot(status);
+        self.retain_terminal_transcript();
         terminal_permit.send(Event::TurnComplete {
             source_accounting: true,
 
@@ -3175,6 +3370,9 @@ impl Engine {
             routed_usage_dropped_records: 0,
             status,
             error,
+            // A composer shell command runs locally; it never has a model
+            // transport to fail.
+            error_source: Some(TurnErrorSource::Runtime),
             tool_catalog: None,
             base_url: None,
         });
@@ -3198,6 +3396,13 @@ impl Engine {
     /// also carries the paths changed since the turn's previous snapshot,
     /// and a failure leaves the next span unknown instead of merging it into
     /// the one before.
+    ///
+    /// A cancelled turn returns at once while the snapshot is still written
+    /// off the async runtime. A `post_tool` or `post_turn` snapshot cut short
+    /// that way stays reserved until it lands, so a `/undo` typed right after
+    /// an interrupt waits for it, and the next snapshot is written after it,
+    /// or skipped when it has not landed within `RESTORE_POINT_ORDER_WAIT`.
+    /// A snapshot that timed out is not waited for.
     pub async fn take_restore_point(
         &mut self,
         kind: WorkspaceSnapshotKind,
@@ -3217,18 +3422,46 @@ impl Engine {
         let workspace = self.session.workspace.clone();
         let cap = self.config.snapshots_max_workspace_bytes;
         let sid = self.session.id.clone();
+        let pending = matches!(
+            kind,
+            WorkspaceSnapshotKind::PostTool | WorkspaceSnapshotKind::PostTurn
+        )
+        .then(codewhale_snapshot::PendingPostTurnSnapshot::reserve);
+        let earlier = self.restore_point_landing.take();
+        let (landed, landing) = tokio::sync::oneshot::channel::<()>();
         #[cfg(any(test, feature = "test-support"))]
         let env_ticket = crate::test_support::env_scope_ticket();
         let snapshot = tokio::task::spawn_blocking(move || {
             #[cfg(any(test, feature = "test-support"))]
             let _membership = crate::test_support::join_env_scope(env_ticket);
-            super::turn::restore_point_snapshot(&workspace, &label, cap, Some(&sid), since.as_ref())
+            if let Some(mut earlier) = earlier {
+                let deadline = std::time::Instant::now() + RESTORE_POINT_ORDER_WAIT;
+                while matches!(
+                    earlier.try_recv(),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                ) {
+                    if std::time::Instant::now() >= deadline {
+                        return None;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+            let taken = super::turn::restore_point_snapshot(
+                &workspace,
+                &label,
+                cap,
+                Some(&sid),
+                since.as_ref(),
+            );
+            drop(pending);
+            drop(landed);
+            taken
         });
-        let taken = tokio::select! {
+        let (taken, detached) = tokio::select! {
             biased;
-            () = self.cancel_token.cancelled() => None,
+            () = self.cancel_token.cancelled() => (None, true),
             joined = tokio::time::timeout(RESTORE_POINT_TIMEOUT, snapshot) => match joined {
-                Ok(joined) => joined.ok().flatten(),
+                Ok(joined) => (joined.ok().flatten(), false),
                 Err(_) => {
                     tracing::warn!(
                         timeout_secs = RESTORE_POINT_TIMEOUT.as_secs(),
@@ -3240,10 +3473,13 @@ impl Engine {
                             RESTORE_POINT_TIMEOUT.as_secs()
                         )))
                         .await;
-                    None
+                    (None, false)
                 }
             },
         };
+        if detached {
+            self.restore_point_landing = Some(landing);
+        }
         let Some((taken, changed)) = taken else {
             self.restore_point_since = None;
             return false;
@@ -3553,10 +3789,15 @@ impl Engine {
         // Prompt composition is mode-agnostic. Keep the hash-guarded refresh
         // because embedders may still derive custom prompt bytes from session
         // context; bundled prompts remain byte-identical across modes.
+        let plan_visibility_changed =
+            (self.current_mode == AppMode::Plan) != (authority.mode == AppMode::Plan);
         let mode_changed = self.current_mode != authority.mode;
         self.current_mode = authority.mode;
         if mode_changed {
             self.refresh_system_prompt_with_reason("mode");
+        }
+        if plan_visibility_changed && self.session.pending_prefix_change_reason.is_none() {
+            self.session.pending_prefix_change_reason = Some("mode".to_string());
         }
         self.session.allow_shell = authority.allow_shell;
         self.config.allow_shell = authority.allow_shell;
@@ -3700,8 +3941,10 @@ impl Engine {
         system_prompt: Option<codewhale_models::SystemPrompt>,
         system_prompt_override: bool,
     ) {
+        self.fleet_coordinator_session = None;
         self.session.snapshot_source = None;
         self.session.tool_activation_cache.clear();
+        self.session.last_request_tools = None;
         self.session.clear_recorded_intents();
         let compaction_checkpoint =
             compaction_checkpoint_for_restore(&messages, system_prompt.clone());
@@ -3743,6 +3986,24 @@ impl Engine {
         // byte-stable; mode/runtime state is projected per request.
         self.session.system_prompt_override =
             system_prompt_override && self.session.system_prompt.is_some();
+    }
+
+    fn retain_terminal_transcript(&self) {
+        let mut controls = self
+            .turn_controls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(queue) = controls.transcripts.as_mut() {
+            if queue.len() >= 2 {
+                queue.pop_front();
+            }
+            queue.push_back(handle::TerminalTranscript {
+                source: self.session.snapshot_source.clone(),
+                session_id: self.session.id.clone(),
+                workspace: self.session.workspace.clone(),
+                messages: self.session.messages.snapshot(),
+            });
+        }
     }
 
     fn session_snapshot(&self) -> SessionSnapshot {
@@ -3805,6 +4066,8 @@ impl Engine {
         // it starts from zero instead of inheriting the previous session's
         // tokens into its snapshot and saved `total_tokens`.
         self.session.total_usage = Default::default();
+        self.session.last_request_tools = None;
+        self.config.allowed_tools = None;
         self.session.id = next_session_id;
         if let Some(attachment) = self.extension_host.as_ref() {
             attachment.set_identity(Some(self.session.id.clone()), None);
@@ -4435,9 +4698,11 @@ impl Engine {
                                     crate::tools::subagent::SUBAGENT_LIST_CLEANUP_MIN_INTERVAL,
                                 )
                             };
+                            let mut stall = None;
                             let event = if due {
                                 let manager = self.subagent_manager.clone();
                                 let session_id = active_session_id.clone();
+                                let coordinator_busy = self.coordinator_busy();
                                 match codewhale_runtime::runtime_control::owner_work(move || {
                                     let mut manager = manager.blocking_write();
                                     let degraded = match manager.cleanup_for_session(
@@ -4456,11 +4721,25 @@ impl Engine {
                                             None => return Err(error),
                                         },
                                     };
-                                    Ok((agent_list_event(&manager, &session_id), degraded))
+                                    let now_ms = std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+                                        .unwrap_or(0);
+                                    let stall_post = manager.check_and_nudge_fleet_stall(
+                                        &session_id,
+                                        coordinator_busy,
+                                        now_ms,
+                                    );
+                                    Ok((
+                                        agent_list_event(&manager, &session_id),
+                                        degraded,
+                                        stall_post,
+                                    ))
                                 })
                                 .await
                                 {
-                                    Ok((event, degraded)) => {
+                                    Ok((event, degraded, stall_post)) => {
+                                        stall = stall_post;
                                         if let Some((reason, first, path)) = &degraded {
                                             let path =
                                                 path.as_deref().unwrap_or(".codewhale/state");
@@ -4501,6 +4780,9 @@ impl Engine {
                                 tracing::debug!(
                                     "Event channel full; dropping ListSubAgents refresh (will retry next drain)"
                                 );
+                            }
+                            if let Some(post) = stall {
+                                self.deliver_fleet_stall(post).await;
                             }
                         }
                         Op::GetSubAgentSettlement { tx } => {
@@ -4600,6 +4882,7 @@ impl Engine {
                             let manager = Arc::clone(&manager_handle);
                             let session = active_session_id.clone();
                             let target = agent_id.clone();
+                            let mirror_fleet = self.turn_fleet_coordination;
                             let result =
                                 codewhale_runtime::runtime_control::owner_work(move || {
                                     let mut manager = manager.blocking_write();
@@ -4612,13 +4895,47 @@ impl Engine {
                                             &text,
                                         )
                                         .map_err(|err| err.to_string());
-                                    Ok((outcome, agent_list_event(&manager, &session)))
+                                    let board_post = if outcome.is_ok()
+                                        && (mirror_fleet
+                                            || manager.fleet_board_snapshot(&session).is_some())
+                                    {
+                                        let display =
+                                            manager.fleet_board_resolve_caller_name(Some(&target));
+                                        Some(manager.fleet_board_post(
+                                            &session,
+                                            "user".to_string(),
+                                            None,
+                                            vec![display.clone()],
+                                            format!("@{display} {text}"),
+                                            crate::tools::subagent::FleetBoardPostKind::Message,
+                                        ))
+                                    } else {
+                                        None
+                                    };
+                                    Ok((outcome, agent_list_event(&manager, &session), board_post))
                                 })
                                 .await;
-                            let (outcome, refresh) = match result {
-                                Ok((outcome, refresh)) => (outcome, Some(refresh)),
-                                Err(error) => (Err(error.to_string()), None),
+                            let (outcome, refresh, board_post) = match result {
+                                Ok((outcome, refresh, board_post)) => {
+                                    (outcome, Some(refresh), board_post)
+                                }
+                                Err(error) => (Err(error.to_string()), None, None),
                             };
+                            if let Some(post) = board_post {
+                                let seq = post.seq;
+                                let _ = self
+                                    .send_event(Event::SubAgentMailbox {
+                                        owner_session_id: active_session_id.clone(),
+                                        turn_id: "fleet_board".to_string(),
+                                        seq,
+                                        message:
+                                            crate::tools::subagent::MailboxMessage::FleetBoardPost {
+                                                agent_id: "user".to_string(),
+                                                post,
+                                            },
+                                    })
+                                    .await;
+                            }
                             let _ = self
                                 .send_event(Event::SubAgentFollowUp {
                                     owner_session_id: active_session_id,
@@ -4662,7 +4979,7 @@ impl Engine {
                                 &model,
                                 route_limits,
                             );
-                            self.session.auto_model = model.trim().eq_ignore_ascii_case("auto");
+                            self.session.auto_model = self.effective_auto_model_for(&model);
                             let switched = self.session.model != model;
                             if switched || self.active_route_limits != route_limits {
                                 self.active_context_window = None;
@@ -4684,6 +5001,34 @@ impl Engine {
                                         self.session.model
                                     )))
                                     .await;
+                            }
+                        }
+                        Op::SetRoute { route, mode: _ } => {
+                            let previous_model = self.session.model.clone();
+                            let previous_identity = self.api_provider_identity.clone();
+                            if let Err(err) =
+                                self.install_resolved_runtime_route_async(*route).await
+                            {
+                                let _ = self
+                                    .send_event(Event::status(format!(
+                                        "Failed to switch route: {err}"
+                                    )))
+                                    .await;
+                            } else {
+                                self.session.auto_model =
+                                    self.effective_auto_model_for(&self.session.model);
+                                self.refresh_system_prompt_with_reason("model");
+                                self.emit_session_updated().await;
+                                if previous_model != self.session.model
+                                    || previous_identity != self.api_provider_identity
+                                {
+                                    let _ = self
+                                        .send_event(Event::status(format!(
+                                            "Model set to: {}",
+                                            self.session.model
+                                        )))
+                                        .await;
+                                }
                             }
                         }
                         Op::SetCompaction { config } => {
@@ -4730,35 +5075,27 @@ impl Engine {
                                 Duration::from_secs(api_timeout_secs);
                             self.config.subagent_heartbeat_timeout =
                                 Duration::from_secs(heartbeat_timeout_secs);
-                            let launch_gate_applied =
-                                if let Some(limits) = self.subagent_execution_limits.as_mut() {
-                                    limits.update(
-                                        self.config.max_subagents,
-                                        self.config.max_admitted_subagents,
-                                        self.config.subagent_heartbeat_timeout,
-                                        self.config.launch_concurrency,
-                                    );
-                                    true
-                                } else {
-                                    let mut manager = self.subagent_manager.write().await;
-                                    manager.update_runtime_limits(
-                                        self.config.max_subagents,
-                                        self.config.max_admitted_subagents,
-                                        self.config.subagent_heartbeat_timeout,
-                                        self.config.launch_concurrency,
-                                    )
-                                };
-                            let launch_note = if launch_gate_applied {
-                                ""
+                            if let Some(limits) = self.subagent_execution_limits.as_mut() {
+                                limits.update(
+                                    self.config.max_subagents,
+                                    self.config.max_admitted_subagents,
+                                    self.config.subagent_heartbeat_timeout,
+                                    self.config.launch_concurrency,
+                                );
                             } else {
-                                "; launch_concurrency takes full effect after active sub-agents finish or the session restarts"
-                            };
+                                let mut manager = self.subagent_manager.write().await;
+                                manager.update_runtime_limits(
+                                    self.config.max_subagents,
+                                    self.config.max_admitted_subagents,
+                                    self.config.subagent_heartbeat_timeout,
+                                    self.config.launch_concurrency,
+                                );
+                            }
                             let _ = self.send_event(Event::status(format!(
-                                "Sub-agent runtime updated: enabled={enabled}, max_subagents={}, launch_concurrency={}, max_depth={}{}",
+                                "Sub-agent runtime updated: enabled={enabled}, max_subagents={}, launch_concurrency={}, max_depth={}",
                                 self.config.max_subagents,
                                 self.config.launch_concurrency,
                                 self.config.max_spawn_depth,
-                                launch_note
                             )))
                             .await;
                         }
@@ -4861,7 +5198,7 @@ impl Engine {
                             );
                             self.session.snapshot_source =
                                 Some(crate::core::ops::SessionSnapshotSource::control(control));
-                            self.session.auto_model = model.trim().eq_ignore_ascii_case("auto");
+                            self.session.auto_model = self.effective_auto_model_for(&model);
                             self.session.model = model;
                             self.session.workspace = workspace.clone();
                             self.current_mode = mode;
@@ -4968,7 +5305,12 @@ impl Engine {
                             route,
                             compaction,
                         } => {
-                            self.handle_manual_compaction_op(id, *route, *compaction)
+                            let conversation = self.opencode_conversation_key();
+                            crate::client::OPENCODE_CONVERSATION
+                                .scope(
+                                    conversation,
+                                    self.handle_manual_compaction_op(id, *route, *compaction),
+                                )
                                 .await;
                         }
                         Op::CancelCompaction { id } => {
@@ -5223,10 +5565,7 @@ impl Engine {
                             tracing::info!(target: "advisor", "advisor watcher {state}");
                         }
                         Op::SetSearchProvider { provider } => {
-                            self.config.search_provider = provider;
-                            // A provider picked in-session is a pin; only an
-                            // explicit `[search] native = true` still leads.
-                            self.config.search_native.get_or_insert(false);
+                            self.set_search_provider(provider);
                         }
                         Op::Shutdown => {
                             break;
@@ -5388,43 +5727,6 @@ impl Engine {
             Ok(mut state) => state.record_usage(token_delta, time_delta_seconds, started),
             Err(err) => tracing::warn!("goal state lock poisoned while recording usage: {err}"),
         }
-    }
-
-    fn active_input_tokens_with_current_text(
-        &self,
-        current_text: &str,
-        system_prompt: Option<&SystemPrompt>,
-        messages: &[Message],
-    ) -> usize {
-        // Estimate the supplied history IN PLACE — no full-transcript clone
-        // per `<turn_meta>` build (#perf-r5). `&AppendLog` deref-coerces to
-        // `&[Message]` exactly like the cache call site.
-        let base = estimate_input_tokens_conservative(messages, system_prompt);
-        if current_text.trim().is_empty() {
-            return base;
-        }
-        // Arithmetic equivalent of pushing one more user message: `own`
-        // un-inflated tokens (Text block rule, `len()/4` — same as the
-        // estimator's per-message byte sum S) plus one framing increment.
-        // The estimator inflates S by ceil(3/2) as a WHOLE, so
-        // ceil((S+own)*3/2) − ceil(S*3/2) = floor(own*3/2) + 1 exactly when
-        // S is even and own is odd; pinned exhaustively (80k pairs) and per
-        // case by `context_pressure_delta_matches_clone_and_push_reference`.
-        let sum: usize = messages
-            .iter()
-            .map(|m| {
-                crate::compaction::estimate_tokens_for_message(
-                    m,
-                    crate::compaction::message_has_tool_use(m),
-                )
-            })
-            .sum();
-        let own = current_text.len() / 4;
-        let mut inflated_delta = own * 3 / 2;
-        if sum.is_multiple_of(2) && own % 2 == 1 {
-            inflated_delta += 1;
-        }
-        base.saturating_add(inflated_delta).saturating_add(12)
     }
 
     /// Goal pacing for the model: the budget figure only, and only while a
@@ -5863,6 +6165,91 @@ impl Engine {
         )
     }
 
+    fn coordinator_busy(&self) -> bool {
+        let controls = self
+            .turn_controls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        controls.active.is_some()
+            || !controls.pending.is_empty()
+            || self.cancel_token.is_cancelled()
+            || self.has_scheduled_goal_continuation()
+    }
+
+    async fn deliver_fleet_stall(&mut self, post: crate::tools::subagent::FleetBoardPost) {
+        let seq = post.seq;
+        let for_coordinator = post.is_coordinator_stall();
+        let _ = self
+            .send_event(Event::SubAgentMailbox {
+                owner_session_id: self.session.id.clone(),
+                turn_id: "fleet_board".to_string(),
+                seq,
+                message: crate::tools::subagent::MailboxMessage::FleetBoardPost {
+                    agent_id: "monitor".to_string(),
+                    post,
+                },
+            })
+            .await;
+        if for_coordinator {
+            self.resume_idle_fleet_coordinator(seq).await;
+        }
+    }
+
+    async fn resume_idle_fleet_coordinator(&mut self, seq: u64) {
+        if self.host_managed_turns()
+            || self.rlm_host.is_some()
+            || !self.fleet_coordinator_active()
+            || self.coordinator_busy()
+        {
+            return;
+        }
+        let route = match self.current_runtime_route() {
+            Ok(route) => route,
+            Err(error) => {
+                let _ = self.send_event(Event::error(ErrorEnvelope::fatal_auth(format!(
+                    "Cannot resume Fleet coordination because the provider route is no longer valid: {error}"
+                )))).await;
+                return;
+            }
+        };
+        let content = format!(
+            "[runtime] Fleet monitor #{seq}: unread worker updates are waiting. Read the Fleet board and check worker status before deciding how to continue."
+        );
+        let spec = self.idle_subagent_turn(route, content);
+        let _ = self.handle_send_message(spec).await;
+    }
+
+    fn idle_subagent_turn(&self, route: ResolvedRuntimeRoute, content: String) -> TurnSpec {
+        TurnSpec {
+            profile_constitution: None,
+            content,
+            mode: self.current_mode,
+            route: Box::new(route),
+            compaction: Box::new(self.config.compaction.clone()),
+            initial_routed_usage: Box::new(crate::cost_status::RuntimeUsageBatch::default()),
+            goal_objective: self.config.goal_objective.clone(),
+            goal_token_budget: self.config.goal_token_budget,
+            goal_status: self.config.goal_status,
+            reasoning_effort: self.session.reasoning_effort.clone(),
+            reasoning_effort_auto: self.session.reasoning_effort_auto,
+            auto_model: self.session.auto_model,
+            allow_shell: self.session.allow_shell,
+            trust_mode: self.session.trust_mode,
+            auto_approve: self.session.auto_approve,
+            approval_mode: self.session.approval_mode,
+            translation_enabled: self.config.translation_enabled,
+            allowed_tools: self.config.allowed_tools.clone(),
+            dynamic_tools: Vec::new(),
+            hook_executor: self.config.hook_executor.clone(),
+            verbosity: self.config.verbosity.clone(),
+            provenance: UserInputProvenance::SubAgentHandoff,
+            input_authorship: TurnInputAuthorship::NotPerson,
+            images: Vec::new(),
+            max_output_tokens: None,
+            submission_id: None,
+        }
+    }
+
     async fn handle_idle_subagent_completion(&mut self, first: SubAgentCompletion) {
         // Cancellation can race the idle receive, just as it can race a
         // background-shell wake. Keep the receipt queued for the next explicit
@@ -5945,36 +6332,7 @@ impl Engine {
             .await;
 
         let outcome = self
-            .handle_send_message(TurnSpec {
-                profile_constitution: None,
-                content,
-                mode: self.current_mode,
-                route: Box::new(route),
-                compaction: Box::new(self.config.compaction.clone()),
-                initial_routed_usage: Box::new(crate::cost_status::RuntimeUsageBatch::default()),
-                goal_objective: self.config.goal_objective.clone(),
-                goal_token_budget: self.config.goal_token_budget,
-                goal_status: self.config.goal_status,
-                reasoning_effort: self.session.reasoning_effort.clone(),
-                reasoning_effort_auto: self.session.reasoning_effort_auto,
-                auto_model: self.session.auto_model,
-                allow_shell: self.session.allow_shell,
-                trust_mode: self.session.trust_mode,
-                auto_approve: self.session.auto_approve,
-                approval_mode: self.session.approval_mode,
-                translation_enabled: self.config.translation_enabled,
-                allowed_tools: self.config.allowed_tools.clone(),
-                dynamic_tools: Vec::new(),
-                hook_executor: self.config.hook_executor.clone(),
-                verbosity: self.config.verbosity.clone(),
-                provenance: UserInputProvenance::SubAgentHandoff,
-                input_authorship: TurnInputAuthorship::NotPerson,
-                images: Vec::new(),
-                max_output_tokens: None,
-                // Idle sub-agent completion resume: no host submission to
-                // correlate with.
-                submission_id: None,
-            })
+            .handle_send_message(self.idle_subagent_turn(route, content))
             .await;
         if !outcome.started() {
             for agent_id in claimed_ids {
@@ -6032,7 +6390,6 @@ impl Engine {
             status,
             codewhale_runtime::goal_loop::GoalProgress {
                 tokens_used: snapshot.tokens_used,
-                time_used_seconds: snapshot.time_used_seconds,
                 continuations: snapshot.continuation_count,
             },
             // Unbounded like grokbuild (agent-call cap) and kimicode swarm
@@ -6040,11 +6397,10 @@ impl Engine {
             // unless `[goal] enforce_token_budget` opts a set budget into a
             // hard stop (#6013); otherwise only Completed/Blocked/
             // ContinuationLimit pause the loop. The goal's own budget must be
-            // carried here: `unbounded()` has none, which left the enforced
-            // stop unreachable on this cross-turn gate (T08-03).
+            // carried here, or the enforced stop is unreachable on this
+            // cross-turn gate (T08-03).
             codewhale_runtime::goal_loop::GoalBudget {
                 token_budget: snapshot.token_budget.map(u64::from),
-                time_budget_seconds: None,
                 enforce_token_budget: self.config.goal_enforce_token_budget,
                 max_continuations: self.config.goal_max_continuations,
             },
@@ -6122,6 +6478,8 @@ impl Engine {
                 routed_usage_dropped_records: 0,
                 status: TurnOutcomeStatus::Failed,
                 error: Some(message),
+                // Rejected locally before any model dispatch.
+                error_source: Some(TurnErrorSource::Runtime),
                 tool_catalog: None,
                 base_url: None,
             })
@@ -6534,6 +6892,7 @@ impl Engine {
         allowed_tools: Option<Vec<String>>,
         wiring: SubAgentWiring,
         mcp_access: McpAccess,
+        skill_mcp_servers: &[String],
         route: TurnRouteContext,
         turn_id: &str,
     ) -> TurnToolBuild {
@@ -6549,7 +6908,6 @@ impl Engine {
                     Some(Vec::new()),
                     input_policy.mode,
                     &HashSet::new(),
-                    &[],
                     false,
                     Some(Vec::new()),
                     None,
@@ -6558,6 +6916,7 @@ impl Engine {
                 ),
                 mcp_tool_names: Vec::new(),
                 mcp: McpToolState::Disabled,
+                #[cfg(test)]
                 subagent_runtime_model: None,
                 mailbox: None,
                 plugin_tool_names: HashSet::new(),
@@ -6573,7 +6932,6 @@ impl Engine {
         }
         // Build tool registry and tool list for the current mode
         let todo_list = self.config.todos.clone();
-        let plan_state = self.config.plan_state.clone();
 
         let mut tool_context = self.build_tool_context_for_turn(input_policy, &route);
         if wiring.is_live() {
@@ -6589,7 +6947,7 @@ impl Engine {
         // state a preview has no business writing.
         if self.config.features.enabled(Feature::Mcp) && mcp_access.may_connect() {
             let _ = self.ensure_mcp_pool().await;
-            self.wait_for_explicit_mcp_boot(allowed_tools.as_deref())
+            self.wait_for_explicit_mcp_boot(allowed_tools.as_deref(), skill_mcp_servers)
                 .await;
         }
         let mcp_pool = if self.config.features.enabled(Feature::Mcp) {
@@ -6633,11 +6991,9 @@ impl Engine {
             runtime.reasoning_effort = route.reasoning_effort.clone();
             runtime.reasoning_effort_auto = route.reasoning_effort_auto;
             runtime.mcp_pool = mcp_pool.clone();
-            let mut builder = child.authority.tool_registry_builder(
-                runtime,
-                self.config.todos.clone(),
-                self.config.plan_state.clone(),
-            );
+            let mut builder = child
+                .authority
+                .tool_registry_builder(runtime, self.config.todos.clone());
             if let Some(pool) = mcp_pool.as_ref() {
                 builder = builder.with_mcp_tools(Arc::clone(pool)).await;
             }
@@ -6649,7 +7005,6 @@ impl Engine {
                 route.client.clone(),
                 &route.model,
                 todo_list,
-                plan_state,
             )
             .with_dynamic_tools(dynamic_tools)
         };
@@ -6750,6 +7105,7 @@ impl Engine {
                 None
             };
 
+        #[cfg(test)]
         let mut subagent_runtime_model = None;
         let mut tool_registry = if self.child_host.is_some() {
             builder.build(tool_context)
@@ -6759,11 +7115,14 @@ impl Engine {
                     input_policy.allow_shell && !matches!(input_policy.mode, AppMode::Plan);
                 let runtime_shell_policy =
                     shell_policy_for_mode(input_policy.mode, runtime_allow_shell);
-                subagent_runtime_model = Some(route.model.clone());
+                #[cfg(test)]
+                {
+                    subagent_runtime_model = Some(route.model.clone());
+                }
                 let mut rt = SubAgentRuntime::new(
                     client,
                     route.model.clone(),
-                    tool_context.clone(),
+                    self.child_tool_context(tool_context.clone()),
                     runtime_allow_shell,
                     Some(self.tx_event.clone()),
                     Arc::clone(&self.subagent_manager),
@@ -6771,6 +7130,7 @@ impl Engine {
                 .with_locale_tag(route.locale_tag.clone())
                 .with_role_models(route.role_models.clone())
                 .with_api_config((*route.api_config).clone())
+                .with_provider_health(Arc::clone(&self.provider_health))
                 .with_execution_limits(self.subagent_execution_limits.clone())
                 .with_auto_model(route.auto_model)
                 .with_reasoning_effort(route.reasoning_effort.clone(), route.reasoning_effort_auto)
@@ -6797,7 +7157,8 @@ impl Engine {
                     self.session.approved_plan().map(str::to_string),
                     self.session.pinned_project_instructions.clone(),
                 )
-                .with_parent_auto_review_state(Arc::clone(&self.auto_review_state));
+                .with_parent_auto_review_state(Arc::clone(&self.auto_review_state))
+                .with_fleet_coordination(self.turn_fleet_coordination);
                 if matches!(input_policy.mode, AppMode::Plan) {
                     rt.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Planner);
                 }
@@ -6855,19 +7216,18 @@ impl Engine {
             attachment
                 .manager()
                 .note_native_names(tool_registry.names());
+            let first_sync_wait = attachment.first_sync_wait(EXTENSION_FIRST_SYNC_WAIT);
             if ext_enabled {
                 if attachment.selection_settled()
                     && (!creator_eligible || !is_creator || attachment.creator_ready())
                 {
                     attachment.sync_in_background();
                 } else {
-                    attachment.sync_within(EXTENSION_FIRST_SYNC_WAIT).await;
+                    attachment.sync_within(first_sync_wait).await;
                 }
             } else if creator_eligible {
                 if is_creator && !attachment.creator_ready() {
-                    attachment
-                        .sync_creator_within(EXTENSION_FIRST_SYNC_WAIT)
-                        .await;
+                    attachment.sync_creator_within(first_sync_wait).await;
                 } else {
                     attachment.sync_creator_in_background();
                 }
@@ -7013,7 +7373,17 @@ impl Engine {
         // The surface budget belongs to the route the request would go to,
         // which is not necessarily the installed one under auto routing.
         let capability = route.capability_profile();
-        let always_load = self.effective_tools_always_load();
+        let mut always_load = self.effective_tools_always_load();
+        if let Some(allowed) = allowed_tools.as_deref() {
+            tool_catalog::extend_always_load_from_exact_rules(&mut always_load, allowed);
+        }
+        if let Some(scope) = self
+            .child_host
+            .as_ref()
+            .and_then(|child| child.authority.grant.scope.as_deref())
+        {
+            tool_catalog::extend_always_load_from_exact_rules(&mut always_load, scope);
+        }
         self.turn_tool_surface_budget = Some(capability.tool_surface_budget);
         if !self.lsp_manager.config().enabled {
             tool_registry.remove_tool("lsp");
@@ -7055,10 +7425,9 @@ impl Engine {
             Some(catalog),
             input_policy.mode,
             &always_load,
-            &input_policy.dynamic_active_tools,
             self.config.strict_tool_mode,
             allowed_tools,
-            self.config.disallowed_tools.clone(),
+            self.surface_denied_tools(),
             self.config.max_tool_calls,
             // Model metadata wins once wired; today the hint is always None
             // and the [features] flags decide.
@@ -7072,6 +7441,7 @@ impl Engine {
             surface,
             mcp_tool_names,
             mcp: mcp_state,
+            #[cfg(test)]
             subagent_runtime_model,
             mailbox: mailbox_for_runtime,
             plugin_tool_names,
@@ -7116,6 +7486,15 @@ impl Engine {
         }
     }
 
+    fn opencode_conversation_key(&self) -> String {
+        crate::client::opencode_conversation_key(
+            &self.session.id,
+            self.child_host
+                .as_ref()
+                .map(|child| child.authority.owner_agent_id.as_str()),
+        )
+    }
+
     async fn handle_send_message(&mut self, spec: TurnSpec) -> SendMessageOutcome {
         self.handle_message_operation(spec, None).await
     }
@@ -7137,6 +7516,10 @@ impl Engine {
             self.cancel_token.clone(),
         );
         let _stall_watchdog_guard = turn_heartbeat::AbortOnDrop(stall_watchdog);
+        let previous_fleet = std::mem::replace(
+            &mut self.turn_fleet_coordination,
+            control.fleet_coordination,
+        );
         let previous = std::mem::replace(&mut self.turn_narrowing, control.narrowing);
         let (turn_run_origin, turn_owner_present) =
             self.mint_turn_origin(control.origin, spec.provenance);
@@ -7145,17 +7528,23 @@ impl Engine {
             std::mem::replace(&mut self.turn_owner_present, turn_owner_present);
         let shell_ceiling = self.is_acp_turn().then_some(spec.allow_shell);
         let previous_shell = std::mem::replace(&mut self.turn_acp_shell_ceiling, shell_ceiling);
-        let outcome = match review {
-            Some(request) => {
-                self.handle_admitted_operation(spec, autonomous, Some(request))
-                    .await
-            }
-            None => self.handle_admitted_message(spec, autonomous).await,
-        };
+        let conversation = self.opencode_conversation_key();
+        let outcome = crate::client::OPENCODE_CONVERSATION
+            .scope(conversation, async {
+                match review {
+                    Some(request) => {
+                        self.handle_admitted_operation(spec, autonomous, Some(request))
+                            .await
+                    }
+                    None => self.handle_admitted_message(spec, autonomous).await,
+                }
+            })
+            .await;
         self.turn_acp_shell_ceiling = previous_shell;
         self.turn_owner_present = previous_owner_present;
         self.turn_run_origin = previous_origin;
         self.turn_narrowing = previous;
+        self.turn_fleet_coordination = previous_fleet;
         drop(control);
         self.clear_turn_meta_git_snapshot();
         outcome
@@ -7287,12 +7676,55 @@ impl Engine {
             self.constitution_block.clone()
         } else {
             let host_supplied = profile_constitution.is_some();
-            match crate::profile_constitution::capture(
-                self.api_config.account_profile.as_deref(),
-                profile_constitution,
-            )
-            .await
-            {
+            let fence = if provenance.can_authorize_work() {
+                Some(Arc::new(
+                    crate::profile_constitution::AccountFence::capture(
+                        self.api_config.account_profile.as_deref(),
+                    )
+                    .await,
+                ))
+            } else {
+                None
+            };
+            let captured = match profile_constitution {
+                Some(snapshot) => snapshot
+                    .render()
+                    .map(Some)
+                    .map_err(|error| error.to_string()),
+                None => match self
+                    .account_constitution
+                    .capture(
+                        self.api_config.account_profile.as_deref(),
+                        fence.as_deref(),
+                        &self.cancel_token,
+                    )
+                    .await
+                {
+                    crate::profile_constitution::AccountRead::Ready(result) => result,
+                    crate::profile_constitution::AccountRead::Pending {
+                        last: Some(block), ..
+                    } => Ok(Some(block)),
+                    crate::profile_constitution::AccountRead::Pending {
+                        last: None,
+                        signed_in,
+                    } => {
+                        if signed_in && !self.profile_constitution_pending_noticed {
+                            self.profile_constitution_pending_noticed = true;
+                            let _ = self
+                                .send_event(Event::status(
+                                    codewhale_localization::tr(
+                                        codewhale_localization::resolve_locale(&self.config.locale_tag),
+                                        codewhale_localization::MessageId::ProfileConstitutionLoadingLocal,
+                                    )
+                                    .to_string(),
+                                ))
+                                .await;
+                        }
+                        Ok(crate::prompts::load_user_constitution_block())
+                    }
+                },
+            };
+            let block = match captured {
                 Ok(block) => block,
                 // Local use never depends on the Codewhale account: an expired
                 // sign-in or unreachable account service falls back to the
@@ -7332,9 +7764,13 @@ impl Engine {
                         error: Some(error.to_string()),
                     };
                 }
+            };
+            if fence.is_some() {
+                self.turn_account_fence = fence;
             }
+            block
         };
-        if provenance.can_authorize_work() {
+        if provenance.can_authorize_work() && (is_review || self.rlm_host.is_some()) {
             self.turn_account_fence = Some(Arc::new(
                 crate::profile_constitution::AccountFence::capture(
                     self.api_config.account_profile.as_deref(),
@@ -7342,9 +7778,9 @@ impl Engine {
                 .await,
             ));
         }
-        let whale_soul = if local_whale_turn {
+        let whale_soul = if local_whale_turn && !self.cancel_token.is_cancelled() {
             self.capture_local_whale_voice().await
-        } else if is_review || !provenance.can_authorize_work() {
+        } else if local_whale_turn || is_review || !provenance.can_authorize_work() {
             Ok(self
                 .session
                 .pinned_prompt_context
@@ -7419,6 +7855,8 @@ impl Engine {
                     routed_usage_dropped_records: 0,
                     status: TurnOutcomeStatus::Failed,
                     error: Some(detail.clone()),
+                    // Local voice preparation failed before dispatch.
+                    error_source: Some(TurnErrorSource::Runtime),
                     tool_catalog: None,
                     base_url: None,
                 });
@@ -7490,6 +7928,8 @@ impl Engine {
                 routed_usage_dropped_records: 0,
                 status: TurnOutcomeStatus::Failed,
                 error: Some(message),
+                // Route preparation failed before any model dispatch.
+                error_source: Some(TurnErrorSource::Runtime),
                 tool_catalog: None,
                 base_url: None,
             });
@@ -7608,6 +8048,11 @@ impl Engine {
         } else {
             TurnContext::new(self.config.max_steps)
         };
+        install_turn_cancel_slot_in(
+            &self.shared_cancel_token,
+            Some(turn.id.clone()),
+            &self.cancel_token,
+        );
         turn.max_output_tokens = max_output_tokens;
         self.turn_counter = self.turn_counter.saturating_add(1);
         let turn_started_at = chrono::Utc::now();
@@ -7811,11 +8256,9 @@ impl Engine {
             let _ = self
                 .send_event(Event::error(ErrorEnvelope::fatal_auth(message.clone())))
                 .await;
-            let status = terminal_turn_status_at_settlement(
-                TurnOutcomeStatus::Failed,
-                self.cancel_token.is_cancelled(),
-            );
+            let status = self.settle_turn_cancel_slot(TurnOutcomeStatus::Failed);
             let error = (status == TurnOutcomeStatus::Failed).then_some(message.clone());
+            self.retain_terminal_transcript();
             terminal_permit.send(Event::TurnComplete {
                 source_accounting: true,
 
@@ -7829,6 +8272,8 @@ impl Engine {
                 routed_usage_dropped_records: turn.routed_usage_dropped_records,
                 status,
                 error: error.clone(),
+                // No model client was configured; local setup failed.
+                error_source: Some(TurnErrorSource::Runtime),
                 tool_catalog: None,
                 base_url: None,
             });
@@ -7901,13 +8346,11 @@ impl Engine {
         self.config.translation_enabled = translation_enabled;
         self.config.verbosity = verbosity;
 
-        let (
-            context_update,
-            surface,
-            mut mailbox_for_runtime,
-            tool_surface,
-            tool_catalog_for_event,
-        ) = if is_review {
+        let team_approval_requested =
+            crate::extension_host::TeamApproval::requested(&input_authorship)
+                .filter(|_| self.accepts_owner_turn_input(provenance, is_review));
+        let mut skill_mcp_servers = Vec::new();
+        let context_update = if is_review {
             self.session.add_message(Message {
                 role: Role::User,
                 content: vec![ContentBlock::Text {
@@ -7917,15 +8360,27 @@ impl Engine {
             });
             turn.unanswered_user_message = Some(self.mark_unanswered_user_message());
             self.emit_session_updated().await;
-            (Ok(None), None, None, None, None)
+            Ok(None)
         } else {
             // Capture only this engine's reviewed, live plugin contributions. A
             // failed/withdrawn capture records retirement. Full bounded snapshots
             // use ordinary session history, not the smaller workspace line delta.
-            if self.config.features.enabled(Feature::ExtensionHost)
-                && let Some(attachment) = self.extension_host.as_ref()
+            if self.rlm_host.is_none()
+                && self.config.features.enabled(Feature::ExtensionHost)
+                && let Some(attachment) = &self.extension_host
             {
-                self.plugin_registry = attachment.plugin_view();
+                let deadline = tokio::time::Instant::now()
+                    + attachment.first_sync_wait(EXTENSION_FIRST_SYNC_WAIT);
+                tokio::select! {
+                    () = self.cancel_token.cancelled() => {}
+                    _ = attachment.wait_for_replay(deadline) => {}
+                }
+            }
+            if let Some(plugins) = self.current_extension_plugin_view() {
+                if self.plugin_registry.caller_selection().is_some() {
+                    self.config.plugin_registry = Some(Arc::clone(&plugins));
+                }
+                self.plugin_registry = plugins;
             }
             self.config.hook_executor = self.config.hook_executor.as_ref().map(|hooks| {
                 Arc::new(
@@ -7955,7 +8410,7 @@ impl Engine {
                     }) {
                         Ok(block) => block,
                         Err(reason) => {
-                            tracing::warn!(%reason, "extension prompt contributions unavailable");
+                            tracing::warn!(%reason, "plugin prompt contributions unavailable");
                             let _ = self
                             .send_event(Event::status(
                                 codewhale_localization::tr(
@@ -7983,7 +8438,7 @@ impl Engine {
             // bytes cannot depend on stale session state or mutation order. The
             // pinned header only moves on an explicit-input change; workspace
             // drift arrives as a `<context_update>` user message appended below.
-            let context_update = self.refresh_pinned_header_for_turn(&prompt_context);
+            let mut context_update = self.refresh_pinned_header_for_turn(&prompt_context);
             if let Ok(Some(update)) = context_update.as_ref() {
                 self.session.add_message(Message {
                     role: Role::User,
@@ -7995,7 +8450,7 @@ impl Engine {
             }
 
             self.record_mode_context(mode);
-            self.record_creator_first_turn();
+            self.record_creator_first_turn().await;
 
             self.session
                 .working_set
@@ -8024,6 +8479,49 @@ impl Engine {
                     policy_narrowing: self.last_policy_narrowing.as_ref(),
                 },
             );
+            if context_update.is_ok()
+                && !self.api_config.runtime_chat_isolated
+                && self.child_host.is_none()
+                && self.rlm_host.is_none()
+                && let (UserInputProvenance::ExternalUser, TurnInputAuthorship::Person(raw_text))
+                | (
+                    UserInputProvenance::Runtime,
+                    TurnInputAuthorship::BundledTeamCommand(raw_text),
+                ) = (provenance, &input_authorship)
+                && raw_text.split_whitespace().next() == Some("/agent-teams")
+                && let Some(extension_host) = self.extension_host.as_ref()
+            {
+                let payload = crate::extension_host::protocol::HookCallPayload {
+                    name: self
+                        .config
+                        .runtime_services
+                        .active_thread_id
+                        .clone()
+                        .filter(|id| !id.is_empty())
+                        .unwrap_or_else(|| self.session.id.clone()),
+                    call_id: turn.id.clone(),
+                    input: serde_json::json!({ "messages": [{
+                        "role": "user", "source": { "kind": "user" },
+                        "content": [{ "type": "text", "text": raw_text }]
+                    }] }),
+                    mode: format!("{mode:?}"),
+                    workspace: self.session.workspace.to_string_lossy().into_owned(),
+                    model: model.clone(),
+                };
+                match Box::pin(extension_host.agent_pre_step_hooks(payload)).await {
+                    Ok(context) => {
+                        let index = user_msg.content.len().saturating_sub(1);
+                        user_msg.content.splice(
+                            index..index,
+                            context.into_iter().map(|text| ContentBlock::Text {
+                                text,
+                                cache_control: None,
+                            }),
+                        );
+                    }
+                    Err(error) => context_update = Err(error),
+                }
+            }
             let image_index = if self.api_config.runtime_chat_isolated {
                 user_msg.content.len()
             } else {
@@ -8031,7 +8529,11 @@ impl Engine {
             };
             user_msg.content.splice(image_index..image_index, images);
             self.session.add_message(user_msg);
+            turn.unanswered_user_message = Some(self.mark_unanswered_user_message());
             let user_msg_index = self.session.messages.len().saturating_sub(1);
+            skill_mcp_servers = self
+                .record_turn_skill_mentions(provenance, &input_authorship, is_review)
+                .await;
             if self.accepts_owner_turn_input(provenance, false) {
                 match input_authorship {
                     TurnInputAuthorship::Person(raw_text) => {
@@ -8042,10 +8544,10 @@ impl Engine {
                         self.session
                             .record_approved_plan(plan_text, Some(user_msg_index));
                     }
-                    TurnInputAuthorship::NotPerson => {}
+                    TurnInputAuthorship::NotPerson | TurnInputAuthorship::BundledTeamCommand(_) => {
+                    }
                 }
             }
-            turn.unanswered_user_message = Some(self.mark_unanswered_user_message());
 
             if let Some(job) = self.child_job()
                 && let Err(error) = job
@@ -8066,6 +8568,11 @@ impl Engine {
             }
             self.emit_session_updated().await;
 
+            context_update
+        };
+
+        let prepare_tools = !is_review && !self.cancel_token.is_cancelled();
+        let (surface, mut mailbox_for_runtime, tool_surface, turn_catalog) = if prepare_tools {
             // Build tool registry and tool list for the current mode
             let turn_id_for_mailbox = turn.id.clone();
             let catalog_timing = codewhale_runtime::logging::PhaseTimer::start("turn_catalog");
@@ -8081,6 +8588,7 @@ impl Engine {
                     self.config.allowed_tools.clone(),
                     SubAgentWiring::Live,
                     McpAccess::Connect,
+                    &skill_mcp_servers,
                     TurnRouteContext {
                         provider: self.api_provider,
                         model: self.config.model.clone(),
@@ -8099,7 +8607,7 @@ impl Engine {
                 .await;
             drop(catalog_timing);
             self.turn_heartbeat.touch();
-            let tool_catalog_for_event = Some(surface.catalog.clone());
+            let turn_catalog = Some(surface.catalog.clone());
 
             // Resolve, once per turn, the out-of-request facts the read-only
             // request projection is allowed to report: flattened registry facts,
@@ -8117,12 +8625,13 @@ impl Engine {
             self.turn_heartbeat.touch();
 
             (
-                context_update,
                 Some(surface),
                 mailbox_for_runtime,
                 Some(tool_surface),
-                tool_catalog_for_event,
+                turn_catalog,
             )
+        } else {
+            (None, None, None, None)
         };
 
         let base_url_for_event = if self.model_client_injected {
@@ -8148,14 +8657,35 @@ impl Engine {
             }
             if let Err(error) = context_update {
                 self.post_turn_budget_stop(&error).await;
+                // Local session-context application failed before dispatch.
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 return (TurnOutcomeStatus::Failed, Some(error));
             }
+            let Some(surface) = surface else {
+                let _ = self.send_event(Event::status("Request cancelled")).await;
+                return (TurnOutcomeStatus::Interrupted, None);
+            };
+            let approval = self
+                .extension_host
+                .as_ref()
+                .zip(team_approval_requested)
+                .and_then(|(host, kind)| {
+                    let session = self
+                        .config
+                        .runtime_services
+                        .active_thread_id
+                        .as_deref()
+                        .filter(|id| !id.is_empty())
+                        .unwrap_or(&self.session.id);
+                    host.team_approval(&self.session.workspace, session, &turn.id, kind)
+                });
+            self.team_approval = approval.as_ref().map(Arc::downgrade).unwrap_or_default();
             // Keep the turn state machine out of the enclosing event-loop
             // futures. Their nested poll frames must fit ordinary thread
             // stacks while cloning route config or executing tools.
             Box::pin(self.run_turn(
                 &mut turn,
-                surface.expect("ordinary turn prepared its registry"),
+                surface,
                 foreground_children_for_turn,
                 tool_surface,
             ))
@@ -8172,6 +8702,8 @@ impl Engine {
             Err(panic) => {
                 let detail = codewhale_util::utils::panic_message(&*panic);
                 codewhale_util::utils::record_caught_panic("engine-event-loop", &detail);
+                // An internal panic is local engine work, never the provider.
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 (
                     TurnOutcomeStatus::Failed,
                     Some(format!(
@@ -8271,11 +8803,12 @@ impl Engine {
             .flatten();
         // Cancellation still owns the decision while mailbox/snapshot
         // bookkeeping runs. The reserved completion itself never waits.
-        status = terminal_turn_status_at_settlement(status, self.cancel_token.is_cancelled());
+        status = self.settle_turn_cancel_slot(status);
         // `event_sent` means the TurnComplete event reached the UI channel —
         // never that the user saw model output. (#6184: the old `delivered`
         // name was read as user-visible delivery on Interrupted turns that
         // rendered nothing.)
+        self.retain_terminal_transcript();
         let completion_sender = terminal_permit.send(Event::TurnComplete {
             source_accounting: true,
 
@@ -8289,7 +8822,9 @@ impl Engine {
             routed_usage_dropped_records: turn.routed_usage_dropped_records,
             status,
             error: error.clone(),
-            tool_catalog: tool_catalog_for_event,
+            // Latched by the turn loop where the failure became terminal.
+            error_source: turn.terminal_error_source,
+            tool_catalog: turn_catalog,
             base_url: base_url_for_event,
         });
         let turn_complete_event_sent = !completion_sender.is_closed();
@@ -8440,6 +8975,8 @@ impl Engine {
                     routed_usage_dropped_records: 0,
                     status: TurnOutcomeStatus::Failed,
                     error: Some(message),
+                    // Purge is a local runtime operation.
+                    error_source: Some(TurnErrorSource::Runtime),
                     tool_catalog: None,
                     base_url: None,
                 })
@@ -8532,6 +9069,8 @@ impl Engine {
                 routed_usage_dropped_records: 0,
                 status,
                 error,
+                // Purge is a local runtime operation.
+                error_source: Some(TurnErrorSource::Runtime),
                 tool_catalog: None,
                 base_url: None,
             })
@@ -8628,6 +9167,24 @@ impl Engine {
             .or_else(|| self.config.runtime_services.accounting_origin.clone())
     }
 
+    pub(super) fn shell_tool_enabled(&self) -> bool {
+        self.config.features.enabled(Feature::ShellTool)
+    }
+
+    fn child_tool_context(&self, mut context: ToolContext) -> ToolContext {
+        if let (Some(limit), Some(live)) =
+            (self.config.child_posture, context.live_posture.as_mut())
+        {
+            live.ceiling = Some(live.ceiling.map_or(limit, |prior| prior.capped_at(limit)));
+            context.refresh_live_posture();
+        }
+        context.features = self.config.features.clone();
+        if !self.shell_tool_enabled() {
+            context.shell_policy = codewhale_agent_contract::worker_profile::ShellPolicy::None;
+        }
+        context
+    }
+
     fn build_tool_context(&self, mode: AppMode, auto_approve: bool) -> ToolContext {
         let authority = TurnAuthority::from_effective_fields(
             mode,
@@ -8665,7 +9222,7 @@ impl Engine {
         let client = self.codewhale_client.clone()?;
         let mode = self.current_mode;
         let allow_shell = self.session.allow_shell && !matches!(mode, AppMode::Plan);
-        let shell_policy = shell_policy_for_mode(mode, allow_shell);
+        let shell_policy = shell_policy_for_mode(mode, allow_shell && self.shell_tool_enabled());
         let mut tool_context = self.build_tool_context(mode, self.session.auto_approve);
         if tool_context.accounting_origin.is_none() {
             let scope = crate::cost_status::scope_token();
@@ -8689,7 +9246,7 @@ impl Engine {
         let mut rt = SubAgentRuntime::new(
             client,
             self.session.model.clone(),
-            tool_context,
+            self.child_tool_context(tool_context),
             allow_shell,
             Some(self.tx_event.clone()),
             Arc::clone(&self.subagent_manager),
@@ -8697,6 +9254,7 @@ impl Engine {
         .with_locale_tag(self.config.locale_tag.clone())
         .with_role_models(self.subagent_role_models())
         .with_api_config(self.api_config.clone())
+        .with_provider_health(Arc::clone(&self.provider_health))
         .with_execution_limits(self.subagent_execution_limits.clone())
         .with_auto_model(self.session.auto_model)
         .with_reasoning_effort(
@@ -8728,7 +9286,8 @@ impl Engine {
                 .as_ref()
                 .and_then(|child| child.authority.runtime.parent_auto_review_state.clone())
                 .unwrap_or_else(|| Arc::clone(&self.auto_review_state)),
-        );
+        )
+        .with_fleet_coordination(self.turn_fleet_coordination);
         if matches!(mode, AppMode::Plan) {
             rt.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Planner);
         }
@@ -8749,6 +9308,7 @@ impl Engine {
         registry: Option<&crate::tools::ToolRegistry>,
     ) -> Option<ToolContext> {
         let mut context = registry?.context().clone();
+        context.execution.team_approval = self.team_approval.clone();
         let authority = TurnAuthority::from_effective_fields(
             self.current_mode,
             self.session.allow_shell,
@@ -8767,6 +9327,16 @@ impl Engine {
             ),
         );
         context.turn_deadline = self.nested_work_deadline();
+        context.third_party_search = self.refreshed_third_party_search();
+        if self.child_host.is_none() {
+            crate::tools::web::consent::select_search_provider(
+                &mut context,
+                self.config.search_provider,
+            );
+            if self.config.search_native == Some(false) {
+                context.provider_native_search = None;
+            }
+        }
         Some(context)
     }
 
@@ -8876,6 +9446,10 @@ impl Engine {
                 .with_cancel_token(self.cancel_token.clone())
                 .with_origin_turn_id(self.turn_counter.to_string());
             context.route_capabilities = route.capabilities;
+            context.features = self.config.features.clone();
+            if !self.shell_tool_enabled() {
+                context.shell_policy = codewhale_agent_contract::worker_profile::ShellPolicy::None;
+            }
             context.provider_native_search =
                 if route.capabilities.server_side_web_search.is_supported()
                     && self.config.search_native != Some(false)
@@ -8888,6 +9462,7 @@ impl Engine {
                     None
                 };
             context.acp_host = self.is_acp_turn().then_some(authority.mode);
+            context.third_party_search = self.refreshed_third_party_search();
             context.refresh_live_posture();
             return context;
         }
@@ -8910,7 +9485,6 @@ impl Engine {
         let mut ctx = ToolContext::with_auto_approve(
             self.session.workspace.clone(),
             authority.trust_mode,
-            self.session.notes_path.clone(),
             authority.auto_approve,
         )
         .with_state_namespace(self.session.id.clone())
@@ -8987,6 +9561,7 @@ impl Engine {
         ctx.search_provider = self.config.search_provider;
         ctx.search_api_key = self.config.search_api_key.clone();
         ctx.search_base_url = self.config.search_base_url.clone();
+        ctx.third_party_search = self.refreshed_third_party_search();
         ctx.route_capabilities = route.capabilities;
         if route.capabilities.server_side_web_search.is_supported()
             && self.config.search_native != Some(false)
@@ -9014,6 +9589,7 @@ impl Engine {
             .and_then(|child| child.authority.runtime.context.live_posture.clone())
             .or_else(|| {
                 Some(LivePosture {
+                    ceiling: None,
                     state: Arc::clone(&self.live_runtime_authority),
                     workspace: self.session.workspace.clone(),
                     network_access,
@@ -9570,15 +10146,31 @@ impl Engine {
     /// Under lazy boot a selected server may never have been started, so this
     /// begins those connects itself — off the mailbox — and then waits on the
     /// boot pass and the explicit connects together under the one deadline.
-    async fn wait_for_explicit_mcp_boot(&mut self, allowed_tools: Option<&[String]>) {
+    async fn wait_for_explicit_mcp_boot(
+        &mut self,
+        allowed_tools: Option<&[String]>,
+        skill_mcp_servers: &[String],
+    ) {
         let requested = self.explicit_mcp_tool_names(allowed_tools);
         let Some(pool) = self.mcp_pool.as_ref() else {
             return;
         };
-        let names = pool
-            .lock()
-            .await
-            .explicitly_selected_server_names(&requested);
+        let names = {
+            let pool = pool.lock().await;
+            let mut names = pool.explicitly_selected_server_names(&requested);
+            if allowed_tools.is_none() && !skill_mcp_servers.is_empty() {
+                let enabled = pool.enabled_server_names();
+                names.extend(
+                    skill_mcp_servers
+                        .iter()
+                        .filter(|name| enabled.contains(name))
+                        .cloned(),
+                );
+                names.sort();
+                names.dedup();
+            }
+            names
+        };
         self.wait_for_named_mcp_boot(&names, Self::MCP_BOOT_UI_WAIT, None)
             .await;
     }
@@ -10196,7 +10788,7 @@ impl Engine {
     /// Handle a turn using the DeepSeek API.
     #[allow(clippy::too_many_lines)]
     /// Refresh the stable system prompt based on current non-mode context.
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
     fn refresh_system_prompt(&mut self) {
         self.refresh_system_prompt_with_reason("system");
     }
@@ -10271,11 +10863,34 @@ impl Engine {
     }
 
     fn conversation_read_only_roots(&self) -> Vec<PathBuf> {
-        if self.conversation_creator_skills() {
-            codewhale_skills::bundled_creator_skill_dirs()
-        } else {
-            Vec::new()
+        if !self.conversation_creator_skills() {
+            return Vec::new();
         }
+        let Some(owned) = codewhale_runtime::config::owned_skills_dir() else {
+            return Vec::new();
+        };
+        let plugins = self
+            .current_extension_plugin_view()
+            .or_else(|| self.config.plugin_registry.clone());
+        let skills = codewhale_skills::discover_for_workspace(
+            &self.session.workspace,
+            Some(&self.config.skills_dir),
+            &self.conversation_skills_config(),
+            plugins.as_deref(),
+        )
+        .into_enabled();
+        skills
+            .get("plugin-creator")
+            .filter(|skill| {
+                skill.name == "plugin-creator"
+                    && skill.invocation.model_invocable()
+                    && matches!(&skill.source, codewhale_skills::SkillSource::Native)
+            })
+            .and_then(|skill| {
+                codewhale_skills::verified_bundled_skill_dir(&skill.path, "plugin-creator", &owned)
+            })
+            .into_iter()
+            .collect()
     }
 
     fn creator_eligible(&self) -> bool {
@@ -10328,7 +10943,96 @@ impl Engine {
         }
     }
 
-    fn record_creator_first_turn(&mut self) {
+    async fn record_turn_skill_mentions(
+        &mut self,
+        provenance: UserInputProvenance,
+        authorship: &TurnInputAuthorship,
+        is_review: bool,
+    ) -> Vec<String> {
+        if provenance == UserInputProvenance::ExternalUser
+            && !self.api_config.runtime_chat_isolated
+            && !is_review
+            && !self.is_acp_turn()
+            && matches!(
+                self.host_profile,
+                EngineHostProfile::Normal | EngineHostProfile::Headless
+            )
+            && let TurnInputAuthorship::Person(text) = authorship
+        {
+            self.record_explicit_skill_mentions(text).await
+        } else {
+            Vec::new()
+        }
+    }
+
+    async fn record_explicit_skill_mentions(&mut self, text: &str) -> Vec<String> {
+        let mentions: Vec<_> = codewhale_skills::mentions::parse(text)
+            .into_iter()
+            .map(|mention| (mention.name.to_owned(), mention.path.map(str::to_owned)))
+            .collect();
+        if mentions.is_empty() {
+            return Vec::new();
+        }
+        let workspace = self.session.workspace.clone();
+        let skills_dir = self.config.skills_dir.clone();
+        let config = self.conversation_skills_config();
+        let plugins = self
+            .current_extension_plugin_view()
+            .unwrap_or_else(|| Arc::clone(&self.plugin_registry));
+        let selection = crate::tools::skill::spawn_skill_task(move || {
+            let registry = codewhale_skills::discover_for_workspace(&workspace, Some(&skills_dir), &config, Some(&plugins)).into_enabled();
+            let mentions: Vec<_> = mentions.iter().map(|(name, path)| codewhale_skills::mentions::Mention {
+                name,
+                path: path.as_deref(),
+            }).collect();
+            let selection = codewhale_skills::mentions::select(&registry, &workspace, &mentions);
+            let mut body = String::new();
+            let mut mcp_servers = Vec::new();
+            let limit = codewhale_skills::ALWAYS_LOAD_TOTAL_MAX_BYTES;
+            for skill in selection.skills {
+                if crate::tools::skill::ensure_loadable_skill(skill, &workspace, Some(&plugins)).is_err() {
+                    continue;
+                }
+                let rendered = crate::runtime_handoff::escape_mcp_guidance(&crate::tools::skill::format_skill_body(skill));
+                let fits = rendered.len() <= codewhale_skills::ALWAYS_LOAD_PER_SKILL_MAX_BYTES;
+                let fragment = if fits {
+                    rendered
+                } else {
+                    format!("Skill {} exceeds the inline skill budget. Use its direct skill command.", skill.name)
+                };
+                if body.len() + fragment.len() + 2 > limit {
+                    break;
+                }
+                body.push_str(&fragment);
+                body.push_str("\n\n");
+                if fits {
+                    for name in &skill.dependencies.mcp_servers {
+                        if mcp_servers.len() < 16 && !mcp_servers.contains(name) {
+                            mcp_servers.push(name.clone());
+                        }
+                    }
+                }
+            }
+            for name in selection.ambiguous {
+                let notice = format!("Several enabled skills match {name}. Select a SKILL.md path to identify the intended skill.\n\n");
+                if body.len() + notice.len() > limit {
+                    break;
+                }
+                body.push_str(&notice);
+            }
+            (body, mcp_servers)
+        }).await;
+        if let Ok((body, mcp_servers)) = selection
+            && !body.is_empty()
+        {
+            self.session
+                .add_message(crate::runtime_handoff::skill_mention_message(&body));
+            return mcp_servers;
+        }
+        Vec::new()
+    }
+
+    async fn record_creator_first_turn(&mut self) {
         if !self.conversation_loadout().first_turn_event {
             return;
         }
@@ -10340,7 +11044,38 @@ impl Engine {
         {
             return;
         }
-        let body = crate::tools::skill::bundled_creator_skill_body("cordis-plugin-development");
+        let workspace = self.session.workspace.clone();
+        let skills_dir = self.config.skills_dir.clone();
+        let config = self.conversation_skills_config();
+        let plugins = self
+            .current_extension_plugin_view()
+            .or_else(|| self.config.plugin_registry.clone());
+        let body = crate::tools::skill::spawn_skill_task(move || {
+            let registry = codewhale_skills::discover_for_workspace(
+                &workspace,
+                Some(&skills_dir),
+                &config,
+                plugins.as_deref(),
+            )
+            .into_enabled();
+            registry
+                .get("plugin-creator")
+                .filter(|skill| {
+                    skill.name == "plugin-creator" && skill.invocation.model_invocable()
+                })
+                .filter(|skill| {
+                    crate::tools::skill::ensure_loadable_skill(
+                        skill,
+                        &workspace,
+                        plugins.as_deref(),
+                    )
+                    .is_ok()
+                })
+                .map(crate::tools::skill::format_skill_body)
+        })
+        .await
+        .ok()
+        .flatten();
         self.session
             .add_message(crate::runtime_handoff::creator_runtime_message(
                 body.as_deref(),
@@ -10386,6 +11121,29 @@ impl Engine {
         }
     }
 
+    fn fleet_coordinator_active(&self) -> bool {
+        self.fleet_coordinator_session.as_deref() == Some(self.session.id.as_str())
+    }
+
+    fn record_fleet_coordination_context(&mut self, enabled: bool) -> bool {
+        if self.child_host.is_some() || self.rlm_host.is_some() {
+            return false;
+        }
+        self.fleet_coordinator_session = enabled.then(|| self.session.id.clone());
+        let previous = self.session.messages.iter().rev().find(|message| {
+            crate::runtime_handoff::fleet_coordination_notice_display(message).is_some()
+        });
+        let message = crate::runtime_handoff::fleet_coordination_runtime_message(enabled);
+        let record = match previous {
+            None => enabled,
+            Some(previous) => previous != &message,
+        };
+        if record {
+            self.session.add_message(message);
+        }
+        record
+    }
+
     /// Record current MCP guidance and observations after the frozen prefix.
     /// Both share one nonblocking pool capture, current turn ceiling and
     /// authority check. Empty successful captures withdraw previous notes,
@@ -10413,16 +11171,16 @@ impl Engine {
                     })
                     .map(|tool| tool.name.clone())
                     .collect();
-                let discovery_available = catalog.iter().any(|tool| {
-                    is_tool_search_tool(&tool.name)
-                        && !policy.denies_tool(&tool.name)
-                        && policy.passes_allow_list(&tool.name)
-                });
-                let composition = (policy.mode != AppMode::Plan
-                    && tool_catalog::composition_eager(catalog))
-                .then(|| tool_catalog::unique_named_batch(catalog))
-                .flatten()
-                .map(|index| catalog[index].name.clone());
+                let discovery_available = tool_catalog::composition_eager(catalog)
+                    || catalog.iter().any(|tool| {
+                        is_tool_search_tool(&tool.name)
+                            && !policy.denies_tool(&tool.name)
+                            && policy.passes_allow_list(&tool.name)
+                    });
+                let composition = tool_catalog::composition_eager(catalog)
+                    .then(|| tool_catalog::unique_named_batch(catalog))
+                    .flatten()
+                    .map(|index| catalog[index].name.clone());
                 let permitted = policy.mcp_discovery_filter();
                 let failed: HashSet<String> = self.mcp_connection_errors.keys().cloned().collect();
                 tokio::task::spawn_blocking(move || {
@@ -10433,7 +11191,7 @@ impl Engine {
                         return None;
                     }
                     let routes = pool.resolved_tool_servers();
-                    let servers = pool.model_server_statuses_for(
+                    let servers = pool.model_server_summaries_for(
                         &permitted,
                         &visible,
                         discovery_available,
@@ -10442,9 +11200,9 @@ impl Engine {
                     );
                     let composition = composition.filter(|batch| {
                         routes.get(batch).is_some_and(|owner| {
-                            servers.iter().any(|(name, status)| {
-                                name == owner
-                                    && *status == codewhale_mcp::ModelServerStatus::Connected
+                            servers.iter().any(|summary| {
+                                summary.name == *owner
+                                    && summary.status == codewhale_mcp::ModelServerStatus::Connected
                             })
                         })
                     });
@@ -10454,8 +11212,9 @@ impl Engine {
                         &routes,
                     );
                     instructions.retain(|(name, _)| {
-                        servers.iter().any(|(server, status)| {
-                            server == name && *status == codewhale_mcp::ModelServerStatus::Connected
+                        servers.iter().any(|summary| {
+                            summary.name == *name
+                                && summary.status == codewhale_mcp::ModelServerStatus::Connected
                         })
                     });
                     Some((servers, instructions, composition, members))
@@ -10489,7 +11248,11 @@ impl Engine {
             crate::runtime_handoff::mcp_configured_servers_display(message).is_some()
         });
         if !servers.is_empty() || previous.is_some() {
-            let message = crate::runtime_handoff::mcp_configured_servers_runtime_message(&servers);
+            let message =
+                crate::runtime_handoff::mcp_server_summaries_runtime_message_with_cli_hint(
+                    &servers,
+                    self.session.allow_shell,
+                );
             if previous != Some(&message) {
                 self.add_session_message(message).await;
             }
@@ -10539,6 +11302,108 @@ impl Engine {
             Self::planned_project_instructions_message(assembly.as_deref(), &self.session.messages)
         {
             self.add_session_message(message).await;
+        }
+    }
+
+    async fn discover_skills_context(
+        &mut self,
+        context_window_tokens: Option<u32>,
+        plugins: Arc<codewhale_plugins::PluginRegistry>,
+    ) -> std::result::Result<(Option<String>, Vec<String>), tokio::task::JoinError> {
+        let skills_config = self.conversation_skills_config();
+        let always_load = skills_config.always_load_names();
+        let workspace = self.session.workspace.clone();
+        let skills_dir = self.config.skills_dir.clone();
+        let discovery_config = Arc::clone(&skills_config);
+        let registry = crate::tools::skill::spawn_skill_task(move || {
+            codewhale_skills::discover_for_workspace(
+                &workspace,
+                Some(&skills_dir),
+                &discovery_config,
+                Some(&plugins),
+            )
+            .into_enabled()
+        })
+        .await?;
+        let always = codewhale_skills::render_always_loaded_skills(
+            &registry,
+            &always_load,
+            &skills_config.bundled,
+        );
+        let listing_config = codewhale_skills::SkillListingConfig::from_config(&skills_config);
+        let budget_chars = listing_config.budget_chars(context_window_tokens);
+        let index = codewhale_skills::render_available_skills_index(
+            &registry,
+            &self.config.locale_tag,
+            &self.session.workspace,
+            Some(self.config.skills_dir.as_path()),
+            listing_config,
+            budget_chars,
+            &always.loaded_names,
+        );
+        let mut sections = Vec::new();
+        if let Some(index) = index.filter(|text| !text.trim().is_empty()) {
+            sections.push(index);
+        }
+        if let Some(always_block) = always.block.filter(|text| !text.trim().is_empty()) {
+            sections.push(always_block);
+        }
+        if !always.warnings.is_empty() {
+            sections.push(format!(
+                "<skills_warnings>\n{}\n</skills_warnings>",
+                always.warnings.join("\n")
+            ));
+        }
+        let block = (!sections.is_empty()).then(|| sections.join("\n\n"));
+        Ok((block, always.warnings))
+    }
+
+    fn planned_skills_context_message(
+        block: Option<&str>,
+        messages: &[Message],
+    ) -> Option<Message> {
+        let previous = messages
+            .iter()
+            .rev()
+            .find(|message| crate::runtime_handoff::skills_context_display(message).is_some());
+        let block = block.filter(|text| !text.trim().is_empty());
+        if block.is_none() && previous.is_none() {
+            return None;
+        }
+        let message = crate::runtime_handoff::skills_context_runtime_message(block);
+        (previous != Some(&message)).then_some(message)
+    }
+
+    fn should_record_skills_context(&self, runtime_chat_isolated: bool) -> bool {
+        self.child_host.is_none() && self.rlm_host.is_none() && !runtime_chat_isolated
+    }
+
+    async fn record_current_skills_context(&mut self) {
+        if !self.should_record_skills_context(self.api_config.runtime_chat_isolated) {
+            return;
+        }
+        let context = self
+            .discover_skills_context(
+                self.active_context_window.map(|window| window.tokens),
+                Arc::clone(&self.plugin_registry),
+            )
+            .await;
+        let (block, warnings) = match context {
+            Ok(context) => context,
+            Err(error) => {
+                let _ = self
+                    .send_event(Event::status(format!("Skill discovery failed: {error}")))
+                    .await;
+                return;
+            }
+        };
+        if let Some(message) =
+            Self::planned_skills_context_message(block.as_deref(), &self.session.messages)
+        {
+            self.add_session_message(message).await;
+            for warning in warnings {
+                let _ = self.send_event(Event::status(warning)).await;
+            }
         }
     }
 
@@ -10713,7 +11578,9 @@ impl Engine {
             budgets,
             &[],
         )
-        .map_err(|refusal| refusal.render(&self.config.locale_tag))?;
+        .map_err(|refusal| {
+            refusal.render_for_workspace(&self.config.locale_tag, &self.config.workspace)
+        })?;
         let pinned_text =
             codewhale_core::prefix_cache::system_prompt_text(self.session.system_prompt.as_ref());
         let known_text = self
@@ -10743,9 +11610,10 @@ impl Engine {
                     })
             })
             .and_then(|assembly| {
-                crate::project_context::render_notice_body(
+                crate::project_context::render_notice_body_for_workspace(
                     &assembly.notices,
                     &self.config.locale_tag,
+                    &self.config.workspace,
                 )
             });
         Ok(context::ObservedContextUpdate {
@@ -10910,9 +11778,10 @@ impl Engine {
             .instruction_assembly
             .as_deref()
             .and_then(|assembly| {
-                crate::project_context::render_notice_body(
+                crate::project_context::render_notice_body_for_workspace(
                     &assembly.notices,
                     &self.config.locale_tag,
+                    &self.config.workspace,
                 )
             });
         if let Some(body) = body {
@@ -10975,7 +11844,9 @@ impl Engine {
                 budgets,
                 tools,
             )
-            .map_err(|refusal| refusal.render(&self.config.locale_tag))?;
+            .map_err(|refusal| {
+                refusal.render_for_workspace(&self.config.locale_tag, &self.config.workspace)
+            })?;
             let changed = self.session.system_prompt != prompt;
             receipt_changed =
                 changed || self.session.instruction_assembly.as_deref() != assembly.as_ref();
@@ -11729,6 +12600,20 @@ async fn spawn_engine_inner(
     handle
 }
 
+fn sandbox_backend_from_result(
+    result: anyhow::Result<Option<Box<dyn codewhale_sandbox::backend::SandboxBackend>>>,
+) -> Option<std::sync::Arc<dyn codewhale_sandbox::backend::SandboxBackend>> {
+    match result {
+        Ok(backend) => backend.map(std::sync::Arc::from),
+        Err(e) => {
+            tracing::warn!("Failed to create sandbox backend: {e}");
+            Some(std::sync::Arc::from(
+                codewhale_sandbox::backend::unavailable_backend(e.to_string()),
+            ))
+        }
+    }
+}
+
 /// Spawn the engine in a background task
 pub async fn spawn_engine(
     config: EngineConfig,
@@ -11795,6 +12680,7 @@ pub fn spawn_engine_with_authoritative_route_config(
         authoritative_route_config,
         model_client,
         subagent_manager,
+        Default::default(),
         execution_admission,
     )
 }
@@ -11809,6 +12695,7 @@ pub(crate) fn spawn_runtime_engine_with_owner_surface(
     authoritative_route_config: Arc<parking_lot::RwLock<Config>>,
     model_client: Option<SharedModelClient>,
     subagent_manager: Option<SharedSubAgentManager>,
+    provider_health: crate::provider_readiness::ProviderReadinessHandle,
     execution_admission: CancellationToken,
 ) -> (EngineHandle, tokio::task::JoinHandle<()>) {
     spawn_engine_with_authoritative_route_config_inner(
@@ -11820,6 +12707,7 @@ pub(crate) fn spawn_runtime_engine_with_owner_surface(
         authoritative_route_config,
         model_client,
         subagent_manager,
+        provider_health,
         execution_admission,
     )
 }
@@ -11834,8 +12722,12 @@ fn spawn_engine_with_authoritative_route_config_inner(
     authoritative_route_config: Arc<parking_lot::RwLock<Config>>,
     model_client: Option<SharedModelClient>,
     subagent_manager: Option<SharedSubAgentManager>,
+    provider_health: crate::provider_readiness::ProviderReadinessHandle,
     execution_admission: CancellationToken,
 ) -> (EngineHandle, tokio::task::JoinHandle<()>) {
+    // `model_client` replaces only the model I/O boundary (see
+    // `Engine::new_with_model_client`); hosts pass `None` for the provider
+    // client the route resolves.
     if host_profile.is_acp() {
         config.max_steps = config.max_steps.clamp(1, 50);
         config.goal_max_steps = None;
@@ -11860,6 +12752,7 @@ fn spawn_engine_with_authoritative_route_config_inner(
     handle.set_host_profile(host_profile);
     handle.set_owner_surface_attached(owner_surface_attached);
     engine.authoritative_route_config = Some(authoritative_route_config);
+    engine.provider_health = provider_health;
 
     let (run, completion) = run_completion::observe(Box::pin(engine.run()));
     handle.run_completion = Some(completion);
@@ -11997,7 +12890,10 @@ pub fn mock_engine_handle() -> MockEngineHandle {
     let (tx_user_input, rx_user_input) = mpsc::channel(32);
     let (tx_steer, rx_steer) = mpsc::channel(64);
     let cancel_token = CancellationToken::new();
-    let shared_cancel_token = Arc::new(StdMutex::new(cancel_token.clone()));
+    let shared_cancel_token = Arc::new(StdMutex::new(handle::TurnCancelSlot {
+        turn_id: None,
+        token: cancel_token.clone(),
+    }));
     let cancel_reason: Arc<StdMutex<Option<CancelReason>>> = Arc::new(StdMutex::new(None));
     let shared_paused = Arc::new(StdMutex::new(false));
     let live_runtime_authority = Arc::new(StdMutex::new(LiveRuntimeAuthorityState::new(
@@ -12318,7 +13214,7 @@ struct TurnToolBuild {
     mcp: McpToolState,
     /// Route model installed into the child runtime, when sub-agent tools were
     /// available. This is an internal receipt, not a manifest field.
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
     subagent_runtime_model: Option<String>,
     /// Turn-scoped sub-agent mailbox and its flush barrier, when sub-agent
     /// wiring was live. The engine must seal, flush, and await this before it
@@ -12477,12 +13373,13 @@ mod approval;
 mod approval_publication;
 mod compaction;
 mod context;
+mod search_consent;
+pub(crate) use context::offers_retrieval;
 pub mod handle;
 pub use handle::AutoReviewRetryApprovalError;
 mod run_completion;
 pub use run_completion::EngineRunCompletion;
 pub mod preview;
-use crate::compaction::estimate_input_tokens_conservative;
 #[cfg(test)]
 pub use context::compact_tool_result_for_context;
 #[cfg(any(test, feature = "test-support"))]
@@ -12496,6 +13393,10 @@ pub(crate) use context::filter_messages_mcp_server_instructions;
 use context::route_context_budget_for_provider;
 #[cfg(test)]
 use context::route_context_budget_for_route;
+/// Public for the same reason: read the route ceiling the main turn starts
+/// from (see the wrapper's doc for the input-accounting step hosts must
+/// mirror on shared-window routes).
+pub use context::route_effective_max_output_tokens;
 #[cfg(test)]
 pub use context::tool_result_context_view;
 use context::{
@@ -12510,6 +13411,7 @@ use context::{
 };
 mod dispatch;
 mod lsp_hooks;
+mod plugin_refresh;
 pub mod review;
 pub mod reviewer;
 pub mod streaming;
@@ -12568,10 +13470,10 @@ use self::streaming::{
     stream_read_error_user_message,
 };
 use self::tool_catalog::{
-    CODE_EXECUTION_TOOL_NAME, EXECUTE_TOOLS_TOOL_NAME, JS_EXECUTION_TOOL_NAME, ToolSurfacePolicy,
-    active_tools_for_request, build_model_tool_catalog_with_surface,
-    default_synthetic_catalog_tool_names, default_tool_choice, execute_code_execution_tool,
-    maybe_hydrate_requested_deferred_tool, missing_tool_error_message,
+    CODE_EXECUTION_TOOL_NAME, EXECUTE_TOOLS_TOOL_NAME, ToolSurfacePolicy, active_tools_for_request,
+    build_model_tool_catalog_with_surface, default_synthetic_catalog_tool_names,
+    default_tool_choice, execute_code_execution_tool, maybe_hydrate_requested_deferred_tool,
+    missing_tool_error_message,
 };
 #[cfg(test)]
 use self::tool_catalog::{
@@ -12581,7 +13483,6 @@ use self::tool_catalog::{
 };
 pub use self::tool_execution::emit_tool_audit;
 use self::tool_preparation::{prepare_tool_call, reprepare_tool_call_after_hook};
-use crate::tools::js_execution::execute_js_execution_tool;
 #[cfg(test)]
 use codewhale_runtime::turn_budget::{
     DEFAULT_STREAM_MAX_ERRORS, DEFAULT_STREAM_MAX_RESUMES, DEFAULT_STREAM_MAX_TRANSPARENT_RETRIES,
@@ -12627,4 +13528,78 @@ fn record_model_turn_telemetry(
         },
         turn.started_at.elapsed().as_secs(),
     );
+}
+
+#[cfg(test)]
+mod interrupted_restore_point_tests {
+    use super::*;
+    use crate::llm_client::mock::{MockLlmClient, canned};
+    use crate::test_support::{EnvVarGuard, lock_test_env};
+
+    #[test]
+    fn interrupted_closing_restore_points_stay_reserved_and_land_in_order() {
+        let _env = lock_test_env();
+        let root = tempfile::tempdir().unwrap();
+        let _home = EnvVarGuard::set("CODEWHALE_HOME", root.path());
+        let _user_home = EnvVarGuard::set("HOME", root.path());
+        let _user_profile = EnvVarGuard::set("USERPROFILE", root.path());
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(workspace.join("out.md"), "out\n").unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let config = Config::default();
+            let client = Arc::new(MockLlmClient::new(vec![canned::simple_text_turn("unused")]));
+            let (mut engine, _handle) = Engine::new_with_model_client(
+                EngineConfig {
+                    workspace: workspace.clone(),
+                    session_id: Some("session-interrupted".into()),
+                    snapshots_enabled: true,
+                    snapshots_max_workspace_bytes: 0,
+                    record_restore_points: true,
+                    subagents_enabled: false,
+                    ..EngineConfig::default()
+                },
+                &config,
+                client,
+            );
+            engine.cancel_token.cancel();
+            let closed_tool = engine
+                .take_restore_point(
+                    WorkspaceSnapshotKind::PostTool,
+                    "post-tool:call-write".to_string(),
+                    Some("call-write"),
+                    None,
+                )
+                .await;
+            let closed_turn = engine
+                .take_restore_point(
+                    WorkspaceSnapshotKind::PostTurn,
+                    format_snapshot_label("post-turn", 1, Some("write out.md")),
+                    None,
+                    None,
+                )
+                .await;
+            assert!(!closed_tool && !closed_turn);
+        });
+        assert!(codewhale_snapshot::wait_for_pending_post_turn_snapshots(
+            Duration::from_secs(60)
+        ));
+        let repo = codewhale_snapshot::SnapshotRepo::open_existing(&workspace)
+            .unwrap()
+            .expect("snapshot repo");
+        let labels: Vec<String> = repo
+            .list(usize::MAX)
+            .unwrap()
+            .into_iter()
+            .map(|snapshot| snapshot.label)
+            .collect();
+        assert_eq!(labels.len(), 2, "{labels:?}");
+        assert!(labels[0].starts_with("post-turn:"), "{labels:?}");
+        assert_eq!(labels[1], "post-tool:call-write");
+        drop(runtime);
+    }
 }

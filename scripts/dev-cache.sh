@@ -325,6 +325,50 @@ codewhale_dev_cache_status() {
     "sccache_bin=$(codewhale_dev_cache_sccache_bin)"
 }
 
+codewhale_dev_cache_write_owner() {
+  _cw_tmpl=${1:-${CARGO_BUILD_BUILD_DIR:-}}
+  [ -n "$_cw_tmpl" ] || return 0
+  command -v cargo >/dev/null 2>&1 || return 0
+  _cw_repo=$(codewhale_dev_cache_repo_root)
+  _cw_canon=$(CDPATH='' cd -- "$_cw_repo" 2>/dev/null && pwd -P) || _cw_canon=$_cw_repo
+  case $_cw_canon in
+    /*) ;;
+    *) return 0 ;;
+  esac
+  _cw_meta=$(CARGOWHALE=off cargo metadata --no-deps --format-version 1 --offline \
+    --manifest-path "$_cw_canon/Cargo.toml" \
+    --config "build.build-dir = \"${_cw_tmpl}\"" 2>/dev/null || true)
+  [ -n "$_cw_meta" ] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    _cw_resolved=$(printf '%s' "$_cw_meta" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("build_directory") or "")' 2>/dev/null || true)
+  else
+    _cw_resolved=$(printf '%s' "$_cw_meta" | sed -n 's/.*"build_directory"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+  fi
+  case $_cw_resolved in
+    /*) ;;
+    *) return 0 ;;
+  esac
+  case $_cw_resolved in
+    *'{workspace-path-hash}'*) return 0 ;;
+  esac
+  _cw_owner_file=$_cw_resolved/.cw-owner
+  [ ! -L "$_cw_owner_file" ] || return 0
+  if [ -f "$_cw_owner_file" ]; then
+    IFS= read -r _cw_existing <"$_cw_owner_file" 2>/dev/null || _cw_existing=
+    if [ "$_cw_existing" = "$_cw_canon" ]; then
+      return 0
+    fi
+  fi
+  mkdir -p "$_cw_resolved" 2>/dev/null || return 0
+  _cw_tmp="$_cw_resolved/.cw-owner.tmp.$$"
+  _cw_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'unknown')
+  if printf '%s\n%s\n' "$_cw_canon" "$_cw_ts" >"$_cw_tmp" 2>/dev/null; then
+    mv -f "$_cw_tmp" "$_cw_owner_file" 2>/dev/null || rm -f "$_cw_tmp" 2>/dev/null || true
+  else
+    rm -f "$_cw_tmp" 2>/dev/null || true
+  fi
+}
+
 # Extra cargo CLI flags that force template expansion of build-dir.
 # CARGO_BUILD_BUILD_DIR is still exported for nested tools; --config is
 # what Cargo documents as supporting {workspace-path-hash}.
@@ -332,7 +376,50 @@ codewhale_dev_cache_exec_cargo() {
   case ${CODEWHALE_DEV_CACHE_MODE:-} in
     isolated-build-dir|force-isolated)
       if [ -n "${CARGO_BUILD_BUILD_DIR:-}" ]; then
-        set -- --config "build.build-dir = \"${CARGO_BUILD_BUILD_DIR}\"" "$@"
+        codewhale_dev_cache_write_owner "${CARGO_BUILD_BUILD_DIR}"
+        _cw_build_dir_cfg="build.build-dir = \"${CARGO_BUILD_BUILD_DIR}\""
+        case ${1:-} in
+          +*)
+            if [ "${2:-}" = nextest ] && [ "$#" -ge 3 ]; then
+              case $3 in
+                -*)
+                  _cw_tc=$1
+                  shift
+                  set -- "$_cw_tc" --config "$_cw_build_dir_cfg" "$@"
+                  ;;
+                *)
+                  _cw_tc=$1
+                  _cw_nx1=$2
+                  _cw_nx2=$3
+                  shift 3
+                  set -- "$_cw_tc" "$_cw_nx1" "$_cw_nx2" --config "$_cw_build_dir_cfg" "$@"
+                  ;;
+              esac
+            else
+              _cw_tc=$1
+              shift
+              set -- "$_cw_tc" --config "$_cw_build_dir_cfg" "$@"
+            fi
+            ;;
+          nextest)
+            if [ "$#" -ge 2 ]; then
+              case $2 in
+                -*) set -- --config "$_cw_build_dir_cfg" "$@" ;;
+                *)
+                  _cw_nx1=$1
+                  _cw_nx2=$2
+                  shift 2
+                  set -- "$_cw_nx1" "$_cw_nx2" --config "$_cw_build_dir_cfg" "$@"
+                  ;;
+              esac
+            else
+              set -- --config "$_cw_build_dir_cfg" "$@"
+            fi
+            ;;
+          *)
+            set -- --config "$_cw_build_dir_cfg" "$@"
+            ;;
+        esac
       fi
       ;;
   esac
@@ -343,19 +430,84 @@ codewhale_dev_cache_exec_cargo() {
     && [ -z "${CODEWHALE_BUILD_LOCK_HELD:-}" ] \
     && [ -f "$_cw_lock_script" ] \
     && command -v python3 >/dev/null 2>&1; then
-    CARGOWHALE=off exec python3 "$_cw_lock_script" "${CODEWHALE_BUILD_LOCK_FILE:-$(codewhale_dev_cache_root)/build.lock}" -- cargo "$@"
+    _cw_lock_file=${CODEWHALE_BUILD_LOCK_FILE:-$(codewhale_dev_cache_root)/build.lock}
+    if codewhale_dev_cache_runs_tests "$@"; then
+      case $_cw_sub in
+        'nextest run'|'nextest r')
+          CARGOWHALE=off exec python3 "$_cw_lock_script" --nextest-split "$_cw_lock_file" -- cargo "$@"
+          ;;
+      esac
+      codewhale_dev_cache_compile_tests "$@" || exit $?
+      CARGOWHALE=off exec cargo "$@"
+    fi
+    CARGOWHALE=off exec python3 "$_cw_lock_script" "$_cw_lock_file" -- cargo "$@"
   fi
-  exec cargo "$@"
+  CARGOWHALE=off exec cargo "$@"
+}
+
+codewhale_dev_cache_runs_tests() {
+  _cw_sub=
+  _cw_skip_value=0
+  for _cw_arg do
+    if [ "$_cw_skip_value" = 1 ]; then
+      _cw_skip_value=0
+      continue
+    fi
+    case $_cw_arg in
+      --) break ;;
+      --no-run|--doc|--help|-h) return 1 ;;
+      --config) _cw_skip_value=1 ;;
+      +*|-*) ;;
+      *)
+        case $_cw_sub in
+          '') _cw_sub=$_cw_arg ;;
+          nextest) _cw_sub="nextest $_cw_arg" ;;
+        esac
+        ;;
+    esac
+  done
+  case $_cw_sub in
+    test|t|'nextest run'|'nextest r') return 0 ;;
+  esac
+  return 1
+}
+
+codewhale_dev_cache_compile_tests() {
+  _cw_left=$#
+  _cw_placed=0
+  while [ "$_cw_left" -gt 0 ]; do
+    _cw_arg=$1
+    shift
+    if [ "$_cw_placed" = 0 ] && [ "$_cw_arg" = -- ]; then
+      set -- "$@" --no-run
+      _cw_placed=1
+    fi
+    set -- "$@" "$_cw_arg"
+    _cw_left=$((_cw_left - 1))
+  done
+  [ "$_cw_placed" = 1 ] || set -- "$@" --no-run
+  CARGOWHALE=off python3 "$_cw_lock_script" "$_cw_lock_file" -- cargo "$@"
+}
+
+codewhale_dev_cache_print_export() {
+  [ -n "$2" ] || return 0
+  printf "export %s='" "$1"
+  _cw_export_value=$2
+  while [ "${_cw_export_value#*\'}" != "$_cw_export_value" ]; do
+    printf '%s%s' "${_cw_export_value%%\'*}" "'\\''"
+    _cw_export_value=${_cw_export_value#*\'}
+  done
+  printf "%s'\n" "$_cw_export_value"
 }
 
 codewhale_dev_cache_print_exports() {
-  [ -n "${CARGO_BUILD_BUILD_DIR:-}" ] && printf 'export CARGO_BUILD_BUILD_DIR=%s\n' "$CARGO_BUILD_BUILD_DIR"
-  [ -n "${CARGO_TARGET_DIR:-}" ] && printf 'export CARGO_TARGET_DIR=%s\n' "$CARGO_TARGET_DIR"
-  [ -n "${CARGO_INCREMENTAL:-}" ] && printf 'export CARGO_INCREMENTAL=%s\n' "$CARGO_INCREMENTAL"
-  [ -n "${RUSTC_WRAPPER:-}" ] && printf 'export RUSTC_WRAPPER=%s\n' "$RUSTC_WRAPPER"
-  [ -n "${SCCACHE_DIR:-}" ] && printf 'export SCCACHE_DIR=%s\n' "$SCCACHE_DIR"
-  [ -n "${CODEWHALE_DEV_CACHE_MODE:-}" ] && printf 'export CODEWHALE_DEV_CACHE_MODE=%s\n' "$CODEWHALE_DEV_CACHE_MODE"
-  [ -n "${CODEWHALE_DEV_CACHE_SCCACHE:-}" ] && printf 'export CODEWHALE_DEV_CACHE_SCCACHE=%s\n' "$CODEWHALE_DEV_CACHE_SCCACHE"
+  codewhale_dev_cache_print_export CARGO_BUILD_BUILD_DIR "${CARGO_BUILD_BUILD_DIR:-}"
+  codewhale_dev_cache_print_export CARGO_TARGET_DIR "${CARGO_TARGET_DIR:-}"
+  codewhale_dev_cache_print_export CARGO_INCREMENTAL "${CARGO_INCREMENTAL:-}"
+  codewhale_dev_cache_print_export RUSTC_WRAPPER "${RUSTC_WRAPPER:-}"
+  codewhale_dev_cache_print_export SCCACHE_DIR "${SCCACHE_DIR:-}"
+  codewhale_dev_cache_print_export CODEWHALE_DEV_CACHE_MODE "${CODEWHALE_DEV_CACHE_MODE:-}"
+  codewhale_dev_cache_print_export CODEWHALE_DEV_CACHE_SCCACHE "${CODEWHALE_DEV_CACHE_SCCACHE:-}"
 }
 
 codewhale_dev_cache_self_check() {

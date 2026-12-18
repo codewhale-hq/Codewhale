@@ -7,6 +7,103 @@
 use super::*;
 
 impl App {
+    pub(crate) fn inherited_reasoning_effort(
+        config: &Config,
+        saved_effort: Option<&str>,
+        auto_model: bool,
+        provider: ProviderKind,
+        active_route_base_url: &str,
+        legacy_base_url: &str,
+        model: &str,
+    ) -> (ReasoningEffort, Option<ReasoningEffort>) {
+        let (inherited, explicit) = config
+            .reasoning_before_saved_preference
+            .as_ref()
+            .map_or_else(
+                || {
+                    (
+                        config.reasoning_effort(),
+                        config.reasoning_effort_is_explicit(),
+                    )
+                },
+                |(prior, explicit)| (prior.as_deref(), *explicit),
+            );
+        let reasoning_effort_explicit =
+            config.fleet_operator_reasoning_applied || saved_effort.is_some() || explicit;
+        let configured_reasoning_effort = if config.fleet_operator_reasoning_applied {
+            config.reasoning_effort()
+        } else {
+            saved_effort.or(inherited)
+        };
+        let reasoning_effort_preference = configured_reasoning_effort
+            .filter(|_| reasoning_effort_explicit)
+            .map(ReasoningEffort::from_setting);
+        let mut reasoning_effort = if auto_model && !reasoning_effort_explicit {
+            // A retired fixed-model alias can infer a compatibility effort in
+            // Config. That is route metadata, not an explicit user preference,
+            // so it must not silently constrain unresolved auto routing.
+            ReasoningEffort::Auto
+        } else {
+            configured_reasoning_effort.map_or_else(
+                || {
+                    if auto_model {
+                        ReasoningEffort::Auto
+                    } else {
+                        ReasoningEffort::default()
+                    }
+                },
+                |setting| {
+                    if auto_model {
+                        ReasoningEffort::from_setting(setting)
+                    } else {
+                        ReasoningEffort::from_setting_for_provider(setting, provider)
+                    }
+                },
+            )
+        };
+        if !auto_model
+            && !reasoning_effort_explicit
+            && let Some(effort) = codewhale_runtime::config::legacy_deepseek_alias_effort_for_route(
+                provider,
+                legacy_base_url,
+                model,
+            )
+        {
+            reasoning_effort = ReasoningEffort::from_setting_for_provider(effort, provider);
+        }
+        if !auto_model
+            && (codewhale_runtime::config::is_exact_direct_moonshot_k3_route(
+                provider,
+                active_route_base_url,
+                model,
+            ) || codewhale_runtime::config::is_kimi_k31_on_direct_platform_route(
+                provider,
+                active_route_base_url,
+                model,
+            ))
+        {
+            // Keep the visible/effective tier truthful on first launch too;
+            // direct K3 (including the K3.1 family spellings) cannot honor a
+            // persisted `off` setting.
+            reasoning_effort =
+                reasoning_effort.normalize_for_route(provider, active_route_base_url, model);
+        } else if !auto_model && !reasoning_effort_explicit {
+            if let Some(default) =
+                ReasoningEffort::catalog_default(provider, active_route_base_url, model)
+            {
+                reasoning_effort = default;
+            }
+        } else if !auto_model
+            && ReasoningEffort::catalog_effort_values(provider, active_route_base_url, model)
+                .is_some()
+        {
+            reasoning_effort =
+                reasoning_effort.normalize_for_route(provider, active_route_base_url, model);
+        }
+
+        (reasoning_effort, reasoning_effort_preference)
+    }
+
     /// Install the Config owner's current policy and refresh its read-only UI projection.
     pub(crate) fn refresh_notification_settings(&mut self, config: &Config) {
         self.notification_settings = config.notifications_config();
@@ -35,14 +132,11 @@ impl App {
             config_path,
             config_profile,
             allow_shell,
-            screen_mode,
             use_mouse_capture,
-            mouse_capture_preference,
             use_bracketed_paste,
             max_subagents,
             skills_dir: global_skills_dir,
             memory_path,
-            notes_path: _,
             mcp_config_path,
             use_memory,
             start_in_agent_mode,
@@ -350,7 +444,11 @@ impl App {
         // Remembered route choices were resolved once into Config. The
         // chooser and hotbar must not revive archived Settings values.
         let mut provider_models = HashMap::new();
+        let mut literal_auto_providers = std::collections::HashSet::new();
         for identity in config.provider_identities() {
+            if config.literal_auto_for(&identity) {
+                literal_auto_providers.insert(identity.key.to_string());
+            }
             if let Some(model) = config
                 .provider_config_for(&identity)
                 .and_then(|entry| entry.model.as_ref())
@@ -361,7 +459,13 @@ impl App {
         if let Some(identity) = &provider_identity {
             provider_models.insert(identity.key.to_string(), model.clone());
         }
-        let auto_model = model.trim().eq_ignore_ascii_case("auto");
+        // Providers with `literal_auto` give `auto` a provider-specific
+        // meaning: any spelling stays a fixed model selection.
+        let auto_model = provider_identity
+            .as_ref()
+            .map(|identity| !config.literal_auto_for(identity))
+            .unwrap_or(true)
+            && model.trim().eq_ignore_ascii_case("auto");
         // `settings.toml [enabled_models]` is no longer read (#6533): the
         // picker ranks by use, which this index derives from saved sessions.
         let route_usage = codewhale_engine::model_relevance::SharedRouteUsage::default();
@@ -420,20 +524,6 @@ impl App {
                     None,
                 ))
         };
-        let reasoning_effort_explicit = config.fleet_operator_reasoning_applied
-            || settings.reasoning_effort.is_some()
-            || config.reasoning_effort_is_explicit();
-        let configured_reasoning_effort = if config.fleet_operator_reasoning_applied {
-            config.reasoning_effort()
-        } else {
-            settings
-                .reasoning_effort
-                .as_deref()
-                .or_else(|| config.reasoning_effort())
-        };
-        let reasoning_effort_preference = configured_reasoning_effort
-            .filter(|_| reasoning_effort_explicit)
-            .map(ReasoningEffort::from_setting);
         let threshold_model = if auto_model {
             DEFAULT_TEXT_MODEL
         } else {
@@ -456,63 +546,15 @@ impl App {
                 active_route_limits,
             )
         };
-        let mut reasoning_effort = if auto_model && !reasoning_effort_explicit {
-            // A retired fixed-model alias can infer a compatibility effort in
-            // Config. That is route metadata, not an explicit user preference,
-            // so it must not silently constrain unresolved auto routing.
-            ReasoningEffort::Auto
-        } else {
-            configured_reasoning_effort.map_or_else(
-                || {
-                    if auto_model {
-                        ReasoningEffort::Auto
-                    } else {
-                        ReasoningEffort::default()
-                    }
-                },
-                |setting| {
-                    if auto_model {
-                        ReasoningEffort::from_setting(setting)
-                    } else {
-                        ReasoningEffort::from_setting_for_provider(setting, provider)
-                    }
-                },
-            )
-        };
-        if !auto_model
-            && !reasoning_effort_explicit
-            && let Some(effort) = codewhale_runtime::config::legacy_deepseek_alias_effort_for_route(
-                provider,
-                &effective_auth_config.active_route_base_url(),
-                &model,
-            )
-        {
-            reasoning_effort = ReasoningEffort::from_setting_for_provider(effort, provider);
-        }
-        if !auto_model
-            && codewhale_runtime::config::is_exact_direct_moonshot_k3_route(
-                provider,
-                &active_route_base_url,
-                &model,
-            )
-        {
-            // Keep the visible/effective tier truthful on first launch too;
-            // direct K3 cannot honor a persisted `off` setting.
-            reasoning_effort =
-                reasoning_effort.normalize_for_route(provider, &active_route_base_url, &model);
-        } else if !auto_model && !reasoning_effort_explicit {
-            if let Some(default) =
-                ReasoningEffort::catalog_default(provider, &active_route_base_url, &model)
-            {
-                reasoning_effort = default;
-            }
-        } else if !auto_model
-            && ReasoningEffort::catalog_effort_values(provider, &active_route_base_url, &model)
-                .is_some()
-        {
-            reasoning_effort =
-                reasoning_effort.normalize_for_route(provider, &active_route_base_url, &model);
-        }
+        let (reasoning_effort, reasoning_effort_preference) = Self::inherited_reasoning_effort(
+            config,
+            settings.reasoning_effort.as_deref(),
+            auto_model,
+            provider,
+            &active_route_base_url,
+            &effective_auth_config.active_route_base_url(),
+            &model,
+        );
 
         // Resolve the saved mode separately from the permission posture.
         let preferred_mode = AppMode::from_setting(&settings.default_mode);
@@ -682,14 +724,6 @@ impl App {
         let start_remote_control = matches!(initial_input, Some(InitialInput::RemoteControl));
         let (initial_input_text, initial_input_cursor, auto_submit_initial_input) =
             match initial_input {
-                // #451: pre-populate the composer when invoked via
-                // `deepseek pr <N>` (or any future caller that wants to
-                // drop the model into a session with context already
-                // typed). Cursor lands at the end so Enter sends as-is.
-                Some(InitialInput::Prefill(text)) if !text.is_empty() => {
-                    let cursor = text.chars().count();
-                    (text, cursor, false)
-                }
                 Some(InitialInput::Submit(text)) if !text.is_empty() => {
                     let cursor = text.chars().count();
                     (text, cursor, true)
@@ -744,17 +778,20 @@ impl App {
         // #2069: expose the already-discovered skills as bindable hotbar
         // actions. Reuses the startup skill cache, so no extra filesystem I/O.
         hotbar_actions.register_skills(&cached_skills);
-        let composer_arrows_scroll_explicit = config
-            .tui
-            .as_ref()
-            .and_then(|tui| tui.composer_arrows_scroll)
-            .is_some();
         // The initial `connecting` list is a prediction about the pass the
         // engine is about to run, so it carries the boot stamp (#7035).
         let mcp_boot_initializing = !mcp_connecting.is_empty()
             && config
                 .features()
                 .enabled(codewhale_runtime::features::Feature::Mcp);
+        let startup_notice = admission_error
+            .map(|message| (message, StatusToastLevel::Error))
+            .or_else(|| {
+                xai_dangling_repair_message.map(|message| (message, StatusToastLevel::Warning))
+            })
+            .or_else(|| settings_parse_warning.map(|message| (message, StatusToastLevel::Warning)))
+            .or_else(|| tui_prefs_migration_notice.map(|message| (message, StatusToastLevel::Info)))
+            .or_else(|| theme_warning.map(|message| (message, StatusToastLevel::Warning)));
         let mut app = Self {
             mode: initial_mode,
             hotbar_actions,
@@ -836,9 +873,10 @@ impl App {
             feedback_dispatch: None,
             dispatch_completion_tx: None,
             dispatch_in_flight: false,
+            preparing_steers: Default::default(),
+            steer_cancel: Default::default(),
+            preview_cancel: Default::default(),
             dispatch_cancel: None,
-            last_enter_instant: None,
-            last_clipboard_paste: None,
             pending_paste: None,
             paste_shortcut_press_seen: false,
             provider_wait_incident_logged: false,
@@ -848,17 +886,10 @@ impl App {
             offline_mode: false,
             turn_error_posted: false,
             turn_error_notice: None,
-            // Surface parse warnings so the user knows their config file is
-            // broken instead of silently losing all settings.
-            status_message: admission_error
-                .or(xai_dangling_repair_message)
-                .or(settings_parse_warning)
-                .or(tui_prefs_migration_notice)
-                .or(theme_warning),
+            turn_error_cause: None,
             status_toasts: VecDeque::new(),
             update_available: None,
             sticky_status: None,
-            last_status_message_seen: None,
             context_pressure_warning_dismissed: None,
             plugin_reload_nudge_stamp: None,
             last_plugin_catalog_poll: None,
@@ -866,6 +897,7 @@ impl App {
             plugin_cta: crate::tui::plugin_suggestions::PluginCtaState::from_settings(&settings),
             model,
             provider_models,
+            literal_auto_providers,
             route_usage,
             configured_models: config.custom_models.clone().unwrap_or_default(),
             pinned_models: settings.pinned_models.clone(),
@@ -895,6 +927,8 @@ impl App {
             pending_provider_switch: None,
             reasoning_effort,
             reasoning_effort_preference,
+            configured_reasoning_source: config.preference_sources.get("reasoning_effort").cloned(),
+            fleet_reasoning_applied: config.fleet_operator_reasoning_applied,
             last_effective_reasoning_effort: None,
             workspace,
             workflow_config: config.workflow_config(),
@@ -923,9 +957,7 @@ impl App {
             project_context_pack_enabled: config.project_context_pack_enabled(),
             memory_path,
             use_memory,
-            screen_mode,
             use_mouse_capture,
-            mouse_capture_preference,
             use_bracketed_paste,
             use_paste_burst_detection,
             bracketed_paste_seen: false,
@@ -972,6 +1004,7 @@ impl App {
                 codewhale_engine::route_billing::BillingPresentation::Unknown,
                 |identity| codewhale_engine::route_billing::for_route(config, identity),
             ),
+            chrome_density: settings.chrome_density,
             composer_density,
             composer_border,
             composer_multiline_mode,
@@ -982,6 +1015,10 @@ impl App {
             sidebar_hover: SidebarHoverState::default(),
             sidebar_hover_tooltip: None,
             model_picker_memory: None,
+            onboarding_model_choice: None,
+            external_agents: Vec::new(),
+            external_agents_rx: None,
+            external_agent: None,
             provider_picker_memory: None,
             last_mouse_pos: None,
             context_panel: settings.context_panel,
@@ -1017,9 +1054,9 @@ impl App {
             notified_task_ids: HashSet::new(),
             subagent_cache_received_at: None,
             agent_focus: None,
+            agent_scroll_positions: VecDeque::new(),
             agent_queued_follow_ups: HashMap::new(),
             last_agent_progress_redraw: None,
-            last_workflow_budget_redraw: None,
             ui_theme,
             background_color_override,
             theme_id,
@@ -1065,7 +1102,6 @@ impl App {
                     config,
                 )
                 .suspended_allow_warnings,
-            shell_access_editable,
             clipboard: ClipboardHandler::new(),
             approval_session_approved: HashSet::new(),
             approval_session_denied: HashSet::new(),
@@ -1115,7 +1151,6 @@ impl App {
             // once here so every render pass — main cache and full-screen
             // overlay — shares one effective width; `None` = full width.
             prose_measure: config.prose_measure(),
-            project_doc: None,
             plan_state,
             todos,
             runtime_services: RuntimeToolServices {
@@ -1147,6 +1182,7 @@ impl App {
             tool_cells: HashMap::new(),
             tool_details_by_cell: HashMap::new(),
             context_references_by_cell: HashMap::new(),
+            submit_rewrites_by_cell: HashMap::new(),
             session_context_references: Vec::new(),
             active_cell: None,
             active_cell_revision: 0,
@@ -1164,6 +1200,7 @@ impl App {
             streaming_thinking_active_entry: None,
             pending_thinking_translation_cells: HashMap::new(),
             thinking_revision_last_bump_at: None,
+            thinking_read_window: Default::default(),
             thinking_revision_owed: false,
             streaming_state: StreamingState::new(),
             streaming_output_token_estimate: 0,
@@ -1174,13 +1211,12 @@ impl App {
             pending_gate_receipts: Vec::new(),
             child_gate_receipts: std::collections::HashMap::new(),
             auto_review_blocked_receipts: Vec::new(),
-            pending_auto_review_retry: None,
             queued_messages: VecDeque::new(),
             held_restored_queue: 0,
             queued_draft: None,
-            pending_steers: VecDeque::new(),
+            queued_draft_was_held: false,
             inflight_steers: VecDeque::new(),
-            submit_pending_steers_after_interrupt: false,
+            claimed_steer_indices: std::collections::BTreeSet::new(),
             turn_started_at: None,
             turn_last_activity_at: None,
             cumulative_turn_duration: std::time::Duration::ZERO,
@@ -1207,6 +1243,7 @@ impl App {
             memory_size_hint: None,
             workspace_notes: Vec::new(),
             task_panel: Vec::new(),
+            live_shell_previews: HashMap::new(),
             task_panel_session_id: None,
             task_panel_unavailable: false,
             automation_panel: crate::tui::automation_panel::AutomationPanelState::default(),
@@ -1220,6 +1257,7 @@ impl App {
             needs_redraw: true,
             fleet_roster_stale: false,
             force_next_full_repaint: false,
+            session_setting_overrides: Default::default(),
             thinking_started_at: None,
             is_compacting: false,
             active_compaction: None,
@@ -1227,6 +1265,7 @@ impl App {
             manual_compaction_id: None,
             deferred_manual_compaction: None,
             is_purging: false,
+            context_drop_notice: None,
             user_scrolled_during_stream: false,
             last_send_at: None,
             last_submitted_prompt: None,
@@ -1246,14 +1285,17 @@ impl App {
             cell_folds: HashMap::new(),
             collapsed_cell_map: Vec::new(),
             edit_in_progress: false,
-            lsp_enabled: config.lsp.as_ref().and_then(|l| l.enabled).unwrap_or(true),
+            lsp_enabled: config
+                .lsp
+                .as_ref()
+                .is_some_and(|l| l.enabled.unwrap_or(true)),
+            lsp_config: config.lsp.clone().map(codewhale_lsp::LspConfig::from),
             lsp_repair: LspRepairState::default(),
             composer_arrows_scroll: config
                 .tui
                 .as_ref()
                 .and_then(|tui| tui.composer_arrows_scroll)
                 .unwrap_or_else(|| default_composer_arrows_scroll(use_mouse_capture)),
-            composer_arrows_scroll_explicit,
             mention_menu_limit: settings.mention_menu_limit,
             mention_walk_depth: settings.mention_walk_depth,
             mention_menu_behavior: settings.mention_menu_behavior.clone(),
@@ -1261,6 +1303,8 @@ impl App {
             session_title: None,
             window_title: None,
             composer_color: None,
+            fleet_coordination_mode: false,
+            fleet_board: LiveFleetBoardState::default(),
             title_default: config
                 .title
                 .as_deref()
@@ -1273,6 +1317,17 @@ impl App {
         };
         // Restore presentation only; the visible-frame tick owns companion startup.
         app.pet_watch.enabled = settings.pet_mode;
+        if let Some((message, level)) = startup_notice {
+            if level == StatusToastLevel::Error {
+                app.set_sticky_status(message, level, None);
+            } else {
+                app.show_event_notice(message, level);
+            }
+        }
+        app.pet_watch.apply_identity(
+            settings.whale_name.as_deref(),
+            settings.whale_color.as_deref(),
+        );
         if settings.pet_mode {
             app.launch.visible = false;
         }

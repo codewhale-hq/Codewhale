@@ -19,7 +19,6 @@ fn test_app(tmpdir: &TempDir) -> App {
     let options = TuiOptions {
         skills_dir: tmpdir.path().join("skills"),
         memory_path: tmpdir.path().join("memory.md"),
-        notes_path: tmpdir.path().join("notes.txt"),
         mcp_config_path: tmpdir.path().join("mcp.json"),
         ..crate::tui::test_support::test_tui_options(tmpdir.path())
     };
@@ -74,6 +73,7 @@ fn seed_transcript(app: &mut App) {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "call-7".to_string(),
                 content: "Authorization: Bearer result-secret-token\nfetch ok".to_string(),
@@ -242,6 +242,7 @@ fn unknown_optional_booleans_stay_null_and_are_not_dropped() {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "call-unknown".to_string(),
                 content: "no error flag was recorded".to_string(),
@@ -1478,14 +1479,11 @@ fn structcopy_is_registered_human_only_and_absent_from_model_catalog() {
         .with_search_tools()
         .with_git_tools()
         .with_git_history_tools()
-        .with_diagnostics_tool()
         .with_skill_tools()
         .with_validation_tools()
-        .with_project_tools()
         .with_test_runner_tool()
         .with_tool_result_retrieval_tool()
         .with_web_tools()
-        .with_finance_tool()
         .build(context);
     let names: Vec<String> = registry
         .to_api_tools()

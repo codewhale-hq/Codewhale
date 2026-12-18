@@ -275,7 +275,7 @@ fn format_rule(m: &Messages, display_index: usize, rule: &PermissionRule) -> Str
     } else {
         matchers.join(" + ")
     };
-    render(
+    let mut rendered = render(
         m,
         Text::RuleEntry,
         &[
@@ -286,7 +286,12 @@ fn format_rule(m: &Messages, display_index: usize, rule: &PermissionRule) -> Str
             ("{scope}", &scope),
             ("{applicability}", &applicability),
         ],
-    )
+    );
+    if let Some(warning) = rule.warning.as_deref() {
+        rendered.push_str("\n  Warning: ");
+        rendered.push_str(&escape_field(warning));
+    }
+    rendered
 }
 fn action_name(action: CommandPermissionAction) -> &'static str {
     match action {

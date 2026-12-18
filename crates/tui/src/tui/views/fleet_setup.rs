@@ -103,129 +103,73 @@ const CHOICE_LIST_WIDTH: u16 = 22;
 const CHOICE_DETAIL_MIN_WIDTH: u16 = 58;
 const CHOICE_TWO_COLUMN_MIN_WIDTH: u16 = CHOICE_LIST_WIDTH + CHOICE_DETAIL_MIN_WIDTH;
 
+struct ChoiceSpec {
+    label: &'static str,
+    summary: MessageId,
+    description: MessageId,
+}
+
+impl ChoiceSpec {
+    fn resolve(&self, locale: codewhale_localization::Locale) -> Choice {
+        Choice {
+            label: Cow::Borrowed(self.label),
+            summary: tr(locale, self.summary),
+            description: tr(locale, self.description),
+        }
+    }
+}
+
 /// Agent-team roles. `label` doubles as the profile `role_hint` and file stem,
 /// so these strings are part of the generated-profile contract.
-const ROLES: [Choice; 9] = [
-    Choice {
-        label: Cow::Borrowed("manager"),
-        summary: Cow::Borrowed("Plan & split queued work"),
-        description: Cow::Borrowed(
-            "Coordinates the Fleet run: plans the work, splits it into bounded tasks, and dispatches agents.",
-        ),
+const ROLES: [ChoiceSpec; 9] = [
+    ChoiceSpec {
+        label: "manager",
+        summary: MessageId::FleetRoleManagerSummary,
+        description: MessageId::FleetRoleManagerDescription,
     },
-    Choice {
-        label: Cow::Borrowed("explore"),
-        summary: Cow::Borrowed("Read-first research"),
-        description: Cow::Borrowed(
-            "Research and evidence gathering. Reads and summarizes before anything is written.",
-        ),
+    ChoiceSpec {
+        label: "explore",
+        summary: MessageId::FleetRoleExploreSummary,
+        description: MessageId::FleetRoleExploreDescription,
     },
-    Choice {
-        label: Cow::Borrowed("implement"),
-        summary: Cow::Borrowed("Implements bounded changes"),
-        description: Cow::Borrowed(
-            "Implements changes strictly inside its assigned task scope; writes only what the slice needs.",
-        ),
+    ChoiceSpec {
+        label: "implement",
+        summary: MessageId::FleetRoleImplementSummary,
+        description: MessageId::FleetRoleImplementDescription,
     },
-    Choice {
-        label: Cow::Borrowed("reviewer"),
-        summary: Cow::Borrowed("Read-only review"),
-        description: Cow::Borrowed(
-            "Checks regressions, tests, and diffs. Read-only — it never writes.",
-        ),
+    ChoiceSpec {
+        label: "reviewer",
+        summary: MessageId::FleetRoleReviewerSummary,
+        description: MessageId::FleetRoleReviewerDescription,
     },
-    Choice {
-        label: Cow::Borrowed("test"),
-        summary: Cow::Borrowed("Bounded validation"),
-        description: Cow::Borrowed(
-            "Runs bounded validation (test/check selections) and reports receipts back to the orchestrator. Never writes — patching is denied; unbounded shell forms are refused.",
-        ),
+    ChoiceSpec {
+        label: "test",
+        summary: MessageId::FleetRoleTestSummary,
+        description: MessageId::FleetRoleTestDescription,
     },
-    Choice {
-        label: Cow::Borrowed("advisor"),
-        summary: Cow::Borrowed("Read-only second opinion"),
-        description: Cow::Borrowed(
-            "Short-lived, high-reasoning counsel for difficult decisions and overlooked risks. Read-only and shell-less.",
-        ),
+    ChoiceSpec {
+        label: "advisor",
+        summary: MessageId::FleetRoleAdvisorSummary,
+        description: MessageId::FleetRoleAdvisorDescription,
     },
-    Choice {
-        label: Cow::Borrowed("synthesizer"),
-        summary: Cow::Borrowed("Reduce receipts to handoff"),
-        description: Cow::Borrowed(
-            "Turns agent receipts into bounded handoff state instead of raw transcript replay.",
-        ),
+    ChoiceSpec {
+        label: "synthesizer",
+        summary: MessageId::FleetRoleSynthesizerSummary,
+        description: MessageId::FleetRoleSynthesizerDescription,
     },
-    Choice {
-        label: Cow::Borrowed("general"),
-        summary: Cow::Borrowed("General-purpose agent"),
-        description: Cow::Borrowed(
-            "A flexible agent with no specialized focus — use it when the task doesn't fit a named role.",
-        ),
+    ChoiceSpec {
+        label: "general",
+        summary: MessageId::FleetRoleGeneralSummary,
+        description: MessageId::FleetRoleGeneralDescription,
     },
-    Choice {
-        label: Cow::Borrowed("custom"),
-        summary: Cow::Borrowed("Author a profile by hand"),
-        description: Cow::Borrowed(
-            "Define the role yourself in a workspace agent TOML profile under .codewhale/agents/.",
-        ),
+    ChoiceSpec {
+        label: "custom",
+        summary: MessageId::FleetRoleCustomSummary,
+        description: MessageId::FleetRoleCustomDescription,
     },
 ];
 
-/// The `inherit` row shown first in the Model step (#3167). Concrete provider
-/// models follow it, built per-run from EVERY configured provider's catalog
-/// (#4093), so the user picks a real route — including cross-provider ones —
-/// instead of an abstract class or only the active provider's models.
-const MODEL_INHERIT: Choice = Choice {
-    label: Cow::Borrowed("same as session"),
-    summary: Cow::Borrowed("Same model as now"),
-    description: Cow::Borrowed(
-        "Use your current model — provider and reasoning included. Recommended default.",
-    ),
-};
-
-const THINKING_CHOICES: &[Choice] = &[
-    Choice {
-        label: Cow::Borrowed("inherit"),
-        summary: Cow::Borrowed("Same thinking as now"),
-        description: Cow::Borrowed(
-            "Reuse the Coordinator's current Thinking setting for this agent. Recommended default.",
-        ),
-    },
-    Choice {
-        label: Cow::Borrowed("off"),
-        summary: Cow::Borrowed("No extra thinking"),
-        description: Cow::Borrowed(
-            "Use for narrow lookups or mechanical work where speed matters.",
-        ),
-    },
-    Choice {
-        label: Cow::Borrowed("low"),
-        summary: Cow::Borrowed("Small thinking budget"),
-        description: Cow::Borrowed(
-            "Use for bounded checks that still benefit from light reasoning.",
-        ),
-    },
-    Choice {
-        label: Cow::Borrowed("medium"),
-        summary: Cow::Borrowed("Balanced thinking budget"),
-        description: Cow::Borrowed("Use for normal implementation and review work."),
-    },
-    Choice {
-        label: Cow::Borrowed("high"),
-        summary: Cow::Borrowed("Deep thinking budget"),
-        description: Cow::Borrowed("Use for harder design, debugging, and integration tasks."),
-    },
-    Choice {
-        label: Cow::Borrowed("max"),
-        summary: Cow::Borrowed("Maximum thinking budget"),
-        description: Cow::Borrowed("Use for hard release, security, and root-cause work."),
-    },
-    Choice {
-        label: Cow::Borrowed("auto"),
-        summary: Cow::Borrowed("Let Codewhale choose"),
-        description: Cow::Borrowed("Choose a Thinking level from the agent prompt at runtime."),
-    },
-];
+const THINKING_CHOICES: &[&str] = &["inherit", "off", "low", "medium", "high", "max", "auto"];
 
 #[derive(Debug, Clone)]
 pub struct FleetSetupSnapshot {
@@ -673,7 +617,10 @@ fn deterministic_composition_advisory(
         // `custom` is an invitation to author a posture, not a semantic Fleet
         // role, so it stays on the manual Model path.
         .filter(|role| role.label != "custom")
-        .map(|role| CompositionRole::new(role.label.to_string(), Some(&role.summary)))
+        .map(|role| {
+            let summary = tr(codewhale_localization::Locale::En, role.summary);
+            CompositionRole::new(role.label.to_string(), Some(&summary))
+        })
         .collect();
     let request = FleetCompositionRequest::new(pool, roles).ok()?;
     let suggestions = request
@@ -698,9 +645,14 @@ fn deterministic_composition_advisory(
 
 /// A role assignment edits only route keys in the original document. The
 /// source and possible destinations are captured before opening the picker.
+enum RouteTemplate {
+    Toml(toml::Table),
+    Markdown(String),
+}
+
 struct RouteAssignment {
     id: String,
-    template: toml::Table,
+    template: RouteTemplate,
     original_member: codewhale_engine::fleet::profile::AgentProfile,
     source: Option<(PathBuf, String)>,
     source_scope: Option<FleetProfileScope>,
@@ -907,8 +859,12 @@ impl FleetSetupView {
         } else {
             None
         };
-        let template = if let Some((_, text)) = &source {
-            toml::from_str::<toml::Table>(text).map_err(|err| err.to_string())?
+        let template = if let Some((path, text)) = &source {
+            if path.extension().is_some_and(|ext| ext == "md") {
+                RouteTemplate::Markdown(text.clone())
+            } else {
+                RouteTemplate::Toml(toml::from_str(text).map_err(|err| err.to_string())?)
+            }
         } else {
             let draft = codewhale_engine::fleet::profile::FleetProfileDraft {
                 id: member.id.clone(),
@@ -921,7 +877,9 @@ impl FleetSetupView {
                 reasoning_effort: member.profile.reasoning_effort.clone(),
                 instructions: member.profile.role.instructions.clone(),
             };
-            toml::from_str::<toml::Table>(&draft.render_toml()).map_err(|err| err.to_string())?
+            RouteTemplate::Toml(
+                toml::from_str(&draft.render_toml()).map_err(|err| err.to_string())?,
+            )
         };
         view.assignment = Some(RouteAssignment {
             id: member.id.clone(),
@@ -1079,29 +1037,43 @@ impl FleetSetupView {
             .iter()
             .find(|(path, _)| path == target)
             .ok_or("Save destination changed. Reopen Fleet.")?;
-        let mut table = assignment.template.clone();
-        for alias in [
-            "model",
-            "model_hint",
-            "model_id",
-            "provider",
-            "reasoning_effort",
-            "thinking",
-            "reasoning",
-        ] {
-            table.remove(alias);
-        }
-        for (key, value) in [
-            ("model", &assignment.model),
-            ("provider", &assignment.provider),
-            ("reasoning_effort", &assignment.reasoning),
-        ] {
-            if let Some(value) = value {
-                table.insert(key.into(), toml::Value::String(value.clone()));
+        let text = match &assignment.template {
+            RouteTemplate::Markdown(raw) => {
+                codewhale_engine::fleet::profile::set_markdown_profile_route(
+                    target,
+                    raw,
+                    assignment.provider.as_deref(),
+                    assignment.model.as_deref(),
+                    assignment.reasoning.as_deref(),
+                )
+                .map_err(|err| err.to_string())?
             }
-        }
-        table.insert("loadout".into(), toml::Value::String("inherit".into()));
-        let text = toml::to_string_pretty(&table).map_err(|err| err.to_string())?;
+            RouteTemplate::Toml(template) => {
+                let mut table = template.clone();
+                for alias in [
+                    "model",
+                    "model_hint",
+                    "model_id",
+                    "provider",
+                    "reasoning_effort",
+                    "thinking",
+                    "reasoning",
+                ] {
+                    table.remove(alias);
+                }
+                for (key, value) in [
+                    ("model", &assignment.model),
+                    ("provider", &assignment.provider),
+                    ("reasoning_effort", &assignment.reasoning),
+                ] {
+                    if let Some(value) = value {
+                        table.insert(key.into(), toml::Value::String(value.clone()));
+                    }
+                }
+                table.insert("loadout".into(), toml::Value::String("inherit".into()));
+                toml::to_string_pretty(&table).map_err(|err| err.to_string())?
+            }
+        };
         codewhale_engine::fleet::profile::save_agent_profile_document(
             self.profile_scope,
             &app.workspace,
@@ -1158,7 +1130,7 @@ impl FleetSetupView {
             if let Some(effort) = saved.reasoning_effort.as_deref()
                 && let Some(idx) = THINKING_CHOICES
                     .iter()
-                    .position(|choice| choice.label.eq_ignore_ascii_case(effort))
+                    .position(|choice| choice.eq_ignore_ascii_case(effort))
             {
                 view.thinking_idx = idx;
             }
@@ -1167,7 +1139,11 @@ impl FleetSetupView {
     }
 
     fn from_snapshot(snapshot: FleetSetupSnapshot) -> Self {
-        let mut model_choices = vec![MODEL_INHERIT];
+        let mut model_choices = vec![Choice {
+            label: tr(snapshot.locale, MessageId::FleetModelInheritLabel),
+            summary: tr(snapshot.locale, MessageId::FleetModelInheritSummary),
+            description: tr(snapshot.locale, MessageId::FleetModelInheritDescription),
+        }];
         // `inherit` (index 0) maps to the active route; every later row pins a
         // concrete (provider, model) drawn from all configured providers.
         let mut model_routes = vec![(snapshot.provider.clone(), snapshot.model.clone())];
@@ -1542,6 +1518,13 @@ impl FleetSetupView {
             .collect()
     }
 
+    fn model_filter_changed(&mut self) {
+        self.model_idx = 0;
+        if self.composition_decision != CompositionDecision::Pending {
+            self.composition_decision = CompositionDecision::Edited;
+        }
+    }
+
     /// Map the filtered highlight position back to the real `model_choices`
     /// index. Selection, persistence, and hitboxes all use the real index.
     fn real_model_idx(&self) -> usize {
@@ -1561,12 +1544,14 @@ impl FleetSetupView {
         }
         THINKING_CHOICES
             .get(self.thinking_idx)
-            .map(|choice| choice.label.to_string())
+            .map(|choice| (*choice).to_string())
     }
 
     fn selected_thinking_label(&self) -> String {
-        self.selected_reasoning_effort()
-            .unwrap_or_else(|| format!("same as session ({})", self.snapshot.reasoning))
+        self.selected_reasoning_effort().unwrap_or_else(|| {
+            tr(self.snapshot.locale, MessageId::FleetThinkingInheritLabel)
+                .replace("{reasoning}", &self.snapshot.reasoning)
+        })
     }
 
     fn scope_preview_header(&self, header: String) -> String {
@@ -1743,7 +1728,10 @@ impl FleetSetupView {
             let file = self
                 .assignment
                 .as_ref()
-                .filter(|assignment| assignment.source_scope == Some(scope))
+                .filter(|assignment| {
+                    assignment.source_scope == Some(scope)
+                        || matches!(&assignment.template, RouteTemplate::Markdown(_))
+                })
                 .and_then(|assignment| assignment.source.as_ref())
                 .and_then(|(path, _)| path.file_name())
                 .and_then(|name| name.to_str())
@@ -1951,9 +1939,13 @@ impl FleetSetupView {
         let role = &ROLES[self.role_idx.min(ROLES.len() - 1)];
         let route = self.selected_route();
         Box::new(codewhale_engine::fleet::profile::FleetProfileDraft {
-            id: profile_file_stem(&role.label),
+            id: profile_file_stem(role.label),
             display_name: Some(role.label.to_string()),
-            description: Some(format!("{} - {}", role.summary, role.description)),
+            description: Some(format!(
+                "{} - {}",
+                tr(codewhale_localization::Locale::En, role.summary),
+                tr(codewhale_localization::Locale::En, role.description)
+            )),
             role_hint: role.label.to_string(),
             model_class_hint: None,
             model: route.as_ref().map(|(_, model)| model.clone()),
@@ -1969,53 +1961,105 @@ impl FleetSetupView {
     /// The action hints for the current step's footer (wrapped by the shared
     /// footer renderer so they can never run off the modal edge).
     fn footer_hints(&self) -> Vec<ActionHint> {
+        let locale = self.snapshot.locale;
         let mut hints = Vec::new();
         match self.step {
             Step::Role => {
-                hints.push(ActionHint::new("↑/↓", "choose"));
-                hints.push(ActionHint::new("Enter", "next"));
+                hints.push(ActionHint::new(
+                    "↑/↓",
+                    tr(locale, MessageId::ProviderExternalActionChoose),
+                ));
+                hints.push(ActionHint::new(
+                    "Enter",
+                    tr(locale, MessageId::AutomationNextLabel),
+                ));
             }
             Step::Composition => {
-                hints.push(ActionHint::new("a/Enter", "accept"));
-                hints.push(ActionHint::new("e", "edit"));
-                hints.push(ActionHint::new("r", "reject"));
-                hints.push(ActionHint::new("←", "back"));
+                hints.push(ActionHint::new(
+                    "a/Enter",
+                    tr(locale, MessageId::FleetSetupActionAccept),
+                ));
+                hints.push(ActionHint::new(
+                    "e",
+                    tr(locale, MessageId::FleetSetupActionEdit),
+                ));
+                hints.push(ActionHint::new(
+                    "r",
+                    tr(locale, MessageId::FleetSetupActionReject),
+                ));
+                hints.push(ActionHint::new("←", tr(locale, MessageId::SetupActionBack)));
             }
             Step::Model => {
-                hints.push(ActionHint::new("↑/↓", "choose"));
-                hints.push(ActionHint::new("/", "filter"));
+                hints.push(ActionHint::new(
+                    "↑/↓",
+                    tr(locale, MessageId::ProviderExternalActionChoose),
+                ));
+                hints.push(ActionHint::new(
+                    "/",
+                    tr(locale, MessageId::FleetEditorActionFilter),
+                ));
                 if self.has_composition_for_selected_role() {
-                    hints.push(ActionHint::new("c", "suggest"));
+                    hints.push(ActionHint::new(
+                        "c",
+                        tr(locale, MessageId::FleetSetupActionSuggest),
+                    ));
                 }
-                hints.push(ActionHint::new("Enter", "next"));
-                hints.push(ActionHint::new("←", "back"));
+                hints.push(ActionHint::new(
+                    "Enter",
+                    tr(locale, MessageId::AutomationNextLabel),
+                ));
+                hints.push(ActionHint::new("←", tr(locale, MessageId::SetupActionBack)));
             }
             Step::Destination => {
-                hints.push(ActionHint::new("↑/↓", "choose"));
-                hints.push(ActionHint::new("Enter/Space", "next"));
-                hints.push(ActionHint::new("←", "back"));
+                hints.push(ActionHint::new(
+                    "↑/↓",
+                    tr(locale, MessageId::ProviderExternalActionChoose),
+                ));
+                hints.push(ActionHint::new(
+                    "Enter/Space",
+                    tr(locale, MessageId::AutomationNextLabel),
+                ));
+                hints.push(ActionHint::new("←", tr(locale, MessageId::SetupActionBack)));
             }
             Step::Review => {
-                hints.push(ActionHint::new("Tab", "focus"));
-                hints.push(ActionHint::new("Enter", "activate"));
-                hints.push(ActionHint::new("↑/↓", "scroll"));
-                hints.push(ActionHint::new("t", "thinking"));
+                hints.push(ActionHint::new(
+                    "Tab",
+                    tr(locale, MessageId::ExtensionsActionFocus),
+                ));
+                hints.push(ActionHint::new(
+                    "Enter",
+                    tr(locale, MessageId::FleetSetupActionActivate),
+                ));
+                hints.push(ActionHint::new(
+                    "↑/↓",
+                    tr(locale, MessageId::PagerActionScroll),
+                ));
+                hints.push(ActionHint::new("t", tr(locale, MessageId::PhaseReasoning)));
                 if self.assignment.is_some() {
-                    // Route changes do not regenerate role instructions.
                 } else if self.model_draft.is_some() {
-                    hints.push(ActionHint::new("m", "redraft"));
+                    hints.push(ActionHint::new(
+                        "m",
+                        tr(locale, MessageId::FleetSetupActionRedraft),
+                    ));
                 } else if self.snapshot.provider_ready {
-                    hints.push(ActionHint::new("m", "model draft"));
+                    hints.push(ActionHint::new(
+                        "m",
+                        tr(locale, MessageId::FleetSetupActionModelDraft),
+                    ));
                 }
-                hints.push(ActionHint::new("←", "back"));
+                hints.push(ActionHint::new("←", tr(locale, MessageId::SetupActionBack)));
             }
         }
-        // Esc is honest: it steps back everywhere except the first screen,
-        // where it cancels the wizard.
         if self.step == Step::Role {
-            hints.push(ActionHint::new("Esc", "cancel"));
+            hints.push(ActionHint::new(
+                "Esc",
+                tr(locale, MessageId::SetupActionCancel),
+            ));
         } else {
-            hints.push(ActionHint::new("Esc", "back"));
+            hints.push(ActionHint::new(
+                "Esc",
+                tr(locale, MessageId::SetupActionBack),
+            ));
         }
         hints
     }
@@ -2028,6 +2072,20 @@ impl ModalView for FleetSetupView {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    fn handle_paste(&mut self, text: &str) -> bool {
+        if self.step != Step::Model || !self.model_filter_active {
+            return false;
+        }
+        self.model_query.push_str(
+            &text
+                .trim_end_matches(['\r', '\n'])
+                .replace("\r\n", "\n")
+                .replace(char::is_control, " "),
+        );
+        self.model_filter_changed();
+        true
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
@@ -2087,10 +2145,7 @@ impl ModalView for FleetSetupView {
                 }
                 KeyCode::Backspace => {
                     self.model_query.pop();
-                    self.model_idx = 0;
-                    if self.composition_decision != CompositionDecision::Pending {
-                        self.composition_decision = CompositionDecision::Edited;
-                    }
+                    self.model_filter_changed();
                 }
                 KeyCode::Char(ch)
                     if !key.modifiers.intersects(
@@ -2098,10 +2153,7 @@ impl ModalView for FleetSetupView {
                     ) =>
                 {
                     self.model_query.push(ch);
-                    self.model_idx = 0;
-                    if self.composition_decision != CompositionDecision::Pending {
-                        self.composition_decision = CompositionDecision::Edited;
-                    }
+                    self.model_filter_changed();
                 }
                 _ => {}
             }
@@ -2229,9 +2281,10 @@ impl ModalView for FleetSetupView {
             area,
             popup_area,
             buf,
-            SurfaceFrame::new("Fleet setup — your agent team")
+            SurfaceFrame::new(tr(self.snapshot.locale, MessageId::FleetSetupModalTitle))
                 .bottom_right(
-                    format!("Step {step_no}/4"),
+                    tr(self.snapshot.locale, MessageId::FleetSetupStepCounter)
+                        .replace("{step}", &step_no.to_string()),
                     Style::default().fg(palette::TEXT_MUTED),
                 )
                 .padding(Padding::uniform(1)),
@@ -2257,13 +2310,16 @@ impl ModalView for FleetSetupView {
 
         match self.step {
             Step::Role => {
-                let mut context = vec![
-                    "Fleet runs agents that delegate work. Pick the role this agent should play; the saved profile carries it as its role_hint.".to_string(),
-                ];
+                let mut context =
+                    vec![tr(self.snapshot.locale, MessageId::FleetSetupRoleContext).into_owned()];
                 if let Some(note) = self.roster_override_note() {
                     context.push(note);
                 }
-                render_choice_step(chunks[1], buf, &ROLES, self.role_idx, &context);
+                let roles: Vec<Choice> = ROLES
+                    .iter()
+                    .map(|role| role.resolve(self.snapshot.locale))
+                    .collect();
+                render_choice_step(chunks[1], buf, &roles, self.role_idx, &context);
                 register_choice_hitboxes(chunks[1], ROLES.len(), self.role_idx, &self.row_hitboxes);
             }
             Step::Destination => {
@@ -2293,39 +2349,38 @@ impl ModalView for FleetSetupView {
                     })
                     .collect();
                 let selected = self.model_idx.min(filtered.len().saturating_sub(1));
+                let locale = self.snapshot.locale;
                 let filter_line = if self.model_filter_active {
-                    format!("Filter: {}▏ (Enter keep · Esc clear)", self.model_query)
+                    tr(locale, MessageId::FleetModelFilterEditing)
+                        .replace("{query}", &self.model_query)
                 } else if !self.model_query.trim().is_empty() {
-                    format!(
-                        "Filter: {} ({} of {} rows · / edit)",
-                        self.model_query,
-                        filtered.len(),
-                        self.model_choices.len()
-                    )
+                    tr(locale, MessageId::FleetModelFilterActive)
+                        .replace("{query}", &self.model_query)
+                        .replace("{shown}", &filtered.len().to_string())
+                        .replace("{total}", &self.model_choices.len().to_string())
                 } else {
-                    format!(
-                        "Type / to filter {} models by provider or name",
-                        self.model_choices.len()
-                    )
+                    tr(locale, MessageId::FleetModelFilterPrompt)
+                        .replace("{count}", &self.model_choices.len().to_string())
                 };
                 let mut context = Vec::new();
                 if let Some(notice) = &self.notice {
                     context.push(notice.clone());
                 }
                 context.push(filter_line);
-                context.push(format!(
-                    "Current model: {} / {}  ·  reasoning {}",
-                    self.snapshot.provider, self.snapshot.model, self.snapshot.reasoning
-                ));
+                context.push(
+                    tr(locale, MessageId::FleetModelCurrent)
+                        .replace("{provider}", &self.snapshot.provider)
+                        .replace("{model}", &self.snapshot.model)
+                        .replace("{reasoning}", &self.snapshot.reasoning),
+                );
                 context.push(match self.selected_model() {
-                    Some(model) => format!("This member will run on {model}."),
-                    None => "This member uses your current model.".to_string(),
+                    Some(model) => {
+                        tr(locale, MessageId::FleetModelRunsOn).replace("{model}", &model)
+                    }
+                    None => tr(locale, MessageId::FleetModelInherits).into_owned(),
                 });
                 if filtered_choices.is_empty() {
-                    context.push(
-                        "No routes match this filter. Keep typing, or press Esc to clear it."
-                            .to_string(),
-                    );
+                    context.push(tr(locale, MessageId::FleetModelNoMatch).into_owned());
                 }
                 render_choice_step(chunks[1], buf, &filtered_choices, selected, &context);
                 register_choice_hitboxes(
@@ -2545,21 +2600,28 @@ impl FleetSetupView {
         self.render_review_actions(rows[0], buf);
         let body = rows[1];
 
+        let locale = self.snapshot.locale;
         if let Some(assignment) = &self.assignment {
+            let follow_session = tr(locale, MessageId::FleetAssignmentFollowSession);
+            let session_provider = tr(locale, MessageId::FleetAssignmentSessionProvider);
             let model = assignment
                 .model
                 .as_deref()
-                .unwrap_or("Follow current session");
-            let provider = assignment.provider.as_deref().unwrap_or("session provider");
+                .unwrap_or(follow_session.as_ref());
+            let provider = assignment
+                .provider
+                .as_deref()
+                .unwrap_or(session_provider.as_ref());
             let thinking = assignment
                 .reasoning
                 .as_deref()
-                .unwrap_or("Follow current session");
-            let text = format!(
-                "Role: {}\nModel: {model} · {provider}\nThinking: {thinking}\n{}\n\nOnly the model and thinking assignment changes. Existing name, description, instructions, tools and permissions are preserved. The current session model stays unchanged.",
-                assignment.id,
-                self.saves_to_line()
-            );
+                .unwrap_or(follow_session.as_ref());
+            let text = tr(locale, MessageId::FleetAssignmentReviewBody)
+                .replace("{role}", &assignment.id)
+                .replace("{model}", model)
+                .replace("{provider}", provider)
+                .replace("{thinking}", thinking)
+                .replace("{saves_to}", &self.saves_to_line());
             render_scrollable_text(body, buf, &text, self.review_scroll);
             return;
         }
@@ -2574,7 +2636,6 @@ impl FleetSetupView {
         }
 
         let role = &ROLES[self.role_idx.min(ROLES.len() - 1)];
-        let locale = self.snapshot.locale;
         let mut lines: Vec<Line> = Vec::new();
         let section = |lines: &mut Vec<Line>, label: &str, body: String| {
             lines.push(Line::from(Span::styled(
@@ -2618,12 +2679,14 @@ impl FleetSetupView {
         );
         section(
             &mut lines,
-            "Role",
-            format!("{} — {}", role.label, role.summary),
+            &tr(locale, MessageId::FleetReviewRole),
+            format!("{} — {}", role.label, tr(locale, role.summary)),
         );
+        let ready_label = tr(locale, MessageId::HotbarSetupStatusReady);
+        let needs_action_label = tr(locale, MessageId::SetupStatusNeedsAction);
         section(
             &mut lines,
-            "Model",
+            &tr(locale, MessageId::SettingSubjectModel),
             // The picked route's OWN provider, not the parent/current
             // session's — a cross-provider pin must never be misreported as
             // running on the active provider (#4093).
@@ -2639,69 +2702,74 @@ impl FleetSetupView {
                         .map(|(_, _, readiness)| readiness.label().into_owned())
                         .unwrap_or_else(|| {
                             if self.snapshot.provider_ready {
-                                "ready".to_string()
+                                ready_label.clone().into_owned()
                             } else {
-                                "needs action".to_string()
+                                needs_action_label.clone().into_owned()
                             }
                         });
-                    format!(
-                        "{model}  ·  provider {}  ·  {readiness}",
-                        provider_display_label(&provider)
-                    )
+                    tr(locale, MessageId::FleetReviewModelPinned)
+                        .replace("{model}", &model)
+                        .replace("{provider}", &provider_display_label(&provider))
+                        .replace("{readiness}", &readiness)
                 }
-                None => format!(
-                    "inherit  ·  route {} / {}  ·  {}",
-                    self.snapshot.provider,
-                    self.snapshot.model,
-                    if self.snapshot.provider_ready {
-                        "ready"
-                    } else {
-                        "needs action"
-                    }
-                ),
+                None => tr(locale, MessageId::FleetReviewModelInherit)
+                    .replace("{provider}", &self.snapshot.provider)
+                    .replace("{model}", &self.snapshot.model)
+                    .replace(
+                        "{readiness}",
+                        if self.snapshot.provider_ready {
+                            ready_label.as_ref()
+                        } else {
+                            needs_action_label.as_ref()
+                        },
+                    ),
             },
         );
         match self.composition_decision {
             CompositionDecision::Accepted => section(
                 &mut lines,
-                "Composition",
-                "Accepted the configured-pool suggestion for this role. It remains unsaved until you save this profile; no Fleet was launched or changed.".to_string(),
+                &tr(locale, MessageId::FleetReviewComposition),
+                tr(locale, MessageId::FleetReviewCompositionAccepted).into_owned(),
             ),
             CompositionDecision::Edited => section(
                 &mut lines,
-                "Composition",
-                "Edited the suggestion in the configured model picker. This review is the only save boundary.".to_string(),
+                &tr(locale, MessageId::FleetReviewComposition),
+                tr(locale, MessageId::FleetReviewCompositionEdited).into_owned(),
             ),
             CompositionDecision::Rejected => section(
                 &mut lines,
-                "Composition",
-                "Rejected the suggestion and kept the manually selected route. Nothing was saved or launched by the advisory.".to_string(),
+                &tr(locale, MessageId::FleetReviewComposition),
+                tr(locale, MessageId::FleetReviewCompositionRejected).into_owned(),
             ),
             CompositionDecision::Pending => {}
         }
-        section(&mut lines, "Thinking", self.selected_thinking_label());
         section(
             &mut lines,
-            "Auth & readiness",
+            &tr(locale, MessageId::SettingSubjectThinking),
+            self.selected_thinking_label(),
+        );
+        section(
+            &mut lines,
+            &tr(locale, MessageId::FleetReviewAuthReadiness),
             if self.snapshot.provider_ready {
-                "Active route can be attempted with the current credentials.".to_string()
+                tr(locale, MessageId::FleetReviewAuthReady).into_owned()
             } else {
-                "Active route is not ready — fix auth/readiness before relying on this profile at runtime.".to_string()
+                tr(locale, MessageId::FleetReviewAuthNotReady).into_owned()
             },
         );
         section(
             &mut lines,
-            "Permissions",
-            "Access: members can only narrow what the session allows. They cannot widen approval, trust, or secrets, and required approvals stay on.".to_string(),
+            &tr(locale, MessageId::SettingSubjectPermissions),
+            tr(locale, MessageId::FleetReviewPermissionsBody).into_owned(),
         );
         section(
             &mut lines,
-            "Tools",
-            "Read tools by default; write tools for builders within scope; shell stays policy-gated; artifacts and receipts stay inspectable.".to_string(),
+            &tr(locale, MessageId::FleetReviewTools),
+            tr(locale, MessageId::FleetReviewToolsBody).into_owned(),
         );
         section(
             &mut lines,
-            "Workspace & org",
+            &tr(locale, MessageId::FleetReviewWorkspaceOrg),
             tr(locale, MessageId::FleetReviewWorkspaceLimits)
                 .replace("{concurrent}", &self.snapshot.max_subagents.to_string())
                 .replace(
@@ -2737,7 +2805,11 @@ impl FleetSetupView {
                     &self.snapshot.workspace.display().to_string(),
                 ),
         );
-        section(&mut lines, "Review policy", self.review_policy_summary());
+        section(
+            &mut lines,
+            &tr(locale, MessageId::FleetReviewPolicyLabel),
+            self.review_policy_summary(),
+        );
 
         // `scroll` offsets by *visual* (post-wrap) rows, so the bound must count
         // wrapped rows — not logical lines — or the bottom sections become
@@ -3433,6 +3505,23 @@ approval_required = true
             .join("\n")
     }
 
+    #[test]
+    fn model_step_context_follows_the_ui_locale() {
+        let mut view = FleetSetupView::from_snapshot(FleetSetupSnapshot {
+            locale: codewhale_localization::Locale::Fr,
+            ..snapshot()
+        });
+        view.step = Step::Model;
+        let text = rendered_text(&view, 120, 40);
+        assert!(!text.contains("Type / to filter"), "{text}");
+        assert!(
+            !text.contains("This member uses your current model"),
+            "{text}"
+        );
+        assert!(!text.contains("Same model as now"), "{text}");
+        assert!(text.contains("Tapez /"), "{text}");
+    }
+
     fn workspace_snapshot(workspace: &Path) -> FleetSetupSnapshot {
         FleetSetupSnapshot {
             workspace: workspace.to_path_buf(),
@@ -4062,6 +4151,33 @@ approval_required = true
         // Esc clears the filter and the full catalog comes back.
         view.handle_key(key(KeyCode::Esc));
         assert!(view.step_len() > 0);
+    }
+
+    #[test]
+    fn model_step_filter_consumes_paste_while_focused() {
+        let mut snap = snapshot();
+        snap.available_models.push((
+            "openrouter".to_string(),
+            "z-ai/glm-5-turbo".to_string(),
+            codewhale_engine::provider_readiness::ResolvedProviderReadiness::SavedUnchecked,
+        ));
+        let mut stack = crate::tui::views::ViewStack::new();
+        stack.push(FleetSetupView::from_snapshot(snap));
+        assert!(!stack.handle_paste("outside model search"));
+        stack.handle_key(key(KeyCode::Enter));
+        assert!(!stack.handle_paste("unfocused model search"));
+
+        stack.handle_key(key(KeyCode::Char('/')));
+        stack.handle_key(key(KeyCode::Char('g')));
+        assert!(stack.handle_paste("lm\r\n"));
+
+        let mut modal = stack.pop().unwrap();
+        let view = modal.as_any_mut().downcast_mut::<FleetSetupView>().unwrap();
+        assert_eq!(view.model_query, "glm");
+        assert_eq!(
+            view.selected_route(),
+            Some(("openrouter".to_string(), "z-ai/glm-5-turbo".to_string()))
+        );
     }
 
     #[test]
@@ -4911,7 +5027,7 @@ approval_required = true
             for x in 0..w {
                 // A private-use glyph that no rendered copy or temp path can
                 // contain, so bleed-through detection cannot false-positive
-                // on a path like `/Volumes/VIXinSSD/...`.
+                // on a path like `/Volumes/WorkSSD/...`.
                 buf[(x, y)].set_symbol(BLEED_FILL);
             }
         }
@@ -5072,7 +5188,12 @@ approval_required = true
         // The destination line names the scope and the exact file; the
         // permission posture stays governed by the sections below it.
         assert!(top.contains("Personal · "), "{top}");
-        assert!(top.contains("agents"), "{top}");
+        let path = test_personal_dir().join("manager.toml");
+        let unwrapped: String = top
+            .lines()
+            .map(|line| line.trim().trim_matches('│').trim())
+            .collect();
+        assert!(unwrapped.contains(path.to_string_lossy().as_ref()), "{top}");
         assert!(
             top.contains("can only narrow what the session allows"),
             "{top}"
@@ -5308,5 +5429,26 @@ approval_required = true
             }),
             "every xAI row must require explicit activation: {xai_rows:?}"
         );
+    }
+
+    #[test]
+    fn fleet_setup_handle_paste_filters_models_only_when_model_filter_active() {
+        let mut view = FleetSetupView::from_snapshot(snapshot());
+        assert!(!view.handle_paste("deepseek"));
+        assert!(view.model_query.is_empty());
+
+        view.handle_key(key(KeyCode::Enter));
+        assert_eq!(view.step, Step::Model);
+        assert!(!view.handle_paste("deepseek"));
+        assert!(view.model_query.is_empty());
+
+        view.composition_decision = CompositionDecision::Accepted;
+        view.handle_key(key(KeyCode::Char('/')));
+        assert!(view.model_filter_active);
+        view.model_idx = 1;
+        assert!(view.handle_paste("deep\r\nseek\n"));
+        assert_eq!(view.model_query, "deep seek");
+        assert_eq!(view.model_idx, 0);
+        assert_eq!(view.composition_decision, CompositionDecision::Edited);
     }
 }

@@ -47,32 +47,15 @@ pub(super) fn full_native_registry(root: &std::path::Path) -> crate::tools::regi
 
 /// Assert that model-facing `text` names only tools a model can call
 /// (#6747): no hidden (`model_visible=false`) registry name and no
-/// retired name, and any deferred tool it names comes with the
-/// `tool_search` activation path. Shared by every site that writes
-/// tool names into prompts, briefs, or tool output.
+/// retired name. Shared by every site that writes tool names into
+/// prompts, briefs, or tool output.
 pub fn assert_text_names_only_callable_tools(label: &str, text: &str) {
-    assert_text_names_only_callable_tools_with_auto_active(label, text, &[]);
-}
-
-pub fn assert_text_names_only_callable_tools_with_auto_active(
-    label: &str,
-    text: &str,
-    auto_active: &[&str],
-) {
-    use crate::core::engine::tool_catalog::DEFAULT_ACTIVE_NATIVE_TOOLS;
-
     let tmp = tempfile::tempdir().expect("tempdir");
     let registry = full_native_registry(tmp.path());
     let mut hidden: Vec<String> = RETIRED_TOOL_NAMES.iter().map(|n| n.to_string()).collect();
-    let mut deferred = Vec::new();
     for tool in registry.all() {
-        let name = tool.name().to_string();
         if !tool.model_visible() {
-            hidden.push(name);
-        } else if !DEFAULT_ACTIVE_NATIVE_TOOLS.contains(&name.as_str())
-            && !auto_active.contains(&name.as_str())
-        {
-            deferred.push(name);
+            hidden.push(tool.name().to_string());
         }
     }
     // Snake-case names are unambiguous as bare words; short names such as
@@ -85,13 +68,5 @@ pub fn assert_text_names_only_callable_tools_with_auto_active(
             !names(name, text),
             "{label} names `{name}`, which the model-visible catalog never offers:\n{text}"
         );
-    }
-    for name in &deferred {
-        if names(name, text) {
-            assert!(
-                text.contains("`tool_search`"),
-                "{label} names deferred `{name}` without teaching `tool_search`:\n{text}"
-            );
-        }
     }
 }

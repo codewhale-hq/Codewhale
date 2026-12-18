@@ -608,6 +608,18 @@ def main() -> int:
         for pin in pins["rows"]:
             path = Path(args.tarballs) / pin["tarball"]
             ok = path.is_file() and sha256_file(path) == pin["tarball_sha256"]
+            if ok and "manifest_os" in pin:
+                with tarfile.open(path) as archive:
+                    manifest = json.load(archive.extractfile("package/package.json"))
+                bundle = manifest["dsh"]["bundle"]
+                declared = {}
+                if "os" in manifest:
+                    declared["os"] = manifest["os"]
+                if "platforms" in bundle:
+                    declared["dsh.bundle.platforms"] = bundle["platforms"]
+                ok = (manifest["name"], manifest["version"], declared) == (
+                    pin["package"], pin["version"], pin["manifest_os"]
+                )
             bad += not ok
             print(f"row {pin['row']:>2} {'ok  ' if ok else 'FAIL'} {pin['package']}@{pin['version']}")
         print(f"pins: {len(pins['rows']) - bad} ok, {bad} failed")

@@ -1017,6 +1017,14 @@ pub(crate) fn capture_sync_for(whale_id: Option<&str>) -> Result<Option<Arc<Voic
         .unwrap_or(DEFAULT_ID);
     let record = match get_whale(target) {
         Ok(record) => record,
+        Err(WhaleError::NotFound(_)) if target != DEFAULT_ID => match get_whale(DEFAULT_ID) {
+            Ok(record) => record,
+            Err(WhaleError::NotFound(_)) => return Ok(None),
+            Err(err) => {
+                return Err(anyhow::anyhow!(err.to_string()))
+                    .context("Could not read the local whale identity and SOUL.md safely");
+            }
+        },
         Err(WhaleError::NotFound(_)) => return Ok(None),
         Err(err) => {
             return Err(anyhow::anyhow!(err.to_string()))

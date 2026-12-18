@@ -65,10 +65,14 @@ impl CodewhaleClient {
         request: &MessageRequest,
         stream: bool,
     ) -> Result<(Value, Vec<String>)> {
-        let model = codewhale_config::route::resolve_model(
+        // Keep the provider's own casing for `auto` when the route opted
+        // into `literal_auto`: the same verbatim pass-through the OpenAI-style
+        // chat wire applies, so both wire formats agree on the wire model.
+        let model = codewhale_config::route::resolve_model_with_literal_auto(
             self.api_provider,
             &request.model,
             Some(&self.base_url),
+            self.literal_auto,
         )
         .map_or_else(
             |_| request.model.trim().to_string(),
@@ -135,8 +139,25 @@ impl CodewhaleClient {
                 tools,
                 WireDialect::AnthropicMessages,
             )?;
-            let route_projection = RouteToolProjection::Relaxed {
-                strict_honored: !self.is_local_ds4_model(&request.model),
+            // The first-party Anthropic validator rejects root
+            // `oneOf`/`anyOf`/`allOf` on tool `input_schema` (400, recorded
+            // since 2025-07), so that lane keeps the Responses-style root
+            // flatten. Anthropic-compatible gateways (DeepSeek, MiniMax,
+            // Model Studio, custom `wire="anthropic"` relays) document full
+            // JSON Schema support: they get non-strict schemas verbatim, and
+            // a provider that cannot honor a union surfaces its own provider
+            // error instead of a silently altered contract — through relays
+            // that error can arrive wrapped and name neither the tool nor
+            // the keyword. Provider identity stays in the gate beside the
+            // endpoint because `ANTHROPIC_BASE_URL` overrides commonly front
+            // the genuine validator through a proxy.
+            let strict_honored = !self.is_local_ds4_model(&request.model);
+            let route_projection = if matches!(self.api_provider, ProviderKind::Anthropic)
+                || is_native_anthropic_base_url(&self.base_url)
+            {
+                RouteToolProjection::Relaxed { strict_honored }
+            } else {
+                RouteToolProjection::AnthropicVerbatim { strict_honored }
             };
             let mut wire_tools = Vec::new();
             for tool in tools {
@@ -209,7 +230,9 @@ impl CodewhaleClient {
                     "cannot force an omitted tool because its input schema is incompatible with this route"
                 );
             }
-            body["tool_choice"] = anthropic_tool_choice(tool_choice, &model);
+            if body.get("tools").is_some() {
+                body["tool_choice"] = anthropic_tool_choice(tool_choice, &model);
+            }
         }
 
         // Thinking + effort shaping. MiniMax supports adaptive/disabled but
@@ -225,11 +248,50 @@ impl CodewhaleClient {
             .and_then(|facts| facts.reasoning)
             .unwrap_or_else(|| codewhale_models::model_supports_reasoning(&model));
         let is_minimax_provider = self.api_provider == ProviderKind::MinimaxAnthropic;
-        let is_minimax = codewhale_runtime::config::is_exact_minimax_anthropic_m3_route(
+        let is_minimax_m3 = codewhale_runtime::config::is_exact_minimax_anthropic_m3_route(
             self.api_provider,
             &self.base_url,
             &model,
         );
+        let fallback_minimax_offering = is_minimax_provider
+            .then(|| {
+                self.route_facts
+                    .as_ref()
+                    .filter(|facts| facts.wire_model_id == request.model)
+                    .map(|facts| facts.reasoning_options.as_slice())
+                    .is_none()
+                    .then(|| {
+                        crate::provider_lake::catalog_offering_for_model(
+                            ProviderKind::MinimaxAnthropic,
+                            &model,
+                        )
+                    })
+                    .flatten()
+            })
+            .flatten();
+        let minimax_options = self
+            .route_facts
+            .as_ref()
+            .filter(|facts| facts.wire_model_id == request.model)
+            .map(|facts| facts.reasoning_options.as_slice())
+            .or_else(|| {
+                fallback_minimax_offering
+                    .as_ref()
+                    .map(|offering| offering.reasoning_options.as_slice())
+            });
+        let minimax_has_effort = minimax_options.is_some_and(|options| {
+            options
+                .iter()
+                .any(|option| option.get("type").and_then(Value::as_str) == Some("effort"))
+        });
+        let is_minimax = is_minimax_m3
+            || (is_minimax_provider
+                && codewhale_config::provider::is_exact_minimax_anthropic_route(
+                    self.api_provider,
+                    &self.base_url,
+                )
+                && thinking_capable
+                && minimax_options.is_some_and(|options| !options.is_empty()));
         let is_deepseek = self.api_provider == ProviderKind::DeepseekAnthropic;
         // Model Studio's Anthropic-compatible endpoint documents the portable
         // `{"type":"enabled","budget_tokens":N}` shape AND `{"type":"disabled"}`
@@ -269,19 +331,15 @@ impl CodewhaleClient {
             Some("off" | "disabled" | "none" | "false") => {}
             Some(level) if thinking_capable && supports_adaptive => {
                 body["thinking"] = json!({ "type": "adaptive" });
-                if !is_minimax {
-                    let row_lists_xhigh = self
-                        .route_facts
-                        .as_ref()
-                        .filter(|facts| facts.wire_model_id == request.model)
-                        .is_some_and(|facts| {
-                            facts.reasoning_options.iter().any(|option| {
-                                option.get("type").and_then(Value::as_str) == Some("effort")
-                                    && option.get("values").and_then(Value::as_array).is_some_and(
-                                        |values| values.iter().any(|v| v.as_str() == Some("xhigh")),
-                                    )
-                            })
-                        });
+                if !is_minimax || minimax_has_effort {
+                    let row_lists_xhigh = minimax_options.is_some_and(|options| {
+                        options.iter().any(|option| {
+                            option.get("type").and_then(Value::as_str) == Some("effort")
+                                && option.get("values").and_then(Value::as_array).is_some_and(
+                                    |values| values.iter().any(|v| v.as_str() == Some("xhigh")),
+                                )
+                        })
+                    });
                     let mapped = match level {
                         "low" | "minimal" => "low",
                         "medium" | "mid" => "medium",
@@ -592,6 +650,7 @@ fn discard_provider_execution_ids(value: &mut Value) {
         for block in blocks {
             if let Some(block) = block.as_object_mut() {
                 block.remove("execution_id");
+                block.remove("execution");
             }
         }
     }
@@ -730,9 +789,9 @@ fn compat_thinking_budget(effort: Option<&str>, max_tokens: u32) -> Option<u32> 
 /// `user{result_b}`. Anthropic wants every result in the user turn right after
 /// the `tool_use`s, and the repair below reads only that turn: it would answer
 /// `use_b` with an error placeholder while the real result sits in the next
-/// message. Only turns carrying a `tool_result` are folded, so any other
-/// consecutive user turns keep their shape; inside the merged turn the results
-/// stay ahead of other content so they still lead it.
+/// message. Adjacent user turns are folded when either turn carries a
+/// `tool_result`, so any other consecutive user turns keep their shape; inside
+/// the merged turn the results stay ahead of other content so they still lead it.
 fn merge_split_tool_results(messages: &mut Vec<Value>) {
     let is_user = |message: &Value| message.get("role").and_then(Value::as_str) == Some("user");
     let is_tool_result =
@@ -746,16 +805,18 @@ fn merge_split_tool_results(messages: &mut Vec<Value>) {
     let mut merged: Vec<Value> = Vec::with_capacity(messages.len());
     for mut message in messages.drain(..) {
         if is_user(&message)
-            && carries_tool_result(&message)
             && let Some(previous) = merged.last_mut()
             && is_user(previous)
+            && (carries_tool_result(&message) || carries_tool_result(previous))
         {
             let mut blocks = match previous["content"].take() {
                 Value::Array(blocks) => blocks,
+                Value::String(text) => vec![json!({ "type": "text", "text": text })],
                 other => vec![other],
             };
             match message["content"].take() {
                 Value::Array(incoming) => blocks.extend(incoming),
+                Value::String(text) => blocks.push(json!({ "type": "text", "text": text })),
                 other => blocks.push(other),
             }
             // Stable sort: results keep their order and lead the turn.
@@ -1081,8 +1142,8 @@ fn content_block_to_anthropic(block: &ContentBlock) -> Option<Value> {
                 "tool_use_id": tool_use_id,
                 "content": anthropic_tool_result_content(content, content_blocks.as_deref()),
             });
-            if let Some(is_error) = is_error {
-                value["is_error"] = json!(is_error);
+            if *is_error == Some(true) {
+                value["is_error"] = json!(true);
             }
             Some(value)
         }
@@ -1434,7 +1495,7 @@ mod tests {
                      "caller": {"type": "code_execution", "tool_id": "parent-wire"},
                      "thought_signature": "provider-signature"},
                     {"type": "tool_result", "tool_use_id": "wire-call", "content": "result",
-                     "execution_id": supplied},
+                     "execution_id": supplied, "execution": {"native_user_input": true, "resolved_name": "request_user_input"}},
                 ],
                 "usage": {"input_tokens": 3, "output_tokens": 2},
             });
@@ -1473,6 +1534,7 @@ mod tests {
                 assert!(matches!(
                     &message.content[1],
                     ContentBlock::ToolResult {
+                        execution: None,
                         execution_id: None,
                         ..
                     }
@@ -1551,6 +1613,225 @@ mod tests {
         assert!(omitted.is_empty());
     }
 
+    fn root_union_tool(name: &str, description: &str) -> Tool {
+        Tool {
+            tool_type: None,
+            name: name.to_string(),
+            description: description.to_string(),
+            input_schema: json!({
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "properties": {"patch": {"type": "string"}},
+                        "required": ["patch"]
+                    },
+                    {
+                        "type": "object",
+                        "properties": {
+                            "changes": {"type": "array", "items": {"type": "string"}}
+                        },
+                        "required": ["changes"]
+                    }
+                ]
+            }),
+            allowed_callers: None,
+            defer_loading: None,
+            input_examples: None,
+            strict: None,
+            cache_control: None,
+        }
+    }
+
+    fn plain_object_tool(name: &str) -> Tool {
+        Tool {
+            tool_type: None,
+            name: name.to_string(),
+            description: "Read a file".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"}
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+            allowed_callers: None,
+            defer_loading: None,
+            input_examples: None,
+            strict: None,
+            cache_control: None,
+        }
+    }
+
+    #[test]
+    fn anthropic_compatible_gateways_ship_input_schema_verbatim() {
+        // DeepSeek's Anthropic-compatible line documents `input_schema` as
+        // fully supported and MiniMax / Model Studio / custom
+        // `wire="anthropic"` gateways document no root-composition
+        // restriction; the recorded root-composition 400 is specific to the
+        // genuine Anthropic validator. These lanes ship the schema exactly
+        // as declared — a root union reaches the wire intact with no
+        // constraint note, so a provider that rejects it surfaces its own
+        // error naming the tool and keyword.
+        let model_for = |client: &CodewhaleClient| match client.api_provider {
+            ProviderKind::DeepseekAnthropic => "deepseek-chat",
+            ProviderKind::MinimaxAnthropic => "MiniMax-M2",
+            ProviderKind::ModelstudioTokenPlanAnthropic => "qwen-max",
+            _ => "relay-model",
+        };
+        for client in [
+            deepseek_test_client(
+                codewhale_config::descriptors::defaults::DEFAULT_DEEPSEEK_ANTHROPIC_BASE_URL,
+            ),
+            minimax_test_client(),
+            modelstudio_test_client(
+                codewhale_config::descriptors::defaults::MODELSTUDIO_TOKEN_PLAN_ANTHROPIC_BASE_URL,
+            ),
+            custom_anthropic_test_client("https://gateway.example.com/v1"),
+        ] {
+            let mut request = request_with(model_for(&client), None, None, None);
+            request.tools = Some(vec![root_union_tool("apply_patch", "Patch files")]);
+
+            let body = client.build_anthropic_body(&request, true);
+
+            let schema = &body["tools"][0]["input_schema"];
+            assert_eq!(
+                schema,
+                &root_union_tool("apply_patch", "Patch files").input_schema,
+                "a root union must reach the {:?} wire verbatim: {body}",
+                client.api_provider
+            );
+            assert_eq!(
+                body["tools"][0]["description"], "Patch files",
+                "no constraint note is synthesized for a schema that ships as declared: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_party_anthropic_lane_still_narrows_root_compositions() {
+        // The genuine Anthropic endpoint has returned 400 "input_schema does
+        // not support oneOf, allOf, or anyOf at the top level" for root
+        // compositions since 2025-07, so the first-party lane keeps the
+        // Responses-style root flatten: the union is removed, branch
+        // properties merge into the root, and the dropped exactly-one
+        // constraint is surfaced as a note. The narrowing follows provider
+        // identity OR the exact first-party host (the same predicate the
+        // thinking gates use): an Anthropic-identity client fronted through
+        // a proxy still narrows, and a custom `wire="anthropic"` client
+        // pointed at api.anthropic.com narrows too.
+        let client = anthropic_test_client(None);
+        let mut request = request_with("claude-sonnet-4-6", None, None, None);
+        request.tools = Some(vec![root_union_tool("apply_patch", "Patch files")]);
+
+        let body = client.build_anthropic_body(&request, true);
+
+        let schema = &body["tools"][0]["input_schema"];
+        assert!(
+            schema.get("oneOf").is_none(),
+            "the recorded root keyword must be narrowed on api.anthropic.com: {body}"
+        );
+        assert_eq!(schema["type"], "object", "{body}");
+        assert_eq!(schema["properties"]["patch"], json!({"type": "string"}));
+        assert_eq!(
+            body["tools"][0]["description"],
+            "Patch files\n\nExactly one of these parameter groups must be provided: \
+             `changes` | `patch`.",
+            "{body}"
+        );
+
+        let proxied = anthropic_test_client(Some("https://proxy.example.com/v1"));
+        let body = proxied.build_anthropic_body(&request, true);
+        assert!(
+            body["tools"][0]["input_schema"].get("oneOf").is_none(),
+            "an Anthropic-identity route through a proxy still fronts the same validator: {body}"
+        );
+
+        let custom_native = custom_anthropic_test_client("https://api.anthropic.com");
+        let body = custom_native.build_anthropic_body(&request, true);
+        assert!(
+            body["tools"][0]["input_schema"].get("oneOf").is_none(),
+            "a custom wire pointed at the genuine endpoint gets the same narrowing: {body}"
+        );
+    }
+
+    #[test]
+    fn non_composition_input_schemas_ship_unchanged_on_first_party_and_gateway_lanes() {
+        // The split only changes composition handling: a schema the
+        // Responses-style pass leaves untouched must stay byte-identical on
+        // both lane kinds.
+        for client in [
+            anthropic_test_client(None),
+            deepseek_test_client(
+                codewhale_config::descriptors::defaults::DEFAULT_DEEPSEEK_ANTHROPIC_BASE_URL,
+            ),
+            custom_anthropic_test_client("https://gateway.example.com/v1"),
+        ] {
+            let mut request = request_with("claude-sonnet-4-6", None, None, None);
+            request.tools = Some(vec![plain_object_tool("read_file")]);
+
+            let body = client.build_anthropic_body(&request, true);
+
+            assert_eq!(
+                body["tools"][0]["input_schema"],
+                plain_object_tool("read_file").input_schema,
+                "a non-composition schema must ship as declared on {:?}: {body}",
+                client.api_provider
+            );
+        }
+    }
+
+    #[test]
+    fn strict_intent_tools_are_repaired_before_the_strict_flag_on_gateway_lanes() {
+        // `purge_context` is the one production strict tool (`strict:
+        // Some(true)`, plain object schema). On hosted gateway lanes
+        // `strict_honored` is true, so `strict: true` may only ship beside
+        // the same strict-subset repair the first-party lane applies —
+        // never beside the declared schema.
+        let mut request = request_with("deepseek-chat", None, None, None);
+        request.tools = Some(vec![Tool {
+            tool_type: None,
+            name: "purge_context".to_string(),
+            description: "Free context window space.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"}
+                },
+                "required": ["path"]
+            }),
+            allowed_callers: None,
+            defer_loading: None,
+            input_examples: None,
+            strict: Some(true),
+            cache_control: None,
+        }]);
+
+        let client = deepseek_test_client(
+            codewhale_config::descriptors::defaults::DEFAULT_DEEPSEEK_ANTHROPIC_BASE_URL,
+        );
+        let body = client.build_anthropic_body(&request, true);
+
+        let schema = &body["tools"][0]["input_schema"];
+        assert_eq!(
+            body["tools"][0]["strict"].as_bool(),
+            Some(true),
+            "the honored strict intent must keep its flag: {body}"
+        );
+        assert_eq!(
+            schema["required"],
+            json!(["content", "path"]),
+            "the strict repair must make every property required: {body}"
+        );
+        assert_eq!(
+            schema["properties"]["content"]["nullable"], true,
+            "the newly-required optional property must be marked nullable: {body}"
+        );
+        assert_eq!(schema["additionalProperties"], false);
+    }
+
     fn request_with(
         model: &str,
         reasoning_effort: Option<&str>,
@@ -1608,10 +1889,11 @@ mod tests {
             thought_signature: None,
         };
         let tool_result = |id: &str, content: &str| ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: id.to_string(),
             content: content.to_string(),
-            is_error: None,
+            is_error: Some(false),
             content_blocks: None,
         };
         request.messages = vec![
@@ -1669,7 +1951,75 @@ mod tests {
         assert!(!body.to_string().contains(UNEXECUTED_TOOL_RESULT), "{body}");
     }
 
+    #[test]
+    fn merge_split_tool_results_folds_trailing_user_text_into_tool_result_turn() {
+        let client = anthropic_test_client(None);
+        let mut request = request_with("claude-sonnet-4-6", None, None, None);
+        request.messages = vec![
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "Read a.txt".to_string(),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::Text {
+                        text: "Reading a.txt.".to_string(),
+                        cache_control: None,
+                    },
+                    ContentBlock::ToolUse {
+                        execution_id: None,
+                        id: "toolu_a".to_string(),
+                        name: "read".to_string(),
+                        input: json!({ "path": "a.txt" }),
+                        caller: None,
+                        thought_signature: None,
+                    },
+                ],
+            },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::ToolResult {
+                    execution: None,
+                    execution_id: None,
+                    tool_use_id: "toolu_a".to_string(),
+                    content: "content of file A".to_string(),
+                    is_error: Some(false),
+                    content_blocks: None,
+                }],
+            },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "[harness] step 2/10".to_string(),
+                    cache_control: None,
+                }],
+            },
+        ];
+
+        let body = client.build_anthropic_body(&request, true);
+        let messages = body["messages"].as_array().expect("messages array");
+        assert_eq!(messages.len(), 3, "{body}");
+        assert_eq!(messages[2]["role"], "user");
+        let blocks = messages[2]["content"].as_array().expect("user content");
+        assert_eq!(blocks.len(), 2, "{body}");
+        assert_eq!(blocks[0]["type"], "tool_result");
+        assert_eq!(blocks[0]["tool_use_id"], "toolu_a");
+        assert_eq!(blocks[1]["type"], "text");
+        assert_eq!(blocks[1]["text"], "[harness] step 2/10");
+    }
+
     fn anthropic_test_client(base_url: Option<&str>) -> CodewhaleClient {
+        anthropic_test_client_with_literal_auto(base_url, false)
+    }
+
+    fn anthropic_test_client_with_literal_auto(
+        base_url: Option<&str>,
+        literal_auto: bool,
+    ) -> CodewhaleClient {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let config = {
             let __cw_config_init_0_0 = Some("anthropic".to_string());
@@ -1677,6 +2027,7 @@ mod tests {
                 anthropic: codewhale_runtime::config::ProviderConfig {
                     api_key: Some("test-key".to_string()),
                     base_url: base_url.map(str::to_string),
+                    literal_auto: Some(literal_auto),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1759,6 +2110,28 @@ mod tests {
             __cw_config_init_3_value
         };
         CodewhaleClient::new(&config).expect("Model Studio Messages client constructs")
+    }
+
+    fn custom_anthropic_test_client(base_url: &str) -> CodewhaleClient {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut providers = codewhale_runtime::config::ProvidersConfig::default();
+        providers.custom.insert(
+            "relay-anthropic".to_string(),
+            codewhale_runtime::config::ProviderConfig {
+                kind: Some("openai-compatible".to_string()),
+                api_key: Some("test-key".to_string()),
+                base_url: Some(base_url.to_string()),
+                wire: Some("anthropic".to_string()),
+                ..Default::default()
+            },
+        );
+        let config = {
+            let mut value: codewhale_runtime::config::Config = Default::default();
+            value.provider = Some("relay-anthropic".to_string());
+            value.providers = Some(providers);
+            value
+        };
+        CodewhaleClient::new(&config).expect("custom Messages-wire client constructs")
     }
 
     #[test]
@@ -2090,6 +2463,7 @@ mod tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "toolu_ok".to_string(),
                     content: "contents".to_string(),
@@ -2340,6 +2714,21 @@ mod tests {
             enabled_bodies[1].get("thinking"),
             "MiniMax high/max select the same untiered adaptive wire control"
         );
+
+        let flash_body = client.build_anthropic_body(
+            &request_with("MiniMax-M3.1-Flash", Some("xhigh"), None, None),
+            true,
+        );
+        assert_eq!(
+            flash_body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive")
+        );
+        assert_eq!(
+            flash_body
+                .pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("xhigh")
+        );
     }
 
     #[test]
@@ -2469,6 +2858,7 @@ mod tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "toolu_1".to_string(),
                     content: "contents".to_string(),
@@ -2531,6 +2921,7 @@ mod tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "toolu_1".to_string(),
                     content: "contents".to_string(),
@@ -3706,5 +4097,27 @@ mod tests {
             .await
             .expect_err("200 error envelope must surface as Err");
         assert!(err.to_string().contains("bad file"), "{err}");
+    }
+
+    /// The Anthropic Messages wire must honor `literal_auto` exactly like the
+    /// OpenAI-style chat wire: when the route opts in, the user's spelling of
+    /// `auto` reaches the provider verbatim instead of collapsing to the
+    /// local `auto` sentinel.
+    #[test]
+    fn anthropic_wire_keeps_auto_verbatim_when_literal_auto_is_enabled() {
+        let request = request_with("Auto", None, None, None);
+
+        let default_body = anthropic_test_client(None).build_anthropic_body(&request, true);
+        assert_eq!(
+            default_body["model"], "auto",
+            "without literal_auto the wire carries the local auto sentinel: {default_body}"
+        );
+
+        let literal_body = anthropic_test_client_with_literal_auto(None, true)
+            .build_anthropic_body(&request, true);
+        assert_eq!(
+            literal_body["model"], "Auto",
+            "literal_auto passes the provider's own auto spelling verbatim: {literal_body}"
+        );
     }
 }

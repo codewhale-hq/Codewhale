@@ -120,12 +120,27 @@ fn staged_or_start_staging(latest: &str, interval_hours: u64) -> Option<bool> {
         .stderr(std::process::Stdio::null());
     match command.spawn() {
         Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
+            let latest = latest.to_string();
+            std::thread::spawn(move || match child.wait() {
+                Ok(status) if status.success() => {}
+                Ok(status) => {
+                    if autoupdate::load_state(&home).last_failure.is_none() {
+                        let reason = format!("background update staging exited with {status}");
+                        tracing::warn!(%reason, version = %latest);
+                        autoupdate::record_failure(&home, Some(reason));
+                    }
+                }
+                Err(error) => {
+                    let reason = format!("could not wait for background update staging: {error}");
+                    tracing::warn!(%reason, version = %latest);
+                    autoupdate::record_failure(&home, Some(reason));
+                }
             });
         }
         Err(error) => {
-            tracing::debug!(error = %error, "could not start background update staging");
+            let reason = format!("could not start background update staging: {error}");
+            tracing::warn!(%reason, version = %latest);
+            autoupdate::record_failure(&home, Some(reason));
         }
     }
     None

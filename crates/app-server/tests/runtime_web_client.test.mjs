@@ -4,6 +4,15 @@ import { readFile } from "node:fs/promises";
 
 import {
   NO_TARGET,
+  PEEK_DEFAULT_ENTRIES,
+  PEEK_EXPANDED_ENTRIES,
+  approvalCardCopy,
+  composerPlaceholderFor,
+  headerTitleFor,
+  peekCanShowEarlier,
+  peekOmittedLabel,
+  savedSessionNotice,
+  showNoMatchingThreads,
   STREAM_EVENT_NAMES,
   answersForUserInput,
   applyRuntimeEvent,
@@ -629,7 +638,7 @@ test("registers the full emitted Runtime vocabulary and advances continuity for 
   ).join("\n");
   const emittedNames = new Set(
     [...runtimeSource.matchAll(
-      /"((?:thread|turn|item|approval|user_input|sandbox|agent|tool_call)\.[a-z_]+)"/g,
+      /"((?:thread|turn|item|approval|user_input|sandbox|agent|tool_call|tool)\.[a-z_]+)"/g,
     )].map((match) => match[1]),
   );
   assert.deepEqual(new Set(STREAM_EVENT_NAMES), emittedNames);
@@ -757,6 +766,42 @@ test("user-input answers stay bound to the selected live thread and pending requ
     resolveUserInputTarget("input-1", threadTarget("thread-b"), state),
     { ok: false, reason: "stale-target" },
   );
+});
+
+test("typed questions distinguish free text, explicit skips and a literal Other choice", () => {
+  const request = {
+    require_typed_answers: true,
+    questions: [
+      { id: "name", question: "Name?", allow_free_text: true },
+      { id: "tags", question: "Tags?", multi_select: true, allow_free_text: true, options: [{ label: "Other" }] },
+      { id: "later", question: "When?", allow_free_text: true },
+    ],
+  };
+  const choices = new Map([["tags", ["Other"]]]);
+  const text = new Map([["name", " Ada "], ["tags", "Other"]]);
+  assert.deepEqual(answersForUserInput(request, choices, text, new Set(["later"])), {
+    ok: true,
+    answers: [
+      { id: "name", kind: "custom", label: "", value: "Ada" },
+      { id: "tags", kind: "choice", label: "Other", value: "Other" },
+      { id: "tags", kind: "custom", label: "", value: "Other" },
+      { id: "later", kind: "skipped", label: "", value: "" },
+    ],
+  });
+  assert.equal(answersForUserInput(request, choices, text).reason, "missing-answer");
+  assert.equal(answersForUserInput(request, choices, text, new Set(["tags"])).reason, "multiple-answers");
+});
+
+test("typed answers honor choice-only questions and single selection", () => {
+  const question = { id: "plan", question: "Proceed?", options: [{ label: "Yes" }], allow_free_text: false };
+  const request = { require_typed_answers: true, questions: [question] };
+  assert.equal(answersForUserInput(request, {}, { plan: "Yes" }).reason, "invalid-option");
+  assert.deepEqual(answersForUserInput(request, { plan: ["Yes"] }), {
+    ok: true,
+    answers: [{ id: "plan", kind: "choice", label: "Yes", value: "Yes" }],
+  });
+  question.allow_free_text = true;
+  assert.equal(answersForUserInput(request, { plan: ["Yes"] }, { plan: "No" }).reason, "multiple-answers");
 });
 
 test("user-input payloads preserve TUI custom-answer parity and single-select cardinality", () => {
@@ -1281,4 +1326,44 @@ test("records workspace restore-point receipts on their turn in order", () => {
   assert.equal(applyRuntimeEvent(state, orphan), true);
   assert.equal(state.latestSeq, 10);
   assert.equal(state.turns.has("turn-9"), false);
+});
+
+test("approval card leads with the summary and keeps tool instructions out of the lead", () => {
+  const instructions = "Run a shell command. Call task_shell_wait with that task_id and do not sleep-poll with bash.";
+  assert.deepEqual(approvalCardCopy({ summary: "Run cargo test", description: instructions }), {
+    lead: "Run cargo test",
+    detail: instructions,
+  });
+  const fallback = approvalCardCopy({ description: instructions });
+  assert.equal(fallback.lead, "Run a shell command.");
+  assert.equal(fallback.detail, instructions);
+  assert.ok(approvalCardCopy({ description: "x".repeat(400) }).lead.length <= 160);
+  assert.equal(approvalCardCopy({}).detail, "");
+});
+
+test("approval card puts Allow and Deny before the request text", async () => {
+  const source = await readFile(new URL("../src/runtime_web/app.mjs", import.meta.url), "utf8");
+  const body = source.slice(source.indexOf("function renderApproval("));
+  assert.ok(body.indexOf("card.append(actions)") < body.indexOf('element("pre", "approval-request"'));
+});
+
+test("saved session view explains itself and says how many messages it shows", () => {
+  assert.match(savedSessionNotice(), /read-only/);
+  const peek = { omitted_before: 30, entries: new Array(12).fill({}) };
+  assert.equal(peekOmittedLabel(peek), "Showing the last 12 of 42 messages");
+  assert.equal(peekOmittedLabel({ omitted_before: 0, entries: [] }), "");
+  assert.equal(peekCanShowEarlier(peek, PEEK_DEFAULT_ENTRIES), true);
+  assert.equal(peekCanShowEarlier(peek, PEEK_EXPANDED_ENTRIES), false);
+  assert.match(composerPlaceholderFor(sessionTarget("s1"), "Ask"), /Resume/);
+  assert.equal(composerPlaceholderFor(NO_TARGET, "Ask"), "Ask");
+});
+
+test("header and thread rail stop contradicting an open saved session", () => {
+  assert.equal(
+    headerTitleFor({ thread: null, summary: null, target: sessionTarget("s1"), peek: { title: "Prime numbers" } }),
+    "Prime numbers",
+  );
+  assert.equal(headerTitleFor({ thread: null, summary: null, target: NO_TARGET, peek: null }), "Choose a thread");
+  assert.equal(showNoMatchingThreads([], []), true);
+  assert.equal(showNoMatchingThreads([], [{ id: "s1" }]), false);
 });

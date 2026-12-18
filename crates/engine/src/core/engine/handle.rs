@@ -130,13 +130,39 @@ pub(super) struct RustTurnOrigin {
 pub(super) struct TurnControl {
     pub id: u64,
     pub narrowing: super::host_profile::TurnNarrowing,
+    pub fleet_coordination: bool,
     pub origin: Option<RustTurnOrigin>,
     pub cancel: CancellationToken,
     pub reason: Arc<StdMutex<Option<CancelReason>>>,
 }
 
+pub struct TerminalTranscript {
+    pub source: Option<crate::core::ops::SessionSnapshotSource>,
+    pub session_id: String,
+    pub workspace: std::path::PathBuf,
+    pub messages: Arc<Vec<codewhale_models::Message>>,
+}
+
+pub enum TerminalTranscriptLookup {
+    Retained(TerminalTranscript),
+    NotRetained,
+    Unavailable,
+}
+
+impl From<crate::core::ops::SessionSnapshot> for TerminalTranscript {
+    fn from(snapshot: crate::core::ops::SessionSnapshot) -> Self {
+        Self {
+            source: snapshot.source,
+            session_id: snapshot.session_id,
+            workspace: snapshot.workspace,
+            messages: Arc::new(snapshot.messages),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct TurnControls {
+    pub transcripts: Option<VecDeque<TerminalTranscript>>,
     next_id: u64,
     pub active: Option<TurnControl>,
     pub pending: VecDeque<TurnControl>,
@@ -152,6 +178,7 @@ impl TurnControls {
             id: self.next_id,
             narrowing: super::host_profile::TurnNarrowing::Inherit,
             origin: None,
+            fleet_coordination: false,
             cancel: CancellationToken::new(),
             reason: Arc::new(StdMutex::new(None)),
         }
@@ -162,10 +189,36 @@ impl TurnControls {
     }
 }
 
+/// The engine-wide cancel slot: the host-observable id of the turn whose
+/// token currently occupies it, plus that token. The engine installs the
+/// token first (with `turn_id: None`) when a turn control begins and binds
+/// the minted turn id at turn start, so in the between-phase window the
+/// slot names no turn and every turn-bound cancel skips. Settlement
+/// retires the identity the same way (back to `turn_id: None`, token
+/// kept) before `TurnComplete` publishes the terminal, so the slot again
+/// names no turn from publication until the next begin and a turn-bound
+/// cancel cannot match a finished turn or fire the token a later idle
+/// handoff reuses.
+#[derive(Clone, Debug)]
+pub(super) struct TurnCancelSlot {
+    /// Id of the installed turn (the same string as
+    /// `Event::TurnStarted.turn_id`), or `None` while the slot names no
+    /// turn — `cancel_turn` treats `None` as an unconditional skip.
+    pub(super) turn_id: Option<String>,
+    /// The live cancel token of the installed turn. The fire-current
+    /// entries (`cancel`, `cancel_with_reason`) cancel this token
+    /// regardless of `turn_id`.
+    pub(super) token: CancellationToken,
+}
+
+/// The shared cancel slot behind `EngineHandle::cancel_token`.
+pub(super) type SharedTurnCancelSlot = Arc<StdMutex<TurnCancelSlot>>;
+
 pub(super) struct TurnControlGuard {
     pub controls: Arc<StdMutex<TurnControls>>,
     pub id: u64,
     pub narrowing: super::host_profile::TurnNarrowing,
+    pub fleet_coordination: bool,
     pub origin: Option<RustTurnOrigin>,
 }
 
@@ -191,6 +244,7 @@ pub struct SteerInput {
     pub(super) replace_pending: bool,
     pub content: String,
     pub(super) person_text: Option<String>,
+    pub(super) fleet_coordination: Option<bool>,
     pub(super) outcome: Option<oneshot::Sender<SteerOutcome>>,
     pub(super) owner_steer: bool,
 }
@@ -217,6 +271,7 @@ pub struct PendingSteer {
     pub replace_pending: bool,
     pub content: String,
     person_text: Option<String>,
+    pub(super) fleet_coordination: Option<bool>,
     outcome: Option<oneshot::Sender<SteerOutcome>>,
     owner_steer: bool,
 }
@@ -226,6 +281,7 @@ impl PendingSteer {
         Self {
             content,
             person_text: None,
+            fleet_coordination: None,
             outcome,
             replace_pending: false,
             owner_steer: false,
@@ -275,6 +331,7 @@ impl SteerInput {
         // settle and the verdict travels with the `PendingSteer`.
         let mut pending = PendingSteer::new(std::mem::take(&mut self.content), self.outcome.take());
         pending.replace_pending = self.replace_pending;
+        pending.fleet_coordination = self.fleet_coordination;
         pending.person_text = self.person_text.take();
         pending.owner_steer = self.owner_steer;
         pending
@@ -315,17 +372,28 @@ impl SteerPermit {
             replace_pending: false,
             content,
             person_text: None,
+            fleet_coordination: None,
             outcome: None,
             owner_steer: self.owner_steer,
         });
     }
 
     pub fn send_with_person_text(self, content: String, person_text: Option<String>) {
+        self.send_chat_input(content, person_text, None);
+    }
+
+    pub fn send_chat_input(
+        self,
+        content: String,
+        person_text: Option<String>,
+        fleet_coordination: Option<bool>,
+    ) {
         self.permit.send(SteerInput {
             turn_id: self.turn_id,
             replace_pending: false,
             content,
             person_text,
+            fleet_coordination,
             outcome: None,
             owner_steer: self.owner_steer,
         });
@@ -369,6 +437,7 @@ impl SteerPermit {
             replace_pending,
             content,
             person_text,
+            fleet_coordination: None,
             outcome: Some(outcome_tx),
             owner_steer,
         });
@@ -539,11 +608,21 @@ impl EngineHandle {
     /// Bind controls and enqueue under one lock, preserving the same FIFO as
     /// the operation mailbox even when several senders hold reserved slots.
     pub fn send_reserved_op(&self, permit: mpsc::OwnedPermit<Op>, op: Op) {
+        self.send_reserved_chat_op(permit, op, false);
+    }
+
+    pub fn send_reserved_chat_op(
+        &self,
+        permit: mpsc::OwnedPermit<Op>,
+        op: Op,
+        fleet_coordination: bool,
+    ) {
         self.send_reserved_narrowed_op(
             permit,
             op,
             super::host_profile::TurnNarrowing::Inherit,
             None,
+            fleet_coordination,
         );
     }
 
@@ -558,6 +637,7 @@ impl EngineHandle {
                 run_origin: crate::core::authority::auto_review::RunOrigin::Headless,
                 owner_present: false,
             }),
+            false,
         );
     }
 
@@ -592,7 +672,7 @@ impl EngineHandle {
                 owner_present,
             }
         };
-        self.send_reserved_narrowed_op(permit, op, narrowing, Some(origin));
+        self.send_reserved_narrowed_op(permit, op, narrowing, Some(origin), false);
     }
 
     fn send_reserved_narrowed_op(
@@ -601,6 +681,7 @@ impl EngineHandle {
         op: Op,
         narrowing: super::host_profile::TurnNarrowing,
         origin: Option<RustTurnOrigin>,
+        fleet_coordination: bool,
     ) {
         let mut controls = self
             .turn_controls
@@ -610,6 +691,7 @@ impl EngineHandle {
             let mut control = controls.fresh();
             control.narrowing = narrowing;
             control.origin = origin;
+            control.fleet_coordination = fleet_coordination;
             controls.pending.push_back(control);
         }
         permit.send(op);
@@ -687,6 +769,30 @@ impl EngineHandle {
     /// without a cancellation point between those two operations.
     pub async fn reserve_steer(&self) -> Result<SteerPermit> {
         let permit = self.tx_steer.clone().reserve_owned().await?;
+        let (turn_id, owner_steer) = self.steer_target();
+        Ok(SteerPermit {
+            permit,
+            turn_id,
+            owner_steer,
+        })
+    }
+
+    pub fn reserve_current_steer(
+        &self,
+    ) -> impl Future<Output = Result<SteerPermit>> + Send + 'static {
+        let sender = self.tx_steer.clone();
+        let (turn_id, owner_steer) = self.steer_target();
+        async move {
+            let permit = sender.reserve_owned().await?;
+            Ok(SteerPermit {
+                permit,
+                turn_id,
+                owner_steer,
+            })
+        }
+    }
+
+    fn steer_target(&self) -> (Option<u64>, bool) {
         let controls = self
             .turn_controls
             .lock()
@@ -702,11 +808,7 @@ impl EngineHandle {
                 super::host_profile::EngineHostProfile::Normal
             )
             && !target_acp;
-        Ok(SteerPermit {
-            permit,
-            turn_id,
-            owner_steer,
-        })
+        (turn_id, owner_steer)
     }
 
     /// Cancel the current request (user-initiated path — keeps the
@@ -716,30 +818,10 @@ impl EngineHandle {
         self.cancel_with_reason(CancelReason::User);
     }
 
-    /// Cancel the current request and latch the reason so downstream
-    /// "request cancelled" error messages can name a cause.
-    pub fn cancel_with_reason(&self, reason: CancelReason) {
-        // Keep turn activation excluded until both the admitted control and
-        // the legacy shared token have been canceled.
-        let controls = self
-            .turn_controls
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(control) = controls.target() {
-            *control
-                .reason
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reason);
-            control.cancel.cancel();
-        }
-        match self.cancel_reason.lock() {
-            Ok(mut slot) => *slot = Some(reason),
-            Err(poisoned) => *poisoned.into_inner() = Some(reason),
-        }
-        match self.cancel_token.lock() {
-            Ok(token) => token.cancel(),
-            Err(poisoned) => poisoned.into_inner().cancel(),
-        }
+    /// Cancel tail shared by `cancel_with_reason` and `cancel_turn`: clear
+    /// the retry status and drain any pending test-support mock approval
+    /// publications so their waiters observe the host cancellation.
+    fn cancel_tail(&self) {
         codewhale_runtime::retry_status::clear();
         #[cfg(any(test, feature = "test-support"))]
         if let Some(sources) = self.mock_approval_publications.as_ref() {
@@ -764,6 +846,73 @@ impl EngineHandle {
         }
     }
 
+    /// Cancel the current request and latch the reason so downstream
+    /// "request cancelled" error messages can name a cause.
+    pub fn cancel_with_reason(&self, reason: CancelReason) {
+        // Keep turn activation excluded until both the admitted control and
+        // the legacy shared token have been canceled.
+        let controls = self
+            .turn_controls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(control) = controls.target() {
+            *control
+                .reason
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reason);
+            control.cancel.cancel();
+        }
+        match self.cancel_reason.lock() {
+            Ok(mut slot) => *slot = Some(reason),
+            Err(poisoned) => *poisoned.into_inner() = Some(reason),
+        }
+        match self.cancel_token.lock() {
+            Ok(slot) => slot.token.cancel(),
+            Err(poisoned) => poisoned.into_inner().token.cancel(),
+        }
+        self.cancel_tail();
+    }
+
+    /// Cancel the turn whose ID was observed in `Event::TurnStarted`.
+    /// An accepted stop records its reason and fires the token before
+    /// settlement retires the ID. Once `TurnComplete` is published, the
+    /// ID can no longer match a later turn that reuses the same token.
+    /// A stale or unknown ID returns false without changing any turn.
+    #[must_use = "a false return means the observed turn was not cancelled"]
+    pub fn cancel_turn(&self, turn_id: &str, reason: CancelReason) -> bool {
+        let controls = self
+            .turn_controls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slot = self
+            .cancel_token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.turn_id.as_deref() != Some(turn_id) {
+            return false;
+        }
+        if let Some(control) = controls.active.as_ref() {
+            *control
+                .reason
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reason);
+        }
+        match self.cancel_reason.lock() {
+            Ok(mut latch) => *latch = Some(reason),
+            Err(poisoned) => *poisoned.into_inner() = Some(reason),
+        }
+        // Fire while the controls + slot locks are held so the match,
+        // the fire, and the next identity install cannot interleave;
+        // cloning the token out and firing after the unlock left a
+        // window where the fired token belonged to an already-reused
+        // slot. `CancellationToken::cancel` is sync and takes no other
+        // project lock here.
+        slot.token.cancel();
+        drop(slot);
+        self.cancel_tail();
+        true
+    }
+
     /// Snapshot the exact existing target control for one captured transport
     /// wait. It cannot follow a later turn or reset the admitted token.
     pub fn captured_turn_cancel(&self) -> CancellationToken {
@@ -776,6 +925,7 @@ impl EngineHandle {
                 self.cancel_token
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .token
                     .clone()
             })
     }
@@ -792,8 +942,8 @@ impl EngineHandle {
             return control.cancel.is_cancelled();
         }
         match self.cancel_token.lock() {
-            Ok(token) => token.is_cancelled(),
-            Err(poisoned) => poisoned.into_inner().is_cancelled(),
+            Ok(slot) => slot.token.is_cancelled(),
+            Err(poisoned) => poisoned.into_inner().token.is_cancelled(),
         }
     }
 
@@ -1053,6 +1203,23 @@ impl EngineHandle {
         }
     }
 
+    #[must_use]
+    pub fn approval_is_pending(&self, id: &str) -> bool {
+        if self
+            .current_approval
+            .lock()
+            .as_ref()
+            .is_some_and(|source| source.is_for(id))
+        {
+            return true;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if self.mock_approval_publications.is_some() {
+            return true;
+        }
+        false
+    }
+
     /// Approve a pending tool call because a person said yes.
     pub async fn approve_tool_call(&self, id: impl Into<String>) -> Result<()> {
         self.approve_tool_call_by(id, ApprovalDecider::User).await
@@ -1232,6 +1399,39 @@ impl EngineHandle {
             .map_err(|_| anyhow::anyhow!("Engine dropped context budget oneshot"))
     }
 
+    pub fn enable_terminal_transcripts(&self) {
+        self.turn_controls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .transcripts
+            .get_or_insert_with(VecDeque::new);
+    }
+
+    pub fn take_terminal_transcript(
+        &self,
+        source: &crate::core::ops::SessionSnapshotSource,
+    ) -> TerminalTranscriptLookup {
+        let mut controls = self
+            .turn_controls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(queue) = controls.transcripts.as_mut() else {
+            return TerminalTranscriptLookup::Unavailable;
+        };
+        if let Some(transcript) = queue
+            .iter()
+            .position(|entry| entry.source.as_ref() == Some(source))
+            .and_then(|index| queue.remove(index))
+        {
+            return TerminalTranscriptLookup::Retained(transcript);
+        }
+        if source.turn_id.is_some() && source.compaction_id.is_none() {
+            TerminalTranscriptLookup::NotRetained
+        } else {
+            TerminalTranscriptLookup::Unavailable
+        }
+    }
+
     /// Request a snapshot of the current session state.
     /// Returns the snapshot directly via a oneshot channel, avoiding
     /// competition with the SSE event stream on the mpsc receiver.
@@ -1279,6 +1479,22 @@ impl EngineHandle {
         rx.await
             .map_err(|_| anyhow::anyhow!("Engine dropped MCP bootstrap oneshot"))?
             .map_err(anyhow::Error::msg)
+    }
+
+    pub async fn drop_mcp_connection_for_auth_change(&self, name: &str) -> bool {
+        let pool = {
+            let slot = self
+                .mcp_pool_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.pool.upgrade()
+        };
+        let Some(pool) = pool else {
+            return false;
+        };
+        let mut pool = pool.lock().await;
+        pool.drop_connection_for_auth_change(name);
+        true
     }
 
     /// Retry one failed server through the existing engine-owned pool.

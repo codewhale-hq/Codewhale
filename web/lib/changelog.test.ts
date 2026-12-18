@@ -1,3 +1,4 @@
+import { changelogStatus } from "./changelog-status";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CHANGELOG } from "./changelog.generated";
@@ -105,5 +106,39 @@ Trailing prose that is not a bullet.
     expect(clipped.slice(0, -1).trimEnd()).toMatch(/word\d+$/);
     expect(clip("short", 100)).toBe("short");
     expect(plainText("  **a**   [b](c) `d`  ")).toBe("a b d");
+  });
+});
+
+describe("changelog publication status", () => {
+  const published = {
+    version: "1.2.3", tag: "v1.2.3", publishedAt: "2026-12-09T22:49:03Z",
+    url: "https://github.com/codewhale-hq/Codewhale/releases/tag/v1.2.3",
+  };
+  const dated = { version: "1.2.4", date: "2026-12-13", unreleased: false, sourceCandidate: false };
+
+  it("withholds a preparation date even when a candidate already has a dated heading", () => {
+    for (const latest of [published, null]) {
+      expect(changelogStatus(dated, latest, dated.version)).toEqual({
+        candidate: true, date: null, publishedUrl: null,
+      });
+    }
+  });
+
+  it("retains a version-specific candidate and its full GitHub heading anchor", () => {
+    const [candidate] = parseChangelog("## [1.2.4] - Unreleased candidate").releases;
+    expect(changelogAnchor(candidate)).toBe("124---unreleased-candidate");
+    expect(changelogStatus(candidate, null, null)).toEqual({
+      candidate: true, date: null, publishedUrl: null,
+    });
+  });
+
+  it("uses the publication timestamp when a release goes live and preserves older entries", () => {
+    const now = { ...dated, version: published.version };
+    expect(changelogStatus(now, published, now.version)).toEqual({
+      candidate: false, date: published.publishedAt, publishedUrl: published.url,
+    });
+    expect(changelogStatus({ ...dated, version: "1.2.2" }, published, dated.version)).toEqual({
+      candidate: false, date: dated.date, publishedUrl: null,
+    });
   });
 });

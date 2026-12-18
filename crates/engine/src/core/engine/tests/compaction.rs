@@ -386,7 +386,7 @@ async fn failed_emergency_compaction_preserves_history_instead_of_trimming() {
     );
     let requests = client.captured_requests();
     assert_eq!(requests[0].tools.as_deref(), Some(tools.as_slice()));
-    assert_eq!(requests[0].tool_choice, Some(json!("none")));
+    assert_eq!(requests[0].tool_choice, Some(default_tool_choice(false)));
     assert_eq!(requests[0].system, engine.session.system_prompt);
 }
 
@@ -671,6 +671,13 @@ async fn emergency_recovery_preserves_history_when_disabled_or_unnecessary() {
                         Some(crate::llm_client::LlmError::ContextLengthError(_))
                     ))
             );
+            // The disabled-compaction refusal is a local configuration stop,
+            // not a provider answer: it must carry Runtime all the way from
+            // the setter to the terminal latch.
+            assert_eq!(
+                turn.context_recovery_source,
+                Some(crate::core::events::TurnErrorSource::Runtime)
+            );
             let message = engine
                 .report_context_recovery_failure(&mut turn)
                 .await
@@ -678,6 +685,11 @@ async fn emergency_recovery_preserves_history_when_disabled_or_unnecessary() {
             assert!(
                 message.contains("Automatic compaction is disabled"),
                 "{message}"
+            );
+            assert_eq!(
+                turn.terminal_error_source,
+                Some(crate::core::events::TurnErrorSource::Runtime),
+                "the disabled-setting refusal must latch Runtime, not Model"
             );
             assert!(
                 engine
@@ -705,6 +717,74 @@ async fn emergency_recovery_preserves_history_when_disabled_or_unnecessary() {
             usize::from(!automatic)
         );
     }
+}
+
+/// The compaction-thrash refusal also borrows the recovery-rejection slot,
+/// and like the disabled-setting refusal it is a local engine decision: it
+/// must carry a Runtime source from the setter to the terminal latch, never
+/// Model.
+#[tokio::test]
+async fn thrash_refusal_reports_a_runtime_recovery_source() {
+    use crate::llm_client::mock::MockLlmClient;
+    let _env_lock = lock_test_env();
+    let workspace = tempdir().unwrap();
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", workspace.path());
+    let mut config = deterministic_engine_config(workspace.path());
+    config.compaction.enabled = true;
+    let (mut engine, _handle) = Engine::new(config, &Config::default());
+    engine.session.messages = (0..8)
+        .map(|index| Message {
+            role: if index % 2 == 0 {
+                Role::User
+            } else {
+                Role::Assistant
+            },
+            content: vec![ContentBlock::Text {
+                text: format!("Original conversation step {index}"),
+                cache_control: None,
+            }],
+        })
+        .collect::<Vec<_>>()
+        .into();
+    assert!(crate::compaction::has_compactable_history(
+        &engine.session.messages
+    ));
+    let client = MockLlmClient::new(Vec::new());
+    let mut turn = TurnContext::new(u32::MAX);
+    // Thrash fixture: repeated compaction attempts inside the last two steps.
+    turn.stop_diagnostics.automatic_compaction_attempts = 2;
+    turn.last_compaction_step = Some(turn.step);
+    assert!(
+        turn.compaction_thrash_message().is_some(),
+        "the fixture must trip the thrash detector"
+    );
+    assert!(
+        !engine
+            .recover_context_overflow(&client, None, "preflight token budget", &mut turn)
+            .await
+    );
+    assert_eq!(client.call_count(), 0);
+    assert!(
+        turn.context_recovery_rejection.is_some(),
+        "the thrash refusal borrows the recovery-rejection slot"
+    );
+    assert_eq!(
+        turn.context_recovery_source,
+        Some(crate::core::events::TurnErrorSource::Runtime)
+    );
+    let message = engine
+        .report_context_recovery_failure(&mut turn)
+        .await
+        .expect("thrash explanation");
+    assert!(
+        message.contains("Context filled again within two model steps"),
+        "{message}"
+    );
+    assert_eq!(
+        turn.terminal_error_source,
+        Some(crate::core::events::TurnErrorSource::Runtime),
+        "the thrash refusal must latch Runtime, not Model"
+    );
 }
 
 #[test]
@@ -754,5 +834,400 @@ fn a_request_that_cannot_fit_names_the_cause_and_one_next_step() {
     assert!(
         !message.contains("/model"),
         "headless has no command layer: {message}"
+    );
+}
+
+#[tokio::test]
+async fn manual_compaction_reuses_the_last_turn_request_header() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+    let _env_lock = lock_test_env();
+    let _cost_scope = crate::cost_status::test_scope();
+    let workspace = tempdir().expect("isolated compaction workspace");
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", workspace.path());
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(|request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).expect("request JSON");
+            if body["stream"] == json!(true) {
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(concat!(
+                        "data: {\"id\":\"turn\",\"choices\":[{\"index\":0,",
+                        "\"delta\":{\"content\":\"The store migration is transactional now.\"},",
+                        "\"finish_reason\":null}]}\n\n",
+                        "data: {\"id\":\"turn\",\"choices\":[{\"index\":0,",
+                        "\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n",
+                    ))
+            } else {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "id": "summary",
+                    "object": "chat.completion",
+                    "model": codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL,
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": "Primary request: keep the session store migration transactional. Completed: the migration was made transactional. Next: run session_store::roundtrip and report the result." },
+                        "finish_reason": "stop",
+                    }],
+                    "usage": { "prompt_tokens": 41, "completion_tokens": 7, "total_tokens": 48 },
+                }))
+            }
+        })
+        .mount(&server)
+        .await;
+    let route_config = {
+        let provider = Some("deepseek".to_string());
+        let mut config: Config = Config::default();
+        config.provider = provider;
+        config
+    }
+    .with_legacy_root(
+        Some("fixture-key".to_string()),
+        Some(format!("{}/v1", server.uri())),
+    );
+    let (engine, handle) = Engine::new(
+        EngineConfig {
+            workspace: workspace.path().to_path_buf(),
+            snapshots_enabled: false,
+            subagents_enabled: false,
+            ..EngineConfig::default()
+        },
+        &route_config,
+    );
+    engine.config.todos.lock().await.add(
+        "Run the migration once".into(),
+        crate::tools::todo::TodoStatus::InProgress,
+    );
+    let run_task = tokio::spawn(engine.run());
+    let wait_for_terminal = |expect_compaction: bool| {
+        let handle = &handle;
+        async move {
+            let mut rx = handle.rx_event.write().await;
+            loop {
+                let event = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+                    .await
+                    .expect("engine terminal")
+                    .expect("engine event channel");
+                if let Event::TurnComplete {
+                    compaction_id,
+                    status,
+                    error,
+                    ..
+                } = event
+                {
+                    assert_eq!(compaction_id.is_some(), expect_compaction);
+                    assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+                    return;
+                }
+            }
+        }
+    };
+
+    handle
+        .send(external_user_message_op(
+            "Keep the session store migration transactional.",
+            AppMode::Agent,
+            &route_config,
+        ))
+        .await
+        .expect("send turn");
+    wait_for_terminal(false).await;
+    handle
+        .send(Op::CompactContext {
+            id: "compact-header-parity".to_string(),
+            route: resolved_route_for_test(
+                &route_config,
+                codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL,
+            ),
+            compaction: Box::new(CompactionConfig::default()),
+        })
+        .await
+        .expect("send manual compaction");
+    wait_for_terminal(true).await;
+    let snapshot = handle
+        .get_session_snapshot()
+        .await
+        .expect("compacted snapshot");
+    let checkpoint = snapshot
+        .messages
+        .iter()
+        .find(|message| crate::compaction::is_compaction_checkpoint_message(message))
+        .expect("stamped checkpoint");
+    let checkpoint_text = message_text_of(checkpoint);
+    assert_eq!(
+        checkpoint_text
+            .matches("[~] #1 Run the migration once")
+            .count(),
+        1
+    );
+    assert!(
+        !serde_json::to_string(&snapshot.system_prompt)
+            .unwrap()
+            .contains("Run the migration once")
+    );
+    let artifacts = codewhale_runtime::artifacts::artifact_sessions_root()
+        .unwrap()
+        .join(&snapshot.session_id)
+        .join("artifacts");
+    let transfer = fs::read_dir(artifacts)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("context-transfer-") && name.ends_with(".md")
+        })
+        .expect("context transfer document");
+    let handoff = fs::read_to_string(transfer).unwrap();
+    assert_eq!(handoff.matches("[~] #1 Run the migration once").count(), 1);
+    run_task.abort();
+
+    let bodies = server
+        .received_requests()
+        .await
+        .expect("recorded requests")
+        .iter()
+        .map(|request| serde_json::from_slice::<Value>(&request.body).expect("request JSON"))
+        .collect::<Vec<_>>();
+    let turn = bodies
+        .iter()
+        .find(|body| body["stream"] == json!(true))
+        .expect("turn request");
+    let summary = bodies.last().expect("summary request");
+    assert_ne!(summary["stream"], json!(true), "{bodies:#?}");
+    assert!(
+        turn["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty()),
+        "the turn must carry tools for this check: {turn:#}"
+    );
+    for key in [
+        "model",
+        "tools",
+        "tool_choice",
+        "reasoning_effort",
+        "thinking",
+    ] {
+        assert_eq!(turn.get(key), summary.get(key), "summary {key}");
+    }
+    let turn_messages = serde_json::to_string(&turn["messages"]).expect("serialize turn");
+    let summary_messages = serde_json::to_string(&summary["messages"]).expect("serialize summary");
+    assert!(!summary_messages.contains("Run the migration once"));
+    assert!(
+        summary_messages.starts_with(turn_messages.strip_suffix(']').expect("JSON array")),
+        "summary history diverges from the turn prefix:\nturn: {turn_messages}\nsummary: {summary_messages}"
+    );
+}
+
+#[tokio::test]
+async fn session_restore_clears_stale_last_request_tools_and_manual_compact_reconstructs_active_tools()
+ {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+    let _env_lock = lock_test_env();
+    let _cost_scope = crate::cost_status::test_scope();
+    let workspace = tempdir().expect("isolated compaction workspace");
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", workspace.path());
+
+    let (mut unit_engine, _unit_handle) = Engine::new(
+        deterministic_engine_config(workspace.path()),
+        &Config::default(),
+    );
+    unit_engine.session.last_request_tools = Some(vec![catalog_tool("stale_tool")]);
+    unit_engine.restore_session_history(Vec::new(), None, false);
+    assert!(unit_engine.session.last_request_tools.is_none());
+    unit_engine.session.last_request_tools = Some(vec![catalog_tool("stale_tool")]);
+    assert!(
+        unit_engine
+            .install_synced_session_id("session-after-switch".to_string())
+            .is_some()
+    );
+    assert!(unit_engine.session.last_request_tools.is_none());
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(|request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).expect("request JSON");
+            if body["stream"] == json!(true) {
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(concat!(
+                        "data: {\"id\":\"turn\",\"choices\":[{\"index\":0,",
+                        "\"delta\":{\"content\":\"Acknowledged.\"},",
+                        "\"finish_reason\":null}]}\n\n",
+                        "data: {\"id\":\"turn\",\"choices\":[{\"index\":0,",
+                        "\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n",
+                    ))
+            } else {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "id": "summary",
+                    "object": "chat.completion",
+                    "model": codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL,
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": "Primary request: plan the restored session. Completed: reviewed the prior notes. Next: outline the implementation steps." },
+                        "finish_reason": "stop",
+                    }],
+                    "usage": { "prompt_tokens": 31, "completion_tokens": 9, "total_tokens": 40 },
+                }))
+            }
+        })
+        .mount(&server)
+        .await;
+    let route_config = {
+        let mut config: Config = Config::default();
+        config.provider = Some("deepseek".to_string());
+        config
+    }
+    .with_legacy_root(
+        Some("fixture-key".to_string()),
+        Some(format!("{}/v1", server.uri())),
+    );
+    let (engine, handle) = Engine::new(
+        EngineConfig {
+            workspace: workspace.path().to_path_buf(),
+            snapshots_enabled: false,
+            subagents_enabled: false,
+            ..EngineConfig::default()
+        },
+        &route_config,
+    );
+    let run_task = tokio::spawn(engine.run());
+    let wait_for_terminal = |expect_compaction: bool| {
+        let handle = &handle;
+        async move {
+            let mut rx = handle.rx_event.write().await;
+            loop {
+                let event = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+                    .await
+                    .expect("engine terminal")
+                    .expect("engine event channel");
+                if let Event::TurnComplete {
+                    compaction_id,
+                    status,
+                    error,
+                    ..
+                } = event
+                {
+                    assert_eq!(compaction_id.is_some(), expect_compaction);
+                    assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+                    return;
+                }
+            }
+        }
+    };
+
+    let mut session_a_turn =
+        external_user_message_op("Session A work turn.", AppMode::Agent, &route_config);
+    if let Op::SendMessage(TurnSpec { allowed_tools, .. }) = &mut session_a_turn {
+        *allowed_tools = Some(vec!["read".to_string()]);
+    }
+    handle.send(session_a_turn).await.expect("send agent turn");
+    wait_for_terminal(false).await;
+
+    handle
+        .send(Op::SyncSession {
+            expected: None,
+            control: crate::core::ops::SessionControlId::new(),
+            session_id: Some("resumed-plan-session".to_string()),
+            messages: vec![
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text {
+                        text: "Resumed session prompt.".to_string(),
+                        cache_control: None,
+                    }],
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: vec![ContentBlock::Text {
+                        text: "Resumed session assistant reply.".to_string(),
+                        cache_control: None,
+                    }],
+                },
+            ],
+            system_prompt: None,
+            system_prompt_override: false,
+            model: codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL.to_string(),
+            workspace: workspace.path().to_path_buf(),
+            mode: AppMode::Plan,
+            agent_preset: None,
+        })
+        .await
+        .expect("sync resumed plan session");
+    {
+        let mut rx = handle.rx_event.write().await;
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+                .await
+                .expect("session sync event")
+                .expect("engine event channel");
+            if matches!(event, Event::SessionUpdated { .. }) {
+                break;
+            }
+        }
+    }
+
+    handle
+        .send(Op::CompactContext {
+            id: "compact-right-after-resume".to_string(),
+            route: resolved_route_for_test(
+                &route_config,
+                codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL,
+            ),
+            compaction: Box::new(CompactionConfig::default()),
+        })
+        .await
+        .expect("send post-resume manual compaction");
+    wait_for_terminal(true).await;
+
+    handle
+        .send(external_user_message_op(
+            "Session B plan turn.",
+            AppMode::Plan,
+            &route_config,
+        ))
+        .await
+        .expect("send plan turn");
+    wait_for_terminal(false).await;
+    run_task.abort();
+
+    let bodies = server
+        .received_requests()
+        .await
+        .expect("recorded requests")
+        .iter()
+        .map(|request| serde_json::from_slice::<Value>(&request.body).expect("request JSON"))
+        .collect::<Vec<_>>();
+    assert_eq!(bodies.len(), 3, "{bodies:#?}");
+    let agent_turn = &bodies[0];
+    let resumed_summary = &bodies[1];
+    let plan_turn = &bodies[2];
+    assert_eq!(agent_turn["stream"], json!(true));
+    assert_ne!(resumed_summary["stream"], json!(true));
+    assert_eq!(plan_turn["stream"], json!(true));
+    assert!(
+        resumed_summary["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty()),
+        "manual /compact right after /resume must reconstruct active tools: {resumed_summary:#}"
+    );
+    assert_ne!(
+        agent_turn["tools"], plan_turn["tools"],
+        "Session A and restored Session B must have distinct tool catalogs to detect stale leakage"
+    );
+    assert_eq!(
+        resumed_summary["tools"], plan_turn["tools"],
+        "manual /compact after /resume must send the restored session's tools, not stale Agent tools or None"
+    );
+    assert_eq!(
+        resumed_summary.get("tool_choice"),
+        plan_turn.get("tool_choice")
     );
 }

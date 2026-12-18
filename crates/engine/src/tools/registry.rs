@@ -48,6 +48,23 @@ pub fn override_refusal_notice(tool_name: &str) -> String {
     )
 }
 
+fn disabled_tool_aliases(tool_name: &str) -> Vec<&str> {
+    let lower = tool_name.to_ascii_lowercase();
+    match lower.as_str() {
+        "read" | "read_file" => vec!["read", "read_file"],
+        "write" | "write_file" => vec!["write", "write_file"],
+        "edit" | "edit_file" => vec!["edit", "edit_file"],
+        "bash" | "exec_shell" => vec!["bash", "exec_shell"],
+        _ => {
+            let canonical = crate::conversation_modes::CREATOR_TOOL_NAMES
+                .iter()
+                .copied()
+                .find(|reserved| reserved.eq_ignore_ascii_case(tool_name));
+            canonical.map_or_else(|| vec![tool_name], |name| vec![tool_name, name])
+        }
+    }
+}
+
 impl ToolRegistry {
     /// Create a new empty registry with the given context.
     #[must_use]
@@ -62,6 +79,18 @@ impl ToolRegistry {
 
     /// Register a tool in the registry.
     pub fn register(&mut self, tool: Arc<dyn ToolSpec>) {
+        self.try_register(tool);
+    }
+
+    fn try_register(&mut self, tool: Arc<dyn ToolSpec>) -> bool {
+        if !self
+            .context
+            .features
+            .enabled(codewhale_runtime::features::Feature::ShellTool)
+            && crate::core::engine::tool_catalog::is_shell_tool_name(tool.name())
+        {
+            return false;
+        }
         let name = tool.name().to_string();
         if let Some(previous) = self.tools.get(&name) {
             tracing::warn!(
@@ -72,6 +101,7 @@ impl ToolRegistry {
         }
         self.tools.insert(name, tool);
         self.invalidate_api_cache();
+        true
     }
 
     /// Register multiple tools at once.
@@ -372,10 +402,8 @@ impl ToolRegistry {
     #[must_use]
     pub fn to_api_tools_with_cache(&self, enable_cache: bool) -> Vec<Tool> {
         let mut tools = self.to_api_tools();
-        if enable_cache && let Some(last) = tools.last_mut() {
-            last.cache_control = Some(codewhale_models::CacheControl {
-                cache_type: "ephemeral".to_string(),
-            });
+        if enable_cache {
+            apply_tool_cache_breakpoint(&mut tools);
         }
         tools
     }
@@ -515,23 +543,21 @@ impl ToolRegistry {
         for (tool_name, override_cfg) in overrides {
             match override_cfg {
                 codewhale_runtime::config::ToolOverride::Disabled => {
-                    let canonical = crate::conversation_modes::CREATOR_TOOL_NAMES
-                        .iter()
-                        .copied()
-                        .find(|reserved| reserved.eq_ignore_ascii_case(tool_name));
-                    let removed = self.remove_tool(tool_name)
-                        || canonical.is_some_and(|reserved| self.remove_tool(reserved));
-                    if removed {
+                    let names = disabled_tool_aliases(tool_name);
+                    let mut removed = false;
+                    for alias in names {
+                        removed |= self.remove_tool(alias);
+                    }
+                    if removed
+                        || tool_name
+                            .eq_ignore_ascii_case(codewhale_tools::names::PRUNE_CONTEXT_NAME)
+                    {
                         tracing::info!("Tool '{}' disabled via config override", tool_name);
                     } else {
                         tracing::warn!("Cannot disable tool '{}': not registered", tool_name);
                     }
                 }
-                _ if builtin_names.contains(tool_name)
-                    || crate::conversation_modes::CREATOR_TOOL_NAMES
-                        .iter()
-                        .any(|reserved| reserved.eq_ignore_ascii_case(tool_name)) =>
-                {
+                _ if builtin_names.contains(tool_name) || is_reserved_tool_name(tool_name) => {
                     tracing::error!("{}", override_refusal_notice(tool_name));
                     refused.push(tool_name.clone());
                 }
@@ -545,8 +571,9 @@ impl ToolRegistry {
                         executor.clone(),
                     ) {
                         Some(replacement) => {
-                            self.register(replacement);
-                            tracing::info!("Tool '{}' replaced via config override", tool_name);
+                            if self.try_register(replacement) {
+                                tracing::info!("Tool '{}' replaced via config override", tool_name);
+                            }
                         }
                         None => {
                             if self.remove_tool(tool_name) {
@@ -604,10 +631,7 @@ impl ToolRegistry {
                 );
                 continue;
             }
-            if crate::conversation_modes::CREATOR_TOOL_NAMES
-                .iter()
-                .any(|reserved| reserved.eq_ignore_ascii_case(tool.name()))
-            {
+            if is_reserved_tool_name(tool.name()) {
                 tracing::error!(
                     previous_origin = "reserved built-in tool",
                     plugin_origin = ?tool.registration_origin(),
@@ -616,8 +640,9 @@ impl ToolRegistry {
                 );
                 continue;
             }
-            self.register(tool);
-            count += 1;
+            if self.try_register(tool) {
+                count += 1;
+            }
         }
         if count > 0 {
             tracing::info!(
@@ -628,6 +653,21 @@ impl ToolRegistry {
     }
 }
 
+pub fn apply_tool_cache_breakpoint(tools: &mut [Tool]) {
+    for tool in tools.iter_mut() {
+        tool.cache_control = None;
+    }
+    let idx = tools
+        .iter()
+        .rposition(|tool| !tool.defer_loading.unwrap_or(false))
+        .or_else(|| (!tools.is_empty()).then(|| tools.len() - 1));
+    if let Some(idx) = idx {
+        tools[idx].cache_control = Some(codewhale_models::CacheControl {
+            cache_type: "ephemeral".to_string(),
+        });
+    }
+}
+
 /// The complete model-visible and dispatchable surface for a machine or role
 /// whose contract is evidence collection without project/process mutation.
 pub fn readonly_evidence_tool_name(name: &str) -> bool {
@@ -635,8 +675,6 @@ pub fn readonly_evidence_tool_name(name: &str) -> bool {
         name,
         "read"
             | "bash"
-            | "File"
-            | "Bash"
             | "Web"
             | "web.run"
             | "load_skill"
@@ -647,30 +685,22 @@ pub fn readonly_evidence_tool_name(name: &str) -> bool {
 }
 
 /// True when a concrete registered tool is safe on the read-only evidence
-/// surface. Static read-only capability is sufficient except for Git/review:
-/// those may invoke repository-configured helpers, so their safety cannot be
-/// proven from the tool declaration alone. Scouts can still inspect Git through
+/// surface. Static read-only capability is sufficient except for tools that
+/// declare `StartsWorkspaceProgram` (Git/review): those may invoke
+/// repository-configured helpers, so their safety cannot be proven from the
+/// tool declaration alone. Scouts can still inspect Git through
 /// classifier-bounded lowercase `bash` commands.
 pub fn readonly_evidence_tool(tool: &dyn ToolSpec) -> bool {
     readonly_evidence_tool_name(tool.name())
-        || !matches!(tool.name(), "Git" | "review") && tool.is_read_only()
+        || tool.is_read_only()
+            && !tool
+                .capabilities()
+                .contains(&ToolCapability::StartsWorkspaceProgram)
 }
 
 fn project_readonly_evidence_schema(name: &str, schema: &mut Value) {
     if name == "bash" {
         super::shell::strip_readonly_bash_schema_properties(schema);
-        return;
-    }
-    if name == "Bash" {
-        *schema = super::shell::readonly_bash_input_schema();
-        return;
-    }
-    if name == "Run" {
-        // The shared classifier remains authoritative for `args`; the schema
-        // removes the only field that can name verifier programs.
-        if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-            properties.remove("commands");
-        }
         return;
     }
     // Probe with `pointer_mut`, never `schema["properties"]["action"]["enum"]`:
@@ -688,18 +718,12 @@ fn project_readonly_evidence_schema(name: &str, schema: &mut Value) {
     else {
         return;
     };
-    match name {
-        "File" => actions.retain(|action| {
-            action.as_str().is_some_and(|action| {
-                matches!(action, "read" | "list" | "search_name" | "search_content")
-            })
-        }),
-        "Web" => actions.retain(|action| {
+    if name == "Web" {
+        actions.retain(|action| {
             action
                 .as_str()
                 .is_some_and(|action| matches!(action, "search" | "fetch"))
-        }),
-        _ => {}
+        });
     }
 }
 
@@ -710,6 +734,15 @@ pub fn enforce_tool_authority(
     context: &ToolContext,
 ) -> Result<(), ToolError> {
     crate::tools::execution_envelope::enforce_tool_denial(context, name, input)?;
+    if crate::core::engine::tool_catalog::is_shell_tool_name(name)
+        && !context
+            .features
+            .enabled(codewhale_runtime::features::Feature::ShellTool)
+    {
+        return Err(ToolError::not_available(format!(
+            "Tool '{name}' is disabled by feature flag"
+        )));
+    }
     if let Some(mode) = context.acp_host {
         let canonical = codewhale_execpolicy::canonical_action::canonical_action_alias(name, input);
         if matches!(name, "bash" | "Bash" | "exec_shell") || canonical.starts_with("exec_shell") {
@@ -742,7 +775,6 @@ pub fn enforce_tool_authority(
             "read"
                 | "write"
                 | "edit"
-                | "File"
                 | "read_file"
                 | "write_file"
                 | "edit_file"
@@ -752,8 +784,6 @@ pub fn enforce_tool_authority(
                 | "Git"
                 | "apply_patch"
                 | "bash"
-                | "Bash"
-                | "context_archive_get"
                 | "context_archive_search"
                 | "present"
         ) && tool.extension_caller().is_none()
@@ -854,7 +884,7 @@ pub fn enforce_tool_authority(
                 return Ok(());
             }
             return Err(ToolError::permission_denied(format!(
-                "worker '{}' cannot run unbounded verification arguments or commands. Re-run the default gate instead: drop `commands` (run_verifiers) and any flag that can redirect what runs (run_tests `args` may only select tests), and report the blocked probe to the parent rather than working around it.",
+                "worker '{}' cannot run unbounded verification arguments. Re-run the default gate instead: drop any flag that can redirect what runs (run_tests `args` may only select tests), and report the blocked probe to the parent rather than working around it.",
                 authority.owner
             )));
         }
@@ -904,9 +934,7 @@ pub fn enforce_tool_authority(
 
 fn authority_mutation_paths(name: &str, input: &Value) -> Result<Option<Vec<String>>, ToolError> {
     let canonical = codewhale_execpolicy::canonical_action::canonical_action_alias(name, input);
-    let is_patch = canonical == "apply_patch"
-        || (name == "File" && input.get("action").and_then(Value::as_str) == Some("patch"));
-    if is_patch {
+    if canonical == "apply_patch" {
         let mut patch_input =
             codewhale_tools::param_alias::with_canonical_path_argument(input).into_owned();
         if let Some(object) = patch_input.as_object_mut() {
@@ -918,11 +946,6 @@ fn authority_mutation_paths(name: &str, input: &Value) -> Result<Option<Vec<Stri
         return Ok(Some(paths));
     }
     let path_bound = matches!(canonical, "write_file" | "edit_file" | "fim_edit")
-        || (name == "File"
-            && input
-                .get("action")
-                .and_then(Value::as_str)
-                .is_some_and(|action| matches!(action, "write" | "edit")))
         || (name == "pandoc_convert" && input.get("output_path").is_some());
     if !path_bound {
         return Ok(None);
@@ -950,6 +973,160 @@ pub(crate) fn mutation_target_paths(name: &str, input: &Value) -> Vec<String> {
     paths
 }
 
+pub const RESERVED_TOOL_NAMES: &[&str] = &[
+    "read",
+    "write",
+    "edit",
+    "File",
+    "read_file",
+    "write_file",
+    "edit_file",
+    "list_dir",
+    "retrieve_tool_result",
+    "present",
+    "show_data",
+    "bash",
+    "Bash",
+    "terminal_run",
+    "terminal_send",
+    "terminal_wait",
+    "terminal_cancel",
+    "terminal_reset",
+    "terminal/run",
+    "terminal/send",
+    "terminal/wait",
+    "terminal/cancel",
+    "terminal/reset",
+    "file_search",
+    "grep_files",
+    "Git",
+    "diagnostics",
+    "tui_help",
+    "pandoc_convert",
+    "image_ocr",
+    "read_media",
+    "load_skill",
+    "project_map",
+    "Run",
+    "validate_data",
+    "context_archive_get",
+    "context_archive_search",
+    "tasks",
+    "github",
+    "automation",
+    "send_later",
+    "task_shell_wait",
+    "Web",
+    "web.run",
+    "finance",
+    "image_analyze",
+    "request_user_input",
+    "apply_patch",
+    "revert_turn",
+    "speech",
+    "tts",
+    "rlm",
+    "harness",
+    "handle_read",
+    "review",
+    "verify",
+    "note",
+    "fim_edit",
+    "remember",
+    "memory_search",
+    "memory_get",
+    "session_search",
+    "session_get",
+    "lsp",
+    "notify",
+    "request_plugin_install",
+    "start_mcp_server",
+    "registry_sync",
+    "start_registry_mcp_server",
+    "todo_write",
+    "work_update",
+    "TodoWrite",
+    "todo",
+    "checklist_write",
+    "checklist_update",
+    "update_plan",
+    "create_goal",
+    "get_goal",
+    "update_goal",
+    "workflow",
+    "agent",
+    "agents/list",
+    "agents/message",
+    "agents/followup",
+    "agents/interrupt",
+    "agents/coordinate",
+    "agents/wait",
+    "tool_search",
+    "tool_search_tool_regex",
+    "tool_search_tool_bm25",
+    "multi_tool_use.parallel",
+    "code_execution",
+    "execute_tools",
+    "js_execution",
+    "authenticate",
+    "list_mcp_resources",
+    "list_mcp_resource_templates",
+    "mcp_read_resource",
+    "read_mcp_resource",
+    "mcp_get_prompt",
+];
+
+#[must_use]
+pub fn is_reserved_tool_name(name: &str) -> bool {
+    RESERVED_TOOL_NAMES
+        .iter()
+        .chain(crate::conversation_modes::CREATOR_TOOL_NAMES.iter())
+        .any(|reserved| reserved.eq_ignore_ascii_case(name))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DynamicToolNameRefusal {
+    Reserved,
+    Duplicate,
+}
+
+impl DynamicToolNameRefusal {
+    #[must_use]
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Reserved => "a name reserved for a built-in tool",
+            Self::Duplicate => "the same name as an earlier dynamic tool in the request",
+        }
+    }
+}
+
+#[must_use]
+pub fn dynamic_tool_name_refusal(
+    name: &str,
+    earlier: &[DynamicToolSpec],
+) -> Option<DynamicToolNameRefusal> {
+    if is_reserved_tool_name(name) {
+        Some(DynamicToolNameRefusal::Reserved)
+    } else if earlier.iter().any(|spec| spec.name == name) {
+        Some(DynamicToolNameRefusal::Duplicate)
+    } else {
+        None
+    }
+}
+
+pub fn validate_dynamic_tool_names(dynamic_tools: &[DynamicToolSpec]) -> Result<(), String> {
+    for (index, spec) in dynamic_tools.iter().enumerate() {
+        if let Some(refusal) = dynamic_tool_name_refusal(&spec.name, &dynamic_tools[..index]) {
+            return Err(format!(
+                "invalid request: dynamic tool `{}` uses {}",
+                codewhale_runtime::safe_label::SafeLabel::identifier(&spec.name),
+                refusal.reason()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Builder for constructing a `ToolRegistry` with common tools.
 pub struct ToolRegistryBuilder {
     tools: Vec<Arc<dyn ToolSpec>>,
@@ -972,9 +1149,6 @@ pub struct AgentToolSurfaceOptions {
     pub goal_state: Option<SharedGoalState>,
     pub goal_complete_judge: bool,
     pub goal_blocked_judge: bool,
-    /// Register the agent-callable `verify` self-critique tool (#4196).
-    /// Gated by `Feature::Verify` (`[features] verify_tool`), default on.
-    pub verify_tool_enabled: bool,
     /// `request_user_input` payload ceilings from `[tools]` (#5949). Carried on
     /// the surface options so model-spawned children inherit the parent's
     /// configured limits instead of silently falling back to the defaults.
@@ -998,7 +1172,6 @@ impl AgentToolSurfaceOptions {
             goal_state: None,
             goal_complete_judge: false,
             goal_blocked_judge: false,
-            verify_tool_enabled: true,
             user_input_limits: super::user_input::UserInputLimits::default(),
             request_plugin_install_enabled: true,
         }
@@ -1018,10 +1191,6 @@ impl ToolRegistryBuilder {
     /// Add a custom tool.
     #[must_use]
     pub fn with_tool(mut self, tool: Arc<dyn ToolSpec>) -> Self {
-        // A later builder step that supplies an existing name is an intended
-        // upgrade (`with_patch_tools` swaps the default `File` for the
-        // patch-capable one), so replace in place. `ToolRegistry::register`
-        // keeps warning about the collisions that are not planned (#5934).
         let name = tool.name().to_string();
         if let Some(slot) = self
             .tools
@@ -1041,16 +1210,28 @@ impl ToolRegistryBuilder {
     /// or `read` silently take over the builtin handler and its approval
     /// policy. The model-facing name is the bare `name`, so a second dynamic
     /// tool with the same name in another namespace is refused the same way.
-    /// Both refusals are logged with the two origins.
+    /// A name in [`RESERVED_TOOL_NAMES`] is refused whether or not that tool
+    /// is registered for this turn, so a later `with_subagent_tools` or a
+    /// builtin gated off by mode cannot be shadowed. Every refusal is logged.
     ///
-    /// Known limitation: the refusal reaches the log, not the runtime client
-    /// that sent the spec; rejecting it at the API boundary, and exposing a
-    /// namespaced model-facing name, are protocol changes.
+    /// Turn and thread admission reject the same specs with
+    /// [`validate_dynamic_tool_names`] before a registry is built, so the
+    /// runtime client is told; this refusal is defence in depth. Exposing a
+    /// namespaced model-facing name is a protocol change.
     #[must_use]
     pub fn with_dynamic_tools(mut self, dynamic_tools: &[DynamicToolSpec]) -> Self {
-        for spec in dynamic_tools {
+        for (index, spec) in dynamic_tools.iter().enumerate() {
             let tool: Arc<dyn ToolSpec> =
                 Arc::new(super::dynamic::RuntimeDynamicTool::new(spec.clone()));
+            if let Some(refusal) = dynamic_tool_name_refusal(&spec.name, &dynamic_tools[..index]) {
+                tracing::warn!(
+                    refused_origin = ?tool.registration_origin(),
+                    "Refusing runtime dynamic tool with {}: {}",
+                    refusal.reason(),
+                    codewhale_runtime::safe_label::SafeLabel::identifier(tool.name())
+                );
+                continue;
+            }
             if let Some(existing) = self
                 .tools
                 .iter()
@@ -1073,14 +1254,12 @@ impl ToolRegistryBuilder {
     #[must_use]
     pub fn with_file_tools(self) -> Self {
         use super::file::{EditFileTool, ListDirTool, ReadFileTool, WriteFileTool};
-        use super::file_tool::{EditTool, FileTool, ReadTool, WriteTool};
+        use super::file_tool::{EditTool, ReadTool, WriteTool};
         self.with_tool(Arc::new(ReadTool))
             .with_tool(Arc::new(WriteTool))
             .with_tool(Arc::new(EditTool))
-            // Compatibility-only execution names for saved transcripts and
-            // protocol clients. `model_visible=false` keeps them out of new
-            // catalogs.
-            .with_tool(Arc::new(FileTool::new("File")))
+            // Execution names protocol clients call directly.
+            // `model_visible=false` keeps them out of new catalogs.
             .with_tool(Arc::new(ReadFileTool))
             .with_tool(Arc::new(WriteFileTool))
             .with_tool(Arc::new(EditFileTool))
@@ -1092,10 +1271,8 @@ impl ToolRegistryBuilder {
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_read_only_file_tools(self) -> Self {
         use super::file::{ListDirTool, ReadFileTool};
-        use super::file_tool::FileTool;
         use super::file_tool::ReadTool;
         self.with_tool(Arc::new(ReadTool))
-            .with_tool(Arc::new(FileTool::read_only("File")))
             .with_tool(Arc::new(ReadFileTool))
             .with_tool(Arc::new(ListDirTool))
             .with_tool(Arc::new(
@@ -1115,9 +1292,6 @@ impl ToolRegistryBuilder {
     }
 
     /// Include shell execution tools.
-    ///
-    /// New turns expose lowercase `bash`; uppercase `Bash` remains a hidden
-    /// compatibility name for saved v0.9.x transcripts.
     #[must_use]
     pub fn with_shell_tools(self) -> Self {
         self.with_foreground_shell_tools().with_terminal_tools()
@@ -1129,18 +1303,16 @@ impl ToolRegistryBuilder {
     /// this surface instead of [`Self::with_shell_tools`].
     #[must_use]
     pub fn with_foreground_shell_tools(self) -> Self {
-        use super::shell::{BashTool, LowercaseBashTool};
+        use super::shell::LowercaseBashTool;
         self.with_tool(Arc::new(LowercaseBashTool))
-            .with_tool(Arc::new(BashTool::new("Bash")))
     }
 
     /// Include only the foreground, direct-argv read-only shell surface.
     #[must_use]
     pub fn with_read_only_shell_tool(mut self) -> Self {
-        use super::shell::{BashTool, LowercaseBashTool};
+        use super::shell::LowercaseBashTool;
         self.read_only_shell = true;
         self.with_tool(Arc::new(LowercaseBashTool))
-            .with_tool(Arc::new(BashTool::read_only("Bash")))
     }
 
     /// Include the stateful PTY terminal tools. Like `exec_shell`, these are
@@ -1150,18 +1322,13 @@ impl ToolRegistryBuilder {
     pub fn with_terminal_tools(self) -> Self {
         use super::terminal_session::{
             TerminalCancelTool, TerminalResetTool, TerminalRunTool, TerminalSendTool,
-            TerminalWaitTool, legacy_terminal_tool_aliases,
+            TerminalWaitTool,
         };
-        let mut builder = self
-            .with_tool(Arc::new(TerminalRunTool))
+        self.with_tool(Arc::new(TerminalRunTool))
             .with_tool(Arc::new(TerminalSendTool))
             .with_tool(Arc::new(TerminalWaitTool))
             .with_tool(Arc::new(TerminalCancelTool))
-            .with_tool(Arc::new(TerminalResetTool));
-        for alias in legacy_terminal_tool_aliases() {
-            builder = builder.with_tool(alias);
-        }
-        builder
+            .with_tool(Arc::new(TerminalResetTool))
     }
 
     /// OpenHarmony does not include the `portable-pty` dependency, so keep the
@@ -1190,13 +1357,6 @@ impl ToolRegistryBuilder {
     #[must_use]
     pub fn with_git_history_tools(self) -> Self {
         self
-    }
-
-    /// Include workspace diagnostics tool.
-    #[must_use]
-    pub fn with_diagnostics_tool(self) -> Self {
-        use super::diagnostics::DiagnosticsTool;
-        self.with_tool(Arc::new(DiagnosticsTool))
     }
 
     /// Include the `tui_help` command/keybinding reference (#1708). The
@@ -1255,13 +1415,6 @@ impl ToolRegistryBuilder {
         self.with_tool(Arc::new(LoadSkillTool))
     }
 
-    /// Include project mapping tools.
-    #[must_use]
-    pub fn with_project_tools(self) -> Self {
-        use super::project::ProjectMapTool;
-        self.with_tool(Arc::new(ProjectMapTool))
-    }
-
     /// Include cargo test runner tool.
     #[must_use]
     pub fn with_test_runner_tool(self) -> Self {
@@ -1286,9 +1439,8 @@ impl ToolRegistryBuilder {
     /// Include reads of the pre-compaction transcript archive.
     #[must_use]
     pub fn with_compaction_archive_tools(self) -> Self {
-        use super::context_archive::{ContextArchiveGetTool, ContextArchiveSearchTool};
-        self.with_tool(Arc::new(ContextArchiveGetTool))
-            .with_tool(Arc::new(ContextArchiveSearchTool))
+        use super::context_archive::ContextArchiveSearchTool;
+        self.with_tool(Arc::new(ContextArchiveSearchTool))
     }
 
     /// Include durable task, gate, PR-attempt, GitHub, and automation tools.
@@ -1346,25 +1498,12 @@ impl ToolRegistryBuilder {
     /// Include web search and fetch tools.
     ///
     /// These are feature-gated behind `Feature::WebSearch` in `tool_setup.rs`.
-    /// `finance` is registered separately via `with_finance_tool()` and is
-    /// NOT gated behind the web-search feature.
     #[must_use]
     pub fn with_web_tools(self) -> Self {
         use super::web_run::WebRunTool;
         use super::web_tool::WebTool;
         self.with_tool(Arc::new(WebTool::new("Web")))
             .with_tool(Arc::new(WebRunTool))
-    }
-
-    /// Include the `finance` market-data tool.
-    ///
-    /// This tool is registered unconditionally for agent modes and is NOT
-    /// gated behind `Feature::WebSearch` (it fetches financial data, not
-    /// web search results).
-    #[must_use]
-    pub fn with_finance_tool(self) -> Self {
-        use super::finance::FinanceTool;
-        self.with_tool(Arc::new(FinanceTool::new()))
     }
 
     /// Register the `image_analyze` vision tool.
@@ -1395,9 +1534,7 @@ impl ToolRegistryBuilder {
     /// Include patch tools (`apply_patch`).
     #[must_use]
     pub fn with_patch_tools(self) -> Self {
-        use super::file_tool::FileTool;
-        self.with_tool(Arc::new(FileTool::with_patch("File")))
-            .with_tool(Arc::new(super::apply_patch::ApplyPatchTool))
+        self.with_tool(Arc::new(super::apply_patch::ApplyPatchTool))
     }
 
     /// Include the `revert_turn` tool. Approval-gated since it mutates
@@ -1410,8 +1547,7 @@ impl ToolRegistryBuilder {
         self.with_tool(Arc::new(RevertTurnTool))
     }
 
-    /// Include the speech/TTS tool: `speech` is model-visible, `tts` is a
-    /// hidden compat alias for saved-transcript replay (#5941).
+    /// Include the `speech` (TTS) tool.
     #[must_use]
     pub fn with_speech_tools(
         self,
@@ -1419,12 +1555,7 @@ impl ToolRegistryBuilder {
         output_dir: Option<PathBuf>,
     ) -> Self {
         use super::speech::SpeechTool;
-        self.with_tool(Arc::new(SpeechTool::new(
-            "speech",
-            client.clone(),
-            output_dir.clone(),
-        )))
-        .with_tool(Arc::new(SpeechTool::alias("tts", client, output_dir)))
+        self.with_tool(Arc::new(SpeechTool::new(client, output_dir)))
     }
 
     /// Include the canonical persistent RLM session tool.
@@ -1432,13 +1563,6 @@ impl ToolRegistryBuilder {
     pub fn with_rlm_tool(self) -> Self {
         use super::rlm::RlmTool;
         self.with_tool(Arc::new(RlmTool::new(super::rlm::RLM_TOOL_NAME)))
-    }
-
-    /// Include the persistent, project-scoped continual-harness controller.
-    #[must_use]
-    pub fn with_harness_tool(self) -> Self {
-        use super::harness::HarnessTool;
-        self.with_tool(Arc::new(HarnessTool))
     }
 
     /// Include `handle_read`, the bounded projection reader for symbolic
@@ -1454,22 +1578,6 @@ impl ToolRegistryBuilder {
     pub fn with_review_tool(self, client: Option<CodewhaleClient>, model: String) -> Self {
         use super::review::ReviewTool;
         self.with_tool(Arc::new(ReviewTool::new(client, model)))
-    }
-
-    /// Include the agent-callable `verify` self-critique tool (#4196). The
-    /// critic runs at elevated reasoning (default `Max`) independent of the
-    /// session tier and is given no tools, so it cannot recurse into `verify`.
-    #[must_use]
-    pub fn with_verify_tool(self, client: Option<CodewhaleClient>, model: String) -> Self {
-        use super::verify::VerifyTool;
-        self.with_tool(Arc::new(VerifyTool::new(client, model)))
-    }
-
-    /// Include note tool.
-    #[must_use]
-    pub fn with_note_tool(self) -> Self {
-        use super::shell::NoteTool;
-        self.with_tool(Arc::new(NoteTool))
     }
 
     /// Include the FIM (Fill-in-the-Middle) edit tool.
@@ -1492,21 +1600,19 @@ impl ToolRegistryBuilder {
         self.with_tool(Arc::new(RememberTool))
     }
 
-    /// Include the native-memory retrieval tools alongside reviewed capture.
+    /// Include the native-memory retrieval tool alongside reviewed capture.
     #[must_use]
     pub fn with_native_memory_tools(self) -> Self {
-        use super::native_memory::{MemoryGetTool, MemorySearchTool};
+        use super::native_memory::MemorySearchTool;
         self.with_tool(Arc::new(MemorySearchTool))
-            .with_tool(Arc::new(MemoryGetTool))
     }
 
-    /// Include the prior-session recall tools (#5715). Always-on: they are
+    /// Include the prior-session recall tool (#5715). Always-on: it is
     /// read-only and workspace-scoped, so there is no opt-in to honor.
     #[must_use]
     pub fn with_session_recall_tools(self) -> Self {
-        use super::session::{SessionGetTool, SessionSearchTool};
+        use super::session::SessionSearchTool;
         self.with_tool(Arc::new(SessionSearchTool))
-            .with_tool(Arc::new(SessionGetTool))
     }
 
     /// Include the model-facing LSP intelligence tools. They reuse the
@@ -1619,15 +1725,12 @@ impl ToolRegistryBuilder {
             .with_file_tools()
             .with_present_tool()
             .with_show_data_tool()
-            .with_note_tool()
             .with_search_tools()
             .with_user_input_tool(user_input_limits)
             .with_git_tools()
             .with_git_history_tools()
-            .with_diagnostics_tool()
             .with_tui_help_tool()
             .with_lsp_tool()
-            .with_project_tools()
             .with_skill_tools()
             .with_test_runner_tool()
             .with_validation_tools()
@@ -1638,8 +1741,7 @@ impl ToolRegistryBuilder {
             .with_revert_turn_tool()
             .with_pandoc_tools()
             .with_image_ocr_tools()
-            .with_read_media_tool()
-            .with_finance_tool();
+            .with_read_media_tool();
 
         match shell_policy {
             codewhale_agent_contract::worker_profile::ShellPolicy::Full => {
@@ -1661,21 +1763,14 @@ impl ToolRegistryBuilder {
         model: String,
         options: AgentToolSurfaceOptions,
         todo_list: super::todo::SharedTodoList,
-        plan_state: super::plan::SharedPlanState,
     ) -> Self {
         let speech_client = client.clone();
         let vision_client = client.clone();
-        let verify_client = client.clone();
-        let verify_model = model.clone();
-        let goal_client = client.clone();
-        let goal_model = model.clone();
         let mut builder = self
             .with_agent_tools_policy(options.shell_policy, options.user_input_limits)
             .with_todo_tool(todo_list)
-            .with_plan_tool(plan_state)
             .with_review_tool(client.clone(), model.clone())
             .with_rlm_tool()
-            .with_harness_tool()
             .with_fim_tool(client, model);
 
         // No client means no speech provider to call: do not advertise a
@@ -1684,21 +1779,12 @@ impl ToolRegistryBuilder {
             builder = builder.with_speech_tools(speech_client, options.speech_output_dir.clone());
         }
 
-        if options.verify_tool_enabled {
-            builder = builder.with_verify_tool(verify_client, verify_model);
-        }
         if let Some(goal_state) = options.goal_state {
-            let gate = (options.goal_complete_judge || options.goal_blocked_judge)
-                .then_some(goal_client)
-                .flatten()
-                .map(|client| {
-                    Arc::new(super::goal::GoalGate::new(
-                        client,
-                        goal_model,
-                        options.goal_complete_judge,
-                        options.goal_blocked_judge,
-                    ))
-                });
+            let gate = super::goal::GoalGate::from_flags(
+                options.goal_complete_judge,
+                options.goal_blocked_judge,
+                None,
+            );
             builder = builder.with_goal_tools(goal_state, gate);
         }
         if options.apply_patch_enabled {
@@ -1733,43 +1819,16 @@ impl ToolRegistryBuilder {
         runtime: super::subagent::SubAgentRuntime,
         options: AgentToolSurfaceOptions,
         todo_list: super::todo::SharedTodoList,
-        plan_state: super::plan::SharedPlanState,
     ) -> Self {
-        self.with_agent_runtime_surface(client, model, options, todo_list, plan_state)
+        self.with_agent_runtime_surface(client, model, options, todo_list)
             .with_subagent_tools(manager, runtime)
     }
 
-    /// Include the canonical work-progress tool with a shared `TodoList`.
-    /// Canonical is `todo_write`; `work_update`/`TodoWrite`/`todo` are hidden
-    /// compat aliases (not model-visible) for saved-transcript replay.
+    /// Include the `todo_write` work-progress tool with a shared `TodoList`.
     #[must_use]
     pub fn with_todo_tool(self, todo_list: super::todo::SharedTodoList) -> Self {
         use super::todo::TodoWriteTool;
-        self.with_tool(Arc::new(TodoWriteTool::new(todo_list.clone())))
-            .with_tool(Arc::new(TodoWriteTool::alias(
-                "work_update",
-                todo_list.clone(),
-            )))
-            .with_tool(Arc::new(TodoWriteTool::alias(
-                "TodoWrite",
-                todo_list.clone(),
-            )))
-            .with_tool(Arc::new(TodoWriteTool::alias("todo", todo_list.clone())))
-            .with_tool(Arc::new(TodoWriteTool::alias(
-                "checklist_write",
-                todo_list.clone(),
-            )))
-            .with_tool(Arc::new(TodoWriteTool::alias(
-                "checklist_update",
-                todo_list,
-            )))
-    }
-
-    /// Include the plan tool with a shared `PlanState`.
-    #[must_use]
-    pub fn with_plan_tool(self, plan_state: super::plan::SharedPlanState) -> Self {
-        use super::plan::UpdatePlanTool;
-        self.with_tool(Arc::new(UpdatePlanTool::new(plan_state)))
+        self.with_tool(Arc::new(TodoWriteTool::new(todo_list)))
     }
 
     /// Include runtime goal tools (`create_goal`, `get_goal`, `update_goal`).
@@ -1793,10 +1852,14 @@ impl ToolRegistryBuilder {
         runtime: super::subagent::SubAgentRuntime,
     ) -> Self {
         use super::subagent::AgentTool;
-        use super::subagent::register_coordination_tools;
         use super::workflow::WorkflowTool;
 
-        let builder = self
+        let goal_gate_opts = (
+            runtime.agent_tool_surface_options.goal_state.clone(),
+            runtime.agent_tool_surface_options.goal_complete_judge,
+            runtime.agent_tool_surface_options.goal_blocked_judge,
+        );
+        let mut builder = self
             .with_tool(Arc::new(WorkflowTool::new(
                 Arc::clone(&manager),
                 runtime.clone(),
@@ -1805,7 +1868,20 @@ impl ToolRegistryBuilder {
                 Arc::clone(&manager),
                 runtime.clone(),
             )));
-        register_coordination_tools(builder, manager, runtime)
+        if let (Some(goal_state), complete, blocked) = goal_gate_opts
+            && (complete || blocked)
+        {
+            let gate = super::goal::GoalGate::from_flags(
+                complete,
+                blocked,
+                Some((Arc::clone(&manager), runtime.clone())),
+            );
+            builder.tools.retain(|tool| tool.name() != "update_goal");
+            builder = builder.with_tool(Arc::new(
+                super::goal::UpdateGoalTool::new(goal_state).with_gate(gate),
+            ));
+        }
+        builder
     }
 
     /// Build the registry with the given context.
@@ -1860,15 +1936,9 @@ struct McpToolAdapter {
     pool: std::sync::Arc<tokio::sync::Mutex<crate::mcp::McpPool>>,
 }
 
-fn is_mcp_read_helper(name: &str) -> bool {
-    matches!(
-        name,
-        "list_mcp_resources"
-            | "list_mcp_resource_templates"
-            | "mcp_read_resource"
-            | "read_mcp_resource"
-            | "mcp_get_prompt"
-    )
+/// Registry-path classification, on [`crate::mcp::MCP_READ_HELPER_TOOLS`].
+pub(crate) fn is_mcp_read_helper(name: &str) -> bool {
+    crate::mcp::is_mcp_read_helper(name)
 }
 
 #[async_trait::async_trait]
@@ -1905,7 +1975,11 @@ impl ToolSpec for McpToolAdapter {
     }
 
     fn input_schema(&self) -> Value {
-        self.tool.input_schema.clone()
+        if self.tool.input_schema.is_null() {
+            serde_json::json!({ "type": "object" })
+        } else {
+            self.tool.input_schema.clone()
+        }
     }
 
     fn capabilities(&self) -> Vec<ToolCapability> {
@@ -1948,37 +2022,55 @@ impl ToolSpec for McpToolAdapter {
         input: Value,
         context: &ToolContext,
     ) -> Result<RichToolResult, ToolError> {
-        let mut pool = self.pool.lock().await;
-        if let Some(plugins) = context.plugin_registry.as_ref() {
-            pool.bind_caller_plugins(Arc::clone(plugins))
-                .map_err(|error| ToolError::not_available(error.to_string()))?;
-        }
-        pool.validate_native_caller(context.plugin_registry.as_deref())
-            .map_err(|error| ToolError::not_available(error.to_string()))?;
         crate::profile_constitution::admit_desktop_browser_call(
             &self.name,
             context.account_fence.as_deref(),
         )
         .await?;
+        let mut refused = false;
+        let admit = |pool: &mut crate::mcp::McpPool| {
+            let admitted = match context.plugin_registry.as_ref() {
+                Some(plugins) => pool.bind_caller_plugins(Arc::clone(plugins)),
+                None => Ok(()),
+            }
+            .and_then(|()| pool.validate_native_caller(context.plugin_registry.as_deref()));
+            refused = admitted.is_err();
+            admitted
+        };
         if context.child_host.is_some()
             && let Some(grant) = &self.delegated_read
         {
-            let result = pool
-                .call_delegated_read(grant, &self.name, input, &context.disallowed_tools)
-                .await
-                .map_err(|error| ToolError::permission_denied(error.to_string()))?;
-            return Ok(mcp_result_to_bounded_rich_tool_result(result));
-        }
-        let result = pool
-            .call_tool_with_disallowed(
+            let result = crate::mcp::call_delegated_read_unlocked(
+                &self.pool,
+                grant,
                 &self.name,
                 input,
                 &context.disallowed_tools,
-                context.human_decision.as_ref(),
+                admit,
             )
-            .await
-            .map_err(|e| ToolError::execution_failed(format!("MCP tool failed: {e}")))?;
-        Ok(mcp_result_to_bounded_rich_tool_result(result))
+            .await;
+            return match result {
+                Ok(result) => Ok(mcp_result_to_bounded_rich_tool_result(result)),
+                Err(error) if refused => Err(ToolError::not_available(error.to_string())),
+                Err(error) => Err(ToolError::permission_denied(error.to_string())),
+            };
+        }
+        let result = crate::mcp::call_tool_unlocked(
+            &self.pool,
+            &self.name,
+            input,
+            &context.disallowed_tools,
+            context.human_decision.as_ref(),
+            admit,
+        )
+        .await;
+        match result {
+            Ok(result) => Ok(mcp_result_to_bounded_rich_tool_result(result)),
+            Err(error) if refused => Err(ToolError::not_available(error.to_string())),
+            Err(error) => Err(ToolError::execution_failed(format!(
+                "MCP tool failed: {error}"
+            ))),
+        }
     }
 }
 
@@ -2075,6 +2167,7 @@ pub(super) fn mcp_tool_adapter_for_test(name: &str) -> Arc<dyn ToolSpec> {
             description: None,
             input_schema: serde_json::json!({"type": "object"}),
             annotations: None,
+            meta: None,
         },
         pool: Arc::new(tokio::sync::Mutex::new(crate::mcp::McpPool::new(
             codewhale_mcp::config::McpConfig::default(),
@@ -2086,3 +2179,125 @@ pub(super) fn mcp_tool_adapter_for_test(name: &str) -> Arc<dyn ToolSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod reserved_name_tests {
+    use super::*;
+
+    fn dynamic(namespace: &str, name: &str) -> DynamicToolSpec {
+        DynamicToolSpec {
+            namespace: Some(namespace.to_string()),
+            name: name.to_string(),
+            description: "client tool".to_string(),
+            input_schema: serde_json::json!({"type": "object"}),
+            defer_loading: false,
+        }
+    }
+
+    #[test]
+    fn reserved_tool_names_cover_a_fully_enabled_builder() {
+        use codewhale_agent_contract::worker_profile::ShellPolicy;
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ctx = ToolContext::new(tmp.path().to_path_buf());
+        let config = codewhale_runtime::config::Config::default()
+            .with_legacy_root(Some("test-key".to_string()), None);
+        let client = CodewhaleClient::new(&config).expect("stub client should construct");
+        let model = "deepseek-v4-flash".to_string();
+        let manager =
+            crate::tools::subagent::new_shared_subagent_manager(tmp.path().to_path_buf(), 2);
+        let runtime = crate::tools::subagent::SubAgentRuntime::new(
+            client.clone(),
+            model.clone(),
+            ctx,
+            true,
+            None,
+            manager.clone(),
+        );
+        let mut options = AgentToolSurfaceOptions::new(ShellPolicy::Full);
+        options.apply_patch_enabled = true;
+        options.web_search_enabled = true;
+        options.memory_tool_enabled = true;
+        options.goal_state = Some(crate::tools::goal::new_shared_goal_state());
+        options.vision_config = Some(codewhale_runtime::config::VisionModelConfig {
+            model_http_policy: None,
+            model: "vision-model".to_string(),
+            api_key: None,
+            base_url: None,
+        });
+        let pool = Arc::new(tokio::sync::Mutex::new(crate::mcp::McpPool::new(
+            codewhale_mcp::config::McpConfig::default(),
+        )));
+        let builder = ToolRegistryBuilder::new()
+            .with_full_agent_surface_options(
+                Some(client),
+                model.clone(),
+                manager,
+                runtime,
+                options,
+                crate::tools::todo::new_shared_todo_list(),
+            )
+            .with_tool(Arc::new(super::super::fim::FimEditTool::new(None, model)))
+            .with_speech_tools(None, None)
+            .with_foreground_shell_tools()
+            .with_runtime_read_only_task_tools()
+            .with_read_only_file_tools()
+            .with_registry_mcp_sync_tool()
+            .with_runtime_mcp_tool(Arc::clone(&pool))
+            .with_registry_mcp_start_tool(pool);
+
+        let missing: Vec<&str> = builder
+            .tools
+            .iter()
+            .map(|tool| tool.name())
+            .filter(|name| !RESERVED_TOOL_NAMES.contains(name))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "add these builder tool names to RESERVED_TOOL_NAMES: {missing:?}"
+        );
+        for name in ["read", "agent", "workflow", "agents/wait", "apply_patch"] {
+            assert!(RESERVED_TOOL_NAMES.contains(&name), "{name}");
+        }
+    }
+
+    #[test]
+    fn dynamic_tool_names_are_refused_when_reserved_or_repeated() {
+        assert_eq!(
+            dynamic_tool_name_refusal("agent", &[]),
+            Some(DynamicToolNameRefusal::Reserved)
+        );
+        assert_eq!(
+            dynamic_tool_name_refusal("READ", &[]),
+            Some(DynamicToolNameRefusal::Reserved)
+        );
+        assert_eq!(
+            dynamic_tool_name_refusal("plugin_manager", &[]),
+            Some(DynamicToolNameRefusal::Reserved)
+        );
+        assert_eq!(
+            dynamic_tool_name_refusal("lookup", &[dynamic("first", "lookup")]),
+            Some(DynamicToolNameRefusal::Duplicate)
+        );
+        assert_eq!(dynamic_tool_name_refusal("lookup", &[]), None);
+
+        let err = validate_dynamic_tool_names(&[dynamic("a", "lookup"), dynamic("b", "agent")])
+            .expect_err("reserved name");
+        assert!(err.contains("`agent`"), "{err}");
+        let err = validate_dynamic_tool_names(&[dynamic("a", "lookup"), dynamic("b", "lookup")])
+            .expect_err("duplicate name");
+        assert!(err.contains("`lookup`"), "{err}");
+        assert!(validate_dynamic_tool_names(&[dynamic("a", "lookup")]).is_ok());
+    }
+
+    #[test]
+    fn a_dynamic_tool_cannot_take_a_name_registered_after_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let registry = ToolRegistryBuilder::new()
+            .with_dynamic_tools(&[dynamic("client", "agent"), dynamic("client", "lookup")])
+            .build(ToolContext::new(tmp.path().to_path_buf()));
+        assert!(!registry.contains("agent"));
+        assert!(registry.contains("lookup"));
+    }
+}

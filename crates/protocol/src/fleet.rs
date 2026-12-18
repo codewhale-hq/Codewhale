@@ -78,6 +78,8 @@ pub struct FleetRun {
     /// Canonical named roles declared for the run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator_thread_id: Option<String>,
     /// Maximum number of workers the manager may drive concurrently.
     ///
     /// Older ledgers omit this field; callers fall back to the persisted
@@ -252,6 +254,8 @@ pub struct FleetTaskWorkerProfile {
     /// runtime layer.
     #[serde(default, alias = "profile", skip_serializing_if = "Option::is_none")]
     pub agent_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     /// Fleet loadout intent such as `auto`, `fast`, or `review`.
@@ -270,6 +274,12 @@ pub struct FleetTaskWorkerProfile {
     /// conflicting overrides of an exact member route are rejected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent_transport: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_profile: Option<String>,
     #[serde(default)]
@@ -1090,6 +1100,10 @@ pub struct FleetResolvedRoute {
     /// Deterministic source for the model selector used by the resolver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent_transport: Option<String>,
     /// How the route was produced (e.g. `"resolver"`).
     pub source: String,
 }
@@ -1126,9 +1140,86 @@ pub struct FleetEffectivePermissions {
     pub source: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FleetCompletion {
+    Finished,
+    Failed,
+    Interrupted,
+    Skipped,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FleetVerification {
+    Passed,
+    Failed,
+    Unchecked,
+}
+
+impl std::fmt::Display for FleetCompletion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::fmt::Display for FleetVerification {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FleetOutcome {
+    pub completion: FleetCompletion,
+    pub verification: FleetVerification,
+    #[serde(default)]
+    pub changed_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub file_sha256: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    #[serde(default)]
+    pub diff_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+impl FleetReceipt {
+    pub fn completion(&self) -> FleetCompletion {
+        self.outcome
+            .as_ref()
+            .map(|o| o.completion)
+            .unwrap_or(match self.result {
+                FleetTaskResult::Pass | FleetTaskResult::Partial => FleetCompletion::Finished,
+                FleetTaskResult::Fail => FleetCompletion::Failed,
+                FleetTaskResult::Timeout => FleetCompletion::Interrupted,
+                FleetTaskResult::Skip => FleetCompletion::Skipped,
+            })
+    }
+
+    pub fn verification(&self) -> FleetVerification {
+        self.outcome
+            .as_ref()
+            .map(|o| o.verification)
+            .unwrap_or(match self.result {
+                FleetTaskResult::Pass => FleetVerification::Passed,
+                FleetTaskResult::Fail
+                    if self.score.is_some()
+                        || self.failure_kind == Some(FleetTaskFailureKind::Verifier) =>
+                {
+                    FleetVerification::Failed
+                }
+                _ => FleetVerification::Unchecked,
+            })
+    }
+}
+
 /// Receipt produced when a task completes verification.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FleetReceipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<FleetOutcome>,
     pub run_id: FleetRunId,
     pub task_id: String,
     pub worker_id: String,
@@ -1204,6 +1295,7 @@ mod tests {
     #[test]
     fn fleet_run_round_trip() {
         let run = FleetRun {
+            coordinator_thread_id: None,
             id: FleetRunId::from("run-001"),
             name: "dogfood smoke".to_string(),
             status: FleetRunStatus::Running,
@@ -1221,11 +1313,15 @@ mod tests {
                 objective: Some("Keep the workspace lint-clean".to_string()),
                 instructions: "run cargo clippy".to_string(),
                 worker: Some(FleetTaskWorkerProfile {
+                    provider: None,
                     agent_profile: None,
+                    expected_revision: None,
                     role: Some("release-checker".to_string()),
                     loadout: None,
                     model_class: None,
                     model: None,
+                    external_agent: None,
+                    external_agent_transport: None,
                     tool_profile: Some("read-only".to_string()),
                     tools: vec!["cargo".to_string()],
                     capabilities: vec!["rust".to_string()],
@@ -1517,6 +1613,7 @@ mod tests {
     #[test]
     fn receipt_round_trip() {
         let receipt = FleetReceipt {
+            outcome: None,
             run_id: FleetRunId::from("run-003"),
             task_id: "task-1".to_string(),
             worker_id: "worker-b".to_string(),
@@ -1546,6 +1643,7 @@ mod tests {
     #[test]
     fn partial_receipt_records_failure_source_when_needed() {
         let receipt = FleetReceipt {
+            outcome: None,
             run_id: FleetRunId::from("run-004"),
             task_id: "task-2".to_string(),
             worker_id: "worker-c".to_string(),
@@ -1570,7 +1668,13 @@ mod tests {
         assert!(json.contains("\"failure_kind\":\"verifier\""));
         let back: FleetReceipt = serde_json::from_str(&json).unwrap();
         assert_eq!(back.result, FleetTaskResult::Partial);
+        assert_eq!(back.verification(), FleetVerification::Unchecked);
         assert_eq!(back.failure_kind, Some(FleetTaskFailureKind::Verifier));
+        let failed = FleetReceipt {
+            result: FleetTaskResult::Fail,
+            ..back
+        };
+        assert_eq!(failed.verification(), FleetVerification::Failed);
     }
 
     #[test]
@@ -1702,6 +1806,7 @@ mod tests {
 
     fn sample_receipt_with_route() -> FleetReceipt {
         FleetReceipt {
+            outcome: None,
             run_id: FleetRunId::from("run-route"),
             task_id: "task-route".to_string(),
             worker_id: "worker-route".to_string(),
@@ -1728,6 +1833,8 @@ mod tests {
                 loadout_source: Some("task.loadout".to_string()),
                 model_class_source: Some("task.model_class".to_string()),
                 model_source: Some("task.model".to_string()),
+                external_agent: None,
+                external_agent_transport: None,
                 source: "resolver".to_string(),
             }),
             saved_session_id: None,
@@ -1893,9 +2000,10 @@ mod tests {
     }
 }
 
-/// Runtime delegation has no default product depth limit. Explicit owner
-/// values still restrict child authority; zero disables delegation.
-pub const DEFAULT_SPAWN_DEPTH: u32 = u32::MAX;
+/// Default maximum sub-agent delegation depth (root -> child -> grandchild ->
+/// great-grandchild). Explicit owner values may raise or lower this limit;
+/// zero disables delegation.
+pub const DEFAULT_SPAWN_DEPTH: u32 = 3;
 
 /// Shell posture, ordered most → least restrictive so `min_with` is the safe
 /// side of a clamp.

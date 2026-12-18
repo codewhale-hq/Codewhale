@@ -307,6 +307,11 @@ fn legacy_deepseek_alias_reasoning_effort(model: &str) -> Option<&'static str> {
     codewhale_config::legacy_deepseek_alias_reasoning_effort(model)
 }
 
+fn is_live_go_model_selector(provider: ProviderKind, model: &str) -> bool {
+    provider == ProviderKind::OpencodeGo
+        && crate::catalog_cache::valid_catalog_model_id(model.trim())
+}
+
 pub fn opencode_go_model_id(model: &str) -> Option<&'static str> {
     codewhale_config::opencode_go_model_id(model)
 }
@@ -500,6 +505,7 @@ where
 pub struct StreamConfig {
     pub open_timeout_secs: Option<u64>,
     pub open_retries: Option<u32>,
+    pub unknown_outcome_retries: Option<u32>,
     pub chunk_timeout_secs: Option<u64>,
     pub force_http1: Option<bool>,
     pub max_resumes: Option<u32>,
@@ -530,7 +536,6 @@ pub struct RouteProvenance {
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct TuiConfig {
-    pub alternate_screen: Option<String>,
     pub mouse_capture: Option<bool>,
     /// Copy a transcript drag selection as Markdown source (`true`, the
     /// default) instead of rendered terminal text. The payload projects every
@@ -832,7 +837,8 @@ pub struct ToolsConfig {
 #[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
 pub struct GoalConfig {
     /// Optional safety backstop on automatic goal continuation passes.
-    /// Goals are unlimited by default; token/time budgets are telemetry only.
+    /// Goals are unlimited by default; a token budget is telemetry unless
+    /// `enforce_token_budget` is set.
     ///
     /// `None` uses the built-in default
     /// (`codewhale_runtime::goal_loop::DEFAULT_MAX_GOAL_CONTINUATIONS`, currently `0`);
@@ -866,8 +872,9 @@ pub struct GoalConfig {
     /// Gate `update_goal status=complete` behind one independent adversarial
     /// critique of the completion claim. Upheld completes; refuted or any
     /// unusable verdict keeps the goal active with the gaps recorded, so a
-    /// persistent outage ends in the `NoProgress` pause. `false`/`None` keeps
-    /// the ungated behavior.
+    /// persistent outage ends in the `NoProgress` pause. With no model client
+    /// to run the judge, the claim is handed back as a yield. `false`/`None`
+    /// keeps the ungated behavior.
     #[serde(default)]
     pub complete_judge: Option<bool>,
 
@@ -973,10 +980,6 @@ impl StatusItem {
             StatusItem::Model,
             StatusItem::ContextPercent,
             StatusItem::Cost,
-            StatusItem::Cache,
-            StatusItem::Tokens,
-            StatusItem::Ttft,
-            StatusItem::OutputRate,
         ]
     }
 
@@ -1223,7 +1226,7 @@ pub struct SubagentsConfig {
     /// spawn. `0` blocks the model-facing `agent` tool at this runtime depth;
     /// use `[subagents] enabled = false` for the clearer durable off switch.
     /// `1` allows one level, `2` two, and so on. When unset, defaults to
-    /// [`codewhale_protocol::fleet::DEFAULT_SPAWN_DEPTH`], with no product depth cap.
+    /// [`codewhale_protocol::fleet::DEFAULT_SPAWN_DEPTH`].
     /// Fleet workers are governed separately by `[fleet.exec] max_spawn_depth`;
     /// both use the same default.
     #[serde(default)]
@@ -1418,6 +1421,11 @@ pub struct AutoRouterConfig {
     /// the configured OpenRouter base URL.
     #[serde(default)]
     pub base_url: Option<String>,
+    /// Decision routers only: `true` appends the shadow Decision Gate's three
+    /// questions to the router's own request (#6603). The recommendation is
+    /// logged, never acted on. Replaces the removed `SUPERFAST_*` variables.
+    #[serde(default)]
+    pub shadow_gate: Option<bool>,
 }
 
 /// `[auto.router] kind` (#6525).
@@ -1571,10 +1579,10 @@ impl CloudFactsConfig {
 #[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalDefaultSelection {
-    /// Highlight the deny option, so a reflexive Enter refuses the call.
-    #[default]
+    /// Highlight the deny option, so Enter refuses the call.
     Deny,
-    /// Highlight "allow once", restoring the pre-v0.9.6 Enter-to-approve flow.
+    /// Highlight "allow once", so Enter allows the one action shown.
+    #[default]
     AllowOnce,
 }
 
@@ -1584,7 +1592,7 @@ pub enum ApprovalDefaultSelection {
 #[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
 pub struct ApprovalConfig {
     /// Option highlighted when an approval card first appears (#5293).
-    /// Default: `deny`.
+    /// Default: `allow_once`.
     #[serde(default)]
     pub default_selection: ApprovalDefaultSelection,
     /// Seconds an interactive approval card may wait before it resolves
@@ -1677,6 +1685,33 @@ pub trait ModelHttpPolicy: std::fmt::Debug + Send + Sync {
     ) -> Result<reqwest::ClientBuilder>;
 }
 
+fn default_catalog_auto_refresh() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogConfig {
+    #[serde(default = "default_catalog_auto_refresh", alias = "autoRefresh")]
+    pub auto_refresh: bool,
+}
+
+impl Default for CatalogConfig {
+    fn default() -> Self {
+        Self { auto_refresh: true }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreferenceConfigSource {
+    Root,
+    Profile(String),
+    Environment(&'static str),
+    Managed(PathBuf),
+    Fleet(PathBuf),
+    Project(PathBuf),
+}
+
 /// Resolved CLI configuration, including defaults and environment overrides.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Config {
@@ -1753,6 +1788,8 @@ pub struct Config {
     /// inherits the ordinary session/settings reasoning preference.
     #[serde(skip)]
     pub fleet_operator_reasoning_applied: bool,
+    #[serde(skip)]
+    pub reasoning_before_saved_preference: Option<(Option<String>, bool)>,
     /// Original first-party DeepSeek alias captured before model normalization.
     /// This runtime-only receipt lets diagnostics explain why the resolved
     /// model changed without persisting compatibility state back to config.
@@ -1791,7 +1828,6 @@ pub struct Config {
     pub mcp_config_path: Option<String>,
     pub mcp_oauth_callback_port: Option<u16>,
     pub mcp_oauth_callback_url: Option<String>,
-    pub notes_path: Option<String>,
     pub memory_path: Option<String>,
     /// When true, set `tool_choice: "required"` and opt compatible function
     /// schemas into DeepSeek beta strict mode. Schemas with root alternatives
@@ -1841,6 +1877,8 @@ pub struct Config {
     /// reading "unset" while batches ship (#5441).
     #[serde(default)]
     pub telemetry: Option<bool>,
+    #[serde(default)]
+    pub catalog: Option<CatalogConfig>,
     #[serde(default, alias = "fallbackProviders")]
     pub fallback_providers: Vec<codewhale_config::ProviderKind>,
     pub yolo: Option<bool>,
@@ -1960,8 +1998,8 @@ pub struct Config {
     #[serde(default)]
     pub notifications: Option<NotificationsConfig>,
 
-    /// Approval-card presentation (`[approval]`). Absent means deny-by-default
-    /// preselection.
+    /// Approval-card presentation (`[approval]`). Absent defaults to
+    /// `ApprovalDefaultSelection::AllowOnce` preselection.
     #[serde(default)]
     pub approval: Option<ApprovalConfig>,
 
@@ -2098,6 +2136,10 @@ pub struct Config {
     /// CODEWHALE_CONFIG_PATH. Consent must not borrow another config's receipt.
     #[serde(skip)]
     pub loaded_config_path: Option<PathBuf>,
+    #[serde(skip)]
+    pub preference_sources: BTreeMap<String, PreferenceConfigSource>,
+    #[serde(skip)]
+    pub removable_preference_values: BTreeMap<String, String>,
 
     /// Runtime-only receipt that a higher-precedence layer supplied `[network]`
     /// — a managed overlay. The resolved policy is then not the user
@@ -2105,6 +2147,8 @@ pub struct Config {
     /// widen what the higher layer set.
     #[serde(skip)]
     pub network_layer_is_managed: bool,
+    #[serde(skip)]
+    pub search_layer_outranks_document: bool,
 
     /// A resolved startup snapshot never reads remembered route choices again.
     /// False means an explicit config/profile owns the route instead.
@@ -2160,6 +2204,23 @@ pub struct Config {
     /// compact layout that keeps only the elements listed here.
     #[serde(default)]
     pub mini_window: Option<MiniWindowConfig>,
+    #[serde(default)]
+    pub external_agents: Vec<ExternalAgentConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ExternalAgentConfig {
+    pub id: String,
+    pub name: String,
+    pub binary: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub transport: Option<String>,
+    #[serde(default)]
+    pub website: String,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
 
 /// Layout preferences for the pinned (always-on-top) mini-window mode.
@@ -2431,11 +2492,14 @@ pub struct RuntimeApiConfig {
     pub cors_origins: Option<Vec<String>>,
 }
 
-/// `[skills]` table — discovery, ambient index and installer configuration.
+/// `[skills]` table — discovery, catalog preview and installer configuration.
 #[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct SkillsConfig {
     #[serde(default)]
     pub bundled: BundledSkillsConfig,
+    #[serde(default)]
+    pub always_load: Option<Vec<String>>,
     #[serde(default)]
     pub listing_max_description_chars: Option<usize>,
     #[serde(default)]
@@ -2471,6 +2535,7 @@ pub enum BundledSkillsInstall {
 }
 
 #[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, Hash, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct BundledSkillsConfig {
     pub install: Option<BundledSkillsInstall>,
     pub selected: Option<Vec<String>>,
@@ -2479,6 +2544,19 @@ pub struct BundledSkillsConfig {
 }
 
 impl SkillsConfig {
+    #[must_use]
+    pub fn always_load_names(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        self.always_load
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|name| name.trim())
+            .filter(|name| !name.is_empty() && seen.insert(name.to_ascii_lowercase()))
+            .map(ToOwned::to_owned)
+            .collect()
+    }
+
     #[must_use]
     pub fn flat_workspace_root(&self) -> bool {
         self.flat_workspace_root.unwrap_or(false)
@@ -2516,6 +2594,8 @@ pub struct ProviderConfig {
     /// gateway can front models with heterogeneous windows.
     #[serde(default, alias = "modelContextWindows")]
     pub model_context_windows: Option<std::collections::BTreeMap<String, u32>>,
+    #[serde(default, alias = "literalAuto")]
+    pub literal_auto: Option<bool>,
     pub mode: Option<String>,
     /// Dual-wire dialect toggle: `openai` (default) or `anthropic`.
     /// Not a separate catalog provider — config only (DeepSeek / MiniMax /
@@ -3065,6 +3145,10 @@ pub fn approval_policy_baseline_from_permission_posture(
 // === Config Loading ===
 
 impl Config {
+    #[must_use]
+    pub fn catalog_auto_refresh_enabled(&self) -> bool {
+        self.catalog.as_ref().is_none_or(|c| c.auto_refresh)
+    }
     /// Whether Linux shell commands prefer bubblewrap confinement.
     ///
     /// On by default: an unset `prefer_bwrap` means sandboxed commands use
@@ -3179,8 +3263,10 @@ impl Config {
                     approval_policy_baseline_from_permission_posture(Some(&posture))
                 });
             let approval_baseline = self.approval_policy.as_deref().or(saved_approval_baseline);
-            let parsed_controls =
-                codewhale_config::load_project_config(workspace).is_some_and(|project| {
+            let parsed_controls = match codewhale_config::load_project_config_outcome(workspace) {
+                codewhale_config::ProjectConfigOutcome::Missing => false,
+                codewhale_config::ProjectConfigOutcome::Invalid { .. } => true,
+                codewhale_config::ProjectConfigOutcome::Loaded(project) => {
                     project.approval_policy.as_deref().is_some_and(|policy| {
                         codewhale_config::project_approval_policy_is_allowed(
                             approval_baseline,
@@ -3192,7 +3278,8 @@ impl Config {
                             sandbox,
                         )
                     })
-                });
+                }
+            };
             parsed_controls || project_config_root_bool(workspace, "allow_shell") == Some(false)
         };
         if !workspace_is_home && project_controls_runtime() {
@@ -3288,7 +3375,12 @@ impl Config {
                     approval_policy_baseline_from_permission_posture(Some(&posture))
                 });
             let approval_baseline = self.approval_policy.as_deref().or(saved_approval_baseline);
-            if codewhale_config::load_project_config(workspace)
+            let project = codewhale_config::load_project_config_outcome(workspace);
+            if project.invalid().is_some() {
+                return ApprovalPolicyControl::Ambiguous;
+            }
+            if project
+                .into_config()
                 .and_then(|project| project.approval_policy)
                 .is_some_and(|policy| {
                     codewhale_config::project_approval_policy_is_allowed(approval_baseline, &policy)
@@ -3458,10 +3550,7 @@ impl Config {
 
     #[must_use]
     pub fn search_provider_resolution(&self) -> SearchProviderResolution {
-        if let Ok(raw) = std::env::var("CODEWHALE_SEARCH_PROVIDER")
-            .or_else(|_| std::env::var("DEEPSEEK_SEARCH_PROVIDER"))
-            && let Some(provider) = SearchProvider::parse(&raw)
-        {
+        if let Some(provider) = search::search_env_provider() {
             return SearchProviderResolution {
                 provider,
                 source: SearchProviderSource::EnvOverride,
@@ -3518,13 +3607,76 @@ impl Config {
             })
     }
 
+    #[must_use]
+    pub fn search_consent_implied(&self) -> bool {
+        if self.search_provider_resolution().source != SearchProviderSource::Default {
+            return true;
+        }
+        let generic_key = self
+            .search
+            .as_ref()
+            .and_then(|search| search.api_key.as_deref())
+            .is_some_and(|key| !key.trim().is_empty());
+        generic_key
+            || std::env::var("FIRECRAWL_API_KEY")
+                .ok()
+                .is_some_and(|key| !key.trim().is_empty())
+    }
+
+    #[must_use]
+    pub fn search_third_party_resolution(&self) -> SearchThirdPartyResolution {
+        SearchThirdPartyResolution::resolve(
+            self.search.as_ref().and_then(|search| search.third_party),
+            self.search_consent_implied(),
+        )
+    }
+
+    fn search_key_owner(&self) -> SearchProvider {
+        let search = self.search.as_ref();
+        let key = search.and_then(|s| s.api_key.as_deref());
+        let tavily_key = key.is_some_and(looks_like_tavily_key);
+        if let Some(provider) = search::search_env_provider()
+            && key.is_some()
+            && key == search::search_env_key().as_deref()
+        {
+            return if tavily_key {
+                SearchProvider::Tavily
+            } else {
+                provider
+            };
+        }
+        search.and_then(|s| s.provider).unwrap_or(if tavily_key {
+            SearchProvider::Tavily
+        } else {
+            SearchProvider::Firecrawl
+        })
+    }
+
+    #[must_use]
+    pub fn active_search_key(&self) -> Option<&str> {
+        let key = self.search.as_ref()?.api_key.as_deref()?;
+        (self.search_provider() == self.search_key_owner()).then_some(key)
+    }
+
+    #[must_use]
+    pub fn search_provider_options(&self) -> Vec<SearchProviderOption> {
+        search_provider_options(self.search_provider(), self.active_search_key())
+    }
+
     /// Store a session/config provider choice and return the effective runtime
     /// provider after applying the documented environment precedence.
     pub fn set_search_provider(&mut self, provider: SearchProvider) -> SearchProvider {
+        let previous = self.search_key_owner();
         self.search
             .get_or_insert_with(SearchConfig::default)
             .provider = Some(provider);
-        self.search_provider()
+        let selected = self.search_provider();
+        if self.search_key_owner() != previous
+            && let Some(search) = self.search.as_mut()
+        {
+            search.api_key = None;
+        }
+        selected
     }
 
     /// Return `true` if the `[auto] cost_saving = true` opt-in is set
@@ -3581,6 +3733,19 @@ impl Config {
             .clamp(0.0, 1.0)
     }
 
+    /// Whether the shadow Decision Gate rides the decision router's request:
+    /// `[auto.router] shadow_gate = true` on a `kind = "decision"` router.
+    #[must_use]
+    pub fn auto_router_shadow_gate(&self) -> bool {
+        self.auto
+            .as_ref()
+            .and_then(|a| a.router.as_ref())
+            .is_some_and(|r| {
+                r.shadow_gate == Some(true)
+                    && AutoRouterKind::parse(r.kind.as_deref()) == Some(AutoRouterKind::Decision)
+            })
+    }
+
     #[must_use]
     pub fn tools_always_load(&self) -> std::collections::HashSet<String> {
         self.tools
@@ -3594,6 +3759,14 @@ impl Config {
                     .map(ToOwned::to_owned)
                     .collect()
             })
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn skills_always_load(&self) -> Vec<String> {
+        self.skills
+            .as_ref()
+            .map(SkillsConfig::always_load_names)
             .unwrap_or_default()
     }
 
@@ -3671,8 +3844,8 @@ impl Config {
     /// Parse persisted configuration through the same profile precedence used
     /// at startup, without environment, credentials, or filesystem writes.
     pub fn from_saved_document(contents: &str, profile: Option<&str>) -> Result<Self> {
-        let parsed = parse_config_file(contents).map_err(|_| {
-            anyhow::anyhow!("Failed to parse configuration; file contents were omitted")
+        let parsed = parse_config_file(contents).map_err(|err| {
+            format_config_parse_error("Failed to parse configuration", contents, &err, true)
         })?;
         let legacy_root = parsed.legacy_root.clone();
         let mut config = apply_profile(parsed, profile)?;
@@ -3683,6 +3856,47 @@ impl Config {
 
     pub fn migrated_legacy_ollama_cloud_route(&self) -> bool {
         self.migrated_legacy_ollama_cloud_route
+    }
+
+    fn record_removable_preference_values(
+        &mut self,
+        document: &toml::Value,
+        profile: Option<&str>,
+    ) {
+        let profile_table = profile.and_then(|name| document.get("profiles")?.get(name));
+        let fleet = profile_table
+            .and_then(|table| table.get("fleet"))
+            .or_else(|| document.get("fleet"));
+        if fleet
+            .and_then(|table| table.get("exec"))
+            .and_then(|table| table.get("max_spawn_depth"))
+            .is_some()
+            && let Some(owner) = self.preference_sources.get("fleet").cloned()
+        {
+            self.preference_sources
+                .insert("fleet.exec.max_spawn_depth".into(), owner);
+        }
+        let notification_owner = profile_table
+            .filter(|table| table.get("notifications").is_some())
+            .unwrap_or(document);
+        for setting in codewhale_config::notifications::NotificationSetting::ALL {
+            if let Some(value) = setting
+                .segments()
+                .iter()
+                .try_fold(notification_owner, |table, key| table.get(*key))
+            {
+                let key = format!("notifications.{}", setting.key());
+                if let Some(origin) = self.preference_sources.get("notifications").cloned() {
+                    self.preference_sources.insert(key.clone(), origin);
+                }
+                self.removable_preference_values
+                    .insert(key, value.to_string());
+            }
+        }
+        if let Some(value) = document.get("mcp_config_path") {
+            self.removable_preference_values
+                .insert("mcp_config_path".into(), value.to_string());
+        }
     }
 
     pub fn load_with(
@@ -3696,16 +3910,27 @@ impl Config {
             if path.exists() {
                 let contents = fs::read_to_string(path)
                     .with_context(|| format!("Failed to read config file: {}", path.display()))?;
-                let parsed = Self::from_saved_document(&contents, profile).with_context(|| {
-                    format!(
-                        "Failed to load config file {}",
-                        codewhale_config::quote_os_path(path)
-                    )
-                })?;
+                let mut parsed =
+                    Self::from_saved_document(&contents, profile).with_context(|| {
+                        format!(
+                            "Failed to load config file {}",
+                            codewhale_config::quote_os_path(path)
+                        )
+                    })?;
                 if let Some(msg) = warn_on_misplaced_top_level_keys(&contents) {
                     tracing::warn!("{msg}");
                 }
                 if let Ok(document) = toml::from_str::<toml::Value>(&contents) {
+                    if let Some(table) = document.as_table() {
+                        for (key, value) in table {
+                            if let Some(warning) =
+                                crate::config_keys::config_typo_warning(key, value)
+                            {
+                                tracing::warn!("{warning}");
+                            }
+                        }
+                    }
+                    parsed.record_removable_preference_values(&document, profile);
                     codewhale_config::reject_unmanaged_tool_launcher(&document, path)?;
                 }
                 parsed
@@ -3888,6 +4113,12 @@ impl Config {
                     "[skills] listing_budget_fraction must be finite and greater than 0 and at most 1"
                 );
             }
+            for entry in skills.always_load.as_deref().unwrap_or_default() {
+                let trimmed = entry.trim();
+                if trimmed.is_empty() {
+                    anyhow::bail!("[skills] always_load must not contain empty entries");
+                }
+            }
         }
         if let Some(retry) = &self.retry {
             for (key, value) in [
@@ -3908,6 +4139,7 @@ impl Config {
         if let Some(provider) = self.provider.as_deref()
             && !is_legacy_antigravity_identity(provider)
             && compatibility_for_selector(provider).is_none()
+            && codewhale_config::descriptors::bundled_provider_descriptor(provider).is_none()
             && self
                 .providers
                 .as_ref()
@@ -3953,6 +4185,7 @@ impl Config {
             .or_else(|| self.default_text_model.clone());
         if let Some(model) = configured_model.as_deref()
             && !model.trim().eq_ignore_ascii_case("auto")
+            && !is_live_go_model_selector(active_provider, model)
             && !codewhale_config::descriptors::provider_passes_model_through(active_provider)
             && !self.active_provider_preserves_custom_base_url_model()
             && configured_model_for_route(
@@ -4017,20 +4250,6 @@ impl Config {
                     &displayed_value,
                     &expected,
                     user_config_fix(key, replacement, env_var),
-                )
-                .into());
-            }
-        }
-        if let Some(tui) = &self.tui
-            && let Some(mode) = tui.alternate_screen.as_deref()
-        {
-            let mode = mode.to_ascii_lowercase();
-            if !matches!(mode.as_str(), "auto" | "always" | "never") {
-                return Err(SafeConfigDiagnostic::invalid_value(
-                    "tui.alternate_screen",
-                    &mode,
-                    "auto, always, or never",
-                    user_config_fix("tui.alternate_screen", "auto", None),
                 )
                 .into());
             }
@@ -4328,31 +4547,69 @@ impl Config {
         }
 
         let exact_key = key;
+        let bundled = compatibility_for_selector(exact_key)
+            .is_none()
+            .then(|| codewhale_config::descriptors::bundled_provider_descriptor(exact_key))
+            .flatten();
 
-        let entry = self
+        let Some(entry) = self
             .providers
             .as_ref()
             .and_then(|providers| providers.custom_provider_config(exact_key))
-            .ok_or_else(|| {
-                format!(
-                    "saved session requires custom provider '{exact_key}', but `[providers.{exact_key}]` is missing from the live config. Restore that exact table and retry; Codewhale will not fall back"
-                )
-            })?;
-        if !entry.is_openai_compatible_custom() {
+        else {
+            if let Some(canonical_id) = compatibility_for_selector(exact_key)
+                .is_none()
+                .then(|| codewhale_config::descriptors::bundled_provider_canonical_id(exact_key))
+                .flatten()
+            {
+                if canonical_id != exact_key
+                    && self
+                        .providers
+                        .as_ref()
+                        .and_then(|providers| providers.custom_provider_config(&canonical_id))
+                        .is_some()
+                {
+                    return self.resolve_provider_identity(&canonical_id);
+                }
+                return Ok(ProviderIdentity {
+                    provider: ProviderKind::Custom,
+                    key: ProviderId::from(canonical_id.as_str()),
+                    exact_id: Some(ProviderId::from(canonical_id.as_str())),
+                    migrated_legacy_ollama_cloud_route: false,
+                    legacy_root_custom_generation: None,
+                });
+            }
+            return Err(format!(
+                "saved session requires custom provider '{exact_key}', but `[providers.{exact_key}]` is missing from the live config. Restore that exact table and retry; Codewhale will not fall back"
+            ));
+        };
+        if entry.kind.is_some() {
+            if !entry.is_openai_compatible_custom() {
+                return Err(format!(
+                    "saved session requires custom provider '{exact_key}', but `[providers.{exact_key}]` must set `kind = \"openai-compatible\"`. Fix the live config and retry; Codewhale will not fall back"
+                ));
+            }
+        } else if bundled.is_none() {
             return Err(format!(
                 "saved session requires custom provider '{exact_key}', but `[providers.{exact_key}]` must set `kind = \"openai-compatible\"`. Fix the live config and retry; Codewhale will not fall back"
             ));
         }
-        let base_url = entry
-            .base_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|base_url| !base_url.is_empty())
-            .ok_or_else(|| {
+        let base_url = match entry.base_url.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(format!(
+                        "saved session requires custom provider '{exact_key}', but `[providers.{exact_key}]` has no `base_url`. Fix the live config and retry; Codewhale will not fall back"
+                    ));
+                }
+                trimmed
+            }
+            None => bundled.map(|desc| desc.base_url.as_str()).ok_or_else(|| {
                 format!(
                     "saved session requires custom provider '{exact_key}', but `[providers.{exact_key}]` has no `base_url`. Fix the live config and retry; Codewhale will not fall back"
                 )
-            })?;
+            })?,
+        };
         let parsed = reqwest::Url::parse(base_url).map_err(|err| {
             format!(
                 "saved session requires custom provider '{exact_key}', but `[providers.{exact_key}].base_url` is invalid: {err}. Fix the live config and retry; Codewhale will not fall back"
@@ -4419,6 +4676,7 @@ impl Config {
         let requested = provider_id.trim();
         if !requested.is_empty()
             && compatibility_for_selector(requested).is_none()
+            && codewhale_config::descriptors::bundled_provider_descriptor(requested).is_none()
             && !requested.eq_ignore_ascii_case(ProviderKind::Custom.as_str())
             && self
                 .providers
@@ -4785,6 +5043,18 @@ impl Config {
             .map_err(anyhow::Error::msg)?;
         let providers = self.providers.get_or_insert_with(ProvidersConfig::default);
         if identity.provider == ProviderKind::Custom {
+            if !providers.custom.contains_key(identity.key.as_str())
+                && codewhale_config::descriptors::bundled_provider_descriptor(identity.key.as_str())
+                    .is_some()
+            {
+                providers.custom.insert(
+                    identity.key.to_string(),
+                    ProviderConfig {
+                        kind: Some("openai-compatible".to_string()),
+                        ..Default::default()
+                    },
+                );
+            }
             return providers
                 .custom
                 .get_mut(identity.key.as_str())
@@ -5064,6 +5334,49 @@ impl Config {
     }
 
     #[must_use]
+    pub fn literal_auto_for(&self, identity: &ProviderIdentity) -> bool {
+        self.provider_config_for(identity)
+            .and_then(|entry| entry.literal_auto)
+            .unwrap_or(false)
+    }
+
+    pub fn set_model_context_window_for(
+        &mut self,
+        identity: &ProviderIdentity,
+        model: &str,
+        tokens: Option<u32>,
+    ) -> Result<ProviderIdentity, String> {
+        let model = model.trim();
+        if model.is_empty()
+            || model.eq_ignore_ascii_case("auto")
+            || model.chars().any(char::is_whitespace)
+        {
+            return Err(format!(
+                "invalid model id for `model_context_windows`: '{model}'"
+            ));
+        }
+        let entry = self
+            .provider_config_for_mut(identity)
+            .map_err(|err| err.to_string())?;
+        if let Some(tokens) = tokens {
+            entry
+                .model_context_windows
+                .get_or_insert_with(std::collections::BTreeMap::new)
+                .insert(model.to_string(), tokens);
+        } else if let Some(table) = entry.model_context_windows.as_mut() {
+            table.remove(model);
+            if table.is_empty() {
+                entry.model_context_windows = None;
+            }
+        }
+        if identity.legacy_root_custom_generation.is_some() {
+            self.legacy_root_custom_generation = self.legacy_root_custom_table_generation();
+            return self.resolve_persisted_provider_identity(Some(identity.persisted_kind()), None);
+        }
+        Ok(identity.clone())
+    }
+
+    #[must_use]
     pub fn http_headers(&self) -> HashMap<String, String> {
         let Ok(identity) = self.active_provider_identity() else {
             return HashMap::new();
@@ -5151,13 +5464,13 @@ impl Config {
             .as_deref()
             .or(self.legacy_model.as_deref())?
             .trim();
+        let outgoing = self.active_provider_identity().ok()?;
         if value.is_empty()
-            || value.eq_ignore_ascii_case("auto")
+            || (value.eq_ignore_ascii_case("auto") && !self.literal_auto_for(&outgoing))
             || value.chars().any(char::is_control)
         {
             return None;
         }
-        let outgoing = self.active_provider_identity().ok()?;
         // An unnamed custom route stores its model in the alias itself.
         if outgoing == *incoming
             || (outgoing.provider == ProviderKind::Custom && outgoing.persisted_id().is_none())
@@ -5190,7 +5503,13 @@ impl Config {
                 .preferred_model_id()
                 .map(str::to_owned)
         };
-        let descriptor_default = Some(identity.compatibility().map_or("", |row| row.default_model));
+        let descriptor_default = Some(identity.compatibility().map_or_else(
+            || {
+                codewhale_config::descriptors::bundled_provider_descriptor(identity.key.as_str())
+                    .map_or("", |desc| desc.default_model.as_str())
+            },
+            |row| row.default_model,
+        ));
         codewhale_config::resolve_configured_model(&codewhale_config::ConfiguredModelInputs {
             provider,
             provider_identity: identity.key.as_str(),
@@ -5202,6 +5521,7 @@ impl Config {
             default_text_model: self.default_text_model.as_deref(),
             legacy_root_model: self.legacy_model.as_deref(),
             custom_models: self.custom_models.as_deref(),
+            literal_auto: self.literal_auto_for(identity),
             codex_preferred_model: (provider == ProviderKind::OpenaiCodex)
                 .then_some(&codex_preferred as &dyn Fn() -> Option<String>),
             descriptor_default,
@@ -5213,9 +5533,14 @@ impl Config {
         let Ok(identity) = self.active_provider_identity() else {
             return String::new();
         };
-        self.select_configured_model(&identity)
-            .resolved
-            .map_or_else(|_| String::new(), |resolved| resolved.wire_id)
+        let selection = self.select_configured_model(&identity);
+        match selection.resolved {
+            Ok(resolved) => resolved.wire_id,
+            Err(_) if is_live_go_model_selector(identity.provider, &selection.raw) => {
+                selection.raw.trim().to_owned()
+            }
+            Err(_) => String::new(),
+        }
     }
 
     #[must_use]
@@ -5239,6 +5564,7 @@ impl Config {
         match selection.resolved {
             Ok(_) => None,
             Err(_) if !selection.source.is_explicit() && selection.raw.is_empty() => None,
+            Err(_) if is_live_go_model_selector(identity.provider, &selection.raw) => None,
             Err(error) => Some(codewhale_config::format_configured_model_error(
                 identity.key.as_str(),
                 &selection.raw,
@@ -5305,9 +5631,17 @@ impl Config {
             let config_api_key = entry.and_then(|e| e.api_key.as_deref()).filter(|value| {
                 classify_config_api_key_value(value) == ConfigApiKeyValueKind::Literal
             });
+            let bound_api_key = entry
+                .and_then(|e| e.api_key_env.as_deref())
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .and_then(|name| std::env::var(name).ok())
+                .filter(|value| !value.trim().is_empty());
             let env_api_key =
                 xiaomi_mimo_env_api_key_for_runtime(mode, configured_base_url.as_deref());
-            let api_key = config_api_key.or(env_api_key.as_deref());
+            let api_key = config_api_key
+                .or(bound_api_key.as_deref())
+                .or(env_api_key.as_deref());
             resolve_xiaomi_mimo_base_url(configured_base_url, api_key, mode)
         } else if matches!(
             provider,
@@ -5341,7 +5675,15 @@ impl Config {
                     {
                         DEFAULT_KIMI_CODE_BASE_URL
                     } else {
-                        identity.compatibility().map_or("", |row| row.base_url)
+                        identity.compatibility().map_or_else(
+                            || {
+                                codewhale_config::descriptors::bundled_provider_descriptor(
+                                    identity.key.as_str(),
+                                )
+                                .map_or("", |desc| desc.base_url.as_str())
+                            },
+                            |row| row.base_url,
+                        )
                     }
                     .to_string()
                 })
@@ -6340,7 +6682,7 @@ impl Config {
                     credential_help_for_provider_route(provider, &self.active_route_base_url());
                 if moonshot_base_url_is_exact_kimi_code(&self.active_route_base_url()) {
                     anyhow::bail!(
-                        "Kimi Code membership-plan API key not found. Get a plan key: {}. This route uses api.kimi.com/coding/v1 and does not import Kimi CLI credentials. Run 'codewhale auth set --provider moonshot', set {}, or add [{}] api_key.",
+                        "Kimi Code membership-plan API key not found. Get a plan key: {}. This route uses an official Kimi Code coding endpoint (api.kimi.com/coding/v1 or api.kimi.ai/coding/v1) and does not import Kimi CLI credentials. Run 'codewhale auth set --provider moonshot', set {}, or add [{}] api_key.",
                         credential_help
                             .credential_url
                             .unwrap_or(KIMI_CODE_MEMBERSHIP_PLAN_CONSOLE_URL),
@@ -6352,7 +6694,7 @@ impl Config {
                     "Moonshot/Kimi API key not found. Get a key: {}. Run 'codewhale auth set --provider moonshot', \
                      set {}, or add [{}] api_key. \
                      For a Kimi Code plan key, set [providers.moonshot] base_url = \
-                     \"https://api.kimi.com/coding/v1\" and model = \"kimi-for-coding\".",
+                     \"https://api.kimi.com/coding/v1\" (or api.kimi.ai/coding/v1) and model = \"kimi-for-coding\".",
                     credential_help
                         .credential_url
                         .unwrap_or("https://platform.kimi.ai/console/api-keys"),
@@ -6461,6 +6803,16 @@ impl Config {
         (directory == owned).then_some(directory)
     }
 
+    #[must_use]
+    pub fn fleet_worker_tools(&self) -> Option<ToolsConfig> {
+        let mut overrides = self.tools.as_ref()?.overrides.clone()?;
+        overrides.retain(|_, entry| matches!(entry, ToolOverride::Disabled));
+        (!overrides.is_empty()).then(|| ToolsConfig {
+            overrides: Some(overrides),
+            ..ToolsConfig::default()
+        })
+    }
+
     /// Resolve the MCP config path.
     #[must_use]
     pub fn mcp_config_path(&self) -> PathBuf {
@@ -6476,16 +6828,6 @@ impl Config {
             }
             None => default_mcp_config_path().unwrap_or_else(|| PathBuf::from("./mcp.json")),
         }
-    }
-
-    /// Resolve the notes file path.
-    #[must_use]
-    pub fn notes_path(&self) -> PathBuf {
-        self.notes_path
-            .as_deref()
-            .map(expand_path)
-            .or_else(default_notes_path)
-            .unwrap_or_else(|| PathBuf::from("./notes.txt"))
     }
 
     /// Resolve the memory file path.
@@ -6827,6 +7169,14 @@ impl Config {
             .clamp(1, MAX_SUBAGENTS)
     }
 
+    pub fn set_max_subagents_override(&mut self, value: usize) {
+        let clamped = value.clamp(1, MAX_SUBAGENTS);
+        self.max_subagents = Some(clamped);
+        if let Some(subagents) = self.subagents.as_mut() {
+            subagents.max_concurrent = None;
+        }
+    }
+
     /// Return the provider-specific maximum number of concurrent sub-agents.
     /// `[subagents.providers.<provider>] max_concurrent` inherits from the
     /// global `[subagents]` value when unset.
@@ -7155,6 +7505,7 @@ impl Config {
                 .and_then(|cfg| cfg.max_stream_errors)
                 .or_else(|| tui.and_then(|cfg| cfg.stream_max_errors)),
             stream.and_then(|cfg| cfg.open_retries),
+            stream.and_then(|cfg| cfg.unknown_outcome_retries),
         )
     }
 
@@ -7240,6 +7591,7 @@ impl Config {
         StreamConfig {
             open_timeout_secs: Some(self.stream_open_timeout().as_secs()),
             open_retries: Some(limits.open_retries),
+            unknown_outcome_retries: Some(limits.unknown_outcome_retries),
             chunk_timeout_secs: Some(self.stream_chunk_timeout_secs()),
             force_http1: Some(self.force_http1()),
             max_resumes: Some(limits.max_resumes),
@@ -7614,9 +7966,8 @@ mod paths;
 pub use paths::clipboard_images_dir_for_home;
 use paths::{
     canonicalize_or_keep, codewhale_home_dir, default_config_path, default_managed_config_path,
-    default_mcp_config_path, default_memory_path, default_notes_path, default_requirements_path,
-    default_skills_dir, env_config_path, expand_pathbuf, try_default_config_path,
-    workspace_config_key,
+    default_mcp_config_path, default_memory_path, default_requirements_path, default_skills_dir,
+    env_config_path, expand_pathbuf, try_default_config_path, workspace_config_key,
 };
 pub use paths::{
     clipboard_images_dir, expand_path, home_config_path, is_home_config_path, owned_skills_dir,
@@ -7678,15 +8029,7 @@ pub fn workspace_trust_config_candidate_paths() -> Vec<PathBuf> {
 }
 
 pub fn needs_trust(workspace: &Path) -> bool {
-    if is_workspace_trusted(workspace) {
-        return false;
-    }
-
-    let markers = [
-        workspace.join(".deepseek").join("trusted"),
-        workspace.join(".deepseek").join("trust.json"),
-    ];
-    !markers.iter().any(|path| path.exists())
+    !is_workspace_trusted(workspace)
 }
 
 #[must_use]
@@ -7701,13 +8044,15 @@ pub fn is_workspace_trusted(workspace: &Path) -> bool {
             return false;
         }
     };
-    let Ok(raw) = fs::read_to_string(config_path) else {
-        return false;
-    };
-    let Ok(doc) = toml::from_str::<toml::Value>(&raw) else {
-        return false;
-    };
-    workspace_trust_level_from_doc(&doc, workspace).is_some_and(is_trusted_level)
+    let recorded = fs::read_to_string(config_path)
+        .ok()
+        .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok())
+        .and_then(|doc| workspace_trust_level_from_doc(&doc, workspace).map(is_trusted_level));
+    #[cfg(any(test, all(feature = "test-thread-scoped-state", debug_assertions)))]
+    if recorded.is_none() {
+        return crate::test_support::unsealed_workspace_trust(&workspace_config_key(workspace));
+    }
+    recorded.unwrap_or(false)
 }
 
 pub fn save_workspace_trust(workspace: &Path) -> Result<PathBuf> {
@@ -7728,6 +8073,8 @@ pub fn set_workspace_trust(workspace: &Path, trusted: bool) -> Result<PathBuf> {
         )
     })
     .with_context(|| format!("Failed to write config to {}", config_path.display()))?;
+    #[cfg(any(test, all(feature = "test-thread-scoped-state", debug_assertions)))]
+    crate::test_support::record_unsealed_workspace_trust(&project_key, trusted);
     Ok(config_path)
 }
 
@@ -7745,22 +8092,32 @@ pub fn project_receipt_for_workspace(workspace: &Path, key: &str) -> Option<Stri
         .map(str::to_owned)
 }
 
-pub fn save_workspace_project_receipt(
-    workspace: &Path,
-    key: &str,
-    digest: &str,
-) -> Result<PathBuf> {
+mod project_receipts;
+pub use project_receipts::{save_workspace_project_receipt, save_workspace_project_receipts};
+
+pub const LSP_RECEIPT_PREFIX: &str = "lsp_";
+pub const LSP_RECEIPT_SUFFIX: &str = "_sha256";
+
+#[must_use]
+pub fn lsp_receipt_key(server_key: &str) -> String {
+    format!("{LSP_RECEIPT_PREFIX}{server_key}{LSP_RECEIPT_SUFFIX}")
+}
+
+pub fn clear_workspace_project_receipt(workspace: &Path, key: &str) -> Result<bool> {
     let config_path = try_default_config_path()?;
-    ensure_parent_dir(&config_path)?;
+    if !config_path.exists() {
+        return Ok(false);
+    }
     let project_key = workspace_config_key(workspace);
+    let mut removed = false;
     crate::config_persistence::mutate_config_document(&config_path, |doc| {
-        crate::config_persistence::set_document_value(
+        removed = crate::config_persistence::unset_document_value(
             doc,
             &["projects", project_key.as_str(), key],
-            digest,
-        )
+        )?;
+        Ok(())
     })?;
-    Ok(config_path)
+    Ok(removed)
 }
 
 pub fn hook_receipt_for_workspace(workspace: &Path) -> Option<String> {
@@ -8003,590 +8360,646 @@ fn apply_env_overrides(config: &mut Config, policy: ConfigEnvironmentPolicy) {
     }
 }
 
+fn parse_env_bool(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
 fn apply_env_overrides_unlocked(config: &mut Config, policy: ConfigEnvironmentPolicy) {
     if let Ok(value) = codewhale_env_var("CODEWHALE_PROVIDER", "DEEPSEEK_PROVIDER") {
         config.provider = Some(value);
         config.route_provenance.provider_from_env = true;
         config.route_provenance.provider_from_saved_selection = false;
         config.route_provenance.provider_from_profile = false;
+    } else if policy.permits_secret_bearing_values()
+        && config.provider.is_none()
+        && config.default_text_model.is_none()
+        && config.legacy_model.is_none()
+        && config.legacy_root_custom_generation.is_none()
+        && config.legacy_root.notes.is_empty()
+        && !matches!(config.base_url_env_receipt, BaseUrlEnvReceipt::Route(..))
+        && env_base_url_override().is_none()
+        && config.providers.is_none()
+    {
+        const AMBIENT_PRIORITY: [(&str, ProviderKind); 5] = [
+            ("ANTHROPIC_API_KEY", ProviderKind::Anthropic),
+            ("OPENAI_API_KEY", ProviderKind::Openai),
+            ("GEMINI_API_KEY", ProviderKind::Google),
+            ("DEEPSEEK_API_KEY", ProviderKind::Deepseek),
+            ("OPENROUTER_API_KEY", ProviderKind::Openrouter),
+        ];
+        if let Some(kind) = AMBIENT_PRIORITY
+            .iter()
+            .find_map(|(env_var, kind)| first_nonempty_env(&[env_var]).map(|_| *kind))
+        {
+            config.provider = Some(kind.as_str().to_string());
+            config.route_provenance.provider_from_env = true;
+            config.route_provenance.provider_from_saved_selection = false;
+            config.route_provenance.provider_from_profile = false;
+        }
     }
-    let Ok(identity) = config.active_provider_identity() else {
-        return;
+    let resolved_identity = match config.active_provider_identity() {
+        Ok(identity) => {
+            let active_provider = identity.provider;
+            let active_base_url_from_env = env_base_url_override().is_some()
+                || provider_env_base_url_override(active_provider).is_some()
+                || (config.selects_legacy_ollama_cloud_route()
+                    && first_nonempty_env(&["OLLAMA_BASE_URL"]).is_some());
+            let changes_root_authority = active_base_url_from_env
+                || (policy.permits_secret_bearing_values()
+                    && std::env::var("CODEWHALE_HTTP_HEADERS")
+                        .or_else(|_| std::env::var("DEEPSEEK_HTTP_HEADERS"))
+                        .is_ok());
+            if identity.legacy_root_custom_generation.is_some() && changes_root_authority {
+                match config.resolve_exact_provider_identity(identity.key.as_str()) {
+                    Ok(exact) => {
+                        config.legacy_root_custom_generation = None;
+                        Some((exact, active_provider, active_base_url_from_env))
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            "ignoring provider-scoped environment overrides because active provider could not be resolved: {error}"
+                        );
+                        None
+                    }
+                }
+            } else {
+                Some((identity, active_provider, active_base_url_from_env))
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                "ignoring provider-scoped environment overrides because active provider is unknown: {error}"
+            );
+            None
+        }
     };
-    let active_provider = identity.provider;
-    let active_base_url_from_env = env_base_url_override().is_some()
-        || provider_env_base_url_override(active_provider).is_some()
-        || (config.selects_legacy_ollama_cloud_route()
-            && first_nonempty_env(&["OLLAMA_BASE_URL"]).is_some());
-    let changes_root_authority = active_base_url_from_env
-        || (policy.permits_secret_bearing_values()
-            && std::env::var("CODEWHALE_HTTP_HEADERS")
-                .or_else(|_| std::env::var("DEEPSEEK_HTTP_HEADERS"))
-                .is_ok());
-    let identity = if identity.legacy_root_custom_generation.is_some() && changes_root_authority {
-        let Ok(exact) = config.resolve_exact_provider_identity(identity.key.as_str()) else {
-            return;
-        };
-        config.legacy_root_custom_generation = None;
-        exact
-    } else {
-        identity
-    };
-    if let Ok(value) = codewhale_env_var("CODEWHALE_BASE_URL", "DEEPSEEK_BASE_URL")
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::NvidiaNim)
-        && let Ok(value) = std::env::var("NVIDIA_NIM_BASE_URL")
-            .or_else(|_| std::env::var("NIM_BASE_URL"))
-            .or_else(|_| std::env::var("NVIDIA_BASE_URL"))
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    // OpenAI-compatible and non-DeepSeek hosted providers are scoped only on
-    // their own provider entry.
-    if matches!(active_provider, ProviderKind::Openai)
-        && let Ok(value) = std::env::var("OPENAI_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Atlascloud)
-        && let Ok(value) = std::env::var("ATLASCLOUD_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Openrouter)
-        && let Ok(value) = std::env::var("OPENROUTER_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::XiaomiMimo)
-        && let Ok(value) =
-            std::env::var("XIAOMI_MIMO_BASE_URL").or_else(|_| std::env::var("MIMO_BASE_URL"))
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::XiaomiMimo)
-        && let Ok(value) = std::env::var("XIAOMI_MIMO_MODE").or_else(|_| std::env::var("MIMO_MODE"))
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.mode = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::WanjieArk)
-        && let Ok(value) = std::env::var("WANJIE_ARK_BASE_URL")
-            .or_else(|_| std::env::var("WANJIE_BASE_URL"))
-            .or_else(|_| std::env::var("WANJIE_MAAS_BASE_URL"))
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Volcengine)
-        && let Ok(value) = std::env::var("VOLCENGINE_BASE_URL")
-            .or_else(|_| std::env::var("VOLCENGINE_ARK_BASE_URL"))
-            .or_else(|_| std::env::var("ARK_BASE_URL"))
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Novita)
-        && let Ok(value) = std::env::var("NOVITA_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Fireworks)
-        && let Ok(value) = std::env::var("FIREWORKS_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(
-        active_provider,
-        ProviderKind::Siliconflow | ProviderKind::SiliconflowCN
-    ) && let Ok(value) = std::env::var("SILICONFLOW_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Arcee)
-        && let Ok(value) = std::env::var("ARCEE_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Huggingface)
-        && let Ok(value) =
-            std::env::var("HUGGINGFACE_BASE_URL").or_else(|_| std::env::var("HF_BASE_URL"))
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Modelscope)
-        && let Ok(value) = std::env::var("MODELSCOPE_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Moonshot)
-        && let Ok(value) =
-            std::env::var("MOONSHOT_BASE_URL").or_else(|_| std::env::var("KIMI_BASE_URL"))
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Sglang)
-        && let Ok(value) = std::env::var("SGLANG_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Vllm)
-        && let Ok(value) = std::env::var("VLLM_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Meta)
-        && let Ok(value) = std::env::var("META_MODEL_API_BASE_URL")
-            .or_else(|_| std::env::var("MODEL_API_BASE_URL"))
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Xai)
-        && let Ok(value) = std::env::var("XAI_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Mistral)
-        && let Ok(value) = std::env::var("MISTRAL_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Telecomjs)
-        && let Ok(value) = std::env::var("TELECOMJS_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Edenai)
-        && let Ok(value) = std::env::var("EDENAI_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Zenmux)
-        && let Ok(value) = std::env::var("ZENMUX_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Csdn)
-        && let Ok(value) = std::env::var("CSDN_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    // Concentrate has no inline block here on purpose: CONCENTRATE_BASE_URL
-    // is already served by `provider_env_base_url_override`, which the route
-    // resolver consults — a second inline assignment was a duplicate.
-    if matches!(
-        active_provider,
-        ProviderKind::ModelstudioTokenPlan | ProviderKind::ModelstudioTokenPlanAnthropic
-    ) && let Ok(value) = std::env::var("MODELSTUDIO_TOKEN_PLAN_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(
-        active_provider,
-        ProviderKind::ModelstudioCodingPlan | ProviderKind::ModelstudioCodingPlanAnthropic
-    ) && let Ok(value) = std::env::var("MODELSTUDIO_CODING_PLAN_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if policy.permits_secret_bearing_values()
-        && let Ok(value) = std::env::var("CODEWHALE_HTTP_HEADERS")
-            .or_else(|_| std::env::var("DEEPSEEK_HTTP_HEADERS"))
-        && let Ok(headers) = parse_http_headers(&value)
-        && !headers.is_empty()
-    {
-        let mut root_headers = config.http_headers.clone().unwrap_or_default();
-        root_headers.extend(headers.clone());
-        config.http_headers = Some(root_headers);
-
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            let mut provider_headers = entry.http_headers.clone().unwrap_or_default();
-            provider_headers.extend(headers);
-            entry.http_headers = Some(provider_headers);
+    let mut base_url_env_receipt = BaseUrlEnvReceipt::NoOwner;
+    if let Some((identity, active_provider, active_base_url_from_env)) = resolved_identity {
+        if active_base_url_from_env {
+            base_url_env_receipt =
+                BaseUrlEnvReceipt::Route(active_provider, identity.key.to_string());
         }
-    }
-    if config.provider.as_deref().and_then(ProviderKind::parse) == Some(ProviderKind::Ollama)
-        && let Ok(value) = std::env::var("OLLAMA_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::OllamaCloud)
-        && config.provider.as_deref().and_then(ProviderKind::parse)
-            == Some(ProviderKind::OllamaCloud)
-        && let Ok(value) = std::env::var("OLLAMA_CLOUD_BASE_URL")
-        && !value.trim().is_empty()
-        && let Ok(entry) = config.provider_config_for_mut(&identity)
-    {
-        entry.base_url = Some(value);
-    }
-    if matches!(active_provider, ProviderKind::Sglang)
-        && let Ok(value) = std::env::var("SGLANG_MODEL")
-    {
-        config.default_text_model = Some(value.clone());
-        config
-            .set_provider_model_override(&identity, Some(value))
-            .unwrap();
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Vllm)
-        && let Ok(value) = std::env::var("VLLM_MODEL")
-    {
-        config.default_text_model = Some(value.clone());
-        config
-            .set_provider_model_override(&identity, Some(value))
-            .unwrap();
-        config.environment_model_applied = true;
-    }
-    if matches!(
-        active_provider,
-        ProviderKind::Ollama | ProviderKind::OllamaCloud
-    ) && let Ok(value) = std::env::var("OLLAMA_MODEL")
-    {
-        config.default_text_model = Some(value.clone());
-        config
-            .set_provider_model_override(&identity, Some(value))
-            .unwrap();
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::OllamaCloud)
-        && let Ok(value) = std::env::var("OLLAMA_CLOUD_MODEL")
-    {
-        config.default_text_model = Some(value.clone());
-        config
-            .set_provider_model_override(&identity, Some(value))
-            .unwrap();
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Openai)
-        && let Ok(value) = std::env::var("OPENAI_MODEL")
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
+        if let Ok(value) = codewhale_env_var("CODEWHALE_BASE_URL", "DEEPSEEK_BASE_URL")
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
         }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::XiaomiMimo)
-        && let Ok(value) =
-            std::env::var("XIAOMI_MIMO_MODEL").or_else(|_| std::env::var("MIMO_MODEL"))
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
+        if matches!(active_provider, ProviderKind::NvidiaNim)
+            && let Ok(value) = std::env::var("NVIDIA_NIM_BASE_URL")
+                .or_else(|_| std::env::var("NIM_BASE_URL"))
+                .or_else(|_| std::env::var("NVIDIA_BASE_URL"))
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
         }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Atlascloud)
-        && let Ok(value) = std::env::var("ATLASCLOUD_MODEL")
-    {
-        config.default_text_model = Some(value.clone());
-        config
-            .set_provider_model_override(&identity, Some(value))
-            .unwrap();
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::WanjieArk)
-        && let Ok(value) = std::env::var("WANJIE_ARK_MODEL")
-            .or_else(|_| std::env::var("WANJIE_MODEL"))
-            .or_else(|_| std::env::var("WANJIE_MAAS_MODEL"))
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
+        // OpenAI-compatible and non-DeepSeek hosted providers are scoped only on
+        // their own provider entry.
+        if matches!(active_provider, ProviderKind::Openai)
+            && let Ok(value) = std::env::var("OPENAI_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
         }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Openrouter)
-        && let Ok(value) = std::env::var("OPENROUTER_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
+        if matches!(active_provider, ProviderKind::Atlascloud)
+            && let Ok(value) = std::env::var("ATLASCLOUD_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
         }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Volcengine)
-        && let Ok(value) =
-            std::env::var("VOLCENGINE_MODEL").or_else(|_| std::env::var("VOLCENGINE_ARK_MODEL"))
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
+        if matches!(active_provider, ProviderKind::Openrouter)
+            && let Ok(value) = std::env::var("OPENROUTER_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
         }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Novita)
-        && let Ok(value) = std::env::var("NOVITA_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
+        if matches!(active_provider, ProviderKind::XiaomiMimo)
+            && let Ok(value) =
+                std::env::var("XIAOMI_MIMO_BASE_URL").or_else(|_| std::env::var("MIMO_BASE_URL"))
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
         }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Fireworks)
-        && let Ok(value) = std::env::var("FIREWORKS_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
+        if matches!(active_provider, ProviderKind::XiaomiMimo)
+            && let Ok(value) =
+                std::env::var("XIAOMI_MIMO_MODE").or_else(|_| std::env::var("MIMO_MODE"))
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.mode = Some(value);
         }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Moonshot)
-        && let Ok(value) = std::env::var("MOONSHOT_MODEL")
-            .or_else(|_| std::env::var("KIMI_MODEL_NAME"))
-            .or_else(|_| std::env::var("KIMI_MODEL"))
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
+        if matches!(active_provider, ProviderKind::WanjieArk)
+            && let Ok(value) = std::env::var("WANJIE_ARK_BASE_URL")
+                .or_else(|_| std::env::var("WANJIE_BASE_URL"))
+                .or_else(|_| std::env::var("WANJIE_MAAS_BASE_URL"))
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
         }
-        config.environment_model_applied = true;
-    }
-    if matches!(
-        active_provider,
-        ProviderKind::Siliconflow | ProviderKind::SiliconflowCN
-    ) && let Ok(value) = std::env::var("SILICONFLOW_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
+        if matches!(active_provider, ProviderKind::Volcengine)
+            && let Ok(value) = std::env::var("VOLCENGINE_BASE_URL")
+                .or_else(|_| std::env::var("VOLCENGINE_ARK_BASE_URL"))
+                .or_else(|_| std::env::var("ARK_BASE_URL"))
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
         }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Arcee)
-        && let Ok(value) = std::env::var("ARCEE_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
+        if matches!(active_provider, ProviderKind::Novita)
+            && let Ok(value) = std::env::var("NOVITA_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
         }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Huggingface)
-        && let Ok(value) = std::env::var("HUGGINGFACE_MODEL").or_else(|_| std::env::var("HF_MODEL"))
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
+        if matches!(active_provider, ProviderKind::Fireworks)
+            && let Ok(value) = std::env::var("FIREWORKS_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
         }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Modelscope)
-        && let Ok(value) = std::env::var("MODELSCOPE_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
-        }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Meta)
-        && let Ok(value) =
-            std::env::var("META_MODEL_API_MODEL").or_else(|_| std::env::var("MODEL_API_MODEL"))
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
-        }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Xai)
-        && let Ok(value) = std::env::var("XAI_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
-        }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Mistral)
-        && let Ok(value) = std::env::var("MISTRAL_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
-        }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::OpencodeGo)
-        && let Ok(value) = std::env::var("OPENCODE_GO_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
-        }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Telecomjs)
-        && let Ok(value) = std::env::var("TELECOMJS_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
-        }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Concentrate)
-        && let Ok(value) = std::env::var("CONCENTRATE_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
-        }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Edenai)
-        && let Ok(value) = std::env::var("EDENAI_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
-        }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Zenmux)
-        && let Ok(value) = std::env::var("ZENMUX_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
-        }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::Csdn)
-        && let Ok(value) = std::env::var("CSDN_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
-        }
-        config.environment_model_applied = true;
-    }
-    if matches!(
-        active_provider,
-        ProviderKind::ModelstudioTokenPlan | ProviderKind::ModelstudioTokenPlanAnthropic
-    ) && let Ok(value) = std::env::var("MODELSTUDIO_TOKEN_PLAN_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
-        }
-        config.environment_model_applied = true;
-    }
-    if matches!(
-        active_provider,
-        ProviderKind::ModelstudioCodingPlan | ProviderKind::ModelstudioCodingPlanAnthropic
-    ) && let Ok(value) = std::env::var("MODELSTUDIO_CODING_PLAN_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
-        }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::OpencodeZen)
-        && let Ok(value) = std::env::var("OPENCODE_ZEN_MODEL")
-        && !value.trim().is_empty()
-    {
-        if let Ok(entry) = config.provider_config_for_mut(&identity) {
-            entry.model = Some(value);
-        }
-        config.environment_model_applied = true;
-    }
-    if matches!(active_provider, ProviderKind::NvidiaNim)
-        && let Ok(value) = std::env::var("NVIDIA_NIM_MODEL")
-    {
-        config.default_text_model = Some(value.clone());
-        config
-            .set_provider_model_override(&identity, Some(value))
-            .unwrap();
-        config.environment_model_applied = true;
-    }
-    if let Some(value) = codewhale_env_var("CODEWHALE_MODEL", "DEEPSEEK_MODEL")
-        .ok()
-        .or_else(|| {
-            std::env::var("DEEPSEEK_DEFAULT_TEXT_MODEL")
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        })
-    {
         if matches!(
             active_provider,
-            ProviderKind::Deepseek | ProviderKind::DeepseekAnthropic
-        ) {
-            config.default_text_model = Some(value.clone());
+            ProviderKind::Siliconflow | ProviderKind::SiliconflowCN
+        ) && let Ok(value) = std::env::var("SILICONFLOW_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
         }
-        config
-            .set_provider_model_override(&identity, Some(value))
-            .unwrap();
-        config.environment_model_applied = true;
+        if matches!(active_provider, ProviderKind::Arcee)
+            && let Ok(value) = std::env::var("ARCEE_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        if matches!(active_provider, ProviderKind::Huggingface)
+            && let Ok(value) =
+                std::env::var("HUGGINGFACE_BASE_URL").or_else(|_| std::env::var("HF_BASE_URL"))
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        if matches!(active_provider, ProviderKind::Modelscope)
+            && let Ok(value) = std::env::var("MODELSCOPE_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        if matches!(active_provider, ProviderKind::Moonshot)
+            && let Ok(value) =
+                std::env::var("MOONSHOT_BASE_URL").or_else(|_| std::env::var("KIMI_BASE_URL"))
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        if matches!(active_provider, ProviderKind::Sglang)
+            && let Ok(value) = std::env::var("SGLANG_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        if matches!(active_provider, ProviderKind::Vllm)
+            && let Ok(value) = std::env::var("VLLM_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        if matches!(active_provider, ProviderKind::Meta)
+            && let Ok(value) = std::env::var("META_MODEL_API_BASE_URL")
+                .or_else(|_| std::env::var("MODEL_API_BASE_URL"))
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        if matches!(active_provider, ProviderKind::Xai)
+            && let Ok(value) = std::env::var("XAI_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        if matches!(active_provider, ProviderKind::Mistral)
+            && let Ok(value) = std::env::var("MISTRAL_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        if matches!(active_provider, ProviderKind::Telecomjs)
+            && let Ok(value) = std::env::var("TELECOMJS_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        if matches!(active_provider, ProviderKind::Edenai)
+            && let Ok(value) = std::env::var("EDENAI_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        if matches!(active_provider, ProviderKind::Zenmux)
+            && let Ok(value) = std::env::var("ZENMUX_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        if matches!(active_provider, ProviderKind::Csdn)
+            && let Ok(value) = std::env::var("CSDN_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        // Concentrate has no inline block here on purpose: CONCENTRATE_BASE_URL
+        // is already served by `provider_env_base_url_override`, which the route
+        // resolver consults — a second inline assignment was a duplicate.
+        if matches!(
+            active_provider,
+            ProviderKind::ModelstudioTokenPlan | ProviderKind::ModelstudioTokenPlanAnthropic
+        ) && let Ok(value) = std::env::var("MODELSTUDIO_TOKEN_PLAN_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        if matches!(
+            active_provider,
+            ProviderKind::ModelstudioCodingPlan | ProviderKind::ModelstudioCodingPlanAnthropic
+        ) && let Ok(value) = std::env::var("MODELSTUDIO_CODING_PLAN_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        if policy.permits_secret_bearing_values()
+            && let Ok(value) = std::env::var("CODEWHALE_HTTP_HEADERS")
+                .or_else(|_| std::env::var("DEEPSEEK_HTTP_HEADERS"))
+            && let Ok(headers) = parse_http_headers(&value)
+            && !headers.is_empty()
+        {
+            let mut root_headers = config.http_headers.clone().unwrap_or_default();
+            root_headers.extend(headers.clone());
+            config.http_headers = Some(root_headers);
+
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                let mut provider_headers = entry.http_headers.clone().unwrap_or_default();
+                provider_headers.extend(headers);
+                entry.http_headers = Some(provider_headers);
+            }
+        }
+        if config.provider.as_deref().and_then(ProviderKind::parse) == Some(ProviderKind::Ollama)
+            && let Ok(value) = std::env::var("OLLAMA_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        if matches!(active_provider, ProviderKind::OllamaCloud)
+            && config.provider.as_deref().and_then(ProviderKind::parse)
+                == Some(ProviderKind::OllamaCloud)
+            && let Ok(value) = std::env::var("OLLAMA_CLOUD_BASE_URL")
+            && !value.trim().is_empty()
+            && let Ok(entry) = config.provider_config_for_mut(&identity)
+        {
+            entry.base_url = Some(value);
+        }
+        if matches!(active_provider, ProviderKind::Sglang)
+            && let Ok(value) = std::env::var("SGLANG_MODEL")
+        {
+            config.default_text_model = Some(value.clone());
+            config
+                .set_provider_model_override(&identity, Some(value))
+                .unwrap();
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Vllm)
+            && let Ok(value) = std::env::var("VLLM_MODEL")
+        {
+            config.default_text_model = Some(value.clone());
+            config
+                .set_provider_model_override(&identity, Some(value))
+                .unwrap();
+            config.environment_model_applied = true;
+        }
+        if matches!(
+            active_provider,
+            ProviderKind::Ollama | ProviderKind::OllamaCloud
+        ) && let Ok(value) = std::env::var("OLLAMA_MODEL")
+        {
+            config.default_text_model = Some(value.clone());
+            config
+                .set_provider_model_override(&identity, Some(value))
+                .unwrap();
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::OllamaCloud)
+            && let Ok(value) = std::env::var("OLLAMA_CLOUD_MODEL")
+        {
+            config.default_text_model = Some(value.clone());
+            config
+                .set_provider_model_override(&identity, Some(value))
+                .unwrap();
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Openai)
+            && let Ok(value) = std::env::var("OPENAI_MODEL")
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::XiaomiMimo)
+            && let Ok(value) =
+                std::env::var("XIAOMI_MIMO_MODEL").or_else(|_| std::env::var("MIMO_MODEL"))
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Atlascloud)
+            && let Ok(value) = std::env::var("ATLASCLOUD_MODEL")
+        {
+            config.default_text_model = Some(value.clone());
+            config
+                .set_provider_model_override(&identity, Some(value))
+                .unwrap();
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::WanjieArk)
+            && let Ok(value) = std::env::var("WANJIE_ARK_MODEL")
+                .or_else(|_| std::env::var("WANJIE_MODEL"))
+                .or_else(|_| std::env::var("WANJIE_MAAS_MODEL"))
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Openrouter)
+            && let Ok(value) = std::env::var("OPENROUTER_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Volcengine)
+            && let Ok(value) =
+                std::env::var("VOLCENGINE_MODEL").or_else(|_| std::env::var("VOLCENGINE_ARK_MODEL"))
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Novita)
+            && let Ok(value) = std::env::var("NOVITA_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Fireworks)
+            && let Ok(value) = std::env::var("FIREWORKS_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Moonshot)
+            && let Ok(value) = std::env::var("MOONSHOT_MODEL")
+                .or_else(|_| std::env::var("KIMI_MODEL_NAME"))
+                .or_else(|_| std::env::var("KIMI_MODEL"))
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(
+            active_provider,
+            ProviderKind::Siliconflow | ProviderKind::SiliconflowCN
+        ) && let Ok(value) = std::env::var("SILICONFLOW_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Arcee)
+            && let Ok(value) = std::env::var("ARCEE_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Huggingface)
+            && let Ok(value) =
+                std::env::var("HUGGINGFACE_MODEL").or_else(|_| std::env::var("HF_MODEL"))
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Modelscope)
+            && let Ok(value) = std::env::var("MODELSCOPE_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Meta)
+            && let Ok(value) =
+                std::env::var("META_MODEL_API_MODEL").or_else(|_| std::env::var("MODEL_API_MODEL"))
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Xai)
+            && let Ok(value) = std::env::var("XAI_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Mistral)
+            && let Ok(value) = std::env::var("MISTRAL_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::OpencodeGo)
+            && let Ok(value) = std::env::var("OPENCODE_GO_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Telecomjs)
+            && let Ok(value) = std::env::var("TELECOMJS_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Concentrate)
+            && let Ok(value) = std::env::var("CONCENTRATE_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Edenai)
+            && let Ok(value) = std::env::var("EDENAI_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Zenmux)
+            && let Ok(value) = std::env::var("ZENMUX_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::Csdn)
+            && let Ok(value) = std::env::var("CSDN_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(
+            active_provider,
+            ProviderKind::ModelstudioTokenPlan | ProviderKind::ModelstudioTokenPlanAnthropic
+        ) && let Ok(value) = std::env::var("MODELSTUDIO_TOKEN_PLAN_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(
+            active_provider,
+            ProviderKind::ModelstudioCodingPlan | ProviderKind::ModelstudioCodingPlanAnthropic
+        ) && let Ok(value) = std::env::var("MODELSTUDIO_CODING_PLAN_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::OpencodeZen)
+            && let Ok(value) = std::env::var("OPENCODE_ZEN_MODEL")
+            && !value.trim().is_empty()
+        {
+            if let Ok(entry) = config.provider_config_for_mut(&identity) {
+                entry.model = Some(value);
+            }
+            config.environment_model_applied = true;
+        }
+        if matches!(active_provider, ProviderKind::NvidiaNim)
+            && let Ok(value) = std::env::var("NVIDIA_NIM_MODEL")
+        {
+            config.default_text_model = Some(value.clone());
+            config
+                .set_provider_model_override(&identity, Some(value))
+                .unwrap();
+            config.environment_model_applied = true;
+        }
+        if let Some(value) = codewhale_env_var("CODEWHALE_MODEL", "DEEPSEEK_MODEL")
+            .ok()
+            .or_else(|| {
+                std::env::var("DEEPSEEK_DEFAULT_TEXT_MODEL")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            })
+        {
+            if matches!(
+                active_provider,
+                ProviderKind::Deepseek | ProviderKind::DeepseekAnthropic
+            ) {
+                config.default_text_model = Some(value.clone());
+            }
+            config
+                .set_provider_model_override(&identity, Some(value))
+                .unwrap();
+            config.environment_model_applied = true;
+        }
     }
     if let Ok(value) =
         std::env::var("CODEWHALE_SKILLS_DIR").or_else(|_| std::env::var("DEEPSEEK_SKILLS_DIR"))
     {
         config.skills_dir = Some(value);
     }
-    if let Ok(value) =
-        std::env::var("CODEWHALE_MCP_CONFIG").or_else(|_| std::env::var("DEEPSEEK_MCP_CONFIG"))
+    if let Some((name, value)) = ["CODEWHALE_MCP_CONFIG", "DEEPSEEK_MCP_CONFIG"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok().map(|value| (name, value)))
     {
         config.mcp_config_path = Some(value);
-    }
-    if let Ok(value) =
-        std::env::var("CODEWHALE_NOTES_PATH").or_else(|_| std::env::var("DEEPSEEK_NOTES_PATH"))
-    {
-        config.notes_path = Some(value);
+        config.preference_sources.insert(
+            "mcp_config_path".into(),
+            PreferenceConfigSource::Environment(name),
+        );
     }
     if let Ok(value) =
         std::env::var("CODEWHALE_MEMORY_PATH").or_else(|_| std::env::var("DEEPSEEK_MEMORY_PATH"))
@@ -8608,7 +9021,7 @@ fn apply_env_overrides_unlocked(config: &mut Config, policy: ConfigEnvironmentPo
     if let Ok(value) =
         std::env::var("CODEWHALE_ALLOW_SHELL").or_else(|_| std::env::var("DEEPSEEK_ALLOW_SHELL"))
     {
-        config.allow_shell = Some(value == "1" || value.eq_ignore_ascii_case("true"));
+        config.allow_shell = Some(parse_env_bool(&value));
     }
     if let Ok(value) = std::env::var("CODEWHALE_APPROVAL_POLICY")
         .or_else(|_| std::env::var("DEEPSEEK_APPROVAL_POLICY"))
@@ -8623,7 +9036,7 @@ fn apply_env_overrides_unlocked(config: &mut Config, policy: ConfigEnvironmentPo
     if let Ok(value) = std::env::var("CODEWHALE_SANDBOX_NETWORK_ACCESS")
         .or_else(|_| std::env::var("DEEPSEEK_SANDBOX_NETWORK_ACCESS"))
     {
-        config.sandbox_network_access = Some(value == "1" || value.eq_ignore_ascii_case("true"));
+        config.sandbox_network_access = Some(parse_env_bool(&value));
     }
     if let Ok(value) = std::env::var("CODEWHALE_PROJECT_INSTRUCTION_IMPORTS") {
         config.project_instruction_imports = value
@@ -8637,7 +9050,7 @@ fn apply_env_overrides_unlocked(config: &mut Config, policy: ConfigEnvironmentPo
     // (removable in 0.10 per issue #5443); `CODEWHALE_YOLO` wins when both
     // are set.
     if let Ok(value) = std::env::var("CODEWHALE_YOLO").or_else(|_| std::env::var("DEEPSEEK_YOLO")) {
-        config.yolo = Some(value == "1" || value.eq_ignore_ascii_case("true"));
+        config.yolo = Some(parse_env_bool(&value));
     }
     if let Ok(value) =
         std::env::var("CODEWHALE_VERBOSITY").or_else(|_| std::env::var("DEEPSEEK_VERBOSITY"))
@@ -8661,7 +9074,7 @@ fn apply_env_overrides_unlocked(config: &mut Config, policy: ConfigEnvironmentPo
                 "DEEPSEEK_PREFER_BWRAP is deprecated; use CODEWHALE_PREFER_BWRAP (the legacy alias is removed in 0.10.0)"
             );
         }
-        config.prefer_bwrap = Some(value == "1" || value.eq_ignore_ascii_case("true"));
+        config.prefer_bwrap = Some(parse_env_bool(&value));
     }
     if let Ok(value) =
         std::env::var("CODEWHALE_SANDBOX_URL").or_else(|_| std::env::var("DEEPSEEK_SANDBOX_URL"))
@@ -8681,9 +9094,7 @@ fn apply_env_overrides_unlocked(config: &mut Config, policy: ConfigEnvironmentPo
         config.managed_config_path = Some(value);
     }
     if policy.permits_secret_bearing_values()
-        && let Ok(value) = std::env::var("CODEWHALE_SEARCH_API_KEY")
-            .or_else(|_| std::env::var("DEEPSEEK_SEARCH_API_KEY"))
-        && !value.trim().is_empty()
+        && let Some(value) = search::search_env_key()
     {
         config
             .search
@@ -8703,19 +9114,15 @@ fn apply_env_overrides_unlocked(config: &mut Config, policy: ConfigEnvironmentPo
     }
     if let Ok(value) = std::env::var("CODEWHALE_MAX_SUBAGENTS")
         .or_else(|_| std::env::var("DEEPSEEK_MAX_SUBAGENTS"))
-        && let Ok(parsed) = value.parse::<usize>()
+        && let Ok(parsed) = value.trim().parse::<usize>()
     {
-        config.max_subagents = Some(parsed.clamp(1, MAX_SUBAGENTS));
+        config.set_max_subagents_override(parsed);
     }
     // Always leave a receipt: "the environment layer ran and nobody owns the
     // base URL" is a different, stronger statement than "no receipt", and only
     // the explicit form stops a pinned cross-provider child from treating the
     // ambient generic host as a global fallback.
-    config.base_url_env_receipt = if active_base_url_from_env {
-        BaseUrlEnvReceipt::Route(active_provider, identity.key.to_string())
-    } else {
-        BaseUrlEnvReceipt::NoOwner
-    };
+    config.base_url_env_receipt = base_url_env_receipt;
 }
 
 fn normalize_model_config(config: &mut Config) {
@@ -9119,6 +9526,60 @@ pub fn is_exact_kimi_code_bare_k3_route(
         && model.trim().eq_ignore_ascii_case(KIMI_CODE_K3_MODEL)
 }
 
+/// The K3.1 membership spellings as one fact, beside the K3-era
+/// [`KIMI_CODE_MEMBERSHIP_MODELS`] roster: the shared spelling matcher
+/// iterates these instead of restating the ids.
+pub const KIMI_CODE_K31_MODELS: [&str; 2] =
+    [KIMI_CODE_K31_PRO_MODEL, KIMI_CODE_K31_PRO_HIGHSPEED_MODEL];
+
+/// The K3.1 direct-platform spellings as one fact, beside the K3-era
+/// `MOONSHOT_DIRECT_PLATFORM_MODELS` roster (same consumers).
+pub const MOONSHOT_KIMI_K31_MODELS: [&str; 2] = [
+    MOONSHOT_KIMI_K31_PRO_MODEL,
+    MOONSHOT_KIMI_K31_PRO_HIGHSPEED_MODEL,
+];
+
+/// Whether `model` is one of the K3.1 family spellings across the Kimi Code
+/// and direct-platform routes, case-insensitive with insignificant padding.
+/// The family inherits the K3 parameter constraints verbatim — the two
+/// direct-platform spellings sit in models-overview's K3-series column, and
+/// the two bare membership spellings inherit the family contract through the
+/// Kimi Code model documentation — so every family-gated wire contract
+/// shares this single spelling list.
+#[must_use]
+pub fn is_kimi_k31_model_spelling(model: &str) -> bool {
+    let model = model.trim();
+    KIMI_CODE_K31_MODELS
+        .iter()
+        .chain(MOONSHOT_KIMI_K31_MODELS.iter())
+        .any(|id| model.eq_ignore_ascii_case(id))
+}
+
+/// Whether a route is the exact Kimi Code membership endpoint carrying any
+/// K3.1 family spelling. Mirrors [`is_exact_kimi_code_k3_route`] for the
+/// K3.1 family: endpoint-sensitive consumers (route pinning, request
+/// shaping) must not let the membership spellings silently fall back to
+/// Moonshot's direct API route.
+#[must_use]
+pub fn is_kimi_code_k31_route(provider: ProviderKind, base_url: &str, model: &str) -> bool {
+    provider == ProviderKind::Moonshot
+        && moonshot_base_url_is_exact_kimi_code(base_url)
+        && is_kimi_k31_model_spelling(model)
+}
+
+/// The direct-platform counterpart of [`is_kimi_code_k31_route`]: the exact
+/// Moonshot direct platform carrying any K3.1 family spelling.
+#[must_use]
+pub fn is_kimi_k31_on_direct_platform_route(
+    provider: ProviderKind,
+    base_url: &str,
+    model: &str,
+) -> bool {
+    provider == ProviderKind::Moonshot
+        && moonshot_base_url_is_exact_direct_platform(base_url)
+        && is_kimi_k31_model_spelling(model)
+}
+
 /// Whether a route is one of Z.ai's exact first-party Chat endpoints.
 #[must_use]
 pub fn is_exact_zai_chat_route(provider: ProviderKind, base_url: &str) -> bool {
@@ -9133,10 +9594,10 @@ pub fn is_exact_zai_chat_route(provider: ProviderKind, base_url: &str) -> bool {
 /// reasoning effort (`reasoning_effort: high | max`) rather than only the
 /// generic thinking toggle.
 ///
-/// GLM-5.2 is the verified member. GLM-5.3 and GLM-5.3-Flash inherit it
-/// because their catalog rows inherit GLM-5.2's `reasoning_options`
-/// wholesale. Where the 5.3 family does diverge — forced thinking — is
-/// captured by [`is_exact_zai_forced_thinking_route`].
+/// GLM-5.2 is the verified member. GLM-5.3, GLM-5.3-Flash, and GLM-5.4 inherit
+/// it because their catalog rows carry tiered `reasoning_options`. Where the
+/// 5.3 family does diverge — forced thinking — is captured by
+/// [`is_exact_zai_forced_thinking_route`].
 #[must_use]
 pub fn is_exact_zai_tiered_effort_route(
     provider: ProviderKind,
@@ -9145,6 +9606,7 @@ pub fn is_exact_zai_tiered_effort_route(
 ) -> bool {
     is_exact_zai_chat_route(provider, base_url)
         && (model.trim().eq_ignore_ascii_case(ZAI_GLM_5_2_MODEL)
+            || model.trim().eq_ignore_ascii_case(ZAI_GLM_5_4_MODEL)
             || is_exact_zai_forced_thinking_route(provider, base_url, model))
 }
 
@@ -9281,22 +9743,13 @@ pub fn is_kimi_code_membership_model(model: &str) -> bool {
 /// advice is conditional prose: producing an error must not inspect PATH or
 /// another application's credential file on the runtime thread.
 fn deepseek_missing_key_message() -> &'static str {
-    concat!(
-        "DeepSeek API key not found.\n",
-        "Save a key for every folder:\n",
-        "  codewhale auth set --provider deepseek\n",
-        "Get a key: https://platform.deepseek.com/api_keys\n",
-        "Or export DEEPSEEK_API_KEY=<your-key> (this shell only).\n",
-        "In zsh, ~/.zshrc is read only by interactive shells.\n",
-        "Or set api_key in ~/.codewhale/config.toml.\n",
-        "If you already use DeepSeek Harness, grant read-only access:\n",
-        "  codewhale auth external-consent --provider deepseek --mode read-only"
-    )
+    "DeepSeek API key not found. Run `codewhale auth set --provider deepseek` or `codewhale login`.\n\
+     Or export DEEPSEEK_API_KEY=<your-key> (or grant DeepSeek Harness access with `codewhale auth external-consent --provider deepseek --mode read-only`)."
 }
 
 /// The Moonshot direct-platform roster, as one fact. Mirror of
 /// [`KIMI_CODE_MEMBERSHIP_MODELS`] for the pay-as-you-go product.
-pub(crate) const MOONSHOT_DIRECT_PLATFORM_MODELS: [&str; 3] = [
+pub const MOONSHOT_DIRECT_PLATFORM_MODELS: [&str; 3] = [
     MOONSHOT_KIMI_K3_MODEL,
     DEFAULT_MOONSHOT_MODEL,
     MOONSHOT_KIMI_K2_6_MODEL,
@@ -9562,8 +10015,14 @@ pub fn moonshot_k3_route_display_name(base_url: &str, model: &str) -> Option<&'s
     if is_exact_kimi_code_k3_route(ProviderKind::Moonshot, base_url, model) {
         return Some("Kimi Code membership / k3-256k");
     }
+    if is_kimi_code_k31_route(ProviderKind::Moonshot, base_url, model) {
+        return Some("Kimi Code membership / k3.1");
+    }
     if is_exact_direct_moonshot_k3_route(ProviderKind::Moonshot, base_url, model) {
         return Some("Moonshot direct / kimi-k3");
+    }
+    if is_kimi_k31_on_direct_platform_route(ProviderKind::Moonshot, base_url, model) {
+        return Some("Moonshot direct / kimi-k3.1");
     }
     None
 }
@@ -9618,7 +10077,7 @@ pub fn base_url_uses_local_host(base_url: &str) -> bool {
 
 pub fn normalize_base_url(base: &str) -> String {
     let trimmed = base.trim_end_matches('/');
-    let deepseek_domains = ["api.deepseek.com", "api.deepseeki.com"];
+    let deepseek_domains = ["api.deepseek.com"];
     if deepseek_domains
         .iter()
         .any(|domain| trimmed.contains(domain))
@@ -9674,12 +10133,44 @@ fn apply_layer_root_model(config: &mut Config, layer: &Config) {
     }
 }
 
-fn apply_profile(config: ConfigFile, profile: Option<&str>) -> Result<Config> {
+fn preference_source_entries(
+    config: &Config,
+    origin: PreferenceConfigSource,
+) -> BTreeMap<String, PreferenceConfigSource> {
+    let fields = [
+        ("mcp_config_path", config.mcp_config_path.is_some()),
+        ("notifications", config.notifications.is_some()),
+        ("tui", config.tui.is_some()),
+        ("reasoning_effort", config.reasoning_effort_is_explicit()),
+        ("telemetry", config.telemetry.is_some()),
+        ("fleet", config.fleet.is_some()),
+    ];
+    fields
+        .into_iter()
+        .filter(|(_, present)| *present)
+        .map(|(key, _)| key.to_owned())
+        .chain(
+            config
+                .features
+                .iter()
+                .flat_map(|features| features.entries.keys().map(|key| format!("features.{key}"))),
+        )
+        .map(|key| (key, origin.clone()))
+        .collect()
+}
+
+fn apply_profile(mut config: ConfigFile, profile: Option<&str>) -> Result<Config> {
+    config.base.preference_sources =
+        preference_source_entries(&config.base, PreferenceConfigSource::Root);
     if let Some(profile_name) = profile {
         let profiles = config.profiles.as_ref();
         match profiles.and_then(|profiles| profiles.get(profile_name)) {
             Some(override_cfg) => {
                 let mut merged = merge_config(*config.base, override_cfg.clone());
+                merged.preference_sources.extend(preference_source_entries(
+                    override_cfg,
+                    PreferenceConfigSource::Profile(profile_name.to_owned()),
+                ));
                 apply_layer_root_model(&mut merged, override_cfg);
                 merged.route_provenance.provider_from_profile = override_cfg.provider.is_some();
                 let merged_identity = merged.active_provider_identity().ok();
@@ -9737,6 +10228,7 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         },
         provider: override_cfg.provider.or(base.provider),
         telemetry: override_cfg.telemetry.or(base.telemetry),
+        catalog: override_cfg.catalog.or(base.catalog),
         http_headers: override_cfg.http_headers.or(base.http_headers),
         default_text_model: override_cfg
             .default_text_model
@@ -9746,6 +10238,8 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         legacy_model: override_cfg.legacy_model.or(base.legacy_model),
         redaction: override_cfg.redaction.or(base.redaction),
         loaded_config_path: override_cfg.loaded_config_path.or(base.loaded_config_path),
+        preference_sources: base.preference_sources,
+        removable_preference_values: base.removable_preference_values,
         remembered_selection_scope: override_cfg
             .remembered_selection_scope
             .or(base.remembered_selection_scope),
@@ -9761,6 +10255,9 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         reasoning_effort_inferred_from_legacy_alias: override_cfg
             .reasoning_effort_inferred_from_legacy_alias
             || base.reasoning_effort_inferred_from_legacy_alias,
+        reasoning_before_saved_preference: override_cfg
+            .reasoning_before_saved_preference
+            .or(base.reasoning_before_saved_preference),
         fleet_operator_route_applied: override_cfg.fleet_operator_route_applied
             || base.fleet_operator_route_applied,
         fleet_operator_reasoning_applied: override_cfg.fleet_operator_reasoning_applied
@@ -9779,7 +10276,6 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         mcp_oauth_callback_url: override_cfg
             .mcp_oauth_callback_url
             .or(base.mcp_oauth_callback_url),
-        notes_path: override_cfg.notes_path.or(base.notes_path),
         memory_path: override_cfg.memory_path.or(base.memory_path),
         vision_model: override_cfg.vision_model.or(base.vision_model),
         // #454: user-owned overlays such as profiles and managed config may
@@ -9848,6 +10344,9 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
             (Some(base), Some(over)) => Some(StreamConfig {
                 open_timeout_secs: over.open_timeout_secs.or(base.open_timeout_secs),
                 open_retries: over.open_retries.or(base.open_retries),
+                unknown_outcome_retries: over
+                    .unknown_outcome_retries
+                    .or(base.unknown_outcome_retries),
                 chunk_timeout_secs: over.chunk_timeout_secs.or(base.chunk_timeout_secs),
                 force_http1: over.force_http1.or(base.force_http1),
                 max_resumes: over.max_resumes.or(base.max_resumes),
@@ -9884,6 +10383,8 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         network: override_cfg.network.or(base.network),
         network_layer_is_managed: override_cfg.network_layer_is_managed
             || base.network_layer_is_managed,
+        search_layer_outranks_document: override_cfg.search.is_some()
+            || base.search_layer_outranks_document,
         verifier: override_cfg.verifier.or(base.verifier),
         advisor: override_cfg.advisor.or(base.advisor),
         skills: merge_skills_config(base.skills, override_cfg.skills),
@@ -9906,7 +10407,16 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         compaction: override_cfg.compaction.or(base.compaction),
         fleet: override_cfg.fleet.or(base.fleet),
         workflow: override_cfg.workflow.or(base.workflow),
-        subagents: override_cfg.subagents.or(base.subagents),
+        subagents: match (override_cfg.subagents, base.subagents) {
+            (Some(over), _) => Some(over),
+            (None, Some(mut base_subagents)) => {
+                if override_cfg.max_subagents.is_some() {
+                    base_subagents.max_concurrent = None;
+                }
+                Some(base_subagents)
+            }
+            (None, None) => None,
+        },
         strict_tool_mode: override_cfg.strict_tool_mode.or(base.strict_tool_mode),
         runtime_api: override_cfg.runtime_api.or(base.runtime_api),
         workshop: override_cfg.workshop.or(base.workshop),
@@ -9927,6 +10437,11 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         runtime_thread_inference_unrelated: override_cfg.runtime_thread_inference_unrelated
             || base.runtime_thread_inference_unrelated,
         mini_window: override_cfg.mini_window.or(base.mini_window),
+        external_agents: if override_cfg.external_agents.is_empty() {
+            base.external_agents
+        } else {
+            override_cfg.external_agents
+        },
         reasoning_only: override_cfg.reasoning_only.or(base.reasoning_only),
         title: override_cfg.title.or(base.title),
     }
@@ -9947,12 +10462,18 @@ fn load_sibling_exec_policy_engine(config_path: Option<&Path>) -> Result<ExecPol
             permissions_path.display()
         )
     })?;
-    let permissions: codewhale_config::PermissionsToml = toml::from_str(&raw).map_err(|_| {
-        anyhow::anyhow!(
-            "Failed to parse permissions file {}; file contents were omitted",
-            codewhale_config::quote_os_path(&permissions_path)
+    let permissions: codewhale_config::PermissionsToml = toml::from_str(&raw).map_err(|err| {
+        format_config_parse_error(
+            &format!(
+                "Failed to parse permissions file {}",
+                codewhale_config::quote_os_path(&permissions_path)
+            ),
+            &raw,
+            &err,
+            false,
         )
     })?;
+    let _ = codewhale_config::collect_unreachable_rule_warnings(&permissions_path, &permissions);
     if permissions.is_empty() {
         Ok(ExecPolicyEngine::new(Vec::new(), Vec::new()))
     } else {
@@ -9978,6 +10499,7 @@ fn merge_skills_config(
                     .explicit_only
                     .or(base.bundled.explicit_only),
             },
+            always_load: override_cfg.always_load.or(base.always_load),
             listing_max_description_chars: override_cfg
                 .listing_max_description_chars
                 .or(base.listing_max_description_chars),
@@ -10009,6 +10531,7 @@ fn merge_provider_config(base: ProviderConfig, override_cfg: ProviderConfig) -> 
         model_context_windows: override_cfg
             .model_context_windows
             .or(base.model_context_windows),
+        literal_auto: override_cfg.literal_auto.or(base.literal_auto),
         mode: override_cfg.mode.or(base.mode),
         wire: override_cfg.wire.or(base.wire),
         responses_profile: override_cfg.responses_profile.or(base.responses_profile),
@@ -10143,13 +10666,24 @@ fn merge_providers(
 fn load_single_config_file(path: &Path) -> Result<Config> {
     let contents = fs::read_to_string(path)
         .with_context(|| format!("Failed to read config file: {}", path.display()))?;
-    let parsed = parse_config_file(&contents).map_err(|_| {
-        anyhow::anyhow!(
-            "Failed to parse config file {}; file contents were omitted",
-            codewhale_config::quote_os_path(path)
+    let parsed = parse_config_file(&contents).map_err(|err| {
+        format_config_parse_error(
+            &format!(
+                "Failed to parse config file {}",
+                codewhale_config::quote_os_path(path)
+            ),
+            &contents,
+            &err,
+            true,
         )
     })?;
-    Ok(*parsed.base)
+    let mut base = *parsed.base;
+    base.preference_sources =
+        preference_source_entries(&base, PreferenceConfigSource::Managed(path.to_owned()));
+    if let Ok(document) = toml::from_str(&contents) {
+        base.record_removable_preference_values(&document, None);
+    }
+    Ok(base)
 }
 
 /// Table key for a built-in route's `[providers.<key>]` entry.
@@ -10289,6 +10823,11 @@ pub fn parse_config_base(contents: &str) -> std::result::Result<Config, toml::de
     Ok(config)
 }
 
+pub fn parse_config_base_diagnosed(prefix: &str, contents: &str) -> Result<Config> {
+    parse_config_base(contents)
+        .map_err(|err| format_config_parse_error(prefix, contents, &err, true))
+}
+
 /// Project the fresh receipt returned by the existing locked document writer.
 /// This does not reuse the caller's diagnostic notes: a root-less document
 /// receives no missing-id provenance, and verification still compares the
@@ -10303,6 +10842,15 @@ pub fn parse_config_after_locked_migration(
     Ok(config)
 }
 
+pub fn parse_config_after_locked_migration_diagnosed(
+    prefix: &str,
+    contents: &str,
+    moved: &codewhale_config::legacy_root::LegacyRootMigration,
+) -> Result<Config> {
+    parse_config_after_locked_migration(contents, moved)
+        .map_err(|err| format_config_parse_error(prefix, contents, &err, true))
+}
+
 /// Parse a `config.toml`-shaped document. The legacy top-level `base_url` /
 /// `api_key` move into their `[providers.<name>]` tables first (#6394), so no
 /// reader here ever sees them; this is the only way a `ConfigFile` is parsed.
@@ -10313,6 +10861,144 @@ fn parse_config_file(contents: &str) -> std::result::Result<ConfigFile, toml::de
     parsed.base.bind_legacy_root_custom_generation();
     parsed.legacy_root = legacy_root;
     Ok(parsed)
+}
+
+fn raw_toml_key_path(err: &toml::de::Error) -> Option<String> {
+    let location = codewhale_config::toml_error_location(None, err);
+    location
+        .strip_prefix("in `")
+        .and_then(|rest| rest.strip_suffix('`'))
+        .map(str::to_string)
+}
+
+fn is_safe_setting_segment(segment: &str) -> bool {
+    (1..=40).contains(&segment.len())
+        && segment.starts_with(|c: char| c.is_ascii_lowercase())
+        && segment
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        && segment.split(['_', '-']).all(|word| word.len() <= 16)
+        && !(segment.len() >= 16 && segment.chars().all(|c| c.is_ascii_hexdigit()))
+        && codewhale_sanitize::redact::redact_secrets(segment) == segment
+}
+
+fn is_safe_setting_path(path: &str) -> bool {
+    path.split('.').all(is_safe_setting_segment)
+}
+
+fn extract_unknown_field(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("unknown field `")?;
+    if let Some(field) = rest.strip_suffix("`, there are no fields") {
+        return Some(field);
+    }
+    rest.split_once("`, expected ").map(|(field, _)| field)
+}
+
+fn table_has_key(table: &toml::Table, key: &str) -> bool {
+    fn value_has_key(value: &toml::Value, key: &str) -> bool {
+        match value {
+            toml::Value::Table(table) => table_has_key(table, key),
+            toml::Value::Array(items) => items.iter().any(|item| value_has_key(item, key)),
+            _ => false,
+        }
+    }
+    table.contains_key(key) || table.values().any(|value| value_has_key(value, key))
+}
+
+fn format_config_parse_error(
+    prefix: &str,
+    contents: &str,
+    err: &toml::de::Error,
+    retry_as_config: bool,
+) -> anyhow::Error {
+    let Ok(raw_table) = toml::from_str::<toml::Table>(contents) else {
+        let location = err.span().map_or_else(
+            || "position unknown".to_owned(),
+            |span| codewhale_config::masked_toml_location(contents, span.start),
+        );
+        return anyhow::anyhow!(
+            "{prefix}: TOML syntax error; file contents were omitted; {location}"
+        );
+    };
+
+    let (effective_err, table) = if retry_as_config && raw_toml_key_path(err).is_none() {
+        match codewhale_config::legacy_root::canonicalize_text(contents) {
+            Ok((text, _)) => match toml::from_str::<Box<Config>>(&text) {
+                Err(direct_err) => {
+                    let table = toml::from_str::<toml::Table>(&text).unwrap_or(raw_table);
+                    (Cow::Owned(direct_err), table)
+                }
+                Ok(_) => (Cow::Borrowed(err), raw_table),
+            },
+            Err(_) => (Cow::Borrowed(err), raw_table),
+        }
+    } else {
+        (Cow::Borrowed(err), raw_table)
+    };
+
+    let key_path = raw_toml_key_path(&effective_err).filter(|path| is_safe_setting_path(path));
+
+    let field = extract_unknown_field(effective_err.message());
+    let mut path: Vec<_> = key_path
+        .as_deref()
+        .into_iter()
+        .flat_map(|p| p.split('.'))
+        .collect();
+    if let Some(field) = field
+        && path.last().copied() != Some(field)
+    {
+        path.push(field);
+    }
+    let offset = codewhale_config::toml_field_offset(contents, &path).or_else(|| {
+        let rewritten = retry_as_config
+            && matches!(
+                codewhale_config::legacy_root::canonicalize_text(contents),
+                Ok((Cow::Owned(_), _))
+            );
+        (!rewritten)
+            .then(|| effective_err.span())
+            .flatten()
+            .map(|span| span.start)
+    });
+    let suffix = offset.map_or_else(
+        || "file contents were omitted".to_owned(),
+        |offset| {
+            format!(
+                "file contents were omitted; {}",
+                codewhale_config::masked_toml_location(contents, offset)
+            )
+        },
+    );
+
+    if let Some(field) = extract_unknown_field(effective_err.message())
+        && is_safe_setting_segment(field)
+        && table_has_key(&table, field)
+    {
+        return match key_path {
+            Some(path) => {
+                anyhow::anyhow!("{prefix}: unknown setting \"{field}\" in [{path}]; {suffix}")
+            }
+            None if raw_toml_key_path(&effective_err).is_none() => {
+                anyhow::anyhow!("{prefix}: unknown setting \"{field}\"; {suffix}")
+            }
+            None => anyhow::anyhow!("{prefix}; {suffix}"),
+        };
+    }
+
+    if effective_err.message().starts_with("unknown field `") {
+        return match key_path {
+            Some(path) => {
+                anyhow::anyhow!("{prefix}: unknown setting in [{path}]; {suffix}")
+            }
+            None => anyhow::anyhow!("{prefix}: unknown setting; {suffix}"),
+        };
+    }
+
+    if let Some(path) = key_path {
+        return anyhow::anyhow!("{prefix}: invalid value for {path}; {suffix}");
+    }
+
+    anyhow::anyhow!("{prefix}; {suffix}")
 }
 
 /// Build a one-line warning when top-level-only keys are nested under a section
@@ -10374,6 +11060,36 @@ fn apply_managed_overrides(config: &mut Config) -> Result<()> {
         .active_provider_identity()
         .map_err(|error| managed_route_error(config, &path, error))?;
     let mut merged = merge_config(config.clone(), managed.clone());
+    merged.preference_sources.extend(preference_source_entries(
+        &managed,
+        PreferenceConfigSource::Managed(path.clone()),
+    ));
+    if managed.fleet.is_some() {
+        merged
+            .preference_sources
+            .remove("fleet.exec.max_spawn_depth");
+        if let Some(owner) = managed
+            .preference_sources
+            .get("fleet.exec.max_spawn_depth")
+            .cloned()
+        {
+            merged
+                .preference_sources
+                .insert("fleet.exec.max_spawn_depth".into(), owner);
+        }
+    }
+    if managed.notifications.is_some() {
+        merged
+            .preference_sources
+            .retain(|key, _| !key.starts_with("notifications."));
+        merged.preference_sources.extend(
+            managed
+                .preference_sources
+                .iter()
+                .filter(|(key, _)| key.starts_with("notifications."))
+                .map(|(key, origin)| (key.clone(), origin.clone())),
+        );
+    }
     apply_layer_root_model(&mut merged, &managed);
     let merged_route = merged
         .active_provider_identity()
@@ -10550,6 +11266,7 @@ fn managed_route_error(config: &Config, path: &Path, error: String) -> anyhow::E
     let selected = config.provider.as_deref().unwrap_or_default();
     let undeclared = !selected.is_empty()
         && ProviderKind::parse(selected).is_none()
+        && codewhale_config::descriptors::bundled_provider_descriptor(selected).is_none()
         && config
             .providers
             .as_ref()
@@ -10696,10 +11413,15 @@ fn apply_requirements(config: &mut Config) -> Result<()> {
     }
     let contents = fs::read_to_string(&path)
         .with_context(|| format!("Failed to read requirements file: {}", path.display()))?;
-    let requirements: RequirementsFile = toml::from_str(&contents).map_err(|_| {
-        anyhow::anyhow!(
-            "Failed to parse requirements file {}; file contents were omitted",
-            codewhale_config::quote_os_path(&path)
+    let requirements: RequirementsFile = toml::from_str(&contents).map_err(|err| {
+        format_config_parse_error(
+            &format!(
+                "Failed to parse requirements file {}",
+                codewhale_config::quote_os_path(&path)
+            ),
+            &contents,
+            &err,
+            false,
         )
     })?;
 
@@ -11119,12 +11841,26 @@ fn bound_provider_api_key_env_name(config: &Config, identity: &ProviderIdentity)
     if !config.config_credentials_are_bound_to_provider_endpoint(identity) {
         return None;
     }
-    config
+    if let Some(name) = config
         .provider_config_for(identity)
         .and_then(|entry| entry.api_key_env.as_deref())
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .map(str::to_string)
+    {
+        return Some(name.to_string());
+    }
+    if identity.provider == ProviderKind::Custom
+        && let Some(desc) =
+            codewhale_config::descriptors::bundled_provider_descriptor(identity.key.as_str())
+        && normalize_base_url(&config.base_url_for_route(identity))
+            == normalize_base_url(&desc.base_url)
+    {
+        let env_name = desc.api_key_env.trim();
+        if !env_name.is_empty() {
+            return Some(env_name.to_string());
+        }
+    }
+    None
 }
 
 fn provider_config_env_api_key(config: &Config, identity: &ProviderIdentity) -> Option<String> {
@@ -12850,6 +13586,16 @@ review_all_shell = false
         )?;
         let managed_override_cfg = Config::load(Some(review_shell_user), None)?;
         assert!(!managed_override_cfg.auto_review_review_all_shell());
+        Ok(())
+    }
+
+    #[test]
+    fn config_with_retired_verify_tool_flag_still_loads() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let config_path = dir.path().join("config.toml");
+        fs::write(&config_path, "[features]\nverify_tool = false\n")?;
+        let loaded = Config::load(Some(config_path), None)?;
+        assert_eq!(loaded.features(), Features::with_defaults());
         Ok(())
     }
 }

@@ -17,13 +17,10 @@ use codewhale_tui_kit::glyphs;
 
 /// What happened to the automation or its run. Drives the card's ink; the
 /// visible verb phrase comes from the producer (localized at construction).
-// Slice 1 produces Started / Completed / Failed / Mutated (the `/automation
-// run` receipt and the projection's settled-run receipts); Fired / Coalesced
-// / Missed / Expired arrive with their engine-side producers in Slice 4.
-#[cfg_attr(not(test), expect(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutomationCellKind {
     /// The schedule fired and a run was enqueued.
+    #[cfg(test)]
     Fired,
     /// A run started in the background.
     Started,
@@ -35,10 +32,13 @@ pub enum AutomationCellKind {
     /// (#6162). Consequential enough to see, never a failure.
     Canceled,
     /// Missed slots collapsed into a single delivery.
+    #[cfg(test)]
     Coalesced,
     /// A scheduled run was missed while the app was down.
+    #[cfg(test)]
     Missed,
     /// An idle automation expired (paused, never deleted).
+    #[cfg(test)]
     Expired,
     /// The definition changed (pause / resume / delete).
     Mutated,
@@ -53,10 +53,14 @@ impl AutomationCellKind {
     #[must_use]
     pub const fn chrome_ink(self) -> ChromeInk {
         match self {
-            Self::Fired | Self::Started => ChromeInk::Active,
+            #[cfg(test)]
+            Self::Fired => ChromeInk::Active,
+            Self::Started => ChromeInk::Active,
             Self::Completed => ChromeInk::Outcome,
             Self::Failed => ChromeInk::Failure,
-            Self::Canceled | Self::Coalesced | Self::Missed | Self::Expired => ChromeInk::Attention,
+            #[cfg(test)]
+            Self::Coalesced | Self::Missed | Self::Expired => ChromeInk::Attention,
+            Self::Canceled => ChromeInk::Attention,
             Self::Mutated => ChromeInk::Info,
         }
     }
@@ -67,13 +71,17 @@ impl AutomationCellKind {
     #[must_use]
     pub fn canonical_verb(self, locale: Locale) -> Option<String> {
         let id = match self {
+            #[cfg(test)]
             Self::Fired => MessageId::AutomationReceiptFired,
             Self::Started => MessageId::AutomationReceiptStarted,
             Self::Completed => MessageId::AutomationReceiptCompleted,
             Self::Failed => MessageId::AutomationRunStatusFailed,
             Self::Canceled => MessageId::AutomationRunStatusCanceled,
+            #[cfg(test)]
             Self::Coalesced => MessageId::AutomationReceiptCoalesced,
+            #[cfg(test)]
             Self::Missed => MessageId::AutomationReceiptMissed,
+            #[cfg(test)]
             Self::Expired => MessageId::AutomationReceiptExpired,
             Self::Mutated => return None,
         };

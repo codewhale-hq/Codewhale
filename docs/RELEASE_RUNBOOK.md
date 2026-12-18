@@ -8,9 +8,8 @@ sequence: reconcile the canonical checkout, prepare and land verified slices,
 freeze one SHA, verify Cargo tarballs and exact-SHA hosted CI/RC, obtain Hunter's
 publication approval, tag that SHA, then verify each public destination.
 Agent-owned preparation is built in a short-lived agent worktree and lands on
-`main` (CURRENT_DECISIONS §93); do not create release branches or nested clones.
-Freeze, tag and publish from the clean canonical `/Volumes/VIXinSSD/CW/codewhale`
-`main`. Contributor PRs still land as PRs. Coordinate file ownership and preserve dirty work before any recovery.
+`main`; do not create release branches or nested clones.
+Freeze, tag and publish from the clean canonical checkout on `main`. Coordinate file ownership and preserve dirty work before any recovery.
 Keep evidence in the existing release packet instead of maintaining a second
 release queue here.
 
@@ -40,12 +39,11 @@ the locked workspace graph by the publish helper. Do not maintain a second
 handwritten list here.
 
 `codewhale-ratatui` (`vendor/codewhale-ratatui`) is a workspace member with its
-own version, `0.2.0`, independent of the workspace version (CURRENT_DECISIONS
-§213). It publishes right after `codewhale-protocol`, which it depends on,
+own version, `0.2.2`, independent of the workspace version. It publishes right after `codewhale-protocol`, which it depends on,
 and before the crates that depend on it. `check-versions.sh` exempts only its
-own `0.2.0` pin from the workspace-version rule; its `codewhale-protocol` pin
+own `0.2.2` pin from the workspace-version rule; its `codewhale-protocol` pin
 still follows the workspace version. Bumping the crate means changing its
-manifest version and the `0.2.0` pins in `codewhale-engine`,
+manifest version and the `0.2.2` pins in `codewhale-engine`,
 `codewhale-tui-kit` and `codewhale-tui`, and the exception line in
 `check-versions.sh`, together.
 
@@ -112,16 +110,26 @@ Before freezing the candidate, use the lightweight preparation checks:
 python3 scripts/check-contributor-credit.py
 ```
 
-`check-versions.sh` also runs in CI on every push/PR (the `versions` job in
-`.github/workflows/ci.yml`), so drift between `Cargo.toml`, the per-crate
+`check-versions.sh` also runs on every full `ci.yml` dispatch (the `versions` job), which
+`main-landing.yml` issues for each push to `main` that lacks one, so drift between `Cargo.toml`, the per-crate
 manifests, the npm wrapper and Runtime SDK, the VS Code extension and lock,
 generated web facts, and `Cargo.lock` is caught before release time rather than
 at it.
 
-Ordinary main-push GitHub CI can delegate heavy Linux checks to CNB and omit
-some smoke coverage. A successful pointer job is not a Linux test receipt.
-The final manual full-CI dispatch forces the real Linux, macOS and Windows
-gates; keep its exact-SHA evidence rather than substituting an older CNB run.
+`main-landing.yml` dispatches the full `ci.yml` for every push to `main`, so
+ordinary main-push CI is the full suite. A successful pointer job is still not
+a Linux test receipt. The final manual full-CI dispatch forces the real Linux,
+macOS and Windows gates; keep its exact-SHA evidence rather than substituting
+an older run.
+
+Codewhale 0.10.5 was the first signed release. `release-artifacts.yml` signs the checksum
+manifest with the `CODEWHALE_RELEASE_SIGNING_KEY` Actions secret when it is
+configured. `release.yml` sets `require_signature`, so a tag release fails
+when the key is absent. A candidate may lack a manifest signature. Builds
+that carry the release public key reject missing or invalid signatures.
+Every subsequent release must be signed. Confirm
+`codewhale-artifacts-sha256.txt.sig` is among the release assets before the
+release is announced.
 
 After changing `LICENSE`, `THIRD_PARTY_NOTICES.md` or `docs/THIRD_PARTY_NOTICES.md`, run `scripts/release/sync-package-notices.sh` and commit the refreshed package files. Cargo and npm archive checks compare their contents with these sources.
 
@@ -135,6 +143,19 @@ SHA/result:
 ```bash
 ./scripts/release/publish-crates.sh dry-run
 ```
+
+If the local volume cannot fit the extracted build, run the same dry run on
+a fresh hosted runner. Confirm that the selected commit is still on main.
+
+```bash
+gh workflow run package-preflight.yml --ref main -f expected_sha="$(git rev-parse HEAD)"
+```
+
+Keep the successful Cargo job URL and its verification log for that SHA.
+The same workflow starts both Windows dist binaries on native x64 and ARM64
+runners, checks the import profiles and exercises text paste on x64. It keeps
+test evidence for seven days. It has no signing or publication step. Full CI,
+the release candidate, installer checks and oldest-OS acceptance remain separate.
 
 Both modes validate publication order against the locked workspace graph, then
 run one `cargo publish --dry-run --locked --registry crates-io` covering all
@@ -277,8 +298,7 @@ gh workflow run ci.yml --ref ci/my-task \
 
 A scoped run proves a slice, never a release; release evidence is a full
 dispatch with the scoped inputs empty. A newer dispatch on the same non-main
-branch, and a newer push to a pull request, cancels the older run of the same
-workflow; runs on `main` are keyed by SHA and never cancel each other, and a
+branch cancels the older run of the same workflow; runs on `main` are keyed by SHA and never cancel each other, and a
 scoped run never cancels a full one.
 
 Verify beforehand that clean local `HEAD`, `main` and `origin/main` agree.
@@ -379,23 +399,12 @@ release notes explicit that no new Rust binary version shipped.
 
 ## Historical Branch and Checkout Inventory
 
-No new agent release/integration branch is part of this process. For historical
-branches, the existing helper can produce a read-only report against `main`:
-
-```bash
-./scripts/release/branch-hygiene.sh --release-branch main
-```
-
-The default mode is a dry run. It reports the current checkout branch, main ref,
-local and remote release tips, safe local or remote branch deletes, branches
-kept for contributor work, and branches that still need a human decision. A
-safe-delete label is not cleanup authority: removal of any branch or checkout
-needs explicit Hunter approval for the named targets. Preserve unique commits,
-dirty/untracked work and contributor credit before an approved cleanup. Cleanup
-does not block a release once its canonical source is reconciled.
-
-Use `--remote upstream` when you are working from a fork and the canonical
-release refs live on the upstream remote instead of `origin`.
+No new agent release/integration branch is part of this process. Inspect active
+branches and checkouts with `git branch -a`, `git worktree list`, and
+`git status` before cleanup. Removal of any branch or checkout needs explicit
+Hunter approval for the named targets. Preserve unique commits, dirty/untracked
+work, and contributor credit before an approved cleanup. Cleanup does not block
+a release once its canonical source is reconciled.
 
 Report canonical path, branch, SHA, upstream state and unresolved work at
 handoff. Keep backups as recovery artifacts, not alternate development lanes.
@@ -433,16 +442,16 @@ publisher for `codewhale-hq/Codewhale`, workflow `release.yml` and environment
 `release`, plus `id-token: write` on the `crates` job and a token-exchange step.
 It is not implemented.
 
-Release preparation lands directly on canonical `main` in verified slices;
-contributor PRs retain their normal review/merge process. The source must be on
+Release preparation lands directly on canonical `main` in verified slices. The source must be on
 `main` before any approved `vX.Y.Z` tag is pushed. The tag release workflow runs
 `scripts/release/ensure-release-on-main.sh` for tag pushes and manual dispatches,
 and fails branch-only release sources before assets are published.
 
-1. Write the CHANGELOG entry, then run
-   `./scripts/release/prepare-release.sh X.Y.Z` — it bumps every
+1. Run `./scripts/release/prepare-release.sh X.Y.Z`, then write the release
+   summary under the new heading — it folds the pending `changes/*.md`
+   fragments into `## [X.Y.Z]` (`scripts/release/compile-changelog.py`), bumps every
    version-bearing file (workspace + crate pins + npm wrapper + Runtime SDK +
-   VS Code extension/lock + remote-smoke default + public source-candidate
+   VS Code extension/lock + public source-candidate
    facts + README install tags), refreshes the Cargo/npm locks and generated
    files, and runs
    the version and OHOS gates. It is safe to rerun after the workspace already
@@ -631,7 +640,7 @@ release notes explicit that no new binary version shipped. That exception is a
 separate manual release path: the normal trusted-publishing job deliberately
 does not set `CODEWHALE_ALLOW_NPM_BINARY_MISMATCH`.
 
-Do not publish `npm/deepseek-tui`; it is deprecated compatibility metadata only.
+Legacy `npm/deepseek-tui/` has been retired from the repository; npmjs `deepseek-tui` stays deprecated and unpublished.
 
 ### Manual recovery
 

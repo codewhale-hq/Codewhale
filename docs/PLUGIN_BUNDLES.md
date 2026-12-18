@@ -2,8 +2,7 @@
 
 > 阅读简体中文版：[zh_hans/PLUGIN_BUNDLES.md](zh_hans/PLUGIN_BUNDLES.md)。
 
-Codewhale supports a deliberately small plugin-bundle boundary. The boundary
-was drawn in v0.9.1 and is extended deliberately in v0.9.10: a bundle may
+Codewhale supports a deliberately small plugin-bundle boundary: a bundle may
 contribute declarative Skills, MCP configuration, Commands, Agent profiles,
 and Hooks through Codewhale's existing engines. Unsupported declarations stay
 inventoried instead of disabling a mixed bundle. Discovery alone never
@@ -12,7 +11,7 @@ executes, enables, trusts, downloads, updates, or installs anything.
 This document owns the bundle formats, discovery,
 validation, and the trust/enable/runtime contract. [PLUGINS.md](PLUGINS.md)
 owns how bits get onto and off disk — the `/plugin install`, `update`,
-`uninstall`, and `suggest` on-ramp added in v0.9.4 (#5182). Compatible Claude Code bundles use the same native adapters; their supported subset is
+`uninstall`, and `suggest` on-ramp. Compatible Claude Code bundles use the same native adapters; their supported subset is
 [CLAUDE_PLUGIN_COMPAT.md](CLAUDE_PLUGIN_COMPAT.md).
 For a runnable native example and explicit OpenCode/DSH data conversion, see
 [Write your first plugin](PLUGIN_AUTHORING.md).
@@ -20,10 +19,10 @@ For a runnable native example and explicit OpenCode/DSH data conversion, see
 ## Discovery and precedence
 
 Codewhale scans only its own roots, looking in each `<name>/` directory for a
-manifest named `plugin.json` (the native Agent Plugins v1.0.0 format, since
-v0.9.4), `kimi.plugin.json` (the compatible Kimi Skills/MCP subset, since
-v0.9.8), `plugin.toml` (the legacy Codewhale format, still fully readable), or
-`.claude-plugin/plugin.json` (the compatible Claude subset, since v0.9.13):
+manifest named `plugin.json` (the native Agent Plugins v1.0.0 format),
+`kimi.plugin.json` (the compatible Kimi Skills/MCP subset), `plugin.toml`
+(the legacy Codewhale format, still fully readable), or
+`.claude-plugin/plugin.json` (the compatible Claude subset):
 
 - User: `~/.codewhale/plugins/<name>/`
 - Workspace: `<workspace>/.codewhale/plugins/<name>/`
@@ -163,13 +162,12 @@ staged paths before spawn.
 Every stdio argument is shown losslessly as a JSON string during review.
 Common credential-bearing flags and known literal token shapes are rejected
 from argv; credentials must instead use a reviewed environment mapping.
-Plugin-contributed MCP OAuth has been disabled since v0.9.1 and remains
-disabled as of v0.9.6, including discovery, login, refresh, and token storage;
+Plugin-contributed MCP OAuth is disabled, including discovery, login, refresh, and token storage;
 a manifest declaring OAuth fields on a plugin MCP server fails validation.
 
 ### Active and inactive component surfaces
 
-Codewhale 0.9.10 activates declarative `[skills]`, `[mcp_servers.*]`,
+Codewhale activates declarative `[skills]`, `[mcp_servers.*]`,
 `[commands]`, `[agents]`, and `[hooks]` components from its content-addressed
 runtime snapshot. Commands use markdown command files, Agents use Fleet TOML
 profiles, and Hooks use `HooksConfig` TOML files. A component may name one file
@@ -207,24 +205,24 @@ The accept/reject behavior is deliberately loud, never silent:
   capability hash. Executing LSP or native code must change that policy,
   which changes the capability hash and forces re-review. v1 and v2 trust
   receipts fail closed as `capabilities-changed`.
-- **`native` under the experimental extension host.** With
+- **`native` under the experimental plugin host.** With
   `[features] extension_host` on, the policy becomes v4 and `native` is an
   active adapter: each entry is one `.mjs`, `.js` or `.mts` ES module file that the
-  TypeScript extension host imports. A directory or any other file reports
+  TypeScript plugin host imports. A directory or any other file reports
   an error in `/plugin validate` and review and prevents activation. Its tools
   always use `Required` approval;
   Full Access, Bypass, or an exact session grant for the reviewed build can
   satisfy that gate without a prompt. Toggling the flag
   re-reviews every plugin. See
   [the design](design/TS_EXTENSION_HOST.md#as-built-phase-1-2026-09-25).
-  The [extension author guide](EXTENSIONS.md) includes a tested typed example,
+  The [plugin author guide](EXTENSIONS.md) includes a tested typed example,
   diagnostic workflow and Node's erasable-TypeScript restrictions.
 - A **recognized-but-inactive** declaration (`lsp`, `native`, a non-empty
   `capabilities.filesystem_roots`, or
   `capabilities.lifecycle_mutation = true`) parses and is validated like any
   component (contained, present, link-free). It is counted in the inventory,
   hashed into the capability receipt, shown in review and `/plugin show` as
-  inactive, and never executed (for `native`, only while the extension host
+  inactive, and never executed (for `native`, only while the plugin host
   flag is off). A reviewed, trusted, applicable mixed bundle
   can still be enabled: supported declarative components become active, and
   the inactive surfaces stay named as inactive.
@@ -360,7 +358,9 @@ bits themselves and always drop into this same review — see
 [PLUGINS.md](PLUGINS.md). `/plugin suggest` ranks installed bundles and
 any locally added marketplace catalogs; sending a matching task can toast the
 same next step without installing anything. Nothing is written into the
-model's request to advertise plugins; the full offering policy is in
+model's request to advertise a particular plugin. In Desktop the request
+explains how to ask for a setup the task needs, unless `contextual_tips` is
+off. The full offering policy is in
 [PLUGINS.md](PLUGINS.md#how-codewhale-offers-plugins).)
 
 Trust, enable, restage, disable, revoke, and reload rebuild the current workspace's
@@ -455,7 +455,7 @@ remain a distinct system and are listed under `/plugin tools`; they cannot
 approve themselves or replace built-in tools (see
 [CONFIGURATION.md](CONFIGURATION.md#script-tools-and-overrides)).
 
-## Explicit non-goals as of v0.9.10
+## Explicit non-goals
 
 Federated marketplace catalogs (`/plugin marketplace add|list|show|remove|install`)
 parse local Kimi-, Claude-, Codex-, and Codewhale-format catalog documents; see
@@ -463,7 +463,7 @@ the marketplace section below (`/plugin install` fetches
 one reviewed source, and `/plugin suggest` ranks only what is already
 installed), no ambient compatibility discovery, no automatic trust, no
 plugin-contributed MCP OAuth, no LSP adapter or MCP subscription adapter, no
-native extension runtime outside the experimental `extension_host` flag, no
+native plugin runtime outside the experimental `extension_host` flag, no
 foreign executable plugin runtime import, and no on-disk auto-migration of a
 legacy `plugin.toml` to `plugin.json`. The explicit offline
 [OpenCode/DSH converter](PLUGIN_AUTHORING.md#convert-an-existing-plugin) supports

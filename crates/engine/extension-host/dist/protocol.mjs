@@ -36,6 +36,7 @@ var METHODS = [
   { name: "tool/call", direction: "core_to_host", request: true, params: "ToolCallParams", tiers: ["plugin", "builtin"] },
   { name: "command/run", direction: "core_to_host", request: true, params: "CommandRunParams", tiers: ["plugin", "builtin"] },
   { name: "hook/evaluate", direction: "core_to_host", request: true, params: "HookEvaluateParams", tiers: ["plugin", "builtin"] },
+  { name: "plugin_route/dispatch", direction: "core_to_host", request: true, params: "PluginRouteDispatchParams", tiers: ["plugin", "builtin"] },
   { name: "mcp/open", direction: "core_to_host", request: true, params: "McpOpenParams", tiers: ["builtin"] },
   { name: "mcp/request", direction: "core_to_host", request: true, params: "McpRequestParams", tiers: ["builtin"] },
   { name: "mcp/close", direction: "core_to_host", request: true, params: "McpCloseParams", tiers: ["builtin"] },
@@ -51,6 +52,7 @@ var METHODS = [
   { name: "subagent/start", direction: "host_to_core", request: true, params: "SubagentStartParams", tiers: ["plugin", "builtin"] },
   { name: "subagent/result", direction: "host_to_core", request: true, params: "SubagentHandleParams", tiers: ["plugin", "builtin"] },
   { name: "subagent/dispose", direction: "host_to_core", request: true, params: "SubagentHandleParams", tiers: ["plugin", "builtin"] },
+  { name: "subagent/prompt", direction: "host_to_core", request: true, params: "SubagentPromptParams", tiers: ["plugin", "builtin"] },
   { name: "dsh/broker", direction: "host_to_core", request: true, params: "DshBrokerParams", tiers: ["plugin", "builtin"] },
   { name: "proc/launch", direction: "host_to_core", request: true, params: "ProcLaunchParams", tiers: ["builtin"] },
   { name: "proc/read", direction: "host_to_core", request: true, params: "ProcSessionParams", tiers: ["builtin"] },
@@ -70,7 +72,7 @@ var SHAPES = {
   ActivateParams: {
     strict: false,
     required: { owner: { ref: "OwnerRef" }, plugin_name: "string", entry: { ref: "EntryRef" } },
-    optional: { scope: { ref: "EntryRef" }, config: "json", data_dir: "string" }
+    optional: { scope: { ref: "EntryRef" }, config: "json", data_dir: "string", bundled_first_party: "boolean" }
   },
   CancelParams: {
     strict: true,
@@ -212,6 +214,16 @@ var SHAPES = {
     required: { plugin_id: "string", generation: "uint", owner_token: "string" },
     optional: {}
   },
+  PluginRouteDispatchParams: {
+    strict: true,
+    required: { owner: { ref: "OwnerRef" }, method: "string", path: "string", headers: { items: { ref: "PluginRouteHeaderWire" } }, deadline_ms: "uint" },
+    optional: { model: "string", team_active_members: { items: "string" }, query: "string", session_id: "string", workspace: "string", body_base64: "string" }
+  },
+  PluginRouteHeaderWire: {
+    strict: true,
+    required: { name: "string", value: "string" },
+    optional: {}
+  },
   ProcLaunchParams: {
     strict: true,
     required: { owner: { ref: "OwnerRef" }, session_id: "string", ticket: "string" },
@@ -257,15 +269,20 @@ var SHAPES = {
     required: { owner: { ref: "OwnerRef" }, ticket: "string", child_id: "string" },
     optional: {}
   },
+  SubagentPromptParams: {
+    strict: true,
+    required: { owner: { ref: "OwnerRef" }, ticket: "string", child_id: "string", prompt: "string", mode: "string" },
+    optional: {}
+  },
   SubagentStartParams: {
     strict: true,
     required: { owner: { ref: "OwnerRef" }, ticket: "string", child_id: "string", prompt: "string", delivery: "string" },
-    optional: { model: "string", persona: "string", denied_tools: { items: "string" } }
+    optional: { model: "string", member_name: "string", persona: "string", denied_tools: { items: "string" } }
   },
   ToolCallParams: {
     strict: false,
     required: { handle: "uint", call_id: "string", input: "json", deadline_ms: "uint" },
-    optional: { workspace: "string", ticket: "string", checkpoint_ticket: "string", question_ticket: "string", subagent_ticket: "string", broker_tickets: { items: { ref: "DshBrokerTicketWire" } }, caller_tools: { items: "string" }, session_id: "string", agent_id: "string", origin_turn_id: "string" }
+    optional: { workspace: "string", ticket: "string", checkpoint_ticket: "string", question_ticket: "string", subagent_ticket: "string", broker_tickets: { items: { ref: "DshBrokerTicketWire" } }, caller_tools: { items: "string" }, model: "string", team_active_members: { items: "string" }, team_roster_approved: "boolean", session_id: "string", agent_id: "string", origin_turn_id: "string" }
   },
   UnregisterParams: {
     strict: true,

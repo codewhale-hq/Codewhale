@@ -220,9 +220,12 @@ With a launcher configured:
 Limits: only commands the sandbox manager prepares (shell commands, terminal
 sessions, workspace runners, `code_execution` and the Python kernels) go
 through the launcher. In-process file tools,
-MCP servers, hooks, LSP servers, the extension host, external ACP agents and
+MCP servers, hooks, LSP servers, the plugin host, external ACP agents and
 the Engine's own `git`, formatter and diagnostic helpers still run as the
-Engine's user. A Fleet local worker is its own Engine, so its shell commands
+Engine's user. A language server starts only in a folder you trusted
+permanently and approved for that server (`/lsp approve <name>`); once
+approved it can run the project's build scripts, plugins and toolchain files.
+A Fleet local worker is its own Engine, so its shell commands
 go through the launcher only because it loads the same managed file.
 `codewhale serve --mcp` does not run commands through the launcher. When the
 managed file it loads sets a launcher, it does not expose `shell` or
@@ -288,6 +291,48 @@ local execution. Choose a supported backend or explicitly select `none`.
 
 ## Policies and fallbacks
 
+### Named sandbox profiles
+
+Codewhale defines four named sandbox profiles (`SandboxProfile`):
+
+| Profile | Policy | Default | Notes |
+|---|---|---|---|
+| `workspace` | `workspace-write` (no network) | **Default-on** when OS probe succeeds | Writes inside the workspace and temp dirs; `~/.ssh`, `~/.aws`, `.env`, and `.env.*` stay blocked by default |
+| `read-only` | `read-only` (no network) | | Blocks shell writes; reads stay subject to deny globs |
+| `strict` | `workspace-write` (no network, excludes `/tmp` and `TMPDIR`) | | Tightest writable posture; no shared host temp dirs and no network |
+| `off` | `danger-full-access` | | Bypasses the local OS wrapper entirely |
+
+### Project overlay (`.codewhale/sandbox.toml`)
+
+A workspace may ship an optional `.codewhale/sandbox.toml` overlay to customize
+the active sandbox profile and kernel-enforced rules:
+
+```toml
+extends = "strict"           # workspace | read-only | strict | off
+restrict_network = true      # false allows network; Linux uses network namespace isolation (--unshare-all / --share-net)
+read_only = ["docs"]         # narrowed to read-only even inside a writable workspace
+read_write = ["target"]      # additional writable directories
+deny = ["secrets/*.key", "**/*.pem"]
+```
+
+- **Monotonic tightening:** A repository `.codewhale/sandbox.toml` can only
+  narrow the active caller policy — it can never widen `workspace` or
+  `read-only` to `off`, cannot enable network when the caller disabled it, and
+  confines `read_write` strictly inside the workspace (ignoring `read_write` in
+  `read-only` mode). Symlinked `.codewhale` directories or `sandbox.toml` files
+  and control characters are rejected.
+- **Default deny globs:** `~/.ssh`, `~/.aws`, `.env`, and `.env.*` remain
+  blocked by default for every sandboxed profile (with or without an overlay).
+- **macOS (Seatbelt):** `read_only` emits last-match-wins `(deny file-write* (subpath ...))`
+  rules and `deny` globs compile to anchored `(deny file-read* file-write* (regex #"..."))`
+  rules enforced by the kernel.
+- **Linux (bubblewrap):** `read_only` paths are remounted with `--ro-bind` after
+  writable binds, `deny` globs are expanded to matching paths and masked with
+  `--tmpfs` (directories) or `--ro-bind /dev/null` (files), and network
+  namespace isolation (`--unshare-all` without `--share-net`) is Linux-only.
+- **Windows:** No local OS sandbox wrapper is advertised; `.codewhale/sandbox.toml`
+  does not create OS-level filesystem or network isolation on Windows.
+
 The local `sandbox_mode` values are:
 
 ```toml
@@ -352,6 +397,12 @@ Denial attribution is intentionally conservative:
 
 ## Limitations
 
+- Local stdio MCP servers are started as ordinary child processes with a
+  scrubbed environment and no OS sandbox wrapper, and Codewhale does not check
+  MCP tool arguments against the workspace boundary, the read deny-list
+  (`sandbox_denied_read_paths`), or repository law. Approval, exact-name
+  permission rules (with no `path`), and `enabled_tools` / `disabled_tools` on
+  the server are what apply; see [MCP](MCP.md#safety-notes).
 - Availability is checked before launch; the selected wrapper can still fail
   because of host policy, container restrictions, or a race after the probe.
 - Bubblewrap ignores a configured writable root if it is missing, is not a

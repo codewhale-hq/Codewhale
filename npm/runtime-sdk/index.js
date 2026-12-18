@@ -59,7 +59,7 @@ export class CodeWhaleRuntimeClient {
 
   async replayFleetEvents(runId, options = {}) {
     const path = fleetEventPath(
-      `/v1/fleet/runs/${segment(runId)}/events/replay`,
+      options.path ?? `/v1/fleet/runs/${segment(runId)}/events/replay`,
       options,
     );
     return this.#jsonRequest(path, {
@@ -116,9 +116,10 @@ export class CodeWhaleRuntimeClient {
       method: "GET",
       capability: "fleet_event_stream",
       accept: "text/event-stream",
+      signal: options.signal,
     });
     const contentType = response.headers.get("content-type") ?? "";
-    if (contentType.includes("application/json")) {
+    if (/^[ \t]*application\/(?:[a-z0-9!#$&^_.+-]+\+)?json(?:[ \t]*;|$)/i.test(contentType)) {
       const payload = await response.json();
       const events = Array.isArray(payload) ? payload : (payload.events ?? []);
       for (const event of events) {
@@ -153,7 +154,7 @@ export class CodeWhaleRuntimeClient {
       method: "GET", capability: "thread_event_stream", accept: "text/event-stream",
       signal: options.signal, redirect: "error",
     });
-    if (!response.body || !/^text\/event-stream(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
+    if (!response.body || !/^[ \t]*text\/event-stream(?:[ \t]*;|$)/i.test(response.headers.get("content-type") ?? "")) {
       await response.body?.cancel();
       throw new RuntimeApiError("Runtime thread response is not an event stream", { method: "GET", path });
     }
@@ -248,11 +249,12 @@ function fleetEventPath(path, options) {
   if (options.limit !== undefined && options.limit !== null) {
     query.set("limit", String(options.limit));
   }
-  const encoded = query.toString();
-  if (!encoded) {
-    return path;
-  }
-  return `${path}${path.includes("?") ? "&" : "?"}${encoded}`;
+  if (query.size === 0) return path;
+  return path.replace(/^([^?#]*)(\?[^#]*)?/, (_match, resource, existingQuery) => {
+    const params = new URLSearchParams(existingQuery);
+    for (const [key, value] of query) params.set(key, value);
+    return `${resource}?${params}`;
+  });
 }
 
 async function readErrorBody(response) {
@@ -267,19 +269,32 @@ async function readErrorBody(response) {
 async function* parseEventStream(body, { maxFrameChars = Infinity, requireBoundary = false } = {}) {
   const decoder = new TextDecoder("utf-8", { fatal: requireBoundary });
   let buffer = "";
+  let skipLeadingLf = false;
   for await (const chunk of body) {
-    buffer += decoder.decode(chunk, { stream: true });
+    const text = decoder.decode(chunk, { stream: true });
+    if (!text) continue;
+    buffer += skipLeadingLf && text.startsWith("\n") ? text.slice(1) : text;
+    skipLeadingLf = false;
     let boundary;
     while ((boundary = eventStreamBoundary(buffer)) !== null) {
       if (boundary.index > maxFrameChars) throw new Error("Runtime event frame exceeds the size limit");
       const frame = buffer.slice(0, boundary.index);
-      buffer = buffer.slice(boundary.index + boundary.length);
+      const next = boundary.index + boundary.length;
+      // The LF of a split CRLF still belongs to the boundary just consumed.
+      skipLeadingLf = next === buffer.length && buffer.endsWith("\r");
+      buffer = buffer.slice(next);
       const event = parseSseFrame(frame);
       if (event !== undefined) {
         yield event;
       }
     }
-    if (buffer.length > maxFrameChars) throw new Error("Runtime event frame exceeds the size limit");
+    if (buffer.length > maxFrameChars) {
+      // A trailing line ending can still become part of the frame separator.
+      const lineEnding = /\r\n$|[\r\n]$/.exec(buffer.slice(-2))?.[0] ?? "";
+      if (buffer.length - lineEnding.length > maxFrameChars) {
+        throw new Error("Runtime event frame exceeds the size limit");
+      }
+    }
   }
   buffer += decoder.decode();
   if (requireBoundary && buffer.trim()) throw new Error("Runtime event stream ended inside a frame");
@@ -290,25 +305,18 @@ async function* parseEventStream(body, { maxFrameChars = Infinity, requireBounda
 }
 
 function eventStreamBoundary(buffer) {
-  const lf = buffer.indexOf("\n\n");
-  const crlf = buffer.indexOf("\r\n\r\n");
-  if (lf < 0 && crlf < 0) {
-    return null;
-  }
-  if (crlf >= 0 && (lf < 0 || crlf < lf)) {
-    return { index: crlf, length: 4 };
-  }
-  return { index: lf, length: 2 };
+  const match = /(?:\r?\n|\r(?!\n))(?:\r\n|[\r\n])/.exec(buffer);
+  return match ? { index: match.index, length: match[0].length } : null;
 }
 
 function parseSseFrame(frame) {
-  const lines = frame.split(/\r?\n/);
+  const lines = frame.split(/\r\n|[\r\n]/);
   const eventName = lines
-    .find((line) => line.startsWith("event:"))
+    .findLast((line) => line.startsWith("event:"))
     ?.slice("event:".length)
     .trimStart();
   const eventId = lines
-    .find((line) => line.startsWith("id:"))
+    .findLast((line) => line.startsWith("id:") && !line.includes("\u0000"))
     ?.slice("id:".length)
     .trimStart();
   const data = lines

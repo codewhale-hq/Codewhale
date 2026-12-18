@@ -4,7 +4,6 @@
 //! command parsing, fallback decisions and report rendering remain portable.
 
 use super::{Receipt, SessionSyncPayload};
-use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DebugReceiptError {
@@ -66,66 +65,4 @@ pub trait CommandDebugDiffContext {
     fn diff(&self) -> DebugDiffObservation;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DebugRestoreAction {
-    Modified,
-    Recreated,
-    Removed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DebugRestoredFile {
-    pub action: DebugRestoreAction,
-    pub path: PathBuf,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct DebugUndoRestored {
-    /// First line of the undone request's prompt, when its restore point
-    /// recorded one.
-    pub request: Option<String>,
-    /// Whether the host must rewind the matching request and its reply.
-    pub rewind_conversation: bool,
-    /// The request had no recorded end and `/undo force` ran it, so edits
-    /// made to these files since it started went back too.
-    pub forced: bool,
-    pub files: Vec<DebugRestoredFile>,
-    pub skipped: Vec<PathBuf>,
-    pub sync: SessionSyncPayload,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum DebugUndoOutcome {
-    RepoUnavailable {
-        workspace: PathBuf,
-        error: String,
-    },
-    SnapshotPending,
-    NoSnapshots,
-    NoSession,
-    NoOwnedSteps,
-    NoDifference,
-    /// The last request has no recorded end, so undoing it would also put
-    /// back edits made since. Nothing was written; `force` runs it.
-    OpenEnded,
-    CompareFailed(String),
-    SnapshotFailed(String),
-    ChangedSince {
-        paths: Vec<String>,
-    },
-    ListFailed(String),
-    RestoreBlocked(String),
-    RestoreFailed(String),
-    Restored(DebugUndoRestored),
-}
-
-pub trait CommandDebugUndoContext {
-    /// Undoes the last request's file changes, and removes that request from
-    /// the conversation when it is still its last one. Preserves snapshot
-    /// ownership, regular-file checks, backup and preflight, and asks for no
-    /// trust: it only puts back, inside the workspace, what that request
-    /// changed. `force` never waives owned identity or a complete write record. Never falls
-    /// back to chat truncation: the portable handler decides that from the
-    /// typed outcome.
-    fn undo_files(&mut self, force: bool) -> DebugUndoOutcome;
-}
+pub trait CommandDebugUndoContext {}

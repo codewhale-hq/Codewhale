@@ -46,7 +46,9 @@
 //!   ordinary composer dispatch path (`dispatch_composer_message`): dispatched
 //!   immediately when the app is idle, queued when a turn is in flight
 //!   (queued delivery is the default under load, matching the supervisor
-//!   contract). The response's `delivery` field reports which happened.
+//!   contract). After a failed or interrupted turn, queued messages remain
+//!   held until `Enter` or `/queue send`. The response's `delivery` field
+//!   reports which happened.
 //! - `interrupt` — the exact Esc-shaped "cancel the active turn" body
 //!   (`escape_cancel_request`), shared with the Esc key path so the two
 //!   cannot drift. `cancelled` reports whether active work was in flight.
@@ -88,7 +90,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(unix)]
 use std::thread;
 
-use serde::{Deserialize, Serialize};
+#[cfg(any(unix, test))]
+use serde::Deserialize;
+use serde::Serialize;
 
 use crate::tui::app::{App, ComposerSubmitAction, QueuedMessage, SubmitDisposition};
 use crate::tui::ui::{DispatchRecovery, dispatch_composer_message, escape_cancel_request};
@@ -130,11 +134,7 @@ const BIND_RETRY_BACKOFF: Duration = Duration::from_millis(200);
 // ── Protocol ────────────────────────────────────────────────────────────────
 
 /// One request line: `{"id": … , "method": … , "params": …}`.
-/// Windows builds construct this type only in the portable protocol tests;
-/// the plain Windows lib build leaves it unreachable, so the lint allowance
-/// below is scoped to exactly that case (unix builds use it via the socket
-/// runtime, and CI denies dead code on the MSVC test gate).
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(unix, test))]
 #[derive(Debug, Deserialize)]
 struct Request {
     id: String,
@@ -142,7 +142,7 @@ struct Request {
     method: Method,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(unix, test))]
 #[derive(Debug, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 enum Method {
@@ -151,13 +151,13 @@ enum Method {
     Status(EmptyParams),
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(unix, test))]
 #[derive(Debug, Deserialize)]
 struct MessageParams {
     text: String,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(unix, test))]
 #[derive(Debug, Deserialize)]
 struct EmptyParams {}
 
@@ -605,7 +605,50 @@ pub(crate) fn bind_control_socket(
     let thread_stop = Arc::clone(&stop);
     let thread = thread::Builder::new()
         .name(format!("codewhale-control-{session_id}"))
-        .spawn(move || serve(listener, path, identity, thread_stop, commands_tx, status))?;
+        .spawn(move || {
+            while !thread_stop.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        // The listener is nonblocking, and on BSD-family platforms
+                        // (macOS, FreeBSD) an accepted socket *inherits* O_NONBLOCK
+                        // from the listener — Linux does not. The per-connection
+                        // handler expects blocking reads/writes (bounded by request
+                        // caps and timeouts), so make that explicit: without it, a
+                        // read on macOS returns EAGAIN mid-frame on a large request
+                        // and the connection dies with a broken pipe on the client.
+                        let _ = stream.set_nonblocking(false);
+                        // One thread per connection: a silent client
+                        // must not stall other clients or the stop check.
+                        let tx = commands_tx.clone();
+                        let status = Arc::clone(&status);
+                        if let Err(error) = thread::Builder::new()
+                            .name("codewhale-control-conn".to_string())
+                            .spawn(move || {
+                                handle_connection(stream, &tx, &status);
+                            })
+                        {
+                            tracing::warn!(%error, "failed to spawn control socket connection thread");
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(CONNECTION_POLL_INTERVAL);
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(error) => {
+                        // Listener gone (e.g. the session dir was removed out from
+                        // under us) — stop serving; connections fail to connect from
+                        // here on, which is the honest state.
+                        tracing::debug!(%error, "control socket listener closed");
+                        break;
+                    }
+                }
+            }
+            if let Some(identity) = identity
+                && socket_file_identity(&path) == Some(identity)
+            {
+                let _ = fs::remove_file(&path);
+            }
+        })?;
 
     Ok(ControlSocketHandle {
         stop,
@@ -671,54 +714,6 @@ fn socket_file_identity(path: &Path) -> Option<SocketFileIdentity> {
         dev: metadata.dev(),
         ino: metadata.ino(),
     })
-}
-
-#[cfg(unix)]
-fn serve(
-    listener: UnixListener,
-    path: PathBuf,
-    identity: Option<SocketFileIdentity>,
-    stop: Arc<AtomicBool>,
-    commands_tx: mpsc::Sender<PendingCommand>,
-    status: Arc<Mutex<StatusSnapshot>>,
-) {
-    while !stop.load(Ordering::Acquire) {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                // The listener is nonblocking, and on BSD-family platforms
-                // (macOS, FreeBSD) an accepted socket *inherits* O_NONBLOCK
-                // from the listener — Linux does not. The per-connection
-                // handler expects blocking reads/writes (bounded by request
-                // caps and timeouts), so make that explicit: without it, a
-                // read on macOS returns EAGAIN mid-frame on a large request
-                // and the connection dies with a broken pipe on the client.
-                let _ = stream.set_nonblocking(false);
-                // One thread per connection: a silent client
-                // must not stall other clients or the stop check.
-                let tx = commands_tx.clone();
-                let status = Arc::clone(&status);
-                let _ = thread::Builder::new()
-                    .name("codewhale-control-conn".to_string())
-                    .spawn(move || handle_connection(stream, &tx, &status));
-            }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(CONNECTION_POLL_INTERVAL);
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => {
-                // Listener gone (e.g. the session dir was removed out from
-                // under us) — stop serving; connections fail to connect from
-                // here on, which is the honest state.
-                tracing::debug!(%error, "control socket listener closed");
-                break;
-            }
-        }
-    }
-    if let Some(identity) = identity
-        && socket_file_identity(&path) == Some(identity)
-    {
-        let _ = fs::remove_file(&path);
-    }
 }
 
 /// Serve exactly one request: read one bounded line, answer, close.

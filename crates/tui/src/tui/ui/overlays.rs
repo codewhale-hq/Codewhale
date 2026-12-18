@@ -219,16 +219,8 @@ pub(crate) async fn cycle_permission_posture(
     }
 }
 
-/// Open the one canonical provider setup surface for onboarding. Fresh
-/// onboarding opens on the full provider catalog, hosted providers included
-/// (#5563). Local runtimes are always listed, as not checked until one answers
-/// the startup probe; during onboarding, `L` filters to them only after a local
-/// runtime is detected. Missing-key
-/// recovery instead focuses the already-configured route so an exact Kimi
-/// Code K3 configuration can expose its plan route before a secret is entered.
-/// Either way the picker opens on the navigable list (#4763): onboarding never
-/// drops a user straight into a key/OAuth prompt for a route they were not
-/// shown.
+/// Fresh onboarding offers account and local setup. Missing-key recovery
+/// focuses the already-configured route in the full provider catalog.
 pub(crate) async fn open_model_connection_setup(
     app: &mut App,
     config: &Config,
@@ -237,6 +229,8 @@ pub(crate) async fn open_model_connection_setup(
 ) {
     if recover_configured_route {
         open_onboarding_provider_picker(app, config, engine_handle, true).await;
+    } else if !crate::tui::account_login::ACCOUNT_SIGN_IN_ENABLED {
+        open_provider_picker(app, config, engine_handle).await;
     } else if app.view_stack.is_empty() {
         app.view_stack
             .push(crate::tui::account_login::ConnectionSetupView::new(
@@ -405,11 +399,11 @@ fn open_history_rewind_overlay(app: &mut App, undo: bool) {
         overlay.set_undo_selection();
     }
     app.view_stack.push(overlay);
-    app.status_message = Some(if undo {
+    app.show_command_result(if undo {
         "Undo selection: ←/→ choose first request to undo  Enter restore files and conversation  Esc cancel".to_string()
     } else {
         "Backtrack: ←/→ step  Enter rewind  Esc cancel".to_string()
-    });
+    }, StatusToastLevel::Info);
     app.needs_redraw = true;
 }
 
@@ -421,7 +415,10 @@ pub(crate) fn open_live_transcript_overlay(app: &mut App) {
     let mut overlay = LiveTranscriptOverlay::new();
     overlay.refresh_from_app(app);
     app.view_stack.push(overlay);
-    app.status_message = Some("Live transcript: tailing (Esc to close)".to_string());
+    app.show_command_result(
+        "Live transcript: tailing (Esc to close)".to_string(),
+        StatusToastLevel::Info,
+    );
     app.needs_redraw = true;
 }
 
@@ -436,11 +433,50 @@ pub(crate) fn toggle_live_transcript_overlay(app: &mut App) {
     open_live_transcript_overlay(app);
 }
 
-/// Open the `/model` picker pre-filtered to `provider` (#3083). The model
-/// picker's search already scopes rows by provider display name, so we reuse
-/// the standard "open model picker" path and seed its query by replaying the
-/// provider's display name as character input through the public view-stack
-/// key path — no model-picker internals are touched.
+pub(crate) fn open_account_model_choice(app: &mut App, config: &Config) {
+    let preferred = config
+        .builtin_provider_identity(ProviderKind::Codewhale)
+        .ok()
+        .and_then(|identity| {
+            app.view_stack
+                .top_model_picker()
+                .and_then(|picker| picker.intended_model(&identity))
+                .or_else(|| {
+                    (app.provider_identity_for_persistence() == identity.key.as_str())
+                        .then(|| app.model.clone())
+                })
+        });
+    app.view_stack.push(
+        crate::tui::account_login::AccountLoginView::connect(
+            app.config_profile.clone(),
+            app.ui_locale,
+        )
+        .with_preferred_model(preferred),
+    );
+}
+
+pub(crate) fn continue_provider_model_choice(
+    app: &mut App,
+    config: &Config,
+    provider: ProviderKind,
+) {
+    match config.builtin_provider_identity(provider) {
+        Ok(identity) => open_connected_models(app, config, &identity),
+        Err(reason) => app.push_status_toast(reason, StatusToastLevel::Error, Some(8_000)),
+    }
+}
+
+pub(crate) fn open_connected_models(
+    app: &mut App,
+    config: &Config,
+    identity: &codewhale_runtime::config::ProviderIdentity,
+) {
+    if app.onboarding == OnboardingState::Provider {
+        app.onboarding_model_choice = Some(identity.clone());
+    }
+    open_model_picker_for_provider(app, config, identity);
+}
+
 pub(crate) fn open_model_picker_for_provider(
     app: &mut App,
     config: &Config,
@@ -450,18 +486,16 @@ pub(crate) fn open_model_picker_for_provider(
         app.push_status_toast(reason, StatusToastLevel::Error, Some(8_000));
         return;
     }
-    if app.view_stack.top_kind() != Some(ModalKind::ModelPicker) {
-        app.view_stack
-            .push(crate::tui::model_picker::ModelPickerView::new(app, config));
+    let parked = app.view_stack.top_model_picker();
+    let preferred = parked
+        .as_deref()
+        .and_then(|picker| picker.intended_model(identity));
+    if parked.is_some() {
+        app.view_stack.pop();
     }
-    for ch in identity.key.as_str().chars() {
-        // Char input updates the query and never emits a ViewEvent, so the
-        // returned (empty) event list is safe to drop.
-        let _ = app.view_stack.handle_key(crossterm::event::KeyEvent::new(
-            KeyCode::Char(ch),
-            KeyModifiers::NONE,
-        ));
-    }
+    let mut picker = crate::tui::model_picker::ModelPickerView::new(app, config);
+    picker.browse_provider(identity, preferred.as_deref());
+    app.view_stack.push(picker);
     app.needs_redraw = true;
 }
 
@@ -476,13 +510,21 @@ pub(crate) fn disable_hotbar(app: &mut App, config: &mut Config) {
     ) {
         Ok(path) => {
             config.hotbar = Some(Vec::new());
-            app.status_message = Some(format!(
-                "Hotbar hidden (hotbar = [] in {}). Bring it back with `/hotbar on`.",
-                path.display()
-            ));
+            app.show_owned_command_result(
+                StatusToastKind::HotbarSettings,
+                format!(
+                    "Hotbar hidden (hotbar = [] in {}). Bring it back with `/hotbar on`.",
+                    path.display()
+                ),
+                StatusToastLevel::Success,
+            );
         }
         Err(err) => {
-            app.status_message = Some(format!("Failed to hide Hotbar: {err}"));
+            app.show_owned_command_result(
+                StatusToastKind::HotbarSettings,
+                format!("Failed to hide Hotbar: {err}"),
+                StatusToastLevel::Error,
+            );
             app.add_message(HistoryCell::System {
                 content: format!("Failed to hide Hotbar: {err}"),
             });
@@ -621,24 +663,29 @@ pub(crate) fn update_backtrack_overlay_selection(app: &mut App, selected_idx: us
 
 pub(crate) fn backtrack_api_cut_index(app: &App, depth: usize) -> Option<usize> {
     let selected = find_user_cell_index_from_tail(app, depth)?;
-    let HistoryCell::User { content: target } = &app.history[selected] else {
-        return None;
+    let prompt_at = |index: usize| match &app.history[index] {
+        HistoryCell::User { content } => Some(
+            app.submit_rewrites_by_cell
+                .get(&index)
+                .unwrap_or(content)
+                .as_str(),
+        ),
+        _ => None,
     };
-    let same_prompt =
-        |cell: &HistoryCell| matches!(cell, HistoryCell::User { content } if content == target);
-    let earlier = app.history[..selected]
-        .iter()
-        .filter(|cell| same_prompt(cell))
+    let target = prompt_at(selected)?;
+    let earlier = (0..selected)
+        .filter(|index| prompt_at(*index) == Some(target))
         .count();
-    let later = app.history[selected + 1..]
-        .iter()
-        .filter(|cell| same_prompt(cell))
+    let later = (selected + 1..app.history.len())
+        .filter(|index| prompt_at(*index) == Some(target))
         .count();
     let mut recorded = app.api_messages.iter().enumerate().filter(|(_, message)| {
         !matches!(
             codewhale_models::turn_classify::classify_user_turn_prompt(message),
             codewhale_models::turn_classify::UserTurnPromptKind::NotPrompt
-        ) && history_cells_from_message(message).iter().any(same_prompt)
+        ) && history_cells_from_message(message)
+            .iter()
+            .any(|cell| matches!(cell, HistoryCell::User { content } if content == target))
     });
     let (cut, _) = recorded.nth(earlier)?;
     (recorded.count() == later).then_some(cut)

@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "codewhale-protocol"
-version = "0.10.4"
+version = "0.10.6"
 dependencies = [
  "chrono",
  "codewhale-app-server-protocol",
@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "codewhale-ratatui"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "codewhale-protocol",
  "crossterm",

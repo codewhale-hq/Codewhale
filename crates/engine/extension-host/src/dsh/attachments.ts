@@ -3,6 +3,7 @@ import { ErrorCode } from '../protocol.ts'
 import { IMAGE_LIMITS } from '../protocol.generated.ts'
 import { RpcError } from '../rpc.ts'
 import type { AdapterHost, DshAdapter } from './adapters.ts'
+import { HarnessError } from './dsh-message-compat.js'
 
 const ATTACHMENT_ID = /^sha256:[0-9a-f]{64}$/
 const IMAGE_INPUT_KEYS = new Set(['data', 'mediaType', 'name'])
@@ -78,13 +79,10 @@ export interface ReadImageRequestResult {
   mediaType: string
 }
 
-export class AttachmentError extends Error {
-  readonly code: string
-
-  constructor(code: string, message: string) {
-    super(message)
+export class AttachmentError extends HarnessError {
+  constructor(code: string, message: string, options?: ErrorOptions) {
+    super(message, code, options)
     this.name = 'AttachmentError'
-    this.code = code
   }
 }
 

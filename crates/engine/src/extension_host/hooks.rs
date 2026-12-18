@@ -12,10 +12,49 @@ use crate::hooks::HookResult;
 
 const HOOK_DEADLINE: Duration = Duration::from_secs(5);
 
+fn pre_step_context(results: Vec<HookResult>) -> Result<Vec<String>, String> {
+    let mut context = Vec::new();
+    for result in results {
+        if !result.success {
+            return Err("Agent Teams could not verify step admission".to_string());
+        }
+        let response = crate::hooks::parse_tool_call_before_stdout(&result.stdout);
+        if response.decision.is_some() || response.updated_input.is_some() {
+            return Err(response
+                .reason
+                .unwrap_or_else(|| "Agent Teams refused this step".to_string()));
+        }
+        if let Some(text) = response.additional_context {
+            context.push(text);
+        }
+    }
+    Ok(context)
+}
+
 impl HostAttachment {
+    pub(crate) async fn agent_pre_step_hooks(
+        &self,
+        payload: HookCallPayload,
+    ) -> Result<Vec<String>, String> {
+        let results = self
+            .evaluate_admitting_hooks("agent/pre-step", "pre-step", payload)
+            .await;
+        pre_step_context(results)
+    }
+
+    pub async fn tool_before_hooks(&self, payload: HookCallPayload) -> Vec<HookResult> {
+        self.evaluate_admitting_hooks("tools/pre-execute", "pre-execute", payload)
+            .await
+    }
+
     /// Only the reviewed owners this engine's own snapshot desires see its
     /// call. A shared host never broadcasts another workspace's arguments.
-    pub async fn tool_before_hooks(&self, mut payload: HookCallPayload) -> Vec<HookResult> {
+    async fn evaluate_admitting_hooks(
+        &self,
+        event_name: &str,
+        result_label: &str,
+        mut payload: HookCallPayload,
+    ) -> Vec<HookResult> {
         let shared = &self.manager.shared;
         let desired = shared
             .attachments
@@ -31,7 +70,7 @@ impl HostAttachment {
             .live_hooks()
             .into_iter()
             .filter(|hook| {
-                hook.event == "tools/pre-execute"
+                hook.event == event_name
                     && desired.includes(
                         &hook.owner.plugin_id,
                         &hook.content_hash,
@@ -42,6 +81,17 @@ impl HostAttachment {
         let mut results = Vec::with_capacity(hooks.len());
         let batch_started = Instant::now();
         for hook in hooks {
+            let mut call = payload.clone();
+            if event_name == "agent/pre-step" && payload.input["delegated"] == true {
+                let Some(id) = shared.core_calls.team_member_id(
+                    &hook.owner,
+                    &payload.name,
+                    std::path::Path::new(&payload.workspace),
+                ) else {
+                    continue;
+                };
+                call.name = id;
+            }
             let started = Instant::now();
             let answer = async {
                 let host = shared.live_host_for_hook(&hook).await?;
@@ -54,26 +104,26 @@ impl HostAttachment {
                     )
                 });
                 if !still_desired {
-                    return Err("extension hook was withdrawn".to_string());
+                    return Err("plugin hook was withdrawn".to_string());
                 }
                 let remaining_ms = HOOK_DEADLINE
                     .saturating_sub(batch_started.elapsed())
                     .as_millis() as u64;
                 if remaining_ms == 0 {
-                    return Err("extension hook batch deadline elapsed".to_string());
+                    return Err("plugin hook batch deadline elapsed".to_string());
                 }
                 let value = host
                     .call(
                         CoreRequest::HookEvaluate(HookEvaluateParams {
                             handle: hook.handle,
                             event: hook.event.clone(),
-                            payload: payload.clone(),
+                            payload: call,
                             deadline_ms: remaining_ms,
                         }),
                         Some(hook.owner.plugin_id.clone()),
                     )
                     .await
-                    .map_err(|_| "extension hook did not answer".to_string())?;
+                    .map_err(|_| "plugin hook did not answer".to_string())?;
                 // A late response cannot restore an owner revoked while the
                 // callback waited. Revalidate its receipt and generation too.
                 shared.live_host_for_hook(&hook).await?;
@@ -86,7 +136,7 @@ impl HostAttachment {
                     )
                 });
                 if !still_desired {
-                    return Err("extension hook was withdrawn".to_string());
+                    return Err("plugin hook was withdrawn".to_string());
                 }
                 let (verdict, stdout) = decode_verdict(value)?;
                 if let HookVerdictWire::Revise { input } = verdict {
@@ -101,7 +151,7 @@ impl HostAttachment {
                     == Some(crate::hooks::ToolCallDecision::Deny)
             });
             results.push(HookResult {
-                name: Some(format!("extension:{}:pre-execute", hook.plugin_name)),
+                name: Some(format!("extension:{}:{result_label}", hook.plugin_name)),
                 success: answered,
                 background: false,
                 strict: true,
@@ -109,7 +159,7 @@ impl HostAttachment {
                 stdout: answer.unwrap_or_default(),
                 stderr: String::new(),
                 duration: started.elapsed(),
-                error: (!answered).then(|| "extension hook returned no valid verdict".to_string()),
+                error: (!answered).then(|| "plugin hook returned no valid verdict".to_string()),
             });
             if !answered || denies {
                 break;
@@ -199,7 +249,7 @@ impl ManagerShared {
             registry
                 .is_live_hook(hook.handle, &hook.owner)
                 .then(|| hook.owner.clone())
-                .ok_or_else(|| "extension hook is no longer registered".to_string())
+                .ok_or_else(|| "plugin hook is no longer registered".to_string())
         })
         .await
     }
@@ -237,30 +287,30 @@ fn sanitize_verdict_text(text: &str) -> String {
 
 fn validate_raw_verdict(value: &Value) -> Result<(), String> {
     let Some(obj) = value.as_object() else {
-        return Err("extension hook returned a malformed verdict".to_string());
+        return Err("plugin hook returned a malformed verdict".to_string());
     };
     match obj.get("kind").and_then(Value::as_str) {
         Some("abstain") => {
             if obj.len() != 1 {
-                return Err("extension hook returned a malformed verdict".to_string());
+                return Err("plugin hook returned a malformed verdict".to_string());
             }
         }
         Some("deny" | "ask" | "annotate") => {
             if obj.len() != 2 {
-                return Err("extension hook returned a malformed verdict".to_string());
+                return Err("plugin hook returned a malformed verdict".to_string());
             }
         }
         Some("revise") => {
             if let Some(input) = obj.get("input")
                 && serialized_exceeds(input, crate::hooks::HOOK_UPDATED_INPUT_MAX_BYTES)
             {
-                return Err("extension hook input revision exceeded the limit".to_string());
+                return Err("plugin hook input revision exceeded the limit".to_string());
             }
             if obj.len() != 2 {
-                return Err("extension hook returned a malformed verdict".to_string());
+                return Err("plugin hook returned a malformed verdict".to_string());
             }
         }
-        _ => return Err("extension hook returned a malformed verdict".to_string()),
+        _ => return Err("plugin hook returned a malformed verdict".to_string()),
     }
     Ok(())
 }
@@ -268,7 +318,7 @@ fn validate_raw_verdict(value: &Value) -> Result<(), String> {
 fn decode_verdict(value: Value) -> Result<(HookVerdictWire, String), String> {
     validate_raw_verdict(&value)?;
     let verdict: HookVerdictWire = serde_json::from_value(value)
-        .map_err(|_| "extension hook returned a malformed verdict".to_string())?;
+        .map_err(|_| "plugin hook returned a malformed verdict".to_string())?;
     let stdout = verdict_stdout(&verdict)?;
     Ok((verdict, stdout))
 }
@@ -293,28 +343,28 @@ fn verdict_stdout(verdict: &HookVerdictWire) -> Result<String, String> {
                 &Value::Object(input.clone()),
                 crate::hooks::HOOK_UPDATED_INPUT_MAX_BYTES,
             ) {
-                return Err("extension hook input revision exceeded the limit".to_string());
+                return Err("plugin hook input revision exceeded the limit".to_string());
             }
             json!({"updatedInput":Value::Object(input.clone())})
         }
     };
-    let stdout = serde_json::to_string(&value)
-        .map_err(|_| "extension hook verdict is not JSON".to_string())?;
+    let stdout =
+        serde_json::to_string(&value).map_err(|_| "plugin hook verdict is not JSON".to_string())?;
     let parsed = crate::hooks::parse_tool_call_before_stdout(&stdout);
     match verdict {
         HookVerdictWire::Abstain | HookVerdictWire::Annotate { .. } => {}
         HookVerdictWire::Deny { .. }
             if parsed.decision != Some(crate::hooks::ToolCallDecision::Deny) =>
         {
-            return Err("extension hook returned a malformed verdict".to_string());
+            return Err("plugin hook returned a malformed verdict".to_string());
         }
         HookVerdictWire::Ask { .. }
             if parsed.decision != Some(crate::hooks::ToolCallDecision::Ask) =>
         {
-            return Err("extension hook returned a malformed verdict".to_string());
+            return Err("plugin hook returned a malformed verdict".to_string());
         }
         HookVerdictWire::Revise { .. } if parsed.updated_input.is_none() => {
-            return Err("extension hook input revision exceeded the limit".to_string());
+            return Err("plugin hook input revision exceeded the limit".to_string());
         }
         _ => {}
     }
@@ -328,6 +378,31 @@ mod tests {
     use crate::extension_host::test_support::{FixturePlugins, node_for_tests};
     use codewhale_config::AppMode;
     use std::sync::Arc;
+
+    #[test]
+    fn pre_step_keeps_only_annotations_and_refuses_failed_or_mutating_hooks() {
+        let result = |value| HookResult {
+            success: true,
+            stdout: decode_verdict(value).unwrap().1,
+            ..HookResult::default()
+        };
+        assert_eq!(
+            pre_step_context(vec![
+                result(json!({"kind": "abstain"})),
+                result(json!({"kind": "annotate", "text": "Review the plan"})),
+            ])
+            .unwrap(),
+            vec!["Review the plan"]
+        );
+        let refused = result(json!({"kind": "deny", "reason": "Member was stopped"}));
+        assert_eq!(
+            pre_step_context(vec![refused]).unwrap_err(),
+            "Member was stopped"
+        );
+        let revise = result(json!({"kind": "revise", "input": {"messages": []}}));
+        assert!(pre_step_context(vec![revise]).is_err());
+        assert!(pre_step_context(vec![HookResult::default()]).is_err());
+    }
 
     #[tokio::test]
     async fn real_host_hook_timeout_and_owner_revocation_fail_closed_and_do_not_cross_workspaces() {

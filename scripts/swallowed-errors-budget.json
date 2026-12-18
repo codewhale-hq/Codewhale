@@ -1,0 +1,17 @@
+{
+  "crates/engine/src/session_manager.rs": {
+    "sync_all": 1
+  },
+  "crates/release/src/installs.rs": {
+    "sync_all": 1
+  },
+  "crates/telemetry/src/actor.rs": {
+    "spawn": 2
+  },
+  "crates/tui/src/tui/clipboard.rs": {
+    "spawn": 2
+  },
+  "crates/tui/src/tui/session_boot.rs": {
+    "spawn": 1
+  }
+}

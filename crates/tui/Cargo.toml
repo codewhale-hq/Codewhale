@@ -38,9 +38,7 @@ exclude = [
   "src/pricing/default_coverage_unpriced.json",
   "src/tui/golden_harness.rs",
   "src/tui/goldens/**",
-  "src/tui/pet_watch/worker.rs",
-  "src/tui/widgets/pending_input_preview/legacy_fixture.rs",
-  "assets/mark-*.png",
+  "assets/mark-48.png",
   "assets/skills-catalog-matrix.json",
   "extension-host/test/**",
   "extension-host/node_modules/**",
@@ -67,69 +65,59 @@ workspace = true
 default = []
 long-running-tests = ["codewhale-engine/long-running-tests"]
 test-thread-scoped-state = ["codewhale-engine/test-thread-scoped-state"]
-# Accepted compatibility feature names. Allocators belong exclusively to the
-# canonical codewhale-cli executable; these library aliases have no effect.
-mimalloc-allocator = []
-rusty-alloc = []
 
 [lib]
 name = "codewhale_tui"
 path = "src/lib.rs"
 doctest = false
 
-[[example]]
-name = "zz_perf_probe"
-test = false
-
 [dependencies]
 # Independent terminal kit, pinned and vendored for reproducible binary builds.
-codewhale-ratatui = { path = "../../vendor/codewhale-ratatui", version = "0.2.1" }
-codewhale-sanitize = { path = "../sanitize", version = "0.10.4" }
+codewhale-ratatui = { path = "../../vendor/codewhale-ratatui", version = "0.2.2" }
+codewhale-sanitize = { path = "../sanitize", version = "0.10.6" }
 anyhow.workspace = true
-codewhale-account-cli = { path = "../account-cli", version = "0.10.4" }
-codewhale-agent-contract = { path = "../agent-contract", version = "0.10.4" }
-codewhale-app-server = { path = "../app-server", version = "0.10.4" }
-codewhale-engine = { path = "../engine", version = "0.10.4" }
-codewhale-config = { path = "../config", version = "0.10.4" }
-codewhale-cloud-facts = { path = "../cloud-facts", version = "0.10.4" }
-codewhale-command-contract = { path = "../command-contract", version = "0.10.4" }
-codewhale-commands = { path = "../commands", version = "0.10.4" }
-codewhale-core = { path = "../core", version = "0.10.4" }
-codewhale-execpolicy = { path = "../execpolicy", version = "0.10.4" }
-codewhale-hooks = { path = "../hooks", version = "0.10.4" }
-codewhale-lane = { path = "../lane", version = "0.10.4" }
-codewhale-mcp = { path = "../mcp", version = "0.10.4" }
-codewhale-models = { path = "../models", version = "0.10.4" }
-codewhale-net = { path = "../net", version = "0.10.4" }
-codewhale-notify = { path = "../notify", version = "0.10.4" }
-codewhale-palette = { path = "../palette", version = "0.10.4" }
-codewhale-paths = { path = "../paths", version = "0.10.4" }
-codewhale-protocol = { path = "../protocol", version = "0.10.4" }
-codewhale-release = { path = "../release", version = "0.10.4" }
-codewhale-runtime = { path = "../runtime", version = "0.10.4" }
-codewhale-sandbox = { path = "../sandbox", version = "0.10.4" }
-codewhale-secrets = { path = "../secrets", version = "0.10.4" }
-codewhale-telemetry = { path = "../telemetry", version = "0.10.4" }
-codewhale-dependencies = { path = "../dependencies", version = "0.10.4" }
-codewhale-lsp = { path = "../lsp", version = "0.10.4" }
-codewhale-snapshot = { path = "../snapshot", version = "0.10.4" }
-codewhale-plugins = { path = "../plugins", version = "0.10.4" }
-codewhale-skill-install = { path = "../skill-install", version = "0.10.4" }
-codewhale-skills = { path = "../skills", version = "0.10.4" }
-codewhale-util = { path = "../util", version = "0.10.4" }
-codewhale-tui-kit = { path = "../tui-kit", version = "0.10.4" }
-codewhale-error-taxonomy = { path = "../error-taxonomy", version = "0.10.4" }
-codewhale-tools = { path = "../tools", version = "0.10.4" }
-codewhale-workflow = { path = "../workflow", version = "0.10.4" }
+codewhale-account-cli = { path = "../account-cli", version = "0.10.6" }
+codewhale-agent-contract = { path = "../agent-contract", version = "0.10.6" }
+codewhale-app-server = { path = "../app-server", version = "0.10.6" }
+codewhale-engine = { path = "../engine", version = "0.10.6" }
+codewhale-config = { path = "../config", version = "0.10.6" }
+codewhale-cloud-facts = { path = "../cloud-facts", version = "0.10.6" }
+codewhale-command-contract = { path = "../command-contract", version = "0.10.6" }
+codewhale-commands = { path = "../commands", version = "0.10.6" }
+codewhale-core = { path = "../core", version = "0.10.6" }
+codewhale-execpolicy = { path = "../execpolicy", version = "0.10.6" }
+codewhale-hooks = { path = "../hooks", version = "0.10.6" }
+codewhale-lane = { path = "../lane", version = "0.10.6" }
+codewhale-mcp = { path = "../mcp", version = "0.10.6" }
+codewhale-models = { path = "../models", version = "0.10.6" }
+codewhale-net = { path = "../net", version = "0.10.6" }
+codewhale-notify = { path = "../notify", version = "0.10.6" }
+codewhale-palette = { path = "../palette", version = "0.10.6" }
+codewhale-paths = { path = "../paths", version = "0.10.6" }
+codewhale-protocol = { path = "../protocol", version = "0.10.6" }
+codewhale-release = { path = "../release", version = "0.10.6" }
+codewhale-runtime = { path = "../runtime", version = "0.10.6" }
+codewhale-sandbox = { path = "../sandbox", version = "0.10.6" }
+codewhale-secrets = { path = "../secrets", version = "0.10.6" }
+codewhale-telemetry = { path = "../telemetry", version = "0.10.6" }
+codewhale-dependencies = { path = "../dependencies", version = "0.10.6" }
+codewhale-lsp = { path = "../lsp", version = "0.10.6" }
+codewhale-snapshot = { path = "../snapshot", version = "0.10.6" }
+codewhale-plugins = { path = "../plugins", version = "0.10.6" }
+codewhale-skill-install = { path = "../skill-install", version = "0.10.6" }
+codewhale-skills = { path = "../skills", version = "0.10.6" }
+codewhale-util = { path = "../util", version = "0.10.6" }
+codewhale-tui-kit = { path = "../tui-kit", version = "0.10.6" }
+codewhale-error-taxonomy = { path = "../error-taxonomy", version = "0.10.6" }
+codewhale-tools = { path = "../tools", version = "0.10.6" }
+codewhale-workflow = { path = "../workflow", version = "0.10.6" }
 async-stream = "0.3.6"
 async-trait.workspace = true
 base64 = "0.23.1"
-axum.workspace = true
 clap.workspace = true
 colored = "3.0.0"
 crossterm = "0.29"
 dotenvy = "0.15.7"
-fd-lock = "4.0.4"
 dirs.workspace = true
 futures-util = "0.3.31"
 # No ratatui-core pin: ColorCompatBackend answers `get_cursor_position()`
@@ -137,6 +125,7 @@ futures-util = "0.3.31"
 # inside `Terminal::clear()` no longer races the input loop. See
 # `tui/color_compat.rs`.
 ratatui = { version = "=0.30.2", features = ["unstable-rendered-line-info"] }
+tachyonfx = { version = "=0.25.1", default-features = false, features = ["std-duration"] }
 regex = "1.11"
 reqwest = { workspace = true, features = ["blocking", "stream", "form", "http2"] }
 rquickjs.workspace = true
@@ -165,44 +154,48 @@ ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 htmd = "0.5.4"
 parking_lot = "0.12"
-tar = "0.4"
-flate2 = "1.1"
 sha2.workspace = true
 semver.workspace = true
-codewhale-localization = { path = "../localization", version = "0.10.4" }
+codewhale-localization = { path = "../localization", version = "0.10.6" }
 
 [build-dependencies]
-codewhale-build-support = { path = "../build-support", version = "0.10.4" }
+codewhale-build-support = { path = "../build-support", version = "0.10.6" }
 
 [dev-dependencies]
-codewhale-engine = { path = "../engine", version = "0.10.4", features = ["test-support"] }
-codewhale-skills = { path = "../skills", version = "0.10.4", features = ["test-support"] }
-codewhale-tui-kit = { path = "../tui-kit", version = "0.10.4", features = ["test-support"] }
-codewhale-dependencies = { path = "../dependencies", version = "0.10.4", features = ["test-support"] }
-codewhale-error-taxonomy = { path = "../error-taxonomy", version = "0.10.4", features = ["test-support"] }
-codewhale-lsp = { path = "../lsp", version = "0.10.4", features = ["test-support"] }
-codewhale-snapshot = { path = "../snapshot", version = "0.10.4", features = ["test-support"] }
-codewhale-notify = { path = "../notify", version = "0.10.4", features = ["test-thread-scoped-state"] }
-codewhale-config = { path = "../config", version = "0.10.4", features = ["schema", "test-support"] }
-codewhale-agent-contract = { path = "../agent-contract", version = "0.10.4", features = [
+codewhale-engine = { path = "../engine", version = "0.10.6", features = ["test-support"] }
+codewhale-skills = { path = "../skills", version = "0.10.6", features = ["test-support"] }
+codewhale-tui-kit = { path = "../tui-kit", version = "0.10.6", features = ["test-support"] }
+codewhale-dependencies = { path = "../dependencies", version = "0.10.6", features = ["test-support"] }
+codewhale-error-taxonomy = { path = "../error-taxonomy", version = "0.10.6", features = ["test-support"] }
+codewhale-lsp = { path = "../lsp", version = "0.10.6", features = ["test-support"] }
+codewhale-snapshot = { path = "../snapshot", version = "0.10.6", features = ["test-support"] }
+codewhale-notify = { path = "../notify", version = "0.10.6", features = ["test-thread-scoped-state"] }
+codewhale-config = { path = "../config", version = "0.10.6", features = ["schema", "test-support"] }
+codewhale-agent-contract = { path = "../agent-contract", version = "0.10.6", features = [
     "test-support",
 ] }
-codewhale-runtime = { path = "../runtime", version = "0.10.4", features = [
+codewhale-runtime = { path = "../runtime", version = "0.10.6", features = [
     "test-support",
     "test-thread-scoped-state",
 ] }
-codewhale-sandbox = { path = "../sandbox", version = "0.10.4", features = ["test-support"] }
-codewhale-plugins = { path = "../plugins", version = "0.10.4", features = ["test-support"] }
-codewhale-skill-install = { path = "../skill-install", version = "0.10.4", features = ["test-support"] }
-codewhale-util = { path = "../util", version = "0.10.4", features = ["test-support"] }
-codewhale-models = { path = "../models", version = "0.10.4", features = [
+codewhale-sandbox = { path = "../sandbox", version = "0.10.6", features = ["test-support"] }
+codewhale-plugins = { path = "../plugins", version = "0.10.6", features = ["test-support"] }
+codewhale-skill-install = { path = "../skill-install", version = "0.10.6", features = ["test-support"] }
+codewhale-util = { path = "../util", version = "0.10.6", features = ["test-support"] }
+codewhale-models = { path = "../models", version = "0.10.6", features = [
     "test-support",
 ] }
 cucumber = "0.23.0"
+axum.workspace = true
 wiremock = "0.6"
 tiny_http = "0.12"
 rio-vt = "0.5.1"
-codewhale-app-server = { path = "../app-server", version = "0.10.4", features = ["test-support"] }
+tar = "0.4"
+flate2 = "1.1"
+codewhale-app-server = { path = "../app-server", version = "0.10.6", features = ["test-support"] }
+
+[target.'cfg(all(unix, not(target_env = "ohos")))'.dependencies]
+tui-term = { version = "=0.3.4", default-features = false, features = ["vt100"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -223,3 +216,18 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+rquickjs = { workspace = true, features = ["bindgen"] }
+
+[target.'cfg(target_os = "freebsd")'.dependencies]
+rquickjs = { workspace = true, features = ["bindgen"] }
+
+[target.'cfg(target_os = "netbsd")'.dependencies]
+rquickjs = { workspace = true, features = ["bindgen"] }
+
+[target.'cfg(target_env = "ohos")'.dependencies]
+rquickjs = { workspace = true, features = ["bindgen"] }
+
+[target.'cfg(all(target_os = "windows", target_env = "gnu", target_abi = "llvm"))'.dependencies]
+rquickjs = { workspace = true, features = ["bindgen"] }

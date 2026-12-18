@@ -530,7 +530,7 @@ impl Store {
     ) -> Result<Vec<Memory>> {
         access.require(Capability::Read)?;
         let sql = format!(
-            "SELECT {SELECT} FROM memories m WHERE m.scope IN (SELECT value FROM json_each(?1)) AND m.id>?2 AND (NOT ?4 OR m.status IN ('active','stale')) ORDER BY m.id LIMIT ?3"
+            "SELECT {SELECT} FROM memories m WHERE m.scope IN (SELECT value FROM json_each(?1)) AND m.id>?2 AND (NOT ?4 OR m.status IN ('active','stale')) ORDER BY m.id LIMIT +?3"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         Ok(stmt

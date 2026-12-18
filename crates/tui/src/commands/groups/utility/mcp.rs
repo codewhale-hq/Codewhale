@@ -16,7 +16,7 @@ const CONTAINER_USE_SOURCE: &str = "https://github.com/dagger/container-use";
 pub(in crate::commands) const COMMAND_INFO: CommandInfo = CommandInfo {
     name: "mcp",
     aliases: &["mcps"],
-    usage: "/mcp [init|review|approve <digest>|revoke|import|import approve <name>|import decline <name>|recommendations|add recommended <id>|add stdio <name> <command> [args...]|add http <name> <url>|enable <name>|disable <name>|remove <name>|retry <name>|doctor|validate|restart|reload]",
+    usage: "/mcp [init|review|approve <digest>|revoke|import|import approve <name>|import decline <name>|recommendations|add recommended <id>|add stdio <name> <command> [args...]|add http <name> <url>|enable <name>|disable <name>|remove <name>|retry <name>|reconnect <name>|switch-account <name>|doctor|validate|restart|reload]",
     description_key: "cmd_mcp_description",
 };
 
@@ -99,6 +99,18 @@ fn mcp(presentation: &mut dyn CommandPresentationContext, args: Option<&str>) ->
             Ok(name) => CommandResult::action(AppAction::Mcp(McpUiAction::Retry { name })),
             Err(msg) => CommandResult::error(msg),
         },
+        "reconnect" => match parse_name(parts.next(), "Usage: /mcp reconnect <name>") {
+            Ok(name) => CommandResult::action(AppAction::Mcp(McpUiAction::Reconnect { name })),
+            Err(msg) => CommandResult::error(msg),
+        },
+        "switch-account" | "switch_account" => {
+            match parse_name(parts.next(), "Usage: /mcp switch-account <name>") {
+                Ok(name) => {
+                    CommandResult::action(AppAction::Mcp(McpUiAction::SwitchAccount { name }))
+                }
+                Err(msg) => CommandResult::error(msg),
+            }
+        }
         "import" | "marketplace" | "sources" => {
             let sub = parts.next().unwrap_or("").to_ascii_lowercase();
             match sub.as_str() {
@@ -136,11 +148,9 @@ fn mcp(presentation: &mut dyn CommandPresentationContext, args: Option<&str>) ->
             })),
             None => CommandResult::action(AppAction::Mcp(McpUiAction::Validate)),
         },
-        "reload" | "reconnect" | "restart" => {
-            CommandResult::action(AppAction::Mcp(McpUiAction::Reload))
-        }
+        "reload" | "restart" => CommandResult::action(AppAction::Mcp(McpUiAction::Reload)),
         _ => CommandResult::error(
-            "Usage: /mcp [init|review|approve <digest>|revoke|import|recommendations|add recommended <id>|add stdio <name> <command> [args...]|add http <name> <url>|enable <name>|disable <name>|remove <name>|login <name>|logout <name>|retry <name>|doctor|validate|restart|reload]",
+            "Usage: /mcp [init|review|approve <digest>|revoke|import|recommendations|add recommended <id>|add stdio <name> <command> [args...]|add http <name> <url>|enable <name>|disable <name>|remove <name>|login <name>|logout <name>|retry <name>|reconnect <name>|switch-account <name>|doctor|validate|restart|reload]",
         ),
     }
 }
@@ -574,6 +584,39 @@ mod tests {
         assert!(matches!(
             retry.action,
             Some(AppAction::Mcp(McpUiAction::Retry { name })) if name == "remote"
+        ));
+        let reconnect = mcp(&mut FakePresentation, Some("reconnect remote"));
+        assert!(matches!(
+            reconnect.action,
+            Some(AppAction::Mcp(McpUiAction::Reconnect { name })) if name == "remote"
+        ));
+        let switch_account = mcp(&mut FakePresentation, Some("switch-account remote"));
+        assert!(matches!(
+            switch_account.action,
+            Some(AppAction::Mcp(McpUiAction::SwitchAccount { name })) if name == "remote"
+        ));
+        let switch_alias = mcp(&mut FakePresentation, Some("switch_account remote"));
+        assert!(matches!(
+            switch_alias.action,
+            Some(AppAction::Mcp(McpUiAction::SwitchAccount { name })) if name == "remote"
+        ));
+        assert!(mcp(&mut FakePresentation, Some("reconnect")).is_error);
+        assert!(mcp(&mut FakePresentation, Some("switch-account")).is_error);
+        assert!(matches!(
+            mcp(&mut FakePresentation, Some("reload")).action,
+            Some(AppAction::Mcp(McpUiAction::Reload))
+        ));
+        assert!(matches!(
+            mcp(
+                &mut FakePresentation,
+                Some("login remote --scope tools/read")
+            )
+            .action,
+            Some(AppAction::Mcp(McpUiAction::Login { name, .. })) if name == "remote"
+        ));
+        assert!(matches!(
+            mcp(&mut FakePresentation, Some("logout remote")).action,
+            Some(AppAction::Mcp(McpUiAction::Logout { name })) if name == "remote"
         ));
     }
 

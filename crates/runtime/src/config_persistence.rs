@@ -59,11 +59,10 @@ pub fn migrate_legacy_route_preferences(
     {
         return Ok(());
     }
-    let mut config = crate::config::parse_config_base(&doc.to_string()).map_err(|_| {
-        anyhow::anyhow!(
-            "Could not parse configuration for route preference migration; contents omitted"
-        )
-    })?;
+    let mut config = crate::config::parse_config_base_diagnosed(
+        "Could not parse configuration for route preference migration",
+        &doc.to_string(),
+    )?;
     let previous_config = config.clone();
     let settings =
         crate::settings::Settings::load_legacy_route_preferences_read_only().map_err(|_| {
@@ -216,6 +215,49 @@ pub(crate) fn write_config_toml_atomic(path: &Path, body: &str) -> anyhow::Resul
     codewhale_config::create_config_document(path, body)
 }
 
+fn guard_search_provider_switch(
+    doc: &toml_edit::DocumentMut,
+    next: Option<&str>,
+) -> anyhow::Result<()> {
+    use crate::config::{SearchProvider, looks_like_tavily_key};
+
+    let Some(search) = doc.get("search").and_then(toml_edit::Item::as_table_like) else {
+        return Ok(());
+    };
+    let Some(key) = search
+        .get("api_key")
+        .and_then(toml_edit::Item::as_str)
+        .filter(|key| !key.trim().is_empty())
+    else {
+        return Ok(());
+    };
+    let implicit = if looks_like_tavily_key(key) {
+        SearchProvider::Tavily
+    } else {
+        SearchProvider::Firecrawl
+    };
+    let current = search
+        .get("provider")
+        .and_then(toml_edit::Item::as_str)
+        .and_then(SearchProvider::parse)
+        .unwrap_or(implicit);
+    let target = match next {
+        Some(raw) => SearchProvider::parse(raw).context("Invalid search provider")?,
+        None => implicit,
+    };
+    if current != target
+        && !matches!(
+            target,
+            SearchProvider::Bing | SearchProvider::DuckDuckGo | SearchProvider::Searxng
+        )
+    {
+        anyhow::bail!(
+            "Cannot save a different search provider while [search].api_key belongs to the previous provider. Use a session-only switch or configure the new provider and its key together."
+        );
+    }
+    Ok(())
+}
+
 /// Set the value at `segments` (parent tables plus the final key), creating
 /// missing intermediate tables. Replacing an existing value keeps its decor,
 /// so comments above the key and trailing same-line comments survive.
@@ -227,6 +269,13 @@ pub fn set_document_value(
     segments: &[&str],
     value: impl Into<toml_edit::Value>,
 ) -> anyhow::Result<()> {
+    let value = value.into();
+    if segments == ["search", "provider"] {
+        guard_search_provider_switch(
+            doc,
+            Some(value.as_str().context("Invalid search provider")?),
+        )?;
+    }
     codewhale_config::set_config_document_value(doc, segments, value)
 }
 
@@ -236,6 +285,9 @@ pub fn unset_document_value(
     doc: &mut toml_edit::DocumentMut,
     segments: &[&str],
 ) -> anyhow::Result<bool> {
+    if segments == ["search", "provider"] {
+        guard_search_provider_switch(doc, None)?;
+    }
     codewhale_config::unset_config_document_value(doc, segments)
 }
 
@@ -398,6 +450,21 @@ pub fn persist_table_string_key(
     persist_table_value_key(config_path, table_name, key, value.into())
 }
 
+pub fn persist_table_string_key_undoable(
+    config_path: Option<&Path>,
+    table_name: &str,
+    key: &str,
+    value: &str,
+) -> anyhow::Result<(PathBuf, codewhale_config::ConfigDocumentUndo)> {
+    let path = config_toml_path(config_path)?;
+    let ((), undo) =
+        codewhale_config::mutate_config_document_undoable_with_migration(&path, |doc, _| {
+            migrate_legacy_route_preferences(&path, doc)?;
+            set_document_value(doc, &[table_name, key], value)
+        })?;
+    Ok((path, undo))
+}
+
 pub fn persist_table_value_key(
     config_path: Option<&Path>,
     table_name: &str,
@@ -425,8 +492,11 @@ pub fn persist_route_base_url(
 ) -> anyhow::Result<PathBuf> {
     let path = config_toml_path(config_path)?;
     mutate_config_document_with_migration(&path, |doc, moved| {
-        let config = crate::config::parse_config_after_locked_migration(&doc.to_string(), moved)
-            .map_err(|_| anyhow::anyhow!("Could not parse destination route; contents omitted"))?;
+        let config = crate::config::parse_config_after_locked_migration_diagnosed(
+            "Could not parse destination route",
+            &doc.to_string(),
+            moved,
+        )?;
         config
             .verify_provider_identity(identity)
             .map_err(anyhow::Error::msg)?;
@@ -453,10 +523,108 @@ pub fn persist_provider_model_key(
 ) -> anyhow::Result<PathBuf> {
     let path = config_toml_path(config_path)?;
     mutate_config_document_with_migration(&path, |doc, moved| {
-        let config = crate::config::parse_config_after_locked_migration(&doc.to_string(), moved)
-            .map_err(|_| anyhow::anyhow!("Could not parse destination route; contents omitted"))?;
+        let config = crate::config::parse_config_after_locked_migration_diagnosed(
+            "Could not parse destination route",
+            &doc.to_string(),
+            moved,
+        )?;
         set_verified_provider_model_document(doc, &config, identity, value)
     })?;
+    Ok(path)
+}
+
+pub fn persist_provider_model_context_window(
+    config_path: Option<&Path>,
+    profile: Option<&str>,
+    identity: &ProviderIdentity,
+    model: &str,
+    tokens: Option<u32>,
+) -> anyhow::Result<PathBuf> {
+    let model = model.trim();
+    if model.is_empty()
+        || model.eq_ignore_ascii_case("auto")
+        || model.chars().any(char::is_whitespace)
+    {
+        anyhow::bail!("invalid model id for `model_context_windows`: '{model}'");
+    }
+    if let Some(tokens) = tokens
+        && !(4_096..=10_000_000).contains(&tokens)
+    {
+        anyhow::bail!("context window must be between 4,096 and 10,000,000 tokens (got {tokens})");
+    }
+    let path = config_toml_path(config_path)?;
+    let table = identity.config_table_key()?;
+    anyhow::ensure!(
+        profile.is_none() || identity.legacy_root_custom_generation.is_none(),
+        "To save a profile-specific context window on this legacy custom route, select a named provider in the profile first"
+    );
+    let edit = |doc: &mut toml_edit::DocumentMut| -> anyhow::Result<()> {
+        let mut keys = Vec::new();
+        if let Some(profile) = profile {
+            keys.extend(["profiles", profile]);
+        }
+        if identity.legacy_root_custom_generation.is_none() {
+            keys.extend(["providers", table]);
+        }
+        keys.push("model_context_windows");
+        let lookup = |keys: &[&str]| {
+            keys.iter()
+                .try_fold(doc.as_item(), |item, key| item.get(key))
+        };
+        if profile.is_some()
+            && lookup(&keys).is_none()
+            && let Some(inherited) = lookup(&["providers", table, "model_context_windows"])
+        {
+            let inherited = inherited
+                .clone()
+                .into_value()
+                .map_err(|_| anyhow::anyhow!("Invalid inherited model context windows"))?;
+            set_document_value(doc, &keys, inherited)?;
+        }
+        keys.push(model);
+        if let Some(tokens) = tokens {
+            return set_document_value(doc, &keys, i64::from(tokens));
+        }
+        unset_document_value(doc, &keys)?;
+        keys.pop();
+        if profile.is_none()
+            && keys
+                .iter()
+                .try_fold(doc.as_item(), |item, key| item.get(key))
+                .and_then(toml_edit::Item::as_table_like)
+                .is_some_and(|windows| windows.is_empty())
+        {
+            unset_document_value(doc, &keys)?;
+        }
+        Ok(())
+    };
+    if identity.legacy_root_custom_generation.is_some() {
+        let original = codewhale_config::read_checked_config_file(&path)?;
+        let mut config = crate::config::parse_config_base_diagnosed(
+            "Could not parse destination route",
+            &original,
+        )?;
+        let next_identity = config
+            .set_model_context_window_for(identity, model, tokens)
+            .map_err(anyhow::Error::msg)?;
+        let mut doc = original
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|_| anyhow::anyhow!("Could not parse destination route; contents omitted"))?;
+        edit(&mut doc)?;
+        let body = doc.to_string();
+        crate::config::parse_config_base_diagnosed("Could not parse updated route", &body)?
+            .verify_provider_identity(&next_identity)
+            .map_err(anyhow::Error::msg)?;
+        codewhale_config::replace_config_document_if_unchanged(&path, Some(&original), &body)?;
+    } else {
+        mutate_config_document(&path, |doc| {
+            let config = crate::config::Config::from_saved_document(&doc.to_string(), profile)?;
+            config
+                .verify_provider_identity(identity)
+                .map_err(anyhow::Error::msg)?;
+            edit(doc)
+        })?;
+    }
     Ok(path)
 }
 
@@ -586,6 +754,143 @@ pub fn persist_hotbar_bindings(
         Ok(())
     })?;
     Ok(path)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkAllowOutcome {
+    pub host: String,
+    pub default: String,
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+    pub audit: bool,
+}
+
+fn normalize_network_host_for_compare(host: &str) -> String {
+    let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if let Some(rest) = trimmed.strip_prefix("*.") {
+        format!(".{rest}")
+    } else {
+        trimmed
+    }
+}
+
+pub fn normalize_network_allow_host(input: &str) -> anyhow::Result<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        anyhow::bail!("host cannot be empty or contain whitespace");
+    }
+    let host = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let parsed = reqwest::Url::parse(trimmed).context("URL must include a valid host")?;
+        parsed
+            .host_str()
+            .context("URL must include a host")?
+            .to_ascii_lowercase()
+    } else {
+        if trimmed.contains("://") || trimmed.contains('/') {
+            anyhow::bail!("Pass a host like `github.com`, not a URL path");
+        }
+        trimmed.to_string()
+    };
+    let normalized = normalize_network_host_for_compare(&host);
+    if normalized.is_empty() || normalized == "." || normalized == "*" {
+        anyhow::bail!("host cannot be empty");
+    }
+    Ok(normalized)
+}
+
+fn network_string_array(doc: &toml_edit::DocumentMut, key: &str) -> anyhow::Result<Vec<String>> {
+    let Some(item) = doc
+        .get("network")
+        .and_then(toml_edit::Item::as_table_like)
+        .and_then(|table| table.get(key))
+    else {
+        return Ok(Vec::new());
+    };
+    let array = item
+        .as_array()
+        .with_context(|| format!("`network.{key}` must be an array of strings"))?;
+    array
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .map(ToString::to_string)
+                .with_context(|| format!("`network.{key}` must be an array of strings"))
+        })
+        .collect()
+}
+
+pub fn persist_network_allow_host(
+    config_path: Option<&Path>,
+    raw_host: &str,
+) -> anyhow::Result<NetworkAllowOutcome> {
+    let host = normalize_network_allow_host(raw_host)?;
+    let path = config_toml_path(config_path)?;
+    let mut default = "prompt".to_string();
+    let mut audit = true;
+    let mut allow_out = Vec::new();
+    let mut deny_out = Vec::new();
+    mutate_config_document(&path, |doc| {
+        if doc
+            .get("network")
+            .and_then(toml_edit::Item::as_table_like)
+            .and_then(|table| table.get("default"))
+            .is_none()
+        {
+            set_document_value(doc, &["network", "default"], "prompt")?;
+        }
+        if doc
+            .get("network")
+            .and_then(toml_edit::Item::as_table_like)
+            .and_then(|table| table.get("audit"))
+            .is_none()
+        {
+            set_document_value(doc, &["network", "audit"], true)?;
+        }
+        if let Some(current_default) = doc
+            .get("network")
+            .and_then(toml_edit::Item::as_table_like)
+            .and_then(|table| table.get("default"))
+            .and_then(toml_edit::Item::as_str)
+        {
+            default = current_default.to_string();
+        }
+        if let Some(current_audit) = doc
+            .get("network")
+            .and_then(toml_edit::Item::as_table_like)
+            .and_then(|table| table.get("audit"))
+            .and_then(toml_edit::Item::as_bool)
+        {
+            audit = current_audit;
+        }
+        let mut allow = network_string_array(doc, "allow")?;
+        let mut deny = network_string_array(doc, "deny")?;
+        deny.retain(|existing| normalize_network_host_for_compare(existing) != host);
+        if !allow
+            .iter()
+            .any(|existing| normalize_network_host_for_compare(existing) == host)
+        {
+            allow.push(host.clone());
+        }
+        let allow_arr: toml_edit::Array = allow.iter().map(String::as_str).collect();
+        let deny_arr: toml_edit::Array = deny.iter().map(String::as_str).collect();
+        set_document_value(doc, &["network", "allow"], allow_arr)?;
+        set_document_value(doc, &["network", "deny"], deny_arr)?;
+        allow_out = allow;
+        deny_out = deny;
+        Ok(())
+    })?;
+    Ok(NetworkAllowOutcome {
+        host,
+        default,
+        allow: allow_out,
+        deny: deny_out,
+        audit,
+    })
 }
 
 pub fn config_toml_path(config_path: Option<&Path>) -> anyhow::Result<PathBuf> {
@@ -813,6 +1118,32 @@ mod tests {
             body.contains("allow_shell = true"),
             "new key not written: {body}"
         );
+    }
+
+    #[test]
+    fn deepseek_search_provider_switch_preserves_disk_key_on_save_reset_and_consent() {
+        let temp_root = temp_root("codewhale-search-switch");
+        fs::create_dir_all(&temp_root).unwrap();
+        let _guard = EnvGuard::new(&temp_root);
+        let path = temp_root.join("config.toml");
+        let original = "[search]\nprovider = \"deepseek\"\napi_key = \"synthetic\"\n";
+        fs::write(&path, original).unwrap();
+        let error =
+            persist_table_string_key(Some(&path), "search", "provider", "firecrawl").unwrap_err();
+        assert!(!error.to_string().contains("synthetic"));
+        assert!(persist_unset_table_key(Some(&path), "search", "provider").is_err());
+        assert!(
+            persist_table_string_key_undoable(Some(&path), "search", "provider", "bocha").is_err()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        persist_table_string_key(Some(&path), "search", "provider", "deepseek").unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("synthetic"));
+        let autodetected = "search = { api_key = \"tvly-synthetic\" }\n";
+        fs::write(&path, autodetected).unwrap();
+        assert!(persist_table_string_key(Some(&path), "search", "provider", "deepseek").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), autodetected);
+        fs::write(&path, "[search]\nprovider = \"tavily\"\n").unwrap();
+        persist_table_string_key(Some(&path), "search", "provider", "deepseek").unwrap();
     }
 
     #[test]

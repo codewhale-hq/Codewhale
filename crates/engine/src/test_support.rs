@@ -10,6 +10,8 @@ use std::sync::OnceLock;
 
 pub use codewhale_runtime::test_support::*;
 
+pub use codewhale_skills::install_project_cordis_skill_fixture;
+
 /// `CODEWHALE_CONFORMANCE_UPDATE=1` rewrites goldens from the current source.
 pub const UPDATE_ENV: &str = "CODEWHALE_CONFORMANCE_UPDATE";
 

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use codewhale_agent_contract::worker_profile::ShellPolicy;
-use codewhale_workflow_js::ToolCallResponse;
+use codewhale_workflow_py::ToolCallResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -326,9 +326,6 @@ async fn live(call: &BrokerCall, tool_name: &'static str) -> Result<Live, Broker
         codewhale_tools::names::TERMINAL_RUN_NAME
             | codewhale_tools::names::TERMINAL_SEND_NAME
             | codewhale_tools::names::TERMINAL_RESET_NAME
-            | codewhale_tools::names::LEGACY_TERMINAL_RUN_NAME
-            | codewhale_tools::names::LEGACY_TERMINAL_SEND_NAME
-            | codewhale_tools::names::LEGACY_TERMINAL_RESET_NAME
     );
     if !tool.shell_policy.allows_shell()
         || (needs_full && tool.shell_policy != ShellPolicy::Full)

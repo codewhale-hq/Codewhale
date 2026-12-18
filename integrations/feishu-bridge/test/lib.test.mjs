@@ -245,3 +245,37 @@ test("validateBridgeConfig rejects a reply limit above Feishu's text cap", () =>
 test("helpText names Codewhale, not the old DeepSeek brand", () => {
   assert.doesNotMatch(helpText(), /DeepSeek/);
 });
+
+test("pairingRefusalText references CODEWHALE_CHAT_ALLOWLIST", () => {
+  const body = pairingRefusalText({ chatId: "oc_chat" });
+  assert.match(body, /CODEWHALE_CHAT_ALLOWLIST/);
+});
+
+test("validateBridgeConfig accepts canonical CODEWHALE_* env vars", () => {
+  const result = validateBridgeConfig(
+    {
+      FEISHU_APP_ID: "cli_valid",
+      FEISHU_APP_SECRET: "secret",
+      FEISHU_DOMAIN: "feishu",
+      CODEWHALE_RUNTIME_URL: "http://127.0.0.1:7878",
+      CODEWHALE_RUNTIME_TOKEN: "token-a",
+      CODEWHALE_WORKSPACE: "/opt/whalebro",
+      CODEWHALE_CHAT_ALLOWLIST: "oc_allowed",
+      CODEWHALE_ALLOW_UNLISTED: "false",
+      FEISHU_THREAD_MAP_PATH: "/var/lib/codewhale-feishu-bridge/thread-map.json",
+      FEISHU_ALLOW_GROUPS: "false",
+      FEISHU_REQUIRE_PREFIX_IN_GROUP: "true",
+      CODEWHALE_TURN_TIMEOUT_MS: "900000"
+    },
+    {
+      workspaceRoot: "/opt/whalebro",
+      runtimeEnv: {
+        CODEWHALE_RUNTIME_TOKEN: "token-a",
+        DEEPSEEK_API_KEY: "sk-valid",
+        CODEWHALE_RUNTIME_PORT: "7878"
+      }
+    }
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.errors.length, 0);
+});

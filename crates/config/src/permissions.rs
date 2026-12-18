@@ -7,7 +7,7 @@ use crate::provider_toml::PERMISSIONS_FILE_NAME;
 use crate::state_dirs::resolve_config_path;
 use anyhow::Context as _;
 use anyhow::{Result, bail};
-use codewhale_execpolicy::{PermissionAction, Ruleset, ToolAskRule};
+use codewhale_execpolicy::{PermissionAction, Ruleset, ToolAskRule, unreachable_rule_warning};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::ffi::OsStr;
@@ -38,6 +38,13 @@ pub enum PermissionsFileState {
     Present,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionRuleWarning {
+    pub rule_index: usize,
+    pub tool: String,
+    pub message: String,
+}
+
 /// A parsed, read-only view of the active sibling `permissions.toml`.
 ///
 /// Removal tokens bind a displayed rule index to the exact file bytes that
@@ -50,6 +57,7 @@ pub struct PermissionsSnapshot {
     file_state: PermissionsFileState,
     permissions: PermissionsToml,
     removal_tokens: Vec<String>,
+    warnings: Vec<PermissionRuleWarning>,
 }
 
 impl PermissionsSnapshot {
@@ -78,6 +86,19 @@ impl PermissionsSnapshot {
         &self.permissions.rules
     }
 
+    #[must_use]
+    pub fn warnings(&self) -> &[PermissionRuleWarning] {
+        &self.warnings
+    }
+
+    #[must_use]
+    pub fn rule_warning(&self, index: usize) -> Option<&str> {
+        self.warnings
+            .iter()
+            .find(|warning| warning.rule_index == index)
+            .map(|warning| warning.message.as_str())
+    }
+
     /// Return the opaque confirmation token for a zero-based rule index.
     #[must_use]
     pub fn removal_token(&self, index: usize) -> Option<&str> {
@@ -86,6 +107,23 @@ impl PermissionsSnapshot {
 }
 
 impl PermissionsToml {
+    pub fn rule_warnings(&self) -> impl Iterator<Item = PermissionRuleWarning> + '_ {
+        self.rules
+            .iter()
+            .enumerate()
+            .filter_map(|(rule_index, rule)| {
+                let message = unreachable_rule_warning(rule)?;
+                Some(PermissionRuleWarning {
+                    rule_index,
+                    tool: rule.tool.clone(),
+                    message: codewhale_sanitize::redact::redact_secrets(&message)
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .collect(),
+                })
+            })
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
@@ -147,6 +185,24 @@ pub fn resolve_permissions_path(config_path: Option<PathBuf>) -> Result<PathBuf>
     checked_permissions_path_for_config_path(&resolve_config_path(config_path)?)
 }
 
+pub fn collect_unreachable_rule_warnings(
+    path: &Path,
+    permissions: &PermissionsToml,
+) -> Vec<PermissionRuleWarning> {
+    permissions
+        .rule_warnings()
+        .inspect(|warning| {
+            tracing::warn!(
+                target: "codewhale::config::permissions",
+                path = %path.display(),
+                rule_index = warning.rule_index + 1,
+                warning = %warning.message,
+                "unreachable permissions.toml rule"
+            );
+        })
+        .collect()
+}
+
 /// Load the active sibling permission rules with confirmation tokens suitable
 /// for a later compare-and-remove operation.
 pub fn load_permissions_snapshot(config_path: Option<PathBuf>) -> Result<PermissionsSnapshot> {
@@ -162,11 +218,13 @@ pub fn load_permissions_snapshot(config_path: Option<PathBuf>) -> Result<Permiss
     let removal_tokens = (0..permissions.rules.len())
         .map(|index| permission_removal_token(&path, &raw, index))
         .collect();
+    let warnings = collect_unreachable_rule_warnings(&path, &permissions);
     Ok(PermissionsSnapshot {
         path,
         file_state,
         permissions,
         removal_tokens,
+        warnings,
     })
 }
 
@@ -255,6 +313,7 @@ pub fn remove_permission_rule(
 pub(crate) fn load_sibling_permissions(config_path: &Path) -> Result<PermissionsToml> {
     let permissions_path = checked_permissions_path_for_config_path(config_path)?;
     let (_, _, permissions) = read_permissions_state(&permissions_path)?;
+    let _ = collect_unreachable_rule_warnings(&permissions_path, &permissions);
     Ok(permissions)
 }
 
@@ -523,5 +582,66 @@ mod tests {
             std::fs::read_to_string(&path).expect("read permissions"),
             "rules = [\"allow\"]\n"
         );
+    }
+
+    #[test]
+    fn load_permissions_snapshot_attaches_warnings_only_for_unreachable_rules() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config_path = tmp.path().join("config.toml");
+        let permissions_path = tmp.path().join("permissions.toml");
+        fs::write(
+            &permissions_path,
+            concat!(
+                "[[rules]]\n",
+                "tool = \"write\"\n",
+                "path = \"src/lib.rs\"\n",
+                "action = \"deny\"\n\n",
+                "[[rules]]\n",
+                "tool = \"bash\"\n",
+                "path = \"src/lib.rs\"\n",
+                "action = \"deny\"\n\n",
+                "[[rules]]\n",
+                "tool = \"*\"\n",
+                "action = \"deny\"\n\n",
+                "[[rules]]\n",
+                "tool = \"write_file\"\n",
+                "path = \"src/lib.rs\"\n",
+                "action = \"deny\"\n\n",
+                "[[rules]]\n",
+                "tool = \"bash\"\n",
+                "command = \"cargo test\"\n",
+                "action = \"allow\"\n\n",
+                "[[rules]]\n",
+                "tool = \"*\"\n",
+                "action = \"allow\"\n",
+            ),
+        )
+        .expect("write permissions");
+
+        let snapshot = load_permissions_snapshot(Some(config_path)).expect("load snapshot");
+        assert_eq!(snapshot.rules().len(), 6);
+        assert_eq!(snapshot.rules()[0].tool, "write");
+        assert_eq!(snapshot.warnings().len(), 3);
+        assert!(
+            snapshot
+                .rule_warning(0)
+                .expect("write rule warning")
+                .contains("write_file")
+        );
+        assert!(
+            snapshot
+                .rule_warning(1)
+                .expect("bash+path rule warning")
+                .contains("bash")
+        );
+        assert!(
+            snapshot
+                .rule_warning(2)
+                .expect("wildcard deny warning")
+                .contains("tool = \"*\"")
+        );
+        assert_eq!(snapshot.rule_warning(3), None);
+        assert_eq!(snapshot.rule_warning(4), None);
+        assert_eq!(snapshot.rule_warning(5), None);
     }
 }

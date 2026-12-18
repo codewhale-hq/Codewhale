@@ -16,8 +16,10 @@
 
 ```bash
 export CODEWHALE_RUNTIME_TOKEN="$(openssl rand -hex 32)"
-codewhale serve --http --host 127.0.0.1 --port 7878 --auth-token "$CODEWHALE_RUNTIME_TOKEN"
+codewhale serve --http --host 127.0.0.1 --port 7878
 ```
+
+runtime 从环境变量 `CODEWHALE_RUNTIME_TOKEN` 读取令牌。不要用 `--auth-token` 传递：命令行参数会出现在进程列表中，其他本机用户可以看到。
 
 第二个终端启动 bridge：
 

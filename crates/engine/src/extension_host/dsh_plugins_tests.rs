@@ -612,7 +612,7 @@ async fn status_carries_the_hosts_activation_error() {
         native_off["diagnostic"]
             .as_str()
             .unwrap()
-            .contains("extension host is switched off"),
+            .contains("plugin host is switched off"),
         "{native_off}"
     );
 }
@@ -1370,7 +1370,7 @@ async fn status_keeps_later_plugins_when_an_earlier_plugin_truncates_a_field() {
     }
     f.manager.shared.plugin_diagnostic(
         &second_id,
-        "extension `zz-healthy` active (tools: ping; commands: )".into(),
+        "plugin `zz-healthy` active (tools: ping; commands: )".into(),
     );
 
     let guard = f.begin(&f.creator, HostCohort::Builtin, &f.context);
@@ -1818,7 +1818,7 @@ async fn full_access_installs_a_folder_in_the_project_and_records_the_agent() {
     assert_eq!(deco["error"]["code"], "operation-error");
     assert_eq!(
         deco["error"]["diagnostic"].as_str(),
-        Some("the extension host is not running for this session"),
+        Some("the plugin host is not running for this session"),
         "{deco}"
     );
 
@@ -7215,7 +7215,7 @@ async fn native_only_install_and_enable_with_extension_host_off_names_switch() {
     assert_eq!(install_res["enabled"], false, "{install_res}");
     assert_eq!(
         install_res["error"]["diagnostic"],
-        "the extension host is switched off in this process, so native plugin code did not start",
+        "the plugin host is switched off in this process, so native plugin code did not start",
         "{install_res}"
     );
 
@@ -7250,7 +7250,7 @@ async fn native_only_install_and_enable_with_extension_host_off_names_switch() {
     assert_eq!(enable_res["enabled"], false, "{enable_res}");
     assert_eq!(
         enable_res["error"]["diagnostic"],
-        "the extension host is switched off in this process, so native plugin code did not start",
+        "the plugin host is switched off in this process, so native plugin code did not start",
         "{enable_res}"
     );
 

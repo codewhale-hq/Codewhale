@@ -44,8 +44,8 @@ pub use authority::{
     AuthorityResolution, CatalogOfferingReceipt, RouteAuthoritySnapshot, RouteCatalogScope,
 };
 pub use candidate::{
-    LimitField, OverrideSource, PricingSku, ReadyRouteCandidate, ResolvedAuthSource,
-    ResolvedEndpoint, SourcedLimitOverride, ValidationReport,
+    CatalogConnection, LimitField, OverrideSource, PricingSku, ReadyRouteCandidate,
+    ResolvedAuthSource, ResolvedEndpoint, SourcedLimitOverride, ValidationReport,
 };
 pub(crate) use capabilities::documented_server_side_web_search;
 pub use capabilities::{CapabilityState, RouteCapabilities};
@@ -66,7 +66,7 @@ pub use offering::{
 pub use policy::{CatalogPolicy, PolicyAction, PolicyEffect, PolicyRule};
 pub use resolver::{
     ResolvedModel, RouteRequest, RouteResolver, aliases_for_wire_model, bundled_offering_wire_id,
-    resolve_model,
+    resolve_model, resolve_model_with_literal_auto,
 };
 
 #[cfg(test)]

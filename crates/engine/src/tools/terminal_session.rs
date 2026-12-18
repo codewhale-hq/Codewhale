@@ -42,9 +42,8 @@ use super::spec::{
 #[cfg(unix)]
 use super::spec::{optional_u64, required_str};
 use codewhale_tools::names::{
-    LEGACY_TERMINAL_CANCEL_NAME, LEGACY_TERMINAL_RESET_NAME, LEGACY_TERMINAL_RUN_NAME,
-    LEGACY_TERMINAL_SEND_NAME, LEGACY_TERMINAL_WAIT_NAME, TERMINAL_CANCEL_NAME,
-    TERMINAL_RESET_NAME, TERMINAL_RUN_NAME, TERMINAL_SEND_NAME, TERMINAL_WAIT_NAME,
+    TERMINAL_CANCEL_NAME, TERMINAL_RESET_NAME, TERMINAL_RUN_NAME, TERMINAL_SEND_NAME,
+    TERMINAL_WAIT_NAME,
 };
 
 #[cfg(unix)]
@@ -878,6 +877,15 @@ pub fn inspect_workspace(
     workspace: &Path,
     selected: Option<&str>,
 ) -> Result<(Vec<TerminalSessionInfo>, Option<OutputChunk>), String> {
+    inspect_workspace_since(workspace, selected, None)
+}
+
+#[cfg(unix)]
+pub fn inspect_workspace_since(
+    workspace: &Path,
+    selected: Option<&str>,
+    cursor: Option<u64>,
+) -> Result<(Vec<TerminalSessionInfo>, Option<OutputChunk>), String> {
     let entries = live_entries(workspace, None)?;
     let selected = match selected {
         Some(id) => entries.iter().find(|(info, _)| info.id == id),
@@ -892,7 +900,8 @@ pub fn inspect_workspace(
                 .output
                 .lock()
                 .map_err(|_| "terminal output lock poisoned".to_string())?;
-            Ok(output.read_since(output.total.saturating_sub(READ_LIMIT as u64), READ_LIMIT))
+            let start = cursor.unwrap_or_else(|| output.total.saturating_sub(READ_LIMIT as u64));
+            Ok(output.read_since(start, READ_LIMIT))
         })
         .transpose()?;
     Ok((entries.into_iter().map(|(info, _)| info).collect(), output))
@@ -1479,12 +1488,7 @@ fn shell_allowed(context: &ToolContext, name: &str) -> Result<(), ToolError> {
     crate::tools::execution_envelope::enforce_tool_denial(context, name, &json!({}))?;
     if matches!(
         name,
-        TERMINAL_RUN_NAME
-            | TERMINAL_SEND_NAME
-            | TERMINAL_RESET_NAME
-            | LEGACY_TERMINAL_RUN_NAME
-            | LEGACY_TERMINAL_SEND_NAME
-            | LEGACY_TERMINAL_RESET_NAME
+        TERMINAL_RUN_NAME | TERMINAL_SEND_NAME | TERMINAL_RESET_NAME
     ) && context.shell_policy != codewhale_agent_contract::worker_profile::ShellPolicy::Full
     {
         return Err(ToolError::permission_denied(
@@ -1523,78 +1527,6 @@ macro_rules! terminal_tool_common {
             ApprovalRequirement::Required
         }
     };
-}
-
-pub struct LegacyTerminalToolAlias<T> {
-    name: &'static str,
-    inner: T,
-}
-
-impl<T> LegacyTerminalToolAlias<T> {
-    pub const fn new(name: &'static str, inner: T) -> Self {
-        Self { name, inner }
-    }
-}
-
-#[async_trait]
-impl<T: ToolSpec + Send + Sync> ToolSpec for LegacyTerminalToolAlias<T> {
-    fn name(&self) -> &'static str {
-        self.name
-    }
-
-    fn model_visible(&self) -> bool {
-        false
-    }
-
-    fn description(&self) -> &str {
-        self.inner.description()
-    }
-
-    fn input_schema(&self) -> serde_json::Value {
-        self.inner.input_schema()
-    }
-
-    fn capabilities(&self) -> Vec<ToolCapability> {
-        self.inner.capabilities()
-    }
-
-    fn approval_requirement(&self) -> ApprovalRequirement {
-        self.inner.approval_requirement()
-    }
-
-    async fn execute(
-        &self,
-        input: serde_json::Value,
-        context: &ToolContext,
-    ) -> Result<ToolResult, ToolError> {
-        shell_allowed(context, self.name)?;
-        self.inner.execute(input, context).await
-    }
-}
-
-pub fn legacy_terminal_tool_aliases() -> Vec<std::sync::Arc<dyn ToolSpec>> {
-    vec![
-        std::sync::Arc::new(LegacyTerminalToolAlias::new(
-            LEGACY_TERMINAL_RUN_NAME,
-            TerminalRunTool,
-        )),
-        std::sync::Arc::new(LegacyTerminalToolAlias::new(
-            LEGACY_TERMINAL_SEND_NAME,
-            TerminalSendTool,
-        )),
-        std::sync::Arc::new(LegacyTerminalToolAlias::new(
-            LEGACY_TERMINAL_WAIT_NAME,
-            TerminalWaitTool,
-        )),
-        std::sync::Arc::new(LegacyTerminalToolAlias::new(
-            LEGACY_TERMINAL_CANCEL_NAME,
-            TerminalCancelTool,
-        )),
-        std::sync::Arc::new(LegacyTerminalToolAlias::new(
-            LEGACY_TERMINAL_RESET_NAME,
-            TerminalResetTool,
-        )),
-    ]
 }
 
 pub struct TerminalRunTool;
@@ -1655,7 +1587,7 @@ pub struct TerminalSendTool;
 impl ToolSpec for TerminalSendTool {
     terminal_tool_common!(
         TERMINAL_SEND_NAME,
-        "Send raw input to a live persistent terminal session. Use a literal ETX control byte to interrupt an interactive process. A prior-process shell is reported as stale/lost rather than reattached. (Unix only)"
+        "Send raw session input. Interrupt with terminal_cancel. Raw ETX can flush the queued completion sentinel and strand waits. Prior shells report stale/lost. (Unix only)"
     );
     fn input_schema(&self) -> serde_json::Value {
         json!({"type":"object","properties":{"session":{"type":"string"},"text":{"type":"string"},"wait_ms":{"type":"integer","default":250}},"required":["session","text"]})
@@ -1704,7 +1636,7 @@ pub struct TerminalWaitTool;
 impl ToolSpec for TerminalWaitTool {
     terminal_tool_common!(
         TERMINAL_WAIT_NAME,
-        "Wait for the current foreground command in a live persistent terminal session and return buffered output. A prior-process shell is reported as stale/lost rather than reattached. Output buffer holds at most 512KiB; older bytes are dropped silently. (Unix only)"
+        "Wait for the foreground command. New output since last call is about 12KiB plus a truncation marker. Omitted text is lost to later terminal_wait calls. Only the latest 512KiB are retained. Prior shells report stale/lost. (Unix only)"
     );
     fn input_schema(&self) -> serde_json::Value {
         json!({"type":"object","properties":{"session":{"type":"string"},"timeout_secs":{"type":"integer","default":120}},"required":["session"]})
@@ -1744,7 +1676,7 @@ pub struct TerminalCancelTool;
 impl ToolSpec for TerminalCancelTool {
     terminal_tool_common!(
         TERMINAL_CANCEL_NAME,
-        "Interrupt the running foreground command with ETX. The live terminal session survives and can be reused; its non-secret summary persists. (Unix only)"
+        "Interrupt with ETX, resubmitting the completion sentinel until acknowledged (up to two seconds). The session survives and its non-secret summary persists. (Unix only)"
     );
     fn input_schema(&self) -> serde_json::Value {
         json!({"type":"object","properties":{"session":{"type":"string"}},"required":["session"]})
@@ -2009,6 +1941,31 @@ mod tests {
         assert!(
             TerminalWaitTool.description().contains("512KiB"),
             "terminal_wait must disclose the retained-output bound"
+        );
+        let send = TerminalSendTool.description();
+        assert!(
+            send.contains("terminal_cancel"),
+            "terminal_send must redirect interruption to terminal_cancel: {send}"
+        );
+        assert!(
+            !send.contains("literal ETX"),
+            "terminal_send must not teach raw ETX as the interruption method: {send}"
+        );
+        assert!(
+            send.contains("flush the queued completion sentinel"),
+            "terminal_send must disclose the sentinel-flush hazard of raw ETX: {send}"
+        );
+        let wait = TerminalWaitTool.description();
+        assert!(
+            wait.contains("about 12KiB plus a truncation marker")
+                && wait.contains("lost to later terminal_wait calls"),
+            "terminal_wait must disclose the returned-output window: {wait}"
+        );
+        let cancel = TerminalCancelTool.description();
+        assert!(
+            cancel.contains("resubmitting the completion sentinel")
+                && cancel.contains("up to two seconds"),
+            "terminal_cancel must disclose its sentinel-acknowledgement loop and its two-second deadline: {cancel}"
         );
     }
 

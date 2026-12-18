@@ -17,6 +17,7 @@ use crate::tui::approval::{ElevationOption, ReviewDecision};
 use crate::tui::focus_texture::FocusTextureMode;
 use crate::tui::history::HistoryCell;
 use crate::tui::history::SubAgentCell;
+use crate::tui::ocean::OceanColumn;
 use crate::tui::tideline::{SettingApplySemantics, SettingAuthority, SettingFact, UiSnapshot};
 use crate::tui::widgets::agent_card::AgentLifecycle;
 use codewhale_agent_contract::role::FleetRole;
@@ -39,12 +40,14 @@ pub mod automations;
 pub mod extensions;
 pub mod fleet_detail;
 pub mod fleet_list;
+pub(crate) mod fleet_missions;
 pub mod fleet_roster;
 pub mod fleet_setup;
 pub mod mode_picker;
 pub(crate) mod rounded;
 pub mod route_save_prompt;
 pub(crate) mod router_setup;
+pub mod search_consent;
 pub mod skills_manager;
 pub mod status_picker;
 pub mod workflows_manager;
@@ -52,6 +55,7 @@ pub mod workflows_manager;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModalKind {
     PetHabitat,
+    SavedAgent,
     Approval,
     Elevation,
     UserInput,
@@ -67,6 +71,7 @@ pub enum ModalKind {
     AccountLogin,
     ModePicker,
     FleetRoster,
+    FleetMissions,
     FleetSetup,
     FleetList,
     FleetDetail,
@@ -95,17 +100,80 @@ pub enum ModalKind {
     LaunchResumeConfirm,
     /// Router setup (`/router`, `/model router`): presets for `[auto.router]`.
     RouterSetup,
+    AgentBoard,
+    PlanArtifact,
+}
+
+#[derive(Clone, Copy)]
+struct ModalPaint {
+    settings_water: Option<OceanColumn>,
+    theme: Option<palette::UiTheme>,
+    ocean: Option<OceanColumn>,
+    caps: Option<codewhale_ratatui::Caps>,
 }
 
 thread_local! {
-    static ACTIVE_MODAL_THEME: Cell<Option<palette::UiTheme>> = const { Cell::new(None) };
+    static ACTIVE_MODAL_THEME: Cell<ModalPaint> = const { Cell::new(ModalPaint { theme: None, ocean: None, settings_water: None, caps: None }) };
 }
 
-pub(crate) struct ModalThemeScope(Option<palette::UiTheme>);
+pub(crate) struct ModalThemeScope(ModalPaint);
 
 impl ModalThemeScope {
     pub(crate) fn enter(theme: Option<palette::UiTheme>) -> Self {
-        let previous = ACTIVE_MODAL_THEME.with(|slot| slot.replace(theme));
+        let paint = ACTIVE_MODAL_THEME.with(Cell::get);
+        Self(ACTIVE_MODAL_THEME.with(|slot| slot.replace(ModalPaint { theme, ..paint })))
+    }
+
+    fn for_view(kind: ModalKind, viewport: Rect) -> Self {
+        let paint = ACTIVE_MODAL_THEME.with(Cell::get);
+        let settings_water = match (kind, paint.theme, paint.caps) {
+            (
+                ModalKind::Config
+                | ModalKind::ModelPicker
+                | ModalKind::ProviderPicker
+                | ModalKind::ThemePicker
+                | ModalKind::ModePicker
+                | ModalKind::StatusPicker
+                | ModalKind::RouterSetup
+                | ModalKind::HotbarSetup
+                | ModalKind::FleetSetup
+                | ModalKind::SetupWizard
+                | ModalKind::SkillsManager
+                | ModalKind::Extensions,
+                Some(theme),
+                Some(caps),
+            ) if theme == palette::UNDERWATER_UI_THEME => {
+                OceanColumn::still_room(viewport, &theme, Some(caps))
+                    .filter(|column| {
+                        column
+                            .paint_theme(theme.surface_bg)
+                            .is_some_and(|t| t.caps().paints_tokens())
+                    })
+                    .map(|column| column.with_session_depth(0.66))
+            }
+            _ => None,
+        };
+        Self(ACTIVE_MODAL_THEME.with(|slot| {
+            slot.replace(ModalPaint {
+                settings_water,
+                ..paint
+            })
+        }))
+    }
+
+    pub(crate) fn with_ocean(
+        theme: Option<palette::UiTheme>,
+        ocean: Option<OceanColumn>,
+        caps: Option<codewhale_ratatui::Caps>,
+    ) -> Self {
+        let previous = ACTIVE_MODAL_THEME.with(|slot| {
+            slot.replace(ModalPaint {
+                theme,
+                ocean,
+                caps,
+                settings_water: None,
+            })
+        });
         Self(previous)
     }
 }
@@ -134,7 +202,14 @@ pub(crate) fn modal_border_set() -> border::Set<'static> {
 }
 
 fn active_modal_theme() -> Option<palette::UiTheme> {
-    ACTIVE_MODAL_THEME.with(Cell::get)
+    ACTIVE_MODAL_THEME.with(Cell::get).theme
+}
+
+fn active_modal_selection_style() -> Style {
+    active_modal_theme().as_ref().map_or_else(
+        menu_style::selected_row_style,
+        menu_style::theme_selected_row_style,
+    )
 }
 
 pub(crate) fn active_modal_surface_bg() -> Color {
@@ -240,6 +315,7 @@ fn render_framed_block(
     buf: &mut Buffer,
     frame: SurfaceFrame<'_>,
     default_padding: Padding,
+    outer: bool,
 ) -> (Rect, Option<Rect>) {
     let (_, fill_bg, border_fg, accent_fg, text_fg) = surface_colors(frame.theme_override);
     let inner_border_span = usize::from(rect.width.saturating_sub(4));
@@ -267,6 +343,7 @@ fn render_framed_block(
     let title_budget = inner_border_span.saturating_sub(reserved_right + 2);
     let trimmed_title = frame.title.trim();
     let title_text = codewhale_tui_kit::ui_text::semantic_truncate(trimmed_title, title_budget);
+    let title_end = 3 + title_text.width();
     let mut block = Block::default()
         .borders(Borders::ALL)
         .border_set(modal_border_set())
@@ -296,32 +373,15 @@ fn render_framed_block(
     }
     let inner = block.inner(rect);
     block.render(rect, buf);
+    paint_settings_surface(inner, buf, fill_bg);
+    if outer {
+        rounded::light_title_edge(rect, buf, title_end, border_fg, accent_fg, fill_bg);
+    }
     (inner, right_pill_hitbox)
 }
 
 pub(crate) fn render_modal_surface(area: Rect, popup_area: Rect, buf: &mut Buffer) {
-    let shadow_x = popup_area.x.saturating_add(1);
-    let shadow_y = popup_area.y.saturating_add(1);
-    let shadow_right = area.x.saturating_add(area.width);
-    let shadow_bottom = area.y.saturating_add(area.height);
-    let shadow_width = popup_area.width.min(shadow_right.saturating_sub(shadow_x));
-    let shadow_height = popup_area
-        .height
-        .min(shadow_bottom.saturating_sub(shadow_y));
-
-    if shadow_width > 0 && shadow_height > 0 {
-        Block::default()
-            .style(Style::default().bg(palette::SURFACE_ELEVATED))
-            .render(
-                Rect {
-                    x: shadow_x,
-                    y: shadow_y,
-                    width: shadow_width,
-                    height: shadow_height,
-                },
-                buf,
-            );
-    }
+    rounded::paint_room_shadow(area, popup_area, buf);
 
     let fill_bg = active_modal_surface_bg();
     Clear.render(popup_area, buf);
@@ -335,7 +395,7 @@ pub(crate) fn render_rounded_card(
     buf: &mut Buffer,
     frame: SurfaceFrame<'_>,
 ) -> (Rect, Option<Rect>) {
-    render_framed_block(rect, buf, frame, Padding::new(1, 1, 0, 0))
+    render_framed_block(rect, buf, frame, Padding::new(1, 1, 0, 0), false)
 }
 
 pub(crate) fn render_rounded_modal(
@@ -345,7 +405,7 @@ pub(crate) fn render_rounded_modal(
     frame: SurfaceFrame<'_>,
 ) -> (Rect, Option<Rect>) {
     render_modal_surface(area, popup_area, buf);
-    render_rounded_card(popup_area, buf, frame)
+    render_framed_block(popup_area, buf, frame, Padding::new(1, 1, 0, 0), true)
 }
 
 pub(crate) fn render_surface_frame(
@@ -355,24 +415,14 @@ pub(crate) fn render_surface_frame(
 ) -> (Rect, Option<Rect>) {
     let margin_x = u16::from(area.width >= 44);
     let margin_y = u16::from(area.height >= 24);
-    let surface = Rect {
-        x: area.x.saturating_add(margin_x),
-        y: area.y.saturating_add(margin_y),
-        width: area.width.saturating_sub(margin_x.saturating_mul(2)),
-        height: area.height.saturating_sub(margin_y.saturating_mul(2)),
-    };
+    let surface = room_bounds(area, margin_x, margin_y);
     let (backdrop_bg, fill_bg, _, _, text_fg) = surface_colors(frame.theme_override);
-    Clear.render(area, buf);
+    prepare_room(area, surface, buf, text_fg, backdrop_bg);
     Block::default()
-        .style(Style::default().fg(text_fg).bg(backdrop_bg))
-        .render(area, buf);
-    if surface != area {
-        Block::default()
-            .style(Style::default().fg(text_fg).bg(fill_bg))
-            .render(surface, buf);
-    }
+        .style(Style::default().fg(text_fg).bg(fill_bg))
+        .render(surface, buf);
     let pad_x = u16::from(surface.width >= 44);
-    render_framed_block(surface, buf, frame, Padding::new(pad_x, pad_x, 0, 0))
+    render_framed_block(surface, buf, frame, Padding::new(pad_x, pad_x, 0, 0), true)
 }
 
 pub(crate) fn render_underwater_surface(
@@ -448,28 +498,39 @@ pub(crate) fn render_panel_scroll_rail(
     let rail_x = area.right().saturating_sub(1);
     let rail_height = usize::from(area.height);
     let visible = visible_rows.max(1).min(total_rows);
-    let thumb_height = ((rail_height * visible).div_ceil(total_rows)).clamp(1, rail_height);
+    let thumb_height = (rail_height.saturating_mul(visible).div_ceil(total_rows))
+        .clamp(1, rail_height.saturating_sub(1).max(1));
     let max_offset = total_rows.saturating_sub(visible);
     let travel = rail_height.saturating_sub(thumb_height);
     let thumb_top = travel
         .saturating_mul(offset.min(max_offset))
         .checked_div(max_offset)
         .unwrap_or(0);
-    let thumb_color = if focused {
-        palette::TEXT_MUTED
-    } else {
-        palette::TEXT_DIM
-    };
+    let theme = active_modal_theme().unwrap_or(palette::UI_THEME);
+    let thumb_color = palette::enforce_contrast(
+        if focused {
+            theme.status_working
+        } else {
+            theme.text_body
+        },
+        theme.composer_bg,
+        palette::SECONDARY_CHROME_CONTRAST,
+    );
     let ascii = crate::tui::color_compat::ascii_safe_enabled();
-    let (thumb_sym, track_sym) = if ascii { ("#", "|") } else { ("█", "│") };
-    let track_color = active_modal_border_color();
+    let (thumb_sym, track_sym) = if ascii { ("#", "|") } else { ("┃", "│") };
+    let thumb_style = Style::default()
+        .fg(thumb_color)
+        .add_modifier(Modifier::BOLD);
+    let track_style = Style::default()
+        .fg(theme.border)
+        .remove_modifier(Modifier::BOLD);
     for local_y in 0..area.height {
         let y = area.y.saturating_add(local_y);
         let local = usize::from(local_y);
         let is_thumb = local >= thumb_top && local < thumb_top + thumb_height;
         buf[(rail_x, y)]
             .set_symbol(if is_thumb { thumb_sym } else { track_sym })
-            .set_style(Style::default().fg(if is_thumb { thumb_color } else { track_color }));
+            .set_style(if is_thumb { thumb_style } else { track_style });
     }
     Rect {
         width: area.width.saturating_sub(1),
@@ -477,15 +538,55 @@ pub(crate) fn render_panel_scroll_rail(
     }
 }
 
-fn render_modal_backdrop(area: Rect, buf: &mut Buffer) {
-    let bg = active_modal_backdrop_bg();
-    for y in area.top()..area.bottom() {
-        for x in area.left()..area.right() {
-            buf[(x, y)]
-                .set_symbol(" ")
-                .set_style(Style::default().bg(bg));
-        }
+fn room_bounds(area: Rect, margin_x: u16, margin_y: u16) -> Rect {
+    let paint = ACTIVE_MODAL_THEME.with(Cell::get);
+    let spacious = area.width >= 100
+        && area.height >= 34
+        && paint.theme.zip(paint.ocean).is_some_and(|(theme, column)| {
+            theme == palette::UNDERWATER_UI_THEME
+                && column
+                    .paint_theme(theme.surface_bg)
+                    .is_some_and(|native| native.caps().paints_tokens())
+        });
+    let (horizontal, vertical) = if spacious {
+        ((area.width.saturating_sub(90) / 4).clamp(2, 8), 2)
+    } else {
+        (margin_x, margin_y)
+    };
+    area.inner(ratatui::layout::Margin::new(horizontal, vertical))
+}
+
+fn prepare_room(area: Rect, panel: Rect, buf: &mut Buffer, ink: Color, ground: Color) {
+    Clear.render(area, buf);
+    Block::default()
+        .style(Style::default().fg(ink).bg(ground))
+        .render(area, buf);
+    let paint = ACTIVE_MODAL_THEME.with(Cell::get);
+    if area != panel
+        && let Some((theme, column)) = paint.theme.zip(paint.ocean)
+    {
+        column.paint_matching_native(area, buf, ground, &theme, &[panel]);
     }
+}
+
+fn paint_settings_surface(area: Rect, buf: &mut Buffer, fill: Color) {
+    let paint = ACTIVE_MODAL_THEME.with(Cell::get);
+    if let (Some(water), Some(theme)) = (paint.settings_water, paint.theme)
+        && theme == palette::UNDERWATER_UI_THEME
+    {
+        water.paint_matching_native(area, buf, fill, &theme, &[]);
+    }
+}
+
+fn render_room_body(area: Rect, buf: &mut Buffer) -> Rect {
+    let body = room_bounds(area, 0, 0);
+    let (ground, fill, _, _, ink) = surface_colors(active_modal_theme());
+    prepare_room(area, body, buf, ink, ground);
+    Block::default()
+        .style(Style::default().fg(ink).bg(fill))
+        .render(body, buf);
+    paint_settings_surface(body, buf, fill);
+    body
 }
 
 /// Compute a centered, responsive popup rect for a modal.
@@ -565,7 +666,7 @@ impl ActionHint {
             ),
             Span::styled(
                 self.label.clone().into_owned(),
-                Style::default().fg(palette::TEXT_MUTED),
+                Style::default().fg(active_modal_theme().unwrap_or(palette::UI_THEME).text_body),
             ),
         ]
     }
@@ -597,7 +698,10 @@ pub(crate) fn action_footer_lines(hints: &[ActionHint], width: u16) -> Vec<Line<
             current_width = 0;
         }
         if !current.is_empty() {
-            current.push(Span::styled(sep, Style::default().fg(palette::TEXT_DIM)));
+            current.push(Span::styled(
+                sep,
+                Style::default().fg(active_modal_theme().unwrap_or(palette::UI_THEME).text_dim),
+            ));
             current_width += gap;
         }
         current.extend(hint.spans());
@@ -901,6 +1005,15 @@ pub enum ContextMenuAction {
         path: std::path::PathBuf,
         line: u32,
     },
+    OpenExternalUrl {
+        url: String,
+    },
+    OpenPath {
+        path: std::path::PathBuf,
+    },
+    RevealPath {
+        path: std::path::PathBuf,
+    },
     /// Hide a transcript cell. Adds the cell's index to `collapsed_cells`.
     HideCell {
         cell_index: usize,
@@ -942,6 +1055,16 @@ pub enum ExtensionMenuVerb {
     Remove,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreferenceOverride {
+    Saved(Option<String>),
+    Config {
+        profile: Option<String>,
+        value: String,
+    },
+    Session(String),
+}
+
 #[derive(Debug, Clone)]
 pub enum ViewEvent {
     AccountModelSelected {
@@ -979,6 +1102,9 @@ pub enum ViewEvent {
         persistent_rules: Vec<codewhale_config::ToolAskRule>,
         subject: Option<String>,
     },
+    SearchConsentEnabled {
+        request: search_consent::SearchConsentRequest,
+    },
     ElevationDecision {
         tool_id: String,
         tool_name: String,
@@ -990,6 +1116,10 @@ pub enum ViewEvent {
     },
     UserInputCancelled {
         tool_id: String,
+    },
+    RemovePreferenceOverride {
+        key: String,
+        target: PreferenceOverride,
     },
     ConfigUpdated {
         key: String,
@@ -1058,7 +1188,12 @@ pub enum ViewEvent {
         effort: codewhale_engine::reasoning_preference::ReasoningEffort,
         previous_model: String,
         previous_effort: codewhale_engine::reasoning_preference::ReasoningEffort,
+        context_window_override: Option<Option<u32>>,
         save_as_startup_default: bool,
+    },
+    ExternalAgentSelected {
+        agent_id: String,
+        agent_name: String,
     },
     /// Emitted by the `/model` picker on Esc so the next open can restore
     /// the browsing context — view mode and highlighted row (#4109 / #4115).
@@ -1138,9 +1273,10 @@ pub enum ViewEvent {
         model: String,
         reason: String,
     },
-    /// Transient status toast from a modal (e.g. locked-model explanation).
-    StatusMessage {
+    /// Typed status toast from a modal (e.g. locked-model explanation).
+    StatusToast {
         message: String,
+        level: crate::tui::app::StatusToastLevel,
     },
     /// The Tideline topbar's route segment requested the normal `/provider`
     /// surface. It carries no catalog, readiness, or selected-route payload:
@@ -1493,6 +1629,7 @@ pub trait ModalView: std::any::Any {
     fn tick(&mut self) -> ViewAction {
         ViewAction::None
     }
+    fn on_became_top(&mut self, _at: std::time::Instant) {}
     /// Erased downcast hook for views that need a typed reference back from
     /// the boxed trait object (e.g. the live transcript overlay needs `&mut`
     /// access from outside the trait so it can refresh its snapshot of the
@@ -1582,7 +1719,11 @@ impl ViewStack {
     /// Restamp `top_since` when the top view changed since `before`.
     fn note_top_change(&mut self, before: Option<(*const (), usize)>) {
         if self.top_identity() != before {
-            self.top_since = Some(std::time::Instant::now());
+            let now = std::time::Instant::now();
+            self.top_since = Some(now);
+            if let Some(view) = self.views.last_mut() {
+                view.on_became_top(now);
+            }
         }
     }
 
@@ -1804,6 +1945,38 @@ impl ViewStack {
         tracing::debug!(target: "codewhale_tui::view_stack", action = "push_boxed", kind = ?kind, depth = self.views.len(), "view pushed");
     }
 
+    /// Bring an existing view to the top of the stack without rebuilding it.
+    ///
+    /// An unanswered question can be buried under other views. Re-pushing a
+    /// fresh `UserInputView` would lose the questions already answered in
+    /// this request, so the same boxed view is moved instead.
+    pub fn raise_matching(&mut self, predicate: impl Fn(&dyn ModalView) -> bool) -> bool {
+        let Some(index) = self.views.iter().position(|view| predicate(view.as_ref())) else {
+            return false;
+        };
+        if index + 1 == self.views.len() {
+            return true;
+        }
+        let top = self.top_identity();
+        let view = self.views.remove(index);
+        self.views.push(view);
+        self.note_top_change(top);
+        true
+    }
+
+    pub(crate) fn top_model_picker(
+        &mut self,
+    ) -> Option<&mut crate::tui::model_picker::ModelPickerView> {
+        self.views.last_mut()?.as_any_mut().downcast_mut()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn top_approval_for_test(
+        &mut self,
+    ) -> Option<&mut crate::tui::approval::ApprovalView> {
+        self.views.last_mut()?.as_any_mut().downcast_mut()
+    }
+
     pub fn pop(&mut self) -> Option<Box<dyn ModalView>> {
         let top = self.top_identity();
         let popped = self.views.pop();
@@ -1844,7 +2017,14 @@ impl ViewStack {
             let view_area = self.effective_area_for(view.as_ref(), area);
             let region = view.occupied_region(view_area);
             codewhale_tui_kit::osc8::overlay_frame_links(region, Vec::new());
-            render_modal_backdrop(region, buf);
+            prepare_room(
+                region,
+                Rect::default(),
+                buf,
+                Color::Reset,
+                active_modal_backdrop_bg(),
+            );
+            let _surface = ModalThemeScope::for_view(view.kind(), area);
             view.render(view_area, buf);
         }
     }
@@ -1981,6 +2161,15 @@ impl ViewStack {
             .last_mut()?
             .as_any_mut()
             .downcast_mut::<crate::tui::pager::PagerView>()
+    }
+
+    pub(crate) fn top_fleet_missions_mut(
+        &mut self,
+    ) -> Option<&mut crate::tui::views::fleet_missions::FleetMissionsView> {
+        self.views
+            .last_mut()?
+            .as_any_mut()
+            .downcast_mut::<crate::tui::views::fleet_missions::FleetMissionsView>()
     }
 }
 
@@ -2119,6 +2308,9 @@ struct ConfigRowFacts {
     /// The load error of the row's store when it could not be read; the saved
     /// and startup lanes are then unavailable, never a default in disguise.
     store_error: Option<String>,
+    explicit_preference: bool,
+    config_source: Option<codewhale_runtime::config::PreferenceConfigSource>,
+    reset: Option<PreferenceOverride>,
 }
 
 impl ConfigRowFacts {
@@ -2134,6 +2326,9 @@ impl ConfigRowFacts {
             command: None,
             authority_detail: None,
             store_error: None,
+            explicit_preference: false,
+            config_source: None,
+            reset: None,
         }
     }
 
@@ -2145,6 +2340,13 @@ impl ConfigRowFacts {
             } else {
                 SettingAuthority::Terminal
             },
+            authority_detail: Some(detail),
+            ..self
+        }
+    }
+
+    fn overridden_by_policy(self, detail: &'static str) -> Self {
+        Self {
             authority_detail: Some(detail),
             ..self
         }
@@ -2334,6 +2536,7 @@ enum ConfigSection {
     Permissions,
     Network,
     Display,
+    Motion,
     Composer,
     Sidebar,
     History,
@@ -2366,7 +2569,6 @@ pub(crate) enum ConfigCategory {
     Work,
     ToolsMcp,
     Trust,
-    Motion,
     Advanced,
 }
 
@@ -2379,7 +2581,6 @@ impl ConfigCategory {
             ConfigCategory::Work => codewhale_config::settings_schema::TAB_WORK,
             ConfigCategory::ToolsMcp => codewhale_config::settings_schema::TAB_TOOLS,
             ConfigCategory::Trust => codewhale_config::settings_schema::TAB_TRUST,
-            ConfigCategory::Motion => codewhale_config::settings_schema::TAB_MOTION,
             ConfigCategory::Advanced => codewhale_config::settings_schema::TAB_ADVANCED,
         }
     }
@@ -2388,13 +2589,12 @@ impl ConfigCategory {
         Self::ALL.into_iter().find(|category| category.id() == id)
     }
 
-    const ALL: [ConfigCategory; 7] = [
+    const ALL: [ConfigCategory; 6] = [
         ConfigCategory::Appearance,
         ConfigCategory::ModelsProviders,
         ConfigCategory::Work,
         ConfigCategory::ToolsMcp,
         ConfigCategory::Trust,
-        ConfigCategory::Motion,
         ConfigCategory::Advanced,
     ];
 
@@ -2407,7 +2607,6 @@ impl ConfigCategory {
                 ConfigCategory::Work => MessageId::ConfigCategoryWork,
                 ConfigCategory::ToolsMcp => MessageId::ConfigCategoryToolsMcp,
                 ConfigCategory::Trust => MessageId::ConfigCategoryTrust,
-                ConfigCategory::Motion => MessageId::ConfigCategoryMotion,
                 ConfigCategory::Advanced => MessageId::ConfigCategoryAdvanced,
             },
         )
@@ -2424,6 +2623,7 @@ impl ConfigCategory {
         Self::for_row(row) == self
     }
 
+    #[cfg(test)]
     fn position(self) -> usize {
         Self::ALL
             .iter()
@@ -2431,22 +2631,25 @@ impl ConfigCategory {
             .unwrap_or(0)
     }
 
+    #[cfg(test)]
     fn next(self) -> Self {
         Self::ALL[(self.position() + 1) % Self::ALL.len()]
     }
 
+    #[cfg(test)]
     fn prev(self) -> Self {
         Self::ALL[(self.position() + Self::ALL.len() - 1) % Self::ALL.len()]
     }
 }
 
 impl ConfigSection {
-    const ALL: [ConfigSection; 14] = [
+    const ALL: [ConfigSection; 15] = [
         ConfigSection::Provider,
         ConfigSection::Model,
         ConfigSection::Permissions,
         ConfigSection::Network,
         ConfigSection::Display,
+        ConfigSection::Motion,
         ConfigSection::Composer,
         ConfigSection::Sidebar,
         ConfigSection::History,
@@ -2466,6 +2669,7 @@ impl ConfigSection {
             ConfigSection::Permissions => "permissions",
             ConfigSection::Network => "network",
             ConfigSection::Display => "display",
+            ConfigSection::Motion => "motion",
             ConfigSection::Composer => "composer",
             ConfigSection::Sidebar => "workbar",
             ConfigSection::History => "history",
@@ -2491,6 +2695,7 @@ impl ConfigSection {
                 ConfigSection::Permissions => MessageId::ConfigSectionPermissions,
                 ConfigSection::Network => MessageId::ConfigSectionNetwork,
                 ConfigSection::Display => MessageId::ConfigSectionDisplay,
+                ConfigSection::Motion => MessageId::ConfigCategoryMotion,
                 ConfigSection::Composer => MessageId::ConfigSectionComposer,
                 ConfigSection::Sidebar => MessageId::ConfigSectionSidebar,
                 ConfigSection::History => MessageId::ConfigSectionHistory,
@@ -2581,13 +2786,15 @@ pub struct ConfigView {
     category: ConfigCategory,
     /// Read-only session projection for the provider/model facts; the detail
     /// pane shows its lanes verbatim instead of guessing a saved default.
+    settings_path: Option<std::path::PathBuf>,
+    config_path: Option<std::path::PathBuf>,
     snapshot: UiSnapshot,
 }
 
 const CONFIG_MIN_KEY_COLUMN_WIDTH: usize = 19;
 const CONFIG_VALUE_COLUMN_WIDTH: usize = 44;
 const CONFIG_MIN_VALUE_COLUMN_WIDTH: usize = 10;
-const CONFIG_SCOPE_COLUMN_WIDTH: usize = 7;
+const CONFIG_SCOPE_COLUMN_WIDTH: usize = 8;
 const CONFIG_ROW_PREFIX_WIDTH: usize = 2;
 /// The two two-column gaps painted between key, value, and affordance.
 const CONFIG_COLUMN_GAPS_WIDTH: usize = 4;
@@ -2600,6 +2807,7 @@ impl ConfigView {
         // A store that fails to load yields no saved facts. The defaults below
         // only shape the row list; every row backed by a failed store is
         // marked unavailable before the view is returned.
+        app.startup_defaults.flush();
         let (settings, settings_error) = match Settings::load_persisted() {
             Ok(settings) => {
                 let error = settings.load_error.clone();
@@ -2618,6 +2826,17 @@ impl ConfigView {
         let motion_facts = |facts: ConfigRowFacts| match motion_override {
             Some(source) => facts.overridden(source.is_environment(), source.label()),
             None => facts,
+        };
+        let fancy_facts = if app.low_motion && motion_override.is_none() {
+            ConfigRowFacts {
+                authority_detail: Some("low_motion"),
+                ..ConfigRowFacts::saved_setting().effective("false")
+            }
+        } else {
+            motion_facts(
+                ConfigRowFacts::saved_setting()
+                    .effective((app.fancy_animations && !app.low_motion).to_string()),
+            )
         };
         let permission_control = config.approval_policy_control(
             app.config_path.as_deref(),
@@ -2657,7 +2876,9 @@ impl ConfigView {
                 ),
                 editable: false,
                 scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::read_only_setting(SettingAuthority::ManagedPolicy),
+                facts: ConfigRowFacts::read_only_setting(SettingAuthority::ManagedPolicy)
+                    .overridden_by_policy(source.label())
+                    .effective(app.approval_mode.permission_chip_label()),
             },
         };
         let approval_session_editable = matches!(permission_control, ApprovalPolicyControl::Unset);
@@ -2681,7 +2902,9 @@ impl ConfigView {
                 value: format!("{} · {}", app.allow_shell, shell_control.label()),
                 editable: false,
                 scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::read_only_setting(SettingAuthority::ManagedPolicy),
+                facts: ConfigRowFacts::read_only_setting(SettingAuthority::ManagedPolicy)
+                    .overridden_by_policy(shell_control.label())
+                    .effective(app.allow_shell.to_string()),
             }
         };
         let (active_route_provider, _) = app.effective_route_display();
@@ -2771,7 +2994,12 @@ impl ConfigView {
                 ),
                 editable: true,
                 scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
+                facts: ConfigRowFacts::saved_setting().effective(if app.auto_model {
+                    app.reasoning_effort.as_setting().to_owned()
+                } else {
+                    app.reasoning_effort.normalize_for_route_identity(app.api_provider, app.provider_identity_for_persistence(), &app.active_route_base_url, &app.model)
+                        .as_setting_for_provider(app.api_provider).to_owned()
+                }),
             },
             ConfigRow {
                 key: "approval_mode".to_string(),
@@ -2845,6 +3073,20 @@ impl ConfigView {
                 facts: ConfigRowFacts::saved_setting().effective(app.pet_watch.enabled.to_string()),
             },
             ConfigRow {
+                key: "whale_name".to_string(),
+                value: settings.whale_name.clone().unwrap_or_default(),
+                editable: true,
+                scope: ConfigScope::Saved,
+                facts: ConfigRowFacts::saved_setting(),
+            },
+            ConfigRow {
+                key: "whale_color".to_string(),
+                value: settings.whale_color.clone().unwrap_or_default(),
+                editable: true,
+                scope: ConfigScope::Saved,
+                facts: ConfigRowFacts::saved_setting(),
+            },
+            ConfigRow {
                 key: "calm_mode".to_string(),
                 value: settings.calm_mode.to_string(),
                 editable: true,
@@ -2865,11 +3107,9 @@ impl ConfigView {
             ConfigRow {
                 key: "fancy_animations".to_string(),
                 value: settings.fancy_animations.to_string(),
-                editable: true,
+                editable: !app.low_motion,
                 scope: ConfigScope::Saved,
-                facts: motion_facts(
-                    ConfigRowFacts::saved_setting().effective(app.fancy_animations.to_string()),
-                ),
+                facts: fancy_facts,
             },
             // `launch_screen` is a retired setting: accepted on load, dropped
             // on save — no config row (main's retirement wins over the
@@ -2972,6 +3212,13 @@ impl ConfigView {
                 editable: true,
                 scope: ConfigScope::Saved,
                 facts: ConfigRowFacts::saved_setting(),
+            },
+            ConfigRow {
+                key: "chrome_density".to_string(),
+                value: settings.chrome_density.as_str().to_owned(),
+                editable: true,
+                scope: ConfigScope::Saved,
+                facts: ConfigRowFacts::saved_setting().effective(app.chrome_density.as_str().to_owned()),
             },
             ConfigRow {
                 key: "composer_density".to_string(),
@@ -3147,14 +3394,15 @@ impl ConfigView {
             },
             ConfigRow {
                 key: "mcp_config_path".to_string(),
-                value: app.mcp_config_path.display().to_string(),
+                value: config.mcp_config_path().display().to_string(),
                 editable: true,
                 scope: ConfigScope::Saved,
                 // The live path changes on save; running servers keep their
                 // old config until `/mcp reload`.
                 facts: ConfigRowFacts::saved_setting()
                     .authority(SettingAuthority::WorkspaceConfiguration)
-                    .apply(SettingApplySemantics::ReloadRequired),
+                    .apply(SettingApplySemantics::ReloadRequired)
+                    .effective(app.mcp_config_path.display().to_string()),
             },
             ConfigRow {
                 key: "fleet.exec.max_spawn_depth".to_string(),
@@ -3273,6 +3521,84 @@ impl ConfigView {
         // motion rows' authority and a broken store then went unreported).
         let unavailable = tr(app.ui_locale, MessageId::ConfigUnavailable).into_owned();
         for row in &mut rows {
+            if row.facts.store == SettingStore::UserSettings
+                && Settings::canonical_key(&row.key).is_some()
+            {
+                row.facts.explicit_preference = settings.is_set(&row.key);
+                let session = app.session_setting_overrides.get(&row.key);
+                if row.facts.effective.is_none() {
+                    row.facts.effective = crate::commands::observed_preference(app, &row.key)
+                        .or_else(|| session.cloned());
+                }
+                if row.facts.authority == SettingAuthority::UserSettings {
+                    if let Some(value) = session {
+                        row.facts.authority = SettingAuthority::Session;
+                        row.facts.reset = Some(PreferenceOverride::Session(value.clone()));
+                    } else if row.key == "reasoning_effort" && app.fleet_reasoning_applied {
+                        row.editable = false;
+                        row.facts.authority_detail = Some("Fleet [operator].reasoning");
+                        row.facts.config_source = app.configured_reasoning_source.clone();
+                    } else if row.facts.explicit_preference {
+                        row.facts.reset = Some(PreferenceOverride::Saved(settings.value(&row.key)));
+                    } else if row.key == "reasoning_effort" {
+                        row.facts.config_source = app
+                            .configured_reasoning_source
+                            .clone()
+                            .or_else(|| config.preference_sources.get("reasoning_effort").cloned());
+                    }
+                } else if matches!(
+                    row.facts.authority,
+                    SettingAuthority::Environment | SettingAuthority::Terminal
+                ) {
+                    row.editable = false;
+                }
+            }
+            if row.facts.store == SettingStore::WorkspaceConfig {
+                use codewhale_runtime::config::PreferenceConfigSource;
+                let source_key = if row.key.starts_with("notifications.") {
+                    "notifications"
+                } else {
+                    row.key.as_str()
+                };
+                let owner = config.preference_sources.get(source_key);
+                row.facts.config_source = config.preference_sources.get(&row.key).cloned();
+                if row.key == "notifications.condition"
+                    && row.facts.config_source.is_none()
+                    && config
+                        .tui
+                        .as_ref()
+                        .and_then(|tui| tui.notification_condition)
+                        .is_some()
+                {
+                    row.facts.config_source = config.preference_sources.get("tui").cloned();
+                }
+                let owner_profile = match owner {
+                    Some(PreferenceConfigSource::Profile(name))
+                        if source_key == "notifications" =>
+                    {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                };
+                if matches!(
+                    owner,
+                    Some(
+                        PreferenceConfigSource::Managed(_) | PreferenceConfigSource::Environment(_)
+                    )
+                ) || (matches!(owner, Some(PreferenceConfigSource::Profile(_)))
+                    && owner_profile.is_none())
+                {
+                    row.editable = false;
+                } else if let Some(value) = app.session_setting_overrides.get(&row.key) {
+                    row.facts.authority = SettingAuthority::Session;
+                    row.facts.reset = Some(PreferenceOverride::Session(value.clone()));
+                } else if let Some(value) = config.removable_preference_values.get(&row.key) {
+                    row.facts.reset = Some(PreferenceOverride::Config {
+                        profile: owner_profile,
+                        value: value.clone(),
+                    });
+                }
+            }
             let error = match row.facts.store {
                 SettingStore::UserSettings => settings_error.as_deref(),
                 SettingStore::WorkspaceConfig => config_error.as_deref(),
@@ -3316,6 +3642,11 @@ impl ConfigView {
             auto_model: app.auto_model,
             // Settings opens on Appearance (design: first rail category).
             category: ConfigCategory::Appearance,
+            settings_path: Settings::read_path().ok(),
+            config_path: config
+                .loaded_config_path
+                .clone()
+                .or_else(|| app.config_path.clone()),
             snapshot: UiSnapshot::from_app(app),
         };
         view.select_first_visible_row();
@@ -3465,12 +3796,21 @@ impl ConfigView {
         let category_label = category.label(self.locale).to_lowercase();
         let category_en = category.label(Locale::En).to_lowercase();
         let label = config_label_for_key_for_locale(self.locale, &row.key).to_lowercase();
+        let label_en = config_label_for_key_for_locale(Locale::En, &row.key).to_lowercase();
         let key = row.key.to_lowercase();
+        let key_words = key.replace(['_', '.'], " ");
+        let key_dashed = key.replace(['_', '.'], "-");
         let raw_value = row.value.to_lowercase();
         let value = self.row_display_value(row).to_lowercase();
         let scope = row.scope.label(self.locale).to_lowercase();
         let scope_en = row.scope.label(Locale::En).to_lowercase();
         let hint = config_hint_for_key(self.locale, &row.key).to_lowercase();
+        let choices = meta.choices.map(|values| {
+            values
+                .into_iter()
+                .map(|choice| choice.to_lowercase())
+                .collect::<Vec<_>>()
+        });
 
         let explanation_terms = if row.key == "sandbox_details" {
             "sandbox filesystem unenforced isolation bubblewrap bwrap doctor"
@@ -3484,12 +3824,18 @@ impl ConfigView {
                 || category_label.contains(term)
                 || category_en.contains(term)
                 || label.contains(term)
+                || label_en.contains(term)
                 || key.contains(term)
+                || key_words.contains(term)
+                || key_dashed.contains(term)
                 || raw_value.contains(term)
                 || value.contains(term)
                 || scope.contains(term)
                 || scope_en.contains(term)
                 || hint.contains(term)
+                || choices
+                    .as_ref()
+                    .is_some_and(|values| values.iter().any(|choice| choice.contains(term)))
         })
     }
 
@@ -3667,6 +4013,9 @@ impl ConfigView {
 
     fn update_filter(&mut self, update: impl FnOnce(&mut String)) {
         update(&mut self.filter);
+        if self.filter.trim().is_empty() {
+            self.filter.clear();
+        }
         self.status = None;
         self.last_mouse_selected = None;
         self.clear_hover();
@@ -3717,6 +4066,223 @@ impl ConfigView {
         self.clear_hover();
         let visible_rows = self.visible_rows_cached();
         self.adjust_scroll(visible_rows);
+    }
+
+    fn active_categories(&self) -> Vec<ConfigCategory> {
+        let categories: Vec<ConfigCategory> = ConfigCategory::ALL
+            .into_iter()
+            .filter(|category| self.rows.iter().any(|row| category.contains(row)))
+            .collect();
+        if categories.is_empty() {
+            ConfigCategory::ALL.to_vec()
+        } else {
+            categories
+        }
+    }
+
+    fn step_category(&self, forward: bool) -> ConfigCategory {
+        let categories = self.active_categories();
+        let pos = categories
+            .iter()
+            .position(|category| *category == self.category)
+            .unwrap_or(0);
+        let next = if forward {
+            (pos + 1) % categories.len()
+        } else {
+            (pos + categories.len() - 1) % categories.len()
+        };
+        categories[next]
+    }
+
+    fn category_match_counts(&self) -> Vec<(ConfigCategory, usize)> {
+        let terms = self.filter_terms();
+        self.active_categories()
+            .into_iter()
+            .map(|category| {
+                let count = self
+                    .rows
+                    .iter()
+                    .filter(|row| category.contains(row) && self.row_matches_filter(row, &terms))
+                    .count();
+                (category, count)
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn settings_sections(&self) -> Vec<codewhale_ratatui::SettingsSection<'static>> {
+        self.category_match_counts()
+            .into_iter()
+            .map(|(category, count)| {
+                codewhale_ratatui::SettingsSection::new(
+                    category.label(self.locale).into_owned(),
+                    count,
+                )
+            })
+            .collect()
+    }
+
+    fn jump_matching_category(&mut self, forward: bool) {
+        let counts = self.category_match_counts();
+        let matching: Vec<ConfigCategory> = counts
+            .into_iter()
+            .filter_map(|(category, count)| (count > 0).then_some(category))
+            .collect();
+        if matching.is_empty() {
+            return;
+        }
+        let target = match matching
+            .iter()
+            .position(|category| *category == self.category)
+        {
+            Some(pos) => {
+                let next = if forward {
+                    (pos + 1) % matching.len()
+                } else {
+                    (pos + matching.len() - 1) % matching.len()
+                };
+                matching[next]
+            }
+            None => {
+                if forward {
+                    matching[0]
+                } else {
+                    *matching.last().unwrap_or(&matching[0])
+                }
+            }
+        };
+        self.category = target;
+        let terms = self.filter_terms();
+        if let Some((idx, _)) = self
+            .rows
+            .iter()
+            .enumerate()
+            .find(|(_, row)| target.contains(row) && self.row_matches_filter(row, &terms))
+        {
+            self.selected = idx;
+            self.adjust_scroll(self.visible_rows_cached());
+        }
+        self.last_mouse_selected = None;
+        self.clear_hover();
+    }
+
+    fn row_is_modified(&self, row: &ConfigRow) -> bool {
+        if row.facts.kind != ConfigRowKind::Setting {
+            return false;
+        }
+        let Some(def) = codewhale_config::setting(&row.key) else {
+            return false;
+        };
+        if def.default.is_empty() {
+            return false;
+        }
+        canonical_config_choice(&row.key, row.edit_value())
+            != canonical_config_choice(&row.key, def.default)
+    }
+
+    fn row_status_badge(&self, row: &ConfigRow) -> &'static str {
+        if row.facts.kind != ConfigRowKind::Setting {
+            return "";
+        }
+        if row.facts.authority == SettingAuthority::ManagedPolicy {
+            return "locked";
+        }
+        if row.scope == ConfigScope::Session {
+            return "session";
+        }
+        if self.row_is_modified(row) {
+            return "changed";
+        }
+        ""
+    }
+
+    fn removable_override(row: &ConfigRow) -> Option<&PreferenceOverride> {
+        if row.editable
+            && row.facts.kind == ConfigRowKind::Setting
+            && matches!(
+                row.facts.authority,
+                SettingAuthority::UserSettings
+                    | SettingAuthority::Session
+                    | SettingAuthority::WorkspaceConfiguration
+            )
+            && !matches!(
+                row.key.as_str(),
+                "permission_posture" | "sandbox_mode" | "workspace_follow_symlinks"
+            )
+        {
+            row.facts.reset.as_ref()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn preference_override(&self, key: &str) -> Option<&PreferenceOverride> {
+        self.rows
+            .iter()
+            .find(|row| row.key == key)
+            .and_then(Self::removable_override)
+    }
+
+    fn reset_selected_to_default(&self) -> Option<ViewAction> {
+        let row = self.rows.get(self.selected_row_index()?)?;
+        Some(ViewAction::Emit(ViewEvent::RemovePreferenceOverride {
+            key: row.key.clone(),
+            target: Self::removable_override(row)?.clone(),
+        }))
+    }
+
+    fn winning_source(&self, row: &ConfigRow) -> Cow<'static, str> {
+        use codewhale_runtime::config::PreferenceConfigSource;
+        if row.facts.authority_detail == Some("Fleet [operator].reasoning") {
+            return Cow::Borrowed("Fleet [operator].reasoning");
+        }
+        if row.facts.authority_detail == Some("low_motion") {
+            return Cow::Owned(config_label_for_key_for_locale(self.locale, "low_motion"));
+        }
+        if row.facts.authority == SettingAuthority::Session {
+            return self.tr(MessageId::ConfigSourceSession);
+        }
+        if let Some(origin) = &row.facts.config_source {
+            return match origin {
+                PreferenceConfigSource::Root => self.tr(MessageId::ConfigSourceConfig),
+                PreferenceConfigSource::Profile(name) => {
+                    Cow::Owned(format!("config.toml [profiles.{name}]"))
+                }
+                PreferenceConfigSource::Environment(name) => Cow::Owned(
+                    self.tr(MessageId::ConfigSourceEnvironment)
+                        .replace("{name}", name),
+                ),
+                PreferenceConfigSource::Managed(_) => self.tr(MessageId::ConfigSourceManaged),
+                PreferenceConfigSource::Fleet(_) => Cow::Borrowed("Fleet [operator].reasoning"),
+                PreferenceConfigSource::Project(path) => {
+                    Cow::Owned(codewhale_config::quote_os_path(path))
+                }
+            };
+        }
+        if row.facts.store == SettingStore::WorkspaceConfig
+            && row.facts.store_error.is_none()
+            && (row.key == "mcp_config_path"
+                || row.key.starts_with("notifications.")
+                || row.key.starts_with("features.")
+                || row.key.starts_with("fleet.exec."))
+        {
+            return self.tr(MessageId::ConfigDefaultValue);
+        }
+        if row.facts.store_error.is_some() && row.facts.authority == SettingAuthority::UserSettings
+        {
+            return self.tr(MessageId::ConfigUnavailable);
+        }
+        if row.facts.authority == SettingAuthority::UserSettings && !row.facts.explicit_preference {
+            return self.tr(MessageId::ConfigDefaultValue);
+        }
+        setting_authority_label(self.locale, row.facts.authority, row.facts.authority_detail)
+    }
+
+    fn row_affects_footer_preview(key: &str) -> bool {
+        matches!(
+            key,
+            "theme" | "default_mode" | "approval_mode" | "permission_posture" | "approval_policy"
+        )
     }
 
     fn toggle_selected_boolean(&self) -> Option<ViewAction> {
@@ -4273,30 +4839,7 @@ fn humanize_config_key(key: &str) -> String {
 }
 
 /// Localized description for a setting key.
-///
-/// Theme and locale describe themselves with their shipped value lists (value
-/// lists, not prose, so they cannot go stale); every other sentence is the
-/// message the schema names.
 fn config_hint_for_key(locale: Locale, key: &str) -> Cow<'static, str> {
-    match key {
-        "theme" => {
-            static THEME_HINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-            return Cow::Borrowed(THEME_HINT.get_or_init(|| {
-                codewhale_palette::SELECTABLE_THEMES
-                    .iter()
-                    .map(|id| id.name())
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            }));
-        }
-        "locale" => {
-            static LOCALE_HINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-            return Cow::Borrowed(
-                LOCALE_HINT.get_or_init(|| codewhale_localization::configured_locale_values(" | ")),
-            );
-        }
-        _ => {}
-    }
     let declared = codewhale_config::setting(key)
         .and_then(|def| def.ui.as_ref())
         .map(|ui| ui.description)
@@ -4551,13 +5094,21 @@ impl ModalView for ConfigView {
             KeyCode::Tab | KeyCode::Right
                 if !key.modifiers.contains(KeyModifiers::SHIFT) && self.filter.is_empty() =>
             {
-                self.category = self.category.next();
+                self.category = self.step_category(true);
                 self.select_first_visible_row();
                 ViewAction::None
             }
+            KeyCode::Tab if !key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.jump_matching_category(true);
+                ViewAction::None
+            }
             KeyCode::BackTab | KeyCode::Tab | KeyCode::Left if self.filter.is_empty() => {
-                self.category = self.category.prev();
+                self.category = self.step_category(false);
                 self.select_first_visible_row();
+                ViewAction::None
+            }
+            KeyCode::BackTab | KeyCode::Tab => {
+                self.jump_matching_category(false);
                 ViewAction::None
             }
             KeyCode::Up => {
@@ -4600,6 +5151,68 @@ impl ModalView for ConfigView {
                 self.clear_filter();
                 ViewAction::None
             }
+            KeyCode::F(2) => {
+                let Some(row) = self.selected_row_index().and_then(|idx| self.rows.get(idx)) else {
+                    return ViewAction::None;
+                };
+                let path = match row.facts.store {
+                    SettingStore::UserSettings if row.facts.config_source.is_some() => {
+                        match row.facts.config_source.as_ref() {
+                            Some(
+                                codewhale_runtime::config::PreferenceConfigSource::Managed(path)
+                                | codewhale_runtime::config::PreferenceConfigSource::Fleet(path)
+                                | codewhale_runtime::config::PreferenceConfigSource::Project(path),
+                            ) => Some(path.as_path()),
+                            _ => self.config_path.as_deref(),
+                        }
+                    }
+                    SettingStore::UserSettings => self.settings_path.as_deref(),
+                    SettingStore::WorkspaceConfig => match &row.facts.config_source {
+                        Some(codewhale_runtime::config::PreferenceConfigSource::Managed(path)) => {
+                            Some(path.as_path())
+                        }
+                        _ => self.config_path.as_deref(),
+                    },
+                    SettingStore::None => None,
+                };
+                let mut content = self
+                    .setting_detail_lines(row, 120)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if row.key == "telemetry"
+                    && let Ok(path) = codewhale_config::SetupState::path()
+                {
+                    content.push_str(&format!("\n\n{}", codewhale_config::quote_os_path(&path)));
+                }
+                if let Some(path) = path {
+                    content.push_str(&format!("\n\n{}", codewhale_config::quote_os_path(path)));
+                }
+                ViewAction::Emit(ViewEvent::OpenTextPager {
+                    title: config_label_for_key_for_locale(self.locale, &row.key),
+                    content,
+                })
+            }
+            KeyCode::Char('r')
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                self.reset_selected_to_default().unwrap_or(ViewAction::None)
+            }
+            KeyCode::Char(' ')
+                if self.filter.is_empty()
+                    && !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT)
+                    && self
+                        .selected_row_index()
+                        .and_then(|idx| self.rows.get(idx))
+                        .is_some_and(|row| {
+                            row.editable && self.editor_kind(row) == SettingKind::Boolean
+                        }) =>
+            {
+                self.toggle_selected_boolean().unwrap_or(ViewAction::None)
+            }
             KeyCode::Enter => {
                 if self
                     .selected_row_index()
@@ -4624,6 +5237,32 @@ impl ModalView for ConfigView {
             }
             _ => ViewAction::None,
         }
+    }
+
+    fn handle_paste(&mut self, text: &str) -> bool {
+        let sanitized = sanitize_single_line_paste(text);
+        if let Some(edit) = self.editing.as_mut() {
+            if edit.choices.is_some() {
+                return true;
+            }
+            if !sanitized.is_empty() {
+                if edit.select_all {
+                    edit.buffer.clear();
+                    edit.cursor = 0;
+                    edit.select_all = false;
+                }
+                for ch in sanitized.chars() {
+                    edit.buffer.insert(edit.cursor, ch);
+                    edit.cursor += 1;
+                }
+                self.last_mouse_selected = None;
+            }
+            return true;
+        }
+        if !sanitized.is_empty() {
+            self.update_filter(|filter| filter.push_str(&sanitized));
+        }
+        true
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
@@ -4715,8 +5354,8 @@ impl ModalView for ConfigView {
             .iter()
             .find_map(|(rect, step)| rect.contains(position).then_some(*step))
             .map(|step| match step {
-                NavStep::Previous => self.category.prev(),
-                NavStep::Next => self.category.next(),
+                NavStep::Previous => self.step_category(false),
+                NavStep::Next => self.step_category(true),
             });
         if let Some(category) = clicked_category.or(stepped) {
             // A category click (or an overflow marker) is an explicit
@@ -4759,6 +5398,9 @@ impl ModalView for ConfigView {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
+        let ink = active_modal_theme().unwrap_or(palette::UI_THEME);
+        let selected_style = active_modal_selection_style();
+        let hover_style = menu_style::hovered_row_style().bg(ink.elevated_bg);
         use ratatui::{
             style::Style,
             text::{Line, Span},
@@ -4779,7 +5421,7 @@ impl ModalView for ConfigView {
             area,
             buf,
             SurfaceFrame::new(self.tr(MessageId::ConfigModalTitle))
-                .right_pill(right_pill, Style::default().fg(palette::TEXT_MUTED)),
+                .right_pill(right_pill, Style::default().fg(ink.text_muted)),
         );
         self.last_input_anchor.set(None);
         let mut choice_rail = None;
@@ -4826,12 +5468,12 @@ impl ModalView for ConfigView {
             };
             lines.push(Line::from(vec![Span::styled(
                 edit_title,
-                Style::default().fg(palette::WHALE_ACTION).bold(),
+                Style::default().fg(ink.accent_primary).bold(),
             )]));
             if spacious {
                 lines.push(Line::from(""));
             }
-            let muted = Style::default().fg(palette::TEXT_MUTED);
+            let muted = Style::default().fg(ink.text_muted);
             let scope_spans = vec![
                 Span::styled(self.tr(MessageId::ConfigEditScopeLabel), muted),
                 Span::raw(edit.scope.label(self.locale)),
@@ -4855,7 +5497,7 @@ impl ModalView for ConfigView {
             if let Some(choices) = edit.choices.as_ref() {
                 lines.push(Line::from(Span::styled(
                     self.tr(MessageId::ConfigEditChooseLabel),
-                    Style::default().fg(palette::TEXT_MUTED),
+                    Style::default().fg(ink.text_muted),
                 )));
 
                 // Large catalogs (providers and themes) remain bounded by the
@@ -4916,13 +5558,11 @@ impl ModalView for ConfigView {
                         truncate_view_text(&label, label_width)
                     ));
                     line.style = if selected {
-                        menu_style::selected_row_style()
+                        selected_style
                     } else if self.hovered_choice == Some(choice_idx) {
-                        Style::default()
-                            .fg(palette::TEXT_PRIMARY)
-                            .patch(codewhale_tui_kit::menu_style::hovered_row_style())
+                        Style::default().fg(ink.text_body).patch(hover_style)
                     } else {
-                        Style::default().fg(palette::TEXT_PRIMARY)
+                        Style::default().fg(ink.text_body)
                     };
                     lines.push(line);
                 }
@@ -4937,7 +5577,7 @@ impl ModalView for ConfigView {
                             selected_detail.as_ref(),
                             usize::from(inner.width),
                         ),
-                        Style::default().fg(palette::TEXT_MUTED),
+                        Style::default().fg(ink.text_muted),
                     )));
                 }
             } else {
@@ -4951,7 +5591,7 @@ impl ModalView for ConfigView {
                     lines.push(Line::from(vec![
                         Span::styled(
                             self.tr(MessageId::ConfigEditHintLabel),
-                            Style::default().fg(palette::TEXT_MUTED),
+                            Style::default().fg(ink.text_muted),
                         ),
                         Span::raw(hint),
                     ]));
@@ -4966,18 +5606,14 @@ impl ModalView for ConfigView {
         // Footer wraps inside the body so its hints can never run off the modal
         // edge (#3732); the editor renders into the area above it, and the
         // Apply / Cancel controls own the last body row.
-        let content = render_modal_text_footer(
-            inner,
-            buf,
-            &footer,
-            Style::default().fg(palette::TEXT_MUTED),
-        );
+        let content =
+            render_modal_text_footer(inner, buf, &footer, Style::default().fg(ink.text_muted));
         let body = Rect {
             height: content.height.saturating_sub(1),
             ..content
         };
         Paragraph::new(lines)
-            .style(Style::default().fg(palette::TEXT_PRIMARY))
+            .style(Style::default().fg(ink.text_body))
             .scroll((0, 0))
             .render(body, buf);
         if let (Some(edit), Some(row)) = (self.editing.as_ref(), value_line_row)
@@ -5020,6 +5656,9 @@ impl ModalView for ConfigView {
 impl ConfigView {
     /// Paint `[ Apply ]  [ Cancel ]` and record their exact hitboxes.
     fn render_editor_controls(&self, row: Rect, buf: &mut Buffer) {
+        let ink = active_modal_theme().unwrap_or(palette::UI_THEME);
+        let selected_style = active_modal_selection_style();
+        let hover_style = menu_style::hovered_row_style().bg(ink.elevated_bg);
         use codewhale_tui_kit::ui_text::text_display_width;
 
         let mut controls = Vec::new();
@@ -5031,9 +5670,9 @@ impl ConfigView {
                 // The filled Apply control answers hover with an underline:
                 // a bg tint would erase its button fill.
                 if self.hovered_editor == Some(EditorControl::Apply) {
-                    menu_style::selected_row_style().add_modifier(Modifier::UNDERLINED)
+                    selected_style.add_modifier(Modifier::UNDERLINED)
                 } else {
-                    menu_style::selected_row_style()
+                    selected_style
                 },
             ),
             (
@@ -5041,12 +5680,12 @@ impl ConfigView {
                 MessageId::ConfigEditorCancel,
                 if self.hovered_editor == Some(EditorControl::Cancel) {
                     Style::default()
-                        .fg(palette::TEXT_PRIMARY)
+                        .fg(ink.text_body)
                         .add_modifier(Modifier::BOLD)
-                        .patch(codewhale_tui_kit::menu_style::hovered_row_style())
+                        .patch(hover_style)
                 } else {
                     Style::default()
-                        .fg(palette::TEXT_PRIMARY)
+                        .fg(ink.text_body)
                         .add_modifier(Modifier::BOLD)
                 },
             ),
@@ -5150,7 +5789,15 @@ fn setting_authority_label(
         SettingAuthority::Session => tr(locale, MessageId::ConfigSourceSession),
         SettingAuthority::UserSettings => tr(locale, MessageId::ConfigSourceUserSettings),
         SettingAuthority::WorkspaceConfiguration => tr(locale, MessageId::ConfigSourceConfig),
-        SettingAuthority::ManagedPolicy => tr(locale, MessageId::ConfigSourceManaged),
+        SettingAuthority::ManagedPolicy => detail.map_or_else(
+            || tr(locale, MessageId::ConfigSourceManaged),
+            |source| {
+                Cow::Owned(format!(
+                    "{} ({source})",
+                    tr(locale, MessageId::ConfigSourceManaged)
+                ))
+            },
+        ),
     }
 }
 
@@ -5161,6 +5808,7 @@ fn setting_apply_label(locale: Locale, apply: SettingApplySemantics) -> Cow<'sta
             SettingApplySemantics::EffectiveNow => MessageId::ConfigApplyEffectiveNow,
             SettingApplySemantics::Immediate => MessageId::ConfigApplyOnSave,
             SettingApplySemantics::NextSession => MessageId::ConfigApplyNextSession,
+            #[cfg(test)]
             SettingApplySemantics::RestartRequired => MessageId::ConfigApplyRestart,
             SettingApplySemantics::ReadOnly => MessageId::ConfigApplyReadOnly,
             SettingApplySemantics::ReloadRequired => MessageId::ConfigApplyReload,
@@ -5258,30 +5906,51 @@ pub(crate) struct CategoryStripHitboxes {
 pub(crate) fn render_settings_category_strip(
     area: Rect,
     buf: &mut Buffer,
+    categories: &[ConfigCategory],
     selected: ConfigCategory,
     locale: Locale,
     style: CategoryNavStyle,
     hovered: Option<ConfigCategory>,
     hovered_nav: Option<NavStep>,
+    match_counts: Option<&[(ConfigCategory, usize)]>,
 ) -> CategoryStripHitboxes {
+    let ink = active_modal_theme().unwrap_or(palette::UI_THEME);
+    let hover_style = menu_style::hovered_row_style().bg(ink.elevated_bg);
     use codewhale_tui_kit::ui_text::{text_display_width, truncate_line_to_width};
 
     let mut hitboxes = CategoryStripHitboxes::default();
-    if area.width < 4 || area.height == 0 {
+    if area.width < 4 || area.height == 0 || categories.is_empty() {
         return hitboxes;
     }
-    // At phone-width terminals, show one complete category and its position.
-    // Both arrows retain the same wraparound navigation and measured targets.
+    let selected_pos = categories
+        .iter()
+        .position(|category| *category == selected)
+        .unwrap_or(0);
+    let count_for = |category: ConfigCategory| -> Option<usize> {
+        match_counts.and_then(|counts| {
+            counts
+                .iter()
+                .find_map(|(cat, count)| (*cat == category).then_some(*count))
+        })
+    };
     if area.width < 50 {
         let previous = Rect::new(area.x, area.y, 2, 1);
         let next = Rect::new(area.right().saturating_sub(2), area.y, 2, 1);
         let label_area = Rect::new(area.x + 2, area.y, area.width.saturating_sub(4), 1);
-        let label = format!(
-            "{}  {}/{}",
-            selected.label(locale),
-            selected.position() + 1,
-            ConfigCategory::ALL.len()
-        );
+        let label = match count_for(selected) {
+            Some(count) => format!(
+                "{} ({count})  {}/{}",
+                selected.label(locale),
+                selected_pos + 1,
+                categories.len()
+            ),
+            None => format!(
+                "{}  {}/{}",
+                selected.label(locale),
+                selected_pos + 1,
+                categories.len()
+            ),
+        };
         for (rect, glyph, step) in [
             (
                 previous,
@@ -5295,7 +5964,7 @@ pub(crate) fn render_settings_category_strip(
             ),
         ] {
             let marker_style = if hovered_nav == Some(step) {
-                style.marker.patch(menu_style::hovered_row_style())
+                style.marker.patch(hover_style)
             } else {
                 style.marker
             };
@@ -5313,15 +5982,18 @@ pub(crate) fn render_settings_category_strip(
         hitboxes.next = Some(next);
         return hitboxes;
     }
-    let labels: Vec<String> = ConfigCategory::ALL
+    let labels: Vec<String> = categories
         .iter()
-        .map(|category| category.label(locale).into_owned())
+        .map(|category| match count_for(*category) {
+            Some(count) if count > 0 => format!("{} ({count})", category.label(locale)),
+            _ => category.label(locale).into_owned(),
+        })
         .collect();
     let widths: Vec<usize> = labels
         .iter()
         .map(|label| text_display_width(label) + 2)
         .collect();
-    let (start, end) = category_strip_window(&widths, selected.position(), usize::from(area.width));
+    let (start, end) = category_strip_window(&widths, selected_pos, usize::from(area.width));
     let (prev, next) = if style.ascii_safe {
         ("< ", " >")
     } else {
@@ -5332,9 +6004,7 @@ pub(crate) fn render_settings_category_strip(
     let mut x = area.x;
     if start > 0 {
         let prev_style = if hovered_nav == Some(NavStep::Previous) {
-            style
-                .marker
-                .patch(codewhale_tui_kit::menu_style::hovered_row_style())
+            style.marker.patch(hover_style)
         } else {
             style.marker
         };
@@ -5359,13 +6029,16 @@ pub(crate) fn render_settings_category_strip(
         if painted_width == 0 {
             break;
         }
-        let category = ConfigCategory::ALL[index];
+        let category = categories[index];
+        let zero_matches = count_for(category) == Some(0);
         let chip_style = if category == selected {
             style.selected
         } else if hovered == Some(category) {
-            style
-                .normal
-                .patch(codewhale_tui_kit::menu_style::hovered_row_style())
+            style.normal.patch(hover_style)
+        } else if zero_matches {
+            Style::default()
+                .fg(ink.text_dim)
+                .add_modifier(Modifier::DIM)
         } else {
             style.normal
         };
@@ -5384,9 +6057,7 @@ pub(crate) fn render_settings_category_strip(
     if end < labels.len() {
         let marker_x = right.saturating_sub(2);
         let next_style = if hovered_nav == Some(NavStep::Next) {
-            style
-                .marker
-                .patch(codewhale_tui_kit::menu_style::hovered_row_style())
+            style.marker.patch(hover_style)
         } else {
             style.marker
         };
@@ -5399,6 +6070,105 @@ pub(crate) fn render_settings_category_strip(
         });
     }
     hitboxes
+}
+
+fn sanitize_single_line_paste(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .split(['\n', '\r'])
+        .map(|line| {
+            line.chars()
+                .filter_map(|ch| {
+                    if ch == '\t' {
+                        Some(' ')
+                    } else if ch.is_control() {
+                        None
+                    } else {
+                        Some(ch)
+                    }
+                })
+                .collect::<String>()
+        })
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn setting_operational_scope(row: &ConfigRow, apply: SettingApplySemantics) -> &'static str {
+    let key = row.key.as_str();
+    let section = row.section();
+    if matches!(
+        key,
+        "provider" | "model" | "base_url" | "provider_url" | "default_model" | "reasoning_effort"
+    ) || matches!(section, ConfigSection::Provider | ConfigSection::Model)
+    {
+        return if row.scope == ConfigScope::Session {
+            "session route · model calls"
+        } else {
+            "route · next-turn model"
+        };
+    }
+    if key.starts_with("sandbox_")
+        || key.contains("approval")
+        || key.contains("permission")
+        || section == ConfigSection::Permissions
+    {
+        return "tool approvals & sandbox";
+    }
+    if key.starts_with("mcp_") || section == ConfigSection::Mcp {
+        return if apply == SettingApplySemantics::ReloadRequired {
+            "MCP servers (needs reload)"
+        } else {
+            "MCP servers & tools"
+        };
+    }
+    if key.starts_with("fleet.") || section == ConfigSection::Fleet {
+        return "subagent & fleet execution";
+    }
+    if key.starts_with("notifications.") {
+        return "terminal alerts · no model";
+    }
+    if key.starts_with("features.") || section == ConfigSection::Experimental {
+        return "feature flag · next session";
+    }
+    if matches!(
+        key,
+        "auto_compact" | "auto_compact_threshold_percent" | "default_mode"
+    ) {
+        return "session & context behavior";
+    }
+    if section == ConfigSection::Network {
+        return "network & API transport";
+    }
+    if apply == SettingApplySemantics::NextSession {
+        return "next session startup";
+    }
+    match apply {
+        #[cfg(test)]
+        SettingApplySemantics::RestartRequired => return "needs restart for engine",
+        SettingApplySemantics::UiNowEngineRestart => return "needs restart for engine",
+        _ => {}
+    }
+    match codewhale_runtime::config_keys::config_key_home(key) {
+        codewhale_runtime::config_keys::ConfigKeyHome::SettingsToml => "UI only · no model impact",
+        codewhale_runtime::config_keys::ConfigKeyHome::ConfigToml => "workspace runtime config",
+        codewhale_runtime::config_keys::ConfigKeyHome::Unknown => {
+            if matches!(
+                section,
+                ConfigSection::Display
+                    | ConfigSection::Motion
+                    | ConfigSection::Composer
+                    | ConfigSection::Sidebar
+                    | ConfigSection::History
+            ) {
+                "UI only · no model impact"
+            } else if row.scope == ConfigScope::Session {
+                "active session only"
+            } else {
+                "saved preference"
+            }
+        }
+    }
 }
 
 impl ConfigView {
@@ -5460,15 +6230,23 @@ impl ConfigView {
                     SettingFact {
                         current: effective.clone(),
                         effective,
+                        #[cfg(test)]
                         startup: saved.clone(),
-                        saved,
+                        saved: saved.filter(|_| {
+                            row.facts.store != SettingStore::UserSettings
+                                || row.facts.explicit_preference
+                        }),
+                        #[cfg(test)]
                         authority: row.facts.authority,
                         apply: row.facts.apply,
                     }
                 }
             },
         };
-        fact.authority = row.facts.authority;
+        #[cfg(test)]
+        {
+            fact.authority = row.facts.authority;
+        }
         fact.apply = row.facts.apply;
         Some(fact)
     }
@@ -5516,24 +6294,21 @@ impl ConfigView {
         }
     }
 
-    /// The detail pane: label and key, then the typed facts for the row's
-    /// kind, then the description and the activation copy.
     fn setting_detail_lines(&self, row: &ConfigRow, width: usize) -> Vec<Line<'static>> {
+        let ink = active_modal_theme().unwrap_or(palette::UI_THEME);
         use codewhale_tui_kit::ui_text::semantic_truncate;
 
         let label = config_label_for_key_for_locale(self.locale, &row.key);
         let kind = self.editor_kind(row);
-        let muted = Style::default().fg(palette::TEXT_MUTED);
-        let primary = Style::default().fg(palette::TEXT_PRIMARY);
+        let muted = Style::default().fg(ink.text_muted);
+        let primary = Style::default().fg(ink.text_body);
         let label_width = [
             MessageId::ConfigFactCurrent,
             MessageId::ConfigFactSaved,
-            MessageId::ConfigFactStartup,
             MessageId::ConfigFactSource,
             MessageId::ConfigFactScope,
             MessageId::ConfigFactApply,
             MessageId::ConfigFactKind,
-            MessageId::ConfigFactAvailable,
             MessageId::ConfigFactObserved,
             MessageId::ConfigFactOpens,
         ]
@@ -5542,25 +6317,28 @@ impl ConfigView {
         .fold(9, usize::max)
             + 1;
         let value_width = width.saturating_sub(label_width);
-        let fact_line = |name: MessageId, value: &str| {
+        let fact_line_raw = |name: &str, value: &str| {
             Line::from(vec![
-                Span::styled(fit_config_column(&self.tr(name), label_width), muted),
+                Span::styled(fit_config_column(name, label_width), muted),
                 Span::styled(semantic_truncate(value, value_width), primary),
             ])
+        };
+        let fact_line = |name: MessageId, value: &str| fact_line_raw(&self.tr(name), value);
+        let hint = config_hint_for_key(self.locale, &row.key);
+        let description = if hint.is_empty() {
+            self.tr(MessageId::ConfigDescriptionDefault)
+        } else {
+            hint
         };
         let mut lines = vec![
             Line::from(Span::styled(
                 semantic_truncate(&label, width),
-                Style::default().fg(palette::WHALE_ACTION).bold(),
+                Style::default().fg(ink.accent_primary).bold(),
             )),
-            Line::from(Span::styled(
-                semantic_truncate(&row.key, width),
-                Style::default().fg(palette::TEXT_DIM),
-            )),
+            Line::from(Span::styled(description.into_owned(), primary)),
             Line::from(""),
         ];
-        let source =
-            setting_authority_label(self.locale, row.facts.authority, row.facts.authority_detail);
+        let source = self.winning_source(row);
         let kind_label = setting_kind_label(self.locale, kind);
         match row.facts.kind {
             ConfigRowKind::Setting => {
@@ -5568,34 +6346,75 @@ impl ConfigView {
                     .setting_fact(row)
                     .unwrap_or_else(|| SettingFact::active_session(self.saved_display_value(row)));
                 let store_error = row.facts.store_error.as_deref();
+                let current_text =
+                    self.lane_or_unobserved(fact.effective.as_ref().or(fact.current.as_ref()));
+                lines.push(fact_line(MessageId::ConfigFactCurrent, &current_text));
+                if matches!(kind, SettingKind::Choice | SettingKind::Boolean) {
+                    let active_raw = row
+                        .facts
+                        .effective
+                        .as_deref()
+                        .unwrap_or_else(|| row.edit_value());
+                    let canonical = canonical_config_choice(&row.key, active_raw);
+                    let meaning = config_choice_detail(self.locale, &row.key, &canonical);
+                    if !meaning.is_empty() {
+                        lines.push(fact_line_raw("meaning", &meaning));
+                    }
+                }
+                if self.row_is_modified(row)
+                    && let Some(def) = codewhale_config::setting(&row.key)
+                    && !def.default.is_empty()
+                {
+                    let default_label = config_choice_label(
+                        self.locale,
+                        &row.key,
+                        &canonical_config_choice(&row.key, def.default),
+                    );
+                    lines.push(fact_line_raw("default", &default_label));
+                }
+                let saved_text = if store_error.is_none()
+                    && row.facts.store == SettingStore::UserSettings
+                    && !row.facts.explicit_preference
+                {
+                    self.tr(MessageId::StatusSessionNotSaved).into_owned()
+                } else {
+                    self.store_lane(fact.saved.as_ref(), store_error)
+                };
+                if store_error.is_some() || saved_text != current_text {
+                    lines.push(fact_line(MessageId::ConfigFactSaved, &saved_text));
+                }
+                if kind == SettingKind::Choice {
+                    let options = if row.key == "locale" {
+                        Some(codewhale_localization::configured_locale_values(" · "))
+                    } else {
+                        SettingsRegistry::new(self)
+                            .meta(row)
+                            .choices
+                            .filter(|choices| !choices.is_empty())
+                            .map(|choices| choices.join(" · "))
+                    };
+                    if let Some(options) = options {
+                        lines.push(fact_line_raw("options", &options));
+                    }
+                }
                 lines.push(fact_line(
-                    MessageId::ConfigFactCurrent,
-                    &self.lane_or_unobserved(fact.effective.as_ref().or(fact.current.as_ref())),
+                    MessageId::ConfigFactSource,
+                    &format!("{source} · F2"),
                 ));
-                lines.push(fact_line(
-                    MessageId::ConfigFactSaved,
-                    &self.store_lane(fact.saved.as_ref(), store_error),
-                ));
-                lines.push(fact_line(
-                    MessageId::ConfigFactStartup,
-                    &self.store_lane(fact.startup.as_ref(), store_error),
-                ));
-                lines.push(fact_line(MessageId::ConfigFactSource, &source));
                 lines.push(fact_line(
                     MessageId::ConfigFactScope,
-                    row.scope.label(self.locale).as_ref(),
+                    setting_operational_scope(row, fact.apply),
                 ));
                 lines.push(fact_line(
                     MessageId::ConfigFactApply,
                     &setting_apply_label(self.locale, fact.apply),
                 ));
-                lines.push(fact_line(MessageId::ConfigFactKind, &kind_label));
-                // No existing source reports availability; say so rather
-                // than implying the setting is known to be usable.
-                lines.push(fact_line(
-                    MessageId::ConfigFactAvailable,
-                    &self.tr(MessageId::ConfigLaneUnobserved),
-                ));
+                if Self::removable_override(row).is_some() {
+                    lines.push(Line::from(Span::styled(
+                        self.tr(MessageId::ConfigRemoveOverride),
+                        Style::default().fg(ink.text_hint),
+                    )));
+                }
             }
             ConfigRowKind::Action => {
                 lines.push(Line::from(Span::styled(
@@ -5619,16 +6438,9 @@ impl ConfigView {
             }
         }
         lines.push(Line::from(""));
-        let hint = config_hint_for_key(self.locale, &row.key);
-        let description = if hint.is_empty() {
-            self.tr(MessageId::ConfigDescriptionDefault)
-        } else {
-            hint
-        };
-        lines.push(Line::from(Span::styled(description.into_owned(), primary)));
         lines.push(Line::from(Span::styled(
             self.activation_copy(row),
-            Style::default().fg(palette::TEXT_MUTED),
+            Style::default().fg(ink.text_muted),
         )));
         lines
     }
@@ -5679,10 +6491,11 @@ impl ConfigView {
     }
 
     fn render_setting_detail(&self, area: Rect, buf: &mut Buffer) {
+        let ink = active_modal_theme().unwrap_or(palette::UI_THEME);
         let Some(row) = self.selected_row_index().and_then(|idx| self.rows.get(idx)) else {
             Paragraph::new(Line::from(Span::styled(
                 self.tr(MessageId::ConfigNoSettings).into_owned(),
-                Style::default().fg(palette::TEXT_MUTED),
+                Style::default().fg(ink.text_muted),
             )))
             .wrap(Wrap { trim: false })
             .render(area, buf);
@@ -5694,6 +6507,7 @@ impl ConfigView {
     }
 
     fn render_group_column(&self, area: Rect, buf: &mut Buffer) {
+        let ink = active_modal_theme().unwrap_or(palette::UI_THEME);
         let selected_group = self
             .selected_row_index()
             .and_then(|idx| self.rows.get(idx))
@@ -5706,7 +6520,7 @@ impl ConfigView {
                     .fg(active_modal_accent_color())
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(palette::TEXT_MUTED)
+                Style::default().fg(ink.text_muted)
             };
             lines.push(Line::from(vec![
                 Span::styled(
@@ -5743,6 +6557,7 @@ impl ConfigView {
     /// the theme row selects, the chips are the mode and permission rows, and
     /// the depth line is this session's own context reading.
     fn render_footer_preview(&self, area: Rect, buf: &mut Buffer) {
+        let ink = active_modal_theme().unwrap_or(palette::UI_THEME);
         let label = self.tr(MessageId::ConfigPreviewLabel);
         let label_width = u16::try_from(UnicodeWidthStr::width(label.as_ref())).unwrap_or(0);
         if area.width <= label_width {
@@ -5750,7 +6565,7 @@ impl ConfigView {
         }
         Paragraph::new(Line::from(Span::styled(
             label.into_owned(),
-            Style::default().fg(palette::TEXT_HINT),
+            Style::default().fg(ink.text_hint),
         )))
         .render(Rect { height: 1, ..area }, buf);
 
@@ -5781,6 +6596,7 @@ impl ConfigView {
         let (dial, dial_ink) = crate::tui::underwater::dial_chip_for(self.locale, mode, approval);
         let footer =
             crate::tui::phase_strip::TidelineFooter::new(&theme, (dial.as_ref(), dial_ink))
+                .locale(self.locale)
                 .context_percent(context_percent);
         crate::tui::phase_strip::render_tideline_footer(
             Rect {
@@ -5795,6 +6611,9 @@ impl ConfigView {
     }
 
     fn render_settings_shell(&self, inner: Rect, buf: &mut Buffer) {
+        let ink = active_modal_theme().unwrap_or(palette::UI_THEME);
+        let selected_style = active_modal_selection_style();
+        let hover_style = menu_style::hovered_row_style().bg(ink.elevated_bg);
         *self.last_choice_hitboxes.borrow_mut() = Vec::new();
         *self.last_editor_controls.borrow_mut() = Vec::new();
         *self.last_nav_controls.borrow_mut() = Vec::new();
@@ -5842,12 +6661,17 @@ impl ConfigView {
         let show_header_rule = !compact && content_height >= 10;
         let header_lines: usize = 2 + usize::from(show_header_rule);
         let show_detail = inner.width >= CONFIG_SHELL_DETAIL_MIN_WIDTH;
-        let preview_lines = usize::from(content_height >= header_lines + 10);
+        let selected_affects_preview = self
+            .selected_row_index()
+            .and_then(|idx| self.rows.get(idx))
+            .is_some_and(|row| Self::row_affects_footer_preview(&row.key));
+        let preview_lines =
+            usize::from(selected_affects_preview && content_height >= header_lines + 10);
         let sentence_lines = if compact {
             usize::from(content_height >= header_lines + 3)
         } else if content_height.saturating_sub(header_lines + preview_lines) >= 3 {
             if show_detail {
-                1
+                usize::from(self.status.is_some() || !self.filter.is_empty())
             } else if content_height >= header_lines + 9 {
                 3
             } else {
@@ -5861,7 +6685,7 @@ impl ConfigView {
             .saturating_sub(header_lines + bottom_lines)
             .max(1);
         self.last_visible_rows.set(body_height);
-        let use_rail = show_detail && body_height >= 3;
+        let use_rail = show_detail && body_height >= 3 && self.visible_groups().len() > 1;
 
         let clamp_height = |y: u16, wanted: usize| -> u16 {
             u16::try_from(wanted)
@@ -5917,15 +6741,15 @@ impl ConfigView {
             Line::from(vec![
                 Span::styled(
                     self.tr(MessageId::ConfigSearchLabel),
-                    Style::default().fg(palette::TEXT_MUTED),
+                    Style::default().fg(ink.text_muted),
                 ),
                 Span::styled(
                     self.tr(MessageId::ConfigSearchPlaceholder).into_owned(),
-                    Style::default().fg(palette::TEXT_DIM),
+                    Style::default().fg(ink.text_dim),
                 ),
                 Span::styled(
                     format!("  ({match_count}/{})", self.rows.len()),
-                    Style::default().fg(palette::TEXT_DIM),
+                    Style::default().fg(ink.text_dim),
                 ),
             ])
         } else {
@@ -5939,13 +6763,14 @@ impl ConfigView {
                 Span::styled(
                     self.filter.clone(),
                     Style::default()
-                        .fg(palette::TEXT_PRIMARY)
+                        .fg(ink.text_body)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     format!("  ({match_count}/{})", self.rows.len()),
-                    Style::default().fg(palette::TEXT_MUTED),
+                    Style::default().fg(ink.text_muted),
                 ),
+                Span::styled("  Esc clear", Style::default().fg(ink.text_hint)),
             ])
         };
         *self.last_rail_hitboxes.borrow_mut() = Vec::new();
@@ -5955,19 +6780,23 @@ impl ConfigView {
                 ..header
             };
             let strip_style = CategoryNavStyle {
-                selected: menu_style::selected_row_style(),
-                normal: Style::default().fg(palette::TEXT_MUTED),
-                marker: Style::default().fg(palette::TEXT_HINT),
+                selected: selected_style,
+                normal: Style::default().fg(ink.text_muted),
+                marker: Style::default().fg(ink.text_hint),
                 ascii_safe,
             };
+            let active_categories = self.active_categories();
+            let counts = (!self.filter.trim().is_empty()).then(|| self.category_match_counts());
             let strip = render_settings_category_strip(
                 nav_row,
                 buf,
+                &active_categories,
                 self.category,
                 self.locale,
                 strip_style,
                 self.hovered_rail,
                 self.hovered_nav,
+                counts.as_deref(),
             );
             *self.last_rail_hitboxes.borrow_mut() = strip.chips;
             *self.last_nav_controls.borrow_mut() = strip
@@ -6014,8 +6843,7 @@ impl ConfigView {
             Self::render_pane_divider(body, buf, column.right());
         }
 
-        let list =
-            render_panel_scroll_rail(panes.list, buf, items.len(), start, list_line_budget, true);
+        let list = render_panel_scroll_rail(panes.list, buf, items.len(), start, end - start, true);
         let (key_column_width, value_column_width, scope_column_width) =
             self.table_column_widths(usize::from(list.width));
         let mut lines: Vec<Line> = Vec::new();
@@ -6029,7 +6857,7 @@ impl ConfigView {
                     }
                     lines.push(Line::from(Span::styled(
                         format!("  {}", section.label(self.locale)),
-                        Style::default().fg(palette::TEXT_MUTED).bold(),
+                        Style::default().fg(ink.text_muted).bold(),
                     )));
                 }
                 ConfigListItem::Row(idx) => {
@@ -6050,90 +6878,89 @@ impl ConfigView {
                     let selected = *idx == self.selected;
                     let hovered = !selected && self.hovered_row == Some(*idx);
                     if selected {
-                        buf.set_style(row_rect, menu_style::selected_row_bg_style());
+                        buf.set_style(row_rect, Style::default().bg(ink.selection_bg));
                     } else if hovered {
-                        buf.set_style(row_rect, menu_style::hovered_row_style());
+                        buf.set_style(row_rect, hover_style);
                     }
                     let style = if selected {
-                        menu_style::selected_row_style()
+                        selected_style
                     } else if hovered {
-                        menu_style::hovered_row_style().fg(if row.editable {
-                            palette::TEXT_PRIMARY
+                        hover_style.fg(if row.editable {
+                            ink.text_body
                         } else {
-                            palette::TEXT_MUTED
+                            ink.text_muted
                         })
                     } else if row.editable {
-                        Style::default().fg(palette::TEXT_PRIMARY)
+                        Style::default().fg(ink.text_body)
                     } else {
                         Style::default()
-                            .fg(palette::TEXT_MUTED)
+                            .fg(ink.text_muted)
                             .add_modifier(Modifier::DIM)
                     };
                     let label = config_label_for_key_for_locale(self.locale, &row.key);
+                    let display_value = self.row_display_value(row);
+                    let kind = self.editor_kind(row);
+                    let on = (kind == SettingKind::Boolean)
+                        .then(|| canonical_config_choice(&row.key, row.edit_value()) == "true");
                     let (key_width, value_width) = if compact {
                         let available = usize::from(list.width).saturating_sub(
                             CONFIG_ROW_PREFIX_WIDTH
                                 + CONFIG_COLUMN_GAPS_WIDTH
                                 + CONFIG_AFFORDANCE_COLUMN_WIDTH,
                         );
-                        let key_width = UnicodeWidthStr::width(label.as_str()).min(available / 2);
+                        let desired_value = if on.is_some() {
+                            UnicodeWidthStr::width(display_value.as_str()).saturating_add(2)
+                        } else {
+                            UnicodeWidthStr::width(display_value.as_str())
+                        };
+                        let reserved_value =
+                            desired_value.min(available / 2).max(4usize.min(available));
+                        let max_key = available.saturating_sub(reserved_value);
+                        let key_width = UnicodeWidthStr::width(label.as_str()).min(max_key);
                         (key_width, available.saturating_sub(key_width))
                     } else {
                         (key_column_width, value_column_width)
                     };
                     let key = fit_config_column(&label, key_width);
-                    let display_value = self.row_display_value(row);
-                    let kind = self.editor_kind(row);
-                    let on = (kind == SettingKind::Boolean)
-                        .then(|| canonical_config_choice(&row.key, row.edit_value()) == "true");
                     let affordance = setting_affordance(kind, on);
-                    let badge = match row.facts.kind {
-                        ConfigRowKind::Setting if scope_column_width > 0 => {
-                            row.scope.label(self.locale)
-                        }
-                        _ => Cow::Borrowed(""),
+                    let badge = if scope_column_width > 0 {
+                        self.row_status_badge(row)
+                    } else {
+                        ""
                     };
                     let rail = codewhale_tui_kit::glyphs::selection_marker(selected);
                     let rail_style = if selected {
-                        menu_style::selected_row_style_with_fg(accent)
+                        selected_style.fg(accent)
                     } else if hovered {
-                        menu_style::hovered_row_style().fg(palette::TEXT_DIM)
+                        hover_style.fg(ink.text_dim)
                     } else {
-                        Style::default().fg(palette::TEXT_DIM)
+                        Style::default().fg(ink.text_dim)
                     };
                     let mut spans = vec![
                         Span::styled(format!("{rail} "), rail_style),
                         Span::styled(format!("{key}  "), style),
                     ];
                     if let Some(is_on) = on {
-                        let dot_fg = if is_on {
-                            palette::STATUS_SUCCESS
-                        } else {
-                            palette::TEXT_DIM
-                        };
+                        let dot_fg = if is_on { ink.success } else { ink.text_dim };
                         let dot_style = if selected {
                             if is_on {
-                                menu_style::selected_row_style_with_fg(palette::STATUS_SUCCESS)
+                                selected_style.fg(ink.success)
                             } else {
-                                menu_style::selected_row_bg_style().fg(palette::SELECTION_TEXT)
+                                selected_style
                             }
                         } else if hovered {
-                            menu_style::hovered_row_style().fg(dot_fg)
+                            hover_style.fg(dot_fg)
                         } else {
                             Style::default().fg(dot_fg)
                         };
                         let pill_style = if selected {
                             style
                         } else if hovered {
-                            menu_style::hovered_row_style().fg(if is_on {
-                                palette::STATUS_SUCCESS
-                            } else {
-                                palette::TEXT_MUTED
-                            })
+                            hover_style.fg(if is_on { ink.success } else { ink.text_muted })
                         } else if is_on {
-                            Style::default().fg(palette::STATUS_SUCCESS).bold()
+                            Style::default().fg(ink.success).bold()
                         } else {
-                            Style::default().fg(palette::TEXT_MUTED)
+                            Style::default().fg(ink.text_muted)
                         };
                         let fitted_text =
                             fit_config_column(&display_value, value_width.saturating_sub(2));
@@ -6142,9 +6969,9 @@ impl ConfigView {
                         spans.push(Span::styled(
                             "     ",
                             if selected {
-                                menu_style::selected_row_bg_style()
+                                Style::default().bg(ink.selection_bg)
                             } else if hovered {
-                                menu_style::hovered_row_style()
+                                hover_style
                             } else {
                                 Style::default()
                             },
@@ -6154,50 +6981,50 @@ impl ConfigView {
                         let value_style = if selected {
                             style
                         } else if hovered {
-                            menu_style::hovered_row_style().fg(palette::TEXT_PRIMARY)
+                            hover_style.fg(ink.text_body)
                         } else if kind == SettingKind::Choice
                             && row.editable
                             && !display_value.starts_with('(')
                         {
                             Style::default().fg(accent)
                         } else if row.editable {
-                            Style::default().fg(palette::TEXT_PRIMARY)
+                            Style::default().fg(ink.text_body)
                         } else {
                             Style::default()
-                                .fg(palette::TEXT_MUTED)
+                                .fg(ink.text_muted)
                                 .add_modifier(Modifier::DIM)
                         };
                         let affordance_style = if selected {
                             style
                         } else if hovered {
-                            menu_style::hovered_row_style().fg(accent)
+                            hover_style.fg(accent)
                         } else if row.editable {
-                            Style::default().fg(palette::TEXT_MUTED)
+                            Style::default().fg(ink.text_muted)
                         } else {
                             Style::default()
-                                .fg(palette::TEXT_DIM)
+                                .fg(ink.text_dim)
                                 .add_modifier(Modifier::DIM)
                         };
                         spans.push(Span::styled(format!("{value}  "), value_style));
                         spans.push(Span::styled(format!("{affordance:<3}  "), affordance_style));
                     }
                     spans.push(Span::styled(
-                        badge.into_owned(),
+                        badge,
                         if selected {
-                            menu_style::selected_row_bg_style().fg(palette::SELECTION_TEXT)
+                            selected_style
                         } else if hovered {
-                            menu_style::hovered_row_style().fg(palette::TEXT_HINT)
+                            hover_style.fg(ink.text_hint)
                         } else {
                             Style::default()
-                                .fg(palette::TEXT_HINT)
+                                .fg(ink.text_hint)
                                 .add_modifier(Modifier::DIM)
                         },
                     ));
                     let mut line = Line::from(spans);
                     if selected {
-                        line.style = menu_style::selected_row_bg_style();
+                        line.style = Style::default().bg(ink.selection_bg);
                     } else if hovered {
-                        line.style = menu_style::hovered_row_style();
+                        line.style = hover_style;
                     }
                     lines.push(line);
                 }
@@ -6205,22 +7032,33 @@ impl ConfigView {
         }
         *self.last_row_hitboxes.borrow_mut() = row_hitboxes;
         if items.is_empty() {
-            let message = if self.filter.is_empty() {
-                self.tr(MessageId::ConfigNoSettings).to_string()
+            if self.filter.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    self.tr(MessageId::ConfigNoSettings).to_string(),
+                    Style::default().fg(ink.text_muted),
+                )));
             } else {
-                format!(
-                    "{}\"{}\".",
-                    self.tr(MessageId::ConfigNoMatchesPrefix),
-                    self.filter
-                )
-            };
-            lines.push(Line::from(Span::styled(
-                message,
-                Style::default().fg(palette::TEXT_MUTED),
-            )));
+                lines.push(Line::from(""));
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "  {}\"{}\".",
+                        self.tr(MessageId::ConfigNoMatchesPrefix),
+                        self.filter
+                    ),
+                    Style::default().fg(ink.text_body).bold(),
+                )));
+                lines.push(Line::from(vec![
+                    Span::styled("  ", Style::default()),
+                    Span::styled(
+                        "[Esc]",
+                        Style::default().fg(active_modal_accent_color()).bold(),
+                    ),
+                    Span::styled(" Clear search", Style::default().fg(ink.text_muted)),
+                ]));
+            }
         }
         Paragraph::new(lines)
-            .style(Style::default().fg(palette::TEXT_PRIMARY))
+            .style(Style::default().fg(ink.text_body))
             .render(list, buf);
 
         if let Some(detail) = panes.detail {
@@ -6261,7 +7099,7 @@ impl ConfigView {
                     &bottom_text,
                     usize::from(inner.width),
                 ),
-                Style::default().fg(palette::TEXT_MUTED),
+                Style::default().fg(ink.text_muted),
             ))];
             Paragraph::new(band).render(
                 Rect {
@@ -6285,7 +7123,7 @@ impl ConfigView {
                         &self.setting_detail_summary(row),
                         usize::from(inner.width).saturating_mul(usize::from(folded.height)),
                     ),
-                    Style::default().fg(palette::TEXT_HINT),
+                    Style::default().fg(ink.text_hint),
                 )))
                 .wrap(Wrap { trim: true })
                 .render(folded, buf);
@@ -6656,6 +7494,87 @@ impl SubAgentsView {
             .collect()
     }
 
+    fn live_status_counts(&self) -> (usize, usize, usize) {
+        let [running, completed, interrupted, failed, _cancelled] = Self::grouped(&self.agents);
+        let needs_attention = interrupted.len()
+            + failed.len()
+            + running
+                .iter()
+                .filter(|agent| agent.needs_input.is_some())
+                .count();
+        (running.len(), completed.len(), needs_attention)
+    }
+
+    fn catch_up_markdown(&self) -> String {
+        use std::fmt::Write as _;
+
+        let (running_count, completed_count, attention_count) = self.live_status_counts();
+        let mut out = String::new();
+        let _ = writeln!(out, "# Fleet Catch-Up");
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "Running {running_count} · Completed {completed_count} · Needs attention {attention_count}"
+        );
+        if self.agents.is_empty() {
+            let _ = writeln!(out);
+            let _ = writeln!(out, "No agents in this session.");
+            return out;
+        }
+        for group in Self::grouped(&self.agents) {
+            for agent in group {
+                let title = agent
+                    .nickname
+                    .as_deref()
+                    .filter(|nick| !nick.trim().is_empty())
+                    .or_else(|| (!agent.name.trim().is_empty()).then_some(agent.name.as_str()))
+                    .unwrap_or(agent.agent_id.as_str());
+                let (status_label, _, status_detail) =
+                    format_agent_status(self.locale, &agent.status, agent.worker_status);
+                let status = if agent.needs_input.is_some() {
+                    format!("{status_label} (needs attention)")
+                } else if let Some(detail) = status_detail.filter(|d| !d.trim().is_empty()) {
+                    format!("{status_label} — {detail}")
+                } else {
+                    status_label.into_owned()
+                };
+                let agent_type = format_agent_type(self.locale, &agent.agent_type);
+                let task = agent.assignment.objective.trim();
+                let outcome = agent
+                    .result
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        agent
+                            .checkpoint
+                            .as_ref()
+                            .map(|cp| cp.reason.trim())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .unwrap_or(match agent.status {
+                        SubAgentStatus::Running => "In progress",
+                        SubAgentStatus::Completed => "Completed",
+                        SubAgentStatus::Cancelled => "Cancelled",
+                        SubAgentStatus::BudgetExhausted => "Budget exhausted",
+                        SubAgentStatus::Interrupted(ref reason) => reason.as_str(),
+                        SubAgentStatus::Failed(ref reason) => reason.as_str(),
+                    });
+                let _ = writeln!(out);
+                let _ = writeln!(out, "## {title}");
+                let _ = writeln!(out, "- **Status**: {status}");
+                let _ = writeln!(out, "- **Agent type**: {agent_type}");
+                let _ = writeln!(
+                    out,
+                    "- **Task**: {}",
+                    if task.is_empty() { "(none)" } else { task }
+                );
+                let _ = writeln!(out, "- **Outcome**: {outcome}");
+            }
+        }
+        out
+    }
+
     /// Keep the selected agent's block inside the visible body, using the
     /// last render's layout (stale by at most one frame).
     fn follow_selection(&mut self) {
@@ -6710,6 +7629,12 @@ impl ModalView for SubAgentsView {
             },
             KeyCode::Char('r') | KeyCode::Char('R') => {
                 ViewAction::Emit(ViewEvent::SubAgentsRefresh)
+            }
+            KeyCode::Char('c') | KeyCode::Char('C') => {
+                ViewAction::Emit(ViewEvent::CopyToClipboard {
+                    text: self.catch_up_markdown(),
+                    label: "Catch-up digest".to_string(),
+                })
             }
             // Manage: stop the selected agent. Terminal agents ignore the
             // key; the cancel receipt names what happened either way. A
@@ -6811,10 +7736,7 @@ impl ModalView for SubAgentsView {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        Clear.render(area, buf);
-        Block::default()
-            .style(Style::default().bg(palette::WHALE_BG))
-            .render(area, buf);
+        let area = render_room_body(area, buf);
 
         let mut lines: Vec<Line> = Vec::new();
         let mut row_lines: Vec<(usize, usize, String)> = Vec::new();
@@ -6967,10 +7889,12 @@ impl ModalView for SubAgentsView {
                 } else {
                     ActionHint::new("X", tr(self.locale, MessageId::SidebarStopControl))
                 },
+                ActionHint::new("C", "copy digest"),
                 ActionHint::new("R", tr(self.locale, MessageId::SubagentsActionRefresh)),
                 ActionHint::new("F", tr(self.locale, MessageId::SubagentsActionRosterSetup)),
             ],
         );
+        let (running_count, completed_count, attention_count) = self.live_status_counts();
         let shell = ratatui::layout::Layout::default()
             .direction(ratatui::layout::Direction::Vertical)
             .constraints([
@@ -7005,7 +7929,35 @@ impl ModalView for SubAgentsView {
                     Style::default().fg(palette::BORDER_COLOR),
                 ),
             ]),
-            Line::from(""),
+            Line::from(vec![
+                Span::styled("  ", Style::default().fg(palette::TEXT_DIM)),
+                Span::styled(
+                    format!("Running {running_count}"),
+                    Style::default().fg(if running_count > 0 {
+                        palette::WHALE_LIVE
+                    } else {
+                        palette::TEXT_MUTED
+                    }),
+                ),
+                Span::styled(" · ", Style::default().fg(palette::TEXT_DIM)),
+                Span::styled(
+                    format!("Completed {completed_count}"),
+                    Style::default().fg(if completed_count > 0 {
+                        palette::STATUS_SUCCESS
+                    } else {
+                        palette::TEXT_MUTED
+                    }),
+                ),
+                Span::styled(" · ", Style::default().fg(palette::TEXT_DIM)),
+                Span::styled(
+                    format!("Needs attention {attention_count}"),
+                    Style::default().fg(if attention_count > 0 {
+                        palette::STATUS_WARNING
+                    } else {
+                        palette::TEXT_MUTED
+                    }),
+                ),
+            ]),
             Line::from(Span::styled(
                 format!("  {}", tr(self.locale, MessageId::SubagentsHeaderColumns)),
                 Style::default().fg(palette::TEXT_MUTED),
@@ -7066,12 +8018,13 @@ fn append_subagent_group(
     for agent in agents {
         let block_start = lines.len();
         let is_selected = agent.agent_id == selected_id;
+        let pad = codewhale_tui_kit::ui_text::pad_to_display_width;
         let id = truncate_view_text(&agent.agent_id, 11);
         let display_name = agent
             .nickname
             .as_deref()
-            .map(|nick| format!("{nick:<12}"))
-            .unwrap_or_else(|| format!("{id:<12}"));
+            .map(|nick| pad(nick, 12))
+            .unwrap_or_else(|| pad(&id, 12));
         let kind = format_agent_type(whale.locale, &agent.agent_type);
         let (status, status_style, status_detail) =
             format_agent_status(whale.locale, &agent.status, agent.worker_status);
@@ -7105,13 +8058,10 @@ fn append_subagent_group(
         row.extend([
             Span::styled(display_name, name_style),
             Span::raw(" "),
-            Span::styled(format!("{id:<11}"), Style::default().fg(palette::TEXT_DIM)),
-            Span::styled(
-                format!("{kind:<9}"),
-                Style::default().fg(palette::TEXT_MUTED),
-            ),
+            Span::styled(pad(&id, 11), Style::default().fg(palette::TEXT_DIM)),
+            Span::styled(pad(&kind, 9), Style::default().fg(palette::TEXT_MUTED)),
             Span::raw("  "),
-            Span::styled(format!("{status:<10}"), status_style),
+            Span::styled(pad(&status, 10), status_style),
             Span::raw("  "),
             Span::styled(
                 format!("{:>4}✦", agent.steps_taken),
@@ -7362,7 +8312,7 @@ fn fit_config_column(text: &str, width: usize) -> String {
 mod tests {
     use super::{
         ActionHint, ConfigCategory, ConfigListItem, ConfigRowKind, ConfigScope, ConfigView,
-        EmptyState, FocusTextureMode, HelpView, ListDetailLayout, ModalKind, ModalView,
+        EmptyState, FocusTextureMode, ListDetailLayout, ModalKind, ModalView, SettingAuthority,
         SettingKind, SettingStore, SettingsRegistry, ViewAction, ViewEvent, ViewStack,
         action_footer_lines, canonical_config_choice, centered_modal_area, config_choice_detail,
         config_choice_label, config_choice_values, config_label_for_key,
@@ -7704,6 +8654,77 @@ mod tests {
         assert!(
             !zh_hans_text.contains("Running: 1"),
             "English status leaked into zh-Hans modal: {zh_hans_text}"
+        );
+    }
+
+    #[test]
+    fn subagents_view_aligns_columns_under_zh_hans_and_cjk_nicknames() {
+        let mut first = manager_agent("agent_one", SubAgentStatus::Running);
+        first.nickname = Some("探索者".to_string());
+        first.agent_type = FleetRole::Builder;
+        first.steps_taken = 3;
+
+        let mut second = manager_agent("agent_two", SubAgentStatus::Failed("err".to_string()));
+        second.nickname = Some("测试".to_string());
+        second.agent_type = FleetRole::Worker;
+        second.steps_taken = 7;
+
+        let mut zh_hans_app = create_test_app();
+        zh_hans_app.ui_locale = Locale::ZhHans;
+        let view = SubAgentsView::for_app(&zh_hans_app, vec![first, second]);
+
+        let area = Rect::new(0, 0, 110, 30);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+
+        let find_cell_x = |row_needle: &str, col_needle: &str| -> u16 {
+            use unicode_width::UnicodeWidthChar;
+            for y in area.y..area.y + area.height {
+                let row_text: String = (area.x..area.x + area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect();
+                if row_text.contains(row_needle) {
+                    for x in area.x..area.x + area.width {
+                        let mut cx = x;
+                        let mut matched = true;
+                        for ch in col_needle.chars() {
+                            if cx >= area.x + area.width
+                                || buf[(cx, y)].symbol() != ch.encode_utf8(&mut [0; 4])
+                            {
+                                matched = false;
+                                break;
+                            }
+                            cx += UnicodeWidthChar::width(ch).unwrap_or(1).max(1) as u16;
+                        }
+                        if matched {
+                            return x;
+                        }
+                    }
+                    panic!("row for {row_needle:?} missing {col_needle:?}: {row_text:?}");
+                }
+            }
+            panic!("missing row containing {row_needle:?}");
+        };
+
+        assert_eq!(
+            find_cell_x("agent_one", "agent_one"),
+            find_cell_x("agent_two", "agent_two"),
+            "id column must align despite different-width CJK nicknames"
+        );
+        assert_eq!(
+            find_cell_x("agent_one", "构建者"),
+            find_cell_x("agent_two", "通用"),
+            "role column must align"
+        );
+        assert_eq!(
+            find_cell_x("agent_one", "运行中"),
+            find_cell_x("agent_two", "失败"),
+            "status column must align despite different-width zh-Hans roles"
+        );
+        assert_eq!(
+            find_cell_x("agent_one", "✦"),
+            find_cell_x("agent_two", "✦"),
+            "steps column must align despite different-width zh-Hans statuses"
         );
     }
 
@@ -8484,7 +9505,7 @@ mod tests {
         let view = create_config_view(Locale::En);
         assert_eq!(
             visible_section_labels(&view),
-            vec!["Display"],
+            vec!["Display", "Motion"],
             "Settings opens on Appearance"
         );
     }
@@ -9180,10 +10201,15 @@ max_spawn_depth = 2
         assert_eq!(visible_section_labels(&view), vec!["Workflow"]);
         let workflow_keys = visible_row_keys(&view);
         assert_eq!(workflow_keys.first(), Some(&"workflow"));
-        assert_eq!(
-            workflow_keys.len(),
-            1 + codewhale_config::notifications::NotificationSetting::ALL.len()
-        );
+        let expected_visible_notifications =
+            codewhale_config::notifications::NotificationSetting::ALL
+                .iter()
+                .filter(|setting| {
+                    let full_key = format!("notifications.{}", setting.key());
+                    codewhale_config::setting(&full_key).is_some_and(|def| def.ui.is_some())
+                })
+                .count();
+        assert_eq!(workflow_keys.len(), 1 + expected_visible_notifications);
         assert!(workflow_keys[1..].iter().all(|key| {
             codewhale_config::notifications::NotificationSetting::parse(key).is_some()
         }));
@@ -9340,6 +10366,86 @@ base_url = "https://api.xiaomimimo.com/v1"
         );
         assert_eq!(saved_value, "cny");
         assert_eq!(display_value, "cny");
+    }
+
+    #[test]
+    fn settings_rail_uses_the_room_theme_and_reaches_both_ends() {
+        let area = Rect::new(3, 2, 7, 6);
+        let mut buf = Buffer::empty(area);
+        let theme = palette::UiTheme {
+            status_working: Color::Rgb(255, 255, 255),
+            composer_bg: Color::Rgb(255, 255, 255),
+            ..palette::LIGHT_UI_THEME
+        };
+        let _scope = super::ModalThemeScope::enter(Some(theme));
+        let thumb = |symbol: &str| matches!(symbol, "┃" | "#");
+        let track = |symbol: &str| matches!(symbol, "│" | "|");
+        assert_eq!(
+            super::render_panel_scroll_rail(area, &mut buf, 6, 0, 6, true),
+            area
+        );
+        assert!(buf.content().iter().all(|cell| cell.symbol() == " "));
+        for (offset, first, last) in [(0, true, false), (usize::MAX, false, true)] {
+            let inner = super::render_panel_scroll_rail(area, &mut buf, 7, offset, 6, true);
+            assert_eq!(inner.right() + 1, area.right());
+            let x = inner.right();
+            assert_eq!(thumb(buf[(x, area.y)].symbol()), first);
+            assert_eq!(thumb(buf[(x, area.bottom() - 1)].symbol()), last);
+            for y in area.top()..area.bottom() {
+                let cell = &buf[(x, y)];
+                if thumb(cell.symbol()) {
+                    assert!(palette::meets_contrast(
+                        cell.fg,
+                        theme.composer_bg,
+                        palette::SECONDARY_CHROME_CONTRAST
+                    ));
+                    assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD));
+                } else {
+                    assert!(track(cell.symbol()));
+                    assert_eq!(cell.fg, theme.border);
+                    assert!(!cell.modifier.contains(ratatui::style::Modifier::BOLD));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn settings_rows_and_choices_follow_the_active_theme() {
+        let _guard = ConfigSettingsEnvGuard::new("");
+        let theme = palette::LIGHT_UI_THEME;
+        let _scope = super::ModalThemeScope::enter(Some(theme));
+        let mut view = ConfigView::new_for_app(&create_test_app());
+        view.focus_key("theme");
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let selected = view
+            .last_row_hitboxes
+            .borrow()
+            .iter()
+            .find(|(_, idx)| *idx == view.selected)
+            .unwrap()
+            .0;
+        let reads_selection = |buf: &Buffer, rect: Rect| {
+            (rect.left()..rect.right()).any(|x| {
+                let cell = &buf[(x, rect.y)];
+                !cell.symbol().trim().is_empty()
+                    && cell.fg == theme.text_body
+                    && cell.bg == theme.selection_bg
+            })
+        };
+        assert!(reads_selection(&buf, selected));
+        view.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        view.render(area, &mut buf);
+        let choice = view.editing.as_ref().unwrap().selected_choice;
+        let selected = view
+            .last_choice_hitboxes
+            .borrow()
+            .iter()
+            .find(|(_, idx)| *idx == choice)
+            .unwrap()
+            .0;
+        assert!(reads_selection(&buf, selected));
     }
 
     /// The panel's contract, cell-exact: tabs across the top, the groups
@@ -9697,7 +10803,9 @@ base_url = "https://api.xiaomimimo.com/v1"
             let samples: Vec<String> = match config_choice_values(def.key) {
                 Some(values) => values,
                 // Validated free text: a value the store's own parser accepts.
-                None if def.key == "background_color" => vec!["#1a1b26".to_string()],
+                None if matches!(def.key, "background_color" | "whale_color") => {
+                    vec!["#1a1b26".to_string()]
+                }
                 None if def.key == "default_model" => vec!["deepseek-v4-pro".to_string()],
                 None if def.is_int() => {
                     let default: i64 = def.default.parse().unwrap_or(0);
@@ -10070,6 +11178,27 @@ context_window = 131072
     }
 
     #[test]
+    fn reasoning_row_observes_live_auto_and_fixed_route_tiers_separately_from_saved() {
+        let _guard = ConfigSettingsEnvGuard::new("reasoning_effort = 'high'\n");
+        let mut app = create_test_app();
+        app.api_provider = codewhale_config::ProviderKind::Moonshot;
+        app.active_route_base_url = "https://api.moonshot.ai/v1".into();
+        app.model = "kimi-k3".into();
+        app.reasoning_effort = codewhale_engine::reasoning_preference::ReasoningEffort::Off;
+        for (auto_model, expected) in [(true, "off"), (false, "low")] {
+            app.auto_model = auto_model;
+            let view = ConfigView::new_for_app(&app);
+            let row = view
+                .rows
+                .iter()
+                .find(|row| row.key == "reasoning_effort")
+                .unwrap();
+            assert_eq!(row.facts.effective.as_deref(), Some(expected));
+            assert_eq!(row.value, "high");
+        }
+    }
+
+    #[test]
     fn config_view_editing_localized_default_placeholders_starts_blank() {
         let _guard = ConfigSettingsEnvGuard::new("locale = \"zh-Hans\"\n");
         let app = create_test_app();
@@ -10104,13 +11233,14 @@ context_window = 131072
         assert_eq!(
             visible_row_keys(&view),
             vec![
+                "chrome_density",
                 "work_surface_placement",
                 "work_surface_top_height",
                 "work_surface_side_width",
                 "rail_panel",
             ]
         );
-        assert_eq!(view.rows[view.selected].key, "work_surface_placement");
+        assert_eq!(view.rows[view.selected].key, "chrome_density");
     }
 
     #[test]
@@ -10124,6 +11254,7 @@ context_window = 131072
         assert_eq!(
             visible_row_keys(&view),
             vec![
+                "chrome_density",
                 "work_surface_placement",
                 "work_surface_top_height",
                 "work_surface_side_width",
@@ -10160,9 +11291,11 @@ context_window = 131072
 
     fn assert_config_search_owns_text(query: &str) {
         let mut view = create_config_view(Locale::En);
-        // Start on an actionable boolean so a stolen Space would emit a
-        // persisted update, and a stolen e would open an editor.
-        view.focus_key("low_motion");
+        if query.starts_with(' ') {
+            view.focus_key("theme");
+        } else {
+            view.focus_key("low_motion");
+        }
         let values = view
             .rows
             .iter()
@@ -10181,7 +11314,7 @@ context_window = 131072
         }
         let mut modal = stack.pop().unwrap();
         let view = modal.as_any_mut().downcast_mut::<ConfigView>().unwrap();
-        assert_eq!(view.filter, query);
+        assert_eq!(view.filter, query.trim_start());
         assert!(
             view.editing.is_none(),
             "search text must not enter a settings editor"
@@ -10428,6 +11561,11 @@ context_window = 131072
     #[test]
     fn config_view_keeps_scope_column_aligned_for_long_keys() {
         let mut view = create_config_view(Locale::ZhHans);
+        for row in &mut view.rows {
+            if row.key.contains("composer") {
+                row.scope = ConfigScope::Session;
+            }
+        }
         type_filter(&mut view, "composer");
         let area = Rect::new(0, 0, 100, 24);
         let mut buf = Buffer::empty(area);
@@ -10441,22 +11579,386 @@ context_window = 131072
         );
         let scope_columns = (area.y..area.y.saturating_add(area.height))
             .filter_map(|y| {
-                // One dumped char per cell (wide glyphs dump as glyph +
-                // continuation cell), so a char count is the cell column.
                 let line = buffer_row_text(&buf, area, y);
-                line.find("已 保 存")
+                line.find("session")
                     .map(|byte| line[..byte].chars().count())
             })
             .collect::<Vec<_>>();
         assert!(
             scope_columns.len() >= 2,
-            "expected composer config rows with scopes:\n{dump}"
+            "expected composer config rows with status badges:\n{dump}"
         );
         assert!(
             scope_columns
                 .iter()
                 .all(|column| *column == scope_columns[0]),
             "scope column should stay aligned even for long keys ({scope_columns:?}):\n{dump}"
+        );
+    }
+
+    #[test]
+    fn config_view_space_toggles_boolean_when_filter_empty() {
+        let app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+        let bool_idx = view
+            .rows
+            .iter()
+            .position(|row| row.key == "calm_mode" && row.editable)
+            .expect("calm_mode row");
+        view.category = ConfigCategory::for_row(&view.rows[bool_idx]);
+        view.selected = bool_idx;
+
+        let action = view.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert!(
+            matches!(
+                action,
+                ViewAction::Emit(ViewEvent::ConfigUpdated { ref key, .. }) if key == "calm_mode"
+            ),
+            "Space with empty filter should toggle boolean row, got {action:?}"
+        );
+        assert!(view.filter.is_empty());
+    }
+
+    #[test]
+    fn config_view_space_on_a_non_boolean_row_starts_no_search() {
+        let app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+        view.focus_key("theme");
+        let selected = view.selected;
+
+        let action = view.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert!(matches!(action, ViewAction::None), "got {action:?}");
+        assert!(view.filter.is_empty(), "filter: {:?}", view.filter);
+        assert_eq!(view.selected, selected);
+
+        for ch in ['p', 'e', 't', ' ', 'm'] {
+            view.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        assert_eq!(view.filter, "pet m");
+    }
+
+    #[test]
+    fn pet_mode_row_shows_a_toggle_whose_save_is_still_queued() {
+        let _guard = ConfigSettingsEnvGuard::new("pet_mode = false\n");
+        let _writes = crate::tui::startup_defaults::allow_writes_in_tests();
+        let app = create_test_app();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .expect("runtime");
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (started, running) = std::sync::mpsc::channel::<()>();
+        let blocker = runtime.spawn_blocking(move || {
+            started.send(()).ok();
+            held.recv().ok();
+        });
+        running
+            .recv()
+            .expect("the only blocking thread is occupied");
+        {
+            let _enter = runtime.enter();
+            app.startup_defaults
+                .spawn(crate::tui::startup_defaults::StartupDefaults::pet_mode(
+                    true,
+                ));
+        }
+
+        let mut view = ConfigView::new_for_app(&app);
+        release.send(()).expect("release the blocking thread");
+        runtime.block_on(blocker).expect("blocker");
+        drop(runtime);
+
+        let row = view
+            .rows
+            .iter()
+            .find(|row| row.key == "pet_mode")
+            .expect("pet view setting");
+        assert_eq!(row.value, "true");
+        view.focus_key("pet_mode");
+        let action = view.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert!(
+            matches!(
+                action,
+                ViewAction::Emit(ViewEvent::RemovePreferenceOverride { ref key, target: super::PreferenceOverride::Saved(Some(ref observed)) })
+                    if key == "pet_mode" && observed == "true"
+            ),
+            "got {action:?}"
+        );
+    }
+
+    #[test]
+    fn config_view_ctrl_r_removes_only_the_winning_override() {
+        let _guard = ConfigSettingsEnvGuard::new("theme = \"terminal\"\n");
+        let app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+        let theme_idx = view
+            .rows
+            .iter()
+            .position(|row| row.key == "theme")
+            .expect("theme row");
+        view.category = ConfigCategory::Appearance;
+        view.selected = theme_idx;
+
+        let action = view.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert!(
+            matches!(
+                action,
+                ViewAction::Emit(ViewEvent::RemovePreferenceOverride { ref key, target: super::PreferenceOverride::Saved(Some(ref value)) })
+                    if key == "theme" && value == "terminal"
+            ),
+            "Ctrl+R should remove the observed saved theme, got {action:?}"
+        );
+
+        view.rows[theme_idx].facts.authority = SettingAuthority::ManagedPolicy;
+        let locked_action =
+            view.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert!(
+            matches!(locked_action, ViewAction::None),
+            "Ctrl+R on a ManagedPolicy row must be ignored, got {locked_action:?}"
+        );
+    }
+
+    #[test]
+    fn equal_saved_and_session_values_keep_their_distinct_sources() {
+        let _guard = ConfigSettingsEnvGuard::new("theme = \"underwater\"\n");
+        let mut app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+        view.focus_key("theme");
+        assert!(
+            matches!(view.preference_override("theme"), Some(super::PreferenceOverride::Saved(Some(value))) if value == "underwater")
+        );
+        let ViewAction::Emit(ViewEvent::OpenTextPager { content, .. }) =
+            view.handle_key(KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE))
+        else {
+            panic!("preference detail pager");
+        };
+        assert!(content.contains(&codewhale_config::quote_os_path(
+            &codewhale_runtime::settings::Settings::path().unwrap()
+        )));
+        app.session_setting_overrides
+            .insert("theme".into(), "underwater".into());
+        let view = ConfigView::new_for_app(&app);
+        assert!(
+            matches!(view.preference_override("theme"), Some(super::PreferenceOverride::Session(value)) if value == "underwater")
+        );
+        assert!(view.preference_override("permission_posture").is_none());
+        assert!(view.preference_override("calm_mode").is_none());
+    }
+
+    #[test]
+    fn config_view_search_shows_per_tab_match_counts_and_clear_empty_state() {
+        let app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+        type_filter(&mut view, "theme");
+        let counts = view.category_match_counts();
+        assert!(
+            counts
+                .iter()
+                .any(|(cat, count)| *cat == ConfigCategory::Appearance && *count > 0),
+            "Appearance should have matches for 'theme': {counts:?}"
+        );
+
+        let area = Rect::new(0, 0, 100, 24);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let dump = buffer_text(&buf, area);
+        assert!(
+            dump.contains("Appearance ("),
+            "tab match count missing:\n{dump}"
+        );
+        assert!(
+            dump.contains("Esc clear"),
+            "inline Esc clear hint missing:\n{dump}"
+        );
+
+        view.clear_filter();
+        type_filter(&mut view, "zzzz_no_such_setting");
+        let mut empty_buf = Buffer::empty(area);
+        view.render(area, &mut empty_buf);
+        let empty_dump = buffer_text(&empty_buf, area);
+        assert!(
+            empty_dump.contains("[Esc] Clear search"),
+            "empty search state should show [Esc] Clear search:\n{empty_dump}"
+        );
+    }
+
+    #[test]
+    fn config_view_search_dims_zero_match_tabs_and_aligns_settings_sections() {
+        let app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+        type_filter(&mut view, "theme");
+        let sections = view.settings_sections();
+        assert!(
+            sections
+                .iter()
+                .any(|s| s.label == "Appearance" && s.count > 0),
+            "expected Appearance section count > 0: {sections:?}"
+        );
+        assert!(
+            sections.iter().any(|s| s.count == 0),
+            "expected at least one 0-match section: {sections:?}"
+        );
+
+        let area = Rect::new(0, 0, 120, 32);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let zero_chip = view
+            .last_rail_hitboxes
+            .borrow()
+            .iter()
+            .find(|(_, cat)| {
+                *cat != view.category
+                    && view
+                        .category_match_counts()
+                        .iter()
+                        .any(|(c, count)| c == cat && *count == 0)
+            })
+            .map(|(rect, _)| *rect);
+        let rect = zero_chip.expect("expected a visible 0-match tab chip");
+        let cell = &buf[(rect.x, rect.y)];
+        assert!(
+            cell.modifier.contains(ratatui::style::Modifier::DIM),
+            "0-match tab chip should be dimmed, got style {:?}",
+            cell.style()
+        );
+    }
+
+    #[test]
+    fn subagents_header_summary_and_c_copies_catch_up_markdown_digest() {
+        let mut running = manager_agent("agent_run", SubAgentStatus::Running);
+        running.nickname = Some("scout".to_string());
+        running.agent_type = FleetRole::Scout;
+        running.assignment.objective = "map parser callers".to_string();
+
+        let mut completed = manager_agent("agent_done", SubAgentStatus::Completed);
+        completed.nickname = Some("builder".to_string());
+        completed.agent_type = FleetRole::Builder;
+        completed.assignment.objective = "wire segmented meter".to_string();
+        completed.result = Some("meter wired and tests green".to_string());
+
+        let mut failed = manager_agent("agent_fail", SubAgentStatus::Failed("timeout".to_string()));
+        failed.nickname = Some("verifier".to_string());
+        failed.agent_type = FleetRole::Reviewer;
+        failed.assignment.objective = "run smoke check".to_string();
+
+        let mut view = SubAgentsView::new(vec![running, completed, failed]);
+        let area = Rect::new(0, 0, 120, 30);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let rendered = buffer_text(&buf, area);
+        assert!(
+            rendered.contains("Running 1 · Completed 1 · Needs attention 1"),
+            "missing live status summary in header:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("C copy digest"),
+            "missing C copy digest footer hint:\n{rendered}"
+        );
+
+        let action = view.handle_key(KeyEvent::new(
+            crossterm::event::KeyCode::Char('c'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        let ViewAction::Emit(ViewEvent::CopyToClipboard { text, label }) = action else {
+            panic!("expected CopyToClipboard on 'c', got {action:?}");
+        };
+        assert_eq!(label, "Catch-up digest");
+        assert!(text.contains("# Fleet Catch-Up"), "{text}");
+        assert!(
+            text.contains("Running 1 · Completed 1 · Needs attention 1"),
+            "{text}"
+        );
+        assert!(text.contains("## scout"), "{text}");
+        assert!(text.contains("## builder"), "{text}");
+        assert!(text.contains("## verifier"), "{text}");
+        assert!(text.contains("**Status**:"), "{text}");
+        assert!(text.contains("**Agent type**:"), "{text}");
+        assert!(text.contains("**Task**: wire segmented meter"), "{text}");
+        assert!(
+            text.contains("**Outcome**: meter wired and tests green"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn config_view_status_badges_hide_saved_on_defaults_and_mark_modified_session_locked() {
+        let _guard = ConfigSettingsEnvGuard::new("theme = \"terminal\"\n");
+        let app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+        let theme_row = view
+            .rows
+            .iter()
+            .find(|row| row.key == "theme")
+            .expect("theme");
+        assert_eq!(view.row_status_badge(theme_row), "changed");
+
+        let quiet_row = view
+            .rows
+            .iter()
+            .find(|row| row.key == "calm_mode")
+            .expect("calm_mode");
+        assert_eq!(view.row_status_badge(quiet_row), "");
+
+        if let Some(row) = view.rows.iter_mut().find(|row| row.key == "calm_mode") {
+            row.scope = ConfigScope::Session;
+        }
+        let session_row = view
+            .rows
+            .iter()
+            .find(|row| row.key == "calm_mode")
+            .expect("calm_mode");
+        assert_eq!(view.row_status_badge(session_row), "session");
+
+        if let Some(row) = view.rows.iter_mut().find(|row| row.key == "calm_mode") {
+            row.facts.authority = SettingAuthority::ManagedPolicy;
+        }
+        let locked_row = view
+            .rows
+            .iter()
+            .find(|row| row.key == "calm_mode")
+            .expect("calm_mode");
+        assert_eq!(view.row_status_badge(locked_row), "locked");
+    }
+
+    #[test]
+    fn config_view_hides_group_rail_on_single_group_tab_and_gates_preview() {
+        let _guard = ConfigSettingsEnvGuard::new("theme = \"terminal\"\n");
+        let app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+        let area = Rect::new(0, 0, 120, 32);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let dump = buffer_text(&buf, area);
+        assert!(
+            dump.contains("Preview:"),
+            "theme row should render Preview band:\n{dump}"
+        );
+        assert!(
+            !dump.contains("not observed this session"),
+            "detail pane should not render unobserved availability noise:\n{dump}"
+        );
+
+        let lang_idx = view
+            .rows
+            .iter()
+            .position(|row| row.key == "locale")
+            .expect("locale row");
+        view.selected = lang_idx;
+        let mut lang_buf = Buffer::empty(area);
+        view.render(area, &mut lang_buf);
+        let lang_dump = buffer_text(&lang_buf, area);
+        assert!(
+            !lang_dump.contains("Preview:"),
+            "non-preview row should omit Preview band:\n{lang_dump}"
+        );
+
+        view.category = ConfigCategory::ModelsProviders;
+        let mut models_buf = Buffer::empty(area);
+        view.render(area, &mut models_buf);
+        let models_dump = buffer_text(&models_buf, area);
+        assert!(
+            !models_dump.contains("▸ Model"),
+            "single-group Models tab should hide left groups column:\n{models_dump}"
         );
     }
 
@@ -11001,7 +12503,7 @@ context_window = 131072
             view.render(area, &mut buf);
 
             let hitboxes = view.last_rail_hitboxes.borrow().clone();
-            assert_eq!(hitboxes.len(), ConfigCategory::ALL.len(), "{width}");
+            assert_eq!(hitboxes.len(), view.active_categories().len(), "{width}");
             let (rect, category) = hitboxes
                 .iter()
                 .copied()
@@ -11041,7 +12543,6 @@ context_window = 131072
                 "Work",
                 "Tools & MCP",
                 "Trust",
-                "Motion",
                 "Advanced",
             ]
         );
@@ -11084,8 +12585,8 @@ context_window = 131072
         assert_eq!(category_of("approval_mode"), ConfigCategory::Trust);
         assert_eq!(category_of("allow_shell"), ConfigCategory::Trust);
         assert_eq!(category_of("telemetry"), ConfigCategory::Trust);
-        assert_eq!(category_of("low_motion"), ConfigCategory::Motion);
-        assert_eq!(category_of("fancy_animations"), ConfigCategory::Motion);
+        assert_eq!(category_of("low_motion"), ConfigCategory::Appearance);
+        assert_eq!(category_of("fancy_animations"), ConfigCategory::Appearance);
         for category in ConfigCategory::ALL {
             assert!(
                 view.rows.iter().any(|row| category.contains(row)),
@@ -11112,6 +12613,7 @@ context_window = 131072
 
     #[test]
     fn config_shell_uses_strip_and_list_at_80x24_and_rail_list_detail_when_wide() {
+        let _guard = ConfigSettingsEnvGuard::new("");
         let app = create_test_app();
         let view = ConfigView::new_for_app(&app);
         assert_eq!(view.category, ConfigCategory::Appearance);
@@ -11158,17 +12660,12 @@ context_window = 131072
         let dump = render_dump(&view, 120, 32);
         assert!(
             dump.contains("▸ Display"),
-            "groups column lists the active tab's groups:\n{dump}"
+            "multi-group Appearance tab lists its groups column:\n{dump}"
         );
         for label in [
             &en(MessageId::ConfigFactCurrent),
-            &en(MessageId::ConfigFactSaved),
-            &en(MessageId::ConfigFactStartup),
             &en(MessageId::ConfigFactSource),
-            &en(MessageId::ConfigFactScope),
             &en(MessageId::ConfigFactApply),
-            &en(MessageId::ConfigFactKind),
-            &en(MessageId::ConfigFactAvailable),
         ] {
             assert!(
                 dump.contains(&format!("{label:<10}")),
@@ -11176,18 +12673,19 @@ context_window = 131072
             );
         }
         assert!(
-            dump.contains(&en(MessageId::ConfigSourceUserSettings)),
-            "source names the store:\n{dump}"
+            !dump.contains(&en(MessageId::ConfigFactAvailable)),
+            "detail pane should omit unobserved availability row:\n{dump}"
+        );
+        assert!(
+            dump.lines()
+                .any(|line| line.contains("source    (default) · F2")),
+            "an unset theme identifies its default source:\n{dump}"
         );
         assert!(
             dump.contains(&en(MessageId::ConfigApplyOnSave)),
             "apply semantics:\n{dump}"
         );
-        assert!(
-            dump.contains(&en(MessageId::ConfigKindChoice)),
-            "editor kind painted for the theme row:\n{dump}"
-        );
-        assert_eq!(view.last_rail_hitboxes.borrow().len(), 7);
+        assert_eq!(view.last_rail_hitboxes.borrow().len(), 6);
 
         for (w, h) in [(0u16, 0u16), (20, 4), (44, 12), (60, 18), (300, 60)] {
             let _ = render_dump(&view, w, h);
@@ -11235,7 +12733,7 @@ context_window = 131072
         for (w, h) in [(40u16, 12u16), (44, 12), (60, 16)] {
             view.category = ConfigCategory::Appearance;
             view.select_first_visible_row();
-            for _ in 0..6 {
+            for _ in 0..5 {
                 let _ = view.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
             }
             assert_eq!(view.category, ConfigCategory::Advanced, "{w}x{h}");
@@ -11302,13 +12800,14 @@ context_window = 131072
             .expect("low_motion row");
         view.rows[low_motion].value = "false".to_string();
         view.rows[low_motion].facts.effective = Some("true".to_string());
+        view.rows[low_motion].facts.explicit_preference = true;
         // Pin the authority: the host motion-override probe (a legacy console
         // host, NO_ANIMATIONS, an SSH session, …) would otherwise relabel this
         // row and make the test host-dependent. The subject here is the
         // saved/effective synthesis contract, not override detection.
         view.rows[low_motion].facts.authority = super::SettingAuthority::UserSettings;
         view.rows[low_motion].facts.authority_detail = None;
-        view.category = ConfigCategory::Motion;
+        view.category = ConfigCategory::Appearance;
         view.selected = low_motion;
 
         let fact = view
@@ -11330,22 +12829,11 @@ context_window = 131072
         assert!(lane("current").contains("On"), "{}", lane("current"));
         assert!(lane("saved").contains("Off"), "{}", lane("saved"));
 
-        // A saved row with no App observation reports current as unobserved
-        // instead of echoing the persisted value.
-        let calm = view
-            .rows
-            .iter()
-            .find(|row| row.key == "calm_mode")
-            .expect("calm_mode row");
+        let calm = view.rows.iter().find(|row| row.key == "calm_mode").unwrap();
         let fact = view.setting_fact(calm).expect("setting fact");
-        assert!(fact.effective.is_none() && fact.current.is_none());
         assert_eq!(
-            fact.saved.as_deref(),
-            Some(config_choice_label(Locale::En, "calm_mode", &calm.value).as_str())
-        );
-        assert!(
-            view.setting_detail_summary(calm)
-                .contains(&en(MessageId::ConfigLaneUnobserved))
+            fact.effective.as_deref(),
+            Some(config_choice_label(Locale::En, "calm_mode", &app.calm_mode.to_string()).as_str())
         );
 
         // Theme and locale report the value the app is actually running
@@ -11594,16 +13082,15 @@ context_window = 131072
             assert!(matches!(key(&mut view, KeyCode::Enter), ViewAction::None));
             assert!(view.editing.is_none(), "{w}x{h} read-only rows never edit");
 
-            // Tab ×4 → Motion; ↓ → fancy_animations; Enter toggles it and
-            // emits the persisted update without opening an editor.
-            for _ in 0..4 {
+            for _ in 0..5 {
                 assert!(matches!(key(&mut view, KeyCode::Tab), ViewAction::None));
             }
-            assert_eq!(view.category, ConfigCategory::Motion);
+            assert_eq!(view.category, ConfigCategory::Appearance);
+            view.focus_key("low_motion");
             assert_eq!(view.rows[view.selected].key, "low_motion");
             assert!(matches!(key(&mut view, KeyCode::Down), ViewAction::None));
             assert_eq!(view.rows[view.selected].key, "fancy_animations");
-            let dump = snapshot(&view, "Motion · ↓ to fancy_animations");
+            let dump = snapshot(&view, "Appearance · ↓ to fancy_animations");
             assert!(
                 if w < 50 {
                     dump.contains("Enter")
@@ -11621,8 +13108,6 @@ context_window = 131072
             }
             assert!(view.editing.is_none());
 
-            // Pointer parity: click a visible non-active chip or the compact
-            // Previous control, then select and activate the first row.
             let mut buf = Buffer::empty(area);
             view.render(area, &mut buf);
             let (chip, target) = view
@@ -11630,13 +13115,13 @@ context_window = 131072
                 .borrow()
                 .iter()
                 .copied()
-                .find(|(_, category)| *category != ConfigCategory::Motion)
+                .find(|(_, category)| *category != ConfigCategory::Appearance)
                 .or_else(|| {
                     view.last_nav_controls
                         .borrow()
                         .iter()
                         .find(|(_, step)| *step == super::NavStep::Previous)
-                        .map(|(rect, _)| (*rect, ConfigCategory::Trust))
+                        .map(|(rect, _)| (*rect, ConfigCategory::Advanced))
                 })
                 .expect("another category is reachable through a painted target");
             assert!(matches!(click(&mut view, chip.x, chip.y), ViewAction::None));
@@ -11875,6 +13360,7 @@ context_window = 131072
 
     #[test]
     fn setting_detail_values_share_one_column_in_every_locale() {
+        let _guard = ConfigSettingsEnvGuard::new("");
         let app = create_test_app();
         let mut view = ConfigView::new_for_app(&app);
         view.focus_key("theme");
@@ -11886,7 +13372,20 @@ context_window = 131072
                 .filter(|line| line.spans.len() == 2)
                 .map(|line| line.spans[0].content.to_string())
                 .collect();
-            assert_eq!(labels.len(), 8, "{locale:?}: {labels:?}");
+            for id in [
+                MessageId::ConfigFactCurrent,
+                MessageId::ConfigFactSaved,
+                MessageId::ConfigFactSource,
+                MessageId::ConfigFactScope,
+                MessageId::ConfigFactApply,
+            ] {
+                assert!(
+                    labels
+                        .iter()
+                        .any(|label| label.trim_end() == view.tr(id).as_ref()),
+                    "{locale:?}: {labels:?}"
+                );
+            }
             assert!(
                 labels
                     .iter()
@@ -12298,8 +13797,8 @@ context_window = 131072
     fn config_second_click_arming_resets_on_every_keyboard_step() {
         let app = create_test_app();
         let mut view = ConfigView::new_for_app(&app);
-        view.category = ConfigCategory::Motion;
-        view.select_first_visible_row();
+        view.category = ConfigCategory::Appearance;
+        view.focus_key("calm_mode");
         let area = Rect::new(0, 0, 80, 24);
         let click_row = |view: &mut ConfigView, key: &str| -> ViewAction {
             let mut buf = Buffer::empty(area);
@@ -12329,41 +13828,39 @@ context_window = 131072
             vec![KeyCode::PageDown, KeyCode::PageUp],
         ];
         for sequence in sequences {
-            // The previous iteration's checking click left the row armed; a
-            // keyboard step (like any real navigation) disarms it first.
             let _ = key(&mut view, KeyCode::Up);
             assert!(matches!(
-                click_row(&mut view, "low_motion"),
+                click_row(&mut view, "calm_mode"),
                 ViewAction::None
             ));
             for code in &sequence {
                 let _ = key(&mut view, *code);
             }
-            assert_eq!(view.category, ConfigCategory::Motion, "{sequence:?}");
-            let action = click_row(&mut view, "low_motion");
+            assert_eq!(view.category, ConfigCategory::Appearance, "{sequence:?}");
+            let action = click_row(&mut view, "calm_mode");
             assert!(
                 matches!(action, ViewAction::None),
                 "{sequence:?} then one click must not mutate: {action:?}"
             );
             assert!(view.editing.is_none(), "{sequence:?}");
-            assert_eq!(view.rows[view.selected].key, "low_motion");
+            assert_eq!(view.rows[view.selected].key, "calm_mode");
         }
         // Control: two consecutive clicks with nothing in between activate
         // (the previous check click is disarmed by a keyboard step first).
         let _ = key(&mut view, KeyCode::Up);
         assert!(matches!(
-            click_row(&mut view, "low_motion"),
+            click_row(&mut view, "calm_mode"),
             ViewAction::None
         ));
         assert!(matches!(
-            click_row(&mut view, "low_motion"),
+            click_row(&mut view, "calm_mode"),
             ViewAction::Emit(ViewEvent::ConfigUpdated { .. })
         ));
         // A rebuilt focus (the host re-renders after applying) is disarmed
         // even though the emitting click left the row armed.
-        view.focus_key("low_motion");
+        view.focus_key("calm_mode");
         assert!(matches!(
-            click_row(&mut view, "low_motion"),
+            click_row(&mut view, "calm_mode"),
             ViewAction::None
         ));
     }
@@ -12451,7 +13948,11 @@ context_window = 131072
                 "{w}x{h} localized category {category}:\n{dump}"
             );
             if w >= 100 {
-                for id in [MessageId::ConfigFactCurrent, MessageId::ConfigFactApply] {
+                for id in [
+                    MessageId::ConfigFactCurrent,
+                    MessageId::ConfigFactSource,
+                    MessageId::ConfigFactApply,
+                ] {
                     let label = tr(Locale::ZhHans, id);
                     let spaced: String = label.chars().map(|ch| format!("{ch} ")).collect();
                     assert!(
@@ -12459,19 +13960,7 @@ context_window = 131072
                         "{w}x{h} localized fact label {label}:\n{dump}"
                     );
                 }
-                let unobserved = tr(Locale::ZhHans, MessageId::ConfigLaneUnobserved);
-                let spaced: String = unobserved.chars().map(|ch| format!("{ch} ")).collect();
-                assert!(
-                    dump.contains(spaced.trim_end()),
-                    "{w}x{h} localized unobserved lane:\n{dump}"
-                );
             }
-            let scope = tr(Locale::ZhHans, MessageId::ConfigScopeSaved);
-            let spaced: String = scope.chars().map(|ch| format!("{ch} ")).collect();
-            assert!(
-                dump.contains(spaced.trim_end()) || dump.contains(scope.as_ref()),
-                "{w}x{h} localized scope badge {scope}:\n{dump}"
-            );
         }
     }
 
@@ -12587,9 +14076,9 @@ context_window = 131072
     #[test]
     fn default_modal_does_not_consume_paste() {
         let mut stack = ViewStack::new();
-        stack.push(HelpView::new_for_locale(codewhale_localization::Locale::En));
+        stack.push(BareModal);
         assert!(!stack.handle_paste("hello"));
-        assert_eq!(stack.top_kind(), Some(ModalKind::Help));
+        assert_eq!(stack.top_kind(), Some(ModalKind::ContextMenu));
     }
 
     struct BareModal;
@@ -12711,7 +14200,7 @@ context_window = 131072
             buffer_row_text(&buf, area, theme_rect.y).contains("shoreline"),
             "{dump}"
         );
-        assert!(dump.contains("Appearance  1/7"), "{dump}");
+        assert!(dump.contains("Appearance  1/6"), "{dump}");
         let footer = dump
             .lines()
             .find(|line| line.contains("Enter") && line.contains("Esc"))
@@ -12845,6 +14334,159 @@ context_window = 131072
         assert!(
             dump.contains("Choose:") && dump.contains("Full Access"),
             "the choice list must stay visible at 40x12:\n{dump}"
+        );
+    }
+
+    #[test]
+    fn config_view_theme_and_locale_render_localized_hints_and_detail_facts() {
+        let app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+
+        for locale in [Locale::En, Locale::ZhHans] {
+            view.locale = locale;
+            view.focus_key("theme");
+            let theme_detail = view
+                .setting_detail_lines(&view.rows[view.selected], 200)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let expected_theme_hint = tr(locale, MessageId::ConfigHintTheme);
+            assert!(
+                theme_detail.contains(expected_theme_hint.as_ref()),
+                "{locale:?}: {theme_detail}"
+            );
+            assert!(
+                !theme_detail.contains("system | terminal"),
+                "{locale:?}: {theme_detail}"
+            );
+            assert!(
+                theme_detail.contains("options") && theme_detail.contains("system · terminal"),
+                "{locale:?}: {theme_detail}"
+            );
+            assert!(
+                theme_detail.contains("UI only · no model impact"),
+                "{locale:?}: {theme_detail}"
+            );
+
+            view.focus_key("locale");
+            let locale_detail = view
+                .setting_detail_lines(&view.rows[view.selected], 200)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let expected_locale_hint = tr(locale, MessageId::ConfigHintLocale);
+            assert!(
+                locale_detail.contains(expected_locale_hint.as_ref()),
+                "{locale:?}: {locale_detail}"
+            );
+            assert!(
+                !locale_detail.contains("auto | en"),
+                "{locale:?}: {locale_detail}"
+            );
+            assert!(
+                locale_detail.contains("options") && locale_detail.contains("auto · en"),
+                "{locale:?}: {locale_detail}"
+            );
+        }
+
+        view.locale = Locale::En;
+        view.focus_key("approval_mode");
+        let approval_detail = view
+            .setting_detail_lines(&view.rows[view.selected], 200)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            approval_detail.contains("meaning"),
+            "approval_mode detail should show active choice meaning:\n{approval_detail}"
+        );
+        assert!(
+            approval_detail.contains("tool approvals & sandbox"),
+            "approval_mode detail should show operational scope:\n{approval_detail}"
+        );
+    }
+
+    #[test]
+    fn config_view_handle_paste_filters_when_browsing_and_edits_when_editing() {
+        let app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+
+        assert!(ModalView::handle_paste(&mut view, "  reasoning_effort\r\n"));
+        assert_eq!(view.filter_query(), "reasoning_effort");
+        assert_eq!(visible_row_keys(&view), vec!["reasoning_effort"]);
+
+        view.clear_filter();
+        view.focus_key("mcp_config_path");
+        view.start_edit();
+        assert!(ModalView::handle_paste(
+            &mut view,
+            "/tmp/custom\tmcp.json\n"
+        ));
+        let edited: String = view
+            .editing
+            .as_ref()
+            .expect("text edit active")
+            .buffer
+            .iter()
+            .collect();
+        assert_eq!(edited, "/tmp/custom mcp.json");
+
+        view.cancel_edit();
+        view.focus_key("theme");
+        view.start_edit();
+        let before_choice = view.editing_selected_choice();
+        assert!(ModalView::handle_paste(&mut view, "dracula\n"));
+        assert_eq!(view.editing_selected_choice(), before_choice);
+    }
+
+    #[test]
+    fn config_view_search_matches_raw_keys_and_choices() {
+        let app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+
+        for key in [
+            "reasoning_effort",
+            "mcp_config_path",
+            "auto_compact_threshold_percent",
+        ] {
+            view.clear_filter();
+            type_filter(&mut view, key);
+            assert!(
+                visible_row_keys(&view).contains(&key),
+                "raw key {key} should match in /config search"
+            );
+        }
+
+        view.clear_filter();
+        type_filter(&mut view, "shoreline");
+        assert!(
+            visible_row_keys(&view).contains(&"theme"),
+            "theme choice value should still match theme row in /config search"
+        );
+    }
+
+    #[test]
+    fn config_view_wide_shell_omits_duplicate_bottom_description_when_idle() {
+        let _guard = ConfigSettingsEnvGuard::new("theme = \"terminal\"\n");
+        let app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+
+        let idle_dump = render_dump(&view, 120, 32);
+        let hint_head = "Color palette used for";
+        assert_eq!(
+            idle_dump.matches(hint_head).count(),
+            1,
+            "wide idle shell should not duplicate description in bottom band:\n{idle_dump}"
+        );
+
+        view.status = Some("Saved".to_string());
+        let status_dump = render_dump(&view, 120, 32);
+        assert!(
+            status_dump.contains("Saved"),
+            "wide shell should keep transient status in bottom band:\n{status_dump}"
         );
     }
 

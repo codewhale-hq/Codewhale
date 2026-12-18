@@ -216,9 +216,9 @@ fn keyword_matches(haystack: &[u8], keyword: &[u8]) -> bool {
                 return false;
             }
             let end = start + keyword.len();
-            let start_ok = start == 0 || is_word(haystack[start - 1]) != is_word(haystack[start]);
+            let start_ok = start == 0 || !is_word(haystack[start - 1]) || !is_word(haystack[start]);
             let end_ok =
-                end == haystack.len() || is_word(haystack[end - 1]) != is_word(haystack[end]);
+                end == haystack.len() || !is_word(haystack[end - 1]) || !is_word(haystack[end]);
             start_ok && end_ok
         })
 }
@@ -297,6 +297,30 @@ mod tests {
 
         assert!(recommend_remote_skills("go", &registry, 3).is_empty());
         assert!(recommend_remote_skills("boxing", &registry, 3).is_empty());
+    }
+
+    #[test]
+    fn keywords_with_non_word_edges_match_inside_a_query() {
+        let registry = registry(&[
+            ("cpp", entry("", &["c++"], &[])),
+            ("dotnet", entry("", &[".net"], &[])),
+            ("translate", entry("", &["翻译文档"], &[])),
+        ]);
+
+        for (query, expected) in [
+            ("review my c++ code", "cpp"),
+            ("port this .net service", "dotnet"),
+            ("请帮我翻译文档谢谢", "translate"),
+            ("请帮我 翻译文档 谢谢", "translate"),
+        ] {
+            let matches = recommend_remote_skills(query, &registry, 3);
+
+            assert_eq!(
+                matches.iter().map(|item| item.name).collect::<Vec<_>>(),
+                vec![expected],
+                "{query}"
+            );
+        }
     }
 
     #[test]

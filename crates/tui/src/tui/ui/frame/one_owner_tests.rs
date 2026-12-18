@@ -34,6 +34,10 @@ fn frame_app() -> App {
     app.launch.visible = false;
     app.ui_locale = codewhale_localization::Locale::En;
     app.metrics_line = codewhale_runtime::config::ChromeRowPreset::Full;
+    app.status_items.extend([
+        codewhale_runtime::config::StatusItem::SessionMetrics,
+        codewhale_runtime::config::StatusItem::Tokens,
+    ]);
     // The posture bar's permission chip carries the filesystem-scope notice
     // (`files: workspace (unenforced)`) whenever no sandbox backend can
     // actually enforce the policy — true on default Linux and all Windows,
@@ -179,10 +183,14 @@ fn composed_frame_paints_each_fact_in_exactly_one_row() {
         facts.push(("output rate", "40 avg tok/s".to_string()));
         if width >= 120 {
             facts.push(("agent count", "2 agents".to_string()));
-            facts.push((
-                "help hint",
-                crate::tui::shell_key_routing::info_help_hint(app.ui_locale),
-            ));
+            assert_eq!(
+                count_rows_containing(
+                    &rows,
+                    &crate::tui::shell_key_routing::info_help_hint(app.ui_locale)
+                ),
+                0,
+                "help yields to live actions during a turn"
+            );
         }
         for (name, needle) in facts {
             if needle.is_empty() {
@@ -223,15 +231,6 @@ fn composed_frame_paints_each_fact_in_exactly_one_row() {
             "{width}x{height}: the fixture must pin the scope notice: {}",
             rows[posture]
         );
-        // The bar carries the working clock (#5914) — how long the current
-        // turn has been doing what it is doing, and how long the session has
-        // worked. The turn half is the last live fact to shed (CW-8264), so
-        // it paints at every width here; against this fixture's pinned scope
-        // notice the counts need 120 columns beside it. The session half
-        // sheds first and needs ~175 with the running hint, which also names
-        // the agent arrows (`← for agents · ↓ to manage`). Each paints in
-        // exactly one row wherever it paints. The metrics line carries no
-        // repository, branch or provider.
         // First turn: the turn half names the phase and stays; the session
         // reading is the identical duration, so it is suppressed rather than
         // stated twice (#6041). The shed-order contract itself lives in
@@ -344,24 +343,6 @@ fn context_cap_warns_once_in_the_posture_bar() {
         "context reading rows:\n{}",
         rows.join("\n")
     );
-}
-
-/// The double-tap window advertises itself in the posture bar's hint slot,
-/// and keeps it: both halves of the working clock shed before the hint does
-/// (#5914), so the steer stays reachable on a 120-column row that cannot
-/// also hold the stopwatch.
-#[test]
-fn double_tap_window_shows_the_send_now_hint() {
-    let mut app = working_app();
-    app.arm_double_tap_window();
-    let rows = draw(&mut app, 160, 32);
-    let composer = app.viewport.last_composer_area.unwrap().bottom() as usize;
-    assert!(
-        rows[composer].contains("Enter again to send now · Ctrl+Enter steers"),
-        "{}",
-        rows[composer]
-    );
-    assert!(!rows[composer].contains("Esc to interrupt"));
 }
 
 /// `tui.posture_bar` / `tui.metrics_line` (#5950): `hidden` gives a row
@@ -487,6 +468,8 @@ fn statusline_full_frame_presets_preserve_transcript_composer_and_hitboxes() {
         app.cursor_position = app.input.chars().count();
         app.composer_border = true;
         app.status_items = StatusItem::default_footer();
+        app.status_items
+            .extend([StatusItem::Ttft, StatusItem::OutputRate, StatusItem::Tokens]);
         app.posture_bar = ChromeRowPreset::Full;
         app.metrics_line = ChromeRowPreset::Full;
         app.session_metrics
@@ -823,24 +806,28 @@ fn statusline_full_frame_context_reading_updates_below_and_at_warning() {
             assert_eq!(context.area.y, height - 1, "{evidence}");
             // Attention, not Failure: the posture bar calls this same >= 80
             // threshold Attention, and the two must not disagree one row apart.
-            let value_ink = if pct >= 80 {
-                ChromeInk::Attention
+            let value_fg = if pct >= 80 {
+                codewhale_palette::grammar::chrome_style(&app.ui_theme, ChromeInk::Attention)
+                    .fg
+                    .unwrap()
             } else {
-                ChromeInk::Info
+                codewhale_palette::grammar::chrome_style(&app.ui_theme, ChromeInk::Info)
+                    .fg
+                    .unwrap()
             };
-            let label_ink = if pct >= 80 {
-                ChromeInk::Attention
+            let label_fg = if pct >= 80 {
+                codewhale_palette::grammar::chrome_style(&app.ui_theme, ChromeInk::Attention)
+                    .fg
+                    .unwrap()
             } else {
-                ChromeInk::Metadata
+                app.ui_theme.text_soft
             };
             let buffer = terminal.backend().buffer();
             // The value starts after the "context " label.
-            for (x, ink) in [(context.area.x, label_ink), (context.area.x + 8, value_ink)] {
+            for (x, expected) in [(context.area.x, label_fg), (context.area.x + 8, value_fg)] {
                 assert_eq!(
                     buffer[(x, context.area.y)].fg,
-                    codewhale_palette::grammar::chrome_style(&app.ui_theme, ink)
-                        .fg
-                        .unwrap(),
+                    expected,
                     "warning ink must also clear after 80%: {evidence}",
                 );
             }

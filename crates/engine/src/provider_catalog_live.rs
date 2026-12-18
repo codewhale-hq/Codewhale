@@ -175,6 +175,61 @@ pub fn inventory_scope(
     Ok((fence.binding.clone(), fence.generation))
 }
 
+pub(crate) fn current_catalog_binding(
+    kind: ProviderKind,
+    identity: &str,
+    base: &str,
+) -> Option<String> {
+    let fences = REFRESH_GENERATIONS.read().ok()?;
+    let fence = fences.get(&storage_provider(kind, identity))?;
+    (fence.endpoint_fingerprint == base_url_fingerprint(base) && !fence.binding.is_empty())
+        .then(|| fence.binding.clone())
+}
+
+pub(crate) fn go_has_typed_catalog(identity: &str, base: &str) -> bool {
+    CACHE.read().map_or(true, |cache| {
+        cache
+            .get(
+                &storage_provider(ProviderKind::OpencodeGo, identity),
+                &base_url_fingerprint(base),
+            )
+            .is_some_and(|entry| entry.offerings.iter().any(|row| row.model_type.is_some()))
+    })
+}
+
+pub(crate) fn go_route_is_current(
+    connection: &codewhale_config::route::CatalogConnection,
+    model: &str,
+    endpoint_key: &str,
+    endpoint_url: &str,
+) -> bool {
+    let Ok(fences) = REFRESH_GENERATIONS.read() else {
+        return false;
+    };
+    let owner = storage_provider(ProviderKind::OpencodeGo, &connection.identity);
+    let fingerprint = base_url_fingerprint(&connection.base_url);
+    let Some(fence) = fences.get(&owner) else {
+        return false;
+    };
+    if fence.binding != connection.binding
+        || fence.endpoint_fingerprint != fingerprint
+        || fence.error.is_some()
+    {
+        return false;
+    }
+    CACHE.read().ok().is_some_and(|cache| {
+        cache.get(&owner, &fingerprint).is_some_and(|entry| {
+            entry.is_fresh(codewhale_config::catalog::now_unix())
+                && entry.offerings.iter().any(|row| {
+                    row.wire_model_id == model
+                        && row.model_type.as_deref() == Some("chat")
+                        && row.endpoint_key == endpoint_key
+                        && row.provider_api.as_deref() == Some(endpoint_url)
+                })
+        })
+    })
+}
+
 pub fn record_inventory_error(
     ticket: &ProviderCatalogRefreshTicket,
     error: Option<CatalogRefreshError>,
@@ -407,6 +462,14 @@ where
 {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
     Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+}
+
+fn valid_live_rate(provider: ProviderKind, pricing: &OfferingPricing) -> bool {
+    if pricing.rate_withheld {
+        provider == ProviderKind::Openrouter && !pricing.has_any_price()
+    } else {
+        pricing.input_per_million.is_some() && pricing.output_per_million.is_some()
+    }
 }
 
 impl ProviderLivePricingQuote {
@@ -680,6 +743,7 @@ impl ProviderLivePricingQuote {
         // A reviewed per-token route needs both ordinary request classes. Cache
         // classes remain optional and fail closed later if a turn used them.
         if self.provenance == PricingProvenance::ProviderLive
+            && self.pricing_schedule.is_none()
             && (cost.input.is_none() || cost.output.is_none())
         {
             return None;
@@ -732,8 +796,9 @@ impl ProviderLivePricingQuote {
                 ) && pricing.fetched_at.or(pricing.effective_at)
                     != Some(self.catalog_fetched_at))
                 || (self.provenance == PricingProvenance::ProviderLive
-                    && pricing.endpoint_fingerprint.as_deref()
-                        != Some(self.endpoint_fingerprint.as_str()))
+                    && (!valid_live_rate(provider, &pricing)
+                        || pricing.endpoint_fingerprint.as_deref()
+                            != Some(self.endpoint_fingerprint.as_str())))
                 || (self.provenance != PricingProvenance::ModelsDevBundled
                     && pricing
                         .expires_at
@@ -841,6 +906,8 @@ fn orcarouter_and_existing_custom_routes_own_live_catalogs() {
     assert!(provider_owns_live_catalog(ProviderKind::Custom, ""));
     assert!(provider_owns_live_catalog(ProviderKind::Openrouter, ""));
     assert!(provider_owns_live_catalog(ProviderKind::Ollama, ""));
+    assert!(provider_owns_live_catalog(ProviderKind::Vllm, ""));
+    assert!(provider_owns_live_catalog(ProviderKind::Sglang, ""));
     // A builtin name on its own official endpoint keeps the snapshot row.
     assert!(!provider_owns_live_catalog(
         ProviderKind::Openai,
@@ -860,6 +927,7 @@ pub fn provider_owns_live_catalog(provider: ProviderKind, base_url: &str) -> boo
     matches!(
         provider,
         ProviderKind::Openrouter
+            | ProviderKind::OpencodeGo
             | ProviderKind::Orcarouter
             | ProviderKind::Telecomjs
             | ProviderKind::Edenai
@@ -867,6 +935,8 @@ pub fn provider_owns_live_catalog(provider: ProviderKind, base_url: &str) -> boo
             | ProviderKind::Concentrate
             | ProviderKind::Codewhale
             | ProviderKind::Ollama
+            | ProviderKind::Vllm
+            | ProviderKind::Sglang
     ) || provider == ProviderKind::Custom
         || codewhale_config::provider_preserves_custom_base_url_model(provider, base_url)
 }
@@ -883,7 +953,7 @@ pub fn cached_roster_is_authoritative(
     base_url: &str,
     entry: &codewhale_config::catalog::CachedProviderCatalog,
 ) -> bool {
-    provider_owns_live_catalog(kind, base_url)
+    (kind != ProviderKind::OpencodeGo && provider_owns_live_catalog(kind, base_url))
         || entry.is_fresh(codewhale_config::catalog::now_unix())
 }
 
@@ -896,6 +966,7 @@ pub fn cached_roster_is_authoritative(
 fn is_account_scoped_scope(provider: &str, fingerprint: &str) -> bool {
     codewhale_plugins::providers::is_account_catalog_scope(provider, fingerprint)
         || provider.starts_with("codewhale:")
+        || provider.starts_with("opencode-go:")
         || fingerprint == base_url_fingerprint(codewhale_config::catalog::BASETEN_BASE_URL)
         || fingerprint
             == base_url_fingerprint(ProviderKind::Codewhale.provider().default_base_url())
@@ -1122,6 +1193,22 @@ fn normalize_provider_catalog_offerings(
     fingerprint: &str,
     offerings: &mut Vec<codewhale_config::catalog::CatalogOffering>,
 ) {
+    if kind == ProviderKind::Openrouter
+        && fingerprint
+            == base_url_fingerprint(
+                codewhale_config::descriptors::defaults::DEFAULT_OPENROUTER_BASE_URL,
+            )
+    {
+        for row in offerings {
+            if row.provider == kind.as_str()
+                && row.wire_model_id == "deepseek/deepseek-v4.1-flash-1214"
+                && row.cost_source.is_none()
+            {
+                row.cost = Some(Default::default());
+            }
+        }
+        return;
+    }
     if kind != ProviderKind::Google
         || !codewhale_config::provider_published_pricing_base_urls(kind)
             .iter()
@@ -1446,17 +1533,17 @@ fn persist_scope(
         // Merge only the exact scope this process just changed into the latest
         // disk snapshot. A stale long-running TUI therefore cannot erase a
         // different scope written by the Runtime API (or vice versa).
-        let durable_cache = merge_durable_scope(
-            if path.exists() {
-                load_from_disk_unlocked(&path).context("invalid prior catalog cache")?
-            } else {
-                ProviderCatalogCache::new()
-            },
-            cache,
-            &provider,
-            fingerprint,
-            durable_catalog,
-        );
+        let prior_cache = if path.exists() {
+            load_from_disk_unlocked(&path).context("invalid prior catalog cache")?
+        } else {
+            ProviderCatalogCache::new()
+        };
+        let prior_was_empty = prior_cache.entries.is_empty();
+        let durable_cache =
+            merge_durable_scope(prior_cache, cache, &provider, fingerprint, durable_catalog);
+        if !durable_catalog && prior_was_empty && durable_cache.entries.is_empty() {
+            return Ok(());
+        }
         write_bounded_cache(
             &path,
             durable_cache,
@@ -1907,8 +1994,7 @@ pub fn fresh_provider_live_pricing_quote_at(
         || pricing.provenance != PricingProvenance::ProviderLive
         || pricing.fetched_at.or(pricing.effective_at) != Some(entry.fetched_at)
         || pricing.endpoint_fingerprint.as_deref() != Some(endpoint_fingerprint)
-        || pricing.input_per_million.is_none()
-        || pricing.output_per_million.is_none()
+        || !valid_live_rate(provider, &pricing)
     {
         return None;
     }
@@ -2471,6 +2557,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn openrouter_legacy_flash_price_is_withheld_only_on_the_official_route() {
+        let fp = base_url_fingerprint(
+            codewhale_config::descriptors::defaults::DEFAULT_OPENROUTER_BASE_URL,
+        );
+        let mut rows = delta(
+            "openrouter",
+            &fp,
+            &[
+                "deepseek/deepseek-v4.1-flash-1214",
+                "deepseek/deepseek-v4.1-flash-1017",
+            ],
+        )
+        .offerings;
+        for row in &mut rows {
+            row.cost = Some(codewhale_config::models_dev::ModelsDevCost {
+                input: Some(0.15),
+                output: Some(0.60),
+                ..Default::default()
+            });
+        }
+        let kind = ProviderKind::Openrouter;
+        let mut proxy = rows.clone();
+        normalize_provider_catalog_offerings(
+            kind,
+            &base_url_fingerprint("https://proxy.example/v1"),
+            &mut proxy,
+        );
+        assert_eq!(proxy[0].cost.as_ref().unwrap().input, Some(0.15));
+        proxy[0].provider = "custom".into();
+        normalize_provider_catalog_offerings(kind, &fp, &mut proxy);
+        assert_eq!(proxy[0].cost.as_ref().unwrap().input, Some(0.15));
+        normalize_provider_catalog_offerings(kind, &fp, &mut rows);
+        assert!(
+            OfferingPricing::from_catalog_offering(&rows[0])
+                .unwrap()
+                .rate_withheld
+        );
+        assert_eq!(rows[1].cost.as_ref().unwrap().input, Some(0.15));
+    }
+
+    #[test]
     fn google_models_prefix_is_stripped_only_on_the_official_endpoint() {
         let rows = || {
             vec![codewhale_config::catalog::CatalogOffering {
@@ -2685,6 +2812,98 @@ api_key = "fixture-public-listing-key"
         assert_eq!(entry.offerings.len(), 1);
         assert_eq!(entry.offerings[0].wire_model_id, "new");
         assert!(matches!(entry.status, CatalogStatus::Failed { .. }));
+    }
+
+    #[test]
+    fn authenticated_refresh_leaves_a_legacy_cache_file_intact() {
+        // Authenticated refreshes are kept out of the durable merge, and a
+        // legacy v2 file loads as an empty cache ("unproven v2 observations").
+        // Writing that empty merge back would erase every scope in the file,
+        // which is how `codewhale models --update` used to wipe a user's
+        // cached rosters.
+        let _env = lock_test_env();
+        let _live = crate::provider_lake::lock_live_snapshot();
+        let home = tempfile::tempdir().expect("home");
+        let _home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        reset_cache_for_test();
+
+        let base_url = "https://open.bigmodel.cn/api/coding/paas/v4";
+        let fingerprint = base_url_fingerprint(base_url);
+        let mut legacy = ProviderCatalogCache::new();
+        let mut legacy_delta = delta("zai", &fingerprint, &["glm-5.3", "glm-5.3-flash"]);
+        legacy_delta.provider = storage_provider(ProviderKind::Zai, "zai");
+        legacy.record_success(legacy_delta, DEFAULT_PROVIDER_CATALOG_TTL_SECS);
+        let path = cache_path().expect("test cache path");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("cache dir");
+        }
+        atomic_write_json(
+            &path,
+            &PersistedProviderCatalogs {
+                schema_version: 2,
+                cache: legacy,
+            },
+        )
+        .expect("write legacy cache");
+        let before = std::fs::read(&path).expect("legacy bytes");
+
+        assert_eq!(
+            record_success_for_identity(
+                ProviderKind::Zai,
+                delta("zai", &fingerprint, &["glm-5.3", "glm-5.4"]),
+                false,
+            ),
+            CatalogStatus::Fresh
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("cache bytes"),
+            before,
+            "an authenticated refresh must leave a legacy cache file intact"
+        );
+        reset_cache_for_test();
+    }
+
+    #[test]
+    fn authenticated_refresh_still_scrubs_account_scoped_entries_from_current_cache() {
+        let _env = lock_test_env();
+        let _live = crate::provider_lake::lock_live_snapshot();
+        let home = tempfile::tempdir().expect("home");
+        let _home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        reset_cache_for_test();
+
+        let baseten_fp = base_url_fingerprint(codewhale_config::catalog::BASETEN_BASE_URL);
+        let mut current = ProviderCatalogCache::new();
+        let mut baseten_delta = delta("baseten", &baseten_fp, &["private-workspace-model"]);
+        baseten_delta.provider = storage_provider(ProviderKind::Custom, "baseten");
+        current.record_success(baseten_delta, DEFAULT_PROVIDER_CATALOG_TTL_SECS);
+        let path = cache_path().expect("test cache path");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("cache dir");
+        }
+        atomic_write_json(
+            &path,
+            &PersistedProviderCatalogs {
+                schema_version: CACHE_SCHEMA_VERSION,
+                cache: current,
+            },
+        )
+        .expect("write current cache with account-scoped entry");
+
+        let zai_fp = base_url_fingerprint("https://open.bigmodel.cn/api/coding/paas/v4");
+        assert_eq!(
+            record_success_for_identity(
+                ProviderKind::Zai,
+                delta("zai", &zai_fp, &["glm-5.3", "glm-5.4"]),
+                false,
+            ),
+            CatalogStatus::Fresh
+        );
+        let after = load_from_disk_unlocked(&path).expect("reload scrubbed cache");
+        assert!(
+            after.entries.is_empty(),
+            "account-scoped entries must still be scrubbed on authenticated refresh"
+        );
+        reset_cache_for_test();
     }
 
     #[test]
@@ -3858,6 +4077,7 @@ api_key = "fixture-public-listing-key"
             provider: "openai".to_string(),
             base_url: base_url.to_string(),
             id: "deepseek-flash".to_string(),
+            model_type: None,
             display_name: None,
             limit: None,
             cost: Some(codewhale_config::models_dev::ModelsDevCost {

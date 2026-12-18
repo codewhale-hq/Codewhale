@@ -237,10 +237,11 @@ pub(super) fn tool_call_limit_error() -> codewhale_error_taxonomy::ErrorEnvelope
     )
 }
 
-/// Bounded authorization for re-sending a request whose stream never opened.
-/// The turn loop holds one budget for proven pre-dispatch connection failures
-/// (`stream.max_resumes`) and one for response-header timeouts
-/// (`stream.open_retries`).
+/// Bounded authorization for re-sending a request before any output is streamed.
+/// The turn loop holds separate budgets for proven pre-dispatch connection
+/// failures (`stream.max_resumes`), response-header timeouts
+/// (`stream.open_retries`), and pre-output unknown-outcome transport/stream
+/// failures (`stream.unknown_outcome_retries`).
 ///
 /// Mechanism, not comment: [`StreamRetryBudget::authorize`] is the only way
 /// to spend a resume and it returns `None` once `limit` resumes (default
@@ -248,10 +249,10 @@ pub(super) fn tool_call_limit_error() -> codewhale_error_taxonomy::ErrorEnvelope
 /// the budget even if a guard predicate is relaxed. A healthy stream round
 /// resets it.
 ///
-/// Not covered: a header-timeout re-send does not know whether the provider
-/// processed (and billed) the first request, so that request's usage stays
-/// recorded as unknown. A stream that opened is never re-sent, and neither is
-/// an RLM completion request.
+/// Not covered: a header-timeout or unknown-outcome re-send does not know
+/// whether the provider processed (and billed) the first request, so that
+/// request's usage stays recorded as unknown. A stream that emitted output is
+/// never re-sent, and neither is an RLM completion request.
 #[derive(Debug)]
 pub(super) struct StreamRetryBudget {
     spent: u32,
@@ -295,6 +296,157 @@ impl StreamRetryBudget {
     pub(super) fn reset(&mut self) {
         self.spent = 0;
     }
+}
+
+fn is_excluded_from_unknown_outcome_retry(error: &anyhow::Error, message: &str) -> bool {
+    if error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<crate::llm_client::LlmError>(),
+            Some(
+                crate::llm_client::LlmError::QuotaExhausted(_)
+                    | crate::llm_client::LlmError::QuotaWindow { .. }
+                    | crate::llm_client::LlmError::RateLimited { .. }
+                    | crate::llm_client::LlmError::AuthenticationError(_)
+                    | crate::llm_client::LlmError::AuthorizationError(_)
+                    | crate::llm_client::LlmError::InvalidRequest { .. }
+                    | crate::llm_client::LlmError::ModelError(_)
+                    | crate::llm_client::LlmError::ContentPolicyError(_)
+                    | crate::llm_client::LlmError::ContextLengthError(_)
+                    | crate::llm_client::LlmError::ServerError { .. }
+                    | crate::llm_client::LlmError::HeaderTimeout { .. }
+                    | crate::llm_client::LlmError::ConnectError { .. }
+                    | crate::llm_client::LlmError::Other(_)
+            )
+        )
+    }) {
+        return true;
+    }
+    let full_chain = format!("{error:#}");
+    for text in [message, full_chain.as_str()] {
+        if matches!(
+            codewhale_error_taxonomy::classify_error_message(text),
+            codewhale_error_taxonomy::ErrorCategory::Authentication
+                | codewhale_error_taxonomy::ErrorCategory::Authorization
+                | codewhale_error_taxonomy::ErrorCategory::Budget
+                | codewhale_error_taxonomy::ErrorCategory::RateLimit
+                | codewhale_error_taxonomy::ErrorCategory::InvalidInput
+        ) {
+            return true;
+        }
+        let lower = text.to_ascii_lowercase();
+        if [
+            "quota",
+            "credit",
+            "billing",
+            "subscription",
+            "insufficient balance",
+            "insufficient_quota",
+            "payment required",
+            "plan limit",
+            "plan expired",
+            "upgrade your plan",
+            "unauthorized",
+            "forbidden",
+            "invalid api key",
+            "http 401",
+            "http 402",
+            "http 403",
+            "http 429",
+            "status 401",
+            "status 402",
+            "status 403",
+            "status 429",
+            "(401",
+            "(402",
+            "(403",
+            "(429",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn unknown_outcome_open_retry_reason(
+    error: &anyhow::Error,
+    message: &str,
+) -> Option<&'static str> {
+    if is_excluded_from_unknown_outcome_retry(error, message) {
+        return None;
+    }
+    error.chain().find_map(|cause| {
+        if let Some(llm) = cause.downcast_ref::<crate::llm_client::LlmError>() {
+            return match llm {
+                crate::llm_client::LlmError::NetworkError(_) => {
+                    Some("transport error with unknown outcome")
+                }
+                crate::llm_client::LlmError::Timeout(_) => {
+                    Some("transport timeout with unknown outcome")
+                }
+                _ => None,
+            };
+        }
+        cause.downcast_ref::<reqwest::Error>().and_then(|err| {
+            match crate::llm_client::LlmError::from_reqwest(err) {
+                crate::llm_client::LlmError::NetworkError(_) => {
+                    Some("transport error with unknown outcome")
+                }
+                crate::llm_client::LlmError::Timeout(_) => {
+                    Some("transport timeout with unknown outcome")
+                }
+                _ => None,
+            }
+        })
+    })
+}
+
+pub(super) fn unknown_outcome_stream_retry_reason(
+    error: &anyhow::Error,
+    message: &str,
+) -> Option<&'static str> {
+    if is_excluded_from_unknown_outcome_retry(error, message) {
+        return None;
+    }
+    let full_chain = format!("{error:#}");
+    let combined_lower = format!(
+        "{}\n{}",
+        message.to_ascii_lowercase(),
+        full_chain.to_ascii_lowercase()
+    );
+    if [
+        "anthropic stream error",
+        "responses api error",
+        "anthropic api error",
+        "server error",
+        "http 5",
+    ]
+    .iter()
+    .any(|needle| combined_lower.contains(needle))
+    {
+        return None;
+    }
+    if combined_lower.contains("stream closed before") {
+        return Some("stream closed before completion marker with no output");
+    }
+    if unknown_outcome_open_retry_reason(error, message).is_some() {
+        return Some("stream transport failed before any output");
+    }
+    if [
+        "stream read error",
+        "error decoding response body",
+        "chunk decode error",
+        "body decode",
+        "error reading a body from connection",
+    ]
+    .iter()
+    .any(|needle| combined_lower.contains(needle))
+    {
+        return Some("stream dropped before any output");
+    }
+    None
 }
 
 /// Failures in a row, on one model with one upstream HTTP status, at which the

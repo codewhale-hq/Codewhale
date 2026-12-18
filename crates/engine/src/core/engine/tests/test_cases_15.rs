@@ -29,8 +29,7 @@ fn subagent_results_are_summarized_before_parent_context_insertion() {
     assert!(context.contains("verify side effects with `read`"));
     assert!(!context.contains("read_file") && !context.contains("list_dir"));
     assert!(context.contains("handle_read"));
-    // #6747: the guidance names only callable tools (no hidden `File`) and
-    // teaches the deferred `handle_read` activation path.
+    // #6747: the guidance names only callable tools (no hidden `File`).
     crate::tools::canonical_action_test_support::assert_text_names_only_callable_tools(
         "sub-agent summary guidance",
         &super::context::subagent_summary_guidance(),
@@ -145,6 +144,42 @@ fn run_verifiers_results_are_structured_before_context_insertion() {
         !context.contains(&noisy_success),
         "successful gate stdout should not be copied into parent context"
     );
+}
+
+#[test]
+fn mixed_run_verifiers_results_keep_failures_and_running_jobs_in_context() {
+    let output = ToolResult::success(
+        json!({
+            "success": false,
+            "summary": "1 passed, 1 failed, 0 skipped; 1 verifier gate(s) running in the background.",
+            "completed_gates": [
+                {"name": "a-pass", "ecosystem": "rust", "status": "passed", "exit_code": 0},
+                {
+                    "name": "b-fail",
+                    "ecosystem": "rust",
+                    "status": "failed",
+                    "exit_code": 1,
+                    "stdout": "format diff"
+                }
+            ],
+            "jobs": [
+                {"name": "slow", "ecosystem": "go", "status": "running", "task_id": "shell_1"}
+            ]
+        })
+        .to_string(),
+    );
+
+    let context = compact_tool_result_for_context("deepseek-v4-pro", "run_verifiers", &output);
+
+    let failed = context
+        .find("- b-fail (rust): failed exit=1")
+        .expect("failure");
+    let passed = context
+        .find("- a-pass (rust): passed exit=0")
+        .expect("pass");
+    assert!(failed < passed, "{context}");
+    assert!(context.contains("detail: format diff"));
+    assert!(context.contains("- slow (go): running task_id=shell_1"));
 }
 
 #[test]
@@ -1083,7 +1118,6 @@ fn external_prompt_wording_never_changes_effective_mode_or_authority() {
         assert_eq!(policy.auto_approve, auto_approve, "{content}");
         assert_eq!(policy.approval_mode, approval_mode, "{content}");
         assert!(policy.allow_shell, "{content}");
-        assert!(policy.dynamic_active_tools.is_empty(), "{content}");
         assert!(policy.status().is_none(), "{content}");
     }
 }
@@ -1406,6 +1440,7 @@ fn turn_metadata_skips_tool_result_messages() {
     engine.session.add_message(Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: "call_42".to_string(),
             content: "pub fn sample() {}".to_string(),
@@ -1508,6 +1543,7 @@ fn turn_metadata_skips_when_only_tool_results_trail() {
     engine.session.add_message(Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: "call_42".to_string(),
             content: "pub fn sample() {}".to_string(),

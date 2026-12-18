@@ -13,6 +13,13 @@ test('speech default, design and clone selection use captured presence only', ()
   assert.deepEqual(metadata(options({ has_clone_path: true })), { model: 'mimo-v2.5-tts-voiceclone', instruction: null, voice: 'clone' })
   assert.deepEqual(metadata(options({ has_voice: true, voice_nonempty: true, voice_is_data_uri: true })), { model: 'mimo-v2.5-tts-voiceclone', instruction: null, voice: 'raw' })
 })
+test('MiniMax speech preserves the selected model, voice mode and wire format', () => {
+  assert.deepEqual(metadata(options({ minimax: true, model: 'speech-2.8-hd' })), { model: 'speech-2.8-hd', instruction: null, voice: 'default' })
+  assert.equal(metadata(options({ minimax: true, model: 'speech-2.8-turbo', has_voice: true, voice_nonempty: true })).voice, 'raw')
+  for (const [format, expected] of [['FLAC', 'flac'], ['pcm16', 'pcm']]) {
+    assert.equal(metadata(project('speech_format', { surface: 'tool', minimax: true, format })).format, expected)
+  }
+})
 test('explicit canonical model wins, while actual voice remains in Core', () => {
   assert.equal(metadata(options({ model: 'mimo-v2-tts', voice_prompt: 'Design prompt' })).model, 'mimo-v2-tts')
   assert.equal(metadata(options({ model: 'mimo-v2.5-tts-voicedesign', has_voice: true, voice_nonempty: true, instruction: 'warm' })).voice, 'omit')

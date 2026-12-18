@@ -202,19 +202,14 @@ pub fn run_editor_on_path(path: &std::path::Path, line: Option<u32>) -> io::Resu
 /// composer and a file editor cannot drift on terminal-mode restoration.
 pub(crate) fn spawn_editor_for_path(
     terminal: &mut Terminal<ColorCompatBackend<Stdout>>,
-    use_alt_screen: bool,
     use_mouse_capture: bool,
     use_bracketed_paste: bool,
     path: &std::path::Path,
     line: Option<u32>,
 ) -> io::Result<EditorOutcome> {
-    with_suspended_tui(
-        terminal,
-        use_alt_screen,
-        use_mouse_capture,
-        use_bracketed_paste,
-        || run_editor_on_path(path, line),
-    )
+    with_suspended_tui(terminal, use_mouse_capture, use_bracketed_paste, || {
+        run_editor_on_path(path, line)
+    })
 }
 
 /// Suspend the TUI, run the external editor on `current`, then re-enter the
@@ -224,18 +219,13 @@ pub(crate) fn spawn_editor_for_path(
 /// still attempts to fully restore the terminal before returning.
 pub(crate) fn spawn_editor_for_input(
     terminal: &mut Terminal<ColorCompatBackend<Stdout>>,
-    use_alt_screen: bool,
     use_mouse_capture: bool,
     use_bracketed_paste: bool,
     current: &str,
 ) -> io::Result<EditorOutcome> {
-    with_suspended_tui(
-        terminal,
-        use_alt_screen,
-        use_mouse_capture,
-        use_bracketed_paste,
-        || run_editor_raw(current),
-    )
+    with_suspended_tui(terminal, use_mouse_capture, use_bracketed_paste, || {
+        run_editor_raw(current)
+    })
 }
 
 /// Hand the terminal to a child, run `body`, and restore the TUI.
@@ -245,7 +235,6 @@ pub(crate) fn spawn_editor_for_input(
 /// being reported.
 fn with_suspended_tui(
     terminal: &mut Terminal<ColorCompatBackend<Stdout>>,
-    use_alt_screen: bool,
     use_mouse_capture: bool,
     use_bracketed_paste: bool,
     body: impl FnOnce() -> io::Result<EditorOutcome>,
@@ -277,18 +266,14 @@ fn with_suspended_tui(
         use_bracketed_paste,
     );
     let _ = disable_raw_mode();
-    if use_alt_screen {
-        let _ = super::ui::leave_alt_screen(terminal.backend_mut());
-    }
+    let _ = super::ui::leave_alt_screen(terminal.backend_mut());
 
     // 2. Run the child (synchronous; inherits stdio).
     let result = body();
 
     // 3. Resume — best-effort restoration regardless of `result`.
     let _ = enable_raw_mode();
-    if use_alt_screen {
-        let _ = super::ui::enter_alt_screen(terminal.backend_mut());
-    }
+    let _ = super::ui::enter_alt_screen(terminal.backend_mut());
     super::ui::recover_terminal_modes(
         terminal.backend_mut(),
         use_mouse_capture,

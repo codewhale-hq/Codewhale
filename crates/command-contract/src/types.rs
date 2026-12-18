@@ -27,7 +27,6 @@ impl CommandMode {
             "agent" | "act" | "work" | "auto" | "1" => Some(Self::Agent),
             "plan" | "2" => Some(Self::Plan),
             other if Self::is_retired_operate_alias(other) => Some(Self::Agent),
-            other if Self::is_legacy_bypass_alias(other) => Some(Self::Agent),
             _ => None,
         }
     }
@@ -75,16 +74,6 @@ pub enum CommandApprovalMode {
 pub enum CommandCurrency {
     Usd,
     Cny,
-}
-
-/// Terminal screen mode visible to `/fullscreen` and `/inline` (FEAT-028 D5).
-/// Mirrors the TUI `ScreenMode`; the host adapter owns the actual viewport swap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommandScreenMode {
-    /// Alternate screen buffer.
-    Fullscreen,
-    /// Full-height inline viewport with no alternate screen.
-    Inline,
 }
 
 /// Workbar placement, mirroring the TUI `WorkSurfacePlacement`.

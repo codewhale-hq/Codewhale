@@ -33,9 +33,8 @@ impl Drop for TestEnv {
 }
 
 /// Cross-language fixture signed with the TEST-ONLY key.
-const FIXTURE_V7: &str = include_str!("../../../docs/cloud-facts/fixtures/envelope-stable-v7.json");
-const FIXTURE_FUTURE_V8: &str =
-    include_str!("../../../docs/cloud-facts/fixtures/envelope-future-only-v8.json");
+const FIXTURE_V7: &str = include_str!("../fixtures/envelope-stable-v7.json");
+const FIXTURE_FUTURE_V8: &str = include_str!("../fixtures/envelope-future-only-v8.json");
 
 fn test_keys() -> &'static [TrustedKey] {
     static KEYS: OnceLock<Vec<TrustedKey>> = OnceLock::new();

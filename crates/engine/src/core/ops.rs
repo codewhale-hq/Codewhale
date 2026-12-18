@@ -252,6 +252,7 @@ pub enum TurnInputAuthorship {
     #[default]
     NotPerson,
     Person(String),
+    BundledTeamCommand(String),
     ApprovedPlan(String),
 }
 
@@ -443,6 +444,11 @@ pub enum Op {
         model: String,
         mode: AppMode,
         route_limits: Option<codewhale_config::route::RouteLimits>,
+    },
+
+    SetRoute {
+        route: Box<ResolvedRuntimeRoute>,
+        mode: AppMode,
     },
 
     /// Update auto-compaction settings

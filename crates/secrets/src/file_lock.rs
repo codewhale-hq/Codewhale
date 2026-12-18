@@ -186,7 +186,7 @@ fn classify_store_mode(
 /// The same rule, with the same reasoning, lives in
 /// `codewhale_config::private_directory::private_footing`. This crate is below
 /// `codewhale-config` in the graph, so it cannot call it; the probe is a dozen
-/// lines and the alternative is a dependency cycle. `scripts/ohos-secrets-store-smoke.sh`
+/// lines and the alternative is a dependency cycle. `scripts/ohos/ohos-secrets-store-smoke.sh`
 /// covers the synthesising branch end to end against a real mount; the tests
 /// here cover everything a portable filesystem can produce.
 #[cfg(unix)]

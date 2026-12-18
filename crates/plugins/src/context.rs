@@ -96,7 +96,7 @@ impl PluginDiscoveryContext {
         Arc::new(Self {
             state_path,
             user_plugins_dir,
-            builtin_plugin_dirs: Vec::new().into(),
+            builtin_plugin_dirs: super::builtin::materialized_dirs().into(),
             host_environment,
             managed_policy_path,
         })

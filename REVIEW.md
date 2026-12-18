@@ -13,15 +13,23 @@ can be compared.
 - **At the frozen release candidate**, over every commit since the last
   release, as part of `docs/RELEASE_CHECKLIST.md`.
 - **Never as a required check.** For a contributor, review is advice. It never
-  blocks, labels or closes a pull request. Maintainers fix small findings on
-  the contributor's branch or on `main`, as [CONTRIBUTING.md](CONTRIBUTING.md)
+  blocks, labels or closes a contribution. Maintainers fix findings while
+  integrating it, as [CONTRIBUTING.md](CONTRIBUTING.md)
   describes under "How Your Contribution Lands".
+
+## What a green check covers
+
+| Check | Evidence |
+| --- | --- |
+| [Main landing](.github/workflows/main-landing.yml) | Formatting, changelog sync, budget checks and their self-tests, generated facts and range checks. A successful dispatch only confirms that full CI was requested. |
+| [Full CI](.github/workflows/ci.yml) | Check the run for the exact commit. Inspect workspace Clippy with all targets and features, test jobs and any skipped jobs before recording the result. |
+| [Release checklist](docs/RELEASE_CHECKLIST.md) | Record platform and packaged lifecycle results separately for the frozen candidate. |
 
 ## Before the passes
 
 1. Find the intent. It is the issue the change links: a public `#N`, or for
    maintainers the Linear issue named in the commit message. Without one, the
-   pull request description and commit messages are the intent.
+   contribution's description and commit messages are the intent.
 2. Read the diff against its merge base, then read the callers of everything
    it changed. A review of the diff alone misses broken callers.
 3. Note the revision you reviewed. A finding against a stale tree is not a
@@ -63,11 +71,10 @@ can be compared.
 
 ## Pass 3: contract and compliance
 
-- **CHANGELOG.** A user-visible change carries its line at the top of the
-  matching `[Unreleased]` section in the same commit, written for users and
-  citing public issues as `(#N)`, never internal tracker ids. Contributor
-  credit comes in addition to the line. The procedure is step 2 of
-  [docs/skills/cw-land](docs/skills/cw-land/SKILL.md).
+- **CHANGELOG.** A user-visible change carries one `changes/<slug>.md`
+  [fragment](CONTRIBUTING.md#changelog-fragments) in the same commit, written
+  for users and citing public issues as `#N`, never internal tracker ids, and
+  does not edit `CHANGELOG.md`. Contributor credit goes in its `credit:` line. Follow the [contributor credit guidelines](CONTRIBUTING.md#your-credit).
 - **Feature registry.** A new command, `[features]` flag, provider or
   user-visible feature has its row in `docs/features.toml`.
 - **Localization.** User-facing strings go through the locale packs and keep
@@ -81,16 +88,15 @@ can be compared.
 | The change touched | Run |
 | --- | --- |
 | Any Rust | `cargo fmt --all -- --check`, then `scripts/dev-test.sh <area or path>` |
-| Generated files and ratchets | `scripts/preflight.sh --check` |
 | `#[allow(dead_code)]` | `python3 scripts/check-dead-code-budget.py` |
 | Async code | `python3 scripts/check-blocking-calls-budget.py` |
+| A large source file | `python3 scripts/check-file-size-budget.py` |
 | TUI strings | `python3 scripts/check-tui-locale-parity.py`, `scripts/check-tui-product-vocabulary.sh` |
-| User-facing English copy | `python3 scripts/check-lexicon.py` |
 | READMEs | `python3 scripts/check-readme-translations.py`, `scripts/check-readme-locales.sh` |
 | The provider registry | `python3 scripts/check-provider-registry.py` |
 | `config.example.toml` | `python3 scripts/check-config-example.py` |
 | A feature flag or command | `cargo test -p codewhale-tui --test feature_registry` |
-| `CHANGELOG.md` or credit | `sh scripts/sync-changelog.sh`, `python3 scripts/check-contributor-credit.py` |
+| A changelog fragment or credit | `python3 scripts/release/compile-changelog.py --check`, `python3 scripts/check-contributor-credit.py` |
 | Versions | `bash scripts/release/check-versions.sh` |
 
 Do not ask for new tests or code comments; this repository adds neither unless
@@ -119,7 +125,7 @@ the change.
 
 Group nits into one list instead of one comment each. Leave formatting to
 `cargo fmt` and clippy. When nits are all a review found, say the change is
-fine to merge and leave the list for the author to take or leave.
+fine to land and leave the list for the author to take or leave.
 
 ## Report
 
@@ -127,5 +133,5 @@ fine to merge and leave the list for the author to take or leave.
   trigger, the impact, the smallest fix and its evidence.
 - What you verified (commands and results), kept apart from what you only
   read, and what you did not review.
-- On a contributor's pull request, thank them for the specific thing they did,
-  keep every finding actionable, and offer to fix small ones on their branch.
+- On a contributor's work, thank them for the specific thing they did and keep
+  every finding actionable.

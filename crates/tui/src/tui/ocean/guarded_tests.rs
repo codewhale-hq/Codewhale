@@ -193,3 +193,92 @@ fn guarded_ocean_clip_cannot_modify_cells_outside_the_request() {
         }
     }
 }
+
+#[test]
+fn guarded_ocean_volumetric_caustics_shimmer_open_water_and_preserve_text() {
+    let theme = codewhale_palette::UNDERWATER_UI_THEME;
+    let area = Rect::new(0, 0, 60, 16);
+    let mut animated_buf = ordinary(area);
+    animated_buf[(4, 2)].set_symbol("A").set_fg(theme.text_body);
+    let mut still_buf = animated_buf.clone();
+    let protected = [Rect::new(20, 0, 10, 6)];
+
+    let animated = column(area, ShellPhase::Working, 3_200);
+    animated.paint_matching_native(
+        area,
+        &mut animated_buf,
+        theme.surface_bg,
+        &theme,
+        &protected,
+    );
+
+    let still = OceanColumn::new(
+        OceanRamp::for_theme(&theme).unwrap(),
+        area,
+        3_200,
+        None,
+        ShellPhase::Working,
+        false,
+        0,
+        30,
+    )
+    .with_paint_caps(Some(caps(codewhale_palette::ColorDepth::TrueColor)));
+    still.paint_matching_native(area, &mut still_buf, theme.surface_bg, &theme, &protected);
+
+    let shimmered = (0..8)
+        .flat_map(|y| (0..60).map(move |x| (x, y)))
+        .filter(|&(x, y)| animated_buf[(x, y)].bg != animated.color_at_y(y))
+        .count();
+    assert!(shimmered > 0);
+    assert_eq!(animated_buf[(4, 2)].bg, animated.color_at_y(2));
+    for y in 0..6 {
+        for x in 20..30 {
+            assert_eq!(animated_buf[(x, y)].bg, theme.surface_bg);
+        }
+    }
+    assert_eq!(still_buf[(1, 0)].bg, still.color_at_y(0));
+}
+
+#[test]
+fn launch_light_reaches_shell_bands_at_both_color_depths_and_keeps_foreground() {
+    let area = Rect::new(7, 5, 102, 40);
+    let theme = codewhale_palette::UNDERWATER_UI_THEME;
+    let reserved = Rect::new(45, 20, 24, 3);
+    let mut source = ordinary(area);
+    source[(46, 15)].set_char('A').set_fg(theme.text_body);
+    source[(48, 18)]
+        .set_char('B')
+        .modifier
+        .insert(Modifier::REVERSED);
+    let dark = codewhale_ratatui::color::relative_luminance;
+    for depth in [
+        codewhale_palette::ColorDepth::TrueColor,
+        codewhale_palette::ColorDepth::Ansi256,
+    ] {
+        let draw = |elapsed, clips: &[Rect]| {
+            let mut buf = source.clone();
+            let column = column(area, ShellPhase::Idle, elapsed)
+                .with_paint_caps(Some(caps(depth)))
+                .with_directional_light(true);
+            for &clip in clips {
+                column.paint_matching_native(clip, &mut buf, theme.surface_bg, &theme, &[reserved]);
+            }
+            buf
+        };
+        let whole = draw(0, &[area]);
+        let split = [Rect::new(7, 5, 102, 27), Rect::new(7, 32, 102, 13)];
+        assert_eq!(whole, draw(9_000, &split));
+        assert_eq!(whole[(48, 18)], source[(48, 18)]);
+        assert_eq!(whole[(52, 22)], source[(52, 22)]);
+        assert_eq!(whole[(46, 15)].symbol(), "A");
+        assert_eq!(whole[(46, 15)].fg, theme.text_body);
+
+        let sun = dark(whole[(86, 6)].bg).unwrap();
+        let shade = dark(whole[(12, 6)].bg).unwrap();
+        let floor = dark(whole[(86, 43)].bg).unwrap();
+        assert!(
+            sun > 2.0 * shade && shade > floor,
+            "{depth:?}: {sun}, {shade}, {floor}"
+        );
+    }
+}

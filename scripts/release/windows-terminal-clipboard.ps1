@@ -81,7 +81,7 @@ try {
     Write-Output 'desktop stage: focusing owned Terminal'
     Focus-OwnedWindow
     Write-Output 'desktop stage: reading composer accessibility'
-    Wait-For { (Read-Terminal).Contains('Type a message') } 'Codewhale composer'
+    Wait-For { (Read-Terminal).Contains('Describe a task') } 'Codewhale composer'
     Write-Output 'desktop stage: composer ready'
     Capture 'ready'
     @{ processId = $ownedPid; readyAt = [DateTime]::UtcNow.ToString('o') } | ConvertTo-Json |

@@ -72,6 +72,7 @@ impl ProviderNativeSearchClient {
                 | ProviderKind::Zai
                 | ProviderKind::ModelstudioTokenPlan
                 | ProviderKind::Deepseek
+                | ProviderKind::DeepseekAnthropic
                 | ProviderKind::Moonshot
         )
         .then_some(Self { inner })
@@ -175,7 +176,16 @@ impl ProviderNativeSearchClient {
             parsed.citations.truncate(usize::from(request.max_results));
             return Ok(parsed);
         }
+        let deepseek_messages = matches!(
+            self.inner.api_provider,
+            ProviderKind::Deepseek | ProviderKind::DeepseekAnthropic
+        ) && self.inner.wire_format == super::WireFormat::AnthropicMessages;
         let body = match self.inner.api_provider {
+            _ if deepseek_messages => build_deepseek_messages_search(
+                self.model(),
+                request,
+                self.answer_output_tokens(PRIOR_NATIVE_SEARCH_OUTPUT_TOKENS),
+            )?,
             ProviderKind::Openai => build_responses_search_body(
                 &self.inner.default_model,
                 request,
@@ -191,11 +201,7 @@ impl ProviderNativeSearchClient {
                 request,
                 ResponsesSearchDialect::ModelStudio,
             ),
-            ProviderKind::Deepseek => build_responses_search_body(
-                &self.inner.default_model,
-                request,
-                ResponsesSearchDialect::Deepseek,
-            ),
+            ProviderKind::Deepseek => build_deepseek_search_body(self.model(), request)?,
             ProviderKind::Anthropic => build_anthropic_search_body(
                 &self.inner.default_model,
                 request,
@@ -212,6 +218,7 @@ impl ProviderNativeSearchClient {
             _ => bail!("active provider has no native web-search adapter"),
         };
         let url = match self.inner.api_provider {
+            _ if deepseek_messages => anthropic_messages_url(&self.inner.base_url),
             ProviderKind::Openai | ProviderKind::Xai | ProviderKind::ModelstudioTokenPlan => {
                 responses_api_url(
                     &self.inner.base_url,
@@ -245,10 +252,11 @@ impl ProviderNativeSearchClient {
             .context("provider-native web search request failed")?;
         let payload = read_bounded_json(response, MAX_NATIVE_SEARCH_RESPONSE_BYTES).await?;
         let mut parsed = match self.inner.api_provider {
-            ProviderKind::Openai
-            | ProviderKind::Xai
-            | ProviderKind::ModelstudioTokenPlan
-            | ProviderKind::Deepseek => parse_responses_search(&payload),
+            _ if deepseek_messages => parse_deepseek_messages_search(&payload)?,
+            ProviderKind::Openai | ProviderKind::Xai | ProviderKind::ModelstudioTokenPlan => {
+                parse_responses_search(&payload)
+            }
+            ProviderKind::Deepseek => parse_deepseek_search(&payload)?,
             ProviderKind::Anthropic => parse_anthropic_search(&payload),
             ProviderKind::XiaomiMimo => parse_mimo_search(&payload),
             ProviderKind::Zai => zai::parse(&payload),
@@ -321,7 +329,6 @@ enum ResponsesSearchDialect {
     Openai,
     Xai,
     ModelStudio,
-    Deepseek,
 }
 
 fn search_prompt(request: &ProviderNativeSearchRequest) -> String {
@@ -364,11 +371,50 @@ fn build_responses_search_body(
         ResponsesSearchDialect::ModelStudio => {
             body["tool_choice"] = json!("required");
         }
-        ResponsesSearchDialect::Deepseek => {
-            body["tool_choice"] = json!({ "type": "web_search" });
-        }
     }
     body
+}
+
+fn build_deepseek_messages_search(
+    model: &str,
+    request: &ProviderNativeSearchRequest,
+    max_tokens: u32,
+) -> Result<Value> {
+    if !request.domains.is_empty()
+        || !matches!(
+            model,
+            "deepseek-flash" | "deepseek-v4-flash" | "deepseek-v4-flash-vision-exp"
+        )
+    {
+        bail!("DeepSeek Messages search requires Flash and does not support domain filters");
+    }
+    let search = super::deepseek_tools::DEEPSEEK_WEB_SEARCH_TOOL;
+    Ok(json!({
+        "model":model,"max_tokens":max_tokens,"thinking":{"type":"disabled"},
+        "tools":[{"type":search,"name":search}],
+        "messages":[{"role":"user","content":search_prompt(request)}]
+    }))
+}
+
+fn build_deepseek_search_body(model: &str, request: &ProviderNativeSearchRequest) -> Result<Value> {
+    if !request.domains.is_empty() {
+        bail!("DeepSeek native web search cannot enforce domain filters");
+    }
+    let mut body = json!({
+        "model": model,
+        "input": search_prompt(request),
+    });
+    match model {
+        "deepseek-flash" | "deepseek-v4-flash" | "deepseek-v4-flash-vision-exp" => {
+            body["tools"] = json!([{ "type": super::deepseek_tools::DEEPSEEK_WEB_SEARCH_TOOL }]);
+            body["reasoning"] = json!({ "effort": "none" });
+        }
+        "deepseek-v4-pro" => {
+            body["tools"] = json!([{ "type": "web_search" }]);
+        }
+        _ => bail!("DeepSeek native web search is unavailable for the selected model"),
+    }
+    Ok(body)
 }
 
 fn build_anthropic_search_body(
@@ -495,6 +541,112 @@ fn parse_responses_search(payload: &Value) -> ProviderNativeSearchResponse {
         citations,
         truncated,
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("DeepSeek declined web search")]
+pub(crate) struct SearchRefused;
+
+fn parse_deepseek_messages_search(payload: &Value) -> Result<ProviderNativeSearchResponse> {
+    let stop = payload["stop_reason"].as_str();
+    if codewhale_models::is_refusal_stop_reason(stop) || payload["refusal"].is_string() {
+        return Err(SearchRefused.into());
+    }
+    if !matches!(stop, Some("end_turn" | "max_tokens")) || !payload["error"].is_null() {
+        bail!("DeepSeek Messages search did not complete");
+    }
+    let blocks = payload["content"]
+        .as_array()
+        .context("Missing search results")?;
+    if blocks.iter().any(|block| block["type"] == "refusal") {
+        return Err(SearchRefused.into());
+    }
+    if !blocks
+        .iter()
+        .any(|block| block["type"] == "web_search_tool_result" && block["content"].is_array())
+    {
+        bail!("DeepSeek Messages returned no search result block");
+    }
+    let result = parse_anthropic_search(payload);
+    if result.citations.is_empty() {
+        bail!("DeepSeek Messages returned no verifiable source");
+    }
+    Ok(result)
+}
+
+fn parse_deepseek_search(payload: &Value) -> Result<ProviderNativeSearchResponse> {
+    if codewhale_models::is_refusal_stop_reason(payload["incomplete_details"]["reason"].as_str())
+        || codewhale_models::is_refusal_stop_reason(payload["error"]["code"].as_str())
+        || payload["refusal"].is_string()
+    {
+        return Err(SearchRefused.into());
+    }
+    let truncated = payload["status"] == "incomplete"
+        && payload["incomplete_details"]["reason"] == "max_output_tokens";
+    if !payload["error"].is_null() || (payload["status"] != "completed" && !truncated) {
+        bail!("DeepSeek web search did not complete");
+    }
+    let mut answer_parts = Vec::new();
+    let mut citations = Vec::new();
+    let mut searched = false;
+    for item in payload["output"].as_array().into_iter().flatten() {
+        match item["type"].as_str() {
+            Some("web_search_call") if item["status"] == "completed" => {
+                let action = &item["action"];
+                if !matches!(
+                    action["type"].as_str(),
+                    Some("search" | "open_page" | "find_in_page")
+                ) {
+                    continue;
+                }
+                searched = true;
+                let sources = action["sources"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .chain(item["sources"].as_array().into_iter().flatten())
+                    .chain([&action["page"], action]);
+                for source in sources {
+                    let snippet = source["snippet"].as_str().map(str::to_owned);
+                    let published = source["published_at"].as_str().map(str::to_owned);
+                    push_citation(
+                        &mut citations,
+                        citation_from_value(source, snippet, published),
+                    );
+                }
+            }
+            Some("message") => {
+                for block in item["content"].as_array().into_iter().flatten() {
+                    if block["type"] == "refusal" {
+                        return Err(SearchRefused.into());
+                    }
+                    if block["type"] != "output_text" {
+                        continue;
+                    }
+                    if let Some(text) = block["text"].as_str() {
+                        answer_parts.push(text.trim().to_owned());
+                    }
+                    for annotation in block["annotations"].as_array().into_iter().flatten() {
+                        if annotation["type"] == "url_citation" {
+                            push_citation(
+                                &mut citations,
+                                citation_from_value(annotation, None, None),
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !searched || citations.is_empty() {
+        bail!("DeepSeek returned no completed web search with structured sources");
+    }
+    Ok(ProviderNativeSearchResponse {
+        answer: joined_answer(answer_parts),
+        citations,
+        truncated,
+    })
 }
 
 fn parse_anthropic_search(payload: &Value) -> ProviderNativeSearchResponse {
@@ -832,18 +984,105 @@ mod tests {
         assert!(body.get("store").is_none());
     }
 
+    fn deepseek_request() -> ProviderNativeSearchRequest {
+        ProviderNativeSearchRequest {
+            domains: vec![],
+            ..request()
+        }
+    }
+
     #[test]
-    fn deepseek_payload_uses_its_responses_search_contract() {
-        let body = build_responses_search_body(
+    fn deepseek_search_uses_distinct_responses_contracts() {
+        for model in [
+            "deepseek-flash",
             "deepseek-v4-flash",
-            &request(),
-            ResponsesSearchDialect::Deepseek,
+            "deepseek-v4-flash-vision-exp",
+        ] {
+            let body = build_deepseek_search_body(model, &deepseek_request()).unwrap();
+            assert_eq!(body["model"], model);
+            assert_eq!(body["tools"], json!([{"type":"deepseek_web_search"}]));
+            assert_eq!(body["reasoning"]["effort"], "none");
+            assert!(body.get("tool_choice").is_none());
+        }
+        let pro = build_deepseek_search_body("deepseek-v4-pro", &deepseek_request()).unwrap();
+        assert_eq!(pro["tools"], json!([{"type":"web_search"}]));
+        assert!(pro.get("tool_choice").is_none());
+        assert!(build_deepseek_search_body("deepseek-flash-extra", &deepseek_request()).is_err());
+        assert!(build_deepseek_search_body("deepseek-flash", &request()).is_err());
+    }
+
+    #[test]
+    fn deepseek_messages_search_preserves_the_wire_and_denies_refusal_fallback() {
+        let body =
+            build_deepseek_messages_search("deepseek-flash", &deepseek_request(), 2048).unwrap();
+        assert_eq!(
+            body["tools"][0],
+            json!({"name":"deepseek_web_search","type":"deepseek_web_search"})
         );
-        assert_eq!(body["tools"][0]["type"], "web_search");
-        assert!(body["tools"][0].get("filters").is_none());
-        assert_eq!(body["tool_choice"]["type"], "web_search");
-        assert!(body.get("include").is_none());
-        assert!(body.get("store").is_none());
+        assert!(body["messages"].is_array() && body["input"].is_null());
+        assert!(
+            build_deepseek_messages_search("deepseek-v4-pro", &deepseek_request(), 2048).is_err()
+        );
+        let answer = json!({"stop_reason":"end_turn","content":[
+            {"type":"web_search_tool_result","content":[{"type":"web_search_result","url":"https://example.org/page","title":"source"}]},
+            {"type":"text","text":"answer"}
+        ]});
+        assert_eq!(
+            parse_deepseek_messages_search(&answer)
+                .unwrap()
+                .citations
+                .len(),
+            1
+        );
+        for error in [
+            parse_deepseek_messages_search(&json!({"stop_reason":"refusal"})),
+            parse_deepseek_search(
+                &json!({"status":"incomplete","incomplete_details":{"reason":"content_filter"}}),
+            ),
+            parse_deepseek_search(
+                &json!({"status":"completed","output":[{"type":"message","content":[{"type":"refusal"}]}]}),
+            ),
+        ] {
+            assert!(error.err().unwrap().is::<SearchRefused>());
+        }
+    }
+
+    #[test]
+    fn deepseek_search_requires_completed_retrieval_and_structured_citations() {
+        let mut payload = json!({
+            "status":"completed", "output":[
+                {"type":"web_search_call","status":"completed","kind":"deep_search",
+                 "action":{"type":"search","queries":["release"],"sources":[]}},
+                {"type":"message","content":[{"type":"output_text",
+                 "text":"Guess https://guessed.example/","annotations":[]}]}
+            ]
+        });
+        assert!(parse_deepseek_search(&payload).is_err());
+        payload["output"][1]["content"][0]["annotations"] = json!([
+            {"type":"url_citation","url":"https://actual.example/","title":"Release"}
+        ]);
+        let parsed = parse_deepseek_search(&payload).unwrap();
+        assert_eq!(parsed.citations.len(), 1);
+        assert_eq!(parsed.citations[0].url, "https://actual.example/");
+        payload["output"][0]["status"] = json!("failed");
+        assert!(parse_deepseek_search(&payload).is_err());
+        payload["output"][0] = json!({"type":"web_search_call","status":"completed",
+            "kind":"read_link","action":{"type":"open_page","page":{
+                "url":"https://actual.example/","published_at":"2026-12-12"}}});
+        payload["status"] = json!("incomplete");
+        payload["incomplete_details"] = json!({"reason":"max_output_tokens"});
+        let partial = parse_deepseek_search(&payload).unwrap();
+        assert!(partial.truncated);
+        assert_eq!(partial.citations.len(), 1);
+        assert_eq!(
+            partial.citations[0].published.as_deref(),
+            Some("2026-12-12")
+        );
+        payload["incomplete_details"] = json!({"reason":"content_filter"});
+        assert!(parse_deepseek_search(&payload).is_err());
+        payload["status"] = json!("completed");
+        payload["output"][1]["content"][0] = json!({"type":"refusal"});
+        assert!(parse_deepseek_search(&payload).is_err());
     }
 
     #[test]
@@ -1254,16 +1493,20 @@ mod tests {
             .and(header("authorization", "Bearer deepseek-test-key"))
             .and(body_partial_json(json!({
                 "model": "deepseek-v4-flash",
-                "tools": [{ "type": "web_search" }],
-                "tool_choice": { "type": "web_search" }
+                "tools": [{ "type": "deepseek_web_search" }],
+                "reasoning": { "effort": "none" }
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "status": "completed",
                 "output": [
                     {
                         "type": "web_search_call",
+                        "status": "completed",
+                        "kind": "search",
                         "action": {
-                            "type": "open_page",
-                            "url": "https://example.com/deepseek"
+                            "type": "search",
+                            "sources": [{"url": "https://example.com/deepseek",
+                                "title": "DeepSeek", "snippet": "Synthetic result."}]
                         }
                     },
                     {
@@ -1298,10 +1541,17 @@ mod tests {
         let inner = CodewhaleClient::new(&config).expect("test DeepSeek client");
         let client = ProviderNativeSearchClient::new(inner).expect("DeepSeek native adapter");
 
-        let response = client.search(&request()).await.expect("native search");
+        let response = client
+            .search(&deepseek_request())
+            .await
+            .expect("native search");
 
         assert_eq!(response.answer.as_deref(), Some("Grounded answer."));
         assert_eq!(response.citations.len(), 1);
+        assert_eq!(
+            response.citations[0].snippet.as_deref(),
+            Some("Synthetic result.")
+        );
         assert_eq!(response.citations[0].url, "https://example.com/deepseek");
     }
 

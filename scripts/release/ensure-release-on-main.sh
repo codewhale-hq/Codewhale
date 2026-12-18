@@ -73,7 +73,6 @@ fi
 
 cat >&2 <<EOF
 ::error::Release source ${sha} is not reachable from ${remote}/${main_branch} (${main_sha}).
-Merge the release PR into ${main_branch} before tagging so GitHub processes
-closing keywords and the release PR shows as merged.
+Land the release commit on ${main_branch} before tagging.
 EOF
 exit 1

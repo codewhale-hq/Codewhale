@@ -182,10 +182,62 @@ pub fn nearest_key<'a>(
         .map(|(_, candidate)| candidate)
 }
 
+fn likely_config_typo(key: &str) -> Option<&'static str> {
+    if !(5..=64).contains(&key.len())
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        || config_key_home(key) != ConfigKeyHome::Unknown
+    {
+        return None;
+    }
+    let query = key.to_ascii_lowercase().replace('-', "_");
+    tui_config_fields()
+        .iter()
+        .chain(OTHER_READER_ROOT_KEYS)
+        .copied()
+        .find(|candidate| {
+            if candidate.len().abs_diff(query.len()) > 1
+                || candidate.contains('.')
+                || candidate.bytes().any(|b| b.is_ascii_uppercase())
+            {
+                return false;
+            }
+            let common = query
+                .bytes()
+                .zip(candidate.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let a = &query.as_bytes()[common..];
+            let b = &candidate.as_bytes()[common..];
+            match a.len().cmp(&b.len()) {
+                std::cmp::Ordering::Greater => &a[1..] == b,
+                std::cmp::Ordering::Less => a == &b[1..],
+                std::cmp::Ordering::Equal => {
+                    a.is_empty()
+                        || a[1..] == b[1..]
+                        || (a.len() > 1 && a[0] == b[1] && a[1] == b[0] && a[2..] == b[2..])
+                }
+            }
+        })
+}
+
+#[must_use]
+pub fn config_typo_warning(key: &str, value: &toml::Value) -> Option<String> {
+    if value.is_table() || value.is_array() {
+        return None;
+    }
+    let candidate = likely_config_typo(key)?;
+    Some(format!(
+        "config.toml key `{key}` is ignored; did you mean `{candidate}`?"
+    ))
+}
+
 /// The refusal `config set` gives for a key nothing reads.
 #[must_use]
 pub fn unknown_config_key_message(key: &str) -> String {
-    let hint = nearest_key(key, settable_keys())
+    let hint = likely_config_typo(key)
+        .or_else(|| nearest_key(key, settable_keys()))
         .map(|candidate| format!(" Did you mean `{candidate}`?"))
         .unwrap_or_default();
     format!(
@@ -215,14 +267,13 @@ pub fn resolved_stream_config(config: &ConfigToml) -> Result<toml::Value> {
 /// Write one settings.toml key through the same validator and locked
 /// transaction as `/settings`. Returns the file written.
 pub fn set_settings_value(key: &str, value: &str) -> Result<PathBuf> {
-    Settings::transact(|settings| settings.set(key, value))?;
-    Settings::path()
+    Settings::edit_persisted_key(key, Some(value))
 }
 
 /// The saved settings.toml value for `key`, without terminal or environment
 /// overlays, so `config get` reports what `config set` wrote.
 pub fn settings_value(key: &str) -> Result<Option<String>> {
-    Ok(Settings::load_persisted()?.value(key))
+    Ok(Settings::load_persisted_read_only()?.value(key.trim()))
 }
 
 /// The canonical settings.toml keys: each declared setting that `/set`
@@ -234,6 +285,75 @@ pub fn settings_toml_keys() -> impl Iterator<Item = &'static str> {
         .iter()
         .map(|def| def.key)
         .filter(|key| Settings::canonical_key(key) == Some(*key))
+}
+
+pub fn settings_editor_schema() -> serde_json::Value {
+    use codewhale_config::settings_schema::{SettingKind, setting};
+    use serde_json::{Map, Value, json};
+
+    let defaults = serde_json::to_value(Settings::default()).expect("serializable settings");
+    let mut properties = Map::new();
+    for key in settings_toml_keys() {
+        let def = setting(key).expect("declared setting");
+        let field = Settings::persisted_field_name(key);
+        let stored = defaults.get(field).filter(|value| !value.is_null());
+        let kind = match stored {
+            Some(Value::Array(_)) => "array",
+            Some(Value::Object(_)) => "object",
+            Some(Value::Bool(_)) => "boolean",
+            Some(Value::Number(value)) if value.is_i64() || value.is_u64() => "integer",
+            Some(Value::Number(_)) => "number",
+            Some(Value::String(_)) => "string",
+            _ => match def.kind {
+                SettingKind::Bool(_) => "boolean",
+                SettingKind::Int => "integer",
+                SettingKind::Float => "number",
+                SettingKind::Enum(_) | SettingKind::String => "string",
+            },
+        };
+        let mut property = json!({"type": kind});
+        if kind == "string" && matches!(def.kind, SettingKind::Enum(_)) {
+            property["enum"] = json!(def.values().unwrap_or_default());
+        }
+        use crate::settings::{
+            COMPACT_THRESHOLD_MAX, COMPACT_THRESHOLD_MIN, THINKING_PREVIEW_LINES_MAX,
+            WORK_SURFACE_SIDE_WIDTH_MAX, WORK_SURFACE_SIDE_WIDTH_MIN, WORK_SURFACE_TOP_HEIGHT_MAX,
+            WORK_SURFACE_TOP_HEIGHT_MIN,
+        };
+        let bounds = match field {
+            "work_surface_top_height" => Some((
+                json!(WORK_SURFACE_TOP_HEIGHT_MIN),
+                json!(WORK_SURFACE_TOP_HEIGHT_MAX),
+            )),
+            "work_surface_side_width" => Some((
+                json!(WORK_SURFACE_SIDE_WIDTH_MIN),
+                json!(WORK_SURFACE_SIDE_WIDTH_MAX),
+            )),
+            "auto_compact_threshold_percent" => {
+                Some((json!(COMPACT_THRESHOLD_MIN), json!(COMPACT_THRESHOLD_MAX)))
+            }
+            "thinking_preview_lines" => Some((json!(0), json!(THINKING_PREVIEW_LINES_MAX))),
+            "mention_menu_limit" | "mention_walk_depth" | "max_input_history" => {
+                Some((json!(0), json!(i64::MAX)))
+            }
+            _ => None,
+        };
+        if let Some((minimum, maximum)) = bounds {
+            property["minimum"] = minimum;
+            property["maximum"] = maximum;
+        }
+        if let Some(default) = stored {
+            property["default"] = default.clone();
+        }
+        properties.insert(field.to_owned(), property);
+    }
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Codewhale settings.toml",
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": true,
+    })
 }
 
 /// The TOML value `codewhale config set` stores for a config.toml root key
@@ -325,7 +445,8 @@ pub fn unread_config_keys<'a>(root_keys: impl IntoIterator<Item = &'a str>) -> V
                      `codewhale config unset {key}`)"
                 )
             } else {
-                let hint = nearest_key(key, settable_keys())
+                let hint = likely_config_typo(key)
+                    .or_else(|| nearest_key(key, settable_keys()))
                     .map(|candidate| format!("; did you mean `{candidate}`?"))
                     .unwrap_or_default();
                 format!("`{key}` is not read by anything{hint}")
@@ -337,6 +458,35 @@ pub fn unread_config_keys<'a>(root_keys: impl IntoIterator<Item = &'a str>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_schema_covers_editable_persisted_keys_and_declared_values() {
+        let schema = settings_editor_schema();
+        let properties = schema["properties"].as_object().unwrap();
+        let expected: std::collections::BTreeSet<_> = settings_toml_keys()
+            .map(Settings::persisted_field_name)
+            .collect();
+        assert_eq!(
+            properties
+                .keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected
+        );
+        assert_eq!(
+            properties["chrome_density"]["enum"],
+            serde_json::json!(["comfortable", "quiet"])
+        );
+        assert_eq!(properties["chrome_density"]["default"], "comfortable");
+        assert_eq!(properties["low_motion"]["type"], "boolean");
+        assert_eq!(properties["max_input_history"]["type"], "integer");
+        assert_eq!(properties["max_input_history"]["minimum"], 0);
+        assert_eq!(properties["work_surface_top_height"]["minimum"], 5);
+        assert_eq!(properties["work_surface_side_width"]["maximum"], 80);
+        assert_eq!(properties["auto_compact_threshold_percent"]["maximum"], 100);
+        assert!(!properties.contains_key("max_history"));
+        assert!(!properties.contains_key("provider"));
+    }
 
     #[test]
     fn config_key_home_routes_by_reader() {
@@ -456,6 +606,8 @@ mod tests {
         for (key, value) in [
             ("approval_policy", " On-Request "),
             ("approval_policy", "never"),
+            ("approval_policy", "ask"),
+            ("approval_policy", "auto-review"),
             ("sandbox_mode", "workspace-write"),
             ("verbosity", "concise"),
         ] {
@@ -466,7 +618,7 @@ mod tests {
             );
         }
         for (key, value, fix) in [
-            ("approval_policy", "ask", "on-request"),
+            ("approval_policy", "full-access", "on-request"),
             ("sandbox_mode", "full", "read-only"),
             ("verbosity", "quiet", "normal"),
         ] {
@@ -482,7 +634,7 @@ mod tests {
         }
         let error = format!(
             "{:#}",
-            config_toml_value("approval_policy", "ask").unwrap_err()
+            config_toml_value("approval_policy", "full-access").unwrap_err()
         );
         assert!(error.contains("on-request, untrusted, never"), "{error}");
         assert!(error.contains("settings.toml"), "{error}");
@@ -519,8 +671,11 @@ mod tests {
     fn config_set_and_loader_accept_the_same_closed_vocabulary() {
         for (key, value, valid) in [
             ("approval_policy", " ON-REQUEST ", true),
-            ("approval_policy", "ask", false),
+            ("approval_policy", "ask", true),
+            ("approval_policy", "auto-review", true),
+            ("approval_policy", "full-access", false),
             ("verbosity", " CONCISE ", true),
+            ("verbosity", "lean", true),
             ("verbosity", "quiet", false),
             ("sandbox_mode", " WORKSPACE-WRITE ", true),
             ("sandbox_mode", "full", false),
@@ -596,6 +751,38 @@ mod tests {
                 .expect("documented block parses");
         let unread = unread_config_keys(documented.keys().map(String::as_str));
         assert!(unread.is_empty(), "{unread:#?}");
+    }
+
+    #[test]
+    fn config_typo_warnings_are_narrow_and_preserve_extensions() {
+        let value = toml::Value::String("never-print-me".into());
+        for (key, expected) in [
+            ("approval_polcy", "approval_policy"),
+            ("sandbox_mdoe", "sandbox_mode"),
+            ("allow_shel", "allow_shell"),
+            ("default_text_modle", "default_text_model"),
+            ("max_subagentss", "max_subagents"),
+        ] {
+            let warning = config_typo_warning(key, &value).expect(key);
+            assert!(
+                warning.contains(expected) && !warning.contains("never-print-me"),
+                "{warning}"
+            );
+            assert!(unread_config_keys([key])[0].contains(expected));
+        }
+        for key in [
+            "approval_policy",
+            "provider",
+            "calm_mode",
+            "custom_extension",
+            "model\n",
+        ] {
+            assert_eq!(config_typo_warning(key, &value), None, "{key}");
+        }
+        assert!(
+            config_typo_warning("sandbox_mod", &toml::Value::Table(toml::Table::new())).is_none()
+        );
+        assert!(config_typo_warning("sandbox_mod", &toml::Value::Array(vec![])).is_none());
     }
 
     #[test]

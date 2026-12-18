@@ -15,6 +15,8 @@ explicit control-plane settings. `.env` is read from a stable regular-file
 handle, is capped at 1 MiB, and symbolic links, reparse points, and multiply
 linked files are rejected.
 
+In terminal `/settings`, select a row and press **F2** to read its effective and saved values, source, and storage path. For removable preferences, **Ctrl+R** clears the winning session override first. A second reset can remove the saved field from the active settings file. An explicitly saved default is removable. Settings controlled by policy, the environment, or the terminal identify their owner. Security changes use the dedicated permission and sandbox controls. Resetting a thinking preference restores the active configuration or route default. Fleet operator thinking identifies the selected Fleet as its owner.
+
 ## Reading and checking configuration from the CLI
 
 `codewhale config get <key>` reads scalar keys, whole tables such as `tools`,
@@ -25,9 +27,9 @@ and nested values apply the same recursive credential redaction as `config dump`
 notification commands. It refuses a key that nothing reads and suggests the
 nearest real key (`config set calm_mod on` names `calm_mode`). A settings.toml
 key such as `calm_mode` or `tool_collapse` is validated and written to the
-user-global settings.toml, not config.toml; `config get` reads it back from
-there even when an old config.toml copy (which nothing reads) is still present,
-and names that copy so you can `config unset` it. Settings keys have no project
+selected profile's settings file. `config get` reads it back from that file
+and `config unset` removes the preference there. Use `config edit` to remove
+an obsolete copy from config.toml. Settings keys have no project
 scope, so `--project` refuses them. A config.toml key is checked against the
 type its reader expects and stored as a TOML boolean or number where the
 reader needs one (`yolo = true`, `max_subagents = 4`); `reasoning_effort`
@@ -40,12 +42,22 @@ timeout in the file as:
 user_input_timeout_seconds = 0
 ```
 
+The doctor also checks the settings file selected for this config scope. Invalid TOML and typed settings show the selected file, line, column and a caret in a masked excerpt. Each asterisk represents one source character. Diagnostics omit file values and invalid endpoint URLs.
+
 `codewhale config doctor` checks credential presence and endpoint shape, and
 warns about each config.toml root key that nothing reads: a settings.toml key
 left in config.toml is named as misplaced, and any other unread key gets a
 did-you-mean. Keys read by any runtime reader are not reported. The warnings do
 not fail the check, and a clean result does not validate every runtime setting's
 value (#6083, #6563).
+
+### Terminal footer density
+
+In Settings → Work, choose **Footer density**. The default, Comfortable, uses your selected status items. Quiet keeps the model and context controls available, hides idle workspace and performance readings, and shows selected cost and live timing readings when space permits. The activity row, composer spacing and transcript spacing keep their own controls. To save this preference from the command line, use `codewhale config set chrome_density quiet`.
+
+### Editor completion for settings.toml
+
+Generate an editor schema with `codewhale config schema > settings.schema.json`. In a Taplo-enabled editor, put `#:schema ./settings.schema.json` at the top of the adjacent `settings.toml`. The schema describes editable preferences using their on-disk spellings, types, defaults and declared choices. Regenerate it after upgrading Codewhale. Generating the schema works even when a configuration file contains a syntax error.
 
 ## Usage and execution statistics
 
@@ -71,30 +83,46 @@ predecessor; copied Session/Runtime receipts and inherited Runtime fork rows
 are not added as new provider work. Conflicting source versions are shown
 separately and excluded from the subtotal. Saved legacy display totals remain
 visible as document projections without being charged again globally.
+Each model line in the text report also shows cache read, cache write and
+reasoning tokens, and the cache hit rate over the sources that report cache
+usage; a figure no source reports reads `unknown`.
 
 Coverage is explicit. A missing quote, usage receipt, tool outcome, output
-shape or recovery link is unknown, not zero. Empty scalar usage from older
-transport records cannot prove a reported zero. Token counts describe known
-reported data; tool history tokens are estimates of retained text, not bytes
-proven to have been replayed on a provider request. Latest prepared-request
-components and source-linked compaction/role economics are unavailable where
-they were not captured. The report does not infer provider invoices or prove
+shape or recovery link is unknown, not zero. New terminal sessions save an
+explicit success or failure flag on tool results. A missing or invalid flag
+leaves the outcome unknown unless a Runtime receipt identifies the same
+execution and records its outcome. A failed result is assigned a best-effort
+failure category anchored to its failure line, or `unknown` when no known
+pattern matches. The per-tool failure rate is computed over calls with a
+known outcome only. Empty scalar usage from older transport records cannot prove
+a reported zero. Token counts describe known reported data; tool history tokens
+are estimates of retained text, not bytes proven to have been replayed on a
+provider request. A Fleet role's usage and cost come from the saved session
+its worker's receipt links and are shown as `usage from N of M tasks`. Each
+source counts once, as the revision the per-model rows select; a session named
+by two tasks stays with the first task visited. Tasks without a linked session
+add nothing, and a currency without an authoritative price for every source
+prints `unknown`. Latest prepared-request
+components and source-linked compaction economics are unavailable where they
+were not captured. The report does not infer provider invoices or prove
 complete historical coverage.
 
 `--project WORKSPACE` filters current saved/thread/Fleet views. Original source
 workspace is not yet captured, so native money and model subtotals are
-unavailable for that filter; mutable current metadata is not used to assign a
-charge. Older receipt projections without reliable workspace scope are also
+unavailable for that filter, and Fleet role usage and cost stay unset; mutable
+current metadata is not used to assign a charge. Older receipt projections without reliable workspace scope are also
 unavailable under this filter. Without it, those legacy receipt views remain
 separate from native subtotals and may overlap one another.
 
 Inspection uses the existing session-size bound (16 MiB per record/frame and
-for each retained query index). Unreadable, linked, oversized or incomplete
-records create visible gaps; an exhausted native index refuses the query
-without evicting evidence. Use a narrower time window where possible. Reading
-statistics does not create a store, repair history, refresh pricing, start a
-model call or retire accounting receipts. Existing state-root overrides remain
-the read boundary.
+for each retained query index). Date and workspace filters are applied before
+parsing session bodies where possible. Unreadable, linked, oversized or
+incomplete records create visible gaps; hitting the 16 MiB retained index cap
+stops admitting further records without evicting collected evidence and returns
+a labelled partial report (`inspection_cap_reached: true`). Use a narrower time
+window or `--project` filter where possible. Reading statistics does not create
+a store, repair history, refresh pricing, start a model call or retire
+accounting receipts. Existing state-root overrides remain the read boundary.
 
 `/cache calls [count]` shows recent retained native source receipts in the TUI;
 it defaults to 10 and displays at most 50. A source correction updates its row.
@@ -278,7 +306,8 @@ An enforced entry has this shape:
   advisory-only despite the object shape.
 - `action` — optional, defaults to `ask`. `ask` force-prompts in Ask and
   Auto-Review; in Full Access it denies the protected write without opening a
-  modal. `block` **denies the write outright** in every posture.
+  modal. `block` **denies the write outright** in every posture for the covered
+  file write tools (`write_file`, `edit_file`, `apply_patch`, and `fim_edit`).
 
 Semantics:
 
@@ -303,9 +332,19 @@ Semantics:
 tools `write_file`, `edit_file`, `apply_patch`, and `fim_edit`, and only
 against the filesystem targets named in their inputs (`path`/`target`/
 `destination`/`file_path`, `changes[].path`, and unified-diff /
-`apply_patch`-envelope headers). A shell command that writes a protected path is **not** held by
-repo law — those writes are still governed by the ordinary approval, sandbox,
-and shell-write gates, not by this mechanism.
+`apply_patch`-envelope headers). A shell command that writes a protected path is
+**not** held by repo law, and neither are MCP tools. What holds a shell write
+depends on the posture:
+
+- In Ask, Accept Edits, and Auto-Review, a shell command goes through that
+  posture's approval or review as a whole, not by protected path, and through
+  the active OS sandbox.
+- In Never, a shell command that is not read-only is blocked unless a typed
+  allow rule clears it. A `read-only` sandbox blocks shell writes.
+- In Full Access with no narrower `sandbox_mode` (its default is
+  `danger-full-access`), neither repo law nor the OS sandbox holds a shell
+  write. Only deny rules, blocking hooks, a configured `sandbox_mode` and
+  shell admission (`allow_shell`, per-command tool lists) can stop it.
 
 ### Expert full base-prompt override (#3638)
 
@@ -350,6 +389,18 @@ Overrides:
 - Legacy env alias: `DEEPSEEK_CONFIG_PATH=/path/to/config.toml`
 
 If both are set, `--config` wins. Environment variable overrides are applied after the file is loaded.
+
+The selected config also selects the saved terminal preferences used by the CLI
+and the interactive TUI. A file named `config.toml` uses `settings.toml` in the
+same directory. A custom filename gets its own companion, for example
+`demo.toml` uses `demo.toml.settings.toml`. Home and legacy home config paths
+retain the usual home settings fallback. A workspace `.codewhale/config.toml`
+remains project-scoped. Terminal preferences edited in a project use the
+user profile. Credentials and session history keep their usual locations.
+
+`codewhale --config demo.toml config unset calm_mode` removes the saved
+preference. `config get calm_mode --json` shows its configured and effective
+values, including environment overrides.
 
 ### TUI editability audit
 
@@ -408,8 +459,12 @@ Supported keys in the project overlay (top-level fields only):
 | `max_subagents` | clamp sub-agent concurrency for a constrained repo (clamped to 1..=128) |
 | `allow_shell` | `false` can disable shell access; `true` is ignored |
 
-In `/model`, Enter switches the model and thinking level for this session
-only. Shift+D also saves them as the startup default in
+In `/model`, highlight a model to see its actions. Click **Pin** or press
+**Shift+P** to keep it near the top of the picker. **Unpin** removes your
+personal pin. **Enter** uses the selected model and thinking level for the
+current session. Click **Set startup** or press **Shift+D** to apply the route
+and save it for future sessions. While filtering, use **Ctrl+P** to toggle
+the pin and **Alt+D** to set startup. The startup selection is stored in
 `~/.codewhale/config.toml` and `settings.toml`. Shift+D on the model this
 project pins saves nothing, so one repo's choice never becomes the default in
 every other workspace; saving a different model notes that the project still
@@ -420,7 +475,7 @@ maintainer is most likely to want to standardize across contributors.
 Credential, endpoint, provider-selection, MCP config, hooks, skills,
 retry, hotbar bindings, and `instructions = [...]` settings stay user-global.
 If a repo-local config declares `api_key`, `base_url`, `providers`, `provider`,
-`mcp_config_path`, `notes_path`, `hotbar`, `allow_shell = true`, or `instructions`,
+`mcp_config_path`, `hotbar`, `allow_shell = true`, or `instructions`,
 Codewhale ignores that key and keeps the user's global setting.
 
 The consolidated `codewhale` runtime uses `~/.codewhale/config.toml` for
@@ -435,7 +490,8 @@ equivalent is unset.
 
 ### Account provider keys
 
-`/connect` offers Continue with Codewhale or Connect on this computer. The
+`/connect` offers Connect on this computer, and Continue with Codewhale
+in the 0.10.6 preview (see [Account](ACCOUNT.md)). The
 account path signs in and lists usable model connections reported by the
 account service. When none are ready, it offers retry or on-computer setup.
 Sign-in alone does not supply model access or change the selected model.
@@ -452,8 +508,8 @@ codewhale account keys remove deepseek   # remove the account's saved key
 Login never uploads local keys, and removing an account key does not change
 local copies or revoke the key at the provider.
 
-The account session is separate from provider keys. `/login` signs in inside
-the TUI; `codewhale login` does so from the shell. `codewhale account status`
+The account session is separate from provider keys. In the 0.10.6 preview, `/login` signs in inside
+the TUI and `codewhale login` does so from the shell. `codewhale account status`
 inspects it. `/logout`, `codewhale logout` and `codewhale account logout` remove
 only the account session for the selected `--profile`. The explicit
 `codewhale logout --all` action also clears saved model credentials.
@@ -461,6 +517,30 @@ Account sessions use the private `0600`
 Codewhale secrets file, scoped to the profile and account API origin; they do
 not use the OS keychain. The older `codewhale cloud ...` spelling remains an
 alias for account commands.
+
+With a compatible account server, set `CODEWHALE_DEVICE_ENROLLMENT=1`
+and run `codewhale login` or `/login` to try device approval. Confirm the
+code and listed capabilities in your browser. Remote control still requires
+separate approval for each folder. Provider keys stay in the account vault.
+
+Upgrading preserves your existing login. On approval, the server replaces
+the previous model access for this device and returns a receipt. In the
+default production profile, a matching legacy remote-control enrollment
+is retired once this device proves it holds the original credential.
+Reapprove each folder separately with `/rc`. Other accounts and profiles
+keep their independent grants. If the connection drops during activation,
+run the same login command to resume.
+Enrolled profiles continue to require device approval on subsequent sign-ins.
+Browser sign-out only ends the browser session. Approve the device again
+after 30 idle days or 90 days from approval, whichever comes first.
+
+To use account connectors in the device preview, review a trusted project's
+`.codewhale/mcp.json`. The reserved server name is `codewhale-account` and its
+only supported URL is `https://api.codewhale.net/api/plugins/mcp`. Leave
+authentication and headers unset. Use `/mcp review`, check the complete file,
+then run `/mcp approve` with that exact digest and `/mcp reload`. An account,
+profile or device change requires fresh approval. The project never receives
+the account credential.
 
 ### Portable config bundles
 
@@ -770,7 +850,7 @@ does not accidentally rewrite `/models` or `/beta/completions`.
 
 For private gateways with broken or intercepted certificates, use
 `SSL_CERT_FILE` with a trusted CA bundle. The legacy provider-table key
-`insecure_skip_tls_verify = true` is still parsed so `codewhale doctor` can
+`insecure_skip_tls_verify = true` is still parsed so `codewhale doctor --full` can
 report stale configs, but provider clients reject it instead of disabling TLS
 certificate verification.
 
@@ -915,38 +995,38 @@ min_confidence = 0.5          # default 0.5, clamped to 0..1
 
 #### Shadow Decision Gate (experimental, off by default)
 
-The Superfast Decision Gate asks a decision model three typed questions about
-the latest user message — does it need a tool, can it be answered from the
-conversation, and what is its intent — and logs a conservative recommendation.
-It is shadow-only: it never changes routing, never skips or delays the model
-call, and fails open on any error, timeout or malformed answer. It uses the same
-System One client as the decision router above; there is no separate HTTP
-client. It is configured from the environment and reads it when a turn starts:
+The Superfast Decision Gate asks the decision model three more typed questions
+about the turn — does it need a tool, can it be answered from the conversation,
+and what is its intent — and logs a conservative recommendation. It is an option
+of the decision router above, not a second call:
 
-```sh
-SUPERFAST_ENABLED=1              # off unless set
-SUPERFAST_PROVIDER=typesafe      # or openrouter; required when enabled
-SUPERFAST_BASE_URL=http://localhost:8000/v1  # optional TypeSafe-route base, e.g. self-hosted
-SUPERFAST_MODEL=jev-latest       # default jev-latest / ~typesafe/jev-latest
-SUPERFAST_TIMEOUT_MS=150         # 1..=10000, default 150
+```toml
+[auto.router]
+kind = "decision"
+provider = "openrouter"
+model = "typesafe/jev-1.13"
+shadow_gate = true            # default off; decision routers only
 ```
 
-- Enabling the gate never picks an endpoint by itself: without
-  `SUPERFAST_PROVIDER` nothing is sent and a warning is logged.
-- The key comes from the same place the decision router reads it. The TypeSafe
-  route always authenticates, so a self-hosted server that ignores auth still
-  needs a placeholder `TYPESAFE_API_KEY`.
-- Only the latest user message is sent, truncated to 4,000 characters and
-  redacted of configured secrets. The log (target `superfast`) carries the
-  route, failure class and latency, never prompt text.
-- The gate retains the originating turn's accounting owner and cancellation.
-  Its tokens settle through the shared ledger; missing usage or a cancelled/timed
-  out request after dispatch creates an explicit coverage gap. Unknown TypeSafe
-  pricing is recorded as unpriced rather than free.
-- Provider-reported cost survives rejected answers and late responses in bounded
-  receipts on the originating turn or session. These are diagnostic evidence;
-  unknown pricing never becomes an authoritative dollar total. Incomplete token
-  counters record a coverage gap while preserving the reported raw evidence.
+- The gate's questions ride the router's own request, so it uses the router's
+  route, key, model, `base_url` and `timeout_secs`, runs only when the router
+  runs (Auto model mode with a runnable strong/fast pair), and adds no second
+  request.
+- It is shadow-only: the recommendation never changes routing. It is logged
+  under the `superfast` target with the route, failure class and latency, never
+  prompt text, and kept as one shadow decision receipt on the originating turn
+  or session. Tokens settle once, through the router's usage record.
+- It fails open with the router: a timeout, error or rejected answer is the
+  gate's failure class too. The shared client validates every offered question,
+  so a decision server that cannot answer the gate's questions fails the
+  router's answer as well and the turn takes the local fallback.
+- `shadow_gate = true` on a `kind = "chat"` router leaves the router
+  unconfigured and shown as failing.
+- The `SUPERFAST_ENABLED`, `SUPERFAST_PROVIDER`, `SUPERFAST_BASE_URL`,
+  `SUPERFAST_MODEL` and `SUPERFAST_TIMEOUT_MS` environment variables are no
+  longer read. Setting any of them logs one warning naming this key; move the
+  route, model and base URL into `[auto.router]`. The separate 150 ms deadline
+  is gone: the gate waits exactly as long as the router does.
 
 The wire contracts are documented in [TypeSafe's OpenAPI schema](https://api.typesafe.ai/openapi.json)
 and [OpenRouter's Decisions examples](https://openrouter.ai/blog/insights/what-is-jev/).
@@ -1134,17 +1214,15 @@ synthesis sub-agent and no per-call `raw = true` escape.
 routing with `CODEWHALE_ADAPTIVE_OUTPUT_ROUTING=1`; they set where a result
 stops being inline and becomes handle-only evidence.
 
-Two optional byte ceilings (#5367) apply either way. They raise the
-model-visible floor and never lower it:
+Two optional byte ceilings (#5367) apply either way:
 
-- `read_result_max_bytes` — cap for a single `read` / `read_file`
-  result. Absent keeps the compile-time defaults (100000 bytes for
-  `read`, which has no line cap; 16KiB / 500 lines for `read_file`).
-  For `read` this is the middle of a three-layer budget: the model's
-  own per-call `max_bytes` (hard maximum 500000) raises the budget for
-  one call, this setting raises the floor for the whole process, and
-  either way 2MiB is the absolute ceiling. Highest wins; neither layer
-  can lower a budget the other granted.
+- `read_result_max_bytes` sets the process-wide text window cap for
+  `read` and `read_file`. The default for lowercase `read` is 51,200
+  bytes and up to 2,000 lines. The legacy `read_file` window defaults
+  to 16 KiB and 500 lines. This setting can raise each default up to
+  2 MiB. A lowercase `read` call can narrow its numbered text window
+  with `max_bytes`. See the [tool surface](TOOL_SURFACE.md#default-active-contract)
+  for continuation behavior.
 - `tool_result_max_bytes` — cap for a generic tool result after
   spillover. Absent keeps the 12K-character compact floor (48K on
   windows ≥500K tokens). Hard cap is 2MiB.
@@ -1211,6 +1289,8 @@ codewhale config set 'providers.command_code.model_context_windows."MiniMaxAI/Mi
 codewhale config unset 'providers.command_code.model_context_windows."MiniMaxAI/MiniMax-M2.5"'
 ```
 
+For an older configuration with `provider = "custom"` and a top-level `base_url`, the editor saves limits in a top-level `[model_context_windows]` table. This preserves the route used by existing sessions. A profile that inherits this older route must select a named provider to save its own limit.
+
 ### How the effective window is resolved
 
 First match wins, and the source label each surface prints is exactly this
@@ -1240,7 +1320,8 @@ rung:
 7. `fallback` — the static per-provider capability path when no catalog offering
    matches the resolved route (see
    [`MODELS_AND_PROVIDERS.md`](MODELS_AND_PROVIDERS.md)): 200,000 for
-   Anthropic-wire routes, 128,000 for `openai-codex`, 8,192 for Ollama,
+   Anthropic-wire routes, 272,000 for `gpt-6.3-astra` on `openai-codex`,
+   128,000 for other `openai-codex` models, 8,192 for Ollama,
    otherwise Codewhale's reviewed per-model limits
    (`codewhale_models::context_window_for_model`), and finally 128,000 when the
    model is unknown.
@@ -1309,10 +1390,10 @@ when a model summary is produced, its handoff to the matching `.md` file.
 These use the existing session artifact store and persistence redaction.
 A failed write aborts compaction without replacing context. Pruning-only passes
 save the original messages without making an extra model call. The model can
-read them back through `context_archive_search` (ASCII case-insensitive
-substring search returning short snippets and an archive id) and
-`context_archive_get` (paged read of one message by id); the handoff note names
-both so the model knows the archive exists. Pressure metadata
+read them back through `context_archive_search`: with `query` it runs an ASCII
+case-insensitive substring search returning short snippets and an archive id,
+and with `id` it pages through one message; the handoff note names it so the
+model knows the archive exists. Pressure metadata
 shows estimated input tokens and the configured trigger; it is an estimate, not
 an exact promise about a provider's remaining context.
 
@@ -1444,11 +1525,10 @@ by one rule, per file and per `[profiles.<name>]`:
 The key goes with DeepSeek (or the literal custom route). It follows the
 endpoint to another vendor only when the same table sets `provider` to that
 vendor, the host is that vendor's own, and the vendor's table has no key. When
-no `provider` is set, a NIM host still selects `nvidia-nim` and
-`api.deepseeki.com` still selects `deepseek-cn`. A `[vision_model]` without a
-key of its own keeps using the top-level key. A profile's top-level
-`base_url` now overrides the base file's `[providers.deepseek] base_url`
-(before, the base table silently won).
+no `provider` is set, a NIM host still selects `nvidia-nim`. A
+`[vision_model]` without a key of its own keeps using the top-level key.
+A profile's top-level `base_url` now overrides the base file's
+`[providers.deepseek] base_url` (before, the base table silently won).
 
 When a top-level value and its table disagree, the table's `base_url` and the
 top-level `api_key` are used, which is what the runtime sent before.
@@ -1458,7 +1538,7 @@ Loading never rewrites the file. The next save Codewhale makes (for example
 keeps comments, writes a one-time credential-free copy of the old file to
 `config.toml.pre-migrate.bak`, and prints one line saying what moved. A
 disagreeing pair is never resolved in the file on its own; both values stay
-until you choose, and `codewhale config doctor` / `codewhale doctor` report
+until you choose, and `codewhale config doctor` / `codewhale doctor --full` report
 it (sources only, never values). `codewhale config get|set|unset base_url`
 (and `api_key`) address the active provider's table.
 
@@ -1599,19 +1679,18 @@ the `CODEWHALE_*` value wins.
 - `CODEWHALE_LOG_LEVEL` or `RUST_LOG` (`info`/`debug`/`trace` enables lightweight verbose logs)
 - `CODEWHALE_SKILLS_DIR`
 - `CODEWHALE_MCP_CONFIG`
-- `CODEWHALE_NOTES_PATH`
 - `CODEWHALE_MEMORY` (`1|on|true|yes|y|enabled` turns user memory on)
 - `CODEWHALE_MEMORY_PATH`
 - `CODEWHALE_TELEMETRY` / `DEEPSEEK_TELEMETRY` (legacy alias) — anonymous usage
-  counting is on by default in the current 0.9.12 source, with a disclosure
-  naming Codewhale and PostHog and an easy durable opt-out. Prior explicit
+  counting is on by default in the current source, with a disclosure
+  naming Codewhale as the sole first-party collector and an easy durable opt-out. Prior explicit
   declines remain off. Accepts `0|1|true|false|yes|no|on|off|enabled|
   disabled`. An explicit "off" is a **floor**: it beats `--telemetry true` and
   `telemetry = true` in config, and a value this list cannot read also resolves
   to off, because a typo in a kill switch must never resolve to "on". See
   [`TELEMETRY.md`](TELEMETRY.md).
 - `CODEWHALE_TELEMETRY_ENDPOINT` / `DEEPSEEK_TELEMETRY_ENDPOINT` (legacy alias)
-  — `https://`, or plain `http://` only for loopback. Overrides the config file.
+  — `https://`, or plain `http://` only for literal loopback IPs. Overrides the config file.
   Unset selects the shipped default,
   `https://telemetry.codewhale.net/v1/telemetry`; setting it to the **empty
   string** routes batches to a local dry-run file and contacts nobody. Either
@@ -1886,7 +1965,8 @@ JSON stdout contracts exist for `message_submit` (above) and
 
 ### `tool_call_before` decision hooks
 
-`tool_call_before` hooks run before each tool call executes. In
+`tool_call_before` hooks run before each tool call the root agent makes (not
+sub-agent tool calls). In
 addition to the legacy hard deny (exit code `2`, which always wins
 regardless of stdout), a foreground hook may print a JSON decision on
 stdout with exit code `0`:
@@ -1978,9 +2058,8 @@ using the same shape as the `[hooks]` table (top-level fields plus
 configuration, so Codewhale only loads them after the workspace has
 been trusted in user-owned config through the trust prompt or a
 `[projects."<workspace>"] trust_level = "trusted"` entry. Session
-`/trust on` mode does not enable repo-supplied hooks by itself, and
-repo-local legacy markers such as `.deepseek/trusted` do not enable
-project hooks. Once trusted, project hooks are appended after global
+`/trust on` mode does not enable repo-supplied hooks by itself.
+Once trusted, project hooks are appended after global
 hooks from `config.toml`, so they run last and, for `updatedInput`,
 win ties. A malformed trusted project file logs a warning and startup
 falls back to global hooks only.
@@ -2059,13 +2138,11 @@ effective route used for model-backed turns. `billing_surface` is an optional,
 non-secret classification derived from the endpoint that actually served the
 turn. Recognized StepFun routes emit `stepfun-payg` or `stepfun-plan`; the raw
 base URL is never written to hook or runtime records. Runtime `TurnRecord`
-exports call the same field `effective_billing_surface`, which `scorecard`
-accepts as an alias. This keeps subscription quota separate from token-priced
-usage. Unrecognized and custom endpoints remain `null` and unpriced.
+exports call the same field `effective_billing_surface`. This keeps
+subscription quota separate from token-priced usage. Unrecognized and custom endpoints remain `null` and unpriced.
 
 Shell-only lifecycle completions set `model_backed` to `false` and may report a
-`null` provider; offline scorecards exclude those records from model token and
-cost totals. Completion-only shell, manual-compaction, and purge events that do
+`null` provider; they carry no model token or cost usage. Completion-only shell, manual-compaction, and purge events that do
 not have a matching `TurnStarted` retain the observer notification with a
 synthetic `lifecycle_<uuid>` turn id and the time the completion was observed.
 
@@ -2204,9 +2281,17 @@ Common settings keys:
   unless explicitly configured)
 - `auto_compact_threshold_percent` (10-100, default `80`): pre-send
   auto-compaction threshold used only when `auto_compact` is enabled.
+- `bracketed_paste` asks the terminal to mark the start and end of pasted
+  input. It accepts `true` (default) and `false`. Codewhale automatically
+  disables this mode on the legacy Windows Console Host.
 - `paste_burst_detection` (on/off, default on): fallback rapid-key paste
   detection for terminals that do not emit bracketed-paste events. This is
   independent of terminal bracketed-paste mode.
+- `synchronized_output` lets the terminal present each TUI redraw as a single
+  update to reduce flicker. The default, `auto`, disables synchronization on
+  terminals with known compatibility issues, such as Ptyxis. `on` overrides
+  the automatic fallback for normal redraws. Use `off` if the terminal flashes
+  on redraw.
 - `work_surface_placement` (`bottom`, `top`, `left`, `right`, or `off`;
   default `bottom`): places the workbar — Tasks / To-do / Workers — under the
   composer (the default bottom workbar), above the transcript, in a side
@@ -2352,8 +2437,8 @@ Auto-Review. The retired `operate` spelling still parses, as Work, and says so
 once. For compatibility, older settings files with
 `default_mode = "normal"` still load as `agent`.
 
-Localization scope is tracked in [LOCALIZATION.md](LOCALIZATION.md). The v0.7.6
-core pack covers high-visibility TUI chrome only; provider/tool schemas,
+Localization scope is tracked in [LOCALIZATION.md](LOCALIZATION.md). The core
+pack covers high-visibility TUI chrome only; provider/tool schemas,
 personality prompts, and full documentation remain English unless explicitly
 translated later.
 
@@ -2402,10 +2487,22 @@ If you are upgrading from older releases:
 ### Kimi Code membership model IDs
 
 The exact `https://api.kimi.com/coding/v1` endpoint accepts `k3`, `k3-256k`,
-`kimi-for-coding`, and `kimi-for-coding-highspeed`. Use `k3-256k` for a fixed
-262,144-token K3 window; use bare `k3` with `context_window = 1048576` only
-when the membership plan includes the 1M entitlement. Both K3 ids use the same
-reasoning contract, and all four membership ids omit generic sampling fields.
+`k3.1-pro`, `k3.1-pro-highspeed`, `kimi-for-coding`, and
+`kimi-for-coding-highspeed`; the same endpoint is also served at the exact
+overseas alias `https://api.kimi.ai/coding/v1`, recognized identically. Use
+`k3-256k` for a fixed 262,144-token K3 window; use bare `k3` with
+`context_window = 1048576` only when the membership plan includes the 1M
+entitlement. The K3 ids share one reasoning contract, and the four K3-era
+membership ids (`k3`, `k3-256k`, `kimi-for-coding`,
+`kimi-for-coding-highspeed`) omit generic sampling fields. The K3.1
+spellings inherit the K3 effort-dialect, `reasoning_content` replay, and
+budget/ceiling contracts: membership `k3.1-pro` / `k3.1-pro-highspeed` take
+the nested `thinking.effort` shaper and bare `k3`'s budget treatment, and the
+direct-platform spellings `kimi-k3.1-pro` / `kimi-k3.1-pro-highspeed` belong
+on the exact Moonshot direct route with `kimi-k3`'s budget facts. The
+K3-series sampling strips and `max_completion_tokens` token-field switch are
+not applied to the K3.1 spellings yet; that parameter-contract work is a
+deferred follow-up.
 
 ### Core keys (used by the TUI/engine)
 
@@ -2413,7 +2510,7 @@ reasoning contract, and all four membership ids omit generic sampling fields.
 - `opencode-zen` (string provider value): selects the model-aware OpenCode Zen gateway through `[providers.opencode_zen]`. The default base URL is `https://opencode.ai/zen/v1`, the default model is `gpt-5.6`, and credentials come from `api_key`, `OPENCODE_ZEN_API_KEY`, or fallback `OPENCODE_API_KEY`—never ChatGPT/Codex OAuth. `OPENCODE_ZEN_BASE_URL` and `OPENCODE_ZEN_MODEL` are accepted. The selected model's wire comes from the curated Zen snapshot, then from the AI SDK package its Models.dev `opencode` row names (refresh with `codewhale models --update`): GPT, Grok, and Muse Spark use Responses; Claude and most Qwen rows use Anthropic Messages; DeepSeek, MiniMax, GLM, Kimi, `qwen3.8-max`, and the free rows use Chat Completions. Gemini, Models.dev rows marked `deprecated`, and models no loaded catalog lists fail closed because Codewhale has no proven supported wire contract for them. See the exact current model groups in [`PROVIDERS.md`](PROVIDERS.md#opencode-zen-protocol-catalog).
 - `minimax-anthropic` (string provider value): selects MiniMax's Anthropic-compatible Messages route through `[providers.minimax_anthropic]`. The default Base URL is `https://api.minimax.io/anthropic`; set `https://api.minimaxi.com/anthropic` for China. Keep the `/anthropic` suffix because Codewhale appends `/v1/messages`. The route uses `MINIMAX_API_KEY` and defaults to `MiniMax-M3`; `MiniMax-M2.7` is also registered. Official M3 input modalities are text, image, and video, with adaptive or disabled thinking. M2.7 is text-only and always keeps thinking enabled.
 - `api_key` (string, required for hosted providers): must be non-empty for DeepSeek/hosted providers (or set the provider API key env var). Self-hosted SGLang, vLLM, and local `ollama` can omit it. `ollama-cloud` requires a key saved for that provider or supplied by `OLLAMA_CLOUD_API_KEY`, then `OLLAMA_API_KEY`.
-- `auth_mode` (string, optional provider-table key): selects a provider-specific authentication contract. Kimi Code membership uses `auth_mode = "api_key"` (or omit the field), a key created in the [Kimi Code console](https://www.kimi.com/code/console), `base_url = "https://api.kimi.com/coding/v1"`, and bare `model = "k3"` for K3. Codewhale gives that route a safe 262,144-token baseline; set `context_window = 1048576` only when the Kimi Code plan includes 1M access (Allegretto and above). `k3[1m]` is a Claude Code-only convention, not an API model ID, and Codewhale rejects it instead of silently changing the wire model or assuming an entitlement. `model = "kimi-for-coding"` remains the valid K2.7 compatibility route available to all Kimi Code members. Legacy `auth_mode = "kimi_oauth"` fails closed with API-key guidance and never probes, reads, refreshes, or rewrites `kimi_cli`/`kimi_code_cli` credential files. First-class OAuth requires Codewhale's own vendor-registered client identity and remains tracked in #4417.
+- `auth_mode` (string, optional provider-table key): selects a provider-specific authentication contract. Kimi Code membership uses `auth_mode = "api_key"` (or omit the field), a key created in the [Kimi Code console](https://www.kimi.com/code/console), `base_url = "https://api.kimi.com/coding/v1"`, and bare `model = "k3"` for K3. Codewhale gives that route a safe 262,144-token baseline; set `context_window = 1048576` only when the Kimi Code plan includes 1M access (Allegretto and above). `k3[1m]` is a Claude Code-only convention, not an API model ID, and Codewhale rejects it instead of silently changing the wire model or assuming an entitlement. `model = "kimi-for-coding"` remains the valid K2.7 compatibility route available to all Kimi Code members. The membership endpoint is also served at the exact overseas alias `https://api.kimi.ai/coding/v1`, recognized identically for saved keys and route validation. Legacy `auth_mode = "kimi_oauth"` fails closed with API-key guidance and never probes, reads, refreshes, or rewrites `kimi_cli`/`kimi_code_cli` credential files. First-class OAuth requires Codewhale's own vendor-registered client identity and remains tracked in #4417.
 - `base_url` (string, optional, `[providers.<name>]` key; see [Legacy top-level `base_url` and `api_key`](#legacy-top-level-base_url-and-api_key) for the older top-level spelling): defaults to `https://api.deepseek.com/beta` for DeepSeek's OpenAI-compatible Chat Completions API, including legacy `provider = "deepseek-cn"` configs. Other defaults are `https://api.deepseek.com/anthropic` for `deepseek-anthropic`, `https://integrate.api.nvidia.com/v1` for `nvidia-nim`, `https://api.openai.com/v1` for `openai`, `https://api.atlascloud.ai/v1` for `atlascloud`, `https://maas-openapi.wanjiedata.com/api/v1` for `wanjie-ark`, `https://ark.cn-beijing.volces.com/api/coding/v3` for `volcengine`, `https://openrouter.ai/api/v1` for `openrouter`, `https://token-plan-sgp.xiaomimimo.com/v1` for `xiaomi-mimo` when the API key starts with `tp-...` and `https://api.xiaomimimo.com/v1` otherwise, `https://api.novita.ai/openai/v1` for `novita`, `https://api.fireworks.ai/inference/v1` for `fireworks`, `https://api.siliconflow.com/v1` for `siliconflow`, `https://api.siliconflow.cn/v1` for `siliconflow-CN`, `https://api.arcee.ai/api/v1` for `arcee`, `https://api.moonshot.ai/v1` for `moonshot`, `https://api.minimax.io/v1` for `minimax`, `https://api.openmodel.ai` for `openmodel`, `https://api.z.ai/api/coding/paas/v4` for `zai`, `https://api.stepfun.ai/v1` for `stepfun`, `https://api.deepinfra.com/v1/openai` for `deepinfra`, `https://api.sakana.ai/v1` for `sakana`, `https://router.huggingface.co/v1` for `huggingface`, `https://api-inference.modelscope.cn/v1` for `modelscope`, `https://api.together.xyz/v1` for `together`, `https://api.baiduqianfan.ai/v1` for `qianfan`, `https://api.openai.com/v1` for `openai-codex`, `https://api.anthropic.com` for `anthropic`, `https://api.mistral.ai/v1` for `mistral`, `http://localhost:30000/v1` for `sglang`, `http://localhost:8000/v1` for `vllm`, `http://localhost:11434/v1` for `ollama`, and `https://ollama.com/v1` for `ollama-cloud`. Set `base_url = "https://token-plan-cn.xiaomimimo.com/v1"` for China-region Xiaomi MiMo Token Plan accounts or `base_url = "https://token-plan-ams.xiaomimimo.com/v1"` for Europe/Amsterdam accounts. Mistral-specific reasoning fields and polymorphic replay are enabled only on the documented first-party HTTPS `/v1` hosts; a custom Mistral base URL keeps generic Chat semantics. Set `https://api.deepseek.com` or `https://api.deepseek.com/v1` explicitly to opt out of DeepSeek beta features.
 - `ollama-cloud` route: select `provider = "ollama-cloud"`, configure `[providers.ollama_cloud]` when overriding the default `https://ollama.com/v1` / `gpt-oss:120b` tuple, and save a key from [Ollama account settings](https://ollama.com/settings/keys) with `codewhale auth set --provider ollama-cloud`. Ambient precedence is `OLLAMA_CLOUD_API_KEY`, then `OLLAMA_API_KEY`; arbitrary Ollama model IDs pass through unchanged.
 - Legacy Ollama Cloud migration: a released `provider = "ollama"` config whose normalized `[providers.ollama].base_url` is exactly `https://ollama.com/v1` is upgraded to the `ollama-cloud` runtime identity in memory. Only that exact tuple may read its old `ollama` provider table and secret slot. The config and secrets are never rewritten, and neighboring paths, HTTP downgrades, lookalike hosts, or an explicit `ollama-cloud` selection never consume the fallback.
@@ -2427,17 +2524,17 @@ reasoning contract, and all four membership ids omit generic sampling fields.
 - `reasoning_stream_style` (string, optional provider-table key): override how streaming reasoning is separated from answer text for the active provider route. Use `separate_field` for `reasoning_content` / `reasoning` deltas, `inline_tags` for gateways that stream `<think>...</think>` inside `delta.content`, or `none` to render incoming content exactly as answer text. When unset, every Chat Completions route uses `separate_field` (Mistral's first-party route uses its typed thinking blocks); set `none` only for a gateway that streams its answer inside `reasoning_content`.
 - `[providers.<name>.auth]` (table, optional): provider-scoped auth source metadata. `source = "command"` stores a command argv plus optional `timeout_ms`; `source = "secret"` stores a `secret_id`. This slice lets provider readiness, `/provider`, and doctor JSON report the auth source class without exposing command argv output or secret values; executing commands and resolving external secret material is handled by the follow-up resolver work.
 - `insecure_skip_tls_verify` (bool, optional provider-table key): legacy compatibility key, disabled by default. When true on the active provider table, provider clients reject the configuration instead of skipping TLS certificate verification. Use `SSL_CERT_FILE` for corporate or private CA bundles; `codewhale doctor` reports stale uses of this setting.
-- `default_text_model` (string, optional): defaults to `deepseek-flash` for DeepSeek and `deepseek-anthropic`, `gpt-5.6` for OpenAI, `grok-4.7` for xAI, `deepseek-ai/deepseek-v4-pro` for NVIDIA NIM, `deepseek-ai/deepseek-v4-flash` for AtlasCloud, `deepseek-reasoner` for Wanjie Ark, `DeepSeek-V4-Pro` for Volcengine Ark, `deepseek/deepseek-v4-pro` for OpenRouter and Novita, `mimo-v2.6-pro` for Xiaomi MiMo, `accounts/fireworks/models/deepseek-v4-pro` for Fireworks, `deepseek-ai/DeepSeek-V4-Pro` for SiliconFlow and DeepInfra, `trinity-large-thinking` for Arcee AI, `kimi-k2.7-code` for Moonshot, `MiniMax-M3` for MiniMax, `GLM-5.3` for Z.ai, `step-3.7-flash` for StepFun, `ernie-4.0-turbo-8k` for Qianfan, `fugu` for Sakana AI, `deepseek-ai/DeepSeek-V4-Pro` for SGLang/vLLM, no fixed id for local Ollama (Codewhale adopts a chat-capable tag from the live local catalog — coder or tool-capable tags first, then the largest context — and never an embedding or reranker model), and `gpt-oss:120b` for Ollama Cloud. Hugging Face and Together AI both default to `deepseek-ai/DeepSeek-V4-Pro`; `openai-codex` defaults to `gpt-6.1-sol`; `anthropic` defaults to `claude-sonnet-5-5`; `openmodel` defaults to `deepseek-v4-flash`. Current public DeepSeek IDs include `deepseek-v4-pro` and `deepseek-flash` (V4.1 Flash, shipped as the unversioned id), both with 1M context windows, 384K max output, and thinking mode enabled by default. DeepSeek's live pricing/model page now labels the Pro backend `DeepSeek-V4-Pro-0813`; the callable API ID remains `deepseek-v4-pro`, so Codewhale does not send the backend label or the Claude Code-specific `deepseek-v4-pro[1m]` selector. DeepSeek retired `deepseek-chat` and `deepseek-reasoner` on July 24, 2026; direct first-party routes migrate both to `deepseek-flash`, with omitted reasoning settings preserving their former non-thinking (`off`) and thinking (`high`) intent. DeepSeek has also retired the `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp` models: it still accepts both names, serves them with V4.1 Flash, and bills them at the `deepseek-flash` price, which Codewhale applies to turns from 2026-09-10 04:00 UTC. The `flash`, `deepseek-v4flash`, `flash-vision`, and `deepseek-v4flashvisionexp` shorthands select `deepseek-flash`. Explicit `reasoning_effort` wins, and provider-owned ids on Wanjie Ark, aggregators, self-hosted runtimes, and custom endpoints are not globally rewritten. SiliconFlow retains its own mapping: `deepseek-reasoner` and `deepseek-r1` select its Pro model while `deepseek-chat` and `deepseek-v3` select Flash. Provider-specific mappings translate `deepseek-v4-pro` / `deepseek-v4-flash` to each provider's model ID where supported. OpenRouter also recognizes recent large IDs such as `arcee-ai/trinity-large-thinking`, `minimax/minimax-m3`, `minimax/minimax-m2.7`, `xiaomi/mimo-v2.5-pro`, `qwen/qwen3.6-flash`, `qwen/qwen3.6-35b-a3b`, `qwen/qwen3.6-max-preview`, `qwen/qwen3.6-27b`, `qwen/qwen3.6-plus`, `qwen/qwen3.7-max`, `google/gemma-4-31b-it`, `moonshotai/kimi-k2.7-code`, `moonshotai/kimi-k2.6`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`, and `nvidia/nemotron-3-ultra-550b-a55b`; direct Arcee uses bare IDs such as `trinity-large-thinking` and `trinity-large-preview`; direct Moonshot recognizes `kimi-k3`, `kimi-k2.7-code`, and `kimi-k2.6`. The exact Kimi Code endpoint recognizes bare `k3` for K3 and `kimi-for-coding` for K2.7; those membership IDs are distinct from the direct Moonshot IDs and are never rewritten across routes. Direct MiniMax recognizes `MiniMax-M3` and the documented M2.x chat model IDs; direct Z.ai recognizes `GLM-5.3` (the default), `GLM-5.2`, `GLM-5.1`, and `GLM-5-Turbo`, and OpenRouter recognizes the matching `z-ai/glm-5.1`, `z-ai/glm-5.2`, `z-ai/glm-5.3`, and `z-ai/glm-5-turbo` IDs — `GLM-5.3` has been live on the Z.ai Coding Plan since 2026-08-13; it inherits its catalog metadata from `GLM-5.2` until Z.ai publishes distinct 5.3 numbers and carries no price, and an explicit `GLM-5.2` selection keeps its own id; direct Sakana recognizes `fugu` and `fugu-ultra-20260615`; direct Xiaomi MiMo recognizes chat IDs `mimo-v2.6-pro`, `mimo-v2.6-flash`, and `mimo-v2.5-pro-ultraspeed` (the retired `mimo-v2.5-pro` and `mimo-v2.5` are sent as `mimo-v2.6-pro` and `mimo-v2.6-flash`), while TTS IDs are selected through `codewhale speech` / `tts`. Per-provider model ID policies (`catalog`, `strict`, `roster`, `verbatim`), stripped prefixes, aliases, vendor `wire_slugs`, and the rule that any non-`roster` provider with a custom `base_url` preserves explicit model IDs verbatim are owned by `resolve_model` and documented in [`MODELS_AND_PROVIDERS.md`](MODELS_AND_PROVIDERS.md). Use `/models` or `codewhale models` to discover live IDs from your configured endpoint. `CODEWHALE_MODEL` overrides this for a single process; `DEEPSEEK_MODEL` is the legacy alias.
+- `default_text_model` (string, optional): defaults to `deepseek-flash` for DeepSeek and `deepseek-anthropic`, `gpt-5.6` for OpenAI, `grok-4.7` for xAI, `deepseek-ai/deepseek-v4-pro` for NVIDIA NIM, `deepseek-ai/deepseek-v4-flash` for AtlasCloud, `deepseek-reasoner` for Wanjie Ark, `DeepSeek-V4-Pro` for Volcengine Ark, `deepseek/deepseek-v4-pro` for OpenRouter and Novita, `mimo-v2.6-pro` for Xiaomi MiMo, `accounts/fireworks/models/deepseek-v4-pro` for Fireworks, `deepseek-ai/DeepSeek-V4-Pro` for SiliconFlow and DeepInfra, `trinity-large-thinking` for Arcee AI, `kimi-k2.7-code` for Moonshot, `MiniMax-M3` for MiniMax, `GLM-5.3` for Z.ai, `step-3.7-flash` for StepFun, `ernie-4.0-turbo-8k` for Qianfan, `fugu` for Sakana AI, `deepseek-ai/DeepSeek-V4-Pro` for SGLang/vLLM, no fixed id for local Ollama (Codewhale adopts a chat-capable tag from the live local catalog — coder or tool-capable tags first, then the largest context — and never an embedding or reranker model), and `gpt-oss:120b` for Ollama Cloud. Hugging Face and Together AI both default to `deepseek-ai/DeepSeek-V4-Pro`; `openai-codex` defaults to `gpt-6.1-sol`; `anthropic` defaults to `claude-sonnet-5-5`; `openmodel` defaults to `deepseek-v4-flash`. Current public DeepSeek IDs include `deepseek-v4-pro` and `deepseek-flash` (V4.1 Flash, shipped as the unversioned id), both with 1M context windows, 384K max output, and thinking mode enabled by default. DeepSeek's live pricing/model page now labels the Pro backend `DeepSeek-V4-Pro-0813`; the callable API ID remains `deepseek-v4-pro`, so Codewhale does not send the backend label or the Claude Code-specific `deepseek-v4-pro[1m]` selector. DeepSeek retired `deepseek-chat` and `deepseek-reasoner` on July 24, 2026; direct first-party routes migrate both to `deepseek-flash`, with omitted reasoning settings preserving their former non-thinking (`off`) and thinking (`high`) intent. DeepSeek has also retired the `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp` models: it still accepts both names, serves them with V4.1 Flash, and bills them at the `deepseek-flash` price, which Codewhale applies to turns from 2026-09-10 04:00 UTC. The `flash`, `deepseek-v4flash`, `flash-vision`, and `deepseek-v4flashvisionexp` shorthands select `deepseek-flash`. Explicit `reasoning_effort` wins, and provider-owned ids on Wanjie Ark, aggregators, self-hosted runtimes, and custom endpoints are not globally rewritten. SiliconFlow retains its own mapping: `deepseek-reasoner` and `deepseek-r1` select its Pro model while `deepseek-chat` and `deepseek-v3` select Flash. Provider-specific mappings translate `deepseek-v4-pro` / `deepseek-v4-flash` to each provider's model ID where supported. OpenRouter also recognizes recent large IDs such as `arcee-ai/trinity-large-thinking`, `minimax/minimax-m3`, `minimax/minimax-m2.7`, `xiaomi/mimo-v2.5-pro`, `qwen/qwen3.6-flash`, `qwen/qwen3.6-35b-a3b`, `qwen/qwen3.6-max-preview`, `qwen/qwen3.6-27b`, `qwen/qwen3.6-plus`, `qwen/qwen3.7-max`, `google/gemma-4-31b-it`, `moonshotai/kimi-k2.7-code`, `moonshotai/kimi-k2.6`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`, and `nvidia/nemotron-3-ultra-550b-a55b`; direct Arcee uses bare IDs such as `trinity-large-thinking` and `trinity-large-preview`; direct Moonshot recognizes `kimi-k3`, `kimi-k2.7-code`, and `kimi-k2.6`, plus the K3.1 spellings `kimi-k3.1-pro` and `kimi-k3.1-pro-highspeed`. The exact Kimi Code endpoint recognizes bare `k3` for K3 and `kimi-for-coding` for K2.7, plus the K3.1 membership spellings `k3.1-pro` and `k3.1-pro-highspeed`; those membership IDs are distinct from the direct Moonshot IDs and are never rewritten across routes. Direct MiniMax recognizes `MiniMax-M3` and the documented M2.x chat model IDs; direct Z.ai recognizes `GLM-5.3` (the default), `GLM-5.2`, `GLM-5.1`, and `GLM-5-Turbo`, and OpenRouter recognizes the matching `z-ai/glm-5.1`, `z-ai/glm-5.2`, `z-ai/glm-5.3`, and `z-ai/glm-5-turbo` IDs — `GLM-5.3` has been live on the Z.ai Coding Plan since 2026-08-13; it inherits its catalog metadata from `GLM-5.2` until Z.ai publishes distinct 5.3 numbers and carries no price, and an explicit `GLM-5.2` selection keeps its own id; direct Sakana recognizes `fugu` and `fugu-ultra-20260615`; direct Xiaomi MiMo recognizes chat IDs `mimo-v2.6-pro`, `mimo-v2.6-flash`, and `mimo-v2.5-pro-ultraspeed` (the retired `mimo-v2.5-pro` and `mimo-v2.5` are sent as `mimo-v2.6-pro` and `mimo-v2.6-flash`), while TTS IDs are selected through `codewhale speech` / `tts`. Per-provider model ID policies (`catalog`, `strict`, `roster`, `verbatim`), stripped prefixes, aliases, vendor `wire_slugs`, and the rule that any non-`roster` provider with a custom `base_url` preserves explicit model IDs verbatim are owned by `resolve_model` and documented in [`MODELS_AND_PROVIDERS.md`](MODELS_AND_PROVIDERS.md). Use `/models` or `codewhale models` to discover live IDs from your configured endpoint. `CODEWHALE_MODEL` overrides this for a single process; `DEEPSEEK_MODEL` is the legacy alias.
 - TelecomJS uses `deepseek-v4-pro` only as a conservative pre-refresh fallback. Once its key-scoped `/models` catalog is available, the picker uses those live rows; Codewhale omits unsupported reasoning request fields on this route.
-- `reasoning_effort` (string, optional): `auto`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `ultra` (`ultracode` is an alias of `ultra`), or `max`; defaults to the configured UI tier. DeepSeek Platform receives top-level `thinking` / `reasoning_effort` fields. Ollama Cloud's OpenAI-compatible Chat Completions route preserves its documented `none` / `low` / `medium` / `high` / `max` ladder (`off` is sent as `none`; `xhigh` and `ultracode` normalize to `max`). Direct xAI `grok-4.7` and `grok-4.6` on exact `https://api.x.ai/v1` receive top-level `reasoning_effort = "low" | "medium" | "high" | "xhigh"` (the ladder comes from the bundled catalog row; `grok-4.5` maps `xhigh` to `high`, and rows without a documented effort such as `grok-4.3` get no field); Grok reasoning cannot be disabled, so `off` normalizes to `high`, `max`/`ultracode` to `xhigh`, and `auto` leaves the field omitted so xAI's documented default `high` applies. A custom xAI-compatible `base_url` does not inherit that dialect. Direct Moonshot `kimi-k3` on exact `https://api.moonshot.ai/v1` is always-thinking and receives only top-level `reasoning_effort = "low" | "high" | "max"`; `off` normalizes to `low`, and `medium` to `high`. Kimi Code membership `k3` on exact `https://api.kimi.com/coding/v1` instead receives nested `thinking.effort`, and its `off` setting also normalizes to enabled `low`. Normal dispatched `auto` uses Codewhale's auto-reasoning selector and sends a concrete route-normalized tier; only an omitted reasoning setting leaves the provider default in control. Neighboring gateways and model/endpoint combinations retain the generic Moonshot contract. OpenAI Codex normalizes stale `off` to `low` and sends `max` / `ultracode` as Responses `xhigh`. Z.ai receives documented `thinking` controls and treats enabled thinking as the GLM coding high/max lane. NVIDIA NIM receives equivalent settings through `chat_template_kwargs`.
+- `reasoning_effort` (string, optional): `auto`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `ultra` (`ultracode` is an alias of `ultra`), or `max`; defaults to the configured UI tier. DeepSeek Platform receives top-level `thinking` / `reasoning_effort` fields. Ollama Cloud's OpenAI-compatible Chat Completions route preserves its documented `none` / `low` / `medium` / `high` / `max` ladder (`off` is sent as `none`; `xhigh` and `ultracode` normalize to `max`). Direct xAI `grok-4.7` and `grok-4.6` on exact `https://api.x.ai/v1` receive top-level `reasoning_effort = "low" | "medium" | "high" | "xhigh"` (the ladder comes from the bundled catalog row; `grok-4.5` maps `xhigh` to `high`, and rows without a documented effort such as `grok-4.3` get no field); Grok reasoning cannot be disabled, so `off` normalizes to `high`, `max`/`ultracode` to `xhigh`, and `auto` leaves the field omitted so xAI's documented default `high` applies. A custom xAI-compatible `base_url` does not inherit that dialect. Direct Moonshot `kimi-k3` on exact `https://api.moonshot.ai/v1` is always-thinking and receives only top-level `reasoning_effort = "low" | "high" | "max"`; `off` normalizes to `low`, and `medium` to `high`. Kimi Code membership `k3` on exact `https://api.kimi.com/coding/v1` instead receives nested `thinking.effort`, and its `off` setting also normalizes to enabled `low`. The K3.1 family inherits both dialects verbatim — direct `kimi-k3.1-pro[-highspeed]` takes the top-level ladder and membership `k3.1-pro[-highspeed]` the nested one, on either membership host — with the K3.1 `off` normalization documented by the vendor (disabled-thinking requests are refused for the family). Normal dispatched `auto` uses Codewhale's auto-reasoning selector and sends a concrete route-normalized tier; only an omitted reasoning setting leaves the provider default in control. Neighboring gateways and model/endpoint combinations retain the generic Moonshot contract. OpenAI Codex normalizes stale `off` to `low` and sends `max` / `ultracode` as Responses `xhigh`. Z.ai receives documented `thinking` controls and treats enabled thinking as the GLM coding high/max lane. NVIDIA NIM receives equivalent settings through `chat_template_kwargs`.
 - `verbosity` (string, optional): `normal` or `concise`. `normal` keeps the
   default conversational prompt. `concise` appends a prompt discipline block
   for direct, low-chatter output; CLI noninteractive commands (`exec` and
   `eval`) default to `concise` unless config/env/CLI overrides it.
   Override per process with `CODEWHALE_VERBOSITY` or the legacy
   `DEEPSEEK_VERBOSITY` alias.
-- `telemetry` (bool, optional): anonymous usage counting, **`true` by default
-  in the current 0.9.12 source**. Notice version `5` names Codewhale and PostHog
+- `telemetry` (bool, optional): anonymous usage counting, **`true` by default**.
+  Notice version `6` names Codewhale as the sole first-party collector
   and describes the opt-out policy; no acceptance is invented for a default
   user. Existing explicit declines remain off. An explicit `false` here is the
   durable *opt-out*: it deletes the random install id, truncates buffered and
@@ -2461,7 +2558,7 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   is then written to `$CODEWHALE_HOME/telemetry/dryrun.jsonl` and no HTTP client
   is constructed at all, so you can read exactly what would have been sent. Any
   other value replaces the default outright. `https://` is required; plain
-  `http://` is accepted only for loopback hosts, and there is no environment
+  `http://` is accepted only for literal loopback IPs, and there is no environment
   variable that overrides that refusal. A rejected endpoint turns telemetry off
   for the run rather than falling back to plaintext or to the default. Override
   per process with `CODEWHALE_TELEMETRY_ENDPOINT` (legacy alias
@@ -2474,17 +2571,23 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   to expose shell. Plan mode always hides shell; Full Access enables shell and
   auto-approval.
 - `approval_policy` (string, optional): `on-request`, `untrusted`, `accept-edits`, or `never`. Runtime `approval_mode` editing in `/config` also accepts `on-request` and `untrusted` aliases. A project file may set only a value that tightens the user's posture; the order from loosest is `auto`, `accept-edits`, `on-request`, `never`.
-- `[approval] default_selection` (string, optional): which option an approval
-  card highlights when it first appears — `deny` (default) or `allow_once`.
-  `deny` means a reflexive Enter on a card you have not read refuses the call.
-  The highlighted row is tagged `(Enter)`; press `y` to allow once.
-  Set `allow_once` to restore the pre-v0.9.6 Enter-to-approve muscle memory
-  (#5293). It moves the highlight only: which calls are prompted for is still
-  `approval_policy` plus the rules in `permissions.toml`.
+- `[approval] default_selection` (string, optional): which control the
+  terminal approval bar highlights when it first appears — `allow_once`
+  (default) or `deny`. Enter commits the highlighted control, which is tagged
+  `[Enter]`, so by default Enter allows the one action shown, once; `n` denies
+  and `Esc` refuses the action and stops the turn. An Enter that would allow
+  is ignored, with a notice saying so, for the first three quarters of a
+  second after the bar becomes the prompt in front and straight after another
+  Enter or typed characters, so an Enter in flight, held or pasted does not
+  approve. The letter keys (`y`, `a`, `1`) are not delayed. Set `deny` to make Enter refuse the call instead
+  (the earlier default, #5293); `y` still allows once. It moves the
+  highlight only: which calls are prompted for is still `approval_policy`
+  plus the rules in `permissions.toml`. The sandbox elevation prompt is not
+  affected and still starts on the option that skips the call.
 
   ```toml
   [approval]
-  default_selection = "allow_once"
+  default_selection = "deny"
   ```
 - `[approval] timeout_seconds` (integer, optional): bound how long an
   approval may wait — the TUI card and the Runtime API approvals the desktop
@@ -2506,7 +2609,12 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   Platform support is not identical. macOS uses Seatbelt when its runtime
   probe succeeds. Linux uses bubblewrap by default whenever `/usr/bin/bwrap`
   is installed and a probe proves it can confine a child; `prefer_bwrap =
-  false` opts out and reports no OS command sandbox. Windows does not currently advertise an OS sandbox; its planned helper contract starts
+  false` opts out and reports no OS command sandbox. If an installed
+  launcher fails that probe, a `workspace-write` posture refuses the command
+  instead of running it unwrapped; the refusal names the launcher's
+  diagnostic. `read-only` keeps its existing rule: arbitrary commands require
+  native enforcement, while the separately hardened allowlisted argv may run
+  without it. Windows does not currently advertise an OS sandbox; its planned helper contract starts
   with process-tree containment only and must not be described as read-only
   filesystem isolation, workspace-write enforcement, network blocking,
   registry isolation, or AppContainer isolation until those are implemented.
@@ -2514,18 +2622,25 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   requirements, typed rules, auto-review, repo law, human approval, and the
   execution sandbox is defined in
   [Authorization order](AUTHORIZATION_ORDER.md).
-- **Read deny-list.** Every sandbox posture — `read-only` included — grants
+- **Read deny-list.** Every sandbox posture (`read-only` included) grants
   read access to the whole filesystem; the postures differ in what they may
   *write* and whether they may reach the network. The read deny-list narrows
-  that, in two scopes. Codewhale's own file tools (`read`, `grep`,
-  `file_search`, `read_media`) refuse every listed path. A shell command
-  refuses only the *key material and other-principal* entries — SSH and GPG
-  keys, `/etc/shadow`, `/etc/sudoers`, system and login keychains, browser
+  that, in two scopes. Codewhale's own read-side tools (`read_file`, `list_dir`,
+  `file_search`, `grep_files`, `read_media`, `image_ocr`, `pandoc`,
+  `validate_data`, `verify`, `review`, `rlm_open` and the read in `fim_edit`)
+  refuse every listed path; `write_file`, `edit_file` and `apply_patch` do not
+  check it. A sandboxed shell
+  command refuses only the *key material and other-principal* entries: SSH and
+  GPG keys, `/etc/shadow`, `/etc/sudoers`, system and login keychains, browser
   profiles, other agents' credential stores, Codewhale's own secret stores,
-  runtime daemon sockets, and anything in `sandbox_denied_read_paths`. A
-  tool's own auth config is refused to the model but stays readable to the
-  tool: `gh` cannot start without `~/.config/gh/hosts.yml`, so denying it to
-  the process would disable the CLI without keeping its token out of reach.
+  runtime daemon sockets, and anything in `sandbox_denied_read_paths`. Full
+  Access with its default `danger-full-access` sandbox (not a narrower configured
+  `sandbox_mode`), `external-sandbox` and a missing wrapper run
+  shell commands without the local sandbox wrapper, so the read deny-list does
+  not stop shell reads there. A tool's own auth
+  config is refused to the model but stays readable to the tool: `gh` cannot
+  start without `~/.config/gh/hosts.yml`, so denying it to the process would
+  disable the CLI without keeping its token out of reach.
   - `sandbox_read_denylist_defaults` (bool, default `true`): apply the built-in
     credential-store set — `~/.ssh`, `~/.gnupg`, cloud credential directories
     (`~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.kube`, …), `~/.netrc`,
@@ -2566,13 +2681,17 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   empty result, and the error names the path as the caller spelled it rather
   than a symlink target's real location.
 
-  **This is defense-in-depth, not a security boundary.** It does not stop a
-  hardlink to a denied file, a secret already copied into the workspace, an
-  indirect read (`ssh-agent`, `security find-generic-password`, `aws sts …`),
-  reads under `danger-full-access` shell commands, reads by MCP servers or
-  other unwrapped child processes, or exfiltration of anything that *was*
-  read. Keep least-privilege credentials and short-lived tokens doing the real
-  work.
+  **This is defense-in-depth, not a security boundary.** Workspace `read` /
+  `read_file` operations traverse each path component without following
+  symlinks, verify the opened file descriptor's resolved path before reading
+  (for outside-workspace reads as well), and feed PDF/OCR extraction from those
+  verified bytes without reopening by name. Still, it does not stop a hardlink
+  to a denied file outside workspace-confined opens or in sandboxed shell
+  commands, a secret already copied into the workspace, an indirect read
+  (`ssh-agent`, `security find-generic-password`, `aws sts …`), reads under
+  `danger-full-access` shell commands, reads by MCP servers or other unwrapped
+  child processes, or exfiltration of anything that *was* read. Keep
+  least-privilege credentials and short-lived tokens doing the real work.
 - `permissions.toml` (sibling file, optional): typed permission rule records
   loaded next to `config.toml`, for example `~/.codewhale/permissions.toml`.
   This active user file is the only permission-rule source today; project
@@ -2581,7 +2700,9 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   Manually authored `[[rules]]` entries accept `tool`, optional `command` or
   `path`, optional absolute `workspace`, optional `command_exact = true`, and
   optional `action = "deny" | "ask" | "allow"`; omitted `action` defaults to
-  `"ask"`. `workspace` limits a rule to that repository, while
+  `"ask"`. File-tool rules must use the tool names `read_file`, `write_file`,
+  and `edit_file`; a rule written with `write` or `edit` matches nothing today.
+  `workspace` limits a rule to that repository, while
   `command_exact = true` changes a command rule from the historical
   arity-aware prefix match to a complete-command match. `deny` blocks matching
   invocations before mode-based
@@ -2594,9 +2715,9 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   changing `permissions.toml` and resume when leaving Auto-Review; entering
   Auto-Review displays a one-line note when broad allow rules are paused.
   Narrow typed `allow` rules (statically expanded, unwrapped `exec_shell`/`bash`
-  calls whose extra operands have no flags, or exact non-agent non-extension
+  calls whose extra operands have no flags, or exact non-agent non-plugin
   tools with explicit `path` for file tools) skip the Auto-Review reviewer when
-  no safety floor, soft rule, hook hold, extension hold, or
+  no safety floor, soft rule, hook hold, plugin hold, or
   `auto_review.review_all_shell` applies. Outside the TUI
   auto-approve path, a matching `ask` rule under `approval_policy = "never"`
   is rejected because no prompt can be shown. In Full Access / auto-approval sessions,
@@ -2627,11 +2748,17 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   use complete-command matching. File paths are normalized to the same
   workspace-relative form used by runtime matching.
 
-  `read_file` rules can still be authored manually when you want future reads
-  of a specific path to ask, allow, or deny, but the approval UI does not save
-  `read_file` rules. Commands classified as requiring approval or dangerous,
-  critical approval cards, and repo-law prompts cannot save allow grants and
-  continue to require review.
+  `read_file` rules can still be authored manually when you want `read_file`
+  calls on one exact path to ask, allow, or deny, but the approval UI does not
+  save `read_file` rules. Rules are matched by tool name first and by exact
+  path second (not a folder), so a `path` rule covers only the single tool it
+  names. Shell calls and MCP calls carry no path, so a `path` rule never
+  matches either (including a `tool = "bash"` rule that sets `path`), and a
+  `deny` rule with `tool = "*"` never matches. To block an MCP tool, use a
+  `deny` rule on its exact tool name with no `path`, or list it in
+  `disabled_tools` on the server. Commands classified as requiring approval or
+  dangerous, critical approval cards, and repo-law prompts cannot save allow
+  grants and continue to require review.
 
   `/permissions` (or `/permissions list`) is the narrow rule-management
   surface. It lists each numbered rule with the active user-file source, its
@@ -2713,8 +2840,8 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   hold common shell and git forms before `allow` rules, carry the rule name in
   block reasons and receipts, and require a specific person request rather than
   broad authorization. Outside Full Access, hidden Unicode checks also refuse
-  shell commands, shell input, or verifiers containing invisible or
-  bidirectional control characters, naming the code point and its position.
+  shell commands or shell input containing invisible or bidirectional control
+  characters, naming the code point and its position.
 
   ```toml
   [auto_review]
@@ -2747,7 +2874,7 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   `auto_review.review_all_shell = true` (user and managed config only; ignored
   in `.codewhale/config.toml`) to send every shell command — including benign
   reads and narrow-allowed shell commands — to the Auto-Review reviewer after
-  deterministic safety-floor, block, soft-rule, and extension checks. In block
+  deterministic safety-floor, block, soft-rule, and plugin checks. In block
   rules, the old names remain conservative compatibility
   aliases: `network`, `git`, `mcp_action`, `browser`, and `unknown` map to
   `external`; `secret` maps to `destructive`; and `mcp_read` maps to `read`.
@@ -2801,10 +2928,9 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   Supported convenience keys are
   `default_model`, `worker_model`, `scout_model`, `planner_model`,
   `reviewer_model`, `custom_model`, `max_concurrent`, `max_admitted`,
-  `launch_concurrency`, `token_budget`, `api_timeout_secs`, and
-  `heartbeat_timeout_secs`. The v0.9.x keys `explorer_model`, `awaiter_model`,
-  and `review_model` remain accepted as aliases. The `[subagents]
-  max_concurrent` value overrides
+  `launch_concurrency`, `api_timeout_secs`, and `heartbeat_timeout_secs`. The
+  legacy keys `explorer_model`, `awaiter_model`, and `review_model` remain
+  accepted as aliases. The `[subagents] max_concurrent` value overrides
   top-level `max_subagents` and is also clamped to `1..=128`. `[subagents]
   max_admitted` (aliases: `max_total`, `admission_limit`) is the bounded total
   of queued plus running sub-agents; it defaults to `1024`
@@ -2816,9 +2942,7 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   rest queue for a launch slot; it defaults to the resolved `max_subagents` cap
   and is clamped to `1..=max_subagents` (the deprecated
   `interactive_max_launch` key is accepted as an alias, with the new key
-  winning when both are set). `[subagents] token_budget` is an optional
-  aggregate token ceiling for each root `agent` run and its descendants; unset
-  or `0` preserves unlimited legacy behavior. `[subagents] api_timeout_secs`
+  winning when both are set). `[subagents] api_timeout_secs`
   controls the per-step API timeout for sub-agent model calls and is clamped to
   `1..=3600`, with `0` or unset preserving the 600 second default. A timeout
   after possible dispatch interrupts with a preserved checkpoint and unknown
@@ -2827,9 +2951,9 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   `[subagents] heartbeat_timeout_secs` controls stale running agent cleanup,
   defaults to `300`, and is clamped to `30..=3600` while staying above the
   resolved API timeout. `[subagents.providers.<provider>]` accepts the same
-  fanout, depth, budget, and timeout knobs (`enabled`, `max_concurrent`,
-  `max_admitted`, `launch_concurrency`, `max_depth`, `token_budget`,
-  `api_timeout_secs`, `heartbeat_timeout_secs`) and inherits the global
+  fanout, depth, and timeout knobs (`enabled`, `max_concurrent`,
+  `max_admitted`, `launch_concurrency`, `max_depth`, `api_timeout_secs`,
+  `heartbeat_timeout_secs`) and inherits the global
   `[subagents]` value for any key you omit. Provider keys accept canonical
   names such as `deepseek`, `zai`, `openrouter`, `anthropic`, plus convenience
   aliases such as `glm` for Z.ai and `deepseek_api` for direct DeepSeek:
@@ -2862,7 +2986,7 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   provider's resolved profile so rate-limit tuning is visible in the TUI.
   `[subagents.models]` accepts lower-case Fleet role keys such as `worker`,
   `scout`, `planner`, `reviewer`, `builder`, and `verifier`; legacy type keys
-  remain accepted during v0.9.x. Values are validated
+  remain accepted as compatibility aliases. Values are validated
   against the active provider at spawn time; direct DeepSeek requires DeepSeek
   IDs, while OpenAI-compatible/custom provider routes pass explicit model IDs
   through to that provider. To route a child to a different provider than the
@@ -2875,10 +2999,9 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   `.agents/skills`. Flat `./skills` requires explicit opt-in below. The runtime
   also discovers global agentskills.io-compatible `~/.agents/skills` and the
   broader Claude-ecosystem
-  `~/.claude/skills`. With the default bundle policy and no `skills_dir` override, first launch installs versioned bundled skills for common
-  workflows including skill creation, delegation, MCP/plugin scaffolding,
-  documents, presentations, spreadsheets and PDFs. Feishu/Lark is outside the
-  default pack. Only
+  `~/.claude/skills`. With the default bundle policy and no `skills_dir`
+  override, first launch installs six starter skills in `skills/.system/`.
+  Optional workflow and document packs are available from the marketplace. Only
   Codewhale-owned roots (`<workspace>/.codewhale/skills` and
   `~/.codewhale/skills`) are writable install/import targets; compatible harness
   roots stay read-only. Bare `/skills` opens Plugins → Skills (owned-only,
@@ -2886,10 +3009,12 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   for the manager, audit statuses, provenance markers, and mutation rules, and
   [CLAUDE_PLUGIN_COMPAT.md](CLAUDE_PLUGIN_COMPAT.md) for the supported boundary
   between portable `SKILL.md` bundles and Claude Code plugin runtimes.
-- `[skills.bundled].install` (`"auto"` default, `"all"`, `"none"`): controls bundle writes independently of discovery. `auto` keeps deletion-as-opt-out and disables installation when `skills_dir` is set. `all` repairs enabled missing skills into `$CODEWHALE_HOME/skills` (normally `~/.codewhale/skills`) even with a discovery override. `none` writes nothing and leaves the marker untouched. Modified and managed bodies are preserved in every mode.
+- `[skills.bundled].install` (`"auto"` default, `"all"`, `"none"`): controls bundle writes independently of discovery. `auto` keeps deletion-as-opt-out and disables installation when `skills_dir` is set. `all` repairs enabled missing skills into `$CODEWHALE_HOME/skills/.system` (normally `~/.codewhale/skills/.system`) even with a discovery override. `none` writes nothing and leaves the marker untouched. Modified and managed bodies are preserved in every mode. The six starters share one content fingerprint.
 - `[skills.bundled].selected` / `disabled` / `explicit_only` (arrays of names, default `[]`): selection limits installation and discovery; empty selects the whole bundle. Disabled wins and reveals lower-root copies. Explicit-only retains user invocation while removing the shipped copy from the model index and model loading. Aliases share canonical policy. These settings affect recognized global bundle copies only and never delete files. Profile fields merge separately; `[]` clears an inherited list. `doctor` warns about unknown/ignored entries and `/skills inspect` reports per-path reasons. See [bundled skills](SKILLS.md#bundled-skills).
-- `[skills].listing_max_description_chars` (integer, default `120`, range `1..=40000`): description cap for the `/context` and `doctor --context-json` catalog preview and the description warning in `/skills inspect`.
-- `[skills].listing_budget_fraction` (finite number, default `0.002`, greater than `0` and at most `1`): share of the route window for the catalog preview, estimated at four characters per token and clamped to `2400..=40000` characters. Explicit profile fields override inherited values independently. Parent and child sessions use on-demand discovery through [`load_skill`](SKILLS.md#config-knobs).
+- `[skills].listing_max_description_chars` (integer, default `120`, range `1..=40000`): description cap for the once-per-session `<codewhale:runtime_event kind="skills_context">` catalog (and `/context` / `doctor --context-json` preview), the description warning in `/skills inspect`, and the descriptions in the `load_skill` list. Unknown `[skills]` keys are rejected.
+- `[skills].listing_budget_fraction` (finite number, default `0.002`, greater than `0` and at most `1`): share of the route window for the bounded 3-tier `<codewhale:runtime_event kind="skills_context">` listing, estimated at four characters per token and clamped to `2400..=40000` characters. Installed skills (trusted project roots, `~/.codewhale/skills`, enabled plugins with descriptions, and compatible roots excluding Cursor/Claude vendor defaults under `/.cursor/` and `/.claude/`) are surfaced once per parent session in that history message — keeping the static system prompt cache-stable and re-injecting automatically after `/compact` — while sub-agents continue loading skills on demand through [`load_skill`](SKILLS.md#config-knobs). Explicit profile fields override inherited values independently.
+- `[skills].always_load` (array of skill names, default `[]`): preloads the full body of each named skill into the session's `skills_context` message at session start (mirroring `[tools] always_load`). An unavailable or model-ineligible skill produces a status warning and the turn continues. A user-owned override keeps its own invocation policy. Preloaded bodies are capped at 64 KiB per skill and 128 KiB total, with a warning on truncation.
+- Skill manifests may declare named tool and MCP dependencies in `agents/openai.yaml`. Explicit user mentions can activate enabled lazy servers already approved in MCP configuration, subject to the turn’s tool restrictions.
 - `[skills].scan_codewhale_only` (bool, default `false`): when `true`, session
   skill discovery ignores cross-tool roots such as `.claude/skills`,
   `.opencode/skills`, `.cursor/skills`, and `~/.agents/skills`. Codewhale still
@@ -2915,9 +3040,6 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   used immediately by `/mcp`; run `/mcp reload` to rebuild the model-visible
   MCP tool pool without restarting the TUI. A headless runtime still needs a
   restart because its `ConfigReload` request does not refresh MCP connections.
-- `notes_path` (string, optional): defaults to `~/.codewhale/notes.txt`, with
-  legacy `~/.deepseek/notes.txt` fallback when the Codewhale path is absent, and
-  is used by the model-visible `note` tool.
 - `[memory].enabled` (bool, optional): defaults to `false`. When `true`,
   the TUI loads the user memory file into a `<user_memory>` prompt block,
   enables `# foo` quick-capture in the composer, surfaces the `/memory`
@@ -3008,14 +3130,18 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   transient connection failure before dispatch. Only that connection failure
   can switch once to HTTP/1.1; a header stall cannot. Both inference clients
   disable redirects and reqwest protocol retries. Explicit plan-window
-  exhaustion is a terminal quota error. Server failures, uncertain timeouts
-  and interrupted streams preserve unknown coverage and stop without
-  automatically reissuing inference. The one exception is a response-header
-  timeout: a streaming request that received no response headers within
-  `stream.open_timeout_secs` is sent again by the turn, `stream.open_retries`
-  times (default once), with a `Retry attempt: stream-open-timeout` line in
-  the transcript. The provider may have processed and billed the first
-  request, so its usage stays recorded as unknown. Read-only catalog GETs retain bounded
+  exhaustion is a terminal quota error. Server failures and interrupted streams
+  after any output preserve unknown coverage and stop without automatically
+  reissuing inference. Two bounded exceptions retry before any output is
+  streamed: a response-header timeout is sent again `stream.open_retries` times
+  (default once) with a `Retry attempt: stream-open-timeout` line, and a
+  pre-output transport failure or stream closed before `[DONE]`/`finish_reason`
+  with an unknown outcome is sent again `stream.unknown_outcome_retries` times
+  (opt-in, default `0`, maximum `3`) with a
+  `Retry attempt: stream-unknown-outcome` line. Partial output is never
+  replayed, and `QuotaExhausted`, auth `4xx`, and billing/subscription/credit
+  errors remain terminal. The provider may have processed and billed an earlier
+  unknown-outcome request, so its usage stays recorded as unknown. Read-only catalog GETs retain bounded
   retries at their actual method owner. The `[stream]` keys below bound safe
   pre-dispatch recovery and stream consumption; legacy `tui.stream_max_*`
   keys remain configuration fallbacks.
@@ -3045,7 +3171,6 @@ reasoning contract, and all four membership ids omit generic sampling fields.
 - `notifications.event_sound`: legacy `enabled` (default `false`), `events`
   (default `["turn-complete", "approval-needed"]`), and `quiet` (default `false`).
   `min_interval_ms` (default `2000`) applies to each category's audio in both modes.
-- `tui.alternate_screen` (string, optional, default `auto`): which screen an interactive session starts on. `auto` and `always` start on the TUI-owned alternate screen; `never` starts in inline mode — a ratatui viewport the full height of the terminal with no alternate screen, so the shell's scrollback survives the session and stays scrollable after exit. `/fullscreen` and `/inline` switch it in-process; a switch that the terminal refuses rolls back and says why. Inline mode paints the whole transcript inside its viewport — nothing is written into the host scrollback while the session runs.
 - `tui.mouse_capture` (bool, optional, default `true` on non-Windows terminals and on Windows Terminal/ConEmu/Cmder when the alternate screen is active; `false` on legacy Windows console and inside JetBrains JediTerm — PyCharm/IDEA/CLion/etc. — where mouse-event escapes leak into the input stream as garbled text, see #878 / #898): enable internal mouse scrolling, transcript selection, right-click context actions, and transcript scrollbar dragging. TUI-owned drag selection copies the intersected cells, removes visual wrap-column line breaks from paragraphs, and keeps selection scoped to the transcript pane; the payload is Markdown source by default, see `tui.selection_copy_markdown` below. Set this to `false` or run with `--no-mouse-capture` for raw terminal selection; set it to `true` or run with `--mouse-capture` to opt in anywhere it's defaulted off. On raw terminal selection, especially on legacy Windows console or when mouse capture is disabled, selection may cross the right workbar and include visual wraps because the terminal, not the TUI, owns the selection.
   On Linux, finishing a transcript or composer selection quietly copies text to
   PRIMARY, leaving the regular clipboard unchanged. Middle-click inside the
@@ -3099,6 +3224,7 @@ commands (`codewhale`, `exec`, `doctor`) only accept runtime `--set` keys
 | --- | --- | --- | --- |
 | `open_timeout_secs` | 180 | Positive values clamp to 5–600; 0 or omission falls through to the environment/default | `stream_open_timeout_secs` |
 | `open_retries` | 1 | Times one request is sent again after it received no response headers within `open_timeout_secs`; 0 disables, maximum 3 | none |
+| `unknown_outcome_retries` | 0 | Opt-in times one request is sent again after a pre-output transport failure or stream closed before `[DONE]`/`finish_reason` with unknown outcome; never replays after partial output or on quota/billing/auth errors; 0 disables, maximum 3 | none |
 | `chunk_timeout_secs` | 900 | 0 selects default; positive values clamp to 1–3600 | `stream_chunk_timeout_secs` |
 | `max_resumes` | 3 | Proven transient pre-dispatch recovery only; 0 disables, maximum 10 | `stream_max_resumes` |
 | `max_transparent_retries` | 2 | Compatibility value; interrupted streams never reissue inference | `stream_max_transparent_retries` |
@@ -3167,8 +3293,8 @@ enabled = true
 
 Notes:
 
-- `memory_path` stays at the top level beside `notes_path` and
-  `skills_dir`; it is not nested under `[memory]`.
+- `memory_path` stays at the top level beside `skills_dir`; it is not nested
+  under `[memory]`.
 - The configured path is an **anchor**: its parent directory gains
   `memory/global/MEMORY.md`, workspace-scoped files, and `index.db`.
   Pointing `memory_path` at the native layout path itself would double-nest
@@ -3186,9 +3312,9 @@ Notes:
 ### Goal loop (`[goal]`)
 
 Goals run to their completion gate with no default token, time, or
-continuation ceiling (#5052). Token/time budgets, when explicitly supplied,
-are telemetry only and do not stop a goal. Users who want a circuit breaker can
-opt into one:
+continuation ceiling (#5052). A token budget, when supplied, is telemetry
+unless `[goal] enforce_token_budget` is set. Users who want a circuit breaker
+can opt into one:
 
 ```toml
 [goal]
@@ -3229,16 +3355,26 @@ unfinished goal then pauses with the BudgetLimit reason instead of re-arming
 another goal turn — resume it explicitly after reviewing the report. Wall-clock
 and stream protections are separate and still apply.
 
-With `[goal] complete_judge = true`, a refuted completion claim keeps the goal
-active and records the judge's findings as critical gaps. A missing,
-unparseable, uncertain or failed verdict never completes the goal; it records
-one fixed gap, so a persistent judge outage ends in the existing no-progress
-pause rather than a silent pass. With `[goal] blocked_judge = true`, a refuted
-blocker keeps the goal active, and an unverifiable one hands the goal back as a
-yield that your next message resumes. The judge reads only the objective, the
-evidence and the verification receipt, not the transcript or the diff. The
-operator `POST /v1/threads/{id}/goal/complete|block` routes and `/goal`
-commands stay ungated.
+With `[goal] complete_judge = true`, `update_goal(status: "complete")` spawns one
+read-only `verifier` sub-agent to inspect `git status`, `git diff HEAD`, recent
+commits, and named files with bounded checks before accepting completion. A
+refuted completion claim keeps the goal active, records the verifier's findings
+as critical gaps, and feeds prior gaps back by id on the next pass so repeated
+gaps still trip the no-progress pause. An unverifiable, malformed, or failed
+verdict hands the goal back as a yield instead of burning passes or completing
+silently. With `[goal] blocked_judge = true`, a refuted blocker keeps the goal
+active, and an unverifiable one hands the goal back as a yield that your next
+message resumes, naming the verifier's findings. The verifier gate applies in
+every mode, Plan included, and shifts judge usage from an auxiliary call to a
+normal child run. A judged claim on a goal that is not active, such as a paused
+one, changes nothing.
+When a judged claim arrives and sub-agents are unavailable in the session,
+nothing is applied and the goal is handed back as a yield. Limits: there is no
+goal baseline commit (attribution of older commits is by git log only), restored
+goals start with no prior gaps, and approval-gated checks are denied in
+sessions where nobody can answer. The operator
+`POST /v1/threads/{id}/goal/complete|block` routes and `/goal` commands stay
+ungated.
 
 The delay starts only after a successful turn while an explicitly created goal
 is still active. `/goal pause`, `/goal done`, `/goal blocked`, `/goal clear`,
@@ -3402,7 +3538,9 @@ and retire when that request settles. Repeated live notices keep their first
 expiry; a later routine update does not hide an unresolved warning at completion.
 Optional plugin suggestion toasts and contextual tips share one session guidance
 budget. `/config contextual_tips off` hides those toasts while preserving
-required notices and explicit plugin review requests.
+required notices and explicit plugin review requests. Add `--save` to keep it
+off and to stop Desktop agents from offering connector setup or plugin review,
+because Desktop reads the saved setting.
 
 #### What a notification can contain
 
@@ -3459,6 +3597,10 @@ offset. An enabled automation can run after **Save** (`Ctrl+S`); a paused one
 has no scheduled next run. **Cancel** (`Esc`) discards the draft. Editing keeps
 existing permission settings, custom schedules, and additional workspace
 entries unless the corresponding supported field is explicitly changed.
+Scheduled automations do not run with Full Access, the trust setting or shell:
+one saved earlier with any of them is listed as paused with the reason, and
+resumes only after those settings are removed (for example with `PATCH
+/v1/automations/{id}` on the Runtime API).
 
 Schedules are evaluated in the machine's local time zone against the wall
 clock. A wall time that does not exist on a spring-forward day is skipped and
@@ -3584,8 +3726,10 @@ and a handler that does not answer within 5 s is reported as `timeout`.
 ## Tool Catalog
 
 Codewhale loads a small core native tool catalog by default and leaves less
-common native tools discoverable through ToolSearch. To keep specific native
-tools loaded on every request, add them to `[tools].always_load`:
+common native tools discoverable on demand. Exact (non-wildcard) tool names in
+`allowed_tools` or a child's explicit tool scope are also loaded eagerly. To
+keep specific deferred tools loaded on every request, add them to
+`[tools].always_load`:
 
 ```toml
 [tools]
@@ -3630,6 +3774,22 @@ built-in through your own wrapper, disable the built-in and register the
 wrapper under a new name. An override keyed by a drop-in script's name still
 replaces that script. Relative `path` values resolve against the plugin
 directory.
+
+### Turn off `prune_context`
+
+`prune_context` lets the model offload or remove older messages in the root
+session. Applying a change loses provider cache reuse from the earliest changed
+message on; see [what it costs](CACHE.md#what-prune_context-costs). To keep the
+model from rewriting history, disable it:
+
+```toml
+[tools.overrides]
+"prune_context" = { type = "disabled" }
+```
+
+The tool then leaves the catalog for direct calls, Python programs and tool
+search, and the notice that suggests it at half the context window is not sent.
+Automatic compaction and `/purge` still work.
 
 ### `request_user_input` limits
 
@@ -3702,14 +3862,14 @@ apply_patch = true
 mcp = true
 exec_policy = true
 code_mode = true # execute_tools composes MCP/plugin/native calls; false defers it behind tool_search
-verify_tool = true # agent-callable `verify` self-critique; false removes it from the tool catalog
 vision_model = false # true routes image analysis to the [vision_model] model (see above)
 extension_host = false # experimental: run reviewed plugins' native code (see EXTENSIONS.md)
 plugin_creator = true # beta, on by default: built-in plugin_manager tool and Creator mode host module
 ```
 
 `code_mode` is on by default: `execute_tools` is advertised from the first
-request and nested calls go through the same permission gate as direct calls
+request in place of `tool_search`, and nested calls go through the same
+permission gate as direct calls
 (see [Tool surface](TOOL_SURFACE.md#code-mode-execute_tools)). Set
 `code_mode = false` to defer it behind `tool_search` again.
 
@@ -3719,7 +3879,7 @@ a separate Node (or, opt-in, Bun) process; toggling it in either direction
 changes the plugin activation policy, so every plugin is reviewed again after a
 restart. Its `[extension_host]` table (`runtime`, `node`, `bun`) and what the
 host's sandbox does on each platform are in
-[Writing an extension tool](EXTENSIONS.md).
+[Writing a plugin tool](EXTENSIONS.md).
 
 `plugin_creator` is beta and on by default. Keeping it on enables the
 built-in `plugin_manager` tool and Creator mode host module independently of
@@ -3761,6 +3921,44 @@ Configured API providers are attempted first. Runtime failure or an empty
 result visibly degrades through DuckDuckGo and then Bing; the structured search
 receipt records every hop. Missing configuration and network-policy denials
 fail closed without sending the query to another provider.
+
+**Third-party search consent.** `[search] third_party` decides whether a
+search may be sent to a third-party search service: every backend except the
+active route's provider-native search and a self-hosted `base_url` endpoint
+(SearXNG, or a DuckDuckGo-compatible endpoint with `provider = "duckduckgo"`).
+Keyless Firecrawl, DuckDuckGo and Bing scraping and the keyed services are
+third-party.
+
+- `"ask"` (default): the first search that would use a third-party service in
+  an interactive session raises a **Third-party web search** card: choose the
+  search provider agents use (or **Any**), then **Enable** or **Don't use
+  search**. Enable saves `third_party = "on"` (and `provider` when you choose
+  one), and the search then gets the approval it would have had with `"on"`:
+  in a posture that asks before a web search, its own approval card follows.
+  Don't use search saves `third_party = "off"` and the agent continues without
+  searching. A remembered approval never answers this card, and a timeout or a
+  stopped turn saves nothing. If config.toml cannot be written, the choice
+  still applies for the rest of the session, sub-agents included. In the TUI
+  the card ignores Enter, its letter shortcuts and clicks for a moment after it
+  appears, so typing ahead cannot answer it.
+- `"on"`: third-party search runs without asking.
+- `"off"`: no third-party search service is contacted; provider-native search
+  and a self-hosted `base_url` still work.
+
+When the key is unset and search is already set up — a pinned `provider`,
+`CODEWHALE_SEARCH_PROVIDER`, a Tavily key, `[search] api_key` /
+`CODEWHALE_SEARCH_API_KEY`, or `FIRECRAWL_API_KEY` — it behaves as `"on"`.
+Unattended runs (`codewhale exec`, automations and other turns with nobody to
+answer) never raise the card, and for them `"ask"` behaves as `"on"`.
+Sub-agents and Fleet workers never raise it either; a sub-agent of an
+interactive session follows the person's answer and, until there is one, does
+not contact a third-party search service. `"off"` is honored everywhere. Change it with
+`/config search.third_party ask|on|off`; `ask` removes the key. Running
+sessions read it and the saved `provider` together before each web search, so
+a provider saved in one session applies to the others from their next search.
+`CODEWHALE_SEARCH_PROVIDER`, a profile or managed `[search]` table, and a
+provider set for one session with `/config search.provider` (without `--save`)
+still take precedence over the saved one.
 
 **Provider-native search.** On routes whose provider offers its own web-search
 tool (OpenAI, xAI, Anthropic, DeepSeek, Kimi and others), that search can run
@@ -3851,6 +4049,19 @@ Codewhale ranks the returned rows by `score`, highest first, and applies
 `max_results` to that ranking; rows an instance reports without a usable score
 keep their original relative order.
 
+**Searching Chinese, Japanese and Korean sources.** If a keyless search
+misses a Chinese page, try separate searches for `安装教程`, `安装 教程` and
+`安裝教學`. The search backend decides how to split words. Codewhale keeps
+the original query and does not send extra requests for spelling variants.
+To try a different index, set `[search] provider` to `"baidu"`, `"bocha"` or
+`"metaso"` with a key for that service. The selected service receives the query.
+
+With Bing or DuckDuckGo, pass a region to `web_search` when it matters.
+For example, use `"locale": "ja-JP"` for `東京天気` or `"ko-KR"` for Korean
+results. A query containing common Han characters without kana, Hangul or
+an explicit locale defaults to `zh-CN`. For Taiwan or Hong Kong use `zh-TW`
+or `zh-HK`.
+
 **Metaso** ([metaso.cn](https://metaso.cn)) requires a user-supplied key. Set
 `METASO_API_KEY` or `[search] api_key`; Codewhale does not ship a shared key.
 
@@ -3889,12 +4100,12 @@ add a SearchApi model provider.
 `POST https://api.deepseek.com/v1/tools/search`. Set `provider = "deepseek"`
 (`deep-seek` and `deepseek-search` are also accepted) and supply `[search] api_key`
 or the `DEEPSEEK_API_KEY` env var, in that order. The saved DeepSeek model-provider
-key is not reused by this search backend. Queries are truncated to 128 Unicode
-characters. The backend clamps counts to 1–50; the shared search tool currently
-caps requests at 10 results. Query operators such as `site:`, `lang:`,
-`after:`, and `before:` are passed through; the `recency` and `locale` knobs are
-ignored. Results include title, URL, and snippet, falling back to summary when a
-snippet is empty.
+key is not reused by this search backend. A query longer than 128 Unicode
+characters is refused, not shortened. The backend clamps counts to 1–50; the
+shared search tool currently caps requests at 10 results. Query operators such
+as `site:`, `lang:`, `after:`, and `before:` are passed through; the `recency`
+and `locale` knobs are ignored. Results include title, URL, and snippet, falling
+back to summary when a snippet is empty.
 
 **Tavily** ([tavily.com](https://tavily.com)) is selected automatically when a
 Tavily key is present and no provider is pinned: `TAVILY_API_KEY` set, or
@@ -3913,6 +4124,7 @@ provider = "firecrawl" # also duckduckgo | bing | tavily | bocha | metaso | sear
 # base_url = "https://search.example/" # optional with provider = "duckduckgo"; required with "searxng"
 # api_key = "YOUR_KEY" # optional for firecrawl; required by the other API providers
 # native = false # provider-native search: unset = only when no provider is configured
+# third_party = "ask" # ask | on | off: may searches go to a third-party service
 ```
 
 ## Local Media Attachments
@@ -3955,6 +4167,14 @@ allowed_sandbox_modes = ["read-only", "workspace-write"]
 
 If configured values violate requirements, startup fails with a descriptive error.
 
+Any `sandbox_denied_read_paths` set in managed (or user) configuration apply to
+Codewhale's built-in read-side tools (listed under the read deny-list above) and
+to sandboxed shell commands only. Full
+Access with its default `danger-full-access` sandbox (not a narrower configured
+`sandbox_mode`), `external-sandbox` and a missing wrapper run shell
+commands without the local sandbox wrapper, so the read deny-list does not stop
+shell reads there, and it does not apply to MCP servers.
+
 ## Notes On `codewhale doctor`
 
 `codewhale doctor` follows the same config resolution rules as the rest of the
@@ -3966,8 +4186,19 @@ To bootstrap missing MCP/skills paths, run `codewhale setup --all`. You can
 also run `codewhale setup --skills --local` to create the owned project
 `.codewhale/skills` directory. Project skills load after workspace trust.
 
-Both plain `codewhale doctor` and `codewhale doctor --json` are structural and
-offline by default. They do not check the release service, hosted provider
+Plain `codewhale doctor` prints a short verdict: whether Codewhale is ready,
+what works, what needs attention and the next step. `codewhale doctor --full`
+prints every check (versions, installations, paths, sessions, setup state, API
+keys, MCP servers, skills, tools, plugins, storage, tool dependencies and
+platform); `--all` adds every resolved path and secret-backend detail. The
+`--check-updates`, `--probe-mcp`, `--probe-search` and `--fix` flags print the
+full report, because their results live in its sections. `--brief` asks for the
+short verdict explicitly, keeps it with `--fix` (the repair plan follows), and
+is rejected with `--full`, `--all`, `--check-updates`, `--probe-mcp` and
+`--probe-search`. With `--installs` it prints only what needs attention.
+
+Plain `codewhale doctor`, `codewhale doctor --full` and
+`codewhale doctor --json` are structural and offline by default. They do not check the release service, hosted provider
 APIs, local provider endpoints, or MCP processes, and they do not load a
 workspace credential `.env`. Use `--check-updates`,
 `--probe-api`, `--probe-local`, or `--probe-mcp` to opt into the corresponding
@@ -4045,7 +4276,8 @@ configure reasoning effort.
 - `--plugins` — scaffold `~/.codewhale/plugins/` with a `README.md` and an
   `example/plugin.toml` plus a namespaced example Skill. Bundles are discovered
   read-only, untrusted, and disabled; review them through `/plugin` before
-  enabling. v0.9.1 activates only declared Skills and MCP servers. See
+  enabling. Bundles activate declared Skills, MCP servers, commands, agent
+  profiles, and hooks after review. See
   [PLUGIN_BUNDLES.md](PLUGIN_BUNDLES.md).
 - `--all` now scaffolds MCP + skills + tools + plugins together.
 - `--clean` — list `~/.codewhale/sessions/checkpoints/latest.json` and
@@ -4146,7 +4378,7 @@ completion evidence artifacts, and tool-call *inputs* (for example a
 `scrub-secrets` do not check those either.
 
 Sessions saved by builds before this change may still hold credentials in
-their tool output; nothing rewrites them automatically. `codewhale doctor`
+their tool output; nothing rewrites them automatically. `codewhale doctor --full`
 reports them under **Stored Sessions** (it checks the newest 50 files), and
 this command finds and masks them across every saved session:
 

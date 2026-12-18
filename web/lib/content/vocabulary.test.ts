@@ -14,7 +14,21 @@ import {
   PRODUCT_TERMS,
   ROUTE_IDENTITY,
 } from "./vocabulary";
-import { GETTING_STARTED_STEPS, GUIDE_NEXT_LINKS } from "./getting-started";
+import { GETTING_STARTED_STEPS, GUIDE_NEXT_LINKS, GUIDE_TRACK_LABELS, desktopStepText } from "./getting-started";
+import { DESKTOP_RELEASE, desktopDownloads } from "../desktop-release";
+import { docsFirstTime as enFirstTime, docsFirstTimeTerminal as enFirstTimeTerminal } from "../i18n/dictionaries/en/docs-first-time";
+import { docsFirstTime as zhFirstTime, docsFirstTimeTerminal as zhFirstTimeTerminal } from "../i18n/dictionaries/zh/docs-first-time";
+import * as arGuide from "../i18n/dictionaries/ar/docs-guide";
+import * as caGuide from "../i18n/dictionaries/ca/docs-guide";
+import * as deGuide from "../i18n/dictionaries/de/docs-guide";
+import * as enGuide from "../i18n/dictionaries/en/docs-guide";
+import * as frGuide from "../i18n/dictionaries/fr/docs-guide";
+import * as hiGuide from "../i18n/dictionaries/hi/docs-guide";
+import * as itGuide from "../i18n/dictionaries/it/docs-guide";
+import * as plGuide from "../i18n/dictionaries/pl/docs-guide";
+import * as trGuide from "../i18n/dictionaries/tr/docs-guide";
+import * as zhGuide from "../i18n/dictionaries/zh/docs-guide";
+import type { DocsBlock } from "../i18n/dictionaries/types";
 
 const root = new URL("../../../", import.meta.url);
 
@@ -154,6 +168,46 @@ describe("shared getting-started path", () => {
     const fleet = GETTING_STARTED_STEPS.find((s) => s.id === "fleet-workflow")!;
     for (const command of fleet.commands) {
       expect(`${fleetDoc}\n${guide}`, command).toContain(command);
+    }
+  });
+
+  it("shows desktop text only while a desktop download exists, and keeps every command terminal-side", () => {
+    const withDesktop = GETTING_STARTED_STEPS.filter((step) => step.desktop);
+    expect(withDesktop.map((step) => step.id)).toEqual(["install", "connect-provider", "first-session"]);
+    for (const step of GETTING_STARTED_STEPS) {
+      expect(desktopStepText(step, null), step.id).toBeNull();
+    }
+    if (desktopDownloads(DESKTOP_RELEASE).length > 0) {
+      for (const step of withDesktop) expect(desktopStepText(step, DESKTOP_RELEASE), step.id).toBe(step.desktop);
+    }
+    for (const step of withDesktop) {
+      const text = `${step.desktop!.en}\n${step.desktop!.zh}`;
+      expect(step.desktop!.zh.trim().length, step.id).toBeGreaterThan(0);
+      expect(text, step.id).not.toMatch(BANNED_COPY);
+      expect(text, step.id).not.toMatch(/codewhale\s+-|codewhale\s+[a-z]|(^|\s)\/[a-z]/m);
+      expect(text, step.id).not.toMatch(/\d+\.\d+\.\d+/);
+    }
+    for (const label of Object.values(GUIDE_TRACK_LABELS)) {
+      expect(label.en.trim().length).toBeGreaterThan(0);
+      expect(label.zh).not.toBe(label.en);
+    }
+  });
+
+  it("keeps a terminal-only first-time page and guide lede for when no desktop download exists", () => {
+    const blockText = (block: DocsBlock) =>
+      "p" in block ? block.p : "code" in block ? block.code : "rows" in block ? block.rows.flat().join(" ") : "steps" in block ? block.steps.join(" ") : "list" in block ? block.list.join(" ") : block.note;
+    const desktopWords = /desktop app|Codewhale Desktop|桌面应用|#desktop|macOS 13/i;
+    for (const [desktop, terminal] of [[enFirstTime, enFirstTimeTerminal], [zhFirstTime, zhFirstTimeTerminal]] as const) {
+      expect(desktop.sections.map((section) => section.id)).toEqual(expect.arrayContaining(["desktop-app", "terminal-app"]));
+      const kept = desktop.sections.filter((section) => !["desktop-app", "terminal-app"].includes(section.id)).map((section) => section.id);
+      expect(terminal.sections.map((section) => section.id)).toEqual(kept);
+      const text = [terminal.metaDescription, terminal.lede, ...terminal.sections.flatMap((section) => [section.title, ...section.blocks.map(blockText)])].join(" ");
+      expect(text).not.toMatch(desktopWords);
+    }
+    for (const guide of [arGuide, caGuide, deGuide, enGuide, frGuide, hiGuide, itGuide, plGuide, trGuide, zhGuide]) {
+      expect(guide.docsGuideTerminal.metaDescription).not.toBe(guide.docsGuide.metaDescription);
+      expect(guide.docsGuideTerminal.overviewLead).not.toBe(guide.docsGuide.overviewLead);
+      expect(`${guide.docsGuideTerminal.metaDescription} ${guide.docsGuideTerminal.overviewLead}`).not.toMatch(desktopWords);
     }
   });
 

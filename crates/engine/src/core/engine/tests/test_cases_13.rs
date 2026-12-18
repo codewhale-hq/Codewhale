@@ -488,14 +488,6 @@ fn messages_with_turn_metadata_returns_stored_session_messages() {
     );
 }
 
-// === To-do state reaches the model through its own tool results ===
-//
-// Codewhale has one To-do list. The model learns what is on it the way it
-// learns anything else: from its own `work_update` call and the short receipt
-// it returned, which are ordinary persisted history. No request re-states the list, on any
-// step. The complete list stays visible in the UI, which is a different
-// surface from the request.
-
 fn todo_engine() -> (
     Engine,
     EngineHandle,
@@ -592,11 +584,9 @@ async fn a_non_empty_todo_adds_nothing_to_the_request_messages() {
     }
 }
 
-/// The outbound payload itself, across a whole turn and the turn after it:
-/// with work on the list, no provider request body mentions it.
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
-async fn provider_request_bodies_never_carry_the_todo_list() {
+async fn ordinary_request_bodies_do_not_inject_the_todo_list() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -811,8 +801,6 @@ async fn fork_seam_reflects_a_graph_backed_work_update() {
     );
 }
 
-/// A compaction checkpoint is history, never a second To-do surface or a
-/// stable-system-prefix mutation.
 #[tokio::test]
 async fn compaction_keeps_todos_out_of_the_prefix() {
     let (mut engine, _handle, todos, work, _tmp) = todo_engine();
@@ -829,12 +817,13 @@ async fn compaction_keeps_todos_out_of_the_prefix() {
 
     let stable_before = engine.session.system_prompt.clone();
     engine.commit_compaction_checkpoint(Some(SystemPrompt::Text(format!(
-        "{COMPACTION_SUMMARY_MARKER}\nsummary"
+        "{COMPACTION_SUMMARY_MARKER}\nsummary{}",
+        engine.compaction_todos().await
     ))));
     assert_eq!(engine.session.system_prompt, stable_before);
     let checkpoint = engine.rendered_compaction_summary().expect("checkpoint");
     assert!(
-        !checkpoint.contains("staged graph-only todo"),
+        checkpoint.contains("staged graph-only todo"),
         "{checkpoint}"
     );
     assert!(!checkpoint.contains("### Todos"), "{checkpoint}");
@@ -1631,4 +1620,107 @@ async fn sync_session_migrates_one_checkpoint_and_strips_its_system_carrier() {
     }
 
     run.abort();
+}
+
+#[tokio::test]
+async fn todo_reminder_rechecks_the_live_graph_and_skips_settled_items() {
+    let (engine, _handle, todos, work, _tmp) = todo_engine();
+    let source = engine.todo_source();
+    let mut reminder = crate::todo_snapshot::TodoReminder::default();
+    assert!(engine.compaction_todos().await.is_empty());
+    for (task, status) in [
+        ("old", "in_progress"),
+        ("new", "in_progress"),
+        ("new", "completed"),
+        ("new", "cancelled"),
+    ] {
+        run_graph_backed_work_update(&todos, &work, json!([{"content":task, "status":status}]))
+            .await;
+        assert!(reminder.observe(&source, 8, false).await.is_none());
+        let section = engine.compaction_todos().await;
+        if status == "in_progress" {
+            assert!(section.contains(&format!("[~] #1 {task}")), "{section}");
+        } else {
+            assert!(section.is_empty());
+        }
+    }
+    assert!(todos.lock().await.snapshot().is_empty());
+    assert!(reminder.observe(&source, 8, false).await.is_none());
+}
+
+#[tokio::test]
+async fn todo_reminder_reaches_the_model_once_as_persisted_runtime_history() {
+    use crate::llm_client::mock::{MockLlmClient, canned};
+    let workspace = tempdir().unwrap();
+    let mock = std::sync::Arc::new(MockLlmClient::new(vec![canned::tool_call_turn(
+        "initial-list",
+        "todo_write",
+        r#"{"todos":[{"content":"Review evidence","status":"in_progress"}]}"#,
+    )]));
+    for n in 0..17 {
+        let path = format!("evidence-{n}.md");
+        fs::write(workspace.path().join(&path), format!("evidence {n}")).unwrap();
+        mock.push_turn(canned::tool_call_turn(
+            &format!("read-{n}"),
+            "read",
+            &json!({"path":path}).to_string(),
+        ));
+    }
+    mock.push_turn(canned::simple_text_turn("Done."));
+    let (engine, handle) = Engine::new_with_model_client(
+        deterministic_engine_config(workspace.path()),
+        &Config::default(),
+        mock.clone(),
+    );
+    let task = tokio::spawn(engine.run());
+    handle
+        .send(external_user_message_op(
+            "Review each evidence file.",
+            AppMode::Agent,
+            &Config::default(),
+        ))
+        .await
+        .unwrap();
+    {
+        let mut rx = handle.rx_event.write().await;
+        loop {
+            let event = tokio::time::timeout(model_turn_event_timeout(), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if let Event::TurnComplete { status, error, .. } = event {
+                assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+                break;
+            }
+        }
+    }
+    let snapshot = handle.get_session_snapshot().await.unwrap();
+    handle.send(Op::Shutdown).await.unwrap();
+    task.await.unwrap();
+    let reminders = snapshot
+        .messages
+        .iter()
+        .filter(|m| message_text_of(m).contains("<codewhale:todo_snapshot>"))
+        .collect::<Vec<_>>();
+    assert_eq!(reminders.len(), 1);
+    assert!(codewhale_models::turn_classify::is_runtime_owned_user_message(reminders[0]));
+    assert!(message_text_of(reminders[0]).contains("[~] #1 Review evidence"));
+    let requests = mock.captured_requests();
+    assert_eq!(requests.len(), 19);
+    for (index, request) in requests.iter().enumerate() {
+        assert_eq!(request.system, requests[0].system);
+        let visible = request
+            .messages
+            .iter()
+            .filter(|message| message_text_of(message).contains("<codewhale:todo_snapshot>"))
+            .collect::<Vec<_>>();
+        assert_eq!(visible.len(), usize::from(index >= 9), "request {index}");
+        if let Some(message) = visible.first() {
+            assert_eq!(message.role, reminders[0].role);
+            assert_eq!(
+                message.content, reminders[0].content,
+                "request {index} must carry the persisted reminder unchanged"
+            );
+        }
+    }
 }

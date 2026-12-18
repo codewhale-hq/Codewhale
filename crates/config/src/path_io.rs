@@ -104,7 +104,7 @@ pub(crate) fn checked_path_exists(path: &Path) -> Result<bool> {
         .with_context(|| format!("failed to inspect config path {}", path.display()))
 }
 
-pub(crate) fn read_checked_config_file(path: &Path) -> Result<String> {
+pub fn read_checked_config_file(path: &Path) -> Result<String> {
     read_checked_toml_file(path, "config")
 }
 

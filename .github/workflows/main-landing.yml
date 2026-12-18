@@ -2,21 +2,19 @@ name: Main landing gate
 
 # Why this exists
 #
-# Until 2026-11-08 `ci.yml` ran only on `pull_request` and `workflow_dispatch`,
-# so nothing validated a push to `main` and a landing that was red on arrival stayed red
-# until the next release candidate run, and every open PR then inherits the
-# failure: on 2026-10-29 four commits landed red behind `[skip ci]`
-# (`PersistRequest::ClearCheckpoint` became dead, `clippy` failed on
-# `codewhale-skills`, and the blocking-calls budget went stale for a file that
-# had moved crates) and all nine open PRs looked broken for reasons that had
-# nothing to do with their authors' code.
+# `ci.yml` runs only on `workflow_dispatch`, so without this job nothing
+# validates a push to `main`: on 2026-10-29 four commits landed red behind
+# `[skip ci]` (`PersistRequest::ClearCheckpoint` became dead, `clippy` failed
+# on `codewhale-skills`, and the blocking-calls budget went stale for a file
+# that had moved crates).
 #
-# This job is deliberately narrow. It runs `scripts/preflight.sh --check`,
-# which is the checked-in local preflight for exactly the class of breakage that
-# reaches `main` unnoticed: rustfmt, the CHANGELOG slice, README locale stamps,
-# the dead-code and blocking-calls budgets, generated-asset drift (including
-# the website's generated facts, agent docs and feature registry), and the
-# feature receipts. Measured at 45 s on a warm Linux runner.
+# This job is deliberately narrow. It runs the fast checks for exactly the
+# class of breakage that reaches `main` unnoticed: rustfmt, the CHANGELOG slice
+# and changes/*.md fragments,
+# README locale stamps, the dead-code/blocking-calls/swallowed-errors/file-size/
+# bare-git budgets, generated-asset drift (including the website's generated facts, agent
+# docs and feature registry), behavioural-guard receipts, and feature
+# release-note receipts. Measured at ~45 s on a warm Linux runner.
 #
 # Since 2026-11-08 (founder) the `full-ci` job also dispatches `ci.yml` on every
 # push to main, so every gate and the three-OS suite run on each landing. Since
@@ -43,25 +41,73 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           # The preflight diffs against the push's base commit to scope feature
           # receipts, and the changelog/budget checks read history.
           fetch-depth: 0
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.0
           components: rustfmt
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
-      - name: Preflight
+      - name: Format and changelog slice
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          bash scripts/sync-changelog.sh --check
+          python3 scripts/release/compile-changelog.py --check
+
+      - name: README and source budgets
+        run: |
+          set -euo pipefail
+          python3 scripts/check-readme-translations.py
+          bash scripts/check-readme-locales.sh
+          python3 scripts/test_check_dead_code_budget.py
+          python3 scripts/test_check_blocking_calls_budget.py
+          python3 scripts/check-swallowed-errors-budget.test.py
+          python3 scripts/check-dead-code-budget.py
+          python3 scripts/check-blocking-calls-budget.py
+          python3 scripts/check-swallowed-errors-budget.py
+          python3 scripts/check-file-size-budget.py
+          python3 scripts/check-bare-git.py
+
+      - name: Website generated facts and routes
+        run: |
+          set -euo pipefail
+          node web/scripts/check-facts.mjs
+          node web/scripts/check-cloud-facts.mjs
+          node web/scripts/check-release-docs.mjs
+          node web/scripts/check-runtime-routes.mjs
+
+      - name: Commit receipts and range checks
         env:
           BEFORE_SHA: ${{ github.event.before }}
-        run: bash scripts/preflight.sh --check
+        run: |
+          set -euo pipefail
+          base=""
+          if [[ -n "${BEFORE_SHA:-}" && "${BEFORE_SHA}" != "0000000000000000000000000000000000000000" && "${BEFORE_SHA}" != -* ]]; then
+            base="$(git rev-parse --verify --quiet "${BEFORE_SHA}^{commit}" 2>/dev/null || true)"
+            if [[ ! "${base}" =~ ^[0-9a-f]{40}$ ]]; then
+              base=""
+            fi
+          fi
+          if [[ -z "${base}" ]]; then
+            base="$(git rev-parse --verify --quiet 'HEAD~1^{commit}' 2>/dev/null || true)"
+          fi
+          if [[ -z "${base}" ]]; then
+            echo "::error::Cannot resolve push base commit for landing range checks." >&2
+            exit 1
+          fi
+          python3 scripts/check-behaviour-line.py --warn-only "${base}" HEAD
+          python3 scripts/check-behaviour-line.py --guards-only "${base}" HEAD
+          python3 scripts/check-docs-drift.py --warn-only "${base}" HEAD
+          bash scripts/release/check-feature-release-notes.sh "${base}" HEAD
 
   full-ci:
     name: Dispatch full CI
@@ -72,7 +118,7 @@ jobs:
       actions: write
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           sparse-checkout: scripts/release
           persist-credentials: false
@@ -87,6 +133,7 @@ jobs:
           fi
           echo "${receipt}"
           gh workflow run ci.yml --repo "${GITHUB_REPOSITORY}" --ref main -f expected_sha="${GITHUB_SHA}"
+          echo "[Find the full CI run for ${GITHUB_SHA}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/ci.yml?query=branch%3Amain+sha%3A${GITHUB_SHA})" >> "${GITHUB_STEP_SUMMARY}"
 
   web_changes:
     name: Web change detection
@@ -95,7 +142,7 @@ jobs:
     outputs:
       web: ${{ steps.detect.outputs.web }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           filter: blob:none
@@ -135,11 +182,11 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: 'npm'

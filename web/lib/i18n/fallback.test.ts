@@ -43,6 +43,7 @@ describe("fallback helper", () => {
     expect(ar).toContain("modes");
     expect(ar).toContain("");
     expect(ar).not.toContain("guide");
+    expect(docsEnglishTopics("ja")).toContain("guide");
     expect(docsEnglishTopics("en")).toEqual([]);
     expect(docsEnglishTopics("zh")).not.toContain("modes");
     expect(docsEnglishTopics("zh")).toContain("runtime-reference");

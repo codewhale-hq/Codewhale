@@ -352,9 +352,7 @@ impl DurationBucket {
 /// How the process ended.
 ///
 /// Derived from an explicit atomic set by the panic hook, the signal task, and
-/// the clean path — **never from an exit code**. `RunTerminationReason::Canceled`
-/// maps to exit 130, the same value the SIGINT path uses, so a code-based
-/// derivation would report every Esc-cancelled turn as a signal.
+/// the clean path — **never from an exit code**.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExitClass {
@@ -650,7 +648,8 @@ pub enum Event {
         cold_start_bucket: Option<ColdStartBucket>,
         /// Sorted, deduplicated `ProviderKind` names. A custom provider yields
         /// the literal `"custom"`, never the customer's `[providers.<name>]`
-        /// table key, and no model id is sent for any provider.
+        /// table key; bundled public-catalog model ids are reported separately
+        /// in `ModelUsage` (all other models map to `"other"`).
         providers: Vec<String>,
         /// Feature-use counts.
         counters: Counters,
@@ -747,12 +746,19 @@ pub const TOOL_NAMES: &[&str] = &[
     "agent",
     "apply_patch",
     "authenticate",
+    "automation_adopt",
+    "automation_create",
+    "automation_delete",
+    "automation_list",
+    "automation_pause",
+    "automation_read",
+    "automation_resume",
+    "automation_run",
+    "automation_update",
     "bash",
     "code_execution",
-    "context_archive_get",
     "context_archive_search",
     "create_goal",
-    "diagnostics",
     "edit",
     "edit_file",
     "exec_shell",
@@ -760,7 +766,6 @@ pub const TOOL_NAMES: &[&str] = &[
     "fetch_url",
     "file_search",
     "fim_edit",
-    "finance",
     "get_goal",
     "git_blame",
     "git_commit_plan",
@@ -768,21 +773,30 @@ pub const TOOL_NAMES: &[&str] = &[
     "git_fetch",
     "git_log",
     "git_merge_tree",
+    "git_review_scope",
     "git_show",
     "git_status",
+    "github_close_issue",
+    "github_close_pr",
+    "github_comment",
+    "github_issue_context",
+    "github_pr_context",
+    "github_report_draft",
+    "github_report_read",
     "grep_files",
     "handle_read",
     "image_ocr",
-    "js_execution",
     "list_dir",
     "load_skill",
     "lsp",
-    "memory_get",
     "memory_search",
-    "note",
     "notify",
     "pandoc_convert",
-    "project_map",
+    "pr_attempt_list",
+    "pr_attempt_preflight",
+    "pr_attempt_read",
+    "pr_attempt_record",
+    "present",
     "read",
     "read_file",
     "read_media",
@@ -795,10 +809,16 @@ pub const TOOL_NAMES: &[&str] = &[
     "rlm",
     "run_tests",
     "run_verifiers",
-    "session_get",
+    "send_later",
     "session_search",
+    "show_data",
+    "speech",
     "start_mcp_server",
+    "task_cancel",
     "task_create",
+    "task_gate_run",
+    "task_list",
+    "task_read",
     "task_shell_wait",
     "terminal_cancel",
     "terminal_reset",
@@ -807,11 +827,11 @@ pub const TOOL_NAMES: &[&str] = &[
     "terminal_wait",
     "todo_write",
     "tool_search",
+    "tui_help",
     "update_goal",
-    "update_plan",
     "validate_data",
-    "verify",
     "wait_for_dev_server",
+    "web.run",
     "web_search",
     "workflow",
     "write",
@@ -886,6 +906,93 @@ impl Event {
             Self::ToolUsage { .. } => "tool_usage",
             Self::OperationsSummary { .. } => "operations_summary",
         }
+    }
+
+    /// One representative instance per event variant for schema and manifest tests.
+    #[must_use]
+    pub fn sample_all() -> Vec<Self> {
+        vec![
+            Self::InstallOrUpgrade {
+                kind: InstallKind::Upgrade,
+                previous_version: Some("0.9.3-rc.1".to_string()),
+            },
+            Self::SessionStart {
+                source: SessionSource::Resume,
+            },
+            Self::SessionEnd {
+                duration_bucket: DurationBucket::OneToTen,
+                exit_class: ExitClass::Panic,
+                cold_start_bucket: Some(ColdStartBucket::Mid),
+                providers: vec!["custom".to_string(), "deepseek".to_string()],
+                counters: Counters {
+                    turns: 14,
+                    tool_calls: 61,
+                    fleet_dispatch: 0,
+                    workflow_run: 0,
+                    subagent_spawn: 2,
+                    mcp_server_connected: 0,
+                    memory_search: 0,
+                    approval_modal_shown: 0,
+                    approval_auto_allowed: 0,
+                    command_palette_open: 3,
+                },
+                errors: Errors {
+                    auth_preflight_failed: 0,
+                    provider_http_4xx: 0,
+                    provider_http_5xx: 1,
+                    tool_denied_by_policy: 0,
+                    tool_timeout: 0,
+                    network_error: 0,
+                },
+                turn_wall: TurnWall {
+                    lt_5s: 9,
+                    five_to_thirty: 4,
+                    thirty_to_onetwenty: 1,
+                    gte_120s: 0,
+                },
+            },
+            Self::Panic {
+                site: "crates/tui/src/tui/ui.rs:8801:17".to_string(),
+            },
+            Self::ProductUsage {
+                counters: ProductCounters {
+                    page_view: 1,
+                    ..ProductCounters::default()
+                },
+            },
+            Self::OperationsSummary {
+                requests: 10,
+                errors: 1,
+                duration_ms_total: 1500,
+                duration_ms_max: 300,
+                probes: 2,
+                probes_failed: 0,
+            },
+            Self::ModelUsage {
+                provider: "deepseek".to_string(),
+                model: "other".to_string(),
+                counters: ModelCounters {
+                    turns_ok: 12,
+                    turns_failed: 1,
+                    turns_interrupted: 0,
+                    input_tokens: 418_230,
+                    output_tokens: 9_120,
+                    cache_read_tokens: 380_001,
+                    cache_write_tokens: 0,
+                },
+                turn_wall: TurnWall {
+                    lt_5s: 3,
+                    five_to_thirty: 8,
+                    thirty_to_onetwenty: 2,
+                    gte_120s: 0,
+                },
+            },
+            Self::ToolUsage {
+                tool: "read_file".to_string(),
+                calls: 41,
+                errors: 2,
+            },
+        ]
     }
 
     /// Whether every string this event carries is inside its declared bound.

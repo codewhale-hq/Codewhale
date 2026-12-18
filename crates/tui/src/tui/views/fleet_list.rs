@@ -13,7 +13,7 @@
 //! operations); it never touches the live session route.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
@@ -21,7 +21,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph, Widget, Wrap},
+    widgets::{Paragraph, Widget, Wrap},
 };
 
 use crate::tui::app::App;
@@ -29,8 +29,8 @@ use crate::tui::views::{
     ActionHint, ModalKind, ModalView, ViewAction, ViewEvent, render_modal_footer,
 };
 use codewhale_engine::fleet::store::{
-    FleetEntry, FleetScope, SelectedFleet, delete_fleet, list_fleets, migrate_legacy_roster,
-    selected_fleet, set_selected,
+    FleetEntry, FleetScope, SelectedFleet, delete_fleet, list_fleets,
+    migrate_legacy_roster_localized, selected_fleet, set_selected,
 };
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
@@ -53,6 +53,7 @@ pub struct FleetListView {
     /// The active selection snapshot (workspace then personal).
     selected: Option<SelectedFleet>,
     summaries: Vec<String>,
+    scan_error: Option<String>,
     /// Legacy profile count (how many per-role files exist), for the banner.
     legacy_profile_count: usize,
     /// Whether a v2 Fleet named "Default" already exists (so migration is
@@ -81,46 +82,89 @@ pub struct FleetListView {
     back_to_fleet_roster: bool,
 }
 
+struct FleetListScan {
+    entries: Vec<FleetEntry>,
+    summaries: Vec<String>,
+    selected: Option<SelectedFleet>,
+    legacy_profile_count: usize,
+    scan_error: Option<String>,
+}
+
+fn scan_fleet_list(scan_root: &Path, locale: Locale) -> FleetListScan {
+    let entries = list_fleets(scan_root);
+    let summaries: Vec<String> = entries
+        .iter()
+        .map(|entry| entry_summary(entry, locale))
+        .collect();
+    FleetListScan {
+        entries,
+        summaries,
+        selected: selected_fleet(scan_root),
+        legacy_profile_count: legacy_profile_file_count(scan_root),
+        scan_error: None,
+    }
+}
+
 impl FleetListView {
+    #[cfg(test)]
     #[must_use]
     pub fn new(app: &App, config: &Config) -> Self {
-        let workspace = app.workspace.clone();
-        let scan_root = workspace.clone();
-        let (entries, summaries, selected, legacy_profile_count) =
-            crate::commands::contract::run_owner_blocking(move || {
-                let entries = list_fleets(&scan_root);
-                let summaries: Vec<String> = entries.iter().map(entry_summary).collect();
-                Ok((
-                    entries,
-                    summaries,
-                    selected_fleet(&scan_root),
-                    legacy_profile_file_count(&scan_root),
-                ))
-            })
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "fleet directory scan failed");
-                (Vec::new(), Vec::new(), None, 0)
-            });
-        let default_fleet_exists = entries
+        let scan = scan_fleet_list(&app.workspace, app.ui_locale);
+        Self::from_scan(app, config, scan)
+    }
+
+    pub(crate) async fn load(app: &App, config: &Config) -> Self {
+        let scan_root = app.workspace.clone();
+        let locale = app.ui_locale;
+        let scan =
+            match tokio::task::spawn_blocking(move || scan_fleet_list(&scan_root, locale)).await {
+                Ok(scan) => scan,
+                Err(error) => {
+                    tracing::warn!(%error, "fleet directory scan task failed");
+                    FleetListScan {
+                        entries: Vec::new(),
+                        summaries: Vec::new(),
+                        selected: None,
+                        legacy_profile_count: 0,
+                        scan_error: Some(error.to_string()),
+                    }
+                }
+            };
+        Self::from_scan(app, config, scan)
+    }
+
+    fn from_scan(app: &App, config: &Config, scan: FleetListScan) -> Self {
+        let default_fleet_exists = scan
+            .entries
             .iter()
             .any(|e| e.name.eq_ignore_ascii_case("default") && !e.legacy);
         Self {
-            entries,
-            summaries,
-            selected,
-            legacy_profile_count,
+            entries: scan.entries,
+            summaries: scan.summaries,
+            scan_error: scan.scan_error,
+            selected: scan.selected,
+            legacy_profile_count: scan.legacy_profile_count,
             default_fleet_exists,
             row: 0,
             pending_delete: None,
             row_hitboxes: RefCell::new(Vec::new()),
             hovered_row: Cell::new(None),
             fleet_config: config.fleet_config(),
-            workspace,
+            workspace: app.workspace.clone(),
             locale: app.ui_locale,
             back_to_fleet_roster: false,
         }
     }
 
+    pub(crate) async fn reload_async(&mut self, app: &App, config: &Config) {
+        let row = self.row;
+        let back_to_fleet_roster = self.back_to_fleet_roster;
+        *self = Self::load(app, config).await;
+        self.row = row.min(self.entries.len().saturating_sub(1));
+        self.back_to_fleet_roster = back_to_fleet_roster;
+    }
+
+    #[cfg(test)]
     pub(crate) fn reload(&mut self, app: &App, config: &Config) {
         let row = self.row;
         let back_to_fleet_roster = self.back_to_fleet_roster;
@@ -182,24 +226,36 @@ impl FleetListView {
 
     fn footer_hints(&self) -> Vec<ActionHint> {
         let mut hints = vec![
-            ActionHint::new("↑/↓", "move"),
-            ActionHint::new("Enter", "select"),
+            ActionHint::new("↑/↓", tr(self.locale, MessageId::PickerActionMove)),
+            ActionHint::new("Enter", tr(self.locale, MessageId::CtxInspActionSelect)),
         ];
         if !self.entries.is_empty() {
             // Explicit scope overrides; Enter selects in the row's own scope.
-            hints.push(ActionHint::new("u", "as user default"));
-            hints.push(ActionHint::new("w", "for this folder"));
-            hints.push(ActionHint::new("d", "delete"));
+            hints.push(ActionHint::new(
+                "u",
+                tr(self.locale, MessageId::FleetListActionUser),
+            ));
+            hints.push(ActionHint::new(
+                "w",
+                tr(self.locale, MessageId::FleetListActionFolder),
+            ));
+            hints.push(ActionHint::new(
+                "d",
+                tr(self.locale, MessageId::SessionsActionDelete),
+            ));
         }
         if self.banner_visible() {
-            hints.push(ActionHint::new("m", "migrate"));
+            hints.push(ActionHint::new(
+                "m",
+                tr(self.locale, MessageId::FleetListActionMigrate),
+            ));
         }
         // The hint has to name what `Esc` actually does: pop back to the
         // parked roster, or close the window at the root (#5954).
         hints.push(if self.back_to_fleet_roster {
             ActionHint::new("Esc", tr(self.locale, MessageId::SetupActionBack))
         } else {
-            ActionHint::new("Esc", "close")
+            ActionHint::new("Esc", tr(self.locale, MessageId::SessionsActionClose))
         });
         hints
     }
@@ -212,19 +268,40 @@ impl FleetListView {
         if entry.legacy {
             return None;
         }
-        match set_selected(&entry.name, scope, &self.workspace) {
-            Ok(path) => Some(FleetListOutcome::Done {
-                message: format!(
-                    "Selected Team `{}` ({}) — wrote {}",
-                    entry.name,
-                    scope.long_label(),
-                    path.display()
-                ),
-            }),
-            Err(err) => Some(FleetListOutcome::Done {
-                message: format!("Selection failed: {err}"),
-            }),
+        Some(FleetListOutcome::Done {
+            message: self.select_team(&entry.name, scope),
+        })
+    }
+
+    fn select_team(&self, name: &str, scope: FleetScope) -> String {
+        match set_selected(name, scope, &self.workspace) {
+            Ok(path) => self.team_receipt(MessageId::FleetSelectedNotice, name, scope, &path),
+            Err(err) => format!(
+                "{}: {}",
+                tr(self.locale, MessageId::FleetSelectFailedTitle),
+                err.message(self.locale)
+            ),
         }
+    }
+
+    fn team_receipt(
+        &self,
+        id: MessageId,
+        name: &str,
+        scope: FleetScope,
+        path: &std::path::Path,
+    ) -> String {
+        codewhale_protocol::display::interpolate(
+            &tr(self.locale, id),
+            &[
+                (
+                    "{scope}",
+                    &super::fleet_detail::long_scope_label(self.locale, scope),
+                ),
+                ("{name}", name),
+                ("{path}", &path.display().to_string()),
+            ],
+        )
     }
 
     fn confirm_delete(&mut self) -> Option<FleetListOutcome> {
@@ -234,14 +311,11 @@ impl FleetListView {
         let scope = entry.scope;
         match delete_fleet(&name, scope, &self.workspace) {
             Ok(path) => Some(FleetListOutcome::Done {
-                message: format!(
-                    "Deleted Team `{name}` ({}) — removed {}",
-                    scope.label(),
-                    path.display()
-                ),
+                message: self.team_receipt(MessageId::FleetDeletedNotice, &name, scope, &path),
             }),
             Err(err) => Some(FleetListOutcome::Done {
-                message: format!("Delete failed: {err}"),
+                message: tr(self.locale, MessageId::SessionsDeleteFailed)
+                    .replace("{error}", &err.message(self.locale)),
             }),
         }
     }
@@ -287,15 +361,24 @@ impl ModalView for FleetListView {
                 };
                 if entry.legacy {
                     return ViewAction::Emit(ViewEvent::OpenTextPager {
-                        title: format!("Team `{}` — legacy format", entry.name),
+                        title: tr(self.locale, MessageId::FleetLegacyTitle)
+                            .replace("{name}", &entry.name),
                         content: format!(
-                            "This team file predates the named-team format ({}).\n\n\
-                             It is listed so nothing you saved disappears, but it is \
-                             read-only here. To edit it, create a new team and copy \
-                             the settings you want; legacy files are never migrated \
-                             silently.\n\nParse error: {}",
-                            entry.path.display(),
-                            entry.parse_error.as_deref().unwrap_or("unknown")
+                            "{}\n\n{}",
+                            tr(self.locale, MessageId::FleetLegacyGuide),
+                            codewhale_protocol::display::interpolate(
+                                &tr(self.locale, MessageId::FleetStoreErrorParse),
+                                &[
+                                    ("{path}", &entry.path.display().to_string()),
+                                    (
+                                        "{message}",
+                                        entry.parse_error.as_deref().unwrap_or(&tr(
+                                            self.locale,
+                                            MessageId::WorkflowReceiptUnknown
+                                        ))
+                                    )
+                                ]
+                            )
                         ),
                     });
                 }
@@ -316,52 +399,44 @@ impl ModalView for FleetListView {
                 ViewAction::None
             }
             KeyCode::Char('m') if self.banner_visible() => {
-                match migrate_legacy_roster(
+                match migrate_legacy_roster_localized(
                     &self.fleet_config,
                     &self.workspace,
                     true,
                     FleetScope::Personal,
+                    self.locale,
                 ) {
                     Ok(receipt) => {
-                        let mut content = format!(
-                            "Migrated {} legacy role profiles into Team `Default` \
-                             (user-global) — wrote {}\n\n",
-                            receipt.rows.len(),
-                            receipt.saved_to.display()
-                        );
+                        let mut content = tr(self.locale, MessageId::FleetMigratedNotice)
+                            .replace("{count}", &receipt.rows.len().to_string())
+                            .replace("{path}", &receipt.saved_to.display().to_string());
+                        content.push_str("\n\n");
                         for row in &receipt.rows {
                             let pin = match &row.pin {
                                 Some((model, provider)) => {
                                     format!("{provider}/{model}")
                                 }
-                                None => "same model as this session".to_string(),
+                                None => tr(self.locale, MessageId::FleetListSummarySessionModel)
+                                    .into_owned(),
                             };
                             content.push_str(&format!("- {} → {pin}", row.id));
                             if let Some(shadow) = &row.conflicting_shadow {
-                                content.push_str(&format!(" [conflict: {shadow}]"));
+                                content.push_str(&format!(" [{shadow}]"));
                             }
                             content.push('\n');
                         }
-                        content.push_str(
-                            "\nLegacy profile files were left untouched — they are no \
-                             longer live configuration once a team is selected.",
-                        );
-                        if let Ok(path) =
-                            set_selected("Default", FleetScope::Personal, &self.workspace)
-                        {
-                            content.push_str(&format!(
-                                "\n\nTeam `Default` is now your user-global default — wrote {}.",
-                                path.display()
-                            ));
-                        }
+                        content.push('\n');
+                        content.push_str(&tr(self.locale, MessageId::FleetLegacyInactive));
+                        content.push_str("\n\n");
+                        content.push_str(&self.select_team("Default", FleetScope::Personal));
                         ViewAction::Emit(ViewEvent::OpenTextPager {
-                            title: "Legacy migration receipt".to_string(),
+                            title: tr(self.locale, MessageId::FleetMigrationReceipt).into_owned(),
                             content,
                         })
                     }
                     Err(err) => ViewAction::Emit(ViewEvent::OpenTextPager {
-                        title: "Legacy migration failed".to_string(),
-                        content: format!("{err:#}"),
+                        title: tr(self.locale, MessageId::FleetMigrationFailed).into_owned(),
+                        content: err.message(self.locale),
                     }),
                 }
             }
@@ -399,10 +474,7 @@ impl ModalView for FleetListView {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        Clear.render(area, buf);
-        Block::default()
-            .style(Style::default().bg(palette::WHALE_BG))
-            .render(area, buf);
+        let area = super::render_room_body(area, buf);
 
         let hints = self.footer_hints();
         let content = render_modal_footer(area, buf, &hints);
@@ -414,17 +486,22 @@ impl ModalView for FleetListView {
 
         // Header: name + selected summary.
         let selected_line = match &self.selected {
-            Some(sel) => format!("Selected: `{}` ({})", sel.name, sel.scope.label()),
-            None => "No team selected — built-in team".to_string(),
+            Some(sel) => tr(self.locale, MessageId::FleetListSelected)
+                .replace(
+                    "{scope}",
+                    &super::fleet_detail::long_scope_label(self.locale, sel.scope),
+                )
+                .replace("{name}", &sel.name),
+            None => tr(self.locale, MessageId::FleetListBuiltIn).into_owned(),
         };
         let mut header = vec![
             Line::from(vec![
                 Span::styled(
-                    "─ Saved Teams ",
+                    format!("─ {} ", tr(self.locale, MessageId::FleetListTitle)),
                     Style::default().fg(palette::WHALE_ACTION).bold(),
                 ),
                 Span::styled(
-                    "· pick which named team the session uses",
+                    format!("· {}", tr(self.locale, MessageId::FleetListSubtitle)),
                     Style::default().fg(palette::TEXT_MUTED),
                 ),
             ]),
@@ -437,9 +514,9 @@ impl ModalView for FleetListView {
         if self.banner_visible() {
             header.push(Line::from(vec![Span::styled(
                 format!(
-                    "  ⚠ {} legacy role profile(s) found — press m to migrate them into a \
-                         Fleet (nothing is changed until you do)",
-                    self.legacy_profile_count
+                    "  ⚠ {}",
+                    tr(self.locale, MessageId::FleetListMigration)
+                        .replace("{count}", &self.legacy_profile_count.to_string())
                 ),
                 Style::default().fg(palette::WHALE_HUMAN),
             )]));
@@ -458,15 +535,26 @@ impl FleetListView {
         if area.width == 0 || area.height == 0 {
             return;
         }
+        if let Some(error) = &self.scan_error {
+            Paragraph::new(Line::from(Span::styled(
+                format!(
+                    "  {}",
+                    tr(self.locale, MessageId::FleetListScanFailed).replace("{error}", error)
+                ),
+                Style::default().fg(palette::WHALE_HUMAN),
+            )))
+            .wrap(Wrap { trim: false })
+            .render(area, buf);
+            return;
+        }
         if self.entries.is_empty() {
             Paragraph::new(Line::from(vec![
                 Span::styled(
-                    "  No saved teams yet.",
+                    format!("  {}", tr(self.locale, MessageId::FleetListEmpty)),
                     Style::default().fg(palette::TEXT_MUTED),
                 ),
                 Span::styled(
-                    "  Select a model with /model and /provider, then /fleet save or \
-                     /fleet save-as. Editing stays on /fleet setup.",
+                    format!("  {}", tr(self.locale, MessageId::FleetListEmptyHelp)),
                     Style::default().fg(palette::TEXT_DIM),
                 ),
             ]))
@@ -521,22 +609,28 @@ impl FleetListView {
             spans.push(Span::styled(format!("{name}{}", entry.name), base));
 
             let scope_badge = match entry.scope {
-                FleetScope::Personal => " [user]",
-                FleetScope::Workspace => " [folder]",
+                FleetScope::Personal => MessageId::FleetDestPersonalLabel,
+                FleetScope::Workspace => MessageId::FleetDestProjectLabel,
             };
             spans.push(Span::styled(
-                scope_badge,
+                format!(" [{}]", tr(self.locale, scope_badge)),
                 Style::default().fg(palette::TEXT_MUTED),
             ));
 
             if entry.legacy {
                 spans.push(Span::styled(
-                    "  legacy format — read-only",
+                    format!(
+                        "  {}",
+                        tr(self.locale, MessageId::AgentFocusPostureReadOnly)
+                    ),
                     Style::default().fg(palette::WHALE_HUMAN),
                 ));
             } else if let Some(err) = &entry.parse_error {
                 spans.push(Span::styled(
-                    format!("  unreadable: {err}"),
+                    format!(
+                        "  {}: {err}",
+                        tr(self.locale, MessageId::FleetListSummaryUnreadable)
+                    ),
                     Style::default().fg(palette::WHALE_HUMAN),
                 ));
             }
@@ -551,7 +645,15 @@ impl FleetListView {
             let start = lines.len();
             if self.pending_delete == Some(idx) {
                 lines.push(Line::from(vec![Span::styled(
-                    format!("  Delete `{}` ({})? y/n", entry.name, entry.scope.label()),
+                    format!(
+                        "  {}",
+                        tr(self.locale, MessageId::FleetListDeletePrompt)
+                            .replace(
+                                "{scope}",
+                                &super::fleet_detail::long_scope_label(self.locale, entry.scope)
+                            )
+                            .replace("{name}", &entry.name)
+                    ),
                     Style::default().fg(palette::WHALE_HUMAN),
                 )]));
             } else {
@@ -597,36 +699,39 @@ fn outcome_to_action(outcome: Option<FleetListOutcome>) -> ViewAction {
     }
 }
 
-/// How many legacy per-role profile files exist across both scopes.
-fn entry_summary(entry: &FleetEntry) -> String {
+fn entry_summary(entry: &FleetEntry, locale: Locale) -> String {
     if entry.legacy {
-        return "legacy format — open for details".to_string();
+        return tr(locale, MessageId::FleetListSummaryLegacy).into_owned();
     }
     // Read the file to summarize operator + members. Parsing errors are
     // already shown on the row. Paths stay out of the primary row — they
     // belong in receipts after an explicit write/select/delete.
     let Ok(text) = std::fs::read_to_string(&entry.path) else {
-        return "unreadable".to_string();
+        return tr(locale, MessageId::FleetListSummaryUnreadable).into_owned();
     };
     match codewhale_engine::fleet::store::FleetFile::parse(&text) {
         Ok(fleet) => {
             let coordinator = match &fleet.operator {
                 Some(op) => format!("{}/{}", op.provider, op.model),
-                None => "uses the session's model".to_string(),
+                None => tr(locale, MessageId::FleetListSummarySessionModel).into_owned(),
             };
-            format!(
-                "Coordinator: {coordinator} · members: {}",
-                fleet
-                    .members
-                    .iter()
-                    .filter(|member| !member.shortlist)
-                    .count()
-            )
+            let members = fleet
+                .members
+                .iter()
+                .filter(|member| !member.shortlist)
+                .count();
+            tr(locale, MessageId::FleetListSummaryCoordinator)
+                .replace("{coordinator}", &coordinator)
+                .replace("{members}", &members.to_string())
         }
-        Err(err) => format!("unreadable: {err}"),
+        Err(err) => format!(
+            "{}: {err}",
+            tr(locale, MessageId::FleetListSummaryUnreadable)
+        ),
     }
 }
 
+/// How many legacy per-role profile files exist across both scopes.
 fn legacy_profile_file_count(workspace: &std::path::Path) -> usize {
     let mut count = 0;
     if let Ok(dir) = codewhale_engine::fleet::profile::personal_agent_profile_dir()
@@ -822,6 +927,72 @@ mod tests {
     }
 
     #[test]
+    fn saved_team_list_renders_the_selected_ui_language() {
+        let _lock = crate::test_support::lock_test_env();
+        let home = tempfile::TempDir::new().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let ws = tempfile::TempDir::new().unwrap();
+        let mut app = app_in(ws.path().to_path_buf());
+        let render = |view: &FleetListView| {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 16)).unwrap();
+            terminal
+                .draw(|frame| view.render(frame.area(), frame.buffer_mut()))
+                .unwrap();
+            terminal.backend().to_string()
+        };
+        let config = Config::default();
+        for (locale, empty) in [
+            (Locale::En, "No saved teams yet."),
+            (Locale::ZhHans, "尚无已保存的团队。"),
+        ] {
+            app.ui_locale = locale;
+            assert!(render(&FleetListView::new(&app, &config)).contains(empty));
+        }
+        save_in(ws.path(), FleetScope::Workspace, "Alpha");
+        set_selected("Alpha", FleetScope::Workspace, ws.path()).unwrap();
+        for (locale, labels, prompt) in [
+            (
+                Locale::En,
+                [
+                    "Saved Teams",
+                    "Selected: `Alpha`",
+                    "[This project]",
+                    "as user default",
+                    "for this folder",
+                    "close",
+                ],
+                "Delete `Alpha`",
+            ),
+            (
+                Locale::ZhHans,
+                [
+                    "已保存的团队",
+                    "已选择：`Alpha`",
+                    "[此项目]",
+                    "设为用户默认",
+                    "用于此文件夹",
+                    "关闭",
+                ],
+                "删除 `Alpha`",
+            ),
+        ] {
+            app.ui_locale = locale;
+            let mut view = FleetListView::new(&app, &config);
+            let painted = render(&view);
+            for label in labels {
+                assert!(painted.contains(label), "missing {label} in {painted}");
+            }
+            view.handle_key(key(KeyCode::Char('d')));
+            let painted = render(&view);
+            assert!(
+                painted.contains(prompt) && painted.contains("y/n"),
+                "{painted}"
+            );
+        }
+    }
+
+    #[test]
     fn select_user_global_writes_receipt_naming_the_file() {
         let _lock = crate::test_support::lock_test_env();
         let prev = std::env::var_os("CODEWHALE_HOME");
@@ -872,6 +1043,7 @@ mod tests {
 
         save_in(ws.path(), FleetScope::Workspace, "Temp Fleet");
         let mut view = FleetListView::new(&app_in(ws.path().to_path_buf()), &Config::default());
+        view.locale = Locale::ZhHans;
         assert_eq!(view.entries.len(), 1);
         assert_eq!(view.entries[0].name, "Temp Fleet");
 
@@ -900,7 +1072,11 @@ mod tests {
         let ViewAction::EmitAndClose(ViewEvent::FleetStoreChanged { message }) = action else {
             panic!("expected FleetStoreChanged, got {action:?}");
         };
-        assert!(message.contains("Deleted Team `Temp Fleet`"), "{message}");
+        assert!(
+            message.contains("已删除团队 `Temp Fleet`")
+                && message.contains(ws.path().to_str().unwrap()),
+            "{message}"
+        );
         assert!(list_fleets(ws.path()).is_empty());
     }
 
@@ -949,7 +1125,7 @@ mod tests {
 
         // A legacy exact fleet file (workflow schema) in the personal dir.
         std::fs::create_dir_all(home.path().join("fleets")).unwrap();
-        let legacy_path = home.path().join("fleets/stopship.toml");
+        let legacy_path = home.path().join("fleets").join("stopship.toml");
         let legacy_source = r#"schema = "exact"
 schema_revision = 1
 name = "stopship"
@@ -968,13 +1144,23 @@ members = []"#;
         assert_eq!(entry.scope, FleetScope::Personal);
         assert_eq!(entry.path, legacy_path);
 
-        let action = view.handle_key(key(KeyCode::Enter));
-        let ViewAction::Emit(ViewEvent::OpenTextPager { title, content }) = action else {
-            panic!("legacy entry must open a read-only pager: {action:?}");
-        };
-        assert_eq!(title, "Team `stopship` — legacy format");
-        assert!(content.contains("This team file predates the named-team format"));
-        assert!(content.contains("create a new team"));
+        for (locale, expected_title, guide) in [
+            (
+                Locale::En,
+                "Team `stopship` — legacy format",
+                "create a new team",
+            ),
+            (Locale::ZhHans, "团队 `stopship` — 旧版格式", "创建新团队"),
+        ] {
+            view.locale = locale;
+            let action = view.handle_key(key(KeyCode::Enter));
+            let ViewAction::Emit(ViewEvent::OpenTextPager { title, content }) = action else {
+                panic!("legacy entry must open a read-only pager: {action:?}");
+            };
+            assert_eq!(title, expected_title);
+            assert!(content.contains(guide));
+            assert!(content.contains(legacy_path.to_str().unwrap()));
+        }
 
         assert_eq!(
             std::fs::read_to_string(&legacy_path).unwrap(),
@@ -986,9 +1172,8 @@ members = []"#;
     #[test]
     fn migration_banner_appears_only_when_needed_and_migrates() {
         let _lock = crate::test_support::lock_test_env();
-        let prev = std::env::var_os("CODEWHALE_HOME");
-        // SAFETY: serialised by lock_test_env.
-        unsafe { std::env::set_var("CODEWHALE_HOME", sealed_home()) };
+        let home = tempfile::TempDir::new().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
         let ws = tempfile::TempDir::new().unwrap();
 
         // No legacy profiles: no banner.
@@ -1008,19 +1193,27 @@ provider = "deepseek"
         )
         .unwrap();
 
+        let personal = home.path().join("agents").join("scout.toml");
+        std::fs::create_dir_all(personal.parent().unwrap()).unwrap();
+        std::fs::write(&personal, "id = \"scout\"\nrole_hint = \"scout\"").unwrap();
+
         let mut view = FleetListView::new(&app_in(ws.path().to_path_buf()), &Config::default());
         assert!(
             view.banner_visible(),
             "banner must show with legacy profiles"
         );
 
+        view.locale = Locale::ZhHans;
         let action = view.handle_key(key(KeyCode::Char('m')));
         let ViewAction::Emit(ViewEvent::OpenTextPager { title, content }) = action else {
             panic!("migration must open the receipt pager: {action:?}");
         };
-        assert_eq!(title, "Legacy migration receipt");
-        assert!(content.contains("Team `Default`"));
-        assert!(content.contains("once a team is selected"));
+        assert_eq!(title, "旧版配置迁移结果");
+        assert!(content.contains("用户全局团队 `Default`"));
+        assert!(content.contains("选定团队后"));
+        assert!(content.contains("deepseek/deepseek-v4-flash"));
+        assert!(content.contains("已忽略 personal"), "{content}");
+        assert!(content.contains(personal.to_str().unwrap()), "{content}");
 
         // The Default team now exists and is the user-global selection.
         let entries = list_fleets(ws.path());
@@ -1031,14 +1224,6 @@ provider = "deepseek"
         let sel = codewhale_engine::fleet::store::selected_fleet(ws.path())
             .expect("selection after migration");
         assert_eq!(sel.name, "Default");
-
-        // SAFETY: serialised by lock_test_env.
-        unsafe {
-            match prev {
-                Some(v) => std::env::set_var("CODEWHALE_HOME", v),
-                None => std::env::remove_var("CODEWHALE_HOME"),
-            }
-        }
     }
 
     #[test]
@@ -1151,7 +1336,9 @@ provider = "deepseek"
 
     #[test]
     fn reload_picks_up_a_saved_coordinator_change() {
-        unsafe { std::env::set_var("CODEWHALE_HOME", sealed_home()) };
+        let _lock = crate::test_support::lock_test_env();
+        let home = tempfile::TempDir::new().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
         let ws = tempfile::TempDir::new().unwrap();
         save_in(ws.path(), FleetScope::Workspace, "Reload Probe");
         let app = app_in(ws.path().to_path_buf());

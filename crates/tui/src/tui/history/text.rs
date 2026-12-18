@@ -33,6 +33,7 @@ pub(crate) fn history_cell_to_text(cell: &HistoryCell, width: u16) -> String {
 pub(crate) fn history_cell_to_clipboard_text(cell: &HistoryCell, width: u16) -> String {
     match cell {
         HistoryCell::User { content }
+        | HistoryCell::Answer { content }
         | HistoryCell::Assistant { content, .. }
         | HistoryCell::System { content } => content.clone(),
         HistoryCell::Tool(tool) => {

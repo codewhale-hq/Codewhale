@@ -15,15 +15,11 @@ useful action: start work, resume a session, or inspect connected tools.
 The founder delegated the visual direction and explicitly allowed replacing
 the previous appearance when it improved the experience.
 
-The home screen uses a compact codewhale identity, version metadata aligned
-opposite it, and one bounded reading lane centered in wide terminals. Actual
-workspace and branch context make the screen specific to the current work.
-A prominent New session action and a Recent heading for real history organize
-the available choices. A compact canonical braille whale accompanies the identity when
-space permits, yielding before session titles and actionable rows in short
-terminals. The canonical brand asset is unchanged. The full-width
-composer, shared session runtime, permission authority and website design
-remain their existing systems. The terminal default does not change app defaults.
+The launch screen centers the canonical braille whale beside the codewhale
+wordmark, build version, workspace and branch. The mark grows with the space
+left after the controls fit. New session, recent work and setup actions use
+tonal rows below the identity. The full-width composer uses the same input
+and permission handling as the conversation.
 
 This document describes implemented terminal behavior, not the website's
 Tidal Folio system. Source owns values and actions; this file records how
@@ -87,22 +83,19 @@ explicit truncation marker rather than silently running under a border.
 ## Layout
 
 The home screen is the transcript's launch empty state, implemented by
-`underwater::launch_empty_state`. Identity and actions share a lane capped at
-72 text cells, centered when the terminal is wider, with a two-cell action
-gutter where width permits. Version metadata aligns to the opposite edge of
-the identity row. The workspace caption uses the real workspace and adds its
-actual branch only when it fits. Command help follows recent work and MCP;
-optional top breathing room consumes spare space only. There is no permanent
-mascot column or additional navigation sidebar. The composer remains full width.
+`underwater::launch_empty_state`. The collapsed action lane is capped at 60
+text cells and expands to 72 for recent work or notices. A two-cell gutter
+marks keyboard selection where space permits. The build version sits beside
+the wordmark and can use open space to the right of the action lane to show
+the full stamp. The workspace caption includes the branch when available.
 
-The compact ladder removes spacing first, then migration notice and MCP
-detail, then help, workspace context and identity headings, before shortening
-the recent list.
-Hidden sessions remain reachable through the overflow action while space
-allows it. The MCP summary survives longer than its per-server detail. At
-extreme dimensions, New session is the final action retained. The painted
-row list is also the keyboard and mouse ordering: shrinking the terminal
-cannot leave an invisible recent session selected.
+Recent expands to show session titles and ages. Connectors reports its
+configured count or required-connection problems and opens `/mcp`. Skills
+opens the local inventory at `/skills`, including when it is empty. A first
+run that needs a model connection offers Connect a model. The menu gives
+up spacing, optional details and then older recent rows as the pane shrinks.
+An overflow row keeps hidden sessions reachable while space allows it.
+Keyboard and mouse navigation follow the actions that fit on screen.
 
 Shared full-screen settings geometry lives in `views::render_underwater_surface`.
 At fewer than 24 rows it removes outer vertical margins and top padding;
@@ -151,11 +144,12 @@ flow. The MCP summary opens the existing manager by mouse or keyboard. A
 problem row inserts its stated remedy into the composer so the user can see
 it before submission. No separate command or session authority is introduced.
 
-The composer outline uses action blue only while the composer owns focus,
-or the chat's own `/color` when one is set. Selecting a home action or
-opening another surface returns it to the quiet border tone. Permission and mode retain their own footer status instead of
-being repeated in a multicolor composer outline. Model metadata remains
-secondary to the message and its controls.
+The composer keeps its theme’s input surface against the surrounding water.
+Its bold accent prompt marks keyboard focus. Moving to a home action dims the
+prompt. The default outline uses the theme border. An explicit chat `/color`
+still marks the focused outline, and a live turn retains its activity cue.
+Send appears when a draft or queued message is ready. The footer owns
+permission, mode and model information.
 
 ### Resume confirmation
 

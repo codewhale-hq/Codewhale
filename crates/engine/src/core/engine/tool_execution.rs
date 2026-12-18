@@ -380,12 +380,16 @@ impl Engine {
             .map_err(|error| ToolError::not_available(error.to_string()))?;
         if let Some(grant) = delegated {
             crate::profile_constitution::admit_desktop_browser_call(name, account_fence).await?;
-            let result = pool
-                .lock()
-                .await
-                .call_delegated_read(&grant, name, input, disallowed_tools)
-                .await
-                .map_err(|error| ToolError::permission_denied(error.to_string()))?;
+            let result = crate::mcp::call_delegated_read_unlocked(
+                &pool,
+                &grant,
+                name,
+                input,
+                disallowed_tools,
+                |_| Ok(()),
+            )
+            .await
+            .map_err(|error| ToolError::permission_denied(error.to_string()))?;
             return Ok(crate::tools::registry::mcp_result_to_bounded_rich_tool_result(result));
         }
         // A synthetic `mcp_<server>_authenticate` call runs the shared OAuth
@@ -435,25 +439,40 @@ impl Engine {
             }
             return Ok(rich);
         }
-        let (needs_auth_generation_before, result) = {
-            let mut pool = pool.lock().await;
-            if let Some(expected) = always_binding {
-                pool.reload_if_config_changed()
-                    .await
-                    .map_err(|error| ToolError::execution_failed(error.to_string()))?;
-                if pool.always_allow_binding(name) != Some(expected) {
-                    return Err(ToolError::permission_denied(
-                        "The connector permission changed. Try the call again.",
-                    ));
+        crate::profile_constitution::admit_desktop_browser_call(name, account_fence).await?;
+        let mut needs_auth_generation_before = None;
+        let mut binding_changed = false;
+        let mut reload_error = None;
+        let result = crate::mcp::call_tool_unlocked(
+            &pool,
+            name,
+            input,
+            disallowed_tools,
+            decision,
+            |pool| {
+                if let Some(expected) = always_binding {
+                    if let Err(error) = pool.refresh_config_if_changed() {
+                        reload_error = Some(error.to_string());
+                        anyhow::bail!("MCP configuration could not be reloaded");
+                    }
+                    if pool.always_allow_binding(name) != Some(expected) {
+                        binding_changed = true;
+                        anyhow::bail!("The connector permission changed. Try the call again.");
+                    }
                 }
-            }
-            crate::profile_constitution::admit_desktop_browser_call(name, account_fence).await?;
-            (
-                pool.needs_auth_generation(),
-                pool.call_tool_with_disallowed(name, input, disallowed_tools, decision)
-                    .await,
-            )
-        };
+                needs_auth_generation_before.get_or_insert(pool.needs_auth_generation());
+                Ok(())
+            },
+        )
+        .await;
+        if binding_changed {
+            return Err(ToolError::permission_denied(
+                "The connector permission changed. Try the call again.",
+            ));
+        }
+        if let Some(error) = reload_error {
+            return Err(ToolError::execution_failed(error));
+        }
         match result {
             Ok(result) => {
                 Ok(crate::tools::registry::mcp_result_to_bounded_rich_tool_result(result))
@@ -468,9 +487,9 @@ impl Engine {
                 // synthetic login tool arrives, and the error's own hint
                 // stays model-readable. Every other failure keeps the Err
                 // contract.
-                let auth_surface_changed = {
-                    let pool = pool.lock().await;
-                    pool.needs_auth_generation() != needs_auth_generation_before
+                let auth_surface_changed = match needs_auth_generation_before {
+                    Some(before) => pool.lock().await.needs_auth_generation() != before,
+                    None => false,
                 };
                 if !auth_surface_changed {
                     return Err(ToolError::execution_failed(format!(
@@ -562,7 +581,7 @@ impl Engine {
             "mcp"
         } else if matches!(
             tool_name.as_str(),
-            CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
+            CODE_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
         ) {
             "interpreter"
         } else if registry.is_some() {
@@ -585,9 +604,13 @@ impl Engine {
 
         let acquire = async {
             if supports_parallel {
-                ToolExecGuard::Read(lock.read().await)
+                ToolExecGuard::Read {
+                    _guard: lock.read().await,
+                }
             } else {
-                ToolExecGuard::Write(lock.write().await)
+                ToolExecGuard::Write {
+                    _guard: lock.write().await,
+                }
             }
         };
         let _guard = match cancel_token.as_ref() {
@@ -647,7 +670,7 @@ impl Engine {
             }
             if matches!(
                 tool_name.as_str(),
-                CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
+                CODE_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
             ) {
                 return Err(ToolError::permission_denied(format!(
                     "worker '{}' cannot run {tool_name}: arbitrary code execution is outside its machine-readable authority envelope",
@@ -671,12 +694,7 @@ impl Engine {
                     .map(|server| crate::tools::activity::mcp_activity_kind(server)),
                 None => None,
             },
-            Some(_)
-                if matches!(
-                    tool_name.as_str(),
-                    CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME
-                ) =>
-            {
+            Some(_) if tool_name == CODE_EXECUTION_TOOL_NAME => {
                 Some(codewhale_protocol::engine_owner::OwnerActivityKind::Executing)
             }
             Some(_) => registry
@@ -718,21 +736,23 @@ impl Engine {
         let context = context_override
             .as_ref()
             .or_else(|| registry.map(|registry| registry.context()));
-        let execution_receipt = if context
-            .is_some_and(|context| context.acp_host.is_some() || context.child_host.is_some())
-            && activity_call_id.is_some()
-        {
-            Some(
-                super::streaming::reserve_event_capacity(
-                    &tx_event,
-                    cancel_token.as_ref(),
-                    super::streaming::EventReservationPolicy::Receipt,
-                )
-                .await
-                .map_err(|_| ToolError::cancelled("ACP dispatch observation unavailable"))?,
+        let protocol_host = context
+            .is_some_and(|context| context.acp_host.is_some() || context.child_host.is_some());
+        let execution_receipt = match activity_call_id {
+            Some(_) => match super::streaming::reserve_event_capacity(
+                &tx_event,
+                cancel_token.as_ref(),
+                super::streaming::EventReservationPolicy::Receipt,
             )
-        } else {
-            None
+            .await
+            {
+                Ok(permit) => Some(permit),
+                Err(_) if protocol_host => {
+                    return Err(ToolError::cancelled("ACP dispatch observation unavailable"));
+                }
+                Err(_) => None,
+            },
+            None => None,
         };
         let operation_span = match (activity_call_id.as_deref(), activity_kind) {
             (Some(call_id), Some(kind)) => Some(
@@ -786,10 +806,17 @@ impl Engine {
             }
             Ok(operation_span.map(OperationSpanGuard::activate))
         };
+        let telemetry_tool_name = if codewhale_telemetry::event::TOOL_NAMES
+            .contains(&tool_name.as_str())
+        {
+            tool_name.as_str()
+        } else {
+            codewhale_execpolicy::canonical_action::canonical_action_alias(&tool_name, &tool_input)
+        };
         let registry_dispatch = !McpPool::is_mcp_tool(&tool_name)
             && !matches!(
                 tool_name.as_str(),
-                CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
+                CODE_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
             );
         let outcome = if registry_dispatch {
             match registry {
@@ -846,20 +873,14 @@ impl Engine {
                         "tool '{tool_name}' is not registered"
                     )))
                 }
-            } else if matches!(
-                tool_name.as_str(),
-                CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME
-            ) {
+            } else if tool_name == CODE_EXECUTION_TOOL_NAME {
                 if let Some(context) = context_override
                     .as_ref()
                     .or_else(|| registry.map(|registry| registry.context()))
                 {
-                    let result = if tool_name == CODE_EXECUTION_TOOL_NAME {
-                        execute_code_execution_tool(&tool_input, &workspace, context).await
-                    } else {
-                        execute_js_execution_tool(&tool_input, &workspace, context).await
-                    };
-                    result.map(RichToolResult::plain)
+                    execute_code_execution_tool(&tool_input, &workspace, context)
+                        .await
+                        .map(RichToolResult::plain)
                 } else {
                     Err(ToolError::not_available(
                         "local code execution requires an effective tool context",
@@ -909,7 +930,7 @@ impl Engine {
         let telemetry = codewhale_telemetry::session_counters();
         telemetry.bump(codewhale_telemetry::Counter::ToolCalls);
         telemetry.record_tool_call(
-            &tool_name,
+            telemetry_tool_name,
             dispatch == "mcp",
             !outcome.as_ref().is_ok_and(|result| result.result.success),
         );
@@ -957,7 +978,6 @@ impl Engine {
                     dispatch,
                     duration_ms,
                     error_kind = kind,
-                    error = %err,
                     "tool.exec.end",
                 );
             }

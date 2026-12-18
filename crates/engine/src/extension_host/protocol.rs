@@ -149,6 +149,7 @@ pub const METHODS: &[MethodSpec] = &[
     row(Direction::CoreToHost, "tool/call", true),
     row(Direction::CoreToHost, "command/run", true),
     row(Direction::CoreToHost, "hook/evaluate", true),
+    row(Direction::CoreToHost, "plugin_route/dispatch", true),
     MethodSpec {
         tiers: &[HostTier::Builtin],
         ..row(Direction::CoreToHost, "mcp/open", true)
@@ -176,6 +177,7 @@ pub const METHODS: &[MethodSpec] = &[
     row(Direction::HostToCore, "subagent/start", true),
     row(Direction::HostToCore, "subagent/result", true),
     row(Direction::HostToCore, "subagent/dispose", true),
+    row(Direction::HostToCore, "subagent/prompt", true),
     row(Direction::HostToCore, "dsh/broker", true),
     MethodSpec {
         tiers: &[HostTier::Builtin],
@@ -645,6 +647,8 @@ pub struct SubagentStartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persona: Option<String>,
     #[serde(default)]
     pub denied_tools: Vec<String>,
@@ -658,6 +662,17 @@ pub struct SubagentHandleParams {
     pub owner: OwnerRef,
     pub ticket: String,
     pub child_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SubagentPromptParams {
+    pub owner: OwnerRef,
+    pub ticket: String,
+    pub child_id: String,
+    pub prompt: String,
+    pub mode: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -851,6 +866,7 @@ pub enum HostRequest {
     SubagentStart(SubagentStartParams),
     SubagentResult(SubagentHandleParams),
     SubagentDispose(SubagentHandleParams),
+    SubagentPrompt(SubagentPromptParams),
     DshBroker(DshBrokerParams),
     ExecutionRedeem(ExecutionRedeemParams),
     ProcClose(ProcSessionParams),
@@ -876,6 +892,7 @@ impl HostRequest {
             Self::UserQuestion(params) => &params.owner.plugin_id,
             Self::SubagentStart(params) => &params.owner.plugin_id,
             Self::SubagentResult(params) | Self::SubagentDispose(params) => &params.owner.plugin_id,
+            Self::SubagentPrompt(params) => &params.owner.plugin_id,
             Self::DshBroker(params) => &params.owner.plugin_id,
             Self::ExecutionRedeem(params) => &params.owner.plugin_id,
             Self::ProcClose(params) => &params.owner.plugin_id,
@@ -1010,6 +1027,10 @@ pub fn parse_host_message(value: Value, tier: HostTier) -> Result<HostMessage, P
             id,
             request: Box::new(HostRequest::SubagentDispose(params(&method, p)?)),
         },
+        ("subagent/prompt", Some(id)) => HostMessage::Request {
+            id,
+            request: Box::new(HostRequest::SubagentPrompt(params(&method, p)?)),
+        },
         ("dsh/broker", Some(id)) => HostMessage::Request {
             id,
             request: Box::new(HostRequest::DshBroker(params(&method, p)?)),
@@ -1130,6 +1151,9 @@ impl HostMessage {
                 HostRequest::SubagentDispose(p) => {
                     request_value(*id, "subagent/dispose", to_value(p))
                 }
+                HostRequest::SubagentPrompt(p) => {
+                    request_value(*id, "subagent/prompt", to_value(p))
+                }
                 HostRequest::SessionCheckpoint(p) => {
                     request_value(*id, "session/checkpoint", to_value(p))
                 }
@@ -1197,6 +1221,8 @@ pub struct ActivateParams {
     /// The same for every entry of one owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bundled_first_party: bool,
 }
 
 fn empty_object() -> Value {
@@ -1242,6 +1268,12 @@ pub struct ToolCallParams {
     pub broker_tickets: Option<Vec<DshBrokerTicketWire>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub team_active_members: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_roster_approved: Option<bool>,
     /// Per-invocation identity; never cached at activation or by the host root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -1295,6 +1327,48 @@ pub struct HookEvaluateParams {
     pub deadline_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PluginRouteHeaderWire {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PluginRouteDispatchParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub team_active_members: Vec<String>,
+    pub owner: OwnerRef,
+    pub method: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    pub headers: Vec<PluginRouteHeaderWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_base64: Option<String>,
+    pub deadline_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PluginRouteDispatchResult {
+    pub matched: bool,
+    pub status: u16,
+    pub headers: Vec<PluginRouteHeaderWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_base64: Option<String>,
+}
+
 /// Monotonic proposals. Rust folds them with native hooks and re-prepares
 /// revised input through every policy and approval gate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1321,6 +1395,7 @@ pub enum CoreRequest {
     ToolCall(ToolCallParams),
     CommandRun(CommandRunParams),
     HookEvaluate(HookEvaluateParams),
+    PluginRouteDispatch(PluginRouteDispatchParams),
     HarnessRun(HarnessRunParams),
     McpClose(McpCloseParams),
     McpRequest(McpRequestParams),
@@ -1340,6 +1415,7 @@ impl CoreRequest {
             Self::ToolCall(_) => "tool/call",
             Self::CommandRun(_) => "command/run",
             Self::HookEvaluate(_) => "hook/evaluate",
+            Self::PluginRouteDispatch(_) => "plugin_route/dispatch",
             Self::HarnessRun(_) => "harness/run",
             Self::McpClose(_) => "mcp/close",
             Self::McpRequest(_) => "mcp/request",
@@ -1359,6 +1435,7 @@ impl CoreRequest {
             Self::ToolCall(p) => to_value(p),
             Self::CommandRun(p) => to_value(p),
             Self::HookEvaluate(p) => to_value(p),
+            Self::PluginRouteDispatch(p) => to_value(p),
             Self::HarnessRun(p) => to_value(p),
             Self::McpClose(p) => to_value(p),
             Self::McpRequest(p) => to_value(p),
@@ -1376,7 +1453,7 @@ impl CoreRequest {
     /// | `host/initialize` | `HANDSHAKE_DEADLINE` (30 s) | the whole handshake has the same budget |
     /// | `host/ping` | `PING_DEADLINE` (10 s) | the heartbeat supervises pings with its own `ping_timeout`/`hang_timeout` and kills a silent host; this bounds any other caller |
     /// | `host/shutdown` | 2 s | tests only |
-    /// | `ext/activate` | `ACTIVATE_DEADLINE` + 1 s | the host enforces activation's own deadline; 1 s for its answer to arrive |
+    /// | `ext/activate` | `SupervisionOptions::activate_deadline` + 1 s (default `ACTIVATE_DEADLINE` + 1 s) | the host enforces activation's own deadline from `HostLimits.activate_deadline_ms`; 1 s for its answer to arrive |
     /// | `ext/deactivate` | `DISPOSE_DEADLINE` + 500 ms | the same, for disposal |
     /// | `tool/call` | its `deadline_ms` | the host is told the bound the core enforces (`SupervisionOptions::tool_call_deadline`, 120 s) |
     /// | `command/run` | its `deadline_ms` | the same, for a command the user is waiting on (`SupervisionOptions::command_run_deadline`, 30 s) |
@@ -1395,6 +1472,7 @@ impl CoreRequest {
             Self::ToolCall(params) => Duration::from_millis(params.deadline_ms),
             Self::CommandRun(params) => Duration::from_millis(params.deadline_ms),
             Self::HookEvaluate(params) => Duration::from_millis(params.deadline_ms),
+            Self::PluginRouteDispatch(params) => Duration::from_millis(params.deadline_ms),
             Self::HarnessRun(params) => Duration::from_millis(params.deadline_ms),
             Self::McpClose(params) => Duration::from_millis(params.deadline_ms),
             Self::McpRequest(params) => Duration::from_millis(params.deadline_ms),
@@ -1529,6 +1607,7 @@ pub fn parse_core_message(value: Value, tier: HostTier) -> Result<CoreMessage, P
         "tool/call" => CoreRequest::ToolCall(params(&method, p)?),
         "command/run" => CoreRequest::CommandRun(params(&method, p)?),
         "hook/evaluate" => CoreRequest::HookEvaluate(params(&method, p)?),
+        "plugin_route/dispatch" => CoreRequest::PluginRouteDispatch(params(&method, p)?),
         "harness/run" => CoreRequest::HarnessRun(params(&method, p)?),
         "mcp/close" => CoreRequest::McpClose(params(&method, p)?),
         "mcp/request" => CoreRequest::McpRequest(params(&method, p)?),

@@ -148,9 +148,9 @@ use super::key_actions;
 use super::app::{
     ActiveCompaction, ActiveTurnMetadata, AgentCurrentActivity, App, AppAction,
     ComposerSubmitAction, ComposerSubmitChord, GoalControlIntent, OnboardingState,
-    PendingGoalControl, PendingProviderSwitch, QueuedMessage, RedactionGateNotice, ScreenMode,
-    StatusToast, StatusToastLevel, SubmitDisposition, TaskPanelEntry, TaskPanelEntryKind,
-    ToolEvidence, TuiOptions, bound_agent_activity_text, is_stop_word,
+    PendingGoalControl, PendingProviderSwitch, QueuedMessage, RedactionGateNotice, StatusToast,
+    StatusToastKind, StatusToastLevel, SubmitDisposition, TaskPanelEntry, TaskPanelEntryKind,
+    ToolEvidence, TuiOptions, WorkProjectionPublish, bound_agent_activity_text, is_stop_word,
     looks_like_slash_command_input, shell_command_from_bang_input,
 };
 use super::approval::{
@@ -512,6 +512,7 @@ async fn spawn_tui_engine(
         mcp_handoff,
     )
     .await;
+    handle.enable_terminal_transcripts();
     app.mcp_snapshot_generation = 0;
     app.mcp_snapshot_generation_invalidated = false;
     // Prime durable agent + coordination state through the same engine event
@@ -655,6 +656,7 @@ static BALANCE_CLIENT: LazyLock<::reqwest::Client> = LazyLock::new(|| {
 #[derive(Debug)]
 pub(crate) struct CacheWarmupOutcome {
     usage: Usage,
+    tool_projection_warning: Option<codewhale_models::ToolProjectionWarning>,
     provider_identity: String,
     model: String,
     base_url: String,
@@ -685,19 +687,18 @@ fn deliver_constitution_draft_result(
                 app.view_stack.push_boxed(boxed);
                 if let Some((title, content)) = preview {
                     open_text_pager(app, title, content);
-                    app.status_message = Some(crate::tui::setup::model_draft_ready_message(
-                        locale,
-                        &model_label,
-                    ));
+                    app.show_command_result(
+                        crate::tui::setup::model_draft_ready_message(locale, &model_label),
+                        StatusToastLevel::Success,
+                    );
                 }
             }
         }
         Err(reason) => {
-            app.status_message = Some(crate::tui::setup::model_draft_failed_message(
-                locale,
-                &model_label,
-                &reason,
-            ));
+            app.show_command_result(
+                crate::tui::setup::model_draft_failed_message(locale, &model_label, &reason),
+                StatusToastLevel::Error,
+            );
         }
     }
     app.needs_redraw = true;
@@ -739,26 +740,26 @@ fn deliver_fleet_draft_result(
                     .is_some();
                 app.view_stack.push_boxed(boxed);
                 if installed {
-                    app.status_message = Some(match locale {
+                    app.show_command_result(match locale {
                         codewhale_localization::Locale::ZhHans => {
                             format!("{model_label} 已起草配置。请查看下方 TOML，然后按 g 保存。")
                         }
                         _ => format!(
                             "{model_label} drafted the profile. Review the TOML below, then press g to save."
                         ),
-                    });
+                    }, StatusToastLevel::Success);
                 }
             }
         }
         Err(reason) => {
-            app.status_message = Some(match locale {
+            app.show_command_result(match locale {
                 codewhale_localization::Locale::ZhHans => {
                     format!("{model_label} 未能起草配置（{reason}）。按 Enter 仍会插入编写提示。")
                 }
                 _ => format!(
                     "{model_label} could not draft the profile ({reason}). Enter still inserts the authoring prompt."
                 ),
-            });
+            }, StatusToastLevel::Error);
         }
     }
     app.needs_redraw = true;
@@ -855,29 +856,36 @@ fn note_startup_default_not_saved(app: &mut App, save_as_startup_default: bool) 
     if !save_as_startup_default {
         return;
     }
-    let existing = app.status_message.take();
     let note = "Startup default unchanged — the route was not applied.";
-    app.status_message = Some(match existing {
-        Some(message) if !message.trim().is_empty() => format!("{message} · {note}"),
-        _ => note.to_string(),
-    });
+    let (text, level) = match app.route_receipt() {
+        Some(receipt) => (format!("{} · {note}", receipt.text), receipt.level),
+        None => (note.to_owned(), StatusToastLevel::Warning),
+    };
+    app.show_route_receipt(text, level);
 }
 
 /// Route every Fleet-setup entry point to the storage surface that actually
 /// controls the effective roster. A selected v2 Fleet always opens its exact
 /// named editor; the legacy profile wizard is reachable only with no selected
 /// Fleet. Selection resolution deliberately does not consult project trust.
-fn open_fleet_setup_target(app: &mut App, config: &Config, member_id: Option<&str>) {
+async fn open_fleet_setup_target(app: &mut App, config: &Config, member_id: Option<&str>) {
     use crate::tui::views::fleet_setup::{FleetSetupEditTarget, resolve_fleet_setup_edit_target};
 
-    match resolve_fleet_setup_edit_target(&app.workspace) {
+    let workspace = app.workspace.clone();
+    let target = tokio::task::spawn_blocking(move || resolve_fleet_setup_edit_target(&workspace))
+        .await
+        .map_err(|err| err.to_string())
+        .and_then(|res| res);
+    match target {
         Ok(FleetSetupEditTarget::SelectedFleet { name, scope }) => {
             if app.view_stack.top_kind() == Some(ModalKind::FleetDetail) {
                 return;
             }
-            let Some(mut view) = crate::tui::views::fleet_detail::FleetDetailView::open_for_member(
+            let Some(mut view) = crate::tui::views::fleet_detail::FleetDetailView::load_for_member(
                 app, config, &name, scope, member_id,
-            ) else {
+            )
+            .await
+            else {
                 app.set_sticky_status(
                     "Selected team is invalid or unreadable; open /fleet teams to repair or clear the selection. Legacy profiles were not opened."
                         .to_string(),
@@ -903,10 +911,10 @@ fn open_fleet_setup_target(app: &mut App, config: &Config, member_id: Option<&st
             if let Some(picker) = picker {
                 app.view_stack.push(picker);
             }
-            app.status_message = Some(format!(
+            app.show_command_result(format!(
                 "Editing selected team `{fleet_name}` ({}) — legacy profiles will not be changed.",
                 scope.label()
-            ));
+            ), StatusToastLevel::Info);
         }
         Ok(FleetSetupEditTarget::LegacyProfiles) => {
             if app.view_stack.top_kind() == Some(ModalKind::FleetSetup) {
@@ -969,10 +977,16 @@ pub(crate) mod feedback_host;
 use approval_routing::*;
 mod event_loop;
 mod handlers;
+pub(crate) mod mcp_account;
+mod preference_reset;
 
 pub(crate) use apply::*;
 pub(crate) use event_loop::*;
 pub(crate) use handlers::*;
+pub(crate) use mcp_account::{
+    handle_mcp_login_key, poll_mcp_login, report_mcp_login, start_mcp_account_switch,
+    start_mcp_login,
+};
 // The crate-wide glob would otherwise narrow this to `pub(crate)`; `tui/mod.rs`
 // re-exports it as the binary's entry point.
 pub use event_loop::run_tui;
@@ -1040,7 +1054,7 @@ async fn execute_command_input(
     input: &str,
 ) -> Result<bool> {
     if app.pending_fresh_session.is_some() && !commands::pending_session_control_command(input) {
-        app.status_message = Some("A new session is awaiting Engine confirmation; the current draft and transcript are preserved.".to_string());
+        app.show_command_result("A new session is awaiting Engine confirmation; the current draft and transcript are preserved.".to_string(), StatusToastLevel::Warning);
         return Ok(false);
     }
     let _ = app.note_manual_command_for_tip(input);
@@ -1050,7 +1064,7 @@ async fn execute_command_input(
                 send_queued_message_at_index_now(app, config, engine_handle, index).await?;
             }
             Err(message) => {
-                app.status_message = Some(message);
+                app.show_command_result(message, StatusToastLevel::Error);
             }
         }
         return Ok(false);
@@ -1083,17 +1097,6 @@ async fn execute_command_input(
     apply_command_result(terminal, app, engine_handle, config, result).await
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct SteerPausedSnapshot {
-    paused: bool,
-    pausable: bool,
-    paused_goal_objective: Option<String>,
-    objective: Option<String>,
-    tokens_used: u64,
-    time_used_seconds: u64,
-    continuation_count: u32,
-}
-
 fn use_bundled_constitution(app: &mut App, config: &Config) {
     let mut state = crate::tui::setup::load_setup_state_for_app(app, config);
     state.complete_constitution_checkpoint(
@@ -1115,13 +1118,17 @@ fn use_bundled_constitution(app: &mut App, config: &Config) {
 
     match state.save() {
         Ok(()) => {
-            app.status_message = Some(
+            app.show_command_result(
                 "Using the bundled/default constitution; custom user-global law is inactive."
                     .to_string(),
+                StatusToastLevel::Info,
             );
         }
         Err(err) => {
-            app.status_message = Some(format!("Failed to save constitution choice: {err}"));
+            app.show_command_result(
+                format!("Failed to save constitution choice: {err}"),
+                StatusToastLevel::Error,
+            );
             app.add_message(HistoryCell::System {
                 content: format!("Failed to save constitution choice: {err}"),
             });
@@ -1169,6 +1176,7 @@ fn mark_active_turn_cancelled_locally(app: &mut App) {
     // after its 60 s bound; its closure retires `dispatch_in_flight`.
     app.cancel_in_flight_dispatch();
     app.dispatch_started_at = None;
+    event_loop::bank_live_turn_time(app);
     app.turn_started_at = None;
     app.turn_last_activity_at = None;
     app.runtime_turn_id = None;
@@ -1213,20 +1221,29 @@ pub(crate) fn escape_cancel_request(
         app.goal.tokens_used = 0;
         app.goal.time_used_seconds = 0;
         app.goal.continuation_count = 0;
-        app.status_message = Some(parent_stop_status(app, "Paused command cancelled"));
+        app.show_command_result(
+            parent_stop_status(app, "Paused command cancelled"),
+            StatusToastLevel::Warning,
+        );
         false
     } else {
         let was_waiting = app.goal_continuation_waiting;
         engine_handle.cancel();
         if was_waiting {
             app.goal_continuation_waiting = false;
-            app.status_message = Some(app.tr(MessageId::GoalContinuationStopped).to_string());
+            app.show_command_result(
+                app.tr(MessageId::GoalContinuationStopped).to_string(),
+                StatusToastLevel::Info,
+            );
             return true;
         }
         mark_active_turn_cancelled_locally(app);
         current_streaming_text.clear();
         stream_display_clock.reset();
-        app.status_message = Some(parent_stop_status(app, "Request cancelled"));
+        app.show_command_result(
+            parent_stop_status(app, "Request cancelled"),
+            StatusToastLevel::Warning,
+        );
         false
     }
 }
@@ -1245,6 +1262,7 @@ fn suppress_engine_event_after_local_cancel(event: &EngineEvent) -> bool {
             | EngineEvent::ThinkingDelta { .. }
             | EngineEvent::ThinkingComplete { .. }
             | EngineEvent::ToolCallStarted { .. }
+            | EngineEvent::ToolExecutionStarted { .. }
             | EngineEvent::ToolCallHeartbeat
             | EngineEvent::ToolCallComplete { .. }
             | EngineEvent::SessionUpdated { .. }
@@ -1261,6 +1279,7 @@ fn ignore_stale_stream_event_while_idle(event: &EngineEvent) -> bool {
             | EngineEvent::ThinkingDelta { .. }
             | EngineEvent::ThinkingComplete { .. }
             | EngineEvent::ToolCallStarted { .. }
+            | EngineEvent::ToolExecutionStarted { .. }
             | EngineEvent::ToolCallHeartbeat
             | EngineEvent::ToolCallComplete { .. }
     )
@@ -1278,12 +1297,12 @@ type ProviderKeyVerification<'a> = Pin<
 
 pub(crate) fn request_shell_wait_detach(app: &mut App) {
     let (notice, level) = match request_active_shell_wait_detach(app) {
-        Ok(true) => (
+        Ok(Some(true)) => (
             app.tr(MessageId::ShellWaitReleased)
                 .replace("{jobs}", "/jobs"),
             StatusToastLevel::Info,
         ),
-        Ok(false) => {
+        Ok(Some(false)) => {
             let message = if terminal_pause_has_live_owner(app) {
                 MessageId::ShellWaitInteractive
             } else if app.is_loading {
@@ -1293,22 +1312,29 @@ pub(crate) fn request_shell_wait_detach(app: &mut App) {
             };
             (app.tr(message).to_string(), StatusToastLevel::Info)
         }
+        Ok(None) => (
+            "Shell tracking is busy. Try releasing the wait again.".into(),
+            StatusToastLevel::Warning,
+        ),
         Err(err) => (err.to_string(), StatusToastLevel::Error),
     };
     app.push_status_toast(notice, level, Some(6_000));
 }
 
-fn request_active_shell_wait_detach(app: &App) -> Result<bool> {
+fn request_active_shell_wait_detach(app: &App) -> Result<Option<bool>> {
     let Some(session_id) = app.current_session_id.as_deref() else {
-        return Ok(false);
+        return Ok(Some(false));
     };
     let Some(shell_manager) = app.runtime_services.shell_manager.as_ref() else {
-        return Ok(false);
+        return Ok(Some(false));
     };
-    let mut manager = shell_manager.lock().map_err(|_| {
-        anyhow::anyhow!("Shell tracking hit an internal error — restart Codewhale to recover.")
-    })?;
-    Ok(manager.request_shell_wait_detach(session_id))
+    match shell_manager.try_lock() {
+        Ok(mut manager) => Ok(Some(manager.request_shell_wait_detach(session_id))),
+        Err(std::sync::TryLockError::WouldBlock) => Ok(None),
+        Err(std::sync::TryLockError::Poisoned(_)) => {
+            anyhow::bail!("Shell tracking hit an internal error — restart Codewhale to recover.")
+        }
+    }
 }
 
 pub(crate) fn prefill_jobs_cancel_all_if_tasks_sidebar(app: &mut App) -> bool {
@@ -1439,6 +1465,11 @@ impl UpdateNotice {
     /// Short line for the transient status toast, naming the command that
     /// actually updates *this* install.
     fn toast_line(&self, install: InstallMethod) -> String {
+        let exe = std::env::current_exe().unwrap_or_default();
+        self.toast_line_for_exe(install, &exe)
+    }
+
+    fn toast_line_for_exe(&self, install: InstallMethod, exe: &std::path::Path) -> String {
         match self.staged {
             Some(true) => {
                 return format!(
@@ -1461,10 +1492,21 @@ impl UpdateNotice {
                 command = install.update_command()
             );
         }
+        if matches!(install, InstallMethod::ReadOnly | InstallMethod::System) {
+            return format!(
+                "v{latest} available - {answer}",
+                latest = self.latest,
+                answer = codewhale_release::installs::update_answer(install, exe)
+            );
+        }
+        let command = if install.supports_self_update() {
+            install.update_command().to_string()
+        } else {
+            codewhale_release::installs::manager_update_command(install, exe)
+        };
         format!(
             "v{latest} available - run `{command}` and restart",
-            latest = self.latest,
-            command = install.update_command()
+            latest = self.latest
         )
     }
 
@@ -1961,11 +2003,11 @@ mod provider_key_validation_tests {
         assert!(!saved.contains("sk-verified"));
         assert_eq!(app.view_stack.top_kind(), Some(ModalKind::ProviderPicker));
         assert!(
-            app.status_message
-                .as_deref()
+            app.setup_notice()
+                .map(|notice| notice.text.as_str())
                 .is_some_and(|status| { status.contains("The provider accepted the key") }),
             "status names connection-probe success: {:?}",
-            app.status_message
+            app.setup_notice()
         );
         // The probe proves only this temporary credential generation, not the
         // original uncredentialed Config or any model's entitlement.
@@ -2493,11 +2535,11 @@ api_key = "fixture-other-provider-key"
         assert!(!saved.contains("sk-rejected"));
         assert_eq!(app.view_stack.top_kind(), Some(ModalKind::ProviderPicker));
         assert!(
-            app.status_message
-                .as_deref()
+            app.setup_notice()
+                .map(|notice| notice.text.as_str())
                 .is_some_and(|status| status.contains("The provider did not accept this key")),
             "status names validation failure: {:?}",
-            app.status_message
+            app.setup_notice()
         );
 
         let picker = app.view_stack.pop().expect("provider picker reopened");
@@ -2740,8 +2782,8 @@ fn completed_turn_cost_route_receipt(
 mod tests;
 
 #[cfg(test)]
-#[test]
-fn fleet_role_entry_opens_shared_picker_and_cancel_restores_parked_roster() {
+#[tokio::test]
+async fn fleet_role_entry_opens_shared_picker_and_cancel_restores_parked_roster() {
     use crate::tui::views::ModalView;
     let _env = crate::test_support::lock_test_env();
     let workspace = tempfile::tempdir().unwrap();
@@ -2754,7 +2796,7 @@ fn fleet_role_entry_opens_shared_picker_and_cancel_restores_parked_roster() {
         .push(crate::tui::views::fleet_roster::FleetRosterView::new(
             &app, &config,
         ));
-    open_fleet_setup_target(&mut app, &config, Some("manager"));
+    open_fleet_setup_target(&mut app, &config, Some("manager")).await;
     assert_eq!(app.view_stack.top_kind(), Some(ModalKind::ModelPicker));
     let mut picker = app.view_stack.pop().unwrap();
     let action = picker

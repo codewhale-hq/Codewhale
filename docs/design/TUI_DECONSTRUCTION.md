@@ -11,11 +11,11 @@ A lower `crates/tui` line count alone does not establish the split. A crate
 boundary counts when it lets an agent build, test and land work without the
 rest of the workspace.
 
-The founder's 2026-10-31 [coarse split](COARSE_SPLIT.md) sets the current
+The founder's 2026-10-31 coarse split sets the current
 sequence and crate sizes. [CW-7701](https://linear.app/shannonlabs/issue/CW-7701)
 owns its Engine extraction; CW-6129 was canceled during replanning and its
-receipts remain historical evidence. This document and
-[the roadmap](DECONSTRUCTION_ROADMAP.md) describe later internal boundaries.
+receipts remain historical evidence. This document
+describes later internal boundaries.
 Dated audits below are rationale, not current assignments or permission to
 create another checkout or build cache.
 
@@ -156,10 +156,9 @@ locally; no new tests or code comments are implied by this design.
 
 ## Target map
 
-The unit-by-unit assignment, with layers, the wave-1 work list and the wave-2
-extraction rounds, is [CRATE_MAP.md](CRATE_MAP.md) and its checkable
-[`crate-map.toml`](crate-map.toml) (2026-10-31). Where the two disagree, that
-map is newer; its decision D8 lists the differences. The protocol crate this
+The historical unit-by-unit crate assignment and wave extraction notes
+(2026-10-31) were retired once workspace crate extraction moved to live
+manifests (`docs/reference/crates.md`). The protocol crate this
 plan called `runtime-wire` is named `app-server-protocol` (founder, App Server
 v2, 2026-10-31).
 

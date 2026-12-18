@@ -14,11 +14,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::timeout as tokio_timeout;
 
-use codewhale_config::catalog::reviewed::constants::TOGETHER_INKLING_MODEL;
+use codewhale_config::catalog::reviewed::constants::{
+    KIMI_CODE_HIGHSPEED_MODEL, MOONSHOT_KIMI_K2_6_MODEL, TOGETHER_INKLING_MODEL,
+};
+use codewhale_config::descriptors::defaults::{DEFAULT_KIMI_CODE_MODEL, DEFAULT_MOONSHOT_MODEL};
 use codewhale_runtime::config::{
+    KIMI_CODE_MEMBERSHIP_MODELS, MOONSHOT_DIRECT_PLATFORM_MODELS,
     is_exact_direct_moonshot_k3_route, is_exact_kimi_code_k3_route, is_exact_zai_chat_route,
-    is_exact_zai_forced_thinking_route, is_exact_zai_tiered_effort_route,
-    is_kimi_code_membership_model, minimax_m3_route_uses_max_completion_tokens,
+    is_exact_zai_forced_thinking_route, is_exact_zai_tiered_effort_route, is_kimi_code_k31_route,
+    is_kimi_code_membership_model, is_kimi_k31_on_direct_platform_route,
+    minimax_m3_route_uses_max_completion_tokens, moonshot_base_url_is_exact_direct_platform,
     moonshot_base_url_is_exact_kimi_code,
 };
 
@@ -41,7 +46,6 @@ use super::deepseek_tools::{
     validate_deepseek_web_tool_choice, validate_deepseek_web_tools,
 };
 use super::prepared::WireDialect;
-use super::reasoning_effort::apply_reasoning_effort;
 use super::role_placement::{RolePlacement, role_placement};
 use super::wire::{
     ERROR_BODY_MAX_BYTES, SSE_BACKPRESSURE_HIGH_WATERMARK, SSE_BACKPRESSURE_SLEEP_MS,
@@ -196,6 +200,15 @@ fn apply_inkling_reasoning_effort(
 /// generic Moonshot shaping. Other Moonshot and Kimi-compatible routes accept
 /// only the generic enabled/disabled form, so the exact endpoint and bare
 /// model identifier are both part of this guard.
+///
+/// The nested `thinking.effort` dialect predates the current Kimi Code docs,
+/// which now document top-level `reasoning_effort` for the coding endpoint;
+/// the nested form is what the shipped membership models demonstrably accept
+/// in production, so do not switch shapes without a live round-trip.
+///
+/// The K3.1 membership spellings share this dialect: the family is
+/// always-reasoning like K3, so a stale raw `off` maps to the lowest tier
+/// instead of the generic disabled payload the API rejects for this family.
 fn apply_kimi_code_k3_reasoning_effort(
     body: &mut Value,
     provider: ProviderKind,
@@ -203,7 +216,9 @@ fn apply_kimi_code_k3_reasoning_effort(
     model: &str,
     effort: Option<&str>,
 ) {
-    if !is_exact_kimi_code_k3_route(provider, base_url, model) {
+    if !is_exact_kimi_code_k3_route(provider, base_url, model)
+        && !is_kimi_code_k31_route(provider, base_url, model)
+    {
         return;
     }
     let Some(effort) = effort else {
@@ -235,6 +250,9 @@ fn apply_kimi_code_k3_reasoning_effort(
 /// Moonshot `thinking: {type: disabled}` payload is not truthful for this
 /// route. Treat a legacy raw `off` as the lowest supported tier defensively;
 /// route-aware callers normalize it before it reaches this layer.
+///
+/// The K3.1 direct-platform spellings (`kimi-k3.1-pro[-highspeed]`) inherit
+/// the K3 parameter constraints verbatim and share this dialect.
 fn apply_direct_moonshot_k3_reasoning_effort(
     body: &mut Value,
     provider: ProviderKind,
@@ -242,7 +260,9 @@ fn apply_direct_moonshot_k3_reasoning_effort(
     model: &str,
     effort: Option<&str>,
 ) {
-    if !is_exact_direct_moonshot_k3_route(provider, base_url, model) {
+    if !is_exact_direct_moonshot_k3_route(provider, base_url, model)
+        && !is_kimi_k31_on_direct_platform_route(provider, base_url, model)
+    {
         return;
     }
 
@@ -354,12 +374,40 @@ fn apply_zai_forced_thinking_effort(body: &mut Value, effort: Option<&str>) {
 /// Add MiniMax's Chat-only reasoning controls only when endpoint and model
 /// prove the exact first-party M3 route. A provider label alone is not enough
 /// to send MiniMax-specific fields to a compatible gateway or unknown model.
+fn resolved_minimax_wire_effort(
+    effort: Option<&str>,
+    reasoning_options: Option<&[Value]>,
+) -> Option<&'static str> {
+    let effort = effort?.trim().to_ascii_lowercase();
+    if matches!(effort.as_str(), "" | "off" | "disabled" | "none" | "false") {
+        return None;
+    }
+    let values = reasoning_options?.iter().find_map(|option| {
+        (option.get("type").and_then(Value::as_str) == Some("effort"))
+            .then(|| option.get("values").and_then(Value::as_array))
+            .flatten()
+    })?;
+    let preferences: &[&str] = match effort.as_str() {
+        "low" | "minimal" => &["low", "minimal", "medium", "high"],
+        "medium" | "mid" => &["medium", "mid", "high", "low"],
+        "xhigh" => &["xhigh", "max", "high", "medium", "low"],
+        "max" | "highest" | "ultra" | "ultracode" => &["max", "xhigh", "high", "medium", "low"],
+        _ => &["high", "medium", "max", "xhigh", "low"],
+    };
+    preferences.iter().copied().find(|candidate| {
+        values
+            .iter()
+            .any(|value| value.as_str() == Some(*candidate))
+    })
+}
+
 fn apply_minimax_route_reasoning_controls(
     body: &mut Value,
     provider: ProviderKind,
     base_url: &str,
     model: &str,
     effort: Option<&str>,
+    reasoning_options: Option<&[Value]>,
 ) {
     if provider != ProviderKind::Minimax {
         return;
@@ -367,8 +415,21 @@ fn apply_minimax_route_reasoning_controls(
     if let Some(object) = body.as_object_mut() {
         object.remove("reasoning_split");
         object.remove("thinking");
+        object.remove("reasoning_effort");
     }
-    if !codewhale_runtime::config::is_exact_minimax_m3_route(provider, base_url, model) {
+    let resolved_offering = reasoning_options.is_none().then(|| {
+        crate::provider_lake::catalog_offering_for_model(ProviderKind::Minimax, model.trim())
+    });
+    let offering = resolved_offering.as_ref().and_then(Option::as_ref);
+    let effective_options =
+        reasoning_options.or_else(|| offering.map(|row| row.reasoning_options.as_slice()));
+    let catalog_supported =
+        codewhale_config::provider::is_exact_minimax_chat_route(provider, base_url)
+            && effective_options.is_some_and(|options| !options.is_empty())
+            && offering.is_none_or(|row| row.reasoning != Some(false));
+    if !codewhale_runtime::config::is_exact_minimax_m3_route(provider, base_url, model)
+        && !catalog_supported
+    {
         return;
     }
 
@@ -385,6 +446,9 @@ fn apply_minimax_route_reasoning_controls(
             | "ultracode" | "",
         ) => {
             body["thinking"] = json!({ "type": "adaptive" });
+            if let Some(wire_effort) = resolved_minimax_wire_effort(effort, effective_options) {
+                body["reasoning_effort"] = json!(wire_effort);
+            }
         }
         _ => {}
     }
@@ -592,21 +656,9 @@ fn modelstudio_reasoning_effort_for_model(effort: &str) -> Option<&'static str> 
 /// `reasoning_effort: "none"` to the real endpoint, which documents no such tier
 /// on this wire. Scheme stays exact so an http downgrade cannot claim the
 /// dialect.
-///
-/// The host set deliberately includes the legacy typo host `api.deepseeki.com`,
-/// which `docs/REBRAND.md` records as not an official endpoint and kept only for
-/// existing configs (#1079). `deepseek_base_url_supports_strict_tools`, the beta
-/// path guard, and the Responses dialect all accept it too; excluding it here
-/// would make the same host DeepSeek for strict tools and Responses but not for
-/// reasoning, silently dropping the toggle those configs rely on.
 fn is_deepseek_chat_host(base_url: &str) -> bool {
-    reqwest::Url::parse(base_url.trim()).is_ok_and(|url| {
-        url.scheme() == "https"
-            && matches!(
-                url.host_str(),
-                Some("api.deepseek.com" | "api.deepseeki.com")
-            )
-    })
+    reqwest::Url::parse(base_url.trim())
+        .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("api.deepseek.com"))
 }
 
 /// Final reasoning-control pass shared by streaming and non-streaming Chat
@@ -637,6 +689,17 @@ pub(super) fn apply_route_reasoning_controls(
     model: &str,
     effort: Option<&str>,
 ) {
+    apply_route_reasoning_controls_with_options(body, provider, base_url, model, effort, None);
+}
+
+pub(super) fn apply_route_reasoning_controls_with_options(
+    body: &mut Value,
+    provider: ProviderKind,
+    base_url: &str,
+    model: &str,
+    effort: Option<&str>,
+    reasoning_options: Option<&[Value]>,
+) {
     let custom_claims_deepseek_model =
         provider == ProviderKind::Custom && requires_reasoning_content(model);
     let gateway_drops_deepseek_dialect =
@@ -646,12 +709,24 @@ pub(super) fn apply_route_reasoning_controls(
     } else {
         provider
     };
-    apply_reasoning_effort(body, effort, reasoning_provider);
+    super::reasoning_effort::apply_reasoning_effort_with_options(
+        body,
+        effort,
+        reasoning_provider,
+        reasoning_options,
+    );
     codewhale_config::local_reasoning::apply_local_reasoning_controls(
         body, provider, model, effort,
     );
     apply_modelstudio_route_reasoning_controls(body, provider, base_url, model, effort);
-    apply_minimax_route_reasoning_controls(body, provider, base_url, model, effort);
+    apply_minimax_route_reasoning_controls(
+        body,
+        provider,
+        base_url,
+        model,
+        effort,
+        reasoning_options,
+    );
     apply_inkling_reasoning_effort(body, provider, model, effort);
     apply_openai_reasoning_effort(body, provider, model, effort);
     apply_xai_grok_reasoning_effort(body, provider, base_url, model, effort);
@@ -1174,8 +1249,24 @@ fn mirror_minimax_reasoning_details_for_messages(messages: &mut [Value]) {
     }
 }
 
-fn mirror_minimax_reasoning_details_for_body(body: &mut Value, provider: ProviderKind) {
-    if provider != ProviderKind::Minimax {
+/// Mirror replayed `reasoning_content` into `reasoning_details` on
+/// gateway/relay MiniMax routes only.
+///
+/// MiniMax's current API reference no longer documents a request-side
+/// `reasoning_details` field on its OpenAI-compatible endpoint, so the
+/// first-party hosts (`api.minimax.io/v1`, `api.minimaxi.com/v1`) must keep
+/// the plain `reasoning_content` replay and must not receive the synthesized
+/// mirror. Third-party gateways and relays that proxy older MiniMax
+/// deployments still rely on the mirrored field, so any non-official route
+/// keeps it.
+fn mirror_minimax_reasoning_details_for_body(
+    body: &mut Value,
+    provider: ProviderKind,
+    base_url: &str,
+) {
+    if provider != ProviderKind::Minimax
+        || codewhale_config::provider::is_exact_minimax_chat_route(provider, base_url)
+    {
         return;
     }
     let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
@@ -1194,9 +1285,189 @@ fn chat_route_tool_projection(
     if matches!(provider, ProviderKind::Moonshot) {
         RouteToolProjection::Mfjs { strict_honored }
     } else if matches!(provider, ProviderKind::Xai) {
-        RouteToolProjection::Relaxed { strict_honored }
+        // xAI rejects a parameters root that is neither an object schema
+        // nor a root-level union whose every branch is an object (a shape
+        // its function-calling docs mark as valid). `XaiChat` keeps such a
+        // union intact while every other root still takes the
+        // Responses-style compatibility pass.
+        RouteToolProjection::XaiChat { strict_honored }
     } else {
         RouteToolProjection::Exact { strict_honored }
+    }
+}
+
+/// Mint digit-led Moonshot wire tool names to the `_<digit>` spelling, or
+/// drop the tool from this request when the mint cannot stay round-trip
+/// safe.
+///
+/// Kimi's current tool-use documentation states tool names use "ASCII
+/// letters, digits, hyphens, and underscores"; it documents no
+/// leading-character ban and no length cap. The mint is therefore a
+/// defensive consistency measure, not a documented-requirement fix: the
+/// stricter `^[a-zA-Z_]` leading-character convention is common across
+/// OpenAI-compatible serving stacks, and CodeWhale's own dispatch side
+/// recognizes exactly `_<digit>` spellings for wire recovery. Minting keeps
+/// the advertised wire name and the dispatch-resolvable name in one
+/// coherent spelling — and it is fail-closed: when any safety predicate
+/// below fails, the digit-led tool is dropped from THIS request (reported
+/// through `omitted_tool_names` under its encoded wire spelling, like the
+/// schema drops) so nothing ambiguous is ever advertised.
+///
+/// The predicates, all evaluated on the ENCODED spellings the wire actually
+/// carries (`name` here is `to_api_tool_name(registry)`):
+///
+/// 1. Round-trip identity: `from_api_tool_name(to_api_tool_name(minted)) ==
+///    minted`. Dispatch receives response names AFTER `from_api_tool_name`
+///    decodes them (it folds `--` back to `-`), so a mint whose decode is
+///    not its own re-encode would be advertised under one spelling and
+///    resolved under another.
+/// 2. No encoded collision: the minted wire spelling equals no other tool's
+///    encoded spelling — neither a survivor on this request's wire nor any
+///    full-catalog entry (a schema-dropped sibling must not lend its
+///    spelling). Registry keys `3d_render` and `_3d_render` are distinct
+///    and can coexist; minting both onto `_3d_render` would let dispatch's
+///    exact-match precedence route every `_3d_render` call onto the
+///    underscore sibling.
+/// 3. No decoded collision: `from_api_tool_name(minted)` equals no other
+///    registry RAW name. Predicate 2 expressed on the encoded side and
+///    this predicate on the decoded side coincide for this codec today
+///    (decode-then-encode is the identity), but the safety is checked on
+///    BOTH sides of the decode explicitly rather than relying on codec
+///    internals staying injective.
+///
+/// Returns the surviving mint ownership — registry spelling to minted wire
+/// spelling — which the forced-choice rewrite uses to name the same
+/// spelling the tools array carries.
+fn prefix_digit_led_tool_names_for_moonshot(
+    chat_tools: &mut Vec<Value>,
+    registry_names: &[String],
+    omitted_tool_names: &mut Vec<String>,
+) -> HashMap<String, String> {
+    // Defensive bound, not a documented cap: the mint adds one character to
+    // an already length-checked name, and this keeps the mint bounded if
+    // the shared limit table ever widens past 128.
+    const MOONSHOT_MAX_NAME_LENGTH: usize = 128;
+    let wire_names: Vec<String> = chat_tools
+        .iter()
+        .filter_map(|tool| {
+            tool.get("function")
+                .and_then(|function| function.get("name"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    let mut minted_names = HashMap::new();
+    chat_tools.retain_mut(|tool| {
+        let Some(function) = tool
+            .as_object_mut()
+            .and_then(|tool| tool.get_mut("function"))
+            .and_then(Value::as_object_mut)
+        else {
+            return true;
+        };
+        let Some(name) = function
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            return true;
+        };
+        if !name.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            return true;
+        }
+        let minted = format!("_{name}");
+        if minted.len() > MOONSHOT_MAX_NAME_LENGTH {
+            tracing::warn!(
+                tool = %name,
+                wire_length = minted.len(),
+                "dropping Moonshot tool from this request: the minted wire name exceeds the 128-character defensive bound"
+            );
+            omitted_tool_names.push(name);
+            return false;
+        }
+        if from_api_tool_name(&to_api_tool_name(&minted)) != minted {
+            tracing::warn!(
+                tool = %name,
+                wire = %minted,
+                "dropping Moonshot tool from this request: the minted wire name does not round-trip the response decoder"
+            );
+            omitted_tool_names.push(name);
+            return false;
+        }
+        let decoded = from_api_tool_name(&minted);
+        if wire_names.iter().any(|existing| existing == &minted)
+            || registry_names
+                .iter()
+                .any(|existing| to_api_tool_name(existing) == minted)
+            || registry_names.contains(&decoded)
+        {
+            tracing::warn!(
+                tool = %name,
+                wire = %minted,
+                "dropping Moonshot tool from this request: the minted wire name collides with an existing catalog tool on the encoded or decoded side"
+            );
+            omitted_tool_names.push(name);
+            return false;
+        }
+        function.insert("name".into(), json!(minted.clone()));
+        minted_names.insert(name, minted);
+        true
+    });
+    minted_names
+}
+
+/// Prefix one replayed `function` object's `name` in place when it starts
+/// with an ASCII digit. The tools array goes through the collision-aware
+/// [`prefix_digit_led_tool_names_for_moonshot`] instead; this variant
+/// rewrites the replayed assistant `tool_calls`, which must carry the same
+/// wire spelling. Dispatch resolves the prefixed spelling back to the
+/// registry name (see the Moonshot digit-led recovery in
+/// `resolve_tool_definition`).
+fn prefix_digit_led_function_name(function: &mut serde_json::Map<String, Value>) {
+    let Some(name) = function
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    // The replay serializer has already applied `to_api_tool_name` (see
+    // `build_chat_messages_with_reasoning`), so `name` is the same encoded
+    // spelling the request-side mint prefixes. Idempotent: a stored wire
+    // spelling (`_3d--render` from an earlier mint) is not digit-led and
+    // stays untouched.
+    if !name.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        return;
+    }
+    let minted = format!("_{name}");
+    // The SAME round-trip identity the request-side mint requires. Unsafe →
+    // replay the stored spelling unchanged: the request-side drop then
+    // keeps the tools array from advertising a name dispatch resolves
+    // differently, so history and array stay consistent.
+    if from_api_tool_name(&to_api_tool_name(&minted)) != minted {
+        return;
+    }
+    function.insert("name".into(), json!(minted));
+}
+
+/// Re-prefix digit-led names on replayed assistant `tool_calls` for Moonshot.
+///
+/// Assistant turns persist the registry spelling (dispatch resolves the
+/// digit-led wire prefix back before executing), so the history carries
+/// `3d_render` while the tools array advertises the minted `_3d_render`.
+/// Re-applying the mint here keeps the replayed turns consistent with the
+/// tools array. Fail-closed like the request side: a mint that cannot
+/// round-trip the response decoder is replayed unchanged.
+fn prefix_digit_led_tool_call_names_for_moonshot(messages: &mut [Value]) {
+    for message in messages.iter_mut() {
+        let Some(calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for call in calls.iter_mut() {
+            if let Some(function) = call.get_mut("function").and_then(Value::as_object_mut) {
+                prefix_digit_led_function_name(function);
+            }
+        }
     }
 }
 
@@ -1240,7 +1511,7 @@ pub fn build_chat_wire_body(
     stream: bool,
     route_limits: Option<RouteLimits>,
 ) -> Result<ChatWireBody> {
-    build_chat_wire_body_with_window(
+    build_chat_wire_body_with_window_and_options(
         request,
         provider,
         base_url,
@@ -1248,10 +1519,13 @@ pub fn build_chat_wire_body(
         route_limits,
         None,
         false,
+        None,
+        /* literal_auto: test-only caller, plain resolve */ false,
     )
 }
 
-pub fn build_chat_wire_body_with_window(
+#[allow(clippy::too_many_arguments)]
+pub fn build_chat_wire_body_with_window_and_options(
     request: &MessageRequest,
     provider: ProviderKind,
     base_url: &str,
@@ -1259,6 +1533,8 @@ pub fn build_chat_wire_body_with_window(
     route_limits: Option<RouteLimits>,
     effective_window: Option<u32>,
     strict_tools_disabled: bool,
+    reasoning_options: Option<&[Value]>,
+    literal_auto: bool,
 ) -> Result<ChatWireBody> {
     let messages = PromptBuilder::for_request(request).build_for_provider_and_route(
         provider,
@@ -1267,11 +1543,16 @@ pub fn build_chat_wire_body_with_window(
         effective_window,
     );
     let model = {
-        let wire = codewhale_config::route::resolve_model(provider, &request.model, Some(base_url))
-            .map_or_else(
-                |_| request.model.trim().to_string(),
-                |resolved| resolved.wire_id,
-            );
+        let wire = codewhale_config::route::resolve_model_with_literal_auto(
+            provider,
+            &request.model,
+            Some(base_url),
+            literal_auto,
+        )
+        .map_or_else(
+            |_| request.model.trim().to_string(),
+            |resolved| resolved.wire_id,
+        );
         codewhale_models::effective_muse_wire_id(&wire).to_string()
     };
     validate_google_thought_signature_replay(base_url, &model, &messages)?;
@@ -1310,6 +1591,7 @@ pub fn build_chat_wire_body_with_window(
         ),
     )?;
     let mut omitted_tool_names = Vec::new();
+    let mut moonshot_mint_owners: HashMap<String, String> = HashMap::new();
     let mut has_deepseek_web_tools = false;
     let tool_name_limit = tool_name_limit(provider, ToolNameWire::OpenAiCompatible);
     check_history_tool_names(
@@ -1363,6 +1645,21 @@ pub fn build_chat_wire_body_with_window(
                 }
             }
         }
+        if matches!(provider, ProviderKind::Moonshot) {
+            // Registry spellings of the FULL catalog, captured before any
+            // filtering: a minted wire name must not collide with a tool
+            // that exists in the registry even when that tool's schema
+            // dropped it from THIS request. Dispatch exact-matches the
+            // catalog, so advertising a survivor under a schema-dropped
+            // sibling's spelling would send the sibling's calls to the
+            // sibling's handler — the mint refuses the ambiguity instead.
+            let registry_names: Vec<String> = tools.iter().map(|tool| tool.name.clone()).collect();
+            moonshot_mint_owners = prefix_digit_led_tool_names_for_moonshot(
+                &mut chat_tools,
+                &registry_names,
+                &mut omitted_tool_names,
+            );
+        }
         // When per-tool degradation (or the caller) left no tools, omit the
         // key entirely: an empty `tools` array — or a `tool_choice` pointing
         // at a dropped tool — is itself a fresh 400 on strict providers.
@@ -1384,24 +1681,49 @@ pub fn build_chat_wire_body_with_window(
     }
     if let Some(choice) = request.tool_choice.as_ref() {
         validate_deepseek_web_tool_choice(choice, has_deepseek_web_tools)?;
-        let mapped = map_tool_choice_for_chat(choice);
-        if let Some(mapped) = mapped
+        let mapped = map_tool_choice_for_chat(
+            choice,
+            moonshot_route_supports_required_tool_choice(provider, base_url, &model),
+        );
+        if let Some(mut mapped) = mapped
             && should_send_tool_choice_for_chat(
                 provider,
+                base_url,
+                &model,
                 request.reasoning_effort.as_deref(),
                 &mapped,
             )
             && body.get("tools").is_some()
         {
+            // A forced call must name the same wire spelling the tools array
+            // carries (see `prefix_digit_led_tool_names_for_moonshot`), so
+            // the provider resolves the choice against an advertised name.
+            // The mint map is keyed by the ENCODED wire spelling the tools
+            // array carries while `forced_tool_name` yields the RAW choice
+            // value, so an encoded-≠-raw name (`3d-render` vs `3d--render`)
+            // must be looked up under BOTH spellings; anything that owns no
+            // mint passes through unchanged like any other unresolvable
+            // choice (a dropped tool already bailed in the omitted-tool
+            // check above).
+            if matches!(provider, ProviderKind::Moonshot)
+                && let Some(forced) = forced_tool_name(choice)
+                && let Some(minted) = moonshot_mint_owners
+                    .get(&to_api_tool_name(forced))
+                    .or_else(|| moonshot_mint_owners.get(forced))
+                && let Some(function) = mapped.get_mut("function").and_then(Value::as_object_mut)
+            {
+                function.insert("name".into(), json!(minted));
+            }
             body["tool_choice"] = mapped;
         }
     }
-    apply_route_reasoning_controls(
+    apply_route_reasoning_controls_with_options(
         &mut body,
         provider,
         base_url,
         &model,
         request.reasoning_effort.as_deref(),
+        reasoning_options,
     );
     apply_direct_moonshot_k3_fixed_sampling(&mut body, provider, base_url, &model);
     apply_kimi_code_fixed_sampling(&mut body, provider, base_url, &model);
@@ -1425,7 +1747,7 @@ pub fn build_chat_wire_body_with_window(
     } else {
         None
     };
-    mirror_minimax_reasoning_details_for_body(&mut body, provider);
+    mirror_minimax_reasoning_details_for_body(&mut body, provider, base_url);
 
     Ok(ChatWireBody {
         body,
@@ -1582,6 +1904,7 @@ impl CodewhaleClient {
             // Emit a synthetic MessageStart
             yield Ok(StreamEvent::MessageStart {
                 message: MessageResponse {
+                    tool_projection_warning: None,
                     id: String::new(),
                     r#type: "message".to_string(),
                     role: "assistant".to_string(),
@@ -1999,7 +2322,12 @@ impl<'a> PromptBuilder<'a> {
         if provider == ProviderKind::Arcee {
             apply_arcee_waf_safe_message_encoding(&mut messages);
         }
-        if provider == ProviderKind::Minimax {
+        // Keep the `reasoning_details` mirror on gateway/relay routes only:
+        // MiniMax's first-party endpoints no longer document the request-side
+        // field, so they receive plain `reasoning_content` replay alone.
+        if provider == ProviderKind::Minimax
+            && !codewhale_config::provider::is_exact_minimax_chat_route(provider, base_url)
+        {
             mirror_minimax_reasoning_details_for_messages(&mut messages);
         }
         if is_exact_mistral_chat_route(provider, base_url) {
@@ -2019,6 +2347,13 @@ impl<'a> PromptBuilder<'a> {
                      OpenAI-compatible endpoint, so the replayed tool history is unsigned"
                 );
             }
+        }
+        if provider == ProviderKind::Moonshot {
+            // Replayed assistant `tool_calls` must carry the same minted
+            // `_<digit>` wire spelling the tools array advertises; the
+            // session history persists the registry spelling dispatch
+            // resolved (see `prefix_digit_led_tool_call_names_for_moonshot`).
+            prefix_digit_led_tool_call_names_for_moonshot(&mut messages);
         }
         messages
     }
@@ -3159,6 +3494,13 @@ fn build_chat_messages_with_reasoning(
                 if include_tool_budget_metadata && let Some(turn_meta) = &turn_meta_budget {
                     msg["_turn_meta_budget"] = turn_meta_budget_json(turn_meta);
                 }
+                if summary_target.is_some()
+                    && summary_index.is_some_and(|checkpoint| message_index == checkpoint + 1)
+                    && pending_tool_calls.is_empty()
+                    && out.last().is_some_and(|entry| entry["role"] == "tool")
+                {
+                    out.push(json!({"role": "assistant", "content": " "}));
+                }
                 if (Some(message_index) == summary_index
                     || Some(message_index) == summary_target
                     || codewhale_models::turn_classify::is_wire_compaction_checkpoint_message(
@@ -3420,14 +3762,11 @@ fn deepseek_base_url_supports_strict_tools(base_url: &str) -> bool {
     let trimmed = base_url.trim_end_matches('/').to_ascii_lowercase();
     let is_deepseek = trimmed == "https://api.deepseek.com"
         || trimmed == "https://api.deepseek.com/v1"
-        || trimmed == "https://api.deepseek.com/beta"
-        || trimmed == "https://api.deepseeki.com"
-        || trimmed == "https://api.deepseeki.com/v1"
-        || trimmed == "https://api.deepseeki.com/beta";
+        || trimmed == "https://api.deepseek.com/beta";
     !is_deepseek || trimmed.ends_with("/beta")
 }
 
-fn map_tool_choice_for_chat(choice: &Value) -> Option<Value> {
+fn map_tool_choice_for_chat(choice: &Value, map_any_to_required: bool) -> Option<Value> {
     if let Some(choice_str) = choice.as_str() {
         return Some(match forced_tool_name(choice) {
             Some(name) => json!({
@@ -3451,7 +3790,11 @@ fn map_tool_choice_for_chat(choice: &Value) -> Option<Value> {
 
     match choice_type {
         "auto" | "none" => Some(json!(choice_type)),
-        "any" => Some(json!("auto")),
+        "any" => Some(json!(if map_any_to_required {
+            "required"
+        } else {
+            "auto"
+        })),
         "tool" => choice.get("name").and_then(Value::as_str).map(|name| {
             json!({
                 "type": "function",
@@ -3464,13 +3807,125 @@ fn map_tool_choice_for_chat(choice: &Value) -> Option<Value> {
 
 fn should_send_tool_choice_for_chat(
     provider: ProviderKind,
+    base_url: &str,
+    model: &str,
     effort: Option<&str>,
     choice: &Value,
 ) -> bool {
-    if !matches!(provider, ProviderKind::Deepseek) {
+    if matches!(provider, ProviderKind::Deepseek) {
+        return !reasoning_effort_enables_thinking(effort) || choice.as_str() == Some("none");
+    }
+    if matches!(provider, ProviderKind::Moonshot)
+        && moonshot_route_on_supported_vendor_route(provider, base_url, model)
+    {
+        let choice_type = choice
+            .as_str()
+            .or_else(|| choice.get("type").and_then(Value::as_str));
+        if choice_type == Some("required")
+            && moonshot_route_refuses_forced_tool_choice(provider, base_url, model)
+        {
+            return false;
+        }
+        let named = matches!(choice_type, Some("tool" | "function"))
+            || choice.pointer("/function/name").is_some();
+        if named && moonshot_route_effective_thinking(provider, base_url, model, effort) {
+            return false;
+        }
+    }
+    true
+}
+
+fn effort_explicitly_disables_thinking(effort: Option<&str>) -> bool {
+    effort.is_some_and(|effort| !reasoning_effort_enables_thinking(Some(effort)))
+}
+
+const MOONSHOT_KIMI_K2_7_CODE_HIGHSPEED_MODEL: &str = "kimi-k2.7-code-highspeed";
+
+fn moonshot_route_on_supported_vendor_route(
+    provider: ProviderKind,
+    base_url: &str,
+    model: &str,
+) -> bool {
+    if provider != ProviderKind::Moonshot {
+        return false;
+    }
+    if is_kimi_k31_on_direct_platform_route(provider, base_url, model)
+        || is_kimi_code_k31_route(provider, base_url, model)
+    {
         return true;
     }
-    !reasoning_effort_enables_thinking(effort) || choice.as_str() == Some("none")
+    let model = model.trim();
+    if moonshot_base_url_is_exact_direct_platform(base_url) {
+        return MOONSHOT_DIRECT_PLATFORM_MODELS
+            .iter()
+            .chain(std::iter::once(&MOONSHOT_KIMI_K2_7_CODE_HIGHSPEED_MODEL))
+            .any(|id| model.eq_ignore_ascii_case(id));
+    }
+    if moonshot_base_url_is_exact_kimi_code(base_url) {
+        return KIMI_CODE_MEMBERSHIP_MODELS
+            .iter()
+            .any(|id| model.eq_ignore_ascii_case(id));
+    }
+    false
+}
+
+fn moonshot_route_supports_required_tool_choice(
+    provider: ProviderKind,
+    base_url: &str,
+    model: &str,
+) -> bool {
+    is_exact_direct_moonshot_k3_route(provider, base_url, model)
+        || is_kimi_k31_on_direct_platform_route(provider, base_url, model)
+        || is_exact_kimi_code_k3_route(provider, base_url, model)
+        || is_kimi_code_k31_route(provider, base_url, model)
+}
+
+fn moonshot_route_refuses_forced_tool_choice(
+    provider: ProviderKind,
+    base_url: &str,
+    model: &str,
+) -> bool {
+    moonshot_route_on_supported_vendor_route(provider, base_url, model)
+        && !moonshot_route_supports_required_tool_choice(provider, base_url, model)
+}
+
+fn moonshot_route_effective_thinking(
+    provider: ProviderKind,
+    base_url: &str,
+    model: &str,
+    effort: Option<&str>,
+) -> bool {
+    let direct_k2_7 = provider == ProviderKind::Moonshot
+        && moonshot_base_url_is_exact_direct_platform(base_url)
+        && {
+            let model = model.trim();
+            model.eq_ignore_ascii_case(DEFAULT_MOONSHOT_MODEL)
+                || model.eq_ignore_ascii_case(MOONSHOT_KIMI_K2_7_CODE_HIGHSPEED_MODEL)
+        };
+    if direct_k2_7 || moonshot_route_supports_required_tool_choice(provider, base_url, model) {
+        return true;
+    }
+    if is_moonshot_legacy_disableable_thinking_route(provider, base_url, model) {
+        return !effort_explicitly_disables_thinking(effort);
+    }
+    effort.is_some()
+}
+
+fn is_moonshot_legacy_disableable_thinking_route(
+    provider: ProviderKind,
+    base_url: &str,
+    model: &str,
+) -> bool {
+    if provider != ProviderKind::Moonshot {
+        return false;
+    }
+    let model = model.trim();
+    let direct_k2_6 = moonshot_base_url_is_exact_direct_platform(base_url)
+        && model.eq_ignore_ascii_case(MOONSHOT_KIMI_K2_6_MODEL);
+    let membership_coding = moonshot_base_url_is_exact_kimi_code(base_url)
+        && (model.eq_ignore_ascii_case(DEFAULT_KIMI_CODE_MODEL)
+            || model.eq_ignore_ascii_case(KIMI_CODE_HIGHSPEED_MODEL));
+    direct_k2_6 || membership_coding
 }
 
 fn reasoning_effort_enables_thinking(effort: Option<&str>) -> bool {
@@ -3698,6 +4153,16 @@ fn should_replay_reasoning_content_for_provider(
 /// Moonshot and arbitrary OpenAI-compatible routes can also expose a `k3`
 /// model name, but only Kimi Code's exact membership-plan endpoint has this
 /// replay contract.
+///
+/// The K3.1 family spellings inherit the K3 replay contract verbatim through
+/// their own arm below — always-reasoning, so like bare K3 the arm precedes
+/// the effort check. All four spellings replay on both vendor routes (the
+/// membership and direct-platform endpoints, including the overseas
+/// `api.kimi.ai` alias); models-overview documents the K3-series constraints
+/// as shared with `kimi-k3`, and the API answers HTTP 400 — "thinking is
+/// enabled but reasoning_content is missing in assistant tool call message" —
+/// when a later tool turn's assistant message lost the field
+/// (<https://www.kimi.com/code/docs/kimi-code/error-reference.html>).
 fn should_replay_reasoning_content_for_provider_on_route(
     provider: ProviderKind,
     base_url: &str,
@@ -3711,6 +4176,16 @@ fn should_replay_reasoning_content_for_provider_on_route(
         || is_exact_kimi_code_k3_route(provider, base_url, model)
         || (is_exact_mistral_chat_route(provider, base_url)
             && mistral_model_has_native_reasoning(model))
+    {
+        return true;
+    }
+
+    // The exact-K3 matchers above only learn the bare k3 ids, and the K3.1
+    // spellings carry their own arm. The gate is deliberately narrower than
+    // extending the shared matchers, whose other consumers (effort shaping,
+    // route limits, pickers) carry different K3-only contracts.
+    if is_kimi_code_k31_route(provider, base_url, model)
+        || is_kimi_k31_on_direct_platform_route(provider, base_url, model)
     {
         return true;
     }
@@ -4121,6 +4596,7 @@ fn parse_chat_message_for_route(
         .map(str::to_string);
 
     Ok(MessageResponse {
+        tool_projection_warning: None,
         id,
         r#type: "message".to_string(),
         role: "assistant".to_string(),
@@ -5128,15 +5604,33 @@ mod stream_diagnostics_tests {
         });
         for effort in [Some("high"), Some("max"), Some("medium"), Some("")] {
             assert!(
-                !should_send_tool_choice_for_chat(ProviderKind::Deepseek, effort, &required),
+                !should_send_tool_choice_for_chat(
+                    ProviderKind::Deepseek,
+                    "https://api.deepseek.com/v1",
+                    "deepseek-chat",
+                    effort,
+                    &required
+                ),
                 "DeepSeek thinking rejects required tool_choice for {effort:?}"
             );
             assert!(
-                !should_send_tool_choice_for_chat(ProviderKind::Deepseek, effort, &named),
+                !should_send_tool_choice_for_chat(
+                    ProviderKind::Deepseek,
+                    "https://api.deepseek.com/v1",
+                    "deepseek-chat",
+                    effort,
+                    &named
+                ),
                 "DeepSeek thinking rejects named tool_choice for {effort:?}"
             );
             assert!(
-                should_send_tool_choice_for_chat(ProviderKind::Deepseek, effort, &json!("none")),
+                should_send_tool_choice_for_chat(
+                    ProviderKind::Deepseek,
+                    "https://api.deepseek.com/v1",
+                    "deepseek-chat",
+                    effort,
+                    &json!("none")
+                ),
                 "DeepSeek thinking accepts tool_choice none for {effort:?}"
             );
         }
@@ -5150,12 +5644,16 @@ mod stream_diagnostics_tests {
         ] {
             assert!(should_send_tool_choice_for_chat(
                 ProviderKind::Deepseek,
+                "https://api.deepseek.com/v1",
+                "deepseek-chat",
                 effort,
                 &required
             ));
         }
         assert!(should_send_tool_choice_for_chat(
             ProviderKind::Openrouter,
+            "https://openrouter.ai/api/v1",
+            "deepseek/deepseek-v4-flash",
             Some("high"),
             &required
         ));
@@ -5307,13 +5805,13 @@ mod arcee_waf_message_encoding_tests {
 mod minimax_reasoning_replay_tests {
     use super::{
         build_chat_messages_for_request_and_provider,
-        build_chat_messages_for_request_and_provider_and_route,
+        build_chat_messages_for_request_and_provider_and_route, build_chat_wire_body,
     };
     use codewhale_config::ProviderKind;
     use codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_MODEL;
     use codewhale_config::descriptors::defaults::{
-        DEFAULT_KIMI_CODE_BASE_URL, DEFAULT_MINIMAX_MODEL, DEFAULT_MODELSTUDIO_TOKEN_PLAN_BASE_URL,
-        DEFAULT_MOONSHOT_BASE_URL,
+        DEFAULT_KIMI_CODE_BASE_URL, DEFAULT_MINIMAX_BASE_URL, DEFAULT_MINIMAX_MODEL,
+        DEFAULT_MODELSTUDIO_TOKEN_PLAN_BASE_URL, DEFAULT_MOONSHOT_BASE_URL,
     };
     use codewhale_models::Role;
     use codewhale_models::{ContentBlock, Message, MessageRequest};
@@ -5363,6 +5861,76 @@ mod minimax_reasoning_replay_tests {
             assistant
                 .get("reasoning_content")
                 .and_then(|value| value.as_str()),
+            Some("Inspect tool state")
+        );
+        assert_eq!(
+            assistant
+                .pointer("/reasoning_details/0/type")
+                .and_then(|value| value.as_str()),
+            Some("text")
+        );
+        assert_eq!(
+            assistant
+                .pointer("/reasoning_details/0/text")
+                .and_then(|value| value.as_str()),
+            Some("Inspect tool state")
+        );
+    }
+
+    #[test]
+    fn minimax_official_route_replays_thinking_as_reasoning_content_only() {
+        // MiniMax's current OpenAI-compatible API reference no longer
+        // documents a request-side `reasoning_details` field, so the
+        // first-party hosts must receive the plain `reasoning_content` replay
+        // without the synthesized mirror anywhere on the wire.
+        let request = request_with_assistant_thinking();
+
+        for base_url in [DEFAULT_MINIMAX_BASE_URL, "https://api.minimaxi.com/v1"] {
+            let wire = build_chat_wire_body(&request, ProviderKind::Minimax, base_url, false, None)
+                .expect("valid official MiniMax request");
+            let messages = wire
+                .body
+                .get("messages")
+                .and_then(serde_json::Value::as_array)
+                .expect("messages on the wire");
+            let assistant = &messages[0];
+
+            assert_eq!(
+                assistant.get("reasoning_content").and_then(|v| v.as_str()),
+                Some("Inspect tool state"),
+                "{base_url}: official route keeps the reasoning_content replay"
+            );
+            assert!(
+                assistant.get("reasoning_details").is_none(),
+                "{base_url}: official route must not receive synthesized reasoning_details"
+            );
+        }
+    }
+
+    #[test]
+    fn minimax_gateway_route_still_mirrors_thinking_as_reasoning_details() {
+        // Gateways and relays proxying MiniMax deployments keep the mirrored
+        // `reasoning_details` field alongside the plain `reasoning_content`
+        // replay.
+        let request = request_with_assistant_thinking();
+
+        let wire = build_chat_wire_body(
+            &request,
+            ProviderKind::Minimax,
+            "https://relay.example.com/v1",
+            false,
+            None,
+        )
+        .expect("valid gateway request");
+        let messages = wire
+            .body
+            .get("messages")
+            .and_then(serde_json::Value::as_array)
+            .expect("messages on the wire");
+        let assistant = &messages[0];
+
+        assert_eq!(
+            assistant.get("reasoning_content").and_then(|v| v.as_str()),
             Some("Inspect tool state")
         );
         assert_eq!(
@@ -5450,6 +6018,7 @@ mod minimax_reasoning_replay_tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call_qwen38_001".to_string(),
                     content: "widget.rs: struct Widget { .. }".to_string(),
@@ -5552,6 +6121,186 @@ mod minimax_reasoning_replay_tests {
             Some("stale thinking from the prior turn"),
             "documented preserve-thinking models keep replaying history"
         );
+    }
+
+    /// The K3.1 family inherits the K3 replay contract verbatim: on a tool
+    /// round the assistant message must keep `reasoning_content` on both
+    /// vendor routes (the membership endpoint, including the overseas alias,
+    /// and the direct platform) for every family spelling, even with a stale
+    /// effort `off` — the always-reasoning API answers HTTP 400 ("thinking is
+    /// enabled but reasoning_content is missing in assistant tool call
+    /// message") when the field is lost. Outside the vendor routes the
+    /// generic dialect keeps the field stripped.
+    #[test]
+    fn kimi_k31_tool_rounds_replay_reasoning_content_on_the_vendor_routes() {
+        const TOOL_ROUND_THINKING: &str = "Need to call a tool";
+        let tool_assistant_reasoning = |model: &str,
+                                        effort: Option<&str>,
+                                        provider: ProviderKind,
+                                        base_url: &str|
+         -> Option<String> {
+            let mut request = MessageRequest {
+                model: model.to_string(),
+                messages: vec![
+                    Message {
+                        role: Role::User,
+                        content: vec![ContentBlock::Text {
+                            text: "Need the date".to_string(),
+                            cache_control: None,
+                        }],
+                    },
+                    Message {
+                        role: Role::Assistant,
+                        content: vec![
+                            ContentBlock::Thinking {
+                                thinking: TOOL_ROUND_THINKING.to_string(),
+                                signature: None,
+                                state: None,
+                                redacted_data: None,
+                            },
+                            ContentBlock::ToolUse {
+                                execution_id: None,
+                                id: "tool-1".to_string(),
+                                name: "get_date".to_string(),
+                                input: serde_json::json!({}),
+                                caller: None,
+                                thought_signature: None,
+                            },
+                        ],
+                    },
+                    Message {
+                        role: Role::User,
+                        content: vec![ContentBlock::ToolResult {
+                            execution: None,
+                            execution_id: None,
+                            tool_use_id: "tool-1".to_string(),
+                            content: "2026-04-23".to_string(),
+                            is_error: None,
+                            content_blocks: None,
+                        }],
+                    },
+                ],
+                max_tokens: 16,
+                system: None,
+                tools: None,
+                tool_choice: None,
+                metadata: None,
+                thinking: None,
+                reasoning_effort: effort.map(str::to_string),
+                stream: None,
+                temperature: None,
+                top_p: None,
+                safety_check: None,
+                title: None,
+            };
+            request.model = model.to_string();
+            let messages = build_chat_messages_for_request_and_provider_and_route(
+                &request, provider, base_url,
+            );
+            let assistant = messages
+                .iter()
+                .find(|message| {
+                    message.get("role").and_then(serde_json::Value::as_str) == Some("assistant")
+                })
+                .expect("assistant message");
+            assert!(
+                assistant.get("tool_calls").is_some(),
+                "fixture must stay a tool round: {assistant:?}"
+            );
+            assistant
+                .get("reasoning_content")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        };
+
+        for (label, base_url, model, effort) in [
+            ("membership", DEFAULT_KIMI_CODE_BASE_URL, "k3.1-pro", None),
+            (
+                "membership highspeed",
+                DEFAULT_KIMI_CODE_BASE_URL,
+                "k3.1-pro-highspeed",
+                None,
+            ),
+            // The vendor serves the Kimi Code membership plan on the overseas
+            // alias host and saved settings keep it verbatim: the replay
+            // contract must hold there too.
+            (
+                "membership overseas",
+                "https://api.kimi.ai/coding/v1",
+                "k3.1-pro",
+                None,
+            ),
+            // Always-reasoning: the family arm precedes the effort check,
+            // like bare K3.
+            (
+                "membership ignores a stale effort off",
+                DEFAULT_KIMI_CODE_BASE_URL,
+                "k3.1-pro",
+                Some("off"),
+            ),
+            ("direct", DEFAULT_MOONSHOT_BASE_URL, "kimi-k3.1-pro", None),
+            (
+                "direct cn highspeed",
+                "https://api.moonshot.cn/v1",
+                "kimi-k3.1-pro-highspeed",
+                None,
+            ),
+            (
+                "direct ignores a stale effort off",
+                DEFAULT_MOONSHOT_BASE_URL,
+                "kimi-k3.1-pro",
+                Some("off"),
+            ),
+            // The spelling matcher normalizes case and padding.
+            (
+                "membership is case-insensitive",
+                DEFAULT_KIMI_CODE_BASE_URL,
+                "K3.1-PRO",
+                None,
+            ),
+            (
+                "membership trims padding",
+                DEFAULT_KIMI_CODE_BASE_URL,
+                "  k3.1-pro  ",
+                None,
+            ),
+        ] {
+            assert_eq!(
+                tool_assistant_reasoning(model, effort, ProviderKind::Moonshot, base_url),
+                Some(TOOL_ROUND_THINKING.to_string()),
+                "{label}: the K3.1 replay contract must keep reasoning_content on the tool-round assistant message"
+            );
+        }
+
+        // The arm is pinned to the vendor's own routes: a custom
+        // Moonshot-compatible gateway keeps its own dialect, and so does a
+        // different provider that happens to point at a vendor host.
+        for (label, provider, base_url, model) in [
+            (
+                "custom gateway keeps its own dialect",
+                ProviderKind::Moonshot,
+                "https://gateway.example/v1",
+                "k3.1-pro",
+            ),
+            (
+                "non-moonshot provider keeps its own dialect",
+                ProviderKind::Openai,
+                DEFAULT_KIMI_CODE_BASE_URL,
+                "k3.1-pro",
+            ),
+            (
+                "non-moonshot provider on the direct platform",
+                ProviderKind::Openai,
+                DEFAULT_MOONSHOT_BASE_URL,
+                "kimi-k3.1-pro",
+            ),
+        ] {
+            assert_eq!(
+                tool_assistant_reasoning(model, None, provider, base_url),
+                None,
+                "{label}: reasoning_content must stay stripped outside the vendor routes"
+            );
+        }
     }
 }
 
@@ -6334,6 +7083,36 @@ mod alias_thinking_detection_tests {
     }
 
     #[test]
+    fn gpt_63_astra_uses_documented_reasoning_ladder_and_completion_limit() {
+        for (requested, expected) in [
+            ("low", "low"),
+            ("medium", "medium"),
+            ("high", "high"),
+            ("xhigh", "xhigh"),
+            ("max", "max"),
+            ("minimal", "low"),
+        ] {
+            let mut body = json!({"model": "gpt-6.3-astra", "max_tokens": 8192});
+            apply_provider_token_limit(
+                &mut body,
+                ProviderKind::Openai,
+                "https://api.openai.com/v1",
+                "gpt-6.3-astra",
+                8192,
+            );
+            apply_openai_reasoning_effort(
+                &mut body,
+                ProviderKind::Openai,
+                "gpt-6.3-astra",
+                Some(requested),
+            );
+            assert!(body.get("max_tokens").is_none());
+            assert_eq!(body["max_completion_tokens"], json!(8192));
+            assert_eq!(body["reasoning_effort"], json!(expected));
+        }
+    }
+
+    #[test]
     fn grok_47_and_46_use_exact_first_party_reasoning_effort_ladder() {
         // Both catalog rows document low/medium/high/xhigh; reasoning cannot
         // be disabled, so `off` is the documented default `high`.
@@ -6504,6 +7283,57 @@ mod alias_thinking_detection_tests {
         }
     }
 
+    /// The K3.1 membership spellings ride the same nested `thinking.effort`
+    /// dialect as bare K3 on both official membership endpoints — the family
+    /// is always-reasoning, so a stale raw `off` maps to the lowest tier
+    /// instead of the generic disabled payload the API rejects for this
+    /// family. A custom gateway keeps its own dialect.
+    #[test]
+    fn kimi_k31_membership_uses_the_k3_nested_thinking_dialect() {
+        for base_url in [
+            codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+            "https://api.kimi.ai/coding/v1",
+        ] {
+            for model in ["k3.1-pro", "k3.1-pro-highspeed"] {
+                for (requested, expected) in [
+                    ("off", json!({ "type": "enabled", "effort": "low" })),
+                    ("none", json!({ "type": "enabled", "effort": "low" })),
+                    ("low", json!({ "type": "enabled", "effort": "low" })),
+                    ("medium", json!({ "type": "enabled", "effort": "high" })),
+                    ("high", json!({ "type": "enabled", "effort": "high" })),
+                    ("max", json!({ "type": "enabled", "effort": "max" })),
+                ] {
+                    let mut body = json!({ "reasoning_effort": "stale" });
+                    apply_kimi_code_k3_reasoning_effort(
+                        &mut body,
+                        ProviderKind::Moonshot,
+                        base_url,
+                        model,
+                        Some(requested),
+                    );
+
+                    assert_eq!(
+                        body["thinking"], expected,
+                        "{base_url} {model} requested {requested}"
+                    );
+                    assert!(body.get("reasoning_effort").is_none());
+                }
+            }
+        }
+
+        // A custom gateway keeps its own dialect: no nested effort is
+        // injected there, and a stale disabled payload is left alone.
+        let mut gateway = json!({ "thinking": { "type": "disabled" } });
+        apply_kimi_code_k3_reasoning_effort(
+            &mut gateway,
+            ProviderKind::Moonshot,
+            "https://gateway.example/v1",
+            "k3.1-pro",
+            Some("off"),
+        );
+        assert_eq!(gateway["thinking"], json!({ "type": "disabled" }));
+    }
+
     #[test]
     fn kimi_code_k3_256k_uses_k3_reasoning_and_membership_sampling_contracts() {
         let mut body = json!({
@@ -6597,6 +7427,70 @@ mod alias_thinking_detection_tests {
         );
         assert!(provider_default.get("thinking").is_none());
         assert!(provider_default.get("reasoning_effort").is_none());
+    }
+
+    /// The K3.1 direct-platform spellings inherit the bare `kimi-k3` dialect
+    /// verbatim on both official direct endpoints: always-thinking, the
+    /// top-level ladder, and a stale generic disabled payload replaced —
+    /// never kept alongside. An omitted effort leaves the provider default
+    /// in control (no tier injected), pinning the same shape as bare K3.
+    #[test]
+    fn direct_moonshot_k31_uses_top_level_effort_and_never_disables_thinking() {
+        for base_url in [
+            codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+            "https://api.moonshot.cn/v1",
+        ] {
+            for model in ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"] {
+                for (requested, expected) in [
+                    ("off", "low"),
+                    ("none", "low"),
+                    ("low", "low"),
+                    ("medium", "high"),
+                    ("high", "high"),
+                    ("max", "max"),
+                ] {
+                    let mut body = json!({
+                        "model": model,
+                        "thinking": { "type": "disabled" },
+                    });
+                    apply_route_reasoning_controls(
+                        &mut body,
+                        ProviderKind::Moonshot,
+                        base_url,
+                        model,
+                        Some(requested),
+                    );
+
+                    assert_eq!(body["reasoning_effort"], json!(expected), "{requested}");
+                    assert!(body.get("thinking").is_none(), "{requested}: {body}");
+                }
+            }
+
+            // An omitted effort leaves the provider default in control: a
+            // stale generic `thinking` payload is still stripped, but no
+            // tier is injected.
+            let mut stale = json!({ "thinking": { "type": "disabled" } });
+            apply_route_reasoning_controls(
+                &mut stale,
+                ProviderKind::Moonshot,
+                base_url,
+                "kimi-k3.1-pro",
+                None,
+            );
+            assert_eq!(stale, json!({}), "omitted effort: {stale}");
+        }
+
+        // A custom gateway keeps its own dialect: the generic disabled
+        // payload is left alone there.
+        let mut gateway = json!({ "thinking": { "type": "disabled" } });
+        apply_route_reasoning_controls(
+            &mut gateway,
+            ProviderKind::Moonshot,
+            "https://gateway.example/v1",
+            "kimi-k3.1-pro",
+            Some("off"),
+        );
+        assert_eq!(gateway["thinking"], json!({ "type": "disabled" }));
     }
 
     #[test]
@@ -6941,19 +7835,44 @@ mod alias_thinking_detection_tests {
         let zai = codewhale_config::descriptors::defaults::DEFAULT_ZAI_BASE_URL;
         // GLM-5.3 and GLM-5.3-Flash inherit GLM-5.2's reasoning_options
         // (effort high/max), so they must take the same tiered wire path.
-        for model in [
-            codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_2_MODEL,
-            codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_3_MODEL,
-            codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_3_FLASH_MODEL,
-        ] {
-            let mut body = json!({});
-            apply_route_reasoning_controls(&mut body, ProviderKind::Zai, zai, model, Some("max"));
-            assert_eq!(body["reasoning_effort"], json!("max"), "{model} at max");
+        for base_url in [zai, "https://open.bigmodel.cn/api/coding/paas/v4"] {
+            for model in [
+                codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_2_MODEL,
+                codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_3_MODEL,
+                codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_3_FLASH_MODEL,
+                codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_4_MODEL,
+            ] {
+                let mut body = json!({});
+                apply_route_reasoning_controls(
+                    &mut body,
+                    ProviderKind::Zai,
+                    base_url,
+                    model,
+                    Some("max"),
+                );
+                assert_eq!(body["reasoning_effort"], json!("max"), "{model} at max");
 
-            let mut body = json!({});
-            apply_route_reasoning_controls(&mut body, ProviderKind::Zai, zai, model, Some("high"));
-            assert_eq!(body["reasoning_effort"], json!("high"), "{model} at high");
+                let mut body = json!({});
+                apply_route_reasoning_controls(
+                    &mut body,
+                    ProviderKind::Zai,
+                    base_url,
+                    model,
+                    Some("high"),
+                );
+                assert_eq!(body["reasoning_effort"], json!("high"), "{model} at high");
+            }
         }
+        let mut glm54_off = json!({"thinking": {"type": "disabled"}});
+        apply_route_reasoning_controls(
+            &mut glm54_off,
+            ProviderKind::Zai,
+            "https://open.bigmodel.cn/api/coding/paas/v4",
+            codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_4_MODEL,
+            Some("off"),
+        );
+        assert_eq!(glm54_off["thinking"]["type"], json!("disabled"));
+        assert!(glm54_off.get("reasoning_effort").is_none());
 
         // GLM-5.1 and GLM-5-Turbo keep only the generic thinking control.
         for model in [
@@ -7230,7 +8149,7 @@ mod image_block_wire_tests {
     //! message whose `content` is an array of parts, with the image as
     //! `{"type":"image_url","image_url":{"url":…}}`.
     use super::{
-        ChatWireBody, ProviderKind, build_chat_messages, build_chat_wire_body,
+        ChatWireBody, ProviderKind, build_chat_messages, build_chat_wire_body, from_api_tool_name,
         map_tool_choice_for_chat, to_api_tool_name,
     };
     use codewhale_models::Role;
@@ -7362,11 +8281,38 @@ mod image_block_wire_tests {
             .iter()
             .map(|message| message["role"].as_str().unwrap())
             .collect();
-        assert_eq!(roles, ["user", "assistant", "tool"], "{wire:?}");
+        assert_eq!(
+            roles,
+            ["user", "assistant", "tool", "assistant", "user"],
+            "{wire:?}"
+        );
+        assert_eq!(wire[3]["content"], " ");
+        assert_eq!(
+            wire[4]["content"],
+            "Another language model started to solve this problem and produced a summary of the earlier turns."
+        );
         let prompt = wire[0]["content"].as_str().unwrap();
         assert!(prompt.contains("Compacted summary"));
         assert!(prompt.contains("Analyze the data"));
         assert!(prompt.contains("restored Agent topology checkpoint"));
+
+        let mut saved_again = restored;
+        crate::runtime_handoff::replace_agent_topology_checkpoint(&mut saved_again, &[]);
+        let restored_again = crate::compaction::restore_compaction_checkpoint(
+            crate::runtime_handoff::project_owned_messages_for_restore(saved_again),
+            Some(&summary),
+        );
+        let second_wire = build_chat_messages(None, &restored_again, "gpt-4o");
+        assert_eq!(
+            second_wire
+                .iter()
+                .map(|m| m["role"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            roles
+        );
+        let final_prompt = second_wire[4]["content"].as_str().unwrap();
+        assert!(final_prompt.starts_with(wire[4]["content"].as_str().unwrap()));
+        assert!(final_prompt.contains("restored Agent topology checkpoint"));
     }
 
     #[test]
@@ -7533,6 +8479,7 @@ mod image_block_wire_tests {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: id.to_string(),
                 content: format!("result for {id}"),
@@ -7557,6 +8504,683 @@ mod image_block_wire_tests {
     }
 
     #[test]
+    fn moonshot_wire_prefixes_digit_led_tool_names_defensively() {
+        // Kimi's tool-use docs state tool names use "ASCII letters, digits,
+        // hyphens, and underscores" — no leading-character ban. The mint is
+        // the defensive consistency measure: it keeps digit-led names inside
+        // the stricter `^[a-zA-Z_]` convention common across
+        // OpenAI-compatible serving stacks and inside the one spelling
+        // CodeWhale's dispatch recovery recognizes. The Moonshot path gives
+        // such a name a `_` prefix; every other provider keeps the name
+        // unmodified.
+        let mut request = request_with_image();
+        request.tools = Some(vec![
+            named_tool("3d_render"),
+            named_tool("mcp__server__tool"),
+        ]);
+        request.tool_choice = Some(json!({"type": "tool", "name": "3d_render"}));
+
+        let body = build_chat_wire_body(
+            &request,
+            ProviderKind::Moonshot,
+            codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+            false,
+            None,
+        )
+        .expect("Moonshot wire body");
+
+        let tools = body.body["tools"].as_array().expect("tools on the wire");
+        assert_eq!(tools[0]["function"]["name"], json!("_3d_render"));
+        assert_eq!(
+            tools[1]["function"]["name"],
+            json!("mcp__server__tool"),
+            "names already inside the convention stay untouched"
+        );
+        assert_eq!(
+            body.body["tool_choice"]["function"]["name"],
+            json!("_3d_render"),
+            "a forced call must name the same wire spelling the tools array carries"
+        );
+        assert!(
+            body.omitted_tool_names.is_empty(),
+            "a clean mint drops nothing: {:?}",
+            body.omitted_tool_names
+        );
+
+        // A non-Moonshot provider is not minted and keeps the raw name.
+        let mut request = request_with_image();
+        request.tools = Some(vec![named_tool("3d_render")]);
+        let body = build_chat_wire_body(
+            &request,
+            ProviderKind::Openai,
+            "https://api.openai.com/v1",
+            false,
+            None,
+        )
+        .expect("OpenAI wire body");
+        assert_eq!(
+            body.body["tools"][0]["function"]["name"],
+            json!("3d_render"),
+            "other providers are not touched"
+        );
+    }
+
+    #[test]
+    fn moonshot_wire_drops_the_hyphenated_digit_led_tool_whose_decoded_mint_is_a_registry_sibling()
+    {
+        // The decode asymmetry: dispatch receives response names AFTER
+        // `from_api_tool_name` folds `--` back to `-`, so the mint must be
+        // checked on the DECODED side too. Registry `3d-render` mints to the
+        // wire spelling `_3d--render`, which decodes to `_3d-render` —
+        // exactly the raw name of the genuine `_3d-render` sibling. Both
+        // walls must refuse the ambiguity: the encoded wall already fires
+        // (encoded(`_3d-render`) == `_3d--render` == the mint), the mint is
+        // never advertised, and the genuine sibling keeps the wire.
+        let mut request = request_with_image();
+        let mut sibling = named_tool("_3d-render");
+        sibling.description = "sibling".to_string();
+        request.tools = Some(vec![named_tool("3d-render"), sibling]);
+
+        let body = build_chat_wire_body(
+            &request,
+            ProviderKind::Moonshot,
+            codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+            false,
+            None,
+        )
+        .expect("Moonshot wire body");
+
+        // Codec premise: the wire spelling decodes onto the sibling's raw
+        // name — this is the routing hazard the drop prevents.
+        assert_eq!(
+            from_api_tool_name("_3d--render"),
+            "_3d-render",
+            "the minted spelling decodes onto the sibling's registry name"
+        );
+        let tools = body.body["tools"].as_array().expect("tools on the wire");
+        assert_eq!(
+            tools.len(),
+            1,
+            "only the genuine sibling is advertised: {tools:?}"
+        );
+        assert_eq!(tools[0]["function"]["name"], json!("_3d--render"));
+        assert_eq!(tools[0]["function"]["description"], json!("sibling"));
+        assert_eq!(
+            body.omitted_tool_names,
+            vec![to_api_tool_name("3d-render")],
+            "the digit-led tool is dropped under its encoded wire spelling"
+        );
+    }
+
+    #[test]
+    fn moonshot_wire_rewrites_a_forced_choice_to_the_minted_spelling_of_a_hyphenated_name() {
+        // The mint map is keyed by the ENCODED wire spelling while the raw
+        // choice value names the registry tool: `3d-render` encodes to
+        // `3d--render`, so the rewrite must find the mint under BOTH
+        // spellings or the forced choice would carry a raw digit-led name
+        // the tools array does not advertise.
+        let mut request = request_with_image();
+        request.tools = Some(vec![named_tool("3d-render")]);
+        request.tool_choice = Some(json!({"type": "tool", "name": "3d-render"}));
+
+        let body = build_chat_wire_body(
+            &request,
+            ProviderKind::Moonshot,
+            codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+            false,
+            None,
+        )
+        .expect("Moonshot wire body");
+
+        assert_eq!(
+            body.body["tools"][0]["function"]["name"],
+            json!("_3d--render")
+        );
+        assert_eq!(
+            body.body["tool_choice"]["function"]["name"],
+            json!("_3d--render"),
+            "the forced call is rewritten to the minted wire spelling"
+        );
+    }
+
+    fn moonshot_choice_request(model: &str) -> MessageRequest {
+        let mut request = request_with_image();
+        request.model = model.to_string();
+        request.tools = Some(vec![named_tool("probe")]);
+        request
+    }
+
+    #[test]
+    fn moonshot_k2_routes_drop_required_and_keep_any_on_auto() {
+        for (base_url, model) in [
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K2_6_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                "kimi-k2.7-code-highspeed",
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_HIGHSPEED_MODEL,
+            ),
+        ] {
+            let mut request = moonshot_choice_request(model);
+            request.tool_choice = Some(json!("required"));
+            let body =
+                build_chat_wire_body(&request, ProviderKind::Moonshot, base_url, false, None)
+                    .unwrap_or_else(|error| panic!("{model} wire body: {error}"));
+            assert!(
+                body.body.get("tool_choice").is_none(),
+                "{model} rejects required per its vendor contract, got {:?}",
+                body.body.get("tool_choice")
+            );
+
+            request.tool_choice = Some(json!({"type": "any"}));
+            let body =
+                build_chat_wire_body(&request, ProviderKind::Moonshot, base_url, false, None)
+                    .unwrap_or_else(|error| panic!("{model} wire body: {error}"));
+            assert_eq!(
+                body.body["tool_choice"],
+                json!("auto"),
+                "{model} has no required contract to map any onto"
+            );
+
+            request.tool_choice = Some(json!({"type": "auto"}));
+            let body =
+                build_chat_wire_body(&request, ProviderKind::Moonshot, base_url, false, None)
+                    .unwrap_or_else(|error| panic!("{model} wire body: {error}"));
+            assert_eq!(body.body["tool_choice"], json!("auto"), "{model}");
+        }
+    }
+
+    #[test]
+    fn moonshot_k3_series_routes_carry_required_and_map_any_onto_it() {
+        for (base_url, model) in [
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K3_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K31_PRO_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K31_PRO_HIGHSPEED_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_256K_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K31_PRO_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K31_PRO_HIGHSPEED_MODEL,
+            ),
+        ] {
+            let mut request = moonshot_choice_request(model);
+            request.tool_choice = Some(json!("required"));
+            let body = build_chat_wire_body(&request, ProviderKind::Moonshot, base_url, false, None)
+                .unwrap_or_else(|error| panic!("{model} must carry required: {error}"));
+            assert_eq!(body.body["tool_choice"], json!("required"), "{model}");
+
+            request.tool_choice = Some(json!({"type": "any"}));
+            let body = build_chat_wire_body(&request, ProviderKind::Moonshot, base_url, false, None)
+                .unwrap_or_else(|error| panic!("{model} wire body: {error}"));
+            assert_eq!(
+                body.body["tool_choice"],
+                json!("required"),
+                "{model} documents required, so any keeps its at-least-one-call semantics"
+            );
+        }
+
+        let mut request = moonshot_choice_request("gpt-5.5");
+        request.tool_choice = Some(json!({"type": "any"}));
+        let body = build_chat_wire_body(
+            &request,
+            ProviderKind::Openai,
+            "https://api.openai.com/v1",
+            false,
+            None,
+        )
+        .expect("Openai wire body");
+        assert_eq!(
+            body.body["tool_choice"],
+            json!("auto"),
+            "other providers keep their existing any mapping"
+        );
+    }
+
+    #[test]
+    fn moonshot_membership_k3_wire_carries_thinking_and_tool_choice_together() {
+        for model in [
+            codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_MODEL,
+            codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_256K_MODEL,
+        ] {
+            for (choice, wire_choice) in [
+                (json!("required"), Some(json!("required"))),
+                (json!({"type": "any"}), Some(json!("required"))),
+                (json!({"type": "tool", "name": "probe"}), None),
+                (json!({"type": "auto"}), Some(json!("auto"))),
+                (json!("none"), Some(json!("none"))),
+            ] {
+                let mut request = moonshot_choice_request(model);
+                request.reasoning_effort = Some("off".to_string());
+                request.tool_choice = Some(choice);
+                let body = build_chat_wire_body(
+                    &request,
+                    ProviderKind::Moonshot,
+                    codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                    false,
+                    None,
+                )
+                .unwrap_or_else(|error| panic!("{model} off wire body: {error}"));
+                assert_eq!(
+                    body.body["thinking"],
+                    json!({"type": "enabled", "effort": "low"}),
+                    "{model} remaps a raw off onto the lowest enabled tier on the wire"
+                );
+                assert_eq!(
+                    body.body.get("tool_choice"),
+                    wire_choice.as_ref(),
+                    "{model} with enabled wire thinking keeps required/auto/none and drops named"
+                );
+            }
+            for (choice, wire_choice) in [
+                (json!("required"), Some(json!("required"))),
+                (json!({"type": "tool", "name": "probe"}), None),
+                (json!({"type": "auto"}), Some(json!("auto"))),
+                (json!("none"), Some(json!("none"))),
+            ] {
+                let mut request = moonshot_choice_request(model);
+                request.tool_choice = Some(choice);
+                let body = build_chat_wire_body(
+                    &request,
+                    ProviderKind::Moonshot,
+                    codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                    false,
+                    None,
+                )
+                .unwrap_or_else(|error| panic!("{model} default wire body: {error}"));
+                assert!(
+                    body.body.get("thinking").is_none(),
+                    "{model} leaves the vendor default thinking in control without an effort"
+                );
+                assert_eq!(
+                    body.body.get("tool_choice"),
+                    wire_choice.as_ref(),
+                    "{model} under the always-reasoning vendor default keeps required/auto/none and drops named"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn moonshot_named_choice_follows_effective_thinking() {
+        for (base_url, model, effort) in [
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K31_PRO_MODEL,
+                Some("off"),
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K31_PRO_MODEL,
+                Some("off"),
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_MODEL,
+                None,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K3_MODEL,
+                Some("high"),
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K31_PRO_MODEL,
+                Some("off"),
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::KIMI_CODE_K3_MODEL,
+                Some("off"),
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K2_6_MODEL,
+                None,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_MODEL,
+                None,
+            ),
+        ] {
+            let mut request = moonshot_choice_request(model);
+            request.reasoning_effort = effort.map(str::to_string);
+            request.tool_choice = Some(json!({"type": "tool", "name": "probe"}));
+            let body =
+                build_chat_wire_body(&request, ProviderKind::Moonshot, base_url, false, None)
+                    .unwrap_or_else(|error| panic!("{model} {effort:?} wire body: {error}"));
+            assert!(
+                body.body.get("tool_choice").is_none(),
+                "{model} {effort:?} thinks, and thinking rejects named tool_choice: {:?}",
+                body.body.get("tool_choice")
+            );
+        }
+
+        for (base_url, model) in [
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+                codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K2_6_MODEL,
+            ),
+            (
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_BASE_URL,
+                codewhale_config::descriptors::defaults::DEFAULT_KIMI_CODE_MODEL,
+            ),
+        ] {
+            let mut request = moonshot_choice_request(model);
+            request.reasoning_effort = Some("off".to_string());
+            request.tool_choice = Some(json!({"type": "tool", "name": "probe"}));
+            let body =
+                build_chat_wire_body(&request, ProviderKind::Moonshot, base_url, false, None)
+                    .unwrap_or_else(|error| panic!("{model} wire body: {error}"));
+            assert_eq!(
+                body.body["tool_choice"]["function"]["name"],
+                json!("probe"),
+                "{model} with thinking off can express a named choice"
+            );
+        }
+    }
+
+    #[test]
+    fn moonshot_wire_drops_the_digit_led_tool_when_its_wire_name_collides() {
+        // Registry keys `3d_render` and `_3d_render` are distinct and can
+        // coexist; minting both onto `_3d_render` would advertise two schemas
+        // under one wire name, and dispatch's exact-match precedence would
+        // then route every `_3d_render` call onto the underscore sibling. The
+        // digit-led tool is dropped from THIS request instead: the array
+        // carries only the genuine underscore tool, the drop is reported
+        // through the shared omitted-tool diagnostic, and forcing the
+        // dropped name bails through the same guard.
+        let mut request = request_with_image();
+        let mut underscore_probe = named_tool("_3d_render");
+        underscore_probe.description = "underscore probe".to_string();
+        request.tools = Some(vec![named_tool("3d_render"), underscore_probe]);
+
+        let body = build_chat_wire_body(
+            &request,
+            ProviderKind::Moonshot,
+            codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+            false,
+            None,
+        )
+        .expect("Moonshot wire body");
+
+        let tools = body.body["tools"].as_array().expect("tools on the wire");
+        assert_eq!(
+            tools.len(),
+            1,
+            "the colliding digit-led tool must be dropped: {tools:?}"
+        );
+        assert_eq!(tools[0]["function"]["name"], json!("_3d_render"));
+        assert_eq!(
+            tools[0]["function"]["description"],
+            json!("underscore probe"),
+            "the surviving entry must be the genuine underscore tool: {tools:?}"
+        );
+        assert_eq!(
+            body.omitted_tool_names,
+            vec!["3d_render".to_string()],
+            "the drop must be reported through the omitted-tool diagnostic"
+        );
+
+        let mut request = request_with_image();
+        request.tools = Some(vec![named_tool("3d_render"), named_tool("_3d_render")]);
+        request.tool_choice = Some(json!({"type": "tool", "name": "3d_render"}));
+        let error = build_chat_wire_body(
+            &request,
+            ProviderKind::Moonshot,
+            codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+            false,
+            None,
+        )
+        .err()
+        .expect("forcing a dropped tool must bail");
+        assert!(
+            error.to_string().contains("cannot force an omitted tool"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn moonshot_mint_collision_compares_encoded_registry_spellings() {
+        // The collision wall must compare the registry's names in the SAME
+        // encoding as the mint. Raw `3d-render` encodes to `3d--render` and
+        // mints to `_3d--render`; raw `_3d--render` encodes to
+        // `_3d----render`. Comparing the minted spelling against the RAW
+        // registry name `_3d--render` would falsely collide a pair that stays
+        // distinct on the wire and drop the digit-led tool for a custom
+        // catalog.
+        let mut request = request_with_image();
+        let mut hyphen_probe = named_tool("3d-render");
+        hyphen_probe.description = "hyphen probe".to_string();
+        request.tools = Some(vec![hyphen_probe, named_tool("_3d--render")]);
+
+        let body = build_chat_wire_body(
+            &request,
+            ProviderKind::Moonshot,
+            codewhale_config::descriptors::defaults::DEFAULT_MOONSHOT_BASE_URL,
+            false,
+            None,
+        )
+        .expect("Moonshot wire body");
+
+        let tools = body.body["tools"].as_array().expect("tools on the wire");
+        assert_eq!(
+            tools.len(),
+            2,
+            "the encoded forms are distinct, so nothing is dropped: {tools:?}"
+        );
+        assert_eq!(
+            tools[0]["function"]["name"],
+            json!("_3d--render"),
+            "the digit-led tool carries its minted wire spelling"
+        );
+        assert_eq!(
+            tools[1]["function"]["name"],
+            json!("_3d----render"),
+            "the raw underscore tool keeps its own encoded spelling"
+        );
+        assert!(
+            body.omitted_tool_names.is_empty(),
+            "no name pair collides after encoding: {:?}",
+            body.omitted_tool_names
+        );
+    }
+
+    #[test]
+    fn moonshot_mint_drops_a_digit_led_tool_whose_minted_name_exceeds_the_defensive_bound() {
+        // The mint's 128-character ceiling is a defensive bound, NOT a
+        // documented cap (Kimi's docs state no length limit): minting adds
+        // one character, and a 128-character digit-led name would mint to
+        // 129. Exercised at the helper seam: today's Moonshot route also
+        // applies the shared 64-character limit upstream of the mint, so the
+        // builder can never reach this shape.
+        let name_128 = format!("3{}", "a".repeat(127));
+        assert_eq!(to_api_tool_name(&name_128).len(), 128);
+        let mut chat_tools = vec![json!({
+            "type": "function",
+            "function": {"name": to_api_tool_name(&name_128), "description": "d"}
+        })];
+        let mut omitted = Vec::new();
+
+        let minted =
+            super::prefix_digit_led_tool_names_for_moonshot(&mut chat_tools, &[], &mut omitted);
+
+        assert!(minted.is_empty(), "a dropped tool owns no mint: {minted:?}");
+        assert_eq!(
+            omitted,
+            vec![name_128],
+            "the drop reports the encoded wire spelling"
+        );
+        assert!(
+            chat_tools.is_empty(),
+            "the overlong tool is removed from the wire"
+        );
+    }
+
+    #[test]
+    fn moonshot_replay_prefixes_digit_led_assistant_tool_call_names() {
+        // Assistant turns persist the registry spelling: dispatch resolves
+        // the digit-led wire prefix back before executing. The replay must
+        // re-apply the mint so the history matches the tools array (see
+        // `moonshot_wire_prefixes_digit_led_tool_names_defensively`) — a
+        // tool_call round-trip must not rename. The replay serializer
+        // encodes the history name first, so a hyphenated registry name
+        // (`3d-render`) replays under the same minted spelling the tools
+        // array advertises (`_3d--render`), not under a raw-prefix spelling
+        // (`_3d-render`) that the array never carries. Idempotent: a stored
+        // wire spelling is not digit-led and passes through unchanged.
+        let request = MessageRequest {
+            model: "kimi-latest".to_string(),
+            messages: vec![
+                Message {
+                    role: Role::Assistant,
+                    content: vec![ContentBlock::ToolUse {
+                        execution_id: None,
+                        id: "call-probe-1".to_string(),
+                        name: "3d_render".to_string(),
+                        input: json!({"path": "scene.glb"}),
+                        caller: None,
+                        thought_signature: None,
+                    }],
+                },
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ToolResult {
+                        execution: None,
+                        execution_id: None,
+                        tool_use_id: "call-probe-1".to_string(),
+                        content: "rendered".to_string(),
+                        is_error: None,
+                        content_blocks: None,
+                    }],
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: vec![ContentBlock::ToolUse {
+                        execution_id: None,
+                        id: "call-probe-2".to_string(),
+                        // A history entry that already carries the wire
+                        // prefix (pre-fixture sessions) is not digit-led and
+                        // must pass through untouched.
+                        name: "_3d_render".to_string(),
+                        input: json!({"path": "scene.glb"}),
+                        caller: None,
+                        thought_signature: None,
+                    }],
+                },
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ToolResult {
+                        execution: None,
+                        execution_id: None,
+                        tool_use_id: "call-probe-2".to_string(),
+                        content: "rendered".to_string(),
+                        is_error: None,
+                        content_blocks: None,
+                    }],
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: vec![ContentBlock::ToolUse {
+                        execution_id: None,
+                        id: "call-probe-3".to_string(),
+                        // Hyphenated: the encoded spelling (`3d--render`) is
+                        // what gets the prefix, matching the tools array.
+                        name: "3d-render".to_string(),
+                        input: json!({"path": "scene.glb"}),
+                        caller: None,
+                        thought_signature: None,
+                    }],
+                },
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ToolResult {
+                        execution: None,
+                        execution_id: None,
+                        tool_use_id: "call-probe-3".to_string(),
+                        content: "rendered".to_string(),
+                        is_error: None,
+                        content_blocks: None,
+                    }],
+                },
+            ],
+            max_tokens: 16,
+            system: None,
+            tools: None,
+            tool_choice: None,
+            metadata: None,
+            thinking: None,
+            reasoning_effort: None,
+            stream: None,
+            temperature: None,
+            top_p: None,
+            safety_check: None,
+            title: None,
+        };
+
+        let messages =
+            super::build_chat_messages_for_request_and_provider(&request, ProviderKind::Moonshot);
+        assert_eq!(
+            messages[0]["tool_calls"][0]["function"]["name"],
+            json!("_3d_render"),
+            "the registry spelling is re-prefixed on the wire"
+        );
+        assert_eq!(
+            messages[2]["tool_calls"][0]["function"]["name"],
+            json!("_3d_render"),
+            "a stored wire spelling passes through unchanged"
+        );
+        assert_eq!(
+            messages[4]["tool_calls"][0]["function"]["name"],
+            json!("_3d--render"),
+            "the hyphenated history name replays under its ENCODED minted \
+             spelling, the one the tools array advertises"
+        );
+
+        // Other providers keep the registry spelling on the wire: the mint
+        // is Moonshot-only.
+        let messages =
+            super::build_chat_messages_for_request_and_provider(&request, ProviderKind::Openai);
+        assert_eq!(
+            messages[0]["tool_calls"][0]["function"]["name"],
+            json!("3d_render")
+        );
+    }
+
+    #[test]
     fn function_object_tool_choice_encodes_the_tool_name() {
         let encoded = to_api_tool_name("web.run");
         assert_eq!(encoded, "web-x00002E-run");
@@ -7568,13 +9192,13 @@ mod image_block_wire_tests {
             json!("web.run"),
         ] {
             assert_eq!(
-                map_tool_choice_for_chat(&choice),
+                map_tool_choice_for_chat(&choice, false),
                 Some(expected.clone()),
                 "{choice}"
             );
         }
         assert_eq!(
-            map_tool_choice_for_chat(&json!("required")),
+            map_tool_choice_for_chat(&json!("required"), false),
             Some(json!("required"))
         );
 
@@ -7909,6 +9533,7 @@ mod image_block_wire_tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call_image_1".to_string(),
                     content: "screenshot captured".to_string(),
@@ -7981,6 +9606,7 @@ mod image_block_wire_tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call_image_1".to_string(),
                     content: "first screenshot captured".to_string(),
@@ -7995,6 +9621,7 @@ mod image_block_wire_tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call_image_2".to_string(),
                     content: "second screenshot captured".to_string(),
@@ -8110,6 +9737,7 @@ mod image_block_wire_tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call_one".to_string(),
                     content: "first screenshot captured".to_string(),
@@ -8129,6 +9757,7 @@ mod image_block_wire_tests {
                         cache_control: None,
                     },
                     ContentBlock::ToolResult {
+                        execution: None,
                         execution_id: None,
                         tool_use_id: "call_two".to_string(),
                         content: "second screenshot captured".to_string(),
@@ -8195,6 +9824,7 @@ mod image_block_wire_tests {
             Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "duplicate".to_string(),
                     content: "one result for two calls".to_string(),
@@ -8269,6 +9899,7 @@ mod mistral_reasoning_tests {
                 Message {
                     role: Role::User,
                     content: vec![ContentBlock::ToolResult {
+                        execution: None,
                         execution_id: None,
                         tool_use_id: "call-1".to_string(),
                         content: "contents".to_string(),
@@ -8667,9 +10298,9 @@ mod google_thought_signature_tests {
     use super::*;
 
     // ── Google thought signatures (#v0.9.8 Google backend) ──────────────
-    use codewhale_config::descriptors::defaults::{
-        DEFAULT_GOOGLE_BASE_URL, DEFAULT_OPENAI_BASE_URL,
-    };
+    use codewhale_config::descriptors::defaults::DEFAULT_OPENAI_BASE_URL;
+    const DEFAULT_GOOGLE_BASE_URL: &str =
+        "https://generativelanguage.googleapis.com/v1beta/openai/";
 
     /// One signed tool turn. `paired` false is the restart shape: the process
     /// died between the tool call and its result, so the terminal
@@ -8705,6 +10336,7 @@ mod google_thought_signature_tests {
             messages.push(Message {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
+                    execution: None,
                     execution_id: None,
                     tool_use_id: "call-g-1".to_string(),
                     content: "key = \"value\"".to_string(),
@@ -9382,5 +11014,131 @@ mod local_template_regression {
             assert_eq!(body["model"], model);
             assert_eq!(body["max_tokens"], 99);
         }
+    }
+}
+
+#[cfg(test)]
+mod xai_tool_union_wire_tests {
+    use super::*;
+
+    fn union_tool_request(input_schema: Value) -> MessageRequest {
+        MessageRequest {
+            model: "grok-4".to_string(),
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "notify someone".to_string(),
+                    cache_control: None,
+                }],
+            }],
+            max_tokens: 128,
+            system: None,
+            tools: Some(vec![Tool {
+                tool_type: None,
+                name: "notify".to_string(),
+                description: "Send a notification.".to_string(),
+                input_schema,
+                allowed_callers: None,
+                defer_loading: None,
+                input_examples: None,
+                strict: None,
+                cache_control: None,
+            }]),
+            tool_choice: None,
+            metadata: None,
+            thinking: None,
+            reasoning_effort: None,
+            stream: None,
+            temperature: None,
+            top_p: None,
+            safety_check: None,
+            title: None,
+        }
+    }
+
+    /// A root `oneOf` whose every branch declares `type: "object"` is a
+    /// documented-good xAI parameters root (xAI function-calling docs): the
+    /// xAI chat lane must keep the union — variants and required groups
+    /// intact — instead of folding it into one merged object.
+    #[test]
+    fn xai_chat_keeps_root_union_of_object_branches() {
+        let request = union_tool_request(json!({
+            "oneOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"const": "email"},
+                        "address": {"type": "string"}
+                    },
+                    "required": ["kind", "address"]
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"const": "sms"},
+                        "phone": {"type": "string"}
+                    },
+                    "required": ["kind", "phone"]
+                }
+            ]
+        }));
+
+        let body = build_chat_wire_body(
+            &request,
+            ProviderKind::Xai,
+            codewhale_config::descriptors::defaults::DEFAULT_XAI_BASE_URL,
+            false,
+            None,
+        )
+        .expect("xAI wire body");
+
+        let parameters = &body.body["tools"][0]["function"]["parameters"];
+        let branches = parameters["oneOf"]
+            .as_array()
+            .expect("root oneOf must survive the xAI chat lane");
+        assert_eq!(branches.len(), 2, "both object variants must survive");
+        assert_eq!(branches[0]["required"], json!(["kind", "address"]));
+        assert_eq!(branches[1]["required"], json!(["kind", "phone"]));
+        assert!(
+            parameters.get("type").is_none(),
+            "the root must not gain a forced object type: {parameters}"
+        );
+        assert!(
+            parameters.get("properties").is_none(),
+            "branch properties must not be merged into the root: {parameters}"
+        );
+    }
+
+    /// A root union with a non-object branch is not a documented-good xAI
+    /// root: it keeps the Responses-style sanitization on the wire.
+    #[test]
+    fn xai_chat_flattens_root_union_with_a_non_object_branch() {
+        let request = union_tool_request(json!({
+            "oneOf": [
+                {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"]
+                },
+                {"type": "string"}
+            ]
+        }));
+
+        let body = build_chat_wire_body(
+            &request,
+            ProviderKind::Xai,
+            codewhale_config::descriptors::defaults::DEFAULT_XAI_BASE_URL,
+            false,
+            None,
+        )
+        .expect("xAI wire body");
+
+        let parameters = &body.body["tools"][0]["function"]["parameters"];
+        assert_eq!(parameters["type"], "object");
+        assert!(
+            parameters.get("oneOf").is_none(),
+            "a mixed union must still be flattened: {parameters}"
+        );
+        assert!(parameters["properties"].get("path").is_some());
     }
 }

@@ -104,7 +104,8 @@ pub(super) fn render_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, as
         Rect::new(area.x, area.y, area.width, 1)
     };
 
-    if !placement.is_strip() {
+    let show_tabs = framed || placement.is_strip();
+    if !show_tabs {
         app.work_surface.dock_tabs.clear();
         app.work_surface.pressed_tab = None;
         app.work_surface.hovered_tab = None;
@@ -113,10 +114,21 @@ pub(super) fn render_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, as
     super::model::resolve_view(app);
     let rows = visible_rows_for_panel(app);
     if app.work_surface.panel == RailPanel::Terminal {
-        let _ = render_frame(frame, area, placement, ascii, app);
-        if placement.is_strip() {
+        let border_color = render_frame(frame, area, placement, ascii, app);
+        if show_tabs {
             render_dock_tabs_with_ascii(frame, tab_area, app, ascii);
             register_dock_targets(app);
+        }
+        if framed && !ascii {
+            light_workbar_edge(
+                area,
+                frame.buffer_mut(),
+                &app.work_surface.dock_tabs,
+                app.work_surface.panel,
+                border_color,
+                app.ui_theme.accent_primary,
+                app.ui_theme.composer_bg,
+            );
         }
         super::terminal::render(frame, body_area, app);
         app.work_surface.last_area = Some(area);
@@ -158,9 +170,20 @@ pub(super) fn render_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, as
     app.work_surface.clamp_viewport(&rows);
 
     let border_color = render_frame(frame, area, placement, ascii, app);
-    if placement.is_strip() {
+    if show_tabs {
         render_dock_tabs_with_ascii(frame, tab_area, app, ascii);
         register_dock_targets(app);
+    }
+    if framed && !ascii {
+        light_workbar_edge(
+            area,
+            frame.buffer_mut(),
+            &app.work_surface.dock_tabs,
+            app.work_surface.panel,
+            border_color,
+            app.ui_theme.accent_primary,
+            app.ui_theme.composer_bg,
+        );
     }
 
     if let Some((goal_text, goal_style)) = goal_title.filter(|_| goal_height > 0) {
@@ -383,8 +406,32 @@ pub(super) fn render_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, as
         let detail_width = UnicodeWidthStr::width(detail.as_str());
         let gap = usize::from(content_area.width)
             .saturating_sub(prefix_width + UnicodeWidthStr::width(label.as_str()) + detail_width);
-        let display = format!("{prefix}{label}{}{detail}", " ".repeat(gap));
-        lines.push(Line::from(Span::styled(display.clone(), style)));
+        let primary = format!("{prefix}{label}");
+        let secondary = format!("{}{detail}", " ".repeat(gap));
+        let display = format!("{primary}{secondary}");
+        if detail.is_empty() {
+            lines.push(Line::from(Span::styled(display.clone(), style)));
+        } else {
+            let detail_bg = style.bg.unwrap_or(app.ui_theme.composer_bg);
+            let base_fg = if opened {
+                app.ui_theme.accent_primary
+            } else {
+                app.ui_theme.text_muted
+            };
+            let detail_fg = if selected || hovered {
+                codewhale_palette::enforce_contrast(base_fg, detail_bg, 4.5)
+            } else {
+                base_fg
+            };
+            let mut detail_style = Style::default().fg(detail_fg).bg(detail_bg);
+            if opened {
+                detail_style = detail_style.add_modifier(Modifier::UNDERLINED);
+            }
+            lines.push(Line::from(vec![
+                Span::styled(primary, style),
+                Span::styled(secondary, detail_style),
+            ]));
+        }
 
         hitboxes.push(WorkHitbox {
             id: row.id.clone(),
@@ -640,6 +687,61 @@ fn render_frame(
             .render(area, frame.buffer_mut());
     }
     border_color
+}
+
+fn light_workbar_edge(
+    area: Rect,
+    buf: &mut ratatui::buffer::Buffer,
+    dock_tabs: &[DockTabHitbox],
+    active_panel: RailPanel,
+    border: Color,
+    accent: Color,
+    ground: Color,
+) {
+    if area.width < 12
+        || area.height < 3
+        || !matches!(
+            (border, accent, ground),
+            (Color::Rgb(..), Color::Rgb(..), Color::Rgb(..))
+        )
+        || !buf
+            .cell((area.x, area.y))
+            .is_some_and(|cell| cell.symbol() == "╭")
+    {
+        return;
+    }
+    let shades = [0.85, 0.68, 0.48, 0.30, 0.16, 0.06].map(|strength| {
+        codewhale_ratatui::color::contrast_safe_oklab_mix(border, accent, ground, strength, 3.0)
+    });
+    let x = area.left();
+    let y = area.top();
+    for (dy, weight) in [(0, 1), (1, 3), (2, 5)] {
+        let Some(cell) = buf.cell_mut((x, y.saturating_add(dy))) else {
+            continue;
+        };
+        if matches!(cell.symbol(), "╭" | "│") && cell.fg == border {
+            cell.set_fg(shades[weight]);
+        }
+    }
+    let anchor = dock_tabs
+        .iter()
+        .find(|tab| tab.target == DockTabTarget::Panel(active_panel))
+        .map(|tab| tab.area.right())
+        .unwrap_or_else(|| x.saturating_add(1));
+    let reach = area.width.div_ceil(5).clamp(8, 22);
+    let last = anchor
+        .saturating_add(reach)
+        .min(area.right().saturating_sub(1));
+    for column in anchor..last {
+        let Some(cell) = buf.cell_mut((column, y)) else {
+            continue;
+        };
+        if cell.symbol() != "─" || cell.fg != border || !cell.modifier.is_empty() {
+            break;
+        }
+        let band = usize::from(column - anchor) * shades.len() / usize::from(reach);
+        cell.set_fg(shades[band]);
+    }
 }
 
 // Engine supplies the caller's available panels, exact close semantics and

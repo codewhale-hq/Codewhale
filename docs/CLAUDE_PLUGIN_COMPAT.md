@@ -19,7 +19,7 @@ plain `SKILL.md` directories. It does not run Claude Code plugin runtimes.
 
 ## Compatible plugin bundles
 
-Since v0.9.13, `/plugin install` accepts the declarative subset described in
+`/plugin install` accepts the declarative subset described in
 [Installing plugins](PLUGINS.md): nested `.claude-plugin/plugin.json` metadata,
 root skills, commands and agent profiles, plus inline MCP declarations or
 `.mcp.json`. Local sources in Claude marketplace catalogs resolve from the

@@ -1,5 +1,7 @@
 # Voice input
 
+> 阅读简体中文版：[zh_hans/VOICE_INPUT.md](zh_hans/VOICE_INPUT.md)。
+
 Dictate into the composer instead of typing. Codewhale records from your
 microphone with a command-line recorder, sends the audio to one speech-to-text
 backend, and puts the text at the cursor. Nothing is recorded until you run a
@@ -35,10 +37,10 @@ The hotbar action `voice.toggle` runs `/voice`.
 ### Dictate
 
 Run `/voice` and speak. The status line shows `Recording... speak now · pause to
-finish`, and a preview of the words appears in the composer while you talk.
-Recording stops after one second of silence or after 10 seconds, whichever
-comes first. No key stops it early. The final text replaces the preview and
-you can edit it before you send.
+finish`. Recording stops after one second of silence or after 10 seconds,
+whichever comes first. No key stops it early. The words are not shown while you
+talk: the text appears in the composer after the recording has been
+transcribed, and you can edit it before you send.
 
 Each `/voice` is one recording. Run it again for the next sentence.
 
@@ -81,11 +83,20 @@ not change your chat provider:
 | --- | --- |
 | `local-whisper` | Local Whisper with the `tiny` model. The binary and model must already be installed. |
 | `groq` | Groq. Needs `GROQ_API_KEY`. |
-| `deepseek` | DeepSeek Tools speech recognition. Needs a DeepSeek key. |
+| `deepseek` | DeepSeek Tools speech recognition requires an active DeepSeek route and its key. |
 | `mimo` | The active provider's endpoint with `mimo-v2.5-asr`. |
 
-Any other value is ignored and the order above applies. The variable selects a
-backend, not an arbitrary model id, and there is no config-file setting for it.
+An unknown backend or an incompatible override stops dictation before upload.
+DeepSeek [speech recognition](https://api-docs.deepseek.com/guides/asr/) accepts
+a complete recording after capture ends. The limit is 8 MiB and 120 seconds
+for PCM16 WAV or Ogg Opus. Only the resulting text goes into the composer.
+There is no streaming recognition or raw microphone input to DeepSeek chat.
+
+Desktop Read Aloud sends the selected reply text on request. On the official
+DeepSeek route, [speech synthesis](https://api-docs.deepseek.com/guides/tts/)
+plays 24 kHz mono PCM as it arrives. Cancellation stops playback and closes the
+request. The provider may have processed the submitted text already. Older
+engines and custom routes keep buffered playback.
 
 If the selected backend fails, Codewhale reports the failure. It does not
 upload the audio to a different backend.

@@ -8,7 +8,7 @@ mod review;
 #[allow(clippy::module_inception)]
 mod skills;
 
-pub(in crate::commands) use self::skills::run_skill_by_name;
+pub(in crate::commands) use self::skills::try_activate_skill_portable;
 
 use crate::commands::traits::{Command, CommandGroup, ContextualCommand};
 

@@ -1,13 +1,15 @@
 //! Agent Fleet control plane — local-first manager, ledger, and workers.
 
-pub mod acp;
+pub use crate::external_agents::{acp, cli_agent};
 pub mod agents;
 pub mod alerts;
 pub mod artifacts;
+pub mod build;
 pub mod capability_badges;
 pub mod control;
 pub mod exact;
 pub mod executor;
+pub use executor::{FleetWorkerLaunchReceipt, FleetWorkerLaunchRequest, FleetWorkerLauncher};
 pub mod host;
 pub mod identity;
 pub mod ledger;
@@ -15,8 +17,12 @@ pub mod ledger;
 mod link_tests;
 pub mod manager;
 pub mod members;
+pub mod native_executor;
+pub mod outcome;
+pub use native_executor::NativeFleetExecutor;
 pub mod placement;
 pub mod profile;
+pub mod project_context;
 pub mod roster;
 pub mod scheduler;
 pub mod scout;

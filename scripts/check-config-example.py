@@ -25,7 +25,6 @@ ROOT_KEYS = (
     "max_subagents",
     "skills_dir",
     "mcp_config_path",
-    "notes_path",
     "memory_path",
 )
 

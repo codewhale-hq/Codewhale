@@ -96,9 +96,18 @@ pub struct ServerToolUsage {
     pub tool_image_search: Option<u32>,
 }
 
+#[derive(Debug, Serialize, Clone)]
+pub struct ToolProjectionWarning {
+    pub provider: String,
+    pub omitted_tool_names: Vec<String>,
+    pub omitted_tool_count: usize,
+}
+
 /// Response payload for a message request.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct MessageResponse {
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub tool_projection_warning: Option<ToolProjectionWarning>,
     pub id: String,
     pub r#type: String,
     pub role: String,
@@ -1199,12 +1208,15 @@ mod tests {
 
     #[test]
     fn stepfun_current_coding_models_have_verified_metadata() {
+        assert_eq!(context_window_for_model("step-5"), Some(1_000_000));
+        assert_eq!(max_output_tokens_for_model("step-5"), Some(65_536));
         assert_eq!(context_window_for_model("step-5-preview"), Some(1_000_000));
         assert_eq!(
             max_output_tokens_for_model("step-5-preview"),
             Some(1_000_000)
         );
         for model in [
+            "step-5",
             "step-5-preview",
             "step-3.7-flash",
             "step-3.5-flash",
@@ -1540,6 +1552,45 @@ mod tests {
         assert_eq!(max_output_tokens_for_model("glm-5.3-flash"), Some(131_072));
     }
 
+    /// The K3.1 family sits in the same K3-series column for budget facts.
+    /// The direct spellings carry `kimi-k3`'s 1M context and reasoning flag;
+    /// the membership spellings carry bare `k3`'s plan-dependent safe floor
+    /// and series default ceiling. Thinking stays route-scoped for the
+    /// membership ids (like bare `k3`): no global reasoning flag, because
+    /// the contract belongs only to the exact membership endpoints.
+    /// Resolution is case-insensitive like every catalog lookup.
+    #[test]
+    fn kimi_k31_budget_facts_match_the_k3_siblings() {
+        assert_eq!(context_window_for_model("kimi-k3.1-pro"), Some(1_048_576));
+        assert_eq!(
+            context_window_for_model("kimi-k3.1-pro-highspeed"),
+            Some(1_048_576)
+        );
+        assert!(model_supports_reasoning("kimi-k3.1-pro"));
+        assert_eq!(context_window_for_model("k3.1-pro"), Some(262_144));
+        assert_eq!(
+            context_window_for_model("k3.1-pro-highspeed"),
+            Some(262_144)
+        );
+        assert!(!model_supports_reasoning("k3.1-pro"));
+        assert_eq!(
+            max_output_tokens_for_model("kimi-k3.1-pro"),
+            Some(1_048_576)
+        );
+        assert_eq!(
+            max_output_tokens_for_model("k3.1-pro-highspeed"),
+            Some(131_072)
+        );
+        // Case-insensitive resolution: a `KIMI-K3.1-PRO` spelling names the
+        // same rows as its lowercase form.
+        assert_eq!(context_window_for_model("KIMI-K3.1-PRO"), Some(1_048_576));
+        assert_eq!(
+            context_window_for_model("K3.1-PRO-HIGHSPEED"),
+            Some(262_144)
+        );
+        assert_eq!(max_output_tokens_for_model("K3.1-PRO"), Some(131_072));
+    }
+
     #[test]
     fn deepseek_models_with_k_suffix_use_hint() {
         assert_eq!(context_window_for_model("deepseek-v3.2-32k"), Some(32_000));
@@ -1691,12 +1742,16 @@ mod tests {
             ("gemini-4-neon", 1_048_576, 65_536),
             ("gpt-6.2-astra", 1_050_000, 128_000),
             ("gpt-6.2-sol", 1_050_000, 128_000),
+            ("gpt-6.3-astra", 1_050_000, 128_000),
             ("muse-ember-1.0", 1_048_576, 524_288),
+            ("meta/muse-ember-1.1:free", 1_048_576, 524_288),
         ] {
             assert_eq!(context_window_for_model(model), Some(context), "{model}");
             assert_eq!(max_output_tokens_for_model(model), Some(output), "{model}");
             assert!(model_supports_reasoning(model), "{model}");
         }
         assert!(!model_can_disable_thinking("gemini-4-neon"));
+        assert!(model_is_openai_reasoning_family("gpt-6.3-astra"));
+        assert!(is_openai_gpt_56_api_model("gpt-6.3-astra"));
     }
 }

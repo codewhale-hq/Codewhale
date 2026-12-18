@@ -2,7 +2,7 @@
 // The GitHub Release asset set, checked as a whole.
 //
 // release.yml uploads into a DRAFT release, then runs this with
-//   --draft --asset-dir artifacts --publish
+//   --draft --asset-dir artifacts --publish --verify-signature-bin artifacts/codewhale-linux-x64
 // which requires the draft to carry exactly the authoritative inventory
 // (allReleaseAssetNames), every asset fully uploaded with the local byte
 // size and SHA-256 digest, and only then flips draft -> published. A rerun
@@ -31,7 +31,7 @@ const { validateTarget } = require("./ensure-release-assets-absent");
 function usage() {
   return [
     "Usage:",
-    "  node scripts/release/verify-release-inventory.js [--draft] [--asset-dir DIR] [--publish] OWNER/REPO vX.Y.Z",
+    "  node scripts/release/verify-release-inventory.js [--draft] [--asset-dir DIR] [--verify-signature-bin BIN] [--publish] OWNER/REPO vX.Y.Z",
     "  node scripts/release/verify-release-inventory.js --manifest OWNER/REPO vX.Y.Z",
   ].join("\n");
 }
@@ -134,32 +134,96 @@ function manifestInventory(repo, tag, gh) {
   return digests;
 }
 
-function run(argv, gh = ghRunner(), log = console.log) {
-  const flags = { draft: false, publish: false, manifest: false, assetDir: null };
+function verifySignatureWithBinary(verifierBin, assetDir, tag, exec = execFileSync) {
+  const manifestPath = path.join(assetDir, CHECKSUM_MANIFEST);
+  const signaturePath = path.join(assetDir, CHECKSUM_SIGNATURE);
+  if (!fs.existsSync(signaturePath)) {
+    throw new Error(`Missing release signature ${CHECKSUM_SIGNATURE} in ${assetDir}; refusing publication`);
+  }
+  try {
+    exec(
+      verifierBin,
+      [
+        "update",
+        "--verify-manifest",
+        manifestPath,
+        "--signature",
+        signaturePath,
+        "--release-version",
+        tag,
+      ],
+      {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+  } catch (error) {
+    const detail = String(
+      (error && error.stderr) || (error && error.stdout) || (error && error.message) || "",
+    ).trim();
+    throw new Error(
+      `Compiled-key signature verification failed for ${tag}${detail ? `: ${detail}` : ""}`,
+    );
+  }
+}
+
+function run(argv, gh = ghRunner(), log = console.log, exec = execFileSync) {
+  const flags = {
+    draft: false,
+    publish: false,
+    manifest: false,
+    assetDir: null,
+    verifySignatureBin: null,
+  };
   const positional = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--draft") flags.draft = true;
     else if (arg === "--publish") flags.publish = true;
     else if (arg === "--manifest") flags.manifest = true;
-    else if (arg === "--asset-dir") flags.assetDir = argv[++i];
-    else positional.push(arg);
+    else if (arg === "--asset-dir") {
+      const value = argv[++i];
+      if (!value || value.startsWith("--")) throw new Error(usage());
+      flags.assetDir = value;
+    } else if (arg === "--verify-signature-bin") {
+      const value = argv[++i];
+      if (!value || value.startsWith("--")) throw new Error(usage());
+      flags.verifySignatureBin = value;
+    } else positional.push(arg);
   }
-  if (positional.length !== 2 || (flags.publish && (!flags.draft || !flags.assetDir)) || (flags.manifest && (flags.draft || flags.assetDir))) {
+  if (
+    positional.length !== 2 ||
+    (flags.publish && (!flags.draft || !flags.assetDir)) ||
+    (flags.manifest && (flags.draft || flags.assetDir)) ||
+    (flags.verifySignatureBin && !flags.assetDir)
+  ) {
     throw new Error(usage());
   }
   const [repo, tag] = positional;
   const release = findRelease(repo, tag, { draft: flags.draft }, gh);
   let catalog;
-  if (!flags.manifest && release.assets.some((asset) => asset.name === compiledHosts.HOST_CATALOG)) {
+  const hasRemoteAsset = (name) => Array.isArray(release.assets) && release.assets.some((asset) => asset.name === name);
+  const hasCatalog = !flags.manifest && (flags.assetDir
+    ? fs.existsSync(path.join(flags.assetDir, compiledHosts.HOST_CATALOG))
+    : hasRemoteAsset(compiledHosts.HOST_CATALOG));
+  if (hasCatalog) {
     if (!flags.assetDir) throw new Error("compiled-host release verification requires --asset-dir; verify exact local qualification/catalog bytes before publication");
     catalog = compiledHosts.parseCatalog(fs.readFileSync(path.join(flags.assetDir, compiledHosts.HOST_CATALOG), "utf8"), tag.replace(/^v/, ""));
     compiledHosts.verifyDirectory(flags.assetDir, catalog);
   }
   const manifestDigests = flags.manifest ? manifestInventory(repo, tag, gh) : null;
   const expected = manifestDigests ? [...manifestDigests.keys(), CHECKSUM_MANIFEST] : allReleaseAssetNames(catalog);
-  if (release.assets.some((asset) => asset.name === CHECKSUM_SIGNATURE)) expected.push(CHECKSUM_SIGNATURE);
+  const expectSignature = flags.assetDir
+    ? fs.existsSync(path.join(flags.assetDir, CHECKSUM_SIGNATURE))
+    : hasRemoteAsset(CHECKSUM_SIGNATURE);
+  if (flags.verifySignatureBin && !expectSignature) {
+    throw new Error(`Missing release signature ${CHECKSUM_SIGNATURE} in ${flags.assetDir}; refusing publication`);
+  }
+  if (expectSignature) expected.push(CHECKSUM_SIGNATURE);
   const count = assertInventory(release, tag, expected, flags.assetDir, manifestDigests);
+  if (flags.verifySignatureBin) {
+    verifySignatureWithBinary(flags.verifySignatureBin, flags.assetDir, tag, exec);
+  }
   log(`Verified ${count} assets on the ${flags.draft ? "draft" : "published"} release ${tag}`);
   if (!flags.publish) return;
   gh(["api", "-X", "PATCH", `repos/${repo}/releases/${release.id}`, "-F", "draft=false"]);
@@ -180,4 +244,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { assertInventory, findRelease, manifestInventory, run };
+module.exports = { assertInventory, findRelease, manifestInventory, run, verifySignatureWithBinary };

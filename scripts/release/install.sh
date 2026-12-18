@@ -325,12 +325,18 @@ install_binary() {
         cp "$src" "$stage"
         chmod "$mode" "$stage"
     fi
-    # Same-directory hard-link publication is atomic and never overwrites a
-    # destination created between preflight and this operation.
-    # The explicit parent operand avoids treating a raced-in destination
-    # directory (or directory symlink) as an alternate publication location.
-    ln "$stage" "$BIN_DIR/"
-    [[ ! -L "$dst" && -f "$dst" ]] && cmp -s "$stage" "$dst" || {
+    local expected="$stage"
+    if [[ -n "${TERMUX_VERSION:-}" || "$(uname -o 2>/dev/null || true)" == Android ]]; then
+        mv -nT -- "$stage" "$dst"
+        if [[ -e "$stage" || -L "$stage" ]]; then
+            echo "ERROR: destination appeared during installation: $dst" >&2
+            return 1
+        fi
+        expected="$src"
+    else
+        ln "$stage" "$BIN_DIR/"
+    fi
+    [[ ! -L "$dst" && -f "$dst" ]] && cmp -s "$expected" "$dst" || {
         echo "ERROR: installed path changed during publication: $dst" >&2
         return 1
     }

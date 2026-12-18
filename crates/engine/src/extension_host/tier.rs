@@ -71,13 +71,12 @@ impl HostTier {
         format!("--tier={}", self.name())
     }
 
-    /// How diagnostics and errors name this tier's host process. The plugin
-    /// tier keeps the name it has always had.
+    /// How diagnostics and errors name this tier's host process.
     #[must_use]
     pub fn host_label(self) -> &'static str {
         match self {
-            Self::Builtin => "built-in extension host",
-            Self::Plugin => "extension host",
+            Self::Builtin => "built-in plugin host",
+            Self::Plugin => "plugin host",
         }
     }
 
@@ -299,19 +298,19 @@ impl BuiltinModule {
 pub static BUILTIN_MODULES: &[BuiltinModule] = &[
     BuiltinModule {
         id: "harness",
-        source_sha256: "7e93989b2ff84394ab841e28577f6661ea2f01f1b30905ea6ce54857ef7f5e34",
+        source_sha256: "752ee45d5233098b7acfd960358ac9a87b9275b7d3a27ab08d0e5ffb989575e1",
         tools: &[],
         services: &[],
     },
     BuiltinModule {
         id: "mcp",
-        source_sha256: "f9735707e49e349ee38f791fa3c6f3379fde43cad5044f381f8e313286ea3d39",
+        source_sha256: "d413f71aa252a3a47ff9bf843ce15bb05619fa4ab5b8234c9a3921cd198999c2",
         tools: &[],
         services: &[],
     },
     BuiltinModule {
         id: "creator",
-        source_sha256: "dacda4ed3211feffbd92c2a569edac113037a2384202d1b577904b1dc4c5c2df",
+        source_sha256: "6035ac7b20b16f39d671d9f136cd291e3613f320bc8e71344e524727287ea61e",
         tools: &[
             Tier0Tool {
                 name: "cordis_inspect_list",

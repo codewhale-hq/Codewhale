@@ -87,7 +87,7 @@ fn review(plugin: &dyn CommandPluginContext, path: &str) -> CommandResult {
     if !preview.native_rows.is_empty() {
         list_line(
             &mut output,
-            "Native host code (JavaScript; runs in the experimental extension host)",
+            "Native host code (JavaScript; runs in the experimental plugin host)",
             &preview.native_rows,
         );
         if !codewhale_plugins::activation::extension_host_policy_enabled() {

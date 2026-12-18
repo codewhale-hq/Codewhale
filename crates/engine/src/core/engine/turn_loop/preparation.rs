@@ -39,6 +39,7 @@ impl Engine {
         self.record_current_constitution().await;
         self.record_current_extension_prompt_contributions().await;
         self.record_current_project_instructions().await;
+        self.record_current_skills_context().await;
 
         // R1: the cumulative per-turn wall-clock budget. Checked at the
         // provider-request boundary so a turn that runs out of time stops
@@ -48,6 +49,9 @@ impl Engine {
         // named, matching how the step ceiling below reports.
         if let Some(error) = self.turn_wall_clock_exhausted_error() {
             self.post_turn_budget_stop(&error).await;
+            // A local wall-clock budget stops the turn before another
+            // billable request.
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
 
@@ -75,23 +79,20 @@ impl Engine {
             self.session
                 .working_set
                 .observe_user_message(&steer, &self.session.workspace);
-            self.add_session_message(self.user_text_message_with_turn_metadata(steer.clone()))
+            self.add_session_message(self.user_text_message_with_turn_metadata(steer))
                 .await;
             if let Some(person_text) = person_text {
                 let index = self.session.messages.len().saturating_sub(1);
                 self.session.record_person_message(person_text, Some(index));
             }
-            let _ = self
-                .send_event(Event::status(format!(
-                    "Steer input accepted: {}",
-                    summarize_text(&steer, 120)
-                )))
-                .await;
         }
         if accepted_steer && let Some(guard) = progress.fleet_denial_guard.as_mut() {
             guard.reset();
             turn.stop_diagnostics
                 .permission_denial_rounds_without_progress = 0;
+        }
+        if self.record_fleet_coordination_context(self.turn_fleet_coordination) {
+            self.emit_session_updated().await;
         }
 
         // Child agents can finish while the parent model is still taking
@@ -122,11 +123,12 @@ impl Engine {
                 .deadline
                 .is_some_and(|deadline| Instant::now() >= deadline)
             {
-                job.stop_for_budget("child wall-time work budget exhausted");
+                job.stop_for_limit(codewhale_protocol::agent_run::AgentLimitKind::WallTime);
                 return PhaseResult::Return((TurnOutcomeStatus::Interrupted, None));
             }
             if turn.at_max_steps() {
-                job.stop_for_budget("child model-step work budget exhausted");
+                job.stop_for_limit(codewhale_protocol::agent_run::AgentLimitKind::Step);
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 return PhaseResult::Return((
                     TurnOutcomeStatus::Failed,
                     Some("child model-step work budget exhausted".into()),
@@ -167,6 +169,9 @@ impl Engine {
                     turn.budget_source.key_label(),
                 );
                 self.post_turn_budget_stop(&error).await;
+                // A configured step ceiling is local engine policy, not a
+                // provider failure.
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
             }
         }
@@ -192,7 +197,10 @@ impl Engine {
         }
 
         let active_tools = active_tools_for_request(
-            &progress.tool_catalog,
+            &super::super::tool_catalog::mode_visible_catalog(
+                &progress.tool_catalog,
+                progress.mode,
+            ),
             &progress.active_tool_names,
             strict_tool_mode,
         );
@@ -223,6 +231,7 @@ impl Engine {
             .await
         {
             self.post_turn_budget_stop(&error).await;
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
         match self
@@ -265,6 +274,9 @@ impl Engine {
             )
             .and_then(|tokens| usize::try_from(tokens).ok())
             .unwrap_or(0);
+        let mut route_window_tokens = self
+            .active_context_window
+            .map(|window| u64::from(window.tokens));
         if let Some(budget) = crate::route_budget::route_context_budget_with_window(
             self.api_provider,
             &self.session.model,
@@ -272,6 +284,7 @@ impl Engine {
             self.active_context_window.map(|window| window.tokens),
             estimated_input,
         ) {
+            route_window_tokens = Some(budget.window_tokens);
             let input_budget = usize::try_from(
                 crate::route_budget::route_admission_input_ceiling_with_window(
                     self.api_provider,
@@ -494,6 +507,16 @@ impl Engine {
             )
             .await;
         }
+        if !zero_tool_turn
+            && !self.api_config.runtime_chat_isolated
+            && turn.last_compaction_step != Some(turn.step)
+        {
+            let can_prune = progress.mode != AppMode::Plan
+                && tool_policy.allows_tool(codewhale_tools::names::PRUNE_CONTEXT_NAME)
+                && self.root_session_can_prune(Some(&tool_policy.registry));
+            self.record_harness_notices(estimated_input, route_window_tokens, can_prune)
+                .await;
+        }
 
         // Three-zone prefix contract (#2264): freeze baseline on first
         // turn, verify against it on subsequent turns. Operates alongside
@@ -687,25 +710,14 @@ impl Engine {
             .and_then(|limits| limits.context_tokens);
 
         turn.stop_diagnostics.last_prepared_output_limit_tokens = Some(request.max_tokens);
+        self.session.last_request_tools.clone_from(&request.tools);
 
         // Stream the response. Keep the request around (cloned into the
         // first call) so we can resend it on a transparent retry below
         // when the wire dies before any content was streamed (#103).
         let stream_request = request;
-        // Superfast Decision Gate (shadow mode, off by default). When
-        // SUPERFAST_ENABLED is set, this spawns a detached task that asks
-        // a small System One decision model about the user's turn and only
-        // logs the recommendation. It never changes routing, never skips
-        // the model call below, and never waits on the decision call.
-        // Fired only on the first model request of the turn, where the raw
-        // user message decides intent. See `crate::superfast`.
         if turn.step == 0 {
-            drop(crate::superfast::spawn_shadow_gate(
-                &self.api_config,
-                &stream_request.messages,
-                self.turn_accounting_origin(),
-                &self.cancel_token,
-            ));
+            crate::superfast::warn_on_removed_env();
         }
         let _ = self
             .send_event(Event::ToolRequestSnapshot {
@@ -765,6 +777,8 @@ impl Engine {
                     message.clone(),
                 )))
                 .await;
+            // Repeated local compaction thrash is engine-side, not provider-side.
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(message)));
         }
         if progress.context_recovery_attempts >= MAX_CONTEXT_RECOVERY_ATTEMPTS {
@@ -775,6 +789,7 @@ impl Engine {
                 input_budget,
             );
             progress.turn_error = Some(message.clone());
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             let _ = self
                 .send_event(Event::error(ErrorEnvelope::context_overflow(message)))
                 .await;
@@ -797,6 +812,9 @@ impl Engine {
         // cause, and a history with nothing to summarize is a
         // window problem, not a failed compaction.
         if let Some(message) = self.report_context_recovery_failure(turn).await {
+            // The source was stored beside the rejection: Model for a
+            // provider rejection, Runtime for the local disabled/thrash
+            // refusals that borrow the same slot.
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(message)));
         }
         let message = if crate::compaction::has_compactable_history(&self.session.messages) {
@@ -821,6 +839,9 @@ impl Engine {
                 message.clone(),
             )))
             .await;
+        // The history cannot fit this route's context window; a local window
+        // budget, not a provider failure.
+        turn.latch_terminal_error_source(TurnErrorSource::Runtime);
         PhaseResult::Return((TurnOutcomeStatus::Failed, Some(message)))
     }
 
@@ -834,6 +855,8 @@ impl Engine {
     ) -> PhaseResult<PreparedModelStep> {
         let state = self.rlm_host.as_ref().expect("RLM host");
         if let Err(error) = state.caller.validate_live() {
+            // Local RLM caller validation, not a provider response.
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error.to_string())));
         }
         if self.cancel_token.is_cancelled() {
@@ -843,11 +866,13 @@ impl Engine {
             ));
         }
         if let Some(error) = self.turn_wall_clock_exhausted_error() {
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
         if turn.at_max_steps() {
             let state = self.rlm_host.as_mut().expect("RLM host");
             state.termination = Some(crate::rlm::turn::RlmTermination::Exhausted);
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((
                 TurnOutcomeStatus::Failed,
                 Some(format!(
@@ -860,6 +885,7 @@ impl Engine {
         self.record_current_constitution().await;
         self.record_current_extension_prompt_contributions().await;
         self.record_current_project_instructions().await;
+        self.record_current_skills_context().await;
         let reasoning_effort = resolve_auto_effort(
             self.session.reasoning_effort.as_deref(),
             self.api_provider,
@@ -883,6 +909,7 @@ impl Engine {
             .apply_instruction_budget_notices(&[], planned_output_tokens)
             .await
         {
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
         let estimated = turn
@@ -909,6 +936,7 @@ impl Engine {
                 )
                 .unwrap_or(budget.input_budget_ceiling)
         }) {
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some("RLM whole round history exceeds the captured route context budget; history was not truncated".into())));
         }
         let mut request = prepare_primary_turn_request(PrimaryTurnRequest {
@@ -935,6 +963,7 @@ impl Engine {
             request.max_tokens,
             estimated,
         ) else {
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some("RLM whole round history leaves no output room in the captured route context window; history was not truncated".into())));
         };
         request.max_tokens =
@@ -948,6 +977,7 @@ impl Engine {
             );
         turn.last_request_snapshot = Some(snapshot.clone());
         turn.stop_diagnostics.last_prepared_output_limit_tokens = Some(request.max_tokens);
+        self.session.last_request_tools.clone_from(&request.tools);
         let _ = self
             .send_event(Event::ToolRequestSnapshot { snapshot })
             .await;
@@ -958,5 +988,106 @@ impl Engine {
             zero_tool_turn: true,
             fleet_report_response: false,
         })
+    }
+
+    async fn record_harness_notices(
+        &mut self,
+        estimated_input: usize,
+        window_tokens: Option<u64>,
+        can_prune: bool,
+    ) {
+        if harness_notices_disabled() {
+            return;
+        }
+        let mut notices = Vec::new();
+        notices.extend(self.due_rate_limit_notice());
+        if can_prune
+            && let Some(notice) = high_context_notice(estimated_input as u64, window_tokens)
+            && !self
+                .session
+                .messages
+                .iter()
+                .any(crate::runtime_handoff::is_high_context_notice)
+        {
+            notices.push(notice);
+        }
+        for notice in notices {
+            self.add_session_message(crate::runtime_handoff::harness_notice_runtime_message(
+                &notice,
+            ))
+            .await;
+        }
+    }
+
+    fn due_rate_limit_notice(&self) -> Option<String> {
+        let scope = self.codewhale_client.as_ref()?.rate_limit_scope();
+        let pressure = codewhale_runtime::retry_status::rate_limit_pressure(&scope)?;
+        let provider = scope
+            .rsplit_once('@')
+            .map_or(scope.as_str(), |(route, _)| route);
+        let now = chrono::Utc::now();
+        self.session
+            .messages
+            .iter()
+            .rev()
+            .find_map(|message| crate::runtime_handoff::rate_limit_notice_expiry(message, provider))
+            .is_none_or(|announced| now >= announced)
+            .then(|| {
+                crate::runtime_handoff::rate_limit_notice(
+                    provider,
+                    pressure.hits,
+                    pressure.expires_in,
+                    now,
+                )
+            })
+    }
+}
+
+const HIGH_CONTEXT_NOTICE_PERCENT: u64 = 50;
+
+fn is_disabled_env_value(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "off" | "no"
+    )
+}
+
+fn harness_notices_disabled() -> bool {
+    std::env::var("CODEWHALE_HARNESS_METER").is_ok_and(|raw| is_disabled_env_value(&raw))
+}
+
+fn high_context_notice(estimated_input: u64, window_tokens: Option<u64>) -> Option<String> {
+    let window = window_tokens.filter(|&window| window > 0)?;
+    let percent = (estimated_input.saturating_mul(100) / window).min(100);
+    (percent >= HIGH_CONTEXT_NOTICE_PERCENT).then(|| {
+        format!(
+            "{}{percent}% full ({estimated_input} / {window} tokens). The root session can offload stale tool output with `prune_context`; find it through tool discovery if it is not loaded. Applying it rewrites earlier history, so the next request resends everything after the earliest change without provider cache reuse. Prune only when much work remains, and prefer recent outputs.",
+            crate::runtime_handoff::HIGH_CONTEXT_NOTICE_PREFIX,
+        )
+    })
+}
+
+#[cfg(test)]
+mod harness_notice_tests {
+    use super::*;
+
+    #[test]
+    fn high_context_notice_starts_at_half_the_window() {
+        assert_eq!(high_context_notice(99_999, Some(200_000)), None);
+        assert_eq!(high_context_notice(99_999, None), None);
+        let notice = high_context_notice(110_000, Some(200_000)).unwrap();
+        assert!(notice.starts_with("Context is 55% full (110000 / 200000 tokens)."));
+        assert!(notice.contains("`prune_context`"));
+        assert!(notice.contains("without provider cache reuse"));
+    }
+
+    #[test]
+    fn harness_opt_out_values_are_case_insensitive() {
+        for raw in ["0", "false", "OFF", " No ", "False"] {
+            assert!(is_disabled_env_value(raw));
+        }
+        for raw in ["", "1", "true", "on", "yes"] {
+            assert!(!is_disabled_env_value(raw));
+        }
     }
 }

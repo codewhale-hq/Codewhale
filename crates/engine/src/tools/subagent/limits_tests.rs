@@ -227,16 +227,42 @@ fn per_call_budget_fields_reject_empty_zero_null_negative_and_oversized_values()
 fn budget_partial_handback_is_bounded_and_keeps_unknown_usage_honest() {
     let mut snapshot = make_snapshot(SubAgentStatus::Running);
     snapshot.result = Some("partial 🐳 ".repeat(2_000));
-    let result = budget_partial_result(snapshot, "child wall-time budget exhausted", None);
+    let execution_id = new_child_execution_id(&snapshot.agent_id);
+    let messages: Vec<Message> = serde_json::from_value(json!([
+        {"role":"assistant","content":[
+            {"type":"tool_use","id":"read","execution_id":execution_id,"name":"read","input":{"path":"file.md"}}
+        ]},
+        {"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"read","execution_id":execution_id,"content":"WALL_RESULT_CANARY"}
+        ]}
+    ])).unwrap();
+    snapshot.checkpoint = Some(build_subagent_checkpoint(
+        &snapshot.agent_id,
+        "pending",
+        &messages,
+        snapshot.steps_taken,
+        true,
+    ));
+    let result = budget_partial_result(
+        snapshot,
+        Some(codewhale_protocol::agent_run::AgentLimitKind::WallTime),
+        "child wall-time budget exhausted",
+        None,
+        str::to_owned,
+    );
     assert_eq!(result.status, SubAgentStatus::BudgetExhausted);
-    let summary = result.result.unwrap();
-    assert!(summary.chars().count() < 4_500);
+    let summary = result.result.as_ref().unwrap();
+    let digest = summary.split_once("Partial output:\n").unwrap().1;
+    assert!(digest.chars().count() <= 4_000);
+    assert!(digest.contains("Read file.md — result retained"));
+    assert!(digest.contains("Worker report (unverified)"));
+    assert!(!digest.contains("WALL_RESULT_CANARY"));
     assert!(summary.contains("usage has not been reported"));
     assert!(summary.contains("makes no further model request"));
-    let checkpoint = result.checkpoint.unwrap();
+    let checkpoint = result.checkpoint.as_ref().unwrap();
     assert!(!checkpoint.continuable);
     assert_eq!(
-        subagent_failure_class(&result.status, &checkpoint.reason),
+        subagent_failure_class(&result, &checkpoint.reason),
         "wall_time_budget"
     );
 }
@@ -351,7 +377,7 @@ async fn child_wall_time_is_unbounded_unless_an_owner_sets_it() {
         "an owner-selected limit is not shortened by a built-in ceiling"
     );
     drop(guard);
-    for owner_steps in [0, 7] {
+    for owner_steps in [0, 7, 90] {
         runtime.worker_profile.max_steps = owner_steps;
         let args = json!({
             "action": "start",
@@ -381,12 +407,7 @@ async fn child_wall_time_is_unbounded_unless_an_owner_sets_it() {
             }
         };
         let receipt: Value = serde_json::from_str(&result.content).unwrap();
-        let expected_steps = if owner_steps == 0 {
-            WorkerRuntimeProfile::EXPLORE_MAX_STEPS
-        } else {
-            owner_steps
-        };
-        assert_eq!(receipt["effective_limits"]["max_steps"], expected_steps);
+        assert_eq!(receipt["effective_limits"]["max_steps"], owner_steps);
         assert!(receipt["effective_limits"]["wall_deadline_ms"].is_null());
         assert_eq!(receipt["ignored_limit_fields"].as_array().unwrap().len(), 4);
         let guard = manager.read().await;

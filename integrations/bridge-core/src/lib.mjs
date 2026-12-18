@@ -610,9 +610,14 @@ export function parseTextContent(content, keys = ["text", "content"]) {
   if (typeof content !== "string") return "";
   try {
     const parsed = JSON.parse(content);
+    let firstString = null;
     for (const key of keys) {
-      if (typeof parsed?.[key] === "string") return parsed[key];
+      if (typeof parsed?.[key] === "string") {
+        if (parsed[key].trim()) return parsed[key];
+        if (firstString === null) firstString = parsed[key];
+      }
     }
+    if (firstString !== null) return firstString;
   } catch {
     return content;
   }
@@ -627,7 +632,7 @@ export function stripGroupPrefix(text, { chatType, requirePrefix, prefix, direct
   }
   const marker = prefix || "/ds";
   if (trimmed === marker) return { accepted: true, text: "/help" };
-  if (trimmed.startsWith(`${marker} `)) {
+  if (trimmed.startsWith(marker) && /\s/u.test(trimmed.charAt(marker.length))) {
     return { accepted: true, text: trimmed.slice(marker.length).trim() };
   }
   return { accepted: false, text: "" };
@@ -641,7 +646,7 @@ export function parseCommand(text, options = {}) {
   const name = (options.stripBotMention ? rawName.split("@")[0] : rawName).toLowerCase();
   return {
     name,
-    args: rest.join(" ").trim()
+    args: name === "prompt" ? trimmed.slice(head.length).trimStart() : rest.join(" ")
   };
 }
 
@@ -760,19 +765,40 @@ function splitChunkByBytes(chunk, maxBytes) {
   return out;
 }
 
+function codeFenceContinuation(fence, maxChars, maxBytes) {
+  if (fence === null) return "";
+  const prefix = `${fence.marker}${fence.info}\n`;
+  const closingLength = fence.marker.length + 1;
+  if (charLength(prefix) + closingLength >= maxChars) return "";
+  if (maxBytes > 0 && Buffer.byteLength(prefix, "utf8") + closingLength + 4 > maxBytes) return "";
+  return prefix;
+}
+
 function takeRenderedSplitMessageChunk(chars, offset, maxChars, openFence, maxBytes = 0) {
-  const prefix = openFence !== null ? `\`\`\`${openFence}\n` : "";
+  const prefix = codeFenceContinuation(openFence, maxChars, maxBytes);
   const prefixLength = charLength(prefix);
   let payloadLimit = Math.max(1, maxChars - prefixLength);
 
   while (true) {
-    const splitAt = splitMessageChunkEnd(chars, offset, payloadLimit);
-    const payload = chars.slice(offset, splitAt).join("");
+    let splitAt = splitMessageChunkEnd(chars, offset, payloadLimit);
+    let payload = chars.slice(offset, splitAt).join("");
+    if (openFence === null && splitAt < chars.length) {
+      if (/^\s*`{3,}[^\r\n`]*\r?\n\s*$/.test(payload)) {
+        splitAt = Math.min(offset + payloadLimit, chars.length);
+        payload = chars.slice(offset, splitAt).join("");
+      } else {
+        const trailingFence = /\n`{3,}[^\r\n`]*\r?\n\s*$/.exec(payload);
+        if (trailingFence && updateCodeFenceState(null, payload.slice(0, trailingFence.index + 1)) === null) {
+          splitAt = offset + charLength(payload.slice(0, trailingFence.index + 1));
+          payload = chars.slice(offset, splitAt).join("");
+        }
+      }
+    }
     const body = `${prefix}${payload}`;
     const nextOpenFence = updateCodeFenceState(openFence, payload);
-    const suffix =
-      nextOpenFence !== null && splitAt < chars.length ? (body.endsWith("\n") ? "```" : "\n```") : "";
-    // prefix/suffix are ASCII fence markup, so string length == code points.
+    const suffix = splitAt < chars.length && codeFenceContinuation(nextOpenFence, maxChars, maxBytes)
+      ? `${body.endsWith("\n") ? "" : "\n"}${nextOpenFence.marker}`
+      : "";
     const overflow = prefixLength + (splitAt - offset) + suffix.length - maxChars;
     const byteOverflow = maxBytes > 0 ? Buffer.byteLength(`${body}${suffix}`, "utf8") - maxBytes : 0;
     if ((overflow <= 0 && byteOverflow <= 0) || payloadLimit === 1) {
@@ -806,10 +832,10 @@ function charLength(text) {
 
 function updateCodeFenceState(openFence, text) {
   let current = openFence;
-  for (const match of text.matchAll(/^```([^\n`]*)\s*$/gm)) {
+  for (const [, marker, rest] of text.matchAll(/^(`{3,})([^\r\n`]*)\r?$/gm)) {
     if (current === null) {
-      current = match[1]?.trim() || "";
-    } else {
+      current = { marker, info: rest.trim() };
+    } else if (marker.length >= current.marker.length && !rest.trim()) {
       current = null;
     }
   }
@@ -973,10 +999,17 @@ export function parseQuestionAnswers(request, text) {
   for (const [index, question] of questions.entries()) {
     const reply = replies[index];
     const options = question.options || [];
+    const byLabel = (label) => label
+      ? options.filter((option) => option.label.toLowerCase() === label.toLowerCase())
+      : [];
     const picks = question.multi_select ? reply.split(/[\s,，、]+/u).filter(Boolean) : [reply];
-    const chosen = picks.every((pick) => /^\d+$/.test(pick) && Number(pick) >= 1 && Number(pick) <= options.length)
+    let chosen = picks.every((pick) => /^\d+$/.test(pick) && Number(pick) >= 1 && Number(pick) <= options.length)
       ? picks.map((pick) => options[Number(pick) - 1])
-      : options.filter((option) => option.label.toLowerCase() === reply.toLowerCase());
+      : byLabel(reply);
+    if (!chosen.length && question.multi_select) {
+      const named = reply.split(/[,，、]/u).map((label) => byLabel(label.trim()));
+      if (named.length > 1 && named.every((matches) => matches.length)) chosen = named.flat();
+    }
     if (chosen.length) {
       for (const option of chosen) answers.push({ id: question.id, label: option.label, value: option.label });
     } else if (question.allow_free_text || !options.length) {
@@ -1106,7 +1139,7 @@ export async function observeTurn({
     return false;
   } catch (error) {
     if (error.name !== "AbortError") throw error;
-    await onTimeout();
+    await onTimeout(text);
     return false;
   } finally {
     clearTimeout(timeout);

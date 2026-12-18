@@ -43,6 +43,10 @@ pub enum ShellTier {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchAction {
     None,
+    ConnectModel,
+    /// Reopen the unanswered `request_user_input` card at the top of the
+    /// stack, keeping any questions already answered in this request.
+    AnswerQuestion,
     /// The prominent new-session entry: begin a fresh session in the
     /// current workspace.
     NewSession,
@@ -54,6 +58,7 @@ pub enum LaunchAction {
     ShowRecent,
     /// Inspect and manage the servers counted by the MCP summary.
     McpManager,
+    Skills,
     Help,
 }
 
@@ -82,6 +87,7 @@ pub struct LaunchCardRow {
     /// The new-session entry paints prominent (bold accent) when it is
     /// neither keyboard-selected nor hovered.
     pub prominent: bool,
+    warning: bool,
 }
 
 /// A recent session projected for the card: the display title plus its
@@ -110,12 +116,14 @@ pub fn launch_card_rows(
         label: tr(locale, MessageId::LaunchNewSession).into_owned(),
         detail: String::new(),
         prominent: true,
+        warning: false,
     });
     rows.extend(recent.iter().map(|entry| LaunchCardRow {
         id: crate::tui::app::LaunchRowId::Recent(entry.id.clone()),
         label: entry.title.clone(),
         detail: entry.detail.clone(),
         prominent: false,
+        warning: false,
     }));
     if has_more {
         rows.push(LaunchCardRow {
@@ -123,6 +131,7 @@ pub fn launch_card_rows(
             label: tr(locale, MessageId::LaunchSeeAllSessions).into_owned(),
             detail: String::new(),
             prominent: false,
+            warning: false,
         });
     }
     rows
@@ -151,7 +160,10 @@ fn launch_recent_entries(app: &App) -> (Vec<LaunchRecentEntry>, bool) {
                 id: session.id.clone(),
                 title,
                 detail: if session.interrupted {
-                    format!("interrupted · {age}")
+                    format!(
+                        "{} · {age}",
+                        tr(app.ui_locale, MessageId::AgentStatusInterrupted)
+                    )
                 } else {
                     age
                 },
@@ -167,27 +179,136 @@ fn launch_recent_entries(app: &App) -> (Vec<LaunchRecentEntry>, bool) {
 }
 
 /// Both painting and input use the same primary action on revisited home.
-fn home_card_rows(app: &App, recent: &[LaunchRecentEntry], has_more: bool) -> Vec<LaunchCardRow> {
+fn home_card_rows(
+    app: &App,
+    recent: &[LaunchRecentEntry],
+    has_more: bool,
+    show_connect_model: bool,
+) -> Vec<LaunchCardRow> {
     let mut rows = launch_card_rows(app.ui_locale, recent, has_more);
-    if !app.launch.recent_expanded && has_more && !app.launch.recent.is_empty() {
-        rows[1].id = crate::tui::app::LaunchRowId::ShowRecent;
-        rows[1].label = format!(
+    if !app.launch.recent_expanded
+        && has_more
+        && !app.launch.recent.is_empty()
+        && let Some(row) = rows
+            .iter_mut()
+            .find(|r| r.id == crate::tui::app::LaunchRowId::SeeAll)
+    {
+        row.id = crate::tui::app::LaunchRowId::ShowRecent;
+        row.label = format!(
             "{}  {}",
             tr(app.ui_locale, MessageId::LaunchRecentHeading),
-            if crate::tui::color_compat::ascii_safe_enabled() {
-                "Up"
-            } else {
-                "↑"
+            app.launch.total_workspace_sessions
+        );
+        row.detail = if crate::tui::color_compat::ascii_safe_enabled() {
+            "Up"
+        } else {
+            "↑"
+        }
+        .into();
+    }
+    if app.launch.return_to_session {
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|r| r.id == crate::tui::app::LaunchRowId::NewSession)
+        {
+            row.id = crate::tui::app::LaunchRowId::ReturnToSession;
+            row.label = tr(app.ui_locale, MessageId::HomeBackToConversation).into_owned();
+            row.detail = "Esc".into();
+        }
+    } else if show_connect_model {
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|r| r.id == crate::tui::app::LaunchRowId::NewSession)
+        {
+            row.prominent = false;
+        }
+        rows.insert(
+            0,
+            LaunchCardRow {
+                id: crate::tui::app::LaunchRowId::ConnectModel,
+                label: tr(app.ui_locale, MessageId::ConnectionSetupTitle).into_owned(),
+                detail: "/connect".to_string(),
+                prominent: true,
+                warning: false,
             },
         );
     }
-    if app.launch.return_to_session {
-        rows[0].id = crate::tui::app::LaunchRowId::ReturnToSession;
-        rows[0].label = format!(
-            "{}  Esc",
-            tr(app.ui_locale, MessageId::HomeBackToConversation)
+    // An unanswered question outranks every other row: the engine is parked
+    // on this answer, so a person who wandered back to Home needs the way
+    // back to it before anything else on the card.
+    if let Some((_, request)) = app.pending_user_input_prompt.as_ref() {
+        // Every row that would replace the conversation is inert while the
+        // engine is parked here: switching sessions drops the pending request
+        // with the session that owns it. Only the way back to the question,
+        // the way back to the conversation, and surfaces that do not swap the
+        // session stay.
+        rows.retain(|row| {
+            !matches!(
+                row.id,
+                crate::tui::app::LaunchRowId::NewSession
+                    | crate::tui::app::LaunchRowId::Recent(_)
+                    | crate::tui::app::LaunchRowId::SeeAll
+                    | crate::tui::app::LaunchRowId::ShowRecent
+            )
+        });
+        rows.insert(
+            0,
+            LaunchCardRow {
+                id: crate::tui::app::LaunchRowId::AnswerQuestion,
+                label: tr(app.ui_locale, MessageId::UserInputActionRequired).into_owned(),
+                detail: request
+                    .questions
+                    .first()
+                    .map(|question| question.header.clone())
+                    .unwrap_or_default(),
+                prominent: false,
+                warning: true,
+            },
         );
     }
+    rows
+}
+
+fn launch_extension_rows(app: &App) -> Vec<LaunchCardRow> {
+    use crate::tui::app::LaunchRowId;
+    let mut rows = Vec::new();
+    let servers = app
+        .mcp_snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.servers.as_slice());
+    let configured = servers.map_or(app.mcp_configured_count, |rows| rows.len());
+    if configured > 0 {
+        let required_problems = servers
+            .unwrap_or_default()
+            .iter()
+            .filter(|s| {
+                s.enabled && s.required && !s.connected && (s.error.is_some() || s.auth_required)
+            })
+            .count();
+        let connectors = tr(app.ui_locale, MessageId::ExtensionsTabConnectors);
+        let label = if required_problems > 0 {
+            format!(
+                "{connectors} · {} ({required_problems})",
+                tr(app.ui_locale, MessageId::ExtensionsStateError)
+            )
+        } else {
+            format!("{connectors}  {configured}")
+        };
+        rows.push(LaunchCardRow {
+            id: LaunchRowId::McpManager,
+            label,
+            detail: "/mcp".into(),
+            prominent: false,
+            warning: required_problems > 0,
+        });
+    }
+    rows.push(LaunchCardRow {
+        id: LaunchRowId::Skills,
+        label: tr(app.ui_locale, MessageId::HelpSkills).into_owned(),
+        detail: "/skills".into(),
+        prominent: false,
+        warning: false,
+    });
     rows
 }
 
@@ -209,13 +330,13 @@ pub fn launch_rows_for_app(app: &App) -> Vec<LaunchCardRow> {
     } else {
         &[]
     };
-    let mut superset = home_card_rows(app, recent, true);
-    superset.push(LaunchCardRow {
-        id: crate::tui::app::LaunchRowId::McpManager,
-        label: String::new(),
-        detail: String::new(),
-        prominent: false,
-    });
+    let mut superset = home_card_rows(
+        app,
+        recent,
+        true,
+        app.onboarding_needs_api_key && !app.launch.return_to_session,
+    );
+    superset.extend(launch_extension_rows(app));
     app.launch
         .row_hitboxes
         .iter()
@@ -263,6 +384,8 @@ pub fn refresh_launch_row_hitboxes(app: &mut App, area: Rect) {
 #[must_use]
 pub fn launch_row_click_action(id: &crate::tui::app::LaunchRowId) -> LaunchAction {
     match id {
+        crate::tui::app::LaunchRowId::ConnectModel => LaunchAction::ConnectModel,
+        crate::tui::app::LaunchRowId::AnswerQuestion => LaunchAction::AnswerQuestion,
         crate::tui::app::LaunchRowId::NewSession => LaunchAction::NewSession,
         crate::tui::app::LaunchRowId::ReturnToSession => LaunchAction::ReturnToSession,
         crate::tui::app::LaunchRowId::Recent(session_id) => {
@@ -271,6 +394,7 @@ pub fn launch_row_click_action(id: &crate::tui::app::LaunchRowId) -> LaunchActio
         crate::tui::app::LaunchRowId::SeeAll => LaunchAction::BrowseSessions,
         crate::tui::app::LaunchRowId::ShowRecent => LaunchAction::ShowRecent,
         crate::tui::app::LaunchRowId::McpManager => LaunchAction::McpManager,
+        crate::tui::app::LaunchRowId::Skills => LaunchAction::Skills,
     }
 }
 
@@ -314,6 +438,40 @@ pub fn open_launch_resume_confirm(app: &mut App, session_id: &str) {
     );
     app.needs_redraw = true;
 }
+
+/// Bring the unanswered `request_user_input` card back to the front.
+///
+/// A question is answerable only when its card holds the top of the stack.
+/// The card can be buried under another view (a picker opened from the
+/// composer), and a failed or cancelled submit can leave the request pending
+/// with no card at all. Both cases need one way back, so this raises the
+/// existing card when there is one and otherwise rebuilds it from the
+/// request retained on [`App`].
+///
+/// Returns whether a question was actually waiting to be answered.
+pub fn reopen_pending_question(app: &mut App) -> bool {
+    let Some((tool_id, request)) = app.pending_user_input_prompt.clone() else {
+        return false;
+    };
+    let raised = app
+        .view_stack
+        .raise_matching(|view| view.user_input_request_id() == Some(tool_id.as_str()));
+    if !raised {
+        app.view_stack
+            .push(crate::tui::user_input::UserInputView::new(
+                tool_id,
+                request,
+                app.ui_locale,
+            ));
+    }
+    // The card was only a way station. Leaving Home visible would paint it
+    // back over the conversation as soon as the sheet closes, so the answer
+    // would land behind the card that sent the person to it.
+    app.launch.dismiss();
+    app.needs_redraw = true;
+    true
+}
+
 /// Run the card's highlighted row. Enter on the card is the list's runner;
 /// an untouched list runs nothing.
 pub fn run_launch_card_row(rows: &[LaunchCardRow], menu_selected: Option<usize>) -> LaunchAction {
@@ -345,10 +503,6 @@ pub enum LaunchComposerKey {
     Consumed,
     /// Submit the composed message through the normal dispatch path.
     Submit,
-    /// A completion-menu selection was applied (a slash or mention popup was
-    /// open and Enter picked the highlighted entry); the key is consumed
-    /// without submitting — the completed text stays in the composer.
-    MenuSelect,
     /// The launch chord (F1 help): the same key is then handed to
     /// [`handle_launch_key`]. It deliberately wins over its composer
     /// meaning while the launch screen is up.
@@ -401,44 +555,17 @@ pub fn handle_launch_composer_key(app: &mut App, key: KeyEvent) -> LaunchCompose
             {
                 app.insert_str(&pending);
             }
-            // Explicit home navigation takes precedence over a preserved draft.
-            // Only painted rows may own Enter, just as with mouse activation.
-            if app.launch.return_to_session
-                && card_up
+            let row_selected = card_up
                 && app
                     .launch
                     .menu_selected
-                    .is_some_and(|index| index < app.launch.row_hitboxes.len())
-            {
-                return LaunchComposerKey::MenuRun;
-            }
-            // #573 parity with the session composer's Enter arm: when a
-            // completion popup is matching (e.g. `/mo` → `/model`), Enter
-            // applies the highlighted entry instead of sending the literal
-            // prefix. A mention completion amends the composed text and is
-            // consumed; a slash completion completes the command and falls
-            // through to Submit so the launch dispatch path executes it.
-            let mention_entries = crate::tui::file_mention::visible_mention_menu_entries(app, 1);
-            if !mention_entries.is_empty()
-                && crate::tui::file_mention::apply_mention_menu_selection(app, &mention_entries)
-            {
-                return LaunchComposerKey::MenuSelect;
-            }
-            let slash_entries = crate::tui::slash_menu::visible_slash_menu_entries(app, 1);
-            if !slash_entries.is_empty() {
-                crate::tui::slash_menu::apply_slash_menu_selection(app, &slash_entries, false);
-                app.close_slash_menu();
-            }
-            if app.input.trim().is_empty() {
-                if card_up && app.launch.menu_selected.is_some() {
-                    // The card owns Enter only once the user has arrowed
-                    // onto a row; an untouched list runs nothing.
-                    return LaunchComposerKey::MenuRun;
-                }
-                LaunchComposerKey::Consumed
-            } else {
-                app.launch.dissolve_card(app.ambient_clock_ms);
+                    .is_some_and(|index| index < app.launch.row_hitboxes.len());
+            if row_selected && (app.launch.return_to_session || app.input.trim().is_empty()) {
+                LaunchComposerKey::MenuRun
+            } else if app.composer_shows_send() {
                 LaunchComposerKey::Submit
+            } else {
+                LaunchComposerKey::Consumed
             }
         }
         KeyCode::Up if card_up => LaunchComposerKey::MenuNavigate(-1),
@@ -783,10 +910,10 @@ fn running_tool_facts(app: &App) -> RunningToolFacts {
             continue;
         };
         match tool {
-            ToolCell::Exec(exec) if exec.status == ToolStatus::Running => {
+            ToolCell::Exec(exec) if exec.status.is_active() => {
                 facts.observe(false, exec_is_verification(&exec.command));
             }
-            ToolCell::Generic(generic) if generic.status == ToolStatus::Running => {
+            ToolCell::Generic(generic) if generic.status.is_active() => {
                 let family = tool_family_for_name(&generic.name);
                 facts.observe(
                     matches!(family, ToolFamily::Read | ToolFamily::Find),
@@ -795,15 +922,15 @@ fn running_tool_facts(app: &App) -> RunningToolFacts {
             }
             ToolCell::Exploring(exploring) => {
                 for entry in &exploring.entries {
-                    if entry.status == ToolStatus::Running {
+                    if entry.status.is_active() {
                         facts.observe(true, false);
                     }
                 }
             }
-            ToolCell::WebSearch(search) if search.status == ToolStatus::Running => {
+            ToolCell::WebSearch(search) if search.status.is_active() => {
                 facts.observe(true, false);
             }
-            other if other.status() == Some(ToolStatus::Running) => {
+            other if other.status().is_some_and(ToolStatus::is_active) => {
                 facts.observe(false, false);
             }
             _ => {}
@@ -1050,13 +1177,13 @@ fn truncate_to_width(text: &str, width: usize) -> String {
     }
     let mut result = String::new();
     let mut used = 0;
-    for ch in text.chars() {
-        let ch_width = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        if used + ch_width + 1 > width {
+    for grapheme in unicode_segmentation::UnicodeSegmentation::graphemes(text, true) {
+        let grapheme_width = codewhale_tui_kit::ui_text::grapheme_display_width(grapheme);
+        if used + grapheme_width + 1 > width {
             break;
         }
-        result.push(ch);
-        used += ch_width;
+        result.push_str(grapheme);
+        used += grapheme_width;
     }
     result.push('…');
     result
@@ -1231,13 +1358,17 @@ pub fn empty_state_lines(app: &App, area: Rect) -> Vec<Line<'static>> {
     }
     // The opening screen is this screen: the launch card is the idle
     // transcript's own content, not a second surface painted over it.
-    if app.launch.visible {
+    let motion_allowed = app.motion_policy().allows_decorative();
+    if app.launch.visible
+        || app
+            .launch
+            .session_handoff_active(app.ambient_clock_ms, motion_allowed)
+    {
         // The first keystroke starts the dissolve clock; the card sinks by
         // ink, not by position — every span eases toward the water behind it
         // over `LAUNCH_CARD_DISSOLVE_MS`, and at the end the ambient surface
         // (wordmark, caption, prompt) is what remains. Reduced motion takes
         // the endpoint at once.
-        let motion_allowed = app.motion_policy().allows_decorative() && !app.low_motion;
         let dissolve = app
             .launch
             .card_dissolve_progress(app.ambient_clock_ms, motion_allowed);
@@ -1306,8 +1437,11 @@ pub fn empty_state_lines(app: &App, area: Rect) -> Vec<Line<'static>> {
 fn fade_lines(lines: &mut [Line<'static>], dissolve: f32, water: Color) {
     for line in lines.iter_mut() {
         for span in line.spans.iter_mut() {
-            if let Some(fg) = span.style.fg {
-                span.style.fg = Some(codewhale_tui_kit::mark::lerp_color(fg, water, dissolve));
+            for ink in [&mut span.style.fg, &mut span.style.bg]
+                .into_iter()
+                .flatten()
+            {
+                *ink = codewhale_tui_kit::mark::lerp_color(*ink, water, dissolve);
             }
         }
     }
@@ -1324,11 +1458,14 @@ struct LaunchFit {
     whats_new: usize,
     /// The "no model connected · run /provider" line (UX-3).
     setup: bool,
+    /// The unanswered-question row. Shed only after every other optional
+    /// line: the engine is parked on it.
+    question: bool,
     heading: bool,
     blanks: usize,
     shown: usize,
     see_all: bool,
-    mcp: usize,
+    extensions: usize,
     /// Blank rows per separator. A pane with height to spare spends it on
     /// breathing room before it spends it on more content: one blank line
     /// between blocks packs the card into the top-left corner of a tall
@@ -1345,12 +1482,13 @@ impl LaunchFit {
             + (self.notice as usize)
             + self.whats_new
             + (self.setup as usize)
+            + (self.question as usize)
             + self.blanks * self.gap
             + 1
             + (self.heading as usize)
             + self.shown
             + (self.see_all as usize)
-            + self.mcp
+            + self.extensions
     }
 }
 
@@ -1370,8 +1508,9 @@ fn launch_fit(
     has_more: bool,
     notice: bool,
     whats_new: usize,
-    mcp: usize,
+    extensions: usize,
     setup: bool,
+    question: bool,
 ) -> LaunchFit {
     let expanded = recent.is_some();
     let recent = recent.unwrap_or_default();
@@ -1382,11 +1521,12 @@ fn launch_fit(
         notice,
         whats_new,
         setup,
+        question,
         heading: expanded && (recent > 0 || has_more),
         blanks: if expanded { LAUNCH_SEPARATORS } else { 1 },
         shown: recent,
         see_all: has_more,
-        mcp,
+        extensions,
         gap: LAUNCH_GAP_ROOMY,
     };
     let mut step = 0u8;
@@ -1396,7 +1536,12 @@ fn launch_fit(
             0 => fit.gap = 1,
             1 => fit.blanks = 1,
             2 => fit.blanks = 0,
-            3 => fit.notice = false,
+            3 => {
+                fit.extensions = fit.extensions.min(1);
+                if fit.rows() > height {
+                    fit.notice = false;
+                }
+            }
             4 => {
                 while fit.whats_new > 0 && fit.rows() > height {
                     fit.whats_new -= 1;
@@ -1412,9 +1557,10 @@ fn launch_fit(
                     fit.see_all = true;
                 }
             }
-            10 => fit.mcp = 0,
+            10 => fit.extensions = 0,
             11 => fit.see_all = false,
             12 => fit.setup = false,
+            13 => fit.question = false,
             _ => break,
         }
         step += 1;
@@ -1434,7 +1580,11 @@ fn whats_new_launch_lines(app: &App, text_width: usize) -> Vec<(String, bool)> {
         vec![(headline, false)]
     } else {
         let mut rows = crate::tui::onboarding::wrap_words(&notice.updated, text_width);
-        if let Some(counts) = &notice.counts {
+        if let Some(summary) = &notice.summary {
+            for paragraph in summary.lines() {
+                rows.extend(crate::tui::onboarding::wrap_words(paragraph, text_width));
+            }
+        } else if let Some(counts) = &notice.counts {
             rows.extend(crate::tui::onboarding::wrap_words(counts, text_width));
         }
         rows.into_iter().map(|row| (row, false)).collect()
@@ -1448,6 +1598,10 @@ fn whats_new_launch_lines(app: &App, text_width: usize) -> Vec<(String, bool)> {
 }
 
 pub fn launch_empty_state(app: &App, area: Rect) -> LaunchEmptyState {
+    build_launch_card(app, area, env!("CODEWHALE_BUILD_VERSION"))
+}
+
+fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyState {
     if area.width == 0 || area.height == 0 {
         return LaunchEmptyState {
             lines: Vec::new(),
@@ -1464,8 +1618,16 @@ pub fn launch_empty_state(app: &App, area: Rect) -> LaunchEmptyState {
 
     // One reading lane: identity never steals width from session titles.
     // Reserve a two-cell action gutter where the terminal can afford it.
+    let measure = if app.launch.recent_expanded
+        || app.launch.claude_code_detected
+        || app.launch.whats_new.is_some()
+    {
+        LAUNCH_CARD_MEASURE
+    } else {
+        60
+    };
     let block_indent = if width >= LAUNCH_INDENT_MIN_WIDTH {
-        LAUNCH_BLOCK_INDENT.max(width.saturating_sub(LAUNCH_CARD_MEASURE + 2) / 2)
+        LAUNCH_BLOCK_INDENT.max(width.saturating_sub(measure + 2) / 2)
     } else {
         0
     };
@@ -1477,7 +1639,7 @@ pub fn launch_empty_state(app: &App, area: Rect) -> LaunchEmptyState {
     let text_indent = block_indent + action_gutter;
     let text_width = width
         .saturating_sub(text_indent + block_indent)
-        .min(LAUNCH_CARD_MEASURE);
+        .min(measure);
     if text_width == 0 {
         return LaunchEmptyState {
             lines: Vec::new(),
@@ -1496,139 +1658,153 @@ pub fn launch_empty_state(app: &App, area: Rect) -> LaunchEmptyState {
     };
     // Nothing will answer a message until a model is connected; the card
     // says so instead of letting the first Enter fail silently (UX-3).
-    let no_model_connected = app.onboarding_needs_api_key;
-    let mcp_configured = app.mcp_configured_count > 0
-        || app
-            .mcp_snapshot
-            .as_ref()
-            .is_some_and(|snapshot| !snapshot.servers.is_empty());
+    let no_model_connected = app.onboarding_needs_api_key && !app.launch.return_to_session;
+    let extensions = launch_extension_rows(app);
     let whats_new_lines = whats_new_launch_lines(app, text_width);
-    let mut mark = if crate::tui::color_compat::ascii_safe_enabled() {
-        None
-    } else if height >= 8 && text_width >= 26 {
-        Some(["⢀⣴⡶⠟⠻⠧⠤   ", "⢾⣯⣀⣀⣤⣤⣶⣶⣶⡶", "⠈⠛⠿⢿⣿⣷⡿⠿⠋ "].as_slice())
-    } else if height >= 4 && text_width >= 19 {
-        Some(["⣠⠖⠛⠛⢒⣀⣀", "⠙⠷⣾⣿⣽⠿⠋"].as_slice())
-    } else {
-        None
-    };
-    let mark_extra = mark.map_or(0, |size| size.len().saturating_sub(2));
-    let mut fit = launch_fit(
-        height.saturating_sub(mark_extra),
+    let fit = launch_fit(
+        height,
         app.launch.recent_expanded.then_some(entries.len()),
         has_more,
         app.launch.claude_code_detected,
         whats_new_lines.len(),
-        usize::from(mcp_configured),
+        extensions.len(),
         no_model_connected,
+        app.pending_user_input_prompt.is_some(),
     );
-    if mark.is_some() && !(fit.brand && fit.context) {
-        // At the absolute height floor the wordmark yields to the actions too.
-        mark = None;
-        fit = launch_fit(
-            height,
-            app.launch.recent_expanded.then_some(entries.len()),
-            has_more,
-            app.launch.claude_code_detected,
-            whats_new_lines.len(),
-            usize::from(mcp_configured),
-            no_model_connected,
-        );
-    }
-    let header_width =
-        text_width.saturating_sub(mark.map_or(0, |size| text_display_width(size[0]) + 2));
+    let ascii = crate::tui::color_compat::ascii_safe_enabled();
+    let mark = if fit.brand && fit.context && !ascii {
+        crate::tui::whales::LaunchWhale::fitting(
+            text_width.saturating_sub(21),
+            height.saturating_sub(fit.rows()) + 2,
+        )
+    } else {
+        None
+    };
+    let mark_width = mark.map_or(0, |mark| mark.width + 2);
+    let header_width = text_width.saturating_sub(mark_width);
     let spacious = fit.blanks == LAUNCH_SEPARATORS;
     let visible: Vec<LaunchRecentEntry> = entries.into_iter().take(fit.shown).collect();
-    let card_rows = home_card_rows(app, &visible, fit.see_all);
+    let mut card_rows = home_card_rows(app, &visible, fit.see_all, fit.setup);
+    if !fit.question {
+        card_rows.retain(|row| row.id != crate::tui::app::LaunchRowId::AnswerQuestion);
+    }
+    card_rows.extend(extensions.into_iter().take(fit.extensions));
 
     // The text column, in order. `None` is a blank row.
     let mut text: Vec<Option<Line<'static>>> = Vec::new();
     if fit.brand {
         let brand = "codewhale";
-        let version = format!("v{}", env!("CODEWHALE_BUILD_VERSION"));
         let mut spans = vec![Span::styled(
             semantic_truncate(brand, header_width),
-            Style::default().fg(theme.accent_primary).bold(),
+            Style::default().fg(theme.text_body).bold(),
         )];
-        if header_width >= text_display_width(brand) + 1 + text_display_width(&version) {
+        let room = width.saturating_sub(text_indent + mark_width + brand.len() + 2);
+        if let Some(version) = [build_version, env!("CARGO_PKG_VERSION")]
+            .into_iter()
+            .find(|v| v.len() < room)
+        {
             spans.push(Span::styled(
-                format!(
-                    "{}{version}",
-                    " ".repeat(
-                        header_width - text_display_width(brand) - text_display_width(&version)
-                    )
-                ),
+                format!("  v{version}"),
                 Style::default().fg(theme.text_muted),
             ));
         }
         text.push(Some(Line::from(spans)));
     }
     if fit.context {
-        let path = codewhale_util::utils::display_path(&app.workspace);
-        let mut workspace = shorten_workspace(&path, 2);
-        if text_display_width(&workspace) > header_width {
-            workspace = shorten_workspace(&path, 1);
-        }
         let identity = crate::tui::workspace_context::identity_from_context(
             &app.workspace,
             app.workspace_context.as_deref(),
         );
-        let mut spans = vec![Span::styled(
-            semantic_truncate(&workspace, header_width),
-            Style::default().fg(theme.text_soft),
-        )];
-        if let Some(branch) = identity.branch {
-            let detail = format!(" · {branch}");
-            if text_display_width(&workspace) + text_display_width(&detail) <= header_width {
-                spans.push(Span::styled(detail, Style::default().fg(theme.text_muted)));
-            }
+        let mut spans = Vec::new();
+        let branch_width = identity
+            .branch
+            .as_ref()
+            .filter(|_| header_width >= 8)
+            .map_or(0, |b| text_display_width(b).min(header_width / 2));
+        let name_budget = if branch_width > 0 {
+            header_width.saturating_sub(branch_width + 3)
+        } else {
+            header_width
+        };
+        let path = codewhale_util::utils::display_path(&app.workspace);
+        let name =
+            crate::tui::workspace_context::truncate_left(&shorten_workspace(&path, 2), name_budget);
+        spans.push(Span::styled(name, Style::default().fg(theme.text_body)));
+        if branch_width > 0
+            && let Some(branch) = identity.branch
+        {
+            spans.push(Span::styled(
+                if ascii { " / " } else { " · " },
+                Style::default().fg(theme.text_muted),
+            ));
+            spans.push(Span::styled(
+                crate::tui::workspace_context::truncate_left(&branch, branch_width),
+                Style::default().fg(theme.accent_secondary),
+            ));
         }
         text.push(Some(Line::from(spans)));
     }
     if let Some(mark) = mark {
-        text.resize_with(mark.len(), || None);
+        use codewhale_ratatui::{
+            color::{mix_oklab, specular_lift},
+            whale_motion::arrival,
+        };
         let accent = crate::tui::widgets::composer_chat_color(app).unwrap_or(theme.accent_primary);
-        for (row, dots) in mark.iter().enumerate() {
-            let highlight = if row == 0 {
-                0.64
-            } else if row == 1 {
-                0.34
+        let base = [
+            Color::Reset,
+            mix_oklab(theme.accent_secondary, theme.text_body, 0.72),
+            mix_oklab(accent, theme.accent_secondary, 0.74),
+            accent,
+            mix_oklab(accent, theme.panel_bg, 0.37),
+        ];
+        let mut inks = [Style::default(); 5 * arrival::RIM_LEVELS];
+        let motion = app.motion_policy().allows_decorative()
+            && !app.low_motion
+            && !app.launch.return_to_session;
+        let elapsed = app
+            .launch
+            .mark_reveal_started_at
+            .filter(|_| motion)
+            .map(|start| start.elapsed())
+            .filter(|elapsed| *elapsed < arrival::DURATION);
+        for (i, style) in inks.iter_mut().enumerate().take(if elapsed.is_some() {
+            5 * arrival::RIM_LEVELS
+        } else {
+            5
+        }) {
+            if i % 5 == 0 {
+                continue;
+            }
+            let amount = (i / 5) as f32 / (arrival::RIM_LEVELS - 1) as f32;
+            let ink = base[i % 5];
+            let light = if matches!(
+                theme.mode,
+                codewhale_palette::PaletteMode::Light
+                    | codewhale_palette::PaletteMode::SolarizedLight
+            ) {
+                mix_oklab(ink, theme.text_body, amount * 0.8)
             } else {
-                0.0
+                specular_lift(ink, theme.text_body, amount * 0.95)
             };
-            let ink = codewhale_tui_kit::mark::lerp_color(accent, theme.text_body, highlight);
-            let mut spans = vec![
-                Span::styled(
-                    codewhale_tui_kit::mark::reveal_row(
-                        dots,
-                        app.launch
-                            .mark_reveal_started_at
-                            .map_or(codewhale_tui_kit::mark::REVEAL_MS, |started| {
-                                started.elapsed().as_millis()
-                            }),
-                        app.motion_policy().allows_decorative() && !app.launch.return_to_session,
-                    ),
-                    Style::default().fg(ink),
-                ),
-                Span::raw("  "),
-            ];
-            if let Some(line) = text[row].take() {
+            *style = Style::default().fg(light);
+        }
+        let rows = mark.rows(elapsed);
+        let identity = std::mem::take(&mut text);
+        let offset = (rows.len() - identity.len()) / 2;
+        let mut identity = identity.into_iter();
+        for (y, runs) in rows.iter().enumerate() {
+            let mut spans = runs
+                .iter()
+                .map(|(tone, dots)| Span::styled(dots.as_str(), inks[*tone]))
+                .collect::<Vec<_>>();
+            if y >= offset
+                && let Some(Some(line)) = identity.next()
+            {
+                spans.push(Span::raw("  "));
                 spans.extend(line.spans);
             }
-            text[row] = Some(Line::from(spans));
+            text.push(Some(Line::from(spans)));
         }
-    }
-    if fit.setup {
-        let line = format!(
-            "{}{}{}",
-            tr(locale, MessageId::LaunchNoModelConnected),
-            crate::tui::session_boot::ITEM_SEPARATOR,
-            tr(locale, MessageId::LaunchRunCommand).replace("{command}", "/provider"),
-        );
-        text.push(Some(Line::from(Span::styled(
-            semantic_truncate(&line, text_width),
-            Style::default().fg(theme.warning),
-        ))));
     }
     for (line, muted) in whats_new_lines.iter().take(fit.whats_new) {
         let ink = if *muted {
@@ -1655,8 +1831,10 @@ pub fn launch_empty_state(app: &App, area: Rect) -> LaunchEmptyState {
         }
     }
 
-    for row in &card_rows {
-        let style = if row.prominent {
+    for (index, row) in card_rows.iter().enumerate() {
+        let style = if row.warning {
+            Style::default().fg(theme.warning)
+        } else if row.prominent {
             Style::default().fg(theme.text_body).bold()
         } else {
             Style::default().fg(theme.text_body)
@@ -1666,23 +1844,49 @@ pub fn launch_empty_state(app: &App, area: Rect) -> LaunchEmptyState {
                 text.push(None);
             }
         }
-        let lane = text_width;
-        let detail_width = text_display_width(&row.detail);
+        let lane = text_width.saturating_sub(usize::from(text_width >= LAUNCH_INDENT_MIN_WIDTH));
         // Age is context: when the lane cannot hold a readable title
         // beside it, drop the age whole
         // rather than ellipsing the title to a stub. This is also the
         // fallback for a locale that spends more cells on the same fact.
-        let detail = if row.detail.is_empty()
-            || lane < LAUNCH_ROW_MIN_TITLE + LAUNCH_ROW_GAP + detail_width
-        {
-            ""
+        let min_title = if matches!(row.id, crate::tui::app::LaunchRowId::Recent(_)) {
+            row.label.width().min(LAUNCH_ROW_MIN_TITLE)
         } else {
-            row.detail.as_str()
+            row.label.width()
         };
-        let label_budget = if detail.is_empty() {
+        let cue = if app.launch.menu_selected == Some(index) {
+            Some(("Enter", tr(locale, MessageId::LaunchHintOpen)))
+        } else if index == 0 && app.launch.menu_selected.is_none() {
+            let arrows = if ascii { "Up/Down" } else { "↑↓" };
+            Some((arrows, tr(locale, MessageId::LaunchHintMove)))
+        } else {
+            None
+        };
+        let mut detail = row.detail.clone();
+        if let Some((keys, verb)) = cue {
+            let full = format!("{keys} {verb}");
+            for (hint, title_gap, separator) in [
+                (full.as_str(), LAUNCH_ROW_GAP, "  "),
+                (full.as_str(), 1, " "),
+                (keys, 1, " "),
+            ] {
+                let separator = if detail.is_empty() { "" } else { separator };
+                if min_title + title_gap + detail.width() + separator.len() + hint.width() <= lane {
+                    detail.push_str(separator);
+                    detail.push_str(hint);
+                    break;
+                }
+            }
+        }
+        let detail_width = text_display_width(&detail);
+        let gap = lane
+            .saturating_sub(min_title + detail_width)
+            .min(LAUNCH_ROW_GAP);
+        let label_budget = if detail.is_empty() || gap == 0 {
+            detail.clear();
             lane
         } else {
-            lane.saturating_sub(LAUNCH_ROW_GAP + detail_width)
+            lane - gap - detail_width
         };
         let label = semantic_truncate(&row.label, label_budget);
         let label_width = text_display_width(&label);
@@ -1693,20 +1897,16 @@ pub fn launch_empty_state(app: &App, area: Rect) -> LaunchEmptyState {
                 .saturating_sub(label_width)
                 .saturating_sub(detail_width);
             spans.push(Span::raw(" ".repeat(pad)));
-            spans.push(Span::styled(
-                detail.to_string(),
-                Style::default().fg(theme.text_muted),
-            ));
-        }
-        if row.prominent {
-            spans.push(Span::styled(
-                " ".repeat(lane.saturating_sub(label_width)),
-                style,
-            ));
+            spans.push(Span::styled(detail, Style::default().fg(theme.text_muted)));
         }
         rows.push((row.id.clone(), text.len()));
         text.push(Some(Line::from(spans)));
-        if row.prominent && fit.heading {
+        if matches!(
+            row.id,
+            crate::tui::app::LaunchRowId::NewSession
+                | crate::tui::app::LaunchRowId::ReturnToSession
+        ) && fit.heading
+        {
             // An empty workspace needs only the invitation and composer.
             // Real history, including filtered sessions reachable via See all,
             // still gets a heading; zero counts are not content.
@@ -1748,36 +1948,6 @@ pub fn launch_empty_state(app: &App, area: Rect) -> LaunchEmptyState {
         }
     }
 
-    if fit.mcp > 0 {
-        let connectors = tr(locale, MessageId::ExtensionsTabConnectors);
-        let required_problems = app.mcp_snapshot.as_ref().map_or(0, |snapshot| {
-            snapshot
-                .servers
-                .iter()
-                .filter(|server| {
-                    server.enabled
-                        && server.required
-                        && !server.connected
-                        && (server.error.is_some() || server.auth_required)
-                })
-                .count()
-        });
-        let (label, ink) = if required_problems > 0 {
-            let error = tr(locale, MessageId::ExtensionsStateError);
-            (
-                format!("{connectors} · {error} ({required_problems})"),
-                theme.warning,
-            )
-        } else {
-            (format!("{connectors}  /mcp"), theme.text_soft)
-        };
-        rows.push((crate::tui::app::LaunchRowId::McpManager, text.len()));
-        text.push(Some(Line::from(Span::styled(
-            semantic_truncate(&label, text_width),
-            Style::default().fg(ink),
-        ))));
-    }
-
     // Keep the invitation and recent work ahead of command instructions.
     if fit.help {
         if text.len() + 1 < height {
@@ -1798,40 +1968,8 @@ pub fn launch_empty_state(app: &App, area: Rect) -> LaunchEmptyState {
         ))));
     }
 
-    // Paint the state mouse/keyboard navigation already records. Restrict the
-    // band to the text lane so selecting a session never colors the margins.
-    for (index, (_, row)) in rows.iter().enumerate() {
-        let style = if app.launch.menu_selected == Some(index) {
-            Some(codewhale_tui_kit::menu_style::selected_row_bg_style().bold())
-        } else if app.launch.hovered_row == Some(index) {
-            Some(codewhale_tui_kit::menu_style::hovered_row_style())
-        } else {
-            None
-        };
-        if let Some(style) = style
-            && let Some(Some(line)) = text.get_mut(*row)
-        {
-            let padding = text_width.saturating_sub(line.width());
-            line.spans.push(Span::raw(" ".repeat(padding)));
-            for span in &mut line.spans {
-                span.style = span.style.patch(style);
-            }
-        }
-    }
-
-    // Stable focus gutter: the cursor identifies the current Enter target.
-    // The band includes the gutter and only the bounded reading lane.
-    // A little top breathing room only comes from unused space. Compact
-    // terminals never sacrifice a control for this composition.
-    if height >= 16 {
-        let spare = height.saturating_sub(text.len());
-        let top = if app.launch.recent_expanded {
-            spare / 2
-        } else {
-            spare.saturating_sub(2)
-        };
-        lines.resize_with(top, || Line::from(""));
-    }
+    let top = height.saturating_sub(text.len()) / 2;
+    lines.resize_with(top, || Line::from(""));
     let block_rows = text.len().min(height.saturating_sub(lines.len()));
     let mut row_offsets = Vec::with_capacity(block_rows);
     for (row, line) in text.iter().take(block_rows).enumerate() {
@@ -1839,27 +1977,47 @@ pub fn launch_empty_state(app: &App, area: Rect) -> LaunchEmptyState {
         let selected = action.is_some_and(|i| app.launch.menu_selected == Some(i));
         let hovered = action.is_some_and(|i| app.launch.hovered_row == Some(i));
         let style = if selected {
-            codewhale_tui_kit::menu_style::selected_row_style()
+            codewhale_tui_kit::menu_style::theme_selected_row_style(theme)
         } else if hovered {
-            codewhale_tui_kit::menu_style::hovered_row_style()
+            codewhale_tui_kit::menu_style::hovered_row_style().bg(theme.elevated_bg)
+        } else if let Some(index) = action {
+            Style::default().bg(if card_rows[index].prominent {
+                theme.elevated_bg
+            } else {
+                theme.panel_bg
+            })
         } else {
-            Style::default().fg(theme.text_muted)
+            Style::default()
         };
         let mut spans = vec![Span::raw(" ".repeat(block_indent))];
         if action_gutter > 0 {
-            let marker = if selected || hovered {
-                if crate::tui::color_compat::ascii_safe_enabled() {
-                    "> "
-                } else {
-                    "› "
-                }
+            let (marker, ink) = if selected {
+                (if ascii { "> " } else { "▸ " }, theme.accent_primary)
+            } else if hovered {
+                (if ascii { "> " } else { "› " }, theme.accent_primary)
             } else {
-                "  "
+                match action.map(|i| &rows[i].0) {
+                    Some(crate::tui::app::LaunchRowId::NewSession) => ("+ ", theme.accent_primary),
+                    Some(_) => (if ascii { "> " } else { "› " }, theme.text_muted),
+                    None => ("  ", theme.text_muted),
+                }
             };
-            spans.push(Span::styled(marker, style));
+            spans.push(Span::styled(marker, style.fg(ink)));
         }
         if let Some(line) = line {
-            spans.extend(line.spans.iter().cloned());
+            spans.extend(line.spans.iter().cloned().enumerate().map(|(i, mut span)| {
+                span.style = span.style.patch(style);
+                if hovered && i == 0 {
+                    span.style = span.style.add_modifier(Modifier::UNDERLINED);
+                }
+                span
+            }));
+            if action.is_some() {
+                spans.push(Span::styled(
+                    " ".repeat(text_width.saturating_sub(line.width())),
+                    style,
+                ));
+            }
         }
         row_offsets.push(lines.len());
         lines.push(Line::from(spans));
@@ -1888,9 +2046,11 @@ pub fn launch_empty_state(app: &App, area: Rect) -> LaunchEmptyState {
 mod launch_card_tests {
     use super::{
         LAUNCH_CARD_MEASURE, LaunchAction, launch_empty_state, launch_fit, launch_recent_entries,
-        launch_rows_for_app, refresh_launch_row_hitboxes, run_launch_card_row, text_display_width,
+        launch_rows_for_app, refresh_launch_row_hitboxes, reopen_pending_question,
+        run_launch_card_row, text_display_width,
     };
     use crate::tui::app::{App, LaunchRecentSession, LaunchRowId};
+    use codewhale_localization::{Locale, MessageId, tr};
     use ratatui::layout::Rect;
     use ratatui::text::Line;
     use unicode_segmentation::UnicodeSegmentation;
@@ -1902,6 +2062,7 @@ mod launch_card_tests {
         app.launch.visible = true;
         app.launch.recent_expanded = true;
         app.launch.claude_code_detected = false;
+        app.cached_skills.clear();
         app.launch.recent = titles
             .iter()
             .enumerate()
@@ -1978,7 +2139,7 @@ mod launch_card_tests {
         assert!(!super::launch_motion_active(&app, false, true));
         app.low_motion = false;
         app.launch.mark_reveal_started_at =
-            Some(std::time::Instant::now() - std::time::Duration::from_millis(361));
+            Some(std::time::Instant::now() - codewhale_ratatui::whale_motion::arrival::DURATION);
         assert!(!super::launch_motion_active(&app, false, true));
     }
 
@@ -2205,6 +2366,7 @@ mod launch_card_tests {
     #[test]
     fn startup_keeps_session_and_connector_details_behind_their_controls() {
         let mut app = with_mcp(app_with_recent(&["Private draft title"], 1));
+        app.onboarding_needs_api_key = false;
         app.launch.recent_expanded = false;
         for (width, height) in [(40, 8), (80, 24), (140, 36)] {
             let area = Rect::new(0, 0, width, height);
@@ -2215,12 +2377,21 @@ mod launch_card_tests {
                 [
                     LaunchRowId::NewSession,
                     LaunchRowId::ShowRecent,
-                    LaunchRowId::McpManager
+                    LaunchRowId::McpManager,
+                    LaunchRowId::Skills,
                 ]
             );
             assert_eq!(app.launch.menu_selected, None);
             let text = painted(&app, width, height).join("\n");
             assert!(text.contains("Recent") && text.contains("/mcp"), "{text}");
+            assert!(
+                text.contains("Skills") && text.contains("/skills"),
+                "{text}"
+            );
+            assert_eq!(
+                run_launch_card_row(&launch_rows_for_app(&app), Some(3)),
+                LaunchAction::Skills
+            );
             for hidden in [
                 "Private draft title",
                 "alibaba-cloud-ops",
@@ -2230,6 +2401,10 @@ mod launch_card_tests {
                 assert!(!text.contains(hidden), "{text}");
             }
         }
+        let empty_inventory = painted(&app, 80, 24);
+        app.cached_skills
+            .push(("fixture-skill".into(), "Callable skill".into()));
+        assert_eq!(painted(&app, 80, 24), empty_inventory);
         let server = app
             .mcp_snapshot
             .as_mut()
@@ -2245,6 +2420,50 @@ mod launch_card_tests {
     }
 
     #[test]
+    fn build_stamp_uses_the_space_beside_the_whale() {
+        let mut app = with_mcp(app_with_recent(&["one"], 1));
+        app.onboarding_needs_api_key = false;
+        app.launch.recent_expanded = false;
+        let build = "0.10.5 (123456789abc)";
+        for (width, height, full) in [(110, 36, true), (48, 8, true), (30, 8, false)] {
+            let state = super::build_launch_card(&app, Rect::new(0, 0, width, height), build);
+            let identity = state
+                .lines
+                .iter()
+                .map(flatten)
+                .find(|line| line.contains("codewhale  v"))
+                .expect("versioned identity");
+            let version = if full {
+                build
+            } else {
+                env!("CARGO_PKG_VERSION")
+            };
+            assert!(
+                identity.ends_with(&format!("codewhale  v{version}")),
+                "{identity}"
+            );
+            assert!(
+                text_display_width(&identity) <= usize::from(width),
+                "{identity}"
+            );
+            if width == 110 && !crate::tui::color_compat::ascii_safe_enabled() {
+                let rows_with_ink = state
+                    .lines
+                    .iter()
+                    .filter(|line| {
+                        line.spans.iter().any(|span| {
+                            span.content
+                                .chars()
+                                .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
+                        })
+                    })
+                    .count();
+                assert!(rows_with_ink > 10, "wide hero lost its largest pose");
+            }
+        }
+    }
+
+    #[test]
     fn the_fit_ladder_never_sheds_the_one_actionable_row() {
         for height in 1usize..=16 {
             for recent in 0usize..=5 {
@@ -2252,30 +2471,45 @@ mod launch_card_tests {
                     for (notice, whats_new) in [(false, 0), (true, 0), (false, 3), (true, 2)] {
                         for mcp in 0usize..=4 {
                             for setup in [false, true] {
-                                let fit = launch_fit(
-                                    height,
-                                    Some(recent),
-                                    has_more,
-                                    notice,
-                                    whats_new,
-                                    mcp,
-                                    setup,
-                                );
-                                assert!(fit.rows() <= height.max(1), "{height} {recent}: {fit:?}");
-                                assert!(fit.shown <= recent);
-                                assert!(fit.mcp <= mcp);
-                                if fit.shown < recent {
+                                for question in [false, true] {
+                                    let fit = launch_fit(
+                                        height,
+                                        Some(recent),
+                                        has_more,
+                                        notice,
+                                        whats_new,
+                                        mcp,
+                                        setup,
+                                        question,
+                                    );
                                     assert!(
-                                        fit.see_all || fit.rows() >= height,
-                                        "shed rows became unreachable: {fit:?}",
+                                        fit.rows() <= height.max(1),
+                                        "{height} {recent}: {fit:?}"
                                     );
-                                }
-                                if setup && !fit.setup {
-                                    assert_eq!(
-                                        (fit.shown, fit.mcp, fit.see_all),
-                                        (0, 0, false),
-                                        "the no-model line outlived other rows: {fit:?}",
-                                    );
+                                    assert!(fit.shown <= recent);
+                                    assert!(fit.extensions <= mcp);
+                                    if fit.shown < recent {
+                                        assert!(
+                                            fit.see_all || fit.rows() >= height,
+                                            "shed rows became unreachable: {fit:?}",
+                                        );
+                                    }
+                                    if setup && !fit.setup {
+                                        assert_eq!(
+                                            (fit.shown, fit.extensions, fit.see_all),
+                                            (0, 0, false),
+                                            "the no-model line outlived other rows: {fit:?}",
+                                        );
+                                    }
+                                    if question && !fit.question {
+                                        // The question row is the last optional
+                                        // line shed, so it goes only when the
+                                        // card has nothing left to give.
+                                        assert!(
+                                            !fit.setup && !fit.see_all && fit.whats_new == 0,
+                                            "the question row outlived a fuller card: {fit:?}"
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -2289,16 +2523,20 @@ mod launch_card_tests {
     fn a_keyless_launch_says_no_model_is_connected_and_how_to_fix_it() {
         let mut app = app_with_recent(&["Fix the parser"], 1);
         app.onboarding_needs_api_key = true;
+        refresh_launch_row_hitboxes(&mut app, Rect::new(0, 0, 100, 30));
+        let ids = row_ids(&app);
+        assert_eq!(ids.first(), Some(&LaunchRowId::ConnectModel), "{ids:?}");
         let lines = painted(&app, 100, 30).join("\n");
-        assert!(lines.contains("no model connected"), "{lines}");
-        assert!(lines.contains("/provider"), "{lines}");
-        // Even a pane too short for the recent list keeps the recovery line.
+        assert!(lines.contains("Connect a model"), "{lines}");
+        assert!(lines.contains("/connect"), "{lines}");
         let short = painted(&app, 100, 3).join("\n");
-        assert!(short.contains("no model connected"), "{short}");
+        assert!(short.contains("Connect a model"), "{short}");
 
         app.onboarding_needs_api_key = false;
+        refresh_launch_row_hitboxes(&mut app, Rect::new(0, 0, 100, 30));
+        assert!(!row_ids(&app).contains(&LaunchRowId::ConnectModel));
         let lines = painted(&app, 100, 30).join("\n");
-        assert!(!lines.contains("no model connected"), "{lines}");
+        assert!(!lines.contains("Connect a model"), "{lines}");
     }
 
     #[test]
@@ -2308,9 +2546,103 @@ mod launch_card_tests {
         assert!(text.contains("New session"));
         assert!(!text.contains("Recent"));
         assert!(!text.contains("No recent sessions"));
-        assert!(!launch_fit(24, Some(0), false, false, 0, 0, false).heading);
-        assert!(launch_fit(24, Some(0), true, false, 0, 0, false).heading);
-        assert!(launch_fit(24, Some(0), true, false, 0, 0, false).see_all);
+        assert!(!launch_fit(24, Some(0), false, false, 0, 0, false, false).heading);
+        assert!(launch_fit(24, Some(0), true, false, 0, 0, false, false).heading);
+        assert!(launch_fit(24, Some(0), true, false, 0, 0, false, false).see_all);
+    }
+
+    #[test]
+    fn a_pending_question_gets_its_own_row_and_reopens_its_card() {
+        let mut app = app_with_recent(&["Ship the launch card"], 1);
+        app.onboarding_needs_api_key = false;
+        refresh_launch_row_hitboxes(&mut app, Rect::new(0, 0, 100, 30));
+        assert!(!row_ids(&app).contains(&LaunchRowId::AnswerQuestion));
+
+        app.pending_user_input_prompt = Some((
+            "tool-call-1".to_string(),
+            codewhale_engine::tools::user_input::UserInputRequest {
+                require_typed_answers: false,
+                questions: vec![codewhale_engine::tools::user_input::UserInputQuestion {
+                    id: "pick".into(),
+                    header: "Which provider".into(),
+                    question: "Pick one".into(),
+                    detail: None,
+                    intent: None,
+                    options: Vec::new(),
+                    multi_select: false,
+                    allow_free_text: true,
+                }],
+            },
+        ));
+        refresh_launch_row_hitboxes(&mut app, Rect::new(0, 0, 100, 30));
+        let ids = row_ids(&app);
+        assert_eq!(ids.first(), Some(&LaunchRowId::AnswerQuestion), "{ids:?}");
+        assert!(
+            painted(&app, 100, 30)
+                .join("\n")
+                .contains("Action required")
+        );
+
+        // The row runs the same action the engine's question needs: the card
+        // is rebuilt from the retained request when the stack holds none.
+        assert_eq!(
+            run_launch_card_row(&launch_rows_for_app(&app), Some(0)),
+            LaunchAction::AnswerQuestion
+        );
+        assert!(reopen_pending_question(&mut app));
+        assert_eq!(
+            app.view_stack.top_kind(),
+            Some(crate::tui::views::ModalKind::UserInput)
+        );
+    }
+
+    #[test]
+    fn a_buried_question_is_raised_rather_than_rebuilt() {
+        let mut app = app_with_recent(&[], 0);
+        app.onboarding_needs_api_key = false;
+        app.pending_user_input_prompt = Some((
+            "tool-call-2".to_string(),
+            codewhale_engine::tools::user_input::UserInputRequest {
+                require_typed_answers: false,
+                questions: vec![codewhale_engine::tools::user_input::UserInputQuestion {
+                    id: "pick".into(),
+                    header: "Which provider".into(),
+                    question: "Pick one".into(),
+                    detail: None,
+                    intent: None,
+                    options: Vec::new(),
+                    multi_select: false,
+                    allow_free_text: true,
+                }],
+            },
+        ));
+        assert!(reopen_pending_question(&mut app));
+        // A second surface sits above the question, as a picker opened from
+        // the composer would.
+        app.view_stack.push(
+            crate::tui::launch_resume_confirm::LaunchResumeConfirmView::new(
+                "sess-1".to_string(),
+                "title".to_string(),
+                String::new(),
+                app.ui_locale,
+            ),
+        );
+        assert_eq!(
+            app.view_stack.top_kind(),
+            Some(crate::tui::views::ModalKind::LaunchResumeConfirm)
+        );
+
+        assert!(reopen_pending_question(&mut app));
+        assert_eq!(
+            app.view_stack.top_kind(),
+            Some(crate::tui::views::ModalKind::UserInput)
+        );
+        // Raising must move the one card: the surface that covered it comes
+        // back below, and no second question card is stacked underneath.
+        assert!(
+            app.view_stack
+                .contains_kind(crate::tui::views::ModalKind::LaunchResumeConfirm)
+        );
     }
 
     // --- the row reads as one object -----------------------------------
@@ -2339,15 +2671,24 @@ mod launch_card_tests {
     }
 
     #[test]
-    fn a_narrow_pane_spends_its_lane_on_the_title() {
-        let app = app_with_recent(&["Ship the launch card"], 1);
+    fn narrow_recent_rows_keep_the_age_only_when_it_leaves_a_readable_title() {
+        let short = "Ship the launch card";
+        let long = "Ship the launch card with its full title through narrow terminals";
+        let app = app_with_recent(&[short], 1);
         let row = recent_row_title(&app, 40, 24);
         let (entries, _) = launch_recent_entries(&app);
+        assert!(row.starts_with(short), "{row:?}");
+        assert!(row.ends_with(&entries[0].detail), "{row:?}");
+
+        let app = app_with_recent(&[long], 1);
+        let row = recent_row_title(&app, 40, 24);
+        let (entries, _) = launch_recent_entries(&app);
+        assert!(!row.contains(&entries[0].detail), "{row:?}");
+        let prefix = row.strip_suffix('…').expect("long title is truncated");
         assert!(
-            !row.contains(&entries[0].detail),
-            "age should have shed: {row:?}"
+            prefix.starts_with(short) && long.starts_with(prefix),
+            "{row:?}"
         );
-        assert!(row.starts_with("Ship the launch"), "{row:?}");
     }
 
     // --- scripts --------------------------------------------------------
@@ -2472,7 +2813,32 @@ mod launch_card_tests {
                 LaunchAction::McpManager
             );
 
-            for index in [1, mcp] {
+            app.launch.menu_selected = None;
+            app.launch.hovered_row = None;
+            let rest = launch_empty_state(&app, area);
+            let (_, first) = rest.rows[0];
+            let line = rest.lines[first].to_string();
+            assert!(line.contains(&rows[0].label), "{width}: {line}");
+            assert!(line.contains("/connect"), "{width}: {line}");
+            let hint = if crate::tui::color_compat::ascii_safe_enabled() {
+                if width == 40 {
+                    "Up/Down"
+                } else {
+                    "Up/Down move"
+                }
+            } else {
+                "↑↓ move"
+            };
+            assert!(line.contains(hint), "{width}: {line}");
+            let new_session = rows
+                .iter()
+                .position(|r| r.id == LaunchRowId::NewSession)
+                .unwrap();
+            let recent = rows
+                .iter()
+                .position(|r| matches!(r.id, LaunchRowId::Recent(_)))
+                .unwrap();
+            for index in [new_session, recent, mcp] {
                 app.launch.menu_selected = None;
                 app.launch.hovered_row = Some(index);
                 let hovered = launch_empty_state(&app, area);
@@ -2482,19 +2848,52 @@ mod launch_card_tests {
                 assert_eq!(hit.y, area.y + y as u16);
                 assert!(hit.right() <= area.right());
                 let text = hovered.lines[y].spans.last().unwrap();
-                assert_eq!(
-                    text.style.bg,
-                    codewhale_tui_kit::menu_style::hovered_row_style().bg
-                );
+                assert_eq!(text.style.bg, Some(app.ui_theme.elevated_bg));
+                assert!(hovered.lines[y].spans.iter().any(|s| {
+                    s.style
+                        .add_modifier
+                        .contains(ratatui::style::Modifier::UNDERLINED)
+                        && s.content.contains(rows[index].label.as_str())
+                }));
+                assert_eq!(app.launch.menu_selected, None);
 
                 app.launch.menu_selected = Some(index);
                 let selected = launch_empty_state(&app, area);
+                if width >= 80 {
+                    assert!(selected.lines[y].to_string().contains("Enter open"));
+                }
                 assert_eq!(
                     selected.lines[y].spans.last().unwrap().style,
-                    codewhale_tui_kit::menu_style::selected_row_bg_style().bold()
+                    codewhale_tui_kit::menu_style::theme_selected_row_style(&app.ui_theme)
                 );
                 // Neither the whale nor the leading whitespace changes color.
                 assert_eq!(selected.lines[y].spans[0].style.bg, None);
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_return_keeps_its_shortcut_and_fits_localized_focus_cues() {
+        let mut app = app_with_recent(&["Recent proof"], 1);
+        app.launch.return_to_session = true;
+        for locale in [Locale::En, Locale::Ja] {
+            app.ui_locale = locale;
+            let title = tr(locale, MessageId::HomeBackToConversation);
+            for width in [34, 40, 60] {
+                app.launch.menu_selected = Some(0);
+                let state = launch_empty_state(&app, Rect::new(0, 0, width, 12));
+                let (id, first) = &state.rows[0];
+                assert_eq!(*id, LaunchRowId::ReturnToSession);
+                let line = state.lines[*first].to_string();
+                assert!(line.contains(title.as_ref()), "{width}: {line}");
+                assert!(line.contains("Esc"), "{width}: {line}");
+                if width >= 40 {
+                    assert!(line.contains("Enter"), "{width}: {line}");
+                }
+                if width >= 60 || locale == Locale::Ja {
+                    let open = tr(locale, MessageId::LaunchHintOpen);
+                    assert!(line.contains(&format!("Enter {open}")), "{width}: {line}");
+                }
             }
         }
     }
@@ -2539,6 +2938,44 @@ mod launch_card_tests {
             }
         }
     }
+
+    #[test]
+    fn whats_new_launch_lines_preserves_and_wraps_summary_at_narrow_width() {
+        let mut app = app_with_recent(&["one"], 1);
+        let mut notice = crate::whats_new::WhatsNewNotice::for_version(
+            codewhale_localization::Locale::En,
+            "0.10.5",
+        );
+        notice.summary = Some(
+            "Faster startup, cleaner permission warnings, and reliable compaction cache reuse."
+                .to_string(),
+        );
+        notice.counts = Some("2 features, 4 fixes".to_string());
+        app.launch.whats_new = Some(notice);
+
+        let lines = super::whats_new_launch_lines(&app, 42);
+        let joined = lines
+            .iter()
+            .map(|(line, _)| line.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            joined.contains("Faster startup") && joined.contains("compaction cache reuse"),
+            "narrow launch notice dropped release summary: {lines:?}"
+        );
+        assert!(
+            !joined.contains("2 features, 4 fixes"),
+            "narrow launch notice should wrap summary instead of falling back to counts: {lines:?}"
+        );
+        for (line, muted) in &lines {
+            if !muted {
+                assert!(
+                    text_display_width(line) <= 42,
+                    "wrapped summary line exceeds 42 cells: {line:?}"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2546,7 +2983,7 @@ mod empty_state_caption_tests {
     use super::{empty_state_caption, shorten_workspace};
     use unicode_width::UnicodeWidthStr;
 
-    const DEEP: &str = "/private/tmp/claude-501/-Volumes-VIXinSSD-CW-codewhale/34267917-11f4-4d15-911a-2a8acd5c49e1/scratchpad/surface/ws2";
+    const DEEP: &str = "/private/tmp/claude-501/-Volumes-WorkSSD-project-codewhale/34267917-11f4-4d15-911a-2a8acd5c49e1/scratchpad/surface/ws2";
 
     #[test]
     fn caption_stays_narrow_enough_to_actually_centre() {
@@ -2649,8 +3086,7 @@ mod empty_state_caption_tests {
 /// Whether the launch screen has a visible transition or ambient scene.
 #[must_use]
 pub fn launch_motion_active(app: &App, obscured: bool, ambient_settled: bool) -> bool {
-    if !app.launch.visible
-        || obscured
+    if obscured
         || app.onboarding != OnboardingState::None
         || !app.view_stack.is_empty()
         || !app.motion_policy().allows_decorative()
@@ -2658,13 +3094,36 @@ pub fn launch_motion_active(app: &App, obscured: bool, ambient_settled: bool) ->
         return false;
     }
     let now = app.ambient_clock_ms;
-    let dissolve = app.launch.card_dissolve_progress(now, true);
-    let dissolving = dissolve > 0.0 && dissolve < 1.0;
+    if !app.launch.visible {
+        return app.launch.session_handoff_active(now, true)
+            && crate::tui::widgets::should_render_empty_state(app);
+    }
+    let dissolving = app.launch.dissolve_started_ms.is_some()
+        && app.launch.card_dissolve_progress(now, true) < 1.0;
     let water_alive = app.theme_id == codewhale_palette::ThemeId::Underwater && !ambient_settled;
     let revealing = !app.launch.return_to_session
         && !crate::tui::color_compat::ascii_safe_enabled()
         && app.launch.mark_reveal_started_at.is_some_and(|started| {
-            started.elapsed().as_millis() < codewhale_tui_kit::mark::REVEAL_MS
+            started.elapsed() < codewhale_ratatui::whale_motion::arrival::DURATION
         });
     revealing || dissolving || water_alive
+}
+
+#[cfg(test)]
+mod truncate_to_width_tests {
+    use super::truncate_to_width;
+
+    #[test]
+    fn truncate_to_width_keeps_graphemes_whole() {
+        assert_eq!(truncate_to_width("日本語のテキスト", 8), "日本語…");
+        assert_eq!(
+            truncate_to_width("e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}", 4),
+            "e\u{301}e\u{301}e\u{301}…"
+        );
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+        assert_eq!(
+            truncate_to_width(&family.repeat(3), 4),
+            format!("{family}…")
+        );
+    }
 }

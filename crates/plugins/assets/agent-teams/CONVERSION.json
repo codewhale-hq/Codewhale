@@ -1,0 +1,31 @@
+{
+  "schema": "codewhale.plugin-conversion.v1",
+  "source": {
+    "dialect": "dsh",
+    "package": "@nanmicoder/dsh-agent-teams",
+    "version": "0.1.29"
+  },
+  "client_closures": [
+    {
+      "root": "",
+      "package": "@nanmicoder/dsh-agent-teams",
+      "entry": "lib/client.js",
+      "bytes": 258251,
+      "files": {
+        "lib/client.js": "10b8e9a41ff1325be33c698aadb795a12eec65c55642102dd2c74c40d1598af6"
+      },
+      "imports": {
+        "lib/client.js": {
+          "@deepseek-ai/dsh-client-ui-primitives": null,
+          "react": null,
+          "react/jsx-runtime": null
+        }
+      },
+      "host_provided": [
+        "@deepseek-ai/dsh-client-ui-primitives",
+        "react",
+        "react/jsx-runtime"
+      ]
+    }
+  ]
+}

@@ -5,6 +5,7 @@
 
 use super::SharedCommandHost;
 use crate::tui::app::App;
+use crate::tui::app::StatusToastLevel;
 use crate::tui::history::HistoryCell;
 use codewhale_command_contract::facets::*;
 use codewhale_dependencies::{ExternalTool, Git};
@@ -83,7 +84,10 @@ impl CommandDebugHistoryContext for DebugOperationsAdapter<'_> {
         // to the composer and be overwritten, or sent in place of this edit.
         // Return it to the queue first — the same hand-back as Esc.
         if app.cancel_queued_draft_edit() {
-            app.status_message = Some("Queued edit canceled; follow-up restored".to_string());
+            app.show_command_result(
+                "Queued edit canceled; follow-up restored".to_string(),
+                StatusToastLevel::Warning,
+            );
         }
         app.input = input;
         app.cursor_position = app.input.chars().count();
@@ -94,14 +98,7 @@ impl CommandDebugHistoryContext for DebugOperationsAdapter<'_> {
     }
 }
 
-impl CommandDebugUndoContext for DebugOperationsAdapter<'_> {
-    fn undo_files(&mut self, _force: bool) -> DebugUndoOutcome {
-        DebugUndoOutcome::RestoreBlocked(
-            "File undo requires the interactive Engine admission boundary; use /undo or /restore."
-                .to_string(),
-        )
-    }
-}
+impl CommandDebugUndoContext for DebugOperationsAdapter<'_> {}
 
 impl CommandDebugDiffContext for DebugOperationsAdapter<'_> {
     fn diff(&self) -> DebugDiffObservation {
@@ -447,8 +444,12 @@ pub(crate) fn plan_undo_range(input: UndoRangeInput) -> anyhow::Result<UndoRange
                         "list_dir" => {
                             codewhale_engine::tools::file::ListDirTool.is_read_only_for(input)
                         }
-                        "File" => codewhale_engine::tools::file_tool::FileTool::with_patch("File")
-                            .is_read_only_for(input),
+                        "File" => matches!(
+                            codewhale_execpolicy::canonical_action::canonical_action_alias(
+                                name, input
+                            ),
+                            "read_file" | "list_dir" | "file_search" | "grep_files"
+                        ),
                         _ => false,
                     };
                     let writes =

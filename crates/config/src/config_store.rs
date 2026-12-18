@@ -108,15 +108,74 @@ pub fn toml_error_location(source: Option<&str>, err: &toml::de::Error) -> Strin
     }
 }
 
+#[must_use]
+pub fn masked_toml_location(source: &str, offset: usize) -> String {
+    let mut offset = offset.min(source.len());
+    while !source.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    let before = &source[..offset];
+    let line = before.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let left = before
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .count();
+    let rest = source[offset..]
+        .split(['\n', '\r'])
+        .next()
+        .unwrap_or_default();
+    let display_left = left.min(32);
+    let right = rest.chars().take(33).count();
+    let clipped = if left > display_left { "..." } else { "" };
+    let mask = "*".repeat(display_left + right);
+    let pad = " ".repeat(clipped.len() + display_left);
+    format!(
+        "line {line}, column {}\n  | {clipped}{mask}\n  | {pad}^",
+        left + 1
+    )
+}
+
+#[must_use]
+pub fn toml_field_offset(source: &str, path: &[&str]) -> Option<usize> {
+    let doc = toml_edit::Document::parse(source).ok()?;
+    let (field, parents) = path.split_last()?;
+    let mut table: &dyn toml_edit::TableLike = doc.as_table();
+    for parent in parents {
+        table = table.get(parent)?.as_table_like()?;
+    }
+    table.key(field)?.span().map(|span| span.start)
+}
+
 /// [`toml_error_location`] for an error from [`parse_config_toml_with_receipt`].
-/// A file with legacy top-level keys is parsed from a rewritten copy whose
-/// offsets name nothing the user wrote, so only the key path is reported.
+/// For rewritten legacy files, recover the field location from the original text.
 pub(crate) fn config_toml_error_location(raw: &str, err: &toml::de::Error) -> String {
     let rewritten = matches!(
         legacy_root::canonicalize_text(raw),
         Ok((std::borrow::Cow::Owned(_), _))
     );
-    toml_error_location((!rewritten).then_some(raw), err)
+    let location = toml_error_location((!rewritten).then_some(raw), err);
+    let key = toml_error_location(None, err);
+    let offset = if rewritten {
+        key.strip_prefix("in `")
+            .and_then(|key| key.strip_suffix('`'))
+            .and_then(|path| toml_field_offset(raw, &path.split('.').collect::<Vec<_>>()))
+    } else {
+        err.span().map(|span| span.start)
+    };
+    match offset {
+        Some(offset) => {
+            let masked = masked_toml_location(raw, offset);
+            if rewritten {
+                format!("{location}, {masked}")
+            } else {
+                let excerpt = masked.split_once('\n').map_or("", |(_, excerpt)| excerpt);
+                format!("{location}\n{excerpt}")
+            }
+        }
+        None => location,
+    }
 }
 
 /// Parse any `config.toml`-shaped document into [`ConfigToml`], moving legacy
@@ -157,11 +216,57 @@ impl ConfigStore {
         self.original_raw.as_deref()
     }
 
+    pub fn provider_field_offset(
+        &self,
+        provider: crate::ProviderKind,
+        field: legacy_root::LegacyRootField,
+    ) -> Option<usize> {
+        let raw = self.original_body()?;
+        let doc = toml_edit::Document::parse(raw).ok()?;
+        let canonical = provider.provider().provider_config_key();
+        let supplied_by_root = self.legacy_root_migration().notes.iter().any(|note| {
+            matches!(note, legacy_root::LegacyRootNote::Moved { scope: None, field: moved, to } if *moved == field && to.strip_prefix("providers.") == Some(canonical))
+        });
+        if supplied_by_root {
+            return field
+                .root_keys()
+                .iter()
+                .find_map(|name| doc.as_table().key(name)?.span().map(|span| span.start));
+        }
+        if let Some(providers) = doc
+            .get("providers")
+            .and_then(toml_edit::Item::as_table_like)
+        {
+            for (name, item) in providers.iter() {
+                if !self.config.providers.extras.contains_key(name)
+                    && (name == canonical
+                        || crate::ProviderKind::parse_config_identity(name) == Some(provider))
+                    && let Some(span) = item
+                        .as_table_like()
+                        .and_then(|table| table.key(field.key()))
+                        .and_then(toml_edit::Key::span)
+                {
+                    return Some(span.start);
+                }
+            }
+        }
+        None
+    }
+
     pub fn load(path: Option<PathBuf>) -> Result<Self> {
         let path = resolve_config_path(path)?;
         let (config, original_raw, legacy_root) = if checked_path_exists(&path)? {
             let raw = read_checked_config_file(&path)?;
             let (mut parsed, receipt) = parse_config_toml_with_receipt(&raw).map_err(|err| {
+                if crate::config_path_is_workspace_scoped(&path)
+                    && let Ok(document) = toml::from_str::<toml::Value>(&raw)
+                    && let Some(reason) = crate::project_policy_error(&raw, &document)
+                {
+                    return anyhow::anyhow!(
+                        "invalid project config at {}: {reason}",
+                        quote_os_path(&path)
+                    );
+                }
                 anyhow::anyhow!(
                     "failed to parse config at {} ({}); file contents were omitted",
                     quote_os_path(&path),
@@ -265,6 +370,26 @@ impl ConfigStore {
         }
         replace_config_document_if_unchanged(&path, self.original_raw.as_deref(), &body)?;
         self.original_raw = Some(body);
+        Ok(())
+    }
+
+    pub fn save_root_unset(&mut self, key: &str) -> Result<()> {
+        if matches!(key, "provider" | "model" | "default_text_model")
+            && !self.legacy_root.is_empty()
+        {
+            return self.save();
+        }
+        let Some(original) = self.original_raw.as_deref() else {
+            return Ok(());
+        };
+        let mut document = original
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|_| anyhow::anyhow!("failed to edit config; file contents were omitted"))?;
+        if config_document::unset_config_document_value(&mut document, &[key])? {
+            let body = document.to_string();
+            replace_config_document_if_unchanged(&self.path, Some(original), &body)?;
+            self.original_raw = Some(body);
+        }
         Ok(())
     }
 

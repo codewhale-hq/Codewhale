@@ -368,6 +368,8 @@ pub struct AutomationRecordView {
     pub record: AutomationRecord,
     pub scheduled_here: bool,
     pub execution_ownership: AutomationExecutionOwnership,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused_reason: Option<&'static str>,
 }
 
 impl AutomationRecord {
@@ -1384,6 +1386,9 @@ impl AutomationManager {
                 "rrule": record.rrule,
                 "status": record.status,
                 "next_run_at": record.next_run_at,
+                // Nothing pauses a schedule for its own permissions now; the
+                // key stays so subscribers keep one event shape.
+                "paused_reason": serde_json::Value::Null,
             }),
         );
     }
@@ -1431,6 +1436,10 @@ impl AutomationManager {
             record,
             scheduled_here,
             execution_ownership,
+            // Kept in the shape for clients built against the 0.10.5 surface.
+            // Nothing sets it now: the record's own permissions are the owner's
+            // choice, not a reason to refuse it.
+            paused_reason: None,
         }
     }
 
@@ -5800,6 +5809,48 @@ mod tests {
         assert!(explicit_task.allow_shell);
         assert!(explicit_task.trust_mode);
         assert!(explicit_task.auto_approve);
+
+        task_manager.shutdown();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn automation_dispatch_carries_the_permissions_the_owner_chose() -> Result<()> {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let task_manager = TaskManager::start_with_executor(
+            automation_task_config(tempdir.path().join("tasks")),
+            std::sync::Arc::new(AutomationNoopExecutor),
+        )
+        .await?;
+
+        // A schedule an owner explicitly gave shell, trust or unattended
+        // approval runs with exactly those settings. The bits travel from the
+        // record through the dispatch binding into the task, so the choice made
+        // in the form is the choice the run is executed under.
+        for (label, allow_shell, trust_mode, auto_approve) in [
+            ("auto_approve", Some(false), Some(false), Some(true)),
+            ("trust_mode", Some(false), Some(true), Some(false)),
+            ("allow_shell", Some(true), Some(false), Some(false)),
+            ("all", Some(true), Some(true), Some(true)),
+        ] {
+            let automation = automation_record_with_settings(
+                Some("agent"),
+                allow_shell,
+                trust_mode,
+                auto_approve,
+            );
+            let mut run = queued_run_for(&automation);
+            bind_run_dispatch(&mut run, &automation, &task_manager.data_dir(), false)
+                .unwrap_or_else(|error| panic!("{label} must bind: {error}"));
+            enqueue_run_task(&mut run, &task_manager).await;
+            assert!(run.error.is_none(), "{label}: {:?}", run.error);
+            let task = task_manager
+                .get_task(run.task_id.as_deref().expect("task id"))
+                .await?;
+            assert_eq!(task.allow_shell, allow_shell.unwrap_or(false), "{label}");
+            assert_eq!(task.trust_mode, trust_mode.unwrap_or(false), "{label}");
+            assert_eq!(task.auto_approve, auto_approve.unwrap_or(false), "{label}");
+        }
 
         task_manager.shutdown();
         Ok(())

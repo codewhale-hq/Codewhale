@@ -8,7 +8,7 @@ from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location(
     "contributor_wall",
-    Path(__file__).resolve().parents[1] / "contributor-wall.py",
+    Path(__file__).resolve().with_name("contributor-wall.py"),
 )
 WALL = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(WALL)

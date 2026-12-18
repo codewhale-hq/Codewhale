@@ -123,9 +123,6 @@ pub(super) fn render_run_report(record: &WorkflowRunRecord) -> String {
     if let Some(completed) = record.completed_at_ms {
         out.push_str(&format!("- completed_at_ms: {completed}\n"));
     }
-    if let Some(budget) = record.token_budget {
-        out.push_str(&format!("- token_budget: {budget}\n"));
-    }
     out.push_str(&format!("- child_agents: {}\n", record.child_ids.len()));
     if let Some(error) = record.error.as_deref() {
         out.push_str(&format!("- error: {error}\n"));
@@ -150,12 +147,6 @@ pub(super) fn render_run_report(record: &WorkflowRunRecord) -> String {
                 .or(failure.phase.as_deref())
                 .unwrap_or("task");
             out.push_str(&format!("- {slot}: {}\n", failure.message));
-        }
-    }
-    if !record.gate_status.is_empty() {
-        out.push_str("\n## Gates\n\n");
-        for line in &record.gate_status {
-            out.push_str(&format!("- {line:?}\n"));
         }
     }
     if !record.progress.is_empty() {

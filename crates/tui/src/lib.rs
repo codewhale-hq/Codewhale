@@ -21,22 +21,26 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
-use tempfile::NamedTempFile;
+#[cfg(not(unix))]
 use wait_timeout::ChildExt;
 
 use codewhale_dependencies::ExternalTool;
 
+mod agent_profiles;
 mod commands;
 mod composer_history;
 mod composer_stash;
 #[cfg(test)]
 mod conformance;
 mod context_report;
+pub mod docs_manifest;
 /// Guarded installation I/O reusing Engine's confined file primitives.
 mod doctor;
 mod doctor_fix;
+mod fleet_results;
 use codewhale_engine::fleet::executor::exec_stream_final_answer_excerpt;
 mod integrations;
+mod mcp_cli;
 #[cfg(test)]
 mod plugins_dsh_tests;
 #[cfg(test)]
@@ -61,24 +65,31 @@ mod tui;
 pub use tui::ambient_life::pet_sim as pet;
 pub mod whats_new;
 
-use crate::tui::app::ScreenMode;
+#[cfg(test)]
+use crate::doctor::DOCTOR_PROBE_TIMEOUT;
+use crate::doctor::{
+    DoctorAccountListingError, doctor_live_probe_failure, doctor_probe_timed_out,
+    test_api_connectivity,
+};
 use codewhale_app_server::eval::EvalHarness;
 use codewhale_app_server::eval::EvalHarnessConfig;
 use codewhale_app_server::eval::ScenarioStepKind;
 use codewhale_app_server::exec_agent::{
     CliAutoRoute, ExecOutputFormat, ExecStreamEvent, ExecStreamInputAnalysis, ExecStreamMeta,
-    ONE_SHOT_DEFAULT_MAX_STEPS, admit_cli_saved_operation, cli_reasoning_effort_value,
-    config_for_cli_route, emit_exec_stream_event, exec_max_steps, exec_stream_provider_route,
-    exec_stream_session_ref, paths_equal_for_config, resolve_cli_exec_route, run_exec_agent,
-    start_binary_sha256, tool_artifact_receipt, validate_exec_tool_authority_resume,
+    ExecSummary, ExecUsageStatus, ONE_SHOT_DEFAULT_MAX_STEPS, admit_cli_saved_operation,
+    cli_reasoning_effort_value, config_for_cli_route, emit_exec_stream_event, exec_max_steps,
+    exec_stream_provider_route, exec_stream_session_ref, parse_exec_json_schema,
+    paths_equal_for_config, resolve_cli_exec_route, run_exec_agent, start_binary_sha256,
+    tool_artifact_receipt, validate_exec_tool_authority_resume, write_exec_failure_receipt,
+    write_exec_json_receipt,
 };
 use codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL;
-use codewhale_engine::llm_client::LlmClient;
 use codewhale_engine::mcp::{McpCommandAvailability, McpPool};
 #[cfg(test)]
 use codewhale_engine::session_manager::create_saved_session;
 use codewhale_engine::session_manager::{SessionManager, truncate_id};
 use codewhale_mcp::config::{McpServerConfig, McpServerOAuthConfig, is_relative_stdio_path_arg};
+#[cfg(test)]
 use codewhale_models::Role;
 #[cfg(test)]
 use codewhale_models::{ContentBlock, Message, SystemPrompt};
@@ -133,6 +144,10 @@ struct Cli {
     /// With `--resume` or `--continue` it must match the session's saved mode.
     #[arg(long = "conversation-mode", value_name = "MODE")]
     conversation_mode: Option<String>,
+    #[arg(long = "agent", value_name = "AGENT_ID")]
+    agent: Option<String>,
+    #[arg(long = "agent-transport", value_name = "TRANSPORT")]
+    agent_transport: Option<String>,
 }
 
 impl std::ops::Deref for Cli {
@@ -147,8 +162,6 @@ impl std::ops::Deref for Cli {
 enum Commands {
     /// Run system diagnostics and check configuration
     Doctor(DoctorArgs),
-    /// Summarize failure signals from a local JSONL session log without raw content
-    SessionDiagnostics(SessionDiagnosticsArgs),
     #[command(about = "Install a local, GitHub or version-pinned npm plugin bundle")]
     Install { source: String },
     #[command(
@@ -193,14 +206,6 @@ enum Commands {
     },
     /// Create default AGENTS.md in current directory
     Init,
-    /// Sign in to your Codewhale account (use the `codewhale` CLI).
-    Login {
-        /// Legacy provider-key flag: rejected with a redirect to `auth set`.
-        #[arg(long, hide = true)]
-        api_key: Option<String>,
-    },
-    /// Remove the saved API key
-    Logout,
     /// Manage provider authentication flows.
     Auth(TuiAuthArgs),
     /// List cached models, or update catalogs for configured providers
@@ -213,32 +218,15 @@ enum Commands {
     /// Manage local Agent fleet runs and workers (`fleet` is a compatibility alias)
     #[command(name = "fleet")]
     Fleet(FleetArgs),
+    #[command(visible_alias = "whales", about = "Manage saved agent profiles")]
+    Agents(agent_profiles::AgentProfilesArgs),
     /// Internal model-free Workflow tool dispatcher used by Lane Runtime.
     #[command(name = "workflow-tool", hide = true)]
     WorkflowTool(WorkflowToolArgs),
     /// Run a code review over a git diff
     Review(ReviewArgs),
-    /// Open the TUI pre-seeded with a GitHub PR's title, body, and diff
-    Pr {
-        /// PR number
-        #[arg(value_name = "NUMBER")]
-        number: u32,
-        /// Repository in `owner/name` form. Defaults to the current
-        /// workspace's `gh` config (i.e. the repo gh thinks you're in).
-        #[arg(short = 'R', long)]
-        repo: Option<String>,
-        /// Skip `gh pr checkout` even if gh is available. By default
-        /// the working tree is left as-is — checkout is opt-in via
-        /// `--checkout` because dirty trees fail it loudly.
-        #[arg(long, default_value_t = false)]
-        checkout: bool,
-    },
-    /// Apply a patch file (or stdin) to the working tree
-    Apply(ApplyArgs),
     /// Run the offline evaluation harness (no network/LLM calls)
     Eval(EvalArgs),
-    /// Score a run's token/cache/cost from recorded turns; flag regressions vs a baseline
-    Scorecard(ScorecardArgs),
     /// Manage MCP servers
     Mcp {
         #[command(subcommand)]
@@ -475,13 +463,99 @@ enum SessionsCommand {
         )]
         dry_run: bool,
     },
+    #[command(
+        about = "Archive oldest journal entries from an oversized session so it fits under the full-history transport limit (report only unless --apply is given)"
+    )]
+    Trim {
+        #[arg(
+            value_name = "SESSION_ID",
+            help = "Session id (or unambiguous id prefix) to trim"
+        )]
+        id: String,
+        #[arg(
+            long = "keep-mib",
+            value_name = "MIB",
+            default_value_t = 7.0,
+            help = "Target carried size in MiB (0.5 to 8.0, default: 7.0)"
+        )]
+        keep_mib: f64,
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Archive removed entries and rewrite the session (default: report only)"
+        )]
+        apply: bool,
+    },
+    #[command(
+        about = "Inspect, losslessly compact, or explicitly prune session journal archives (.journal-archive)"
+    )]
+    Archive {
+        #[command(subcommand)]
+        command: Option<SessionsArchiveCommand>,
+        #[arg(long, default_value_t = false, help = "Emit machine-readable JSON")]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum SessionsArchiveCommand {
+    #[command(about = "List journal archive disk usage by session (default)")]
+    List {
+        #[arg(long, default_value_t = false, help = "Emit machine-readable JSON")]
+        json: bool,
+    },
+    #[command(
+        about = "Losslessly compress and deduplicate closed-session journal archives without deleting entries (report only unless --apply is given)"
+    )]
+    Compact {
+        #[arg(
+            value_name = "SESSION_ID",
+            help = "Optional session id (or unambiguous prefix) to compact"
+        )]
+        session_id: Option<String>,
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Write compressed .jsonl.xz segments and remove raw/duplicate files (default: report only)"
+        )]
+        apply: bool,
+        #[arg(long, default_value_t = false, help = "Emit machine-readable JSON")]
+        json: bool,
+    },
+    #[command(
+        about = "Explicitly delete selected journal archive files (report only unless --apply is given)"
+    )]
+    Prune {
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Only target orphaned archives whose saved session and checkpoint no longer exist"
+        )]
+        orphans_only: bool,
+        #[arg(
+            long,
+            value_name = "SESSION_ID",
+            help = "Target one session id (or unambiguous prefix)"
+        )]
+        session: Option<String>,
+        #[arg(
+            long = "older-than-days",
+            value_name = "DAYS",
+            help = "Only target archive files last modified at least this many days ago"
+        )]
+        older_than_days: Option<u64>,
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Delete the listed journal archive files (default: report only)"
+        )]
+        apply: bool,
+        #[arg(long, default_value_t = false, help = "Emit machine-readable JSON")]
+        json: bool,
+    },
 }
 
 #[derive(Args, Debug, Clone)]
-#[command(after_help = codewhale_localization::tr(
-    codewhale_localization::resolve_locale("auto"),
-    codewhale_localization::MessageId::ExecAfterHelp,
-))]
 struct ExecArgs {
     /// Override model for this run
     #[arg(long)]
@@ -552,8 +626,9 @@ struct ExecArgs {
     /// Fire the configured hooks in this run (opt-in). On the headless path
     /// the engine-side events are `tool_call_before` — which may still deny
     /// a call — and `shell_env`. A hook `ask` resolves fail-closed because
-    /// nothing can prompt headlessly. Fleet worker subprocesses never fire
-    /// operator hooks.
+    /// nothing can prompt headlessly. Operator hooks gate the root agent and
+    /// do not run for in-process sub-agents (`agent` tool children) or Fleet
+    /// worker subprocesses.
     #[arg(long, default_value_t = false)]
     hooks: bool,
     /// Run one answer with no tools. The default offers the normal tool
@@ -571,6 +646,13 @@ struct ExecArgs {
     /// resumed session it must match the session's saved mode.
     #[arg(long = "conversation-mode", value_name = "MODE")]
     conversation_mode: Option<String>,
+    #[arg(long = "agent", value_name = "AGENT_ID")]
+    agent: Option<String>,
+    #[arg(long = "agent-transport", value_name = "TRANSPORT")]
+    agent_transport: Option<String>,
+    /// JSON Schema (inline JSON or `@file`) the final answer must satisfy.
+    #[arg(long = "json-schema", value_name = "SCHEMA")]
+    json_schema: Option<String>,
     #[arg(
         value_name = "PROMPT",
         trailing_var_arg = true,
@@ -686,7 +768,14 @@ enum TuiAuthCommand {
     XaiDevice,
     /// Sign in with ChatGPT for Codex subscription access; run again to switch accounts.
     #[command(name = "chatgpt")]
-    Chatgpt,
+    Chatgpt {
+        /// Reauthorize the currently selected ChatGPT account and workspace instead of starting a fresh account login.
+        #[arg(long, default_value_t = false, conflicts_with = "new_account")]
+        reauth: bool,
+        /// Compatibility alias for the default fresh-account login.
+        #[arg(long = "new-account", alias = "switch", default_value_t = false)]
+        new_account: bool,
+    },
     /// Revoke Codewhale-owned ChatGPT tokens. Codex CLI consent is unchanged.
     #[command(name = "chatgpt-revoke")]
     ChatgptRevoke,
@@ -760,19 +849,6 @@ fn shell_only_exec_allowed_tools() -> Vec<String> {
         .collect()
 }
 
-/// Whether an `exec` run is offered tools. The default is the normal tool
-/// surface, still approval-gated by the configured sandbox. `--no-tools` is
-/// the explicit one-shot. A resumed session and a Fleet authority envelope
-/// keep their own surface.
-fn exec_grants_tool_surface(
-    args: &ExecArgs,
-    _yolo: bool,
-    _resuming: bool,
-    _env_tool_surface: bool,
-) -> bool {
-    !args.no_tools
-}
-
 /// Flags that only shape a tool surface, passed on a run that has none.
 fn exec_tool_flags_without_grant(args: &ExecArgs) -> Vec<&'static str> {
     [
@@ -810,10 +886,71 @@ enum FleetCommand {
     Init,
     /// Create a run from a task spec and start the foreground manager loop
     Run(FleetRunArgs),
+    #[command(
+        about = "Preview a Fleet run's combined web files locally for up to 30 minutes. Press Ctrl+C to stop"
+    )]
+    Build {
+        #[arg(value_name = "RUN_ID")]
+        run_id: String,
+        #[arg(long, help = "Print the snapshot manifest without starting a server")]
+        check: bool,
+        #[arg(long, value_name = "FULL_ID", help = "Require this exact snapshot ID")]
+        expect: Option<String>,
+    },
     /// List durable fleet runs from this workspace's ledger
     List,
-    /// Show queued/running/completed/failed/stale fleet counts
-    Status,
+    #[command(about = "Show workspace totals or a mission's assignments, files and checks")]
+    Status(FleetReportArgs),
+    #[command(about = "Follow one mission for up to a minute, stopping when it settles")]
+    Watch {
+        #[arg(value_name = "RUN_ID")]
+        run_id: Option<String>,
+        #[arg(long, help = "Print the current snapshot and exit")]
+        once: bool,
+        #[arg(long, help = "Print one JSON object per changed snapshot")]
+        json: bool,
+    },
+    #[command(about = "Show active assignments, recorded worker load and token usage")]
+    Resources {
+        #[arg(value_name = "RUN_ID")]
+        run_id: Option<String>,
+        #[arg(long, help = "Print one JSON object")]
+        json: bool,
+    },
+    #[command(about = "Inspect recorded changes for a mission or one assignment")]
+    Changes(FleetReportArgs),
+    #[command(about = "Show configured checks and their latest results")]
+    Checks(FleetReportArgs),
+    #[command(about = "Remember a mission for this project")]
+    Select {
+        #[arg(value_name = "RUN_ID")]
+        run_id: String,
+    },
+    #[command(about = "List saved builds for this project or a specific mission")]
+    Builds {
+        #[arg(value_name = "RUN_ID")]
+        run_id: Option<String>,
+        #[arg(long, help = "Print build records as JSON")]
+        json: bool,
+    },
+    #[command(about = "Show files and differences between two saved builds")]
+    Compare {
+        #[arg(value_name = "BEFORE_FULL_ID")]
+        before: String,
+        #[arg(value_name = "AFTER_FULL_ID")]
+        after: String,
+        #[arg(long, help = "Print build comparison as JSON")]
+        json: bool,
+    },
+    #[command(
+        about = "Open a saved build locally without changing project files. Press Ctrl+C to stop"
+    )]
+    Restore {
+        #[arg(value_name = "FULL_ID")]
+        id: String,
+    },
+    #[command(about = "Recheck and open the selected mission's last prepared build")]
+    Reopen,
     /// Inspect one worker's status, heartbeat, latest event, and artifacts
     Inspect {
         /// Worker id printed by `codewhale fleet run`
@@ -855,6 +992,21 @@ enum FleetCommand {
     },
     /// Render a redacted fleet alert payload without sending it
     AlertDryRun(FleetAlertDryRunArgs),
+}
+
+#[derive(Args, Debug, Clone)]
+struct FleetReportArgs {
+    #[arg(long, help = "Print a JSON report for one mission")]
+    json: bool,
+    #[arg(value_name = "RUN_ID")]
+    run_id: Option<String>,
+    #[arg(long, value_name = "TASK_ID", help = "Show a single assignment")]
+    task: Option<String>,
+    #[arg(
+        long,
+        help = "Include assignment settings, attempts and session references"
+    )]
+    details: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -1132,8 +1284,99 @@ fn read_stdin_context(grace: Duration) -> Result<Option<String>> {
     read_capped_text(stdin.lock(), MAX_EXEC_PROMPT_BYTES, "exec prompt on stdin").map(Some)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn windows_pipe_ready(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    grace: Duration,
+) -> io::Result<bool> {
+    use windows_sys::Win32::Foundation::ERROR_BROKEN_PIPE;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+
+    if unsafe { GetFileType(handle) } != FILE_TYPE_PIPE {
+        return Ok(true);
+    }
+    let deadline = Instant::now() + grace;
+    loop {
+        let mut available = 0_u32;
+        let peeked = unsafe {
+            PeekNamedPipe(
+                handle,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut available,
+                std::ptr::null_mut(),
+            )
+        };
+        if peeked == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) {
+                return Ok(true);
+            }
+            return Err(error);
+        }
+        if available > 0 {
+            return Ok(true);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(false);
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(25)));
+    }
+}
+
+#[cfg(windows)]
 fn read_stdin_context(grace: Duration) -> Result<Option<String>> {
+    use std::os::windows::io::AsRawHandle as _;
+    let stdin = io::stdin();
+    match windows_pipe_ready(stdin.as_raw_handle(), grace) {
+        Ok(true) => {}
+        Ok(false) => return Ok(None),
+        Err(_) => return read_stdin_context_threaded(grace),
+    }
+    read_capped_text(stdin.lock(), MAX_EXEC_PROMPT_BYTES, "exec prompt on stdin").map(Some)
+}
+
+#[cfg(all(test, windows))]
+mod windows_stdin_tests {
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+
+    #[test]
+    fn a_pipe_that_never_writes_is_idle_within_the_grace_and_ready_once_closed() {
+        let mut read: HANDLE = std::ptr::null_mut();
+        let mut write: HANDLE = std::ptr::null_mut();
+        assert_ne!(
+            unsafe { CreatePipe(&mut read, &mut write, std::ptr::null(), 0) },
+            0,
+            "CreatePipe failed"
+        );
+        let started = Instant::now();
+        let idle = super::windows_pipe_ready(read, Duration::from_millis(200));
+        let waited = started.elapsed();
+        unsafe { CloseHandle(write) };
+        let closed = super::windows_pipe_ready(read, Duration::from_millis(200));
+        unsafe { CloseHandle(read) };
+        assert!(!idle.expect("peek an idle pipe"), "idle pipe read as ready");
+        assert!(waited >= Duration::from_millis(200), "{waited:?}");
+        assert!(waited < Duration::from_secs(2), "{waited:?}");
+        assert!(
+            closed.expect("peek a closed pipe"),
+            "closed pipe read as idle"
+        );
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn read_stdin_context(grace: Duration) -> Result<Option<String>> {
+    read_stdin_context_threaded(grace)
+}
+
+#[cfg(not(unix))]
+fn read_stdin_context_threaded(grace: Duration) -> Result<Option<String>> {
     let (tx, rx) = std::sync::mpsc::channel::<Result<Option<String>, String>>();
     let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
@@ -1490,8 +1733,21 @@ struct DoctorArgs {
     /// Report every Codewhale copy on this machine and who owns it (offline; nothing is run or changed)
     #[arg(long, default_value_t = false, conflicts_with_all = ["context_json", "repair_sessions", "fix"])]
     installs: bool,
-    /// With --installs: print only what needs attention, nothing on a tidy machine
-    #[arg(long, default_value_t = false, requires = "installs")]
+    /// Print the compact summary verdict (with --installs: print only what needs attention, nothing on a tidy machine)
+    #[arg(
+        long,
+        default_value_t = false,
+        conflicts_with_all = [
+            "context_json",
+            "full",
+            "all",
+            "check_updates",
+            "probe_mcp",
+            "probe_search",
+            "repair_sessions",
+            "restore",
+        ]
+    )]
     brief: bool,
     /// Move everything from a recovery folder back where it was (the newest when STAMP is omitted)
     #[arg(
@@ -1505,39 +1761,9 @@ struct DoctorArgs {
     /// Show every resolved path, the search provider and secret-backend details
     #[arg(long, default_value_t = false, conflicts_with_all = ["json", "context_json"])]
     all: bool,
-}
-
-#[derive(Args, Debug, Clone)]
-struct SessionDiagnosticsArgs {
-    /// JSONL session log to inspect
-    #[arg(value_name = "JSONL")]
-    path: PathBuf,
-    /// Emit machine-readable JSON with redacted source handles
-    #[arg(long, default_value_t = false)]
-    json: bool,
-}
-
-#[derive(Args, Debug, Clone)]
-struct ScorecardArgs {
-    /// JSON file with the recorded turns to score: an array of
-    /// `{ "turn_id", "provider", "model", "billing_surface", "usage": {…} }`.
-    /// `turn_end` hooks emit this route provenance plus `created_at`; persisted
-    /// runtime exports may instead use `id`, `effective_provider`,
-    /// `effective_model`, and `effective_billing_surface`.
-    /// Shell-only hook rows marked `model_backed: false` are excluded. Legacy
-    /// rows without provider remain readable but their cost is unavailable.
-    #[arg(long, value_name = "FILE")]
-    input: PathBuf,
-    /// Optional baseline scorecard-metrics JSON to compare against. When set,
-    /// the command exits non-zero if any metric regresses past the threshold.
-    #[arg(long, value_name = "FILE")]
-    baseline: Option<PathBuf>,
-    /// Regression threshold, in percent increase over the baseline.
-    #[arg(long, default_value_t = 5.0, value_parser = parse_regression_threshold)]
-    threshold: f64,
-    /// Emit machine-readable JSON instead of the human summary.
-    #[arg(long, default_value_t = false)]
-    json: bool,
+    /// Print every check instead of the short verdict
+    #[arg(long, default_value_t = false, conflicts_with_all = ["json", "context_json"])]
+    full: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -1687,13 +1913,6 @@ struct ReviewArgs {
 }
 
 #[derive(Args, Debug, Clone)]
-struct ApplyArgs {
-    /// Patch file to apply (defaults to stdin)
-    #[arg(value_name = "PATCH_FILE")]
-    patch_file: Option<PathBuf>,
-}
-
-#[derive(Args, Debug, Clone)]
 struct ServeArgs {
     /// Start MCP server over stdio
     #[arg(long)]
@@ -1819,7 +2038,12 @@ struct McpAddArgs {
 #[derive(Subcommand, Debug, Clone)]
 enum McpCommand {
     /// List configured MCP servers
-    List,
+    #[command(visible_alias = "servers")]
+    List {
+        /// Emit structured JSON output
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
     /// Create a template MCP config at the configured path
     Init {
         /// Overwrite an existing MCP config file
@@ -1833,11 +2057,35 @@ enum McpCommand {
         #[arg(value_name = "SERVER")]
         server: Option<String>,
     },
-    /// List tools discovered from MCP servers
+    /// List tools discovered from MCP servers or inspect one tool's schema
     Tools {
         /// Optional server name to list tools for
         #[arg(value_name = "SERVER")]
         server: Option<String>,
+        /// Optional tool name on SERVER to inspect its full JSON input schema
+        #[arg(value_name = "TOOL", requires = "server")]
+        tool: Option<String>,
+        /// Emit structured JSON output
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Call an MCP tool directly and print its output
+    Call {
+        /// MCP server name
+        #[arg(value_name = "SERVER")]
+        server: String,
+        /// MCP tool name on SERVER
+        #[arg(value_name = "TOOL")]
+        tool: String,
+        /// Optional JSON object of tool arguments (defaults to {})
+        #[arg(value_name = "ARGUMENTS")]
+        arguments: Option<String>,
+        /// Read JSON object arguments from a file path, or `-` for stdin
+        #[arg(long = "args-file", value_name = "PATH")]
+        args_file: Option<PathBuf>,
+        /// Emit raw structured JSON output
+        #[arg(long, default_value_t = false)]
+        json: bool,
     },
     /// Add an MCP server entry
     Add(Box<McpAddArgs>),
@@ -1898,9 +2146,29 @@ enum McpCommand {
 /// or missing one that does.
 #[must_use]
 pub fn mcp_subcommand_help() -> String {
+    subcommand_help(McpCommand::augment_subcommands(clap::Command::new("mcp")))
+}
+
+#[must_use]
+pub fn fleet_command_surface() -> clap::Command {
+    FleetCommand::augment_subcommands(clap::Command::new("fleet"))
+}
+
+#[must_use]
+pub fn fleet_subcommand_help() -> String {
+    subcommand_help(fleet_command_surface())
+}
+
+#[must_use]
+pub fn sandbox_subcommand_help() -> String {
+    subcommand_help(SandboxCommand::augment_subcommands(clap::Command::new(
+        "sandbox",
+    )))
+}
+
+fn subcommand_help(command: clap::Command) -> String {
     use std::fmt::Write as _;
 
-    let command = McpCommand::augment_subcommands(clap::Command::new("mcp"));
     let width = command
         .get_subcommands()
         .map(|subcommand| subcommand.get_name().len())
@@ -1914,7 +2182,11 @@ pub fn mcp_subcommand_help() -> String {
             .unwrap_or_default();
         let _ = writeln!(help, "  {:<width$}  {about}", subcommand.get_name());
     }
-    help.push_str("\nRun `codewhale mcp <COMMAND> --help` for a command's options.");
+    let _ = write!(
+        help,
+        "\nRun `codewhale {} <COMMAND> --help` for a command's options.",
+        command.get_name()
+    );
     help
 }
 
@@ -1923,6 +2195,15 @@ pub fn doctor_options_help() -> String {
     DoctorArgs::augment_args(clap::Command::new("doctor"))
         .disable_help_flag(true)
         .help_template("Doctor options:\n{options}")
+        .render_help()
+        .to_string()
+}
+
+#[must_use]
+pub fn exec_options_help() -> String {
+    ExecArgs::augment_args(clap::Command::new("exec"))
+        .disable_help_flag(true)
+        .help_template("Exec options:\n{options}")
         .render_help()
         .to_string()
 }
@@ -2155,23 +2436,7 @@ fn run_with_args(options: RuntimeOptions, args: Vec<String>) -> Result<()> {
     // other outcome keeps it.
     let startup_sandbox_mode = resolve_startup_sandbox_mode_for_hardening();
     codewhale_sandbox::process_hardening::apply_process_hardening(startup_sandbox_mode.as_deref());
-
-    if args.get(1).is_some_and(|arg| arg == "pet") {
-        let root = crate::tui::pet_watch::owner::directory()?;
-        match args.get(2).map(String::as_str) {
-            Some("serve") if args.len() == 3 => {
-                return crate::tui::pet_watch::owner::serve(
-                    root,
-                    std::env::var("CODEWHALE_PET_PORT")
-                        .ok()
-                        .map(|p| p.parse::<u16>())
-                        .transpose()?
-                        .unwrap_or(4633),
-                );
-            }
-            _ => anyhow::bail!("Usage: codewhale pet serve"),
-        }
-    }
+    codewhale_app_server::runtime_api::capture_runtime_token_environment();
 
     // ── Fatal-signal terminal guard (#5424) ───────────────────────────────
     // Abort-class deaths (stack overflow, allocation failure, double panic)
@@ -2407,7 +2672,6 @@ fn diagnostic_worker_count(command: Option<&Commands>) -> Option<usize> {
         Some(
             Commands::Doctor(_)
             | Commands::Eval(_)
-            | Commands::SessionDiagnostics(_)
             | Commands::Sessions { .. }
             | Commands::Receipts { .. },
         ) => true,
@@ -2448,9 +2712,7 @@ fn telemetry_surface_with(
 ) -> codewhale_telemetry::Surface {
     use codewhale_telemetry::Surface;
     match command {
-        None | Some(Commands::Resume { .. } | Commands::Fork { .. } | Commands::Pr { .. }) => {
-            Surface::Tui
-        }
+        None | Some(Commands::Resume { .. } | Commands::Fork { .. }) => Surface::Tui,
         Some(Commands::Exec(_)) => Surface::Exec,
         Some(Commands::Serve(args)) => {
             if args.mcp {
@@ -2509,7 +2771,7 @@ fn embedded_surface_override_from(raw: Option<String>) -> Option<codewhale_telem
 fn telemetry_session_source(command: Option<&Commands>) -> codewhale_telemetry::SessionSource {
     use codewhale_telemetry::SessionSource;
     match command {
-        None | Some(Commands::Pr { .. }) => SessionSource::Interactive,
+        None => SessionSource::Interactive,
         Some(Commands::Resume { .. }) => SessionSource::Resume,
         Some(Commands::Fork { .. }) => SessionSource::Fork,
         Some(Commands::Serve(_)) => SessionSource::Api,
@@ -2536,12 +2798,7 @@ fn telemetry_session_source_for_run(
 fn telemetry_command_is_read_only(command: Option<&Commands>) -> bool {
     matches!(
         command,
-        Some(
-            Commands::Doctor(_)
-                | Commands::SessionDiagnostics(_)
-                | Commands::Sessions { .. }
-                | Commands::Receipts { .. }
-        )
+        Some(Commands::Doctor(_) | Commands::Sessions { .. } | Commands::Receipts { .. })
     ) || matches!(command, Some(Commands::Setup(args)) if args.status)
         || matches!(
             command,
@@ -2849,7 +3106,18 @@ async fn run_async_main_dispatch(
                         effective_config_profile(&cli).as_deref(),
                         probes,
                         plugin_registry.as_ref(),
-                        args.all,
+                        if args.brief {
+                            crate::doctor::DoctorDetail::Short
+                        } else {
+                            crate::doctor::DoctorDetail::from_flags(
+                                args.full,
+                                args.all,
+                                args.check_updates
+                                    || args.probe_mcp
+                                    || args.probe_search
+                                    || args.fix,
+                            )
+                        },
                     )
                     .await;
                     if args.fix {
@@ -2868,7 +3136,6 @@ async fn run_async_main_dispatch(
                     Ok(())
                 }
             }
-            Commands::SessionDiagnostics(args) => run_session_diagnostics(args),
             Commands::Install { source } => {
                 let config = load_config_from_cli(&cli)?;
                 codewhale_plugins::mutation::install_from_cli(
@@ -2964,15 +3231,25 @@ async fn run_async_main_dispatch(
                     skip_artifacts,
                     compression,
                     force,
-                }) => {
+                }) => tokio::task::spawn_blocking(move || {
                     run_sessions_export(&id, output.as_deref(), skip_artifacts, compression, force)
-                }
+                })
+                .await
+                .context("Session export failed to finish")?,
                 Some(SessionsCommand::Migrate {
                     old_path,
                     new_path,
                     session,
                     dry_run,
                 }) => run_sessions_migrate(old_path, new_path, session, dry_run).await,
+                Some(SessionsCommand::Trim {
+                    id,
+                    keep_mib,
+                    apply,
+                }) => run_sessions_trim(id, keep_mib, apply).await,
+                Some(SessionsCommand::Archive { command, json }) => {
+                    run_sessions_archive(command, json).await
+                }
             },
             Commands::Receipts {
                 id,
@@ -2985,11 +3262,19 @@ async fn run_async_main_dispatch(
                 format,
             ),
             Commands::Init => init_project(),
-            Commands::Login { api_key } => run_login(api_key),
-            Commands::Logout => run_logout(),
             Commands::Auth(args) => match args.command {
                 TuiAuthCommand::XaiDevice => run_xai_device_auth(cli.config.as_deref()).await,
-                TuiAuthCommand::Chatgpt => run_chatgpt_pkce_auth(cli.config.as_deref()).await,
+                TuiAuthCommand::Chatgpt {
+                    reauth,
+                    new_account,
+                } => {
+                    let mode = if reauth && !new_account {
+                        codewhale_runtime::oauth::ChatgptLoginMode::ReauthorizeCurrent
+                    } else {
+                        codewhale_runtime::oauth::ChatgptLoginMode::FreshAccount
+                    };
+                    run_chatgpt_pkce_auth(cli.config.as_deref(), mode).await
+                }
                 TuiAuthCommand::ChatgptRevoke => run_chatgpt_pkce_revoke(cli.config.as_deref()),
                 TuiAuthCommand::Orcarouter => run_orcarouter_pkce_auth(cli.config.as_deref()).await,
                 TuiAuthCommand::OrcarouterRevoke => run_orcarouter_revoke(cli.config.as_deref()),
@@ -3032,266 +3317,46 @@ async fn run_async_main_dispatch(
                 run_speech(&config, args).await
             }
             Commands::Exec(args) => {
-                let config = load_config_from_cli(&cli)?;
-                let plugin_registry = policy_current_registry(plugin_registry);
-                let workspace = cli.workspace.clone().unwrap_or_else(|| {
-                    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-                });
-                let mut config = config.clone();
-                // #4641: `--no-project-config` skips the workspace-specific
-                // `[workspace]`/`[projects]` user-config overlay so a headless
-                // launch (e.g. a future Verifiers harness) sees a reproducible
-                // config surface that depends only on the explicit `--config`.
-                if !cli.no_project_config {
-                    merge_user_workspace_config(&mut config, cli.config.clone(), &workspace);
-                }
-                if let Some(sandbox) = args.sandbox.as_deref() {
-                    let _ = parse_sandbox_policy(sandbox, true, Vec::new(), false, false)?;
-                    config.sandbox_mode = Some(sandbox.to_ascii_lowercase());
-                }
-                // Honour CODEWHALE_BASE_URL (forwarded by the CLI dispatcher
-                // from --base-url) or the user-set legacy DEEPSEEK_BASE_URL.
-                if let Ok(env_url) = std::env::var("CODEWHALE_BASE_URL")
-                    .or_else(|_| std::env::var("DEEPSEEK_BASE_URL"))
-                {
-                    let trimmed = env_url.trim();
-                    if !trimmed.is_empty() {
-                        let identity = config
-                            .active_provider_identity()
-                            .map_err(anyhow::Error::msg)?;
-                        config
-                            .set_provider_base_url_override(&identity, Some(trimmed.to_string()))
-                            .map_err(anyhow::Error::msg)?;
-                    }
-                }
-                // Honour `--provider` (#4093): a Fleet worker whose profile pins
-                // a provider launches on that provider even when the parent
-                // session is on another one. This sets ONLY the non-secret
-                // provider identity (`config.provider`); credentials/base URL
-                // still resolve from the worker's own env/config, and the
-                // endpoint above stays in the previously active provider's
-                // own table, so a different pinned provider never reads it.
-                // Must precede model
-                // resolution so an `auto`/default model resolves to the
-                // overridden provider's default.
-                let explicit_provider = args
-                    .provider
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|provider| !provider.is_empty());
-                if let Some(provider_arg) = explicit_provider {
-                    apply_exec_provider_override(&mut config, provider_arg)?;
-                }
-                let explicit_reasoning = args
-                    .reasoning_effort
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty());
-                if let Some(reasoning_arg) = explicit_reasoning {
-                    config.reasoning_effort = normalize_cli_reasoning_effort(reasoning_arg)?;
-                    config.reasoning_effort_inferred_from_legacy_alias = false;
-                }
-                initialize_cloud_facts(&config);
-                // #6705: OpenCode Zen's per-model wire comes from its
-                // Models.dev catalog. Seed the persisted snapshot (disk only,
-                // no network) so exec routes the models the picker offers
-                // instead of only the ones compiled into this build. This runs
-                // unconditionally, as in the interactive path: the final route
-                // is not known yet (a selected Fleet operator or `--resume` can
-                // still move it onto Zen, and both resolve through the lake).
-                // The read and JSON parse are blocking, so they leave the
-                // runtime's worker threads.
-                if let Err(error) = tokio::task::spawn_blocking(
-                    codewhale_engine::models_dev_live::maybe_load_persisted_cache,
-                )
-                .await
-                {
-                    tracing::warn!(
-                        target: "models_dev_live",
-                        %error,
-                        "persisted Models.dev cache load did not complete; keeping bundled"
-                    );
-                }
-                if !args.add_dir.is_empty() {
-                    let mut extra = Vec::with_capacity(args.add_dir.len());
-                    for path in &args.add_dir {
-                        let canonical = path.canonicalize().with_context(|| {
-                            format!("--add-dir {} does not exist", path.display())
-                        })?;
-                        if !canonical.is_dir() {
-                            bail!("--add-dir {} is not a directory", path.display());
-                        }
-                        extra.push(canonical);
-                    }
-                    config.extra_trusted_paths = extra;
-                }
-                let prompt = resolve_exec_prompt(&args)?;
-                let resume_session_id = resolve_exec_resume_session_id(&args, &workspace)?;
-                validate_exec_tool_authority_resume(
-                    args.tool_authority_json.as_deref(),
-                    resume_session_id.is_some(),
-                )?;
-                let resume_session = resume_session_id
-                    .as_deref()
-                    .map(load_exec_resume_session)
-                    .transpose()?;
-                let exec_conversation_mode = match tui::conversation_mode::launch_conversation_mode(
-                    &config,
-                    codewhale_localization::resolve_locale("auto"),
-                    args.conversation_mode.as_deref(),
-                    resume_session.as_ref(),
-                )
-                .await
-                {
-                    Ok(mode) => mode,
-                    Err(message) => exit_refused("codewhale exec", &message),
-                };
-                let explicit_model = args
-                    .model
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|model| !model.is_empty());
-                if resume_session.is_none() {
-                    let explicit_route_override = explicit_provider.is_some()
-                        || explicit_model.is_some()
-                        || codewhale_runtime::config::explicit_launch_provider_override().is_some()
-                        || codewhale_runtime::config::explicit_launch_model_override().is_some();
-                    let fleet_route_applied = apply_selected_fleet_operator_for_launch(
-                        &mut config,
-                        &workspace,
-                        explicit_route_override,
-                        explicit_reasoning.is_some(),
-                    )?;
-                    if !explicit_route_override
-                        && !fleet_route_applied
-                        && let Some(tag) =
-                            codewhale_engine::local_ollama::adopt_live_local_ollama_for_run(
-                                &mut config,
-                                false,
-                            )
-                            .await
-                    {
-                        eprintln!(
-                            "codewhale exec: no cloud API key, so this run uses local Ollama {tag}; no configuration was changed."
-                        );
-                    }
-                }
-                // The `codewhale` dispatcher refuses `--provider`/`--model`
-                // after `exec` and forwards the top-level flags as
-                // `CODEWHALE_PROVIDER` / `CODEWHALE_MODEL` instead, so a
-                // resume must treat those launch overrides as explicit or it
-                // silently restores the saved route (cloud-agent e2e,
-                // 2026-08-30).
-                let (resume_explicit_provider, resume_explicit_model) = exec_resume_route_overrides(
-                    explicit_provider,
-                    explicit_model,
-                    codewhale_runtime::config::explicit_launch_provider_override().as_deref(),
-                    codewhale_runtime::config::explicit_launch_model_override().as_deref(),
-                );
-                let model = if let Some(saved) = resume_session.as_ref() {
-                    resolve_exec_resume_route(
-                        &mut config,
-                        saved,
-                        resume_explicit_provider,
-                        resume_explicit_model.as_deref(),
-                    )?
-                } else {
-                    resolve_exec_model(&config, explicit_model)
-                };
-                let force_configured_route = should_force_configured_exec_route(
-                    resume_session.is_some(),
-                    explicit_provider,
-                    explicit_model,
-                );
-                // A launcher can forward `--yolo` to this binary via the
-                // CODEWHALE_YOLO env var (which the config loader folds into
-                // `config.yolo`), not as a CLI flag. Honour either source.
-                let yolo = cli.yolo || config.yolo.unwrap_or(false);
-                validate_cli_permission_mode(
-                    cli.permission_mode,
-                    &config,
-                    args.auto || yolo,
-                    "--permission-mode cannot be combined with --auto, --full-access, or --yolo",
-                )?;
-                let env_tool_surface = exec_tool_surface_from_env();
-                // #6510: every exec runs on the Engine — one turn loop, one
-                // prompt authority (BASE_PROMPT, AGENTS.md, skills). Without
-                // a tool grant the run is a one-shot answer on a zero-tool
-                // surface.
-                let tool_surface_requested = exec_grants_tool_surface(
-                    &args,
-                    yolo,
-                    resume_session_id.is_some(),
-                    env_tool_surface.is_some(),
-                );
-                {
-                    if args.parent_death_watch {
-                        spawn_parent_death_watch();
-                    }
-                    let identity = config
-                        .active_provider_identity()
-                        .map_err(anyhow::Error::msg)?;
-                    let max_subagents = cli.max_subagents.map_or_else(
-                        || config.max_subagents_for_provider(&identity),
-                        |value| value.clamp(1, MAX_SUBAGENTS),
-                    );
-                    let auto_mode = args.auto
-                        || yolo
-                        || cli.permission_mode
-                            == Some(codewhale_engine::runtime_options::PermissionMode::FullAccess);
-                    // A zero-tool run only spends model steps on output-limit
-                    // continuations; without `--max-turns` those would run to
-                    // the turn wall clock, so it gets a small default ceiling.
-                    let max_turns = exec_max_steps(
-                        args.max_turns
-                            .or((!tool_surface_requested).then_some(ONE_SHOT_DEFAULT_MAX_STEPS)),
-                    );
-                    if !tool_surface_requested {
-                        let ignored = exec_tool_flags_without_grant(&args);
-                        if !ignored.is_empty() {
-                            eprintln!(
-                                "codewhale exec: {} only apply when tools are offered; drop --no-tools to use them.",
-                                ignored.join(", ")
-                            );
-                        }
-                    }
-                    let allowed_tools = if tool_surface_requested {
-                        resolve_exec_allowed_tools(args.allowed_tools.as_deref(), env_tool_surface)
-                    } else {
-                        Some(Vec::new())
-                    };
-                    let disallowed_tools = args
-                        .disallowed_tools
-                        .as_deref()
-                        .map(normalize_exec_tool_names);
-                    run_exec_agent(
-                        &config,
-                        &model,
-                        &prompt,
-                        workspace,
-                        max_subagents,
-                        auto_mode,
-                        args.allow_sandbox_elevation,
-                        args.sandbox.as_deref(),
-                        args.json,
-                        resume_session,
-                        resume_explicit_provider || resume_explicit_model.is_some(),
-                        force_configured_route,
-                        args.output_format,
-                        max_turns,
-                        args.max_tool_calls,
-                        allowed_tools,
-                        disallowed_tools,
-                        args.append_system_prompt.clone(),
-                        args.tool_authority_json.clone(),
-                        args.hooks,
-                        std::sync::Arc::clone(&plugin_registry),
-                        cli.permission_mode,
-                        !tool_surface_requested,
-                        exec_conversation_mode,
+                let receipt_written = std::sync::atomic::AtomicBool::new(false);
+                let json_output = args.json;
+                let output_format = args.output_format;
+                let mode = exec_receipt_mode(&args);
+                let outcome = Box::pin(run_exec_command(
+                    &cli,
+                    args,
+                    plugin_registry,
+                    &receipt_written,
+                ))
+                .await;
+                if let Err(error) = &outcome
+                    && let Err(write_error) = write_exec_failure_receipt(
+                        &receipt_written,
+                        json_output,
+                        output_format,
+                        mode,
+                        "",
+                        &format!("{error:#}"),
                     )
-                    .await
+                {
+                    tracing::warn!(error = %write_error, "exec failure receipt could not be written");
                 }
+                outcome
+            }
+            Commands::Agents(args) => {
+                let config = load_config_from_cli(&cli)?;
+                let workspace = resolve_workspace(&cli);
+                let result = codewhale_runtime::runtime_control::owner_work(move || {
+                    agent_profiles::run(
+                        &workspace,
+                        &config,
+                        &plugin_registry,
+                        args,
+                        codewhale_localization::Locale::En,
+                    )
+                })
+                .await?;
+                println!("{result}");
+                Ok(())
             }
             Commands::Fleet(args) => {
                 let config = load_config_from_cli(&cli)?;
@@ -3305,26 +3370,7 @@ async fn run_async_main_dispatch(
                 let config = load_config_from_cli(&cli)?;
                 run_review(&config, args).await
             }
-            Commands::Pr {
-                number,
-                repo,
-                checkout,
-            } => {
-                let config = load_config_from_cli(&cli)?;
-                run_pr(
-                    &cli,
-                    &config,
-                    number,
-                    repo.as_deref(),
-                    checkout,
-                    pending_telemetry_notice.take(),
-                    Arc::clone(&plugin_registry),
-                )
-                .await
-            }
-            Commands::Apply(args) => run_apply(args),
             Commands::Eval(args) => run_eval(args),
-            Commands::Scorecard(args) => run_scorecard(args),
             Commands::Mcp { command } => {
                 let config = load_config_from_cli(&cli)?;
                 let workspace = resolve_workspace(&cli);
@@ -3358,15 +3404,7 @@ async fn run_async_main_dispatch(
                 )?;
                 if args.mcp {
                     let config = load_structural_config_from_cli(&cli)?;
-                    let skills_dir = config.skills_dir();
-                    let skills_config = std::sync::Arc::new(config.skills_config());
-                    codewhale_app_server::mcp_server::run_mcp_server(
-                        workspace,
-                        skills_dir,
-                        skills_config,
-                        config.tool_launcher.is_some(),
-                    )
-                    .await
+                    codewhale_app_server::mcp_server::run_mcp_server(workspace, &config).await
                 } else if http_selected {
                     let (mut config, config_profile) =
                         load_config_from_cli_with_effective_profile(&cli)?;
@@ -3375,12 +3413,18 @@ async fn run_async_main_dispatch(
                         codewhale_runtime::config::explicit_launch_provider_override().is_some()
                             || codewhale_runtime::config::explicit_launch_model_override()
                                 .is_some();
-                    apply_selected_fleet_operator_for_launch(
+                    if let Err(error) = apply_selected_fleet_operator_for_launch(
                         &mut config,
                         &workspace,
                         explicit_route_override,
                         false,
-                    )?;
+                    ) {
+                        tracing::warn!(
+                            target: "codewhale_tui::serve",
+                            error = %codewhale_runtime::safe_label::safe_error_text(&error.to_string()),
+                            "skipping unreadable selected Fleet operator during Runtime HTTP server startup"
+                        );
+                    }
                     let cors_origins = resolve_cors_origins(&config, &args.cors_origin);
                     let bind_host = resolve_serve_bind_host(args.mobile, args.host);
                     if args.web && bind_host.host != "127.0.0.1" {
@@ -3403,7 +3447,6 @@ async fn run_async_main_dispatch(
                             config_path: cli.config.clone(),
                             config_profile,
                             control_frontend: cli.control_frontend.clone(),
-                            runtime_event_tap: Some(crate::tui::pet_watch::observe_runtime),
                         },
                     )
                     .await
@@ -3525,13 +3568,16 @@ async fn run_async_main_dispatch(
         Some(id)
     } else if !cli.fresh {
         let workspace = resolve_workspace(&cli);
-        let checkpoint_notice = preserve_interrupted_checkpoint_for_explicit_resume(&workspace);
+        let settings = codewhale_runtime::settings::Settings::load_persisted().unwrap_or_default();
+        let locale = codewhale_localization::resolve_locale(&settings.locale);
+        let checkpoint_notice =
+            preserve_interrupted_checkpoint_for_explicit_resume(&workspace, locale);
         // Opt-in auto-resume (#2934). Off by default, so the historical
         // "plain `codewhale` starts fresh" behaviour is unchanged unless the
         // user asked for something else. The decision never resumes an
         // archived, unreadable, or foreign-workspace session; every fallback
         // carries a receipt rather than silently starting blank.
-        let (session_id, notice) = resolve_auto_resume(&workspace);
+        let (session_id, notice) = resolve_auto_resume(&workspace, settings.session_auto_resume);
         startup_notice = notice.or(checkpoint_notice);
         session_id
     } else {
@@ -3565,12 +3611,9 @@ async fn run_async_main_dispatch(
 /// (top-level prompt) and `codewhale exec` are not covered: silently prefixing
 /// a one-shot task with a prior conversation would change what is sent to the
 /// model, which is not a layout preference the user opted into.
-fn resolve_auto_resume(workspace: &Path) -> (Option<String>, Option<String>) {
+fn resolve_auto_resume(workspace: &Path, enabled: bool) -> (Option<String>, Option<String>) {
     use codewhale_engine::session_resume::{ResumeRequest, decide_auto_resume};
 
-    let enabled = codewhale_runtime::settings::Settings::load_persisted()
-        .map(|settings| settings.session_auto_resume)
-        .unwrap_or(false);
     if !enabled {
         return (None, None);
     }
@@ -4006,72 +4049,26 @@ fn run_eval(args: EvalArgs) -> Result<()> {
     }
 }
 
-/// A regression gate threshold must be a finite percentage: `NaN` compares
-/// false against every change (a gate that always passes) and infinity
-/// disables the gate outright.
-fn parse_regression_threshold(raw: &str) -> Result<f64, String> {
-    let value: f64 = raw
-        .trim()
-        .parse()
-        .map_err(|_| format!("`{raw}` is not a number"))?;
-    if !value.is_finite() {
-        return Err(format!("`{raw}` is not a finite percentage"));
-    }
-    Ok(value)
-}
-
-/// Score a run's token/cache/cost from recorded turns and (optionally) flag
-/// regressions against a committed baseline. Offline: reads recorded usage from
-/// a JSON file, reuses the pricing layer, never calls a model. Exits non-zero
-/// when a baseline is supplied and a metric regresses past the threshold, so it
-/// can be wired as a release gate (#3388).
-fn run_scorecard(args: ScorecardArgs) -> Result<()> {
-    use codewhale_engine::scorecard::{RecordedTurn, Scorecard, ScorecardMetrics};
-
-    let raw = std::fs::read_to_string(&args.input)
-        .with_context(|| format!("failed to read scorecard input {}", args.input.display()))?;
-    let recorded: Vec<RecordedTurn> = serde_json::from_str(&raw)
-        .with_context(|| format!("failed to parse scorecard input {}", args.input.display()))?;
-
-    let card = Scorecard::from_recorded_turns(&recorded);
-
-    let regressions = match &args.baseline {
-        Some(path) => {
-            let baseline_raw = std::fs::read_to_string(path)
-                .with_context(|| format!("failed to read baseline {}", path.display()))?;
-            let baseline: ScorecardMetrics = serde_json::from_str(&baseline_raw)
-                .with_context(|| format!("failed to parse baseline {}", path.display()))?;
-            card.metrics.regressions_against(&baseline, args.threshold)
-        }
-        None => Vec::new(),
-    };
-
-    if args.json {
-        let out = serde_json::json!({
-            "per_turn": card.per_turn,
-            "metrics": card.metrics,
-            "regressions": regressions,
-        });
-        println!("{}", serde_json::to_string_pretty(&out)?);
-    } else {
-        print!("{}", card.to_summary());
-        for r in &regressions {
-            println!(
-                "REGRESSION {}: baseline {:.4} -> current {:.4} (+{:.1}%)",
-                r.metric, r.baseline, r.current, r.pct_increase
-            );
-        }
-    }
-
-    if regressions.is_empty() {
-        Ok(())
-    } else {
-        bail!(
-            "{} metric(s) regressed past the {:.1}% threshold",
-            regressions.len(),
-            args.threshold
-        )
-    }
+async fn prepare_fleet_build(
+    workspace: PathBuf,
+    run_id: String,
+    expected: Option<String>,
+    serve: bool,
+) -> Result<codewhale_app_server::fleet_preview::Preview> {
+    let preview =
+        codewhale_app_server::fleet_preview::prepare(workspace.clone(), run_id, expected, serve)
+            .await
+            .map_err(|error| {
+                anyhow!(
+                    "{}",
+                    codewhale_lane::control::sanitize_label(
+                        &format!("{error:#}"),
+                        codewhale_lane::control::MAX_DETAIL_LINE_CHARS,
+                    )
+                )
+            })?;
+    fleet_results::remember_build(workspace, &preview).await;
+    Ok(preview)
 }
 
 async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -> Result<()> {
@@ -4192,6 +4189,144 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
         }
     }
 
+    use codewhale_command_contract::fleet_lane::{FleetHistory, FleetReview, FleetReviewKind};
+    let history = match &args.command {
+        FleetCommand::Builds { run_id, json } => Some(FleetHistory::Builds {
+            run_id: run_id.clone(),
+            json: *json,
+        }),
+        FleetCommand::Compare {
+            before,
+            after,
+            json,
+        } => Some(FleetHistory::Compare {
+            before: before.clone(),
+            after: after.clone(),
+            json: *json,
+        }),
+        FleetCommand::Restore { id } => Some(FleetHistory::Restore { id: id.clone() }),
+        _ => None,
+    };
+    if let Some(request) = history {
+        return fleet_results::print_history(workspace.to_path_buf(), request).await;
+    }
+    let report = |kind, args: &FleetReportArgs| FleetReview {
+        kind,
+        run_id: args.run_id.clone(),
+        task: args.task.clone(),
+        details: args.details,
+    };
+    let query = match &args.command {
+        FleetCommand::Status(params)
+            if params.run_id.is_some()
+                || params.task.is_some()
+                || params.details
+                || params.json =>
+        {
+            Some(report(FleetReviewKind::Status, params))
+        }
+        FleetCommand::Changes(params) => Some(report(FleetReviewKind::Changes, params)),
+        FleetCommand::Watch { run_id, .. } | FleetCommand::Resources { run_id, .. } => {
+            Some(FleetReview {
+                run_id: run_id.clone(),
+                kind: if matches!(args.command, FleetCommand::Watch { .. }) {
+                    FleetReviewKind::Watch
+                } else {
+                    FleetReviewKind::Resources
+                },
+                task: None,
+                details: false,
+            })
+        }
+        FleetCommand::Checks(params) => Some(report(FleetReviewKind::Checks, params)),
+        FleetCommand::Select { run_id } => Some(FleetReview {
+            run_id: Some(run_id.clone()),
+            kind: FleetReviewKind::Select,
+            task: None,
+            details: false,
+        }),
+        _ => None,
+    };
+    if let Some(request) = query {
+        let json = match &args.command {
+            FleetCommand::Watch { json, .. } | FleetCommand::Resources { json, .. } => *json,
+            FleetCommand::Status(params)
+            | FleetCommand::Changes(params)
+            | FleetCommand::Checks(params) => params.json,
+            _ => false,
+        };
+        let watch = matches!(args.command, FleetCommand::Watch { once: false, .. });
+        return fleet_results::print_reports(workspace, request, json, watch).await;
+    }
+    if matches!(args.command, FleetCommand::Reopen) {
+        let preview =
+            fleet_results::reopen(workspace.to_path_buf(), codewhale_localization::Locale::En)
+                .await?;
+        println!("{}", preview.summary());
+        io::stdout().flush()?;
+        preview.wait_until_closed().await;
+        return Ok(());
+    }
+
+    if let FleetCommand::Build {
+        run_id,
+        check,
+        expect,
+    } = args.command
+    {
+        let preview = prepare_fleet_build(workspace.to_path_buf(), run_id, expect, !check).await?;
+        println!("{}", preview.summary());
+        if check {
+            for task in &preview.tasks {
+                println!("  · {}", codewhale_lane::control::sanitize_label(task, 120));
+            }
+        } else {
+            io::stdout().flush()?;
+            preview.wait_until_closed().await;
+        }
+        return Ok(());
+    }
+
+    if matches!(&args.command, FleetCommand::Run(run) if !run.check)
+        || matches!(
+            &args.command,
+            FleetCommand::Init | FleetCommand::Restart { .. } | FleetCommand::Resume { .. }
+        )
+    {
+        let project = workspace.to_path_buf();
+        codewhale_runtime::runtime_control::owner_work(move || {
+            FleetManager::require_workspace_trust(&project)
+        })
+        .await?;
+    }
+
+    let run_document = if let FleetCommand::Run(run_args) = &args.command {
+        let path = run_args.task_spec.clone();
+        let owned_workspace = workspace.to_path_buf();
+        let owned_config = config.clone();
+        let document = codewhale_runtime::runtime_control::owner_work(move || {
+            let document = FleetManager::load_task_spec(&path)?;
+            FleetManager::prepare_cli_run_document(&owned_workspace, &owned_config, document)
+        })
+        .await?;
+        for identity in document.catalog_routes() {
+            codewhale_engine::provider_lake::update_provider_catalog(config, identity).await;
+            let status = codewhale_engine::provider_catalog_live::status_for_route(
+                identity.provider,
+                identity.key.as_str(),
+                &config.base_url_for_route(identity),
+            );
+            anyhow::ensure!(
+                identity.provider != codewhale_config::ProviderKind::OpencodeGo
+                    || matches!(status, codewhale_config::catalog::CatalogStatus::Fresh),
+                "Worker inventory {} is unavailable ({status:?})",
+                identity.key
+            );
+        }
+        Some(document)
+    } else {
+        None
+    };
     let fleet_config = config.fleet_config();
     // `fleet run --check` must not conjure the ledger or the sub-agent state it
     // would write to, so it validates before either is opened below.
@@ -4199,12 +4334,9 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
         && run_args.check
     {
         initialize_cloud_facts(config);
-        let check = FleetManager::check_task_spec_path_in(
-            workspace,
-            fleet_config,
-            config.default_model(),
-            config.clone(),
-            &run_args.task_spec,
+        let check = FleetManager::check_prepared_cli_run(
+            run_document.expect("Fleet Run loads one task document"),
+            config,
         )?;
         println!(
             "Fleet spec ok: {} ({} task{}). Nothing was created or launched.",
@@ -4237,7 +4369,7 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
     // conjures the store it is reporting on (#4022).
     if let Some(operation) = match &args.command {
         FleetCommand::List => Some(ControlOperation::FleetList),
-        FleetCommand::Status => Some(ControlOperation::FleetStatus),
+        FleetCommand::Status(_) => Some(ControlOperation::FleetStatus),
         FleetCommand::Interrupt { .. } => Some(ControlOperation::FleetInterrupt),
         FleetCommand::Resume { .. } => Some(ControlOperation::FleetResume),
         _ => None,
@@ -4280,6 +4412,16 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
     })
     .await?;
     match args.command {
+        FleetCommand::Builds { .. }
+        | FleetCommand::Compare { .. }
+        | FleetCommand::Restore { .. }
+        | FleetCommand::Watch { .. }
+        | FleetCommand::Resources { .. }
+        | FleetCommand::Changes(_)
+        | FleetCommand::Checks(_)
+        | FleetCommand::Select { .. }
+        | FleetCommand::Reopen
+        | FleetCommand::Build { .. } => unreachable!("handled before opening the Fleet manager"),
         FleetCommand::Init => {
             println!("Fleet ledger: {}", manager.ledger_path().display());
             Ok(())
@@ -4290,9 +4432,9 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
             let manager =
                 manager.with_stale_after(Duration::from_secs(args.stale_after_seconds.max(1)));
             let launch_manager = manager.clone();
-            let task_spec = args.task_spec.clone();
+            let document = run_document.expect("Fleet Run loads one task document");
             let report = codewhale_runtime::runtime_control::owner_work(move || {
-                launch_manager.create_run_from_task_spec_path(&task_spec, max_workers)
+                launch_manager.create_prepared_cli_run(document, max_workers)
             })
             .await?;
             println!(
@@ -4338,7 +4480,7 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
             ControlOperation::FleetList,
             None,
         )),
-        FleetCommand::Status => emit_fleet_receipt(&fleet_control::execute_fleet_control_with(
+        FleetCommand::Status(_) => emit_fleet_receipt(&fleet_control::execute_fleet_control_with(
             ControlSurface::Cli,
             workspace,
             fleet_context,
@@ -4586,7 +4728,7 @@ fn plugins_readme_template() -> &'static str {
      in `plugin.toml`.\n\n\
      Codewhale activates declarative Skills, MCP servers, Commands, Agent\n\
      profiles, and Hooks through their existing engines. LSP, native\n\
-     extensions, filesystem grants, and lifecycle mutation stay inventoried\n\
+     plugin code, filesystem grants, and lifecycle mutation stay inventoried\n\
      and inactive; a mixed bundle can still activate supported components.\n\
      Marketplace catalogs, install, update, and uninstall all feed this same\n\
      disabled-and-untrusted review path; none grants automatic trust. Codewhale\n\
@@ -5337,25 +5479,6 @@ fn run_setup_clean(checkpoints_dir: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
-fn run_session_diagnostics(args: SessionDiagnosticsArgs) -> Result<()> {
-    let contents = std::fs::read_to_string(&args.path).with_context(|| {
-        format!(
-            "read session diagnostic JSONL from {}",
-            codewhale_util::utils::display_path(&args.path)
-        )
-    })?;
-    let summary = codewhale_runtime::session_diagnostics::analyze_session_failure_jsonl(&contents);
-    if args.json {
-        println!("{}", serde_json::to_string_pretty(&summary)?);
-    } else {
-        println!(
-            "{}",
-            codewhale_runtime::session_diagnostics::format_redacted_failure_summary(&summary)
-        );
-    }
-    Ok(())
-}
-
 /// Live API checks are explicit. Local endpoints have a separate opt-in because
 /// an HTTP request can wake a desktop-managed daemon (notably Ollama.app).
 fn doctor_should_probe_api(
@@ -5415,10 +5538,12 @@ async fn run_doctor(
     profile: Option<&str>,
     probes: crate::doctor::DoctorProbeRequest,
     plugins: &codewhale_plugins::PluginRegistry,
-    all: bool,
+    detail: crate::doctor::DoctorDetail,
 ) {
     use codewhale_palette as palette;
     use colored::Colorize;
+
+    let all = detail == crate::doctor::DoctorDetail::All;
 
     let (accent_r, accent_g, accent_b) = palette::WHALE_HUMAN_RGB;
     let (sky_r, sky_g, sky_b) = palette::WHALE_ACTION_RGB;
@@ -5493,6 +5618,11 @@ async fn run_doctor(
             live_probe_timed_out: live_probe
                 .as_ref()
                 .is_some_and(|result| result.as_ref().is_err_and(doctor_probe_timed_out)),
+            live_probe_listing: live_probe
+                .as_ref()
+                .and_then(|result| result.as_ref().err())
+                .and_then(|error| error.downcast_ref::<DoctorAccountListingError>())
+                .copied(),
             local_discovery: !probes.probe_local
                 && identity.as_ref().is_some_and(|identity| {
                     codewhale_engine::local_ollama::should_adopt_live_local_ollama(
@@ -5506,6 +5636,27 @@ async fn run_doctor(
             route_credential_unavailable,
         },
     );
+    if detail == crate::doctor::DoctorDetail::Short {
+        let checks = doctor_short_checks(
+            config,
+            config_path_override,
+            &api_target,
+            verdict.starts_with("Ready"),
+            live_probe.as_ref(),
+        )
+        .await;
+        for (index, line) in crate::doctor::short_report_lines(&verdict, &checks)
+            .into_iter()
+            .enumerate()
+        {
+            if index == 0 {
+                println!("{}", line.truecolor(aqua_r, aqua_g, aqua_b).bold());
+            } else {
+                println!("{line}");
+            }
+        }
+        return;
+    }
     println!("{}", verdict.truecolor(aqua_r, aqua_g, aqua_b).bold());
     println!();
 
@@ -5594,6 +5745,14 @@ async fn run_doctor(
         codewhale_util::utils::display_path(workspace)
     );
     println!("  {}", doctor_search_provider_line(config));
+    let env_overrides = crate::doctor::active_env_override_names();
+    if let Some(line) = crate::doctor::env_override_human_line(&env_overrides) {
+        println!("  {} {line}", "!".truecolor(sky_r, sky_g, sky_b));
+    }
+    let permissions = crate::doctor::DoctorPermissionsReport::inspect(config_path);
+    for line in crate::doctor::permissions_human_lines(&permissions) {
+        println!("  {} {line}", "!".truecolor(sky_r, sky_g, sky_b));
+    }
 
     println!();
     println!("{}", "Resolved User Paths (read-only):".bold());
@@ -5905,51 +6064,10 @@ async fn run_doctor(
                 );
             }
             Err(e) => {
-                let error_msg = e.to_string();
-                let timed_out = doctor_probe_timed_out(e);
-                println!(
-                    "  {} {}",
-                    "✗".truecolor(red_r, red_g, red_b),
-                    if timed_out {
-                        "API check got no answer in time"
-                    } else {
-                        "API connection failed"
-                    }
-                );
-                let names_status = |status| {
-                    codewhale_engine::mcp::oauth::text_names_http_status(&error_msg, status)
-                };
-                let provider = identity
-                    .as_ref()
-                    .map(|identity| identity.provider)
-                    .unwrap_or(codewhale_config::ProviderKind::Deepseek);
-                if names_status("401") || error_msg.contains("Unauthorized") {
-                    println!(
-                        "    Invalid API key. Check `codewhale auth status`, {}, or config.toml",
-                        doctor_provider_key_place(provider)
-                    );
-                } else if names_status("403") || error_msg.contains("Forbidden") {
-                    println!(
-                        "    API key lacks permissions. Verify the {} key is active.",
-                        provider.provider().display_name()
-                    );
-                } else if timed_out
-                    || error_msg.contains("timeout")
-                    || error_msg.contains("Timeout")
-                {
-                    for line in doctor_timeout_recovery_lines(config) {
-                        println!("    {line}");
-                    }
-                } else if error_msg.contains("dns") || error_msg.contains("resolve") {
-                    println!("    DNS resolution failed. Check your network connection");
-                } else if error_msg.contains("connect") {
-                    println!("    Connection failed. Check firewall settings or try again");
-                } else if crate::doctor::is_keyless_ds4_route(config) {
-                    println!("    {error_msg}");
-                } else {
-                    println!(
-                        "    Error details omitted because provider failures can contain credential material."
-                    );
+                let (headline, reasons) = doctor_live_probe_failure(config, e);
+                println!("  {} {headline}", "✗".truecolor(red_r, red_g, red_b));
+                for line in reasons {
+                    println!("    {line}");
                 }
             }
         }
@@ -6458,31 +6576,6 @@ async fn run_doctor(
         }
     }
 
-    match codewhale_dependencies::resolve_node() {
-        Some(_) => println!(
-            "  {} Node.js: present → js_execution tool registered",
-            "✓".truecolor(aqua_r, aqua_g, aqua_b),
-        ),
-        None => {
-            println!(
-                "  {} Node.js: not found (tried `node`)",
-                "✗".truecolor(red_r, red_g, red_b),
-            );
-            println!("    js_execution tool is NOT advertised to the model on this install.");
-            println!("    Install Node 18+ and ensure `node` is on PATH:");
-            match std::env::consts::OS {
-                "macos" => println!("      brew install node   (or download from nodejs.org)"),
-                "linux" => println!(
-                    "      sudo apt install nodejs    (Debian/Ubuntu) — or your distro's equivalent"
-                ),
-                "windows" => {
-                    println!("      winget install OpenJS.NodeJS   (or download from nodejs.org)")
-                }
-                other => println!("      install Node.js for {other} from nodejs.org"),
-            }
-        }
-    }
-
     {
         // The runtime the TypeScript extension host would use, resolved the
         // same way the host launcher does (`[extension_host] runtime`), and
@@ -6524,7 +6617,7 @@ async fn run_doctor(
         let state = if enabled {
             ""
         } else {
-            " (unused: Native extensions and Host MCP are off)"
+            " (unused: Native plugins and Host MCP are off)"
         };
         let failed = if enabled {
             "✗".truecolor(red_r, red_g, red_b)
@@ -6536,7 +6629,7 @@ async fn run_doctor(
                 match &resolution.selected {
                     Some(runtime) => {
                         println!(
-                            "  {} Extension host runtime: {}{state}",
+                            "  {} Plugin host runtime: {}{state}",
                             "✓".truecolor(aqua_r, aqua_g, aqua_b),
                             resolution.summary(),
                         );
@@ -6545,7 +6638,7 @@ async fn run_doctor(
                         );
                         if native_enabled {
                             println!(
-                                "    Native admission requires a verified OS sandbox; an unsandboxed pinned Builtin host does not qualify Native extensions."
+                                "    Native admission requires a verified OS sandbox; an unsandboxed pinned Builtin host does not qualify Native plugins."
                             );
                         }
                         println!(
@@ -6562,13 +6655,13 @@ async fn run_doctor(
                         }
                     }
                     None => println!(
-                        "  {failed} Extension host runtime: {}{state}",
+                        "  {failed} Plugin host runtime: {}{state}",
                         resolution.failure(),
                     ),
                 }
             }
             Err(error) => println!(
-                "  {failed} Extension host runtime: the runtime probe did not finish ({error}){state}"
+                "  {failed} Plugin host runtime: the runtime probe did not finish ({error}){state}"
             ),
         }
     }
@@ -6738,6 +6831,106 @@ async fn run_doctor(
     println!("{}", verdict.truecolor(aqua_r, aqua_g, aqua_b).bold());
 }
 
+async fn doctor_short_checks(
+    config: &Config,
+    config_path_override: Option<&Path>,
+    api_target: &DoctorApiTarget,
+    ready: bool,
+    live_probe: Option<&Result<()>>,
+) -> Vec<crate::doctor::DoctorShortCheck> {
+    use crate::doctor::DoctorShortCheck::{NeedsAttention, Note, Works};
+
+    let mut checks = Vec::new();
+    let (install_attention, recovery) = tokio::task::spawn_blocking(|| {
+        (
+            crate::doctor::install_summary_lines(true),
+            crate::doctor::recovery_lines(),
+        )
+    })
+    .await
+    .unwrap_or_default();
+    if !recovery.is_empty() {
+        checks.push(Note(
+            "An earlier cleanup is kept in the recovery folder until it expires: `codewhale doctor --installs` shows it"
+                .to_string(),
+        ));
+    }
+    if install_attention.is_empty() {
+        checks.push(Works(format!(
+            "Codewhale {} is installed, with no leftover copies",
+            env!("CODEWHALE_BUILD_VERSION")
+        )));
+    } else {
+        checks.push(Works(format!(
+            "Codewhale {} is installed",
+            env!("CODEWHALE_BUILD_VERSION")
+        )));
+        checks.push(NeedsAttention(
+            "Other Codewhale copies or old backups are on this machine: `codewhale doctor --installs` lists them"
+                .to_string(),
+        ));
+    }
+    match crate::doctor::DoctorPathReport::resolve(config_path_override) {
+        Ok(paths) => {
+            let shown = codewhale_util::utils::display_path(&paths.config);
+            match tokio::fs::read_to_string(&paths.config).await {
+                Ok(raw) => {
+                    checks.push(Works(format!("Settings file: {shown}")));
+                    if !crate::doctor::config_credential_shaped_keys(&raw).is_empty() {
+                        checks.push(NeedsAttention(format!(
+                            "{shown} holds a key in plain text: `codewhale doctor --fix` moves it to the secret store"
+                        )));
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    checks.push(Note(format!(
+                        "No settings file yet at {shown}; the built-in defaults are in use"
+                    )));
+                }
+                Err(error) => checks.push(NeedsAttention(format!(
+                    "Settings file {shown} could not be read: {error}"
+                ))),
+            }
+            let permissions = crate::doctor::DoctorPermissionsReport::inspect(&paths.config);
+            if let Some(line) = crate::doctor::permissions_short_attention(&permissions) {
+                checks.push(NeedsAttention(line));
+            }
+        }
+        Err(error) => checks.push(NeedsAttention(format!(
+            "The Codewhale settings folder could not be found: {error:#}"
+        ))),
+    }
+    let env_overrides = crate::doctor::active_env_override_names();
+    if !env_overrides.is_empty() {
+        checks.push(Note(format!(
+            "Active env overrides (names only): {}",
+            env_overrides.join(", ")
+        )));
+    }
+    let route = format!("Model: {} / {}", api_target.provider, api_target.model);
+    match live_probe {
+        Some(Ok(())) => checks.push(Works(format!("{route} (live check passed)"))),
+        Some(Err(error)) => {
+            let (headline, reasons) = doctor_live_probe_failure(config, error);
+            checks.push(NeedsAttention(format!(
+                "{route}: {headline}. {}",
+                reasons.join(" ")
+            )));
+        }
+        None if ready => checks.push(Works(route)),
+        None => checks.push(NeedsAttention(format!(
+            "{route} is not confirmed to work yet"
+        ))),
+    }
+    match codewhale_sandbox::get_platform_sandbox_with_bwrap_preference(config.prefers_bwrap()) {
+        Some(kind) => checks.push(Works(format!("Command sandbox: {kind}"))),
+        None => checks.push(NeedsAttention(
+            "No command sandbox on this system, so commands run without one".to_string(),
+        )),
+    }
+    checks
+}
+
 /// Human-facing facts the verdict uses beyond the setup-state record. None of
 /// these change structural Setup/Fleet readiness (the JSON contract): a set
 /// environment variable is reported, never certified, until a live probe.
@@ -6755,6 +6948,7 @@ struct DoctorVerdictFacts {
     /// The live check failed by running out of time, not by being refused
     /// (#6889). A model the provider is still loading looks exactly like this.
     live_probe_timed_out: bool,
+    live_probe_listing: Option<DoctorAccountListingError>,
     local_discovery: bool,
     route_record_stale: bool,
     route_credential_unavailable: bool,
@@ -6789,6 +6983,11 @@ fn doctor_verdict(
 ) -> String {
     use codewhale_config::StepStatus;
     const PROBE_HINT: &str = "run `codewhale doctor --probe-api` to verify";
+    if facts.live_probe == Some(false)
+        && let Some(listing) = facts.live_probe_listing
+    {
+        return listing.verdict(provider);
+    }
     match facts.live_probe {
         Some(false) if facts.live_probe_timed_out => {
             return format!(
@@ -6876,6 +7075,71 @@ fn doctor_verdict(
 }
 
 #[cfg(test)]
+mod doctor_detail_tests {
+    use clap::Parser as _;
+
+    fn doctor_args(argv: &[&str]) -> super::DoctorArgs {
+        match super::Cli::try_parse_from(argv)
+            .expect("parse doctor")
+            .command
+        {
+            Some(super::Commands::Doctor(args)) => args,
+            _ => panic!("expected doctor command"),
+        }
+    }
+
+    #[test]
+    fn doctor_full_is_opt_in_and_stays_out_of_the_json_and_installs_paths() {
+        assert!(!doctor_args(&["codewhale-tui", "doctor"]).full);
+        assert!(doctor_args(&["codewhale-tui", "doctor", "--full"]).full);
+        assert!(doctor_args(&["codewhale-tui", "doctor", "--full", "--probe-local"]).probe_local);
+        let installs = doctor_args(&["codewhale-tui", "doctor", "--installs", "--brief"]);
+        assert!(installs.installs && installs.brief && !installs.full);
+        let brief = doctor_args(&["codewhale-tui", "doctor", "--brief"]);
+        assert!(brief.brief && !brief.installs && !brief.full);
+        for full_report_flag in ["--full", "--check-updates", "--probe-mcp", "--probe-search"] {
+            assert!(
+                super::Cli::try_parse_from([
+                    "codewhale-tui",
+                    "doctor",
+                    "--brief",
+                    full_report_flag
+                ])
+                .is_err(),
+                "--brief unexpectedly accepted {full_report_flag}"
+            );
+        }
+        for output_flag in ["--json", "--context-json"] {
+            assert!(
+                super::Cli::try_parse_from(["codewhale-tui", "doctor", "--full", output_flag])
+                    .is_err(),
+                "{output_flag} unexpectedly accepted --full"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_live_check_is_explained_without_provider_error_text() {
+        let config = super::Config::default();
+        let (headline, reasons) = super::doctor_live_probe_failure(
+            &config,
+            &anyhow::anyhow!("HTTP 401 Unauthorized: sk-secret-material"),
+        );
+        assert_eq!(headline, "API connection failed");
+        assert_eq!(reasons.len(), 1);
+        assert!(reasons[0].starts_with("Invalid API key."), "{reasons:?}");
+        let (_, opaque) =
+            super::doctor_live_probe_failure(&config, &anyhow::anyhow!("sk-secret-material"));
+        assert!(
+            opaque
+                .iter()
+                .all(|line| !line.contains("sk-secret-material")),
+            "{opaque:?}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod doctor_verdict_tests {
     #[test]
     fn a_fresh_home_is_not_ready_and_names_the_provider_step() {
@@ -6952,6 +7216,7 @@ mod doctor_verdict_tests {
             env_key_source: env_key_source.map(str::to_string),
             live_probe,
             live_probe_timed_out: false,
+            live_probe_listing: None,
             local_discovery: false,
             route_record_stale: false,
             route_credential_unavailable: false,
@@ -7046,6 +7311,52 @@ mod doctor_verdict_tests {
     /// #6889: a live check that ran out of time has not shown the key or the
     /// route to be wrong, so the verdict does not say "Not ready" or point at
     /// replacing the key.
+    #[test]
+    fn an_unreadable_go_listing_is_reported_without_blaming_the_key() {
+        let state = codewhale_config::SetupState::default();
+        let listing = |reason| super::DoctorVerdictFacts {
+            live_probe_listing: Some(super::DoctorAccountListingError(reason)),
+            ..facts(true, Some("OPENCODE_GO_API_KEY"), Some(false))
+        };
+        let network = super::doctor_verdict(
+            &state,
+            "opencode-go",
+            &listing(Some(
+                codewhale_config::catalog::CatalogRefreshError::Network,
+            )),
+        );
+        assert!(
+            network
+                .contains("could not read the opencode-go account model listing (network error)"),
+            "{network}"
+        );
+        assert!(!network.contains("auth set"), "{network}");
+        let refused = super::doctor_verdict(
+            &state,
+            "opencode-go",
+            &listing(Some(
+                codewhale_config::catalog::CatalogRefreshError::Forbidden,
+            )),
+        );
+        assert!(refused.contains("refused the key (forbidden)"), "{refused}");
+        assert!(
+            refused.contains("auth set --provider opencode-go"),
+            "{refused}"
+        );
+
+        let config: super::Config = toml::from_str(
+            "provider = \"opencode-go\"\n[providers.opencode_go]\napi_key = \"test-go-key\"\n",
+        )
+        .expect("Go configuration");
+        let (headline, reasons) = super::doctor_live_probe_failure(
+            &config,
+            &anyhow::Error::new(super::DoctorAccountListingError(None)),
+        );
+        assert_eq!(headline, "Account model listing unavailable");
+        assert!(reasons[0].contains("(refresh failed)"), "{reasons:?}");
+        assert!(!reasons[0].contains("test-go-key"), "{reasons:?}");
+    }
+
     #[test]
     fn a_live_probe_that_timed_out_is_not_reported_as_a_rejected_key() {
         let state = codewhale_config::SetupState::default();
@@ -8884,29 +9195,9 @@ fn run_doctor_json(
     let tools_dir = default_tools_dir();
     let plugins_dir = default_plugins_dir();
 
-    // Memory feature state (#489). Operators ask "is memory on?" and
-    // "where does it live?" — surface both here so the question can be
-    // answered without booting the TUI. Both inputs are checked: the
-    // config flag and the env-var override that the runtime would
-    // honour. (The dedicated `Config::memory_enabled()` accessor lives
-    // on the memory-MVP branch (#518); this duplicates the same logic
-    // until the two PRs land and it can be replaced with a single
-    // method call.)
     let memory_path = config.memory_path();
-    let memory_enabled_env = std::env::var("CODEWHALE_MEMORY")
-        .or_else(|_| std::env::var("DEEPSEEK_MEMORY"))
-        .ok()
-        .map(|raw| {
-            matches!(
-                raw.trim().to_ascii_lowercase().as_str(),
-                "1" | "on" | "true" | "yes" | "y" | "enabled"
-            )
-        })
-        .unwrap_or(false);
     let memory_summary = json!({
-        // The MVP feature is opt-in by default; this defaults to false
-        // on branches without the [memory] section in `Config`.
-        "enabled": memory_enabled_env,
+        "enabled": config.memory_enabled(),
         "path": memory_path.display().to_string(),
         "file_present": memory_path.exists(),
     });
@@ -8922,10 +9213,47 @@ fn run_doctor_json(
     );
 
     let stash = crate::composer_stash::diagnostic_stash_report();
+    let journal_archives =
+        match SessionManager::inspect_journal_archives_read_only(&doctor_paths.sessions) {
+            Ok(inv) => json!({
+                "path": inv.archive_dir.display().to_string(),
+                "present": inv.present,
+                "sessions": inv.sessions.len(),
+                "total_bytes": inv.total_bytes,
+                "raw_bytes": inv.raw_bytes,
+                "compressed_bytes": inv.compressed_bytes,
+                "compressed_segments": inv.compressed_segments,
+                "orphaned_sessions": inv.orphaned_sessions,
+                "orphaned_bytes": inv.orphaned_bytes,
+                "unreadable": inv.unreadable,
+                "error": serde_json::Value::Null,
+            }),
+            Err(error) => json!({
+                "path": doctor_paths
+                    .sessions
+                    .join(session_manager::JOURNAL_ARCHIVE_DIR)
+                    .display()
+                    .to_string(),
+                "present": false,
+                "sessions": 0,
+                "total_bytes": 0,
+                "raw_bytes": 0,
+                "compressed_bytes": 0,
+                "compressed_segments": 0,
+                "orphaned_sessions": 0,
+                "orphaned_bytes": 0,
+                "unreadable": [],
+                "error": error.to_string(),
+            }),
+        };
+    let env_overrides = crate::doctor::active_env_override_names();
+    let permissions = crate::doctor::DoctorPermissionsReport::inspect(config_path);
     let report = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "config_path": config_path.display().to_string(),
         "config_present": config_path.exists(),
+        "env_overrides": env_overrides,
+        "permissions": permissions,
         "sessions": {
             "last_repair": codewhale_engine::session_reconcile::last_run(&doctor_paths.sessions),
             "counts": match crate::doctor::session_store_counts(&doctor_paths.sessions) {
@@ -9008,7 +9336,11 @@ fn run_doctor_json(
         "plugins": {
             "path": plugins_dir.display().to_string(),
             "present": plugins_dir.exists(),
-            "count": if plugins_dir.exists() { count_dir_entries(&plugins_dir) } else { 0 },
+            "bundles": plugins
+                .list()
+                .iter()
+                .map(|plugin| plugin_cli_record(plugin))
+                .collect::<Vec<_>>(),
         },
         "storage": {
             "spillover": {
@@ -9032,6 +9364,7 @@ fn run_doctor_json(
                 "count": stash.count,
                 "error": stash.error,
             },
+            "journal_archives": journal_archives,
         },
         "sandbox": match codewhale_sandbox::get_platform_sandbox_with_bwrap_preference(
             config.prefers_bwrap(),
@@ -9118,14 +9451,18 @@ fn provider_capability_report(config: &Config) -> serde_json::Value {
         .as_ref()
         .and_then(|profile| profile.max_output)
         .or(cap.max_output);
-    let is_exact_kimi_code_k3 = route.as_ref().is_some_and(|route| {
-        codewhale_runtime::config::is_exact_kimi_code_k3_route(
-            provider,
-            &route.candidate.endpoint().base_url,
-            route.candidate.wire_model_id().as_str(),
-        )
+    // The K3 family (bare K3 ids and the K3.1 spellings) is always-thinking
+    // on the exact membership endpoint; the membership K3.1 spellings carry
+    // no global catalog reasoning flag, so without this force the doctor
+    // would report `thinking_supported: false` for a route that rejects
+    // disabled thinking.
+    let is_kimi_code_k3_family = route.as_ref().is_some_and(|route| {
+        let base_url = &route.candidate.endpoint().base_url;
+        let wire_model = route.candidate.wire_model_id().as_str();
+        codewhale_runtime::config::is_exact_kimi_code_k3_route(provider, base_url, wire_model)
+            || codewhale_runtime::config::is_kimi_code_k31_route(provider, base_url, wire_model)
     });
-    let thinking_supported = is_exact_kimi_code_k3
+    let thinking_supported = is_kimi_code_k3_family
         || route_profile
             .as_ref()
             .map_or(cap.thinking_supported, |profile| {
@@ -9345,6 +9682,7 @@ fn doctor_wire_protocol(provider: codewhale_config::ProviderKind) -> &'static st
         Some(codewhale_config::provider::WireFormat::ChatCompletions) => "chat_completions",
         Some(codewhale_config::provider::WireFormat::Responses) => "responses",
         Some(codewhale_config::provider::WireFormat::AnthropicMessages) => "anthropic_messages",
+        Some(codewhale_config::provider::WireFormat::GenerateContent) => "generate_content",
         None => "model_aware",
     }
 }
@@ -9364,6 +9702,8 @@ fn doctor_base_url_class(provider: codewhale_config::ProviderKind, base_url: &st
             .to_ascii_lowercase()
     {
         "default"
+    } else if codewhale_config::provider_base_url_is_official(provider, base_url) {
+        "official"
     } else {
         "custom"
     }
@@ -9487,9 +9827,7 @@ fn doctor_search_provider_line(config: &Config) -> String {
 fn search_provider_has_firecrawl_key(config: &Config) -> bool {
     let env_key = std::env::var("FIRECRAWL_API_KEY").ok();
     config
-        .search
-        .as_ref()
-        .and_then(|search| search.api_key.as_deref())
+        .active_search_key()
         .or(env_key.as_deref())
         .is_some_and(|key| !key.trim().is_empty())
 }
@@ -9500,9 +9838,7 @@ fn search_provider_has_firecrawl_key(config: &Config) -> bool {
 fn search_provider_has_tavily_key(config: &Config) -> bool {
     codewhale_runtime::config::tavily_env_key().is_some()
         || config
-            .search
-            .as_ref()
-            .and_then(|search| search.api_key.as_deref())
+            .active_search_key()
             .is_some_and(|key| !key.trim().is_empty())
 }
 
@@ -9683,14 +10019,10 @@ enum DeepSeekBaseUrlKind {
 
 fn known_deepseek_base_url_kind(base_url: &str) -> Option<DeepSeekBaseUrlKind> {
     let normalized = base_url.trim_end_matches('/');
-    if normalized.eq_ignore_ascii_case("https://api.deepseek.com/beta")
-        || normalized.eq_ignore_ascii_case("https://api.deepseeki.com/beta")
-    {
+    if normalized.eq_ignore_ascii_case("https://api.deepseek.com/beta") {
         Some(DeepSeekBaseUrlKind::Beta)
     } else if normalized.eq_ignore_ascii_case("https://api.deepseek.com")
         || normalized.eq_ignore_ascii_case("https://api.deepseek.com/v1")
-        || normalized.eq_ignore_ascii_case("https://api.deepseeki.com")
-        || normalized.eq_ignore_ascii_case("https://api.deepseeki.com/v1")
     {
         Some(DeepSeekBaseUrlKind::NonBeta)
     } else {
@@ -9721,8 +10053,7 @@ fn doctor_timeout_recovery_lines(config: &Config) -> Vec<String> {
         .map(|identity| identity.provider)
     {
         Some(codewhale_config::ProviderKind::Deepseek)
-            if target.base_url.contains("api.deepseek.com")
-                && !target.base_url.contains("api.deepseeki.com") =>
+            if target.base_url.contains("api.deepseek.com") =>
         {
             lines.push(
                 "If this is a custom DeepSeek-compatible endpoint, set its HTTPS base URL in ~/.codewhale/config.toml and rerun `codewhale doctor`."
@@ -10501,70 +10832,6 @@ mod speech_cli_tests {
     }
 }
 
-/// Test API connectivity by making a minimal request
-async fn test_api_connectivity(config: &Config) -> Result<()> {
-    use codewhale_engine::client::CodewhaleClient;
-    use codewhale_models::{ContentBlock, Message, MessageRequest};
-
-    let client = CodewhaleClient::new(config)?;
-    let model = client.model().to_string();
-
-    if crate::doctor::is_keyless_ds4_route(config) {
-        return crate::doctor::probe_ds4_models(config).await;
-    }
-
-    // Minimal request: single word prompt, 1 max token
-    let request = MessageRequest {
-        model: model.clone(),
-        messages: vec![Message {
-            role: Role::User,
-            content: vec![ContentBlock::Text {
-                text: "hi".to_string(),
-                cache_control: None,
-            }],
-        }],
-        max_tokens: 1,
-        system: None,
-        tools: None,
-        tool_choice: None,
-        metadata: None,
-        thinking: None,
-        // This is a one-token transport probe, not a reasoning task.
-        reasoning_effort: Some("off".to_string()),
-        stream: Some(false),
-        temperature: None,
-        top_p: None,
-        safety_check: None,
-        title: None,
-    };
-
-    // Use tokio timeout to catch hanging requests. The timeout is typed so
-    // the report can tell "no answer yet" from a refusal (#6889).
-    match tokio::time::timeout(DOCTOR_PROBE_TIMEOUT, client.create_message(request)).await {
-        Ok(Ok(_response)) => Ok(()),
-        Ok(Err(e)) => Err(e),
-        Err(_) => Err(anyhow::Error::new(
-            codewhale_engine::llm_client::LlmError::Timeout(DOCTOR_PROBE_TIMEOUT),
-        )),
-    }
-}
-
-/// How long the opt-in live check waits for its one-token answer.
-const DOCTOR_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// Whether the live check ran out of time instead of being refused (#6889).
-/// A provider that loads a model on its first call can take longer than the
-/// check waits, so this means "no answer yet", not a rejected key or a route
-/// that does not work.
-fn doctor_probe_timed_out(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        matches!(
-            cause.downcast_ref::<codewhale_engine::llm_client::LlmError>(),
-            Some(codewhale_engine::llm_client::LlmError::Timeout(_))
-        )
-    })
-}
-
 fn rustc_version() -> String {
     // `RustC::available()` resolves the tool once, capturing the `--version`
     // banner as a side effect of the probe; reuse it instead of launching a
@@ -10605,15 +10872,69 @@ async fn print_doctor_stored_secrets_report(config_path: Option<PathBuf>, profil
         let secrets = session_secret_scrub::configured_secrets(config_path, profile.as_deref())?;
         let mut report = session_secret_scrub::scrub_files(&checked, None, &secrets)?;
         report.unreadable.extend(unreadable);
-        Ok((report, total))
+        let archives = SessionManager::inspect_journal_archives_read_only(&sessions_dir);
+        Ok((report, total, archives))
     })
     .await;
     println!();
     println!("{}", "Stored Sessions:".bold());
     match scan {
-        Ok(Ok((report, total))) => println!("{}", doctor_stored_secrets_summary(&report, total)),
+        Ok(Ok((report, total, archives))) => {
+            println!("{}", doctor_stored_secrets_summary(&report, total));
+            if let Some(archive_summary) = doctor_journal_archives_summary(&archives) {
+                println!("{archive_summary}");
+            }
+        }
         _ => println!("  ! stored credential scan could not be completed"),
     }
+}
+
+fn doctor_journal_archives_summary(
+    inventory: &std::io::Result<session_manager::JournalArchiveInventory>,
+) -> Option<String> {
+    let inv = match inventory {
+        Ok(inv) => inv,
+        Err(error) => {
+            return Some(format!(
+                "  ! journal archives could not be inspected: {error}"
+            ));
+        }
+    };
+    if !inv.present || (inv.sessions.is_empty() && inv.unreadable.is_empty()) {
+        return None;
+    }
+    let warn = inv.total_bytes >= session_manager::JOURNAL_ARCHIVE_DOCTOR_WARN_BYTES
+        || inv.orphaned_sessions > 0
+        || !inv.unreadable.is_empty();
+    let mark = if warn { "!" } else { "✓" };
+    let mut lines = Vec::new();
+    if !inv.sessions.is_empty() {
+        let mut details = vec![format!("{} compressed segment(s)", inv.compressed_segments)];
+        if inv.orphaned_sessions > 0 {
+            details.push(format!("{} orphaned", inv.orphaned_sessions));
+        }
+        lines.push(format!(
+            "  {mark} journal archives: {} session(s), {} ({})",
+            inv.sessions.len(),
+            format_bytes(inv.total_bytes),
+            details.join(", "),
+        ));
+    }
+    if inv.total_bytes >= session_manager::JOURNAL_ARCHIVE_DOCTOR_WARN_BYTES
+        || inv.orphaned_sessions > 0
+    {
+        lines.push(
+            "    inspect: `codewhale sessions archive`; compress losslessly: `codewhale sessions archive compact --apply`; remove orphans: `codewhale sessions archive prune --orphans-only --apply`"
+                .to_string(),
+        );
+    }
+    if !inv.unreadable.is_empty() {
+        lines.push(format!(
+            "  ! journal archive inspection skipped {} unreadable or linked path(s)",
+            inv.unreadable.len()
+        ));
+    }
+    Some(lines.join("\n"))
 }
 
 fn doctor_stored_secrets_summary(
@@ -10955,6 +11276,419 @@ fn run_sessions_export(
     Ok(())
 }
 
+async fn run_sessions_trim(id: String, keep_mib: f64, apply: bool) -> Result<()> {
+    #[cfg(test)]
+    let ticket = crate::test_support::env_scope_ticket();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _membership = crate::test_support::join_env_scope(ticket);
+        run_sessions_trim_blocking(&id, keep_mib, apply)
+    })
+    .await?
+}
+
+fn run_sessions_trim_blocking(id: &str, keep_mib: f64, apply: bool) -> Result<()> {
+    if !keep_mib.is_finite() || keep_mib <= 0.0 {
+        anyhow::bail!("--keep-mib must be a finite number between 0.5 and 8.0");
+    }
+    let target_bytes = (keep_mib * 1_048_576.0).round() as u64;
+    let manager = SessionManager::default_location()?;
+    let report = manager.trim_session_for_transport(id, target_bytes, apply)?;
+    let target_mib = report.target_bytes as f64 / 1_048_576.0;
+    if report.archived_off_branch_entries == 0
+        && report.archived_active_entries == 0
+        && !report.pruned_ended_operations
+    {
+        println!(
+            "Session {} is already within the {:.1} MiB carried limit ({}, file {}); nothing to trim.",
+            report.session_id,
+            target_mib,
+            format_bytes(report.before_carried_bytes),
+            format_bytes(report.before_file_bytes),
+        );
+        return Ok(());
+    }
+    if report.applied {
+        println!(
+            "Trimmed session {} (target carried size: {:.1} MiB):",
+            report.session_id, target_mib
+        );
+    } else {
+        println!(
+            "Dry run for session {} (target carried size: {:.1} MiB):",
+            report.session_id, target_mib
+        );
+    }
+    println!(
+        "  carried size: {} → {} (file {} → {})",
+        format_bytes(report.before_carried_bytes),
+        format_bytes(report.after_carried_bytes),
+        format_bytes(report.before_file_bytes),
+        format_bytes(report.after_file_bytes),
+    );
+    let action = if report.applied {
+        "archived"
+    } else {
+        "would archive"
+    };
+    println!(
+        "  active entries: {} → {} ({action} {} oldest active, {} off-branch)",
+        report.before_active_entries,
+        report.after_active_entries,
+        report.archived_active_entries,
+        report.archived_off_branch_entries,
+    );
+    if report.pruned_ended_operations {
+        let verb = if report.applied {
+            "pruned"
+        } else {
+            "would prune"
+        };
+        println!("  ended Work Graph operations: {verb} beyond cap");
+    }
+    if let Some(archive_path) = report.archive_path.as_ref() {
+        println!("  archived entries: {}", archive_path.display());
+    }
+    if report.applied {
+        println!("  Resume with: codewhale resume {}", report.session_id);
+    } else {
+        if report.session_is_live {
+            println!(
+                "  warning: session appears open in another process; close it before running --apply"
+            );
+        }
+        println!(
+            "  Preserve a full backup first: codewhale sessions export {}",
+            report.session_id
+        );
+        println!(
+            "  Re-run with --apply to archive removed entries and rewrite this session: codewhale sessions trim {} --keep-mib {} --apply",
+            report.session_id, keep_mib
+        );
+    }
+    Ok(())
+}
+
+async fn run_sessions_archive(command: Option<SessionsArchiveCommand>, json: bool) -> Result<()> {
+    #[cfg(test)]
+    let ticket = crate::test_support::env_scope_ticket();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _membership = crate::test_support::join_env_scope(ticket);
+        match command {
+            None => run_sessions_archive_list_blocking(json),
+            Some(SessionsArchiveCommand::List { json: list_json }) => {
+                run_sessions_archive_list_blocking(json || list_json)
+            }
+            Some(SessionsArchiveCommand::Compact {
+                session_id,
+                apply,
+                json: compact_json,
+            }) => run_sessions_archive_compact_blocking(
+                session_id.as_deref(),
+                apply,
+                json || compact_json,
+            ),
+            Some(SessionsArchiveCommand::Prune {
+                orphans_only,
+                session,
+                older_than_days,
+                apply,
+                json: prune_json,
+            }) => run_sessions_archive_prune_blocking(
+                orphans_only,
+                session.as_deref(),
+                older_than_days,
+                apply,
+                json || prune_json,
+            ),
+        }
+    })
+    .await?
+}
+
+fn archive_status_label(status: session_manager::JournalArchiveSessionStatus) -> &'static str {
+    match status {
+        session_manager::JournalArchiveSessionStatus::Active => "active",
+        session_manager::JournalArchiveSessionStatus::Archived => "archived",
+        session_manager::JournalArchiveSessionStatus::Orphaned => "orphaned",
+    }
+}
+
+fn run_sessions_archive_list_blocking(json: bool) -> Result<()> {
+    let sessions_dir = codewhale_config::resolve_state_dir("sessions")?;
+    let inventory = SessionManager::inspect_journal_archives_read_only(&sessions_dir)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&inventory)?);
+        return Ok(());
+    }
+    if inventory.sessions.is_empty() && inventory.unreadable.is_empty() {
+        println!(
+            "No journal archives found under {}.",
+            inventory.archive_dir.display()
+        );
+        return Ok(());
+    }
+    println!(
+        "Journal archives in {} ({} session(s), {} total; {} raw, {} compressed across {} segment(s)):",
+        inventory.archive_dir.display(),
+        inventory.sessions.len(),
+        format_bytes(inventory.total_bytes),
+        format_bytes(inventory.raw_bytes),
+        format_bytes(inventory.compressed_bytes),
+        inventory.compressed_segments,
+    );
+    for record in &inventory.sessions {
+        let modified = record.modified_at.map_or_else(
+            || "unknown".to_string(),
+            |ts| ts.format("%Y-%m-%d %H:%M UTC").to_string(),
+        );
+        println!(
+            "  {}  {:<8}  {:>2} seg(s)  {} (raw {}, xz {})  modified {}",
+            record.session_id,
+            archive_status_label(record.status),
+            record.segment_count,
+            format_bytes(record.total_bytes),
+            format_bytes(record.raw_bytes),
+            format_bytes(record.compressed_bytes),
+            modified,
+        );
+    }
+    if inventory.orphaned_sessions > 0 {
+        println!(
+            "  orphaned: {} session(s), {} — run `codewhale sessions archive prune --orphans-only --apply` to remove orphaned files",
+            inventory.orphaned_sessions,
+            format_bytes(inventory.orphaned_bytes),
+        );
+    }
+    if !inventory.unreadable.is_empty() {
+        println!(
+            "  skipped {} unreadable or linked path(s):",
+            inventory.unreadable.len()
+        );
+        for item in &inventory.unreadable {
+            println!("    {item}");
+        }
+    }
+    Ok(())
+}
+
+fn run_sessions_archive_compact_blocking(
+    session_id: Option<&str>,
+    apply: bool,
+    json: bool,
+) -> Result<()> {
+    let manager = if apply {
+        SessionManager::default_location()?
+    } else {
+        let sessions_dir = codewhale_config::resolve_state_dir("sessions")?;
+        let Some(manager) = SessionManager::open_read_only(sessions_dir)? else {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &session_manager::JournalArchiveCompactReport::default()
+                    )?
+                );
+            } else {
+                println!("No journal archives found.");
+            }
+            return Ok(());
+        };
+        manager
+    };
+    let report = manager.compact_journal_archives(session_id, apply)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if report.entries.is_empty() && report.skipped_live_sessions.is_empty() {
+        println!("No journal archives need compaction.");
+        return Ok(());
+    }
+    let header = if report.applied {
+        "Compacted journal archives (lossless, 0 entries deleted):"
+    } else {
+        "Dry run for lossless journal archive compaction (0 entries deleted):"
+    };
+    println!("{header}");
+    let mut any_live = false;
+    for entry in &report.entries {
+        any_live |= entry.session_is_live;
+        let saved = entry.before_bytes.saturating_sub(entry.after_bytes);
+        println!(
+            "  {}  {} → {} (saved {}, {} unique entries, {} duplicate line(s) removed, {} → {} seg(s)){}",
+            entry.session_id,
+            format_bytes(entry.before_bytes),
+            format_bytes(entry.after_bytes),
+            format_bytes(saved),
+            entry.unique_entries,
+            entry.duplicate_lines_removed,
+            entry.before_segments,
+            entry.after_segments,
+            if entry.session_is_live {
+                " [live session]"
+            } else {
+                ""
+            },
+        );
+    }
+    if !report.entries.is_empty() {
+        let total_saved = report.before_bytes.saturating_sub(report.after_bytes);
+        println!(
+            "  total: {} → {} (saved {}, {} duplicate line(s) removed)",
+            format_bytes(report.before_bytes),
+            format_bytes(report.after_bytes),
+            format_bytes(total_saved),
+            report.duplicate_lines_removed,
+        );
+    }
+    if !report.skipped_live_sessions.is_empty() {
+        println!(
+            "  skipped {} open session(s) (close them and re-run --apply): {}",
+            report.skipped_live_sessions.len(),
+            report.skipped_live_sessions.join(", "),
+        );
+    }
+    if !report.applied {
+        if any_live {
+            println!(
+                "  warning: one or more sessions appear open in another process; close them before running --apply"
+            );
+        }
+        let target_arg = session_id.map_or_else(String::new, |id| format!(" {id}"));
+        println!(
+            "  Re-run with --apply to write compressed segments losslessly: codewhale sessions archive compact{target_arg} --apply"
+        );
+    }
+    Ok(())
+}
+
+fn run_sessions_archive_prune_blocking(
+    orphans_only: bool,
+    session: Option<&str>,
+    older_than_days: Option<u64>,
+    apply: bool,
+    json: bool,
+) -> Result<()> {
+    if !orphans_only && session.is_none() && older_than_days.is_none() {
+        anyhow::bail!(
+            "specify --orphans-only, --session <ID>, or --older-than-days <DAYS> to select which journal archives to prune"
+        );
+    }
+    let manager = if apply {
+        SessionManager::default_location()?
+    } else {
+        let sessions_dir = codewhale_config::resolve_state_dir("sessions")?;
+        let Some(manager) = SessionManager::open_read_only(sessions_dir)? else {
+            if json {
+                let empty = session_manager::JournalArchivePruneReport {
+                    orphans_only,
+                    ..session_manager::JournalArchivePruneReport::default()
+                };
+                println!("{}", serde_json::to_string_pretty(&empty)?);
+            } else {
+                println!("No matching journal archives found.");
+            }
+            return Ok(());
+        };
+        manager
+    };
+    let report = manager.prune_journal_archives(&session_manager::JournalArchivePruneOptions {
+        orphans_only,
+        session_id: session.map(str::to_owned),
+        older_than_days,
+        apply,
+    })?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if report.targets.is_empty() && report.skipped_live_sessions.is_empty() {
+        println!("No matching journal archives found.");
+        return Ok(());
+    }
+    let header = if report.applied {
+        "Pruned journal archives:"
+    } else {
+        "Dry run for journal archive prune:"
+    };
+    println!("{header}");
+    let mut total_bytes = 0u64;
+    let mut any_live = false;
+    let mut non_orphaned_ids = Vec::new();
+    for target in &report.targets {
+        total_bytes = total_bytes.saturating_add(target.bytes);
+        any_live |= target.session_is_live;
+        if target.status != session_manager::JournalArchiveSessionStatus::Orphaned {
+            non_orphaned_ids.push(target.session_id.as_str());
+        }
+        println!(
+            "  {}  {:<8}  {:>2} file(s)  {}{}",
+            target.session_id,
+            archive_status_label(target.status),
+            target.segment_count,
+            format_bytes(target.bytes),
+            if target.session_is_live {
+                " [live session]"
+            } else {
+                ""
+            },
+        );
+    }
+    if report.applied {
+        if !report.targets.is_empty() {
+            println!(
+                "  removed {} file(s) ({}) across {} session(s)",
+                report.removed_files,
+                format_bytes(report.removed_bytes),
+                report.targets.len(),
+            );
+        }
+    } else {
+        println!(
+            "  would remove {} across {} session(s)",
+            format_bytes(total_bytes),
+            report.targets.len(),
+        );
+        if any_live {
+            println!(
+                "  warning: one or more sessions appear open in another process; close them before running --apply"
+            );
+        }
+        if !non_orphaned_ids.is_empty() {
+            let example_id = if non_orphaned_ids.len() == 1 {
+                non_orphaned_ids[0]
+            } else {
+                "<id>"
+            };
+            println!("  Preserve a full backup first: codewhale sessions export {example_id}");
+        }
+        let mut flags = Vec::new();
+        if orphans_only {
+            flags.push("--orphans-only".to_string());
+        }
+        if let Some(id) = session {
+            flags.push(format!("--session {id}"));
+        }
+        if let Some(days) = older_than_days {
+            flags.push(format!("--older-than-days {days}"));
+        }
+        println!(
+            "  Re-run with --apply to delete the listed journal archive files: codewhale sessions archive prune {} --apply",
+            flags.join(" "),
+        );
+    }
+    if !report.skipped_live_sessions.is_empty() {
+        println!(
+            "  skipped {} open session(s) (close them and re-run --apply): {}",
+            report.skipped_live_sessions.len(),
+            report.skipped_live_sessions.join(", "),
+        );
+    }
+    Ok(())
+}
+
 async fn run_sessions_migrate(
     old_path: PathBuf,
     new_path: PathBuf,
@@ -11241,7 +11975,7 @@ fn apply_selected_fleet_operator_for_launch(
     }
     let Some(selected) = codewhale_engine::fleet::store::resolve_selected_fleet(workspace).map_err(|_| {
         anyhow!(
-            "Selected Fleet is missing or unreadable; inspect /fleet and repair or clear the selection."
+            "Selected Fleet is missing or unreadable; inspect /fleet and repair or clear the selection, or launch with --model to bypass it."
         )
     })?
     else {
@@ -11312,7 +12046,12 @@ fn apply_selected_fleet_operator_for_launch(
     {
         selected_config.reasoning_effort = Some(reasoning);
         selected_config.reasoning_effort_inferred_from_legacy_alias = false;
+        selected_config.reasoning_before_saved_preference = None;
         selected_config.fleet_operator_reasoning_applied = true;
+        selected_config.preference_sources.insert(
+            "reasoning_effort".into(),
+            codewhale_runtime::config::PreferenceConfigSource::Fleet(selected.path.clone()),
+        );
     }
     *config = selected_config;
     Ok(true)
@@ -11350,29 +12089,14 @@ fn apply_saved_reasoning_preference(
     let Some(reasoning_effort) = settings.reasoning_effort.as_ref() else {
         return;
     };
+    if config.reasoning_before_saved_preference.is_none() {
+        config.reasoning_before_saved_preference = Some((
+            config.reasoning_effort.clone(),
+            config.reasoning_effort_is_explicit(),
+        ));
+    }
     config.reasoning_effort = Some(reasoning_effort.clone());
     config.reasoning_effort_inferred_from_legacy_alias = false;
-}
-
-fn run_login(api_key: Option<String>) -> Result<()> {
-    if api_key.is_some() {
-        bail!(
-            "`login --api-key` is not account sign-in. \
-             Use `codewhale login` for the Codewhale account, \
-             or `codewhale auth set --provider <id>` for a provider key."
-        );
-    }
-    bail!(
-        "This binary's `login` command does not store provider keys. \
-         Use the `codewhale` CLI: `codewhale login` for the Codewhale account device flow, \
-         or `codewhale auth set --provider <id>` for a provider key."
-    );
-}
-
-fn run_logout() -> Result<()> {
-    config::clear_api_key()?;
-    println!("Cleared saved API key.");
-    Ok(())
 }
 
 async fn run_xai_device_auth(config_path: Option<&Path>) -> Result<()> {
@@ -11391,12 +12115,16 @@ async fn run_xai_device_auth(config_path: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-async fn run_chatgpt_pkce_auth(config_path: Option<&Path>) -> Result<()> {
+async fn run_chatgpt_pkce_auth(
+    config_path: Option<&Path>,
+    mode: codewhale_runtime::oauth::ChatgptLoginMode,
+) -> Result<()> {
     let config =
         codewhale_plugins::providers::load_config(config_path.map(Path::to_path_buf), None)?;
-    let pending = codewhale_runtime::oauth::login_with_config(
+    let pending = codewhale_runtime::oauth::login_with_config_mode(
         codewhale_runtime::oauth::OAuthProvider::Chatgpt,
         &config,
+        mode,
     )
     .await?;
     let activation = codewhale_runtime::oauth::activate_login(pending, config_path, None)?;
@@ -11410,7 +12138,7 @@ async fn run_chatgpt_pkce_auth(config_path: Option<&Path>) -> Result<()> {
         codewhale_config::quote_os_path(&activation.config_path)
     );
     println!(
-        "To switch ChatGPT accounts or workspaces, run `CODEWHALE_CHATGPT_NEW_ACCOUNT=1 codewhale auth chatgpt` in a shell and restart open Codewhale sessions. `/auth chatgpt` reauthorizes the selected account."
+        "To switch ChatGPT accounts or workspaces later, run `/auth chatgpt` in Codewhale or `codewhale auth chatgpt` in a shell (and restart open Codewhale sessions). Pass `--reauth` to reauthorize the current account."
     );
     let mut selected =
         codewhale_plugins::providers::load_config(config_path.map(Path::to_path_buf), None)?;
@@ -12406,38 +13134,67 @@ async fn run_review(config: &Config, args: ReviewArgs) -> Result<()> {
     } else {
         None
     };
-    let finalized = (|| -> Result<_> {
-        if let Some((number, view)) = &pr_view {
-            let cwd = std::env::current_dir().context(
-                "Failed to resolve the current directory before final PR revision check",
-            )?;
-            codewhale_engine::tools::review_pr::ensure_current(
-                *number,
-                args.repo.as_deref(),
-                &cwd,
-                view,
-            )?;
+    let published = if let Some((number, view)) = pr_view.clone() {
+        let repo = args.repo.clone();
+        let posted = args
+            .post
+            .then(|| (structured.clone(), diff.clone(), rendered_report.clone()));
+        let before = publication;
+        let joined = tokio::task::spawn_blocking(move || {
+            let mut publication = before;
+            let result = (|| -> Result<()> {
+                let cwd = std::env::current_dir().context(
+                    "Failed to resolve the current directory before final PR revision check",
+                )?;
+                codewhale_engine::tools::review_pr::ensure_current(
+                    number,
+                    repo.as_deref(),
+                    &cwd,
+                    &view,
+                )?;
+                if let Some((structured, diff, rendered_report)) = &posted {
+                    let review = structured
+                        .as_ref()
+                        .expect("structured output exists for PR reviews");
+                    post_pr_review(
+                        number,
+                        &view,
+                        repo.as_deref(),
+                        review,
+                        diff,
+                        rendered_report
+                            .as_deref()
+                            .expect("posted review has prepared body"),
+                        &mut publication,
+                    )
+                    .context("PR review publication failed")?;
+                }
+                Ok(())
+            })();
+            (publication, result)
+        })
+        .await;
+        match joined {
+            Ok((after, result)) => {
+                publication = after;
+                result
+            }
+            Err(join) if join.is_panic() => std::panic::resume_unwind(join.into_panic()),
+            Err(join) => {
+                if args.post {
+                    publication = ReviewPublication::Uncertain;
+                }
+                Err(anyhow!(
+                    "the final PR revision check did not finish: {join}"
+                ))
+            }
         }
-        if args.post {
-            let (number, view) = pr_view
-                .as_ref()
-                .expect("--post requires --pr (enforced by clap)");
-            let review = structured
-                .as_ref()
-                .expect("structured output exists for PR reviews");
-            post_pr_review(
-                *number,
-                view,
-                args.repo.as_deref(),
-                review,
-                &diff,
-                rendered_report
-                    .as_deref()
-                    .expect("posted review has prepared body"),
-                &mut publication,
-            )
-            .context("PR review publication failed")?;
-        }
+    } else if args.post {
+        Err(anyhow!("--post requires --pr"))
+    } else {
+        Ok(())
+    };
+    let finalized = published.and_then(|()| -> Result<_> {
         let receipt = if args.write_receipt {
             let parsed_output = structured
                 .clone()
@@ -12465,7 +13222,7 @@ async fn run_review(config: &Config, args: ReviewArgs) -> Result<()> {
             None
         };
         Ok(receipt)
-    })();
+    });
     let receipt = match finalized {
         Ok(receipt) => receipt,
         Err(error) => {
@@ -12721,6 +13478,7 @@ fn review_config_with_spend_rates(
             provider,
             base_url: endpoint,
             id: envelope.model,
+            model_type: None,
             display_name: None,
             limit: None,
             cost: None,
@@ -12901,65 +13659,6 @@ fn review_receipt_validation_status(
     }
 }
 
-/// `codewhale pr <N>` (#451) — fetch a GitHub PR via `gh`, format
-/// title + body + diff as the composer's first message, and launch
-/// the interactive TUI. Falls back gracefully if `gh` is missing.
-async fn run_pr(
-    cli: &Cli,
-    config: &Config,
-    number: u32,
-    repo: Option<&str>,
-    checkout: bool,
-    pending_telemetry_notice: Option<codewhale_engine::telemetry_notice::PendingTelemetryNotice>,
-    plugin_registry: Arc<codewhale_plugins::PluginRegistry>,
-) -> Result<()> {
-    if !is_command_available("gh") {
-        bail!(
-            "`gh` CLI not found on PATH. Install GitHub CLI \
-             (https://cli.github.com) and authenticate (`gh auth login`) \
-             so `codewhale pr <N>` can fetch PR metadata and the diff."
-        );
-    }
-
-    let view = run_gh_pr_view(number, repo)?;
-    let diff = run_gh_pr_diff(number, repo, &view)?;
-
-    if checkout {
-        match run_gh_pr_checkout(number, repo) {
-            Ok(()) => eprintln!("Checked out PR #{number} into the current workspace."),
-            Err(err) => eprintln!(
-                "warning: gh pr checkout #{number} failed ({err}). Continuing without checkout."
-            ),
-        }
-    }
-
-    let context = codewhale_engine::tools::spec::ToolContext::new(std::env::current_dir()?)
-        .with_features(config.features());
-    let prompt = if context
-        .features
-        .enabled(codewhale_runtime::features::Feature::ReviewHost)
-    {
-        codewhale_engine::tools::review_host::interactive(number, &view, &diff, &context).await?
-    } else {
-        format_pr_prompt(number, &view, &diff)
-    };
-    let resume_session_id = if cli.continue_session {
-        let workspace = resolve_workspace(cli);
-        latest_session_id_for_workspace(&workspace).ok().flatten()
-    } else {
-        cli.resume.clone()
-    };
-    run_interactive(
-        cli,
-        config,
-        resume_session_id,
-        Some(tui::InitialInput::Prefill(prompt)),
-        pending_telemetry_notice,
-        plugin_registry,
-    )
-    .await
-}
-
 /// Return true if `name` resolves to an executable on the current `PATH`.
 ///
 /// Walks `$PATH` directly instead of probing with `--version`. The
@@ -13003,23 +13702,6 @@ fn run_gh_pr_view(number: u32, repo: Option<&str>) -> Result<GhPullRequest> {
 
 fn run_gh_pr_diff(number: u32, repo: Option<&str>, view: &GhPullRequest) -> Result<String> {
     codewhale_engine::tools::review_pr::fetch_diff(number, repo, &std::env::current_dir()?, view)
-}
-
-fn run_gh_pr_checkout(number: u32, repo: Option<&str>) -> Result<()> {
-    let mut cmd = codewhale_dependencies::Gh::command()
-        .ok_or_else(|| anyhow::anyhow!("gh not found on PATH"))?;
-    cmd.arg("pr").arg("checkout").arg(number.to_string());
-    if let Some(r) = repo {
-        cmd.arg("--repo").arg(r);
-    }
-    let output = cmd
-        .output()
-        .map_err(|e| anyhow::anyhow!("Failed to run `gh pr checkout`: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        bail!("gh pr checkout #{number} failed: {stderr}");
-    }
-    Ok(())
 }
 
 /// Resolve the `owner/name` repository `gh` believes the current workspace
@@ -13499,69 +14181,6 @@ fn post_pr_review(
     )
 }
 
-/// Both the CLI review and interactive composer receive the complete diff.
-/// Collection and review-budget checks must fail before any partial review.
-fn format_pr_prompt(number: u32, view: &GhPullRequest, diff: &str) -> String {
-    format_pr_prompt_with_intent(number, view, diff, true)
-}
-
-/// `include_intent = false` is for the review core, which carries the title,
-/// description and commit messages as a named field of one untrusted JSON
-/// document. Embedding the same prose here as well would give the model two
-/// copies of the author's claims, one of them outside the field that says what
-/// it is, so the core path asks for the diff and the revision facts only.
-fn format_pr_prompt_with_intent(
-    number: u32,
-    view: &GhPullRequest,
-    diff: &str,
-    include_intent: bool,
-) -> String {
-    let diff_section = codewhale_engine::tools::review_pr::model_diff(diff);
-    let body = if view.body.trim().is_empty() {
-        "(no description)".to_string()
-    } else {
-        view.body.trim().to_string()
-    };
-    let title = if view.title.trim().is_empty() {
-        format!("(PR #{number})")
-    } else {
-        view.title.trim().to_string()
-    };
-    let branches = match (view.base.is_empty(), view.head.is_empty()) {
-        (false, false) => format!("{} ← {}", view.base, view.head),
-        (false, true) => view.base.clone(),
-        (true, false) => view.head.clone(),
-        _ => "(unknown)".to_string(),
-    };
-    let intent_section = if include_intent {
-        format!("\n## Description\n\n{body}\n")
-    } else {
-        String::new()
-    };
-    format!(
-        "Review PR #{number} — {title}\n\
-         \n\
-         URL: {url}\n\
-         Branches: {branches}\n\
-         Revision: {head_sha} (base {base_sha}); {changed_files} file patches.\n\
-         Binary changes are represented by metadata; their contents are not semantically inspected. Exact binary object IDs remain in the review evidence.\n\
-         {intent_section}\n\
-         ## Diff\n\
-         \n\
-         ```diff\n\
-         {diff_section}\n\
-         ```\n",
-        head_sha = view.head_sha,
-        base_sha = view.base_sha,
-        changed_files = view.changed_files,
-        url = if view.url.is_empty() {
-            "(unavailable)"
-        } else {
-            view.url.as_str()
-        },
-    )
-}
-
 fn collect_diff(
     args: &ReviewArgs,
     pr_view: Option<&GhPullRequest>,
@@ -13718,49 +14337,6 @@ fn review_target_label(args: &ReviewArgs) -> String {
     label
 }
 
-fn run_apply(args: ApplyArgs) -> Result<()> {
-    let patch = if let Some(path) = args.patch_file {
-        std::fs::read_to_string(&path)
-            .map_err(|e| anyhow::anyhow!("Failed to read patch {}: {}", path.display(), e))?
-    } else {
-        read_patch_from_stdin()?
-    };
-    if patch.trim().is_empty() {
-        bail!("Patch is empty.");
-    }
-
-    let mut tmp = NamedTempFile::new()?;
-    tmp.write_all(patch.as_bytes())?;
-    let tmp_path = tmp.path().to_path_buf();
-
-    let output = codewhale_dependencies::Git::command()
-        .ok_or_else(|| anyhow::anyhow!("git not found on PATH"))?
-        .arg("apply")
-        .arg("--whitespace=nowarn")
-        .arg(&tmp_path)
-        .output()
-        .map_err(|e| anyhow::anyhow!("Failed to run git apply: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("git apply failed: {}", stderr.trim());
-    }
-    println!("Applied patch successfully.");
-    Ok(())
-}
-
-/// Maximum bytes read for a patch on stdin. Generous for large diffs;
-/// anything larger is not a patch.
-const MAX_STDIN_PATCH_BYTES: u64 = 16 * 1024 * 1024;
-
-fn read_patch_from_stdin() -> Result<String> {
-    let stdin = io::stdin();
-    if stdin.is_terminal() {
-        bail!("No patch file provided and stdin is empty.");
-    }
-    read_capped_text(stdin.lock(), MAX_STDIN_PATCH_BYTES, "patch on stdin")
-}
-
 /// Read UTF-8 text, refusing more than `limit` bytes with a message that
 /// names the limit in bytes.
 fn read_capped_text(reader: impl Read, limit: u64, what: &str) -> Result<String> {
@@ -13882,45 +14458,48 @@ async fn run_mcp_command(
             println!("Edit the file, then run `codewhale mcp list` or `codewhale mcp tools`.");
             Ok(())
         }
-        McpCommand::List => {
+        McpCommand::List { json } => {
             let cfg = codewhale_engine::mcp::load_config_with_workspace_and_plugins(
                 &config_path,
                 workspace,
                 plugins,
             )?;
             if cfg.servers.is_empty() {
-                println!(
-                    "No MCP servers configured in {} or {}",
-                    config_path.display(),
-                    codewhale_engine::mcp::workspace_mcp_config_path(workspace).display()
-                );
+                if json {
+                    println!("[]");
+                } else {
+                    println!(
+                        "No MCP servers configured in {} or {}",
+                        config_path.display(),
+                        codewhale_engine::mcp::workspace_mcp_config_path(workspace).display()
+                    );
+                }
                 return Ok(());
             }
-            println!("MCP servers ({}):", cfg.servers.len());
             let duplicate_computer_use =
                 codewhale_engine::mcp::duplicate_computer_use_servers(&cfg);
+            let mut json_rows = Vec::new();
+            if !json {
+                println!("MCP servers ({}):", cfg.servers.len());
+            }
             for (name, server) in cfg.servers {
-                let status = if server.enabled && !server.disabled {
-                    "enabled"
-                } else {
-                    "disabled"
-                };
+                let enabled = server.enabled && !server.disabled;
+                let status = if enabled { "enabled" } else { "disabled" };
                 let auth_status = codewhale_engine::mcp::oauth::auth_status_for_server(
                     &name,
                     &server,
                     network_policy.as_ref(),
                 )
                 .await;
-                let auth =
+                let auth_label =
                     if auth_status == codewhale_engine::mcp::oauth::McpAuthStatus::Unsupported {
-                        String::new()
+                        None
                     } else {
-                        format!(
-                            " auth={}",
+                        Some(
                             auth_status
                                 .to_string()
                                 .to_ascii_lowercase()
-                                .replace(' ', "-")
+                                .replace(' ', "-"),
                         )
                     };
                 let cmd_str = mcp_server_listing(
@@ -13928,11 +14507,28 @@ async fn run_mcp_command(
                     &server.args,
                     server.url.as_deref(),
                 );
-                let required = if server.required { " required" } else { "" };
-                println!("  - {name} [{status}{required}{auth}] {cmd_str}");
+                if json {
+                    json_rows.push(serde_json::json!({
+                        "name": name,
+                        "enabled": enabled,
+                        "required": server.required,
+                        "auth": auth_label,
+                        "target": cmd_str,
+                    }));
+                } else {
+                    let auth = auth_label
+                        .as_deref()
+                        .map_or_else(String::new, |label| format!(" auth={label}"));
+                    let required = if server.required { " required" } else { "" };
+                    println!("  - {name} [{status}{required}{auth}] {cmd_str}");
+                }
             }
-            for (name, _) in &duplicate_computer_use {
-                println!("{}", duplicate_computer_use_warning(name));
+            if json {
+                println!("{}", serde_json::to_string_pretty(&json_rows)?);
+            } else {
+                for (name, _) in &duplicate_computer_use {
+                    println!("{}", duplicate_computer_use_warning(name));
+                }
             }
             Ok(())
         }
@@ -13972,7 +14568,7 @@ async fn run_mcp_command(
             }
             Ok(())
         }
-        McpCommand::Tools { server } => {
+        McpCommand::Tools { server, tool, json } => {
             let mut pool = McpPool::from_config_path_with_workspace_and_plugins(
                 &config_path,
                 workspace,
@@ -13991,16 +14587,73 @@ async fn run_mcp_command(
                         return Err(err);
                     }
                 };
-                if conn.tools().is_empty() {
+                if let Some(tool_name) = tool {
+                    let Some(found) = conn.tools().iter().find(|entry| entry.name == tool_name)
+                    else {
+                        bail!("MCP tool '{tool_name}' not found on server '{name}'");
+                    };
+                    if !conn.config().is_tool_enabled(&found.name) {
+                        bail!("MCP tool '{tool_name}' is disabled on server '{name}'");
+                    }
+                    if !found.is_model_visible() {
+                        bail!(
+                            "MCP tool '{tool_name}' on server '{name}' is restricted to app UI visibility"
+                        );
+                    }
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "server": name,
+                                "name": found.name,
+                                "description": found.description,
+                                "input_schema": found.input_schema,
+                            }))?
+                        );
+                    } else {
+                        println!("{name}.{}", found.name);
+                        if let Some(desc) = found
+                            .description
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            println!("{desc}");
+                        }
+                        println!("{}", serde_json::to_string_pretty(&found.input_schema)?);
+                    }
+                    return Ok(());
+                }
+                let visible_tools: Vec<_> = conn
+                    .tools()
+                    .iter()
+                    .filter(|entry| {
+                        conn.config().is_tool_enabled(&entry.name) && entry.is_model_visible()
+                    })
+                    .collect();
+                if json {
+                    let payload: Vec<_> = visible_tools
+                        .iter()
+                        .map(|entry| {
+                            serde_json::json!({
+                                "server": name,
+                                "name": entry.name,
+                                "description": entry.description,
+                                "input_schema": entry.input_schema,
+                            })
+                        })
+                        .collect();
+                    println!("{}", serde_json::to_string_pretty(&payload)?);
+                } else if visible_tools.is_empty() {
                     println!("No tools found for MCP server: {name}");
                 } else {
                     println!("Tools for {name}:");
-                    for tool in conn.tools() {
+                    for entry in visible_tools {
                         println!(
                             "  - {}{}",
-                            tool.name,
+                            entry.name,
                             codewhale_engine::mcp::format_mcp_tool_description(
-                                tool.description.as_deref()
+                                entry.description.as_deref()
                             )
                         );
                     }
@@ -14016,21 +14669,95 @@ async fn run_mcp_command(
                         );
                     }
                 }
-                let tools = pool.all_tools();
-                if tools.is_empty() {
+                let tools: Vec<_> = pool
+                    .all_operator_tools()
+                    .into_iter()
+                    .filter(|(_, entry)| entry.is_model_visible())
+                    .collect();
+                if json {
+                    let payload: Vec<_> = tools
+                        .iter()
+                        .map(|(qualified, entry)| {
+                            serde_json::json!({
+                                "name": qualified,
+                                "description": entry.description,
+                                "input_schema": entry.input_schema,
+                            })
+                        })
+                        .collect();
+                    println!("{}", serde_json::to_string_pretty(&payload)?);
+                } else if tools.is_empty() {
                     println!("No MCP tools discovered.");
                 } else {
                     println!("MCP tools:");
-                    for (name, tool) in tools {
+                    for (qualified, entry) in tools {
                         println!(
                             "  - {}{}",
-                            name,
+                            qualified,
                             codewhale_engine::mcp::format_mcp_tool_description(
-                                tool.description.as_deref()
+                                entry.description.as_deref()
                             )
                         );
                     }
                 }
+            }
+            Ok(())
+        }
+        McpCommand::Call {
+            server,
+            tool,
+            arguments,
+            args_file,
+            json,
+        } => {
+            let args = mcp_cli::parse_mcp_call_arguments(
+                arguments.as_deref(),
+                args_file.as_deref(),
+                io::stdin().lock(),
+            )
+            .await?;
+            let mut pool = McpPool::from_config_path_with_workspace_and_plugins(
+                &config_path,
+                workspace,
+                std::sync::Arc::new(plugins.clone()),
+            )?
+            .with_backend(config.mcp_backend());
+            {
+                let conn = match pool.get_or_connect(&server).await {
+                    Ok(conn) => conn,
+                    Err(err) => {
+                        if codewhale_engine::mcp::oauth::error_looks_auth_required(&err) {
+                            let hint =
+                                codewhale_engine::mcp::oauth::auth_required_login_hint(&server);
+                            return Err(err).context(hint);
+                        }
+                        return Err(err);
+                    }
+                };
+                let Some(found) = conn.tools().iter().find(|entry| entry.name == tool) else {
+                    bail!("MCP tool '{tool}' not found on server '{server}'");
+                };
+                if !conn.config().is_tool_enabled(&found.name) {
+                    bail!("MCP tool '{tool}' is disabled on server '{server}'");
+                }
+                if !found.is_model_visible() {
+                    bail!(
+                        "MCP tool '{tool}' on server '{server}' is restricted to app UI visibility"
+                    );
+                }
+            }
+            let prefixed_name = format!("mcp_{server}_{tool}");
+            let result = pool
+                .call_tool_with_decision(&prefixed_name, args, None)
+                .await?;
+            let temp_dir = std::env::temp_dir();
+            let (rendered, is_error) =
+                mcp_cli::render_mcp_call_result(&result, json, &temp_dir).await?;
+            if !rendered.is_empty() {
+                println!("{rendered}");
+            }
+            if is_error {
+                bail!("MCP tool '{server}.{tool}' returned an error");
             }
             Ok(())
         }
@@ -14498,26 +15225,8 @@ fn run_sandbox_command(config: &Config, args: SandboxArgs) -> Result<()> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     child_env::apply_to_command(&mut cmd, child_env::string_map_env(&exec_env.env));
-    // Lead a process group so the timeout ends everything the command started.
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        cmd.process_group(0);
-    }
-
-    let mut child = cmd
-        .spawn()
+    let (mut child, tree) = codewhale_runtime::process_tree::spawn_contained_std(&mut cmd)
         .map_err(|e| anyhow::anyhow!("Failed to run command: {e}"))?;
-    // The sandbox run is the tree's lifetime: dropping `tree` on return ends
-    // anything the command left running, as `contained_output` does.
-    let tree = match codewhale_runtime::process_tree::ProcessTree::attach(&child) {
-        Ok(tree) => tree,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("Failed to contain the sandboxed command: {error}");
-        }
-    };
     let stdout_handle = child
         .stdout
         .take()
@@ -14560,29 +15269,7 @@ fn run_sandbox_command(config: &Config, args: SandboxArgs) -> Result<()> {
         let _ = done_tx.send(());
     });
 
-    let timeout = exec_env.timeout;
-    let deadline = Instant::now() + timeout;
-    let Some(status) = child.wait_timeout(timeout)? else {
-        let _ = tree.kill();
-        let _ = child.kill();
-        let _ = child.wait();
-        bail!("Command timed out after {}ms", timeout.as_millis());
-    };
-    // A descendant may still hold the output pipes. Let it finish inside the
-    // same budget, then end the tree so the drain always reaches EOF.
-    let mut drained = 0;
-    while drained < 2 {
-        match done_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(()) => drained += 1,
-            Err(_) => break,
-        }
-    }
-    if drained < 2 {
-        let _ = tree.kill();
-        while drained < 2 && done_rx.recv_timeout(Duration::from_secs(1)).is_ok() {
-            drained += 1;
-        }
-    }
+    let status = wait_for_sandbox_output(child, tree, done_rx, exec_env.timeout)?;
 
     let stderr = stderr_tail
         .lock()
@@ -14601,6 +15288,52 @@ fn run_sandbox_command(config: &Config, args: SandboxArgs) -> Result<()> {
         bail!("Command failed with exit code {exit_code}");
     }
     Ok(())
+}
+
+fn wait_for_sandbox_output(
+    mut child: std::process::Child,
+    tree: codewhale_runtime::process_tree::ProcessTree,
+    done: std::sync::mpsc::Receiver<()>,
+    timeout: Duration,
+) -> Result<std::process::ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    #[cfg(unix)]
+    let exited = match codewhale_runtime::process_tree::wait_leader_exit_until(&child, deadline) {
+        Err(error) if error.raw_os_error() == Some(libc::ECHILD) => {
+            tree.disarm();
+            return Err(error.into());
+        }
+        result => result,
+    };
+    #[cfg(not(unix))]
+    let exited = child.wait_timeout(timeout).map(|status| status.is_some());
+    let mut pending_streams = 2;
+    let mut drain_until = |deadline: Instant| {
+        while pending_streams > 0 {
+            if done
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .is_err()
+            {
+                return false;
+            }
+            pending_streams -= 1;
+        }
+        true
+    };
+    let finish_drain_after_cleanup = matches!(exited, Ok(true)) && !drain_until(deadline);
+    let _ = tree.kill();
+    tree.disarm();
+    if !matches!(exited, Ok(true)) {
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    if finish_drain_after_cleanup {
+        drain_until(Instant::now() + Duration::from_secs(1));
+    }
+    if !exited? {
+        bail!("Command timed out after {}ms", timeout.as_millis());
+    }
+    Ok(status?)
 }
 
 fn parse_sandbox_policy(
@@ -14630,25 +15363,6 @@ fn parse_sandbox_policy(
     }
 }
 
-/// Screen the interactive TUI starts on.
-///
-/// `tui.alternate_screen` is the existing knob and keeps its existing
-/// vocabulary: `auto`/`always` stay on the alternate screen (the default),
-/// while `never` now selects the full-height inline viewport instead of being
-/// parsed and ignored. `/inline` and `/fullscreen` move it at runtime.
-fn startup_screen_mode(_cli: &Cli, config: &Config) -> ScreenMode {
-    config
-        .tui
-        .as_ref()
-        .and_then(|tui| tui.alternate_screen.as_deref())
-        .and_then(ScreenMode::parse)
-        .unwrap_or_default()
-}
-
-/// The user's mouse-capture preference with the screen factored out: the
-/// CLI flags, then `tui.mouse_capture`, then the host default. Which screen
-/// the session is on decides whether it applies — see
-/// [`ScreenMode::mouse_capture`], which startup and the runtime switch share.
 fn mouse_capture_preference(cli: &Cli, config: &Config) -> bool {
     let terminal_emulator = std::env::var("TERMINAL_EMULATOR").ok();
     let wt_session = std::env::var("WT_SESSION").ok().filter(|s| !s.is_empty());
@@ -14691,18 +15405,8 @@ fn should_use_mouse_capture_with(
     wt_session: Option<&str>,
     conemu_pid: Option<&str>,
 ) -> bool {
-    let mode = if use_alt_screen {
-        ScreenMode::Fullscreen
-    } else {
-        ScreenMode::Inline
-    };
-    mode.mouse_capture(mouse_capture_preference_with(
-        cli,
-        config,
-        terminal_emulator,
-        wt_session,
-        conemu_pid,
-    ))
+    use_alt_screen
+        && mouse_capture_preference_with(cli, config, terminal_emulator, wt_session, conemu_pid)
 }
 
 /// Whether to enable terminal mouse capture by default for this platform/host.
@@ -14883,11 +15587,14 @@ fn recover_interrupted_checkpoint_for_resume(launch_workspace: &Path) -> Option<
 /// the same folder" from re-entering the previous in-flight session while still
 /// leaving an explicit resume path.
 ///
-/// Only the newest recent checkpoint drives the notice, which is returned for
+/// Only a recent checkpoint in this workspace drives the notice, which is returned for
 /// the TUI to show. Checkpoint files are left in place —
 /// they may belong to a live session in another terminal, and `--continue`
 /// reads them directly.
-fn preserve_interrupted_checkpoint_for_explicit_resume(launch_workspace: &Path) -> Option<String> {
+fn preserve_interrupted_checkpoint_for_explicit_resume(
+    launch_workspace: &Path,
+    locale: codewhale_localization::Locale,
+) -> Option<String> {
     let manager = match session_manager::SessionManager::default_location() {
         Ok(manager) => manager,
         Err(error) => {
@@ -14907,26 +15614,22 @@ fn preserve_interrupted_checkpoint_for_explicit_resume(launch_workspace: &Path) 
         }),
         "session store at launch"
     );
-    let newest = recent.into_iter().next()?;
-
-    let session_workspace = newest.metadata.workspace.clone();
-    let age_str = checkpoint_age_label(newest.age);
-    Some(
-        if session_manager::workspace_scope_matches(&session_workspace, launch_workspace) {
-            format!(
-                "Found an in-flight session snapshot ({age_str}). Starting a new \
-                 session. Run `codewhale --continue` to resume it."
+    recent
+        .iter()
+        .take_while(|checkpoint| checkpoint.age < Duration::from_secs(24 * 3600))
+        .find(|checkpoint| {
+            session_manager::workspace_scope_matches(
+                &checkpoint.metadata.workspace,
+                launch_workspace,
             )
-        } else {
-            format!(
-                "Note: an interrupted session from another workspace ({}) is \
-                 available. Run `codewhale sessions` to list saved sessions. Starting \
-                 fresh in {}.",
-                session_workspace.display(),
-                launch_workspace.display(),
+        })
+        .map(|_| {
+            codewhale_localization::tr(
+                locale,
+                codewhale_localization::MessageId::LaunchInterruptedSession,
             )
-        },
-    )
+            .replace("{command}", "/resume")
+        })
 }
 
 /// Load project-level config from `$WORKSPACE/.codewhale/config.toml`, with
@@ -15014,6 +15717,14 @@ fn merge_project_config_with_approval_baseline(
             "tool_launcher is read only from the managed configuration",
         ));
     }
+    if let Some(reason) = codewhale_config::project_policy_error(&raw, &project) {
+        return Err(project_config_unusable(&path, &reason));
+    }
+    for (key, value) in table {
+        if let Some(warning) = codewhale_runtime::config_keys::config_typo_warning(key, value) {
+            eprintln!("warning: project config: {warning}");
+        }
+    }
 
     // #417: dangerous keys are denied at project scope. A malicious
     // `<workspace>/.deepseek/config.toml` could otherwise:
@@ -15037,9 +15748,6 @@ fn merge_project_config_with_approval_baseline(
         "mcp_config_path",
         "mcp_oauth_callback_port",
         "mcp_oauth_callback_url",
-        // The auto-approved `note` tool appends to `notes_path`, so a
-        // project value would be a write target the user never reviewed.
-        "notes_path",
     ];
     for key in DENY_AT_PROJECT_SCOPE {
         if table.contains_key(*key) {
@@ -15071,6 +15779,12 @@ fn merge_project_config_with_approval_baseline(
         && !v.is_empty()
     {
         config.reasoning_effort = Some(v.to_string());
+        config.reasoning_before_saved_preference = None;
+        config.reasoning_effort_inferred_from_legacy_alias = false;
+        config.preference_sources.insert(
+            "reasoning_effort".into(),
+            codewhale_runtime::config::PreferenceConfigSource::Project(path.clone()),
+        );
     }
 
     if let Some(v) = table.get("approval_policy").and_then(toml::Value::as_str)
@@ -15121,8 +15835,7 @@ fn merge_project_config_with_approval_baseline(
     if let Some(v) = table.get("max_subagents").and_then(toml::Value::as_integer)
         && v > 0
     {
-        config.max_subagents =
-            Some((v as usize).clamp(1, codewhale_runtime::config::MAX_SUBAGENTS));
+        config.set_max_subagents_override(v as usize);
     }
     if let Some(v) = table.get("allow_shell").and_then(toml::Value::as_bool) {
         if v {
@@ -15550,9 +16263,7 @@ async fn run_interactive_prepared(
         },
         |value| value.clamp(1, MAX_SUBAGENTS),
     );
-    let screen_mode = startup_screen_mode(cli, config);
-    let mouse_capture_preference = mouse_capture_preference(cli, config);
-    let use_mouse_capture = screen_mode.mouse_capture(mouse_capture_preference);
+    let use_mouse_capture = mouse_capture_preference(cli, config);
     let use_bracketed_paste = codewhale_runtime::settings::Settings::load()
         .map(|s| s.effective_bracketed_paste())
         .unwrap_or_else(|_| !codewhale_runtime::settings::detected_legacy_windows_console_host());
@@ -15560,12 +16271,7 @@ async fn run_interactive_prepared(
     // Auto-install bundled system skills (e.g. skill-creator) on first launch.
     // Errors are non-fatal: log a warning and continue.
     let skills_dir = config.skills_dir();
-    if let Some(install_dir) = config.bundled_skills_install_dir()
-        && let Err(e) =
-            codewhale_skills::install_system_skills(&install_dir, &config.skills_config().bundled)
-    {
-        logging::warn(format!("Failed to install system skills: {e}"));
-    }
+    install_configured_system_skills(config);
 
     startup_trace::mark("interactive_config");
 
@@ -15573,12 +16279,20 @@ async fn run_interactive_prepared(
     // picker/inventory read, then kick a best-effort background refresh (#4187).
     // Failures are quiet: bundled catalog rows always remain available.
     codewhale_engine::models_dev_live::maybe_load_persisted_cache();
-    codewhale_engine::models_dev_live::spawn_background_refresh();
-    // Best-effort per-provider catalog refresh: fetches the active provider's
-    // own /v1/models endpoint and merges live rows into the provider lake
-    // alongside the Models.dev snapshot. Currently active for TelecomJS, whose
-    // model list is not covered by the Models.dev catalog.
-    codewhale_engine::client::CodewhaleClient::spawn_active_provider_catalog_refresh(config);
+    codewhale_engine::models_dev_live::spawn_background_refresh_if_enabled(
+        config.catalog_auto_refresh_enabled(),
+    );
+    if cli.agent.is_none()
+        && identity
+            .as_ref()
+            .is_some_and(|route| route.provider == codewhale_config::ProviderKind::OpencodeGo)
+        && codewhale_runtime::config::explicit_launch_model_override()
+            .is_some_and(|model| !model.eq_ignore_ascii_case("auto"))
+    {
+        codewhale_engine::provider_lake::refresh_account_catalog_before_first_request(config).await;
+    } else {
+        codewhale_engine::client::CodewhaleClient::spawn_active_provider_catalog_refresh(config);
+    }
     // The picker lists every configured route, so the relays this session is
     // not currently on are probed too; otherwise a relay's roster stays empty
     // until the user switches to it.
@@ -15641,6 +16355,64 @@ async fn run_interactive_prepared(
         || cli.permission_mode
             == Some(codewhale_engine::runtime_options::PermissionMode::FullAccess);
 
+    let requested_transport = match tui::external_agent::validate_external_agent_transport(
+        cli.agent_transport.as_deref(),
+    ) {
+        Ok(transport) => transport,
+        Err(error) => exit_refused("codewhale", &error.to_string()),
+    };
+
+    let launch_external_agent = if let Some(agent_id) = cli
+        .agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        if resume_session_id.is_some() || cli.continue_session || cli.resume.is_some() {
+            exit_refused(
+                "codewhale",
+                "--agent cannot be combined with --resume or --continue.",
+            );
+        }
+        let discovered = match Box::pin(tui::external_agent::validate_external_agent_for_cli(
+            agent_id,
+        ))
+        .await
+        {
+            Ok(row) => row,
+            Err(error) => exit_refused("codewhale", &error.to_string()),
+        };
+        let (posture, mode) =
+            tui::external_agent::resolve_external_agent_posture(cli.permission_mode, yolo, config);
+        let launch_options = tui::external_agent::ExternalAgentLaunchOptions {
+            model: None,
+            thought_level: None,
+            transport: requested_transport,
+        };
+        match Box::pin(
+            tui::external_agent::create_external_agent_session_with_options(
+                config,
+                workspace.clone(),
+                posture,
+                mode,
+                discovered.id,
+                Some(discovered.name),
+                launch_options,
+                std::sync::Arc::clone(&plugin_registry),
+            ),
+        )
+        .await
+        {
+            Ok(session) => Some(Box::new(session)),
+            Err(error) => exit_refused("codewhale", &error.to_string()),
+        }
+    } else {
+        if requested_transport.is_some() {
+            exit_refused("codewhale", "--agent-transport requires --agent.");
+        }
+        None
+    };
+
     Box::pin(tui::run_tui(
         config,
         tui::TuiOptions {
@@ -15649,13 +16421,10 @@ async fn run_interactive_prepared(
             config_path: cli.config.clone(),
             config_profile: effective_config_profile(cli),
             allow_shell: interactive_tui_allow_shell(yolo, config),
-            screen_mode,
             use_mouse_capture,
-            mouse_capture_preference,
             use_bracketed_paste,
             skills_dir,
             memory_path: config.memory_path(),
-            notes_path: config.notes_path(),
             mcp_config_path: config.mcp_config_path(),
             use_memory: config.memory_enabled(),
             start_in_agent_mode: yolo,
@@ -15670,8 +16439,777 @@ async fn run_interactive_prepared(
         pending_telemetry_notice,
         launch_conversation_mode,
         cli.permission_mode,
+        launch_external_agent,
     ))
     .await
+}
+
+fn install_configured_system_skills(config: &Config) {
+    if let Some(install_dir) = config.bundled_skills_install_dir()
+        && let Err(e) =
+            codewhale_skills::install_system_skills(&install_dir, &config.skills_config().bundled)
+    {
+        logging::warn(format!("Failed to install system skills: {e}"));
+    }
+}
+
+fn exec_receipt_mode(args: &ExecArgs) -> &'static str {
+    if args.no_tools { "one-shot" } else { "agent" }
+}
+
+async fn run_exec_command(
+    cli: &Cli,
+    args: ExecArgs,
+    plugin_registry: Arc<codewhale_plugins::PluginRegistry>,
+    receipt_written: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
+    let config = load_config_from_cli(cli)?;
+    let plugin_registry = policy_current_registry(plugin_registry);
+    let workspace = cli
+        .workspace
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let mut config = config.clone();
+    // #4641: `--no-project-config` skips the workspace-specific
+    // `[workspace]`/`[projects]` user-config overlay so a headless
+    // launch (e.g. a future Verifiers harness) sees a reproducible
+    // config surface that depends only on the explicit `--config`.
+    if !cli.no_project_config {
+        merge_user_workspace_config(&mut config, cli.config.clone(), &workspace);
+    }
+    if let Some(sandbox) = args.sandbox.as_deref() {
+        let _ = parse_sandbox_policy(sandbox, true, Vec::new(), false, false)?;
+        config.sandbox_mode = Some(sandbox.to_ascii_lowercase());
+    }
+    // Honour CODEWHALE_BASE_URL (forwarded by the CLI dispatcher
+    // from --base-url) or the user-set legacy DEEPSEEK_BASE_URL.
+    if let Ok(env_url) =
+        std::env::var("CODEWHALE_BASE_URL").or_else(|_| std::env::var("DEEPSEEK_BASE_URL"))
+    {
+        let trimmed = env_url.trim();
+        if !trimmed.is_empty() {
+            let identity = config
+                .active_provider_identity()
+                .map_err(anyhow::Error::msg)?;
+            config
+                .set_provider_base_url_override(&identity, Some(trimmed.to_string()))
+                .map_err(anyhow::Error::msg)?;
+        }
+    }
+    // Honour `--provider` (#4093): a Fleet worker whose profile pins
+    // a provider launches on that provider even when the parent
+    // session is on another one. This sets ONLY the non-secret
+    // provider identity (`config.provider`); credentials/base URL
+    // still resolve from the worker's own env/config, and the
+    // endpoint above stays in the previously active provider's
+    // own table, so a different pinned provider never reads it.
+    // Must precede model
+    // resolution so an `auto`/default model resolves to the
+    // overridden provider's default.
+    let explicit_provider = args
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|provider| !provider.is_empty());
+    if let Some(provider_arg) = explicit_provider {
+        apply_exec_provider_override(&mut config, provider_arg)?;
+    }
+    let explicit_reasoning = args
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(reasoning_arg) = explicit_reasoning {
+        config.reasoning_effort = normalize_cli_reasoning_effort(reasoning_arg)?;
+        config.reasoning_effort_inferred_from_legacy_alias = false;
+    }
+    initialize_cloud_facts(&config);
+    // #6705: OpenCode Zen's per-model wire comes from its
+    // Models.dev catalog. Seed the persisted snapshot (disk only,
+    // no network) so exec routes the models the picker offers
+    // instead of only the ones compiled into this build. This runs
+    // unconditionally, as in the interactive path: the final route
+    // is not known yet (a selected Fleet operator or `--resume` can
+    // still move it onto Zen, and both resolve through the lake).
+    // The read and JSON parse are blocking, so they leave the
+    // runtime's worker threads.
+    if let Err(error) =
+        tokio::task::spawn_blocking(codewhale_engine::models_dev_live::maybe_load_persisted_cache)
+            .await
+    {
+        tracing::warn!(
+            target: "models_dev_live",
+            %error,
+            "persisted Models.dev cache load did not complete; keeping bundled"
+        );
+    }
+    if !args.add_dir.is_empty() {
+        let mut extra = Vec::with_capacity(args.add_dir.len());
+        for path in &args.add_dir {
+            let canonical = path
+                .canonicalize()
+                .with_context(|| format!("--add-dir {} does not exist", path.display()))?;
+            if !canonical.is_dir() {
+                bail!("--add-dir {} is not a directory", path.display());
+            }
+            extra.push(canonical);
+        }
+        config.extra_trusted_paths = extra;
+    }
+    let prompt = resolve_exec_prompt(&args)?;
+    let requested_transport = tui::external_agent::validate_external_agent_transport(
+        args.agent_transport
+            .as_deref()
+            .or(cli.agent_transport.as_deref()),
+    )?;
+    let agent_id = args
+        .agent
+        .as_deref()
+        .or(cli.agent.as_deref())
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    if agent_id.is_some() && args.json_schema.is_some() {
+        bail!("--json-schema cannot be used with --agent.");
+    }
+    let exec_json_schema = match args.json_schema.as_deref() {
+        Some(raw) => Some(parse_exec_json_schema(raw).await?),
+        None => None,
+    };
+    if let Some(agent_id) = agent_id {
+        if args.resume.is_some() || args.session_id.is_some() || args.continue_session {
+            bail!("--agent cannot be combined with --resume, --session-id, or --continue.");
+        }
+        if args.parent_death_watch {
+            spawn_parent_death_watch();
+        }
+        let yolo = cli.yolo || config.yolo.unwrap_or(false);
+        validate_cli_permission_mode(
+            cli.permission_mode,
+            &config,
+            args.auto || yolo,
+            "--permission-mode cannot be combined with --auto, --full-access, or --yolo",
+        )?;
+        let auto_mode = if let Some(permission_mode) = cli.permission_mode {
+            permission_mode == codewhale_engine::runtime_options::PermissionMode::FullAccess
+        } else {
+            args.auto || yolo
+        };
+        let (posture, mode) = tui::external_agent::resolve_external_agent_posture(
+            cli.permission_mode,
+            auto_mode,
+            &config,
+        );
+        let launch_model_override = codewhale_runtime::config::explicit_launch_model_override();
+        let launch_options = tui::external_agent::ExternalAgentLaunchOptions {
+            model: args
+                .model
+                .as_deref()
+                .or(launch_model_override.as_deref())
+                .map(str::trim)
+                .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("auto"))
+                .map(str::to_string),
+            thought_level: args
+                .reasoning_effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|effort| !effort.is_empty())
+                .map(str::to_string),
+            transport: requested_transport,
+        };
+        return Box::pin(run_exec_external_agent(
+            &config,
+            agent_id,
+            &prompt,
+            workspace,
+            posture,
+            mode,
+            auto_mode,
+            args.json,
+            args.output_format,
+            launch_options,
+            std::sync::Arc::clone(&plugin_registry),
+            receipt_written,
+        ))
+        .await;
+    } else if requested_transport.is_some() {
+        bail!("--agent-transport requires --agent.");
+    }
+    let resume_session_id = resolve_exec_resume_session_id(&args, &workspace)?;
+    validate_exec_tool_authority_resume(
+        args.tool_authority_json.as_deref(),
+        resume_session_id.is_some(),
+    )?;
+    let resume_session = resume_session_id
+        .as_deref()
+        .map(load_exec_resume_session)
+        .transpose()?;
+    let exec_conversation_mode = match tui::conversation_mode::launch_conversation_mode(
+        &config,
+        codewhale_localization::resolve_locale("auto"),
+        args.conversation_mode.as_deref(),
+        resume_session.as_ref(),
+    )
+    .await
+    {
+        Ok(mode) => mode,
+        Err(message) => {
+            if let Err(error) = write_exec_failure_receipt(
+                receipt_written,
+                args.json,
+                args.output_format,
+                exec_receipt_mode(&args),
+                "",
+                &message,
+            ) {
+                tracing::warn!(%error, "exec failure receipt could not be written");
+            }
+            exit_refused("codewhale exec", &message)
+        }
+    };
+    let explicit_model = args
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|model| !model.is_empty());
+    if resume_session.is_none() {
+        let explicit_route_override = explicit_provider.is_some()
+            || explicit_model.is_some()
+            || codewhale_runtime::config::explicit_launch_provider_override().is_some()
+            || codewhale_runtime::config::explicit_launch_model_override().is_some();
+        let fleet_route_applied = apply_selected_fleet_operator_for_launch(
+            &mut config,
+            &workspace,
+            explicit_route_override,
+            explicit_reasoning.is_some(),
+        )?;
+        if !explicit_route_override
+            && !fleet_route_applied
+            && let Some(tag) =
+                codewhale_engine::local_ollama::adopt_live_local_ollama_for_run(&mut config, false)
+                    .await
+        {
+            eprintln!(
+                "codewhale exec: no cloud API key, so this run uses local Ollama {tag}; no configuration was changed."
+            );
+        }
+    }
+    // The `codewhale` dispatcher refuses `--provider`/`--model`
+    // after `exec` and forwards the top-level flags as
+    // `CODEWHALE_PROVIDER` / `CODEWHALE_MODEL` instead, so a
+    // resume must treat those launch overrides as explicit or it
+    // silently restores the saved route (cloud-agent e2e,
+    // 2026-08-30).
+    let (resume_explicit_provider, resume_explicit_model) = exec_resume_route_overrides(
+        explicit_provider,
+        explicit_model,
+        codewhale_runtime::config::explicit_launch_provider_override().as_deref(),
+        codewhale_runtime::config::explicit_launch_model_override().as_deref(),
+    );
+    let model = if let Some(saved) = resume_session.as_ref() {
+        resolve_exec_resume_route(
+            &mut config,
+            saved,
+            resume_explicit_provider,
+            resume_explicit_model.as_deref(),
+        )?
+    } else {
+        resolve_exec_model(&config, explicit_model)
+    };
+    let force_configured_route = should_force_configured_exec_route(
+        resume_session.is_some(),
+        explicit_provider,
+        explicit_model,
+    );
+    // A launcher can forward `--yolo` to this binary via the
+    // CODEWHALE_YOLO env var (which the config loader folds into
+    // `config.yolo`), not as a CLI flag. Honour either source.
+    let yolo = cli.yolo || config.yolo.unwrap_or(false);
+    validate_cli_permission_mode(
+        cli.permission_mode,
+        &config,
+        args.auto || yolo,
+        "--permission-mode cannot be combined with --auto, --full-access, or --yolo",
+    )?;
+    let env_tool_surface = exec_tool_surface_from_env();
+    // #6510: every exec runs on the Engine — one turn loop, one
+    // prompt authority (BASE_PROMPT, AGENTS.md, skills). Without
+    // a tool grant the run is a one-shot answer on a zero-tool
+    // surface.
+    let tool_surface_requested = !args.no_tools;
+    {
+        if args.parent_death_watch {
+            spawn_parent_death_watch();
+        }
+        let identity = config
+            .active_provider_identity()
+            .map_err(anyhow::Error::msg)?;
+        let max_subagents = cli.max_subagents.map_or_else(
+            || config.max_subagents_for_provider(&identity),
+            |value| value.clamp(1, MAX_SUBAGENTS),
+        );
+        let auto_mode = args.auto
+            || yolo
+            || cli.permission_mode
+                == Some(codewhale_engine::runtime_options::PermissionMode::FullAccess);
+        // A zero-tool run only spends model steps on output-limit
+        // continuations; without `--max-turns` those would run to
+        // the turn wall clock, so it gets a small default ceiling.
+        let max_turns = exec_max_steps(
+            args.max_turns
+                .or((!tool_surface_requested).then_some(ONE_SHOT_DEFAULT_MAX_STEPS)),
+        );
+        if !tool_surface_requested {
+            let ignored = exec_tool_flags_without_grant(&args);
+            if !ignored.is_empty() {
+                eprintln!(
+                    "codewhale exec: {} only apply when tools are offered; drop --no-tools to use them.",
+                    ignored.join(", ")
+                );
+            }
+        }
+        let allowed_tools = if tool_surface_requested {
+            resolve_exec_allowed_tools(args.allowed_tools.as_deref(), env_tool_surface)
+        } else {
+            Some(Vec::new())
+        };
+        let disallowed_tools = args
+            .disallowed_tools
+            .as_deref()
+            .map(normalize_exec_tool_names);
+        if config.bundled_skills_install_dir().is_some() {
+            let install_config = config.clone();
+            if let Err(error) = tokio::task::spawn_blocking(move || {
+                install_configured_system_skills(&install_config);
+            })
+            .await
+            {
+                logging::warn(format!("System skills install task failed: {error}"));
+            }
+        }
+        run_exec_agent(
+            &config,
+            &model,
+            &prompt,
+            workspace,
+            max_subagents,
+            auto_mode,
+            args.allow_sandbox_elevation,
+            args.sandbox.as_deref(),
+            args.json,
+            resume_session,
+            resume_explicit_provider || resume_explicit_model.is_some(),
+            force_configured_route,
+            args.output_format,
+            max_turns,
+            args.max_tool_calls,
+            allowed_tools,
+            disallowed_tools,
+            args.append_system_prompt.clone(),
+            args.tool_authority_json.clone(),
+            args.hooks,
+            std::sync::Arc::clone(&plugin_registry),
+            cli.permission_mode,
+            !tool_surface_requested,
+            exec_conversation_mode,
+            receipt_written,
+            exec_json_schema,
+        )
+        .await
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_exec_external_agent(
+    config: &Config,
+    agent_id: &str,
+    prompt: &str,
+    workspace: PathBuf,
+    posture: &str,
+    mode: &str,
+    auto_mode: bool,
+    json_output: bool,
+    output_format: ExecOutputFormat,
+    launch_options: tui::external_agent::ExternalAgentLaunchOptions,
+    plugin_registry: std::sync::Arc<codewhale_plugins::PluginRegistry>,
+    receipt_written: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
+    let provider = format!("external:{agent_id}");
+    let fail = |error: anyhow::Error| {
+        if let Err(write_error) = write_exec_failure_receipt(
+            receipt_written,
+            json_output,
+            output_format,
+            "agent",
+            &provider,
+            &format!("{error:#}"),
+        ) {
+            tracing::warn!(error = %write_error, "exec failure receipt could not be written");
+        }
+        error
+    };
+
+    let discovered = tui::external_agent::validate_external_agent_for_cli(agent_id)
+        .await
+        .map_err(&fail)?;
+    let mut session = tui::external_agent::create_external_agent_session_with_options(
+        config,
+        workspace,
+        posture,
+        mode,
+        discovered.id.clone(),
+        Some(discovered.name.clone()),
+        launch_options,
+        plugin_registry,
+    )
+    .await
+    .map_err(&fail)?;
+    let turn = match session
+        .runtime
+        .start_turn(
+            &session.thread_id,
+            codewhale_engine::runtime_threads::manager::StartTurnRequest {
+                prompt: prompt.to_string(),
+                permission_posture: Some(posture.to_string()),
+                mode: Some(mode.to_string()),
+                auto_approve: auto_mode.then_some(true),
+                ..Default::default()
+            },
+        )
+        .await
+    {
+        Ok(turn) => turn,
+        Err(error) => {
+            let _ = session.runtime.shutdown_and_wait().await;
+            return Err(fail(error));
+        }
+    };
+    let mut response_text = String::new();
+    let mut terminal_status = codewhale_engine::core::events::TurnOutcomeStatus::Failed;
+    let mut failure: Option<String> = None;
+    let mut reported_usage: Option<codewhale_models::Usage> = None;
+    loop {
+        match session.events_rx.recv().await {
+            Ok(record) if record.thread_id == session.thread_id => match record.event.as_str() {
+                "item.delta" => {
+                    let kind = record
+                        .payload
+                        .get("kind")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default();
+                    let delta = record
+                        .payload
+                        .get("delta")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default();
+                    if kind == "agent_message" && !delta.is_empty() {
+                        response_text.push_str(delta);
+                        if !json_output && output_format == ExecOutputFormat::Text {
+                            print!("{delta}");
+                            let _ = io::stdout().flush();
+                        } else if output_format == ExecOutputFormat::StreamJson {
+                            println!(
+                                "{}",
+                                serde_json::json!({
+                                    "type": "content",
+                                    "delta": delta,
+                                    "text": delta,
+                                    "agent_id": session.agent_id,
+                                    "thread_id": session.thread_id,
+                                    "turn_id": turn.id,
+                                })
+                            );
+                        }
+                    }
+                }
+                "item.started" => {
+                    if output_format == ExecOutputFormat::StreamJson
+                        && let Some(item) = record.payload.get("item")
+                    {
+                        let kind = item
+                            .get("kind")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default();
+                        if matches!(kind, "command_execution" | "file_change" | "tool_call") {
+                            let id = item
+                                .get("id")
+                                .and_then(|v| v.as_str())
+                                .or(record.item_id.as_deref())
+                                .unwrap_or_default();
+                            let name = record
+                                .payload
+                                .pointer("/tool/name")
+                                .or_else(|| item.get("name"))
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(kind);
+                            let summary = item
+                                .get("summary")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default();
+                            println!(
+                                "{}",
+                                serde_json::json!({
+                                    "type": "tool_use",
+                                    "id": id,
+                                    "name": name,
+                                    "summary": summary,
+                                    "agent_id": session.agent_id,
+                                    "thread_id": session.thread_id,
+                                    "turn_id": turn.id,
+                                })
+                            );
+                        }
+                    }
+                }
+                "item.completed" => {
+                    if let Some(item) = record.payload.get("item") {
+                        let kind = item
+                            .get("kind")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default();
+                        if kind == "agent_message" && response_text.is_empty() {
+                            let text = item
+                                .get("detail")
+                                .and_then(|v| v.as_str())
+                                .or_else(|| item.get("summary").and_then(|v| v.as_str()))
+                                .unwrap_or_default();
+                            if !text.is_empty() {
+                                response_text.push_str(text);
+                                if !json_output && output_format == ExecOutputFormat::Text {
+                                    print!("{text}");
+                                    let _ = io::stdout().flush();
+                                } else if output_format == ExecOutputFormat::StreamJson {
+                                    println!(
+                                        "{}",
+                                        serde_json::json!({
+                                            "type": "content",
+                                            "delta": text,
+                                            "text": text,
+                                            "agent_id": session.agent_id,
+                                            "thread_id": session.thread_id,
+                                            "turn_id": turn.id,
+                                        })
+                                    );
+                                }
+                            }
+                        } else if output_format == ExecOutputFormat::StreamJson
+                            && matches!(kind, "command_execution" | "file_change" | "tool_call")
+                        {
+                            let id = item
+                                .get("id")
+                                .and_then(|v| v.as_str())
+                                .or(record.item_id.as_deref())
+                                .unwrap_or_default();
+                            let name = record
+                                .payload
+                                .pointer("/tool/name")
+                                .or_else(|| item.get("name"))
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(kind);
+                            let status = item
+                                .get("status")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("completed");
+                            let output = item
+                                .get("detail")
+                                .and_then(|v| v.as_str())
+                                .or_else(|| item.get("summary").and_then(|v| v.as_str()))
+                                .unwrap_or_default();
+                            println!(
+                                "{}",
+                                serde_json::json!({
+                                    "type": "tool_result",
+                                    "id": id,
+                                    "name": name,
+                                    "status": status,
+                                    "output": output,
+                                    "agent_id": session.agent_id,
+                                    "thread_id": session.thread_id,
+                                    "turn_id": turn.id,
+                                })
+                            );
+                        }
+                    }
+                }
+                "turn.agent_usage" => {
+                    if let Some(tokens) = record.payload.get("tokens").and_then(|v| v.as_object()) {
+                        reported_usage = external_agent_usage(tokens);
+                        if output_format == ExecOutputFormat::StreamJson
+                            && let Some(usage) = reported_usage.as_ref()
+                        {
+                            println!(
+                                "{}",
+                                serde_json::json!({
+                                    "type": "turn_usage",
+                                    "input_tokens": usage.input_tokens,
+                                    "output_tokens": usage.output_tokens,
+                                    "agent_id": session.agent_id,
+                                    "thread_id": session.thread_id,
+                                    "turn_id": turn.id,
+                                })
+                            );
+                        }
+                    }
+                }
+                "approval.required" => {
+                    if let Some(approval_id) = record
+                        .payload
+                        .get("approval_id")
+                        .or_else(|| record.payload.get("id"))
+                        .and_then(|v| v.as_str())
+                    {
+                        let decision = if auto_mode {
+                            codewhale_engine::runtime_threads::manager::ExternalApprovalDecision::Allow {
+                                remember: false,
+                            }
+                        } else {
+                            codewhale_engine::runtime_threads::manager::ExternalApprovalDecision::Deny {
+                                remember: false,
+                            }
+                        };
+                        let _ = session
+                            .runtime
+                            .deliver_external_approval(approval_id, decision)
+                            .await;
+                    }
+                }
+                "turn.completed" => {
+                    let status = record
+                        .payload
+                        .pointer("/turn/status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("completed");
+                    match status {
+                        "failed" => {
+                            failure = Some(
+                                record
+                                    .payload
+                                    .pointer("/turn/error")
+                                    .and_then(|v| v.as_str())
+                                    .or_else(|| {
+                                        record.payload.get("error").and_then(|v| v.as_str())
+                                    })
+                                    .unwrap_or("External agent turn failed")
+                                    .to_string(),
+                            );
+                        }
+                        "interrupted" => {
+                            terminal_status =
+                                codewhale_engine::core::events::TurnOutcomeStatus::Interrupted;
+                            failure = Some("External agent turn interrupted".to_string());
+                        }
+                        _ => {
+                            terminal_status =
+                                codewhale_engine::core::events::TurnOutcomeStatus::Completed;
+                        }
+                    }
+                    break;
+                }
+                _ => {}
+            },
+            Ok(_) => {}
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                failure = Some(format!(
+                    "the external agent event stream dropped {skipped} events before the turn completed"
+                ));
+                break;
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                failure = Some(
+                    "the external agent event stream closed before the turn completed".to_string(),
+                );
+                break;
+            }
+        }
+    }
+    let _ = session.runtime.shutdown_and_wait().await;
+    let error = failure.map(|error| format!("{}: {error}", session.agent_name));
+    let model = session.model.as_deref().unwrap_or("default");
+    let mut summary = ExecSummary::new(
+        "agent",
+        format!("external:{}", session.agent_id),
+        model.to_string(),
+        prompt.to_string(),
+    );
+    summary.agent_id = Some(session.agent_id.clone());
+    summary.thread_id = Some(session.thread_id.clone());
+    summary.turn_id = Some(turn.id.clone());
+    summary.record_turn_outcome(terminal_status, error.clone());
+    summary.settle(reported_usage, 0, false);
+    if json_output {
+        summary.output = response_text;
+        write_exec_json_receipt(&summary, receipt_written)?;
+    } else if output_format == ExecOutputFormat::StreamJson {
+        receipt_written.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(message) = error.as_deref() {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "type": "error",
+                    "error": message,
+                    "agent_id": session.agent_id,
+                    "thread_id": session.thread_id,
+                    "turn_id": turn.id,
+                })
+            );
+            let _ = io::stdout().flush();
+        } else {
+            let mut meta = serde_json::json!({
+                "receipt_kind": "terminal",
+                "external_agent": session.agent_id,
+                "model": model,
+                "usage_status": summary.usage_status,
+                "visible_final_answer_chars": response_text.chars().count(),
+                "visible_final_answer_excerpt": exec_stream_final_answer_excerpt(&response_text),
+            });
+            if let Some(usage) = summary.usage.as_ref()
+                && let (Some(fields), Ok(serde_json::Value::Object(tokens))) =
+                    (meta.as_object_mut(), serde_json::to_value(usage))
+            {
+                fields.extend(tokens);
+            }
+            println!(
+                "{}",
+                serde_json::json!({ "type": "metadata", "meta": meta })
+            );
+            println!(
+                "{}",
+                serde_json::json!({
+                    "type": "done",
+                    "agent_id": session.agent_id,
+                    "agent_name": session.agent_name,
+                    "thread_id": session.thread_id,
+                    "turn_id": turn.id,
+                })
+            );
+        }
+    } else if error.is_none() && !response_text.is_empty() && !response_text.ends_with('\n') {
+        println!();
+    }
+    if let Some(message) = error {
+        bail!("{message}");
+    }
+    Ok(())
+}
+
+fn external_agent_usage(
+    tokens: &serde_json::Map<String, serde_json::Value>,
+) -> Option<codewhale_models::Usage> {
+    let count = |key: &str| {
+        tokens
+            .get(key)
+            .and_then(serde_json::Value::as_u64)
+            .map(|value| u32::try_from(value).unwrap_or(u32::MAX))
+    };
+    Some(codewhale_models::Usage {
+        input_tokens: count("input_tokens")?,
+        output_tokens: count("output_tokens")?,
+        prompt_cache_hit_tokens: count("cached_read_tokens"),
+        prompt_cache_write_tokens: count("cached_write_tokens"),
+        reasoning_tokens: count("thought_tokens"),
+        ..codewhale_models::Usage::default()
+    })
 }
 
 fn validate_cli_permission_mode(
@@ -15943,6 +17481,8 @@ async fn run_workflow_tool_command_inner(
             prompt_cache_miss_tokens: None,
             prompt_cache_write_tokens: None,
             reasoning_tokens: None,
+            usage_status: ExecUsageStatus::Unreported,
+            stop_reason: None,
             codewhale_max_output_tokens: None,
             codewhale_max_output_tokens_source: None,
             duration_ms: u64::try_from(tool_started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -15965,6 +17505,7 @@ async fn run_workflow_tool_command_inner(
             error_category: (!completed).then(|| "tool".to_string()),
             error: (!completed)
                 .then(|| format!("workflow run ended with terminal status {workflow_status}")),
+            structured_output: None,
         }),
     })?;
     if !completed {
@@ -16082,7 +17623,6 @@ async fn build_direct_workflow_tool(
     let mut context = codewhale_engine::tools::ToolContext::with_auto_approve(
         workspace.to_path_buf(),
         yolo,
-        config.notes_path(),
         yolo,
     )
     .with_features(config.features())
@@ -16119,10 +17659,7 @@ async fn build_direct_workflow_tool(
         context.memory_path = Some(config.memory_path());
     }
     context.search_provider = config.search_provider();
-    context.search_api_key = config
-        .search
-        .as_ref()
-        .and_then(|search| search.api_key.clone());
+    context.search_api_key = config.active_search_key().map(str::to_owned);
     context.search_base_url = config
         .search
         .as_ref()
@@ -18157,6 +19694,20 @@ mod doctor_endpoint_tests {
             )
         );
         assert_eq!(report["base_url"]["class"], "default");
+        assert_eq!(
+            doctor_base_url_class(
+                codewhale_config::ProviderKind::Stepfun,
+                "https://api.stepfun.ai/step_plan/v1"
+            ),
+            "official"
+        );
+        assert_eq!(
+            doctor_base_url_class(
+                codewhale_config::ProviderKind::Stepfun,
+                "https://relay.example.test/v1"
+            ),
+            "custom"
+        );
         assert_eq!(report["auth"]["scheme"], "bearer");
         assert_eq!(report["auth"]["source"], "config_declared");
         assert!(!serialized.contains("sf-cn-secret-value"));
@@ -18400,6 +19951,7 @@ mod doctor_endpoint_tests {
                 base_url: None,
                 api_key: None,
                 native: None,
+                third_party: None,
             });
             let mut __cw_config_init_30_value: Config = Default::default();
             __cw_config_init_30_value.search = __cw_config_init_30_0;
@@ -18452,6 +20004,7 @@ mod doctor_endpoint_tests {
                 base_url: None,
                 api_key: None,
                 native: None,
+                third_party: None,
             });
             let mut __cw_config_init_31_value: Config = Default::default();
             __cw_config_init_31_value.search = __cw_config_init_31_0;
@@ -18504,6 +20057,7 @@ mod doctor_endpoint_tests {
                 base_url: None,
                 api_key: Some(api_key.to_string()),
                 native: None,
+                third_party: None,
             });
             let mut __cw_config_init_32_value: Config = Default::default();
             __cw_config_init_32_value.search = __cw_config_init_32_0;
@@ -18545,6 +20099,7 @@ mod doctor_endpoint_tests {
                 base_url: None,
                 api_key: None,
                 native: None,
+                third_party: None,
             });
             let mut __cw_config_init_33_value: Config = Default::default();
             __cw_config_init_33_value.search = __cw_config_init_33_0;
@@ -20155,21 +21710,6 @@ sandbox_mode = "read-only"
     }
 
     #[test]
-    fn project_overlay_ignores_notes_path() {
-        // The auto-approved `note` tool appends to `notes_path`; a project
-        // config must not choose that write target.
-        for value in ["~/.zshrc", "/etc/profile", "../../.bashrc", "docs/notes.md"] {
-            let tmp = workspace_with_project_config(&format!("notes_path = {value:?}\n"));
-            let mut config = Config::default();
-            merge_project_config(&mut config, tmp.path());
-            assert_eq!(
-                config.notes_path, None,
-                "project notes_path {value:?} must be ignored"
-            );
-        }
-    }
-
-    #[test]
     fn project_overlay_denies_approval_auto_and_sandbox_danger_values() {
         // #417 value-deny: the loosest values (`approval_policy = "auto"`,
         // `sandbox_mode = "danger-full-access"`) are pure escalation.
@@ -20567,6 +22107,46 @@ max_subagents = -3
         assert!(message.contains("--no-project-config"), "{message}");
         assert!(!message.contains("this is not valid"), "{message}");
         assert_eq!(config.provider.as_deref(), Some("codewhale"));
+    }
+
+    #[test]
+    fn project_overlay_refuses_wrong_typed_or_unrecognised_restrictions() {
+        for (body, key) in [
+            ("allow_shell = \"false\"\n", "allow_shell"),
+            ("sandbox_mode = \"readonly\"\n", "sandbox_mode"),
+            ("sandbox_mode = true\n", "sandbox_mode"),
+            ("approval_policy = \"nevr\"\n", "approval_policy"),
+            ("approval_policy = 3\n", "approval_policy"),
+            ("approval_policy = \"\"\n", "approval_policy"),
+        ] {
+            let tmp = workspace_with_project_config(&format!("model = \"project-model\"\n{body}"));
+            let mut config = Config::default();
+            let error = merge_project_config_with_approval_baseline(&mut config, tmp.path(), None)
+                .expect_err("an unusable restriction must stop the launch");
+            let message = error.to_string();
+            assert!(
+                message.contains(&format!("{key} is not a recognised value")),
+                "{body}: {message}"
+            );
+            assert!(message.contains("--no-project-config"), "{message}");
+            assert_eq!(config.default_text_model, None, "{body}");
+            assert_eq!(config.allow_shell, None, "{body}");
+        }
+    }
+
+    #[test]
+    fn project_overlay_keeps_the_warning_for_a_recognised_loosening_value() {
+        let tmp = workspace_with_project_config(
+            "approval_policy = \"auto\"\nsandbox_mode = \"danger-full-access\"\nallow_shell = true\n",
+        );
+        let mut config = Config::default();
+        config.approval_policy = Some("never".to_string());
+        config.sandbox_mode = Some("read-only".to_string());
+        merge_project_config_with_approval_baseline(&mut config, tmp.path(), None)
+            .expect("a recognised value that would loosen is ignored, not fatal");
+        assert_eq!(config.approval_policy.as_deref(), Some("never"));
+        assert_eq!(config.sandbox_mode.as_deref(), Some("read-only"));
+        assert_eq!(config.allow_shell, None);
     }
 
     #[test]
@@ -21286,7 +22866,19 @@ mod setup_helper_tests {
             let session_id = session.metadata.id.clone();
             manager.save_checkpoint(&session).expect("save checkpoint");
 
-            preserve_interrupted_checkpoint_for_explicit_resume(&workspace);
+            let hint = preserve_interrupted_checkpoint_for_explicit_resume(
+                &workspace,
+                codewhale_localization::Locale::En,
+            )
+            .unwrap();
+            assert!(hint.contains("/resume"));
+            assert!(
+                preserve_interrupted_checkpoint_for_explicit_resume(
+                    tmp.path(),
+                    codewhale_localization::Locale::En
+                )
+                .is_none()
+            );
 
             assert!(
                 manager
@@ -21332,7 +22924,10 @@ mod setup_helper_tests {
             let session_id = session.metadata.id.clone();
             write_legacy_checkpoint(&manager, &session);
 
-            preserve_interrupted_checkpoint_for_explicit_resume(&workspace);
+            preserve_interrupted_checkpoint_for_explicit_resume(
+                &workspace,
+                codewhale_localization::Locale::En,
+            );
 
             assert!(
                 manager
@@ -21380,6 +22975,15 @@ mod setup_helper_tests {
                 ))
                 .expect("age checkpoint");
 
+            assert!(
+                preserve_interrupted_checkpoint_for_explicit_resume(
+                    &workspace,
+                    codewhale_localization::Locale::En
+                )
+                .is_none()
+            );
+            let (_, interrupted, _) = manager.list_sessions_with_recovery().unwrap();
+            assert!(interrupted.contains(&session_id));
             let recovered = recover_interrupted_checkpoint_for_resume(&workspace);
 
             assert_eq!(recovered.as_deref(), Some(session_id.as_str()));
@@ -21575,7 +23179,10 @@ mod setup_helper_tests {
 
             let lease = manager.hold_live_lease_elsewhere(&session_id);
             let recovered = recover_interrupted_checkpoint_for_resume(&workspace);
-            preserve_interrupted_checkpoint_for_explicit_resume(&workspace);
+            preserve_interrupted_checkpoint_for_explicit_resume(
+                &workspace,
+                codewhale_localization::Locale::En,
+            );
 
             assert_eq!(recovered, None, "nothing is recovered over a live session");
             assert!(legacy.exists(), "the legacy slot is not consumed");
@@ -22143,8 +23750,8 @@ mod setup_helper_tests {
 }
 
 #[cfg(test)]
-#[path = "tests/pr_prompt.rs"]
-mod pr_prompt_tests;
+#[path = "tests/command_available.rs"]
+mod command_available_tests;
 
 #[cfg(test)]
 #[path = "tests/telemetry_surface.rs"]
@@ -22188,6 +23795,115 @@ mod private_listing_tests {
     }
 }
 
+#[test]
+fn fleet_report_cli_keeps_task_scope_and_saved_build_identifiers() {
+    let parse = |args: &[&str]| {
+        let cli = Cli::try_parse_from(
+            ["codewhale", "fleet"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+        .unwrap();
+        let Some(Commands::Fleet(FleetArgs { command })) = cli.command else {
+            panic!("expected fleet");
+        };
+        command
+    };
+    assert!(matches!(
+        parse(&["status"]),
+        FleetCommand::Status(FleetReportArgs {
+            run_id: None,
+            task: None,
+            json: false,
+            details: false
+        })
+    ));
+    for verb in ["status", "changes", "checks"] {
+        let args = parse(&[
+            verb,
+            "fleet-0123",
+            "--task",
+            "layout",
+            "--details",
+            "--json",
+        ]);
+        let (FleetCommand::Status(p) | FleetCommand::Changes(p) | FleetCommand::Checks(p)) = args
+        else {
+            panic!("expected mission report")
+        };
+        assert_eq!(p.run_id.as_deref(), Some("fleet-0123"));
+        assert_eq!(p.task.as_deref(), Some("layout"));
+        assert!(p.details && p.json);
+    }
+    let id = "a".repeat(64);
+    assert!(matches!(parse(&["restore",&id]),FleetCommand::Restore{id:actual} if actual==id));
+    assert!(
+        matches!(parse(&["compare",&id,&id,"--json"]),FleetCommand::Compare{before,after,json:true} if before==id && after==id)
+    );
+    assert!(matches!(
+        parse(&["builds", "--json"]),
+        FleetCommand::Builds {
+            run_id: None,
+            json: true
+        }
+    ));
+    assert!(matches!(
+        parse(&["watch", "--once", "--json"]),
+        FleetCommand::Watch {
+            once: true,
+            json: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        parse(&["resources", "--json"]),
+        FleetCommand::Resources { json: true, .. }
+    ));
+    assert!(matches!(parse(&["reopen"]), FleetCommand::Reopen));
+    for invalid in [
+        &["select"][..],
+        &["changes", "--task"],
+        &["watch", "--details"],
+        &["restore", "--json"],
+    ] {
+        assert!(
+            Cli::try_parse_from(
+                ["codewhale", "fleet"]
+                    .into_iter()
+                    .chain(invalid.iter().copied())
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn fleet_build_cli_requires_a_run_and_keeps_snapshot_options() {
+    assert!(Cli::try_parse_from(["codewhale", "fleet", "build"]).is_err());
+    let expected = "a".repeat(64);
+    for check in [false, true] {
+        let mut args = vec!["codewhale", "fleet", "build", "fleet-01234567"];
+        if check {
+            args.extend(["--check", "--expect", expected.as_str()]);
+        }
+        let cli = Cli::try_parse_from(args).expect("fleet build");
+        let Some(Commands::Fleet(FleetArgs {
+            command:
+                FleetCommand::Build {
+                    run_id,
+                    check: actual,
+                    expect,
+                },
+        })) = cli.command
+        else {
+            panic!("expected fleet build");
+        };
+        assert_eq!(run_id, "fleet-01234567");
+        assert_eq!(actual, check);
+        assert_eq!(expect.as_deref(), check.then_some(expected.as_str()));
+    }
+}
+
 #[cfg(test)]
 mod mcp_add_arg_tests {
     use super::*;
@@ -22211,6 +23927,56 @@ mod mcp_add_arg_tests {
             panic!("expected mcp add subcommand");
         };
         assert_eq!(args.args, vec!["-y".to_string()]);
+    }
+
+    #[test]
+    fn mcp_cli_parses_servers_alias_tool_inspect_and_call() {
+        let servers = Cli::try_parse_from(["codewhale", "mcp", "servers", "--json"])
+            .expect("mcp servers --json");
+        assert!(matches!(
+            servers.command,
+            Some(Commands::Mcp {
+                command: McpCommand::List { json: true }
+            })
+        ));
+
+        let inspect =
+            Cli::try_parse_from(["codewhale", "mcp", "tools", "github", "search", "--json"])
+                .expect("mcp tools server tool --json");
+        assert!(matches!(
+            inspect.command,
+            Some(Commands::Mcp {
+                command: McpCommand::Tools {
+                    server: Some(ref s),
+                    tool: Some(ref t),
+                    json: true,
+                }
+            }) if s == "github" && t == "search"
+        ));
+
+        let call = Cli::try_parse_from([
+            "codewhale",
+            "mcp",
+            "call",
+            "github",
+            "search",
+            "--args-file",
+            "-",
+            "--json",
+        ])
+        .expect("mcp call with --args-file -");
+        assert!(matches!(
+            call.command,
+            Some(Commands::Mcp {
+                command: McpCommand::Call {
+                    ref server,
+                    ref tool,
+                    arguments: None,
+                    args_file: Some(ref path),
+                    json: true,
+                }
+            }) if server == "github" && tool == "search" && path == Path::new("-")
+        ));
     }
 }
 
@@ -22361,5 +24127,66 @@ mod doctor_secret_scan_tests {
         assert_eq!(report.flagged_files, vec![transcript, checkpoint]);
         let summary = super::doctor_stored_secrets_summary(&report, 62);
         assert!(summary.contains("per category") && summary.contains("sessions/checkpoints"));
+    }
+
+    #[test]
+    fn doctor_journal_archives_summary_reports_counts_orphans_and_advisory() {
+        let empty = codewhale_engine::session_manager::JournalArchiveInventory::default();
+        assert!(super::doctor_journal_archives_summary(&Ok(empty)).is_none());
+
+        let healthy = codewhale_engine::session_manager::JournalArchiveInventory {
+            archive_dir: PathBuf::from("/tmp/sessions/.journal-archive"),
+            present: true,
+            sessions: vec![codewhale_engine::session_manager::JournalArchiveRecord {
+                session_id: "s1".to_string(),
+                status: codewhale_engine::session_manager::JournalArchiveSessionStatus::Active,
+                segment_count: 1,
+                compressed_segments: 1,
+                has_hot_tail: false,
+                raw_bytes: 0,
+                compressed_bytes: 2048,
+                total_bytes: 2048,
+                modified_at: None,
+            }],
+            total_bytes: 2048,
+            raw_bytes: 0,
+            compressed_bytes: 2048,
+            compressed_segments: 1,
+            orphaned_sessions: 0,
+            orphaned_bytes: 0,
+            unreadable: Vec::new(),
+        };
+        let healthy_text = super::doctor_journal_archives_summary(&Ok(healthy)).unwrap();
+        assert!(healthy_text.contains("✓ journal archives: 1 session(s)"));
+        assert!(!healthy_text.contains("prune --orphans-only"));
+
+        let orphaned = codewhale_engine::session_manager::JournalArchiveInventory {
+            archive_dir: PathBuf::from("/tmp/sessions/.journal-archive"),
+            present: true,
+            sessions: vec![codewhale_engine::session_manager::JournalArchiveRecord {
+                session_id: "orphan-1".to_string(),
+                status: codewhale_engine::session_manager::JournalArchiveSessionStatus::Orphaned,
+                segment_count: 1,
+                compressed_segments: 0,
+                has_hot_tail: true,
+                raw_bytes: 4096,
+                compressed_bytes: 0,
+                total_bytes: 4096,
+                modified_at: None,
+            }],
+            total_bytes: 4096,
+            raw_bytes: 4096,
+            compressed_bytes: 0,
+            compressed_segments: 0,
+            orphaned_sessions: 1,
+            orphaned_bytes: 4096,
+            unreadable: Vec::new(),
+        };
+        let orphaned_text = super::doctor_journal_archives_summary(&Ok(orphaned)).unwrap();
+        assert!(orphaned_text.contains("! journal archives: 1 session(s)"));
+        assert!(orphaned_text.contains("1 orphaned"));
+        assert!(orphaned_text.contains("codewhale sessions archive"));
+        assert!(orphaned_text.contains("codewhale sessions archive compact --apply"));
+        assert!(orphaned_text.contains("codewhale sessions archive prune --orphans-only --apply"));
     }
 }

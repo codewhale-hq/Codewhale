@@ -53,7 +53,7 @@ codewhale auth set --provider deepseek
 
 除 DeepSeek 外，Codewhale 还内置支持下面这些**常用提供商**（`provider` 后面的英文 ID 是配置和命令行里要用的名字，来自官方文档）。提供商列表更新很快，完整且最新的清单以 [PROVIDERS.md](PROVIDERS.md) 为准：
 
-**面向中国大陆的提供商示例（可达性以实际网络和账户为准）**
+**面向中国大陆的提供商示例（可达性以实际网络和账号为准）**
 
 | Provider ID | 提供商 | 说明 |
 |---|---|---|
@@ -101,7 +101,7 @@ codewhale auth set --provider deepseek
 | `edenai` | Eden AI | 模型聚合平台 |
 | `zenmux` | ZenMux | 模型聚合平台 |
 | `concentrate` | Concentrate | 聚合网关（OpenAI Responses 协议） |
-| `codewhale` | Codewhale | 使用 Codewhale 账户，按账户的模型目录选择协议 |
+| `codewhale` | Codewhale | 使用 Codewhale 账号，按账号的模型目录选择协议 |
 
 **本地/自建（是否需要 API key 取决于服务配置）**
 
@@ -205,7 +205,7 @@ https://github.com/codewhale-hq/CodeWhale/releases
 
 文件名带 **arm64** 的是给 ARM 架构设备用的，普通电脑不要选。如果你更习惯传统安装方式，也可以下载 **`CodeWhaleSetup.exe`**（Windows 安装器）：它会安装到 `%LOCALAPPDATA%\Programs\CodeWhale\bin` 并自动加入用户 PATH，开始菜单快捷方式指向 `codewhale.bat`，无需手动配置环境变量；因为安装包未签名，双击会弹 Windows SmartScreen 提示，点"更多信息 → 仍要运行"即可。注意：发布页里的 `codewhale-windows-x64.exe` 是**纯命令行程序，不是安装器**，双击只会打开默认 cmd 窗口，请改用 zip 里的 `codewhale.bat` 或安装器的开始菜单项。
 
-![GitHub 发布页，选择 windows-x64 版本](../images/github-release-page.png)
+![GitHub 发布页，选择 windows-x64 版本](../assets/windows/github-release-page.png)
 
 ### 2.2 第二步：放到固定目录【codewhale-windows-x64-portable.zip】
 
@@ -219,12 +219,12 @@ https://github.com/codewhale-hq/CodeWhale/releases
 
 1. 打开 Windows【设置】→【系统】→【系统信息】，点击右侧的【高级系统设置】
 
-![打开高级系统设置](../images/windows-system-info.png)
+![打开高级系统设置](../assets/windows/windows-system-info.png)
 
 2. 在弹出的【系统属性】窗口点【环境变量(N)…】
 3. 在"用户变量"里找到 **Path**，点【编辑(E)…】→【新建(N)】，填入程序所在目录 `D:\codewhale`，一路点【确定】保存
 
-![把 D:\codewhale 加入 Path 环境变量](../images/env-path-setting.png)
+![把 D:\codewhale 加入 Path 环境变量](../assets/windows/env-path-setting.png)
 
 > 注意：改完环境变量后，**已经打开的终端窗口要关掉重开**才会生效。
 
@@ -235,7 +235,7 @@ https://github.com/codewhale-hq/CodeWhale/releases
 1. 下载地址：`https://aka.ms/vs/17/release/vc_redist.x64.exe`（64 位系统选 x64，32 位选 x86）
 2. 双击安装，完成后重新启动 `codewhale.exe`
 
-![VCRUNTIME140_1.dll 报错及解决办法](../images/vc-runtime-dll-error.png)
+![VCRUNTIME140_1.dll 报错及解决办法](../assets/windows/vc-runtime-dll-error.png)
 
 > 离线/内网备选：从其他已装该运行库的电脑复制 `C:\Windows\System32\VCRUNTIME140_1.dll` 到本机同目录，或放到 `codewhale.exe` 同级目录下。
 
@@ -304,7 +304,7 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 - 批准一次调用不等于绕过后续的工具路径检查或其他安全限制
 - **新手第二步：方案满意后切到 Work，让它逐项实现**
 
-> Operate 模式已退役：旧配置里的 `operate` 会按 Work 加载并提示一次。需要多个智能体并行干活时用 `/fleet`（舰队）。
+> Operate 模式已退役：旧配置里的 `operate` 会按 Work 加载并提示一次。需要多个智能体并行干活时用 `/fleet`。
 
 > 模式会被记住：切过的模式写进配置，下次启动默认还是它。如果发现界面"停在奇怪的模式"，按 `Shift+Tab` 切回或输入 `/mode work`。
 

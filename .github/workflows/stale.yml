@@ -27,7 +27,7 @@ jobs:
           close-issue-message: ''
           stale-issue-label: 'stale'
           only-labels: 'needs-info'
-          exempt-issue-labels: 'pinned,keep-open,release-blocker,security'
+          exempt-issue-labels: 'pinned,keep-open,release-blocker,security,contribution'
           # Don't touch PRs — `actions/stale` defaults can be aggressive
           # there. We only want it for `needs-info` issues.
           days-before-pr-stale: -1

@@ -7,7 +7,9 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -117,6 +119,7 @@ impl<'a> PdfTextCommand<'a> {
     }
 }
 
+#[cfg(test)]
 pub(super) async fn extract_path(
     path: &Path,
     page_range: Option<(u32, u32)>,
@@ -137,25 +140,32 @@ pub(super) async fn extract_path(
 
 pub(super) async fn extract_bytes(
     bytes: &[u8],
+    page_range: Option<(u32, u32)>,
     command: PdfTextCommand<'_>,
 ) -> Result<String, PdfTextError> {
-    let mut input = tempfile::NamedTempFile::new().map_err(|error| {
-        PdfTextError::Execution(format!("failed to stage fetched PDF: {error}"))
-    })?;
-    input.write_all(bytes).map_err(|error| {
-        PdfTextError::Execution(format!("failed to stage fetched PDF: {error}"))
-    })?;
-    input.flush().map_err(|error| {
-        PdfTextError::Execution(format!("failed to stage fetched PDF: {error}"))
-    })?;
-    let path = input.path().to_path_buf();
+    let owned = bytes.to_vec();
+    let staged = tokio::task::spawn_blocking(move || {
+        let mut input = tempfile::NamedTempFile::new().map_err(|error| {
+            PdfTextError::Execution(format!("failed to stage fetched PDF: {error}"))
+        })?;
+        input.write_all(&owned).map_err(|error| {
+            PdfTextError::Execution(format!("failed to stage fetched PDF: {error}"))
+        })?;
+        input.flush().map_err(|error| {
+            PdfTextError::Execution(format!("failed to stage fetched PDF: {error}"))
+        })?;
+        Ok::<tempfile::TempPath, PdfTextError>(input.into_temp_path())
+    })
+    .await
+    .map_err(|error| PdfTextError::Execution(format!("failed to stage fetched PDF: {error}")))??;
+    let path = staged.to_path_buf();
     extract_captured(
         CapturedPdf {
             binary: command.binary.to_os_string(),
             path,
-            page_range: None,
+            page_range,
             timeout: command.timeout,
-            _staged: Some(input),
+            _staged: Some(staged),
         },
         command,
     )
@@ -168,7 +178,7 @@ pub struct CapturedPdf {
     pub path: PathBuf,
     pub page_range: Option<(u32, u32)>,
     pub timeout: Duration,
-    _staged: Option<tempfile::NamedTempFile>,
+    _staged: Option<tempfile::TempPath>,
 }
 impl CapturedPdf {
     pub fn digest(&self) -> String {

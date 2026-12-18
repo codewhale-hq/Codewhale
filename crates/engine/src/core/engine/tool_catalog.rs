@@ -7,9 +7,7 @@
 
 use crate::tools::execution_envelope::{holds_bounded_verification, tool_call_denied_for};
 use codewhale_tools::names::{
-    LEGACY_TERMINAL_CANCEL_NAME, LEGACY_TERMINAL_RESET_NAME, LEGACY_TERMINAL_RUN_NAME,
-    LEGACY_TERMINAL_SEND_NAME, LEGACY_TERMINAL_WAIT_NAME, LEGACY_TOOL_SEARCH_BM25_NAME,
-    LEGACY_TOOL_SEARCH_REGEX_NAME, TERMINAL_CANCEL_NAME, TERMINAL_RESET_NAME, TERMINAL_RUN_NAME,
+    PRUNE_CONTEXT_NAME, TERMINAL_CANCEL_NAME, TERMINAL_RESET_NAME, TERMINAL_RUN_NAME,
     TERMINAL_SEND_NAME, TERMINAL_WAIT_NAME, TOOL_SEARCH_NAME, is_tool_search_tool,
 };
 use std::collections::HashSet;
@@ -22,7 +20,7 @@ use serde_json::{Value, json};
 use crate::mcp::McpPool;
 use crate::model_profile::ToolSurfaceBudget;
 use crate::tools::spec::{
-    ToolContext, ToolError, ToolResult, optional_str, optional_u64, required_str,
+    ToolContext, ToolError, ToolResult, optional_bool, optional_str, optional_u64, required_str,
 };
 use codewhale_config::AppMode;
 use codewhale_execpolicy::tool_rules::{tool_denied, tool_matches_any_rule};
@@ -36,7 +34,6 @@ pub const CODE_EXECUTION_TOOL_NAME: &str = "code_execution";
 const CODE_EXECUTION_TOOL_TYPE: &str = "code_execution_20250825";
 const CODE_EXECUTION_DESCRIPTION: &str = "Execute Python code with the local Python interpreter using this call's execution policy and return stdout/stderr/return_code as JSON.";
 pub(super) use crate::tools::codemode::EXECUTE_TOOLS_TOOL_NAME;
-pub(super) use crate::tools::js_execution::JS_EXECUTION_TOOL_NAME;
 const TOOL_RESULT_RETRIEVAL_NAME: &str = "retrieve_tool_result";
 const TOOL_SEARCH_TYPE: &str = "tool_search_20251119";
 const TOOL_SEARCH_DEFAULT_MAX_RESULTS: usize = 4;
@@ -130,6 +127,22 @@ fn default_active_native_tools_set() -> &'static HashSet<&'static str> {
         .get_or_init(|| DEFAULT_ACTIVE_NATIVE_TOOLS.iter().copied().collect())
 }
 
+pub(super) fn is_wildcard_tool_rule(rule: &str) -> bool {
+    rule.contains('*') || rule.contains('?')
+}
+
+pub(super) fn extend_always_load_from_exact_rules(
+    always_load: &mut HashSet<String>,
+    rules: &[String],
+) {
+    for rule in rules {
+        let trimmed = rule.trim();
+        if !trimmed.is_empty() && !is_wildcard_tool_rule(trimmed) {
+            always_load.insert(trimmed.to_string());
+        }
+    }
+}
+
 pub(super) fn always_load_matches(always_load: &HashSet<String>, name: &str) -> bool {
     always_load.contains(name)
         || always_load.iter().any(|entry| {
@@ -141,10 +154,6 @@ pub(super) fn always_load_matches(always_load: &HashSet<String>, name: &str) -> 
 
 pub(super) fn should_default_defer_tool(name: &str, always_load: &HashSet<String>) -> bool {
     if always_load_matches(always_load, name) {
-        return false;
-    }
-
-    if is_tool_search_tool(name) {
         return false;
     }
 
@@ -242,7 +251,10 @@ pub(super) fn apply_tool_surface_budget(
         if always_load_matches(always_load, &tool.name) {
             continue;
         }
-        if matches!(tool.name.as_str(), "Run" | "tasks" | "Web") {
+        if matches!(
+            tool.name.as_str(),
+            "create_goal" | "present" | "list_dir" | "file_search"
+        ) {
             tool.defer_loading = Some(true);
         }
     }
@@ -282,7 +294,7 @@ pub(super) fn surface_budgets_produce_same_catalog(
 /// other catalog reshape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolMode {
-    /// Composition by choice: `execute_tools` stays deferred until `tool_search`.
+    /// Composition by choice: `execute_tools` is deferred and `tool_search` stays offered.
     Direct,
     /// Composition by default: `execute_tools` is eager alongside direct tools.
     CodeMode,
@@ -307,6 +319,7 @@ pub fn ensure_advanced_tooling(
     always_load: &HashSet<String>,
     tool_mode: ToolMode,
 ) {
+    let had_cache_control = catalog.iter().any(|tool| tool.cache_control.is_some());
     // code_execution depends on a locally-installed Python interpreter
     // (python3 / python / py -3). Before v0.8.31, the tool was always
     // advertised and would fail at execution time on Windows where
@@ -351,27 +364,10 @@ pub fn ensure_advanced_tooling(
         });
     }
 
-    // js_execution mirrors code_execution: gate on Node.js being
-    // present locally so the model never sees a runtime it can't
-    // actually use. Plan mode hides shell/exec surfaces (including
-    // both interpreter tools) by construction; Agent / YOLO advertise
-    // the tool only when `resolve_node()` succeeds.
-    if mode != AppMode::Plan
-        && !catalog.iter().any(|t| t.name == JS_EXECUTION_TOOL_NAME)
-        && codewhale_dependencies::host_tool_available(JS_EXECUTION_TOOL_NAME, || {
-            codewhale_dependencies::resolve_node().is_some()
-        })
-    {
-        let mut tool = crate::tools::js_execution::js_execution_tool_definition();
-        tool.defer_loading = Some(should_default_defer_tool(&tool.name, always_load));
-        catalog.push(tool);
-    }
-
-    // execute_tools needs no dependency probe: QuickJS is compiled in.
-    // Otherwise it follows the interpreter tools exactly — hidden from Plan,
-    // deferred everywhere else — except under CodeMode, where the harness
-    // promotes composition to eager instead of waiting for tool_search.
-    if mode != AppMode::Plan && !catalog.iter().any(|t| t.name == EXECUTE_TOOLS_TOOL_NAME) {
+    // execute_tools needs no dependency probe: its Python interpreter is compiled in.
+    // Under CodeMode it is eager (including Plan, where every nested call
+    // still takes Plan's gates); under Direct it stays deferred.
+    if !catalog.iter().any(|t| t.name == EXECUTE_TOOLS_TOOL_NAME) {
         let mut tool = crate::tools::codemode::execute_tools_tool_definition();
         tool.defer_loading = Some(
             tool_mode == ToolMode::Direct && should_default_defer_tool(&tool.name, always_load),
@@ -380,88 +376,105 @@ pub fn ensure_advanced_tooling(
     }
 
     if !catalog.iter().any(|t| t.name == TOOL_SEARCH_NAME) {
-        catalog.push(Tool {
-            tool_type: Some(TOOL_SEARCH_TYPE.to_string()),
-            name: TOOL_SEARCH_NAME.to_string(),
-            description: tool_search_description(catalog),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string", "description": "Search query for tool discovery." },
-                    "match": {
-                        "type": "string",
-                        "enum": ["bm25", "regex"],
-                        "default": "bm25",
-                        "description": "Matching algorithm: bm25 for natural-language matching, regex for a regular expression over tool names/descriptions/schema."
-                    },
-                    "max_results": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": TOOL_SEARCH_MAX_RESULTS_LIMIT,
-                        "default": TOOL_SEARCH_DEFAULT_MAX_RESULTS,
-                        "description": "Maximum number of matching tool references to return."
-                    }
+        catalog.push(tool_search_tool());
+    }
+    if !catalog.iter().any(|t| t.name == PRUNE_CONTEXT_NAME) {
+        catalog.push(prune_context_tool());
+    }
+    if had_cache_control {
+        crate::tools::registry::apply_tool_cache_breakpoint(catalog);
+    }
+}
+
+fn prune_context_tool() -> Tool {
+    Tool {
+        tool_type: None,
+        name: PRUNE_CONTEXT_NAME.to_string(),
+        description: "Inspect conversation message IDs or offload/remove stale earlier outputs to free context window space before compaction. Applying rewrites history, so the next request loses provider cache reuse after the earliest changed message. Active-turn messages are protected; offloaded messages remain recoverable via retrieve_tool_result.".to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["inspect", "apply"],
+                    "description": "Use 'inspect' to list message IDs and token sizes, or 'apply' with 'ops' to offload or remove stale earlier messages."
                 },
-                "required": ["query"]
-            }),
-            allowed_callers: Some(vec!["direct".to_string()]),
-            defer_loading: Some(false),
-            input_examples: None,
-            strict: None,
-            cache_control: None,
-        });
+                "ops": {
+                    "type": "array",
+                    "description": "For apply, group all ops on 1-based inspect IDs in one call per batch. Re-inspect afterward as IDs shift.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "op": {
+                                "type": "string",
+                                "enum": ["offload", "remove"]
+                            },
+                            "msg": {
+                                "type": "integer",
+                                "minimum": 1
+                            }
+                        },
+                        "required": ["op", "msg"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["action"],
+            "additionalProperties": false
+        }),
+        allowed_callers: Some(vec!["direct".to_string()]),
+        defer_loading: Some(true),
+        input_examples: None,
+        strict: None,
+        cache_control: None,
     }
-    refresh_tool_search_description(catalog);
 }
 
-const ADVERTISED_DEFERRED_TOOLS: &[&str] = &[
-    "Git",
-    "Run",
-    "Web",
-    "tasks",
-    "workflow",
-    "request_user_input",
-    "github",
-    "automation",
-    "lsp",
-    "review",
-    "session_search",
-    TERMINAL_RUN_NAME,
-    "apply_patch",
-    "context_archive_search",
-    "context_archive_get",
-    "registry_sync",
-    "start_registry_mcp_server",
-];
-
-fn tool_search_description(catalog: &[Tool]) -> String {
-    let advertised = ADVERTISED_DEFERRED_TOOLS
-        .iter()
-        .filter(|name| {
-            catalog
-                .iter()
-                .any(|tool| tool.name == **name && tool.defer_loading.unwrap_or(false))
-        })
-        .map(|name| format!("`{name}`"))
-        .collect::<Vec<_>>();
-    let mut description =
-        "Search deferred tool definitions and return matching references. Deferred tools include "
-            .to_string();
-    if !advertised.is_empty() {
-        description.push_str(&advertised.join(", "));
-        description.push_str(", and ");
+fn tool_search_tool() -> Tool {
+    Tool {
+        tool_type: Some(TOOL_SEARCH_TYPE.to_string()),
+        name: TOOL_SEARCH_NAME.to_string(),
+        description: "Search deferred tool definitions, including tools from connected MCP servers, and return matching references; matches load into your next step. Calling a deferred tool by name also loads it.".to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "query": { "type": "string", "description": "Search query for tool discovery." },
+                "match": {
+                    "type": "string",
+                    "enum": ["bm25", "regex"],
+                    "default": "bm25",
+                    "description": "Matching algorithm: bm25 for natural-language matching, regex for a regular expression over tool names/descriptions/schema."
+                },
+                "max_results": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": TOOL_SEARCH_MAX_RESULTS_LIMIT,
+                    "default": TOOL_SEARCH_DEFAULT_MAX_RESULTS,
+                    "description": "Maximum number of matching tool references to return."
+                }
+            },
+            "required": ["query"]
+        }),
+        allowed_callers: Some(vec!["direct".to_string()]),
+        defer_loading: Some(false),
+        input_examples: None,
+        strict: None,
+        cache_control: None,
     }
-    description.push_str("tools from connected MCP servers. Calling one by name also loads it.");
-    description
 }
 
-pub(super) fn refresh_tool_search_description(catalog: &mut [Tool]) {
-    let description = tool_search_description(catalog);
-    if let Some(tool) = catalog
-        .iter_mut()
-        .find(|tool| tool.name == TOOL_SEARCH_NAME && tool.description != description)
-    {
-        tool.description = description;
+pub(super) fn settle_discovery_surface(
+    catalog: &mut Vec<Tool>,
+    restore_tool_search: bool,
+    had_cache_control: bool,
+) {
+    if composition_eager(catalog) {
+        catalog.retain(|tool| !is_tool_search_tool(&tool.name));
+    } else if restore_tool_search && !catalog.iter().any(|tool| tool.name == TOOL_SEARCH_NAME) {
+        catalog.push(tool_search_tool());
+    }
+    if had_cache_control {
+        crate::tools::registry::apply_tool_cache_breakpoint(catalog);
     }
 }
 
@@ -506,7 +519,7 @@ pub(super) fn configure_composition_entry(
         let (arguments_description, batch_description) = if deferred {
             (
                 format!(
-                    "Step arguments follow `{}`; load its schema with {TOOL_SEARCH_NAME} before the first batch.",
+                    "Step arguments follow `{}`; inspect its schema with tools.describe before the first batch.",
                     batch.name
                 ),
                 format!("Named step batch for `{}`.", batch.name),
@@ -593,7 +606,7 @@ pub(super) fn offered_batch_allows(catalog: &[Tool], name: &str, input: &Value) 
 pub fn initial_active_tools(catalog: &[Tool]) -> HashSet<String> {
     let mut active = HashSet::new();
     for tool in catalog {
-        if !tool.defer_loading.unwrap_or(false) || is_tool_search_tool(&tool.name) {
+        if !tool.defer_loading.unwrap_or(false) {
             active.insert(tool.name.clone());
         }
     }
@@ -661,7 +674,7 @@ fn activate_deferred_tools(
     Ok(*active != active_before)
 }
 
-fn result_started_background_shell_job(metadata: Option<&Value>) -> bool {
+pub(crate) fn result_started_background_shell_job(metadata: Option<&Value>) -> bool {
     let Some(metadata) = metadata else {
         return false;
     };
@@ -756,6 +769,7 @@ fn active_tool_list_from_catalog(catalog: &[Tool], active: &HashSet<String>) -> 
     // and were activated mid-conversation by ToolSearch get appended at the
     // tail. Otherwise activating a deferred tool shifts every later tool's
     // byte offset and busts the cached prefix from that point onwards.
+    let preserve_cache_control = catalog.iter().any(|tool| tool.cache_control.is_some());
     let catalog_len = catalog.len();
     let mut head: Vec<Tool> = Vec::with_capacity(catalog_len);
     let mut tail: Vec<Tool> = Vec::with_capacity(catalog_len);
@@ -768,6 +782,12 @@ fn active_tool_list_from_catalog(catalog: &[Tool], active: &HashSet<String>) -> 
         } else {
             head.push(tool.clone());
         }
+    }
+    if preserve_cache_control {
+        for tool in &mut tail {
+            tool.cache_control = None;
+        }
+        crate::tools::registry::apply_tool_cache_breakpoint(&mut head);
     }
     head.extend(tail);
     head
@@ -787,7 +807,7 @@ pub(super) fn active_tools_for_step(catalog: &[Tool], active: &HashSet<String>) 
 pub(super) struct ToolSurfacePolicy {
     /// Runtime registry that executes native and plugin tools.
     pub(super) registry: crate::tools::ToolRegistry,
-    /// Full model-facing catalog, including deferred entries.
+    /// Complete turn catalog before applying the current mode, including deferred entries.
     pub(super) catalog: Vec<Tool>,
     /// Names active at the start of the turn.
     pub(super) active_names: HashSet<String>,
@@ -812,7 +832,6 @@ impl ToolSurfacePolicy {
         tools: Option<Vec<Tool>>,
         mode: AppMode,
         always_load: &HashSet<String>,
-        dynamic_active_tools: &[&'static str],
         strict_tool_mode: bool,
         allowed_tools: Option<Vec<String>>,
         disallowed_tools: Option<Vec<String>>,
@@ -832,6 +851,10 @@ impl ToolSurfacePolicy {
         if !catalog.is_empty() {
             ensure_advanced_tooling(&mut catalog, mode, always_load, tool_mode);
         }
+        if registry.context().tool_authority.is_some() {
+            catalog.retain(|tool| tool.name != EXECUTE_TOOLS_TOOL_NAME);
+        }
+        let had_cache_control = catalog.iter().any(|tool| tool.cache_control.is_some());
 
         // Synthetic tools are injected before narrowing. Doing this after the
         // retain would re-advertise tool_search/code execution despite an
@@ -867,11 +890,25 @@ impl ToolSurfacePolicy {
                 .and_then(Value::as_array)
                 .is_none_or(|actions| !actions.is_empty())
         });
-        refresh_tool_search_description(&mut catalog);
+        if let Some(allowed) = allowed_tools.as_deref() {
+            let mut exact = HashSet::new();
+            extend_always_load_from_exact_rules(&mut exact, allowed);
+            if !exact.is_empty() {
+                for tool in &mut catalog {
+                    if always_load_matches(&exact, &tool.name) {
+                        tool.defer_loading = Some(false);
+                    }
+                }
+            }
+        }
+        settle_discovery_surface(&mut catalog, false, had_cache_control);
         let mut active_names = initial_active_tools(&catalog);
-        active_names.extend(dynamic_active_tools.iter().map(|name| (*name).to_string()));
         active_names.retain(|name| catalog.iter().any(|tool| tool.name == *name));
-        let active = active_tools_for_request(&catalog, &active_names, strict_tool_mode);
+        let active = active_tools_for_request(
+            &mode_visible_catalog(&catalog, mode),
+            &active_names,
+            strict_tool_mode,
+        );
 
         Self {
             registry,
@@ -990,6 +1027,24 @@ pub fn allowlist_is_native_file_and_shell_only(allowed_tools: Option<&[String]>)
     })
 }
 
+pub(super) fn mode_visible_catalog(
+    catalog: &[Tool],
+    mode: AppMode,
+) -> std::borrow::Cow<'_, [Tool]> {
+    if mode != AppMode::Plan {
+        return std::borrow::Cow::Borrowed(catalog);
+    }
+    let visible: Vec<_> = catalog
+        .iter()
+        .filter(|tool| {
+            !is_shell_tool_name(&tool.name)
+                && !super::turn_loop::mode_blocks_command_execution(mode, &tool.name)
+        })
+        .cloned()
+        .collect();
+    std::borrow::Cow::Owned(visible)
+}
+
 /// The `tools` field of one outbound request, from a catalog and the set of
 /// currently-active tool names.
 ///
@@ -1028,7 +1083,7 @@ pub fn measure_deferred_tools(
 ) -> Result<crate::core::session::ToolActivationMeasurement, ToolError> {
     let eager = catalog
         .iter()
-        .filter(|tool| !tool.defer_loading.unwrap_or(false) || is_tool_search_tool(&tool.name))
+        .filter(|tool| !tool.defer_loading.unwrap_or(false))
         .map(|tool| tool.name.clone())
         .collect::<HashSet<_>>();
     let prepare = |active: &HashSet<String>| {
@@ -1107,18 +1162,31 @@ struct ToolSearchScratch {
     /// `tool.name`, lowercased. Loop-invariant across query terms, so the bm25
     /// scorer reads this instead of re-lowering the name once per term.
     name_lower: String,
+    name_tokens: Vec<String>,
     /// Compact JSON of `tool.input_schema`, before lowercasing.
     schema_json: String,
     /// The match target: `name\ndescription\nschema`, all lowercased.
     hay: String,
+    hay_tokens: HashSet<String>,
 }
 
 impl ToolSearchScratch {
     fn load(&mut self, tool: &Tool) {
-        use std::fmt::Write as _;
-
         self.name_lower.clear();
         self.name_lower.push_str(&tool.name.to_lowercase());
+        self.name_tokens = split_identifier_tokens(&tool.name);
+        self.load_hay(tool);
+
+        self.hay_tokens.clear();
+        self.hay_tokens.extend(self.name_tokens.iter().cloned());
+        self.hay_tokens
+            .extend(split_identifier_tokens(&tool.description));
+        self.hay_tokens
+            .extend(split_identifier_tokens(&self.schema_json));
+    }
+
+    fn load_hay(&mut self, tool: &Tool) {
+        use std::fmt::Write as _;
 
         self.schema_json.clear();
         // `Value`'s `Display` is what `to_string()` calls, so this is the same
@@ -1134,6 +1202,56 @@ impl ToolSearchScratch {
         self.hay.push('\n');
         self.hay.push_str(&self.schema_json.to_lowercase());
     }
+}
+
+pub(crate) fn split_identifier_tokens(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut start: Option<usize> = None;
+    let flush = |slice: &[char], out: &mut Vec<String>| {
+        if slice.is_empty() {
+            return;
+        }
+        let token: String = slice.iter().collect::<String>().to_lowercase();
+        if !token.is_empty() {
+            out.push(token);
+        }
+    };
+    for i in 0..chars.len() {
+        let ch = chars[i];
+        if !ch.is_alphanumeric() {
+            if let Some(s) = start.take() {
+                flush(&chars[s..i], &mut tokens);
+            }
+            continue;
+        }
+        if let Some(s) = start {
+            let prev = chars[i - 1];
+            let next = chars.get(i + 1).copied();
+            let camel_boundary = (prev.is_lowercase() && ch.is_uppercase())
+                || (prev.is_uppercase()
+                    && ch.is_uppercase()
+                    && next.is_some_and(char::is_lowercase))
+                || (prev.is_ascii_digit() && ch.is_alphabetic())
+                || (prev.is_alphabetic() && ch.is_ascii_digit());
+            if camel_boundary {
+                flush(&chars[s..i], &mut tokens);
+                start = Some(i);
+            }
+        } else {
+            start = Some(i);
+        }
+    }
+    if let Some(s) = start {
+        flush(&chars[s..], &mut tokens);
+    }
+    tokens
+}
+
+fn token_matches(token: &str, term: &str) -> bool {
+    token == term
+        || (term.len() >= 3 && token.strip_suffix('s') == Some(term))
+        || (token.len() >= 3 && term.strip_suffix('s') == Some(token))
 }
 
 fn compile_tool_search_regex(query: &str) -> Result<regex::Regex, ToolError> {
@@ -1214,7 +1332,6 @@ fn is_eager_wire_tool(
     cache: Option<&ToolActivationCache>,
 ) -> bool {
     !tool.defer_loading.unwrap_or(false)
-        || is_tool_search_tool(&tool.name)
         || (active_tools.contains(&tool.name)
             && cache.is_some_and(|cache| !cache.names().any(|cached| cached == tool.name)))
 }
@@ -1226,16 +1343,31 @@ fn discover_tools_with_regex(
     active_tools: &HashSet<String>,
     cache: Option<&ToolActivationCache>,
 ) -> Result<Vec<String>, ToolError> {
+    discover_tools_with_regex_in(
+        catalog
+            .iter()
+            .filter(|tool| !is_eager_wire_tool(tool, active_tools, cache)),
+        query,
+        max_results,
+    )
+}
+
+fn discover_tools_with_regex_in<'a>(
+    tools: impl Iterator<Item = &'a Tool>,
+    query: &str,
+    max_results: usize,
+) -> Result<Vec<String>, ToolError> {
     let regex = compile_tool_search_regex(query)?;
 
     let mut matches = Vec::new();
     let mut scratch = ToolSearchScratch::default();
-    for tool in catalog {
-        if is_eager_wire_tool(tool, active_tools, cache) {
-            continue;
-        }
-        scratch.load(tool);
-        if regex.is_match(&scratch.name_lower) || regex.is_match(&scratch.hay) {
+    for tool in tools {
+        scratch.name_lower.clear();
+        scratch.name_lower.push_str(&tool.name.to_lowercase());
+        if regex.is_match(&scratch.name_lower) || {
+            scratch.load_hay(tool);
+            regex.is_match(&scratch.hay)
+        } {
             matches.push(tool.name.clone());
         }
         if matches.len() >= max_results {
@@ -1246,6 +1378,14 @@ fn discover_tools_with_regex(
 }
 
 const TOOL_SEARCH_SYNONYM_GROUPS: &[(&[&str], &[&str])] = &[
+    (
+        &["session", "history", "archive", "recall"],
+        &["session", "context_archive_search"],
+    ),
+    (&["patch", "hunk", "diff"], &["apply_patch"]),
+    (&["review", "audit", "critique"], &["review"]),
+    (&["schedule", "scheduled", "cron", "recurring"], &["cron"]),
+    (&["github", "issues", "pull", "pr"], &["github"]),
     (
         &[
             "pdf",
@@ -1271,7 +1411,7 @@ const TOOL_SEARCH_SYNONYM_GROUPS: &[(&[&str], &[&str])] = &[
         &[
             "test", "tests", "lint", "check", "build", "verify", "verifier", "cargo", "pytest",
         ],
-        &["run", "verify", "run_tests"],
+        &["run", "verify"],
     ),
     (
         &[
@@ -1301,18 +1441,19 @@ const TOOL_SEARCH_SYNONYM_GROUPS: &[(&[&str], &[&str])] = &[
     ),
     (
         &["memory", "note", "notes", "remember", "recall", "save"],
-        &["remember", "memory_search", "memory_get"],
+        &["remember", "memory_search"],
     ),
     (
         &[
             "web", "url", "http", "https", "fetch", "browse", "internet", "search",
         ],
-        &["web", "web.run", "fetch_url", "web_search"],
+        &["web"],
     ),
     (
         &[
             "lsp",
             "definition",
+            "defined",
             "references",
             "diagnostics",
             "symbol",
@@ -1322,6 +1463,7 @@ const TOOL_SEARCH_SYNONYM_GROUPS: &[(&[&str], &[&str])] = &[
         ],
         &["lsp"],
     ),
+    (&["yesterday"], &["session_search"]),
     (
         &["todo", "checklist", "plan", "task", "tasks"],
         &["todo_write", "tasks"],
@@ -1356,18 +1498,28 @@ fn name_has_token(name_lower: &str, token: &str) -> bool {
         .any(|part| part == token)
 }
 
-fn discover_tools_with_bm25_like(
-    catalog: &[Tool],
+fn collect_query_terms(query: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    for raw in query.split_whitespace() {
+        let lower = raw.trim().to_lowercase();
+        if !lower.is_empty() && !terms.contains(&lower) {
+            terms.push(lower);
+        }
+        for tok in split_identifier_tokens(raw) {
+            if !terms.contains(&tok) {
+                terms.push(tok);
+            }
+        }
+    }
+    terms
+}
+
+fn discover_tools_with_bm25_like_in<'a>(
+    tools: impl Iterator<Item = &'a Tool>,
     query: &str,
     max_results: usize,
-    active_tools: &HashSet<String>,
-    cache: Option<&ToolActivationCache>,
 ) -> Vec<String> {
-    let terms: Vec<String> = query
-        .split_whitespace()
-        .map(|term| term.trim().to_lowercase())
-        .filter(|term| !term.is_empty())
-        .collect();
+    let terms = collect_query_terms(query);
     if terms.is_empty() {
         return Vec::new();
     }
@@ -1375,10 +1527,7 @@ fn discover_tools_with_bm25_like(
     let synonym_targets = expand_bm25_synonyms(&terms);
     let mut scored: Vec<(i64, String)> = Vec::new();
     let mut scratch = ToolSearchScratch::default();
-    for tool in catalog {
-        if is_eager_wire_tool(tool, active_tools, cache) {
-            continue;
-        }
+    for tool in tools {
         scratch.load(tool);
         let body_weight = if crate::mcp::McpPool::is_mcp_tool(&tool.name) {
             3
@@ -1387,21 +1536,37 @@ fn discover_tools_with_bm25_like(
         };
         let mut score = 0i64;
         for term in &terms {
-            if scratch.hay.contains(term) {
-                score += body_weight;
-            }
             // Loop-invariant: lowered once by `load`, not once per term.
-            if scratch.name_lower.contains(term) {
-                score += 20;
-            }
             if scratch.name_lower == *term {
                 score += 40;
+            } else if scratch
+                .name_tokens
+                .iter()
+                .any(|tok| token_matches(tok, term))
+            {
+                score += 25;
+            } else if term.len() >= 3 && scratch.name_lower.contains(term) {
+                score += 12;
+            }
+            if scratch
+                .hay_tokens
+                .iter()
+                .any(|tok| token_matches(tok, term))
+            {
+                score += body_weight;
+            } else if term.len() >= 3 && scratch.hay.contains(term) {
+                score += (body_weight / 2).max(1);
             }
         }
         for target in &synonym_targets {
             if scratch.name_lower == *target {
                 score += 12;
-            } else if name_has_token(&scratch.name_lower, target) {
+            } else if scratch
+                .name_tokens
+                .iter()
+                .any(|tok| token_matches(tok, target))
+                || name_has_token(&scratch.name_lower, target)
+            {
                 score += 5;
             }
         }
@@ -1419,10 +1584,138 @@ fn discover_tools_with_bm25_like(
         .collect()
 }
 
-fn suggest_tool_names(catalog: &[Tool], requested: &str, limit: usize) -> Vec<String> {
-    let requested = requested.trim().to_ascii_lowercase();
-    if requested.is_empty() || limit == 0 {
+fn discover_tools_with_bm25_like(
+    catalog: &[Tool],
+    query: &str,
+    max_results: usize,
+    active_tools: &HashSet<String>,
+    cache: Option<&ToolActivationCache>,
+) -> Vec<String> {
+    discover_tools_with_bm25_like_in(
+        catalog
+            .iter()
+            .filter(|tool| !is_eager_wire_tool(tool, active_tools, cache)),
+        query,
+        max_results,
+    )
+}
+
+pub(crate) fn suggest_tools_for_codemode(
+    catalog: &[Tool],
+    requested: &str,
+    limit: usize,
+) -> Vec<String> {
+    const GENERIC_TOKENS: &[&str] = &[
+        "a", "an", "and", "for", "get", "in", "is", "mcp", "not", "of", "on", "or", "run", "set",
+        "the", "to", "tool", "tools", "use",
+    ];
+    let trimmed = requested.trim();
+    let requested_lower = trimmed.to_ascii_lowercase();
+    if requested_lower.is_empty() || limit == 0 {
         return Vec::new();
+    }
+    let query_tokens = split_identifier_tokens(trimmed);
+    let informative_tokens: Vec<&String> = query_tokens
+        .iter()
+        .filter(|tok| !GENERIC_TOKENS.contains(&tok.as_str()))
+        .collect();
+    let only_generic = informative_tokens.is_empty();
+    let active_tokens: Vec<&String> = if only_generic {
+        query_tokens.iter().collect()
+    } else {
+        informative_tokens
+    };
+    let mut scored: Vec<(i64, usize, String)> = Vec::new();
+    for tool in catalog {
+        if !discoverable_in_program(tool) {
+            continue;
+        }
+        let candidate = tool.name.to_ascii_lowercase();
+        let candidate_tokens = split_identifier_tokens(&tool.name);
+        let mut overlap = 0i64;
+        let mut matched_tokens = 0usize;
+        for q in &active_tokens {
+            if candidate_tokens.iter().any(|tok| token_matches(tok, q)) {
+                overlap += 20;
+                matched_tokens += 1;
+            } else if q.len() >= 4 && candidate.contains(q.as_str()) {
+                overlap += 8;
+                matched_tokens += 1;
+            }
+        }
+        let min_substr = requested_lower.len() >= 3 && candidate.len() >= 3;
+        let prefix_match = min_substr
+            && (candidate.starts_with(&requested_lower) || requested_lower.starts_with(&candidate));
+        let contains_match = min_substr
+            && (candidate.contains(&requested_lower) || requested_lower.contains(&candidate));
+        let distance = codewhale_config::suggest::edit_distance(&candidate, &requested_lower);
+        let max_len = requested_lower.len().max(candidate.len());
+        let close_typo = distance <= 3 && distance.saturating_mul(2) <= max_len;
+        let enough_token_overlap = if only_generic {
+            matched_tokens >= 2 && matched_tokens == active_tokens.len()
+        } else {
+            matched_tokens > 0
+                && (active_tokens.len() <= 1
+                    || matched_tokens >= 2
+                    || matched_tokens.saturating_mul(2) >= active_tokens.len())
+        };
+        if !enough_token_overlap && !prefix_match && !contains_match && !close_typo {
+            continue;
+        }
+        let mut score = overlap;
+        if prefix_match {
+            score += 25;
+        }
+        if contains_match {
+            score += 15;
+        }
+        if close_typo {
+            score += (4 - distance as i64) * 5;
+        }
+        scored.push((score, distance, tool.name.clone()));
+    }
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    scored.dedup_by(|a, b| a.2 == b.2);
+    if let Some(&(top_score, _, _)) = scored.first()
+        && top_score >= 40
+    {
+        scored.retain(|(score, _, _)| score.saturating_mul(2) > top_score);
+    }
+    scored
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, name)| name)
+        .collect()
+}
+
+fn suggest_tool_names(catalog: &[Tool], requested: &str, limit: usize) -> Vec<String> {
+    let requested = requested.trim();
+    if requested.is_empty() || limit == 0 || catalog.iter().any(|tool| tool.name == requested) {
+        return Vec::new();
+    }
+    fn spelling(name: &str) -> impl Iterator<Item = u8> + '_ {
+        name.bytes()
+            .filter(|byte| !matches!(*byte, b'_' | b'-' | b' '))
+            .map(|byte| byte.to_ascii_lowercase())
+    }
+    if spelling(requested).next().is_none() {
+        return Vec::new();
+    }
+    let requested = requested.to_ascii_lowercase();
+    let mut variants = catalog
+        .iter()
+        .filter(|tool| spelling(&tool.name).eq(spelling(&requested)))
+        .map(|tool| tool.name.clone())
+        .collect::<Vec<_>>();
+    if !variants.is_empty() {
+        variants.sort_unstable();
+        variants.dedup();
+        variants.truncate(limit);
+        return variants;
     }
 
     let mut candidates: Vec<(u8, usize, String)> = Vec::new();
@@ -1473,10 +1766,8 @@ fn suggest_tool_names(catalog: &[Tool], requested: &str, limit: usize) -> Vec<St
 pub(super) fn default_synthetic_catalog_tool_names() -> Vec<String> {
     let mut names: Vec<String> = vec![
         TOOL_SEARCH_NAME.to_string(),
-        LEGACY_TOOL_SEARCH_REGEX_NAME.to_string(),
-        LEGACY_TOOL_SEARCH_BM25_NAME.to_string(),
+        PRUNE_CONTEXT_NAME.to_string(),
         CODE_EXECUTION_TOOL_NAME.to_string(),
-        JS_EXECUTION_TOOL_NAME.to_string(),
         EXECUTE_TOOLS_TOOL_NAME.to_string(),
     ];
     names.sort();
@@ -1489,7 +1780,7 @@ fn is_synthetic_catalog_tool(name: &str) -> bool {
     is_tool_search_tool(name)
         || matches!(
             name,
-            CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
+            PRUNE_CONTEXT_NAME | CODE_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
         )
         || McpPool::is_mcp_tool(name)
 }
@@ -1567,53 +1858,80 @@ pub(super) fn missing_tool_error_message(tool_name: &str, catalog: &[Tool]) -> S
             shell_hint = shell_tool_allow_shell_hint()
         );
     }
+    let discovery = if composition_eager(catalog) {
+        Some("tools.search in execute_tools")
+    } else if catalog.iter().any(|tool| tool.name == TOOL_SEARCH_NAME) {
+        Some(TOOL_SEARCH_NAME)
+    } else {
+        None
+    };
     if matches!(
         tool_name,
         "exec_shell_wait" | "exec_shell_interact" | "exec_shell_cancel"
     ) {
+        let terminals = discovery.map_or_else(String::new, |discovery| {
+            format!(
+                ", or use {discovery} to discover persistent terminal controls (`{TERMINAL_RUN_NAME}`, `{TERMINAL_WAIT_NAME}`, `{TERMINAL_SEND_NAME}`, `{TERMINAL_CANCEL_NAME}`)"
+            )
+        });
         return format!(
             "Tool '{tool_name}' is not available in the current tool catalog. \
-             Use `bash` (with `background: true` for background work) and `task_shell_wait` for background jobs, \
-             or use {TOOL_SEARCH_NAME} to discover persistent terminal controls (`{TERMINAL_RUN_NAME}`, `{TERMINAL_WAIT_NAME}`, `{TERMINAL_SEND_NAME}`, `{TERMINAL_CANCEL_NAME}`)."
+             Use `bash` (with `background: true` for background work) and `task_shell_wait` for background jobs{terminals}."
+        );
+    }
+    let merged_into = match tool_name {
+        "memory_get" => Some(("memory_search", "id")),
+        "session_get" => Some(("session_search", "session_id")),
+        "context_archive_get" => Some(("context_archive_search", "id")),
+        _ => None,
+    };
+    if let Some((replacement, argument)) = merged_into {
+        return format!(
+            "Tool '{tool_name}' is not available in the current tool catalog. \
+             `{tool_name}` was merged into `{replacement}`: call `{replacement}` with `{argument}` instead."
         );
     }
     if suggestions.is_empty() {
+        let search = discovery.map_or_else(String::new, |discovery| {
+            format!(", or use {discovery} with a short query")
+        });
         if let Some(shell_hint) = shell_hint {
             return format!(
                 "Tool '{tool_name}' is not available in the current tool catalog. \
-                 {shell_hint}, or use {TOOL_SEARCH_NAME} with a short query."
+                 {shell_hint}{search}."
             );
         }
         return format!(
             "Tool '{tool_name}' is not available in the current tool catalog. \
-             Verify mode/feature flags, or use {TOOL_SEARCH_NAME} with a short query."
+             Verify mode/feature flags{search}."
         );
     }
 
     let suggestion_text = format!("Did you mean: {}?", suggestions.join(", "));
+    let search = discovery.map_or_else(String::new, |discovery| {
+        format!(" You can also use {discovery} to discover tools.")
+    });
     if let Some(shell_hint) = shell_hint {
         return format!(
             "Tool '{tool_name}' is not available in the current tool catalog. \
-             {suggestion_text} {shell_hint}. \
-             You can also use {TOOL_SEARCH_NAME} to discover tools."
+             {suggestion_text} {shell_hint}.{search}"
         );
     }
 
     format!(
         "Tool '{tool_name}' is not available in the current tool catalog. \
-         {suggestion_text} You can also use {TOOL_SEARCH_NAME} to discover tools."
+         {suggestion_text}{search}"
     )
 }
 
 fn shell_tool_allow_shell_hint() -> &'static str {
-    "Shell tools are absent because this session or profile disabled shell access, \
-     commonly via top-level `allow_shell = false`. \
-     Work mode exposes shell by default with approval gating unless disabled. \
-     Run `/config allow_shell true` for this session or add `--save` for future sessions; \
-     the next turn will expose shell again"
+    "Work mode normally exposes shell tools with approval gating. \
+     Check for `shell_tool = false` under `[features]` or a profile restriction. \
+     If only top-level `allow_shell = false` blocks access, the user can run \
+     `/config allow_shell true` for this session or add `--save` for future sessions"
 }
 
-pub(super) fn is_shell_tool_name(tool_name: &str) -> bool {
+pub(crate) fn is_shell_tool_name(tool_name: &str) -> bool {
     matches!(
         tool_name,
         "bash"
@@ -1629,11 +1947,6 @@ pub(super) fn is_shell_tool_name(tool_name: &str) -> bool {
             | TERMINAL_SEND_NAME
             | TERMINAL_CANCEL_NAME
             | TERMINAL_RESET_NAME
-            | LEGACY_TERMINAL_RUN_NAME
-            | LEGACY_TERMINAL_WAIT_NAME
-            | LEGACY_TERMINAL_SEND_NAME
-            | LEGACY_TERMINAL_CANCEL_NAME
-            | LEGACY_TERMINAL_RESET_NAME
     )
 }
 
@@ -1987,9 +2300,15 @@ pub(super) fn execute_tool_search(
     catalog: &[Tool],
     active_tools: &mut HashSet<String>,
 ) -> Result<ToolResult, ToolError> {
-    execute_tool_search_inner(tool_name, input, catalog, active_tools, None, &mut |_| {
-        Ok(Default::default())
-    })
+    execute_tool_search_inner(
+        tool_name,
+        input,
+        catalog,
+        AppMode::Agent,
+        active_tools,
+        None,
+        &mut |_| Ok(Default::default()),
+    )
 }
 
 /// Execute tool search while retaining activated schemas in the bounded
@@ -2003,10 +2322,31 @@ pub fn execute_tool_search_measured(
     cache: &mut crate::core::session::ToolActivationCache,
     measure: &mut crate::core::session::ToolActivationMeasurer<'_>,
 ) -> Result<ToolResult, ToolError> {
+    execute_tool_search_measured_for_mode(
+        tool_name,
+        input,
+        catalog,
+        AppMode::Agent,
+        active_tools,
+        cache,
+        measure,
+    )
+}
+
+pub(super) fn execute_tool_search_measured_for_mode(
+    tool_name: &str,
+    input: &serde_json::Value,
+    catalog: &[Tool],
+    mode: AppMode,
+    active_tools: &mut HashSet<String>,
+    cache: &mut crate::core::session::ToolActivationCache,
+    measure: &mut crate::core::session::ToolActivationMeasurer<'_>,
+) -> Result<ToolResult, ToolError> {
     execute_tool_search_inner(
         tool_name,
         input,
         catalog,
+        mode,
         active_tools,
         Some(cache),
         measure,
@@ -2032,19 +2372,16 @@ pub fn execute_tool_search_with_cache(
 }
 
 fn execute_tool_search_inner(
-    tool_name: &str,
+    _tool_name: &str,
     input: &serde_json::Value,
     catalog: &[Tool],
+    mode: AppMode,
     active_tools: &mut HashSet<String>,
     cache: Option<&mut crate::core::session::ToolActivationCache>,
     measure: &mut crate::core::session::ToolActivationMeasurer<'_>,
 ) -> Result<ToolResult, ToolError> {
     let query = required_str(input, "query")?;
-    let match_kind = match tool_name {
-        LEGACY_TOOL_SEARCH_REGEX_NAME => "regex",
-        LEGACY_TOOL_SEARCH_BM25_NAME => "bm25",
-        _ => optional_str(input, "match")?.unwrap_or("bm25"),
-    };
+    let match_kind = optional_str(input, "match")?.unwrap_or("bm25");
     if !matches!(match_kind, "bm25" | "regex") {
         return Err(ToolError::invalid_input(format!(
             "Unsupported match algorithm '{match_kind}'. Expected one of: bm25, regex"
@@ -2057,10 +2394,11 @@ fn execute_tool_search_inner(
     )?)
     .unwrap_or(TOOL_SEARCH_DEFAULT_MAX_RESULTS)
     .clamp(1, TOOL_SEARCH_MAX_RESULTS_LIMIT);
+    let visible = mode_visible_catalog(catalog, mode);
     let mut discovered = if match_kind == "regex" {
-        discover_tools_with_regex(catalog, query, max_results, active_tools, cache.as_deref())?
+        discover_tools_with_regex(&visible, query, max_results, active_tools, cache.as_deref())?
     } else {
-        discover_tools_with_bm25_like(catalog, query, max_results, active_tools, cache.as_deref())
+        discover_tools_with_bm25_like(&visible, query, max_results, active_tools, cache.as_deref())
     };
     discovered.retain(|name| {
         catalog
@@ -2074,7 +2412,73 @@ fn execute_tool_search_inner(
     } else {
         unavailable_core_action_tools_with_bm25_like(catalog, query, remaining_results)
     };
+    let unavailable_references = unavailable
+        .iter()
+        .map(|fallback| {
+            json!({
+                "type": "unavailable_tool_reference",
+                "tool_name": fallback.name,
+                "reason": fallback.unavailable_reason,
+            })
+        })
+        .collect();
+    let (payload, metadata) = admit_deferred_tools(
+        Admission::Search,
+        catalog,
+        (mode == AppMode::Plan).then_some(&*visible),
+        active_tools,
+        cache,
+        measure,
+        discovered,
+        unavailable_references,
+    )?;
+    Ok(admission_result(&payload, metadata))
+}
 
+#[derive(Clone, Copy)]
+enum Admission {
+    Search,
+    ProgramLoad,
+}
+
+impl Admission {
+    fn result_type(self) -> &'static str {
+        match self {
+            Self::Search => "tool_search_tool_search_result",
+            Self::ProgramLoad => "tool_load_result",
+        }
+    }
+
+    fn readmit(self) -> &'static str {
+        match self {
+            Self::Search => "Call tool_search with tool_search_input",
+            Self::ProgramLoad => "Call tools.load with this name",
+        }
+    }
+
+    fn readmission_reference(self, name: &str, reason: String, kind: &str) -> Value {
+        let mut reference = json!({
+            "type": kind,
+            "tool_name": name,
+            "reason": reason,
+        });
+        if matches!(self, Self::Search) {
+            reference["tool_search_input"] = readmission_search_input(name);
+        }
+        reference
+    }
+}
+
+fn admit_deferred_tools(
+    admission: Admission,
+    catalog: &[Tool],
+    visible: Option<&[Tool]>,
+    active_tools: &mut HashSet<String>,
+    cache: Option<&mut crate::core::session::ToolActivationCache>,
+    measure: &mut crate::core::session::ToolActivationMeasurer<'_>,
+    mut discovered: Vec<String>,
+    mut unavailable_references: Vec<Value>,
+) -> Result<(Value, Value), ToolError> {
     let mut cache_rejected = Vec::new();
     let mut cache_held = Vec::new();
     let mut evicted = Vec::new();
@@ -2082,7 +2486,7 @@ fn execute_tool_search_inner(
     if let Some(cache) = cache {
         if discovered.is_empty() {
             toolbox = Some(json!({
-                "active_deferred_tools": cache.names().collect::<Vec<_>>(),
+                "active_deferred_tools": cache.names().filter(|name| visible.is_none_or(|visible| catalog_contains_tool(visible, name))).collect::<Vec<_>>(),
                 "added_wire_schema_bytes": Value::Null,
                 "soft_name_target": crate::core::session::TOOL_ACTIVATION_CACHE_MAX_NAMES,
                 "soft_wire_byte_target": crate::core::session::TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES,
@@ -2092,7 +2496,7 @@ fn execute_tool_search_inner(
         } else {
             let delta = cache.activate_measured(catalog, &discovered, measure)?;
             toolbox = Some(json!({
-                "active_deferred_tools": cache.names().collect::<Vec<_>>(),
+                "active_deferred_tools": cache.names().filter(|name| visible.is_none_or(|visible| catalog_contains_tool(visible, name))).collect::<Vec<_>>(),
                 "added_wire_schema_bytes": delta.schema_bytes,
                 "soft_name_target": crate::core::session::TOOL_ACTIVATION_CACHE_MAX_NAMES,
                 "soft_wire_byte_target": crate::core::session::TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES,
@@ -2103,11 +2507,17 @@ fn execute_tool_search_inner(
             evicted = delta
                 .evicted
                 .into_iter()
-                .filter(|name| !active_tools.contains(name))
+                .filter(|name| {
+                    !active_tools.contains(name)
+                        && visible.is_none_or(|visible| catalog_contains_tool(visible, name))
+                })
                 .collect();
             cache_rejected = delta.rejected;
             cache_held = delta.held;
             discovered = delta.admitted;
+            for name in discovered.iter().rev() {
+                cache.record_use(name);
+            }
         }
     }
     for name in &discovered {
@@ -2118,16 +2528,6 @@ fn execute_tool_search_inner(
         .iter()
         .map(|name| json!({"type": "tool_reference", "tool_name": name}))
         .collect::<Vec<_>>();
-    let mut unavailable_references = unavailable
-        .iter()
-        .map(|fallback| {
-            json!({
-                "type": "unavailable_tool_reference",
-                "tool_name": fallback.name,
-                "reason": fallback.unavailable_reason,
-            })
-        })
-        .collect::<Vec<_>>();
     unavailable_references.extend(cache_rejected.iter().map(|name| {
         json!({
             "type": "unavailable_tool_reference",
@@ -2136,16 +2536,15 @@ fn execute_tool_search_inner(
         })
     }));
     unavailable_references.extend(cache_held.iter().map(|name| {
-        json!({
-            "type": "unavailable_tool_reference",
-            "tool_name": name,
-            "reason": format!("Not loaded in this batch: recently used tools fill the soft toolbox target ({}). Call tool_search with tool_search_input to load this match on its own; recently used tools can exceed these soft targets.", toolbox_soft_targets()),
-            "tool_search_input": readmission_search_input(name),
-        })
+        admission.readmission_reference(
+            name,
+            format!("Not loaded in this batch: with the matches loaded before it, this schema would pass the soft toolbox target ({}) for one search, or twice that for the whole toolbox. {} to load this match on its own.", toolbox_soft_targets(), admission.readmit()),
+            "unavailable_tool_reference",
+        )
     }));
 
     let mut payload = json!({
-        "type": "tool_search_tool_search_result",
+        "type": admission.result_type(),
         "tool_references": references,
         "unavailable_tool_references": unavailable_references.clone(),
     });
@@ -2161,22 +2560,89 @@ fn execute_tool_search_inner(
         payload["evicted_tool_references"] = evicted
             .iter()
             .map(|name| {
-                json!({
-                    "type": "evicted_tool_reference",
-                    "tool_name": name,
-                    "reason": format!("Removed from the current deferred toolbox while making room under its soft targets ({}); MCP tools are removed before first-party tools. Call tool_search with tool_search_input to load it again; a later admission supersedes this notice.", toolbox_soft_targets()),
-                    "tool_search_input": readmission_search_input(name),
-                })
+                admission.readmission_reference(
+                    name,
+                    format!("Removed from the current deferred toolbox while making room under its soft targets ({}); MCP tools are removed before first-party tools. {} to load it again; a later admission supersedes this notice.", toolbox_soft_targets(), admission.readmit()),
+                    "evicted_tool_reference",
+                )
             })
             .collect();
         metadata["evicted_tool_references"] = json!(evicted);
     }
+    Ok((payload, metadata))
+}
 
-    Ok(ToolResult {
-        content: serde_json::to_string(&payload).unwrap_or_else(|_| payload.to_string()),
+fn admission_result(payload: &Value, metadata: Value) -> ToolResult {
+    ToolResult {
+        content: serde_json::to_string(payload).unwrap_or_else(|_| payload.to_string()),
         success: true,
         metadata: Some(metadata),
-    })
+    }
+}
+
+pub(super) fn load_tools_for_program(
+    input: &Value,
+    catalog: &[Tool],
+    mode: AppMode,
+    active_tools: &mut HashSet<String>,
+    cache: &mut crate::core::session::ToolActivationCache,
+    measure: &mut crate::core::session::ToolActivationMeasurer<'_>,
+) -> Result<ToolResult, ToolError> {
+    let ProgramDiscovery::Load { names } = ProgramDiscovery::parse(input)? else {
+        return Err(ToolError::invalid_input("expected a tools.load request"));
+    };
+    let visible = mode_visible_catalog(catalog, mode);
+    let mut seen = HashSet::new();
+    let mut deferred = Vec::new();
+    let mut already_available = Vec::new();
+    let mut unavailable = Vec::new();
+    for name in names {
+        if !seen.insert(name) {
+            continue;
+        }
+        match visible.iter().find(|tool| tool.name == name) {
+            None => unavailable.push(json!({
+                "type": "unavailable_tool_reference",
+                "tool_name": name,
+                "reason": unknown_program_tool_message(&visible, name),
+            })),
+            Some(tool) if is_eager_wire_tool(tool, active_tools, Some(&*cache)) => {
+                already_available.push(name.to_string());
+            }
+            Some(_) => deferred.push(name.to_string()),
+        }
+    }
+    let (mut payload, mut metadata) = admit_deferred_tools(
+        Admission::ProgramLoad,
+        catalog,
+        (mode == AppMode::Plan).then_some(&*visible),
+        active_tools,
+        Some(cache),
+        measure,
+        deferred,
+        unavailable,
+    )?;
+    payload["already_available"] = json!(already_available);
+    metadata["already_available"] = json!(already_available);
+    Ok(admission_result(&payload, metadata))
+}
+
+pub(super) fn is_program_load(input: &Value) -> bool {
+    input.get("mode").and_then(Value::as_str) == Some("load")
+}
+
+pub(super) fn validate_discovery_input(input: &Value) -> Result<(), ToolError> {
+    if input.get("mode").is_some() {
+        return ProgramDiscovery::parse(input).map(|_| ());
+    }
+    let query = required_str(input, "query")?;
+    match optional_str(input, "match")?.unwrap_or("bm25") {
+        "bm25" => Ok(()),
+        "regex" => compile_tool_search_regex(query).map(|_| ()),
+        other => Err(ToolError::invalid_input(format!(
+            "Unsupported match algorithm '{other}'. Expected one of: bm25, regex"
+        ))),
+    }
 }
 
 fn toolbox_soft_targets() -> String {
@@ -2195,46 +2661,357 @@ fn readmission_search_input(name: &str) -> Value {
     })
 }
 
-/// Describe-only `tool_search` for `execute_tools` programs: the same
-/// ranking as a direct search, answered with each match's name, description
-/// and input schema — and no activation, so the request's tool array and
-/// the session-pinned prefix stay exactly as they were.
-pub(super) fn describe_tools_for_program(
+pub(crate) fn summarize_tool_description(description: &str) -> String {
+    let first_line = description
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    let collapsed = first_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    const MAX_SUMMARY_CHARS: usize = 140;
+    if collapsed.chars().count() <= MAX_SUMMARY_CHARS {
+        collapsed
+    } else {
+        let mut out: String = collapsed.chars().take(MAX_SUMMARY_CHARS).collect();
+        out.push('…');
+        out
+    }
+}
+
+const PROGRAM_HELPER_NAMES: &[&str] = &["call", "list", "search", "describe", "load"];
+const PROGRAM_LIST_DEFAULT_LIMIT: u64 = 200;
+const PROGRAM_LIST_MAX_LIMIT: usize = 500;
+const PROGRAM_SEARCH_DEFAULT_LIMIT: u64 = 10;
+const PROGRAM_SEARCH_MAX_LIMIT: usize = 24;
+const PROGRAM_SUGGESTION_LIMIT: usize = 3;
+const PROGRAM_LOAD_MAX_NAMES: usize = 8;
+
+fn tool_namespace(name: &str) -> Option<&str> {
+    name.strip_prefix("mcp_")
+        .and_then(|rest| rest.split_once('_'))
+        .or_else(|| name.split_once('.'))
+        .map(|(namespace, _)| namespace)
+        .filter(|namespace| !namespace.is_empty() && !PROGRAM_HELPER_NAMES.contains(namespace))
+}
+
+fn tool_matches_namespace(tool: &Tool, namespace: &str) -> bool {
+    let namespace = namespace.to_ascii_lowercase();
+    let name = tool.name.to_ascii_lowercase();
+    name == namespace
+        || [
+            format!("mcp_{namespace}_"),
+            format!("{namespace}_"),
+            format!("{namespace}."),
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+fn discoverable_in_program(tool: &Tool) -> bool {
+    !is_tool_search_tool(&tool.name) && tool.name != EXECUTE_TOOLS_TOOL_NAME
+}
+
+fn suggested_signatures(catalog: &[Tool], requested: &str) -> Vec<String> {
+    suggest_tools_for_codemode(catalog, requested, PROGRAM_SUGGESTION_LIMIT)
+        .iter()
+        .filter_map(|name| catalog.iter().find(|tool| &tool.name == name))
+        .map(crate::tools::codemode::python_signature)
+        .collect()
+}
+
+pub(crate) fn unknown_program_tool_message(catalog: &[Tool], requested: &str) -> String {
+    let signatures = suggested_signatures(catalog, requested);
+    if signatures.is_empty() {
+        format!("unknown tool `{requested}`; find names with tools.list() or tools.search(query)")
+    } else {
+        format!(
+            "unknown tool `{requested}`; did you mean: {}? Check tools.describe(names)",
+            signatures.join("; ")
+        )
+    }
+}
+
+fn find_program_tool<'a>(tools: &[&'a Tool], requested: &str) -> Option<&'a Tool> {
+    if let Some(tool) = tools.iter().copied().find(|tool| tool.name == requested) {
+        return Some(tool);
+    }
+    let mut matches = tools
+        .iter()
+        .copied()
+        .filter(|tool| tool.name.eq_ignore_ascii_case(requested));
+    matches.next().filter(|_| matches.next().is_none())
+}
+
+fn snake_case(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut out = String::with_capacity(name.len() + 4);
+    for (index, &ch) in chars.iter().enumerate() {
+        let word_start = ch.is_ascii_uppercase()
+            && index.checked_sub(1).is_some_and(|before| {
+                let prev = chars[before];
+                prev.is_ascii_lowercase()
+                    || prev.is_ascii_digit()
+                    || (prev.is_ascii_uppercase()
+                        && chars.get(index + 1).is_some_and(char::is_ascii_lowercase))
+            });
+        if word_start {
+            out.push('_');
+        }
+        out.push(ch.to_ascii_lowercase());
+    }
+    out
+}
+
+fn resolve_program_tool(
+    catalog: &[Tool],
+    tools: &[&Tool],
+    namespace: &str,
+    op: &str,
+) -> Result<String, ToolError> {
+    let spellings = |namespace: &str, op: &str| {
+        [
+            format!("mcp_{namespace}_{op}"),
+            format!("{namespace}_{op}"),
+            format!("{namespace}.{op}"),
+        ]
+    };
+    let given = spellings(namespace, op);
+    let (snake_namespace, snake_op) = (snake_case(namespace), snake_case(op));
+    let snake = [
+        spellings(namespace, &snake_op),
+        spellings(&snake_namespace, op),
+        spellings(&snake_namespace, &snake_op),
+    ]
+    .concat();
+    let matching = |accepts: &dyn Fn(&str) -> bool| {
+        tools
+            .iter()
+            .copied()
+            .filter(|tool| accepts(&tool.name))
+            .collect::<Vec<_>>()
+    };
+    let mut hits = matching(&|name: &str| given.iter().any(|candidate| candidate == name));
+    if hits.is_empty() {
+        hits = matching(&|name: &str| snake.iter().any(|candidate| candidate == name));
+    }
+    if hits.is_empty() {
+        hits = matching(&|name: &str| {
+            given
+                .iter()
+                .chain(&snake)
+                .any(|candidate| candidate.eq_ignore_ascii_case(name))
+        });
+    }
+    match hits.as_slice() {
+        [tool] => Ok(tool.name.clone()),
+        [] => Err(ToolError::invalid_input(unknown_program_tool_message(
+            catalog,
+            &format!("{namespace}_{op}"),
+        ))),
+        several => Err(ToolError::invalid_input(format!(
+            "`{namespace}.{op}` matches more than one tool: {}; pass the exact name to tools.call(name, args)",
+            several
+                .iter()
+                .map(|tool| crate::tools::codemode::python_signature(tool))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ))),
+    }
+}
+
+fn program_tool_entry(
+    tool: &Tool,
+    include_signature: bool,
+    include_description: bool,
+    include_schema: bool,
+) -> Value {
+    let mut entry = json!({
+        "name": tool.name,
+        "namespace": tool_namespace(&tool.name),
+        "summary": summarize_tool_description(&tool.description),
+    });
+    if include_signature {
+        entry["signature"] = json!(crate::tools::codemode::python_signature(tool));
+    }
+    if crate::tools::codemode::refusal_before_gate(&tool.name, &json!({})).is_some() {
+        entry["direct_only"] = json!(true);
+    }
+    if include_description {
+        entry["description"] = json!(tool.description);
+    }
+    if include_schema {
+        entry["input_schema"] = tool.input_schema.clone();
+    }
+    entry
+}
+
+fn program_tools_result(tools: &[Value], total: usize) -> Result<ToolResult, ToolError> {
+    ToolResult::json(&json!({
+        "total": total,
+        "truncated": tools.len() < total,
+        "tools": tools,
+    }))
+    .map_err(|error| ToolError::execution_failed(error.to_string()))
+}
+
+pub(super) enum ProgramDiscovery<'a> {
+    List {
+        namespace: Option<&'a str>,
+        limit: usize,
+    },
+    Describe {
+        names: Vec<&'a str>,
+    },
+    Search {
+        namespace: Option<&'a str>,
+        query: &'a str,
+        regex: bool,
+        limit: usize,
+    },
+    Resolve {
+        namespace: &'a str,
+        op: &'a str,
+    },
+    Load {
+        names: Vec<&'a str>,
+    },
+}
+
+impl<'a> ProgramDiscovery<'a> {
+    pub(super) fn parse(input: &'a Value) -> Result<Self, ToolError> {
+        let namespace = optional_str(input, "namespace")?
+            .map(str::trim)
+            .filter(|namespace| !namespace.is_empty());
+        let limit = |default: u64, max: usize| -> Result<usize, ToolError> {
+            let requested = optional_u64(input, "max_results", default)?;
+            Ok(usize::try_from(requested).unwrap_or(max).clamp(1, max))
+        };
+        let regex = |query: &str| -> Result<bool, ToolError> {
+            match optional_str(input, "match")?.unwrap_or("bm25") {
+                "bm25" => Ok(false),
+                "regex" => compile_tool_search_regex(query).map(|_| true),
+                other => Err(ToolError::invalid_input(format!(
+                    "Unsupported match algorithm '{other}'. Expected one of: bm25, regex"
+                ))),
+            }
+        };
+        let names = || -> Result<Vec<&'a str>, ToolError> {
+            input
+                .get("names")
+                .and_then(Value::as_array)
+                .and_then(|names| names.iter().map(Value::as_str).collect())
+                .ok_or_else(|| {
+                    ToolError::invalid_input("names must be an array of tool name strings")
+                })
+        };
+        match required_str(input, "mode")? {
+            "list" => Ok(Self::List {
+                namespace,
+                limit: limit(PROGRAM_LIST_DEFAULT_LIMIT, PROGRAM_LIST_MAX_LIMIT)?,
+            }),
+            "describe" => Ok(Self::Describe { names: names()? }),
+            "search" => {
+                let query = optional_str(input, "query")?.unwrap_or_default();
+                Ok(Self::Search {
+                    namespace,
+                    query,
+                    regex: regex(query)?,
+                    limit: limit(PROGRAM_SEARCH_DEFAULT_LIMIT, PROGRAM_SEARCH_MAX_LIMIT)?,
+                })
+            }
+            "resolve" => Ok(Self::Resolve {
+                namespace: required_str(input, "namespace")?,
+                op: required_str(input, "op")?,
+            }),
+            "load" => {
+                let names = names()?;
+                if names.is_empty() || names.len() > PROGRAM_LOAD_MAX_NAMES {
+                    return Err(ToolError::invalid_input(format!(
+                        "tools.load takes 1 to {PROGRAM_LOAD_MAX_NAMES} names"
+                    )));
+                }
+                Ok(Self::Load { names })
+            }
+            other => Err(ToolError::invalid_input(format!(
+                "Unsupported discovery mode '{other}'. Expected one of: list, search, describe, resolve, load"
+            ))),
+        }
+    }
+}
+
+/// Describe-only `tool_search` for `execute_tools` programs: no activation, so
+/// the request's tool array and the session-pinned prefix stay exactly as they
+/// were.
+pub(crate) fn describe_tools_for_program(
     input: &serde_json::Value,
     catalog: &[Tool],
 ) -> Result<ToolResult, ToolError> {
-    let query = required_str(input, "query")?;
-    let match_kind = optional_str(input, "match")?.unwrap_or("bm25");
-    let max_results = usize::try_from(optional_u64(
-        input,
-        "max_results",
-        TOOL_SEARCH_DEFAULT_MAX_RESULTS as u64,
-    )?)
-    .unwrap_or(TOOL_SEARCH_DEFAULT_MAX_RESULTS)
-    .clamp(1, TOOL_SEARCH_MAX_RESULTS_LIMIT);
-    let no_active = HashSet::new();
-    let names = match match_kind {
-        "regex" => discover_tools_with_regex(catalog, query, max_results, &no_active, None)?,
-        "bm25" => discover_tools_with_bm25_like(catalog, query, max_results, &no_active, None),
-        other => {
-            return Err(ToolError::invalid_input(format!(
-                "Unsupported match algorithm '{other}'. Expected one of: bm25, regex"
-            )));
-        }
-    };
-    let tools = names
+    let include_schema = optional_bool(input, "include_schema", false)?;
+    let discoverable: Vec<&Tool> = catalog
         .iter()
-        .filter_map(|name| catalog.iter().find(|tool| &tool.name == name))
-        .map(|tool| {
-            json!({
-                "name": tool.name,
-                "description": tool.description,
-                "input_schema": tool.input_schema,
-            })
-        })
-        .collect::<Vec<_>>();
-    ToolResult::json(&json!({ "tools": tools }))
-        .map_err(|error| ToolError::execution_failed(error.to_string()))
+        .filter(|tool| discoverable_in_program(tool))
+        .collect();
+    let scoped = |namespace: Option<&str>| {
+        let mut tools = discoverable.clone();
+        tools.retain(|tool| namespace.is_none_or(|ns| tool_matches_namespace(tool, ns)));
+        tools.sort_by(|a, b| a.name.cmp(&b.name));
+        tools
+    };
+    match ProgramDiscovery::parse(input)? {
+        ProgramDiscovery::List { namespace, limit } => {
+            let matched = scoped(namespace);
+            let tools: Vec<Value> = matched
+                .iter()
+                .take(limit)
+                .map(|tool| program_tool_entry(tool, false, false, include_schema))
+                .collect();
+            program_tools_result(&tools, matched.len())
+        }
+        ProgramDiscovery::Describe { names } => {
+            let tools: Vec<Value> = names
+                .into_iter()
+                .map(|name| match find_program_tool(&discoverable, name) {
+                    Some(tool) => program_tool_entry(tool, true, true, include_schema),
+                    None => json!({
+                        "name": name,
+                        "missing": true,
+                        "suggestions": suggested_signatures(catalog, name),
+                    }),
+                })
+                .collect();
+            program_tools_result(&tools, tools.len())
+        }
+        ProgramDiscovery::Search {
+            namespace,
+            query,
+            regex,
+            limit,
+        } => {
+            let scoped = scoped(namespace);
+            let names = if query.trim().is_empty() {
+                scoped.iter().map(|tool| tool.name.clone()).collect()
+            } else if regex {
+                discover_tools_with_regex_in(scoped.iter().copied(), query, scoped.len())?
+            } else {
+                discover_tools_with_bm25_like_in(scoped.iter().copied(), query, scoped.len())
+            };
+            let tools: Vec<Value> = names
+                .iter()
+                .take(limit)
+                .filter_map(|name| find_program_tool(&scoped, name))
+                .map(|tool| program_tool_entry(tool, true, false, include_schema))
+                .collect();
+            program_tools_result(&tools, names.len())
+        }
+        ProgramDiscovery::Resolve { namespace, op } => {
+            let name = resolve_program_tool(catalog, &discoverable, namespace, op)?;
+            ToolResult::json(&json!({ "name": name }))
+                .map_err(|error| ToolError::execution_failed(error.to_string()))
+        }
+        ProgramDiscovery::Load { .. } => Err(ToolError::not_available(
+            "tools.load needs the session turn that serves this program; call the tool directly",
+        )),
+    }
 }
 
 /// Runs under the effective per-call policy, including an explicitly approved
@@ -2310,3 +3087,168 @@ pub fn prepare_tools_for_strict_mode(tools: &mut [Tool]) -> bool {
 #[cfg(test)]
 #[path = "tool_catalog/tests.rs"]
 mod synthetic_name_tests;
+
+#[cfg(test)]
+#[test]
+fn plan_visibility_keeps_work_catalog_available() {
+    use serde_json::json;
+    let catalog: Vec<Tool> = ["bash", "Bash", "exec_shell", TERMINAL_RUN_NAME, "read"]
+        .into_iter()
+        .map(|name| {
+            serde_json::from_value(json!({
+                "type": "function",
+                "name": name,
+                "description": name,
+                "defer_loading": name != "read",
+                "input_schema": {"type": "object"}
+            }))
+            .expect("tool definition")
+        })
+        .collect();
+    let plan = mode_visible_catalog(&catalog, AppMode::Plan);
+    assert_eq!(
+        plan.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        ["read"]
+    );
+    let mut active = HashSet::from(["bash".to_string(), "read".to_string()]);
+    let request = active_tools_for_request(&plan, &active, true).expect("read remains available");
+    assert_eq!(
+        request.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        ["read"]
+    );
+
+    active.clear();
+    let query = json!({"query":"(?m)^bash$", "match":"regex"});
+    execute_tool_search(TOOL_SEARCH_NAME, &query, &plan, &mut active).expect("empty search");
+    assert!(active.is_empty());
+
+    let work = mode_visible_catalog(&catalog, AppMode::Agent);
+    execute_tool_search(TOOL_SEARCH_NAME, &query, &work, &mut active).expect("Work search");
+    assert!(active.contains("bash"));
+    active.clear();
+    let mut cache = ToolActivationCache::default();
+    let mut measure = |names: &[String]| ToolActivationCache::test_measure(&catalog, names);
+    execute_tool_search_measured_for_mode(
+        TOOL_SEARCH_NAME,
+        &query,
+        &catalog,
+        AppMode::Agent,
+        &mut active,
+        &mut cache,
+        &mut measure,
+    )
+    .expect("cache a Work tool");
+    let result = execute_tool_search_measured_for_mode(
+        TOOL_SEARCH_NAME,
+        &query,
+        &catalog,
+        AppMode::Plan,
+        &mut active,
+        &mut cache,
+        &mut measure,
+    )
+    .expect("Plan search");
+    assert!(cache.names().any(|name| name == "bash"));
+    let receipt = result.metadata.expect("search receipt");
+    assert_eq!(receipt["tool_references"], json!([]));
+    assert_eq!(receipt["toolbox"]["active_deferred_tools"], json!([]));
+
+    let request = active_tools_for_request(&work, &active, true).expect("Work tools");
+    assert!(request.iter().any(|tool| tool.name == "bash"));
+}
+
+#[cfg(test)]
+#[test]
+fn plan_program_load_hides_shell_and_work_load_restores_it() {
+    use serde_json::json;
+    let catalog: Vec<Tool> = ["bash", "exec_shell", "read"]
+        .into_iter()
+        .map(|name| {
+            serde_json::from_value(json!({
+                "type": "function",
+                "name": name,
+                "description": name,
+                "defer_loading": name != "read",
+                "input_schema": {"type": "object"}
+            }))
+            .expect("tool definition")
+        })
+        .collect();
+    let load = json!({"mode": "load", "names": ["bash", "exec_shell"]});
+    let mut active = HashSet::from(["read".to_string()]);
+    let mut cache = ToolActivationCache::default();
+    let mut measure = |names: &[String]| ToolActivationCache::test_measure(&catalog, names);
+    let plan = load_tools_for_program(
+        &load,
+        &catalog,
+        AppMode::Plan,
+        &mut active,
+        &mut cache,
+        &mut measure,
+    )
+    .expect("Plan load");
+    let receipt = plan.metadata.expect("load receipt");
+    assert_eq!(receipt["tool_references"], json!([]));
+    assert_eq!(
+        receipt["unavailable_tool_references"]
+            .as_array()
+            .expect("unavailable references")
+            .len(),
+        2
+    );
+    assert_eq!(active, HashSet::from(["read".to_string()]));
+    assert_eq!(cache.names().count(), 0);
+
+    let work = load_tools_for_program(
+        &load,
+        &catalog,
+        AppMode::Agent,
+        &mut active,
+        &mut cache,
+        &mut measure,
+    )
+    .expect("Work load");
+    assert_eq!(
+        work.metadata.expect("load receipt")["tool_references"],
+        json!(["bash", "exec_shell"])
+    );
+    let request = active_tools_for_request(&catalog, &active, true).expect("Work tools");
+    assert!(request.iter().any(|tool| tool.name == "bash"));
+
+    let plan_after_work = load_tools_for_program(
+        &load,
+        &catalog,
+        AppMode::Plan,
+        &mut active,
+        &mut cache,
+        &mut measure,
+    )
+    .expect("Plan load after Work load");
+    let plan_after_work_receipt = plan_after_work.metadata.expect("load receipt");
+    assert_eq!(plan_after_work_receipt["tool_references"], json!([]));
+    assert_eq!(
+        plan_after_work_receipt["toolbox"]["active_deferred_tools"],
+        json!([])
+    );
+    assert!(cache.names().any(|name| name == "bash"));
+
+    let plan_visible = mode_visible_catalog(&catalog, AppMode::Plan);
+    let listed =
+        describe_tools_for_program(&json!({"mode": "list"}), &plan_visible).expect("Plan list");
+    assert!(!listed.content.contains("bash"), "{}", listed.content);
+
+    let searched =
+        describe_tools_for_program(&json!({"mode": "search", "query": "bash"}), &plan_visible)
+            .expect("Plan search");
+    assert!(!searched.content.contains("bash"), "{}", searched.content);
+
+    let described = describe_tools_for_program(
+        &json!({"mode": "describe", "names": ["bash"]}),
+        &plan_visible,
+    )
+    .expect("Plan describe");
+    let described_json: Value =
+        serde_json::from_str(&described.content).expect("Plan describe json");
+    assert_eq!(described_json["tools"][0]["missing"], json!(true));
+    assert_eq!(described_json["tools"][0]["suggestions"], json!([]));
+}

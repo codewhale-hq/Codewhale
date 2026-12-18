@@ -24,12 +24,14 @@ use uuid::Uuid;
 
 use crate::runtime_threads::{
     RUNTIME_STORE_FAILURE_EVENT, RuntimeEventRecord, RuntimeProcessOwnerLock, RuntimeTurnStatus,
-    manager::CreateThreadRequest, manager::RuntimeThreadManager,
+    ThreadOrigin, manager::CreateThreadRequest, manager::RuntimeThreadManager,
     manager::RuntimeThreadManagerConfig, manager::SharedRuntimeThreadManager,
     manager::StartTurnRequest, manager::summarize_text,
 };
 use codewhale_runtime::config::Config;
 use codewhale_util::utils::spawn_supervised;
+
+mod runtime_authority;
 
 const DEFAULT_WORKERS: usize = 2;
 const MAX_WORKERS: usize = 8;
@@ -326,6 +328,8 @@ pub struct TaskGithubEvent {
 /// Durable task record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread_origin: Option<ThreadOrigin>,
     #[serde(default = "default_task_schema_version")]
     pub schema_version: u32,
     pub id: String,
@@ -857,6 +861,7 @@ impl TaskManagerConfig {
 
 #[derive(Debug, Clone)]
 pub struct ExecutionTask {
+    thread_origin: Option<ThreadOrigin>,
     id: String,
     prompt: String,
     model: String,
@@ -875,6 +880,7 @@ pub struct ExecutionTask {
 impl From<&TaskRecord> for ExecutionTask {
     fn from(task: &TaskRecord) -> Self {
         Self {
+            thread_origin: task.thread_origin,
             id: task.id.clone(),
             prompt: task.prompt.clone(),
             model: task.model.clone(),
@@ -1144,7 +1150,7 @@ impl TaskExecutor for EngineTaskExecutor {
         } else {
             let thread = match self
                 .runtime_threads
-                .create_thread(task.thread_request())
+                .create_thread_with_origin(task.thread_request(), task.thread_origin)
                 .await
             {
                 Ok(thread) => thread,
@@ -2311,12 +2317,6 @@ impl TaskManager {
         runtime.reload_config(config).await.map(|_| ())
     }
 
-    pub fn session_store_binding(&self) -> Option<crate::runtime_threads::RuntimeStoreBinding> {
-        self.runtime_threads
-            .as_ref()
-            .map(|runtime| runtime.session_store_binding())
-    }
-
     /// In-memory approvals, user-input prompts, and dynamic tool calls still
     /// waiting on an answer. A host that releases its store with any of these
     /// open strands the waiters; see
@@ -2333,6 +2333,15 @@ impl TaskManager {
         match self.runtime_threads.as_ref() {
             Some(runtime) => Some(runtime.current_store_is_disposable().await),
             None => None,
+        }
+    }
+
+    pub async fn prepare_store_release(
+        &self,
+    ) -> Result<Option<crate::runtime_threads::manager::RuntimeStoreRelease>> {
+        match &self.runtime_threads {
+            Some(runtime) => Ok(Some(runtime.prepare_store_release().await?)),
+            None => Ok(None),
         }
     }
 
@@ -2373,7 +2382,7 @@ impl TaskManager {
     /// Recover a persisted automation admission under its cross-process
     /// dispatch lock. A promoted task is accepted work, including failed or
     /// interrupted work; returning it must never enqueue it again.
-    pub async fn recover_task_admission(
+    pub(crate) async fn recover_task_admission(
         &self,
         request: NewTaskRequest,
         task_id: String,
@@ -2397,8 +2406,12 @@ impl TaskManager {
             // until promotion, including if recovery itself is interrupted.
             self.admit_task_record(staged, true).await
         } else {
-            self.add_task_with_id(request.clone(), task_id.clone())
-                .await
+            self.add_task_with_origin(
+                request.clone(),
+                task_id.clone(),
+                Some(ThreadOrigin::Automation),
+            )
+            .await
         };
         match admission {
             Ok(task) => Ok(task),
@@ -2421,6 +2434,15 @@ impl TaskManager {
         &self,
         req: NewTaskRequest,
         task_id: String,
+    ) -> Result<TaskRecord> {
+        self.add_task_with_origin(req, task_id, None).await
+    }
+
+    async fn add_task_with_origin(
+        &self,
+        req: NewTaskRequest,
+        task_id: String,
+        thread_origin: Option<ThreadOrigin>,
     ) -> Result<TaskRecord> {
         let prompt = req.prompt.trim().to_string();
         if prompt.is_empty() {
@@ -2450,6 +2472,7 @@ impl TaskManager {
         let disallowed_tools = normalize_deny_rules(req.disallowed_tools);
 
         let task = TaskRecord {
+            thread_origin,
             schema_version: required_task_schema_version(&disallowed_tools),
             // 16 random hex chars (was 8; ~60 bits of entropy once UUIDv4's
             // fixed version nibble is discounted): task ids live in durable
@@ -5350,6 +5373,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn automation_admission_persists_new_thread_origin() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let manager = TaskManager::start_with_executor(
+            test_config(root.path().to_path_buf()),
+            Arc::new(AdmissionCountingExecutor(Arc::new(AtomicUsize::new(0)))),
+        )
+        .await?;
+        let ordinary_request = serde_json::from_value(json!({
+            "prompt": "ordinary task",
+            "thread_origin": { "kind": "automation" }
+        }))?;
+        let ordinary = manager.add_task(ordinary_request).await?;
+        assert_eq!(ordinary.thread_origin, None);
+        let request = NewTaskRequest::from_prompt("automation task");
+        let task_id = TaskManager::new_task_id();
+        manager
+            .recover_task_admission(request.clone(), task_id.clone())
+            .await?;
+        let durable = manager
+            .read_bound_task(&task_id)?
+            .context("task was not persisted")?;
+        let replayed = manager.recover_task_admission(request, task_id).await?;
+        assert_eq!(durable.thread_origin, Some(ThreadOrigin::Automation));
+        assert_eq!(replayed.thread_origin, durable.thread_origin);
+
+        let runtime = test_runtime_manager().await?;
+        let task = ExecutionTask::from(&durable);
+        let thread = runtime
+            .create_thread_with_origin(task.thread_request(), task.thread_origin)
+            .await?;
+        assert_eq!(
+            runtime.get_thread(&thread.id).await?.origin,
+            Some(ThreadOrigin::Automation)
+        );
+        let fork = runtime.fork_thread(&thread.id).await?;
+        assert_eq!(fork.origin, None);
+        manager.shutdown_and_wait().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn interrupted_task_stage_preserves_resolved_request_and_executes_once() -> Result<()> {
         for queue_was_written in [false, true] {
             let root = tempfile::tempdir()?;
@@ -5413,6 +5477,7 @@ mod tests {
                 .recover_task_admission(request.clone(), staged.id.clone())
                 .await?;
             assert_eq!(admitted.id, staged.id);
+            assert_eq!(admitted.thread_origin, None);
             assert_eq!(admitted.model, staged.model);
             assert_eq!(admitted.workspace, staged.workspace);
             assert_eq!(admitted.mode, staged.mode);
@@ -5899,6 +5964,7 @@ mod tests {
         let task_id = "task_stale_running".to_string();
         let started_at = Utc::now() - chrono::Duration::seconds(30);
         let task = TaskRecord {
+            thread_origin: None,
             destination_thread_id: None,
             schema_version: CURRENT_TASK_SCHEMA_VERSION,
             id: task_id.clone(),
@@ -6614,6 +6680,7 @@ mod tests {
 
     fn sample_task_record() -> TaskRecord {
         TaskRecord {
+            thread_origin: None,
             destination_thread_id: None,
             schema_version: CURRENT_TASK_SCHEMA_VERSION,
             id: "task_0123456789abcdef".to_string(),
@@ -6905,11 +6972,10 @@ mod tests {
     #[tokio::test]
     async fn active_progress_keeps_idle_alive_until_wall_timeout() -> Result<()> {
         let root = crate::test_support::test_scratch_dir("deepseek-task-test");
-        let manager = TaskManager::start_with_executor(
-            short_test_config(root),
-            Arc::new(ProgressHeartbeatExecutor),
-        )
-        .await?;
+        let mut config = short_test_config(root);
+        config.execution_limits.idle_progress = config.execution_limits.wall_time * 3 / 4;
+        let manager =
+            TaskManager::start_with_executor(config, Arc::new(ProgressHeartbeatExecutor)).await?;
         let task = manager
             .add_task(NewTaskRequest::from_prompt("genuine progress"))
             .await?;

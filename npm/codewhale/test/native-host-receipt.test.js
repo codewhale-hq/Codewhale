@@ -6,7 +6,7 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
-const script = path.resolve(__dirname, '../../../scripts/compiled-host-native-receipt.py');
+const script = path.resolve(__dirname, '../../../scripts/ci/compiled-host-native-receipt.py');
 const identity = 'extension_host::tests::compiled_native_host_cannot_read_secrets_or_write_outside_its_data_dir';
 const memoryIdentity = 'extension_host::tests::compiled_native_host_memory_cap_is_enforced';
 const digest = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');

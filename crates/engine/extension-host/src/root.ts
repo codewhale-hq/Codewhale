@@ -1,5 +1,9 @@
 import { ReviewedLoader, installCompositionLoader } from './dsh/composition.ts'
+import { REVIEWED_AGENT_PRESETS_BRAND } from './dsh/agent-presets.ts'
 import { BUILTIN_DSH_ADAPTERS, DSH_ADAPTERS, type AdapterHost, type DshAdapter } from './dsh/adapters.ts'
+import { bundledChildSession, clearCaptainChildrenState, createBundledSubagentsView, retireCaptainChildren, runBundledPreStep, recordTeamAttempt, teamMailForStep, teamStorageWorkspace } from './dsh/agents.ts'
+import { SESSION_PROVIDER } from './dsh/llm.ts'
+import { createBundledSystemPromptView } from './dsh/session-prompt.ts'
 /**
  * The Cordis root that plugin fibers run under.
  *
@@ -43,7 +47,7 @@ import { gitInvocations, installGitAdapter } from './shims/git.ts'
 import { OwnedRegistrations } from './shims/owned.ts'
 import { defineShellHooksService,type LocalShellHook } from './shims/shell-hooks.ts'
 import { hookExecution, hookVerdict, type LocalHook } from './shims/hooks.ts'
-import { PromptSections, definePromptService, type LocalPromptSection } from './shims/prompt.ts'
+import { PromptSections, definePromptService, normalizePromptSection, type LocalPromptSection } from './shims/prompt.ts'
 import { createStorage, type PluginStorage } from './shims/storage.ts'
 import {McpDefinitions,defineMcpService,type LocalMcp} from './shims/mcp.ts'
 import { AvatarPacks, defineAvatarsService, type LocalAvatarPack } from './shims/avatars.ts'
@@ -100,6 +104,9 @@ export interface OwnerRecord {
   entries: Set<string>
   /** The plugin's own writable directory, as the core named it at activation. */
   dataDir?: string
+  bundledFirstParty?: boolean
+  subagentsView?: Record<PropertyKey, unknown>
+  systemPromptView?: Record<PropertyKey, unknown>
   disposing?: Promise<void>
   state: 'activating' | 'active' | 'failed' | 'disposed'
 }
@@ -137,6 +144,9 @@ export interface ToolInvocation {
   subagentTicket: string | undefined
   brokerTickets: ReadonlyMap<string, string>
   callerTools: readonly string[]
+  model?: string
+  teamActiveMembers?: readonly string[]
+  teamControl?: { action: 'halt', drain(ids: string[]): void }
   delegated: boolean
   ticket: string | undefined
   signal: AbortSignal
@@ -156,6 +166,27 @@ export class HostRoot {
   private readonly skillRoots: SkillRoots<OwnerRecord>
   private readonly avatarPacks: AvatarPacks<OwnerRecord>
   private readonly mcpDefinitions:McpDefinitions<OwnerRecord>
+  private readonly adapterHost: AdapterHost
+  private activateDeadlineMs = ACTIVATE_DEADLINE_MS
+  private disposeDeadlineMs = DISPOSE_DEADLINE_MS
+
+  configureLimits(limits?: { activate_deadline_ms?: unknown; dispose_deadline_ms?: unknown }): void {
+    if (!limits || typeof limits !== 'object') return
+    if (
+      typeof limits.activate_deadline_ms === 'number' &&
+      Number.isFinite(limits.activate_deadline_ms) &&
+      limits.activate_deadline_ms > 0
+    ) {
+      this.activateDeadlineMs = Math.floor(limits.activate_deadline_ms)
+    }
+    if (
+      typeof limits.dispose_deadline_ms === 'number' &&
+      Number.isFinite(limits.dispose_deadline_ms) &&
+      limits.dispose_deadline_ms > 0
+    ) {
+      this.disposeDeadlineMs = Math.floor(limits.dispose_deadline_ms)
+    }
+  }
 
   constructor(
     private readonly rpc: RpcPeer,
@@ -196,20 +227,28 @@ export class HostRoot {
     const unsupportedDshLifecycle = new Set([
       'agent/pre-step', 'agent/turn-stopping',
       'subagent/start', 'subagent/end',
+      'approval/request',
     ])
     root.on('internal/listener', function (this: any, name: string, callback: any, options: any) {
-      if (this[OWNER] && unsupportedDshLifecycle.has(name)) throw new Error(`DSH lifecycle ${name} is not projected by this host checkpoint`)
-      if (name === 'agent/created' && options?.global) throw new Error('agent/created listeners are owner-scoped; global is unsupported')
-      if (name !== 'tools/pre-execute' && name !== 'tools/post-execute') return
       const owner: OwnerRecord | undefined = this[OWNER]
-      if (!owner) throw new Error(`${name} listener registered outside an extension owner`)
+      if (owner && unsupportedDshLifecycle.has(name)) {
+        if (!(owner.bundledFirstParty && name === 'agent/pre-step')) {
+          throw new Error(`DSH lifecycle ${name} is not projected by this host checkpoint`)
+        }
+      }
+      if (name === 'agent/created' && options?.global) throw new Error('agent/created listeners are owner-scoped; global is unsupported')
+      if (name !== 'tools/pre-execute' && name !== 'tools/post-execute' && name !== 'tools/result' && !(owner?.bundledFirstParty && name === 'agent/pre-step')) return
+      if (!owner) throw new Error(`${name} listener registered outside a plugin owner`)
       if (options?.prepend || options?.global) throw new Error(`${name} listeners use core registration order; prepend/global are unsupported`)
-      const description = name === 'tools/pre-execute'
+      const hookEvent = name === 'tools/result' ? 'tools/post-execute' : name
+      const description = hookEvent === 'tools/pre-execute'
         ? 'Programmable tool admission listener'
-        : 'Read-only tool outcome observer'
+        : hookEvent === 'agent/pre-step'
+          ? 'Bundled agent pre-step admission listener'
+          : 'Read-only tool outcome observer'
       return this.effect(() => host.hookRegistrations.add(
-        { owner, name, callback, disposed: false },
-        { name, description },
+        { owner, name: hookEvent, callback, disposed: false },
+        { name: hookEvent, description },
       ), `ctx.on("${name}")`)
     })
 
@@ -225,10 +264,11 @@ export class HostRoot {
       if (REFUSED_SERVICES.has(name)) {
         const shim = shimClasses.get(name)
         const hostShim = shim !== undefined && !shimsProvided.has(name) && value instanceof (shim as any)
-        if (!hostShim) {
-          throw new Error(`extension may not provide core service \`${name}\`: the Codewhale core owns it`)
+        const reviewedPreset = name === 'agentPresets' && value !== null && typeof value === 'object' && (value as any)[REVIEWED_AGENT_PRESETS_BRAND] === true
+        if (!hostShim && !reviewedPreset) {
+          throw new Error(`plugin may not provide core service \`${name}\`: the Codewhale core owns it`)
         }
-        shimsProvided.add(name)
+        if (hostShim) shimsProvided.add(name)
       }
       return originalProvide.call(this, name, value, ...rest)
     }
@@ -255,11 +295,37 @@ export class HostRoot {
         return invocation.callerTools.includes(name) ? Object.freeze({ name }) : undefined
       }
 
+      /** DSH `ctx.tools.guard(fn)`: deny-only guard registered on tools/pre-execute; never auto-approves. */
+      guard(guardFn: unknown): () => void {
+        const ctx: any = this.ctx
+        const owner: OwnerRecord | undefined = ctx[OWNER]
+        if (!owner) throw new Error('tools.guard called outside a plugin owner')
+        if (typeof guardFn !== 'function') throw new TypeError('tools.guard requires a guard function')
+        const wrapped = async (exec: unknown) => {
+          const verdict = await (guardFn as (exec: unknown) => unknown)(exec)
+          if (typeof verdict === 'string' && verdict.trim().length > 0) {
+            return { kind: 'deny', reason: verdict.trim() }
+          }
+          if (verdict && typeof verdict === 'object') {
+            const kind = (verdict as { kind?: unknown }).kind
+            const reason = (verdict as { reason?: unknown }).reason
+            if ((kind === undefined || kind === 'deny') && typeof reason === 'string' && reason.trim().length > 0) {
+              return { kind: 'deny', reason: reason.trim() }
+            }
+          }
+          return { kind: 'abstain' }
+        }
+        return ctx.effect(() => host.hookRegistrations.add(
+          { owner, name: 'tools/pre-execute', callback: wrapped, disposed: false },
+          { name: 'tools/pre-execute', description: 'Read-only deny-only tool guard' },
+        ), 'tools.guard()')
+      }
+
       /** DSH `ctx.tools.register(defineTool(...))`: returns an idempotent disposer. */
       register(definition: any, options?: unknown) {
         const ctx: any = this.ctx
         const owner: OwnerRecord | undefined = ctx[OWNER]
-        if (!owner) throw new Error('tools.register called outside an extension owner')
+        if (!owner) throw new Error('tools.register called outside a plugin owner')
         if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options) || Reflect.ownKeys(options).length !== 0)) {
           throw new TypeError(`tools.register options are unsupported by the Codewhale DSH ${compatibility.target_dsh_version} definition adapter`)
         }
@@ -288,7 +354,7 @@ export class HostRoot {
       constructor(ctx: any) { super(ctx, 'storage') }
       private api(): PluginStorage {
         const owner: OwnerRecord | undefined = (this.ctx as any)[OWNER]
-        if (!owner || !owner.dataDir) throw new Error('storage requires an active extension owner and data directory')
+        if (!owner || !owner.dataDir) throw new Error('storage requires an active plugin owner and data directory')
         owner.storage ??= createStorage({
           dataDir: owner.dataDir,
           isActive: () => (owner.state === 'activating' || owner.state === 'active') && !owner.disposing,
@@ -442,7 +508,14 @@ export class HostRoot {
         const combined = signal === undefined ? invocation.signal : AbortSignal.any([invocation.signal, signal])
         return rpc.request<unknown>('dsh/broker', { owner: invocation.owner.ref, ticket, service, method, input }, combined)
       },
+      registerPromptSection: (ctx, definition) => {
+        const owner = (ctx as { [OWNER]?: OwnerRecord })[OWNER]
+        if (!owner) throw new Error('systemPrompt.section called outside a plugin owner')
+        const section = normalizePromptSection(definition)
+        return (ctx as any).effect(() => host.promptSections.register(owner, section), `systemPrompt.section(${JSON.stringify(section.id)})`)
+      },
     }
+    this.adapterHost = adapterHost
     const shims = new Map<string, new (ctx: any) => Service>([
       ['tools', ToolsShim],
       ['commands', CommandsShim],
@@ -590,10 +663,27 @@ export class HostRoot {
       const creatorRestricted = this.tier === 'builtin' && !creatorAllowed
       const missing = Object.keys(Inject.resolve(plugin.inject)).filter((name) => (!PROVIDED_SERVICES.has(name) || (creatorRestricted && CREATOR_SERVICES.has(name))) && !(creatorAllowed && CREATOR_SERVICES.has(name)))
       if (missing.length > 0) throw new Error(`requires ${describeMissingServices(missing, { scoped: false })}`)
+      if (params.bundled_first_party) owner.bundledFirstParty = true
       const ownerCtx = this.root.extend({ [OWNER]: owner })
+      if (owner.bundledFirstParty) {
+        Object.defineProperty(ownerCtx, 'subagents', {
+          configurable: true,
+          get: () => {
+            owner.subagentsView ??= createBundledSubagentsView(this.adapterHost, this.root.subagents, ownerCtx)
+            return owner.subagentsView
+          },
+        })
+        Object.defineProperty(ownerCtx, 'systemPrompt', {
+          configurable: true,
+          get: () => {
+            owner.systemPromptView ??= createBundledSystemPromptView(this.adapterHost, ownerCtx)
+            return owner.systemPromptView
+          },
+        })
+      }
       const fiber = ownerStorage.run(owner, () => ownerCtx.plugin(plugin, params.config ?? {}))
       owner.fibers.push(fiber)
-      await withDeadline(Promise.resolve(fiber.await()), ACTIVATE_DEADLINE_MS, 'activation')
+      await withDeadline(Promise.resolve(fiber.await()), this.activateDeadlineMs, 'activation')
       const pending = pendingFibers(fiber)
       if (pending.length > 0) {
         throw new Error(`plugin fibers are waiting on services the host does not provide: ${pending.join(', ')}`)
@@ -682,7 +772,7 @@ export class HostRoot {
     if (!owner) return { disposed: true, leaked: [] }
     let disposed = true
     try {
-      await withDeadline(this.disposeOwner(owner), DISPOSE_DEADLINE_MS, 'dispose')
+      await withDeadline(this.disposeOwner(owner), this.disposeDeadlineMs, 'dispose')
     } catch {
       disposed = false
     }
@@ -716,6 +806,67 @@ export class HostRoot {
     ).catch(() => undefined)
   }
 
+  async runTeamControl(
+    owner: OwnerRecord,
+    request: { action: string, sessionId: string, workspace: string, model: string | undefined },
+    signal: AbortSignal,
+    dispatch: () => Promise<number>,
+  ): Promise<void> {
+    if (!owner.bundledFirstParty || owner.state !== 'active' || owner.disposing) {
+      throw new RpcError(ErrorCode.NotAvailable, 'Agent Teams owner is not active')
+    }
+    signal.throwIfAborted()
+    const { action, sessionId, workspace, model } = request
+    const stopping = action === 'halt' || action === 'discard'
+    let cancelRequested = false
+    const agent = Object.freeze({
+      ...bundledAgent(owner, sessionId, workspace, model, false),
+      ...(stopping && { cancel() {
+        signal.throwIfAborted()
+        cancelRequested = true
+      } }),
+    })
+    const invocation: ToolInvocation = {
+      owner, agent, session: agent.session, signal,
+      callId: `agent-teams/${action}`,
+      questionTicket: undefined,
+      subagentTicket: undefined,
+      ticket: undefined,
+      brokerTickets: new Map(),
+      callerTools: [],
+      delegated: false,
+      active: true,
+      pending: Promise.resolve(),
+      ...(model ? { model } : {}),
+      ...(action === 'halt' && { teamControl: {
+        action,
+        drain(ids: string[]) {
+          signal.throwIfAborted()
+          if (!cancelRequested) throw new RpcError(ErrorCode.Refused, 'Agent Teams cancellation must precede member drain')
+          for (const id of ids) {
+            const member = bundledChildSession(owner, id)
+            if (member && (member.header.parentSession !== sessionId || member.header.cwd !== agent.session.header.cwd)) {
+              throw new RpcError(ErrorCode.Refused, 'Agent Teams cannot stop a member of another conversation')
+            }
+          }
+        },
+      } }),
+    }
+    try {
+      const status = await this.toolInvocations.run(invocation, dispatch)
+      signal.throwIfAborted()
+      if (stopping && status >= 200 && status < 300 && !cancelRequested) {
+        throw new RpcError(ErrorCode.ExecutionFailed, 'Agent Teams did not request cancellation')
+      }
+      if (status >= 200 && status < 300) {
+        if (action === 'halt') clearCaptainChildrenState(owner, sessionId, agent.session.header.cwd)
+        else if (action === 'discard') retireCaptainChildren(owner, sessionId, agent.session.header.cwd)
+      }
+    } finally {
+      invocation.active = false
+    }
+  }
+
   async callTool(
     handle: number,
     input: unknown,
@@ -735,11 +886,19 @@ export class HostRoot {
     // this plugin's own directory. Both are read-only strings.
     // `core` exists only when the core gave this call a ticket (`exec.core` in shims/core.ts).
     const core = ticket === undefined ? {} : { core: makeCoreApi(this.rpc, local.owner.ref, ticket, signal) }
-    const agent = workspace && identity?.session_id ? Object.freeze({
-      id: identity.agent_id ?? identity.session_id,
-      session: Object.freeze({ header: Object.freeze({ cwd: workspace }) }),
-    }) : undefined
-    const exec = Object.freeze({ signal, callId, args: input, ...callContext(local.owner, workspace, identity), ...core, ...(agent === undefined ? {} : { agent }) })
+    const delegated = identity?.agent_id !== undefined
+    const id = identity?.agent_id ?? identity?.session_id
+    const agent = workspace && identity?.session_id && id
+      ? local.owner.bundledFirstParty
+        ? bundledAgent(local.owner, id, workspace, identity.model, delegated, identity.caller_tools)
+        : Object.freeze({ id, session: Object.freeze({ header: Object.freeze({ cwd: workspace }) }) })
+      : undefined
+    const exec = Object.freeze({
+      signal, callId, args: input, ...callContext(local.owner, workspace, identity), ...core,
+      ...(agent === undefined ? {} : { agent }),
+      ...(local.owner.bundledFirstParty && !delegated && identity?.team_roster_approved === true
+        ? { teamRosterApproved: true } : {}),
+    })
     const closed = new AbortController()
     const invocation: ToolInvocation = {
       owner: local.owner,
@@ -750,7 +909,11 @@ export class HostRoot {
       subagentTicket: identity?.subagent_ticket,
       brokerTickets: new Map((identity?.broker_tickets ?? []).map(({ service, ticket }) => [service, ticket])),
       callerTools: Object.freeze([...(identity?.caller_tools ?? [])]),
-      delegated: identity?.agent_id !== undefined,
+      ...(identity?.model ? { model: identity.model } : {}),
+      ...(local.owner.bundledFirstParty && !delegated && identity?.team_active_members
+        ? { teamActiveMembers: Object.freeze([...identity.team_active_members]) }
+        : {}),
+      delegated,
       ticket: identity?.checkpoint_ticket,
       signal: AbortSignal.any([signal, closed.signal]),
       active: true,
@@ -763,7 +926,14 @@ export class HostRoot {
       live: () => invocation.active && local.owner.state === 'active' && !local.owner.disposing,
     } : undefined
     const run = ownerStorage.run(local.owner, () => this.toolInvocations.run(invocation, () => gitInvocations.run(gitInvocation, async () => {
+      const mail = local.owner.bundledFirstParty && identity?.agent_id && definition.name === 'agent_teams_status'
+        ? teamMailForStep(local.owner, identity.agent_id) : undefined
       const value = await definition.execute(input, exec)
+      mail?.acknowledgeStatus(value)
+      if (local.owner.bundledFirstParty && identity?.agent_id
+        && (definition.name === 'agent_teams_claim_task' || definition.name === 'agent_teams_update_task')) {
+        recordTeamAttempt(local.owner, identity.agent_id, value)
+      }
       return renderResult(definition, input, value)
     })))
     try {
@@ -802,6 +972,42 @@ export class HostRoot {
     if (!local || local.disposed || local.owner.state !== 'active' || params.event !== local.name) {
       throw new RpcError(ErrorCode.NotAvailable, 'hook handle is not live for this event')
     }
+    if (params.event === 'agent/pre-step') {
+      const { input, name, workspace, model, call_id: turn } = params.payload
+      if (!local.owner.bundledFirstParty || !input || typeof input !== 'object' || Array.isArray(input)
+        || !Array.isArray(input.messages) || !name || !workspace) {
+        throw new RpcError(ErrorCode.InvalidParams, 'expected a bundled agent step with a session, workspace and messages')
+      }
+      const delegated = input.delegated === true
+      const agent = bundledAgent(local.owner, name, workspace, model, delegated)
+      const mail = delegated && !input.messages.length ? teamMailForStep(local.owner, name) : undefined
+      const messages = mail?.messages ?? input.messages
+      const step = { agent, messages, turn, signal }
+      const run = ownerStorage.run(local.owner, async (): Promise<HookVerdictWire> => {
+        const next = async () => ({ kind: 'enter', messages })
+        const evaluate = async () => (local.callback as any)(step, next)
+        const decision = delegated && [...local.owner.hooks.values()].find(h => h.name === params.event) === local
+          ? await runBundledPreStep(local.owner, step, evaluate)
+          : await evaluate()
+        if (decision?.kind === 'skip' || decision?.kind === 'reject') {
+          mail?.discard()
+          return { kind: 'deny', reason: 'Agent Teams refused this step' }
+        }
+        if (decision?.kind !== 'enter' || !Array.isArray(decision.messages)
+          || (messages.some((message, i) => decision.messages[i] !== message) && !mail?.admitted(decision.messages))) {
+          mail?.discard()
+          throw new RpcError(ErrorCode.InvalidParams, 'Agent Teams cannot replace the current input')
+        }
+        const text = decision.messages.slice(messages.length).flatMap((message: any) => message.content.map((block: any) => {
+          if (block.type !== 'text' || typeof block.text !== 'string') {
+            throw new RpcError(ErrorCode.InvalidParams, 'expected text in the Agent Teams directive')
+          }
+          return block.text
+        })).join('\n')
+        return text ? { kind: 'annotate', text } : { kind: 'abstain' }
+      })
+      return Promise.race([run, abortedBy(signal)])
+    }
     const exec = hookExecution(params.payload, signal)
     if (params.event === 'tools/post-execute') {
       const run = ownerStorage.run(local.owner, async () => {
@@ -834,8 +1040,26 @@ interface InvocationIdentityWire {
   caller_tools?: string[]
   checkpoint_ticket?: string
   session_id?: string
+  model?: string
+  team_active_members?: string[]
+  team_roster_approved?: boolean
   agent_id?: string
   origin_turn_id?: string
+}
+
+function bundledAgent(owner: OwnerRecord, id: string, workspace: string, model: string | undefined, delegated: boolean, tools?: readonly string[]) {
+  const options = Object.freeze({ provider: SESSION_PROVIDER, model })
+  const cwd = teamStorageWorkspace(owner, workspace)
+  const header = Object.freeze({ id, cwd, version: 4 })
+  const session = delegated ? bundledChildSession(owner, id) : Object.freeze({
+    id,
+    header,
+    ownEvents: () => [],
+    requestHeader: () => Object.freeze({ ...header, config: options }),
+  })
+  if (!session || session.header.cwd !== cwd) throw new RpcError(ErrorCode.NotAvailable, 'Agent Teams member is not attached to this workspace')
+  const ctx = tools && Object.freeze({ tools: Object.freeze({ view: () => ({ restrictableNames: new Set(tools) }) }) })
+  return Object.freeze({ id, session, options, ctx })
 }
 
 function callContext(owner: OwnerRecord, workspace: string | undefined, identity?: InvocationIdentityWire) {
@@ -923,8 +1147,11 @@ function validateDefinition(definition: any) {
     }
     assertSupportedJsonSchema(definition.output.schema)
   }
-  for (const field of ['when', 'projectContent', 'finalizeContent', 'timeoutMs']) {
+  for (const field of ['when', 'projectContent', 'finalizeContent']) {
     if (definition[field] !== undefined) throw new TypeError(`tool \`${definition.name}\` requires unsupported DSH execution field \`${field}\``)
+  }
+  if (definition.timeoutMs !== undefined && (typeof definition.timeoutMs !== 'number' || !Number.isFinite(definition.timeoutMs) || definition.timeoutMs <= 0)) {
+    throw new TypeError(`tool \`${definition.name}\` timeoutMs must be a finite positive number`)
   }
   if (definition.deferLoading !== undefined && typeof definition.deferLoading !== 'boolean') throw new TypeError(`tool \`${definition.name}\` deferLoading must be boolean`)
 }

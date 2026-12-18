@@ -559,12 +559,16 @@ impl RuntimeChatRelayHost {
         let native_thread_id = self
             .manager
             .create_thread(CreateThreadRequest {
+                whale_id: None,
+                child_posture: None,
                 route_selection: None,
                 parent_thread_id: None,
+                parent_edge_kind: None,
+                run_id: None,
+                origin: None,
                 executor: None,
                 environment: None,
                 agent_preset: None,
-                whale_id: None,
                 operation_key: None,
                 model: Some(command.model.clone()),
                 model_provider: Some(command.model_provider.clone()),
@@ -679,7 +683,7 @@ impl RuntimeChatRelayHost {
             })
         });
         if !exact_operation_replay {
-            self.validate_route(command)?;
+            self.validate_route(command).await?;
         }
         if !exact_operation_replay && self.has_unsettled_turns_for_run(&command.run_id) {
             return Err(
@@ -704,7 +708,12 @@ impl RuntimeChatRelayHost {
             let thread = self
                 .manager
                 .create_thread(CreateThreadRequest {
+                    whale_id: None,
+                    child_posture: None,
                     route_selection: None,
+                    parent_edge_kind: None,
+                    run_id: None,
+                    origin: None,
                     operation_key: None,
                     model: Some(command.model.clone()),
                     model_provider: Some(command.model_provider.clone()),
@@ -730,7 +739,6 @@ impl RuntimeChatRelayHost {
                     executor: None,
                     environment: None,
                     agent_preset: None,
-                    whale_id: None,
                     dynamic_tools: Vec::new(),
                     environments: Vec::new(),
                     disallowed_tools: Vec::new(),
@@ -866,6 +874,7 @@ impl RuntimeChatRelayHost {
                         environment_id: None,
                         model_provider: None,
                         model_provider_id: None,
+                        user_command: None,
                     },
                     &reserved_native_turn_id,
                 )
@@ -1074,16 +1083,19 @@ impl RuntimeChatRelayHost {
             .len()
     }
 
-    fn validate_route(&self, command: &RuntimeChatPrompt) -> Result<(), String> {
+    async fn validate_route(&self, command: &RuntimeChatPrompt) -> Result<(), String> {
         if let Some(owner) = &command.account_model_owner {
             let expected = owner_scope_fingerprint(owner, &self.target_ref, &self.session_id);
             if self.state.lock().owner_scope_fingerprint.as_deref() != Some(expected.as_str()) {
                 return Err("The agent model belongs to another account.".to_string());
             }
-            let mut config = (*self.config).clone();
-            return config
-                .bind_account_model_owner(owner)
-                .map_err(|error| error.to_string());
+            return codewhale_engine::client::CodewhaleClient::bind_account_model_owner(
+                (*self.config).clone(),
+                owner,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string());
         }
         let catalog = self.catalog("a2345678901234567890123456789012")?;
         let provider = catalog
@@ -1769,12 +1781,6 @@ fn isolated_chat_execution_config(
     execution.runtime_chat_isolated = true;
     execution.skills_dir = Some(skills_dir.to_string_lossy().into_owned());
     execution.instructions = None;
-    execution.notes_path = Some(
-        context_dir
-            .join("notes-disabled")
-            .to_string_lossy()
-            .into_owned(),
-    );
     execution.mcp_config_path = Some(
         context_dir
             .join("mcp-disabled.json")
@@ -2468,7 +2474,6 @@ mod tests {
         assert!(execution.skills_dir().starts_with(root.path()));
         assert!(execution.memory_path().starts_with(root.path()));
         assert!(execution.mcp_config_path().starts_with(root.path()));
-        assert!(execution.notes_path().starts_with(root.path()));
         assert!(execution.skills_config().scan_codewhale_only());
 
         let prompt = dedicated_chat_system_prompt(None);

@@ -47,10 +47,12 @@ observe that one Runtime.
 - **`codewhale exec`** is the headless front door: usable by anyone at any time
   (CI, scripts, another agent), full tools, emits a `stream-json` event stream,
   and can spawn sub-agents. It is *the* runtime with a CLI on it.
-- A **fleet-selected Agent** executes as a Runtime `codewhale exec` run. fleet
-  supplies identity, membership, and selection; it does not re-implement
-  execution. Runtime owns the durable ledger, scheduling/leasing/retry,
-  authority, local or SSH transport, and terminal lifecycle.
+- A **fleet-selected Agent** executes in-process on its own Runtime thread for
+  local native (`this_computer`) workers, or as a Runtime `codewhale exec` run
+  for SSH, Tailscale, and external ACP/CLI workers. fleet supplies identity,
+  membership, and selection; it does not re-implement execution. Runtime owns
+  the durable ledger, scheduling/leasing/retry, authority, local or SSH
+  transport, and terminal lifecycle.
 
 So "fleet vs sub-agent" is not a choice between execution substrates. fleet
 answers **who** is eligible and selected, Runtime answers **how and where** the
@@ -124,8 +126,8 @@ A worker runs at `spawn_depth = 0` and may spawn children while
 delegation levels. Sub-agents and fleet-selected Runtime workers share **one**
 axis, sourced from `codewhale_config`:
 
-Runtime delegation has no default product depth cap. Explicit owner depth
-settings still apply to descendants and cannot be widened by a child. Zero
+Runtime delegation defaults to a maximum spawn depth of 3 (`DEFAULT_SPAWN_DEPTH`). Explicit owner depth
+settings may raise or lower that ceiling and cannot be widened by a child. Zero
 blocks child delegation while leaving the root worker available. The internal
 `u32` representation rejects overflow; it is not a suggested work budget.
 
@@ -217,7 +219,9 @@ request (turn-step) when the provider reported usage for that call:
 - When a provider reports no usage at all for a call, the whole event is
   skipped for that call. Latency/convergence analysis should sum
   `turn_usage` events instead of inferring per-step tokens from wall time;
-  the terminal `metadata` receipt still carries the cumulative totals.
+  the terminal `metadata` receipt carries the cumulative totals when the
+  provider reported them, and its `usage_status` says whether they are
+  `complete`, `partial` or `unreported`.
 
 ## Convergence with Claude Code (#2972)
 
@@ -251,7 +255,7 @@ Workflow engine and durable run journal, Lane CLI/runtime, setup with
 remaining work belongs to later releases:
 
 1. **Rebrand completion** — the `deepseek`/`deepseek-tui` binary shims and
-   shim release assets were removed in v0.9.0; the remaining obligation is the
+   shim release assets have been removed; the remaining obligation is the
    Homebrew `codewhale` formula rollout (`docs/REBRAND.md`).
 2. **Operate as a value stream** — a control-board surface over the underwater
    shell (WIP, queue age, bottleneck); phase history (#4039); Workrooms Phase 2
@@ -271,7 +275,7 @@ remaining work belongs to later releases:
    modules under `crates/tui/src/tui/` (~3.9k lines today; the
    `docs/rfcs/FILE_DECOMPOSITION_0_9_0.md` figures are the 0.9.0-era snapshot).
    The remaining work is the "thin TUI over core" north star tracked in
-   `POST_0_9_1_SEAMS.md`.
+   `docs/design/POST_0_9_1_SEAMS.md`.
 
 Explicitly deferred by their own documents: external workflow memory (boundary
 only), automatic harness evolution, hosted workrooms, `constitution_modules`
@@ -307,8 +311,8 @@ A reproducible headless launch uses only existing generic surfaces:
   contains only the task servers the harness supplies
   (`{"mcpServers":{"task-tools":{"url":""}}}`; the `mcpServers` alias and
   URL-based Streamable HTTP / SSE transports already exist);
-- `CODEWHALE_MEMORY=false` and `CODEWHALE_TELEMETRY=false`. The 0.9.12 source
-  defaults usage counting on with an opt-out. Every sealed harness explicitly
+- `CODEWHALE_MEMORY=false` and `CODEWHALE_TELEMETRY=false`. Codewhale defaults
+  usage counting on with an opt-out. Every sealed harness explicitly
   sets the run-scoped kill switch so a test cannot collect or send from a
   fresh or reused home. Ordinary enabled sessions send aggregate counts to an endpoint
   (`https://telemetry.codewhale.net/v1/telemetry`, the shipped default) rather
@@ -353,8 +357,7 @@ is the provider-free acceptance lock for this contract.
 
 Actually adding Codewhale as a built-in harness lives in the external Verifiers
 repository; the public, immutable Codewhale GitHub Releases with checksum
-manifests it needs have existed since v0.9.1 (latest published release is
-v0.9.13, published 2026-09-14; the workspace source version is 0.9.13).
+manifests are published on GitHub Releases.
 That upstream change is expected to be limited to a new
 `verifiers/v1/harnesses/codewhale/` package plus its test-matrix and docs
 registration, with `CodewhaleHarnessConfig` pinning the target release,

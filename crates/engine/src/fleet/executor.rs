@@ -21,14 +21,15 @@
 use anyhow::Result;
 use codewhale_config::FleetExecConfig;
 use codewhale_protocol::fleet::{
-    FleetHostSpec, FleetReceipt, FleetTaskSpec, FleetWorkerEventPayload,
+    FleetHostSpec, FleetReceipt, FleetResolvedRoute, FleetTaskSpec, FleetWorkerEventPayload,
 };
 
 use super::host::{FleetHostAdapter, FleetWorkerCommand};
 use super::profile::AgentProfile;
 use super::task_spec::FleetWorkerFinalAnswer;
 use super::worker_runtime::{
-    fleet_task_prompt, fleet_task_prompt_with_profiles, fleet_worker_launch_reasoning_effort,
+    ResolvedFleetWorkerRuntime, fleet_task_prompt, fleet_task_prompt_with_profiles,
+    fleet_worker_launch_external_agent, fleet_worker_launch_reasoning_effort,
     fleet_worker_launch_route,
 };
 use crate::tools::spec::{
@@ -42,6 +43,8 @@ struct WorkerExecRoute<'a> {
     model: Option<&'a str>,
     provider: Option<&'a str>,
     reasoning_effort: Option<&'a str>,
+    external_agent: Option<&'a str>,
+    external_agent_transport: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -93,6 +96,8 @@ pub fn build_worker_exec_command(
     exec_config: &FleetExecConfig,
     model: Option<&str>,
 ) -> FleetWorkerCommand {
+    let (external_agent, external_agent_transport) =
+        fleet_worker_launch_external_agent(task_spec, &[]);
     let max_turns = effective_task_max_turns(task_spec, exec_config);
     let max_tool_calls = task_max_tool_calls(task_spec);
     build_worker_exec_command_from_prompt(
@@ -101,6 +106,8 @@ pub fn build_worker_exec_command(
         exec_config,
         WorkerExecRoute {
             model,
+            external_agent: external_agent.as_deref(),
+            external_agent_transport: external_agent_transport.as_deref(),
             ..WorkerExecRoute::default()
         },
         None,
@@ -131,6 +138,8 @@ pub fn build_worker_exec_command_with_profiles(
     let (worker_model, worker_provider) =
         fleet_worker_launch_route(task_spec, agent_profiles, model.unwrap_or_default());
     let worker_reasoning_effort = fleet_worker_launch_reasoning_effort(task_spec, agent_profiles);
+    let (external_agent, external_agent_transport) =
+        fleet_worker_launch_external_agent(task_spec, agent_profiles);
     let max_turns = effective_task_max_turns(task_spec, exec_config);
     let max_tool_calls = task_max_tool_calls(task_spec);
     Ok(build_worker_exec_command_from_prompt(
@@ -141,6 +150,8 @@ pub fn build_worker_exec_command_with_profiles(
             model: Some(worker_model.as_str()),
             provider: worker_provider.as_deref(),
             reasoning_effort: worker_reasoning_effort.as_deref(),
+            external_agent: external_agent.as_deref(),
+            external_agent_transport: external_agent_transport.as_deref(),
         },
         None,
         WorkerExecLimits {
@@ -162,9 +173,33 @@ pub fn build_worker_exec_command_with_launch_spec(
     model: Option<&str>,
     agent_profiles: &[AgentProfile],
 ) -> Result<FleetWorkerCommand> {
-    let (worker_model, worker_provider) =
-        fleet_worker_launch_route(task_spec, agent_profiles, model.unwrap_or_default());
+    build_worker_exec_command_with_admitted_route(
+        codewhale_binary,
+        task_spec,
+        launch_spec,
+        exec_config,
+        model,
+        agent_profiles,
+        None,
+    )
+}
+
+pub(super) fn build_worker_exec_command_with_admitted_route(
+    codewhale_binary: &str,
+    task_spec: &FleetTaskSpec,
+    launch_spec: &AgentWorkerSpec,
+    exec_config: &FleetExecConfig,
+    model: Option<&str>,
+    agent_profiles: &[AgentProfile],
+    admitted: Option<&FleetResolvedRoute>,
+) -> Result<FleetWorkerCommand> {
+    let (worker_model, worker_provider) = admitted.map_or_else(
+        || fleet_worker_launch_route(task_spec, agent_profiles, model.unwrap_or_default()),
+        |route| (route.wire_model_id.clone(), Some(route.provider_id.clone())),
+    );
     let worker_reasoning_effort = fleet_worker_launch_reasoning_effort(task_spec, agent_profiles);
+    let (external_agent, external_agent_transport) =
+        fleet_worker_launch_external_agent(task_spec, agent_profiles);
     let authority = authority_envelope_for_worker(launch_spec, task_spec)?;
     // Production dispatch receives an already-hardened launch spec from the
     // Fleet manager. Its positive max_steps value has therefore already been
@@ -180,6 +215,8 @@ pub fn build_worker_exec_command_with_launch_spec(
             model: Some(worker_model.as_str()),
             provider: worker_provider.as_deref(),
             reasoning_effort: worker_reasoning_effort.as_deref(),
+            external_agent: external_agent.as_deref(),
+            external_agent_transport: external_agent_transport.as_deref(),
         },
         Some(&authority),
         WorkerExecLimits {
@@ -187,6 +224,30 @@ pub fn build_worker_exec_command_with_launch_spec(
             max_tool_calls,
         },
     ))
+}
+
+pub fn build_worker_exec_command_for_runtime(
+    codewhale_binary: &str,
+    runtime: &ResolvedFleetWorkerRuntime,
+    exec_config: &FleetExecConfig,
+) -> FleetWorkerCommand {
+    build_worker_exec_command_from_prompt(
+        codewhale_binary,
+        runtime.launch_spec.objective.clone(),
+        exec_config,
+        WorkerExecRoute {
+            model: Some(runtime.route.model.as_str()),
+            provider: runtime.route.provider.as_deref(),
+            reasoning_effort: runtime.route.reasoning_effort.as_deref(),
+            external_agent: runtime.route.external_agent.as_deref(),
+            external_agent_transport: runtime.route.external_agent_transport.as_deref(),
+        },
+        Some(&runtime.authority),
+        WorkerExecLimits {
+            max_turns: runtime.max_turns,
+            max_tool_calls: runtime.max_tool_calls,
+        },
+    )
 }
 
 fn task_max_steps(task_spec: &FleetTaskSpec) -> Option<u32> {
@@ -293,6 +354,56 @@ fn build_worker_exec_command_from_prompt(
 ) -> FleetWorkerCommand {
     let mut args: Vec<String> = Vec::new();
 
+    if let Some(agent_id) = route
+        .external_agent
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        args.push("--agent".to_string());
+        args.push(agent_id.to_string());
+        if let Some(transport) = route
+            .external_agent_transport
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            args.push("--agent-transport".to_string());
+            args.push(transport.to_string());
+        }
+        if let Some(model) = route
+            .model
+            .map(str::trim)
+            .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("auto"))
+        {
+            args.push("--model".to_string());
+            args.push(model.to_string());
+        }
+        let read_only =
+            authority.is_some_and(|envelope| envelope.authority == ToolMutationAuthority::ReadOnly);
+        if read_only {
+            args.push("--permission-mode".to_string());
+            args.push("plan".to_string());
+        }
+        args.push("exec".to_string());
+        if !read_only {
+            args.push("--auto".to_string());
+        }
+        args.extend([
+            "--output-format".to_string(),
+            "stream-json".to_string(),
+            "--parent-death-watch".to_string(),
+        ]);
+        if let Some(reasoning_effort) = route
+            .reasoning_effort
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        {
+            args.push("--reasoning-effort".to_string());
+            args.push(reasoning_effort.to_string());
+        }
+        args.push(task_prompt);
+        return FleetWorkerCommand::new(codewhale_binary.to_string(), args);
+    }
+
     // The canonical `codewhale` dispatcher owns these route overrides as
     // global flags and deliberately rejects them after `exec`. Keep them in
     // front of the subcommand so Fleet commands work through the installed
@@ -302,10 +413,6 @@ fn build_worker_exec_command_from_prompt(
         args.push(model.to_string());
     }
 
-    // Non-secret provider identifier only (#4093): the worker resolves the
-    // provider's credentials from its own env/config. Emitted ONLY when the
-    // worker's profile explicitly pins a provider, so profile-less workers keep
-    // their own session default exactly as before.
     if let Some(provider) = route.provider.map(str::trim).filter(|p| !p.is_empty()) {
         args.push("--provider".to_string());
         args.push(provider.to_string());
@@ -404,7 +511,7 @@ fn map_exec_stream_value(value: &serde_json::Value) -> Option<FleetWorkerEventPa
         }),
         // Streaming model output / tool results mean the worker is alive and
         // making progress; surface a coarse Running heartbeat.
-        "content" | "tool_result" => Some(FleetWorkerEventPayload::Running),
+        "content" | "delta" | "tool_result" => Some(FleetWorkerEventPayload::Running),
         // Per-step usage receipts feed the run-level accumulator behind the
         // fleet usage ceiling (R6, #5567); a malformed line still counts as
         // liveness.
@@ -426,7 +533,7 @@ fn map_exec_stream_value(value: &serde_json::Value) -> Option<FleetWorkerEventPa
                 })
             }
         }
-        "done" => Some(FleetWorkerEventPayload::Completed {
+        "done" | "completed" => Some(FleetWorkerEventPayload::Completed {
             exit_code: Some(0),
             summary: None,
         }),
@@ -496,6 +603,27 @@ fn parse_exec_terminal_route(value: &serde_json::Value) -> ParsedTerminalRoute {
     let Some(meta) = exec_terminal_meta(value) else {
         return ParsedTerminalRoute::NotTerminal;
     };
+
+    if let Some(external_agent_value) = meta.get("external_agent") {
+        let Some(agent) = external_agent_value
+            .as_str()
+            .map(str::trim)
+            .filter(|agent| !agent.is_empty())
+        else {
+            return ParsedTerminalRoute::Invalid;
+        };
+        let model = meta
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .unwrap_or("default");
+        return ParsedTerminalRoute::Valid(FleetWorkerReportedRoute {
+            provider: format!("external:{agent}"),
+            provider_exact_id: None,
+            model: model.to_string(),
+        });
+    }
 
     let route = (|| {
         let provider = meta.get("provider")?.as_str()?.trim();
@@ -597,6 +725,7 @@ struct WorkerStream {
     terminal: bool,
     confirmed_stopped: bool,
     pending_terminal: Option<PendingFleetTerminal>,
+    changes: super::outcome::ObservedChanges,
     terminal_route: TerminalRouteEvidence,
     /// When this worker process was started, for per-task wall-clock limits (R5).
     started_at: std::time::Instant,
@@ -628,6 +757,7 @@ impl WorkerStream {
             return None;
         };
         let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+        self.changes.observe(&value);
         self.terminal_route
             .observe(parse_exec_terminal_route(&value));
         if exec_terminal_meta(&value).is_some() {
@@ -704,6 +834,7 @@ pub struct FleetWorkerReportedRoute {
 
 #[derive(Debug, Clone)]
 pub struct FleetWorkerTerminalEvent {
+    pub changes: super::outcome::ObservedChanges,
     pub payload: FleetWorkerEventPayload,
     pub exit_code: Option<i32>,
     /// Non-terminal payloads discovered by the mandatory post-exit drain.
@@ -723,7 +854,7 @@ pub struct FleetWorkerTerminalEvent {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct FleetPreparedTaskOutcome {
+pub struct FleetPreparedTaskOutcome {
     pub payload: FleetWorkerEventPayload,
     pub tail_payloads: Vec<FleetWorkerEventPayload>,
     pub final_status: Option<super::ledger::FleetTaskLedgerStatus>,
@@ -864,6 +995,7 @@ impl FleetExecutor {
                 terminal: false,
                 confirmed_stopped: false,
                 pending_terminal: None,
+                changes: Default::default(),
                 terminal_route: TerminalRouteEvidence::default(),
                 started_at: std::time::Instant::now(),
                 final_answer: None,
@@ -1124,6 +1256,7 @@ impl FleetExecutor {
             *summary = Some(answer.excerpt.clone());
         }
         Some(FleetWorkerTerminalEvent {
+            changes: std::mem::take(&mut stream.changes),
             payload: terminal,
             exit_code: status.exit_code,
             tail_payloads,
@@ -1145,8 +1278,129 @@ impl FleetExecutor {
     }
 
     /// True once every started worker has reached a terminal state.
+    #[cfg(test)]
     pub fn all_terminal(&self) -> bool {
         !self.streams.is_empty() && self.streams.values().all(|s| s.terminal)
+    }
+}
+
+pub struct FleetWorkerLaunchRequest<'a> {
+    pub worker_id: &'a str,
+    pub host: &'a FleetHostSpec,
+    pub runtime: &'a ResolvedFleetWorkerRuntime,
+    pub command: FleetWorkerCommand,
+    pub cwd: Option<std::path::PathBuf>,
+    pub attempt: FleetExecutorAttempt,
+}
+
+#[derive(Debug, Clone)]
+pub struct FleetWorkerLaunchReceipt {
+    pub log_path: Option<std::path::PathBuf>,
+    pub transport_receipt: Option<codewhale_protocol::fleet::FleetArtifactRef>,
+    pub thread_id: Option<String>,
+}
+
+pub trait FleetWorkerLauncher: Send {
+    fn is_tracking(&self, worker_id: &str) -> bool;
+    fn worker_ids(&self) -> Vec<String>;
+    fn tracked_attempt(&self, worker_id: &str) -> Option<FleetExecutorAttempt>;
+    fn confirmed_stopped_attempts(
+        &self,
+    ) -> std::collections::BTreeMap<String, FleetExecutorAttempt>;
+    fn is_confirmed_stopped(&self, worker_id: &str) -> bool;
+    fn prepared_terminal_outcome(&self, worker_id: &str) -> Option<FleetPreparedTaskOutcome>;
+    fn retain_prepared_terminal_outcome(
+        &mut self,
+        worker_id: &str,
+        outcome: FleetPreparedTaskOutcome,
+    ) -> Result<()>;
+    fn poll_terminal_for_commit(&mut self, worker_id: &str) -> Option<FleetWorkerTerminalEvent>;
+    fn worker_running_for(&self, worker_id: &str) -> Option<std::time::Duration>;
+    fn drain_events(&mut self, worker_id: &str) -> Vec<FleetWorkerEventPayload>;
+    fn stop_worker(&mut self, worker_id: &str) -> Result<()>;
+    fn forget_worker(&mut self, worker_id: &str);
+    fn refresh_tailnet_inventory(&mut self);
+    fn launch_worker(
+        &mut self,
+        request: FleetWorkerLaunchRequest<'_>,
+    ) -> super::host::FleetHostResult<FleetWorkerLaunchReceipt>;
+}
+
+impl FleetWorkerLauncher for FleetExecutor {
+    fn is_tracking(&self, worker_id: &str) -> bool {
+        Self::is_tracking(self, worker_id)
+    }
+
+    fn worker_ids(&self) -> Vec<String> {
+        Self::worker_ids(self)
+    }
+
+    fn tracked_attempt(&self, worker_id: &str) -> Option<FleetExecutorAttempt> {
+        Self::tracked_attempt(self, worker_id)
+    }
+
+    fn confirmed_stopped_attempts(
+        &self,
+    ) -> std::collections::BTreeMap<String, FleetExecutorAttempt> {
+        Self::confirmed_stopped_attempts(self)
+    }
+
+    fn is_confirmed_stopped(&self, worker_id: &str) -> bool {
+        Self::is_confirmed_stopped(self, worker_id)
+    }
+
+    fn prepared_terminal_outcome(&self, worker_id: &str) -> Option<FleetPreparedTaskOutcome> {
+        Self::prepared_terminal_outcome(self, worker_id)
+    }
+
+    fn retain_prepared_terminal_outcome(
+        &mut self,
+        worker_id: &str,
+        outcome: FleetPreparedTaskOutcome,
+    ) -> Result<()> {
+        Self::retain_prepared_terminal_outcome(self, worker_id, outcome)
+    }
+
+    fn poll_terminal_for_commit(&mut self, worker_id: &str) -> Option<FleetWorkerTerminalEvent> {
+        Self::poll_terminal_for_commit(self, worker_id)
+    }
+
+    fn worker_running_for(&self, worker_id: &str) -> Option<std::time::Duration> {
+        Self::worker_running_for(self, worker_id)
+    }
+
+    fn drain_events(&mut self, worker_id: &str) -> Vec<FleetWorkerEventPayload> {
+        Self::drain_events(self, worker_id)
+    }
+
+    fn stop_worker(&mut self, worker_id: &str) -> Result<()> {
+        Self::stop_worker(self, worker_id)
+    }
+
+    fn forget_worker(&mut self, worker_id: &str) {
+        Self::forget_worker(self, worker_id)
+    }
+
+    fn refresh_tailnet_inventory(&mut self) {
+        Self::refresh_tailnet_inventory(self)
+    }
+
+    fn launch_worker(
+        &mut self,
+        request: FleetWorkerLaunchRequest<'_>,
+    ) -> super::host::FleetHostResult<FleetWorkerLaunchReceipt> {
+        let handle = self.start_worker_attempt_on_host(
+            request.worker_id,
+            request.host,
+            request.command,
+            request.cwd,
+            request.attempt,
+        )?;
+        Ok(FleetWorkerLaunchReceipt {
+            log_path: Some(handle.log_path),
+            transport_receipt: handle.transport_receipt,
+            thread_id: None,
+        })
     }
 }
 
@@ -1195,11 +1449,15 @@ mod tests {
             objective: Some("prove it runs".to_string()),
             instructions: instructions.to_string(),
             worker: Some(FleetTaskWorkerProfile {
+                provider: None,
                 agent_profile: None,
+                expected_revision: None,
                 role: Some("reviewer".to_string()),
                 loadout: None,
                 model_class: None,
                 model: None,
+                external_agent: None,
+                external_agent_transport: None,
                 tool_profile: Some("read-only".to_string()),
                 tools: vec![],
                 capabilities: vec![],
@@ -1236,6 +1494,8 @@ mod tests {
                 model: None,
                 provider: None,
                 reasoning_effort: None,
+                external_agent: None,
+                external_agent_transport: None,
                 permissions: FleetProfilePermissions::default(),
                 delegation: FleetDelegationHints::default(),
             },
@@ -1286,6 +1546,7 @@ mod tests {
                 terminal: false,
                 confirmed_stopped: false,
                 pending_terminal: None,
+                changes: Default::default(),
                 terminal_route: TerminalRouteEvidence::default(),
                 started_at: std::time::Instant::now(),
                 final_answer: None,
@@ -1489,6 +1750,36 @@ mod tests {
         assert!(authority.writable_roots.is_empty());
         assert!(authority.writable_files.is_empty());
         assert!(authority.coordination_contracts.is_empty());
+    }
+
+    #[test]
+    fn governed_worker_uses_admitted_inherited_model_and_provider() {
+        let tmp = TempDir::new().unwrap();
+        let task = task("read a fixture");
+        let launch_spec = launch_spec(&task, tmp.path());
+        let admitted: FleetResolvedRoute = serde_json::from_value(serde_json::json!({
+            "provider_id": "first-ocean",
+            "provider_exact_id": "first-ocean",
+            "provider_kind": "custom",
+            "wire_model_id": "shared-chat",
+            "protocol": "chat_completions",
+            "source": "runtime_route"
+        }))
+        .unwrap();
+        let command = build_worker_exec_command_with_admitted_route(
+            "codewhale",
+            &task,
+            &launch_spec,
+            &FleetExecConfig::default(),
+            None,
+            &[],
+            Some(&admitted),
+        )
+        .unwrap();
+        assert_eq!(
+            &command.args[..4],
+            &["--model", "shared-chat", "--provider", "first-ocean"]
+        );
     }
 
     #[test]
@@ -1987,7 +2278,13 @@ mod tests {
         loop {
             events.extend(exec.drain_events("w1"));
             if let Some(term) = exec.poll_terminal("w1") {
-                events.extend(exec.drain_events("w1")); // final flush after exit
+                while !events.iter().any(|e| {
+                    matches!(e, FleetWorkerEventPayload::RunningTool { tool, .. } if tool == "read_file")
+                }) && std::time::Instant::now() < deadline
+                {
+                    events.extend(exec.drain_events("w1"));
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
                 events.push(term);
                 break;
             }
@@ -2405,5 +2702,185 @@ mod tests {
                 .and_then(|stream| stream.terminal_route.reported_route())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn build_worker_exec_command_supports_external_agent_and_read_only_authority() {
+        let mut t = task("audit the repo");
+        t.worker.as_mut().unwrap().external_agent = Some("claude".to_string());
+        t.worker.as_mut().unwrap().external_agent_transport = Some("cli".to_string());
+        let exec = FleetExecConfig::default();
+
+        let write_cmd = build_worker_exec_command_from_prompt(
+            "codewhale",
+            "implement fix".to_string(),
+            &exec,
+            WorkerExecRoute {
+                model: Some("claude-sonnet-4-6"),
+                provider: Some("anthropic"),
+                reasoning_effort: Some("high"),
+                external_agent: Some("claude"),
+                external_agent_transport: Some("cli"),
+            },
+            None,
+            WorkerExecLimits::default(),
+        );
+        assert_eq!(
+            write_cmd.args,
+            vec![
+                "--agent",
+                "claude",
+                "--agent-transport",
+                "cli",
+                "--model",
+                "claude-sonnet-4-6",
+                "exec",
+                "--auto",
+                "--output-format",
+                "stream-json",
+                "--parent-death-watch",
+                "--reasoning-effort",
+                "high",
+                "implement fix",
+            ]
+        );
+
+        let ro_envelope = ToolAuthorityEnvelope {
+            schema_version: 1,
+            owner: "w1".to_string(),
+            authority: ToolMutationAuthority::ReadOnly,
+            network_access: Some(false),
+            shell: ToolShellAuthority::None,
+            verification: ToolVerificationAuthority::None,
+            writable_roots: vec![],
+            writable_files: vec![],
+            coordination_contracts: vec![],
+        };
+        let ro_cmd = build_worker_exec_command_from_prompt(
+            "codewhale",
+            "review only".to_string(),
+            &exec,
+            WorkerExecRoute {
+                model: Some("auto"),
+                provider: Some("deepseek"),
+                reasoning_effort: None,
+                external_agent: Some("codex"),
+                external_agent_transport: None,
+            },
+            Some(&ro_envelope),
+            WorkerExecLimits::default(),
+        );
+        assert_eq!(
+            ro_cmd.args,
+            vec![
+                "--agent",
+                "codex",
+                "--permission-mode",
+                "plan",
+                "exec",
+                "--output-format",
+                "stream-json",
+                "--parent-death-watch",
+                "review only",
+            ]
+        );
+        assert!(!ro_cmd.args.iter().any(|a| a == "--provider"));
+        assert!(!ro_cmd.args.iter().any(|a| a == "--tool-authority-json"));
+        assert!(!ro_cmd.args.iter().any(|a| a == "--auto"));
+
+        let direct_cmd = build_worker_exec_command("codewhale", &t, &exec, Some("auto"));
+        assert!(direct_cmd.args.starts_with(&[
+            "--agent".to_string(),
+            "claude".to_string(),
+            "--agent-transport".to_string(),
+            "cli".to_string(),
+            "exec".to_string(),
+        ]));
+    }
+
+    #[test]
+    fn external_agent_stream_events_and_terminal_route_parse_cleanly() {
+        assert!(matches!(
+            map_exec_stream_line(r#"{"type":"delta","text":"hi"}"#),
+            Some(FleetWorkerEventPayload::Running)
+        ));
+        assert!(matches!(
+            map_exec_stream_line(r#"{"type":"completed","response":"done"}"#),
+            Some(FleetWorkerEventPayload::Completed {
+                exit_code: Some(0),
+                summary: None,
+            })
+        ));
+        let with_model = map_exec_terminal_route(
+            r#"{"type":"metadata","meta":{"receipt_kind":"terminal","external_agent":"claude","model":"claude-sonnet-4-6"}}"#,
+        )
+        .expect("external terminal route with model");
+        assert_eq!(with_model.provider, "external:claude");
+        assert_eq!(with_model.provider_exact_id, None);
+        assert_eq!(with_model.model, "claude-sonnet-4-6");
+
+        let default_model = map_exec_terminal_route(
+            r#"{"type":"metadata","meta":{"receipt_kind":"terminal","external_agent":"codex"}}"#,
+        )
+        .expect("external terminal route with default model");
+        assert_eq!(default_model.provider, "external:codex");
+        assert_eq!(default_model.model, "default");
+
+        assert!(
+            map_exec_terminal_route(
+                r#"{"type":"metadata","meta":{"receipt_kind":"terminal","external_agent":"   "}}"#,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn runtime_command_matches_admitted_route_command_exactly() {
+        let tmp = TempDir::new().unwrap();
+        let mut t = task("inspect files");
+        t.budget = Some(FleetTaskBudget {
+            max_steps: Some(4),
+            max_tool_calls: Some(12),
+            max_seconds: None,
+            max_tokens: None,
+        });
+        let worker = FleetWorkerSpec {
+            environment: None,
+            id: "worker-1".to_string(),
+            name: "Worker 1".to_string(),
+            host: FleetHostSpec::Local,
+            trust_level: None,
+            labels: BTreeMap::new(),
+            capabilities: Vec::new(),
+            max_concurrent_tasks: Some(1),
+        };
+        let spec = launch_spec(&t, tmp.path());
+        let exec_config = FleetExecConfig::default();
+        let runtime = crate::fleet::worker_runtime::resolve_fleet_worker_runtime(
+            &t,
+            &worker,
+            spec.clone(),
+            tmp.path().to_path_buf(),
+            Some("test-model"),
+            None,
+            &[],
+            None,
+            &Default::default(),
+        )
+        .unwrap();
+        let from_runtime =
+            build_worker_exec_command_for_runtime("codewhale", &runtime, &exec_config);
+        let from_legacy = build_worker_exec_command_with_admitted_route(
+            "codewhale",
+            &t,
+            &spec,
+            &exec_config,
+            Some("test-model"),
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(from_runtime.program, from_legacy.program);
+        assert_eq!(from_runtime.args, from_legacy.args);
     }
 }

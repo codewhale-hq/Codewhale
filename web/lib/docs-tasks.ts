@@ -15,7 +15,9 @@
  * English through `pickText`.
  */
 import type { LocalizedText } from "./content/vocabulary";
+import { desktopDownloads } from "./desktop-release";
 import { DOC_TOPICS, type DocTopic } from "./docs-map";
+import { normalizeQuery } from "./search-utils";
 
 export interface DocTask {
   id: string;
@@ -29,10 +31,27 @@ export interface DocTask {
   keywords: LocalizedText;
 }
 
+const DESKTOP_TASKS: DocTask[] = [
+  {
+    id: "desktop",
+    label: { en: "Download the desktop app", zh: "下载桌面应用" },
+    description: {
+      en: "Get the signed Mac app or the Linux packages, then choose a folder and connect a model.",
+      zh: "获取已签名的 Mac 应用或 Linux 软件包，然后选择文件夹并连接模型。",
+    },
+    href: "/install",
+    topicId: "install",
+    keywords: { en: "desktop app download mac macos dmg linux apt appimage gui", zh: "桌面应用 下载 苹果 软件包 图形界面" },
+  },
+];
+
+const HAS_DESKTOP = desktopDownloads().length > 0;
+
 export const DOC_TASKS: DocTask[] = [
+  ...(HAS_DESKTOP ? DESKTOP_TASKS : []),
   {
     id: "install",
-    label: { en: "Install Codewhale", zh: "安装 Codewhale" },
+    label: HAS_DESKTOP ? { en: "Install the terminal app", zh: "安装终端应用" } : { en: "Install Codewhale", zh: "安装 Codewhale" },
     description: {
       en: "One command on macOS or Linux; npm, Cargo, release binaries, and the Homebrew tap on Linux also work.",
       zh: "在 macOS 或 Linux 上只需一条命令；也可以用 npm、Cargo、发布版二进制文件，或在 Linux 上用 Homebrew tap 安装。",
@@ -207,8 +226,8 @@ export const DOC_TASKS: DocTask[] = [
     id: "watch-sessions",
     label: { en: "Watch each session at a glance", zh: "一眼查看每个会话" },
     description: {
-      en: "Turn on pet mode in each terminal to see which session is working, waiting for you, done, or failed.",
-      zh: "在每个终端开启 Pet 模式，看清哪个会话在工作、在等你、已完成或失败。",
+      en: "Run /whale in each terminal to see which session is working, waiting for you, done, or failed.",
+      zh: "在每个终端运行 /whale，看清哪个会话在工作、在等你、已完成或失败。",
     },
     href: "/docs/pet",
     topicId: "pet",
@@ -358,17 +377,17 @@ export function taskTopic(task: DocTask): DocTopic | undefined {
 
 /** Lowercase haystack across both languages, the route, and the topic. */
 export function docTaskHaystack(task: DocTask): string {
-  return [
-    task.id,
-    task.label.en,
-    task.label.zh,
-    task.description.en,
-    task.description.zh,
-    task.keywords.en,
-    task.keywords.zh,
-    task.href,
-    task.topicId,
-  ]
-    .join(" ")
-    .toLowerCase();
+  return normalizeQuery(
+    [
+      task.id,
+      task.label.en,
+      task.label.zh,
+      task.description.en,
+      task.description.zh,
+      task.keywords.en,
+      task.keywords.zh,
+      task.href,
+      task.topicId,
+    ].join(" "),
+  );
 }

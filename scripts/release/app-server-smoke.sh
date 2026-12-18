@@ -173,7 +173,7 @@ PY
 
 probe_assert() {
     local haystack="$1" needle="$2" desc="$3"
-    if printf '%s' "$haystack" | grep -qF "$needle"; then
+    if [[ "$haystack" == *"$needle"* ]]; then
         pass "$desc"
     else
         fail "$desc (missing: $needle)"

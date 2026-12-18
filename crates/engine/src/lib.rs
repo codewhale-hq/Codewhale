@@ -23,6 +23,7 @@ pub mod deepseek_media;
 pub mod diagnostics_messages;
 pub mod exec_events;
 pub mod extension_host;
+pub mod external_agents;
 pub mod fleet;
 pub mod git_status;
 pub mod hooks;
@@ -61,7 +62,7 @@ pub mod route_runtime;
 pub mod runtime_handoff;
 pub mod runtime_options;
 pub mod runtime_threads;
-pub mod scorecard;
+pub mod saved_whales;
 pub mod session_export;
 pub mod session_image_prune;
 pub mod session_manager;
@@ -85,9 +86,16 @@ pub mod voice;
 pub mod whale_cards;
 pub mod whale_soul;
 pub mod work_graph;
+pub mod worker_model_pool;
 
-/// The platform HTTP client builder the engine's model, search, vision,
-/// finance and catalog clients start from.
+pub use codewhale_workflow_py::{
+    ReplyDecodeError, compile_schema as compile_response_schema,
+    decode_reply as decode_schema_reply, repair_prompt as schema_repair_prompt,
+};
+pub use jsonschema::Validator as ResponseSchemaValidator;
+
+/// The platform HTTP client builder the engine's model, search, vision and
+/// catalog clients start from.
 ///
 /// A session builds these clients once and reqwest snapshots the ambient proxy
 /// environment at build time, so one builder decides the route for the whole

@@ -106,6 +106,14 @@ export function formatPublicError(error) {
   return String(error || "unknown error");
 }
 
+export function assertWecomAck(result) {
+  const ack = result?.body && typeof result.body === "object" ? result.body : result;
+  if (ack && typeof ack === "object" && ack.errcode != null && ack.errcode !== 0) {
+    throw ack;
+  }
+  return result;
+}
+
 /**
  * Wrap client.replyStream with a WeCom stream lifetime policy. WeCom stream
  * messages stop accepting updates after ~10 minutes (errcode 846608), so a
@@ -117,7 +125,7 @@ export function createStreamReply(client, frame, { rotateMs = 8 * 60_000, now = 
   let streamId = genId ? genId() : `stream-${Math.random().toString(36).slice(2)}`;
   let openedAt = now();
   async function send(id, text, finish) {
-    await client.replyStream(frame, id, text, finish);
+    assertWecomAck(await client.replyStream(frame, id, text, finish));
   }
   return {
     get streamId() { return streamId; },

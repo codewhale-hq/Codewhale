@@ -4,12 +4,20 @@
 
 Agent fleet is the local-first roster and member-selection layer for durable
 multi-worker runs. It does not execute or authorize work. After fleet resolves
-who should participate, the delegated coordinator launches a headless
-`codewhale exec` run and the Runtime tracks it durably. See
+who should participate, local native (`this_computer`) workers run in-process on
+their own Runtime thread (`NativeFleetExecutor`), while SSH, Tailscale, and
+external ACP/CLI workers launch a headless `codewhale exec` run and the Runtime
+tracks them durably. See
 [AGENT_RUNTIME.md](AGENT_RUNTIME.md) for how sub-agents, `exec`, and
 fleet-backed workers converge on one runtime. In product language, a user may
 still "open a sub-agent"; in architecture language, durable nested work uses a
 fleet member identity with delegated runtime execution.
+
+## Coordinate the current conversation
+
+Type `/fleet` and continue talking to the agent you already selected. You can also start with a task, for example `/fleet Investigate the failing import, fix it, and have a second worker verify the result.` Your current agent receives the prompt with the conversation history. It decides who should investigate, implement, and verify the work, then brings the results back to you. Send corrections and follow-up questions in the same chat.
+
+Use `/fleet board` to inspect missions and `/subagents` to inspect live children. Use `/agents` to manage individual agent profiles and `/fleet members` for the team roster. `/fleet off` returns this chat to ordinary turns. Workers already running keep their own lifecycle and approvals.
 
 ## Naming and compatibility boundary
 
@@ -29,7 +37,7 @@ existing workspaces, receipts, or scripts:
 - saved rosters `fleets/<name>.toml` and their `schema = "fleet"` header, under
   `$CODEWHALE_HOME/` or the workspace's `.codewhale/` (checked-in rosters at the
   workspace root's `fleets/` are still read);
-- the `[fleet]` config table (inline `[fleets.*]` tables were removed in 0.9.14; named fleets live in `fleets/<name>.toml` files);
+- the `[fleet]` config table (named fleets live in `fleets/<name>.toml` files);
 - the `codewhale workflow run --fleet <name>` flag;
 - wire, receipt, and control-plane operation ids such as `fleet.status`.
 
@@ -55,6 +63,8 @@ codewhale fleet artifacts <worker-id>
 codewhale fleet interrupt <worker-id>
 codewhale fleet restart <worker-id>
 codewhale fleet resume <run-id>
+codewhale fleet build <run-id> --check
+codewhale fleet build <run-id> --expect <full-build-id>
 codewhale fleet stop --all
 ```
 
@@ -68,6 +78,93 @@ restart.
 Coordinator state for fleet-backed runs is stored under the workspace in
 `.codewhale/fleet.jsonl`. Worker logs and adapter logs are stored under
 `.codewhale/fleet/` and `.codewhale/fleet-host/`.
+
+## Try the combined build
+
+After a local mission finishes, choose **Build together** in Fleet Overview,
+then **Try build**. In the terminal, use `/fleet build fleet-01234567` with
+your mission ID, or `/fleet build --run my-demo` for a custom ID. Ordinary
+requests like `/fleet build a game` still go to your coordinator.
+
+In a shell, `codewhale fleet build <run-id> --check` prints the full build ID
+and task list without opening a listener. Use `--expect <full-build-id>` when
+you want to open exactly that version. Omit both flags to preview the latest
+eligible files. Follow the local link while Codewhale is running. Choose
+**Stop preview** to close it for all tabs, or press Ctrl+C in the CLI.
+Previews expire after 30 minutes.
+
+### Reopen a saved version
+
+Use `codewhale fleet builds` or `/fleet builds` to see the saved builds for
+this project and local profile. Add a full mission ID to limit the list
+to that mission. Fleet retains up to 12 builds. Copy the full 64-character
+build IDs for the following commands.
+
+| Shell command | What opens |
+| --- | --- |
+| `codewhale fleet compare <before-id> <after-id>` | Both build summaries, changed files and a bounded diff of text files. |
+| `codewhale fleet restore <build-id>` | A local preview of the saved files, even if you have edited the workspace since then. |
+| `codewhale fleet reopen` | The selected mission's previous terminal preview, after checking the current files against the saved ID. |
+
+Use `/fleet compare`, `/fleet restore` and `/fleet reopen` with the same
+arguments inside the TUI. Both `builds` and `compare` accept a trailing
+`--json` to read the complete records. Opening a saved version leaves
+project files and the current build selection alone.
+
+Fleet can serve a static site from the shared project root. For separate
+outputs, add `fleet.build.json` to your workspace and map every **task ID**
+to its own folder. An optional base folder supplies common assets.
+
+```json
+{
+  "base": "site",
+  "workers": {
+    "whale-1": "out/layout",
+    "whale-2": "out/behavior"
+  }
+}
+```
+
+For example, place `index.html` in `out/layout` and `game.js` in
+`out/behavior`. Reference `game.js` from the page using its relative path.
+A task can replace a base file in the preview. If two tasks supply the same
+path, Fleet stops and names both owners. No project files are overwritten.
+
+- Finish active work in this workspace first. Failed tasks, stale attempts
+  and incomplete checks block the build. Tasks without a configured check
+  are labeled for manual testing.
+- The build ID covers the workspace, mission, attempts, folder map and
+  included file bytes. Fleet saves a fingerprint at mission completion
+  when possible. Older missions without that record show **Current workspace**.
+  An edited workspace needs a fresh build. An open preview keeps its
+  original files and reports changes or a failed check.
+- Use a local static site with `index.html`, relative assets and at most
+  16 MiB of web files within 4,096 entries. Keep source folders separate.
+  Hidden and generated directories such as `node_modules`, `dist`, `build`
+  and `target` are skipped. The preview runs in a sandboxed frame on
+  loopback. It does not run build scripts, merge branches or start a backend.
+
+## Project Coordinator and Shared Context
+
+Fleet supports local-first multi-agent project coordination alongside the
+durable `.codewhale/fleet.jsonl` ledger, with no cloud dependency and full
+local resume across sleep or restarts:
+
+- **Shared project notes (`.codewhale/context/*.md`):** markdown notes scoped
+  strictly to the workspace, enforced against symlink and path-traversal
+  escapes, size-bounded per file, and isolated from personal secrets or
+  credentials.
+- **Shared task board (`.codewhale/context/board.json`):** atomic JSON task
+  board supporting `add`, `claim`, `done`, and `list` operations without
+  creating files on read-only inspection.
+- **Untrusted peer/worker framing:** coordinator and host peer-message routing
+  wraps worker and peer output inside
+  `<untrusted_agent_message sender="...">...</untrusted_agent_message>` with
+  sanitized sender attributes and neutralized embedded tag sequences so peer
+  output can never impersonate owner instructions.
+- **Slash commands:** `/fleet context [list|read <name>]` inspects shared
+  project notes, and `/fleet board list` and `/fleet board [add <title>|claim <id> <owner>|done <id>]` manages the
+  shared task board.
 
 ## Public contract: identity, membership, and selection
 
@@ -150,6 +247,19 @@ independently of any role pin.
 
 ### Interactive and persistent status
 
+Open `/fleet board` and choose the Missions tab. Use the arrow keys to
+highlight a mission. Press Enter to select it for this project and inspect
+its assignment settings, attempts and saved session links. Press `d` for
+recorded changes, `v` for checks, `r` to refresh or `b` for the latest
+50 board events from the local Runtime. Press `t` or click an assignment
+to focus its results. Use the arrow keys to change assignments. With a
+task focused, `d` and `v` show just that task and `s` opens the matching
+session in the session picker when available. Esc returns to the mission. Use `/fleet members` for the saved
+roster, `/fleet teams` for named teams and `/agents` or `/whales` for saved
+specialist profiles.
+
+Use `/agents edit <id>` (or `/whales edit <id>`) to create or update a personal ACP agent. Select an installed ACP harness, such as Antigravity or Devin, then press Enter to start its adapter in the trusted workspace and read its offered models. Save the harness default or a listed model. The adapter uses its own authentication. `/subagents` shows children of the current session.
+
 `/fleet status` and `codewhale fleet status` are the **same** command on two
 surfaces. Both read the durable `.codewhale/fleet.jsonl` ledger for the
 workspace, through one shared control-plane contract, and both report the same
@@ -158,10 +268,43 @@ receipt. When the workspace has no ledger they say so with a typed reason
 (`no_fleet_ledger`) instead of rendering an empty-looking "all clear" — and
 neither creates the ledger as a side effect of reading it.
 
+Both commands list up to five recent task results, newest first. A task
+can finish without a check. **Finished · Unchecked** means a worker finished
+and verification remains open. A failed check can also coexist with a
+finished assignment. Recorded changes refer to the current attempt. An older
+receipt may have only a deliverable name or no file evidence. Recorded files
+can change again, so recheck the build before trying it.
+
+#### Inspect one mission
+
+Use the same verbs after `codewhale fleet` in a shell or `/fleet` in the TUI.
+
+| Command | Result |
+| --- | --- |
+| `status fleet-01234567 --details` | See assignments, settings, attempts and matching session IDs. |
+| `select fleet-01234567` | Remember the mission for this workspace in your local profile. |
+| `changes --task layout` | Read the latest recorded patch for one assignment. |
+| `checks` | Inspect the configured checks and latest results. |
+| `watch` | Follow one mission for up to a minute, stopping on pause or completion. |
+| `resources` | See active assignments, recorded token usage, limits and available worker samples. |
+| `reopen` | Check the selected mission’s last terminal build ID before starting a new preview. |
+
+The review commands accept an exact mission ID or a unique prefix such as
+`fleet-0123`. In the TUI use `--run my-demo` for a custom ID. If no ID is
+provided, a selected mission takes precedence. Otherwise these reports
+require a single mission. Bare `status` keeps the workspace summary.
+`changes`, `checks` and mission `status` accept `--task <id>` and `--details`.
+The CLI accepts `--json` on those reports, `resources` and `watch`.
+Use `codewhale fleet watch --once --json` for one snapshot. A continuous
+watch prints one JSON object per changed snapshot. Reopening a preview
+leaves the working tree alone. If the saved build is stale, use
+[`fleet build`](#try-the-combined-build) with the full mission ID to prepare a
+new one, or [restore a saved version](#reopen-a-saved-version).
+
 The current interactive session's sub-agents are a **different set**, and now
 have their own name:
 
-- `/fleet workers` (or `/subagents`, or Tab / `w` from the `/fleet` roster)
+- `/fleet workers` (or `/subagents`, or Tab / `w` from `/fleet members`)
   shows sub-agents attached to the current TUI session. It does not read the persistent ledger.
 - `/fleet list|status|interrupt|resume` and `codewhale fleet
   list|status|interrupt|resume` act on the durable ledger.
@@ -174,14 +317,22 @@ The contract behind this — descriptors, availability reasons, exact-identity
 targets, receipts, typed unknowns, and bounds — is documented in
 [`docs/COMMAND_CONTROL_PLANE.md`](COMMAND_CONTROL_PLANE.md).
 
+## Saved agent profiles
+
+Use `/agents` or `/whales` to browse reusable profiles, and `/subagents` to inspect live children. The terminal equivalents are `codewhale agents` and `codewhale whales`. Use `show <id>` to inspect a saved profile or `route <id> <provider> <model>` to save a concrete route. Project profiles require workspace trust. A saved route can be edited in Markdown or TOML. Profiles loaded from plugins and Claude Code are read-only here.
+
+For a local Runtime mission, use a saved whale’s `fleet_member_selector` from `GET /v1/whales` as the task’s `worker.agent_profile` and its `fleet_role` as `worker.role`. Declare that role in the mission. Keep the selector opaque. The Runtime host token is required. The mission snapshots the saved profile when queued. Deleting and recreating the profile invalidates old selectors for new missions. If a whale is unavailable, `fleet_unavailable_reason` explains why. The general Fleet profile roster lists ordinary members, while saved whales are available from the whale endpoint.
+
+On a Runtime that advertises `fleet_worker_model_pool`, read or update the shared selection at `/v1/providers/{id}/worker-model-pool`, using the exact configured provider ID. An unset selection returns `null`. For a write, send `mode` (`all`, `selected`, or `none`), `models` in selected mode, the last `revision` as `expected_revision` (zero when unset), and the current `binding_id` from that provider’s model listing. On a revision conflict, reload the pool. On a binding or inventory change, refresh the inventory and ask the user to confirm the choice.
+
 ## Authoring agent profiles (`/fleet setup`)
 
 Agents: the durable artifact is the profile TOML described below; the
 key-by-key walkthrough is the human interactive path.
 
 `/fleet setup` (also `/fleet setup edit` / `new`) opens an in-TUI wizard for
-authoring a reusable agent-team profile. Bare `/fleet` and the
-`roster`/`roles`/`profiles`/`party` aliases open the selected fleet's member
+authoring a reusable agent-team profile. `/fleet members` and the
+`roster`/`roles`/`profiles`/`party` subcommands open the selected fleet's member
 roster. `/fleet saved` opens the named saved-fleet picker. `/fleet workers` opens the
 current-session worker view; `/subagents` is a
 compatibility shortcut for that view. For durable run history, use
@@ -283,7 +434,7 @@ fan-in.
 
 The short public vocabulary is:
 
-- **Fleet** is the durable roster and deterministic member-selection surface.
+- **The Fleet roster** is the durable member-selection surface.
   It records member ids and names, semantic roles, provider/model identities,
   and roster state. Fleet is also the name used by storage and wire formats.
 - **Workflow** = what order the work follows: phases, gates, budgets, replay,
@@ -299,7 +450,7 @@ The short public vocabulary is:
   intermediate results out of the main conversation, and can be inspected or
   rerun. A Workflow run should have a visible progress view and a clear active
   header state instead of feeling like a hidden background task.
-- **Fleet** is the durable roster and deterministic member-selection surface:
+- **The Fleet roster** is the durable member-selection surface:
   member ids and names, semantic roles, pinned or inherited provider/model
   identities, and roster state. The delegated
   coordinator and Runtime own launch concurrency, leases, heartbeats, logs,
@@ -473,9 +624,7 @@ Default Workflow-to-fleet validation is intentionally bounded:
   per-run concurrency gate until a live slot frees, then route through fleet;
 - Workflow IR structural nesting no deeper than 5;
 - Runtime child delegation defaults to 3 levels and has an opt-in hard ceiling
-  of 8, independently of the Workflow document's structural depth;
-- bounded loops only (`max_iterations` required);
-- bounded dynamic expansion only (`max_children` plus a template required).
+  of 8, independently of the Workflow document's structural depth.
 
 These are delegated-coordination population limits, not fleet identity and not
 a demand to launch everything at once. A 1,000-agent Workflow should still
@@ -722,8 +871,14 @@ PagerDuty routing keys are shown as `<redacted:env:...>`.
 ## Status Surfaces
 
 `codewhale fleet status` shows compact counts for queued, running, completed,
-partial, failed, restarted, escalated, cancelled, stale, and verifier/transport
-failure sources. `inspect` shows the worker state plus the current task
+failed, restarted, escalated, cancelled, stale, and verifier/transport
+failure sources. A separate line counts passed, failed and unchecked results
+for finished attempts. A worker can finish even when its check fails.
+A queued retry no longer contributes its previous check. The Runtime API exposes these counts as `status.checks.passed`,
+`status.checks.failed` and `status.checks.unchecked`. The legacy `partial`
+count is preserved for older clients.
+
+`inspect` shows the worker state plus the current task
 objective, role, host, heartbeat, latest event, artifact refs, latest error, and
 alert state. `logs` prints bounded log artifact contents, and `artifacts` lists
 artifact refs without embedding large payloads.
@@ -736,13 +891,21 @@ GET  /v1/fleet/runs
 GET  /v1/fleet/runs/{run_id}
 GET  /v1/fleet/runs/{run_id}/workers
 GET  /v1/fleet/workers/{worker_id}
+PATCH /v1/fleet/workers/{worker_id}
 POST /v1/fleet/workers/{worker_id}/interrupt
 POST /v1/fleet/workers/{worker_id}/restart
+POST /v1/fleet/workers/{worker_id}/revive
 POST /v1/fleet/runs/{run_id}/stop
 ```
 
 Action endpoints call the same manager controls as the CLI and record their
-decisions in the fleet ledger.
+decisions in the fleet ledger. For native local workers running on Runtime
+threads (`fleet_worker_thread_executor`), `POST /v1/fleet/workers/{worker_id}/revive`
+resumes from the worker's saved checkpoint while keeping the same `worker_id`
+and `runtime_thread_id` (refusing retired or unprovable workers with `409`),
+and `PATCH /v1/fleet/workers/{worker_id}` (`fleet_worker_model_hotswitch`)
+hot-switches `model_provider` / `model` after validating `WorkerModelPool`
+and route preflight, deferring mid-turn switches to the next turn boundary.
 
 ## Manager-Agent Runbook
 
@@ -764,6 +927,8 @@ Classify the worker before taking action:
 - `needs-human`: missing authority, secret request, destructive operation,
   repeated restart exhaustion, ambiguous product decision, or conflicting
   evidence that the manager cannot resolve from typed artifacts.
+- `not startable`: the issue or task has no `agent-ready` grant from a
+  maintainer; do not pick it up, implement it, or dispatch a worker against it.
 
 Choose one typed action:
 
@@ -894,11 +1059,10 @@ For current enforcement behavior, use [Modes](MODES.md),
 task instructions, arguments, logs, and receipts; adapter and Runtime layers
 must continue to redact or reject them independently of fleet selection.
 
-## Child grants: 0.10.1 scope and the 0.11 rework (#6298)
+## Child grants and follow-up rework (#6298)
 
 A child's authority is one grant object, `ChildGrant`
-(`crates/agent-contract/src/worker_profile.rs`). It shipped in v0.10.0 (966ef974e1,
-#5633). It has `files` (none / read / write), `shell` (none / inspect /
+(`crates/agent-contract/src/worker_profile.rs`). It has `files` (none / read / write), `shell` (none / inspect /
 verify / full), `network`, `desktop`, a tool `surface`, the caller's explicit
 `scope`, and `spawn`. Roles are presets over it (`ChildGrant::for_role`), and
 `ChildGrant::resolve` intersects the preset with the parent-derived profile
@@ -906,11 +1070,11 @@ and the caller's scope. The child's tool catalog, its dispatch refusals, and
 its capability envelope all read the same grant, so a tool the child can see
 is a tool it can call. `desktop` is in no preset.
 
-`ShellGrant::Verify` also shipped in v0.10.0: the Verifier preset gets the
+`ShellGrant::Verify` gives the Verifier preset the
 bounded built-in verification surface (default workspace checks, pure test
 selection, bounded Git fetch and merge-tree) instead of a shell grammar.
 
-**Other fixes shipped by v0.10.0** (on top of the grant):
+Additional grant invariants:
 
 - Children never inherit desktop or computer-control tools (b5e48cd31, #6296).
 - A bounded verify surface for Git: `fetch` against a configured remote name
@@ -920,8 +1084,7 @@ selection, bounded Git fetch and merge-tree) instead of a shell grammar.
 - One reasoning vocabulary (c2bc1244d). Token budgets are tracked but never
   enforced (a7a8bdb33).
 
-**0.10.1 scope.** This release adds no new grant-model code. #6298 is
-re-scoped to the remainder below, which lands in 0.11 as its own slices.
+**Planned follow-up.** #6298 tracks the remaining rework below:
 
 **0.11 remainder** (one slice at a time):
 

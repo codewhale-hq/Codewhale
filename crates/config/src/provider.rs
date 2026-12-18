@@ -23,6 +23,7 @@ pub enum WireFormat {
     Responses,
     /// Native Anthropic Messages API (`/v1/messages`).
     AnthropicMessages,
+    GenerateContent,
 }
 
 /// How a user obtains or supplies credentials for a built-in provider.
@@ -89,6 +90,9 @@ impl WirePolicy {
             "responses" => Some(WireFormat::Responses),
             "messages" | "anthropic_messages" | "anthropic-messages" => {
                 Some(WireFormat::AnthropicMessages)
+            }
+            "generate-content" | "generate_content" | "generatecontent" | "gemini" => {
+                Some(WireFormat::GenerateContent)
             }
             _ => None,
         }
@@ -196,11 +200,15 @@ pub const fn credential_help(kind: ProviderKind) -> CredentialHelp {
 fn is_exact_https_route(base_url: &str, expected_authority: &str, expected_path: &str) -> bool {
     // URL schemes and host names are ASCII case-insensitive; paths are not.
     // Do not lowercase the whole URL here: a differently-cased path is a
-    // neighboring route, not the official endpoint. Keep this intentionally
-    // dependency-free because provider metadata is used by low-level config
-    // callers that should not need URL parsing machinery just for this guard.
+    // neighboring route, not the official endpoint. Trailing slashes are
+    // insignificant before the path comparison because the transport trims
+    // them all (`trim_end_matches('/')`) before dialing, so a route spelled
+    // with repeated trailing slashes still reaches this exact endpoint.
+    // Keep this intentionally dependency-free because provider metadata is
+    // used by low-level config callers that should not need URL parsing
+    // machinery just for this guard.
     let trimmed = base_url.trim();
-    let normalized = trimmed.strip_suffix('/').unwrap_or(trimmed);
+    let normalized = trimmed.trim_end_matches('/');
     let Some((scheme, authority_and_path)) = normalized.split_once("://") else {
         return false;
     };
@@ -213,10 +221,32 @@ fn is_exact_https_route(base_url: &str, expected_authority: &str, expected_path:
         && path == expected_path
 }
 
+/// Whether a configured route is a bare official HTTPS host with no path
+/// (`https://<authority>`, trailing slashes insignificant).
+///
+/// Complements [`is_exact_https_route`] for the one shape the transport
+/// normalizes onto the exact route: a version-less base URL gets `/v1`
+/// appended by the client before the request is dialed, and the transport
+/// trims every trailing slash first, so a bare official host — however many
+/// trailing slashes it carries — is the same first-party endpoint as its
+/// documented `/v1` spelling.
+fn is_bare_https_authority(base_url: &str, expected_authority: &str) -> bool {
+    let trimmed = base_url.trim();
+    let normalized = trimmed.trim_end_matches('/');
+    let Some((scheme, authority)) = normalized.split_once("://") else {
+        return false;
+    };
+    scheme.eq_ignore_ascii_case("https") && authority.eq_ignore_ascii_case(expected_authority)
+}
+
 /// Whether a configured route is exactly the official Kimi Code endpoint.
 ///
-/// A trailing slash is insignificant, but neighboring Kimi-hosted paths must
-/// not inherit membership-plan credentials merely because they share a host.
+/// The membership plan is served on both official hosts, `api.kimi.com` and
+/// the overseas alias `api.kimi.ai`; saved settings keep the alias verbatim,
+/// so the route gate must learn it or the membership contract silently
+/// misses there. Trailing slashes are insignificant, but neighboring
+/// Kimi-hosted paths must not inherit membership-plan credentials merely
+/// because they share a host.
 #[must_use]
 pub fn is_exact_kimi_code_route(kind: ProviderKind, base_url: &str) -> bool {
     if kind != ProviderKind::Moonshot {
@@ -224,6 +254,7 @@ pub fn is_exact_kimi_code_route(kind: ProviderKind, base_url: &str) -> bool {
     }
 
     is_exact_https_route(base_url, "api.kimi.com", "coding/v1")
+        || is_exact_https_route(base_url, "api.kimi.ai", "coding/v1")
 }
 
 /// Whether a configured Ollama route is exactly the hosted OpenAI-compatible
@@ -274,12 +305,9 @@ pub fn is_exact_xai_platform_route(kind: ProviderKind, base_url: &str) -> bool {
 /// Completions endpoints.
 ///
 /// Z.ai-only request fields must not leak to compatible gateways merely
-/// because they expose the same model id. Both api.z.ai products (Coding
-/// Plan and general platform) and BigModel's general platform endpoint are
-/// first-party: `open.bigmodel.cn/api/paas/v4` is the same open platform
-/// whose docs prescribe the same `thinking` / `reasoning_effort` dialect
-/// (including the forced-thinking GLM-5.3 family), and the bundled catalog
-/// already lists it as the Z.ai catalog API. Neighboring paths — including
+/// because they expose the same model id. Both api.z.ai and open.bigmodel.cn
+/// products (Coding Plan and general platform) are first-party and share the
+/// `thinking` / `reasoning_effort` dialect. Neighboring paths — including
 /// BigModel's `/preview` — remain distinct, mirroring the web-search and
 /// official-endpoint families.
 #[must_use]
@@ -287,6 +315,7 @@ pub fn is_exact_zai_chat_route(kind: ProviderKind, base_url: &str) -> bool {
     kind == ProviderKind::Zai
         && (is_exact_https_route(base_url, "api.z.ai", "api/coding/paas/v4")
             || is_exact_https_route(base_url, "api.z.ai", "api/paas/v4")
+            || is_exact_https_route(base_url, "open.bigmodel.cn", "api/coding/paas/v4")
             || is_exact_https_route(base_url, "open.bigmodel.cn", "api/paas/v4"))
 }
 
@@ -295,11 +324,21 @@ pub fn is_exact_zai_chat_route(kind: ProviderKind, base_url: &str) -> bool {
 ///
 /// This deliberately excludes the `/anthropic` routes: those use the native
 /// Messages adapter and do not share Chat Completions token-limit fields.
+/// The bare official hosts (`https://api.minimax.io`, `https://api.minimaxi.com`,
+/// no path) count as first-party too: the client normalizes a version-less
+/// base URL by appending `/v1`, so a bare-host configuration dials the same
+/// documented endpoint as its `/v1` spelling and must not be classified as
+/// a gateway. Repeated trailing slashes count too: the transport trims them
+/// all before appending `/v1`, so their classification must match what is
+/// actually dialed. Neighboring spellings — explicit ports, other paths,
+/// HTTP downgrades — stay fail-closed like the rest of the exact-route family.
 #[must_use]
 pub fn is_exact_minimax_chat_route(kind: ProviderKind, base_url: &str) -> bool {
     kind == ProviderKind::Minimax
         && (is_exact_https_route(base_url, "api.minimax.io", "v1")
-            || is_exact_https_route(base_url, "api.minimaxi.com", "v1"))
+            || is_exact_https_route(base_url, "api.minimaxi.com", "v1")
+            || is_bare_https_authority(base_url, "api.minimax.io")
+            || is_bare_https_authority(base_url, "api.minimaxi.com"))
 }
 
 /// Whether a configured route is one of MiniMax's exact first-party
@@ -501,12 +540,25 @@ pub fn wire_dialect_prefers_responses(wire: Option<&str>) -> bool {
 /// unrecognized value is most likely a typo of the one string that switches
 /// the endpoint's protocol, so it is logged before degrading to the default
 /// policy — the parse stays total and forward-compatible.
+pub fn wire_dialect_prefers_generate_content(wire: Option<&str>) -> bool {
+    let Some(raw) = wire.map(str::trim).filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    let normalized = raw.to_ascii_lowercase().replace(['_', ' '], "-");
+    matches!(
+        normalized.as_str(),
+        "generate-content" | "generatecontent" | "gemini" | "google-generate-content"
+    )
+}
+
 #[must_use]
 pub fn wire_dialect_override(table: &str, wire: Option<&str>) -> Option<WireFormat> {
     if wire_dialect_prefers_responses(wire) {
         Some(WireFormat::Responses)
     } else if wire_dialect_prefers_anthropic(wire) {
         Some(WireFormat::AnthropicMessages)
+    } else if wire_dialect_prefers_generate_content(wire) {
+        Some(WireFormat::GenerateContent)
     } else {
         if let Some(raw) = wire.map(str::trim).filter(|value| !value.is_empty()) {
             let normalized = raw.to_ascii_lowercase().replace(['_', ' '], "-");
@@ -769,6 +821,10 @@ mod tests {
             ProviderKind::Moonshot,
             "HTTPS://API.KIMI.COM/coding/v1/"
         ));
+        assert!(is_exact_kimi_code_route(
+            ProviderKind::Moonshot,
+            "https://api.kimi.com/coding/v1//"
+        ));
         for neighboring_route in [
             "https://api.kimi.com/CODING/v1",
             "https://api.kimi.com/coding/V1",
@@ -776,11 +832,49 @@ mod tests {
             "https://api.kimi.com:443/coding/v1",
             "https://api.kimi.com/coding/v1?preview=1",
             "https://api.kimi.com/coding/v1#fragment",
-            "https://api.kimi.com/coding/v1//",
         ] {
             assert!(
                 !is_exact_kimi_code_route(ProviderKind::Moonshot, neighboring_route),
                 "{neighboring_route} must not inherit Kimi Code membership semantics"
+            );
+        }
+    }
+
+    /// The vendor serves the Kimi Code membership plan on the overseas alias
+    /// host, and saved settings keep it verbatim, so the exact route gate
+    /// must accept it on the same terms as the default host — and lookalike
+    /// hosts, neighboring paths, and scheme downgrades must stay outside.
+    #[test]
+    fn kimi_code_route_gate_covers_both_membership_hosts() {
+        for base_url in [
+            "https://api.kimi.ai/coding/v1",
+            "https://api.kimi.ai/coding/v1/",
+            "https://api.kimi.ai/coding/v1//",
+            "HTTPS://API.KIMI.AI/coding/v1/",
+            "  https://api.kimi.ai/coding/v1  ",
+        ] {
+            assert!(
+                is_exact_kimi_code_route(ProviderKind::Moonshot, base_url),
+                "{base_url} must stay an exact Kimi Code membership route"
+            );
+            assert_eq!(
+                credential_help_for_route(ProviderKind::Moonshot, base_url).credential_url,
+                Some(KIMI_CODE_MEMBERSHIP_PLAN_CONSOLE_URL),
+                "{base_url} must keep the membership credential referral"
+            );
+        }
+        for lookalike in [
+            "https://api.kimi.ai/CODING/v1",
+            "https://api.kimi.ai/coding/V1",
+            "http://api.kimi.ai/coding/v1",
+            "https://api.kimi.ai:443/coding/v1",
+            "https://api.kimi.ai/coding/v1?preview=1",
+            "https://api.kimi.cn/coding/v1",
+            "https://api.kimi.ai/v1",
+        ] {
+            assert!(
+                !is_exact_kimi_code_route(ProviderKind::Moonshot, lookalike),
+                "{lookalike} must not inherit Kimi Code membership semantics"
             );
         }
     }
@@ -834,7 +928,11 @@ mod tests {
 
     #[test]
     fn direct_moonshot_route_matching_is_exact() {
-        for route in ["HTTPS://API.MOONSHOT.AI/v1/", "HTTPS://API.MOONSHOT.CN/v1/"] {
+        for route in [
+            "HTTPS://API.MOONSHOT.AI/v1/",
+            "HTTPS://API.MOONSHOT.CN/v1/",
+            "https://api.moonshot.ai/v1//",
+        ] {
             assert!(is_exact_moonshot_platform_route(
                 ProviderKind::Moonshot,
                 route
@@ -846,7 +944,6 @@ mod tests {
             "https://api.moonshot.ai:443/v1",
             "https://api.moonshot.ai/v1?preview=1",
             "https://api.moonshot.ai/v1#fragment",
-            "https://api.moonshot.ai/v1//",
             "https://api.moonshot.ai/v1/chat/completions",
             "https://api.moonshot.cn/v1/chat/completions",
             "https://api.kimi.com/coding/v1",
@@ -866,6 +963,10 @@ mod tests {
     fn direct_xai_route_matching_is_exact() {
         assert!(is_exact_xai_platform_route(
             ProviderKind::Xai,
+            "https://api.x.ai/v1//"
+        ));
+        assert!(is_exact_xai_platform_route(
+            ProviderKind::Xai,
             "HTTPS://API.X.AI/v1/"
         ));
         for neighboring_route in [
@@ -874,7 +975,6 @@ mod tests {
             "https://api.x.ai:443/v1",
             "https://api.x.ai/v1?preview=1",
             "https://api.x.ai/v1#fragment",
-            "https://api.x.ai/v1//",
             "https://api.x.ai/v1/chat/completions",
             "https://gateway.example/v1",
         ] {
@@ -897,9 +997,12 @@ mod tests {
             "HTTPS://API.Z.AI/api/paas/v4",
             // BigModel's general platform endpoint is the same first-party
             // open platform; authority case stays insignificant.
+            "https://open.bigmodel.cn/api/coding/paas/v4",
+            "https://open.bigmodel.cn/api/coding/paas/v4/",
             "https://open.bigmodel.cn/api/paas/v4",
             "https://open.bigmodel.cn/api/paas/v4/",
             "HTTPS://OPEN.BIGMODEL.CN/api/paas/v4",
+            "https://api.z.ai/api/paas/v4//",
         ] {
             assert!(is_exact_zai_chat_route(ProviderKind::Zai, route), "{route}");
         }
@@ -909,13 +1012,9 @@ mod tests {
             "https://api.z.ai/API/paas/v4",
             "https://api.z.ai/api/paas/v4?preview=1",
             "https://api.z.ai/api/paas/v4#fragment",
-            "https://api.z.ai/api/paas/v4//",
             "https://api.z.ai/api/paas/v4/chat/completions",
-            // BigModel neighbors: the undocumented coding path and the
-            // preview product stay fail-closed, like the official-endpoint
-            // and web-search families.
             "https://open.bigmodel.cn/api/paas/v4/preview",
-            "https://open.bigmodel.cn/api/coding/paas/v4",
+            "https://open.bigmodel.cn/api/v1",
             "http://open.bigmodel.cn/api/paas/v4",
             "https://open.bigmodel.cn/API/paas/v4",
             "https://gateway.example/v1",
@@ -941,6 +1040,14 @@ mod tests {
             "https://api.minimax.io/v1",
             "https://api.minimaxi.com/v1/",
             "HTTPS://API.MINIMAX.IO/v1",
+            // Bare official hosts: the client appends `/v1` to a version-less
+            // base URL, so these dial the same first-party endpoint.
+            "https://api.minimax.io",
+            "https://api.minimaxi.com/",
+            "HTTPS://API.MINIMAXI.COM",
+            "https://api.minimax.io//",
+            "https://api.minimaxi.com///",
+            "https://api.minimax.io/v1//",
         ] {
             assert!(
                 is_exact_minimax_chat_route(ProviderKind::Minimax, route),
@@ -953,11 +1060,17 @@ mod tests {
             "https://api.minimax.io/V1",
             "https://api.minimax.io/v1?preview=1",
             "https://api.minimax.io/v1#fragment",
-            "https://api.minimax.io/v1//",
             "https://api.minimax.io/v1/chat/completions",
             "https://api.minimax.io/anthropic",
             "https://api.minimaxi.com/anthropic",
             "https://gateway.example/v1",
+            // Bare-host neighbors: a differently-cased scheme is a downgrade,
+            // an explicit port and lookalike or neighboring hosts stay
+            // fail-closed even without a path.
+            "http://api.minimax.io",
+            "https://api.minimax.io:443",
+            "https://api.minimax.io.evil.example",
+            "https://gateway.example",
         ] {
             assert!(
                 !is_exact_minimax_chat_route(ProviderKind::Minimax, neighboring_route),
@@ -976,6 +1089,7 @@ mod tests {
             "https://api.minimax.io/anthropic",
             "https://api.minimaxi.com/anthropic/",
             "HTTPS://API.MINIMAX.IO/anthropic",
+            "https://api.minimax.io/anthropic//",
         ] {
             assert!(
                 is_exact_minimax_anthropic_route(ProviderKind::MinimaxAnthropic, route),
@@ -988,7 +1102,6 @@ mod tests {
             "https://api.minimax.io/Anthropic",
             "https://api.minimax.io/anthropic?preview=1",
             "https://api.minimax.io/anthropic#fragment",
-            "https://api.minimax.io/anthropic//",
             "https://api.minimax.io/anthropic/v1/messages",
             "https://api.minimax.io/v1",
             "https://gateway.example/anthropic",
@@ -1005,6 +1118,79 @@ mod tests {
             ProviderKind::Minimax,
             DEFAULT_MINIMAX_ANTHROPIC_BASE_URL
         ));
+    }
+
+    #[test]
+    fn exact_https_route_ignores_repeated_trailing_slashes_and_bare_hosts() {
+        // Trailing slashes: the transport trims them all before dialing, so
+        // the guard must ignore any number of them; the single-slash spelling
+        // already matched upstream.
+        for base_url in [
+            "https://api.minimax.io/v1",
+            "https://api.minimax.io/v1/",
+            "https://api.minimax.io/v1//",
+            "https://api.minimax.io/v1///",
+        ] {
+            assert!(
+                is_exact_https_route(base_url, "api.minimax.io", "v1"),
+                "{base_url} must reach the official endpoint"
+            );
+        }
+
+        // Bare authorities: a version-less official host dials the same
+        // first-party endpoint once the client appends `/v1`. The arm is
+        // wired into the Chat Completions guard only: the Messages transport
+        // appends `/v1/messages`, not `/anthropic/v1/messages`, so a bare
+        // host does not reach the `/anthropic` route and must stay
+        // fail-closed there.
+        for base_url in [
+            "https://api.minimax.io",
+            "https://api.minimax.io/",
+            "https://api.minimax.io//",
+            "HTTPS://API.MINIMAX.IO",
+        ] {
+            assert!(
+                is_bare_https_authority(base_url, "api.minimax.io"),
+                "{base_url} must classify as the bare official host"
+            );
+            assert!(
+                is_exact_minimax_chat_route(ProviderKind::Minimax, base_url),
+                "{base_url} must not be misclassified as a gateway route"
+            );
+            assert!(
+                !is_exact_minimax_anthropic_route(ProviderKind::MinimaxAnthropic, base_url),
+                "{base_url} must not satisfy the Anthropic guard without a /anthropic path"
+            );
+        }
+
+        // Different hosts stay non-exact, bare or not, and explicit ports or
+        // HTTP downgrades stay fail-closed like the rest of the family.
+        for base_url in [
+            "https://gateway.example/v1",
+            "https://gateway.example",
+            "https://gateway.example//",
+            "https://api.minimax.io.evil.example/v1",
+            "https://api.minimax.io.evil.example",
+            "https://api.minimax.io:443",
+            "http://api.minimax.io",
+        ] {
+            assert!(
+                !is_exact_https_route(base_url, "api.minimax.io", "v1"),
+                "{base_url} must not inherit the official route semantics"
+            );
+            assert!(
+                !is_bare_https_authority(base_url, "api.minimax.io"),
+                "{base_url} must not classify as the bare official host"
+            );
+            assert!(
+                !is_exact_minimax_chat_route(ProviderKind::Minimax, base_url),
+                "{base_url} must not be classified as a first-party MiniMax route"
+            );
+            assert!(
+                !is_exact_minimax_anthropic_route(ProviderKind::MinimaxAnthropic, base_url),
+                "{base_url} must not be classified as a first-party MiniMax Messages route"
+            );
+        }
     }
 
     #[test]

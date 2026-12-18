@@ -81,14 +81,8 @@ export const RELEASE_STATE_LABEL: Record<ReleaseState, LocalizedText> = {
 
 export const PROJECT_RELEASES: { name: string; state: ReleaseState; body: LocalizedText; href: string }[] = [
   {
-    name: "0.10.5",
-    state: "progress",
-    body: projectText("thisReleaseSimplifiesTheWholeProduct"),
-    href: `${MILESTONE}/76`,
-  },
-  {
     name: "0.11",
-    state: "planned",
+    state: "progress",
     body: projectText("thisReleaseReworksTheArchitectureWithSmaller"),
     href: `${MILESTONE}/72`,
   },
@@ -128,7 +122,6 @@ export const PROJECT_COPY = {
   loopHelp: projectText("seeWhereToHelp"),
 
   mergedPageHeading: projectText("mergedInTheLastFewDays"),
-  mergedPageScope: projectText("eachOfThesePullRequestsMergedUnder"),
   openNowHeading: projectText("pickUpSomethingOpenNow"),
   openNowScope: projectText("theseIssuesCarryTheHelpWantedLabel"),
   milestoneProgress: projectText("closedOfTotalClosed"),
@@ -148,8 +141,8 @@ export const PROJECT_COPY = {
       body: projectText("aMaintainerAnswersWithWhatFitsOr"),
     },
     {
-      title: projectText("sendThePullRequest"),
-      body: projectText("linkTheIssueInYourPullRequest"),
+      title: projectText("shareYourBranchOnTheIssue"),
+      body: projectText("addADesignAFailingTestOrA"),
     },
   ],
   standingHeading: projectText("sendTheseWithoutAsking"),
@@ -194,8 +187,13 @@ export const CONTRIBUTION_ROUTES: ContributionRoute[] = [
   },
   {
     have: projectText("aFixATranslationAProviderOr"),
-    place: projectText("pullRequest"),
-    href: `${REPO_URL}/blob/main/CONTRIBUTING.md#standing-projects`,
+    place: projectText("contributionIssue"),
+    href: `${NEW_ISSUE}?template=contribution.yml`,
+  },
+  {
+    have: projectText("aPluginCatalogEntry"),
+    place: projectText("pluginMarketplace"),
+    href: "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
   },
   {
     have: projectText("aNewFeature"),

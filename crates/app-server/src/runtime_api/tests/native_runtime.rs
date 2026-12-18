@@ -445,17 +445,32 @@ fn native_real_owner_automation_destination_and_revision_are_preserved() -> Resu
             .unwrap_err(),
             403,
         );
-        let mut elevated = body(&id);
-        elevated["auto_approve"] = json!(true);
-        status(
-            rig.call(
-                "runtime/automation/create",
-                json!({"operation_key":"elevated-auto","body":elevated}),
-            )
-            .await
-            .unwrap_err(),
-            400,
-        );
+        // The permissions an owner ticks off are carried through, not refused.
+        // `allow_shell` is absent from the native body schema, so only the two
+        // bits the protocol spells are exercised here; the HTTP route takes all
+        // three. Each fixture is deleted again so the list counts below still
+        // describe the records this test means to keep.
+        for (op_key, field) in [
+            ("elevated-auto", "auto_approve"),
+            ("elevated-trust", "trust_mode"),
+        ] {
+            let mut elevated = body(&id);
+            elevated[field] = json!(true);
+            let elevated = rig
+                .call(
+                    "runtime/automation/create",
+                    json!({"operation_key": op_key, "body": elevated}),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("native create must accept {field}: {error}"));
+            assert_eq!(elevated[field], json!(true), "{field}");
+            assert_eq!(elevated["status"], json!("paused"), "{field}");
+            rig.state
+                .automations
+                .lock()
+                .await
+                .delete_automation(elevated["id"].as_str().unwrap())?;
+        }
         let created = rig
             .call(
                 "runtime/automation/create",
@@ -531,6 +546,7 @@ fn native_real_owner_automation_destination_and_revision_are_preserved() -> Resu
                 .revision,
             latest_revision
         );
+
         Ok(())
     })
 }

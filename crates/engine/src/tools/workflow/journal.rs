@@ -5,7 +5,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::{BufRead, Write};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use tracing::warn;
@@ -101,6 +101,7 @@ impl WorkflowWorkspaceState {
             .map_err(|err| err.to_string())
     }
 
+    #[cfg(test)]
     pub fn record_snapshot(&self, record: &WorkflowRunRecord) {
         if let Err(err) = self.try_record_snapshot(record) {
             warn!("workflow journal snapshot failed: {err}");
@@ -302,10 +303,24 @@ impl WorkflowRunJournal {
         let mut line =
             serde_json::to_string(record).map_err(|err| std::io::Error::other(err.to_string()))?;
         line.push('\n');
-        let mut file = codewhale_util::fs_confined::open_append(&self.root, &self.ledger_path)?;
-        file.write_all(line.as_bytes())?;
-        file.sync_all()?;
-        Ok(())
+        let snapshot = matches!(record, WorkflowJournalRecord::Snapshot { .. });
+        if snapshot && self.ends_with_torn_line() {
+            line.insert(0, '\n');
+        }
+        codewhale_util::fs_confined::append_durable(&self.root, &self.ledger_path, line.as_bytes())
+    }
+
+    fn ends_with_torn_line(&self) -> bool {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut file) =
+            codewhale_util::fs_confined::open_read_shared(&self.root, &self.ledger_path)
+        else {
+            return false;
+        };
+        let mut last = [0u8; 1];
+        file.seek(SeekFrom::End(-1)).is_ok()
+            && file.read_exact(&mut last).is_ok()
+            && last[0] != b'\n'
     }
 
     fn append_snapshot(&self, record: &WorkflowRunRecord) -> std::io::Result<()> {
@@ -333,6 +348,7 @@ impl WorkflowRunJournal {
 mod tests {
     use super::super::{WORKFLOW_RUN_DISPATCH_FAILURES_MAX_RETAINED, WorkflowUiEventKind};
     use super::*;
+    use std::io::Write;
 
     /// #5582: a degraded run must never project as an ordinary success
     /// to owner-level consumers.
@@ -360,7 +376,6 @@ mod tests {
             source_path: None,
             workflow_id: Some("fixture".to_string()),
             workflow_goal: Some("journal test".to_string()),
-            token_budget: None,
             child_ids: Vec::new(),
             progress_count: 0,
             progress: Vec::new(),
@@ -371,12 +386,10 @@ mod tests {
             dispatch_failure_count: 0,
             dispatch_failures: Vec::new(),
             result: None,
-            execution: None,
             error: None,
             verify_on_complete: false,
             verification: None,
             plan_approval: None,
-            gate_status: Vec::new(),
             usage: None,
             events_total: 0,
             events_dropped: 0,
@@ -654,6 +667,35 @@ mod tests {
     }
 
     #[test]
+    fn recovery_snapshot_survives_a_torn_last_line() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let state = WorkflowWorkspaceState::open(tmp.path());
+        state.record_snapshot(&sample_record("workflow_torn", WorkflowRunStatus::Running));
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(state.journal_path())
+            .expect("open journal")
+            .write_all(br#"{"kind":"progress","run_id":"workflow_to"#)
+            .expect("write torn tail");
+
+        WorkflowWorkspaceState::open(tmp.path());
+        let reopened = WorkflowWorkspaceState::open_preserving_running(tmp.path());
+        let run = reopened
+            .runs
+            .lock()
+            .expect("runs lock")
+            .get("workflow_torn")
+            .cloned()
+            .expect("hydrated run");
+        assert_eq!(
+            run.status,
+            WorkflowRunStatus::Failed,
+            "the recovery snapshot must not be glued onto the torn line"
+        );
+        assert_eq!(run.lifecycle_seq, 2);
+    }
+
+    #[test]
     fn host_cancel_hydrates_a_journal_without_live_process_state() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let state = WorkflowWorkspaceState::open(tmp.path());
@@ -703,7 +745,6 @@ mod tests {
                 workflow_id: Some("fixture".to_string()),
                 workflow_goal: Some("review release".to_string()),
                 source_path: None,
-                token_budget: None,
                 max_concurrent: None,
             },
         ));

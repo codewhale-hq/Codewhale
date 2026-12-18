@@ -4,13 +4,12 @@
 
 Codewhale Engine is the existing Rust execution runtime. The
 [Runtime API](RUNTIME_API.md) is its client interface, and
-[TypeScript mods](EXTENSIONS.md) contribute reviewed extensions.
+[TypeScript mods](EXTENSIONS.md) contribute reviewed plugins.
 
-Current boundary note (read the workspace version from `Cargo.toml`; this
-boundary has held since v0.9.1):
-- `crates/tui` is still the live end-user runtime for the TUI, runtime API, task manager, and tool execution loop.
-- Other workspace crates are being split out incrementally, but they are not yet the sole runtime source of truth.
-- `crates/net` owns network policy/auditing, destination and DNS guards, proxy resolution, and Claude import planning. Host tool context, transport grants, redirects and response limits stay with their callers. Pure extension-host settings belong to `crates/config`.
+Current boundary note (read the workspace version from `Cargo.toml`):
+- `crates/engine` owns the turn loop, tool execution and runtime thread state. `crates/app-server` exposes the Runtime API. `crates/tui` handles terminal input, rendering and terminal-specific integration.
+- Treat a local `codewhale-inference/` checkout as an independent repository. Keep it beside this workspace when setting up a new checkout.
+- `crates/net` owns network policy/auditing, destination and DNS guards, proxy resolution, and Claude import planning. Host tool context, transport grants, redirects and response limits stay with their callers. Pure plugin-host settings belong to `crates/config`.
 - `crates/notify` owns shared notification payload redaction, attention/category gates, sound policy, and local audio dispatch. TUI retains terminal sinks and native hosts retain banner submission.
 - `crates/util` owns shared string/path/atomic-write helpers, confined workspace file access, link and file-identity checks, bundle file readers, the `.git` name rule and the exclusive file lock.
 - `crates/dependencies` owns external-tool resolution and bounded subprocess probes (git, python, node, bun); `crates/snapshot` the pre/post-turn side-repo snapshots; `crates/lsp` the language-server client; `crates/repl` the Python REPL runtime and its stdin protocol.
@@ -32,7 +31,7 @@ rather than a traced write path.
 - The LSP subsystem (`crates/lsp/src/`) is fully wired into the engine's
   post-tool-execution path (`core/engine/lsp_hooks.rs`), providing inline
   diagnostics after `File` write, edit, and patch actions.
-- The swarm agent system was removed in v0.8.5. The active sub-agent surface is
+- There is no separate swarm agent system. The active sub-agent surface is
   the single `agent` tool; persistent RLM sessions are available through the
   deferred `rlm` action family.
   No model-visible swarm tool remains in the active codebase.
@@ -146,7 +145,7 @@ The complete list, generated from the manifests, is in
   bounded context fragments, the tool-call parser, and thread/session types.
   It does **not** own the agent loop: the live turn loop is
   `Engine::run_turn` in `crates/engine/src/core/engine/turn_loop.rs`, and
-  `crates/engine/src/core/` is a module inside the TUI crate, not this crate. A
+  `crates/engine/src/core/` belongs to the Engine crate. A
   placeholder `engine/` tree here once suggested otherwise — it had no callers
   and emitted `TurnComplete` without contacting a model — and was removed in
   v0.9.11. The source guard follows resolved local phase calls and still
@@ -203,8 +202,7 @@ The complete list, generated from the manifests, is in
 - **`crates/telemetry`** - Anonymous, user-disableable aggregate usage
   counting; the only crate allowed to build or send a telemetry payload
   (`docs/TELEMETRY.md`).
-- **`crates/workflow`** / **`crates/workflow-js`** - Workflow engine and its
-  QuickJS scripting layer (renamed from the whaleflow crates).
+- **`crates/workflow`** / **`crates/workflow-py`** - Fleet role/router primitives and the pure-Rust Monty Python sandbox for Dynamic Workflows and `execute_tools` (Code Mode).
 - **`crates/lane`** - Lane runtime: durable, attachable running instances of
   Fleet/Workflow work (`codewhale lane list/status/attach/logs/stop`).
 - **`crates/release`** / **`crates/build-support`** - Release checks and build
@@ -267,19 +265,18 @@ drives turns through Chat Completions.
   - `todo.rs` - Checklist tools plus legacy todo aliases
   - `tasks.rs` - Model-visible durable task, gate, background shell, and PR-attempt tools
   - `git.rs` - Read-only `git_status` / `git_diff` inspection wrappers
-  - `git_tool.rs` - The canonical action-based `Git` tool (`status | diff | log | show | blame`); per-action legacy aliases were removed in v0.9.3
+  - `git_tool.rs` - The canonical action-based `Git` tool (`status | diff | log | show | blame`); per-action legacy aliases have been removed
   - `git_history.rs` - Read-only `git_log` / `git_show` / `git_blame`
   - `github/` - Unified `github` tool family (read-only context plus guarded
     comment/closure actions backed by `gh`); deferred by default and
-    discoverable through `tool_search`
+    discoverable on demand
   - `automation.rs` - Model-visible scheduling tools over `AutomationManager`
   - `plan.rs` - Planning tools
-  - `subagent/` - Sub-agent launch and supervision. `agent` is the one
-    creation surface; `subagent/coord.rs` adds narrow coordination tools
-    (`agents/list`, `agents/message`, `agents/followup`, `agents/interrupt`,
-    `agents/wait`, `agents/coordinate`) over the existing manager. The
-    `agent_open`/`agent_eval`/`agent_close` lifecycle surface was retired
-    (see the `subagent/coord.rs` module doc)
+  - `subagent/` - Sub-agent launch and supervision. `agent` is the only
+    sub-agent tool; `subagent/coord.rs` holds the handlers its message,
+    followup, interrupt, claim and release actions dispatch to over the
+    existing manager. The `agent_open`/`agent_eval`/`agent_close` lifecycle
+    surface was retired (see the `subagent/coord.rs` module doc)
   - `spec.rs` - Tool specifications
   - `rlm.rs` - Persistent Recursive Language Model (RLM) sessions — persistent local Python REPL subprocesses (started through the same sandboxed launcher as `code_execution`, environment-scrubbed) with semantic helper calls and `var_handle` output support
 
@@ -308,6 +305,7 @@ drives turns through Chat Completions.
   - `registry.rs` - Language detection and the default server map: `rust-analyzer`,
     `gopls`, `pyright-langserver`, `typescript-language-server`, `jdtls`,
     `intelephense` (PHP), `vue-language-server`, `clangd` (`lsp/registry.rs:98-110`)
+  - `approval.rs` - per-folder approval receipts; the manager checks trust and approval before every spawn
   - Wired into the engine via `core/engine/lsp_hooks.rs` — called after every successful edit
 
 ### Security
@@ -336,7 +334,7 @@ drives turns through Chat Completions.
 - **`purge.rs`** - Agent-driven context purging (surgical message removal/rewriting)
 - **`pricing.rs`** - Cost estimation
 - **`prompts.rs`** - System prompt templates
-- **`runtime_api.rs`** - HTTP/SSE runtime API (`codewhale serve --http`)
+- **`runtime_api.rs`** - HTTP/SSE runtime API (`codewhale app-server --http`)
 - **`runtime_threads.rs`** - Durable thread/turn/item store + replayable event timeline
 - **`task_manager.rs`** - Durable queue, worker pool, task timelines and artifacts
 

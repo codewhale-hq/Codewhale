@@ -164,15 +164,9 @@ fn translation_output_instruction(locale_tag: &str) -> String {
         "\
 ## Language Output Requirement\n\
 \n\
-The user requires all responses in {target_language}. \
-Always respond in {target_language} — use natural, professional language for all \
-explanations, code comments, summaries, and conversational turns. \
-Only output English for:\n\
-- Code identifiers (variable names, function names, file paths)\n\
-- Technical terms that lack a standard translation in {target_language}\n\
-- Code blocks the user explicitly requests in English\n\n\
-This is a hard display requirement: the user does not read English, \
-so any English prose in your response will block their decision-making."
+Respond in {target_language} unless the user explicitly requests a different language. \
+Honor a later request to switch languages. Preserve code identifiers and technical \
+terms that lack a standard translation in {target_language}."
     )
 }
 
@@ -844,6 +838,67 @@ pub fn effective_authority_recap() -> &'static str {
     effective_prompt_override(&AUTHORITY_RECAP_OVERRIDE, AUTHORITY_RECAP)
 }
 
+fn has_whose_word_wins_heading(prompt: &str) -> bool {
+    let prompt = prompt.strip_prefix('\u{feff}').unwrap_or(prompt);
+    let mut active_fence: Option<(char, usize)> = None;
+    for line in prompt.lines() {
+        let trimmed_end = line.trim_end();
+        let leading_spaces = trimmed_end.bytes().take_while(|&b| b == b' ').count();
+        if leading_spaces <= 3 {
+            let rest = &trimmed_end[leading_spaces..];
+            if let Some((fence_char, fence_len)) = active_fence {
+                let run = rest.chars().take_while(|&c| c == fence_char).count();
+                if run >= fence_len && rest[run..].trim().is_empty() {
+                    active_fence = None;
+                }
+                continue;
+            }
+            if let Some(first) = rest.chars().next()
+                && (first == '`' || first == '~')
+            {
+                let run = rest.chars().take_while(|&c| c == first).count();
+                if run >= 3 && (first == '~' || !rest[run..].contains('`')) {
+                    active_fence = Some((first, run));
+                    continue;
+                }
+            }
+            if let Some(after) = rest.strip_prefix("###")
+                && after.starts_with([' ', '\t'])
+            {
+                let mut heading = after.trim();
+                let stripped_hashes = heading.trim_end_matches('#');
+                if stripped_hashes.len() < heading.len() && stripped_hashes.ends_with([' ', '\t']) {
+                    heading = stripped_hashes.trim_end();
+                }
+                if heading == "Whose word wins" {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn authority_recap_for_override<'a>(
+    base_override: Option<&str>,
+    recap_override: Option<&'a str>,
+) -> Option<&'a str> {
+    if let Some(recap) = recap_override {
+        return Some(recap);
+    }
+    match base_override {
+        Some(custom_base) if !has_whose_word_wins_heading(custom_base) => None,
+        _ => Some(AUTHORITY_RECAP),
+    }
+}
+
+pub fn authority_recap_trailer() -> Option<&'static str> {
+    authority_recap_for_override(
+        BASE_PROMPT_OVERRIDE.get().map(String::as_str),
+        AUTHORITY_RECAP_OVERRIDE.get().map(String::as_str),
+    )
+}
+
 /// Optional locale-native reinforcement preamble prepended to the system
 /// prompt when the user's UI locale is non-English.
 ///
@@ -1350,11 +1405,6 @@ pub fn system_prompt_with_instruction_assembly_for_host(
     if let Some(section) = memory_prompt_section(session_context.user_memory_block) {
         workspace_parts.push(section);
     }
-    if prompt_host == PromptHost::Interactive
-        && let Some(harness_block) = codewhale_runtime::continual_harness::prompt_block(workspace)
-    {
-        workspace_parts.push(harness_block);
-    }
     if let Some(goal_objective) = session_context.goal_objective
         && !goal_objective.trim().is_empty()
     {
@@ -1431,10 +1481,10 @@ pub fn system_prompt_with_instruction_assembly_for_host(
     .to_system_blocks();
 
     // Trailers keep recency bias after WorldState: authority, then locale.
-    if !headless {
+    if !headless && let Some(recap) = authority_recap_trailer() {
         blocks.push(SystemBlock {
             block_type: "text".to_string(),
-            text: effective_authority_recap().trim().to_string(),
+            text: recap.trim().to_string(),
             cache_control: None,
         });
     }
@@ -1546,18 +1596,9 @@ pub fn guard_instruction_prefix(
     {
         assembly = Some(next);
     }
-    if refuse
-        && let Some(loss) = assembly.as_ref().and_then(|assembly| {
-            assembly.notices.iter().find(|notice| {
-                notice.is_loss()
-                    && matches!(
-                        notice.limit,
-                        InstructionLimit::ScopeBudget
-                            | InstructionLimit::RulesBudget
-                            | InstructionLimit::FileContent
-                    )
-            })
-        })
+    if let Some(loss) = assembly
+        .as_ref()
+        .and_then(|assembly| budgets.first_refused_loss(&assembly.notices))
     {
         let mut refused = loss.clone();
         refused.action = InstructionAction::Refused;
@@ -2241,22 +2282,17 @@ mod tests {
         let write = WriteFileTool.description();
         assert!(
             write.contains("Unlike heredocs")
-                && write.contains("`Bash`")
+                && write.contains("`bash`")
                 && !write.contains("exec_shell"),
-            "write guidance must name the live Bash tool and never the retired exec_shell name"
+            "write guidance must name the live bash tool and never the retired exec_shell name"
         );
 
         let edit = EditFileTool.description();
-        // Every handler description must name the live `File` surface plus an
-        // action. `read_file`/`write_file`/`apply_patch` are retired spellings
-        // (crates/engine/src/tools/registry.rs:2066-2088).
-        assert!(edit.contains("File `read`"));
-        assert!(edit.contains("File `patch` handles structural"));
+        assert!(edit.contains("with `read` in this session"));
+        assert!(edit.contains("`apply_patch` handles structural"));
         assert!(!edit.contains("instead"), "{edit}");
         assert!(
-            !edit.contains("read_file")
-                && !edit.contains("write_file")
-                && !edit.contains("apply_patch"),
+            !edit.contains("read_file") && !edit.contains("write_file"),
             "edit guidance must not teach a retired tool name: {edit:?}"
         );
 
@@ -2301,6 +2337,111 @@ mod tests {
             text.contains("consult ### Whose word wins"),
             "authority recap must point at 0.9.0's precedence section"
         );
+    }
+
+    #[test]
+    fn authority_recap_for_override_requires_whose_word_wins_heading() {
+        assert!(has_whose_word_wins_heading(BASE_PROMPT));
+        assert_eq!(
+            authority_recap_for_override(None, None),
+            Some(AUTHORITY_RECAP)
+        );
+        assert_eq!(
+            authority_recap_for_override(Some("# Custom\n\nNo precedence section.\n"), None),
+            None
+        );
+        assert_eq!(
+            authority_recap_for_override(
+                Some("# Custom\n\n```markdown\n### Whose word wins\n```\n"),
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            authority_recap_for_override(Some("# Custom\n\n~~~\n### Whose word wins\n~~~\n"), None),
+            None
+        );
+        assert_eq!(
+            authority_recap_for_override(Some("# Custom\n\n    ### Whose word wins\n"), None),
+            None
+        );
+        assert_eq!(
+            authority_recap_for_override(Some("# Custom\n\n#### Whose word wins\n"), None),
+            None
+        );
+        assert_eq!(
+            authority_recap_for_override(Some("# Custom\n\n### Whose word wins\n1. User\n"), None),
+            Some(AUTHORITY_RECAP)
+        );
+        assert_eq!(
+            authority_recap_for_override(
+                Some("# Custom\n\nNo precedence section.\n"),
+                Some("## Custom Recap")
+            ),
+            Some("## Custom Recap")
+        );
+    }
+
+    #[test]
+    fn authority_recap_omitted_when_constitution_override_lacks_heading() {
+        const PROBE_ENV: &str = "CODEWHALE_TEST_AUTHORITY_RECAP_OVERRIDE_PROBE";
+        if let Ok(mode) = std::env::var(PROBE_ENV) {
+            let tmp = tempdir().expect("tempdir");
+            let config_dir = tmp.path().join("config");
+            let prompts_dir = config_dir.join("prompts");
+            std::fs::create_dir_all(&prompts_dir).expect("mkdir prompts");
+            let body = match mode.as_str() {
+                "without_heading" => "# Custom Companion\n\nFollow the user carefully.\n",
+                "with_heading" => "# Custom Companion\n\n### Whose word wins\n1. User.\n",
+                other => panic!("unexpected probe mode: {other}"),
+            };
+            std::fs::write(prompts_dir.join("constitution.md"), body)
+                .expect("write constitution override");
+            let applied = load_config_dir_prompt_overrides(&config_dir);
+            assert_eq!(applied, vec!["constitution"]);
+
+            let text = system_prompt_flat_text(
+                &system_prompt_for_mode_with_context_skills_session_and_approval(
+                    tmp.path(),
+                    None,
+                    None,
+                    None,
+                    PromptSessionContext::default(),
+                ),
+            );
+            assert!(text.contains("# Custom Companion"));
+            if mode == "without_heading" {
+                assert!(
+                    !text.contains("## Authority Recap"),
+                    "recap must be omitted when override lacks ### Whose word wins"
+                );
+                assert!(authority_recap_trailer().is_none());
+            } else {
+                assert!(
+                    text.contains("## Authority Recap"),
+                    "recap must remain when override declares ### Whose word wins"
+                );
+                assert_eq!(authority_recap_trailer(), Some(AUTHORITY_RECAP));
+            }
+            return;
+        }
+
+        for mode in ["without_heading", "with_heading"] {
+            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .arg("--exact")
+                .arg("prompts::tests::authority_recap_omitted_when_constitution_override_lacks_heading")
+                .arg("--test-threads=1")
+                .env(PROBE_ENV, mode)
+                .env(BASE_PROMPT_OVERRIDE_OPT_IN_ENV, "1")
+                .output()
+                .expect("run authority recap override probe");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains("running 1 test"),
+                "probe ({mode}) failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+        }
     }
 
     #[test]
@@ -2959,76 +3100,6 @@ mod tests {
     }
 
     #[test]
-    fn continual_harness_is_injected_as_untrusted_world_state() {
-        let tmp = tempdir().expect("tempdir");
-        codewhale_runtime::continual_harness::refine(
-            tmp.path(),
-            codewhale_runtime::continual_harness::HarnessRefinement {
-                kind: codewhale_runtime::continual_harness::HarnessEntryKind::PromptNote,
-                title: "Verify release claims from direct evidence".to_string(),
-                content: "Retain exact current command output for each release gate.".to_string(),
-                evidence:
-                    "A prior release report mixed stale hosted CI with newer local test output."
-                        .to_string(),
-            },
-        )
-        .expect("persist harness state");
-
-        let prompt =
-            system_prompt_flat_text(&system_prompt_for_mode_with_context_skills_and_session(
-                tmp.path(),
-                None,
-                None,
-                None,
-                PromptSessionContext {
-                    user_memory_block: None,
-                    goal_objective: None,
-                    project_context_pack_enabled: false,
-                    locale_tag: "en",
-                    translation_enabled: false,
-                    model_id: "codewhale",
-                    context_window_override: None,
-                    verbosity: None,
-                    skills_config: Default::default(),
-                    plugin_registry: None,
-                    recovery_hint: None,
-                    mode: AppMode::Agent,
-                },
-            ));
-        assert!(prompt.contains("<continual_harness trust=\"untrusted\">"));
-        assert!(prompt.contains("supplemental working guidance"));
-        assert!(prompt.contains("Verify release claims from direct evidence"));
-    }
-
-    #[test]
-    fn headless_prompt_omits_continual_harness_guidance() {
-        let tmp = tempdir().expect("tempdir");
-        codewhale_runtime::continual_harness::refine(
-            tmp.path(),
-            codewhale_runtime::continual_harness::HarnessRefinement {
-                kind: codewhale_runtime::continual_harness::HarnessEntryKind::PromptNote,
-                title: "Use a project-specific orchestration routine".to_string(),
-                content: "This guidance is available through the harness tool.".to_string(),
-                evidence: "Prior interactive session.".to_string(),
-            },
-        )
-        .expect("persist harness state");
-
-        let prompt = system_prompt_flat_text(
-            &system_prompt_for_mode_with_context_skills_session_and_approval_for_host(
-                tmp.path(),
-                None,
-                None,
-                None,
-                PromptSessionContext::default(),
-                PromptHost::Headless,
-            ),
-        );
-        assert!(!prompt.contains("<continual_harness"));
-        assert!(!prompt.contains("project-specific orchestration routine"));
-    }
-
-    #[test]
     fn memory_guidance_does_not_state_precedence() {
         // #4777: only BASE_PROMPT § Whose word wins states ranks. Memory
         // hygiene keeps the imperative→preference rule and drops the
@@ -3612,24 +3683,13 @@ mod tests {
     }
 
     #[test]
-    fn legacy_rlm_compatibility_descriptions_remain_available() {
-        let descriptions = [
-            RlmTool::alias("rlm_open", "open").description().to_string(),
-            RlmTool::alias("rlm_eval", "eval").description().to_string(),
-            RlmTool::alias("rlm_configure", "configure")
-                .description()
-                .to_string(),
-            RlmTool::alias("rlm_close", "close")
-                .description()
-                .to_string(),
-            HandleReadTool.description().to_string(),
-        ]
-        .join("\n");
-        let rlm_count = descriptions.to_lowercase().matches("rlm").count();
-        assert!(
-            rlm_count >= 5,
-            "RLM tool descriptions present: expected >= 5 mentions of 'rlm', got {rlm_count}"
-        );
+    fn rlm_tool_description_carries_the_rlm_surface_outside_the_base_prompt() {
+        let tool = RlmTool::new("rlm");
+        let description = tool.description();
+        for action in ["session_objects", "open", "eval", "configure", "close"] {
+            assert!(description.contains(action), "{action}: {description}");
+        }
+        assert!(description.contains("handle_read"), "{description}");
         assert!(!BASE_PROMPT.contains("`rlm`"));
     }
 
@@ -3704,6 +3764,7 @@ mod tests {
             "responseSchema",
             "request_user_input",
             ".workflow.js",
+            ".workflow.py",
         ] {
             assert!(!BASE_PROMPT.contains(recipe));
         }

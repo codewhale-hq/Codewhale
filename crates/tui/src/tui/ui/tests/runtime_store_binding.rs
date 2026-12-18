@@ -1289,7 +1289,7 @@ async fn refused_switch_keeps_the_live_session_and_its_manager_body() -> anyhow:
     app.runtime_turn_status = Some("in_progress".to_string());
     let current = tasks.session_store_binding().expect("host holds a store");
     let next_config = config.clone();
-    let (app, error) = crate::test_support::boxed_phase(move || async move {
+    let (mut app, error) = crate::test_support::boxed_phase(move || async move {
         let result =
             apply_loaded_session_config_snapshot(&mut app, &mut config, saved, next_config, false)
                 .await;
@@ -1320,6 +1320,25 @@ async fn refused_switch_keeps_the_live_session_and_its_manager_body() -> anyhow:
         .canonicalize()
         .unwrap_or_else(|_| current.data_dir.clone());
     assert_eq!(held_dir, expected_dir, "the host kept its own store");
+    app.runtime_turn_status = None;
+    let binding =
+        codewhale_engine::runtime_threads::RuntimeStoreBinding::for_store_dir(&target_store)?;
+    let held_target =
+        codewhale_engine::runtime_threads::RuntimeProcessOwnerLock::acquire(&target_store)?;
+    let config = fixture_config();
+    let error = crate::tui::ui::apply::adopt_runtime_store(&mut app, &config, binding)
+        .await
+        .expect_err("a competing store owner must refuse the trial open");
+    assert!(error.contains("could not be opened"), "{error}");
+    assert_eq!(app.input, "keep my draft");
+    assert_eq!(tasks.session_store_binding().as_ref(), Some(&current));
+    drop(
+        tasks
+            .prepare_store_release()
+            .await?
+            .expect("old Runtime still admits work"),
+    );
+    drop(held_target);
     tasks.shutdown_and_wait().await?;
     Ok(())
 }
@@ -1333,6 +1352,7 @@ fn fixture_thread(
     workspace: &std::path::Path,
 ) -> crate::runtime_threads::ThreadRecord {
     crate::runtime_threads::ThreadRecord {
+        origin: None,
         schema_version: 2,
         id: id.to_string(),
         created_at: chrono::Utc::now(),
@@ -1346,6 +1366,8 @@ fn fixture_thread(
         add_dirs: Vec::new(),
         workspace: workspace.to_path_buf(),
         mode: "agent".to_string(),
+        whale_id: None,
+        child_posture: None,
         permission_posture: None,
         allow_shell: false,
         trust_mode: false,
@@ -1357,11 +1379,14 @@ fn fixture_thread(
         task_id: None,
         title: None,
         parent_thread_id: None,
+        parent_edge_kind: None,
+        run_id: None,
         last_read: None,
         session_id: None,
         saved_session_checkpoint: None,
         executor: None,
         environment: None,
         agent_preset: None,
+        pull_request: None,
     }
 }

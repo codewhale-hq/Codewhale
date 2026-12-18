@@ -131,29 +131,35 @@ pub(crate) fn run(yes: bool, purge_data: bool) -> Result<()> {
     if purge_data {
         purge_targets(selected.as_deref())?;
     }
-    let result = remove(yes);
+    let mut package_managed = false;
+    let result = remove(yes, &mut package_managed);
     report_path_copies(selected.as_deref());
     let removed = result?;
-    if purge_data {
+    let outcome = if purge_data {
         if !yes {
-            return purge(false, selected.as_deref());
+            purge(false, selected.as_deref())
+        } else if removed {
+            purge(true, selected.as_deref())
+        } else {
+            println!(
+                "Data was not purged: this run did not remove a receipted installation. Data is shared by every install and is kept."
+            );
+            Ok(())
         }
-        if removed {
-            return purge(true, selected.as_deref());
-        }
-        println!(
-            "Data was not purged: this run did not remove a receipted installation. Data is shared by every install and is kept."
-        );
-        Ok(())
     } else {
         println!(
             "User data was not touched. To also delete Codewhale's own data directory, add --purge-data."
         );
         Ok(())
+    };
+    outcome?;
+    if package_managed {
+        return Err(super::PackageManaged("Not removed: use the command above.").into());
     }
+    Ok(())
 }
 
-fn remove(yes: bool) -> Result<bool> {
+fn remove(yes: bool, package_managed: &mut bool) -> Result<bool> {
     let identity = update_executable_identity()?;
     #[cfg(not(windows))]
     let identity = UpdateExecutableIdentity {
@@ -174,6 +180,7 @@ fn remove(yes: bool) -> Result<bool> {
             method.label(),
             codewhale_release::installs::manager_command(method, &identity.path)
         );
+        *package_managed = true;
         return Ok(false);
     }
     let primary_name = identity

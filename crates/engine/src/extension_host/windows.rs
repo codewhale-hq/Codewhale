@@ -1232,7 +1232,7 @@ impl CapabilitySid {
         let Some(address) = address else {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "this Windows build cannot derive LPAC capability SIDs (DeriveCapabilitySidsFromName is unavailable), so Native extension hosts are not supported here",
+                "this Windows build cannot derive LPAC capability SIDs (DeriveCapabilitySidsFromName is unavailable), so Native plugin hosts are not supported here",
             ));
         };
         // SAFETY: the export has exactly this documented signature.

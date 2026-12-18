@@ -17,6 +17,7 @@ use ratatui::{
 };
 
 use codewhale_palette::{self as palette, ColorDepth, PaletteMode, ThemeId, UiTheme};
+use codewhale_tui_kit::osc8;
 
 const RENDER_DEBUG_ENV: &str = "CODEWHALE_TUI_DEBUG";
 const ASCII_SAFE_ENV: &str = "CODEWHALE_ASCII_SAFE";
@@ -71,6 +72,7 @@ pub(crate) struct ColorCompatBackend<W: Write> {
     /// unpainted cell then keeps the terminal's own ink, and a painted cell is
     /// left alone rather than guessed at.
     detected_background: Option<ratatui::style::Color>,
+    previous_frame_links: Vec<osc8::LinkRegion>,
 }
 
 impl<W: Write> ColorCompatBackend<W> {
@@ -91,32 +93,7 @@ impl<W: Write> ColorCompatBackend<W> {
             render_debug: RenderDebugLog::from_env(),
             ascii_safe: ascii_safe_enabled(),
             detected_background: None,
-        }
-    }
-
-    /// Build a second backend over `writer`, carrying every terminal fact this
-    /// one already negotiated (colour depth, palette, theme, measured
-    /// background, cached size).
-    ///
-    /// The screen-mode switch needs this: stock ratatui cannot change an
-    /// existing `Terminal`'s viewport, so `/inline` and `/fullscreen` rebuild
-    /// the terminal — and the rebuilt one must not re-detect a palette or
-    /// forget an in-session `/theme` choice.
-    pub(crate) fn respawn<W2: Write>(&self, writer: W2) -> ColorCompatBackend<W2> {
-        ColorCompatBackend {
-            inner: CrosstermBackend::new(writer),
-            depth: self.depth,
-            palette_mode: self.palette_mode,
-            theme_id: self.theme_id,
-            active_ui_theme: self.active_ui_theme,
-            // Deliberately not carried: a size forced for one resize frame is
-            // scoped to that frame, and the new terminal measures its own.
-            forced_size: None,
-            terminal_size: self.terminal_size,
-            tracked_cursor: self.tracked_cursor,
-            render_debug: RenderDebugLog::from_env(),
-            ascii_safe: self.ascii_safe,
-            detected_background: self.detected_background,
+            previous_frame_links: Vec::new(),
         }
     }
 
@@ -159,6 +136,10 @@ impl<W: Write> ColorCompatBackend<W> {
 
     pub(crate) fn set_terminal_size(&mut self, size: Size) {
         self.terminal_size = Some(size);
+    }
+
+    pub(super) fn take_previous_frame_links(&mut self) -> Vec<osc8::LinkRegion> {
+        std::mem::take(&mut self.previous_frame_links)
     }
 
     pub(crate) fn set_palette_mode(&mut self, palette_mode: PaletteMode) {
@@ -220,10 +201,11 @@ impl<W: Write> Backend for ColorCompatBackend<W> {
         // between an open and the next close links to that open's target,
         // so each region's cells must be bracketed by their OWN open/close
         // pair — never batched.
-        let mut frame_links = codewhale_tui_kit::osc8::take_frame_links();
-        if frame_links.is_empty() || !codewhale_tui_kit::osc8::enabled() {
+        let mut frame_links = osc8::take_frame_links();
+        if frame_links.is_empty() || !osc8::enabled() {
             self.inner
                 .draw(adapted.iter().map(|(x, y, cell)| (*x, *y, cell)))?;
+            self.previous_frame_links.clear();
             return Ok(());
         }
         // Deterministic region lookup when regions are adjacent/overlapping:
@@ -248,16 +230,19 @@ impl<W: Write> Backend for ColorCompatBackend<W> {
                 idx += 1;
             }
             let run = &adapted[run_start..idx];
-            if let Some(region_idx) = current_region {
-                codewhale_tui_kit::osc8::write_osc8_open(self, &frame_links[region_idx].target)?;
+            if let Some(region_idx) = current_region
+                && osc8::target_within_limit(&frame_links[region_idx].target)
+            {
+                osc8::write_osc8_open(self, &frame_links[region_idx].target)?;
                 self.inner
                     .draw(run.iter().map(|(x, y, cell)| (*x, *y, cell)))?;
-                codewhale_tui_kit::osc8::write_osc8_close(self)?;
+                osc8::write_osc8_close(self)?;
             } else {
                 self.inner
                     .draw(run.iter().map(|(x, y, cell)| (*x, *y, cell)))?;
             }
         }
+        self.previous_frame_links = frame_links;
         Ok(())
     }
 
@@ -658,8 +643,7 @@ mod tests {
             let theme = theme_id.ui_theme();
             let writer = SharedWriter::default();
             let capture = writer.0.clone();
-            let mut backend =
-                ColorCompatBackend::new(writer.clone(), ColorDepth::Monochrome, theme.mode);
+            let mut backend = ColorCompatBackend::new(writer, ColorDepth::Monochrome, theme.mode);
             backend.set_theme(*theme_id, theme);
             let modifiers = Modifier::BOLD | Modifier::UNDERLINED | Modifier::REVERSED;
             let mut cell = Cell::default();
@@ -685,8 +669,6 @@ mod tests {
             );
             assert_eq!(adapted.modifier, modifiers);
 
-            // Screen-mode switches must carry the same color policy.
-            let mut backend = backend.respawn(writer);
             backend.draw(std::iter::once((0, 0, &cell))).unwrap();
             let output = String::from_utf8_lossy(&capture.borrow()).to_string();
             assert!(output.contains('x'), "{theme_id:?}: {output:?}");

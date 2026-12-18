@@ -1,5 +1,5 @@
 {
- "generated_by": "scripts/contributor-wall.py refresh",
+ "generated_by": "scripts/release/contributor-wall.py refresh",
  "github_contributor_list": 230,
  "people": [
   {

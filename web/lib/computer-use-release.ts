@@ -1,3 +1,5 @@
+import { withPublicFallback } from "./github-auth";
+
 /** The helper has its own release lifecycle, independent of the Codewhale CLI. */
 export const COMPUTER_USE_REPO = "https://github.com/codewhale-hq/codewhale-cu-plugin";
 const API = "https://api.github.com/repos/codewhale-hq/codewhale-cu-plugin";
@@ -22,10 +24,12 @@ export type ComputerUseRelease = {
   verification: "github-digest" | "receipt";
   /** The notarized drag-to-Applications disk image, when the release carries one that its receipt qualifies. */
   dmg?: { downloadUrl: string; size: number; sha256: string };
+  windows?: { downloadUrl: string; size: number; sha256: string; signed: boolean; receiptUrl: string; checksumsUrl?: string };
 } | { status: "pending" | "unavailable" };
 
 const IMAGE_LIMIT = 256 * 1024 * 1024;
 const imageName = (version: string) => `Codewhale-Computer-Use-${version}-macos-universal.dmg`;
+const windowsName = (version: string) => `Codewhale-Computer-Use-${version}-windows-x64-preview.zip`;
 /** The receipt's disk-image entry, or null when absent or malformed. Absence is allowed; a malformed entry withholds the image only. */
 function receiptImage(receipt: RecordValue, version: string) {
   if (!("dmg" in receipt)) return null;
@@ -34,6 +38,12 @@ function receiptImage(receipt: RecordValue, version: string) {
     && typeof image.sha256 === "string" && /^[0-9a-f]{64}$/.test(image.sha256)
     && Number.isSafeInteger(image.size) && (image.size as number) > 0 && (image.size as number) <= IMAGE_LIMIT
     ? { sha256: image.sha256, size: image.size as number } : null;
+}
+
+function receiptWindows(value: unknown, version: string) {
+  const meta = record(value);
+  return meta.version === version && meta.platform === "windows-x64" && typeof meta.signed === "boolean"
+    ? { signed: meta.signed } : null;
 }
 
 function releaseAssets(value: unknown) {
@@ -61,12 +71,21 @@ function releaseAssets(value: unknown) {
   const image = asset(imageName(version));
   const dmg = image && Number.isSafeInteger(image.size) && (image.size as number) > 0 && (image.size as number) <= IMAGE_LIMIT
     && typeof image.digest === "string" && /^sha256:[0-9a-f]{64}$/.test(image.digest) ? image : null;
-  return { version, archive, zip, receipt, dmg };
+  const winArchive = asset(windowsName(version));
+  const windows = winArchive && Number.isSafeInteger(winArchive.size) && (winArchive.size as number) > 0 && (winArchive.size as number) <= IMAGE_LIMIT
+    && typeof winArchive.digest === "string" && /^sha256:[0-9a-f]{64}$/.test(winArchive.digest) ? winArchive : null;
+  const winReceiptRaw = asset("windows-preview.json");
+  const windowsReceipt = winReceiptRaw && Number.isSafeInteger(winReceiptRaw.size) && (winReceiptRaw.size as number) > 0
+    && (winReceiptRaw.size as number) <= 16 * 1024 ? winReceiptRaw : null;
+  const winSumsRaw = asset("SHA256SUMS-windows.txt");
+  const windowsChecksums = winSumsRaw && Number.isSafeInteger(winSumsRaw.size) && (winSumsRaw.size as number) > 0
+    && (winSumsRaw.size as number) <= 16 * 1024 ? winSumsRaw : null;
+  return { version, archive, zip, receipt, dmg, windows, windowsReceipt, windowsChecksums };
 }
 
 /** A tag alone is not a download. Require the packager's qualification receipt
  * to match the uploaded archive and GitHub's independently computed digest. */
-export function qualifiedComputerUseRelease(release: unknown, value: unknown): ComputerUseRelease {
+export function qualifiedComputerUseRelease(release: unknown, value: unknown, windowsValue?: unknown): ComputerUseRelease {
   const assets = releaseAssets(release), receipt = record(value);
   if (!assets) return { status: "pending" };
   const { version, archive, zip } = assets;
@@ -78,6 +97,16 @@ export function qualifiedComputerUseRelease(release: unknown, value: unknown): C
   const image = receiptImage(receipt, version);
   const dmg = assets.dmg && image && (assets.dmg.digest as string).slice(7) === image.sha256 && assets.dmg.size === image.size
     ? { downloadUrl: assets.dmg.browser_download_url as string, size: image.size, sha256: image.sha256 } : undefined;
+  const winMeta = assets.windows && assets.windowsReceipt ? receiptWindows(windowsValue, version) : null;
+  const windows = assets.windows && assets.windowsReceipt && winMeta
+    ? {
+        downloadUrl: assets.windows.browser_download_url as string,
+        size: assets.windows.size as number,
+        sha256: (assets.windows.digest as string).slice(7),
+        signed: winMeta.signed,
+        receiptUrl: assets.windowsReceipt.browser_download_url as string,
+        ...(assets.windowsChecksums ? { checksumsUrl: assets.windowsChecksums.browser_download_url as string } : {}),
+      } : undefined;
   return {
     status: "ready", version, sha256, size: zip.size as number,
     url: `${COMPUTER_USE_REPO}/releases/tag/v${version}`,
@@ -85,10 +114,11 @@ export function qualifiedComputerUseRelease(release: unknown, value: unknown): C
     receiptUrl: assets.receipt.browser_download_url as string,
     verification: "github-digest",
     ...(dmg ? { dmg } : {}),
+    ...(windows ? { windows } : {}),
   };
 }
 
-async function boundedJson(response: Response, limit: number): Promise<unknown> {
+async function boundedText(response: Response, limit: number): Promise<string> {
   if (!response.body) throw new Error("Missing release response");
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -101,16 +131,31 @@ async function boundedJson(response: Response, limit: number): Promise<unknown> 
       if (length > limit) throw new Error("Release response exceeds size limit");
       text += decoder.decode(value, { stream: true });
     }
-    return JSON.parse(text + decoder.decode());
+    return text + decoder.decode();
   } finally { await reader.cancel(); reader.releaseLock(); }
+}
+
+async function boundedJson(response: Response, limit: number): Promise<unknown> {
+  return JSON.parse(await boundedText(response, limit));
+}
+
+function parseChecksumsLine(text: string, expectedFile: string): string | null {
+  const matches: string[] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = /^([0-9a-f]{64})[ \t]+\*?(.+)$/.exec(line);
+    if (match && match[2].trim() === expectedFile) matches.push(match[1]);
+  }
+  return matches.length === 1 ? matches[0] : null;
 }
 
 const WEB_HEADERS = { "User-Agent": "codewhale-web" };
 
-/** GET a release web endpoint, following at most three 302s and only onto GitHub's release hosts over https. */
-async function fetchReleaseWeb(url: string): Promise<Response> {
+/** Request a release web endpoint, following at most three 302s and only onto GitHub's release hosts over https. */
+async function fetchReleaseWeb(url: string, method: "GET" | "HEAD" = "GET"): Promise<Response> {
   for (let hops = 0; ; hops++) {
-    const response = await fetch(url, { redirect: "manual", headers: WEB_HEADERS, signal: AbortSignal.timeout(5000) });
+    const response = await fetch(url, { method, redirect: "manual", headers: WEB_HEADERS, signal: AbortSignal.timeout(5000) });
     if (![301, 302, 307, 308].includes(response.status)) return response;
     await response.body?.cancel();
     const location = response.headers.get("location");
@@ -120,6 +165,37 @@ async function fetchReleaseWeb(url: string): Promise<Response> {
       throw new Error(`Release redirect refused: ${target.hostname}`);
     }
     url = target.href;
+  }
+}
+
+async function receiptQualifiedWindows(version: string) {
+  try {
+    const receiptUrl = `${COMPUTER_USE_REPO}/releases/download/v${version}/windows-preview.json`;
+    const winRes = await fetchReleaseWeb(receiptUrl);
+    if (!winRes.ok) {
+      await winRes.body?.cancel();
+      return undefined;
+    }
+    const winMeta = receiptWindows(await boundedJson(winRes, 16 * 1024), version);
+    if (!winMeta) return undefined;
+    const checksumsUrl = `${COMPUTER_USE_REPO}/releases/download/v${version}/SHA256SUMS-windows.txt`;
+    const sumsRes = await fetchReleaseWeb(checksumsUrl);
+    if (!sumsRes.ok) {
+      await sumsRes.body?.cancel();
+      return undefined;
+    }
+    const fileName = windowsName(version);
+    const sha256 = parseChecksumsLine(await boundedText(sumsRes, 16 * 1024), fileName);
+    if (!sha256) return undefined;
+    const downloadUrl = `${COMPUTER_USE_REPO}/releases/download/v${version}/${fileName}`;
+    const head = await fetchReleaseWeb(downloadUrl, "HEAD");
+    await head.body?.cancel();
+    if (!head.ok) return undefined;
+    const size = Number(head.headers.get("content-length"));
+    if (!Number.isSafeInteger(size) || size <= 0 || size > IMAGE_LIMIT) return undefined;
+    return { downloadUrl, size, sha256, signed: winMeta.signed, receiptUrl, checksumsUrl };
+  } catch {
+    return undefined;
   }
 }
 
@@ -147,12 +223,14 @@ async function receiptQualifiedRelease(): Promise<ComputerUseRelease> {
     const image = receiptImage(receipt, version);
     const dmg = image && (await served(imageName(version)))
       ? { downloadUrl: `${COMPUTER_USE_REPO}/releases/download/v${version}/${imageName(version)}`, ...image } : undefined;
+    const windows = await receiptQualifiedWindows(version);
     return {
       status: "ready", version, sha256: receipt.sha256, size: receipt.size as number,
       url: `${COMPUTER_USE_REPO}/releases/tag/v${version}`, downloadUrl,
       receiptUrl: `${COMPUTER_USE_REPO}/releases/download/v${version}/release.json`,
       verification: "receipt",
       ...(dmg ? { dmg } : {}),
+      ...(windows ? { windows } : {}),
     };
   } catch (error) {
     console.error("computer-use release fallback failed", error instanceof Error ? error.message : String(error));
@@ -165,13 +243,10 @@ export async function getComputerUseRelease(token?: string): Promise<ComputerUse
   if (process.env.NEXT_PHASE === "phase-production-build") return { status: "unavailable" };
   try {
     const options = { next: { revalidate: 300 }, signal: AbortSignal.timeout(5000) };
-    const response = await fetch(`${API}/releases/latest`, {
+    const response = await withPublicFallback(token, (auth) => fetch(`${API}/releases/latest`, {
       ...options,
-      headers: {
-        Accept: "application/vnd.github+json", "User-Agent": "codewhale-web", "X-GitHub-Api-Version": "2022-11-28",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-    });
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "codewhale-web", "X-GitHub-Api-Version": "2022-11-28", ...auth },
+    }));
     if (response.status === 404) return { status: "pending" };
     if (!response.ok) {
       console.error("computer-use release check", response.status);
@@ -181,10 +256,20 @@ export async function getComputerUseRelease(token?: string): Promise<ComputerUse
     const assets = releaseAssets(release);
     if (!assets) return { status: "pending" };
     const receipt = await fetch(assets.receipt.browser_download_url as string, {
-      next: { revalidate: 300 }, signal: AbortSignal.timeout(5000),
+      headers: WEB_HEADERS, next: { revalidate: 300 }, signal: AbortSignal.timeout(5000),
     });
     if (!receipt.ok) return { status: "unavailable" };
-    return qualifiedComputerUseRelease(release, await boundedJson(receipt, 16 * 1024));
+    let windowsReceipt: unknown;
+    if (assets.windows && assets.windowsReceipt) {
+      try {
+        const winRes = await fetch(assets.windowsReceipt.browser_download_url as string, {
+          headers: WEB_HEADERS, next: { revalidate: 300 }, signal: AbortSignal.timeout(5000),
+        });
+        if (winRes.ok) windowsReceipt = await boundedJson(winRes, 16 * 1024);
+        else await winRes.body?.cancel();
+      } catch {}
+    }
+    return qualifiedComputerUseRelease(release, await boundedJson(receipt, 16 * 1024), windowsReceipt);
   } catch (error) {
     console.error("computer-use release check failed", error instanceof Error ? error.message : String(error));
     return receiptQualifiedRelease();

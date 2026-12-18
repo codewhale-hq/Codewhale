@@ -8,7 +8,7 @@ export const NATIVE_TERMINAL_VIEWS = [
     id: "launch",
     wide: "cols100/00-launch",
     narrow: "cols48/00-launch",
-    wideRows: [5, 30] as Rows,
+    wideRows: [1, 30] as Rows,
     label: { en: "First launch", zh: "首次启动" },
     description: {
       en: "Run codewhale in a git repository. On first launch no model is connected yet, and nothing asks you to sign in.",
@@ -21,8 +21,8 @@ export const NATIVE_TERMINAL_VIEWS = [
     narrow: "cols48/01-model-picker",
     label: { en: "Model", zh: "模型" },
     description: {
-      en: "The model picker, searched for deepseek-flash, lists the same model from several providers.",
-      zh: "在模型选择器中搜索 deepseek-flash，会列出多个提供商提供的同一个模型。",
+      en: "The model picker, searched for step-5, lists the same model from StepFun and from other providers.",
+      zh: "在模型选择器中搜索 step-5，会列出 StepFun 和其他提供商提供的同一模型。",
     },
   },
   {
@@ -31,8 +31,8 @@ export const NATIVE_TERMINAL_VIEWS = [
     narrow: "cols48/03-task-diff",
     label: { en: "Edit", zh: "编辑" },
     description: {
-      en: "deepseek-flash read two files and edited ls.py. Accept Edits applied the edit and shows the diff.",
-      zh: "deepseek-flash 读取了两个文件并编辑了 ls.py。Accept Edits 模式直接应用了修改，并显示差异。",
+      en: "step-5 read the files and edited ls.py. Accept Edits applied the edit and shows the diff.",
+      zh: "step-5 读取文件并编辑了 ls.py。Accept Edits 模式直接应用了修改，并显示差异。",
     },
   },
   {
@@ -59,8 +59,8 @@ export const NATIVE_TERMINAL_VIEWS = [
     id: "receipt",
     wide: "cols56/06b-receipt-tall",
     narrow: "cols48/06b-receipt-tall",
-    wideRows: [6, 37] as Rows,
-    narrowRows: [2, 34] as Rows,
+    wideRows: [17, 37] as Rows,
+    narrowRows: [11, 34] as Rows,
     label: { en: "Receipt", zh: "回执" },
     description: {
       en: "/receipts lists the file it changed, the command it ran, who approved it and the tokens it used.",
@@ -80,8 +80,8 @@ export const NATIVE_TERMINAL_VIEWS = [
 export const NATIVE_TERMINAL_COPY = {
   title: { en: "Explore the terminal", zh: "探索终端界面" },
   description: {
-    en: "These views come from real sessions on a development build of 0.10.3, which is not released yet: deepseek-flash through DeepSeek's API, in Accept Edits.",
-    zh: "这些画面来自真实会话，运行在尚未发布的 0.10.3 开发版本上：通过 DeepSeek API 使用 deepseek-flash，处于 Accept Edits 模式。",
+    en: "These views come from real sessions on the published 0.10.5 release: step-5 through StepFun, in Accept Edits.",
+    zh: "这些画面来自真实会话，运行在已发布的 0.10.5 版本上：通过 StepFun 使用 step-5，处于 Accept Edits 模式。",
   },
   viewsLabel: { en: "Terminal views", zh: "终端视图" },
 } satisfies Record<string, LocalizedText>;

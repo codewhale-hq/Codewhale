@@ -1,0 +1,1163 @@
+use super::*;
+use crate::mcp::{McpPool, process_mcp_auth_context};
+use codewhale_mcp::config::{McpConfig, McpServerConfig};
+use codewhale_net::network_policy::{DecisionToml, NetworkPolicy, NetworkPolicyDecider};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+#[derive(Default)]
+struct FixtureState {
+    extra_metadata: serde_json::Map<String, Value>,
+    revocation_status: u16,
+    revocations: Vec<HashMap<String, String>>,
+    userinfo: Option<Value>,
+    id_token_claims: HashMap<String, Value>,
+    tools_by_token: HashMap<String, Vec<String>>,
+    default_tools: Vec<String>,
+}
+
+struct MockServer {
+    addr: std::net::SocketAddr,
+    state: Arc<StdMutex<FixtureState>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl MockServer {
+    fn issuer(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}/mcp", self.addr)
+    }
+
+    async fn spawn(fixture: FixtureState) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(StdMutex::new(fixture));
+        let server_state = Arc::clone(&state);
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let state = Arc::clone(&server_state);
+                tokio::spawn(async move {
+                    handle_connection(&mut socket, addr, &state).await;
+                });
+            }
+        });
+        Self { addr, state, task }
+    }
+}
+
+async fn read_request(socket: &mut TcpStream) -> String {
+    let mut request = Vec::new();
+    let mut buf = [0; 2048];
+    let header_end = loop {
+        let n = socket.read(&mut buf).await.unwrap();
+        assert!(n > 0, "client closed before headers completed");
+        request.extend_from_slice(&buf[..n]);
+        if let Some(pos) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+    let headers = String::from_utf8_lossy(&request[..header_end]);
+    let content_length = headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    let total_len = header_end + content_length;
+    while request.len() < total_len {
+        let n = socket.read(&mut buf).await.unwrap();
+        assert!(n > 0, "client closed before body completed");
+        request.extend_from_slice(&buf[..n]);
+    }
+    String::from_utf8_lossy(&request).into_owned()
+}
+
+async fn write_json(socket: &mut TcpStream, status: &str, body: &str) {
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    socket.write_all(response.as_bytes()).await.unwrap();
+}
+
+async fn write_empty(socket: &mut TcpStream, status: &str) {
+    socket
+        .write_all(
+            format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+}
+
+async fn write_mcp_sse(socket: &mut TcpStream, id: Value, result: Value) {
+    let payload = json!({"jsonrpc": "2.0", "id": id, "result": result});
+    let body = format!("event: message\ndata: {payload}\n\n");
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    socket.write_all(response.as_bytes()).await.unwrap();
+}
+
+fn form_map(body: &str) -> HashMap<String, String> {
+    url::form_urlencoded::parse(body.as_bytes())
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect()
+}
+
+fn make_id_token(claims: &Value) -> String {
+    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
+    let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap());
+    format!("{header}.{payload}.")
+}
+
+async fn handle_connection(
+    socket: &mut TcpStream,
+    addr: std::net::SocketAddr,
+    state: &StdMutex<FixtureState>,
+) {
+    let request = read_request(socket).await;
+    let first_line = request.lines().next().unwrap_or("").to_string();
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let path = parts.next().unwrap_or("").to_string();
+    let path_only = path.split('?').next().unwrap_or("").to_string();
+    let body = request.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+    let issuer = format!("http://{addr}");
+    if method == "GET" && path_only == "/.well-known/oauth-authorization-server" {
+        let metadata = {
+            let state = state.lock().unwrap();
+            let mut base = json!({
+                "issuer": issuer,
+                "authorization_endpoint": format!("http://{addr}/authorize"),
+                "token_endpoint": format!("http://{addr}/token"),
+                "registration_endpoint": format!("http://{addr}/register"),
+                "response_types_supported": ["code"],
+                "authorization_response_iss_parameter_supported": true,
+            });
+            if let Some(object) = base.as_object_mut() {
+                for (key, value) in &state.extra_metadata {
+                    object.insert(key.clone(), value.clone());
+                }
+            }
+            let rendered = base.to_string().replace("{addr}", &addr.to_string());
+            serde_json::from_str::<Value>(&rendered)
+                .unwrap()
+                .to_string()
+        };
+        write_json(socket, "200 OK", &metadata).await;
+    } else if method == "GET" && path_only.starts_with("/.well-known/") {
+        write_empty(socket, "404 Not Found").await;
+    } else if method == "POST" && path_only == "/register" {
+        write_json(
+            socket,
+            "200 OK",
+            r#"{"client_id":"fixture-client","redirect_uris":[]}"#,
+        )
+        .await;
+    } else if method == "POST" && path_only == "/token" {
+        let form = form_map(&body);
+        let code = form.get("code").cloned().unwrap_or_default();
+        let mut response = json!({
+            "access_token": format!("access-{code}"),
+            "token_type": "Bearer",
+            "expires_in": 3600,
+            "refresh_token": format!("refresh-{code}"),
+        });
+        let id_token = {
+            let state = state.lock().unwrap();
+            state.id_token_claims.get(&code).map(make_id_token)
+        };
+        if let Some(id_token) = id_token {
+            response["id_token"] = Value::String(id_token);
+        }
+        write_json(socket, "200 OK", &response.to_string()).await;
+    } else if method == "POST" && path_only == "/revoke" {
+        let form = form_map(&body);
+        let status = {
+            let mut state = state.lock().unwrap();
+            state.revocations.push(form);
+            state.revocation_status
+        };
+        if status == 0 || status == 200 {
+            write_json(socket, "200 OK", "{}").await;
+        } else {
+            write_json(socket, &format!("{status} Bad Request"), "{}").await;
+        }
+    } else if method == "GET" && path_only == "/userinfo" {
+        let userinfo = state.lock().unwrap().userinfo.clone();
+        match userinfo {
+            Some(userinfo) => write_json(socket, "200 OK", &userinfo.to_string()).await,
+            None => write_empty(socket, "401 Unauthorized").await,
+        }
+    } else if path_only == "/mcp" {
+        if method == "GET" {
+            write_empty(socket, "405 Method Not Allowed").await;
+            return;
+        }
+        let token = request.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("authorization")
+                .then(|| value.trim().strip_prefix("Bearer ").map(str::to_owned))
+                .flatten()
+        });
+        let tools = {
+            let state = state.lock().unwrap();
+            token.as_deref().and_then(|token| {
+                state.tools_by_token.get(token).cloned().or_else(|| {
+                    (token.starts_with("access-") && !state.default_tools.is_empty())
+                        .then(|| state.default_tools.clone())
+                })
+            })
+        };
+        let Some(tools) = tools else {
+            write_empty(socket, "401 Unauthorized").await;
+            return;
+        };
+        let frame: Value = serde_json::from_str(&body).unwrap();
+        let rpc_method = frame["method"].as_str().unwrap_or("");
+        if rpc_method == "notifications/initialized" {
+            write_empty(socket, "202 Accepted").await;
+            return;
+        }
+        let id = frame["id"].clone();
+        let result = match rpc_method {
+            "initialize" => json!({
+                "protocolVersion": "2024-11-05",
+                "serverInfo": {"name": "fixture-oauth", "version": "1.0.0"},
+                "capabilities": {"tools": {}}
+            }),
+            "tools/list" => json!({
+                "tools": tools.iter().map(|name| json!({
+                    "name": name,
+                    "description": "Fixture tool",
+                    "inputSchema": {"type": "object"}
+                })).collect::<Vec<_>>()
+            }),
+            _ => json!({}),
+        };
+        write_mcp_sse(socket, id, result).await;
+    } else {
+        write_empty(socket, "404 Not Found").await;
+    }
+}
+
+fn allow_policy() -> NetworkPolicyDecider {
+    NetworkPolicyDecider::new(
+        NetworkPolicy {
+            default: DecisionToml::Allow,
+            ..NetworkPolicy::default()
+        },
+        None,
+    )
+}
+
+fn server_config(url: &str) -> McpServerConfig {
+    serde_json::from_value(json!({"url": url})).unwrap()
+}
+
+fn seed_tokens(name: &str, url: &str, access: &str, refresh: &str) {
+    let tokens: StoredMcpOAuthTokens = serde_json::from_value(json!({
+        "server_name": name,
+        "url": url,
+        "client_id": "fixture-client",
+        "binding": {
+            "issuer": Url::parse(url).unwrap().origin().ascii_serialization(),
+            "resource": Url::parse(url).unwrap().to_string()
+        },
+        "token_response": {
+            "access_token": access,
+            "token_type": "Bearer",
+            "refresh_token": refresh,
+            "expires_in": 3600
+        }
+    }))
+    .unwrap();
+    save_oauth_tokens(&tokens).unwrap();
+}
+
+fn flow_parts(login: &McpOAuthToolLogin) -> (String, String) {
+    let auth_url = Url::parse(login.authorization_url()).unwrap();
+    let mut state = None;
+    let mut redirect_uri = None;
+    for (key, value) in auth_url.query_pairs() {
+        let value = value.into_owned();
+        if key == "state" {
+            state = Some(value);
+        } else if key == "redirect_uri" {
+            redirect_uri = Some(value);
+        }
+    }
+    (
+        state.expect("authorization URL carries state"),
+        redirect_uri.expect("authorization URL carries redirect_uri"),
+    )
+}
+
+fn prompt_params(login: &McpOAuthToolLogin) -> Vec<String> {
+    Url::parse(login.authorization_url())
+        .unwrap()
+        .query_pairs()
+        .filter(|(key, _)| key == "prompt")
+        .map(|(_, value)| value.into_owned())
+        .collect()
+}
+
+fn callback_url(redirect_uri: &str, params: &[(&str, &str)]) -> String {
+    let mut url = Url::parse(redirect_uri).unwrap();
+    {
+        let mut pairs = url.query_pairs_mut();
+        for (key, value) in params {
+            pairs.append_pair(key, value);
+        }
+    }
+    url.to_string()
+}
+
+fn env_setup() -> (
+    crate::test_support::TestEnvLock,
+    tempfile::TempDir,
+    crate::test_support::EnvVarGuard,
+    crate::test_support::EnvVarGuard,
+    crate::test_support::EnvVarGuard,
+) {
+    let lock = crate::test_support::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let home_guard = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let backend = crate::test_support::EnvVarGuard::set("CODEWHALE_SECRET_BACKEND", "file");
+    let proxy = crate::test_support::EnvVarGuard::set("NO_PROXY", "*");
+    (lock, home, home_guard, backend, proxy)
+}
+
+fn http() -> reqwest::Client {
+    codewhale_release::tls::reqwest_client()
+}
+
+#[test]
+fn prompt_selection_prefers_provider_values_then_oidc_then_consent() {
+    let mut discovery = McpOAuthDiscovery {
+        prompt_values_supported: Some(vec!["select_account".to_string()]),
+        ..Default::default()
+    };
+    assert_eq!(
+        choose_login_prompt(McpOAuthIntent::SwitchAccount, &discovery),
+        "select_account"
+    );
+    assert_eq!(
+        choose_login_prompt(McpOAuthIntent::Reconnect, &discovery),
+        "select_account"
+    );
+    assert_eq!(
+        choose_login_prompt(McpOAuthIntent::Login, &discovery),
+        "consent"
+    );
+    discovery.prompt_values_supported = Some(vec!["login".to_string()]);
+    assert_eq!(
+        choose_login_prompt(McpOAuthIntent::SwitchAccount, &discovery),
+        "login"
+    );
+    discovery.prompt_values_supported = None;
+    discovery.oidc = true;
+    assert_eq!(
+        choose_login_prompt(McpOAuthIntent::SwitchAccount, &discovery),
+        "select_account"
+    );
+    discovery.oidc = false;
+    assert_eq!(
+        choose_login_prompt(McpOAuthIntent::SwitchAccount, &discovery),
+        "consent"
+    );
+}
+
+#[test]
+fn prompt_query_param_is_replaced_not_duplicated() {
+    let replaced = set_query_param(
+        "https://auth.example/authorize?client_id=one&prompt=consent&state=x",
+        "prompt",
+        Some("select_account"),
+    );
+    let parsed = Url::parse(&replaced).unwrap();
+    let prompts: Vec<String> = parsed
+        .query_pairs()
+        .filter(|(key, _)| key == "prompt")
+        .map(|(_, value)| value.into_owned())
+        .collect();
+    assert_eq!(prompts, vec!["select_account".to_string()]);
+    assert!(replaced.contains("client_id=one"));
+    assert!(replaced.contains("state=x"));
+    assert_eq!(
+        set_query_param("https://auth.example/authorize", "prompt", None),
+        "https://auth.example/authorize"
+    );
+}
+
+#[test]
+fn revocation_endpoint_requires_https_or_loopback_http() {
+    assert!(revocation_endpoint_allowed("https://auth.example/revoke"));
+    assert!(revocation_endpoint_allowed("http://127.0.0.1:8080/revoke"));
+    assert!(revocation_endpoint_allowed("http://localhost:8080/revoke"));
+    assert!(revocation_endpoint_allowed("http://[::1]:8080/revoke"));
+    assert!(!revocation_endpoint_allowed("http://auth.example/revoke"));
+    assert!(!revocation_endpoint_allowed("ftp://auth.example/revoke"));
+    assert!(!revocation_endpoint_allowed("not a url"));
+    assert!(!revocation_endpoint_allowed(
+        "https://user:pass@auth.example/revoke"
+    ));
+    assert!(!revocation_endpoint_allowed(
+        "https://auth.example/revoke#fragment"
+    ));
+    assert!(userinfo_endpoint_allowed("https://auth.example/userinfo"));
+    assert!(!userinfo_endpoint_allowed("http://auth.example/userinfo"));
+    assert!(!userinfo_endpoint_allowed(
+        "https://user@auth.example/userinfo"
+    ));
+    assert!(!userinfo_endpoint_allowed(
+        "https://auth.example/userinfo#fragment"
+    ));
+}
+
+#[test]
+fn oversized_jwt_claims_payload_is_rejected() {
+    let valid = make_id_token(&json!({"email": "alice@example.com"}));
+    assert!(decode_jwt_claims(&valid).is_some());
+    let payload = URL_SAFE_NO_PAD.encode(vec![b'a'; MAX_OAUTH_JWT_CLAIMS_BYTES + 1]);
+    let token = format!("e30.{payload}.sig");
+    assert!(decode_jwt_claims(&token).is_none());
+    let oversized_json =
+        json!({"email": "alice@example.com", "pad": "x".repeat(MAX_OAUTH_JWT_CLAIMS_BYTES)});
+    let token = format!(
+        "e30.{}.sig",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&oversized_json).unwrap())
+    );
+    assert!(decode_jwt_claims(&token).is_none());
+}
+
+#[tokio::test]
+async fn begin_switch_refuses_reviewed_plugin_servers() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let mut server = server_config("https://auth.example/mcp");
+    server.reviewed_plugin = Some(codewhale_mcp::config::McpProvenance::new(()));
+    let error = match begin_oauth_switch_for_server_with_auth_context(
+        "plugin",
+        &server,
+        None,
+        McpOAuthIntent::SwitchAccount,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+        || {},
+    )
+    .await
+    {
+        Ok(_) => panic!("plugin-contributed MCP servers must refuse OAuth switching"),
+        Err(error) => error,
+    };
+    assert!(
+        error.to_string().contains("plugin-contributed"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn account_claims_keep_only_display_identity() {
+    let account = account_from_claims(&json!({
+        "email": "alice@example.com",
+        "workspace": {"name": "Acme"},
+        "access_token": "never-used"
+    }))
+    .unwrap();
+    assert_eq!(
+        account,
+        McpOAuthAccount {
+            label: "alice@example.com".to_string(),
+            workspace: Some("Acme".to_string()),
+        }
+    );
+    let serialized = serde_json::to_string(&account).unwrap();
+    assert!(!serialized.contains("never-used"));
+    assert!(account_from_claims(&json!({"sub": "opaque"})).is_none());
+}
+
+#[tokio::test]
+async fn switch_clears_stored_grant_and_starts_fresh_sign_in() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let mock = MockServer::spawn(FixtureState::default()).await;
+    let url = mock.url();
+    seed_tokens("clearing", &url, "old-access", "old-refresh");
+    assert!(load_oauth_tokens("clearing", &url).unwrap().is_some());
+    let server = server_config(&url);
+    let begin = begin_oauth_switch_for_server_with_auth_context(
+        "clearing",
+        &server,
+        None,
+        McpOAuthIntent::SwitchAccount,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+        || {},
+    )
+    .await
+    .unwrap();
+    assert!(begin.previous_grant_cleared);
+    assert_eq!(begin.revocation, McpOAuthRevocation::SkippedUnsupported);
+    assert_eq!(begin.prompt, "consent");
+    assert!(
+        load_oauth_tokens("clearing", &url).unwrap().is_none(),
+        "the previous grant is cleared before the fresh sign-in"
+    );
+    drop(begin);
+}
+
+#[tokio::test]
+async fn cancelled_switch_leaves_the_server_signed_out_without_partial_tokens() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let mock = MockServer::spawn(FixtureState::default()).await;
+    let url = mock.url();
+    seed_tokens("cancelled", &url, "old-access", "old-refresh");
+    let server = server_config(&url);
+    let begin = begin_oauth_switch_for_server_with_auth_context(
+        "cancelled",
+        &server,
+        None,
+        McpOAuthIntent::Reconnect,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+        || {},
+    )
+    .await
+    .unwrap();
+    assert!(begin.previous_grant_cleared);
+    let cancel = CancellationToken::new();
+    let cancel_for_task = cancel.clone();
+    let login = begin.login;
+    let cancelled = tokio::spawn(async move {
+        tokio::select! {
+            biased;
+            () = cancel_for_task.cancelled() => None,
+            result = login.finish() => Some(result),
+        }
+    });
+    cancel.cancel();
+    let outcome = tokio::time::timeout(Duration::from_secs(2), cancelled)
+        .await
+        .expect("cancelled switch returns promptly")
+        .unwrap();
+    assert!(
+        outcome.is_none() || outcome.unwrap().is_err(),
+        "cancelled switch must not complete"
+    );
+    assert!(
+        load_oauth_tokens("cancelled", &url).unwrap().is_none(),
+        "a cancelled switch never saves half a grant"
+    );
+}
+
+#[tokio::test]
+async fn stale_callback_for_the_old_state_is_rejected_by_the_new_flow() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let mock = MockServer::spawn(FixtureState::default()).await;
+    let url = mock.url();
+    let server = server_config(&url);
+    let first = begin_oauth_login_for_server_tool_with_auth_context(
+        "stale",
+        &server,
+        None,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+    )
+    .await
+    .unwrap();
+    let (old_state, _) = flow_parts(&first);
+    drop(first);
+    let second = begin_oauth_login_for_server_tool_with_auth_context(
+        "stale",
+        &server,
+        None,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+    )
+    .await
+    .unwrap();
+    let (new_state, redirect_uri) = flow_parts(&second);
+    let issuer = mock.issuer();
+    let flow = tokio::spawn(second.finish());
+    let stale = http()
+        .get(callback_url(
+            &redirect_uri,
+            &[
+                ("code", "stale-code"),
+                ("state", &old_state),
+                ("iss", &issuer),
+            ],
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        load_oauth_tokens("stale", &url).unwrap().is_none(),
+        "stale callback must not save tokens"
+    );
+    let fresh = http()
+        .get(callback_url(
+            &redirect_uri,
+            &[
+                ("code", "fresh-code"),
+                ("state", &new_state),
+                ("iss", &issuer),
+            ],
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert!(fresh.status().is_success());
+    flow.await.unwrap().expect("fresh callback completes");
+    assert!(
+        load_oauth_tokens("stale", &url)
+            .unwrap()
+            .is_some_and(
+                |tokens| tokens.token_response.0.access_token().secret() == "access-fresh-code"
+            )
+    );
+}
+
+#[tokio::test]
+async fn switch_prompt_selection_and_provider_rejection_falls_back_to_consent() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let mut state = FixtureState::default();
+    state.extra_metadata.insert(
+        "prompt_values_supported".to_string(),
+        json!(["select_account"]),
+    );
+    let mock = MockServer::spawn(state).await;
+    let url = mock.url();
+    let server = server_config(&url);
+    let plain = begin_oauth_login_for_server_tool_with_auth_context(
+        "prompt",
+        &server,
+        None,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(plain.prompt(), "consent");
+    assert_eq!(prompt_params(&plain), vec!["consent".to_string()]);
+    drop(plain);
+    let begin = begin_oauth_switch_for_server_with_auth_context(
+        "prompt",
+        &server,
+        None,
+        McpOAuthIntent::SwitchAccount,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+        || {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(begin.prompt, "select_account");
+    assert_eq!(
+        prompt_params(&begin.login),
+        vec!["select_account".to_string()]
+    );
+    let (state_value, redirect_uri) = flow_parts(&begin.login);
+    let issuer = mock.issuer();
+    let (url_tx, mut url_rx) = tokio::sync::mpsc::unbounded_channel();
+    let login = begin.login;
+    let flow = tokio::spawn(async move {
+        login
+            .finish_with_authorization_notice(move |url, prompt| {
+                let _ = url_tx.send((url.to_string(), prompt.to_string()));
+            })
+            .await
+    });
+    let rejected = http()
+        .get(callback_url(
+            &redirect_uri,
+            &[
+                ("error", "invalid_request"),
+                ("error_description", "unsupported prompt value"),
+                ("state", &state_value),
+                ("iss", &issuer),
+            ],
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
+    let (retry_url, retry_prompt) = tokio::time::timeout(Duration::from_secs(5), url_rx.recv())
+        .await
+        .expect("prompt rejection retries")
+        .expect("retry URL notice");
+    assert_eq!(retry_prompt, "consent");
+    let parsed = Url::parse(&retry_url).unwrap();
+    let prompts: Vec<String> = parsed
+        .query_pairs()
+        .filter(|(key, _)| key == "prompt")
+        .map(|(_, value)| value.into_owned())
+        .collect();
+    assert_eq!(prompts, vec!["consent".to_string()]);
+    let mut retry_state = None;
+    let mut retry_redirect = None;
+    for (key, value) in parsed.query_pairs() {
+        let value = value.into_owned();
+        if key == "state" {
+            retry_state = Some(value);
+        } else if key == "redirect_uri" {
+            retry_redirect = Some(value);
+        }
+    }
+    let accepted = http()
+        .get(callback_url(
+            &retry_redirect.unwrap(),
+            &[
+                ("code", "consent-code"),
+                ("state", &retry_state.unwrap()),
+                ("iss", &issuer),
+            ],
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert!(accepted.status().is_success());
+    flow.await
+        .unwrap()
+        .expect("consent retry completes the login");
+    assert!(load_oauth_tokens("prompt", &url).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn revocation_is_best_effort_for_supported_loopback_and_failed_endpoints() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let mut state = FixtureState::default();
+    state.extra_metadata.insert(
+        "revocation_endpoint".to_string(),
+        json!("http://{addr}/revoke"),
+    );
+    let mock = MockServer::spawn(state).await;
+    let url = mock.url();
+    let server = server_config(&url);
+    seed_tokens("revoke-ok", &url, "old-access", "old-refresh");
+    let begin = begin_oauth_switch_for_server_with_auth_context(
+        "revoke-ok",
+        &server,
+        None,
+        McpOAuthIntent::Reconnect,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+        || {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(begin.revocation, McpOAuthRevocation::Revoked);
+    assert!(begin.previous_grant_cleared);
+    {
+        let state = mock.state.lock().unwrap();
+        assert_eq!(state.revocations.len(), 1);
+        let revocation = &state.revocations[0];
+        assert_eq!(
+            revocation.get("token").map(String::as_str),
+            Some("old-refresh")
+        );
+        assert_eq!(
+            revocation.get("token_type_hint").map(String::as_str),
+            Some("refresh_token")
+        );
+        assert_eq!(
+            revocation.get("client_id").map(String::as_str),
+            Some("fixture-client")
+        );
+    }
+    drop(begin);
+
+    mock.state.lock().unwrap().revocation_status = 500;
+    seed_tokens("revoke-fail", &url, "old-access-2", "old-refresh-2");
+    let begin = begin_oauth_switch_for_server_with_auth_context(
+        "revoke-fail",
+        &server,
+        None,
+        McpOAuthIntent::Reconnect,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+        || {},
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        begin.revocation,
+        McpOAuthRevocation::Failed(ref message) if message.contains("500")
+    ));
+    assert!(begin.previous_grant_cleared);
+    assert!(load_oauth_tokens("revoke-fail", &url).unwrap().is_none());
+    drop(begin);
+
+    let mut state = FixtureState::default();
+    state.extra_metadata.insert(
+        "revocation_endpoint".to_string(),
+        json!("http://auth.example/revoke"),
+    );
+    let public_http = MockServer::spawn(state).await;
+    let url = public_http.url();
+    let server = server_config(&url);
+    seed_tokens("revoke-http", &url, "old-access-3", "old-refresh-3");
+    let begin = begin_oauth_switch_for_server_with_auth_context(
+        "revoke-http",
+        &server,
+        None,
+        McpOAuthIntent::Reconnect,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+        || {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        begin.revocation,
+        McpOAuthRevocation::SkippedEndpointNotAllowed
+    );
+    assert!(begin.previous_grant_cleared);
+    drop(begin);
+}
+
+#[tokio::test]
+async fn account_identity_comes_from_id_token_claims_or_https_userinfo() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let mut state = FixtureState::default();
+    state.id_token_claims.insert(
+        "claims".to_string(),
+        json!({"email": "claims@example.com", "workspace": "Claims Org"}),
+    );
+    state.userinfo =
+        Some(json!({"email": "userinfo@example.com", "organization": {"slug": "ui-org"}}));
+    state.extra_metadata.insert(
+        "userinfo_endpoint".to_string(),
+        json!("http://{addr}/userinfo"),
+    );
+    let mock = MockServer::spawn(state).await;
+    let url = mock.url();
+    let server = server_config(&url);
+    let login = begin_oauth_login_for_server_tool_with_auth_context(
+        "identity",
+        &server,
+        None,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+    )
+    .await
+    .unwrap();
+    let (state_value, redirect_uri) = flow_parts(&login);
+    let flow = tokio::spawn(login.finish());
+    let _ = http()
+        .get(callback_url(
+            &redirect_uri,
+            &[
+                ("code", "claims"),
+                ("state", &state_value),
+                ("iss", &mock.issuer()),
+            ],
+        ))
+        .send()
+        .await
+        .unwrap();
+    flow.await.unwrap().expect("claims login completes");
+    let stored = load_oauth_tokens("identity", &url).unwrap().unwrap();
+    assert_eq!(
+        stored.account,
+        Some(McpOAuthAccount {
+            label: "claims@example.com".to_string(),
+            workspace: Some("Claims Org".to_string()),
+        })
+    );
+    assert_eq!(
+        oauth_account_for_server("identity", &server),
+        stored.account
+    );
+    let login = begin_oauth_login_for_server_tool_with_auth_context(
+        "identity",
+        &server,
+        None,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+    )
+    .await
+    .unwrap();
+    let (state_value, redirect_uri) = flow_parts(&login);
+    let flow = tokio::spawn(login.finish());
+    let _ = http()
+        .get(callback_url(
+            &redirect_uri,
+            &[
+                ("code", "userinfo"),
+                ("state", &state_value),
+                ("iss", &mock.issuer()),
+            ],
+        ))
+        .send()
+        .await
+        .unwrap();
+    flow.await.unwrap().expect("userinfo login completes");
+    let stored = load_oauth_tokens("identity", &url).unwrap().unwrap();
+    assert_eq!(
+        stored.account,
+        Some(McpOAuthAccount {
+            label: "userinfo@example.com".to_string(),
+            workspace: Some("ui-org".to_string()),
+        })
+    );
+    let account_json = serde_json::to_string(&stored.account).unwrap();
+    assert!(!account_json.contains("access-"));
+    assert!(!account_json.contains("refresh-"));
+}
+
+#[tokio::test]
+async fn new_account_tools_replace_the_old_account_catalog_after_pool_reconnect() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let mut state = FixtureState::default();
+    state.tools_by_token.insert(
+        "access-account-a".to_string(),
+        vec!["account_a_tool".to_string()],
+    );
+    state.tools_by_token.insert(
+        "access-account-b".to_string(),
+        vec!["account_b_tool".to_string()],
+    );
+    let mock = MockServer::spawn(state).await;
+    let url = mock.url();
+    let server = server_config(&url);
+    let login = begin_oauth_login_for_server_tool_with_auth_context(
+        "switching",
+        &server,
+        None,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+    )
+    .await
+    .unwrap();
+    let (state_value, redirect_uri) = flow_parts(&login);
+    let flow = tokio::spawn(login.finish());
+    let _ = http()
+        .get(callback_url(
+            &redirect_uri,
+            &[
+                ("code", "account-a"),
+                ("state", &state_value),
+                ("iss", &mock.issuer()),
+            ],
+        ))
+        .send()
+        .await
+        .unwrap();
+    flow.await.unwrap().expect("first account login completes");
+    let mut mcp_config = McpConfig::default();
+    mcp_config
+        .servers
+        .insert("switching".to_string(), server.clone());
+    let mut pool = McpPool::new(mcp_config)
+        .with_backend(codewhale_config::McpBackend::Rust)
+        .with_network_policy(allow_policy());
+    pool.get_or_connect("switching").await.unwrap();
+    let first_tools: Vec<String> = pool
+        .connections
+        .get("switching")
+        .unwrap()
+        .tools()
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect();
+    assert_eq!(first_tools, vec!["account_a_tool".to_string()]);
+    let begin = begin_oauth_switch_for_server_with_auth_context(
+        "switching",
+        &server,
+        None,
+        McpOAuthIntent::SwitchAccount,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+        || {},
+    )
+    .await
+    .unwrap();
+    assert!(begin.previous_grant_cleared);
+    let (state_value, redirect_uri) = flow_parts(&begin.login);
+    let flow = tokio::spawn(begin.login.finish());
+    let _ = http()
+        .get(callback_url(
+            &redirect_uri,
+            &[
+                ("code", "account-b"),
+                ("state", &state_value),
+                ("iss", &mock.issuer()),
+            ],
+        ))
+        .send()
+        .await
+        .unwrap();
+    flow.await.unwrap().expect("second account login completes");
+    pool.retry_connection("switching").await.unwrap();
+    let second_tools: Vec<String> = pool
+        .connections
+        .get("switching")
+        .unwrap()
+        .tools()
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect();
+    assert_eq!(second_tools, vec!["account_b_tool".to_string()]);
+    assert!(!second_tools.contains(&"account_a_tool".to_string()));
+}
+
+#[tokio::test]
+async fn cancelled_switch_after_clear_leaves_no_live_connection_or_tools() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let mut state = FixtureState::default();
+    state.tools_by_token.insert(
+        "access-account-a".to_string(),
+        vec!["account_a_tool".to_string()],
+    );
+    let mock = MockServer::spawn(state).await;
+    let url = mock.url();
+    let server = server_config(&url);
+    let login = begin_oauth_login_for_server_tool_with_auth_context(
+        "switching",
+        &server,
+        None,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+    )
+    .await
+    .unwrap();
+    let (state_value, redirect_uri) = flow_parts(&login);
+    let flow = tokio::spawn(login.finish());
+    let _ = http()
+        .get(callback_url(
+            &redirect_uri,
+            &[
+                ("code", "account-a"),
+                ("state", &state_value),
+                ("iss", &mock.issuer()),
+            ],
+        ))
+        .send()
+        .await
+        .unwrap();
+    flow.await.unwrap().expect("first account login completes");
+    let mut mcp_config = McpConfig::default();
+    mcp_config
+        .servers
+        .insert("switching".to_string(), server.clone());
+    let mut pool = McpPool::new(mcp_config)
+        .with_backend(codewhale_config::McpBackend::Rust)
+        .with_network_policy(allow_policy());
+    pool.get_or_connect("switching").await.unwrap();
+    let first_tools: Vec<String> = pool
+        .connections
+        .get("switching")
+        .unwrap()
+        .tools()
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect();
+    assert_eq!(first_tools, vec!["account_a_tool".to_string()]);
+    let cleared = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&cleared);
+    let begin = begin_oauth_switch_for_server_with_auth_context(
+        "switching",
+        &server,
+        None,
+        McpOAuthIntent::SwitchAccount,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+        move || observed.store(true, Ordering::SeqCst),
+    )
+    .await
+    .unwrap();
+    assert!(begin.previous_grant_cleared);
+    assert!(cleared.load(Ordering::SeqCst));
+    drop(begin);
+    assert!(load_oauth_tokens("switching", &url).unwrap().is_none());
+    pool.drop_connection_for_auth_change("switching");
+    assert!(!pool.connections.contains_key("switching"));
+    let error = match pool.retry_connection("switching").await {
+        Ok(_) => panic!("reconnect without a stored grant must fail"),
+        Err(error) => error,
+    };
+    assert!(error_looks_auth_required(&error), "{error:#}");
+    assert!(
+        !pool.connections.contains_key("switching"),
+        "a cancelled switch after clearing must not keep old-account tools live"
+    );
+}
+
+#[tokio::test]
+async fn switch_reports_when_no_stored_grant_was_cleared() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let mock = MockServer::spawn(FixtureState::default()).await;
+    let url = mock.url();
+    let server = server_config(&url);
+    let cleared = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&cleared);
+    let begin = begin_oauth_switch_for_server_with_auth_context(
+        "no-grant",
+        &server,
+        None,
+        McpOAuthIntent::SwitchAccount,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+        move || observed.store(true, Ordering::SeqCst),
+    )
+    .await
+    .unwrap();
+    assert!(!begin.previous_grant_cleared);
+    assert!(!cleared.load(Ordering::SeqCst));
+}

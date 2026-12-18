@@ -357,15 +357,15 @@ async fn event_capacity_releases_all_admitted_senders_and_keeps_idle_receipts_lo
 async fn event_capacity_parallel_tool_fanout_is_not_capped_per_turn() {
     struct Counter(std::sync::atomic::AtomicUsize);
     #[async_trait::async_trait]
-    impl codewhale_workflow_js::ToolInvoker for Counter {
+    impl codewhale_workflow_py::ToolInvoker for Counter {
         async fn invoke(
             &self,
-            _: codewhale_workflow_js::ToolCallRequest,
-        ) -> Result<codewhale_workflow_js::ToolCallResponse, codewhale_workflow_js::DriverError>
+            _: codewhale_workflow_py::ToolCallRequest,
+        ) -> Result<codewhale_workflow_py::ToolCallResponse, codewhale_workflow_py::DriverError>
         {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             tokio::task::yield_now().await;
-            Ok(codewhale_workflow_js::ToolCallResponse {
+            Ok(codewhale_workflow_py::ToolCallResponse {
                 ok: true,
                 result: json!(null),
             })
@@ -373,14 +373,20 @@ async fn event_capacity_parallel_tool_fanout_is_not_capped_per_turn() {
     }
     let invoker = Arc::new(Counter(std::sync::atomic::AtomicUsize::new(0)));
     for program in 1..=2 {
-        let result = codewhale_workflow_js::WorkflowVm::new().run_tools_script(
-            r#"const calls = await Promise.allSettled(Array.from({length:256}, () => tools.call('read', {})));
-               return {ok:calls.filter(x=>x.status==='fulfilled').length,
-                       rejected:calls.filter(x=>x.status==='rejected' && x.reason.kind==='admission').length};"#,
-            json!(null),
-            Arc::new(codewhale_workflow_js::testing::FakeDriver::new()),
-            invoker.clone(), codewhale_workflow_js::WorkflowRunCancel::new(),
-        ).await.unwrap();
+        let result = codewhale_workflow_py::WorkflowVm::new()
+            .run_tools_script(
+                r#"calls = await gather(*[tools.call('read', {}) for _ in range(256)], return_exceptions=True)
+return {
+    'ok': sum(1 for x in calls if not isinstance(x, Exception)),
+    'rejected': sum(1 for x in calls if isinstance(x, Exception)),
+}"#,
+                json!(null),
+                Arc::new(codewhale_workflow_py::testing::FakeDriver::new()),
+                invoker.clone(),
+                codewhale_workflow_py::WorkflowRunCancel::new(),
+            )
+            .await
+            .unwrap();
         assert_eq!(result, json!({"ok":256,"rejected":0}));
         assert_eq!(
             invoker.0.load(std::sync::atomic::Ordering::SeqCst),
@@ -391,6 +397,12 @@ async fn event_capacity_parallel_tool_fanout_is_not_capped_per_turn() {
 
 #[tokio::test]
 async fn event_capacity_admitted_user_shell_cancels_before_side_effect_and_settles_without_drain() {
+    for scoped in [false, true] {
+        check_admitted_shell_cancellation(scoped).await;
+    }
+}
+
+async fn check_admitted_shell_cancellation(scoped: bool) {
     let workspace = tempdir().unwrap();
     let marker = workspace.path().join("shell-must-not-start.txt");
     let mut engine_config = deterministic_engine_config(workspace.path());
@@ -418,17 +430,21 @@ async fn event_capacity_admitted_user_shell_cancels_before_side_effect_and_settl
         .await
         .unwrap();
     let task = tokio::spawn(engine.run());
-    tokio::time::timeout(Duration::from_secs(2), async {
+    let turn_id = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if controls.lock().unwrap().active.is_some() {
-                break;
+            if let Some(id) = handle.cancel_token.lock().unwrap().turn_id.clone() {
+                break id;
             }
             tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap();
-    handle.cancel();
+    if scoped {
+        assert!(handle.cancel_turn(&turn_id, CancelReason::User));
+    } else {
+        handle.cancel();
+    }
     tokio::time::timeout(Duration::from_secs(2), handle.get_session_snapshot())
         .await
         .expect("shell cancellation settles before any event drain")
@@ -438,6 +454,7 @@ async fn event_capacity_admitted_user_shell_cancels_before_side_effect_and_settl
         "cancellation preserves the execution gate"
     );
     assert!(controls.lock().unwrap().active.is_none());
+    assert!(!handle.cancel_turn(&turn_id, CancelReason::User));
     let mut events = handle.rx_event.write().await;
     let mut started = 0;
     let mut completed = 0;
@@ -445,7 +462,12 @@ async fn event_capacity_admitted_user_shell_cancels_before_side_effect_and_settl
     while let Ok(event) = events.try_recv() {
         assert!(!terminal_was_last);
         match event {
-            Event::TurnStarted { .. } => started += 1,
+            Event::TurnStarted {
+                turn_id: observed, ..
+            } => {
+                assert_eq!(observed, turn_id);
+                started += 1;
+            }
             Event::TurnComplete { status, usage, .. } => {
                 completed += 1;
                 terminal_was_last = true;
@@ -833,14 +855,10 @@ fn recorded_snapshot_receipts_bracket_the_turn_and_its_file_writes() {
         let client = std::sync::Arc::new(MockLlmClient::new(vec![
             canned::tool_call_turn(
                 "call-write",
-                "File",
-                r#"{"action":"write","path":"out.md","content":"out\n"}"#,
+                "write",
+                r#"{"path":"out.md","content":"out\n"}"#,
             ),
-            canned::tool_call_turn(
-                "call-read",
-                "File",
-                r#"{"action":"read","path":"README.md"}"#,
-            ),
+            canned::tool_call_turn("call-read", "read", r#"{"path":"README.md"}"#),
             canned::simple_text_turn("done"),
         ]));
         let (engine, handle) = Engine::new_with_model_client(

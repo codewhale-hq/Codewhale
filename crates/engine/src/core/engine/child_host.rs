@@ -95,7 +95,13 @@ impl Engine {
         config.advisor_config = crate::tools::subagent::AdvisorConfig::disabled();
         config.goal_objective = None;
         config.goal_status = GoalStatus::Paused;
+        config.tools = api_config.tools.clone();
+        config.search_native = api_config.search_native().or_else(|| {
+            let chosen = authority.runtime.context.third_party_search.chosen()?;
+            chosen.native_off.then_some(false)
+        });
         config.exec_policy_engine = api_config.exec_policy_engine.clone();
+        let third_party_search = authority.runtime.context.third_party_search.for_child();
         let (mut engine, handle) = Self::new_admitted(
             config,
             api_config,
@@ -105,6 +111,7 @@ impl Engine {
                 attachment,
             })),
         );
+        engine.third_party_search = third_party_search;
         engine
             .child_host
             .as_mut()
@@ -226,7 +233,7 @@ impl Engine {
             let job = job.clone();
             turn_heartbeat::AbortOnDrop(tokio::spawn(async move {
                 tokio::time::sleep_until(deadline.into()).await;
-                job.stop_for_budget("child wall-time work budget exhausted");
+                job.stop_for_limit(codewhale_protocol::agent_run::AgentLimitKind::WallTime);
                 cancel.cancel();
             }))
         });
@@ -278,6 +285,23 @@ impl Engine {
             SendMessageOutcome::Finished { status, error } => (status, error),
             SendMessageOutcome::NotStarted { error } => (TurnOutcomeStatus::Failed, error),
         };
+        if let Some(cause) = job.budget_reason() {
+            let report = crate::tools::subagent::budget_handback::latest_worker_text(
+                &self.session.messages,
+                job.fork_context,
+            )
+            .map(|text| self.redact_tool_output_for_transcript(&text));
+            return job
+                .finish(
+                    &self.session.messages,
+                    job.steps(),
+                    SubAgentStatus::BudgetExhausted,
+                    report,
+                    Some(&cause),
+                )
+                .await
+                .map(Some);
+        }
         let own_start = self
             .session
             .messages
@@ -314,21 +338,6 @@ impl Engine {
                     .join("\n")
             })
             .filter(|text| !text.trim().is_empty());
-        if let Some(cause) = job.budget_reason() {
-            let partial = crate::tools::subagent::budget_handback::fallback_partial_text(
-                &self.session.messages,
-            );
-            return job
-                .finish(
-                    &self.session.messages,
-                    job.steps(),
-                    SubAgentStatus::BudgetExhausted,
-                    Some(partial),
-                    Some(&cause),
-                )
-                .await
-                .map(Some);
-        }
         let child_status = match (status, error.as_ref(), text.as_ref()) {
             (TurnOutcomeStatus::Completed, None, Some(_)) => SubAgentStatus::Completed,
             (TurnOutcomeStatus::Interrupted, _, _) => SubAgentStatus::Interrupted(
@@ -479,7 +488,6 @@ impl ChildSurfaceProbe {
             Some(catalog),
             AppMode::Agent,
             &HashSet::new(),
-            &[],
             false,
             None,
             None,
@@ -733,11 +741,15 @@ impl Engine {
         authority: &ChildAuthority,
         registry: &crate::tools::ToolRegistry,
     ) -> Vec<codewhale_models::Tool> {
+        let mut always_load = HashSet::new();
+        if let Some(scope) = authority.grant.scope.as_deref() {
+            tool_catalog::extend_always_load_from_exact_rules(&mut always_load, scope);
+        }
         let catalog = tool_catalog::build_model_tool_catalog(
             authority.tools_for_model(registry, &authority.agent_type),
             Vec::new(),
             AppMode::Agent,
-            &HashSet::new(),
+            &always_load,
         );
         let mut copied = crate::tools::ToolRegistry::new(ToolContext::for_empty_registry());
         copied.register_all(registry.all());
@@ -745,13 +757,12 @@ impl Engine {
             copied,
             Some(catalog),
             AppMode::Agent,
-            &HashSet::new(),
-            &[],
+            &always_load,
             false,
             None,
             None,
             None,
-            tool_catalog::ToolMode::Direct,
+            tool_catalog::ToolMode::CodeMode,
         );
         Self::narrow_child_surface(authority, &mut policy);
         policy.catalog
@@ -762,15 +773,25 @@ impl Engine {
         authority: &ChildAuthority,
         surface: &mut ToolSurfacePolicy,
     ) {
-        let discoverable = !authority.grant.scope.as_ref().is_some_and(Vec::is_empty);
-        let code_mode = surface.registry.context().tool_authority.is_none()
-            && authority
-                .validate(
-                    &surface.registry,
-                    tool_catalog::EXECUTE_TOOLS_TOOL_NAME,
-                    &serde_json::json!({}),
-                )
-                .is_ok();
+        let discoverable = match authority.grant.scope.as_deref() {
+            None => true,
+            Some(scope) => scope
+                .iter()
+                .any(|rule| tool_catalog::is_wildcard_tool_rule(rule)),
+        };
+        let code_mode = authority
+            .validate(
+                &surface.registry,
+                tool_catalog::EXECUTE_TOOLS_TOOL_NAME,
+                &serde_json::json!({}),
+            )
+            .is_ok();
+        let restore_tool_search =
+            discoverable && surface.allows_tool(codewhale_tools::names::TOOL_SEARCH_NAME);
+        let had_cache_control = surface
+            .catalog
+            .iter()
+            .any(|tool| tool.cache_control.is_some());
         let admitted_mcp: HashSet<_> = authority
             .tools_for_model(&surface.registry, &authority.agent_type)
             .into_iter()
@@ -784,9 +805,23 @@ impl Engine {
                 || (discoverable && codewhale_tools::names::is_tool_search_tool(&tool.name))
                 || (code_mode && tool.name == tool_catalog::EXECUTE_TOOLS_TOOL_NAME)
         });
+        tool_catalog::settle_discovery_surface(
+            &mut surface.catalog,
+            restore_tool_search,
+            had_cache_control,
+        );
         surface
             .active_names
             .retain(|name| surface.catalog.iter().any(|tool| &tool.name == name));
+        if surface
+            .catalog
+            .iter()
+            .any(|tool| tool.name == codewhale_tools::names::TOOL_SEARCH_NAME)
+        {
+            surface
+                .active_names
+                .insert(codewhale_tools::names::TOOL_SEARCH_NAME.to_string());
+        }
         surface.active = tool_catalog::active_tools_for_request(
             &surface.catalog,
             &surface.active_names,

@@ -1,5 +1,7 @@
 # Codewhale Classroom / Lab Install Checklist
 
+> 阅读简体中文版：[zh_hans/CLASSROOM_INSTALL.md](zh_hans/CLASSROOM_INSTALL.md)
+
 A step-by-step checklist for IT admins deploying Codewhale on lab or classroom
 machines running Windows.
 
@@ -15,7 +17,7 @@ machines running Windows.
 | 1 | Confirm OS, architecture and terminal against the [Windows support table](ENVIRONMENTS.md#windows-support-and-release-qualification). Current Windows Terminal requires build 19041+ or Windows 11. | ☐ |
 | 2 | Ensure the user account is a **standard user** (not a local admin). The installer does not require elevation. | ☐ |
 | 3 | Verify outbound HTTPS (port 443) is open to `api.openai.com` (or whichever LLM provider the course uses). | ☐ |
-| 4 | Obtain the installer: download `CodeWhaleSetup.exe` from a v0.8.50+ [release](https://github.com/codewhale-hq/CodeWhale/releases/latest) or from your department mirror. | ☐ |
+| 4 | Obtain the installer: download `CodeWhaleSetup.exe` from the latest [release](https://github.com/codewhale-hq/CodeWhale/releases/latest) or from your department mirror. | ☐ |
 | 5 | Verify SHA-256 hash against `codewhale-artifacts-sha256.txt` before deploying. | ☐ |
 | 6 | Note that the public installer is currently unsigned and may trigger Windows SmartScreen unless your organization signs it before deployment. | ☐ |
 
@@ -83,7 +85,7 @@ Run these on **each machine** (or spot-check a sample):
 | # | Command | Expected output | Done? |
 |---|---------|-----------------|-------|
 | 1 | `codewhale --version` | Prints version string | ☐ |
-| 2 | `codewhale doctor` | Prints the offline structural report; live checks remain not probed | ☐ |
+| 2 | `codewhale doctor` | Prints the short offline verdict (what works, what needs attention, the next step); live checks remain not probed | ☐ |
 | 3 | `codew --version` | Prints the same version string | ☐ |
 
 If `codewhale` is not found, the user may need to open a **new** terminal window for PATH changes to take effect.
@@ -165,7 +167,7 @@ $newPath = ($currentPath -split ";" | Where-Object { $_ -and ($_ -ne $binDir) })
 | Missing `codew` short command | Ensure both `codewhale.exe` and `codew.exe` are in the same directory |
 | `TLS handshake` errors | Check proxy settings or use the CNB mirror (see [INSTALL.md](INSTALL.md)) |
 | Antivirus quarantines binaries | Add the install directory to AV exclusions |
-| `codewhale doctor` reports credential availability as `unknown`/`not_probed`/`unavailable` | This is the safe offline result. A declared environment, external-auth, OAuth, consent, or secret-store source is not proof of availability and does not certify Setup/Fleet readiness. `unavailable` means the route declared the legacy store sentinel but is not allowed to use that shared store. Use `codewhale doctor --probe-api` only on an approved connected machine when a live check is required. |
+| `codewhale doctor --full` reports credential availability as `unknown`/`not_probed`/`unavailable` | This is the safe offline result. A declared environment, external-auth, OAuth, consent, or secret-store source is not proof of availability and does not certify Setup/Fleet readiness. `unavailable` means the route declared the legacy store sentinel but is not allowed to use that shared store. Use `codewhale doctor --probe-api` only on an approved connected machine when a live check is required. |
 
 ---
 

@@ -133,7 +133,7 @@ export function definePromptService<O extends OwnerBase>(host: PromptHost<O>) {
     registerSection(definition: PromptSectionDefinition): () => void {
       const ctx: any = this.ctx
       const owner = host.ownerOf(ctx)
-      if (!owner) throw new Error('prompt.registerSection called outside an extension owner')
+      if (!owner) throw new Error('prompt.registerSection called outside a plugin owner')
       const section = normalizePromptSection(definition)
       return ctx.effect(() => host.promptSections.register(owner, section), `prompt.registerSection(${JSON.stringify(section.id)})`)
     }

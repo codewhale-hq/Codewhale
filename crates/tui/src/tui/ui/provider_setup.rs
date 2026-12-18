@@ -1,6 +1,6 @@
 //! Provider-configuration support: runtime-preset file snapshots with
 //! rollback, and the provider key verification seam
-//! (TUI_MODULARIZATION.md slice 8).
+//! (docs/architecture/TUI_MODULARIZATION.md slice 8).
 
 use super::*;
 

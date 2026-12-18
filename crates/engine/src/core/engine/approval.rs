@@ -209,12 +209,13 @@ pub(super) enum ApprovalResult {
     /// User approved the tool execution.
     Approved(ApprovalDecider),
     /// User denied the tool execution.
-    Denied,
+    Denied(ApprovalDecider),
     /// The approval card expired unanswered. Nobody refused the call, so it
     /// is reported as a timeout — never as "denied by user".
     TimedOut,
     /// User requested retry with an elevated sandbox policy.
     RetryWithPolicy(codewhale_sandbox::SandboxPolicy),
+    Steered,
 }
 
 impl Engine {
@@ -409,6 +410,7 @@ impl Engine {
             .child_host
             .as_ref()
             .map(|child| child.authority.pause_person_wait());
+        let _heartbeat_human_wait = self.turn_heartbeat.pause_human_wait();
         self.turn_wall_clock.begin_human_wait();
         let decision = self
             .await_tool_approval(tool_id, withdraw, Some(&publication))
@@ -528,7 +530,7 @@ impl Engine {
                         }
                         ApprovalDecision::Denied { id, by, grant } if id == tool_id => {
                             self.commit_published_approval_decision(tool_id, ApprovalOutcome::Denied, Some(by), grant.as_ref(), publication).await?;
-                            return Ok(ApprovalResult::Denied);
+                            return Ok(ApprovalResult::Denied(by));
                         }
                         ApprovalDecision::TimedOut { id } if id == tool_id && deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) => {
                             self.commit_published_approval_decision(tool_id, ApprovalOutcome::Timeout, None, None, publication).await?;
@@ -560,6 +562,27 @@ impl Engine {
                         _ => continue,
                     }
                 }
+                () = super::wait_for_pending_steer_in(
+                    &self.turn_controls,
+                    &mut self.rx_steer,
+                    &mut self.queued_steers,
+                    true,
+                ) => {
+                    self.commit_published_approval_decision(
+                        tool_id,
+                        ApprovalOutcome::Cancelled,
+                        Some(ApprovalDecider::Host),
+                        None,
+                        publication,
+                    )
+                    .await?;
+                    let _ = self
+                        .send_event(Event::ApprovalWithdrawn {
+                            id: tool_id.to_string(),
+                        })
+                        .await;
+                    return Ok(ApprovalResult::Steered);
+                }
                 _ = heartbeat.tick() => {
                     let waited = started.elapsed();
                     let message = wait_announcement("tool approval", tool_id, waited);
@@ -575,12 +598,13 @@ impl Engine {
         }
     }
 
+    #[cfg(test)]
     pub(super) async fn await_user_input(
         &mut self,
         tool_id: &str,
         request: UserInputRequest,
     ) -> Result<UserInputResponse, ToolError> {
-        self.await_user_input_withdrawal(tool_id, request, CancellationToken::new(), None)
+        self.await_user_input_withdrawal(tool_id, request, CancellationToken::new(), None, None)
             .await
     }
 
@@ -590,6 +614,7 @@ impl Engine {
         request: UserInputRequest,
         withdrawal: CancellationToken,
         invocation_clock: Option<&std::sync::Mutex<crate::tools::codemode::PauseClock>>,
+        mut execution: Option<&mut codewhale_protocol::ToolExecutionRecord>,
     ) -> Result<UserInputResponse, ToolError> {
         if !self.config.user_input_responder
             || self.host_profile != super::EngineHostProfile::Normal
@@ -600,6 +625,13 @@ impl Engine {
             ));
         }
         request.validate_transport()?;
+        if let Some(response) = request.settled_offer(&self.session.id) {
+            if let Some(record) = execution {
+                record.request = Some(crate::core::protocol_parity::user_input_to_wire(&request));
+                record.answers = Some(response.recorded_answers());
+            }
+            return Ok(response);
+        }
         let wait = self
             .config
             .user_input_timeout
@@ -635,6 +667,7 @@ impl Engine {
         self.turn_wall_clock.begin_human_wait();
         let mut guard = UserInputWait {
             _invocation_pause: invocation_clock.map(crate::tools::codemode::PauseGuard::new),
+            _heartbeat_pause: self.turn_heartbeat.pause_human_wait(),
             id: tool_id.to_string(),
             outcome: UserInputClosedOutcome::Cancelled,
             closed: Some(closed),
@@ -645,6 +678,9 @@ impl Engine {
             id: tool_id.to_string(),
             request: request.clone(),
         });
+        if let Some(record) = execution.as_deref_mut() {
+            record.request = Some(crate::core::protocol_parity::user_input_to_wire(&request));
+        }
         let response = guard
             .await_decision(
                 &request,
@@ -656,6 +692,12 @@ impl Engine {
                 deadline,
             )
             .await;
+        if let Ok(response) = &response {
+            request.remember_offer(&self.session.id, response);
+            if let Some(record) = execution {
+                record.answers = Some(response.recorded_answers());
+            }
+        }
         guard.outcome = match &response {
             Ok(_) => UserInputClosedOutcome::Answered,
             Err(ToolError::Cancelled { .. }) => UserInputClosedOutcome::Cancelled,
@@ -677,6 +719,7 @@ impl Engine {
 
 struct UserInputWait<'a> {
     _invocation_pause: Option<crate::tools::codemode::PauseGuard<'a>>,
+    _heartbeat_pause: super::turn_heartbeat::HumanWaitGuard,
     id: String,
     outcome: UserInputClosedOutcome,
     closed: Option<tokio::sync::mpsc::Permit<'a, Event>>,
@@ -969,7 +1012,6 @@ mod tests {
             Some(catalog),
             AppMode::Agent,
             &engine.config.tools_always_load,
-            &[],
             false,
             None,
             None,
@@ -1138,7 +1180,6 @@ mod tests {
             Some(catalog),
             AppMode::Agent,
             &engine.config.tools_always_load,
-            &[],
             false,
             None,
             None,
@@ -1326,6 +1367,11 @@ mod tests {
     /// What a nested-program turn adds to the default fixture.
     #[derive(Default)]
     struct NestedTurnOptions {
+        initially_active: Vec<&'static str>,
+        same_batch_call: Option<(&'static str, &'static str)>,
+        followup: Option<Vec<StreamEvent>>,
+        history: Vec<Message>,
+        disallowed_tools: Option<Vec<String>>,
         tools: Vec<Arc<dyn ToolSpec>>,
         tool_context: Option<ToolContext>,
         turn_wall_clock: Option<Duration>,
@@ -1408,10 +1454,21 @@ mod tests {
             )
         });
         let args = json!({ "code": code }).to_string();
-        let mock = Arc::new(MockLlmClient::new(vec![
-            canned::tool_call_turn("exec-1", EXECUTE_TOOLS_TOOL_NAME, &args),
-            canned::simple_text_turn("Program finished."),
-        ]));
+        let mut first = canned::tool_call_turn("exec-1", EXECUTE_TOOLS_TOOL_NAME, &args);
+        if let Some((name, input)) = options.same_batch_call {
+            first.splice(
+                4..4,
+                [
+                    canned::tool_use_block_start(1, "sibling-1", name),
+                    canned::tool_input_delta(1, input),
+                    canned::block_stop(1),
+                ],
+            );
+        }
+        let mut turns = vec![first];
+        turns.extend(options.followup);
+        turns.push(canned::simple_text_turn("Program finished."));
+        let mock = Arc::new(MockLlmClient::new(turns));
         let defaults = EngineConfig::default();
         let (mut engine, handle) = Engine::new_with_model_client(
             EngineConfig {
@@ -1431,6 +1488,9 @@ mod tests {
         engine.session.mcp_config_path = tmp.path().join("mcp.json");
         engine.session.workspace = tool_context.workspace.clone();
         engine.mcp_pool = None;
+        for message in options.history {
+            engine.session.add_message(message);
+        }
         engine.session.add_message(Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
@@ -1451,23 +1511,25 @@ mod tests {
             registry.register(tool);
         }
         let catalog = registry.to_api_tools_with_cache(true);
-        let surface = ToolSurfacePolicy::new(
+        let mut surface = ToolSurfacePolicy::new(
             registry,
             Some(catalog),
             AppMode::Agent,
             &engine.config.tools_always_load,
-            &[],
             false,
             None,
-            None,
+            options.disallowed_tools,
             Some(8),
             crate::core::engine::tool_catalog::ToolMode::Direct,
         );
+        surface
+            .active_names
+            .extend(options.initially_active.into_iter().map(str::to_owned));
         let events = handle.rx_event.clone();
         let task = tokio::spawn(async move {
-            engine
-                .run_turn(&mut TurnContext::new(8), surface, None, None)
-                .await
+            let mut turn = TurnContext::new(8);
+            turn.unanswered_user_message = Some(engine.mark_unanswered_user_message());
+            engine.run_turn(&mut turn, surface, None, None).await
         });
         NestedProgramTurn {
             _tmp: tmp,
@@ -1520,12 +1582,17 @@ mod tests {
     #[tokio::test]
     async fn execute_tools_nested_approval_suspends_resumes_and_denies_one_call() {
         let code = format!(
-            "const first = await tools.call('{COUNTER_TOOL}', {{}}); \
-             let denied = null; \
-             try {{ await tools.call('{COUNTER_TOOL}', {{}}); }} \
-             catch (e) {{ denied = String(e.message || e); }} \
-             const listed = await tools.call('list_mcp_resources', {{}}); \
-             return {{ first: first.content, denied, mcp: listed.truncated === null }};"
+            concat!(
+                "first = await tools.call('{counter}', {{}})\n",
+                "denied = None\n",
+                "try:\n",
+                "    await tools.call('{counter}', {{}})\n",
+                "except Exception as e:\n",
+                "    denied = str(e)\n",
+                "listed = await tools.call('list_mcp_resources', {{}})\n",
+                "return {{'first': first['content'], 'denied': denied, 'mcp': listed['truncated'] is None}}"
+            ),
+            counter = COUNTER_TOOL
         );
         let mut turn = start_nested_program_turn(&code);
         let events = turn.events.clone();
@@ -1623,11 +1690,15 @@ mod tests {
         );
         let sent_before = manager.host_requests_started().expect("host running");
 
-        let code = "const first = await tools.call('slow_wait', { ms: 20 }); \
-             let denied = null; \
-             try { await tools.call('slow_wait', { ms: 20 }); } \
-             catch (e) { denied = String(e.message || e); } \
-             return { first: first.content, denied };";
+        let code = concat!(
+            "first = await tools.call('slow_wait', {'ms': 20})\n",
+            "denied = None\n",
+            "try:\n",
+            "    await tools.call('slow_wait', {'ms': 20})\n",
+            "except Exception as e:\n",
+            "    denied = str(e)\n",
+            "return {'first': first['content'], 'denied': denied}"
+        );
         let mut turn = start_nested_program_turn_with(
             code,
             NestedTurnOptions {
@@ -1706,12 +1777,16 @@ mod tests {
     #[tokio::test]
     async fn execute_tools_nested_call_is_refused_after_the_posture_narrows() {
         let code = format!(
-            "const errors = []; \
-             for (let i = 0; i < 2; i++) {{ \
-               try {{ await tools.call('{COUNTER_TOOL}', {{}}); }} \
-               catch (e) {{ errors.push(String(e.message || e)); }} \
-             }} \
-             return {{ errors }};"
+            concat!(
+                "errors = []\n",
+                "for _ in range(2):\n",
+                "    try:\n",
+                "        await tools.call('{counter}', {{}})\n",
+                "    except Exception as e:\n",
+                "        errors.append(str(e))\n",
+                "return {{'errors': errors}}"
+            ),
+            counter = COUNTER_TOOL
         );
         let mut turn = start_nested_program_turn(&code);
         let events = turn.events.clone();
@@ -1774,12 +1849,19 @@ mod tests {
             hold: Some((started.clone(), release.clone())),
             ..NestedFixtureTool::new("held_fixture", &executions)
         };
-        let code = "const errors = []; let first = null; \
-             try { first = (await tools.call('held_fixture', {})).content; } \
-             catch (e) { errors.push(String(e.message || e)); } \
-             try { await tools.call('held_fixture', {}); } \
-             catch (e) { errors.push(String(e.message || e)); } \
-             return { first, errors };";
+        let code = concat!(
+            "errors = []\n",
+            "first = None\n",
+            "try:\n",
+            "    first = (await tools.call('held_fixture', {}))['content']\n",
+            "except Exception as e:\n",
+            "    errors.append(str(e))\n",
+            "try:\n",
+            "    await tools.call('held_fixture', {})\n",
+            "except Exception as e:\n",
+            "    errors.append(str(e))\n",
+            "return {'first': first, 'errors': errors}"
+        );
         let mut turn = start_nested_program_turn_with(
             code,
             NestedTurnOptions {
@@ -1832,14 +1914,21 @@ mod tests {
     #[tokio::test]
     async fn execute_tools_refuses_direct_only_tools_reached_by_another_spelling() {
         let executions = Arc::new(AtomicUsize::new(0));
-        let code = "const errors = []; \
-             for (const [name, args] of [['Agent', {}], ['WorkflowTool', {}], \
-                                         ['BASH', { interactive: true }], \
-                                         ['bash-tool', { interactive: true }]]) { \
-               try { await tools.call(name, args); errors.push(null); } \
-               catch (e) { errors.push(String(e.message || e)); } \
-             } \
-             return { errors };";
+        let code = concat!(
+            "errors = []\n",
+            "for name, args in [\n",
+            "    ('Agent', {}),\n",
+            "    ('WorkflowTool', {}),\n",
+            "    ('BASH', {'interactive': True}),\n",
+            "    ('bash-tool', {'interactive': True}),\n",
+            "]:\n",
+            "    try:\n",
+            "        await tools.call(name, args)\n",
+            "        errors.append(None)\n",
+            "    except Exception as e:\n",
+            "        errors.append(str(e))\n",
+            "return {'errors': errors}"
+        );
         let mut turn = start_nested_program_turn_with(
             code,
             NestedTurnOptions {
@@ -1892,9 +1981,8 @@ mod tests {
             deferred: true,
             ..NestedFixtureTool::new("deferred_lookup_fixture", &executions)
         };
-        let code = "const r = await tools.call('tool_search', \
-                   { query: 'deferred_lookup', match: 'regex' }); \
-             return r.content.tools;";
+        let code = "return await tools.search('deferred_lookup', \
+                   {'match': 'regex', 'include_schema': True})";
         let mut turn = start_nested_program_turn_with(
             code,
             NestedTurnOptions {
@@ -1933,6 +2021,265 @@ mod tests {
             !advertised(1).contains(&"deferred_lookup_fixture".to_string()),
             "a nested search never activates what it found: {:?}",
             advertised(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_tools_load_adds_a_deferred_schema_to_the_next_request() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let deferred = NestedFixtureTool {
+            deferred: true,
+            ..NestedFixtureTool::new("deferred_lookup_fixture", &executions)
+        };
+        let code = "return await tools.load(['deferred_lookup_fixture', 'no_such_tool']);";
+        let mut turn = start_nested_program_turn_with(
+            code,
+            NestedTurnOptions {
+                tools: vec![Arc::new(deferred)],
+                ..NestedTurnOptions::default()
+            },
+        );
+        let mut seen = Vec::new();
+        let receipt = finish_nested_program_turn(&mut turn, &mut seen).await;
+        assert_eq!(receipt["success"], true, "{receipt}");
+        let loaded = &receipt["body"]["return"];
+        assert_eq!(
+            loaded["tool_references"][0]["tool_name"], "deferred_lookup_fixture",
+            "{receipt}"
+        );
+        assert_eq!(
+            loaded["unavailable_tool_references"][0]["tool_name"], "no_such_tool",
+            "{receipt}"
+        );
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+        let requests = turn.mock.captured_requests();
+        assert!(requests.len() >= 2, "the turn made a follow-up request");
+        let advertises = |index: usize| {
+            requests[index]
+                .tools
+                .iter()
+                .flatten()
+                .any(|tool| tool.name == "deferred_lookup_fixture")
+        };
+        assert!(!advertises(0), "the fixture starts deferred");
+        assert!(advertises(1), "tools.load activates it for the next step");
+    }
+
+    #[tokio::test]
+    async fn prune_context_load_inspect_and_apply_share_the_live_session() {
+        let code = r#"
+await tools.load(['prune_context'])
+loaded = await tools.load(['prune_context'])
+index = await tools.call('prune_context', {'action': 'inspect'})
+try:
+    await tools.call('prune_context', {'action':'apply','ops':[{'op':'remove','msg':5}]})
+except Exception as error:
+    first = await tools.call('prune_context', {'action':'apply','ops':[{'op':'remove','msg':1},{'op':'remove','msg':2}]})
+    return {'loaded':loaded['already_available'], 'index':index['content'], 'error':str(error), 'first': first['content']}
+"#;
+        let text = |role, text: &str| Message {
+            role,
+            content: vec![ContentBlock::Text {
+                text: text.into(),
+                cache_control: None,
+            }],
+        };
+        let mut turn = start_nested_program_turn_with(
+            code,
+            NestedTurnOptions {
+                history: vec![
+                    text(Role::User, "old request"),
+                    text(Role::Assistant, "old answer"),
+                    text(Role::User, "second request"),
+                    text(Role::Assistant, "second answer"),
+                ],
+                initially_active: vec!["prune_context"],
+                same_batch_call: Some((
+                    "prune_context",
+                    r#"{"action":"apply","ops":[{"op":"remove","msg":2}]}"#,
+                )),
+                followup: Some(canned::tool_call_turn(
+                    "prune-1",
+                    "prune_context",
+                    r#"{"action":"apply","ops":[{"op":"remove","msg":1},{"op":"remove","msg":2}]}"#,
+                )),
+                ..Default::default()
+            },
+        );
+        let mut seen = Vec::new();
+        let receipt = finish_nested_program_turn(&mut turn, &mut seen).await;
+        let value = &receipt["body"]["return"];
+        assert_eq!(value["loaded"], json!(["prune_context"]), "{receipt}");
+        assert!(value["index"].as_str().is_some_and(|v| v.contains("old answer") && v.contains("[protected: active turn]")), "{receipt}");
+        assert!(
+            value["error"]
+                .as_str()
+                .is_some_and(|v| v.contains("cannot modify active-turn messages")),
+            "{receipt}"
+        );
+        assert_eq!(receipt["calls"][2]["status"], "ok", "{receipt}");
+        assert_eq!(receipt["calls"][3]["status"], "refused", "{receipt}");
+        assert_eq!(receipt["calls"][4]["status"], "ok", "{receipt}");
+        assert!(
+            value["first"]
+                .as_str()
+                .is_some_and(|v| v.contains("2 removed")),
+            "{receipt}"
+        );
+        let requests = turn.mock.captured_requests();
+        assert!(requests.len() >= 3, "both batches reached the model");
+        for request in &requests[..2] {
+            assert!(
+                request
+                    .tools
+                    .iter()
+                    .flatten()
+                    .any(|tool| tool.name == "prune_context")
+            );
+        }
+        let contains_prompt = |step: usize, prompt: &str| {
+            requests[step].messages.iter().any(|message| {
+                message
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::Text { text, .. } if text == prompt))
+            })
+        };
+        assert!(!contains_prompt(1, "old request"));
+        assert!(contains_prompt(1, "second request"));
+        assert!(!contains_prompt(2, "second request"));
+        assert!(contains_prompt(2, "Compose the counter."));
+        assert!(seen.iter().any(|event| matches!(event,
+            Event::ToolCallComplete { name, result: Err(error), .. }
+                if name == "prune_context" && error.to_string().contains("Message IDs may have changed")
+        )));
+        assert!(seen.iter().any(|event| matches!(event,
+            Event::ToolCallComplete { name, result: Ok(result), .. }
+                if name == "prune_context" && result.content.contains("2 removed")
+        )));
+        let final_history = seen
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::SessionUpdated { messages, .. } => Some(messages),
+                _ => None,
+            })
+            .expect("session history was updated");
+        assert!(
+            matches!(final_history.first().and_then(|msg| msg.content.first()),
+            Some(ContentBlock::Text { text, .. }) if text == "Compose the counter.")
+        );
+    }
+
+    #[tokio::test]
+    async fn prune_context_stays_denied_for_program_and_direct_calls() {
+        let mut turn = start_nested_program_turn_with(
+            "try:\n    await tools.call('prune_context', {'action':'inspect'})\nexcept Exception as e:\n    return str(e)",
+            NestedTurnOptions {
+                disallowed_tools: Some(vec!["prune_context".into()]),
+                followup: Some(canned::tool_call_turn(
+                    "prune-1",
+                    "prune_context",
+                    r#"{"action":"inspect"}"#,
+                )),
+                ..Default::default()
+            },
+        );
+        let mut seen = Vec::new();
+        let receipt = finish_nested_program_turn(&mut turn, &mut seen).await;
+        assert_eq!(receipt["calls"][0]["status"], "refused", "{receipt}");
+        assert!(
+            receipt["body"]["return"]
+                .as_str()
+                .is_some_and(|v| v.contains("disallowed-tools list")),
+            "{receipt}"
+        );
+        assert!(seen.iter().any(|event| matches!(event,
+            Event::ToolCallComplete { name, result: Err(error), .. }
+                if name == "prune_context" && error.to_string().contains("disallowed-tools list")
+        )));
+    }
+
+    #[tokio::test]
+    async fn prune_context_registry_collision_never_dispatches_either_handler() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let mut turn = start_nested_program_turn_with(
+            "try:\n    await tools.call('prune_context', {'action':'inspect'})\nexcept Exception as e:\n    return str(e)",
+            NestedTurnOptions {
+                tools: vec![Arc::new(NestedFixtureTool::new(
+                    "prune_context",
+                    &executions,
+                ))],
+                ..Default::default()
+            },
+        );
+        let mut seen = Vec::new();
+        let receipt = finish_nested_program_turn(&mut turn, &mut seen).await;
+        assert_eq!(receipt["calls"][0]["status"], "refused", "{receipt}");
+        assert!(
+            receipt["body"]["return"]
+                .as_str()
+                .is_some_and(|v| v.contains("root session")),
+            "{receipt}"
+        );
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn prune_context_honors_hook_approvals_for_nested_and_direct_calls() {
+        use codewhale_config::hooks::{Hook, HookCondition, HookEvent, HooksConfig};
+        let tmp = tempfile::tempdir().unwrap();
+        let command = if cfg!(windows) {
+            r#"echo {"decision":"ask"}"#
+        } else {
+            r#"echo '{"decision":"ask"}'"#
+        };
+        let hook =
+            Hook::new(HookEvent::ToolCallBefore, command).with_condition(HookCondition::ToolName {
+                name: "prune_context".into(),
+            });
+        let executor = crate::hooks::HookExecutor::new(
+            HooksConfig {
+                enabled: true,
+                hooks: vec![hook],
+                ..Default::default()
+            },
+            tmp.path().to_path_buf(),
+        );
+        let mut turn = start_nested_program_turn_with(
+            "loaded = await tools.load(['prune_context'])\nawait tools.call('prune_context', {'action':'inspect'})\nreturn loaded['tool_references']",
+            NestedTurnOptions {
+                hook_executor: Some(Arc::new(executor)),
+                followup: Some(canned::tool_call_turn(
+                    "prune-1",
+                    "prune_context",
+                    r#"{"action":"inspect"}"#,
+                )),
+                ..Default::default()
+            },
+        );
+        let mut seen = Vec::new();
+        let (nested_id, name, _) = next_approval(&turn.events, &mut seen).await;
+        assert_eq!(name, "prune_context");
+        turn.handle.approve_tool_call(&nested_id).await.unwrap();
+        let (direct_id, name, _) = next_approval(&turn.events, &mut seen).await;
+        assert_eq!(name, "prune_context");
+        turn.handle.deny_tool_call(&direct_id).await.unwrap();
+        let receipt = finish_nested_program_turn(&mut turn, &mut seen).await;
+        assert_eq!(
+            receipt["body"]["return"][0]["tool_name"], "prune_context",
+            "{receipt}"
+        );
+        assert_eq!(receipt["calls"][1]["decision"], "approved", "{receipt}");
+        assert_eq!(receipt["calls"][1]["status"], "ok", "{receipt}");
+        assert!(seen.iter().any(|event| matches!(event,
+            Event::ToolCallComplete { id, result: Err(error), .. }
+                if id == &direct_id && error.to_string().contains("denied by user")
+        )));
+        assert!(
+            !seen.iter().any(
+                |event| matches!(event, Event::ToolExecutionStarted { id } if id == &direct_id)
+            )
         );
     }
 
@@ -2233,6 +2580,175 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn owner_steer_withdraws_unanswered_approval_with_cancelled_receipt() {
+        let (_tmp, mut engine, handle, store) = approval_deadline_fixture(None);
+        let session = engine.session.id.clone();
+        let turn_id = {
+            let mut controls = engine
+                .turn_controls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let control = controls.fresh();
+            let id = control.id;
+            controls.active = Some(control);
+            id
+        };
+        engine
+            .commit_approval_receipt(ApprovalReceipt::asked("steer-withdraw", "exec_shell"))
+            .await
+            .expect("durable ask");
+        let wait = engine.await_tool_approval("steer-withdraw", None, None);
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
+
+        handle
+            .tx_steer
+            .send(crate::core::engine::handle::SteerInput {
+                turn_id: Some(turn_id),
+                replace_pending: false,
+                content: "do something else".into(),
+                fleet_coordination: None,
+                person_text: None,
+                outcome: None,
+                owner_steer: true,
+            })
+            .await
+            .expect("send owner steer");
+
+        let result = wait.await;
+        assert!(matches!(result, Ok(ApprovalResult::Steered)));
+        let mut events = handle.rx_event.write().await;
+        let mut withdrawn = false;
+        while let Ok(event) = events.try_recv() {
+            withdrawn |= matches!(event, Event::ApprovalWithdrawn { id } if id == "steer-withdraw");
+        }
+        assert!(withdrawn);
+        let replay = store.replay(&session).expect("approval receipts");
+        assert_eq!(replay.completed.len(), 1);
+        assert_eq!(replay.completed[0].outcome, ApprovalOutcome::Cancelled);
+        assert!(replay.unmatched_asks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn queued_allow_beats_owner_steer_during_approval() {
+        let (_tmp, mut engine, handle, store) = approval_deadline_fixture(None);
+        let session = engine.session.id.clone();
+        let turn_id = {
+            let mut controls = engine
+                .turn_controls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let control = controls.fresh();
+            let id = control.id;
+            controls.active = Some(control);
+            id
+        };
+        engine
+            .commit_approval_receipt(ApprovalReceipt::asked("allow-vs-steer", "exec_shell"))
+            .await
+            .expect("durable ask");
+        let wait = engine.await_tool_approval("allow-vs-steer", None, None);
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
+
+        handle
+            .tx_approval
+            .send(SubmittedApproval {
+                decision: ApprovalDecision::Approved {
+                    id: "allow-vs-steer".into(),
+                    by: ApprovalDecider::User,
+                    grant: None,
+                },
+                publication: None,
+            })
+            .await
+            .expect("queue allow");
+        handle
+            .tx_steer
+            .send(crate::core::engine::handle::SteerInput {
+                turn_id: Some(turn_id),
+                replace_pending: false,
+                content: "steer".into(),
+                fleet_coordination: None,
+                person_text: None,
+                outcome: None,
+                owner_steer: true,
+            })
+            .await
+            .expect("queue owner steer");
+
+        let result = wait.await;
+        assert!(matches!(
+            result,
+            Ok(ApprovalResult::Approved(ApprovalDecider::User))
+        ));
+        let replay = store.replay(&session).expect("approval receipts");
+        assert_eq!(replay.completed.len(), 1);
+        assert_eq!(replay.completed[0].outcome, ApprovalOutcome::ApprovedOnce);
+    }
+
+    #[tokio::test]
+    async fn non_owner_steer_does_not_withdraw_approval() {
+        let (_tmp, mut engine, handle, store) = approval_deadline_fixture(None);
+        let session = engine.session.id.clone();
+        let turn_id = {
+            let mut controls = engine
+                .turn_controls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let control = controls.fresh();
+            let id = control.id;
+            controls.active = Some(control);
+            id
+        };
+        engine
+            .commit_approval_receipt(ApprovalReceipt::asked("non-owner-steer", "exec_shell"))
+            .await
+            .expect("durable ask");
+        let wait = engine.await_tool_approval("non-owner-steer", None, None);
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
+
+        handle
+            .tx_steer
+            .send(crate::core::engine::handle::SteerInput {
+                turn_id: Some(turn_id),
+                replace_pending: false,
+                content: "parent message".into(),
+                fleet_coordination: None,
+                person_text: None,
+                outcome: None,
+                owner_steer: false,
+            })
+            .await
+            .expect("send non-owner steer");
+        tokio::task::yield_now().await;
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
+
+        handle
+            .tx_approval
+            .send(SubmittedApproval {
+                decision: ApprovalDecision::Approved {
+                    id: "non-owner-steer".into(),
+                    by: ApprovalDecider::User,
+                    grant: None,
+                },
+                publication: None,
+            })
+            .await
+            .expect("send allow");
+
+        let result = wait.await;
+        assert!(matches!(
+            result,
+            Ok(ApprovalResult::Approved(ApprovalDecider::User))
+        ));
+        let replay = store.replay(&session).expect("approval receipts");
+        assert_eq!(replay.completed.len(), 1);
+        assert_eq!(replay.completed[0].outcome, ApprovalOutcome::ApprovedOnce);
+    }
+
+    #[tokio::test]
     async fn approval_timeout_receipt_failure_never_returns_a_settled_result() {
         let (_tmp, mut engine, _handle, store) = approval_deadline_fixture(Some(1));
         let session = engine.session.id.clone();
@@ -2375,7 +2891,7 @@ mod tests {
                     assert!(matches!(result, Ok(ApprovalResult::Approved(_))));
                 }
                 ApprovalOutcome::Denied => {
-                    assert!(matches!(result, Ok(ApprovalResult::Denied)));
+                    assert!(matches!(result, Ok(ApprovalResult::Denied(_))));
                 }
                 ApprovalOutcome::Timeout => {
                     assert!(matches!(result, Ok(ApprovalResult::TimedOut)));
@@ -2465,7 +2981,7 @@ mod tests {
             .expect("deny current request");
         assert!(matches!(
             task.await.expect("approval task"),
-            Ok(ApprovalResult::Denied)
+            Ok(ApprovalResult::Denied(_))
         ));
 
         let replay = store.replay(&session_id).expect("replay approvals");
@@ -2742,7 +3258,6 @@ mod tests {
                 AppMode::Agent
             },
             &engine.config.tools_always_load,
-            &[],
             false,
             None,
             None,
@@ -3531,7 +4046,6 @@ mod tests {
             Some(catalog),
             spec.app_mode,
             &engine.config.tools_always_load,
-            &[],
             false,
             None,
             None,
@@ -3889,7 +4403,6 @@ mod tests {
             Some(cat),
             AppMode::Agent,
             &engine.config.tools_always_load,
-            &[],
             false,
             None,
             None,
@@ -4099,7 +4612,6 @@ mod tests {
             Some(cat),
             AppMode::Agent,
             &interactive_engine.config.tools_always_load,
-            &[],
             false,
             None,
             None,
@@ -4190,7 +4702,6 @@ mod tests {
             Some(cat),
             AppMode::Agent,
             &engine.config.tools_always_load,
-            &[],
             false,
             None,
             None,

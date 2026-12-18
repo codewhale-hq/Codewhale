@@ -22,6 +22,8 @@ impl Engine {
         let child_job = self.child_job();
         if let Some(job) = child_job.as_ref() {
             if let Err(error) = job.project(&self.session.messages, job.steps()).await {
+                // Local child-state persistence failed before any dispatch.
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 return PhaseResult::Return((
                     TurnOutcomeStatus::Failed,
                     Some(format!(
@@ -51,6 +53,8 @@ impl Engine {
                 {
                     return PhaseResult::Return((TurnOutcomeStatus::Interrupted, None));
                 }
+                // Local child-receipt bookkeeping failed before any dispatch.
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 return PhaseResult::Return((
                     TurnOutcomeStatus::Failed,
                     Some(format!(
@@ -71,6 +75,8 @@ impl Engine {
                 if self.cancel_token.is_cancelled() {
                     return PhaseResult::Return((TurnOutcomeStatus::Interrupted, None));
                 }
+                // Local event delivery failed before any dispatch.
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 return PhaseResult::Return((
                     TurnOutcomeStatus::Failed,
                     Some(format!(
@@ -284,8 +290,17 @@ impl Engine {
                 s
             }
             Err(mut e) => {
+                let open_cause = crate::llm_error_envelope::ProviderFailureCause::from_llm_error(
+                    &e,
+                    Some("open"),
+                );
                 let _ = self
-                    .settle_provider_request_receipt(&mut request_receipt, None, "open_failed")
+                    .settle_provider_request_receipt_with_cause(
+                        &mut request_receipt,
+                        None,
+                        "open_failed",
+                        Some(&open_cause),
+                    )
                     .await;
                 if let Some(dispatch) = rlm_dispatch.as_mut() {
                     dispatch.settle_open_error(&e).await;
@@ -309,6 +324,8 @@ impl Engine {
                             Ok(true) => {
                                 turn.unanswered_user_message = None;
                                 self.emit_session_updated().await;
+                                // The provider rejection stays the primary cause.
+                                turn.latch_terminal_error_source(TurnErrorSource::Model);
                                 return PhaseResult::Return((
                                     TurnOutcomeStatus::Failed,
                                     Some(codewhale_config::persistence::redact_secrets(&format!(
@@ -320,6 +337,7 @@ impl Engine {
                                 self.clear_child_pending_route();
                             }
                             Err(error) => {
+                                turn.latch_terminal_error_source(TurnErrorSource::Model);
                                 return PhaseResult::Return((
                                     TurnOutcomeStatus::Failed,
                                     Some(codewhale_config::persistence::redact_secrets(&format!(
@@ -329,6 +347,7 @@ impl Engine {
                             }
                         },
                         Err(error) => {
+                            turn.latch_terminal_error_source(TurnErrorSource::Model);
                             return PhaseResult::Return((
                                 TurnOutcomeStatus::Failed,
                                 Some(codewhale_config::persistence::redact_secrets(&format!(
@@ -444,6 +463,8 @@ impl Engine {
                 // and a provider's HTTP rejection must not pass for one
                 // because its body text mentions a timeout (#6711).
                 let open_transport_failure = crate::client::is_stream_open_transport_failure(&e);
+                let unknown_outcome_open_reason =
+                    super::streaming::unknown_outcome_open_retry_reason(&e, &message);
                 // #6889: read the upstream status before `e` moves, so a 5xx
                 // that keeps repeating on this model can be told apart from
                 // a transient one below.
@@ -477,6 +498,35 @@ impl Engine {
                         "Retry exhaustion: stream-open stopped after {} retries; connection failed before request dispatch",
                         progress.stream_retry_budget.spent()
                     )).await;
+                }
+                if self.rlm_host.is_none()
+                    && self.child_host.is_none()
+                    && !self.cancel_token.is_cancelled()
+                    && let Some(reason) = unknown_outcome_open_reason
+                {
+                    if let Some(attempt) = progress.stream_unknown_outcome_retry_budget.authorize()
+                    {
+                        turn.stop_diagnostics.stream_resumes =
+                            turn.stop_diagnostics.stream_resumes.saturating_add(1);
+                        let limit = progress.stream_unknown_outcome_retry_budget.limit();
+                        let _ = self
+                            .send_retry_status(format!(
+                                "Retry attempt: stream-unknown-outcome {attempt}/{limit}; {reason}; sending the request again"
+                            ))
+                            .await;
+                        codewhale_runtime::logging::warn(format!(
+                            "Stream request failed with unknown outcome (attempt {attempt}/{limit}); {reason}; retrying request: {message}"
+                        ));
+                        return PhaseResult::Retry;
+                    }
+                    let retried = progress.stream_unknown_outcome_retry_budget.spent();
+                    if retried > 0 {
+                        let _ = self
+                            .send_retry_status(format!(
+                                "Retry exhaustion: stream-unknown-outcome stopped after {retried} retries; {reason}"
+                            ))
+                            .await;
+                    }
                 }
                 // #6889: this request is not being re-issued. When the same
                 // model has now failed the same way more than once, say so
@@ -512,6 +562,7 @@ impl Engine {
                         }
                         Ok(false) => {}
                         Err(error) => {
+                            turn.latch_terminal_error_source(TurnErrorSource::Model);
                             return PhaseResult::Return((
                                 TurnOutcomeStatus::Failed,
                                 Some(format!(
@@ -521,7 +572,10 @@ impl Engine {
                         }
                     }
                 }
+                // Terminal stream-open failure after every retry budget is
+                // spent: the provider/model transport is the producer.
                 progress.turn_error = Some(display_message);
+                turn.latch_terminal_error_source(TurnErrorSource::Model);
                 if envelope.severity == codewhale_error_taxonomy::ErrorSeverity::Warning {
                     envelope.severity = codewhale_error_taxonomy::ErrorSeverity::Error;
                 }
@@ -555,6 +609,7 @@ impl Engine {
             first_token_at,
             request_dispatched_at,
             stream_error,
+            deferred_unknown_outcome_error,
         } = self
             .process_stream(
                 stream,
@@ -575,6 +630,41 @@ impl Engine {
                     !steer_preempted && stream_error.is_none() && stream_errors == 0,
                 )
                 .await;
+        }
+        if let Some((envelope, reason)) = deferred_unknown_outcome_error {
+            if !steer_preempted
+                && self.rlm_host.is_none()
+                && self.child_host.is_none()
+                && !self.cancel_token.is_cancelled()
+                && let Some(attempt) = progress.stream_unknown_outcome_retry_budget.authorize()
+            {
+                turn.stop_diagnostics.stream_resumes =
+                    turn.stop_diagnostics.stream_resumes.saturating_add(1);
+                let limit = progress.stream_unknown_outcome_retry_budget.limit();
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry attempt: stream-unknown-outcome {attempt}/{limit}; {reason}; sending the request again"
+                    ))
+                    .await;
+                codewhale_runtime::logging::warn(format!(
+                    "Provider stream failed before any output (attempt {attempt}/{limit}); {reason}; retrying request"
+                ));
+                return PhaseResult::Retry;
+            }
+            let retried = progress.stream_unknown_outcome_retry_budget.spent();
+            if !steer_preempted
+                && !self.cancel_token.is_cancelled()
+                && self.rlm_host.is_none()
+                && self.child_host.is_none()
+                && retried > 0
+            {
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry exhaustion: stream-unknown-outcome stopped after {retried} retries; {reason}"
+                    ))
+                    .await;
+            }
+            let _ = self.send_stream_event(Event::error(envelope)).await;
         }
         let response_stream_failed = steer_preempted || stream_error.is_some();
         progress.turn_error = progress.turn_error.take().or(stream_error.clone());
@@ -708,6 +798,8 @@ impl Engine {
                 };
                 self.add_interrupted_assistant_text(&current_text_visible)
                     .await;
+                // The provider stream produced an unusable response.
+                turn.latch_terminal_error_source(TurnErrorSource::Model);
                 return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
             }
             // Rejected fragments remain in the interrupted Session/code receipt,
@@ -736,6 +828,8 @@ impl Engine {
         ) {
             self.add_interrupted_assistant_text(&current_text_visible)
                 .await;
+            // The model produced tool-call ids the wire protocol cannot admit.
+            turn.latch_terminal_error_source(TurnErrorSource::Model);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error.to_string())));
         }
 
@@ -806,12 +900,24 @@ impl Engine {
                     )
                 };
                 codewhale_runtime::logging::warn(&error);
+                // The provider stopped without a complete response or accepted
+                // tool call.
+                turn.latch_terminal_error_source(TurnErrorSource::Model);
                 return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
             }
         }
 
         if stream_errors == 0 {
             progress.stream_retry_budget.reset();
+            let unknown_outcome_retries = progress.stream_unknown_outcome_retry_budget.spent();
+            if unknown_outcome_retries > 0 {
+                progress.stream_unknown_outcome_retry_budget.reset();
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry recovery: stream-unknown-outcome recovered after {unknown_outcome_retries} retries"
+                    ))
+                    .await;
+            }
         }
 
         let mut final_text = current_text_visible.clone();
@@ -825,6 +931,8 @@ impl Engine {
                 let _ = self.send_stream_event(Event::error(envelope)).await;
                 self.add_interrupted_assistant_text(&current_text_visible)
                     .await;
+                // The model emitted more calls than the admission gate allows.
+                turn.latch_terminal_error_source(TurnErrorSource::Model);
                 return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
             }
             final_text = parsed.clean_text;
@@ -846,6 +954,7 @@ impl Engine {
             ) {
                 self.add_interrupted_assistant_text(&current_text_visible)
                     .await;
+                turn.latch_terminal_error_source(TurnErrorSource::Model);
                 return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error.to_string())));
             }
         }
@@ -868,6 +977,11 @@ impl Engine {
             self.add_interrupted_assistant_text(&current_text_visible)
                 .await;
             turn.stop_diagnostics.last_response_tool_calls_suppressed = Some(tool_uses.len());
+            // The error (and its paired source, when the producer classified
+            // it) was latched where the stream failed.
+            if let Some(source) = progress.turn_error_source {
+                turn.latch_terminal_error_source(source);
+            }
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
 
@@ -930,6 +1044,8 @@ impl Engine {
             self.add_interrupted_assistant_text(&current_text_visible)
                 .await;
             let reason = stop_reason.as_deref().expect("matched tool stop");
+            // The provider promised a tool call and delivered none.
+            turn.latch_terminal_error_source(TurnErrorSource::Model);
             return PhaseResult::Return((
                 TurnOutcomeStatus::Failed,
                 Some(
@@ -942,11 +1058,29 @@ impl Engine {
             ));
         }
 
+        // Schema-directed argument repair uses the spelling dispatch will
+        // resolve: a Moonshot minted `_<digit>` wire name normalizes against
+        // its unprefixed registry tool's schema. The minted spelling never
+        // sits in the catalog — the request path refuses to advertise a mint
+        // whose encoded name collides with a catalog sibling — so without
+        // this recovery the owner's schema-directed repair would silently
+        // not run while the same call under its registry name would.
+        let moonshot_wire = matches!(self.api_provider, codewhale_config::ProviderKind::Moonshot);
         for tool in &mut tool_uses {
+            let mut repair_name = tool.name.as_str();
+            if moonshot_wire
+                && !progress
+                    .tool_catalog
+                    .iter()
+                    .any(|candidate| candidate.name.as_str() == repair_name)
+                && let Some(unprefixed) = moonshot_digit_led_wire_recovery_name(repair_name)
+            {
+                repair_name = unprefixed;
+            }
             let Some(schema) = progress
                 .tool_catalog
                 .iter()
-                .find(|candidate| candidate.name == tool.name)
+                .find(|candidate| candidate.name.as_str() == repair_name)
                 .map(|candidate| &candidate.input_schema)
             else {
                 continue;
@@ -1101,6 +1235,7 @@ impl Engine {
                 .permission_denial_rounds_without_progress = 0;
         }
         progress.turn_error = None;
+        progress.turn_error_source = None;
         let _ = self
             .send_event(Event::status("Continuing — queued steer input"))
             .await;
@@ -1164,6 +1299,8 @@ impl Engine {
         ));
         let display_message = format!("{hint}\n{detail}");
         progress.turn_error = Some(display_message.clone());
+        // The provider rejected the request's image count.
+        progress.turn_error_source = Some(TurnErrorSource::Model);
         let _ = self
             .send_event(Event::error(
                 codewhale_error_taxonomy::ErrorEnvelope::image_count_exceeded(display_message),
@@ -1216,6 +1353,7 @@ impl Engine {
                     () = job.authority.runtime.cancel_token.cancelled() => Some(PhaseResult::Return((TurnOutcomeStatus::Interrupted, None))),
                     () = tokio::time::sleep(delay) => {
                         progress.turn_error = None;
+                        progress.turn_error_source = None;
                         Some(PhaseResult::Retry)
                     }
                 }

@@ -18,7 +18,8 @@ import * as dshComposition from './dsh/composition.ts'
 import * as dshLoader from './dsh/upstream/loader/src/index.ts'
 import * as dshInclude from './dsh/upstream/include/src/index.ts'
 import { installResolveHooks } from './dsh/resolve-hooks.ts'
-import { ErrorCode, FrameDecoder, encodeFrame, PROTOCOL_VERSION, type Message, type HarnessRunParams, type McpOpenParams, type McpRequestParams, type McpCloseParams } from './protocol.ts'
+import { dispatchPluginRoute } from './dsh/webserver.ts'
+import { ErrorCode, FrameDecoder, encodeFrame, PROTOCOL_VERSION, type Message, type HarnessRunParams, type McpOpenParams, type McpRequestParams, type McpCloseParams, type PluginRouteDispatchParams } from './protocol.ts'
 import { RpcError, RpcPeer } from './rpc.ts'
 import { HostRoot, ownerStorage } from './root.ts'
 import { RUNTIME, applyMemoryLimit, denyNativeCode } from './runtime.ts'
@@ -70,10 +71,10 @@ for (const method of ['log', 'info', 'debug', 'trace', 'dir'] as const) {
 //    `process.kill(process.pid)` still works.)
 const realExit = process.exit.bind(process)
 process.exit = ((code?: number) => {
-  throw new Error(`process.exit(${code ?? ''}) is not available to extensions`)
+  throw new Error(`process.exit(${code ?? ''}) is not available to plugins`)
 }) as typeof process.exit
 process.abort = (() => {
-  throw new Error('process.abort() is not available to extensions')
+  throw new Error('process.abort() is not available to plugins')
 }) as typeof process.abort
 
 // 3. One Cordis, one schemastery, one cosmokit for every plugin.
@@ -170,6 +171,7 @@ rpc.onRequest('host/initialize', (params: any) => {
     setImmediate(() => realExit(78))
     throw new RpcError(ErrorCode.InvalidParams, `unsupported protocol ${params.protocol}`)
   }
+  host.configureLimits(params.limits)
   initialized = true
   setImmediate(() => rpc.notify('host/ready', {}))
   return {}
@@ -209,6 +211,11 @@ rpc.onRequest('hook/evaluate', async (params: any, cx) => {
   return host.evaluateHook(params, cx.signal)
 })
 
+rpc.onRequest('plugin_route/dispatch', async (params, cx) => {
+  requireInitialized()
+  return dispatchPluginRoute(host, params as PluginRouteDispatchParams, cx.signal, (owner, fn) => ownerStorage.run(owner, fn))
+})
+
 rpc.onRequest('harness/run', async (params, cx) => { requireInitialized(); return host.harnessRun(params as HarnessRunParams, cx.signal) })
 rpc.onRequest('mcp/open', async (params, cx) => { requireInitialized(); return host.mcpOpen(params as McpOpenParams, cx.signal) })
 rpc.onRequest('mcp/request', async (params, cx) => { requireInitialized(); return host.mcpRequest(params as McpRequestParams, cx.signal) })
@@ -228,7 +235,7 @@ function onFault(error: unknown) {
     rpc.notify('ext/faulted', { owner: owner.ref, error: text.slice(0, 4096) })
     void host.disposeOwner(owner).catch(() => undefined)
   } else {
-    host.log('error', `unattributed extension fault: ${text}`)
+    host.log('error', `unattributed plugin fault: ${text}`)
   }
 }
 process.on('uncaughtException', onFault)

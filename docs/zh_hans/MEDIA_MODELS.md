@@ -8,6 +8,7 @@
 | 任务 | Codewhale 入口 | 限制 |
 | --- | --- | --- |
 | 文本转语音（TTS） | `speech` 工具；`codewhale --provider xiaomi-mimo speech "你好，Codewhale"`；`codewhale --provider deepseek speech "你好，Codewhale"`；CLI 别名 `tts`；Runtime `POST /v1/voice/tts` | 支持 Xiaomi MiMo（`mimo-v2.5-tts`、`mimo-v2.5-tts-voicedesign`、`mimo-v2.5-tts-voiceclone` 及旧 `mimo-v2-tts`）与 DeepSeek Tools `/v1/tools/tts`（`deepseek-tts`，音色 `stella` / `tide`，格式 `wav` / `pcm`）。音色设计与克隆仍仅支持 Xiaomi MiMo，并需对应输入。 |
+| MiniMax 文本转语音 | 当前激活的 `minimax` 提供商在其标准 `/v1` 路由上使用 `speech` 工具 | 使用配置的区域端点与音色 ID。默认 `speech-2.8-hd` 与 WAV，也支持 MP3、FLAC 和 PCM。最多 9,999 个字符。WAV、PCM 与 FLAC 另限约 10 KB UTF-8 文本（约 3,500 个汉字），使音频不超过 128 MiB 响应上限；MP3 约可容纳四倍，`<#x#>` 停顿标记按其秒数计入。 |
 | 语音转文字（STT/ASR） | 终端语音输入、Runtime `/v1/voice/*`（含上传音频 `POST /v1/voice/transcribe`，WAV/OGG）；桌面应用复用该路径。参见 [Voice input](../VOICE_INPUT.md) | 显式 `CODEWHALE_ASR_MODEL` 优先，否则检测本地 Whisper → Groq → 当前激活 DeepSeek（`/v1/tools/asr`，`deepseek-asr`）→ 配置的提供商（`mimo-v2.5-asr`）。本地 `tiny`；Groq `whisper-large-v3-turbo`；DeepSeek `deepseek-asr`。聊天端点不一定支持 ASR。 |
 | 视频理解 | 媒体附件/读取及适用提供商能力 | 读取视频、翻译字幕与生成视频是不同任务。 |
 | 视频生成 | 本次核查未发现一等生成工具/客户端 | 远程目录列出模型不等于有可执行生成路由。 |
@@ -51,9 +52,9 @@ Echo GGUF 只有文本骨干，不是完整音频管线。
 | 1：本地多语 STT | [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR)，0.6B/1.7B、Apache-2.0 | 在已有语音选择器旁评估中文/方言及本地适配器；改默认值前验证硬件、延迟与失败时隐私。 |
 | 2：本地 TTS | [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS)，0.6B/1.7B、Apache-2.0；[CosyVoice](https://github.com/QwenAudio/CosyVoice)，`Fun-CosyVoice3-0.5B-2512` | 经现有 Engine 权限评估合成、设计及获准参考声音，独立于聊天提供商。 |
 | 2：时长受控配音 | [IndexTTS](https://github.com/index-tts/index-tts) | 官方使用 bilibili Model Use License Agreement；不能从 Index-Translate 或 fork 推断 Apache-2.0，需独立核对权重/条款。 |
-| 3：视频生成 | [xAI 视频 API](https://docs.x.ai/developers/model-capabilities/video/generation)，`grok-imagine-video-1.5` | 异步 `/v1/videos/generations` 与轮询；需类型化费用/任务授权、取消、持久身份及输出工件验证，不能借用聊天请求。 |
+| 3：视频生成 | [xAI 视频 API](https://docs.x.ai/developers/model-capabilities/video/generation)，`grok-imagine-video-1.5` | 异步 `/v1/videos/generations` 与轮询；需类型化费用/任务授权、取消、持久身份及输出产物验证，不能借用聊天请求。 |
 
-复用现有 Engine、权限门禁与工件回执。固定已审查运行时/权重，执行前明确后端与
+复用现有 Engine、权限门禁与产物回执。固定已审查运行时/权重，执行前明确后端与
 上传目的地，保留显式离线选择。下载、托管请求及声音样本上传仍需普通授权。
 记录实际失败、语言方向、许可范围与硬件证据。参见[提供商](PROVIDERS.md)、
 [工具](TOOL_SURFACE.md)、[插件](PLUGIN_AUTHORING.md)。

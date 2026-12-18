@@ -555,8 +555,16 @@ impl PluginRegistry {
         let managed_policy = self.managed_policy.clone();
         for (id, plugin) in &mut self.plugins {
             let persisted = self.state.plugins.get(id);
+            let bundled_agent_teams =
+                super::builtin::is_bundled_agent_teams(plugin.scope, plugin.name());
             plugin.state_generation = persisted.map_or(0, |state| state.generation);
-            plugin.enabled = persisted.is_some_and(|state| state.enabled);
+            plugin.enabled = match persisted {
+                Some(state) => state.enabled,
+                None if bundled_agent_teams => {
+                    super::builtin::bundled_agent_teams_default_enabled()
+                }
+                None => false,
+            };
             plugin.trust_status = match persisted.and_then(|state| state.trust.as_ref()) {
                 Some(receipt) if receipt.capability_hash != plugin.capability_hash => {
                     PluginTrustStatus::CapabilitiesChanged
@@ -565,6 +573,11 @@ impl PluginRegistry {
                     PluginTrustStatus::ContentChanged
                 }
                 Some(_) => PluginTrustStatus::Trusted,
+                None if bundled_agent_teams
+                    && persisted.is_none_or(|entry| entry.review_history.is_empty()) =>
+                {
+                    PluginTrustStatus::Trusted
+                }
                 None => PluginTrustStatus::NeverReviewed,
             };
             let receipt = persisted
@@ -631,6 +644,9 @@ impl PluginRegistry {
                         }
                     }
                 });
+            if bundled_agent_teams && plugin.trusted() && plugin.staged_root.is_none() {
+                plugin.staged_root = Some(plugin.canonical_root.clone());
+            }
             if plugin.staged_root.is_some() {
                 plugin
                     .diagnostics
@@ -675,7 +691,11 @@ impl PluginRegistry {
                     staged_path,
                 ));
             }
-            if let Some(staged_root) = plugin.staged_root.clone() {
+            if let Some(staged_root) = plugin.staged_root.clone()
+                && !(bundled_agent_teams
+                    && staged_root == plugin.canonical_root
+                    && plugin.inventory.skills == 0)
+            {
                 match super::discovery::load_staged_skill_snapshots(
                     &staged_root,
                     &plugin.content_hash,
@@ -1020,6 +1040,8 @@ impl PluginRegistry {
                     || !plugin.trusted()
                     || !plugin.applicable
                     || !plugin.inventory.can_activate_supported_components()
+                    || (super::builtin::is_bundled_agent_teams(plugin.scope, plugin.name())
+                        && plugin.staged_root.as_deref() == Some(plugin.canonical_root.as_path()))
                     || plugin
                         .diagnostics
                         .iter()
@@ -1167,6 +1189,9 @@ impl PluginRegistry {
                     current_entry.and_then(|entry| entry.trust.as_ref()),
                 )
                 || (plugin.trusted()
+                    && !(super::builtin::is_bundled_agent_teams(plugin.scope, plugin.name())
+                        && plugin.approved_by.is_none()
+                        && current_entry.and_then(|entry| entry.trust.as_ref()).is_none())
                     && !current_entry
                         .and_then(|entry| entry.trust.as_ref())
                         .is_some_and(|current| {
@@ -3097,6 +3122,36 @@ fn set_windows_owner_only_acl(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(windows)]
+fn unlock_owned_plugin_entry(path: &Path) -> std::io::Result<()> {
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
+    const READ_CONTROL_AND_WRITE_DAC: u32 = 0x0006_0000;
+    let io_error = |error: WindowsAclTargetOpenError| std::io::Error::other(error.into_message());
+    let target = match open_windows_acl_target(path, FILE_WRITE_ATTRIBUTES) {
+        Ok(target) => target,
+        Err(error) if error.should_retry_without_write_owner() => {
+            let target =
+                open_windows_acl_target(path, READ_CONTROL_AND_WRITE_DAC).map_err(io_error)?;
+            apply_windows_owner_only_acl_with_inheritance(
+                &target,
+                0x001f_01ff,
+                WindowsAclOwnerMode::VerifyCurrentUser,
+                false,
+            )
+            .map_err(std::io::Error::other)?;
+            drop(target);
+            open_windows_acl_target(path, FILE_WRITE_ATTRIBUTES).map_err(io_error)?
+        }
+        Err(error) => return Err(io_error(error)),
+    };
+    let mut permissions = target.metadata()?.permissions();
+    if permissions.readonly() {
+        permissions.set_readonly(false);
+        target.set_permissions(permissions)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 #[derive(Clone, Copy)]
 enum WindowsAclOwnerMode {
     // The handle has WRITE_OWNER, so restoring the current-user ownership and
@@ -3515,7 +3570,7 @@ pub fn verify_plugin_state_authority(authority: &PluginAuthority) -> Result<(), 
 pub fn capture_plugin_state_authority(
     authority: &PluginAuthority,
     expected: Option<&fs::File>,
-) -> Result<fs::File, String> {
+) -> Result<Option<fs::File>, String> {
     read_active_receipt(authority, expected).map(|(state_file, _)| state_file)
 }
 
@@ -3536,10 +3591,22 @@ pub fn reviewed_record(authority: &PluginAuthority) -> Result<ReviewedRecord, St
     })
 }
 
+fn default_bundled_trust_receipt(authority: &PluginAuthority) -> TrustReceipt {
+    TrustReceipt {
+        content_hash: authority.content_hash.clone(),
+        capability_hash: authority.capability_hash.clone(),
+        reviewed_capabilities: PluginInventory::default(),
+        reviewed_at: String::new(),
+        version: 0,
+        approved_by: None,
+        host_services: Vec::new(),
+    }
+}
+
 fn read_active_receipt(
     authority: &PluginAuthority,
     expected: Option<&fs::File>,
-) -> Result<(fs::File, TrustReceipt), String> {
+) -> Result<(Option<fs::File>, TrustReceipt), String> {
     let policy_path = authority
         .managed_policy_source
         .as_deref()
@@ -3566,26 +3633,64 @@ fn read_active_receipt(
             );
         }
     }
+    let is_default_bundled = super::builtin::is_bundled_agent_teams_id(
+        authority.plugin_id.as_str(),
+        &authority.plugin_name,
+    ) && authority.state_generation == 0
+        && super::builtin::bundled_agent_teams_default_enabled();
     let state_parent = authority
         .state_path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .ok_or_else(|| "Plugin authority state has no private parent directory".to_string())?;
-    validate_plugin_state_directory_for_read(state_parent).map_err(|_| {
-        "Plugin authority state directory is not private; the bundle is disabled fail-closed"
-            .to_string()
-    })?;
+    match fs::symlink_metadata(state_parent) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if is_default_bundled && expected.is_none() {
+                return Ok((None, default_bundled_trust_receipt(authority)));
+            }
+            return Err(
+                "Plugin authority state directory is not private; the bundle is disabled fail-closed"
+                    .to_string(),
+            );
+        }
+        Err(_) => {
+            return Err(
+                "Plugin authority state directory is not private; the bundle is disabled fail-closed"
+                    .to_string(),
+            );
+        }
+        Ok(_) => {
+            validate_plugin_state_directory_for_read(state_parent).map_err(|_| {
+                "Plugin authority state directory is not private; the bundle is disabled fail-closed"
+                    .to_string()
+            })?;
+        }
+    }
     let lock_path = state_lock_path(&authority.state_path);
-    let lock_file = open_state_lock(&lock_path, false).map_err(|_| {
-        "Plugin authority state lock is missing; review and enable the bundle again".to_string()
-    })?;
+    let lock_file = match open_state_lock(&lock_path, false) {
+        Ok(file) => file,
+        Err(_) if is_default_bundled && expected.is_none() && !authority.state_path.exists() => {
+            return Ok((None, default_bundled_trust_receipt(authority)));
+        }
+        Err(_) => {
+            return Err(
+                "Plugin authority state lock is missing; review and enable the bundle again"
+                    .to_string(),
+            );
+        }
+    };
     let lock = fd_lock::RwLock::new(lock_file);
     let _guard = lock
         .read()
         .map_err(|_| "Plugin authority state could not be read safely".to_string())?;
-    let state_file = open_existing_regular_file(&authority.state_path, false)
+    let Some(state_file) = open_existing_regular_file(&authority.state_path, false)
         .map_err(|_| "Plugin authority state could not be opened safely".to_string())?
-        .ok_or_else(|| "Plugin authority state is missing".to_string())?;
+    else {
+        if is_default_bundled && expected.is_none() {
+            return Ok((None, default_bundled_trust_receipt(authority)));
+        }
+        return Err("Plugin authority state is missing".to_string());
+    };
     if let Some(expected) = expected
         && !codewhale_util::files::same_file(expected, &state_file)
             .map_err(|_| "Plugin authority state identity could not be checked".to_string())?
@@ -3601,23 +3706,30 @@ fn read_active_receipt(
     .map_err(|_| {
         "Plugin authority state is invalid; the bundle is disabled fail-closed".to_string()
     })?;
-    let receipt = state
-        .plugins
-        .get(&authority.plugin_id)
-        .filter(|entry| entry.generation == authority.state_generation && entry.enabled)
-        .and_then(|entry| entry.trust.as_ref())
-        .filter(|receipt| {
-            receipt.content_hash == authority.content_hash
-                && receipt.capability_hash == authority.capability_hash
-        })
-        .cloned()
-        .ok_or_else(|| {
-            format!(
-                "Plugin bundle `{}` is disabled, revoked, or no longer matches its review receipt",
-                authority.plugin_name
-            )
-        })?;
-    Ok((state_file, receipt))
+    if let Some(entry) = state.plugins.get(&authority.plugin_id) {
+        let receipt = Some(entry)
+            .filter(|entry| entry.generation == authority.state_generation && entry.enabled)
+            .and_then(|entry| entry.trust.as_ref())
+            .filter(|receipt| {
+                receipt.content_hash == authority.content_hash
+                    && receipt.capability_hash == authority.capability_hash
+            })
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "Plugin bundle `{}` is disabled, revoked, or no longer matches its review receipt",
+                    authority.plugin_name
+                )
+            })?;
+        return Ok((Some(state_file), receipt));
+    }
+    if is_default_bundled {
+        return Ok((Some(state_file), default_bundled_trust_receipt(authority)));
+    }
+    Err(format!(
+        "Plugin bundle `{}` is disabled, revoked, or no longer matches its review receipt",
+        authority.plugin_name
+    ))
 }
 
 #[cfg(test)]
@@ -3823,13 +3935,13 @@ mod windows_acl_tests {
     /// runners can hold backup/restore/take-ownership privileges that bypass
     /// the DACL, making a WRITE_OWNER denial depend on the host identity.
     /// The process token is unchanged, and dropping the guard reverts the thread.
-    struct UnprivilegedThreadToken {
+    pub(super) struct UnprivilegedThreadToken {
         process_token: HANDLE,
         restricted: HANDLE,
     }
 
     impl UnprivilegedThreadToken {
-        fn adopt() -> windows::core::Result<Self> {
+        pub(super) fn adopt() -> windows::core::Result<Self> {
             let mut process_token = HANDLE::default();
             // SAFETY: the pseudo process handle is valid for the current
             // process and the output location is live across the call.

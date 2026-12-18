@@ -139,6 +139,35 @@ fn parse_auto(id: &str, body: &str) -> super::types::MarketplaceCatalog {
 }
 
 #[test]
+fn native_catalog_retains_search_terms_from_the_bundled_snapshot() {
+    let snapshot: Value =
+        serde_json::from_str(include_str!("../../assets/first-party-marketplace.json")).unwrap();
+    let source = &snapshot["catalog"];
+    let catalog = parse(
+        "codewhale",
+        MarketplaceFormat::Codewhale,
+        &source.to_string(),
+    );
+    let entries = source["plugins"].as_array().unwrap();
+    assert!(entries.iter().any(|entry| entry["keywords"].is_array()));
+    for entry in entries {
+        let candidate = catalog
+            .candidate_by_name(entry["name"].as_str().unwrap())
+            .unwrap();
+        for (field, actual) in [
+            ("keywords", &candidate.keywords),
+            ("categories", &candidate.categories),
+        ] {
+            let expected: Vec<String> = entry
+                .get(field)
+                .map(|value| serde_json::from_value(value.clone()).unwrap())
+                .unwrap_or_default();
+            assert_eq!(actual, &expected, "{} {field}", candidate.name);
+        }
+    }
+}
+
+#[test]
 fn native_catalog_keeps_identity_without_fetching_artwork_or_granting_trust() {
     let snapshot: Value =
         serde_json::from_str(include_str!("../../assets/first-party-marketplace.json")).unwrap();

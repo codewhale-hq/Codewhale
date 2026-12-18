@@ -58,7 +58,7 @@ body:
         - CLI command (codewhale exec, codewhale doctor, ...)
         - Desktop app
         - Web (codewhale web or app.codewhale.net)
-        - Plugins / extension host
+        - Plugins / plugin host
         - MCP
         - Other / not sure
     validations:
@@ -113,12 +113,12 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: codewhale doctor (optional)
-      description: Run `codewhale doctor` and paste the relevant lines. Check it for secrets first.
+      label: codewhale doctor --full (optional)
+      description: Run `codewhale doctor --full` and paste the relevant lines. Check it for secrets first.
       render: text
 
   - type: textarea
     id: extra
     attributes:
       label: Logs, screenshots, anything else (optional)
-      description: Logs, a screenshot or recording, config snippets, or a guess at the cause.
+      description: Logs, a screenshot or recording, config snippets, a guess at the cause, or a link to a branch with a fix.

@@ -313,7 +313,6 @@ impl ShellDispatcher {
     }
 
     /// Log a shell execution line when `SHELL_DISPATCHER_LOG` is set.
-    #[cfg_attr(test, allow(dead_code))]
     pub fn log_exec(command: &str) {
         if let Ok(path) = std::env::var("SHELL_DISPATCHER_LOG") {
             let _ = Self::append_log_static(&path, command);
@@ -342,7 +341,6 @@ impl ShellDispatcher {
         file.flush()
     }
 
-    #[cfg_attr(test, allow(dead_code))]
     fn append_log_static(path: &str, command: &str) -> std::io::Result<()> {
         // Resolve kind outside the lock — `global_dispatcher()` may trigger
         // `detect()` which calls `log_startup()` which also acquires the mutex.
@@ -381,6 +379,9 @@ impl ShellDispatcher {
     /// Build the program + args tuple. Useful when the caller needs to
     /// inspect or modify the args before passing them to `Command`.
     pub fn build_command_parts(&self, shell_command: &str) -> (String, Vec<String>) {
+        #[cfg(windows)]
+        let program = self.windows_shell_program(std::env::var_os("PATH").as_deref());
+        #[cfg(not(windows))]
         let program = self.kind.binary().to_string();
         if self.kind.is_powershell() {
             let mut args = powershell_base_args();
@@ -570,29 +571,37 @@ impl ShellDispatcher {
     /// Check PATH first, then fall back to well-known install directories.
     #[cfg(windows)]
     fn find_exe(name: &str) -> bool {
-        if Self::binary_on_path(name) {
-            return true;
-        }
-        // Well-known install locations (order by preference).
+        Self::binary_on_path(name, std::env::var_os("PATH").as_deref())
+            || Self::known_windows_executable(name).is_some()
+    }
+
+    #[cfg(windows)]
+    fn known_windows_executable(name: &str) -> Option<std::path::PathBuf> {
         let known_dirs: &[&str] = &[
             r"C:\Program Files\PowerShell\7",
             r"C:\Windows\System32\WindowsPowerShell\v1.0",
         ];
         known_dirs
             .iter()
-            .any(|dir| std::path::Path::new(dir).join(name).is_file())
+            .map(|dir| Path::new(dir).join(name))
+            .find(|candidate| candidate.is_file())
     }
 
     #[cfg(windows)]
-    fn binary_on_path(name: &str) -> bool {
-        std::env::var_os("PATH")
-            .map(|path| {
-                std::env::split_paths(&path).any(|dir| {
-                    let candidate = dir.join(name);
-                    candidate.is_file()
-                })
-            })
-            .unwrap_or(false)
+    fn binary_on_path(name: &str, path: Option<&std::ffi::OsStr>) -> bool {
+        path.is_some_and(|path| std::env::split_paths(path).any(|dir| dir.join(name).is_file()))
+    }
+
+    #[cfg(windows)]
+    fn windows_shell_program(&self, path: Option<&std::ffi::OsStr>) -> String {
+        let name = self.kind.binary();
+        if matches!(self.kind, ShellKind::Pwsh | ShellKind::WindowsPowerShell)
+            && !Self::binary_on_path(name, path)
+            && let Some(executable) = Self::known_windows_executable(name)
+        {
+            return executable.to_string_lossy().into_owned();
+        }
+        name.to_string()
     }
 }
 
@@ -985,6 +994,32 @@ mod tests {
         } else {
             eprintln!("Skipping: {ps_path} not present on this system");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_shell_program_uses_known_powershell_without_path() {
+        let dispatcher = ShellDispatcher {
+            kind: ShellKind::WindowsPowerShell,
+        };
+        let Some(expected) = ShellDispatcher::known_windows_executable(dispatcher.kind.binary())
+        else {
+            return;
+        };
+        let program = dispatcher.windows_shell_program(None);
+        assert_eq!(Path::new(&program), expected);
+        let output = Command::new(program)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Write-Output ready",
+            ])
+            .env_remove("PATH")
+            .output()
+            .expect("start Windows PowerShell outside PATH");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ready");
     }
 
     #[test]

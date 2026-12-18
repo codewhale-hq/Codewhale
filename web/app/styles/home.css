@@ -10,7 +10,7 @@
 
 .home {
   --home-gap: clamp(5rem, 9vw, 8rem);
-  --home-band: #dceef3;
+  --home-band: #e9f0f9;
   --whale-w: 4.5rem;
   --whale-rise: var(--brand-light);
   --whale-deep: var(--brand-deep);
@@ -21,7 +21,7 @@
   overflow-x: clip;
 }
 :root[data-theme="dark"] .home {
-  --home-band: #071326;
+  --home-band: #090e19;
   --whale-rise: #3594d8;
   --whale-deep: #2b70d5;
   --whale-pouch: #dcecf8;
@@ -143,6 +143,12 @@ body:has(.home) .site-nav { border-bottom-color: transparent; }
 .home .hero-install .code .code-copy:hover { background: var(--hover); }
 [dir="rtl"] .home .hero-install .code .code-copy { right: auto; left: var(--space-2); }
 .home .hero-install .install-head-note { padding-inline: 2px; }
+
+.home-get-started { display: grid; gap: var(--space-3); min-width: 0; align-content: start; }
+.home-get-desktop { display: grid; gap: 0; min-width: 0; }
+.home-get-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; }
+.home-get-started > .home-version { margin-top: 0; }
+.home .home-get-started .home-install { width: 100%; max-width: none; margin-top: 0; }
 @media (max-width: 35rem) {
   .home .hero-install { padding: 0.375rem; }
   .home .hero-install .code .code-copy { top: 0.375rem; right: 0.375rem; }
@@ -157,7 +163,9 @@ body:has(.home) .site-nav { border-bottom-color: transparent; }
 
 .home-hero[data-hero="center"] .home-hero-text { display: grid; justify-items: center; text-align: center; }
 .home-hero[data-hero="center"] .home-subhead { margin-inline: auto; }
-.home-hero[data-hero="center"] .home-install { width: min(100%, 36rem); margin-top: 2rem; }
+.home-hero[data-hero="center"] .home-hero-text > .home-install,
+.home-hero[data-hero="center"] .home-get-started { width: min(100%, 36rem); margin-top: 2rem; }
+.home-hero[data-hero="center"] .home-get-actions { justify-content: center; }
 .home-hero[data-hero="center"] .home-version { justify-content: center; }
 .home-hero[data-hero="center"] .home-session { max-width: 60rem; margin-inline: auto; }
 .home-hero[data-hero="center"] .home-session-tabs { justify-content: center; }
@@ -355,14 +363,15 @@ a.road-name:hover { text-decoration-color: currentColor; }
 
 /* ---------- the close ---------- */
 .home-start { padding-block: var(--home-gap); }
-.home-start .home-install { margin-top: 2rem; }
+.home-start-actions { margin-top: 2rem; }
 
 /* ---------- phone and tablet ---------- */
 @media (max-width: 63.99rem) {
   .home-session,
   .home-figure { max-width: 34rem; }
   .home-hero .home-session { max-width: 34rem; margin-inline: auto; }
-  .home-install { max-width: 34rem; }
+  .home-install,
+  .home-get-started { max-width: 34rem; }
 }
 @media (max-width: 40rem) {
   .home-title { font-size: 2.375rem; line-height: 1.105; }
@@ -423,7 +432,7 @@ a.road-name:hover { text-decoration-color: currentColor; }
   .home-merged-title { grid-column: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .home-start-inner > .home-text { grid-column: 1 / span 6; }
-  .home-start-inner > .home-install { grid-column: 8 / -1; margin-top: 0.5rem; }
+  .home-start-inner > .home-start-actions { grid-column: 8 / -1; margin-top: 0.5rem; }
 }
 
 /* ---------- motion ---------- */

@@ -23,7 +23,8 @@ export function LocaleSwitcher({ current }: { current: string }) {
   const switchLocale = (code: string) => {
     if (code === current) return;
     document.cookie = `NEXT_LOCALE=${code};path=/;max-age=${60 * 60 * 24 * 365}`;
-    router.push(replacePathLocale(pathname, code));
+    const { search, hash } = window.location;
+    router.push(`${replacePathLocale(pathname, code)}${search}${hash}`);
   };
 
   // If only 1 routed locale, no switcher needed.

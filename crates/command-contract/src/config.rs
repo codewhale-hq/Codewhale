@@ -1,7 +1,7 @@
 //! Config-group command facets (FEAT-028 D3/D4).
 //!
 //! These traits let `/config`, `/settings`, `/mode`, `/theme`, `/verbose`,
-//! `/login`, `/logout`, `/pet` and `/trust` express their intent without naming
+//! `/login`, `/logout`, `/whale` and `/trust` express their intent without naming
 //! `App`, a service locator, a callback, or any concrete host type. Hosts own
 //! persistence, services and I/O; the values here grant no terminal, TUI or
 //! runtime authority, and a missing facet must fail safely rather than panic.
@@ -214,12 +214,14 @@ pub const EFFECT_REPLY_TEMPLATES: &[(&str, &[&str])] = &[
 
 /// Read/write configuration, presets, the editability audit, login state and
 /// the config-owned view/display commands (`/mode`, `/theme`, `/verbose`,
-/// `/fullscreen`, `/inline`, `/statusbar`, `/workbar`, `/import-claude`).
+/// `/statusbar`, `/workbar`, `/import-claude`).
 ///
 /// The host owns per-key validation, normalization, persistence and the exact
 /// message; the portable handler owns argument parsing and subcommand routing.
 /// A missing facet must fail safely rather than panic.
 pub trait CommandConfigContext {
+    fn mcp_config_path(&self) -> PathBuf;
+    fn hugging_face_mcp_server_name(&self) -> Result<Option<String>, String>;
     /// Path of the active user configuration file, when one is resolved.
     fn config_path(&self) -> Option<PathBuf>;
     fn translation_enabled(&self) -> bool;
@@ -263,8 +265,6 @@ pub trait CommandConfigContext {
     fn verbose_enabled(&self) -> bool;
     /// Set the verbose-transcript flag (the host also marks history updated).
     fn set_verbose_enabled(&mut self, enabled: bool);
-    /// Current terminal screen mode, for `/fullscreen` and `/inline`.
-    fn screen_mode(&self) -> crate::types::CommandScreenMode;
     /// `/import-claude` — build the plan from the host's home/workspace.
     fn build_plan(&mut self) -> Option<CommandClaudePlan>;
     /// `/import-claude` — persist the rendered report and optional bundle.
@@ -280,80 +280,28 @@ pub trait CommandConfigContext {
     fn display_path(&self, path: &Path) -> String;
 }
 
-/// Pet presence, mode, sound and habitat actions for `/pet`.
+/// Localized whale labels the `/whale` command composes into its messages.
 ///
 /// The command owns the verb parsing and message composition; the facet only
-/// observes and mutates the pet state and resolves the localized labels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommandPetControl {
-    Sound,
-    Browser,
-    Select,
-    FocusAgents,
-    /// Body style for `/pet style`.
-    Appearance {
-        body: CommandPetBodyStyle,
-    },
-}
-
-/// Portable pet body style for `/pet style`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommandPetBodyStyle {
-    Smooth,
-    Pixel,
-}
-
-impl CommandPetBodyStyle {
-    /// Canonical `pet_watch` token.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Smooth => "smooth",
-            Self::Pixel => "pixel",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "smooth" => Some(Self::Smooth),
-            "pixel" => Some(Self::Pixel),
-            _ => None,
-        }
-    }
-}
-
-/// Localized pet labels the command composes into its messages.
+/// observes and mutates the whale view and resolves these labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandPetLabel {
     ModeOn,
     ModeOff,
-    ModeOnLabel,
-    ModeOffLabel,
-    ViewOpen,
-    ViewClosed,
-    HabitatQueued,
-    ExportQueued,
-    ExportUnavailable,
-    SoundOn,
-    /// The habitat control could not be queued.
-    WatchUnavailable,
+    StillOn,
+    StillOff,
+    Named,
+    Colored,
+    ColorReset,
 }
 
 pub trait CommandPetContext {
     fn enabled(&self) -> bool;
-    fn is_open(&self) -> bool;
-    fn status(&self) -> String;
-    fn avatar_choices(&self) -> String;
-    fn select_avatar(&mut self, key: &str) -> bool;
-    fn preview_avatar(&mut self, name: &str, view: bool) -> bool;
     fn set_enabled(&mut self, enabled: bool, persist: bool);
-    fn set_sound(&mut self, enabled: bool);
-    fn sound_label(&self) -> String;
-    fn export(&mut self) -> bool;
-    fn open_habitat(&mut self);
-    /// Queue a habitat control; `false` when it could not be delivered.
-    fn queue(&mut self, control: CommandPetControl) -> bool;
+    fn still(&self) -> bool;
+    fn set_still(&mut self, still: bool);
+    fn set_name(&mut self, name: &str);
+    fn set_color(&mut self, color: Option<&str>);
     fn label(&self, which: CommandPetLabel) -> String;
 }
 
@@ -374,6 +322,7 @@ pub struct CommandLoginStatus {
     pub account: CommandAccountState,
     pub api_base: String,
     pub provider: String,
+    pub sign_in_open: bool,
 }
 
 /// Account/provider session state for `/login` and `/logout`.
@@ -566,7 +515,6 @@ pub struct CommandWorkflowSummary {
     pub max_children: u32,
     pub max_concurrent: u32,
     pub max_depth: u32,
-    pub default_token_budget: u64,
     pub goal_max_continuations: u32,
     pub goal_enforce_token_budget: bool,
 }
@@ -640,6 +588,13 @@ impl CommandClaudePlan {
             && self.hook_events.is_empty()
             && !self.has_claude_md
             && self.claude_projects.is_empty()
+    }
+
+    #[must_use]
+    pub fn has_any_present_or_failed_source(&self) -> bool {
+        self.sources
+            .iter()
+            .any(|(_, status)| !matches!(status, CommandSourceStatus::NotFound))
     }
 }
 

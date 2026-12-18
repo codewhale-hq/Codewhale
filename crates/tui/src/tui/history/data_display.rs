@@ -142,7 +142,7 @@ fn chart_lines(display: &DataDisplay, width: u16, locale: Locale) -> Vec<Line<'s
         empty: tr(locale, MessageId::DataChartEmpty),
         points: tr(locale, MessageId::DataChartPoints),
     };
-    let view = display.view().with_words(&words);
+    let view = display.view().with_words(&words).area_fill(true);
     let height = view.height(inner, &theme).max(1);
     let area = Rect::new(0, 0, inner, height);
     let mut buf = Buffer::empty(area);
@@ -252,6 +252,7 @@ mod tests {
         let result = Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "chart-1".into(),
                 content: "Shown".into(),

@@ -59,7 +59,6 @@ impl ExportHarness {
         let options = TuiOptions {
             skills_dir: temp.path().join("skills"),
             memory_path: temp.path().join("memory.md"),
-            notes_path: temp.path().join("notes.txt"),
             mcp_config_path: temp.path().join("mcp.json"),
             ..crate::tui::test_support::test_tui_options(temp.path())
         };
@@ -729,6 +728,7 @@ fn baseline_golden_messages() -> Vec<Message> {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "call-1".to_string(),
                 content: "Authorization: Bearer another-secret-token\nresult ok".to_string(),
@@ -1028,6 +1028,7 @@ fn command_clipboard_export_preserves_structure_and_redacts_secrets() {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "call-1".to_string(),
                 content: "Authorization: Bearer another-secret-token\nresult ok".to_string(),
@@ -1450,6 +1451,7 @@ fn command_clipboard_export_includes_session_turn_outcomes_in_last_copy() {
         Message {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
+                execution: None,
                 execution_id: None,
                 tool_use_id: "call-todo".to_string(),
                 content: "updated".to_string(),

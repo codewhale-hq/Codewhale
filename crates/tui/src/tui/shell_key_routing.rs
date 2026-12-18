@@ -54,10 +54,8 @@ pub enum Focus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusScope {
     TerminalPanel,
-    RoutePicker,
     AccountLogin,
     PetHabitat,
-    Pet,
     /// Only the sandbox-elevation decision card.
     Elevation,
     /// Only the model-bound redaction consent gate.
@@ -81,12 +79,7 @@ impl FocusScope {
         match self {
             Self::TerminalPanel => focus == Focus::TerminalPanel,
             Self::AccountLogin => focus == Focus::Modal(ModalKind::AccountLogin),
-            Self::RoutePicker => matches!(
-                focus,
-                Focus::Modal(ModalKind::ProviderPicker | ModalKind::ModelPicker)
-            ),
             Self::PetHabitat => focus == Focus::Modal(ModalKind::PetHabitat),
-            Self::Pet => matches!(focus, Focus::Composer | Focus::Modal(ModalKind::PetHabitat)),
             Self::Elevation => focus == Focus::Modal(ModalKind::Elevation),
             Self::RedactionGate => focus == Focus::RedactionGate,
             Self::SessionShell => {
@@ -136,8 +129,6 @@ pub enum ShellBindingId {
     PetFocusAgents,
     PetOpenAgent,
     PetCopyReply,
-    PetSound,
-    PetBrowser,
     RedactionGateConfirm,
     RedactionGateKeepOrBack,
     RedactionGateQuit,
@@ -145,7 +136,6 @@ pub enum ShellBindingId {
     ToolDetails,
     ContextInspector,
     ProviderRoute,
-    ProviderOffer,
     Help,
     ExternalEditor,
     Settings,
@@ -225,8 +215,6 @@ impl ShellBinding {
             ShellBindingId::PetCopyReply => {
                 key.code == KeyCode::Char('c') && key.modifiers.is_empty()
             }
-            ShellBindingId::PetSound => key.code == KeyCode::F(6) && key.modifiers.is_empty(),
-            ShellBindingId::PetBrowser => key.code == KeyCode::F(8) && key.modifiers.is_empty(),
 
             ShellBindingId::RedactionGateConfirm => is_redaction_gate_choice(key, '1', 'y'),
             ShellBindingId::RedactionGateKeepOrBack => is_redaction_gate_choice(key, '2', 'u'),
@@ -241,7 +229,6 @@ impl ShellBinding {
             ShellBindingId::ToolDetails => is_tool_details_shortcut(key),
             ShellBindingId::ContextInspector => is_context_inspector_shortcut(key),
             ShellBindingId::ProviderRoute => is_provider_route_shortcut(key),
-            ShellBindingId::ProviderOffer => key.code == KeyCode::F(7) && key.modifiers.is_empty(),
             ShellBindingId::Help => is_help_shortcut(key),
             ShellBindingId::ExternalEditor => key_shortcuts::is_external_editor_shortcut(key),
             ShellBindingId::Settings => is_settings_shortcut(key),
@@ -265,7 +252,11 @@ pub fn route(focus: Focus, key: &KeyEvent) -> Option<ShellBindingId> {
         .find(|binding| {
             binding.focus.admits(focus)
                 && binding.matches(key)
-                && !(focus == Focus::TerminalPanel && binding.id == ShellBindingId::PermissionCycle)
+                && !matches!(
+                    (focus, binding.id),
+                    (Focus::TerminalPanel, ShellBindingId::PermissionCycle)
+                        | (Focus::Modal(ModalKind::Config), ShellBindingId::Settings)
+                )
         })
         .map(|binding| binding.id)
 }
@@ -352,7 +343,7 @@ pub const SHELL_BINDINGS: &[ShellBinding] = &[
     },
     ShellBinding {
         id: ShellBindingId::PetInspect,
-        catalog_chord: "F5 / /pet inspect",
+        catalog_chord: "F5",
         footer_chord: "F5",
         focus: FocusScope::AnyShell,
     },
@@ -417,18 +408,6 @@ pub const SHELL_BINDINGS: &[ShellBinding] = &[
         focus: FocusScope::PetHabitat,
     },
     ShellBinding {
-        id: ShellBindingId::PetSound,
-        catalog_chord: "F6",
-        footer_chord: "F6",
-        focus: FocusScope::Pet,
-    },
-    ShellBinding {
-        id: ShellBindingId::PetBrowser,
-        catalog_chord: "F8",
-        footer_chord: "F8",
-        focus: FocusScope::Pet,
-    },
-    ShellBinding {
         id: ShellBindingId::RedactionGateConfirm,
         catalog_chord: "1/Y",
         footer_chord: "1/Y",
@@ -475,12 +454,6 @@ pub const SHELL_BINDINGS: &[ShellBinding] = &[
         footer_chord: "F3",
         // The route is also pickable before a session exists.
         focus: FocusScope::AnyShell,
-    },
-    ShellBinding {
-        id: ShellBindingId::ProviderOffer,
-        catalog_chord: codewhale_engine::keybinding_table::PROVIDER_OFFER_CHORD,
-        footer_chord: codewhale_engine::keybinding_table::PROVIDER_OFFER_CHORD,
-        focus: FocusScope::RoutePicker,
     },
     ShellBinding {
         id: ShellBindingId::ExternalEditor,

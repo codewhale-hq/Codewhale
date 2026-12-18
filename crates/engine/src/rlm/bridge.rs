@@ -551,6 +551,7 @@ mod tests {
 
     fn mock_response_with_usage(text: &str, usage: Usage) -> MessageResponse {
         MessageResponse {
+            tool_projection_warning: None,
             id: "mock_msg".to_string(),
             r#type: "message".to_string(),
             role: "assistant".to_string(),
@@ -673,7 +674,7 @@ mod tests {
                 );
                 assert_eq!(
                     revision.reason,
-                    crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown
+                    Some(crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown)
                 );
                 assert_eq!(snapshot.dropped_records, 0);
             }
@@ -860,7 +861,7 @@ mod tests {
         );
         assert_eq!(
             revision.reason,
-            crate::cost_status::RuntimeUsageMissingReason::SuccessWithoutUsage
+            Some(crate::cost_status::RuntimeUsageMissingReason::SuccessWithoutUsage)
         );
         assert!(first.drop_records.is_empty());
         assert_eq!(first.dropped_records, 0);

@@ -14,7 +14,7 @@
 use std::borrow::Cow;
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use codewhale_protocol::fleet::{
     FleetEffectivePermissions, FleetResolvedRoute, FleetTaskSpec, FleetTaskWorkerProfile,
     FleetWorkerSpec,
@@ -32,9 +32,11 @@ use crate::tools::subagent::{AgentWorkerSpec, AgentWorkerToolProfile};
 use codewhale_agent_contract::role::FleetRole;
 use codewhale_agent_contract::role::runtime_role_for_member;
 use codewhale_agent_contract::worker_profile::{
-    ChildLaunchManifest, ModelRoute, ToolScope, WorkerRuntimeProfile,
+    ChildLaunchManifest, ModelRoute, ToolScope, WorkerPoolAdmission, WorkerRuntimeProfile,
+    WorkerWriteScope,
 };
 use codewhale_config::ProviderKind;
+use codewhale_protocol::fleet::FleetHostSpec;
 use codewhale_runtime::config::Config;
 
 /// Reserved durable task metadata written after author input is validated.
@@ -59,6 +61,10 @@ struct FrozenFleetMember {
     provider: Option<String>,
     model: Option<String>,
     reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    external_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    external_agent_transport: Option<String>,
     max_spawn_depth: Option<u32>,
     origin: ProfileOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -81,6 +87,8 @@ impl FrozenFleetMember {
             provider: profile.profile.provider.clone(),
             model: profile.profile.model.clone(),
             reasoning_effort: profile.profile.reasoning_effort.clone(),
+            external_agent: profile.profile.external_agent.clone(),
+            external_agent_transport: profile.profile.external_agent_transport.clone(),
             max_spawn_depth: profile.profile.delegation.max_spawn_depth,
             origin: profile.origin,
             native_preset: profile.native_preset.clone(),
@@ -108,6 +116,8 @@ impl FrozenFleetMember {
                 model: self.model,
                 provider: self.provider,
                 reasoning_effort: self.reasoning_effort,
+                external_agent: self.external_agent,
+                external_agent_transport: self.external_agent_transport,
                 // Authority is always derived from live Runtime policy. A
                 // Fleet identity snapshot cannot persist or grant it.
                 permissions: FleetProfilePermissions::default(),
@@ -151,6 +161,15 @@ pub fn freeze_fleet_task_members(
     agent_profiles: &[AgentProfile],
     require_exact_member: bool,
 ) -> Result<()> {
+    freeze_fleet_task_members_for_config(tasks, agent_profiles, require_exact_member, None)
+}
+
+pub(super) fn freeze_fleet_task_members_for_config(
+    tasks: &mut [FleetTaskSpec],
+    agent_profiles: &[AgentProfile],
+    require_exact_member: bool,
+    config: Option<&Config>,
+) -> Result<()> {
     for task in tasks {
         let Some(worker) = task.worker.as_ref() else {
             if require_exact_member {
@@ -174,7 +193,31 @@ pub fn freeze_fleet_task_members(
             .filter(|selector| !selector.is_empty())
             .map(str::to_string);
 
-        let selected = if let Some(selector) = explicit_selector.as_deref() {
+        let saved_whale = explicit_selector
+            .as_deref()
+            .filter(|selector| selector.starts_with("whale:"))
+            .map(|selector| {
+                anyhow::ensure!(
+                    !require_exact_member,
+                    "Fleet task {} must select a member from the active named Fleet",
+                    task.id
+                );
+                crate::saved_whales::read_fleet_member_checked(
+                    selector,
+                    worker.expected_revision.as_deref(),
+                )
+                .with_context(|| format!("Fleet task {} cannot use the saved whale", task.id))
+            })
+            .transpose()?;
+        if saved_whale.is_none() && worker.expected_revision.is_some() {
+            bail!(
+                "Fleet task {} sets worker.expected_revision without a saved whale selector",
+                task.id
+            );
+        }
+        let selected = if let Some(whale) = saved_whale.as_ref() {
+            Some(whale)
+        } else if let Some(selector) = explicit_selector.as_deref() {
             let selected = resolve_member_in_profiles(agent_profiles, selector).map_err(|error| {
                 anyhow::anyhow!(
                     "Fleet task {} has invalid worker.agent_profile selector {selector:?}: {error}",
@@ -217,6 +260,20 @@ pub fn freeze_fleet_task_members(
         };
 
         if let Some(profile) = selected {
+            if let Some(config) = config
+                && let Some(expected) = profile.profile.provider.as_deref()
+                && let Some(provider) = task
+                    .worker
+                    .as_mut()
+                    .and_then(|worker| worker.provider.as_mut())
+                && let (Ok(requested), Ok(pinned)) = (
+                    config.resolve_provider_pin_identity(provider),
+                    config.resolve_provider_identity(expected),
+                )
+                && requested == pinned
+            {
+                *provider = expected.to_owned();
+            }
             validate_selected_member_model(task, profile)?;
             let snapshot = FrozenFleetMember::from_profile(profile);
             // A task carries exactly one posture. When an explicit member
@@ -246,7 +303,9 @@ pub fn freeze_fleet_task_members(
                 serde_json::to_value(&snapshot)?,
             );
             let worker = task.worker.as_mut().expect("worker checked above");
-            worker.agent_profile = Some(format!("member:{}", profile.id));
+            if saved_whale.is_none() {
+                worker.agent_profile = Some(format!("member:{}", profile.id));
+            }
             if explicit_selector.is_none() {
                 worker.role = Some(snapshot.role.clone());
             } else if let Some(role) = worker.role.as_mut() {
@@ -254,9 +313,40 @@ pub fn freeze_fleet_task_members(
             }
         } else if let Some(role) = task.worker.as_mut().and_then(|worker| worker.role.as_mut()) {
             *role = canonical_public_role_name(role.trim());
+            task.metadata.insert(
+                FROZEN_FLEET_MEMBER_METADATA_KEY.to_string(),
+                serde_json::Value::Null,
+            );
         }
     }
     Ok(())
+}
+
+pub(super) fn worker_inventory_for_tasks(
+    tasks: &[FleetTaskSpec],
+    profiles: &[AgentProfile],
+    config: &Config,
+) -> Result<Vec<codewhale_runtime::config::ProviderIdentity>> {
+    let mut identities = Vec::new();
+    for task in tasks {
+        let profile = resolve_task_agent_profile(task, profiles)?;
+        let worker = task.worker.as_ref();
+        if resolve_external_agent_from_parts(worker, profile.as_deref())
+            .0
+            .is_some()
+        {
+            continue;
+        }
+        let identity = resolve_fleet_provider_identity(config, worker, profile.as_deref())
+            .map_err(anyhow::Error::msg)?;
+        if !identities.contains(&identity)
+            && (identity.provider == ProviderKind::OpencodeGo
+                || crate::worker_model_pool::requires_inventory(config, &identity)?)
+        {
+            identities.push(identity);
+        }
+    }
+    Ok(identities)
 }
 
 /// Validate that every task's pinned model route actually resolves before any
@@ -282,10 +372,31 @@ pub fn validate_fleet_task_routes(
     for task in tasks {
         let agent_profile = resolve_task_agent_profile(task, agent_profiles)?;
         let agent_profile = agent_profile.as_deref();
+        let (external_agent, external_agent_transport) =
+            resolve_external_agent_from_parts(task.worker.as_ref(), agent_profile);
+        if let Some(external_agent_id) = external_agent {
+            if crate::fleet::agents::find(&external_agent_id).is_none()
+                && crate::fleet::agents::find_custom(&external_agent_id).is_none()
+            {
+                bail!(
+                    "Fleet task `{}` references unknown external agent `{external_agent_id}`",
+                    task.id,
+                );
+            }
+            if let Some(transport) = external_agent_transport.as_deref()
+                && !matches!(transport.to_ascii_lowercase().as_str(), "acp" | "cli")
+            {
+                bail!(
+                    "Fleet task `{}` has invalid external_agent_transport `{transport}` (expected `acp` or `cli`)",
+                    task.id,
+                );
+            }
+            continue;
+        }
         let (model, source) =
             effective_fleet_model_with_source(run_model, task.worker.as_ref(), agent_profile);
         let pinned_model = matches!(source, "task.model" | "agent_profile.model");
-        let explicit_provider = explicit_fleet_provider_id(agent_profile);
+        let explicit_provider = fleet_task_provider_id(task.worker.as_ref(), agent_profile);
         if config.is_none() && explicit_provider.is_none() {
             bail!(
                 "Fleet task `{}` has no provider authority for model `{model}` (source={source}); attach the resolved route config or set the agent profile provider explicitly",
@@ -340,9 +451,191 @@ pub fn validate_fleet_task_routes(
                 task.id,
             );
         }
+        if let (Some(config), Some(route)) = (config, route.as_ref()) {
+            require_worker_pool_for_resolved(config, route, &Default::default())
+                .with_context(|| format!("Fleet task {}", task.id))?;
+        }
         validate_fleet_reasoning_effort(task, agent_profiles, session_model, config)?;
     }
     Ok(())
+}
+
+pub(super) fn require_worker_pool_for_task(
+    task: &FleetTaskSpec,
+    profiles: &[AgentProfile],
+    session_model: Option<&str>,
+    config: &Config,
+    health: &crate::provider_readiness::ProviderReadinessSnapshot,
+) -> Result<Option<FleetResolvedRoute>> {
+    Ok(
+        require_worker_pool_for_task_with_admission(task, profiles, session_model, config, health)?
+            .map(|(route, _)| route),
+    )
+}
+
+pub(super) fn require_worker_pool_for_task_with_admission(
+    task: &FleetTaskSpec,
+    profiles: &[AgentProfile],
+    session_model: Option<&str>,
+    config: &Config,
+    health: &crate::provider_readiness::ProviderReadinessSnapshot,
+) -> Result<Option<(FleetResolvedRoute, WorkerPoolAdmission)>> {
+    let profile = resolve_task_agent_profile(task, profiles)?;
+    let worker = task.worker.as_ref();
+    if resolve_external_agent_from_parts(worker, profile.as_deref())
+        .0
+        .is_some()
+    {
+        return Ok(None);
+    }
+    let identity = resolve_fleet_provider_identity(config, worker, profile.as_deref())
+        .map_err(anyhow::Error::msg)?;
+    if crate::worker_model_pool::read(config, &identity)?.is_none() {
+        return Ok(None);
+    }
+    let route = resolve_fleet_route_with_config(task, profiles, session_model, Some(config))
+        .context("Fleet could not prove the worker's current launch route")?;
+    let pool = admit_worker_pool_for_resolved(config, &route, health)?;
+    let admission = pool.map(|view| WorkerPoolAdmission {
+        provider_id: route.provider_id.clone(),
+        wire_model_id: route.wire_model_id.clone(),
+        pool_mode: match view.mode {
+            crate::worker_model_pool::WorkerPoolMode::All => "all".to_string(),
+            crate::worker_model_pool::WorkerPoolMode::Selected => "selected".to_string(),
+            crate::worker_model_pool::WorkerPoolMode::None => "none".to_string(),
+        },
+        pool_revision: view.revision,
+    });
+    Ok(admission.map(|admission| (route, admission)))
+}
+
+pub(super) fn require_worker_pool_for_resolved(
+    config: &Config,
+    route: &FleetResolvedRoute,
+    health: &crate::provider_readiness::ProviderReadinessSnapshot,
+) -> Result<()> {
+    admit_worker_pool_for_resolved(config, route, health).map(|_| ())
+}
+
+fn admit_worker_pool_for_resolved(
+    config: &Config,
+    route: &FleetResolvedRoute,
+    health: &crate::provider_readiness::ProviderReadinessSnapshot,
+) -> Result<Option<crate::worker_model_pool::WorkerPoolView>> {
+    if route.external_agent.is_some() {
+        return Ok(None);
+    }
+    let identity = config
+        .resolve_provider_pin_identity(&route.provider_id)
+        .map_err(anyhow::Error::msg)?;
+    crate::worker_model_pool::admit_worker_with_health(
+        config,
+        &identity,
+        &route.wire_model_id,
+        health,
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedFleetWorkerRoute {
+    pub model: String,
+    pub provider: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub external_agent: Option<String>,
+    pub external_agent_transport: Option<String>,
+    pub admitted_route: Option<FleetResolvedRoute>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedFleetWorkerRuntime {
+    pub worker_id: String,
+    pub run_id: String,
+    pub task_id: String,
+    pub cwd: PathBuf,
+    pub host: FleetHostSpec,
+    pub launch_spec: AgentWorkerSpec,
+    pub authority: crate::tools::spec::ToolAuthorityEnvelope,
+    pub write_scope: WorkerWriteScope,
+    pub route: ResolvedFleetWorkerRoute,
+    pub pool: Option<WorkerPoolAdmission>,
+    pub max_turns: Option<u32>,
+    pub max_tool_calls: Option<u32>,
+}
+
+impl ResolvedFleetWorkerRuntime {
+    #[must_use]
+    pub fn is_local_native(&self) -> bool {
+        matches!(self.host, FleetHostSpec::Local) && self.route.external_agent.is_none()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_fleet_worker_runtime(
+    task_spec: &FleetTaskSpec,
+    worker_spec: &FleetWorkerSpec,
+    launch_spec: AgentWorkerSpec,
+    cwd: PathBuf,
+    model: Option<&str>,
+    session_model: Option<&str>,
+    agent_profiles: &[AgentProfile],
+    route_config: Option<&Config>,
+    route_health: &crate::provider_readiness::ProviderReadinessSnapshot,
+) -> Result<ResolvedFleetWorkerRuntime> {
+    let admitted = if let Some(config) = route_config {
+        require_worker_pool_for_task_with_admission(
+            task_spec,
+            agent_profiles,
+            model.or(session_model),
+            config,
+            route_health,
+        )?
+    } else {
+        None
+    };
+    let (admitted_route, pool) = match admitted {
+        Some((route, admission)) => (Some(route), Some(admission)),
+        None => (None, None),
+    };
+    let (worker_model, worker_provider) = admitted_route.as_ref().map_or_else(
+        || fleet_worker_launch_route(task_spec, agent_profiles, model.unwrap_or_default()),
+        |route| (route.wire_model_id.clone(), Some(route.provider_id.clone())),
+    );
+    let worker_reasoning_effort = fleet_worker_launch_reasoning_effort(task_spec, agent_profiles);
+    let (external_agent, external_agent_transport) =
+        fleet_worker_launch_external_agent(task_spec, agent_profiles);
+    let authority = super::executor::authority_envelope_for_worker(&launch_spec, task_spec)?;
+    let write_scope = WorkerWriteScope {
+        writable_roots: authority.writable_roots.clone(),
+        writable_files: authority.writable_files.clone(),
+        coordination_contracts: authority.coordination_contracts.clone(),
+    };
+    let max_turns = (launch_spec.max_steps > 0).then_some(launch_spec.max_steps);
+    let max_tool_calls = task_spec
+        .budget
+        .as_ref()
+        .and_then(|budget| budget.max_tool_calls)
+        .filter(|max_tool_calls| *max_tool_calls > 0);
+    Ok(ResolvedFleetWorkerRuntime {
+        worker_id: launch_spec.worker_id.clone(),
+        run_id: launch_spec.run_id.clone(),
+        task_id: task_spec.id.clone(),
+        cwd,
+        host: worker_spec.host.clone(),
+        launch_spec,
+        authority,
+        write_scope,
+        route: ResolvedFleetWorkerRoute {
+            model: worker_model,
+            provider: worker_provider,
+            reasoning_effort: worker_reasoning_effort,
+            external_agent,
+            external_agent_transport,
+            admitted_route,
+        },
+        pool,
+        max_turns,
+        max_tool_calls,
+    })
 }
 
 /// Reject an explicit Fleet thinking tier when the exact resolved route does
@@ -458,7 +751,7 @@ pub fn fleet_task_to_worker_spec_with_profiles(
         &loadout,
         model_source,
     );
-    requested_runtime.provider = explicit_fleet_provider_id(agent_profile);
+    requested_runtime.provider = fleet_task_provider_id(worker_profile, agent_profile);
     if let Some(reasoning_effort) = effective_fleet_reasoning_effort(agent_profile) {
         requested_runtime.reasoning_effort = Some(reasoning_effort);
     }
@@ -498,6 +791,12 @@ pub fn fleet_task_to_worker_spec_with_profiles(
         resume_identity: Some(session_name.clone()),
         generation: 1,
         resume_from_agent_id: None,
+        // Fleet specs never enter the inherited-isolation lane: the task cwd
+        // is confined to the coordinating workspace and spawn depth is 0, so
+        // the worker workspace sits inside it, isolation stays false, and
+        // the shared lane keys claims on spec.workspace directly — there is
+        // no containing-worktree root to record here.
+        worktree_root: None,
     };
 
     let max_steps = task_spec
@@ -708,12 +1007,53 @@ pub fn resolve_fleet_route_with_config(
         fleet_route_model_selector_with_source(worker_profile, agent_profile, session_model);
     let model_selector = model_selector.as_deref();
 
-    let explicit_provider_id = explicit_fleet_provider_id(agent_profile);
+    let (external_agent, external_agent_transport) =
+        resolve_external_agent_from_parts(worker_profile, agent_profile);
+    if let Some(external_agent_id) = external_agent {
+        if crate::fleet::agents::find(&external_agent_id).is_none()
+            && crate::fleet::agents::find_custom(&external_agent_id).is_none()
+        {
+            return None;
+        }
+        let protocol = external_agent_transport
+            .as_deref()
+            .unwrap_or("acp")
+            .to_ascii_lowercase();
+        return Some(FleetResolvedRoute {
+            provider_id: format!("external:{external_agent_id}"),
+            provider_exact_id: None,
+            provider_kind: "external".to_string(),
+            canonical_model: None,
+            wire_model_id: model_selector.unwrap_or("default").to_string(),
+            protocol,
+            role,
+            loadout: loadout_intent_label(&loadout),
+            model_class,
+            model_route: Some(
+                model_route_label(&fleet_model_route_for_loadout(
+                    model_selector.unwrap_or("auto"),
+                    &loadout,
+                ))
+                .to_string(),
+            ),
+            reasoning_effort: effective_fleet_reasoning_effort_for_role(
+                worker_profile,
+                agent_profile,
+            ),
+            role_source: role_source.map(str::to_string),
+            loadout_source: loadout_source.map(str::to_string),
+            model_class_source: model_class_source.map(str::to_string),
+            model_source: Some(model_source.to_string()),
+            external_agent: Some(external_agent_id),
+            external_agent_transport,
+            source: "external_agent".to_string(),
+        });
+    }
+
+    let explicit_provider_id = fleet_task_provider_id(worker_profile, agent_profile);
     let (candidate, provider_id, provider_exact_id, route_source) = if let Some(config) = config {
-        let identity = match explicit_provider_id.as_deref() {
-            Some(provider_id) => config.resolve_provider_identity(provider_id).ok()?,
-            None => config.active_provider_identity().ok()?,
-        };
+        let identity =
+            resolve_fleet_provider_identity(config, worker_profile, agent_profile).ok()?;
         let route = crate::route_runtime::resolve_runtime_route_for_identity(
             config,
             &identity,
@@ -774,6 +1114,8 @@ pub fn resolve_fleet_route_with_config(
         loadout_source: loadout_source.map(str::to_string),
         model_class_source: model_class_source.map(str::to_string),
         model_source: Some(model_source.to_string()),
+        external_agent: None,
+        external_agent_transport: None,
         source: route_source.to_string(),
     })
 }
@@ -799,11 +1141,6 @@ pub fn resolve_fleet_route_from_worker_report(
         Some(provider_exact_id) => Some(non_empty_trimmed(provider_exact_id)?),
         None => None,
     };
-    let provider_kind = ProviderKind::parse(provider)?;
-    if provider_exact_id.is_some() && provider_kind != ProviderKind::Custom {
-        return None;
-    }
-    let provider_id = provider_exact_id.unwrap_or(provider);
     let agent_profile = resolve_task_agent_profile(task_spec, agent_profiles)
         .ok()
         .flatten();
@@ -815,6 +1152,47 @@ pub fn resolve_fleet_route_from_worker_report(
     let (model_class, model_class_source) = task_model_class_with_source(worker_profile);
     let (model_selector, model_source) =
         fleet_route_model_selector_with_source(worker_profile, agent_profile, session_model);
+    if let Some(external_agent_id) = provider
+        .strip_prefix("external:")
+        .and_then(non_empty_trimmed)
+    {
+        let (_, external_agent_transport) =
+            resolve_external_agent_from_parts(worker_profile, agent_profile);
+        return Some(FleetResolvedRoute {
+            provider_id: provider.to_string(),
+            provider_exact_id: None,
+            provider_kind: "external".to_string(),
+            canonical_model: None,
+            wire_model_id: model.to_string(),
+            protocol: "unreported".to_string(),
+            role,
+            loadout: loadout_intent_label(&loadout),
+            model_class,
+            model_route: Some(
+                model_route_label(&fleet_model_route_for_loadout(
+                    model_selector.as_deref().unwrap_or("auto"),
+                    &loadout,
+                ))
+                .to_string(),
+            ),
+            reasoning_effort: effective_fleet_reasoning_effort_for_role(
+                worker_profile,
+                agent_profile,
+            ),
+            role_source: role_source.map(str::to_string),
+            loadout_source: loadout_source.map(str::to_string),
+            model_class_source: model_class_source.map(str::to_string),
+            model_source: Some(model_source.to_string()),
+            external_agent: Some(external_agent_id.to_string()),
+            external_agent_transport,
+            source: "worker_terminal_metadata".to_string(),
+        });
+    }
+    let provider_kind = ProviderKind::parse(provider)?;
+    if provider_exact_id.is_some() && provider_kind != ProviderKind::Custom {
+        return None;
+    }
+    let provider_id = provider_exact_id.unwrap_or(provider);
     Some(FleetResolvedRoute {
         provider_id: provider_id.to_string(),
         provider_exact_id: provider_exact_id.map(str::to_string),
@@ -837,6 +1215,8 @@ pub fn resolve_fleet_route_from_worker_report(
         loadout_source: loadout_source.map(str::to_string),
         model_class_source: model_class_source.map(str::to_string),
         model_source: Some(model_source.to_string()),
+        external_agent: None,
+        external_agent_transport: None,
         source: "worker_terminal_metadata".to_string(),
     })
 }
@@ -848,6 +1228,7 @@ fn route_protocol_label(protocol: codewhale_config::route::RequestProtocol) -> &
         RequestProtocol::ChatCompletions => "chat_completions",
         RequestProtocol::Responses => "responses",
         RequestProtocol::AnthropicMessages => "anthropic_messages",
+        RequestProtocol::GenerateContent => "generate_content",
     }
 }
 
@@ -897,6 +1278,7 @@ fn fleet_task_prompt_with_profile(
     prompt.push_str("Fleet operating contract:\n");
     prompt.push_str("- Work only the assigned slice; keep sibling or topology assumptions out of your answer.\n");
     prompt.push_str("- Use the policy-gated tools available in this headless worker run.\n");
+    prompt.push_str("- If a read says an assigned new file is missing, create it with write when permitted. Do not repeat a failed call unchanged. For a missing input, report the path and the blocker.\n");
     prompt.push_str("- Treat the active provider/model route as inherited unless this task or profile pins a model.\n");
     prompt.push_str(
         "- Return concise evidence, gaps, and next actions; the orchestrator will integrate and verify.\n\n",
@@ -1002,6 +1384,9 @@ fn resolve_task_agent_profile<'a>(
     agent_profiles: &'a [AgentProfile],
 ) -> Result<Option<Cow<'a, AgentProfile>>> {
     if let Some(snapshot) = task_spec.metadata.get(FROZEN_FLEET_MEMBER_METADATA_KEY) {
+        if snapshot.is_null() {
+            return Ok(None);
+        }
         let snapshot: FrozenFleetMember =
             serde_json::from_value(snapshot.clone()).map_err(|error| {
                 anyhow::anyhow!(
@@ -1060,6 +1445,38 @@ fn resolve_task_agent_profile<'a>(
 }
 
 fn validate_selected_member_model(task_spec: &FleetTaskSpec, profile: &AgentProfile) -> Result<()> {
+    if matches!(
+        profile.origin,
+        ProfileOrigin::Personal | ProfileOrigin::Workspace
+    ) && profile.profile.external_agent_transport.as_deref() == Some("acp")
+    {
+        bail!("{}", crate::saved_whales::ACP_FLEET_UNAVAILABLE);
+    }
+    if let Some(provider) = task_spec
+        .worker
+        .as_ref()
+        .and_then(|worker| worker.provider.as_deref())
+    {
+        anyhow::ensure!(
+            profile.profile.external_agent.is_none(),
+            "Fleet task {} cannot pin a native provider for external member {:?}",
+            task_spec.id,
+            profile.id
+        );
+        if let Some(expected) = profile
+            .profile
+            .provider
+            .as_deref()
+            .and_then(non_empty_trimmed)
+        {
+            anyhow::ensure!(
+                provider == expected,
+                "Fleet task {} worker.provider conflicts with the pinned provider of member {:?}",
+                task_spec.id,
+                profile.id
+            );
+        }
+    }
     let Some(task_model) = task_spec
         .worker
         .as_ref()
@@ -1234,6 +1651,32 @@ pub fn explicit_fleet_provider_id(agent_profile: Option<&AgentProfile>) -> Optio
         .map(str::to_string)
 }
 
+fn resolve_fleet_provider_identity(
+    config: &Config,
+    worker: Option<&FleetTaskWorkerProfile>,
+    agent_profile: Option<&AgentProfile>,
+) -> std::result::Result<codewhale_runtime::config::ProviderIdentity, String> {
+    if let Some(provider) = worker.and_then(|profile| profile.provider.as_deref()) {
+        return config.resolve_provider_pin_identity(provider);
+    }
+    match explicit_fleet_provider_id(agent_profile) {
+        Some(provider) => config.resolve_provider_identity(&provider),
+        None => config.active_provider_identity(),
+    }
+}
+
+fn fleet_task_provider_id(
+    worker: Option<&FleetTaskWorkerProfile>,
+    agent_profile: Option<&AgentProfile>,
+) -> Option<String> {
+    explicit_fleet_provider_id(agent_profile).or_else(|| {
+        worker
+            .and_then(|profile| profile.provider.as_deref())
+            .and_then(non_empty_trimmed)
+            .map(str::to_owned)
+    })
+}
+
 pub fn effective_fleet_reasoning_effort(agent_profile: Option<&AgentProfile>) -> Option<String> {
     agent_profile
         .and_then(|profile| profile.profile.reasoning_effort.as_deref())
@@ -1297,8 +1740,46 @@ pub fn fleet_worker_launch_route(
     let agent_profile = agent_profile.as_deref();
     let worker_profile = task_spec.worker.as_ref();
     let model = effective_fleet_model(run_model, worker_profile, agent_profile);
-    let provider = explicit_fleet_provider_id(agent_profile);
+    let provider = fleet_task_provider_id(worker_profile, agent_profile);
     (model, provider)
+}
+
+fn resolve_external_agent_from_parts(
+    worker_profile: Option<&FleetTaskWorkerProfile>,
+    agent_profile: Option<&AgentProfile>,
+) -> (Option<String>, Option<String>) {
+    let external_agent = worker_profile
+        .and_then(|worker| worker.external_agent.as_deref())
+        .and_then(non_empty_trimmed)
+        .or_else(|| {
+            agent_profile
+                .and_then(|profile| profile.profile.external_agent.as_deref())
+                .and_then(non_empty_trimmed)
+        })
+        .map(str::to_string);
+    if external_agent.is_none() {
+        return (None, None);
+    }
+    let external_agent_transport = worker_profile
+        .and_then(|worker| worker.external_agent_transport.as_deref())
+        .and_then(non_empty_trimmed)
+        .or_else(|| {
+            agent_profile
+                .and_then(|profile| profile.profile.external_agent_transport.as_deref())
+                .and_then(non_empty_trimmed)
+        })
+        .map(|value| value.to_ascii_lowercase());
+    (external_agent, external_agent_transport)
+}
+
+pub fn fleet_worker_launch_external_agent(
+    task_spec: &FleetTaskSpec,
+    agent_profiles: &[AgentProfile],
+) -> (Option<String>, Option<String>) {
+    let agent_profile = resolve_task_agent_profile(task_spec, agent_profiles)
+        .ok()
+        .flatten();
+    resolve_external_agent_from_parts(task_spec.worker.as_ref(), agent_profile.as_deref())
 }
 
 fn task_model_class_with_source(
@@ -1726,6 +2207,32 @@ mod tests {
             capabilities: vec![],
             max_concurrent_tasks: None,
         };
+        for (label, allowed) in [("whale-1", false), ("reviewer", false), ("implement", true)] {
+            let task = fleet_task(
+                "counter",
+                Some(worker_profile(
+                    None,
+                    Some(label),
+                    None,
+                    None,
+                    None,
+                    vec!["write"],
+                )),
+            );
+            let spec = fleet_task_to_worker_spec_with_profiles(
+                "worker-1",
+                "run-1",
+                &task,
+                &worker,
+                "auto",
+                Path::new("/tmp"),
+                Path::new("/tmp"),
+                &[],
+                None,
+            )
+            .expect("scoped assignment");
+            assert_eq!(spec.runtime_profile.permissions.write, allowed, "{label}");
+        }
         let mut unscoped = fleet_task("write", None);
         unscoped.workspace = None;
         let error = fleet_task_to_worker_spec_with_profiles(
@@ -1885,11 +2392,15 @@ mod tests {
         tools: Vec<&str>,
     ) -> FleetTaskWorkerProfile {
         FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: agent_profile.map(str::to_string),
+            expected_revision: None,
             role: role.map(str::to_string),
             loadout: loadout.map(str::to_string),
             model_class: model_class.map(str::to_string),
             model: model.map(str::to_string),
+            external_agent: None,
+            external_agent_transport: None,
             tool_profile: None,
             tools: tools.into_iter().map(str::to_string).collect(),
             capabilities: Vec::new(),
@@ -1919,6 +2430,8 @@ mod tests {
                 model: None,
                 provider: None,
                 reasoning_effort: None,
+                external_agent: None,
+                external_agent_transport: None,
                 permissions: codewhale_config::FleetProfilePermissions::default(),
                 delegation: codewhale_config::FleetDelegationHints::default(),
             },
@@ -2068,6 +2581,113 @@ mod tests {
             task.worker.as_ref().unwrap().role.as_deref(),
             Some("reviewer"),
             "the rejected task keeps its authored label untouched"
+        );
+    }
+
+    #[test]
+    fn saved_whale_freeze_ignores_same_id_workspace_profile_and_survives_removal() {
+        let _home = crate::test_support::SealedHome::new();
+        let whale = crate::saved_whales::save(
+            "reader",
+            serde_json::Map::from_iter([("soul".into(), serde_json::json!("Read the source"))]),
+            None,
+        )
+        .unwrap();
+        let selector = whale.fleet_member_selector.as_deref().unwrap();
+        let rival = agent_profile(
+            "reader",
+            "general",
+            Some("Use the workspace profile"),
+            codewhale_config::FleetLoadout::Inherit,
+        );
+        let mut task = fleet_task(
+            "personal",
+            Some(worker_profile(
+                Some(selector),
+                Some(&whale.fleet_role),
+                None,
+                None,
+                None,
+                vec![],
+            )),
+        );
+        freeze_fleet_task_members(std::slice::from_mut(&mut task), &[rival], false).unwrap();
+        crate::saved_whales::remove("reader", Some(&whale.revision)).unwrap();
+        assert_eq!(
+            task.worker.as_ref().unwrap().agent_profile.as_deref(),
+            Some(selector)
+        );
+        let frozen = resolve_task_agent_profile(&task, &[]).unwrap().unwrap();
+        assert_eq!(frozen.origin, crate::fleet::roster::ProfileOrigin::Personal);
+        assert_eq!(
+            frozen.profile.role.instructions.as_deref(),
+            Some("Read the source")
+        );
+    }
+
+    #[test]
+    fn saved_whale_expected_revision_queues_matching_and_rejects_stale_edit() {
+        let _home = crate::test_support::SealedHome::new();
+        let initial = crate::saved_whales::save(
+            "auditor",
+            serde_json::Map::from_iter([
+                ("soul".into(), serde_json::json!("Initial instructions")),
+                ("model".into(), serde_json::json!("deepseek-v4-flash")),
+            ]),
+            None,
+        )
+        .unwrap();
+        let selector = initial.fleet_member_selector.as_deref().unwrap();
+
+        let mut matching_profile = worker_profile(
+            Some(selector),
+            Some(&initial.fleet_role),
+            None,
+            None,
+            None,
+            vec![],
+        );
+        matching_profile.expected_revision = Some(initial.revision.clone());
+        let mut matching_task = fleet_task("matched", Some(matching_profile));
+        freeze_fleet_task_members(std::slice::from_mut(&mut matching_task), &[], false)
+            .expect("unchanged revision must freeze cleanly");
+
+        let updated = crate::saved_whales::save(
+            "auditor",
+            serde_json::Map::from_iter([
+                ("soul".into(), serde_json::json!("Updated instructions")),
+                ("model".into(), serde_json::json!("deepseek-v4-reasoner")),
+            ]),
+            Some(&initial.revision),
+        )
+        .unwrap();
+        assert_ne!(initial.revision, updated.revision);
+
+        let mut stale_profile = worker_profile(
+            Some(selector),
+            Some(&initial.fleet_role),
+            None,
+            None,
+            None,
+            vec![],
+        );
+        stale_profile.expected_revision = Some(initial.revision.clone());
+        let mut stale_task = fleet_task("stale", Some(stale_profile));
+        let err = freeze_fleet_task_members(std::slice::from_mut(&mut stale_task), &[], false)
+            .expect_err("stale revision must fail closed");
+        assert!(
+            err.chain()
+                .any(|cause| cause.is::<crate::saved_whales::Stale>()),
+            "expected saved_whales::Stale in error chain: {err:#}"
+        );
+
+        let frozen = resolve_task_agent_profile(&matching_task, &[])
+            .unwrap()
+            .expect("original frozen snapshot");
+        assert_eq!(frozen.profile.model.as_deref(), Some("deepseek-v4-flash"));
+        assert_eq!(
+            frozen.profile.role.instructions.as_deref(),
+            Some("Initial instructions")
         );
     }
 
@@ -2452,11 +3072,15 @@ mod tests {
     #[test]
     fn fleet_tool_profile_empty_uses_inherited() {
         let profile = FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
+            expected_revision: None,
             role: None,
             loadout: None,
             model_class: None,
             model: None,
+            external_agent: None,
+            external_agent_transport: None,
             tool_profile: None,
             tools: vec![],
             capabilities: vec![],
@@ -2470,11 +3094,15 @@ mod tests {
     #[test]
     fn fleet_tool_profile_explicit_passes_tools() {
         let profile = FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
+            expected_revision: None,
             role: None,
             loadout: None,
             model_class: None,
             model: None,
+            external_agent: None,
+            external_agent_transport: None,
             tool_profile: None,
             tools: vec!["cargo".to_string(), "git".to_string()],
             capabilities: vec![],
@@ -3322,6 +3950,62 @@ mod tests {
             __cw_config_init_2_value.providers = __cw_config_init_2_1;
             __cw_config_init_2_value
         };
+        let mut unprofiled = fleet_task(
+            "unprofiled",
+            Some(worker_profile(
+                None,
+                None,
+                None,
+                None,
+                Some("qwen-2.5-7b"),
+                vec![],
+            )),
+        );
+        unprofiled.worker.as_mut().unwrap().provider = Some("lm-studio".to_string());
+        let mut config = config;
+        let duplicate = config.providers.as_mut().unwrap().custom["lm-studio"].clone();
+        config
+            .providers
+            .as_mut()
+            .unwrap()
+            .custom
+            .insert("other-local".to_string(), duplicate);
+        config.provider = Some("other-local".to_string());
+        validate_fleet_task_routes(
+            &[unprofiled.clone()],
+            &[],
+            Some("qwen-2.5-7b"),
+            Some(&config),
+        )
+        .unwrap();
+        let explicit =
+            resolve_fleet_route_with_config(&unprofiled, &[], Some("qwen-2.5-7b"), Some(&config))
+                .unwrap();
+        assert_eq!(explicit.provider_exact_id.as_deref(), Some("lm-studio"));
+        assert_eq!(explicit.model_source.as_deref(), Some("task.model"));
+        assert_eq!(
+            fleet_worker_launch_route(&unprofiled, &[], "qwen-2.5-7b"),
+            ("qwen-2.5-7b".to_string(), Some("lm-studio".to_string()))
+        );
+        unprofiled.worker.as_mut().unwrap().agent_profile = Some("member:local".to_string());
+        let case_distinct = config.providers.as_mut().unwrap().custom["lm-studio"].clone();
+        config
+            .providers
+            .as_mut()
+            .unwrap()
+            .custom
+            .insert("LM-Studio".to_string(), case_distinct);
+        unprofiled.worker.as_mut().unwrap().provider = Some("LM-Studio".to_string());
+        assert!(
+            validate_fleet_task_routes(
+                &[unprofiled],
+                &[profile.clone()],
+                Some("qwen-2.5-7b"),
+                Some(&config)
+            )
+            .is_err()
+        );
+
         let route = resolve_fleet_route_with_config(
             &task,
             &[profile],
@@ -4027,6 +4711,29 @@ mod tests {
     }
 
     #[test]
+    fn a_role_without_a_member_keeps_its_inherited_route() {
+        let mut task = fleet_task(
+            "role-only",
+            Some(worker_profile(
+                None,
+                Some("reviewer"),
+                None,
+                None,
+                None,
+                vec![],
+            )),
+        );
+        freeze_fleet_task_members(std::slice::from_mut(&mut task), &[], false).unwrap();
+        let late = agent_profile("later", "reviewer", None, FleetLoadout::Inherit);
+        assert!(
+            resolve_task_agent_profile(&task, &[late])
+                .unwrap()
+                .is_none()
+        );
+        assert!(task.metadata[FROZEN_FLEET_MEMBER_METADATA_KEY].is_null());
+    }
+
+    #[test]
     fn saved_case_distinct_model_conflict_is_rejected_before_freeze() {
         for provider in [None, Some("TeamA")] {
             let mut profile =
@@ -4533,11 +5240,15 @@ mod tests {
             objective: None,
             instructions: "Do the task.".to_string(),
             worker: Some(FleetTaskWorkerProfile {
+                provider: None,
                 agent_profile: None,
+                expected_revision: None,
                 role: Some("reviewer".to_string()),
                 loadout: None,
                 model_class: None,
                 model: None,
+                external_agent: None,
+                external_agent_transport: None,
                 tool_profile: Some("read-only".to_string()),
                 tools: Vec::new(),
                 capabilities: Vec::new(),
@@ -4583,7 +5294,7 @@ mod tests {
             spec.max_spawn_depth,
             codewhale_protocol::fleet::DEFAULT_SPAWN_DEPTH
         );
-        assert_eq!(spec.max_spawn_depth, u32::MAX);
+        assert_eq!(spec.max_spawn_depth, 3);
 
         let hardened = apply_exec_hardening(spec, &codewhale_config::FleetExecConfig::default());
         let would_exceed = |spawn_depth: u32| spawn_depth + 1 > hardened.max_spawn_depth;
@@ -4594,8 +5305,8 @@ mod tests {
         assert!(!would_exceed(1), "depth-1 child must spawn to depth 2");
         assert!(!would_exceed(2), "depth-2 child must spawn to depth 3");
         assert!(
-            !would_exceed(8),
-            "default delegation continues beyond eight levels"
+            would_exceed(3),
+            "depth-3 child must not spawn past the default depth cap"
         );
     }
 
@@ -4652,11 +5363,15 @@ mod tests {
                 objective: Some(format!("{role} objective")),
                 instructions: "Complete the assigned fanout lane.".to_string(),
                 worker: Some(FleetTaskWorkerProfile {
+                    provider: None,
                     agent_profile: None,
+                    expected_revision: None,
                     role: Some(role.to_string()),
                     loadout: None,
                     model_class: None,
                     model: None,
+                    external_agent: None,
+                    external_agent_transport: None,
                     tool_profile: None,
                     tools: match &expected_tools {
                         AgentWorkerToolProfile::Explicit(tools) => tools.clone(),
@@ -4974,5 +5689,146 @@ mod tests {
         // The policy travels as system prompt text on the worker command
         // (`--append-system-prompt`), never duplicated into the task prompt.
         assert_eq!(hardened.objective, "do the thing");
+    }
+
+    #[test]
+    fn external_agent_task_route_validates_resolves_and_freezes() {
+        let mut profile = agent_profile("claude-reviewer", "reviewer", None, FleetLoadout::Inherit);
+        profile.profile.external_agent = Some("claude".to_string());
+        profile.profile.external_agent_transport = Some("cli".to_string());
+
+        let mut task = fleet_task(
+            "t-ext",
+            Some(worker_profile(
+                Some("claude-reviewer"),
+                None,
+                None,
+                None,
+                Some("claude-sonnet-4-6"),
+                vec![],
+            )),
+        );
+
+        let (agent, transport) = fleet_worker_launch_external_agent(&task, &[profile.clone()]);
+        assert_eq!(agent.as_deref(), Some("claude"));
+        assert_eq!(transport.as_deref(), Some("cli"));
+
+        validate_fleet_task_routes(&[task.clone()], &[profile.clone()], None, None)
+            .expect("known external agent should bypass native provider rejection");
+
+        let route = resolve_fleet_route_with_config(&task, &[profile.clone()], None, None)
+            .expect("external agent route should resolve");
+        assert_eq!(route.provider_id, "external:claude");
+        assert_eq!(route.provider_kind, "external");
+        assert_eq!(route.wire_model_id, "claude-sonnet-4-6");
+        assert_eq!(route.external_agent.as_deref(), Some("claude"));
+        assert_eq!(route.external_agent_transport.as_deref(), Some("cli"));
+
+        freeze_fleet_task_members(std::slice::from_mut(&mut task), &[profile], false)
+            .expect("freeze external member");
+        let (frozen_agent, frozen_transport) = fleet_worker_launch_external_agent(&task, &[]);
+        assert_eq!(frozen_agent.as_deref(), Some("claude"));
+        assert_eq!(frozen_transport.as_deref(), Some("cli"));
+
+        let mut task_override = task.clone();
+        task_override.worker.as_mut().unwrap().external_agent = Some("codex".to_string());
+        task_override
+            .worker
+            .as_mut()
+            .unwrap()
+            .external_agent_transport = Some("acp".to_string());
+        let (ov_agent, ov_transport) = fleet_worker_launch_external_agent(&task_override, &[]);
+        assert_eq!(ov_agent.as_deref(), Some("codex"));
+        assert_eq!(ov_transport.as_deref(), Some("acp"));
+
+        let mut unknown_task = fleet_task("t-bad", Some(FleetTaskWorkerProfile::default()));
+        unknown_task.worker.as_mut().unwrap().external_agent =
+            Some("nonexistent-agent".to_string());
+        let err = validate_fleet_task_routes(&[unknown_task], &[], None, None)
+            .expect_err("unknown external agent must be rejected");
+        assert!(err.to_string().contains("nonexistent-agent"));
+    }
+
+    #[test]
+    fn resolved_worker_runtime_carries_route_write_scope_and_local_native_classification() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut profile = agent_profile("builder-pin", "builder", None, FleetLoadout::Inherit);
+        profile.profile.model = Some("model-alpha".to_string());
+        profile.profile.provider = Some("openai".to_string());
+        let mut task = fleet_task(
+            "t-builder",
+            Some(worker_profile(
+                Some("builder-pin"),
+                Some("builder"),
+                None,
+                None,
+                None,
+                vec![],
+            )),
+        );
+        task.workspace = Some(codewhale_protocol::fleet::FleetWorkspaceRequirements {
+            writable_paths: vec![PathBuf::from("src")],
+            ..Default::default()
+        });
+        let local_worker = FleetWorkerSpec {
+            id: "w-local".to_string(),
+            name: "Local".to_string(),
+            host: FleetHostSpec::Local,
+            environment: None,
+            trust_level: None,
+            labels: std::collections::BTreeMap::new(),
+            capabilities: Vec::new(),
+            max_concurrent_tasks: Some(1),
+        };
+        let launch_spec = fleet_task_to_worker_spec_with_profiles(
+            "w-local",
+            "run-1",
+            &task,
+            &local_worker,
+            "auto",
+            tmp.path(),
+            tmp.path(),
+            std::slice::from_ref(&profile),
+            None,
+        )
+        .unwrap();
+        let runtime = resolve_fleet_worker_runtime(
+            &task,
+            &local_worker,
+            launch_spec.clone(),
+            tmp.path().to_path_buf(),
+            Some("fallback-model"),
+            None,
+            std::slice::from_ref(&profile),
+            None,
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(runtime.is_local_native());
+        assert_eq!(runtime.route.model, "model-alpha");
+        assert_eq!(runtime.route.provider.as_deref(), Some("openai"));
+        assert_eq!(runtime.write_scope.writable_roots, vec!["src".to_string()]);
+        assert_eq!(runtime.authority.writable_roots, vec!["src".to_string()]);
+
+        let mut ssh_worker = local_worker.clone();
+        ssh_worker.host = FleetHostSpec::Tailscale {
+            node_id: "node-1".to_string(),
+            user: "worker".to_string(),
+            working_directory: PathBuf::from("/srv/work"),
+            codewhale_binary: "codewhale".to_string(),
+        };
+        let ssh_runtime = resolve_fleet_worker_runtime(
+            &task,
+            &ssh_worker,
+            launch_spec,
+            tmp.path().to_path_buf(),
+            Some("fallback-model"),
+            None,
+            std::slice::from_ref(&profile),
+            None,
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(!ssh_runtime.is_local_native());
     }
 }

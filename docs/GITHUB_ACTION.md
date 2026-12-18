@@ -21,8 +21,31 @@ remain part of the hosted agent; this Action handles code review.
 ## Set up your own bot
 
 You need a GitHub repository with Actions enabled and one model API key.
-Node.js 22+ and Git are needed only to generate the workflow locally; GitHub's
-Ubuntu runner provides the review tools. No server or GitHub App is required.
+No server or GitHub App is required.
+
+### Turnkey CLI setup (`codewhale review init`)
+
+From the root of your repository, generate `.github/workflows/codewhale-review.yml`
+directly with the Codewhale CLI:
+
+```sh
+codewhale review init --provider deepseek --model deepseek-chat --with-guidelines
+```
+
+- Preserves the two-job split: a read-only `review` job (`pull-requests: read`,
+  `post: 'false'`) with the selected provider key, and a key-free `publish` job
+  (`pull-requests: write`) that posts advisory `COMMENT`-only reviews and never
+  auto-approves or requests changes.
+- `--with-guidelines` also creates a `.codewhale/REVIEW.md` template for
+  repository-specific review focus areas.
+- `--print` prints the generated YAML (and guidelines when combined with
+  `--with-guidelines`) to stdout without writing files.
+- Refuses to overwrite existing files.
+
+### Generator script from a source checkout
+
+Node.js 22+ and Git are needed only to run the standalone generator script from a
+source checkout; GitHub's Ubuntu runner provides the review tools.
 
 1. From a clean Codewhale source checkout, generate a workflow in your project:
 
@@ -33,15 +56,16 @@ Ubuntu runner provides the review tools. No server or GitHub App is required.
    ```
 
    Select your own provider and exact model ID. The generator pins both
-   Codewhale actions to the source checkout's full commit and the CLI to
-   `v0.10.2`, with a 16384-token output allowance for the completed review.
+   Codewhale actions to the source checkout's full commit and pins the CLI to a
+   specific released tag (override with `--version vX.Y.Z`), with a 16384-token
+   output allowance for the completed review.
    It refuses to overwrite an existing workflow. Use `--print` to
    inspect the YAML, `--version vX.Y.Z` to choose another released CLI, or
    `--action-ref FULL_COMMIT_SHA` with a separately downloaded `setup.mjs`.
    `--max-output-tokens N` changes the explicit output allowance. Reasoning
    models can exhaust smaller automatic allowances before writing findings.
-   Generated workflows use `reasoning-effort: off`: the released v0.10.2
-   binary has an internal 4000-token cap for small reviews that can be consumed
+   Generated workflows use `reasoning-effort: off` by default because smaller
+   internal token caps on older releases can be consumed
    entirely by hidden reasoning. `--reasoning-effort auto` restores the
    Engine default; other explicit effort levels are also available. The Action
    writes only this non-secret setting into its isolated run configuration.
@@ -151,7 +175,7 @@ your account's machine-key route has been separately verified. The Action runs
 | `version` | Required | Exact released CLI tag, never `latest` |
 | `provider` | Required | Explicit BYOK provider, or `codewhale` for a verified account machine key |
 | `model` | Required | Exact model ID; account mode uses `provider/model` |
-| `reasoning-effort` | Engine automatic | Optional explicit reasoning level; generated v0.10.2 workflows use `off` |
+| `reasoning-effort` | Engine automatic | Optional explicit reasoning level; generated workflows default to `off` |
 | `max-chars` | 200000 | Complete diff characters per pass, maximum 8388608 |
 | `max-passes` | 1 | Complete ordered passes, maximum 64 |
 | `max-output-tokens` | CLI automatic | Optional per-pass ceiling, 8192–1000000 |

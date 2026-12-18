@@ -7,9 +7,8 @@ In the terminal, `/mcp` (also `/mcps`) opens **Plugins → Connectors**. Enter o
 
 Everything you add to Codewhale is a plugin. An MCP server you configure is a
 plugin of the kind **Connector**, and a plugin bundle can also carry connectors.
-Connectors are still managed under Plugins → Connectors in the terminal and
-Customize › Connectors on the desktop; one Plugins list that shows every kind
-together is planned for 0.10.3 and is not in this build. The configuration
+Connectors are managed under Plugins → Connectors in the terminal and
+Customize › Connectors on the desktop. The configuration
 files, sign-in and the `/mcp` commands are unchanged. "Connection" on this page
 means the live link to a server; as a product noun it is the word for a model
 provider or another agent.
@@ -18,23 +17,16 @@ Codewhale can load additional tools via MCP (Model Context Protocol). MCP server
 
 ## Version scope
 
-This page describes the main candidate. As of November 7, 2026, the latest
-published CLI release is [v0.10.2](https://github.com/codewhale-hq/Codewhale/releases/tag/v0.10.2).
-For that installed release, use its [versioned MCP guide](https://github.com/codewhale-hq/Codewhale/blob/v0.10.2/docs/MCP.md).
-Local stdio, remote HTTP/SSE, environment-backed authentication, direct remote
-OAuth, and reviewed plugin-contributed MCP are already supported in v0.10.2.
-Selected differences described below are candidate behavior:
+This page describes the current MCP runtime and transport surface: local stdio, remote HTTP/SSE, environment-backed
+authentication, direct remote OAuth (including issuer/resource-bound
+credentials and hosted client metadata), bounded catalog refresh, verified
+skill resource reads, and reviewed plugin-contributed MCP. By default it uses
+the official MCP SDK 2.4.0 host (with explicit Rust backend selection still
+available) and a 120-second default connect budget for package-runner commands
+unless overridden per server.
 
-| Surface | Published v0.10.2 | Main candidate |
-| --- | --- | --- |
-| Default MCP client backend | Rust; SDK host is opt-in | Official MCP SDK 2.4.0 host; explicit Rust selection remains available |
-| Native stdio server protocols | Legacy revisions through 2025-06-18 | Adds 2025-11-25 and modern 2026-07-28 discovery |
-| Direct remote OAuth | Discovery, dynamic registration or a pre-registered public client | Adds issuer/resource-bound credentials and hosted client metadata support |
-| Catalogue freshness and MCP Skills | No TTL/list-change refresh or MCP Skills extension | Bounded refresh and verified skill resource reads; no native skill activation |
-| Package-runner connect budget | Default 30 seconds | At least 120 seconds unless the server has an explicit override |
-
-The candidate's default host needs a supported Node runtime (`^22.19 || >=24`);
-Bun 1.4.0 or newer is opt-in. See [extension runtime requirements](EXTENSIONS.md).
+The default SDK host needs a supported Node runtime (`^22.19 || >=24`);
+Bun 1.4.0 or newer is opt-in. See [plugin runtime requirements](EXTENSIONS.md).
 An MCP server's own executable, dependencies, authentication and OS requirements
 remain separate from Codewhale's transport support.
 
@@ -50,7 +42,7 @@ Server mode note:
 - `codewhale mcp-server` is an equivalent stdio entrypoint on the same
   consolidated runtime.
 
-In 0.10.1, the old child-server aggregation proxy is removed. `mcp-server`
+The legacy child-server aggregation proxy has been removed. `mcp-server`
 now uses the same native tool server as `serve --mcp`; it does not launch the
 legacy `mcp.server_definitions` list. Saved definitions are left intact. Configure
 external servers in `mcp.json` for the existing MCP client, or connect to those
@@ -106,7 +98,7 @@ yet, that’s fine.” Failing or incomplete configured servers surface as
 Enumeration never executes MCP/plugin commands beyond the static probe.
 Summaries redact commands, args, env, headers, and tokens.
 
-`codewhale doctor` reports MCP/skills/tools/plugins health with the same
+`codewhale doctor --full` reports MCP/skills/tools/plugins health with the same
 optional-surface intent (paths, counts, static checks) so wizard and doctor
 stay consistent.
 
@@ -120,9 +112,21 @@ here, and appear under collision-resistant
 
 Authentication differs from direct user-authored MCP configuration. Plugin
 remotes may use `env_headers` or `bearer_token_env_var`, but plugin-contributed
-MCP OAuth is disabled in both v0.10.2 and the main candidate. Declaring OAuth,
+MCP OAuth is disabled. Declaring OAuth,
 scopes or an OAuth resource in a plugin MCP manifest fails validation. To use
 OAuth, configure the remote server directly in your own `mcp.json` instead.
+
+Desktop can request temporary workspace access for an enabled, reviewed
+user plugin. The server must declare a fixed endpoint and a single bearer
+variable without extra headers. Desktop requires HTTPS except for HTTP on
+`127.0.0.1` or `[::1]`. A value already supplied by the host takes precedence.
+Check the plugin and destination before entering a token in the private
+field. Each tool call still follows its approval policy.
+
+The Engine keeps this token in memory. Disconnecting the plugin, changing
+accounts or ending the Engine session invalidates its access. If a tool
+returns HTTP 401, the Engine retires the matching grant without replaying
+the call. A delayed rejection cannot revoke a replacement token.
 
 The bundle boundary is intentionally stricter than user-authored `mcp.json`:
 unknown fields and ambiguous transports fail closed; stdio environment values
@@ -140,7 +144,7 @@ staged snapshot to the current workspace's MCP pool. Disable, revoke, and other
 cross-process generation changes remove catalog entries, cancel in-flight
 operations, and terminate plugin stdio children. Source or staged-tree drift is
 fully revalidated before each dispatch/catalogue boundary and fails the next
-boundary closed; v0.9.1 does not continuously hash mutable trees during an
+boundary closed; Codewhale does not continuously hash mutable trees during an
 already-running call and therefore does not promise drift-triggered mid-call
 cancellation. MCP subscriptions are not exposed through plugin bundles. See
 [Plugin bundles](PLUGIN_BUNDLES.md) for the complete lifecycle contract.
@@ -220,7 +224,7 @@ server component. Viewing recommendations never fetches, installs, trusts, or
 enables anything. Adding one writes configuration; the server is first started
 only after an explicit `/mcp restart`.
 
-The v0.9.10 product suggestions use these reviewed, pinned definitions. The
+The built-in product suggestions use these reviewed, pinned definitions. The
 Plugins view is the product/install surface; MCP, Skills, and sandbox adapters
 are transparent component kinds and their own tabs remain operational and
 diagnostic surfaces:
@@ -231,7 +235,7 @@ diagnostic surfaces:
 | Playwright | MCP server (stdio) | `npx -y @playwright/mcp@0.0.79 --isolated` (`npx.cmd` on Windows) | [Official Microsoft project](https://github.com/microsoft/playwright-mcp) | `--isolated` starts a fresh browser profile; npm may download the pinned package only after an explicit restart. |
 | Computer Use | First-party plugin (MCP + skill) | Install `computer-use` from the first-party catalog; updates independently | Codewhale; install, review and enable through Connectors or `/plugin` | This is the only computer-use integration Codewhale recommends. Third-party desktop-control MCPs are not listed here. |
 | Browser Use | Skill plus separately installed Python runtime | Skill/runtime release `0.13.8` | [Official browser-use project](https://github.com/browser-use/browser-use) | Optional companion: not an MCP server. Codewhale does not auto-run the upstream Skill installer or install its browser/runtime dependencies. |
-| Anthropic Sandbox Runtime | Sandbox adapter companion | `@anthropic-ai/sandbox-runtime@0.0.73` | [Official anthropic-experimental project](https://github.com/anthropic-experimental/sandbox-runtime); beta | Documentation-only adapter candidate in v0.9.10: not an MCP server and not an active Codewhale plugin adapter. It does not replace Codewhale's sandbox policy. |
+| Anthropic Sandbox Runtime | Sandbox adapter companion | `@anthropic-ai/sandbox-runtime@0.0.73` | [Official anthropic-experimental project](https://github.com/anthropic-experimental/sandbox-runtime); beta | Documentation-only adapter candidate: not an MCP server and not an active Codewhale plugin adapter. It does not replace Codewhale's sandbox policy. |
 
 [Container Use](https://github.com/dagger/container-use) remains an additional
 experimental suggestion with an MCP server component (`container-use stdio`).
@@ -306,10 +310,10 @@ ambient proxy authority.
 ## Remote HTTP Auth
 
 Direct URL-based MCP servers can use static headers, env-derived headers,
-bearer-token env vars, or OAuth. Plugin-contributed remotes are limited to
-environment-backed headers/bearer tokens and cannot use MCP OAuth; see
-[Plugin-contributed MCP](#plugin-contributed-mcp). Authorization precedence for
-direct servers is conservative:
+bearer-token env vars, or OAuth. For plugin remotes, see
+[Plugin-contributed MCP](#plugin-contributed-mcp) for environment-backed
+authentication and temporary Desktop access. Direct servers apply credentials
+in this order.
 
 1. `headers` and `env_headers` are applied first.
 2. `bearer_token_env_var` adds `Authorization: Bearer <env value>` when no
@@ -528,7 +532,7 @@ switch, loads none of its servers until you review and approve again.
 `/mcp revoke` removes the approval. `/mcp disable`, `/mcp enable` and
 `/mcp remove` on a project server edit the file and keep its approval. Review
 any scripts a server command runs as well: the approval covers the file, not
-the files it points to. `codewhale doctor` and `/mcp validate` report a project
+the files it points to. `codewhale doctor --full` and `/mcp validate` report a project
 file that is waiting for approval. Project entries override same-named global
 servers; project-local files cannot grant trust or approval themselves or
 redirect the global `mcp_config_path`. Global and approved-project entries take
@@ -762,29 +766,52 @@ at the boundary, nothing is handed over and the servers restart as before;
 otherwise later calls from that conversation's background work fail instead of
 reconnecting.
 
-An MCP-focused `tool_search` is also explicit discovery intent: search a
-configured server name (for example `engram`), an exact `mcp_<server>_...`
-name, or use `{"query":"mcp_.*","match":"regex"}`. The current turn's
-allow/deny ceiling filters the configured servers before a batch of at most
-eight connects; the existing five-second wait and cancellation remain in
-force. General searches do not boot all optional servers. Only actual
-`tools/list` schemas enter the deferred catalogue; failed, disabled, or
-revoked servers do not acquire fabricated tools. Narrow a broad search by
-server name when more than eight configured servers match.
+MCP-focused discovery — `tools.search`, `tools.describe`, and
+`tools.list("<server>")` inside `execute_tools` (or `tool_search` on surfaces
+without eager `execute_tools`, such as `code_mode = false`) — is also explicit
+discovery intent: search a configured server name (for example `engram`) or a
+part of it,
+an exact `mcp_<server>_...` name, `mcp` for any permitted server, or use
+`{"query":"mcp_.*","match":"regex"}`. An exact `mcp_<server>_...` term matches
+only the server whose prefix it carries. Other words in a ranked (`bm25`)
+search also match a server's name tokens, plugin name, `enabled_tools`, URL
+host labels and the package basename of an `npx`, `pnpx`, `bunx` or `uvx`
+launch. Paths, flags, other arguments, server descriptions and tool
+descriptions never start a server, and neither do common words such as
+`search`, `list` or `file` in that metadata. Servers that are already connected
+need no start and are not counted.
+
+The current turn's allow/deny ceiling filters the configured servers before a
+batch of at most eight connects. Exact names and prefixes come first, then
+partial names, then metadata matches, then a bare `mcp`, alphabetically within
+each group. The existing five-second wait and cancellation remain in force.
+General searches do not boot all optional servers. Only actual `tools/list`
+schemas enter the deferred catalogue; failed, disabled, or revoked servers do
+not acquire fabricated tools. Narrow a broad search by server name when more
+than eight configured servers match.
 
 Before a model request, one bounded runtime note records the current connection
 observations for permitted servers. It uses fixed states: `configured` (no
 connection outcome recorded), `connecting`, `failed`, `authorization_required`,
 `unknown` and `connected`. Failures and authorization needs are listed first;
 at most 24 names are shown, with 64 characters per name and an omission count.
-Names are inert data. Raw errors, commands, URLs and credentials are excluded.
+A connected server with at least one tool visible in the turn also gets a
+summary: its visible tool count, its advertised capabilities, up to five
+visible tool names of 48 characters, and the first line of its own
+instructions, sanitized and cut to 120 characters (or the plugin name when it
+sent none). Summaries stop once the note reaches 4 KiB; the remaining rows keep
+name and status only. Server-written summaries are third-party text. Names and
+summaries are inert data, never instructions. Raw errors, commands, URLs and
+credentials are excluded. A child agent receives rows only for the servers it
+is admitted to.
 
 The note supersedes earlier snapshots and lives in session history, after the
 cached system prompt. Unchanged observations are recorded once and are recorded
 again if compaction removes them. No server is started or schema loaded by this
-observation. When `tool_search` is available, the model can search a permitted
-configured name to obtain actual tools or retry a relevant connection. Without
-it, only servers identified by their actually exposed MCP tools are included.
+observation. When the turn has a discovery surface (`tools.search` inside
+`execute_tools`, or `tool_search` on surfaces without eager `execute_tools`),
+the model can search a permitted configured
+name to obtain actual tools or retry a relevant connection. Without one, only servers identified by their actually exposed MCP tools are included.
 Disabled servers and servers outside the current discovery ceiling are omitted.
 `connected` means a current authorized transport was observed; it does not
 promise available schemas, tool permissions or a successful call.
@@ -850,6 +877,34 @@ the listed size and digest; a mismatch is refused and nothing is loaded. MCP
 skills are not yet merged into the native skill catalog, `/skills` or skill
 activation.
 
+### MCP Apps
+
+Codewhale's MCP client and Runtime API support SEP-1865 MCP Apps (`ui://`) for
+interactive tool views in Codewhale Desktop and `codewhale web`:
+
+- **Metadata and visibility:** Tools may carry `_meta.ui` (`resourceUri`,
+  `visibility`, `entrypoints`) or legacy `_meta["ui/resourceUri"]`. Tools with
+  `visibility: ["app"]` stay hidden from the model's tool catalog while
+  remaining callable from the owning server's rendered UI frame.
+- **Sandboxed rendering:** UI resources must use the `ui://` scheme and return
+  `text/html;profile=mcp-app`. Desktop and `codewhale web` render the HTML
+  inside a dedicated `sandbox="allow-scripts"` iframe (`mcp-app-host.html`) with
+  a zero-network Content Security Policy, both inline in chat and in the side
+  panel.
+- **Scoped tool calls:** App-initiated `tools/call` requests through
+  `POST /v1/apps/mcp/servers/{name}/tools/call` stay confined to the owning
+  server, honor `enabled_tools` / `disabled_tools` and `permissions.toml` deny
+  or ask rules, and refuse user-gated Computer Use consent or script actions.
+- **Computer Use viewport:** On `main`, the first-party Computer Use plugin
+  serves its live background container view at
+  `ui://codewhale-cu/viewport.html`, with app-only `ui_live_frame` and
+  `ui_control` tools for live frames and `Return window` (`unpark`) or `Stop`
+  (`stop`) actions alongside viewport `Live` / `Refresh` feed controls (`Pause`
+  and `Stop Sharing` remain in the macOS menu bar).
+
+Codewhale as an outbound MCP *server* (`codewhale serve --mcp`) does not
+advertise MCP Apps.
+
 ## Server Fields
 
 Per-server settings:
@@ -885,10 +940,18 @@ Per-server settings:
 
 ## Safety Notes
 
-MCP tools flow through the same approval framework as built-in tools. Read-only
-MCP helpers (resource/prompt listing and reads) can run without prompts in Ask
-and Auto-Review when policy permits, while side-effectful MCP tools require
-approval. Full Access does not bypass hard policy holds.
+MCP tools go through approval (skipped in Full Access, except Computer Use consent, registration and script cards), exact-name rules in
+`permissions.toml` (with no `path`), and `enabled_tools` / `disabled_tools` on
+the server. Read-only MCP helpers (resource/prompt listing and reads) can run
+without prompts in Ask and Auto-Review when policy permits, while side-effectful
+MCP tools require approval. In Full Access, explicit `deny` rules and
+`disabled_tools` still block an MCP tool, while repository law does not apply
+to MCP tools.
+
+A local stdio MCP server is started as an ordinary child process with a
+scrubbed environment and no OS sandbox wrapper. Codewhale does not check MCP
+tool arguments against the workspace boundary, the read deny-list
+(`sandbox_denied_read_paths`), or repository law.
 
 You should still only configure MCP servers you trust, and treat MCP server configuration as equivalent to running code on your machine.
 Avoid committing literal `Authorization` headers. Prefer `env_headers`,
@@ -896,7 +959,7 @@ Avoid committing literal `Authorization` headers. Prefer `env_headers`,
 
 ## Troubleshooting
 
-- Run `codewhale doctor` to confirm the MCP config path it resolved and whether it exists.
+- Run `codewhale doctor --full` to confirm the MCP config path it resolved and whether it exists.
 - In the TUI, run `/mcp validate` to see each server's state from the last
   recorded MCP snapshot, plus any config load error and configured servers that
   have not connected.

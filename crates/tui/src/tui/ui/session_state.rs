@@ -22,7 +22,7 @@ pub(crate) fn surface_session_load_failure(app: &mut App, message: String) {
         severity: codewhale_error_taxonomy::ErrorSeverity::Error,
         code: None,
     });
-    app.status_message = Some(message);
+    app.show_command_result(message, StatusToastLevel::Error);
 }
 
 /// Complete all fallible queue work before a session switch mutates the App.
@@ -57,12 +57,14 @@ pub(crate) fn install_offline_queue_transition(
     let Some(transition) = transition else {
         return false;
     };
+    restore_preparing_steers(app);
     // The request retains the old Arc until the actor finishes its write.
     // Acquiring the next lease does not release the previous editor early.
     persist_offline_queue_state(app);
     if app.queued_draft.take().is_some() {
         app.clear_input();
     }
+    app.queued_draft_was_held = false;
     app.queued_messages.clear();
     app.held_restored_queue = 0;
     app.set_current_session_id(Some(transition.lease.session_id().to_string()));
@@ -70,6 +72,10 @@ pub(crate) fn install_offline_queue_transition(
     transition
         .restored
         .is_some_and(|state| restore_matching_offline_queue_state(app, state))
+}
+
+pub(crate) fn offline_queue_is_empty(app: &App) -> bool {
+    app.preparing_steers.is_empty() && app.queued_messages.is_empty() && app.queued_draft.is_none()
 }
 
 /// The editable composer is the durable draft. Keep `queued_draft` itself as
@@ -82,7 +88,8 @@ pub(crate) fn offline_queue_projection(
         edited.display.clone_from(&app.input);
         edited
     });
-    (app.queued_messages.clone(), draft)
+    let (messages, _, unsent_draft) = recovered_steer_queue(app);
+    (messages, draft.or(unsent_draft))
 }
 
 #[derive(Clone)]
@@ -101,9 +108,10 @@ pub(crate) fn saved_work_projection(app: &App, session: &SavedSession) -> SavedW
 pub(crate) async fn publish_saved_work_projection(
     app: &mut App,
     projection: &SavedWorkProjection,
-) -> Result<bool, String> {
+) -> Result<WorkProjectionPublish, String> {
     let Some(work) = app.runtime_services.work.clone() else {
-        return Ok(false);
+        app.retire_work_projection_pending();
+        return Ok(WorkProjectionPublish::Unchanged);
     };
     let published = work
         .publish_pending_matching(
@@ -114,10 +122,15 @@ pub(crate) async fn publish_saved_work_projection(
                 .and_then(|state| state.graph.as_ref()),
         )
         .await?;
-    if !published && work.has_pending_publish() {
-        return Err("a newer Work update remains pending".to_string());
+    if published {
+        app.retire_work_projection_pending();
+        return Ok(WorkProjectionPublish::Published);
     }
-    Ok(published)
+    if work.has_pending_publish() {
+        return Ok(WorkProjectionPublish::PendingNewerUpdate);
+    }
+    app.retire_work_projection_pending();
+    Ok(WorkProjectionPublish::Unchanged)
 }
 
 #[cfg(test)]
@@ -175,23 +188,111 @@ pub(crate) fn try_persist_session(app: &mut App, mut request: PersistRequest) ->
     persistence_actor::try_persist(request)
 }
 
+pub(crate) fn prepare_fresh_session_write(
+    id: &str,
+) -> Result<codewhale_engine::session_manager::SessionWriteReceipt, String> {
+    SessionManager::default_location()
+        .and_then(|manager| manager.expect_absent_session(id))
+        .map_err(|error| error.to_string())
+}
+
 pub(crate) fn expect_fresh_session(app: &mut App, id: &str) -> Result<(), String> {
-    let manager = SessionManager::default_location().map_err(|error| error.to_string())?;
-    app.session_write_receipt = Some(
-        manager
-            .expect_absent_session(id)
-            .map_err(|error| error.to_string())?,
-    );
+    app.session_write_receipt = Some(prepare_fresh_session_write(id)?);
     app.session_write_owner = Some(codewhale_engine::session_manager::SessionWriteOwner::control());
     Ok(())
 }
 
-pub(crate) async fn persist_pending_work_checkpoint(app: &mut App) -> Result<bool, String> {
+#[derive(Default)]
+pub(super) struct WorkCheckpointRetry {
+    session: Option<String>,
+    owner: Option<codewhale_engine::session_manager::SessionWriteOwner>,
+    revision: u64,
+    failures: usize,
+    retry_at: Option<Instant>,
+}
+
+impl WorkCheckpointRetry {
+    #[cfg(test)]
+    pub(super) fn attempts(&self) -> usize {
+        self.failures
+    }
+
+    pub(super) async fn refresh(&mut self, app: &mut App, now: Instant) {
+        const DELAYS: [u64; 3] = [5, 15, 60];
+        let Some(revision) = app
+            .runtime_services
+            .work
+            .as_ref()
+            .and_then(|work| work.pending_revision())
+        else {
+            if self.failures > 0 {
+                app.retire_work_projection_pending();
+                *self = Self::default();
+            }
+            return;
+        };
+        if app.dispatch_in_flight {
+            return;
+        }
+        if self.failures > 0
+            && self.session == app.current_session_id
+            && self.owner == app.session_write_owner
+            && self.revision == revision
+        {
+            if self.retry_at.is_none_or(|deadline| now < deadline) {
+                return;
+            }
+        } else {
+            self.failures = 0;
+            self.session.clone_from(&app.current_session_id);
+            self.owner.clone_from(&app.session_write_owner);
+            self.revision = revision;
+        }
+        let error = match persist_pending_work_checkpoint(app).await {
+            Err(error) => error,
+            Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+                if app
+                    .runtime_services
+                    .work
+                    .as_ref()
+                    .and_then(|work| work.pending_revision())
+                    != Some(revision)
+                {
+                    return;
+                }
+                "Work state was unavailable for the checkpoint".to_string()
+            }
+            Ok(_) => {
+                *self = Self::default();
+                return;
+            }
+        };
+        self.retry_at = DELAYS
+            .get(self.failures)
+            .map(|seconds| now + Duration::from_secs(*seconds));
+        self.failures += 1;
+        if self.retry_at.is_none() {
+            tracing::warn!(%error, attempts = self.failures, "background Work checkpoint retries paused until work or session changes");
+            app.surface_work_checkpoint_failure(&error);
+        } else {
+            tracing::debug!(%error, attempts = self.failures, "background Work checkpoint retry scheduled");
+        }
+    }
+}
+
+pub(crate) async fn persist_pending_work_checkpoint(
+    app: &mut App,
+) -> Result<WorkProjectionPublish, String> {
+    if app.dispatch_in_flight {
+        return Ok(WorkProjectionPublish::Unchanged);
+    }
     let Some(work) = app.runtime_services.work.clone() else {
-        return Ok(false);
+        app.retire_work_projection_pending();
+        return Ok(WorkProjectionPublish::Unchanged);
     };
     if !work.has_pending_publish() {
-        return Ok(false);
+        app.retire_work_projection_pending();
+        return Ok(WorkProjectionPublish::Unchanged);
     }
     let manager = SessionManager::default_location()
         .map_err(|err| format!("could not open sessions directory: {err}"))?;
@@ -200,9 +301,9 @@ pub(crate) async fn persist_pending_work_checkpoint(app: &mut App) -> Result<boo
     if app.current_session_id.is_none() {
         app.set_current_session_id(Some(session.metadata.id.clone()));
     }
-    if !try_persist_session(app, PersistRequest::SaveCheckpoint { session }) {
-        return Err("persistence actor is unavailable".to_string());
-    }
+    let mut request = PersistRequest::SaveCheckpoint { session };
+    prepare_session_publication(app, &mut request)?;
+    persistence_actor::persist_checked(request)?;
     publish_saved_work_projection(app, &projection).await
 }
 
@@ -210,7 +311,7 @@ pub(crate) fn persist_with_pending_work_boundary(
     app: &mut App,
     mut request: PersistRequest,
     projection: &SavedWorkProjection,
-) -> Result<(), String> {
+) -> Result<WorkProjectionPublish, String> {
     prepare_session_publication(app, &mut request)?;
     let has_pending = app
         .runtime_services
@@ -218,13 +319,20 @@ pub(crate) fn persist_with_pending_work_boundary(
         .as_ref()
         .is_some_and(|work| work.has_pending_publish());
     if !has_pending {
-        return persistence_actor::persist_checked(request);
+        persistence_actor::persist_checked(request)?;
+        app.retire_work_projection_pending();
+        return Ok(WorkProjectionPublish::Unchanged);
     }
     if !persistence_actor::try_persist(request) {
         return Err("persistence actor is unavailable".to_string());
     }
-    app.publish_saved_work_state(projection.owner.as_deref(), projection.state.as_ref())
-        .map(|_| ())
+    match app.publish_saved_work_state(projection.owner.as_deref(), projection.state.as_ref()) {
+        Ok(outcome) => Ok(outcome),
+        Err(err) => {
+            tracing::warn!(%err, "session saved; Work views remain pending");
+            Ok(WorkProjectionPublish::PendingNewerUpdate)
+        }
+    }
 }
 
 pub(crate) fn restore_matching_offline_queue_state(
@@ -249,8 +357,10 @@ pub(crate) fn restore_matching_offline_queue_state(
         app.active_skill_provenance
             .clone_from(&draft.skill_provenance);
         app.queued_draft = Some(draft);
+        app.queued_draft_was_held = true;
     } else {
         app.queued_draft = None;
+        app.queued_draft_was_held = false;
     }
     app.needs_redraw = true;
     true
@@ -358,6 +468,9 @@ pub(crate) fn reconcile_turn_liveness_supervised(
     heartbeat: &codewhale_engine::core::engine::turn_heartbeat::HeartbeatSnapshot,
     engine: &EngineHandle,
 ) -> bool {
+    if app.external_agent.is_some() {
+        return false;
+    }
     let turn_in_progress = matches!(app.runtime_turn_status.as_deref(), Some("in_progress"));
     if (app.is_loading || matches!(app.runtime_turn_status.as_deref(), Some("in_progress")))
         && let Some(stall) = heartbeat.stall.as_ref()
@@ -391,9 +504,9 @@ pub(crate) fn reconcile_turn_liveness_with(
     has_running_agents: bool,
     heartbeat: Option<&codewhale_engine::core::engine::turn_heartbeat::HeartbeatSnapshot>,
 ) -> bool {
-    // The engine is inside a wait it bounds itself and has not reported as
-    // overdue (a quiet model, a live stream). Its watchdog owns that bound;
-    // the UI does not second-guess it with a timer of its own.
+    if app.external_agent.is_some() {
+        return false;
+    }
     let engine_owns_wait = heartbeat.is_some_and(|snapshot| snapshot.engine_owns_live_wait());
     // #6872: human decisions can wait indefinitely. Their configured timeout,
     // answer or withdrawal owns the wait, including buried or hidden cards.
@@ -531,55 +644,75 @@ pub(crate) fn persist_recovery_snapshot(app: &mut App) {
     if app.dispatch_in_flight {
         return;
     }
-    if let Ok(manager) = SessionManager::default_location()
-        && let Ok(mut session) = build_session_snapshot(app, &manager)
+    let built = SessionManager::default_location()
+        .map_err(|err| err.to_string())
+        .and_then(|manager| build_session_snapshot(app, &manager));
+    let mut session = match built {
+        Ok(session) => session,
+        Err(err) => {
+            tracing::error!(%err, "recovery snapshot could not be built; in-progress turn not persisted");
+            surface_session_save_failure(app, &err);
+            return;
+        }
+    };
+    if let Some(turn) = app.active_turn.as_ref()
+        && app.runtime_turn_id.as_deref() == Some(turn.turn_id.as_str())
+        && !app.suppress_stream_events_until_turn_complete
+        && app
+            .api_messages
+            .last()
+            .is_some_and(|message| message.role == codewhale_models::Role::User)
+        && let Some(HistoryCell::Assistant {
+            content,
+            streaming: true,
+        }) = app
+            .streaming_message_index
+            .and_then(|index| app.history.get(index))
+        && !content.is_empty()
+        && let Some(journal) = session.journal.as_mut()
     {
-        if let Some(turn) = app.active_turn.as_ref()
-            && app.runtime_turn_id.as_deref() == Some(turn.turn_id.as_str())
-            && !app.suppress_stream_events_until_turn_complete
-            && app
-                .api_messages
-                .last()
-                .is_some_and(|message| message.role == codewhale_models::Role::User)
-            && let Some(HistoryCell::Assistant {
-                content,
-                streaming: true,
-            }) = app
-                .streaming_message_index
-                .and_then(|index| app.history.get(index))
-            && !content.is_empty()
-            && let Some(journal) = session.journal.as_mut()
-        {
-            session.leaf_id = Some(journal.append_message(Message::interrupted_assistant(content)));
-            session.metadata.message_count += 1;
+        session.leaf_id = Some(journal.append_message(Message::interrupted_assistant(content)));
+        session.metadata.message_count += 1;
+    }
+    let projection = saved_work_projection(app, &session);
+    if app.current_session_id.is_none() {
+        app.set_current_session_id(Some(session.metadata.id.clone()));
+    }
+    match persist_with_pending_work_boundary(
+        app,
+        PersistRequest::SaveCheckpoint { session },
+        &projection,
+    ) {
+        Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+            tracing::debug!("recovery snapshot saved; a newer Work update remains pending");
+            app.surface_work_projection_pending();
         }
-        let projection = saved_work_projection(app, &session);
-        if app.current_session_id.is_none() {
-            app.set_current_session_id(Some(session.metadata.id.clone()));
-        }
-        if let Err(err) = persist_with_pending_work_boundary(
-            app,
-            PersistRequest::SaveCheckpoint { session },
-            &projection,
-        ) {
+        Ok(_) => {}
+        Err(err) => {
             tracing::error!(%err, "recovery snapshot save failed; in-progress turn not durably persisted");
-            let id = app
-                .current_session_id
-                .as_deref()
-                .map(codewhale_engine::session_manager::truncate_id)
-                .unwrap_or("—");
-            let message = app
-                .tr(MessageId::SessionSaveFailed)
-                .replace("{id}", id)
-                .replace("{error}", &err.to_string());
-            app.add_message(HistoryCell::Error {
-                message: message.clone(),
-                severity: codewhale_error_taxonomy::ErrorSeverity::Error,
-                code: None,
-            });
-            app.set_sticky_status(message, StatusToastLevel::Error, None);
+            surface_session_save_failure(app, &err);
         }
     }
+}
+
+fn surface_session_save_failure(app: &mut App, error: &str) {
+    let id = app
+        .current_session_id
+        .as_deref()
+        .map(codewhale_engine::session_manager::truncate_id)
+        .unwrap_or("—");
+    let message = app
+        .tr(MessageId::SessionSaveFailed)
+        .replace("{id}", id)
+        .replace("{error}", error);
+    app.add_message(HistoryCell::Error {
+        message: message.clone(),
+        severity: codewhale_error_taxonomy::ErrorSeverity::Error,
+        code: None,
+    });
+    let session_id = app.current_session_id.clone();
+    super::event_loop::surface_session_save_failure(app, session_id.as_deref(), error);
+    app.set_sticky_status(message, StatusToastLevel::Error, None);
 }
 
 pub(crate) fn persist_full_reset_snapshot(app: &mut App) {
@@ -589,34 +722,27 @@ pub(crate) fn persist_full_reset_snapshot(app: &mut App) {
     let session = match session {
         Ok(session) => session,
         Err(err) => {
-            let id = app
-                .current_session_id
-                .as_deref()
-                .map(codewhale_engine::session_manager::truncate_id)
-                .unwrap_or("—");
-            let message = app
-                .tr(MessageId::SessionSaveFailed)
-                .replace("{id}", id)
-                .replace("{error}", &err);
-            app.add_message(crate::tui::history::HistoryCell::Error {
-                message: message.clone(),
-                severity: codewhale_error_taxonomy::ErrorSeverity::Error,
-                code: None,
-            });
-            app.status_message = Some(message);
+            tracing::error!(%err, "reset snapshot could not be built");
+            surface_session_save_failure(app, &err);
             return;
         }
     };
     let projection = saved_work_projection(app, &session);
     app.set_current_session_id(Some(session.metadata.id.clone()));
-    if let Err(err) = persist_with_pending_work_boundary(
+    match persist_with_pending_work_boundary(
         app,
         PersistRequest::CompletedCommit { session },
         &projection,
     ) {
-        app.status_message = Some(format!(
-            "To-do list update pending while saving reset snapshot ({err})"
-        ));
+        Ok(WorkProjectionPublish::PendingNewerUpdate) => {
+            tracing::debug!("reset snapshot saved; a newer Work update remains pending");
+            app.surface_work_projection_pending();
+        }
+        Ok(_) => {}
+        Err(err) => {
+            tracing::error!(%err, "reset snapshot save failed");
+            surface_session_save_failure(app, &err);
+        }
     }
 }
 
@@ -714,6 +840,7 @@ pub(crate) fn recover_stalled_runtime_turn(app: &mut App, message: &str, level: 
 }
 
 pub(crate) fn recover_engine_event_disconnect(app: &mut App) -> bool {
+    restore_preparing_steers(app);
     let had_live_work = app.is_loading
         || app.is_compacting
         || app.manual_compaction_queued
@@ -762,10 +889,6 @@ pub(crate) fn recover_engine_event_disconnect(app: &mut App) -> bool {
     app.active_turn = None;
     app.suppress_stream_events_until_turn_complete = false;
     app.user_scrolled_during_stream = false;
-
-    for msg in app.drain_pending_steers() {
-        app.queue_message(msg);
-    }
 
     app.add_message(HistoryCell::Error {
         message: "Engine stopped before completing the turn. Check ~/.codewhale/crashes and retry."
@@ -909,7 +1032,7 @@ pub(crate) fn persist_offline_queue_state(app: &App) {
             .offline_queue_lease
             .as_ref()
             .map(|lease| lease.session_id());
-        if lease_owner.is_some() || !app.queued_messages.is_empty() || app.queued_draft.is_some() {
+        if lease_owner.is_some() || !offline_queue_is_empty(app) {
             tracing::warn!(
                 target: "persistence",
                 what = "offline-queue",
@@ -922,7 +1045,7 @@ pub(crate) fn persist_offline_queue_state(app: &App) {
         }
         return;
     };
-    if app.queued_messages.is_empty() && app.queued_draft.is_none() {
+    if offline_queue_is_empty(app) {
         persistence_actor::persist(PersistRequest::ClearOfflineQueue {
             lease: Arc::clone(lease),
         });
@@ -954,15 +1077,21 @@ pub(crate) fn persist_offline_queue_state(app: &App) {
     });
 }
 
-pub(crate) fn restore_queued_message(app: &mut App, index: Option<usize>, message: QueuedMessage) {
+pub(crate) fn restore_queued_message(
+    app: &mut App,
+    index: Option<usize>,
+    was_held: bool,
+    message: QueuedMessage,
+) {
+    let message = message.into_authored();
     if message.extension_command.is_some() {
         app.restore_unsent_message(message);
         return;
     }
-    if let Some(index) = index
+    if let Some(index) = index.or_else(|| was_held.then_some(app.held_restored_queue))
         && index <= app.queued_messages.len()
     {
-        if index < app.held_restored_queue {
+        if was_held || index < app.held_restored_queue {
             app.held_restored_queue += 1;
         }
         app.queued_messages.insert(index, message);
@@ -976,6 +1105,7 @@ pub(crate) fn restore_queued_or_draft_message(
     recovery: DispatchRecovery,
     message: QueuedMessage,
 ) {
+    let message = message.into_authored();
     if message.extension_command.is_some() {
         app.restore_unsent_message(message);
         return;
@@ -988,10 +1118,14 @@ pub(crate) fn restore_queued_or_draft_message(
             app.active_skill = message.skill_instruction.clone();
             app.active_skill_provenance = message.skill_provenance.clone();
             app.queued_draft = Some(message);
+            app.queued_draft_was_held = false;
             app.needs_redraw = true;
         }
-        DispatchRecovery::Queued { restore_index } => {
-            restore_queued_message(app, restore_index, message);
+        DispatchRecovery::Queued {
+            restore_index,
+            was_held,
+        } => {
+            restore_queued_message(app, restore_index, was_held, message);
         }
         DispatchRecovery::Immediate | DispatchRecovery::Initial => app.queue_message(message),
     }
@@ -1010,21 +1144,25 @@ pub(crate) fn recover_unstarted_external_message(
         }
         DispatchRecovery::Draft => {
             restore_queued_or_draft_message(app, recovery, message);
-            app.status_message = Some(format!("{error}; queued draft restored"));
+            app.show_command_result(
+                format!("{error}; queued draft restored"),
+                StatusToastLevel::Error,
+            );
         }
-        DispatchRecovery::Queued { restore_index } => {
-            restore_queued_message(app, restore_index, message);
-            app.status_message = Some(format!(
-                "{error}; {} queued follow-up(s) restored",
-                app.queued_message_count()
-            ));
+        DispatchRecovery::Queued {
+            restore_index,
+            was_held,
+        } => {
+            restore_queued_message(app, restore_index, was_held, message);
+            app.show_command_result(
+                format!(
+                    "{error}; {} queued follow-up(s) restored",
+                    app.queued_message_count()
+                ),
+                StatusToastLevel::Error,
+            );
         }
     }
-    app.push_status_toast(
-        error.to_string(),
-        StatusToastLevel::Error,
-        Some(App::STICKY_ERROR_TTL_MS),
-    );
     app.needs_redraw = true;
 }
 
@@ -1032,11 +1170,8 @@ pub(crate) fn restore_message_submit_denial(
     app: &mut App,
     message: QueuedMessage,
     recovery: DispatchRecovery,
+    denial: String,
 ) {
-    let denial = app
-        .status_message
-        .clone()
-        .unwrap_or_else(|| "message_submit hook blocked submission".to_string());
     app.dispatch_in_flight = false;
     match recovery {
         DispatchRecovery::Immediate | DispatchRecovery::Initial => {
@@ -1045,11 +1180,13 @@ pub(crate) fn restore_message_submit_denial(
         DispatchRecovery::Draft => {
             restore_queued_or_draft_message(app, recovery, message);
         }
-        DispatchRecovery::Queued { restore_index } => {
-            restore_queued_message(app, restore_index, message);
+        DispatchRecovery::Queued {
+            restore_index,
+            was_held,
+        } => {
+            restore_queued_message(app, restore_index, was_held, message);
         }
     }
-    app.status_message = Some(denial.clone());
     app.push_status_toast(denial, StatusToastLevel::Warning, Some(6_000));
     app.needs_redraw = true;
 }
@@ -1105,10 +1242,14 @@ pub(crate) fn begin_launch_session(
     app.current_session_metadata = None;
     app.window_title = None;
     app.composer_color = None;
+    app.fleet_coordination_mode = false;
+    app.fleet_board.clear();
     app.session_title = Some(app.tr(MessageId::SessionsNewSessionTitle).into_owned());
-    app.launch.dismiss();
+    let motion = app.motion_policy().allows_decorative();
+    app.launch
+        .leave_for_new_session(app.ambient_clock_ms, motion);
     app.launch.status = None;
-    app.status_message = None;
+    app.retire_deferred_prompt_notice();
     commands::CommandResult::action(AppAction::SyncSession {
         session_id: Some(session_id),
         messages: Vec::new(),
@@ -1139,16 +1280,17 @@ pub(crate) async fn switch_workspace(
 ) {
     if app.is_loading {
         let busy = app.tr(MessageId::WorkspaceSwitchBusy).into_owned();
-        app.status_message = Some(busy.clone());
+        app.show_command_result(busy.clone(), StatusToastLevel::Warning);
         app.add_message(HistoryCell::System { content: busy });
         return;
     }
 
     let shown = workspace.display().to_string();
     if app.workspace == workspace {
-        app.status_message = Some(
+        app.show_command_result(
             app.tr(MessageId::WorkspaceUnchanged)
                 .replace("{path}", &shown),
+            StatusToastLevel::Info,
         );
         return;
     }
@@ -1178,7 +1320,10 @@ pub(crate) async fn switch_workspace(
         .tr(MessageId::WorkspaceSwitched)
         .replace("{path}", &shown);
     app.add_message(HistoryCell::System { content: switched });
-    app.status_message = Some(app.tr(MessageId::WorkspaceStatus).replace("{path}", &shown));
+    app.show_command_result(
+        app.tr(MessageId::WorkspaceStatus).replace("{path}", &shown),
+        StatusToastLevel::Success,
+    );
 }
 
 /// A message submitted with no usable key (#6566). Nothing reached a model:
@@ -1193,7 +1338,7 @@ pub(crate) async fn switch_workspace(
 pub(crate) fn keep_unsent_message_for_connect(app: &mut App, message: QueuedMessage, error: &str) {
     if message.extension_command.is_some() {
         app.restore_unsent_message(message);
-        app.status_message = Some(error.to_string());
+        app.show_command_result(error.to_string(), StatusToastLevel::Error);
         return;
     }
     tracing::warn!(
@@ -1237,7 +1382,6 @@ pub(crate) fn keep_unsent_message_for_connect(app: &mut App, message: QueuedMess
     let status = app
         .tr(MessageId::DispatchNotSentStatus)
         .replace("{reason}", &reason);
-    app.status_message = Some(status.clone());
     app.set_sticky_status(
         status,
         StatusToastLevel::Error,
@@ -1253,10 +1397,11 @@ pub(crate) fn keep_unsent_message_for_connect(app: &mut App, message: QueuedMess
 pub(crate) fn take_back_unsent_submission(app: &mut App) -> Option<QueuedMessage> {
     let submission = app.unanswered_submission.take()?;
     let cell = submission.history_cell;
-    let bubble_is_last = cell + 1 == app.history.len()
+    let painted = 1 + usize::from(submission.message.submit_rewrite.is_some());
+    let bubble_is_last = cell + painted == app.history.len()
         && matches!(
             &app.history[cell],
-            HistoryCell::User { content } if content == &submission.message.display
+            HistoryCell::User { content } if content == submission.message.authored_text()
         );
     if bubble_is_last {
         app.truncate_history_to(cell);
@@ -1271,7 +1416,7 @@ pub(crate) fn restore_failed_immediate_submit(
 ) {
     if message.extension_command.is_some() {
         app.restore_unsent_message(message);
-        app.status_message = Some(error.to_string());
+        app.show_command_result(error.to_string(), StatusToastLevel::Error);
         return;
     }
     tracing::warn!(
@@ -1279,13 +1424,12 @@ pub(crate) fn restore_failed_immediate_submit(
         "immediate user message dispatch failed; restored composer"
     );
     app.stash_typed_draft_before_restore();
-    app.input = message.display;
+    app.input = message.authored_text().to_owned();
     app.cursor_position = app.input.chars().count();
     app.active_skill = message.skill_instruction;
     app.active_skill_provenance = message.skill_provenance;
     let status = tr(app.ui_locale, MessageId::ComposerDispatchFailedRestored)
         .replace("{error}", &error.to_string());
-    app.status_message = Some(status.clone());
     app.set_sticky_status(
         status,
         StatusToastLevel::Error,
@@ -1306,13 +1450,21 @@ pub(crate) fn restore_hotbar_defaults(app: &mut App, config: &mut Config) {
     ) {
         Ok(path) => {
             config.hotbar = Some(defaults);
-            app.status_message = Some(format!(
-                "Hotbar enabled with the default slots ({}). Customize with `/hotbar`.",
-                path.display()
-            ));
+            app.show_owned_command_result(
+                StatusToastKind::HotbarSettings,
+                format!(
+                    "Hotbar enabled with the default slots ({}). Customize with `/hotbar`.",
+                    path.display()
+                ),
+                StatusToastLevel::Success,
+            );
         }
         Err(err) => {
-            app.status_message = Some(format!("Failed to enable the Hotbar: {err}"));
+            app.show_owned_command_result(
+                StatusToastKind::HotbarSettings,
+                format!("Failed to enable the Hotbar: {err}"),
+                StatusToastLevel::Error,
+            );
             app.add_message(HistoryCell::System {
                 content: format!("Failed to enable the Hotbar: {err}"),
             });
@@ -1349,10 +1501,14 @@ pub(crate) fn persist_rules_from_approval(
                 Some(codewhale_execpolicy::PermissionAction::Allow) => "allow",
                 _ => "ask",
             };
-            app.status_message = Some(format!(
-                "Saved {added} {action} permission rule(s) to {}",
-                path.display()
-            ));
+            app.show_owned_command_result(
+                StatusToastKind::PermissionRule,
+                format!(
+                    "Saved {added} {action} permission rule(s) to {}",
+                    path.display()
+                ),
+                StatusToastLevel::Success,
+            );
             true
         }
         Ok((_added, path)) => {
@@ -1360,14 +1516,22 @@ pub(crate) fn persist_rules_from_approval(
                 Some(codewhale_execpolicy::PermissionAction::Allow) => "Allow",
                 _ => "Ask",
             };
-            app.status_message = Some(format!(
-                "{action} permission rule already saved in {}",
-                path.display()
-            ));
+            app.show_owned_command_result(
+                StatusToastKind::PermissionRule,
+                format!(
+                    "{action} permission rule already saved in {}",
+                    path.display()
+                ),
+                StatusToastLevel::Info,
+            );
             true
         }
         Err(err) => {
-            app.status_message = Some(format!("Failed to save permission rule: {err:#}"));
+            app.show_owned_command_result(
+                StatusToastKind::PermissionRule,
+                format!("Failed to save permission rule: {err:#}"),
+                StatusToastLevel::Error,
+            );
             false
         }
     }
@@ -1795,7 +1959,10 @@ mod launch_resume_tests {
         assert_eq!(app.onboarding, OnboardingState::Provider);
         assert!(app.onboarding_needs_api_key);
 
-        app.status_message = Some("Make room automatically: on".to_string());
+        app.show_command_result(
+            "Make room automatically: on".to_string(),
+            StatusToastLevel::Info,
+        );
         let shown = app
             .active_status_toast(crate::tui::underwater::ShellPhase::Idle)
             .expect("footer notice");
@@ -1842,25 +2009,63 @@ mod launch_resume_tests {
         assert_eq!(app.input, "hello");
     }
 
-    /// The prominent new-session entry begins a fresh session in place.
     #[test]
-    fn new_session_begins_a_fresh_session_and_leaves_the_card() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(
-            crate::tui::test_support::test_tui_options(dir.path()),
-            &Config::default(),
-        );
-        app.launch.visible = true;
-        let result = begin_launch_session(&mut app, None);
-        assert!(!app.launch.visible, "the session began");
-        assert!(
-            app.current_session_id.is_some(),
-            "a fresh session id was minted"
-        );
-        assert!(
-            matches!(result.action, Some(AppAction::SyncSession { .. })),
-            "the engine syncs the fresh session"
-        );
+    fn new_session_owns_input_and_hits_before_departing_home_ink_settles() {
+        let area = ratatui::layout::Rect::new(0, 0, 106, 39);
+        for reduced in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = App::new(
+                crate::tui::test_support::test_tui_options(dir.path()),
+                &Config::default(),
+            );
+            app.fancy_animations = true;
+            app.low_motion = reduced;
+            app.onboarding = crate::tui::app::OnboardingState::None;
+            app.launch.visible = true;
+            app.ui_locale = codewhale_localization::Locale::En;
+            app.ambient_clock_ms = 500;
+            crate::tui::underwater::refresh_launch_row_hitboxes(&mut app, area);
+            assert!(!app.launch.row_hitboxes.is_empty());
+            let result = begin_launch_session(&mut app, None);
+            assert!(matches!(result.action, Some(AppAction::SyncSession { .. })));
+            assert!(app.current_session_id.is_some());
+            assert!(!app.launch.visible);
+            assert!(app.launch.row_hitboxes.is_empty());
+            assert!(!app.launch.card_paintable(500, !reduced));
+            app.insert_str("new draft");
+            assert_eq!(app.input, "new draft");
+            let lines = |app: &App| crate::tui::underwater::empty_state_lines(app, area);
+            let visible = |lines: &[ratatui::text::Line<'_>]| {
+                lines
+                    .iter()
+                    .any(|line| line.to_string().contains("New session"))
+            };
+            let initial = lines(&app);
+            assert_eq!(visible(&initial), !reduced);
+            assert_eq!(
+                crate::tui::underwater::launch_motion_active(&app, false, true),
+                !reduced
+            );
+            app.ambient_clock_ms += 120;
+            let midpoint = lines(&app);
+            assert_eq!(visible(&midpoint), !reduced);
+            if !reduced {
+                assert_ne!(initial, midpoint);
+            }
+            app.add_message(crate::tui::history::HistoryCell::User {
+                content: "first turn".into(),
+            });
+            assert!(!crate::tui::widgets::should_render_empty_state(&app));
+            assert!(!crate::tui::underwater::launch_motion_active(
+                &app, false, true
+            ));
+            app.ambient_clock_ms += 120;
+            assert!(!visible(&lines(&app)));
+            assert!(
+                !app.launch
+                    .session_handoff_active(app.ambient_clock_ms, !reduced)
+            );
+        }
     }
 }
 
@@ -1933,9 +2138,7 @@ pub(crate) fn begin_fresh_session(
     }
     let provider_identity = app.admitted_provider_identity()?.clone();
     let queue_transition = prepare_offline_queue_transition(app, &id)?;
-    let write_receipt = SessionManager::default_location()
-        .and_then(|manager| manager.expect_absent_session(&id))
-        .map_err(|error| error.to_string())?;
+    let write_receipt = prepare_fresh_session_write(&id)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     engine
         .try_send(Op::GetSessionSnapshot {
@@ -1968,8 +2171,10 @@ pub(crate) fn begin_fresh_session(
         started: Instant::now(),
         deadline_reported: false,
     });
-    app.status_message =
-        Some("Starting a new session; waiting for Engine confirmation.".to_string());
+    app.show_command_result(
+        "Starting a new session; waiting for Engine confirmation.".to_string(),
+        StatusToastLevel::Info,
+    );
     app.needs_redraw = true;
     Ok(())
 }
@@ -2097,7 +2302,7 @@ pub(crate) fn poll_fresh_session(app: &mut App, engine: &EngineHandle) -> bool {
             return false;
         }
         pending.deadline_reported = true;
-        app.status_message = Some("The new session is still awaiting Engine confirmation. The current draft and transcript are preserved; sending is paused.".to_string());
+        app.show_command_result("The new session is still awaiting Engine confirmation. The current draft and transcript are preserved; sending is paused.".to_string(), StatusToastLevel::Warning);
         app.needs_redraw = true;
     }
     app.pending_fresh_session = Some(pending);
@@ -2183,10 +2388,12 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
     let composer = std::mem::take(&mut app.composer);
     let queued = app.queued_messages.clone();
     let queued_draft = app.queued_draft.take();
+    let queued_draft_was_held = std::mem::take(&mut app.queued_draft_was_held);
     if !crate::commands::groups::core::reset_conversation_state(app) {
         app.composer = composer;
         app.queued_draft = queued_draft;
-        app.status_message = Some("The Engine confirmed the new session; waiting for Work state before updating the UI. Input is preserved.".to_string());
+        app.queued_draft_was_held = queued_draft_was_held;
+        app.show_command_result("The Engine confirmed the new session; waiting for Work state before updating the UI. Input is preserved.".to_string(), StatusToastLevel::Info);
         app.pending_fresh_session = Some(pending);
         return false;
     }
@@ -2201,6 +2408,7 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
             message.history_echoed = false;
         }
         app.held_restored_queue = app.queued_messages.len();
+        app.queued_draft_was_held = queued_draft.is_some();
         app.queued_draft = queued_draft;
     }
     app.session_artifacts.clear();
@@ -2220,6 +2428,8 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
     app.session_title = Some(codewhale_engine::session_manager::DEFAULT_SESSION_TITLE.to_string());
     app.window_title = None;
     app.composer_color = None;
+    app.fleet_coordination_mode = false;
+    app.fleet_board.clear();
     app.scroll_to_bottom();
     let message = format!(
         "Started new session {} (New Session). Previous sessions remain available via /resume.",
@@ -2228,7 +2438,7 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
     app.add_message(HistoryCell::System {
         content: message.clone(),
     });
-    app.status_message = Some(message);
+    app.show_command_result(message, StatusToastLevel::Success);
     app.refresh_agent_approved_plugins_notice();
     app.needs_redraw = true;
     true

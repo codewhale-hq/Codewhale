@@ -30,7 +30,9 @@ fi
 rustc_bin_norm=$(printf '%s' "$rustc_bin" | tr "\\\\" '/')
 toolchain_bin=${rustc_bin_norm%/*}
 
-test_home_root=$(mktemp -d "${TMPDIR:-/tmp}/codewhale-test-home.XXXXXX")
+test_parent=${TMPDIR:-/tmp}
+while [ "${test_parent%/}" != "$test_parent" ]; do test_parent=${test_parent%/}; done
+test_home_root=$(mktemp -d "$test_parent/codewhale-test-home.XXXXXX")
 test_home_root_raw=$test_home_root
 if command -v cygpath >/dev/null 2>&1; then
   test_home_root=$(cygpath -m "$test_home_root")

@@ -102,7 +102,7 @@ Runtime 执行账本持久化的是 worker 自己的事件流，而不是另一�
 - `turn` 是这次 exec 运行内该模型调用的序号，从 1 开始；`input_tokens`、`output_tokens` 和 `duration_ms` 始终存在。
 - 提供商没有报告的可选 token 字段会被**省略**——绝不输出为 null，也绝不用 0 回填。字段名与终态 `metadata` 回执保持一致：`prompt_cache_hit_tokens` 是提供商的缓存读取计数（Anthropic 的 `cache_read_input_tokens`），`prompt_cache_write_tokens` 是缓存创建计数（`cache_creation_input_tokens`）。`reasoning_tokens` 只出现在会报告它的提供商路径上（OpenAI 兼容的 `completion_tokens_details` / Responses 的 `output_tokens_details`；Anthropic 不报告思考 token 计数）。`reasoning_replay_tokens` 是对 DeepSeek V4 交错思考（interleaved-thinking）重放的客户端估算值。
 - `finish_reason` 是该步骤提供商报告的停止原因（例如 `stop`、`tool_calls` 或 `length`），提供商未报告时省略。
-- 当提供商对某次调用完全没有报告用量时，该次调用的整个事件都会被跳过。做延迟/收敛分析时，应当对 `turn_usage` 事件求和，而不是根据墙钟时间去推断每一步的 token；终态 `metadata` 回执仍然携带累计总数。
+- 当提供商对某次调用完全没有报告用量时，该次调用的整个事件都会被跳过。做延迟/收敛分析时，应当对 `turn_usage` 事件求和，而不是根据墙钟时间去推断每一步的 token；提供商报告了用量时，终态 `metadata` 回执携带累计总数，其 `usage_status` 说明这些总数是 `complete`、`partial` 还是 `unreported`。
 
 ## 与 Claude Code 的收敛（#2972）
 
@@ -124,7 +124,7 @@ Codewhale 应当在**形态**上与 Claude Code 收敛，而不是在品牌上�
 4. **Fleet 身份与 Runtime/Workflow 收敛的遗留项**：实时 tmux/verifier-gate 自用验证，以关闭 #4175/#4177/#4178/#4179；Fleet 使用规范的 AgentProfiles 并选择成员，而由 Runtime 负责执行；Conductor/topology（#4010、#4012）作为延伸目标。
 5. **TTC 设计实现**（设计文档在 `codewhale-ops` 中）：已批准，v0.9.0 之后不再受阻。
 6. **HarnessProfile 收尾**：状态/UX 展示线（`docs/rfcs/HARNESS_PROFILE_CUTLINE.md`）。
-7. **文件拆分，已落地**：v0.9.0 时代的超大文件已拆开：`main.rs` 现在只是一个薄桩，`ui.rs` 已拆分成 `crates/tui/src/tui/` 下职责集中的模块（如今约 3.9k 行；`docs/rfcs/FILE_DECOMPOSITION_0_9_0.md` 中的数字是 0.9.0 时代的快照）。剩下的工作是 `POST_0_9_1_SEAMS.md` 中跟踪的"核心之上的薄 TUI"这一北极星目标。
+7. **文件拆分，已落地**：v0.9.0 时代的超大文件已拆开：`main.rs` 现在只是一个薄桩，`ui.rs` 已拆分成 `crates/tui/src/tui/` 下职责集中的模块（如今约 3.9k 行；`docs/rfcs/FILE_DECOMPOSITION_0_9_0.md` 中的数字是 0.9.0 时代的快照）。剩下的工作是 `docs/design/POST_0_9_1_SEAMS.md` 中跟踪的"核心之上的薄 TUI"这一北极星目标。
 
 这些文档自己明确推迟的事项：外部工作流记忆（仅定边界）、自动 harness 演化、托管 workroom、`constitution_modules`（需要签字确认）、权限配置（#3211，需要设计），以及 plan 上限探测（需要产品决策）。
 
@@ -171,7 +171,7 @@ codewhale \
   -- "<task prompt>"
 ```
 
-`--no-project-config` 必须出现在子命令**之前**（和 `--skip-onboarding` 一样）。公开的分发器会解析它，并把它转发到 TUI 子命令之前；随后 `Exec` 会跳过按工作区区分的 `[workspace]`/`[projects]` 用户配置叠加层，使配置面只取决于显式的 `--config`。`crates/tui/tests/integration/verifiers_harness_contract.rs` 是这份契约的、不依赖提供商的验收锁。
+`--no-project-config` 必须出现在子命令**之前**（和 `--skip-onboarding` 一样）。公开的分发器会解析它，并把它转发到 TUI 子命令之前；随后 `Exec` 会跳过按工作区区分的 `[workspace]`/`[projects]` 用户配置覆盖层，使配置面只取决于显式的 `--config`。`crates/tui/tests/integration/verifiers_harness_contract.rs` 是这份契约的、不依赖提供商的验收锁。
 
 ### 未来的上游清单（不在本文范围内，不要执行）
 

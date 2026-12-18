@@ -8,12 +8,10 @@
   },
   "workspaces": [
     "npm/codewhale",
-    "npm/deepseek-tui",
     "npm/runtime-sdk"
   ],
   "overrides": {
     "esbuild": "0.28.1",
-    "ws": "8.21.0",
     "undici": "7.30.1"
   }
 }

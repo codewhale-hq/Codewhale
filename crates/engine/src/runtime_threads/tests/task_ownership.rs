@@ -12,6 +12,84 @@ fn fixture_config() -> Config {
 }
 
 #[tokio::test]
+async fn shutdown_settles_a_managed_shell_before_the_first_engine_load() -> Result<()> {
+    use crate::tools::shell::ShellStatus;
+
+    let _env = crate::test_support::lock_test_env();
+    let root = tempfile::tempdir()?;
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+    let runtime = RuntimeThreadManager::open(
+        fixture_config(),
+        root.path().into(),
+        test_manager_config(root.path().join("runtime")),
+    )?;
+    let thread = runtime
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let retained = runtime.clone();
+    let release = runtime.prepare_store_release().await?;
+    assert!(retained.config_admission.try_read().is_err());
+    drop(release);
+    assert!(retained.config_admission.try_read().is_ok());
+    retained.ensure_accepting_execution()?;
+    let job_id = {
+        let manager = runtime
+            .thread_shell_manager(&thread.id, true)
+            .await?
+            .unwrap();
+        let mut manager = manager.lock().unwrap();
+        let command = if cfg!(windows) {
+            "powershell.exe -NoProfile -Command Start-Sleep -Seconds 60"
+        } else {
+            "exec sleep 60"
+        };
+        let job = manager.execute_with_options_env_for_session(
+            command,
+            None,
+            5_000,
+            true,
+            None,
+            false,
+            None,
+            HashMap::new(),
+            &thread.id,
+        )?;
+        assert_eq!(job.status, ShellStatus::Running);
+        let id = job.task_id.unwrap();
+        manager.pin_job_receipt(&id)?;
+        id
+    };
+    assert!(runtime.loaded_engine(&thread.id).await.is_none());
+    assert!(!runtime.current_store_is_disposable().await?);
+    assert!(runtime.prepare_store_release().await.is_err());
+    assert!(retained.config_admission.try_read().is_ok());
+    retained.ensure_accepting_execution()?;
+    runtime.shutdown_and_wait().await?;
+    drop(runtime);
+    assert!(
+        retained
+            .thread_shell_manager(&thread.id, true)
+            .await
+            .is_err()
+    );
+    let manager = retained
+        .thread_shell_manager(&thread.id, false)
+        .await?
+        .unwrap();
+    let receipt = manager
+        .lock()
+        .unwrap()
+        .job_receipt_witness(&job_id)
+        .unwrap();
+    assert_eq!(receipt.status, ShellStatus::Killed);
+    assert!(receipt.terminal_confirmed);
+    assert_eq!(receipt.owner_session_id, thread.id);
+    assert!(retained.current_store_is_disposable().await?);
+    retained.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn idle_runtime_engine_cycles_are_drained_before_same_scope_reopen() -> Result<()> {
     let _env = crate::test_support::lock_test_env();
     let root = tempfile::tempdir()?;
@@ -210,17 +288,9 @@ async fn background_task_with_ask_rule_refuses_without_pending_approval_and_inte
     )?);
 
     let mock = Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn(
-            "call_task_ask",
-            "Bash",
-            r#"{"action":"run","command":"git push"}"#,
-        ),
+        canned::tool_call_turn("call_task_ask", "bash", r#"{"command":"git push"}"#),
         canned::simple_text_turn("task done"),
-        canned::tool_call_turn(
-            "call_interactive_ask",
-            "Bash",
-            r#"{"action":"run","command":"git push"}"#,
-        ),
+        canned::tool_call_turn("call_interactive_ask", "bash", r#"{"command":"git push"}"#),
         canned::simple_text_turn("interactive done"),
     ]));
     owner_arc.set_test_model_client(mock.clone());
@@ -702,16 +772,15 @@ async fn runtime_turn_origin_table_and_unattended_auto_review_tasks() -> Result<
     let outside_victim = outside_dir.path().join("unattended-target");
     std::fs::write(&outside_victim, "keep\n")?;
     let destructive_args = serde_json::json!({
-        "action": "run",
         "command": format!("rm -rf \"{}\"", outside_victim.display()),
     })
     .to_string();
     let mock = Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn("call_destruct_task", "Bash", &destructive_args),
+        canned::tool_call_turn("call_destruct_task", "bash", &destructive_args),
         canned::simple_text_turn("task done"),
-        canned::tool_call_turn("call_destruct_watch", "Bash", &destructive_args),
+        canned::tool_call_turn("call_destruct_watch", "bash", &destructive_args),
         canned::simple_text_turn("watch done"),
-        canned::tool_call_turn("call_destruct_trigger", "Bash", &destructive_args),
+        canned::tool_call_turn("call_destruct_trigger", "bash", &destructive_args),
         canned::simple_text_turn("trigger done"),
     ]));
     owner_arc.set_test_model_client(mock.clone());
@@ -894,8 +963,8 @@ async fn runtime_threads_only_owner_attached_interactive_composer_records_person
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-rt-env",
-            "File",
-            r#"{"action":"write","path":".env","content":"ok=1\n"}"#,
+            "write",
+            r#"{"path":".env","content":"ok=1\n"}"#,
         )
     });
     mock.push_factory(|request| {
@@ -922,8 +991,8 @@ async fn runtime_threads_only_owner_attached_interactive_composer_records_person
     bg_mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-bg-env",
-            "File",
-            r#"{"action":"write","path":".env","content":"bg=1\n"}"#,
+            "write",
+            r#"{"path":".env","content":"bg=1\n"}"#,
         )
     });
     bg_mock.push_factory(|request| {

@@ -1,14 +1,11 @@
-//! Actual Core ToolSpecs, committed pinned host and local HTTP/file fixtures.
+//! Actual Core ToolSpecs, committed pinned host and local file fixtures.
 //! No provider traffic. Host selection is independent of third-party Native policy.
 use super::*;
 use crate::extension_host::test_support::node_for_tests;
 use crate::extension_host::{ExtensionHostManager, ExtensionHostOptions, TestManagerGuard};
-use crate::tools::validate_data::ValidateDataTool;
 use codewhale_plugins::activation::TestPolicyGuard;
 use codewhale_runtime::features::{Feature, Features};
 use std::sync::Arc;
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn manager(node: std::path::PathBuf, home: &std::path::Path) -> Arc<ExtensionHostManager> {
     Arc::new(ExtensionHostManager::new(ExtensionHostOptions {
@@ -32,13 +29,15 @@ fn equal_tool_results(rust: &ToolResult, host: &ToolResult) {
 }
 
 #[test]
-fn finance_and_data_host_flags_are_separate_and_default_to_rust() {
+fn data_host_flag_defaults_to_rust_and_retired_finance_host_still_loads() {
     let defaults = Features::with_defaults();
-    assert!(!defaults.enabled(Feature::FinanceHost));
     assert!(!defaults.enabled(Feature::DataHost));
+    assert!(codewhale_runtime::features::is_known_feature_key(
+        "finance_host"
+    ));
     assert_eq!(
         codewhale_runtime::features::feature_from_key("finance_host"),
-        Some(Feature::FinanceHost)
+        None
     );
     assert_eq!(
         codewhale_runtime::features::feature_from_key("data_host"),
@@ -91,112 +90,7 @@ async fn real_host_data_recorded_results_match_rust_without_native_activation() 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn real_host_finance_quote_and_chart_results_match_rust_exactly() {
-    let _home = crate::test_support::SealedHome::new();
-    let _policy = TestPolicyGuard::extension_host(false);
-    let Some(node) = node_for_tests("real_host_finance_quote_and_chart") else {
-        return;
-    };
-    let home = tempfile::tempdir().unwrap();
-    let manager = manager(node, home.path());
-    let _manager = TestManagerGuard::install(Arc::clone(&manager));
-    let server = MockServer::start().await;
-    let tool = FinanceTool::with_endpoints(
-        format!("{}/quote", server.uri()),
-        format!("{}/chart", server.uri()),
-    );
-    let rust = context(home.path(), None);
-    let host = context(home.path(), Some(Feature::FinanceHost));
-    let fixtures = [
-        (
-            json!({"quoteResponse":{"result":[{"symbol":"btc-usd","regularMarketPrice":125.0,"regularMarketPreviousClose":100.0,"regularMarketTime":9223372036854775807i64,"longName":"Long","shortName":"Short","fullExchangeName":"Full","exchange":"Low"}]}}),
-            json!({"chart":{"result":[]}}),
-        ),
-        (
-            json!({"quoteResponse":{"result":[{"symbol":"BTC-USD","regularMarketPrice":-0.0,"regularMarketPreviousClose":0.0}]}}),
-            json!({"chart":{"result":[]}}),
-        ),
-        (
-            json!({"quoteResponse":{"result":[{"symbol":"BTC-USD","regularMarketPrice":1e308,"regularMarketPreviousClose":-1e308}]}}),
-            json!({"chart":{"result":[]}}),
-        ),
-        (
-            json!({"quoteResponse":{"result":[]}}),
-            json!({"chart":{"result":[{"meta":{"symbol":"BTC-USD","regularMarketPrice":125.0,"chartPreviousClose":100.0,"previousClose":50.0,"regularMarketTime":-9223372036854775808i64,"instrumentType":"CRYPTOCURRENCY"}}],"error":null}}),
-        ),
-    ];
-    for (quote, chart) in fixtures {
-        server.reset().await;
-        Mock::given(method("GET"))
-            .and(path("/quote"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(quote))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/chart/BTC-USD"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(chart))
-            .mount(&server)
-            .await;
-        let input = json!({"ticker":"BTC","timeout_ms":60000});
-        let expected = tool.execute(input.clone(), &rust).await.unwrap();
-        let actual = tool.execute(input, &host).await.unwrap();
-        equal_tool_results(&expected, &actual);
-    }
-    manager.shutdown().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn real_host_finance_domain_errors_match_and_do_not_change_fallback_policy() {
-    let _home = crate::test_support::SealedHome::new();
-    let _policy = TestPolicyGuard::extension_host(false);
-    let Some(node) = node_for_tests("real_host_finance_domain_errors") else {
-        return;
-    };
-    let home = tempfile::tempdir().unwrap();
-    let manager = manager(node, home.path());
-    let _manager = TestManagerGuard::install(Arc::clone(&manager));
-    let server = MockServer::start().await;
-    let tool = FinanceTool::with_endpoints(
-        format!("{}/quote", server.uri()),
-        format!("{}/chart", server.uri()),
-    );
-    for (quote, chart) in [
-        (
-            json!({"quoteResponse":{"result":[]}}),
-            json!({"chart":{"error":{"code":"Not Found","description":"Symbol may be delisted"}}}),
-        ),
-        (
-            json!({"quoteResponse":{"result":[{"symbol":"BTC-USD"}]}}),
-            json!({"chart":{"error":{"code":"rate limit","description":"Try later"}}}),
-        ),
-    ] {
-        server.reset().await;
-        Mock::given(method("GET"))
-            .and(path("/quote"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(quote))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/chart/BTC-USD"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(chart))
-            .mount(&server)
-            .await;
-        let input = json!({"ticker":"BTC","timeout_ms":60000});
-        let expected = tool
-            .execute(input.clone(), &context(home.path(), None))
-            .await
-            .unwrap_err();
-        let actual = tool
-            .execute(input, &context(home.path(), Some(Feature::FinanceHost)))
-            .await
-            .unwrap_err();
-        assert_eq!(actual.to_string(), expected.to_string());
-    }
-    manager.shutdown().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn selected_host_missing_runtime_refuses_both_tools_without_rust_fallback() {
+async fn selected_host_missing_runtime_refuses_without_rust_fallback() {
     let _home = crate::test_support::SealedHome::new();
     let _policy = TestPolicyGuard::extension_host(false);
     let home = tempfile::tempdir().unwrap();
@@ -209,35 +103,6 @@ async fn selected_host_missing_runtime_refuses_both_tools_without_rust_fallback(
         )
         .await;
     assert!(data.is_err(), "Rust validation would have succeeded");
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/quote"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(
-            json!({"quoteResponse":{"result":[{"symbol":"AAPL","regularMarketPrice":1.0}]}}),
-        ))
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/chart/AAPL"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(
-            json!({"chart":{"result":[{"meta":{"symbol":"AAPL","regularMarketPrice":2.0}}]}}),
-        ))
-        .expect(0)
-        .mount(&server)
-        .await;
-    let tool = FinanceTool::with_endpoints(
-        format!("{}/quote", server.uri()),
-        format!("{}/chart", server.uri()),
-    );
-    assert!(
-        tool.execute(
-            json!({"ticker":"AAPL"}),
-            &context(home.path(), Some(Feature::FinanceHost))
-        )
-        .await
-        .is_err()
-    );
-    server.verify().await;
     manager.shutdown().await;
 }
 

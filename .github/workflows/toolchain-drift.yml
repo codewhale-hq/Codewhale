@@ -23,16 +23,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
           components: clippy
       - name: Install Linux system dependencies
-        run: bash scripts/ci-apt-install.sh libdbus-1-dev pkg-config
+        run: bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config
       - name: Ubuntu build headroom
         shell: bash
-        run: bash scripts/prepare-ubuntu-build-headroom.sh
+        run: bash scripts/ci/prepare-ubuntu-build-headroom.sh
       - name: Toolchain versions
         run: rustc +stable --version && cargo +stable --version
       - name: cargo +stable clippy

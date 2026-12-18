@@ -20,13 +20,11 @@ use codewhale_core::tool_parser;
 mod adaptive_evidence_acceptance;
 #[cfg(unix)]
 mod auto_review_acceptance;
-mod cache_guard;
 mod coordination_acceptance;
 mod creator_exec;
 mod diagnostic_read_only;
 mod dotenv_authority;
 mod eval_harness;
-mod exec_persistent_service;
 mod exec_prompt_input;
 mod exec_stream_drop_acceptance;
 mod exec_turn_usage;
@@ -40,5 +38,7 @@ mod reasoning_content_replayed_after_tool_call;
 mod shell_denial_acceptance;
 mod skill_cli;
 mod telemetry_contract;
+#[cfg(unix)]
+mod tool_policy_acceptance;
 mod verifiers_harness_contract;
 mod workflow_tool_stream_acceptance;

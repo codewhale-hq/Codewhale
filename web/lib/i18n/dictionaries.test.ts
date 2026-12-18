@@ -109,8 +109,17 @@ const HOME_PROSE_KEYS = [
   "heroTitle",
   "heroTitleLead",
   "heroIntro",
+  "heroIntroTerminal",
+  "metaDescriptionTerminal",
   "readTheCode",
   "installNote",
+  "desktopNoteMac",
+  "desktopNoteLinux",
+  "heroWindowsNote",
+  "heroDesktopLink",
+  "installTerminalTitle",
+  "heroPreferTerminal",
+  "heroSurfacesAria",
   "captionReleased",
   "captureFrameNoPosture",
   "sectionModelHeading",
@@ -135,6 +144,7 @@ const HOME_PROSE_KEYS = [
   "sectionOpenBody",
   "sectionStartHeading",
   "sectionStartBody",
+  "terminalStartBody",
   "mapHeading",
   "mapStateReleased",
   "mapStateDeveloping",
@@ -509,11 +519,13 @@ describe("website dictionaries", () => {
 
   it("carries the {brand} token through every hero lede for splitToken()", () => {
     for (const locale of ["en", ...DICTIONARY_LOCALES]) {
-      const lede = getHome(locale).heroIntro;
-      expect(lede, `${locale} heroIntro`).toContain("{brand}");
-      const parts = splitToken(lede, "brand");
-      expect(parts.length, `${locale} heroIntro brand split`).toBe(2);
-      expect(parts.join("").includes("{brand}")).toBe(false);
+      for (const key of ["heroIntro", "heroIntroTerminal"] as const) {
+        const lede = getHome(locale)[key];
+        expect(lede, `${locale} ${key}`).toContain("{brand}");
+        const parts = splitToken(lede, "brand");
+        expect(parts.length, `${locale} ${key} brand split`).toBe(2);
+        expect(parts.join("").includes("{brand}")).toBe(false);
+      }
     }
   });
 

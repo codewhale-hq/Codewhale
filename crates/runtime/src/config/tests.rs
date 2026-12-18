@@ -24,6 +24,58 @@ use super::test_support::*;
 use std::time::UNIX_EPOCH;
 
 #[test]
+fn depth_origin_requires_the_leaf_in_the_winning_fleet_table() {
+    let text = "[fleet.exec]\nmax_spawn_depth = 2\n[profiles.work.fleet.exec]\nmax_turns = 4\n";
+    for (profile, expected) in [
+        (None, Some(PreferenceConfigSource::Root)),
+        (Some("work"), None),
+    ] {
+        let mut config = Config::from_saved_document(text, profile).unwrap();
+        config.record_removable_preference_values(&toml::from_str(text).unwrap(), profile);
+        assert_eq!(
+            config.preference_sources.get("fleet.exec.max_spawn_depth"),
+            expected.as_ref()
+        );
+    }
+}
+
+#[test]
+fn preference_origins_preserve_equal_profile_values_and_absent_leaves() {
+    let text = "mcp_config_path = 'root.json'\n[notifications]\nquiet = true\n[profiles.work.notifications]\nquiet = true\n";
+    let mut config = Config::from_saved_document(text, Some("work")).unwrap();
+    config.record_removable_preference_values(&toml::from_str(text).unwrap(), Some("work"));
+    assert_eq!(
+        config.preference_sources.get("notifications"),
+        Some(&PreferenceConfigSource::Profile("work".into()))
+    );
+    assert_eq!(
+        config.preference_sources.get("notifications.quiet"),
+        Some(&PreferenceConfigSource::Profile("work".into()))
+    );
+    assert!(
+        !config
+            .preference_sources
+            .contains_key("notifications.threshold_secs")
+    );
+    assert_eq!(
+        config.preference_sources.get("mcp_config_path"),
+        Some(&PreferenceConfigSource::Root)
+    );
+    assert_eq!(
+        config
+            .removable_preference_values
+            .get("notifications.quiet")
+            .map(String::as_str),
+        Some("true")
+    );
+    assert!(
+        !config
+            .removable_preference_values
+            .contains_key("notifications.threshold_secs")
+    );
+}
+
+#[test]
 fn requirements_check_implicit_approval_and_sandbox_defaults() {
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("requirements.toml");
@@ -175,6 +227,186 @@ fn malformed_config_error_omits_secret_contents_and_keys() {
         diagnostic.contains("file contents were omitted"),
         "{diagnostic}"
     );
+}
+
+#[test]
+fn config_parse_error_names_unknown_key_and_table() {
+    let error = Config::from_saved_document("[skills]\nbogus_key = 1\n", None)
+        .expect_err("unknown key in [skills] must fail");
+    let diagnostic = format!("{error:#}");
+    assert!(diagnostic.contains("bogus_key"), "{diagnostic}");
+    assert!(diagnostic.contains("skills"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("file contents were omitted"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn config_parse_error_syntax_error_reports_line_without_leaking_secret() {
+    let error = Config::from_saved_document("api_key = \"sk-SECRET-VALUE-123\"\n[broken\n", None)
+        .expect_err("TOML syntax error must fail");
+    let diagnostic = format!("{error:#}");
+    assert!(!diagnostic.contains("SECRET"), "{diagnostic}");
+    assert!(diagnostic.contains("line 2"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("file contents were omitted"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn config_parse_error_wrong_type_names_key_without_leaking_secret() {
+    let error = Config::from_saved_document(
+        "[skills]\nlisting_budget_fraction = \"sk-SECRET-VALUE-123\"\n",
+        None,
+    )
+    .expect_err("wrong value type in [skills] must fail");
+    let diagnostic = format!("{error:#}");
+    assert!(!diagnostic.contains("SECRET"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("skills.listing_budget_fraction"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("file contents were omitted"),
+        "{diagnostic}"
+    );
+}
+
+fn assert_config_error_is_opaque(source: &str, leaked: &[&str]) -> String {
+    let error = Config::from_saved_document(source, None).expect_err("config must fail");
+    let diagnostic = format!("{error:#}");
+    for needle in leaked {
+        assert!(!diagnostic.contains(needle), "{diagnostic}");
+    }
+    assert!(!diagnostic.contains('\u{1b}'), "{diagnostic}");
+    let mut lines = diagnostic.lines();
+    lines.next().expect("diagnostic header");
+    if let Some(mask) = lines.next() {
+        assert!(
+            mask.strip_prefix("  | ")
+                .is_some_and(|text| text.chars().all(|c| matches!(c, '*' | '.'))),
+            "{diagnostic}"
+        );
+        assert!(
+            lines
+                .next()
+                .is_some_and(|line| line.starts_with("  | ") && line.trim_end().ends_with('^')),
+            "{diagnostic}"
+        );
+        assert!(lines.next().is_none(), "{diagnostic}");
+    }
+    assert!(diagnostic.len() < 300, "{diagnostic}");
+    assert!(
+        diagnostic.contains("file contents were omitted"),
+        "{diagnostic}"
+    );
+    diagnostic
+}
+
+#[test]
+fn config_parse_error_names_unknown_key_under_profile_table() {
+    let diagnostic =
+        assert_config_error_is_opaque("[profiles.work.skills]\nbogus_key = 1\n", &["SECRET"]);
+    assert!(diagnostic.contains("bogus_key"), "{diagnostic}");
+    assert!(diagnostic.contains("profiles.work.skills"), "{diagnostic}");
+}
+
+#[test]
+fn config_parse_error_hides_secret_shaped_profile_name_on_wrong_type() {
+    let diagnostic = assert_config_error_is_opaque(
+        "[profiles.\"sk-proj-abcdefghijklmnopqrstuvwxyz0123456789\".skills]\nlisting_budget_fraction = \"x\"\n",
+        &["sk-proj", "abcdefghijkl"],
+    );
+    assert!(!diagnostic.contains("invalid value for"), "{diagnostic}");
+}
+
+#[test]
+fn config_parse_error_hides_secret_shaped_profile_name_on_unknown_key() {
+    assert_config_error_is_opaque(
+        "[profiles.\"sk-proj-abcdefghijklmnopqrstuvwxyz0123456789\".skills]\nbogus = 1\n",
+        &["sk-proj", "abcdefghijkl"],
+    );
+}
+
+#[test]
+fn config_parse_error_hides_control_character_key() {
+    let diagnostic = assert_config_error_is_opaque(
+        "[skills]\n\"evil\\u001b[2Jx\" = 1\n\"a\\nFAKE: line two\" = 2\n",
+        &["evil", "FAKE"],
+    );
+    assert!(!diagnostic.contains("unknown setting \""), "{diagnostic}");
+}
+
+#[test]
+fn config_parse_error_hides_bare_hex_and_oversized_keys() {
+    assert_config_error_is_opaque(
+        "[skills]\nabcdef0123456789abcdef0123456789 = 1\n",
+        &["abcdef0123456789"],
+    );
+    let long_key = "k".repeat(5000);
+    assert_config_error_is_opaque(&format!("[skills]\n{long_key} = 1\n"), &["kkkkkkkk"]);
+    let long_profile = "p".repeat(3000);
+    assert_config_error_is_opaque(
+        &format!("[profiles.{long_profile}.skills]\nlisting_budget_fraction = \"x\"\n"),
+        &["pppppppp"],
+    );
+}
+
+#[test]
+fn config_parse_error_hides_unprefixed_secret_shaped_keys() {
+    for key in [
+        "Zq8kLm2Pv9Xw4Rt7Yb3Nc6Hd1Jf5Gs0A",
+        "zq8klm2pv9xw4rt7yb3nc6hd1jf5gs0a",
+        "Bogus_Key",
+    ] {
+        let error = Config::from_saved_document(&format!("[skills]\n{key} = 1\n"), None)
+            .expect_err("unknown key in [skills] must fail");
+        let diagnostic = format!("{error:#}");
+        assert!(!diagnostic.contains(key), "{diagnostic}");
+        assert!(
+            diagnostic.contains("unknown setting in [skills]"),
+            "{diagnostic}"
+        );
+        assert!(
+            diagnostic.contains("file contents were omitted"),
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn config_parse_error_syntax_branch_hides_key_path_of_overflowing_integer() {
+    let diagnostic = assert_config_error_is_opaque(
+        "[other.\"sk-proj-abcdefghijklmnopqrstuvwxyz0123456789\"]\nbig = 99999999999999999999\n",
+        &["sk-proj", "abcdefghijkl", "big"],
+    );
+    assert!(diagnostic.contains("line 2"), "{diagnostic}");
+    let diagnostic =
+        assert_config_error_is_opaque("hunter2 = 99999999999999999999\n", &["hunter2"]);
+    assert!(diagnostic.contains("line 1"), "{diagnostic}");
+}
+
+#[test]
+fn config_parse_error_syntax_branch_hides_control_character_and_oversized_table_names() {
+    assert_config_error_is_opaque(
+        "[other.\"evil\\u001b[2Jy\\nFORGED: line\"]\nbig = 99999999999999999999\n",
+        &["evil", "FORGED"],
+    );
+    let long_table = "t".repeat(3000);
+    assert_config_error_is_opaque(
+        &format!("[other.{long_table}]\nbig = 99999999999999999999\n"),
+        &["tttttttt"],
+    );
+}
+
+#[test]
+fn config_parse_error_unprintable_unknown_key_is_not_called_invalid_value() {
+    let diagnostic = assert_config_error_is_opaque("[skills]\n\"has space\" = 1\n", &["has space"]);
+    assert!(diagnostic.contains("unknown setting"), "{diagnostic}");
+    assert!(!diagnostic.contains("invalid value"), "{diagnostic}");
+    assert!(diagnostic.contains("[skills]"), "{diagnostic}");
 }
 
 #[test]
@@ -576,6 +808,119 @@ fn provider_context_scenario() -> Result<()> {
             .expect_err("zero context_window should be rejected");
         assert!(err.to_string().contains("providers.openai.context_window"));
     }
+    Ok(())
+}
+
+#[test]
+fn context_window_edits_preserve_the_regional_and_migrated_provider_tables() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("config.toml");
+    for (provider, selected, sibling, endpoint) in [
+        ("siliconflow-cn", "siliconflow_cn", "siliconflow", ""),
+        (
+            "ollama",
+            "ollama",
+            "ollama_cloud",
+            "base_url = 'https://ollama.com/v1'",
+        ),
+    ] {
+        fs::write(
+            &path,
+            format!(
+                "provider = '{provider}'\n[providers.{selected}]\n{endpoint}\n[providers.{sibling}.model_context_windows]\nmodel = 16384\n"
+            ),
+        )?;
+        let config = Config::from_saved_document(&fs::read_to_string(&path)?, None)?;
+        let identity = config
+            .active_provider_identity()
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(identity.config_table_key()?, selected);
+        for tokens in [Some(65_536), None] {
+            crate::config_persistence::persist_provider_model_context_window(
+                Some(&path),
+                None,
+                &identity,
+                "model",
+                tokens,
+            )?;
+            let document: toml::Value = toml::from_str(&fs::read_to_string(&path)?)?;
+            assert_eq!(
+                document["providers"][selected]
+                    .get("model_context_windows")
+                    .and_then(|table| table.get("model"))
+                    .and_then(toml::Value::as_integer),
+                tokens.map(i64::from)
+            );
+            assert_eq!(
+                document["providers"][sibling]["model_context_windows"]["model"].as_integer(),
+                Some(16_384)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn context_window_edits_are_scoped_to_the_selected_profile() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("config.toml");
+    let raw = r#"
+[providers.openai.model_context_windows]
+first = 8192
+second = 16384
+[profiles.work]
+provider = "gateway"
+[profiles.work.providers.gateway]
+kind = "openai-compatible"
+base_url = "https://gateway.example/v1"
+"#;
+    fs::write(&path, raw)?;
+    let profile = Some("work");
+    let load = || Config::from_saved_document(&fs::read_to_string(&path)?, profile);
+    let config = load()?;
+    let gateway = config
+        .active_provider_identity()
+        .map_err(anyhow::Error::msg)?;
+    let openai = config.test_identity_for_kind(ProviderKind::Openai);
+    for identity in [&gateway, &openai] {
+        for tokens in [Some(32768), None] {
+            crate::config_persistence::persist_provider_model_context_window(
+                Some(&path),
+                profile,
+                identity,
+                "first",
+                tokens,
+            )?;
+            let loaded = load()?;
+            let windows = loaded.model_context_windows_for(identity);
+            assert_eq!(windows.and_then(|w| w.get("first")).copied(), tokens);
+            if identity == &openai {
+                assert_eq!(windows.and_then(|w| w.get("second")).copied(), Some(16384));
+            }
+        }
+    }
+    let base = Config::from_saved_document(&fs::read_to_string(&path)?, None)?;
+    assert_eq!(
+        base.model_context_windows_for(&openai).unwrap()["first"],
+        8192
+    );
+
+    let legacy = "provider = 'custom'\nbase_url = 'https://legacy.example/v1'\n[profiles.work]\n[profiles.other]\n";
+    fs::write(&path, legacy)?;
+    let identity = load()?
+        .active_provider_identity()
+        .map_err(anyhow::Error::msg)?;
+    assert!(identity.persisted_id().is_none());
+    let error = crate::config_persistence::persist_provider_model_context_window(
+        Some(&path),
+        profile,
+        &identity,
+        "first",
+        Some(32768),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("select a named provider"));
+    assert_eq!(fs::read_to_string(&path)?, legacy);
     Ok(())
 }
 
@@ -1288,7 +1633,6 @@ fn workflow_config_defaults_when_omitted_and_overrides_round_trip() {
     assert!(workflow.require_approval_for_writes);
     assert_eq!(workflow.max_children, 32);
     assert_eq!(workflow.max_depth, 1);
-    assert_eq!(workflow.default_token_budget, 90_000);
     assert_eq!(config.workflow_config(), workflow);
 
     let serialized = toml::to_string_pretty(&workflow).expect("serialize workflow");
@@ -1394,6 +1738,191 @@ fn pinned_search_provider_wins_over_provider_native_search() {
     with_search_resolution_env(&[("TAVILY_API_KEY", "tvly-test")], || {
         assert_eq!(Config::default().search_native(), Some(false));
     });
+}
+
+const SEARCH_CONSENT_ENV: [&str; 14] = [
+    "CODEWHALE_SEARCH_PROVIDER",
+    "DEEPSEEK_SEARCH_PROVIDER",
+    "CODEWHALE_SEARCH_API_KEY",
+    "FIRECRAWL_API_KEY",
+    "TAVILY_API_KEY",
+    "METASO_API_KEY",
+    "BAIDU_SEARCH_API_KEY",
+    "VOLCENGINE_API_KEY",
+    "VOLCENGINE_ARK_API_KEY",
+    "ARK_API_KEY",
+    "SOFYA_API_KEY",
+    "SERPLY_API_KEY",
+    "SEARCHAPI_API_KEY",
+    "DEEPSEEK_API_KEY",
+];
+
+pub(super) fn with_search_consent_env<R>(
+    set: &[(&'static str, &str)],
+    body: impl FnOnce() -> R,
+) -> R {
+    let _lock = lock_test_env();
+    let _cleared: Vec<EnvVarGuard> = SEARCH_CONSENT_ENV
+        .iter()
+        .copied()
+        .map(EnvVarGuard::remove)
+        .collect();
+    let _set: Vec<EnvVarGuard> = set
+        .iter()
+        .map(|&(key, value)| EnvVarGuard::set(key, value))
+        .collect();
+    body()
+}
+
+#[test]
+fn search_third_party_values_parse_and_resolve() {
+    assert_eq!(SearchThirdParty::parse(" ON "), Some(SearchThirdParty::On));
+    assert_eq!(SearchThirdParty::parse("off"), Some(SearchThirdParty::Off));
+    assert_eq!(SearchThirdParty::parse("ask"), Some(SearchThirdParty::Ask));
+    assert_eq!(SearchThirdParty::parse("maybe"), None);
+    assert_eq!(SearchThirdParty::default(), SearchThirdParty::Ask);
+    for value in [
+        SearchThirdParty::Ask,
+        SearchThirdParty::On,
+        SearchThirdParty::Off,
+    ] {
+        assert_eq!(SearchThirdParty::parse(value.as_str()), Some(value));
+    }
+
+    let resolved = SearchThirdPartyResolution::resolve(None, false);
+    assert_eq!(
+        (resolved.value, resolved.source),
+        (SearchThirdParty::Ask, SearchThirdPartySource::Default)
+    );
+    let resolved = SearchThirdPartyResolution::resolve(None, true);
+    assert_eq!(
+        (resolved.value, resolved.source),
+        (SearchThirdParty::On, SearchThirdPartySource::Implied)
+    );
+    let resolved = SearchThirdPartyResolution::resolve(Some(SearchThirdParty::Off), true);
+    assert_eq!(
+        (resolved.value, resolved.source),
+        (SearchThirdParty::Off, SearchThirdPartySource::Config)
+    );
+
+    let disk_ask = PersistedSearchChoice::default();
+    let resolved = SearchThirdPartyResolution::with_persisted(
+        Some(disk_ask),
+        Some(SearchThirdParty::On),
+        false,
+    );
+    assert_eq!(
+        resolved.value,
+        SearchThirdParty::Ask,
+        "the file wins over a stale load"
+    );
+    let disk_pinned = PersistedSearchChoice {
+        third_party: None,
+        provider: Some(SearchProvider::Bing),
+    };
+    let resolved = SearchThirdPartyResolution::with_persisted(Some(disk_pinned), None, false);
+    assert_eq!(
+        (resolved.value, resolved.source),
+        (SearchThirdParty::On, SearchThirdPartySource::Implied)
+    );
+    let resolved =
+        SearchThirdPartyResolution::with_persisted(None, Some(SearchThirdParty::Off), true);
+    assert_eq!(resolved.value, SearchThirdParty::Off);
+}
+
+#[test]
+fn search_setup_implies_third_party_consent() {
+    let parse = |toml_text: &str| -> Config { toml::from_str(toml_text).expect("search config") };
+    with_search_consent_env(&[], || {
+        let resolved = Config::default().search_third_party_resolution();
+        assert_eq!(
+            (resolved.value, resolved.source),
+            (SearchThirdParty::Ask, SearchThirdPartySource::Default)
+        );
+        assert!(parse("[search]\nprovider = \"duckduckgo\"\n").search_consent_implied());
+        assert!(parse("[search]\napi_key = \"fc-key\"\n").search_consent_implied());
+        assert!(!parse("[search]\napi_key = \"  \"\n").search_consent_implied());
+        let explicit = parse("[search]\nprovider = \"bing\"\nthird_party = \"off\"\n")
+            .search_third_party_resolution();
+        assert_eq!(
+            (explicit.value, explicit.source),
+            (SearchThirdParty::Off, SearchThirdPartySource::Config)
+        );
+    });
+    for (key, value) in [
+        ("FIRECRAWL_API_KEY", "fc-test"),
+        ("TAVILY_API_KEY", "tvly-test"),
+        ("CODEWHALE_SEARCH_PROVIDER", "bing"),
+    ] {
+        with_search_consent_env(&[(key, value)], || {
+            let resolved = Config::default().search_third_party_resolution();
+            assert_eq!(
+                (resolved.value, resolved.source),
+                (SearchThirdParty::On, SearchThirdPartySource::Implied),
+                "{key}"
+            );
+        });
+    }
+}
+
+#[test]
+fn search_provider_options_offer_any_keyless_then_present_keys() {
+    let ids = |options: Vec<SearchProviderOption>| -> Vec<String> {
+        options.into_iter().map(|option| option.id).collect()
+    };
+    with_search_consent_env(&[], || {
+        let options = search_provider_options(SearchProvider::Firecrawl, None);
+        assert_eq!(options[0].label, "Any");
+        assert!(options[0].keyless);
+        assert_eq!(ids(options), ["any", "firecrawl", "duckduckgo", "bing"]);
+        assert_eq!(
+            ids(search_provider_options(
+                SearchProvider::Metaso,
+                Some("mk-1")
+            )),
+            ["any", "firecrawl", "duckduckgo", "bing", "metaso"]
+        );
+        assert_eq!(
+            ids(search_provider_options(
+                SearchProvider::Firecrawl,
+                Some("tvly-abc")
+            )),
+            ["any", "firecrawl", "duckduckgo", "bing", "tavily"]
+        );
+        assert!(!search_provider_options(SearchProvider::Metaso, Some("mk-1"))[0].keyless);
+    });
+    with_search_consent_env(&[("SERPLY_API_KEY", "s"), ("TAVILY_API_KEY", "t")], || {
+        let options = search_provider_options(SearchProvider::Firecrawl, None);
+        assert_eq!(
+            ids(options.clone()),
+            ["any", "firecrawl", "duckduckgo", "bing", "tavily", "serply"]
+        );
+        assert!(options.iter().skip(4).all(|option| !option.keyless));
+    });
+}
+
+#[test]
+fn persisted_search_choice_reads_only_the_root_search_table() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    assert_eq!(
+        read_persisted_search_choice(&path).expect("missing file"),
+        PersistedSearchChoice::default()
+    );
+    std::fs::write(
+        &path,
+        "[search]\nthird_party = \"off\"\nprovider = \"tavily\"\n[profiles.work.search]\nthird_party = \"on\"\n",
+    )
+    .expect("write");
+    assert_eq!(
+        read_persisted_search_choice(&path).expect("read"),
+        PersistedSearchChoice {
+            third_party: Some(SearchThirdParty::Off),
+            provider: Some(SearchProvider::Tavily),
+        }
+    );
+    std::fs::write(&path, "[search\n").expect("write");
+    assert!(read_persisted_search_choice(&path).is_err());
 }
 
 #[test]
@@ -1923,6 +2452,124 @@ fn searchapi_search_provider_parses_aliases_and_round_trips() {
         serde_json::from_str::<SearchProvider>(&json).expect("deserialize"),
         SearchProvider::SearchApi
     );
+}
+
+#[test]
+fn deepseek_search_provider_switch_drops_only_the_old_session_key() {
+    let _lock = lock_test_env();
+    let _code = EnvVarGuard::remove("CODEWHALE_SEARCH_PROVIDER");
+    let _legacy = EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
+    let mut config = Config {
+        search: Some(SearchConfig {
+            provider: Some(SearchProvider::DeepSeek),
+            api_key: Some("synthetic".into()),
+            ..SearchConfig::default()
+        }),
+        ..Config::default()
+    };
+    config.set_search_provider(SearchProvider::DeepSeek);
+    assert!(config.search.as_ref().unwrap().api_key.is_some());
+    assert_eq!(
+        config.set_search_provider(SearchProvider::Firecrawl),
+        SearchProvider::Firecrawl
+    );
+    assert!(config.search.as_ref().unwrap().api_key.is_none());
+}
+
+#[test]
+fn deepseek_search_provider_switch_by_environment_cannot_relabel_a_saved_key() {
+    let _lock = lock_test_env();
+    let _env_key = EnvVarGuard::remove("CODEWHALE_SEARCH_API_KEY");
+    let _legacy_env_key = EnvVarGuard::remove("DEEPSEEK_SEARCH_API_KEY");
+    let _code = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", "deepseek");
+    let mut config = Config::default();
+    for owner in [
+        None,
+        Some(SearchProvider::Tavily),
+        Some(SearchProvider::Firecrawl),
+    ] {
+        config.search = Some(SearchConfig {
+            provider: owner,
+            api_key: Some("synthetic".into()),
+            ..SearchConfig::default()
+        });
+        assert_eq!(config.search_provider(), SearchProvider::DeepSeek);
+        assert_eq!(config.active_search_key(), None);
+        config.set_search_provider(SearchProvider::DeepSeek);
+        assert_eq!(config.active_search_key(), None);
+    }
+    config.search.as_mut().unwrap().api_key = Some("synthetic-new".into());
+    assert_eq!(config.active_search_key(), Some("synthetic-new"));
+    let _override = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", "firecrawl");
+    assert_eq!(config.active_search_key(), None);
+}
+
+#[test]
+fn search_environment_pair_works_for_every_listed_provider() {
+    let _lock = lock_test_env();
+    let _legacy_provider = EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
+    let _legacy_key = EnvVarGuard::remove("DEEPSEEK_SEARCH_API_KEY");
+    let _key = EnvVarGuard::set("CODEWHALE_SEARCH_API_KEY", "synthetic-env");
+    for name in SearchProvider::names_hint().split(", ") {
+        let provider = SearchProvider::parse(name).expect("listed provider");
+        let _provider = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", name);
+        for saved in [
+            None,
+            Some(SearchProvider::Tavily),
+            Some(SearchProvider::Firecrawl),
+        ] {
+            let mut config = Config {
+                search: saved.map(|owner| SearchConfig {
+                    provider: Some(owner),
+                    api_key: Some("synthetic-saved".into()),
+                    ..SearchConfig::default()
+                }),
+                ..Config::default()
+            };
+            apply_env_overrides(&mut config, ConfigEnvironmentPolicy::Runtime);
+            assert_eq!(config.search_provider(), provider, "{name}");
+            assert_eq!(config.active_search_key(), Some("synthetic-env"), "{name}");
+            assert_eq!(config.set_search_provider(SearchProvider::Bocha), provider);
+            assert_eq!(config.active_search_key(), Some("synthetic-env"), "{name}");
+        }
+    }
+}
+
+#[test]
+fn search_environment_key_is_not_handed_to_another_provider() {
+    let _lock = lock_test_env();
+    let _tavily = EnvVarGuard::remove("TAVILY_API_KEY");
+    let _provider = EnvVarGuard::remove("CODEWHALE_SEARCH_PROVIDER");
+    let _legacy_provider = EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
+    let _legacy_key = EnvVarGuard::remove("DEEPSEEK_SEARCH_API_KEY");
+    let with_saved_provider = |provider| {
+        let mut config = Config {
+            search: Some(SearchConfig {
+                provider: Some(provider),
+                ..SearchConfig::default()
+            }),
+            ..Config::default()
+        };
+        apply_env_overrides(&mut config, ConfigEnvironmentPolicy::Runtime);
+        config
+    };
+
+    let _key = EnvVarGuard::set("CODEWHALE_SEARCH_API_KEY", "synthetic-env");
+    let mut config = with_saved_provider(SearchProvider::Serply);
+    assert_eq!(config.active_search_key(), Some("synthetic-env"));
+    config.set_search_provider(SearchProvider::Bocha);
+    assert_eq!(config.active_search_key(), None);
+
+    let _tavily_shaped = EnvVarGuard::set("CODEWHALE_SEARCH_API_KEY", "tvly-env");
+    for (name, expected) in [
+        ("tavily", Some("tvly-env")),
+        ("firecrawl", None),
+        ("baidu", None),
+    ] {
+        let _selected = EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", name);
+        let config = with_saved_provider(SearchProvider::Bocha);
+        assert_eq!(config.active_search_key(), expected, "{name}");
+    }
 }
 
 #[test]
@@ -3133,6 +3780,27 @@ fn save_api_key_writes_config_file_under_cfg_test() -> Result<()> {
 }
 
 #[test]
+fn policy_control_blocks_edits_with_invalid_project_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    let project = workspace.join(".codewhale");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("config.toml"), "sandbox_mode = 'readonly'").unwrap();
+    let config = Config {
+        requirements_path: Some(dir.path().join("missing.toml").display().to_string()),
+        ..Config::default()
+    };
+    assert_eq!(
+        config.approval_policy_control(None, None, &workspace),
+        ApprovalPolicyControl::Ambiguous
+    );
+    assert_eq!(
+        config.runtime_preset_blocker(None, None, &workspace),
+        Some("project runtime configuration")
+    );
+}
+
+#[test]
 fn policy_control_waits_for_foreign_test_env_overrides_to_restore() {
     // This is a deadlock ceiling, not a latency requirement. In the full
     // library suite, hundreds of environment-sensitive tests can acquire the
@@ -3391,6 +4059,22 @@ fn workspace_trust_reads_existing_projects_table() -> Result<()> {
 
     assert!(is_workspace_trusted(&workspace));
     assert!(!crate::config::needs_trust(&workspace));
+    Ok(())
+}
+
+#[test]
+fn needs_trust_ignores_repository_self_trust_markers() -> Result<()> {
+    let _lock = lock_test_env();
+    let temp_root = tempfile::tempdir()?;
+    let _guard = EnvGuard::new(temp_root.path());
+    let workspace = temp_root.path().join("project");
+    let legacy_dir = workspace.join(".deepseek");
+    fs::create_dir_all(&legacy_dir)?;
+    fs::write(legacy_dir.join("trusted"), "")?;
+    fs::write(legacy_dir.join("trust.json"), "{}")?;
+
+    assert!(!is_workspace_trusted(&workspace));
+    assert!(crate::config::needs_trust(&workspace));
     Ok(())
 }
 
@@ -4849,10 +5533,6 @@ fn default_user_paths_use_codewhale_home_for_fresh_installs() -> Result<()> {
         temp_root.join(".codewhale").join("mcp.json")
     );
     assert_eq!(
-        config.notes_path(),
-        temp_root.join(".codewhale").join("notes.txt")
-    );
-    assert_eq!(
         config.memory_path(),
         temp_root.join(".codewhale").join("memory.md")
     );
@@ -4878,7 +5558,7 @@ fn default_user_paths_preserve_existing_legacy_files() -> Result<()> {
     ));
     let legacy_home = temp_root.join(".deepseek");
     fs::create_dir_all(&legacy_home)?;
-    for name in ["config.toml", "mcp.json", "notes.txt", "memory.md"] {
+    for name in ["config.toml", "mcp.json", "memory.md"] {
         fs::write(legacy_home.join(name), "")?;
     }
     fs::create_dir_all(legacy_home.join("skills"))?;
@@ -4894,7 +5574,6 @@ fn default_user_paths_preserve_existing_legacy_files() -> Result<()> {
         legacy_home.join("config.toml")
     );
     assert_eq!(config.mcp_config_path(), legacy_home.join("mcp.json"));
-    assert_eq!(config.notes_path(), legacy_home.join("notes.txt"));
     assert_eq!(config.memory_path(), legacy_home.join("memory.md"));
     assert_eq!(config.skills_dir(), legacy_home.join("skills"));
 
@@ -4909,7 +5588,7 @@ fn explicit_codewhale_home_isolates_all_config_owned_user_paths() -> Result<()> 
     let explicit_home = temp_root.path().join("explicit-home");
     let ambient_legacy = ambient_home.join(".deepseek");
     fs::create_dir_all(ambient_legacy.join("skills"))?;
-    for name in ["mcp.json", "notes.txt", "memory.md"] {
+    for name in ["mcp.json", "memory.md"] {
         fs::write(ambient_legacy.join(name), "legacy")?;
     }
     let _home = EnvVarGuard::set("HOME", &ambient_home);
@@ -4921,7 +5600,6 @@ fn explicit_codewhale_home_isolates_all_config_owned_user_paths() -> Result<()> 
         default_mcp_config_path(),
         Some(explicit_home.join("mcp.json"))
     );
-    assert_eq!(default_notes_path(), Some(explicit_home.join("notes.txt")));
     assert_eq!(default_memory_path(), Some(explicit_home.join("memory.md")));
     Ok(())
 }
@@ -4961,7 +5639,7 @@ fn whitespace_codewhale_home_keeps_ambient_legacy_config_path_fallbacks() -> Res
     let ambient_home = temp_root.path().join("ambient-home");
     let ambient_legacy = ambient_home.join(".deepseek");
     fs::create_dir_all(ambient_legacy.join("skills"))?;
-    for name in ["mcp.json", "notes.txt", "memory.md"] {
+    for name in ["mcp.json", "memory.md"] {
         fs::write(ambient_legacy.join(name), "legacy")?;
     }
     let _home = EnvVarGuard::set("HOME", &ambient_home);
@@ -4973,7 +5651,6 @@ fn whitespace_codewhale_home_keeps_ambient_legacy_config_path_fallbacks() -> Res
         default_mcp_config_path(),
         Some(ambient_legacy.join("mcp.json"))
     );
-    assert_eq!(default_notes_path(), Some(ambient_legacy.join("notes.txt")));
     assert_eq!(
         default_memory_path(),
         Some(ambient_legacy.join("memory.md"))
@@ -4998,7 +5675,6 @@ fn non_unicode_codewhale_home_is_preserved_by_config_owned_user_paths() -> Resul
         default_mcp_config_path(),
         Some(explicit_home.join("mcp.json"))
     );
-    assert_eq!(default_notes_path(), Some(explicit_home.join("notes.txt")));
     assert_eq!(default_memory_path(), Some(explicit_home.join("memory.md")));
     Ok(())
 }
@@ -6171,10 +6847,11 @@ fn model_completion_scenario_2() {
     {
         let models = model_completion_names_for_provider(ProviderKind::Zai);
 
-        // GLM-5.3 is the default and must be first; GLM-5.2 and GLM-5.1 stay
-        // available, and GLM-5-Turbo is the faster sub-agent sibling.
+        // GLM-5.3 is the default and must be first; GLM-5.4, GLM-5.2 and
+        // GLM-5.1 stay available, and GLM-5-Turbo is the faster sub-agent sibling.
         assert_eq!(models.first().copied(), Some(DEFAULT_ZAI_MODEL));
         assert_eq!(DEFAULT_ZAI_MODEL, ZAI_GLM_5_3_MODEL);
+        assert!(models.contains(&ZAI_GLM_5_4_MODEL));
         assert!(models.contains(&ZAI_GLM_5_1_MODEL));
         assert!(models.contains(&ZAI_GLM_5_3_FLASH_MODEL));
         assert!(models.contains(&ZAI_GLM_5_TURBO_MODEL));
@@ -6234,6 +6911,9 @@ fn normalize_model_name_for_zai_canonicalizes_current_glm_models() {
         ("glm-5-1", ZAI_GLM_5_1_MODEL),
         ("glm-5.2", ZAI_GLM_5_2_MODEL),
         ("zai-glm-5-2", ZAI_GLM_5_2_MODEL),
+        ("glm-5.4", ZAI_GLM_5_4_MODEL),
+        ("glm-5-4", ZAI_GLM_5_4_MODEL),
+        ("zai-glm-5-4", ZAI_GLM_5_4_MODEL),
         ("glm-5.3", DEFAULT_ZAI_MODEL),
         ("glm-5-3", ZAI_GLM_5_3_MODEL),
         ("zai-glm-5-3", ZAI_GLM_5_3_MODEL),
@@ -6251,6 +6931,21 @@ fn normalize_model_name_for_zai_canonicalizes_current_glm_models() {
         zai_wire("glm-next-preview").as_deref(),
         Some("glm-next-preview")
     );
+}
+
+#[test]
+fn config_preserves_live_go_wire_ids_without_granting_a_transport() -> Result<()> {
+    let _home = crate::test_support::SealedHome::new();
+    let _provider = EnvVarGuard::set("CODEWHALE_PROVIDER", "opencode-go");
+    let _model = EnvVarGuard::set("CODEWHALE_MODEL", "step-5");
+    let config = Config::load(None, None)?;
+    assert_eq!(config.default_model(), "step-5");
+    assert!(config.configured_model_error().is_none());
+    assert!(validate_route(ProviderKind::OpencodeGo, "step-5").is_err());
+
+    let _malformed = EnvVarGuard::set("CODEWHALE_MODEL", "step 5");
+    assert!(Config::load(None, None).is_err());
+    Ok(())
 }
 
 #[test]
@@ -7400,6 +8095,89 @@ fn xiaomi_mimo_env_pay_as_you_go_mode_prefers_standard_key() -> Result<()> {
         config.active_route_base_url(),
         XIAOMI_MIMO_PAY_AS_YOU_GO_BASE_URL
     );
+    Ok(())
+}
+
+#[test]
+fn xiaomi_mimo_bound_api_key_env_resolves_endpoint_without_recursing_on_custom_url() -> Result<()> {
+    let _lock = lock_test_env();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp_root = env::temp_dir().join(format!(
+        "codewhale-tui-xiaomi-mimo-bound-env-test-{}-{}",
+        std::process::id(),
+        nanos
+    ));
+    fs::create_dir_all(&temp_root)?;
+    let _guard = EnvGuard::new(&temp_root);
+    let var_name = "CODEWHALE_TEST_RUNTIME_XIAOMI_BOUND_KEY";
+    let saved = env::var_os(var_name);
+
+    let config: Config = toml::from_str(
+        r#"
+provider = "xiaomi-mimo"
+
+[providers.xiaomi_mimo]
+api_key_env = "CODEWHALE_TEST_RUNTIME_XIAOMI_BOUND_KEY"
+"#,
+    )?;
+    config.validate()?;
+
+    unsafe {
+        env::set_var(var_name, "tp-bound-token-plan-key");
+        env::set_var("MIMO_API_KEY", "sk-ambient-payg-key");
+    }
+    assert_eq!(config.active_route_base_url(), DEFAULT_XIAOMI_MIMO_BASE_URL);
+    assert_eq!(config.active_route_api_key()?, "tp-bound-token-plan-key");
+
+    unsafe {
+        env::set_var(var_name, "sk-bound-payg-key");
+        env::remove_var("MIMO_API_KEY");
+    }
+    assert_eq!(
+        config.active_route_base_url(),
+        XIAOMI_MIMO_PAY_AS_YOU_GO_BASE_URL
+    );
+    assert_eq!(config.active_route_api_key()?, "sk-bound-payg-key");
+
+    let explicit_sgp: Config = toml::from_str(
+        r#"
+provider = "xiaomi-mimo"
+
+[providers.xiaomi_mimo]
+api_key_env = "CODEWHALE_TEST_RUNTIME_XIAOMI_BOUND_KEY"
+base_url = "https://token-plan-sgp.xiaomimimo.com/v1"
+"#,
+    )?;
+    explicit_sgp.validate()?;
+    unsafe {
+        env::set_var(var_name, "tp-bound-token-plan-key");
+    }
+    assert_eq!(
+        explicit_sgp.active_route_base_url(),
+        "https://token-plan-sgp.xiaomimimo.com/v1"
+    );
+    assert_eq!(
+        explicit_sgp.active_route_api_key()?,
+        "tp-bound-token-plan-key"
+    );
+
+    unsafe {
+        env::set_var("MIMO_BASE_URL", "https://mimo-gateway.example/v1");
+    }
+    let custom_base = config.active_route_base_url();
+    let custom_key = config.active_route_api_key();
+    unsafe {
+        env::remove_var("MIMO_BASE_URL");
+        env::remove_var(var_name);
+    }
+    if let Some(value) = saved {
+        unsafe { env::set_var(var_name, value) };
+    }
+    assert_eq!(custom_base, "https://mimo-gateway.example/v1");
+    assert!(custom_key.is_err());
     Ok(())
 }
 
@@ -11197,6 +11975,111 @@ fn k3_and_kimi_k3_never_cross_products_and_fail_visibly() {
     ));
 }
 
+/// The K3.1 family predicates stay route-scoped: the membership spellings
+/// match on both official membership endpoints and the direct spellings on
+/// both official direct endpoints, while custom gateways, lookalike hosts,
+/// near-miss spellings, and the opposite product's roster stay outside. The
+/// family matcher normalizes case and insignificant padding on every roster
+/// id.
+#[test]
+fn k31_family_predicates_scope_to_the_exact_vendor_routes() {
+    for base_url in [DEFAULT_KIMI_CODE_BASE_URL, "https://api.kimi.ai/coding/v1"] {
+        for model in [
+            KIMI_CODE_K31_PRO_MODEL,
+            KIMI_CODE_K31_PRO_HIGHSPEED_MODEL,
+            // The predicate is spelling-family-wide on vendor routes: the
+            // direct spellings on the membership endpoint belong to the same
+            // family gate (config-level cross-pairing validation is a
+            // separate contract).
+            MOONSHOT_KIMI_K31_PRO_MODEL,
+            MOONSHOT_KIMI_K31_PRO_HIGHSPEED_MODEL,
+        ] {
+            assert!(
+                is_kimi_code_k31_route(ProviderKind::Moonshot, base_url, model),
+                "{base_url} / {model} must be a K3.1 membership route"
+            );
+            assert!(
+                !is_kimi_k31_on_direct_platform_route(ProviderKind::Moonshot, base_url, model),
+                "{base_url} / {model} must not classify as a direct-platform K3.1 route"
+            );
+        }
+    }
+    for base_url in [DEFAULT_MOONSHOT_BASE_URL, "https://api.moonshot.cn/v1"] {
+        for model in [
+            MOONSHOT_KIMI_K31_PRO_MODEL,
+            MOONSHOT_KIMI_K31_PRO_HIGHSPEED_MODEL,
+            KIMI_CODE_K31_PRO_MODEL,
+            KIMI_CODE_K31_PRO_HIGHSPEED_MODEL,
+        ] {
+            assert!(
+                is_kimi_k31_on_direct_platform_route(ProviderKind::Moonshot, base_url, model),
+                "{base_url} / {model} must be a direct-platform K3.1 route"
+            );
+            assert!(
+                !is_kimi_code_k31_route(ProviderKind::Moonshot, base_url, model),
+                "{base_url} / {model} must not classify as a membership K3.1 route"
+            );
+        }
+    }
+    for (base_url, model) in [
+        ("https://gateway.example/v1", KIMI_CODE_K31_PRO_MODEL),
+        // A lookalike Kimi host is not the membership endpoint.
+        ("https://api.kimi.cn/coding/v1", KIMI_CODE_K31_PRO_MODEL),
+        ("https://api.kimi.com/coding/v2", KIMI_CODE_K31_PRO_MODEL),
+        (DEFAULT_KIMI_CODE_BASE_URL, "k3.1-pro-preview"),
+        (DEFAULT_KIMI_CODE_BASE_URL, "k3"),
+        (DEFAULT_MOONSHOT_BASE_URL, MOONSHOT_KIMI_K3_MODEL),
+    ] {
+        assert!(
+            !is_kimi_code_k31_route(ProviderKind::Moonshot, base_url, model),
+            "{base_url} / {model} must stay outside the K3.1 membership predicate"
+        );
+        assert!(
+            !is_kimi_k31_on_direct_platform_route(ProviderKind::Moonshot, base_url, model),
+            "{base_url} / {model} must stay outside the direct-platform K3.1 predicate"
+        );
+    }
+    // A non-Moonshot provider pointed at either vendor host keeps its own
+    // dialect.
+    assert!(!is_kimi_code_k31_route(
+        ProviderKind::Openai,
+        DEFAULT_KIMI_CODE_BASE_URL,
+        KIMI_CODE_K31_PRO_MODEL
+    ));
+    // The shared matcher normalizes case and insignificant padding.
+    assert!(is_kimi_k31_model_spelling("KIMI-K3.1-PRO"));
+    assert!(is_kimi_k31_model_spelling("  k3.1-pro-highspeed  "));
+    assert!(!is_kimi_k31_model_spelling("k3.1"));
+    assert!(!is_kimi_k31_model_spelling(" k3 "));
+}
+
+/// The K3.1 family gets its own route-header labels instead of falling off
+/// the display entirely.
+#[test]
+fn k31_routes_get_family_display_labels() {
+    assert_eq!(
+        moonshot_k3_route_display_name(DEFAULT_KIMI_CODE_BASE_URL, KIMI_CODE_K31_PRO_MODEL),
+        Some("Kimi Code membership / k3.1")
+    );
+    assert_eq!(
+        moonshot_k3_route_display_name("https://api.kimi.ai/coding/v1", "K3.1-Pro-Highspeed"),
+        Some("Kimi Code membership / k3.1")
+    );
+    assert_eq!(
+        moonshot_k3_route_display_name(DEFAULT_MOONSHOT_BASE_URL, MOONSHOT_KIMI_K31_PRO_MODEL),
+        Some("Moonshot direct / kimi-k3.1")
+    );
+    assert_eq!(
+        moonshot_k3_route_display_name("https://api.moonshot.cn/v1", "kimi-k3.1-pro-highspeed"),
+        Some("Moonshot direct / kimi-k3.1")
+    );
+    // Gateways keep no K3.1 label.
+    assert_eq!(
+        moonshot_k3_route_display_name("https://gateway.example/v1", KIMI_CODE_K31_PRO_MODEL),
+        None
+    );
+}
+
 #[test]
 fn unknown_models_pass_through_on_canonical_moonshot_endpoints() {
     for base_url in [DEFAULT_KIMI_CODE_BASE_URL, DEFAULT_MOONSHOT_BASE_URL] {
@@ -11917,38 +12800,94 @@ fn config_set_provider_typo_reuses_the_invalid_provider_wording() {
 #[test]
 fn deepseek_missing_key_message_keeps_commands_copyable_and_harness_advice_conditional() {
     let plain = deepseek_missing_key_message();
+    assert_eq!(plain.lines().count(), 2, "{plain}");
     assert!(
-        plain.contains("\n  codewhale auth set --provider deepseek\n"),
+        plain.contains("codewhale auth set --provider deepseek"),
         "{plain}"
     );
+    assert!(plain.contains("codewhale login"), "{plain}");
     assert!(
-        plain.contains("If you already use DeepSeek Harness, grant read-only access:"),
-        "{plain}"
-    );
-    assert!(
-        plain.ends_with("\n  codewhale auth external-consent --provider deepseek --mode read-only"),
+        plain.contains("codewhale auth external-consent --provider deepseek --mode read-only"),
         "{plain}"
     );
 }
 
 #[test]
-fn invalid_value_fixes_are_commands_that_work_and_name_overriding_layers() {
-    let error = Config {
-        tui: Some(TuiConfig {
-            alternate_screen: Some("sometimes".to_string()),
-            ..TuiConfig::default()
-        }),
-        ..Config::default()
+fn ambient_default_provider_detects_cloud_env_keys_in_priority_order() {
+    struct RestoreEnv(Vec<(&'static str, Option<OsString>)>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            for (key, value) in self.0.drain(..) {
+                unsafe { EnvGuard::restore_var(key, value) };
+            }
+        }
     }
-    .validate()
-    .expect_err("unknown alternate_screen");
-    let diagnostic = SafeConfigDiagnostic::find_in(&error).expect("safe diagnostic");
-    // `config set` refuses dotted keys, so the fix edits the table instead.
+
+    let _guard = lock_test_env();
+    let keys = [
+        "CODEWHALE_PROVIDER",
+        "DEEPSEEK_PROVIDER",
+        "CODEWHALE_BASE_URL",
+        "DEEPSEEK_BASE_URL",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "OPENROUTER_API_KEY",
+    ];
+    let _restore = RestoreEnv(keys.iter().map(|&k| (k, env::var_os(k))).collect());
+    for key in keys {
+        unsafe { env::remove_var(key) };
+    }
+
+    let mut cfg = Config::default();
+    apply_env_overrides_unlocked(&mut cfg, ConfigEnvironmentPolicy::Runtime);
+    assert_eq!(cfg.provider, None);
     assert_eq!(
-        diagnostic.fix(),
-        Some(
-            "set alternate_screen = \"auto\" in the [tui] table of config.toml (if a profile or managed config sets it, correct it there)"
-        )
+        cfg.active_provider_identity().expect("default").provider,
+        ProviderKind::Deepseek
+    );
+
+    unsafe { env::set_var("OPENROUTER_API_KEY", "sk-or-test") };
+    assert_eq!(
+        Config::default()
+            .active_provider_identity()
+            .expect("pure default")
+            .provider,
+        ProviderKind::Deepseek
+    );
+
+    let mut openrouter_cfg = Config::default();
+    apply_env_overrides_unlocked(&mut openrouter_cfg, ConfigEnvironmentPolicy::Runtime);
+    assert_eq!(openrouter_cfg.provider.as_deref(), Some("openrouter"));
+    assert!(openrouter_cfg.route_provenance.provider_from_env);
+
+    unsafe { env::set_var("ANTHROPIC_API_KEY", "sk-ant-test") };
+    let mut anthropic_cfg = Config::default();
+    apply_env_overrides_unlocked(&mut anthropic_cfg, ConfigEnvironmentPolicy::Runtime);
+    assert_eq!(anthropic_cfg.provider.as_deref(), Some("anthropic"));
+    assert!(anthropic_cfg.route_provenance.provider_from_env);
+
+    let mut diagnostic_cfg = Config::default();
+    apply_env_overrides_unlocked(
+        &mut diagnostic_cfg,
+        ConfigEnvironmentPolicy::StructuralDiagnostic,
+    );
+    assert_eq!(diagnostic_cfg.provider, None);
+
+    let mut explicit_model_cfg = Config {
+        default_text_model: Some("deepseek-chat".to_string()),
+        ..Config::default()
+    };
+    apply_env_overrides_unlocked(&mut explicit_model_cfg, ConfigEnvironmentPolicy::Runtime);
+    assert_eq!(explicit_model_cfg.provider, None);
+}
+
+#[test]
+fn invalid_value_fixes_are_commands_that_work_and_name_overriding_layers() {
+    assert_eq!(
+        user_config_fix("tui.posture_bar", "full", None),
+        "set posture_bar = \"full\" in the [tui] table of config.toml (if a profile or managed config sets it, correct it there)"
     );
 
     let error = Config {
@@ -12041,10 +12980,12 @@ fn canonical_stream_config_env_clamps_and_keepalive_disable() {
     assert_eq!(config.tcp_keepalive(), None);
     assert_eq!(config.http2_keep_alive_interval(), None);
     assert_eq!(config.http2_keep_alive_timeout(), Duration::from_secs(20));
-    let positive: Config = toml::from_str("[stream]\nopen_timeout_secs=12\nopen_retries=0\nchunk_timeout_secs=14\ntcp_keepalive_secs=9000\nhttp2_keep_alive_interval_secs=9000\nhttp2_keep_alive_timeout_secs=9000\n").unwrap();
+    let positive: Config = toml::from_str("[stream]\nopen_timeout_secs=12\nopen_retries=0\nunknown_outcome_retries=2\nchunk_timeout_secs=14\ntcp_keepalive_secs=9000\nhttp2_keep_alive_interval_secs=9000\nhttp2_keep_alive_timeout_secs=9000\n").unwrap();
     assert_eq!(positive.stream_open_timeout(), Duration::from_secs(12));
     assert_eq!(config.stream_retry_limits().open_retries, 1);
     assert_eq!(positive.stream_retry_limits().open_retries, 0);
+    assert_eq!(config.stream_retry_limits().unknown_outcome_retries, 0);
+    assert_eq!(positive.stream_retry_limits().unknown_outcome_retries, 2);
     assert_eq!(positive.stream_chunk_timeout_secs(), 14);
     assert_eq!(positive.tcp_keepalive(), Some(Duration::from_secs(3600)));
     assert_eq!(
@@ -12552,5 +13493,334 @@ fn tool_launcher_is_refused_from_a_managed_file_the_user_config_names() -> Resul
         format!("{error:#}").contains("needs `sandbox_mode"),
         "{error:#}"
     );
+    Ok(())
+}
+
+#[test]
+fn env_bool_overrides_accept_yes_and_on() {
+    let _lock = lock_test_env();
+    let _legacy_shell = EnvVarGuard::remove("DEEPSEEK_ALLOW_SHELL");
+    let _legacy_yolo = EnvVarGuard::remove("DEEPSEEK_YOLO");
+    let _legacy_net = EnvVarGuard::remove("DEEPSEEK_SANDBOX_NETWORK_ACCESS");
+    let _legacy_bwrap = EnvVarGuard::remove("DEEPSEEK_PREFER_BWRAP");
+
+    for truthy in ["yes", "YES", "on", " ON ", "1", "true"] {
+        let _shell = EnvVarGuard::set("CODEWHALE_ALLOW_SHELL", truthy);
+        let _yolo = EnvVarGuard::set("CODEWHALE_YOLO", truthy);
+        let _net = EnvVarGuard::set("CODEWHALE_SANDBOX_NETWORK_ACCESS", truthy);
+        let _bwrap = EnvVarGuard::set("CODEWHALE_PREFER_BWRAP", truthy);
+        let mut config = Config::default();
+        apply_env_overrides_unlocked(&mut config, ConfigEnvironmentPolicy::Runtime);
+        assert_eq!(config.allow_shell, Some(true), "allow_shell={truthy}");
+        assert_eq!(config.yolo, Some(true), "yolo={truthy}");
+        assert_eq!(config.sandbox_network_access, Some(true), "net={truthy}");
+        assert_eq!(config.prefer_bwrap, Some(true), "bwrap={truthy}");
+    }
+
+    for falsy in ["no", "off", "0", "false", ""] {
+        let _shell = EnvVarGuard::set("CODEWHALE_ALLOW_SHELL", falsy);
+        let mut config = Config::default();
+        apply_env_overrides_unlocked(&mut config, ConfigEnvironmentPolicy::Runtime);
+        assert_eq!(config.allow_shell, Some(false), "allow_shell={falsy}");
+    }
+}
+
+#[test]
+fn unknown_provider_env_does_not_skip_later_env_overrides() {
+    let _lock = lock_test_env();
+    let _provider = EnvVarGuard::set("CODEWHALE_PROVIDER", "nonexistent-provider-id");
+    let _shell = EnvVarGuard::set("CODEWHALE_ALLOW_SHELL", "yes");
+    let _verbosity = EnvVarGuard::set("CODEWHALE_VERBOSITY", "concise");
+    let _max_subagents = EnvVarGuard::set("CODEWHALE_MAX_SUBAGENTS", "5");
+
+    let mut config = Config::default();
+    apply_env_overrides_unlocked(&mut config, ConfigEnvironmentPolicy::Runtime);
+
+    assert_eq!(config.provider.as_deref(), Some("nonexistent-provider-id"));
+    assert_eq!(config.allow_shell, Some(true));
+    assert_eq!(config.verbosity.as_deref(), Some("concise"));
+    assert_eq!(config.max_subagents(), 5);
+    assert_eq!(config.base_url_env_receipt, BaseUrlEnvReceipt::NoOwner);
+}
+
+#[test]
+fn max_subagents_env_and_overlay_override_file_subagents_max_concurrent() {
+    let _lock = lock_test_env();
+    let _legacy = EnvVarGuard::remove("DEEPSEEK_MAX_SUBAGENTS");
+    let _env = EnvVarGuard::set("CODEWHALE_MAX_SUBAGENTS", "4");
+
+    let mut config = Config {
+        subagents: Some(SubagentsConfig {
+            max_concurrent: Some(12),
+            ..SubagentsConfig::default()
+        }),
+        ..Config::default()
+    };
+    assert_eq!(config.max_subagents(), 12);
+    apply_env_overrides_unlocked(&mut config, ConfigEnvironmentPolicy::Runtime);
+    assert_eq!(config.max_subagents(), 4);
+
+    let mut project_target = Config {
+        subagents: Some(SubagentsConfig {
+            max_concurrent: Some(12),
+            ..SubagentsConfig::default()
+        }),
+        ..Config::default()
+    };
+    project_target.set_max_subagents_override(6);
+    assert_eq!(project_target.max_subagents(), 6);
+
+    let merged = merge_config(
+        Config {
+            subagents: Some(SubagentsConfig {
+                max_concurrent: Some(12),
+                ..SubagentsConfig::default()
+            }),
+            ..Config::default()
+        },
+        Config {
+            max_subagents: Some(7),
+            ..Config::default()
+        },
+    );
+    assert_eq!(merged.max_subagents(), 7);
+}
+
+#[test]
+fn skills_always_load_trims_dedups_merges_and_validates() {
+    let cfg = Config {
+        skills: Some(SkillsConfig {
+            always_load: Some(vec![
+                "  Alpha ".to_string(),
+                "alpha".to_string(),
+                "Beta".to_string(),
+            ]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert_eq!(cfg.skills_always_load(), vec!["Alpha", "Beta"]);
+    assert!(cfg.validate().is_ok());
+
+    let empty_entry = Config {
+        skills: Some(SkillsConfig {
+            always_load: Some(vec!["   ".to_string()]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(empty_entry.validate().is_err());
+
+    let disabled_bundled_with_always_load = Config {
+        skills: Some(SkillsConfig {
+            always_load: Some(vec!["debug".to_string()]),
+            bundled: BundledSkillsConfig {
+                disabled: Some(vec!["DEBUG".to_string()]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(disabled_bundled_with_always_load.validate().is_ok());
+
+    let merged = merge_config(
+        Config {
+            skills: Some(SkillsConfig {
+                always_load: Some(vec!["base-skill".to_string()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        Config {
+            skills: Some(SkillsConfig {
+                always_load: Some(vec!["override-skill".to_string()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    assert_eq!(merged.skills_always_load(), vec!["override-skill"]);
+}
+
+#[test]
+fn empty_profile_skill_preloads_clear_the_base_list() {
+    let base: Config =
+        toml::from_str("[skills]\nalways_load = [\"base-skill\"]").expect("parse base skills");
+    let inherited: Config = toml::from_str("[skills]\nlisting_budget_fraction = 0.01")
+        .expect("parse profile without preloads");
+    let cleared: Config =
+        toml::from_str("[skills]\nalways_load = []").expect("parse profile clearing preloads");
+
+    assert_eq!(
+        merge_config(base.clone(), inherited).skills_always_load(),
+        vec!["base-skill"]
+    );
+    assert!(merge_config(base, cleared).skills_always_load().is_empty());
+}
+
+#[test]
+fn bundled_descriptor_resolves_in_runtime_config_without_provider_table() -> Result<()> {
+    let _lock = lock_test_env();
+    let temp_root = tempfile::tempdir()?;
+    let _guard = EnvGuard::new(temp_root.path());
+    let _managed = no_managed_config(temp_root.path());
+    let _tinker_clear = EnvVarGuard::remove("TINKER_API_KEY");
+    let _tr_clear = EnvVarGuard::remove("TRUSTEDROUTER_API_KEY");
+    let _prime_key = EnvVarGuard::set("PRIME_API_KEY", "prime-runtime-test-key");
+    let config_path = temp_root.path().join("config.toml");
+
+    for id in ["cysuo", "prime", "tinker", "trustedrouter"] {
+        let descriptor = codewhale_config::descriptors::bundled_provider_descriptor(id)
+            .expect("bundled descriptor");
+        fs::write(&config_path, format!("provider = \"{id}\"\n"))?;
+        let mut config = Config::load(Some(config_path.clone()), None)?;
+        let identity = config
+            .active_provider_identity()
+            .expect("bundled descriptor active identity");
+        assert_eq!(identity.provider, ProviderKind::Custom, "{id}");
+        assert_eq!(identity.key.as_str(), id);
+        assert_eq!(identity.persisted_id(), Some(id));
+        assert_eq!(
+            config.base_url_for_route(&identity),
+            descriptor.base_url,
+            "{id}"
+        );
+        assert_eq!(config.default_model(), descriptor.default_model, "{id}");
+        assert!(config.configured_model_error().is_none(), "{id}");
+
+        if id == "prime" {
+            let resolution = resolve_credential_source(&config, &identity);
+            assert_eq!(
+                resolution.source,
+                crate::credentials::CredentialSource::ProviderConfigEnv {
+                    var: "PRIME_API_KEY".to_string(),
+                }
+            );
+            assert_eq!(config.active_route_api_key()?, "prime-runtime-test-key");
+
+            config.set_provider_model_override(&identity, Some("prime-override".to_string()))?;
+            assert_eq!(config.default_model(), "prime-override");
+            assert_eq!(config.base_url_for_route(&identity), descriptor.base_url);
+            assert_eq!(config.active_route_api_key()?, "prime-runtime-test-key");
+
+            config.set_provider_base_url_override(
+                &identity,
+                Some("https://proxy.example/v1".to_string()),
+            )?;
+            assert_eq!(
+                config.base_url_for_route(&identity),
+                "https://proxy.example/v1"
+            );
+            assert!(
+                !matches!(
+                    resolve_credential_source(&config, &identity).source,
+                    crate::credentials::CredentialSource::ProviderConfigEnv { .. }
+                ),
+                "descriptor api_key_env must not follow an overridden custom host"
+            );
+        }
+    }
+
+    fs::write(&config_path, "provider = \"prime\"\n")?;
+    let base_config = Config::load(Some(config_path.clone()), None)?;
+    assert_eq!(
+        base_config
+            .resolve_provider_selection_identity("prime")
+            .expect("select prime")
+            .key
+            .as_str(),
+        "prime"
+    );
+    assert_eq!(
+        base_config
+            .resolve_provider_selection_identity("trusted_router")
+            .expect("select trusted_router alias")
+            .key
+            .as_str(),
+        "trustedrouter"
+    );
+    assert!(
+        base_config
+            .resolve_provider_selection_identity("typo-provider")
+            .is_err()
+    );
+
+    fs::write(&config_path, "provider = \"qwen\"\n")?;
+    let qwen_config = Config::load(Some(config_path.clone()), None)?;
+    let qwen_identity = qwen_config
+        .active_provider_identity()
+        .expect("qwen descriptor identity");
+    assert_eq!(qwen_identity.provider, ProviderKind::Custom);
+    assert_eq!(qwen_identity.key.as_str(), "qwen");
+    assert_eq!(
+        qwen_config.base_url_for_route(&qwen_identity),
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+    );
+    assert_eq!(qwen_config.default_model(), "qwen3.8-flash");
+
+    fs::write(&config_path, "provider = \"dashscope\"\n")?;
+    let dashscope_config = Config::load(Some(config_path.clone()), None)?;
+    assert_eq!(
+        dashscope_config
+            .active_provider_identity()
+            .expect("builtin dashscope")
+            .provider,
+        ProviderKind::ModelstudioTokenPlan
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime\"\n\n[providers.prime]\nmodel = \"partial-prime\"\n",
+    )?;
+    let partial = Config::load(Some(config_path.clone()), None)?;
+    assert_eq!(partial.default_model(), "partial-prime");
+    assert_eq!(
+        partial.active_route_base_url(),
+        "https://api.pinference.ai/api/v1"
+    );
+    assert_eq!(partial.active_route_api_key()?, "prime-runtime-test-key");
+
+    fs::write(
+        &config_path,
+        "provider = \"prime-intellect\"\n\n[providers.prime]\nmodel = \"alias-partial-prime\"\n",
+    )?;
+    let alias_partial = Config::load(Some(config_path.clone()), None)?;
+    assert_eq!(
+        alias_partial
+            .active_provider_identity()
+            .expect("alias resolves canonical table")
+            .key
+            .as_str(),
+        "prime"
+    );
+    assert_eq!(alias_partial.default_model(), "alias-partial-prime");
+    assert_eq!(
+        alias_partial.active_route_base_url(),
+        "https://api.pinference.ai/api/v1"
+    );
+    assert_eq!(
+        alias_partial.active_route_api_key()?,
+        "prime-runtime-test-key"
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime-intellect\"\n\n[providers.prime]\nkind = \"anthropic\"\n",
+    )?;
+    assert!(
+        Config::load(Some(config_path.clone()), None).is_err(),
+        "bundled alias must validate an existing canonical table fail-closed"
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime\"\n\n[providers.prime]\nkind = \"anthropic\"\n",
+    )?;
+    assert!(Config::load(Some(config_path.clone()), None).is_err());
+
+    fs::write(&config_path, "provider = \"typo-provider\"\n")?;
+    assert!(Config::load(Some(config_path), None).is_err());
+
     Ok(())
 }

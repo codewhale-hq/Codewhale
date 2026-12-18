@@ -14,7 +14,9 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ratatui::style::{Modifier, Style};
+#[cfg(test)]
+use ratatui::style::Modifier;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use serde_json::{Value, json};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -64,6 +66,7 @@ impl WorkflowPanelLifecycle {
         )
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
@@ -76,6 +79,7 @@ impl WorkflowPanelLifecycle {
         }
     }
 
+    #[cfg(test)]
     fn display_label(self, locale: Locale) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Degraded => tr(locale, MessageId::WorkflowStatusDegraded),
@@ -83,6 +87,7 @@ impl WorkflowPanelLifecycle {
         }
     }
 
+    #[cfg(test)]
     fn color(self) -> ratatui::style::Color {
         match self {
             Self::Pending => palette::TEXT_MUTED,
@@ -488,7 +493,6 @@ pub enum WorkflowPanelEvent {
         workflow_id: Option<String>,
         workflow_goal: Option<String>,
         source_path: Option<PathBuf>,
-        token_budget: Option<u64>,
         at_ms: u64,
     },
     RunCompleted {
@@ -548,12 +552,6 @@ pub enum WorkflowPanelEvent {
         message: String,
         at_ms: u64,
     },
-    BudgetUpdated {
-        total: Option<u64>,
-        spent: u64,
-        remaining: Option<u64>,
-        at_ms: u64,
-    },
 }
 
 impl WorkflowPanelEvent {
@@ -574,7 +572,6 @@ impl WorkflowPanelEvent {
                 workflow_id: opt_str(value, "workflow_id"),
                 workflow_goal: opt_str(value, "workflow_goal"),
                 source_path: opt_str(value, "source_path").map(PathBuf::from),
-                token_budget: value.get("token_budget").and_then(Value::as_u64),
                 at_ms,
             }),
             "run_completed" => {
@@ -661,15 +658,9 @@ impl WorkflowPanelEvent {
                 message: opt_str(value, "message").unwrap_or_default(),
                 at_ms,
             }),
-            "budget_updated" => Some(Self::BudgetUpdated {
-                total: value.get("total").and_then(Value::as_u64),
-                spent: value.get("spent").and_then(Value::as_u64).unwrap_or(0),
-                remaining: value.get("remaining").and_then(Value::as_u64),
-                at_ms,
-            }),
             // Logs are intentionally not surfaced in the panel body — they
             // would re-flood the surface the panel exists to protect.
-            "log" => None,
+            "log" | "budget_updated" => None,
             _ => None,
         }
     }
@@ -688,9 +679,6 @@ pub struct WorkflowPanel {
     pub dispatch_failures: Vec<WorkflowPanelDispatchFailure>,
     /// Monotonic count, including failures older than the retained UI tail.
     pub dispatch_failure_count: usize,
-    pub budget_total: Option<u64>,
-    pub budget_spent: u64,
-    pub budget_remaining: Option<u64>,
     pub started_at_ms: u64,
     pub completed_at_ms: Option<u64>,
     pub error: Option<String>,
@@ -735,9 +723,6 @@ impl WorkflowPanel {
             gates: Vec::new(),
             dispatch_failures: Vec::new(),
             dispatch_failure_count: 0,
-            budget_total: None,
-            budget_spent: 0,
-            budget_remaining: None,
             started_at_ms: at_ms,
             completed_at_ms: None,
             error: None,
@@ -924,19 +909,6 @@ impl WorkflowPanel {
         if let Some(error) = opt_str(value, "error") {
             panel.error = Some(error);
         }
-        if let Some(spent) = value.get("budget_spent").and_then(Value::as_u64) {
-            panel.budget_spent = spent;
-        }
-        if let Some(total) = value
-            .get("token_budget")
-            .or_else(|| value.get("budget_total"))
-            .and_then(Value::as_u64)
-        {
-            panel.budget_total = Some(total);
-        }
-        if let Some(remaining) = value.get("budget_remaining").and_then(Value::as_u64) {
-            panel.budget_remaining = Some(remaining);
-        }
         // Apply extras after events so RunStarted reset does not wipe them.
         if panel.source_path.is_none() {
             panel.source_path = opt_str(value, "source_path").map(PathBuf::from);
@@ -994,9 +966,6 @@ impl WorkflowPanel {
             "result_summary": self.result_summary,
             "source_path": self.source_path.as_ref().map(|p| p.display().to_string()),
             "spillover_path": self.spillover_path.as_ref().map(|p| p.display().to_string()),
-            "token_budget": self.budget_total,
-            "budget_spent": self.budget_spent,
-            "budget_remaining": self.budget_remaining,
             "dispatch_failure_count": self.dispatch_failure_count,
             "dispatch_failures": self.dispatch_failures.iter().map(|failure| {
                 json!({
@@ -1024,6 +993,7 @@ impl WorkflowPanel {
     /// children, phases, failures (only when there are any), elapsed (#4122,
     /// #6503). The free-text goal lives on the expanded body so the fixed
     /// header summary budget (≈56 cols) never drops counts.
+    #[cfg(test)]
     #[must_use]
     pub fn compact_summary_text(&self, width: usize) -> String {
         let raw = format!(
@@ -1036,6 +1006,7 @@ impl WorkflowPanel {
 
     /// `N/M done · P phases[ · F failed][ · C cancelled] · elapsed`. The
     /// settled count is left out until a child exists.
+    #[cfg(test)]
     fn summary_counts_text(&self) -> String {
         let (_, total) = self.done_total();
         let phases = self.phase_count();
@@ -1058,6 +1029,7 @@ impl WorkflowPanel {
     }
 
     /// `N/M done`, localized.
+    #[cfg(test)]
     fn settled_text(&self) -> String {
         let (done, total) = self.done_total();
         tr(self.locale, MessageId::WorkflowSettledOfTotal)
@@ -1067,6 +1039,7 @@ impl WorkflowPanel {
 
     /// ` · N failed · N cancelled`, each only when non-zero (#6503): a
     /// healthy run does not spend header columns announcing `0 fail`.
+    #[cfg(test)]
     fn problem_counts_suffix(&self) -> String {
         let (failed, cancelled) = self.failure_cancel_counts();
         let mut out = String::new();
@@ -1342,7 +1315,7 @@ impl WorkflowPanel {
     /// Public convergence API for #4122 — also exercised by unit tests and
     /// `DelegateCard::as_workflow_history_panel`.
     #[must_use]
-    #[allow(dead_code)] // public API used by direct sub-agent projection + tests
+    #[cfg(test)]
     pub fn render_history_card(
         &self,
         width: u16,
@@ -1368,7 +1341,7 @@ impl WorkflowPanel {
     /// Single-agent "mini workflow" view for direct sub-agent cards so they
     /// share the same lifecycle/elapsed/result concepts as workflow runs.
     #[must_use]
-    #[allow(dead_code)] // public API used by DelegateCard + tests
+    #[cfg(test)]
     pub fn from_direct_subagent(
         agent_id: impl Into<String>,
         role: impl Into<String>,
@@ -1425,7 +1398,6 @@ impl WorkflowPanel {
                 workflow_id,
                 workflow_goal,
                 source_path,
-                token_budget,
                 at_ms,
             } => {
                 // A repeated or replayed start of this same run never resets
@@ -1439,10 +1411,6 @@ impl WorkflowPanel {
                     }
                     if self.started_at_ms == 0 {
                         self.started_at_ms = at_ms;
-                    }
-                    if self.budget_total.is_none() {
-                        self.budget_total = token_budget;
-                        self.budget_remaining = token_budget;
                     }
                     if self.source_path.is_none() {
                         self.source_path = source_path;
@@ -1459,8 +1427,6 @@ impl WorkflowPanel {
                     at_ms,
                 );
                 self.locale = locale;
-                self.budget_total = token_budget;
-                self.budget_remaining = token_budget;
                 self.source_path = source_path;
             }
             WorkflowPanelEvent::RunCompleted {
@@ -1645,18 +1611,6 @@ impl WorkflowPanel {
                     self.lifecycle = WorkflowPanelLifecycle::Running;
                 }
             }
-            WorkflowPanelEvent::BudgetUpdated {
-                total,
-                spent,
-                remaining,
-                at_ms: _,
-            } => {
-                if total.is_some() {
-                    self.budget_total = total;
-                }
-                self.budget_spent = spent;
-                self.budget_remaining = remaining;
-            }
         }
     }
 
@@ -1745,9 +1699,8 @@ impl WorkflowPanel {
         }
     }
 
-    /// Tokens the run has used so far: the live meter the engine streams
-    /// (`budget_updated.spent`) or, when larger, the finished agents'
-    /// receipts. `None` until something is reported — never a made-up zero.
+    /// Tokens the run has used so far from finished agents' receipts.
+    /// `None` until something is reported — never a made-up zero.
     #[must_use]
     pub fn tokens_so_far(&self) -> Option<u64> {
         let receipts: u64 = self
@@ -1756,8 +1709,7 @@ impl WorkflowPanel {
             .flat_map(|phase| phase.rows.iter())
             .filter_map(|row| row.usage.as_ref().and_then(WorkflowRowUsage::token_total))
             .sum();
-        let tokens = self.budget_spent.max(receipts);
-        (tokens > 0).then_some(tokens)
+        (receipts > 0).then_some(receipts)
     }
 
     /// The transcript's finish line for a settled run: the state word, the
@@ -3073,13 +3025,14 @@ mod tests {
             "run_id": "workflow_abc",
             "at_ms": 1_600,
             "workflow_goal": "ship v0.8.68",
+            "source_path": "workflows/ship.workflow.js",
             "token_budget": 9_000
         })));
         assert_eq!(panel.lifecycle, WorkflowPanelLifecycle::Succeeded);
         assert_eq!(rows(&panel), settled_rows);
         assert_eq!(
-            panel.budget_total,
-            Some(9_000),
+            panel.source_path,
+            Some(PathBuf::from("workflows/ship.workflow.js")),
             "missing metadata is filled"
         );
     }
@@ -3138,8 +3091,6 @@ mod tests {
         panel.apply_json_events(&events);
         assert_eq!(panel.label, "demo");
         assert_eq!(panel.lifecycle, WorkflowPanelLifecycle::Succeeded);
-        assert_eq!(panel.budget_spent, 100);
-        assert_eq!(panel.budget_remaining, Some(4900));
         let joined: String = panel
             .render_history_card(100, true, &WorkflowHistoryExtras::default())
             .iter()

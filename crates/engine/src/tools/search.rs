@@ -223,115 +223,124 @@ impl ToolSpec for GrepFilesTool {
         let regex = codewhale_runtime::regex_cache::compile_user_regex(&regex_pattern)
             .map_err(|e| ToolError::invalid_input(format!("Invalid regex pattern: {e}")))?;
 
-        // Resolve search path
-        let search_path =
-            crate::tools::file::resolve_guarded_display_path(context, path_str, "grep_files")?;
+        let (search_path, workspace_canonical) =
+            crate::tools::file::resolve_guarded_search_root(context, path_str, "grep_files", true)
+                .await?;
 
         let workspace = context.workspace.clone();
-        let cancel_token = Some(
-            context
-                .cancel_token
-                .as_ref()
-                .map(CancellationToken::child_token)
-                .unwrap_or_default(),
-        );
-        let follow_symlinks = context.follow_symlinks;
+        let cancel_token = context.cancel_token.clone();
+        let follow_symlinks = context.follow_symlinks && !context.strict_workspace_confinement;
+        let boundary = crate::tools::file::OpenedReadBoundary::from_context(
+            context,
+            "grep_files",
+            path_str,
+            workspace_canonical.clone(),
+            None,
+            true,
+        )
+        .await;
 
-        // The directory walk and per-file regex are synchronous blocking work.
-        // Run them on a blocking worker bounded by a hard timeout so a huge tree
-        // can't pin the async runtime and leave the stop button unresponsive.
-        let result = run_blocking_grep(GREP_FILES_TIMEOUT, cancel_token.clone(), move || {
-            let cancel_token = cancel_token.as_ref();
-            let workspace_canonical = workspace.canonicalize().ok();
+        let result = run_blocking_grep(
+            GREP_FILES_TIMEOUT,
+            cancel_token,
+            move |worker_cancel_token| {
+                let cancel_token = Some(&worker_cancel_token);
+                let workspace_canonical = Some(workspace_canonical);
 
-            // Stream the walk: each file is searched as it is discovered and
-            // the traversal stops as soon as the match budget is exhausted.
-            // Files are never materialized in a big Vec and file contents are
-            // read line-by-line, so memory stays bounded by the result set.
-            let mut results: Vec<GrepMatch> = Vec::new();
-            let mut matched_files: Vec<String> = Vec::new();
-            let mut file_counts: Vec<GrepFileCount> = Vec::new();
-            let mut files_searched = 0;
-            let mut total_matches = 0;
-            // Set when the cap stopped the search before it covered the whole
-            // tree: a match was seen beyond `max_results` in the file that
-            // filled the budget, or another candidate file was left unread.
-            // The walk never scans past the file that fills the budget.
-            let mut truncated = false;
-            let mut unreadable_files = 0usize;
+                let mut results: Vec<GrepMatch> = Vec::new();
+                let mut matched_files: Vec<String> = Vec::new();
+                let mut file_counts: Vec<GrepFileCount> = Vec::new();
+                let mut files_searched = 0;
+                let mut total_matches = 0;
+                let mut truncated = false;
+                let mut unreadable_files = 0usize;
 
-            let skipped_dirs = visit_files(
-                &search_path,
-                &include_patterns,
-                &exclude_patterns,
-                cancel_token,
-                follow_symlinks,
-                &mut |file_path| {
-                    let budget_reached = match mode {
-                        GrepMode::Matches => results.len() >= max_results,
-                        GrepMode::FilesOnly => matched_files.len() >= max_results,
-                        GrepMode::Count => file_counts.len() >= max_results,
-                    };
-                    if truncated || budget_reached {
-                        truncated = true;
-                        return Ok(WalkControl::Stop);
-                    }
-                    check_cancelled(cancel_token)?;
-
-                    // Skip files that are too large
-                    if let Ok(metadata) = fs::metadata(file_path)
-                        && metadata.len() > MAX_FILE_SIZE
-                    {
-                        return Ok(WalkControl::Continue);
-                    }
-
-                    // Get relative path from workspace
-                    let relative_path = file_path
-                        .strip_prefix(&workspace)
-                        .ok()
-                        .or_else(|| {
-                            workspace_canonical
-                                .as_deref()
-                                .and_then(|canonical| file_path.strip_prefix(canonical).ok())
-                        })
-                        .unwrap_or(file_path)
-                        .to_string_lossy()
-                        .to_string();
-
-                    match mode {
-                        GrepMode::Matches => {
-                            let budget = max_results.saturating_sub(results.len());
-                            let (file_matches, overflowed) = match search_file_streaming(
-                                file_path,
-                                &relative_path,
-                                &regex,
-                                context_lines,
-                                budget,
-                                cancel_token,
-                            )? {
-                                FileScan::Scanned {
-                                    matches,
-                                    overflowed,
-                                } => (matches, overflowed),
-                                FileScan::NotText => return Ok(WalkControl::Continue),
-                                FileScan::Unreadable => {
-                                    unreadable_files += 1;
-                                    return Ok(WalkControl::Continue);
-                                }
-                            };
-
-                            files_searched += 1;
-                            total_matches += file_matches.len();
-                            results.extend(file_matches);
-                            if overflowed {
-                                truncated = true;
-                                return Ok(WalkControl::Stop);
-                            }
+                let skipped_dirs = visit_files(
+                    &search_path,
+                    &include_patterns,
+                    &exclude_patterns,
+                    cancel_token,
+                    follow_symlinks,
+                    &mut |file_path| {
+                        let budget_reached = match mode {
+                            GrepMode::Matches => results.len() >= max_results,
+                            GrepMode::FilesOnly => matched_files.len() >= max_results,
+                            GrepMode::Count => file_counts.len() >= max_results,
+                        };
+                        if truncated || budget_reached {
+                            truncated = true;
+                            return Ok(WalkControl::Stop);
                         }
-                        GrepMode::FilesOnly => {
-                            let matched =
-                                match scan_file_match_count(file_path, &regex, true, cancel_token)?
-                                {
+                        check_cancelled(cancel_token)?;
+
+                        let file = match crate::tools::file::open_verified_search_file(
+                            file_path,
+                            &boundary,
+                            follow_symlinks,
+                        ) {
+                            Ok(file) => file,
+                            Err(_) => {
+                                unreadable_files += 1;
+                                return Ok(WalkControl::Continue);
+                            }
+                        };
+
+                        if file
+                            .metadata()
+                            .is_ok_and(|metadata| metadata.len() > MAX_FILE_SIZE)
+                        {
+                            return Ok(WalkControl::Continue);
+                        }
+
+                        let relative_path = file_path
+                            .strip_prefix(&workspace)
+                            .ok()
+                            .or_else(|| {
+                                workspace_canonical
+                                    .as_deref()
+                                    .and_then(|canonical| file_path.strip_prefix(canonical).ok())
+                            })
+                            .unwrap_or(file_path)
+                            .to_string_lossy()
+                            .to_string();
+
+                        match mode {
+                            GrepMode::Matches => {
+                                let budget = max_results.saturating_sub(results.len());
+                                let (file_matches, overflowed) = match search_file_streaming(
+                                    file,
+                                    &relative_path,
+                                    &regex,
+                                    context_lines,
+                                    budget,
+                                    cancel_token,
+                                )? {
+                                    FileScan::Scanned {
+                                        matches,
+                                        overflowed,
+                                    } => (matches, overflowed),
+                                    FileScan::NotText => return Ok(WalkControl::Continue),
+                                    FileScan::Unreadable => {
+                                        unreadable_files += 1;
+                                        return Ok(WalkControl::Continue);
+                                    }
+                                };
+
+                                files_searched += 1;
+                                total_matches += file_matches.len();
+                                results.extend(file_matches);
+                                if overflowed {
+                                    truncated = true;
+                                    return Ok(WalkControl::Stop);
+                                }
+                            }
+                            GrepMode::FilesOnly => {
+                                let matched = match scan_file_match_count(
+                                    file,
+                                    &regex,
+                                    true,
+                                    cancel_token,
+                                )? {
                                     FileCountScan::Scanned(count) => count > 0,
                                     FileCountScan::NotText => return Ok(WalkControl::Continue),
                                     FileCountScan::Unreadable => {
@@ -339,87 +348,86 @@ impl ToolSpec for GrepFilesTool {
                                         return Ok(WalkControl::Continue);
                                     }
                                 };
-                            files_searched += 1;
-                            if matched {
-                                matched_files.push(relative_path);
-                            }
-                        }
-                        GrepMode::Count => {
-                            let count = match scan_file_match_count(
-                                file_path,
-                                &regex,
-                                false,
-                                cancel_token,
-                            )? {
-                                FileCountScan::Scanned(count) => count,
-                                FileCountScan::NotText => return Ok(WalkControl::Continue),
-                                FileCountScan::Unreadable => {
-                                    unreadable_files += 1;
-                                    return Ok(WalkControl::Continue);
+                                files_searched += 1;
+                                if matched {
+                                    matched_files.push(relative_path);
                                 }
-                            };
-                            files_searched += 1;
-                            if count > 0 {
-                                total_matches += count;
-                                file_counts.push(GrepFileCount {
-                                    file: relative_path,
-                                    count,
-                                });
+                            }
+                            GrepMode::Count => {
+                                let count =
+                                    match scan_file_match_count(file, &regex, false, cancel_token)?
+                                    {
+                                        FileCountScan::Scanned(count) => count,
+                                        FileCountScan::NotText => return Ok(WalkControl::Continue),
+                                        FileCountScan::Unreadable => {
+                                            unreadable_files += 1;
+                                            return Ok(WalkControl::Continue);
+                                        }
+                                    };
+                                files_searched += 1;
+                                if count > 0 {
+                                    total_matches += count;
+                                    file_counts.push(GrepFileCount {
+                                        file: relative_path,
+                                        count,
+                                    });
+                                }
                             }
                         }
-                    }
-                    Ok(WalkControl::Continue)
-                },
-            )?;
+                        Ok(WalkControl::Continue)
+                    },
+                )?;
 
-            let mut output = match mode {
-                GrepMode::Matches => {
-                    let matches_json: Vec<Value> = results
-                        .iter()
-                        .map(|item| grep_match_to_json(item, context_lines))
-                        .collect();
-                    json!({
-                        "matches": matches_json,
-                        "total_matches": total_matches,
-                        "files_searched": files_searched,
-                        "truncated": truncated,
-                    })
+                let mut output = match mode {
+                    GrepMode::Matches => {
+                        let matches_json: Vec<Value> = results
+                            .iter()
+                            .map(|item| grep_match_to_json(item, context_lines))
+                            .collect();
+                        json!({
+                            "matches": matches_json,
+                            "total_matches": total_matches,
+                            "files_searched": files_searched,
+                            "truncated": truncated,
+                        })
+                    }
+                    GrepMode::FilesOnly => {
+                        matched_files.sort_unstable();
+                        let total_files = matched_files.len();
+                        json!({
+                            "files": matched_files,
+                            "total_files": total_files,
+                            "files_searched": files_searched,
+                            "truncated": truncated,
+                        })
+                    }
+                    GrepMode::Count => {
+                        file_counts.sort_by(|a, b| {
+                            b.count.cmp(&a.count).then_with(|| a.file.cmp(&b.file))
+                        });
+                        let total_files = file_counts.len();
+                        json!({
+                            "counts": file_counts,
+                            "total_matches": total_matches,
+                            "total_files": total_files,
+                            "files_searched": files_searched,
+                            "truncated": truncated,
+                        })
+                    }
+                };
+                if truncated {
+                    output["max_results"] = json!(max_results);
                 }
-                GrepMode::FilesOnly => {
-                    matched_files.sort_unstable();
-                    let total_files = matched_files.len();
-                    json!({
-                        "files": matched_files,
-                        "total_files": total_files,
-                        "files_searched": files_searched,
-                        "truncated": truncated,
-                    })
+                // Anything the walk could not read (a directory, a directory
+                // entry, or a file) is counted so the caller knows coverage was
+                // incomplete rather than reading silence as "no matches there".
+                let unreadable = skipped_dirs + unreadable_files;
+                if unreadable > 0 {
+                    output["unreadable_paths_skipped"] = json!(unreadable);
                 }
-                GrepMode::Count => {
-                    file_counts
-                        .sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.file.cmp(&b.file)));
-                    let total_files = file_counts.len();
-                    json!({
-                        "counts": file_counts,
-                        "total_matches": total_matches,
-                        "total_files": total_files,
-                        "files_searched": files_searched,
-                        "truncated": truncated,
-                    })
-                }
-            };
-            if truncated {
-                output["max_results"] = json!(max_results);
-            }
-            // Anything the walk could not read (a directory, a directory
-            // entry, or a file) is counted so the caller knows coverage was
-            // incomplete rather than reading silence as "no matches there".
-            let unreadable = skipped_dirs + unreadable_files;
-            if unreadable > 0 {
-                output["unreadable_paths_skipped"] = json!(unreadable);
-            }
-            Ok(output)
-        })
+                Ok(output)
+            },
+        )
         .await?;
 
         ToolResult::json(&result).map_err(|e| ToolError::execution_failed(e.to_string()))
@@ -434,7 +442,7 @@ async fn run_blocking_grep<F>(
     search: F,
 ) -> Result<Value, ToolError>
 where
-    F: FnOnce() -> Result<Value, ToolError> + Send + 'static,
+    F: FnOnce(CancellationToken) -> Result<Value, ToolError> + Send + 'static,
 {
     if cancel_token
         .as_ref()
@@ -443,8 +451,12 @@ where
         return Err(grep_cancelled());
     }
 
-    let _worker_cancel_guard = cancel_token.clone().map(CancellationToken::drop_guard);
-    let task = tokio::task::spawn_blocking(search);
+    let worker_cancel_token = cancel_token
+        .as_ref()
+        .map(CancellationToken::child_token)
+        .unwrap_or_default();
+    let _worker_cancel_guard = worker_cancel_token.clone().drop_guard();
+    let task = tokio::task::spawn_blocking(move || search(worker_cancel_token));
     let result = match cancel_token {
         Some(token) => {
             tokio::select! {
@@ -534,14 +546,11 @@ enum FileCountScan {
 }
 
 fn scan_file_match_count(
-    path: &Path,
+    file: fs::File,
     regex: &Regex,
     stop_after_first: bool,
     cancel_token: Option<&CancellationToken>,
 ) -> Result<FileCountScan, ToolError> {
-    let Ok(file) = fs::File::open(path) else {
-        return Ok(FileCountScan::Unreadable);
-    };
     let mut reader = std::io::BufReader::new(file);
     let mut raw: Vec<u8> = Vec::new();
     let mut count = 0usize;
@@ -586,16 +595,13 @@ fn scan_file_match_count(
 /// file and pending after-context is completed. `overflowed` is true when
 /// the file held at least one match beyond `budget`.
 fn search_file_streaming(
-    path: &Path,
+    file: fs::File,
     relative_path: &str,
     regex: &Regex,
     context_lines: usize,
     budget: usize,
     cancel_token: Option<&CancellationToken>,
 ) -> Result<FileScan, ToolError> {
-    let Ok(file) = fs::File::open(path) else {
-        return Ok(FileScan::Unreadable);
-    };
     let mut reader = std::io::BufReader::new(file);
     let mut raw: Vec<u8> = Vec::new();
     let mut before: VecDeque<String> = VecDeque::new();
@@ -806,11 +812,25 @@ fn visit_files_recursive(
         };
 
         if effective_type.is_dir() {
+            if codewhale_sandbox::read_guard::active()
+                .check(&path)
+                .is_err()
+                || crate::tools::file::is_codewhale_credential_path(&path)
+            {
+                continue;
+            }
             if follow_symlinks {
                 let canonical_dir = match path.canonicalize() {
                     Ok(canonical) => canonical,
                     Err(_) => continue,
                 };
+                if codewhale_sandbox::read_guard::active()
+                    .check(&canonical_dir)
+                    .is_err()
+                    || crate::tools::file::is_codewhale_credential_path(&canonical_dir)
+                {
+                    continue;
+                }
                 if !visited_dirs.insert(canonical_dir) {
                     continue;
                 }
@@ -829,18 +849,15 @@ fn visit_files_recursive(
                 return Ok(WalkControl::Stop);
             }
         } else if effective_type.is_file() {
-            // Sandbox read deny-list (S1). A recursive search is not a directed
-            // read request, so a denied file is skipped rather than failing the
-            // whole search — otherwise one `.env` anywhere in the tree would
-            // make `search` useless. The skip is logged; a directed
-            // `read_file`/`read`/`read_media` on the same path still returns an
-            // explicit refusal rather than an empty result.
             if let Err(denial) = codewhale_sandbox::read_guard::active().check(&path) {
                 tracing::debug!(
                     target: "codewhale::sandbox::read_guard",
                     requested = %denial.requested.display(),
                     "sandbox read deny-list skipped a file during search"
                 );
+                continue;
+            }
+            if crate::tools::file::is_codewhale_credential_path(&path) {
                 continue;
             }
             // Check inclusions (if any specified)

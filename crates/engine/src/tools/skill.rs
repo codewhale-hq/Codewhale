@@ -1,17 +1,14 @@
 //! `load_skill` tool — fetch a `SKILL.md` body and its companion-file
 //! list into the model's context (#434).
 //!
-//! Skills are discovered through this tool, not a prompt index: `name="list"`
-//! lists project and Codewhale-native skills with a compact summary of
-//! external-harness roots, `query` searches across all skills, and each full
-//! body is loaded only by exact name.
-//!
 //! `load_skill name=<id>` is the canonical progressive-disclosure path. It
 //! performs a name-based host lookup, so native global skills work without
 //! widening the model's workspace file authority, and it enumerates companion
 //! files without a separate `list_dir`. Reviewed plugin skills are exposed
 //! only through this tool's content-bound in-memory snapshot; their mutable
 //! source paths and companion files are deliberately not returned.
+
+pub(super) mod script;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
@@ -20,8 +17,8 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use codewhale_skills::{
-    DEFAULT_SKILL_DESCRIPTION_CHARS, Skill, SkillCatalogGroup, SkillDiscoveryMode,
-    SkillRootCatalog, SkillSource, discover_for_workspace, skill_directories_for_workspace_and_dir,
+    Skill, SkillCatalogGroup, SkillDiscoveryMode, SkillListingConfig, SkillRootCatalog,
+    SkillSource, discover_for_workspace, skill_directories_for_workspace_and_dir,
     skill_root_catalog_for_workspace, skills_directories_for_mode,
 };
 
@@ -31,6 +28,58 @@ use super::spec::{
 
 const MAX_QUERY_RESULTS: usize = 25;
 const MAX_UNKNOWN_SKILL_HINTS: usize = 20;
+
+pub(crate) fn spawn_skill_task<T: Send + 'static>(
+    task: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    let policy = codewhale_plugins::activation::extension_host_policy_enabled();
+    #[cfg(any(test, feature = "test-support"))]
+    let env_ticket = crate::test_support::env_scope_ticket();
+    #[cfg(any(test, feature = "test-support"))]
+    let test_manager = crate::extension_host::TestManagerGuard::current();
+    tokio::task::spawn_blocking(move || {
+        let _policy_scope = codewhale_plugins::activation::PolicyScope::propagate(policy);
+        #[cfg(any(test, feature = "test-support"))]
+        let _membership = crate::test_support::join_env_scope(env_ticket);
+        #[cfg(any(test, feature = "test-support"))]
+        let _test_manager = test_manager.map(crate::extension_host::TestManagerGuard::install);
+        task()
+    })
+}
+
+pub(super) async fn implicit_skill_read(
+    path: &std::path::Path,
+    context: &ToolContext,
+) -> Option<String> {
+    if path.file_name().is_none_or(|name| name != "SKILL.md") {
+        return None;
+    }
+    let path = path.to_path_buf();
+    let context = context.clone();
+    spawn_skill_task(move || {
+        let registry = discover_for_workspace(
+            &context.workspace,
+            context.skills_dir.as_deref(),
+            &context.skills_config,
+            context.plugin_registry.as_deref(),
+        )
+        .into_enabled();
+        registry
+            .list()
+            .iter()
+            .find(|skill| {
+                matches!(skill.source, SkillSource::Native)
+                    && skill.invocation.model_invocable()
+                    && (skill.path == path
+                        || std::fs::canonicalize(&skill.path)
+                            .is_ok_and(|registered| registered == path))
+            })
+            .map(|skill| skill.name.clone())
+    })
+    .await
+    .ok()
+    .flatten()
+}
 
 pub struct LoadSkillTool;
 
@@ -83,21 +132,11 @@ impl ToolSpec for LoadSkillTool {
 
     async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
         let context = context.clone();
-        let policy = codewhale_plugins::activation::extension_host_policy_enabled();
-        #[cfg(any(test, feature = "test-support"))]
-        let env_ticket = crate::test_support::env_scope_ticket();
-        #[cfg(any(test, feature = "test-support"))]
-        let test_manager = crate::extension_host::TestManagerGuard::current();
-        tokio::task::spawn_blocking(move || {
-            let _policy_scope = codewhale_plugins::activation::PolicyScope::propagate(policy);
-            #[cfg(any(test, feature = "test-support"))]
-            let _membership = crate::test_support::join_env_scope(env_ticket);
-            #[cfg(any(test, feature = "test-support"))]
-            let _test_manager = test_manager.map(crate::extension_host::TestManagerGuard::install);
-            Self::execute_sync(input, &context)
-        })
-        .await
-        .map_err(|error| ToolError::execution_failed(format!("load skill task failed: {error}")))?
+        spawn_skill_task(move || Self::execute_sync(input, &context))
+            .await
+            .map_err(|error| {
+                ToolError::execution_failed(format!("load skill task failed: {error}"))
+            })?
     }
 }
 
@@ -142,6 +181,8 @@ impl LoadSkillTool {
                 .iter()
                 .filter(|skill| skill.invocation.model_invocable())
                 .collect();
+            let description_cap =
+                SkillListingConfig::from_config(&context.skills_config).max_description_chars();
             if !raw_query.is_empty() {
                 return Ok(ToolResult::success(render_query_results(
                     raw_query,
@@ -149,6 +190,7 @@ impl LoadSkillTool {
                     &catalog,
                     &context.workspace,
                     home.as_deref(),
+                    description_cap,
                 )));
             }
             return Ok(ToolResult::success(render_skill_listing(
@@ -157,6 +199,7 @@ impl LoadSkillTool {
                 &context.workspace,
                 home.as_deref(),
                 include_external || list_all_alias,
+                description_cap,
             )));
         }
 
@@ -217,13 +260,22 @@ impl LoadSkillTool {
                 skill.name
             )));
         }
-        ensure_reviewed_plugin_skill_is_current_for(
+        ensure_loadable_skill(
             skill,
             &context.workspace,
             context.plugin_registry.as_deref(),
         )?;
-        ensure_native_skill_file_present(skill)?;
-        let body = format_skill_body(skill);
+        let mut body = format_skill_body(skill);
+        if skill.name == "forget"
+            && context.memory_path.is_none()
+            && codewhale_runtime::config::owned_skills_dir().is_some_and(|owned| {
+                codewhale_skills::is_bundled_copy(&skill.path, &skill.name, &owned)
+            })
+        {
+            body = format!(
+                "Note: Persistent user memory is currently disabled in this session (`[memory] enabled = true` or `backend = \"native\"` in `config.toml` enables `remember` and `memory_search`; an explicit `backend` overrides `enabled`). Do not direct the user to nonexistent Context Lens tools or claim a stored memory was deleted.\n\n{body}"
+            );
+        }
         let (skill_path, skill_source) = match &skill.source {
             SkillSource::Native => (Some(skill.path.display().to_string()), "native".to_string()),
             SkillSource::Plugin {
@@ -239,6 +291,7 @@ impl LoadSkillTool {
             "skill_name": skill.name,
             "skill_path": skill_path,
             "skill_source": skill_source,
+            "skill_invocation": "model",
             "companion_files": collect_companion_files(skill)
                 .into_iter()
                 .map(|p| p.display().to_string())
@@ -247,23 +300,12 @@ impl LoadSkillTool {
     }
 }
 
-fn compact_skill_description(description: &str) -> String {
-    let single_line = description.split_whitespace().collect::<Vec<_>>().join(" ");
-    if single_line.chars().count() <= DEFAULT_SKILL_DESCRIPTION_CHARS {
-        return single_line;
-    }
-    let mut out: String = single_line
-        .chars()
-        .take(DEFAULT_SKILL_DESCRIPTION_CHARS.saturating_sub(1))
-        .collect();
-    let trimmed = out.trim_end().len();
-    out.truncate(trimmed);
-    out.push('…');
-    out
-}
-
-fn format_skill_list_line(skill: &Skill, external_source: Option<&str>) -> String {
-    let description = compact_skill_description(&skill.description);
+fn format_skill_list_line(
+    skill: &Skill,
+    external_source: Option<&str>,
+    description_cap: usize,
+) -> String {
+    let description = codewhale_skills::compact_description(&skill.description, description_cap);
     match (description.is_empty(), external_source) {
         (true, None) => format!("  - {}\n", skill.name),
         (true, Some(source)) => format!("  - {} ({source})\n", skill.name),
@@ -278,6 +320,7 @@ fn render_skill_listing(
     workspace: &std::path::Path,
     home_dir: Option<&std::path::Path>,
     include_external: bool,
+    description_cap: usize,
 ) -> String {
     if skills.is_empty() {
         return "No skills installed.".to_string();
@@ -295,7 +338,7 @@ fn render_skill_listing(
     if !primary.is_empty() {
         listing.push_str(&format!("Available skills ({}):\n", primary.len()));
         for skill in &primary {
-            listing.push_str(&format_skill_list_line(skill, None));
+            listing.push_str(&format_skill_list_line(skill, None, description_cap));
         }
     } else if !include_external {
         listing.push_str("No project or Codewhale-native skills installed.\n");
@@ -308,7 +351,11 @@ fn render_skill_listing(
         if include_external {
             listing.push_str(&format!("External harness skills ({}):\n", external.len()));
             for (skill, source_label) in &external {
-                listing.push_str(&format_skill_list_line(skill, Some(source_label)));
+                listing.push_str(&format_skill_list_line(
+                    skill,
+                    Some(source_label),
+                    description_cap,
+                ));
             }
         } else {
             let mut by_source: BTreeMap<&str, usize> = BTreeMap::new();
@@ -419,6 +466,7 @@ fn render_query_results(
     catalog: &SkillRootCatalog,
     workspace: &std::path::Path,
     home_dir: Option<&std::path::Path>,
+    description_cap: usize,
 ) -> String {
     let query_lower = raw_query.to_lowercase();
     let query_tokens = tokenize_search_terms(raw_query);
@@ -460,7 +508,11 @@ fn render_query_results(
         format!("Skills matching {query_lower:?} ({}):\n", shown.len())
     };
     for (_, _, skill, external_source) in &shown {
-        listing.push_str(&format_skill_list_line(skill, external_source.as_deref()));
+        listing.push_str(&format_skill_list_line(
+            skill,
+            external_source.as_deref(),
+            description_cap,
+        ));
     }
     if total_matches > shown.len() {
         listing.push_str(&format!(
@@ -551,6 +603,15 @@ fn ensure_reviewed_plugin_skill_is_current(
 ) -> Result<(), ToolError> {
     ensure_reviewed_plugin_skill_is_current_for(skill, workspace, None)
 }
+pub(crate) fn ensure_loadable_skill(
+    skill: &Skill,
+    workspace: &std::path::Path,
+    plugins: Option<&codewhale_plugins::PluginRegistry>,
+) -> Result<(), ToolError> {
+    ensure_reviewed_plugin_skill_is_current_for(skill, workspace, plugins)?;
+    ensure_native_skill_file_present(skill)
+}
+
 fn ensure_reviewed_plugin_skill_is_current_for(
     skill: &Skill,
     workspace: &std::path::Path,
@@ -564,10 +625,9 @@ fn ensure_reviewed_plugin_skill_is_current_for(
 }
 
 /// Render the skill body the model will see. Includes the description
-/// up top so a single tool result is self-contained — no need to
-/// cross-reference the system-prompt catalogue. Companion-file paths
+/// up top so a single tool result is self-contained. Companion-file paths
 /// land at the bottom under a clearly-named heading so the model can
-/// open them with `read_file` if they're relevant to the task.
+/// open them with `read` if they're relevant to the task.
 pub(crate) fn format_skill_body(skill: &Skill) -> String {
     let mut out = String::new();
     out.push_str(&format!("# Skill: {}\n\n", skill.name));
@@ -584,9 +644,30 @@ pub(crate) fn format_skill_body(skill: &Skill) -> String {
     if !skill.aliases.is_empty() {
         out.push_str(&format!("Aliases: `{}`\n", skill.aliases.join("`, `")));
     }
+    if !skill.dependencies.mcp_servers.is_empty() {
+        out.push_str(&format!(
+            "MCP dependencies: `{}`\n",
+            skill.dependencies.mcp_servers.join("`, `")
+        ));
+    }
+    if !skill.dependencies.tools.is_empty() {
+        out.push_str(&format!(
+            "Tool dependencies: `{}`\n",
+            skill.dependencies.tools.join("`, `")
+        ));
+    }
     out.push('\n');
     match &skill.source {
-        SkillSource::Native => out.push_str(&format!("Source: `{}`\n\n", skill.path.display())),
+        SkillSource::Native => {
+            out.push_str(&format!("Source: `{}`\n", skill.path.display()));
+            if let Some(dir) = skill.path.parent() {
+                out.push_str(&format!(
+                    "Base directory for this skill: `{}`\n",
+                    dir.display()
+                ));
+            }
+            out.push('\n');
+        }
         SkillSource::Plugin {
             plugin_id,
             plugin_name,
@@ -598,69 +679,85 @@ pub(crate) fn format_skill_body(skill: &Skill) -> String {
     out.push_str("## SKILL.md\n\n");
     out.push_str(skill.body.trim());
     out.push('\n');
-    if matches!(skill.source, SkillSource::Native)
-        && let Some(context) =
-            codewhale_skills::bundled_skill_load_context(&skill.name, &skill.path)
-    {
-        out.push_str(&format!(
-            "\nBase directory for this skill: `{}`\n",
-            context.base_dir.display()
-        ));
-        if let Some(notes) = context.host_notes {
-            out.push_str("\n## Host notes: Codewhale\n\n");
-            out.push_str(notes.trim());
-            out.push('\n');
-        }
-    }
-
-    let companions = collect_companion_files(skill);
+    let (companions, unlisted) = collect_companion_files_with_overflow(skill);
     if !companions.is_empty() {
         out.push_str("\n## Companion files\n\n");
         out.push_str(
-            "Sibling files in the skill directory. Open one with `read` (path=...) when the task requires it; a skill stored outside the workspace has to be read through `bash` instead.\n\n",
+            "Companion files in the skill directory. Open one with `read` (path=...) when the task requires it; a skill stored outside the workspace has to be read through `bash` instead.\n\n",
         );
         for path in &companions {
             out.push_str(&format!("- `{}`\n", path.display()));
+        }
+        if unlisted > 0 {
+            out.push_str(&format!(
+                "\n{unlisted} more files not listed (limit {MAX_COMPANION_FILES} files, {MAX_COMPANION_FILES_PER_DIR} per directory).\n"
+            ));
         }
     }
     out
 }
 
-pub(crate) fn bundled_creator_skill_body(name: &str) -> Option<String> {
-    codewhale_skills::bundled_creator_skill(name).map(|skill| format_skill_body(&skill))
+const MAX_COMPANION_DEPTH: usize = 4;
+const MAX_COMPANION_FILES: usize = 128;
+const MAX_COMPANION_FILES_PER_DIR: usize = 32;
+
+fn collect_companion_files_with_overflow(skill: &Skill) -> (Vec<std::path::PathBuf>, usize) {
+    if matches!(&skill.source, SkillSource::Plugin { .. }) {
+        return (Vec::new(), 0);
+    }
+    let Some(root) = skill.path.parent() else {
+        return (Vec::new(), 0);
+    };
+    let mut out = Vec::new();
+    let mut overflow = 0usize;
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back((root.to_path_buf(), 0usize));
+    while let Some((dir, depth)) = queue.pop_front() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children: Vec<std::fs::DirEntry> = rd.flatten().collect();
+        children.sort_by_key(|entry| entry.file_name());
+        let mut listed_here = 0usize;
+        for entry in children {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_file() {
+                if depth == 0 && name == "SKILL.md" {
+                    continue;
+                }
+                if out.len() < MAX_COMPANION_FILES && listed_here < MAX_COMPANION_FILES_PER_DIR {
+                    out.push(entry.path());
+                    listed_here += 1;
+                } else {
+                    overflow += 1;
+                }
+            } else if ft.is_dir()
+                && depth < MAX_COMPANION_DEPTH
+                && name != "__pycache__"
+                && name != "node_modules"
+            {
+                queue.push_back((entry.path(), depth + 1));
+            }
+        }
+    }
+    out.sort();
+    (out, overflow)
 }
 
-/// List sibling files of `SKILL.md` in the skill's own directory.
-/// Skips the `SKILL.md` itself and any nested directories so the
-/// listing stays focused on at-hand resources. Sorted lexically for
-/// deterministic output (matters for transcript diffing in tests).
 fn collect_companion_files(skill: &Skill) -> Vec<std::path::PathBuf> {
-    if matches!(&skill.source, SkillSource::Plugin { .. }) {
-        // Companion files remain hashed, but exposing their mutable on-disk
-        // paths would let content change after review and bypass the snapshot.
-        return Vec::new();
-    }
-    let Some(dir) = skill.path.parent() else {
-        return Vec::new();
-    };
-    let mut entries: Vec<std::path::PathBuf> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd
-            .flatten()
-            .filter_map(|entry| {
-                let path = entry.path();
-                let is_file = entry.file_type().is_ok_and(|ft| ft.is_file());
-                let is_skill_md = path.file_name().and_then(|s| s.to_str()) == Some("SKILL.md");
-                if is_file && !is_skill_md {
-                    Some(path)
-                } else {
-                    None
-                }
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    entries.sort();
-    entries
+    collect_companion_files_with_overflow(skill).0
 }
 
 #[cfg(test)]
@@ -678,6 +775,226 @@ mod tests {
             format!("---\nname: {name}\ndescription: {description}\n---\n{body}\n"),
         )
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn skill_script_records_verified_launches_under_workspace_write() {
+        use crate::tools::shell::LowercaseBashTool;
+        use codewhale_sandbox::SandboxPolicy;
+
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let _home = crate::test_support::SealedHome::at(&root.join("home"));
+        let workspace = root.join("workspace");
+        let skills = workspace.join(".codewhale/skills");
+        write_skill(&skills, "fixture-open", "Model skill", "Run its companion");
+        write_skill(
+            &skills,
+            "fixture-closed",
+            "Explicit skill",
+            "Run when requested",
+        );
+        write_skill(
+            &skills,
+            "fixture-off",
+            "Disabled skill",
+            "Run only when enabled",
+        );
+        fs::write(skills.join("fixture-off/main.mjs"), "console.log(1);").unwrap();
+        codewhale_runtime::skill_state::SkillStateStore::load_default()
+            .unwrap()
+            .set_enabled("fixture-off", false)
+            .unwrap();
+        let closed = skills.join("fixture-closed");
+        fs::create_dir_all(closed.join("agents")).unwrap();
+        fs::write(
+            closed.join("agents/openai.yaml"),
+            "policy:\n  allow_implicit_invocation: false\n",
+        )
+        .unwrap();
+        let entry = skills.join("fixture-open/main.mjs");
+        #[cfg(unix)]
+        let shell_entry = skills.join("fixture-open/check.sh");
+        fs::write(&entry, "console.log(process.argv[2]);").unwrap();
+        fs::write(closed.join("main.mjs"), "console.log('closed');").unwrap();
+        crate::test_support::trust_workspace(&workspace);
+        let context = ToolContext::new(&workspace)
+            .with_skills_config(
+                skills.clone(),
+                std::sync::Arc::new(codewhale_runtime::config::SkillsConfig {
+                    scan_codewhale_only: Some(true),
+                    ..Default::default()
+                }),
+            )
+            .with_elevated_sandbox_policy(SandboxPolicy::WorkspaceWrite {
+                writable_roots: vec![workspace.clone()],
+                network_access: false,
+                exclude_tmpdir: false,
+                exclude_slash_tmp: false,
+            });
+        let entry = std::path::PathBuf::from(crate::mcp::strip_windows_verbatim_for_child(&entry));
+        let command = shell_words::join(["node", entry.to_str().unwrap(), "two words"]);
+        let action =
+            json!({"command":command,"skill_script":{"name":"fixture-open","path":"main.mjs"}});
+        assert_eq!(
+            LowercaseBashTool.approval_requirement_for(&action),
+            ApprovalRequirement::Required
+        );
+        assert!(!LowercaseBashTool.is_read_only_for(&action));
+        let result = LowercaseBashTool
+            .execute(action.clone(), &context)
+            .await
+            .unwrap();
+        assert_eq!(result.content.trim(), "two words");
+        let metadata = result.metadata.unwrap();
+        assert_eq!(metadata["skill_invocation"], "script");
+        assert_eq!(metadata["script_path"], json!(entry));
+        assert_eq!(metadata["skill_name"], "fixture-open");
+        assert_eq!(
+            metadata["script_sha256"],
+            codewhale_runtime::hashing::sha256_hex(fs::read(&entry).unwrap())
+        );
+        #[cfg(unix)]
+        {
+            fs::write(skills.join("fixture-open/resource"), "literal").unwrap();
+            fs::write(&shell_entry, r#"cat "$(dirname "$0")/resource"; exit 7"#).unwrap();
+            let shell_command = shell_words::join(["sh", shell_entry.to_str().unwrap(), "literal"]);
+            let failed = LowercaseBashTool.execute(json!({"command":shell_command,"skill_script":{"name":"fixture-open","path":"check.sh"}}), &context).await.unwrap_err();
+            assert_eq!(failed.metadata().unwrap()["exit_code"], 7);
+            assert_eq!(failed.metadata().unwrap()["skill_invocation"], "script");
+            assert!(failed.to_string().contains("literal"));
+            assert!(!failed.to_string().contains("codewhale-skill-launch-"));
+        }
+        let ordinary = LowercaseBashTool
+            .execute(json!({"command":"echo ordinary"}), &context)
+            .await
+            .unwrap();
+        assert!(ordinary.metadata.unwrap().get("skill_invocation").is_none());
+        for request in [
+            json!({"name":"fixture-open","path":"main.mjs","sha256":"changed"}),
+            json!({"name":"fixture-open","path":"../fixture-open/main.mjs"}),
+            json!({"name":"fixture-closed","path":"main.mjs"}),
+            json!({"name":"fixture-off","path":"main.mjs"}),
+            json!({"name":"absent","path":"main.mjs"}),
+        ] {
+            assert!(
+                LowercaseBashTool
+                    .execute(json!({"command":command,"skill_script":request}), &context)
+                    .await
+                    .is_err()
+            );
+        }
+        for field in ["background", "read_only"] {
+            let mut denied = action.clone();
+            denied[field] = json!(true);
+            assert!(LowercaseBashTool.execute(denied, &context).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn model_reads_record_only_enabled_discovered_skill_documents() {
+        use crate::tools::file_tool::ReadTool;
+
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let _home = crate::test_support::SealedHome::at(&root.join("home"));
+        let workspace = root.join("workspace");
+        let skills = workspace.join(".codewhale/skills");
+        write_skill(&skills, "fixture-open", "Model skill", "Read the fixture");
+        write_skill(
+            &skills,
+            "fixture-disabled",
+            "Disabled skill",
+            "Do not activate",
+        );
+        write_skill(
+            &skills,
+            "fixture-closed",
+            "Explicit skill",
+            "Read when asked",
+        );
+        write_skill(
+            &workspace,
+            "fixture-ordinary",
+            "Ordinary document",
+            "No skill activation",
+        );
+        let policy = skills.join("fixture-closed/agents");
+        fs::create_dir(&policy).unwrap();
+        fs::write(
+            policy.join("openai.yaml"),
+            "policy:\n  allow_implicit_invocation: false\n",
+        )
+        .unwrap();
+        codewhale_runtime::skill_state::SkillStateStore::load_default()
+            .unwrap()
+            .set_enabled("fixture-disabled", false)
+            .unwrap();
+        crate::test_support::trust_workspace(&workspace);
+        let workspace_context = |dir: &std::path::Path| {
+            ToolContext::new(dir).with_skills_config(
+                dir.join(".codewhale/skills"),
+                std::sync::Arc::new(codewhale_runtime::config::SkillsConfig {
+                    scan_codewhale_only: Some(true),
+                    ..Default::default()
+                }),
+            )
+        };
+        let context = workspace_context(&workspace);
+        let result = ReadTool
+            .execute(
+                json!({"path":".codewhale/skills/fixture-open/SKILL.md"}),
+                &context,
+            )
+            .await
+            .unwrap();
+        let metadata = result.metadata.unwrap();
+        assert_eq!(metadata["skill_invocation"], "implicit_read");
+        assert_eq!(metadata["skill_name"], "fixture-open");
+        for path in [
+            ".codewhale/skills/fixture-closed/SKILL.md",
+            ".codewhale/skills/fixture-disabled/SKILL.md",
+            "fixture-ordinary/SKILL.md",
+        ] {
+            let result = ReadTool
+                .execute(json!({"path":path}), &context)
+                .await
+                .unwrap();
+            assert!(result.metadata.unwrap().get("skill_invocation").is_none());
+        }
+        let empty = ReadTool
+            .execute(
+                json!({"path":".codewhale/skills/fixture-open/SKILL.md","limit":0}),
+                &context,
+            )
+            .await
+            .unwrap();
+        assert!(empty.metadata.unwrap().get("skill_invocation").is_none());
+        let case_peer = skills.join("Fixture-open");
+        match fs::create_dir(&case_peer) {
+            Ok(()) => {
+                let path = case_peer.join("SKILL.md");
+                fs::write(
+                    &path,
+                    "---\nname: case-peer\ndescription: Case peer\ndisable-model-invocation: true\n---\nExplicit body",
+                )
+                .unwrap();
+                assert!(implicit_skill_read(&path, &context).await.is_none());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("create case-sensitive skill peer: {error}"),
+        }
+        #[cfg(unix)]
+        {
+            let alias = root.join("workspace-alias");
+            std::os::unix::fs::symlink(&workspace, &alias).unwrap();
+            let alias_context = workspace_context(&alias);
+            let path = skills.join("fixture-open/SKILL.md");
+            assert_eq!(
+                implicit_skill_read(&path, &alias_context).await.as_deref(),
+                Some("fixture-open")
+            );
+        }
     }
 
     #[test]
@@ -704,7 +1021,8 @@ mod tests {
     fn collect_companion_files_lists_siblings_excluding_skill_md() {
         let tmp = tempdir().unwrap();
         let skill_dir = tmp.path().join("rich-skill");
-        fs::create_dir_all(&skill_dir).unwrap();
+        fs::create_dir_all(skill_dir.join("references")).unwrap();
+        fs::create_dir_all(skill_dir.join(".hidden")).unwrap();
         fs::write(
             skill_dir.join("SKILL.md"),
             "---\nname: rich-skill\ndescription: x\n---\nbody\n",
@@ -712,19 +1030,27 @@ mod tests {
         .unwrap();
         fs::write(skill_dir.join("script.py"), "print('hi')").unwrap();
         fs::write(skill_dir.join("data.json"), "{}").unwrap();
-        // Nested directory — skipped by collect_companion_files.
-        fs::create_dir_all(skill_dir.join("subdir")).unwrap();
+        fs::write(skill_dir.join("references/guide.md"), "# guide").unwrap();
+        fs::write(skill_dir.join(".hidden/secret.txt"), "skip").unwrap();
 
         let registry = SkillRegistry::discover(tmp.path());
         let skill = registry.get("rich-skill").unwrap();
         let files = collect_companion_files(skill);
-        let names: Vec<String> = files
+        let rels: Vec<String> = files
             .iter()
-            .filter_map(|p| p.file_name().and_then(|s| s.to_str().map(str::to_string)))
+            .filter_map(|p| {
+                p.strip_prefix(&skill_dir)
+                    .ok()
+                    .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            })
             .collect();
         assert_eq!(
-            names,
-            vec!["data.json".to_string(), "script.py".to_string()]
+            rels,
+            vec![
+                "data.json".to_string(),
+                "references/guide.md".to_string(),
+                "script.py".to_string(),
+            ]
         );
     }
 
@@ -742,6 +1068,7 @@ mod tests {
             description: "delegate work".to_string(),
             localized_descriptions: std::collections::HashMap::new(),
             invocation: codewhale_skill_install::skill_parse::SkillInvocation::ModelAndUser,
+            dependencies: Default::default(),
             aliases: Vec::new(),
             argument_hint: None,
             body: "cached body".to_string(),
@@ -802,6 +1129,7 @@ mod tests {
             description: "hello".to_string(),
             localized_descriptions: std::collections::HashMap::new(),
             invocation: codewhale_skill_install::skill_parse::SkillInvocation::ModelAndUser,
+            dependencies: Default::default(),
             aliases: Vec::new(),
             argument_hint: None,
             body: "reviewed body".to_string(),
@@ -910,6 +1238,56 @@ mod tests {
             !body.contains("File action=") && !body.contains("through Bash"),
             "{body}"
         );
+    }
+
+    #[test]
+    fn skill_list_line_keeps_localized_trigger_and_honours_cap() {
+        let tmp = tempdir().unwrap();
+        let summary = "Собирает подробный отчёт по результатам работы команды и оформляет его в виде структурированного документа с разделами и таблицами для руководства компании";
+        let description = format!("{summary}. Триггеры: когда пользователь просит собрать отчёт");
+        write_skill(tmp.path(), "report-skill", &description, "body");
+        let registry = SkillRegistry::discover(tmp.path());
+        let skill = registry.get("report-skill").unwrap();
+
+        let short = format_skill_list_line(skill, None, 120);
+        assert!(
+            short.contains("когда пользователь просит собрать отчёт"),
+            "{short}"
+        );
+        assert!(short.contains('…'), "{short}");
+        assert!(!short.contains("для руководства компании"), "{short}");
+
+        let full = format_skill_list_line(skill, None, 800);
+        assert!(full.contains(&description), "{full}");
+        assert!(!full.contains('…'), "{full}");
+    }
+
+    #[test]
+    fn format_skill_body_reports_companions_past_the_cap() {
+        let tmp = tempdir().unwrap();
+        write_skill(tmp.path(), "big-skill", "x", "body");
+        let skill_dir = tmp.path().join("big-skill");
+        fs::create_dir_all(skill_dir.join("assets")).unwrap();
+        fs::create_dir_all(skill_dir.join("references")).unwrap();
+        fs::create_dir_all(skill_dir.join("__pycache__")).unwrap();
+        for i in 0..200 {
+            fs::write(skill_dir.join(format!("assets/file-{i:03}.bin")), "x").unwrap();
+        }
+        fs::write(skill_dir.join("__pycache__/junk.pyc"), "x").unwrap();
+        fs::write(skill_dir.join("references/guide.md"), "# guide").unwrap();
+        fs::write(skill_dir.join("run.sh"), "echo").unwrap();
+
+        let registry = SkillRegistry::discover(tmp.path());
+        let skill = registry.get("big-skill").unwrap();
+        let body = format_skill_body(skill);
+        assert!(body.contains("run.sh"), "{body}");
+        let guide = std::path::Path::new("references").join("guide.md");
+        assert!(body.contains(&*guide.to_string_lossy()), "{body}");
+        assert!(!body.contains("junk.pyc"), "{body}");
+        assert!(body.contains("more files not listed"), "{body}");
+        let (listed, unlisted) = collect_companion_files_with_overflow(skill);
+        assert!(listed.len() <= MAX_COMPANION_FILES);
+        assert_eq!(listed.len() + unlisted, 202);
     }
 
     #[test]
@@ -1210,32 +1588,51 @@ mod tests {
         );
     }
 
-    #[test]
-    fn creator_skill_body_is_followed_by_base_directory_and_host_notes() {
+    #[tokio::test]
+    async fn disabled_memory_note_is_added_only_to_the_bundled_forget_skill() {
         let _lock = crate::test_support::lock_test_env();
+        for bundled in [true, false] {
+            let tmp = tempdir().unwrap();
+            let _home = crate::test_support::EnvVarGuard::set("HOME", tmp.path().join("home"));
+            let _cw_home =
+                crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", tmp.path().join("cw-home"));
+            let owned = codewhale_runtime::config::owned_skills_dir().unwrap();
+            if bundled {
+                codewhale_skills::install_system_skills(&owned, &Default::default()).unwrap();
+            } else {
+                write_skill(&owned, "forget", "Forget a stash", "Drop the named stash.");
+            }
+            let workspace = tmp.path().join("workspace");
+            fs::create_dir_all(&workspace).unwrap();
+            let loaded = LoadSkillTool
+                .execute(json!({"name": "forget"}), &ToolContext::new(workspace))
+                .await
+                .unwrap();
+            assert_eq!(
+                loaded
+                    .content
+                    .contains("Persistent user memory is currently disabled"),
+                bundled,
+                "{}",
+                loaded.content
+            );
+        }
+    }
+
+    #[test]
+    fn native_starter_reports_its_installed_base_directory() {
         let tmp = tempdir().unwrap();
-        let _home =
-            crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", tmp.path().join("home"));
-        let owned = codewhale_runtime::config::owned_skills_dir().unwrap();
-        codewhale_skills::install_system_skills(&owned, &Default::default()).unwrap();
-
-        let registry = SkillRegistry::discover(&owned);
-        let skill = registry.get("cordis-plugin-development").unwrap();
+        codewhale_skills::install_system_skills(tmp.path(), &Default::default()).unwrap();
+        let pack = tmp.path().join(".system");
+        let registry = SkillRegistry::discover(&pack);
+        let skill = registry.get("plugin-creator").unwrap();
         let rendered = format_skill_body(skill);
-        let body_end = rendered.find(skill.body.trim()).unwrap() + skill.body.trim().len();
-        let tail = &rendered[body_end..];
-        let base = format!(
-            "\nBase directory for this skill: `{}`\n",
-            owned.join("cordis-plugin-development").display()
-        );
-        let tail = tail.strip_prefix('\n').unwrap();
-        assert!(tail.starts_with(&base), "{tail}");
-        assert!(tail[base.len()..].starts_with("\n## Host notes: Codewhale\n\n"));
-
-        let plain = registry.get("agent-experience").unwrap();
-        let plain = format_skill_body(plain);
-        assert!(plain.contains("Base directory for this skill"));
-        assert!(!plain.contains("Host notes"));
+        assert!(rendered.contains(skill.body.trim()));
+        assert!(rendered.contains(&format!(
+            "Base directory for this skill: `{}`",
+            skill.path.parent().unwrap().display()
+        )));
+        assert!(!rendered.contains("## Host notes"));
     }
 
     #[tokio::test]

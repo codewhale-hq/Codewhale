@@ -8,7 +8,7 @@ export const docsWeb: DocsWebDict = {
   bodyClassName: "text-ink-soft leading-[1.9] tracking-wide",
   title: "打开浏览器客户端",
   lede:
-    "比起终端，更喜欢浏览器窗口？Codewhale 可以在你的机器上提供自己的客户端。它只是同一个本地会话的另一种视图——审批相同、沙箱相同，也不需要账户。",
+    "比起终端，更喜欢浏览器窗口？Codewhale 可以在你的机器上提供自己的客户端。它只是同一个本地会话的另一种视图——审批相同、沙箱相同，也不需要账号。",
   sections: [
     {
       id: "start",
@@ -48,7 +48,7 @@ export const docsWeb: DocsWebDict = {
       title: "在网页应用中接着使用会话",
       blocks: [
         {
-          p: "这是另一回事：它把已经在终端里运行的会话交给已登录的 Codewhale 网页应用，让你可以换一台设备继续。这需要一个 [Codewhale 账户](/docs/auth#account)。",
+          p: "这是另一回事：它把已经在终端里运行的会话交给已登录的 Codewhale 网页应用，让你可以换一台设备继续。这需要一个 [Codewhale 账号](/docs/auth#account)。",
         },
         {
           code: `/rc          # in the running session; approve the one-time code in your browser

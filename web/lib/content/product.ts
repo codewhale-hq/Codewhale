@@ -8,7 +8,7 @@
  * the community graphical frontend — a separate project from this repository's
  * own VS Code extension — exactly as README.md links it.
  * Nothing here claims cloud execution; the hosted web app is not open;
- * desktop is a development build.
+ * the desktop state follows data/desktop-published-release.json.
  * Counts (providers, tools, sandbox backends) come from the facts layer at
  * render time, never typed here.
  */
@@ -100,7 +100,7 @@ export const PRODUCT_COPY = {
   ],
 
   availabilityHeading: { en: "Where it runs", zh: "运行平台" },
-  availability: AVAILABILITY_ROWS.filter((row) => row.pages.includes("product")),
+  availability: AVAILABILITY_ROWS,
 
   controlHeading: { en: "Set permissions", zh: "设置权限" },
   modes: [

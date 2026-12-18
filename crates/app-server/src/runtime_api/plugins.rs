@@ -20,10 +20,10 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
 use axum::Json;
-use axum::body::Body;
-use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::body::{Body, to_bytes};
+use axum::extract::{ConnectInfo, Path, Query, RawQuery, State};
 use axum::http::uri::Authority;
-use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header};
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -41,10 +41,10 @@ use codewhale_plugins::mutation::{
     PluginMutationContext, PluginMutationOutcome, PluginMutationRequest,
 };
 use codewhale_plugins::types::{
-    LoadedPlugin, PluginDiagnostic, PluginDiagnosticLevel, PluginReviewEntry,
+    LoadedPlugin, PluginDiagnostic, PluginDiagnosticLevel, PluginReviewEntry, PluginScope,
 };
 
-use super::{ApiError, RuntimeApiState};
+use super::{ApiError, PolicyOrApiError, RuntimeApiState};
 
 const PLUGIN_UI_MAX_BYTES: u64 = 8 * 1024 * 1024;
 const PLUGIN_UI_SLOT: &str = "customize.plugins.detail";
@@ -57,11 +57,16 @@ const PLUGIN_UI_SEATS: [&str; 6] = [
     "command.row",
 ];
 const DSH_BOOTSTRAP_ENTRY: &str = "__codewhale_dsh_bootstrap.js";
-const DSH_FRAME_MODULES: [&str; 4] = [
+const DSH_FRAME_MODULES: [&str; 9] = [
     "react",
     "react-dom",
     "react-dom/client",
     "react/jsx-runtime",
+    "@deepseek-ai/dsh-client-store",
+    "@deepseek-ai/dsh-client-ui-primitives",
+    "@deepseek-ai/dsh-settings",
+    "@deepseek-ai/dsh-tools",
+    "@deepseek-ai/dsh-credentials",
 ];
 const DSH_ROUTE_METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 
@@ -70,7 +75,7 @@ enum DshSeat {
     Unsupported(&'static str),
 }
 
-const DSH_SEAT_TABLE: [(&str, DshSeat); 33] = [
+const DSH_SEAT_TABLE: [(&str, DshSeat); 41] = [
     ("plugins.bundle.config", DshSeat::Seat(PLUGIN_UI_SLOT)),
     ("plugins.row.config", DshSeat::Seat(PLUGIN_UI_SLOT)),
     ("plugins.tab", DshSeat::Seat(PLUGIN_UI_SLOT)),
@@ -79,9 +84,11 @@ const DSH_SEAT_TABLE: [(&str, DshSeat); 33] = [
     ("plugins.detail.actions", DshSeat::Seat(PLUGIN_UI_SLOT)),
     ("plugins.detail.badge", DshSeat::Seat(PLUGIN_UI_SLOT)),
     ("settings.section", DshSeat::Seat(PLUGIN_UI_SLOT)),
+    ("settings.section.icon", DshSeat::Seat(PLUGIN_UI_SLOT)),
     ("settings.plugin.item", DshSeat::Seat(PLUGIN_UI_SLOT)),
     ("settings.general.item", DshSeat::Seat(PLUGIN_UI_SLOT)),
     ("settings.plugins.tab", DshSeat::Seat(PLUGIN_UI_SLOT)),
+    ("web-ui.plugin.item", DshSeat::Seat(PLUGIN_UI_SLOT)),
     (
         "conversation.chat.node",
         DshSeat::Seat("conversation.chat.node"),
@@ -92,6 +99,10 @@ const DSH_SEAT_TABLE: [(&str, DshSeat); 33] = [
     ),
     (
         "conversation.chat.assistant-actions",
+        DshSeat::Seat("conversation.chat.node"),
+    ),
+    (
+        "conversation.chat.commandview",
         DshSeat::Seat("conversation.chat.node"),
     ),
     (
@@ -124,9 +135,16 @@ const DSH_SEAT_TABLE: [(&str, DshSeat); 33] = [
         DshSeat::Seat("conversation.composer.dock"),
     ),
     ("sidebar.right.pane.tab", DshSeat::Seat("workpane.panel")),
+    (
+        "sidebar.right.pane.tab.title",
+        DshSeat::Seat("workpane.panel"),
+    ),
+    ("shell.overlay", DshSeat::Seat("workpane.panel")),
+    ("main", DshSeat::Seat("workpane.panel")),
     ("main.conversation", DshSeat::Seat("workpane.panel")),
     ("main.page-menu", DshSeat::Seat("workpane.panel")),
     ("sidebar.panellist", DshSeat::Seat("sidebar.section")),
+    ("sidebar.channels", DshSeat::Seat("sidebar.section")),
     ("sidebar.workspaces", DshSeat::Seat("sidebar.section")),
     ("sidebar.footer.action", DshSeat::Seat("sidebar.section")),
     (
@@ -139,11 +157,15 @@ const DSH_SEAT_TABLE: [(&str, DshSeat); 33] = [
     ),
     (
         "conversation.session.header.actions",
-        DshSeat::Unsupported("no ADE seat yet"),
+        DshSeat::Seat("command.row"),
+    ),
+    (
+        "conversation.session.header.lineage",
+        DshSeat::Seat("command.row"),
     ),
     (
         "conversation.session.header.utilities",
-        DshSeat::Unsupported("no ADE seat yet"),
+        DshSeat::Seat("command.row"),
     ),
     ("contextMenu.icon", DshSeat::Unsupported("no ADE seat yet")),
 ];
@@ -194,6 +216,8 @@ pub(super) struct PluginSummaryEntry {
     pub(super) enabled: bool,
     pub(super) trust_status: &'static str,
     pub(super) active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) native_service_state: Option<&'static str>,
     pub(super) approved_by: Option<PluginApprover>,
     pub(super) enabled_by: Option<PluginApprover>,
     pub(super) cohort: PluginCohort,
@@ -270,12 +294,31 @@ pub(super) struct PluginDetailResponse {
     #[serde(flatten)]
     pub(super) summary: PluginSummaryEntry,
     pub(super) repository: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) installed_from: Option<String>,
     pub(super) license: Option<String>,
     pub(super) keywords: Vec<String>,
     pub(super) staged: bool,
     pub(super) reviewed_at: Option<String>,
     pub(super) review_history: Vec<PluginReviewEntry>,
     pub(super) review: PluginReviewPayload,
+    pub(super) ui_slots: Vec<PluginUiSlotDeclaration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) ui_slots_unavailable: Option<PluginUiSlotsUnavailable>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct PluginUiSlotDeclaration {
+    pub(super) slot: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) dsh_slot: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct PluginUiSlotsUnavailable {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) code: Option<&'static str>,
+    pub(super) message: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -468,10 +511,18 @@ fn summary_host_services(
         .collect()
 }
 
+fn needs_native_review(plugin: &LoadedPlugin) -> bool {
+    codewhale_plugins::builtin::is_bundled_agent_teams(plugin.scope, plugin.name())
+        && plugin.trusted()
+        && plugin.approved_by.is_none()
+        && plugin.inventory.native > 0
+}
+
 fn plugin_summary(
     plugin: &LoadedPlugin,
     registry: Option<&codewhale_plugins::PluginRegistry>,
 ) -> PluginSummaryEntry {
+    let needs_native_review = needs_native_review(plugin);
     PluginSummaryEntry {
         id: plugin.id.as_str().to_string(),
         name: plugin.name().to_string(),
@@ -490,10 +541,31 @@ fn plugin_summary(
         scope: plugin.scope.as_str(),
         origin: plugin.origin.as_str(),
         path: plugin.canonical_root.display().to_string(),
-        state: plugin.state_label(),
-        enabled: plugin.enabled,
-        trust_status: plugin.trust_status.as_str(),
-        active: plugin.active(),
+        state: if needs_native_review {
+            "disabled"
+        } else {
+            plugin.state_label()
+        },
+        enabled: plugin.enabled && !needs_native_review,
+        trust_status: if needs_native_review {
+            "not-reviewed"
+        } else {
+            plugin.trust_status.as_str()
+        },
+        active: plugin.active() && !needs_native_review,
+        native_service_state: (plugin.inventory.native > 0).then(|| {
+            if needs_native_review {
+                return "needs_review";
+            }
+            if !plugin.active() || !codewhale_plugins::activation::extension_host_policy_enabled() {
+                return "disabled";
+            }
+            registry
+                .and_then(|registry| registry.authority_for(plugin.id.as_str()))
+                .map_or("not_started", |authority| {
+                    codewhale_engine::extension_host::manager().native_service_state(&authority)
+                })
+        }),
         approved_by: plugin.approved_by.clone(),
         enabled_by: plugin.enabled_by.clone(),
         cohort: cohort_of(plugin.approved_by.as_ref()),
@@ -595,15 +667,29 @@ async fn plugin_detail(
     plugin: &LoadedPlugin,
     registry: Option<&codewhale_plugins::PluginRegistry>,
 ) -> PluginDetailResponse {
+    let installed_from = if plugin.scope == PluginScope::User {
+        let bundle_root = plugin.canonical_root.clone();
+        tokio::task::spawn_blocking(move || {
+            codewhale_plugins::install::installed_from(&bundle_root)
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
     PluginDetailResponse {
         summary: plugin_summary(plugin, registry),
         repository: plugin.manifest.plugin.repository.clone(),
+        installed_from,
         license: plugin.manifest.plugin.license.clone(),
         keywords: plugin.manifest.plugin.keywords.clone(),
         staged: plugin.staged_root.is_some(),
         reviewed_at: plugin.reviewed_at.clone(),
         review_history: plugin.review_history.clone(),
         review: review_payload(plugin, registry).await,
+        ui_slots: Vec::new(),
+        ui_slots_unavailable: None,
     }
 }
 
@@ -679,6 +765,8 @@ fn ui_content_type(path: &FsPath) -> &'static str {
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("ico") => "image/x-icon",
         Some("woff") => "font/woff",
         Some("woff2") => "font/woff2",
         Some("ttf") => "font/ttf",
@@ -687,13 +775,21 @@ fn ui_content_type(path: &FsPath) -> &'static str {
 }
 
 fn is_dsh_static_ui_asset(path: &FsPath) -> bool {
-    matches!(
-        path.extension()
-            .and_then(std::ffi::OsStr::to_str)
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("css" | "svg" | "png" | "jpg" | "jpeg" | "webp" | "woff" | "woff2" | "ttf")
-    )
+    let ext = path
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some(
+            "css" | "svg" | "png" | "jpg" | "jpeg" | "webp" | "gif" | "ico" | "woff" | "woff2"
+            | "ttf",
+        ) => true,
+        Some("json") => !matches!(
+            path.file_name().and_then(std::ffi::OsStr::to_str),
+            Some("package.json" | "CONVERSION.json")
+        ),
+        _ => false,
+    }
 }
 
 fn ui_asset_response(bytes: Vec<u8>, content_type: &'static str) -> Response {
@@ -705,10 +801,19 @@ fn ui_asset_response(bytes: Vec<u8>, content_type: &'static str) -> Response {
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     if content_type == "image/svg+xml" {
         headers.insert(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+        );
+    } else {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; sandbox"),
         );
     }
     response
@@ -716,15 +821,21 @@ fn ui_asset_response(bytes: Vec<u8>, content_type: &'static str) -> Response {
 
 #[derive(Clone)]
 struct PluginUiGrant {
+    service: Arc<tokio::sync::OnceCell<PluginRouteService>>,
     selector: String,
     authority: codewhale_config::PluginAuthority,
-    state_file: Arc<std::fs::File>,
+    state_file: Option<Arc<std::fs::File>>,
     root: PathBuf,
     root_file: Arc<std::fs::File>,
     ui_prefix: PathBuf,
     file_hashes: Arc<BTreeMap<PathBuf, String>>,
     expires: std::time::Instant,
     dsh: Option<Arc<DshServed>>,
+}
+
+struct PluginRouteService {
+    _attachment: codewhale_engine::extension_host::HostAttachment,
+    _expiry_cancel: tokio::sync::oneshot::Sender<()>,
 }
 
 struct DshClosure {
@@ -860,7 +971,10 @@ fn verified_ui_file(grant: &PluginUiGrant, relative: &FsPath) -> Result<Vec<u8>,
     Ok(bytes)
 }
 
-fn admit_ui_grant(state: &RuntimeApiState, grant: &PluginUiGrant) -> Result<(), ApiError> {
+fn admit_ui_grant(
+    state: &RuntimeApiState,
+    grant: &PluginUiGrant,
+) -> Result<Arc<codewhale_plugins::PluginRegistry>, ApiError> {
     if grant.expires <= std::time::Instant::now() {
         return Err(ui_stale_revision());
     }
@@ -874,11 +988,11 @@ fn admit_ui_grant(state: &RuntimeApiState, grant: &PluginUiGrant) -> Result<(), 
     }
     codewhale_plugins::registry::capture_plugin_state_authority(
         &grant.authority,
-        Some(&grant.state_file),
+        grant.state_file.as_deref(),
     )
     .map_err(|_| ui_stale_revision())?;
     ui_root_matches(grant).map_err(|_| ui_stale_revision())?;
-    Ok(())
+    Ok(registry)
 }
 
 fn valid_dsh_slot_key(key: &str) -> bool {
@@ -1193,12 +1307,23 @@ fn dsh_bootstrap(
     Ok(out.into_bytes())
 }
 
-fn prepare_plugin_ui(
-    state: &RuntimeApiState,
-    selector: &str,
-    seat: &str,
-    dsh_slot: Option<&str>,
-) -> Result<PreparedPluginUi, ApiError> {
+enum PluginUiSource {
+    Dsh {
+        closure: DshClosure,
+        declared: Vec<&'static (&'static str, DshSeat)>,
+    },
+    Native {
+        raw_entry: String,
+    },
+}
+
+struct LoadedPluginUi {
+    plugin: LoadedPlugin,
+    grant: PluginUiGrant,
+    source: PluginUiSource,
+}
+
+fn load_plugin_ui(state: &RuntimeApiState, selector: &str) -> Result<LoadedPluginUi, ApiError> {
     let registry = registry_for_state(state);
     let plugin = registry
         .get(selector)
@@ -1241,9 +1366,10 @@ fn prepare_plugin_ui(
         return Err(ui_stale_revision());
     }
     let mut grant = PluginUiGrant {
+        service: Default::default(),
         selector: selector.to_string(),
         authority,
-        state_file: Arc::new(state_file),
+        state_file: state_file.map(Arc::new),
         root,
         root_file: Arc::new(root_file),
         ui_prefix: PathBuf::new(),
@@ -1312,35 +1438,123 @@ fn prepare_plugin_ui(
                 plugin.name()
             )));
         }
-        let key = admit_dsh_seat(&plugin, seat, dsh_slot, &declared_dsh_keys(&verified))?;
-        grant.dsh = Some(Arc::new(DshServed { closure }));
-        admit_ui_grant(state, &grant)?;
-        return Ok(PreparedPluginUi {
-            entry: DSH_BOOTSTRAP_ENTRY.to_string(),
-            dsh_slot: Some(key),
-            bridge: Some(dsh_bridge()?),
+        let declared = declared_dsh_keys(&verified);
+        return Ok(LoadedPluginUi {
+            plugin,
             grant,
+            source: PluginUiSource::Dsh { closure, declared },
         });
     }
+    let raw_entry = ui_client_entry(&manifest).unwrap_or_else(|| "client.js".into());
+    Ok(LoadedPluginUi {
+        plugin,
+        grant,
+        source: PluginUiSource::Native { raw_entry },
+    })
+}
+
+fn admit_native_seat(
+    plugin: &LoadedPlugin,
+    seat: &str,
+    dsh_slot: Option<&str>,
+) -> Result<(), ApiError> {
     if seat != PLUGIN_UI_SLOT || dsh_slot.is_some() {
-        return Err(seat_not_admitted(&plugin, seat, dsh_slot));
+        return Err(seat_not_admitted(plugin, seat, dsh_slot));
     }
-    let raw = ui_client_entry(&manifest).unwrap_or_else(|| "client.js".into());
-    let relative = ui_relative_path(&raw).map_err(|reason| {
+    Ok(())
+}
+
+fn verified_native_entry(
+    plugin: &LoadedPlugin,
+    grant: &PluginUiGrant,
+    raw: &str,
+) -> Result<PathBuf, ApiError> {
+    let relative = ui_relative_path(raw).map_err(|reason| {
         ApiError::bad_request(format!(
             "plugin '{}' dsh.client entry '{raw}' is invalid: {reason}",
             plugin.name()
         ))
     })?;
-    verified_ui_file(&grant, &grant.ui_prefix.join(&relative))
-        .map_err(|error| ui_file_refusal(&plugin, &ui_relative_display(&relative), error))?;
-    admit_ui_grant(state, &grant)?;
-    Ok(PreparedPluginUi {
-        entry: ui_relative_display(&relative),
-        dsh_slot: None,
-        bridge: None,
+    verified_ui_file(grant, &grant.ui_prefix.join(&relative))
+        .map_err(|error| ui_file_refusal(plugin, &ui_relative_display(&relative), error))?;
+    Ok(relative)
+}
+
+fn prepare_plugin_ui(
+    state: &RuntimeApiState,
+    selector: &str,
+    seat: &str,
+    dsh_slot: Option<&str>,
+) -> Result<PreparedPluginUi, ApiError> {
+    let LoadedPluginUi {
+        plugin,
+        mut grant,
+        source,
+    } = load_plugin_ui(state, selector)?;
+    match source {
+        PluginUiSource::Dsh { closure, declared } => {
+            let key = admit_dsh_seat(&plugin, seat, dsh_slot, &declared)?;
+            grant.dsh = Some(Arc::new(DshServed { closure }));
+            admit_ui_grant(state, &grant)?;
+            Ok(PreparedPluginUi {
+                entry: DSH_BOOTSTRAP_ENTRY.to_string(),
+                dsh_slot: Some(key),
+                bridge: Some(dsh_bridge()?),
+                grant,
+            })
+        }
+        PluginUiSource::Native { raw_entry } => {
+            admit_native_seat(&plugin, seat, dsh_slot)?;
+            let relative = verified_native_entry(&plugin, &grant, &raw_entry)?;
+            admit_ui_grant(state, &grant)?;
+            Ok(PreparedPluginUi {
+                entry: ui_relative_display(&relative),
+                dsh_slot: None,
+                bridge: None,
+                grant,
+            })
+        }
+    }
+}
+
+fn admitted_ui_slots(
+    state: &RuntimeApiState,
+    selector: &str,
+) -> Result<Vec<PluginUiSlotDeclaration>, ApiError> {
+    let LoadedPluginUi {
+        plugin,
         grant,
-    })
+        source,
+    } = load_plugin_ui(state, selector)?;
+    let mut slots = Vec::new();
+    match &source {
+        PluginUiSource::Dsh { declared, .. } => {
+            for seat in PLUGIN_UI_SEATS {
+                for (key, _) in declared.iter().copied() {
+                    if admit_dsh_seat(&plugin, seat, Some(*key), declared).is_ok() {
+                        slots.push(PluginUiSlotDeclaration {
+                            slot: seat,
+                            dsh_slot: Some((*key).to_string()),
+                        });
+                    }
+                }
+            }
+        }
+        PluginUiSource::Native { raw_entry } => {
+            verified_native_entry(&plugin, &grant, raw_entry)?;
+            slots.extend(
+                PLUGIN_UI_SEATS
+                    .into_iter()
+                    .filter(|seat| admit_native_seat(&plugin, seat, None).is_ok())
+                    .map(|slot| PluginUiSlotDeclaration {
+                        slot,
+                        dsh_slot: None,
+                    }),
+            );
+        }
+    }
+    admit_ui_grant(state, &grant)?;
+    Ok(slots)
 }
 
 fn plugin_ui_base(
@@ -1417,7 +1631,7 @@ fn plugin_ui_base(
 async fn run_plugin_mutation(
     state: &RuntimeApiState,
     request: PluginMutationRequest,
-) -> Result<PluginMutationResponse, ApiError> {
+) -> Result<PluginMutationResponse, PolicyOrApiError> {
     let network = {
         let config = state.config.read();
         config
@@ -1454,15 +1668,23 @@ async fn run_plugin_mutation(
     // the same wording the skill lifecycle API uses.
     let outcome = match &receipt.outcome {
         PluginMutationOutcome::NeedsApproval(host) => {
-            return Err(ApiError::forbidden(format!(
-                "network access to '{host}' requires explicit approval; \
-                 approve the host in your network policy before installing this plugin"
-            )));
+            return Err(PolicyOrApiError::Policy {
+                message: format!(
+                    "network access to '{host}' requires explicit approval; \
+                     approve the host in your network policy before installing this plugin"
+                ),
+                code: "network_approval_required",
+                host: host.clone(),
+            });
         }
         PluginMutationOutcome::NetworkDenied(host) => {
-            return Err(ApiError::forbidden(format!(
-                "network access to '{host}' was denied by the active network policy"
-            )));
+            return Err(PolicyOrApiError::Policy {
+                message: format!(
+                    "network access to '{host}' was denied by the active network policy"
+                ),
+                code: "network_denied",
+                host: host.clone(),
+            });
         }
         PluginMutationOutcome::Installed => "installed",
         PluginMutationOutcome::Updated => "updated",
@@ -1837,7 +2059,26 @@ pub(super) async fn get_plugin(
         .get(&selector)
         .cloned()
         .ok_or_else(|| ApiError::not_found(format!("plugin '{selector}' not found")))?;
-    Ok(Json(plugin_detail(&plugin, Some(&registry)).await))
+    let mut detail = plugin_detail(&plugin, Some(&registry)).await;
+    let policy = codewhale_plugins::activation::extension_host_policy_enabled();
+    let state_for_slots = state.clone();
+    let slots = tokio::task::spawn_blocking(move || {
+        let _scope = codewhale_plugins::activation::PolicyScope::propagate(policy);
+        admitted_ui_slots(&state_for_slots, &selector)
+    })
+    .await
+    .map_err(|_| ApiError::internal("plugin UI slot listing failed"))?;
+    match slots {
+        Ok(slots) => detail.ui_slots = slots,
+        Err(error) if error.code == Some("plugin_ui_not_declared") => {}
+        Err(error) => {
+            detail.ui_slots_unavailable = Some(PluginUiSlotsUnavailable {
+                code: error.code,
+                message: error.message,
+            });
+        }
+    }
+    Ok(Json(detail))
 }
 
 pub(super) async fn get_plugin_ui(
@@ -1903,6 +2144,9 @@ pub(super) async fn get_plugin_ui(
     }))
 }
 
+const MAX_PLUGIN_ROUTE_RESPONSE_HEADERS: usize = 64;
+const MAX_PLUGIN_ROUTE_HEADER_VALUE_BYTES: usize = 8 * 1024;
+
 fn grant_for_request(
     state: &RuntimeApiState,
     selector: &str,
@@ -1928,40 +2172,139 @@ fn grant_for_request(
     Ok((grant, revision))
 }
 
+fn allowlisted_plugin_route_request_headers(headers: &HeaderMap) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (name, value) in headers {
+        let lower = name.as_str().to_ascii_lowercase();
+        let allowed = matches!(
+            lower.as_str(),
+            "content-type" | "accept" | "accept-language"
+        ) || (lower.starts_with("x-")
+            && !lower.starts_with("x-codewhale-")
+            && !lower.starts_with("x-deepseek-")
+            && !lower.starts_with("x-forwarded-")
+            && !lower.starts_with("x-auth-")
+            && lower != "x-real-ip"
+            && lower != "x-api-key");
+        if !allowed {
+            continue;
+        }
+        if let Ok(text) = value.to_str() {
+            out.push((lower, text.to_string()));
+        }
+    }
+    out
+}
+
+fn is_stripped_plugin_route_response_header(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "set-cookie"
+            | "authorization"
+            | "cookie"
+            | "www-authenticate"
+            | "proxy-authenticate"
+            | "content-security-policy"
+            | "content-security-policy-report-only"
+            | "referrer-policy"
+            | "location"
+            | "content-length"
+            | "transfer-encoding"
+            | "connection"
+            | "keep-alive"
+            | "upgrade"
+            | "strict-transport-security"
+            | "x-frame-options"
+            | "cache-control"
+            | "x-content-type-options"
+    ) || lower.starts_with("access-control-")
+}
+
+async fn validated_service_grant(
+    state: &RuntimeApiState,
+    selector: &str,
+    headers: &HeaderMap,
+) -> Result<
+    (
+        PluginUiGrant,
+        String,
+        Arc<codewhale_plugins::PluginRegistry>,
+    ),
+    ApiError,
+> {
+    let (grant, revision) = grant_for_request(state, selector, headers)?;
+    let state = state.clone();
+    let policy = codewhale_plugins::activation::extension_host_policy_enabled();
+    tokio::task::spawn_blocking(move || {
+        let _scope = codewhale_plugins::activation::PolicyScope::propagate(policy);
+        codewhale_plugins::registry::verify_plugin_authority(&grant.authority)
+            .map_err(|_| ui_stale_revision())?;
+        let registry = admit_ui_grant(&state, &grant)?;
+        if state.plugin_ui_grants.get(&revision).is_none() {
+            return Err(ui_stale_revision());
+        }
+        Ok((grant, revision, registry))
+    })
+    .await
+    .map_err(|_| ApiError::internal("plugin service check failed"))?
+}
+
+pub(super) async fn get_plugin_service(
+    State(state): State<RuntimeApiState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(selector): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    if !peer.ip().is_loopback() {
+        return Err(ApiError::forbidden(
+            "plugin service state is available only from loopback",
+        ));
+    }
+    let (grant, revision, registry) = validated_service_grant(&state, &selector, &headers).await?;
+    let plugin = registry.get(&selector).ok_or_else(ui_stale_revision)?;
+    let (service_state, reason) = if plugin.inventory.native == 0 {
+        ("not_declared", None)
+    } else if !codewhale_plugins::activation::extension_host_policy_enabled() {
+        ("disabled", None)
+    } else if needs_native_review(plugin) {
+        ("needs_review", None)
+    } else {
+        codewhale_engine::extension_host::manager().native_service_status(&grant.authority)
+    };
+    let mut payload = serde_json::json!({"revision":revision,"state":service_state});
+    if let Some(reason) = reason {
+        payload["reason"] = serde_json::json!(reason);
+    }
+    Ok(Json(payload))
+}
+
 pub(super) async fn plugin_route_bridge(
     State(state): State<RuntimeApiState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path((selector, path)): Path<(String, String)>,
+    RawQuery(raw_query): RawQuery,
     method: axum::http::Method,
     headers: HeaderMap,
+    body: Body,
 ) -> Result<Response, ApiError> {
     if !peer.ip().is_loopback() {
         return Err(ApiError::forbidden(
             "plugin routes are available only from loopback",
         ));
     }
-    let (grant, revision) = grant_for_request(&state, &selector, &headers)?;
-    let state_for_route = state.clone();
+    let (grant, revision, registry) = validated_service_grant(&state, &selector, &headers).await?;
+    if grant.dsh.is_none() {
+        return Err(ApiError::forbidden(
+            "this plugin UI grant has no DSH client and no plugin routes",
+        )
+        .with_code("plugin_route_not_admitted"));
+    }
+    let authority = grant.authority.clone();
+    let service = grant.service.clone();
+    let expires = grant.expires;
     let policy = codewhale_plugins::activation::extension_host_policy_enabled();
-    tokio::task::spawn_blocking(move || {
-        let _scope = codewhale_plugins::activation::PolicyScope::propagate(policy);
-        codewhale_plugins::registry::verify_plugin_authority(&grant.authority)
-            .map_err(|_| ui_stale_revision())?;
-        admit_ui_grant(&state_for_route, &grant)?;
-        if state_for_route.plugin_ui_grants.get(&revision).is_none() {
-            return Err(ui_stale_revision());
-        }
-        if grant.dsh.is_none() {
-            return Err(ApiError::forbidden(
-                "this plugin UI grant has no DSH client and no plugin routes",
-            )
-            .with_code("plugin_route_not_admitted"));
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|_| ApiError::internal("plugin route check failed"))??;
-    ui_relative_path(&path).map_err(|reason| {
+    let relative = ui_relative_path(&path).map_err(|reason| {
         ApiError::bad_request(format!("plugin route path '{path}' is invalid: {reason}"))
     })?;
     if !DSH_ROUTE_METHODS.contains(&method.as_str()) {
@@ -1971,10 +2314,241 @@ pub(super) async fn plugin_route_bridge(
             code: None,
         });
     }
-    Err(ApiError::not_implemented(
-        "this Engine has no plugin web server to forward the route to yet",
-    )
-    .with_code("plugin_route_not_served"))
+    let max_req = codewhale_engine::extension_host::MAX_PLUGIN_ROUTE_REQUEST_BYTES;
+    let body_bytes = to_bytes(body, max_req).await.map_err(|_| {
+        ApiError::payload_too_large("plugin route request body exceeds the 4 MiB limit")
+    })?;
+    let path = format!("/{}", ui_relative_display(&relative));
+    let mut session_id = None;
+    let mut model = None;
+    let mut workspace = None;
+    let mut stop_turn = None;
+    if codewhale_plugins::builtin::is_bundled_agent_teams_id(
+        authority.plugin_id.as_str(),
+        &authority.plugin_name,
+    ) {
+        if registry
+            .get(&selector)
+            .is_none_or(|plugin| plugin.approved_by.is_none())
+        {
+            return Err(ApiError::forbidden(
+                "Review and enable Agent Teams before using its native service",
+            )
+            .with_code("plugin_review_required"));
+        }
+        if !(method == axum::http::Method::GET
+            && path.starts_with("/plugins/dsh-agent-teams/assets/"))
+        {
+            let mut stop = false;
+            let requested = match method {
+                axum::http::Method::GET if path == "/plugins/dsh-agent-teams/state" => {
+                    let mut ids = url::form_urlencoded::parse(
+                        raw_query.as_deref().unwrap_or_default().as_bytes(),
+                    )
+                    .filter(|(key, _)| key == "session");
+                    let first = ids.next().map(|(_, value)| value.into_owned());
+                    first.filter(|_| ids.next().is_none())
+                }
+                axum::http::Method::POST
+                    if matches!(
+                        path.as_str(),
+                        "/plugins/dsh-agent-teams/plan" | "/plugins/dsh-agent-teams/halt"
+                    ) =>
+                {
+                    serde_json::from_slice::<Value>(&body_bytes)
+                        .ok()
+                        .and_then(|body| {
+                            stop = path.ends_with("/halt")
+                                || body.get("action")?.as_str()? == "discard";
+                            body.get("sessionId")?.as_str().map(str::to_owned)
+                        })
+                }
+                _ => None,
+            }
+            .filter(|id| !id.is_empty() && id.trim() == id)
+            .ok_or_else(|| ApiError::bad_request("Agent Teams requires one local conversation"))?;
+            let thread = state
+                .runtime_threads
+                .get_thread(&requested)
+                .await
+                .map_err(super::map_thread_err)?;
+            if thread.id != requested || thread.archived || thread.workspace != registry.workspace()
+            {
+                return Err(ApiError::forbidden(
+                    "Agent Teams requires an active conversation in this workspace",
+                ));
+            }
+            if method == axum::http::Method::POST
+                && let Some(turn_id) = state.runtime_threads.active_turn_id(&thread.id).await
+            {
+                if !stop {
+                    return Err(ApiError::bad_request(
+                        "Wait for the current turn to finish before changing the team plan",
+                    ));
+                }
+                stop_turn = Some((thread.id.clone(), turn_id, thread.workspace.clone()));
+            }
+            model = Some(thread.model);
+            session_id = Some(thread.id);
+            workspace = Some(
+                thread
+                    .workspace
+                    .to_str()
+                    .ok_or_else(|| ApiError::bad_request("Agent Teams requires a UTF-8 workspace"))?
+                    .to_owned(),
+            );
+        }
+    }
+    let request = codewhale_engine::extension_host::PluginRouteRequest {
+        model,
+        workspace,
+        session_id,
+        method: method.as_str().to_string(),
+        path,
+        query: raw_query.filter(|q| !q.is_empty()),
+        headers: allowlisted_plugin_route_request_headers(&headers),
+        body: body_bytes.to_vec(),
+    };
+    if policy
+        && registry
+            .get(&selector)
+            .is_some_and(|plugin| plugin.inventory.native > 0)
+    {
+        service
+            .get_or_try_init(|| async {
+                if state.plugin_ui_grants.get(&revision).is_none() {
+                    return Err(ui_stale_revision());
+                }
+                let host = codewhale_engine::extension_host::manager();
+                let attachment = host.attach_plugin_route(registry, authority.clone());
+                attachment.reconcile().await.map_err(|_| ApiError {
+                    status: StatusCode::SERVICE_UNAVAILABLE,
+                    message: "the plugin service could not start".into(),
+                    code: Some("plugin_host_unavailable"),
+                })?;
+                let grants = Arc::downgrade(&state.plugin_ui_grants);
+                let expiry_revision = revision.clone();
+                let (cancel, cancelled) = tokio::sync::oneshot::channel();
+                tokio::spawn(async move {
+                    tokio::select! {
+                        () = tokio::time::sleep_until(expires.into()) => {
+                            if let Some(grants) = grants.upgrade() {
+                                grants.entries.lock().remove(&expiry_revision);
+                            }
+                        }
+                        _ = cancelled => {}
+                    }
+                });
+                Ok::<_, ApiError>(PluginRouteService {
+                    _attachment: attachment,
+                    _expiry_cancel: cancel,
+                })
+            })
+            .await?;
+    }
+    if state.plugin_ui_grants.get(&revision).is_none() {
+        return Err(ui_stale_revision());
+    }
+    let mut result = codewhale_engine::extension_host::dispatch_plugin_route(&authority, request)
+        .await
+        .map_err(|error| match error {
+            codewhale_engine::extension_host::PluginRouteError::NotFound => {
+                ApiError::not_found("plugin did not register a handler for this route")
+                    .with_code("plugin_route_not_found")
+            }
+            codewhale_engine::extension_host::PluginRouteError::HostUnavailable(reason) => {
+                ApiError {
+                    status: StatusCode::SERVICE_UNAVAILABLE,
+                    message: format!("plugin host is unavailable: {reason}"),
+                    code: Some("plugin_host_unavailable"),
+                }
+            }
+            codewhale_engine::extension_host::PluginRouteError::RequestTooLarge => {
+                ApiError::payload_too_large("plugin route request body exceeds the 4 MiB limit")
+            }
+            codewhale_engine::extension_host::PluginRouteError::ResponseTooLarge => ApiError {
+                status: StatusCode::BAD_GATEWAY,
+                message: "plugin route response body exceeds the 8 MiB limit".into(),
+                code: Some("plugin_route_response_too_large"),
+            },
+            codewhale_engine::extension_host::PluginRouteError::Timeout => ApiError {
+                status: StatusCode::GATEWAY_TIMEOUT,
+                message: "plugin route timed out".into(),
+                code: Some("plugin_route_timeout"),
+            },
+            codewhale_engine::extension_host::PluginRouteError::ExecutionFailed(reason) => {
+                ApiError {
+                    status: StatusCode::BAD_GATEWAY,
+                    message: format!("plugin route failed: {reason}"),
+                    code: Some("plugin_route_failed"),
+                }
+            }
+        })?;
+    let status = StatusCode::from_u16(result.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let team_stop = result.begin_team_stop();
+    let interrupt_failed = if status.is_success()
+        && let Some((thread, turn, root)) = stop_turn
+    {
+        state
+            .runtime_threads
+            .interrupt_turn_in_workspace(&thread, &turn, Some(&root))
+            .await
+            .is_err()
+            && state.runtime_threads.active_turn_id(&thread).await.as_ref() == Some(&turn)
+    } else {
+        false
+    };
+    result
+        .finish_team_stop(team_stop)
+        .await
+        .map_err(|error| ApiError {
+            status: StatusCode::BAD_GATEWAY,
+            message: format!("Team shutdown incomplete: {error}"),
+            code: Some("plugin_team_stop_failed"),
+        })?;
+    if interrupt_failed {
+        return Err(ApiError {
+            status: StatusCode::BAD_GATEWAY,
+            message: "The team stopped but the captain turn could not be interrupted".into(),
+            code: Some("plugin_team_stop_failed"),
+        });
+    }
+    let mut response = Response::new(Body::from(result.body));
+    *response.status_mut() = status;
+    let out_headers = response.headers_mut();
+    let mut forwarded_count = 0usize;
+    for (name, value) in result.headers {
+        if forwarded_count >= MAX_PLUGIN_ROUTE_RESPONSE_HEADERS {
+            break;
+        }
+        if value.len() > MAX_PLUGIN_ROUTE_HEADER_VALUE_BYTES
+            || is_stripped_plugin_route_response_header(&name)
+        {
+            continue;
+        }
+        let Ok(header_name) = HeaderName::from_bytes(name.as_bytes()) else {
+            continue;
+        };
+        let Ok(header_value) = HeaderValue::from_str(&value) else {
+            continue;
+        };
+        out_headers.append(header_name, header_value);
+        forwarded_count += 1;
+    }
+    out_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    out_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    out_headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    out_headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    Ok(response)
 }
 
 pub(super) async fn get_plugin_ui_asset(
@@ -2047,12 +2621,13 @@ pub(super) async fn get_plugin_ui_asset(
 pub(super) async fn install_plugin_api(
     State(state): State<RuntimeApiState>,
     Json(req): Json<InstallPluginRequest>,
-) -> Result<(StatusCode, Json<PluginMutationResponse>), ApiError> {
+) -> Result<(StatusCode, Json<PluginMutationResponse>), PolicyOrApiError> {
     let source =
         codewhale_plugins::install::PluginInstallSource::parse(&req.source).map_err(|error| {
             ApiError::bad_request(format!(
                 "invalid plugin install source '{}': {error:#}; expected a local \
-                 path, github:owner/repo, or an HTTPS tarball URL",
+                 path, github:owner/repo, npm:<pkg>, git:<url>, dsh:<pkg-or-path>, \
+                 or an HTTPS tarball URL",
                 req.source
             ))
         })?;
@@ -2113,7 +2688,7 @@ pub(super) async fn preview_dsh_plugin_api(
 pub(super) async fn update_plugin_api(
     State(state): State<RuntimeApiState>,
     Path(selector): Path<String>,
-) -> Result<Json<PluginMutationResponse>, ApiError> {
+) -> Result<Json<PluginMutationResponse>, PolicyOrApiError> {
     find_plugin(&state, &selector)?;
     Ok(Json(
         run_plugin_mutation(
@@ -2130,7 +2705,7 @@ pub(super) async fn update_plugin_api(
 pub(super) async fn uninstall_plugin_api(
     State(state): State<RuntimeApiState>,
     Path(selector): Path<String>,
-) -> Result<Json<PluginMutationResponse>, ApiError> {
+) -> Result<Json<PluginMutationResponse>, PolicyOrApiError> {
     find_plugin(&state, &selector)?;
     Ok(Json(
         run_plugin_mutation(
@@ -2313,7 +2888,7 @@ pub(super) async fn install_marketplace_candidate_api(
     State(state): State<RuntimeApiState>,
     Path(name): Path<String>,
     Json(req): Json<InstallMarketplaceCandidateRequest>,
-) -> Result<(StatusCode, Json<PluginMutationResponse>), ApiError> {
+) -> Result<(StatusCode, Json<PluginMutationResponse>), PolicyOrApiError> {
     let spec = with_marketplace_store(&state, move |state, store| {
         let marketplace_state = load_marketplace_state(&store)?;
         let entry = marketplace_state
@@ -2419,12 +2994,10 @@ fn catalog_description(key: &str) -> Option<String> {
         "mcp" => "Connect Model Context Protocol servers and their tools.",
         "exec_policy" => "Check shell commands against your exec policy before they run.",
         "vision_model" => "Send images to a vision-capable model for analysis.",
-        "verify_tool" => "Let the agent run an adversarial self-critique before finishing.",
         "code_mode" => "Compose MCP and plugin tools through one eager execute_tools call.",
         "extension_host" => {
-            "Run reviewed plugins' native code in the TypeScript extension host. Changing this re-reviews every plugin after a restart."
+            "Run reviewed plugins' native code in the TypeScript plugin host. Changing this re-reviews every plugin after a restart."
         }
-        "finance_host" => "Normalize finance data with the pinned TypeScript adapter.",
         "data_host" => "Present data validation results with the pinned TypeScript presenter.",
         "speech_host" => "Prepare speech input and output with the pinned TypeScript adapter.",
         "pdf_host" => "Orchestrate PDF outcomes with the pinned TypeScript adapter.",
@@ -2722,9 +3295,143 @@ pub(super) async fn put_catalog_settings(
     Ok(Json(CatalogRowEnvelope { row }))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PluginSettingsPutRequest {
+    value: serde_json::Map<String, Value>,
+    #[serde(default)]
+    expected_revision: Option<String>,
+}
+
+async fn admit_plugin_settings(
+    state: &RuntimeApiState,
+    selector: &str,
+) -> Result<(String, PathBuf), ApiError> {
+    let state_for_check = state.clone();
+    let selector = selector.to_string();
+    let policy = codewhale_plugins::activation::extension_host_policy_enabled();
+    let plugin_name = tokio::task::spawn_blocking(move || {
+        let _scope = codewhale_plugins::activation::PolicyScope::propagate(policy);
+        let registry = registry_for_state(&state_for_check);
+        let plugin = registry
+            .get(&selector)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found(format!("plugin '{selector}' not found")))?;
+        if !plugin.active() {
+            return Err(ApiError::forbidden(
+                "plugin must be trusted and enabled to access settings",
+            )
+            .with_code("plugin_settings_not_admitted"));
+        }
+        let service = codewhale_plugins::host_services::HostService::Settings;
+        let entry = offered(service)
+            .then(|| {
+                summary_host_services(&plugin, Some(&registry))
+                    .into_iter()
+                    .find(|entry| entry.service == service.name())
+            })
+            .flatten();
+        match entry {
+            Some(entry) if entry.state == HostServiceWireState::CanUse => {
+                if !entry.withheld_by.is_empty() {
+                    return Err(ApiError::forbidden(
+                        "settings host service is withheld while another active plugin lacks that grant",
+                    )
+                    .with_code("plugin_settings_withheld"));
+                }
+            }
+            _ => {
+                return Err(ApiError::forbidden(
+                    "plugin has not been granted the settings host service",
+                )
+                .with_code("plugin_settings_not_granted"));
+            }
+        }
+        Ok(plugin.name().to_string())
+    })
+    .await
+    .map_err(|_| ApiError::internal("plugin settings check failed"))??;
+
+    let config_path = state
+        .config_path
+        .clone()
+        .or_else(|| state.config.read().loaded_config_path.clone())
+        .or_else(|| {
+            codewhale_runtime::config::resolve_load_config_path(None)
+                .ok()
+                .flatten()
+        })
+        .or_else(|| {
+            codewhale_config::codewhale_home()
+                .ok()
+                .map(|home| home.join("config.toml"))
+        })
+        .ok_or_else(|| ApiError::internal("cannot resolve config.toml path for plugin settings"))?;
+    Ok((plugin_name, config_path))
+}
+
+/// `GET /v1/apps/plugins/{selector}/settings`
+pub(super) async fn get_plugin_settings(
+    State(state): State<RuntimeApiState>,
+    Path(selector): Path<String>,
+) -> Result<Json<codewhale_engine::extension_host::dsh_settings::PluginSettingsSnapshot>, ApiError>
+{
+    let (plugin_name, config_path) = admit_plugin_settings(&state, &selector).await?;
+    let snapshot = codewhale_engine::extension_host::dsh_settings::read_plugin_config_settings(
+        config_path,
+        plugin_name,
+    )
+    .await
+    .map_err(|error| match error {
+        codewhale_engine::extension_host::dsh_settings::PluginSettingsError::Invalid(message) => {
+            ApiError::bad_request(message).with_code("plugin_settings_invalid")
+        }
+        codewhale_engine::extension_host::dsh_settings::PluginSettingsError::Store => {
+            ApiError::internal("the plugin settings could not be read")
+        }
+    })?;
+    Ok(Json(snapshot))
+}
+
+/// `PUT /v1/apps/plugins/{selector}/settings`
+pub(super) async fn put_plugin_settings(
+    State(state): State<RuntimeApiState>,
+    Path(selector): Path<String>,
+    Json(req): Json<PluginSettingsPutRequest>,
+) -> Result<
+    Json<codewhale_engine::extension_host::dsh_settings::PluginSettingsWriteOutcome>,
+    ApiError,
+> {
+    let (plugin_name, config_path) = admit_plugin_settings(&state, &selector).await?;
+    let outcome = codewhale_engine::extension_host::dsh_settings::write_plugin_config_settings(
+        config_path,
+        plugin_name,
+        req.value,
+        req.expected_revision,
+    )
+    .await
+    .map_err(|error| match error {
+        codewhale_engine::extension_host::dsh_settings::PluginSettingsError::Invalid(message) => {
+            ApiError::bad_request(message).with_code("plugin_settings_invalid")
+        }
+        codewhale_engine::extension_host::dsh_settings::PluginSettingsError::Store => {
+            ApiError::internal("the plugin settings could not be saved")
+        }
+    })?;
+    if outcome.written {
+        reload_after_catalog_write(state).await?;
+    }
+    Ok(Json(outcome))
+}
+
 #[cfg(test)]
 mod review_tests {
-    use super::{dsh_bootstrap, dsh_client_closure, mcp_server_review};
+    use super::{
+        DshSeat, PLUGIN_UI_SLOT, allowlisted_plugin_route_request_headers, declared_dsh_keys,
+        dsh_bootstrap, dsh_client_closure, dsh_closure_unsupported,
+        is_stripped_plugin_route_response_header, mcp_server_review,
+    };
+    use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
 
     #[test]
     fn dsh_bootstrap_root_entry_closure_resolves_relative_requires_in_node() {
@@ -2884,5 +3591,113 @@ exports.apply = function () {
         assert_eq!(review.url, None);
         assert_eq!(review.command, stdio.command);
         assert_eq!(review.args, stdio.args);
+    }
+
+    #[test]
+    fn dsh_closure_admits_client_store_and_ui_primitives_but_not_unknown_hosts() {
+        let conversion = |hosts: &[&str]| {
+            serde_json::json!({"client_closures": [{
+                "root": "", "entry": "client.js", "files": {"client.js": "hash"},
+                "host_provided": hosts,
+                "imports": {"client.js": {}}
+            }]})
+        };
+        let verified = vec![(
+            "client.js".to_string(),
+            b"exports.apply = function () { return [require('@deepseek-ai/dsh-client-store'), require('@deepseek-ai/dsh-client-ui-primitives')]; };".to_vec(),
+        )];
+        let admitted = dsh_client_closure(&conversion(&[
+            "react",
+            "@deepseek-ai/dsh-client-store",
+            "@deepseek-ai/dsh-client-ui-primitives",
+            "@deepseek-ai/dsh-settings",
+            "@deepseek-ai/dsh-tools",
+            "@deepseek-ai/dsh-credentials",
+        ]))
+        .unwrap();
+        assert_eq!(dsh_closure_unsupported(&admitted, &verified), None);
+        let refused = dsh_client_closure(&conversion(&["@deepseek-ai/dsh-client-api"])).unwrap();
+        assert!(
+            dsh_closure_unsupported(&refused, &verified)
+                .is_some_and(|reason| reason.contains("@deepseek-ai/dsh-client-api"))
+        );
+
+        let seat_script = vec![(
+            "client.js".to_string(),
+            br#"exports.slots = ["shell.overlay", "main", "sidebar.channels", "conversation.session.header.actions", "conversation.session.header.lineage", "conversation.session.header.utilities", "settings.section.icon", "web-ui.plugin.item", "conversation.chat.commandview", "sidebar.right.pane.tab.title"];"#.to_vec(),
+        )];
+        let declared = declared_dsh_keys(&seat_script);
+        for (slot, expected_seat) in [
+            ("shell.overlay", "workpane.panel"),
+            ("main", "workpane.panel"),
+            ("sidebar.right.pane.tab.title", "workpane.panel"),
+            ("sidebar.channels", "sidebar.section"),
+            ("conversation.session.header.actions", "command.row"),
+            ("conversation.session.header.lineage", "command.row"),
+            ("conversation.session.header.utilities", "command.row"),
+            ("settings.section.icon", PLUGIN_UI_SLOT),
+            ("web-ui.plugin.item", PLUGIN_UI_SLOT),
+            ("conversation.chat.commandview", "conversation.chat.node"),
+        ] {
+            assert!(
+                declared.iter().any(|(key, seat)| *key == slot
+                    && matches!(seat, DshSeat::Seat(s) if *s == expected_seat)),
+                "expected '{slot}' to map to '{expected_seat}'"
+            );
+        }
+    }
+
+    #[test]
+    fn plugin_route_header_allowlist_and_stripping() {
+        for stripped in [
+            "set-cookie",
+            "Set-Cookie",
+            "authorization",
+            "cookie",
+            "www-authenticate",
+            "proxy-authenticate",
+            "content-security-policy",
+            "content-security-policy-report-only",
+            "referrer-policy",
+            "location",
+            "access-control-allow-origin",
+            "access-control-allow-credentials",
+            "x-frame-options",
+            "strict-transport-security",
+        ] {
+            assert!(
+                is_stripped_plugin_route_response_header(stripped),
+                "expected response header '{stripped}' to be stripped"
+            );
+        }
+        assert!(!is_stripped_plugin_route_response_header("content-type"));
+        assert!(!is_stripped_plugin_route_response_header("x-plugin-echo"));
+
+        let mut req_headers = HeaderMap::new();
+        req_headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        req_headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+        req_headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer secret"),
+        );
+        req_headers.insert(header::COOKIE, HeaderValue::from_static("sid=secret"));
+        req_headers.insert(
+            HeaderName::from_static("x-codewhale-runtime-token"),
+            HeaderValue::from_static("secret"),
+        );
+        req_headers.insert(
+            HeaderName::from_static("x-plugin-trace"),
+            HeaderValue::from_static("ok"),
+        );
+        let forwarded = allowlisted_plugin_route_request_headers(&req_headers);
+        assert!(forwarded.contains(&("content-type".into(), "application/json".into())));
+        assert!(forwarded.contains(&("accept".into(), "application/json".into())));
+        assert!(forwarded.contains(&("x-plugin-trace".into(), "ok".into())));
+        assert!(!forwarded.iter().any(|(k, _)| {
+            k == "authorization" || k == "cookie" || k == "x-codewhale-runtime-token"
+        }));
     }
 }

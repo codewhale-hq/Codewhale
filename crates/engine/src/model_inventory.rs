@@ -30,6 +30,10 @@ pub struct RouteSelection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExactRouteModel {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools_supported: Option<bool>,
     pub selection: RouteSelection,
     pub model: String,
     pub provider_rank: Option<usize>,
@@ -45,6 +49,7 @@ pub struct ExactRouteInventory {
     observation_revision: u64,
     #[serde(skip)]
     pub fetched_at: Option<u64>,
+    pub binding_id: String,
     pub revision: String,
     pub status: codewhale_config::catalog::CatalogStatus,
     pub discovery_supported: bool,
@@ -55,7 +60,9 @@ impl ExactRouteInventory {
     pub fn is_current(&self, config: &Config, identity: &ProviderIdentity) -> bool {
         crate::provider_catalog_live::inventory_scope(config, identity)
             .ok()
-            .is_some_and(|(_, generation)| generation == self.generation)
+            .is_some_and(|(binding, generation)| {
+                binding == self.binding_id && generation == self.generation
+            })
             && crate::provider_catalog_live::inventory_observation_revision(
                 identity,
                 self.generation,
@@ -112,6 +119,8 @@ pub fn exact_route_inventory(
     if let Some(reason) = crate::provider_catalog_live::inventory_error(identity, generation) {
         status = CatalogStatus::Failed { reason };
     }
+    let go_requires_live_proof = identity.provider == ProviderKind::OpencodeGo
+        && crate::client::opencode_catalog::official_listing(&base);
     let discovery_supported = identity.provider == ProviderKind::OpenaiCodex
         || !crate::client::model_listing_unavailable(identity.provider, &base)
             && !crate::provider_lake::live_catalog_unavailable(config, identity)
@@ -161,9 +170,10 @@ pub fn exact_route_inventory(
             })
             .map(|model| model.id.clone()),
     );
+    let literal_auto = config.literal_auto_for(identity);
     ids.retain(|id| {
         !id.is_empty()
-            && !id.eq_ignore_ascii_case("auto")
+            && (literal_auto || !id.eq_ignore_ascii_case("auto"))
             && (identity.provider != ProviderKind::Ollama
                 || !codewhale_runtime::config::is_unresolved_local_ollama_model(id))
     });
@@ -173,13 +183,26 @@ pub fn exact_route_inventory(
     let models: Vec<_> = ids
         .into_iter()
         .map(|model| {
-            let advertised = codex
+            let offering = entry
                 .as_ref()
-                .is_some_and(|roster| roster.models.iter().any(|row| row.id == model))
-                || entry.as_ref().is_some_and(|entry| {
-                    entry.fetched_at > 0
-                        && entry.offerings.iter().any(|row| row.wire_model_id == model)
+                .filter(|entry| entry.fetched_at > 0)
+                .and_then(|entry| {
+                    entry
+                        .offerings
+                        .iter()
+                        .find(|row| row.wire_model_id == model)
                 });
+            let advertised = offering.is_some()
+                || codex
+                    .as_ref()
+                    .is_some_and(|roster| roster.models.iter().any(|row| row.id == model));
+            let configured_model = codewhale_runtime::config::configured_model_for_route(
+                config,
+                identity.provider,
+                identity.key.as_str(),
+                &base,
+                &model,
+            );
             let manual = default_model.as_deref() == Some(model.as_str())
                 || configured == Some(model.as_str())
                 || (retained.contains(&model)
@@ -191,14 +214,7 @@ pub fn exact_route_inventory(
                         &model,
                     )
                     .is_none())
-                || codewhale_runtime::config::configured_model_for_route(
-                    config,
-                    identity.provider,
-                    identity.key.as_str(),
-                    &base,
-                    &model,
-                )
-                .is_some();
+                || configured_model.is_some();
             let evidence = if advertised {
                 InventoryEvidence::Advertised
             } else if matches!(status, CatalogStatus::Fresh)
@@ -226,13 +242,52 @@ pub fn exact_route_inventory(
                 .expect("route identity is serializable"),
             );
             let mut ready = readiness.resolve(config, &model, health);
-            if evidence == InventoryEvidence::Absent {
+            let advertised_type = offering.and_then(|row| row.model_type.as_deref());
+            let declared_type = configured_model.and_then(|row| row.model_type.as_deref());
+            let non_chat_type = [advertised_type, declared_type]
+                .into_iter()
+                .flatten()
+                .find(|kind| !kind.eq_ignore_ascii_case("chat"));
+            let model_type = non_chat_type
+                .or(advertised_type)
+                .or(declared_type)
+                .map(str::to_ascii_lowercase)
+                .or_else(|| {
+                    (ready == crate::provider_readiness::ResolvedProviderReadiness::Ready)
+                        .then(|| "chat".to_string())
+                });
+            let live_tools = offering.and_then(|row| row.tool_call);
+            let configured_tools = configured_model.and_then(|row| row.tool_call);
+            let tools_supported = if live_tools == Some(false) || configured_tools == Some(false) {
+                Some(false)
+            } else {
+                live_tools.or(configured_tools)
+            };
+            if evidence == InventoryEvidence::Absent
+                || non_chat_type.is_some()
+                || (go_requires_live_proof
+                    && (!matches!(status, CatalogStatus::Fresh)
+                        || offering.is_none_or(|row| {
+                            row.model_type.as_deref() != Some("chat") || row.provider_api.is_none()
+                        })))
+                || offering.is_some_and(|row| {
+                    row.status.as_deref().is_some_and(|status| {
+                        status.eq_ignore_ascii_case("disabled")
+                            || status.eq_ignore_ascii_case("deprecated")
+                    }) || (identity.provider == ProviderKind::OpencodeGo
+                        && row.model_type.is_some()
+                        && (!matches!(status, CatalogStatus::Fresh)
+                            || row.endpoint_key == "unproven"))
+                })
+            {
                 ready = crate::provider_readiness::ResolvedProviderReadiness::InvalidRoute;
             }
             let provider_rank = codex
                 .as_ref()
                 .and_then(|roster| roster.models.iter().position(|row| row.id == model));
             ExactRouteModel {
+                model_type,
+                tools_supported,
                 provider_rank,
                 selection: RouteSelection {
                     route_id,
@@ -276,6 +331,7 @@ pub fn exact_route_inventory(
             entry.as_ref().map(|entry| entry.fetched_at)
         }
         .filter(|time| *time > 0),
+        binding_id,
         revision,
         status,
         discovery_supported,
@@ -396,6 +452,9 @@ pub enum AutoRouterSetupIssue {
     /// the provider's model namespace is known; pass-through providers such
     /// as OpenRouter or a custom endpoint are validated upstream).
     InvalidModel,
+    /// `shadow_gate = true` on a router that is not `kind = "decision"`: a
+    /// chat router has no decision request for the gate's questions to ride.
+    ShadowGateNeedsDecision,
 }
 
 impl AutoRouterSetupIssue {
@@ -412,6 +471,7 @@ impl AutoRouterSetupIssue {
                 "[auto.router] thinking must be auto, off, minimal, low, medium, high, xhigh, ultra, or max"
             }
             Self::InvalidModel => "[auto.router] model is not served by the router provider",
+            Self::ShadowGateNeedsDecision => "[auto.router] shadow_gate needs kind = \"decision\"",
         }
     }
 }
@@ -558,19 +618,20 @@ impl ModelInventory {
             let Some(auth_source) = auth_source_for_provider(config, &identity) else {
                 continue;
             };
+            let literal_auto = config.literal_auto_for(&identity);
             let default_model = provider_default_model(config, &identity);
             let mut models = Vec::<String>::new();
             if let Some(model) = configured_model_for_provider(config, &identity) {
-                push_model(&mut models, provider, &model);
+                push_model(&mut models, provider, &model, literal_auto);
             }
             if active_identity == identity {
                 let active_model = config.default_model();
-                if !active_model.trim().eq_ignore_ascii_case("auto") {
-                    push_model(&mut models, provider, &active_model);
+                if literal_auto || !active_model.trim().eq_ignore_ascii_case("auto") {
+                    push_model(&mut models, provider, &active_model, literal_auto);
                 }
             }
             for model in models_for_provider(config, &identity) {
-                push_model(&mut models, provider, &model);
+                push_model(&mut models, provider, &model, literal_auto);
             }
             for declaration in config.custom_models.as_deref().unwrap_or_default() {
                 if codewhale_runtime::config::configured_model_for_route(
@@ -587,7 +648,7 @@ impl ModelInventory {
                 }
             }
             if models.is_empty() {
-                push_model(&mut models, provider, &default_model);
+                push_model(&mut models, provider, &default_model, literal_auto);
             }
 
             for model in models {
@@ -627,14 +688,19 @@ impl ModelInventory {
                             == codewhale_config::route::CapabilityState::Supported;
                     }
                     // Do not promote bare `k3` into the global capability
-                    // catalog. Its thinking trace contract belongs only to
-                    // Kimi Code's exact membership-plan route.
+                    // catalog. Its thinking trace contract — shared by the
+                    // K3.1 family spellings — belongs only to Kimi Code's
+                    // exact membership-plan route.
                     if !user_declared
-                        && codewhale_runtime::config::is_exact_kimi_code_k3_route(
+                        && (codewhale_runtime::config::is_exact_kimi_code_k3_route(
                             provider,
                             &route.candidate.endpoint().base_url,
                             route.candidate.wire_model_id().as_str(),
-                        )
+                        ) || codewhale_runtime::config::is_kimi_code_k31_route(
+                            provider,
+                            &route.candidate.endpoint().base_url,
+                            route.candidate.wire_model_id().as_str(),
+                        ))
                     {
                         capability.thinking_supported = true;
                     }
@@ -703,8 +769,8 @@ impl ModelInventory {
         // legacy Auto is now local/free (heuristic-only).
         let router_table = config.auto.as_ref().and_then(|auto| auto.router.as_ref());
         // Any populated key declares a router: a table holding only
-        // `timeout_secs` or `base_url` is a malformed router to diagnose, not
-        // an absent one to skip silently.
+        // `timeout_secs`, `base_url` or `shadow_gate` is a malformed router to
+        // diagnose, not an absent one to skip silently.
         let router_declared = router_table.is_some_and(|router| {
             router.provider.is_some()
                 || router.model.is_some()
@@ -713,6 +779,7 @@ impl ModelInventory {
                 || router.timeout_secs.is_some()
                 || router.min_confidence.is_some()
                 || router.base_url.is_some()
+                || router.shadow_gate.is_some()
         });
         let router_kind = AutoRouterKind::parse(router_table.and_then(|r| r.kind.as_deref()));
         let router_model_setting = router_table
@@ -792,6 +859,14 @@ impl ModelInventory {
                     None => None,
                 }
             }
+        };
+        let explicit_router = if router_kind == Some(AutoRouterKind::Chat)
+            && router_table.is_some_and(|router| router.shadow_gate == Some(true))
+        {
+            router_setup_issue = Some(AutoRouterSetupIssue::ShadowGateNeedsDecision);
+            None
+        } else {
+            explicit_router
         };
         let router_configured = explicit_router.is_some();
         let (router_provider, router_identity, router_model, router_thinking) = explicit_router
@@ -957,17 +1032,21 @@ impl ModelInventory {
     }
 }
 
-fn push_model(models: &mut Vec<String>, provider: ProviderKind, model: &str) {
+fn push_model(models: &mut Vec<String>, provider: ProviderKind, model: &str, literal_auto: bool) {
     if provider == ProviderKind::Ollama
         && codewhale_runtime::config::is_unresolved_local_ollama_model(model)
     {
         return;
     }
-    let Some(model) = codewhale_config::route::resolve_model(provider, model, None)
-        .ok()
-        .map(|resolved| resolved.wire_id)
-        .or_else(|| codewhale_runtime::config::normalize_custom_model_id(model))
-    else {
+    let Some(model) = codewhale_config::route::resolve_model_with_literal_auto(
+        provider,
+        model,
+        None,
+        literal_auto,
+    )
+    .ok()
+    .map(|resolved| resolved.wire_id)
+    .or_else(|| codewhale_runtime::config::normalize_custom_model_id(model)) else {
         return;
     };
     if !models
@@ -993,8 +1072,9 @@ pub fn provider_default_model(config: &Config, identity: &ProviderIdentity) -> S
             && config.default_text_model.is_some())
         .then(|| config.default_model())
     });
+    let literal_auto = config.literal_auto_for(identity);
     let selector = configured.as_deref().filter(|model| {
-        !model.trim().eq_ignore_ascii_case("auto")
+        (literal_auto || !model.trim().eq_ignore_ascii_case("auto"))
             && !(provider == ProviderKind::Ollama
                 && codewhale_runtime::config::is_unresolved_local_ollama_model(model))
     });
@@ -1121,6 +1201,8 @@ provider = "alpha"
 provider = "alpha"
 base_url = "http://127.0.0.1:18001/v1"
 id = "Same"
+type = "chat"
+tool_call = true
 modalities = { input = ["text", "image"], output = ["text"] }
 [[custom_models]]
 provider = "beta"
@@ -1157,6 +1239,10 @@ model = "Same"
         let a = row(&read(&config, &alpha), "Same");
         let b = row(&read(&config, &beta), "Same");
         assert_eq!(a.evidence, InventoryEvidence::ConfiguredUnverified);
+        assert_eq!(a.model_type.as_deref(), Some("chat"));
+        assert_eq!(a.tools_supported, Some(true));
+        assert_eq!(b.model_type, None);
+        assert_eq!(b.tools_supported, None);
         assert_ne!(a.selection.route_id, b.selection.route_id);
         for (identity, selected) in [(&alpha, &a), (&beta, &b)] {
             let route = resolve_inventory_selection(&config, identity, "Same", &selected.selection)
@@ -1204,6 +1290,17 @@ model = "Same"
             Some(before_publication),
             crate::provider_catalog_live::inventory_observation_revision(&alpha, generation)
         );
+        let mut restricted = delta(&["Same", "same"], now_unix());
+        restricted.offerings[0].model_type = Some("embedding".into());
+        restricted.offerings[0].tool_call = Some(false);
+        record_success_if_current(&ticket, restricted).unwrap();
+        let blocked = row(&read(&config, &alpha), "Same");
+        assert_eq!(blocked.model_type.as_deref(), Some("embedding"));
+        assert_eq!(blocked.tools_supported, Some(false));
+        assert!(!blocked.readiness.can_attempt());
+        assert_eq!(row(&read(&config, &beta), "Same"), b);
+        record_success_if_current(&ticket, delta(&["Same", "same"], now_unix())).unwrap();
+
         let full = read(&config, &alpha);
         assert_eq!(row(&full, "Same").evidence, InventoryEvidence::Advertised);
         assert_ne!(
@@ -1419,6 +1516,65 @@ model = "Same"
 
         crate::provider_catalog_live::reset_cache_for_test();
         crate::provider_lake::clear_live_snapshot();
+    }
+
+    #[test]
+    fn chatgpt_roster_context_window_marks_verified_vs_fallback_candidates() {
+        let _lock = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &root);
+        let mut config = Config::default();
+        config.provider = Some(ProviderKind::OpenaiCodex.as_str().to_string());
+        codewhale_runtime::oauth::install_test_chatgpt_registration(&mut config).unwrap();
+        codewhale_runtime::codex_model_roster::install_test_chatgpt_roster_with_metadata(
+            &config,
+            vec![
+                codewhale_runtime::codex_model_roster::CodexModelMetadata {
+                    id: "gpt-6.2-sol".into(),
+                    display_name: Some("GPT-6.2-Sol".into()),
+                    context_window: Some(500_000),
+                    image_input: None,
+                    reasoning: Some(true),
+                    efforts: vec![
+                        "low".into(),
+                        "medium".into(),
+                        "high".into(),
+                        "xhigh".into(),
+                        "max".into(),
+                        "ultra".into(),
+                    ],
+                },
+                codewhale_runtime::codex_model_roster::CodexModelMetadata {
+                    id: "gpt-unlisted-window".into(),
+                    display_name: Some("GPT Unlisted".into()),
+                    context_window: None,
+                    image_input: None,
+                    reasoning: None,
+                    efforts: Vec::new(),
+                },
+            ],
+        )
+        .unwrap();
+
+        let inventory = ModelInventory::from_config(&config).unwrap();
+        let verified = inventory
+            .candidates
+            .iter()
+            .find(|row| row.provider == ProviderKind::OpenaiCodex && row.model == "gpt-6.2-sol")
+            .expect("verified ChatGPT candidate");
+        assert_eq!(verified.context_window, 500_000);
+        assert!(!verified.context_window_unverified);
+
+        let fallback = inventory
+            .candidates
+            .iter()
+            .find(|row| {
+                row.provider == ProviderKind::OpenaiCodex && row.model == "gpt-unlisted-window"
+            })
+            .expect("fallback ChatGPT candidate");
+        assert_eq!(fallback.context_window, 128_000);
+        assert!(fallback.context_window_unverified);
     }
 
     #[test]

@@ -97,7 +97,7 @@ pub(crate) fn is_user_global_command_source(path: &Path) -> bool {
     .any(|dir| path.starts_with(dir))
 }
 
-/// Saved-workflow slash commands (#4121 packaging): `*.workflow.js` files
+/// Saved-workflow slash commands (#4121 packaging): `*.workflow.py` files
 /// under these directories become `/name` commands that start the workflow
 /// through the `workflow` tool with the slash arguments forwarded as the
 /// run's `args`. Workspace definitions shadow the user-global store.
@@ -113,7 +113,7 @@ pub(crate) fn workflow_dirs(workspace: Option<&Path>) -> Vec<PathBuf> {
 
 const MAX_COMMAND_FILE_BYTES: u64 = 1024 * 1024;
 
-fn read_command_file(path: &Path) -> Option<String> {
+fn read_command_file(path: &Path) -> Result<String, String> {
     use std::io::Read;
     let read = std::fs::File::open(path).and_then(|file| {
         let mut text = String::new();
@@ -128,19 +128,19 @@ fn read_command_file(path: &Path) -> Option<String> {
         Ok(text)
     });
     match read {
-        Ok(text) => Some(text),
+        Ok(text) => Ok(text),
         Err(error) => {
             tracing::warn!(target: "commands", path = %path.display(), %error, "skipping unreadable command file");
-            None
+            Err(format!("skipping unreadable command file: {error}"))
         }
     }
 }
 
 /// Canonical saved-workflow source suffix.
-pub(crate) const WORKFLOW_SOURCE_SUFFIX: &str = ".workflow.js";
+pub(crate) const WORKFLOW_SOURCE_SUFFIX: &str = ".workflow.py";
 
 /// Scan one workflow directory and synthesize a markdown command definition
-/// per `*.workflow.js` file. Returns `(name, content, source_path)` tuples;
+/// per `*.workflow.py` file. Returns `(name, content, source_path)` tuples;
 /// unreadable entries are skipped.
 pub(crate) fn load_workflow_commands_from_dir(dir: &Path) -> Vec<(String, String, PathBuf)> {
     let mut commands = Vec::new();
@@ -163,6 +163,7 @@ pub(crate) fn load_workflow_commands_from_dir(dir: &Path) -> Vec<(String, String
             continue;
         }
         let description = read_command_file(&path)
+            .ok()
             .and_then(|source| workflow_headline(&source))
             .unwrap_or_else(|| format!("Run the saved workflow {name}"));
         let content = synthesize_workflow_command(&name, &description, &path);
@@ -191,8 +192,10 @@ fn synthesize_workflow_command(name: &str, description: &str, path: &Path) -> St
     )
 }
 
-/// Scan a single commands directory for `.md` files and return
-/// `(name, content)` pairs. Errors are silently skipped.
+pub(crate) type CommandLoadErrors = Vec<(PathBuf, String)>;
+pub(crate) type CommandEntry = (String, String, PathBuf);
+
+#[cfg(test)]
 pub(crate) fn load_commands_from_dir(dir: &Path) -> Vec<(String, String)> {
     load_command_entries_from_component(dir)
         .into_iter()
@@ -200,33 +203,52 @@ pub(crate) fn load_commands_from_dir(dir: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Load one reviewed command component from an immutable plugin snapshot.
-/// Components may name either one markdown file or a directory of markdown
-/// files; every returned entry retains the exact staged path for diagnostics.
-pub(crate) fn load_command_entries_from_component(
+pub(crate) fn load_commands_from_dir_with_errors(
+    dir: &Path,
+) -> (Vec<(String, String)>, CommandLoadErrors) {
+    let (entries, errors) = load_command_entries_from_component_with_errors(dir);
+    (
+        entries
+            .into_iter()
+            .map(|(name, content, _)| (name, content))
+            .collect(),
+        errors,
+    )
+}
+
+pub(crate) fn load_command_entries_from_component(component: &Path) -> Vec<CommandEntry> {
+    load_command_entries_from_component_with_errors(component).0
+}
+
+pub(crate) fn load_command_entries_from_component_with_errors(
     component: &Path,
-) -> Vec<(String, String, PathBuf)> {
+) -> (Vec<CommandEntry>, CommandLoadErrors) {
     if component.is_file() {
         if component.extension().and_then(|value| value.to_str()) != Some("md") {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let Some(stem) = component.file_stem().and_then(|value| value.to_str()) else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
-        return read_command_file(component)
-            .map(|content| vec![(stem.to_lowercase(), content, component.to_path_buf())])
-            .unwrap_or_default();
+        return match read_command_file(component) {
+            Ok(content) => (
+                vec![(stem.to_lowercase(), content, component.to_path_buf())],
+                Vec::new(),
+            ),
+            Err(error) => (Vec::new(), vec![(component.to_path_buf(), error)]),
+        };
     }
 
     let mut commands: Vec<(String, String, PathBuf)> = Vec::new();
+    let mut errors: Vec<(PathBuf, String)> = Vec::new();
 
     if !component.is_dir() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
 
     let entries = match std::fs::read_dir(component) {
         Ok(entries) => entries,
-        Err(_) => return Vec::new(),
+        Err(_) => return (Vec::new(), Vec::new()),
     };
 
     for entry in entries.flatten() {
@@ -238,13 +260,13 @@ pub(crate) fn load_command_entries_from_component(
             Some(stem) => stem.to_lowercase(),
             None => continue,
         };
-        let Some(content) = read_command_file(&path) else {
-            continue;
-        };
-        commands.push((stem, content, path));
+        match read_command_file(&path) {
+            Ok(content) => commands.push((stem, content, path)),
+            Err(error) => errors.push((path, error)),
+        }
     }
     commands.sort_by(|left, right| left.0.cmp(&right.0));
-    commands
+    (commands, errors)
 }
 
 /// Scan every candidate commands directory and return merged
@@ -463,6 +485,18 @@ mod tests {
             .map(|(name, _, _)| name)
             .collect();
         assert_eq!(names, vec!["small".to_string()]);
+    }
+
+    #[test]
+    fn invalid_utf8_command_file_is_skipped_not_loaded() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("valid.md"), "valid").unwrap();
+        std::fs::write(tmp.path().join("broken.md"), [0xff, 0xfe, 0x00, 0xc3]).unwrap();
+        let names: Vec<String> = load_command_entries_from_component(tmp.path())
+            .into_iter()
+            .map(|(name, _, _)| name)
+            .collect();
+        assert_eq!(names, vec!["valid".to_string()]);
     }
 
     #[test]

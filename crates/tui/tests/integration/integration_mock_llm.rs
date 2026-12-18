@@ -105,6 +105,7 @@ fn tool_result_message(tool_use_id: &str, content: &str) -> Message {
     Message {
         role: Role::User,
         content: vec![ContentBlock::ToolResult {
+            execution: None,
             execution_id: None,
             tool_use_id: tool_use_id.to_string(),
             content: content.to_string(),
@@ -382,6 +383,7 @@ async fn compaction_non_streaming_returns_queued_message_response() {
 
     let mock = MockLlmClient::new(vec![]);
     mock.push_message_response(MessageResponse {
+        tool_projection_warning: None,
         id: "compact_msg".to_string(),
         r#type: "message".to_string(),
         role: "assistant".to_string(),

@@ -90,7 +90,10 @@ async fn trust_warning_is_internal_and_tracks_current_state() {
     let event = handle.rx_event.write().await.recv().await.unwrap();
     let Event::SessionUpdated {
         source: _,
-        messages, .. } = event else {
+        messages,
+        ..
+    } = event
+    else {
         panic!("expected session update");
     };
     assert_eq!(
@@ -664,7 +667,7 @@ async fn execute_tools_dispatches_through_common_executor() {
         .to_string_lossy()
         .replace('\\', "\\\\");
     let code = format!(
-        "const r = await tools.call('read', {{ path: '{path}' }}); return JSON.stringify(r).includes('alpha');"
+        "r = await tools.call('read', {{'path': '{path}'}})\nreturn 'alpha' in json.dumps(r)"
     );
     let (tx_event, _rx_event) = mpsc::channel(8);
     let result = Engine::execute_tool_with_lock(
@@ -683,7 +686,9 @@ async fn execute_tools_dispatches_through_common_executor() {
     )
     .await
     .expect("execute_tools should dispatch");
-    assert!(result.content.contains("\"nested_calls\":1"));
+    let body: serde_json::Value =
+        serde_json::from_str(&result.content).expect("execute_tools JSON");
+    assert_eq!(body["calls"].as_array().map(Vec::len), Some(1));
     assert!(result.content.contains("true"));
 }
 
@@ -932,7 +937,8 @@ async fn code_execution_scenario() {
 async fn interpreter_execution_policy_preserves_readonly_and_exact_call_elevation() {
     use crate::tools::spec::ToolContext;
     use codewhale_sandbox::SandboxPolicy;
-    for tool in [CODE_EXECUTION_TOOL_NAME, JS_EXECUTION_TOOL_NAME] {
+    let tool = CODE_EXECUTION_TOOL_NAME;
+    {
         let workspace = tempdir().expect("workspace");
         let outside = tempdir().expect("outside workspace");
         let context = ToolContext::new(workspace.path())
@@ -944,11 +950,7 @@ async fn interpreter_execution_policy_preserves_readonly_and_exact_call_elevatio
         ] {
             let path = outside.path().join(name);
             let literal = json!(path.to_string_lossy()).to_string();
-            let code = if tool == CODE_EXECUTION_TOOL_NAME {
-                format!("open({literal}, 'w').write('proof')")
-            } else {
-                format!("require('fs').writeFileSync({literal}, 'proof')")
-            };
+            let code = format!("open({literal}, 'w').write('proof')");
             let result = Engine::execute_tool_with_lock(
                 Arc::new(RwLock::new(())),
                 false,
@@ -988,12 +990,9 @@ async fn interpreter_execution_policy_refuses_external_backend_local_fallback() 
     .expect("backend policy")
     .expect("external boundary");
     let context = ToolContext::new(workspace.path()).with_sandbox_backend(Arc::from(backend));
-    for tool in [CODE_EXECUTION_TOOL_NAME, JS_EXECUTION_TOOL_NAME] {
-        let code = if tool == CODE_EXECUTION_TOOL_NAME {
-            "open('external-fallback.txt', 'w').write('bad')"
-        } else {
-            "require('fs').writeFileSync('external-fallback.txt', 'bad')"
-        };
+    let tool = CODE_EXECUTION_TOOL_NAME;
+    {
+        let code = "open('external-fallback.txt', 'w').write('bad')";
         let error = Engine::execute_tool_with_lock(
             Arc::new(RwLock::new(())),
             false,
@@ -1013,6 +1012,31 @@ async fn interpreter_execution_policy_refuses_external_backend_local_fallback() 
         assert!(error.to_string().contains("external sandbox"), "{error}");
     }
     assert!(!workspace.path().join("external-fallback.txt").exists());
+}
+
+#[tokio::test]
+async fn failed_sandbox_backend_construction_fails_closed_without_local_fallback() {
+    let backend = sandbox_backend_from_result(Err(anyhow::anyhow!("opensandbox tls init failed")))
+        .expect("retain fail-closed external boundary");
+    assert_eq!(
+        backend.kind(),
+        codewhale_sandbox::backend::SandboxKind::Unsupported
+    );
+    let error = backend
+        .exec("echo must-not-run", &std::collections::HashMap::new())
+        .await
+        .expect_err("failed backend must refuse execution");
+    assert!(
+        error.to_string().contains("opensandbox tls init failed"),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("refusing local execution fallback"),
+        "{error}"
+    );
+    assert!(sandbox_backend_from_result(Ok(None)).is_none());
 }
 
 #[test]
@@ -1072,6 +1096,7 @@ fn missing_tool_error_message_offers_suggestions() {
             strict: None,
             cache_control: None,
         },
+        api_tool(TOOL_SEARCH_NAME),
     ];
 
     let message = missing_tool_error_message("reed_file", &catalog);
@@ -1081,11 +1106,38 @@ fn missing_tool_error_message_offers_suggestions() {
 }
 
 #[test]
+fn missing_tool_error_message_distinguishes_spelling_from_unavailability() {
+    let catalog = vec![
+        api_tool("prune_context"),
+        api_tool("Run"),
+        api_tool(TOOL_SEARCH_NAME),
+    ];
+    let blocked = missing_tool_error_message("prune_context", &catalog);
+    assert!(!blocked.contains("Did you mean:"), "{blocked}");
+    assert!(blocked.contains(TOOL_SEARCH_NAME), "{blocked}");
+    for requested in [
+        "PruneContext",
+        "prune-context",
+        "PRUNE_CONTEXT",
+        "prune context",
+    ] {
+        let message = missing_tool_error_message(requested, &catalog);
+        assert!(
+            message.contains("Did you mean: prune_context?"),
+            "{message}"
+        );
+        let feedback = format_tool_error(&ToolError::not_available(message), requested);
+        assert!(!feedback.contains("advertised input schema"), "{feedback}");
+        assert!(feedback.contains("tool_not_available"), "{feedback}");
+    }
+}
+
+#[test]
 fn missing_tool_scenario() {
     // Scenario consolidation of: missing_tool_error_message_includes_discovery_guidance_when_no_match, missing_tool_error_message_redirects_checklist_item_miscalls, missing_tool_error_message_names_exec_shell_rename
     // from missing_tool_error_message_includes_discovery_guidance_when_no_match
     {
-        let catalog = vec![Tool {
+        let read_file = Tool {
             tool_type: None,
             name: "read_file".to_string(),
             description: "Read file contents".to_string(),
@@ -1095,15 +1147,24 @@ fn missing_tool_scenario() {
             input_examples: None,
             strict: None,
             cache_control: None,
-        }];
+        };
+        let catalog = vec![read_file.clone(), api_tool(TOOL_SEARCH_NAME)];
 
         let message = missing_tool_error_message("totally_unknown_tool", &catalog);
         assert!(message.contains("not available in the current tool catalog"));
         assert!(message.contains(TOOL_SEARCH_NAME));
+
+        let composed = vec![
+            read_file,
+            crate::tools::codemode::execute_tools_tool_definition(),
+        ];
+        let message = missing_tool_error_message("totally_unknown_tool", &composed);
+        assert!(message.contains("tools.search"), "{message}");
+        assert!(!message.contains(TOOL_SEARCH_NAME), "{message}");
     }
     // from missing_tool_error_message_redirects_checklist_item_miscalls
     {
-        let catalog = vec![api_tool("note"), api_tool("tts")];
+        let catalog = vec![api_tool("remember"), api_tool("speech")];
 
         for tool_name in ["item", "items", "todo", "checklist_item"] {
             let message = missing_tool_error_message(tool_name, &catalog);
@@ -1118,7 +1179,7 @@ fn missing_tool_scenario() {
     {
         // #5123-class: retired exec_shell must point at lowercase foreground bash,
         // not misdiagnosed as an allow_shell permission problem.
-        let catalog = vec![api_tool("read_file")];
+        let catalog = vec![api_tool("read_file"), api_tool(TOOL_SEARCH_NAME)];
 
         let message = missing_tool_error_message("exec_shell", &catalog);
         assert!(message.contains("replaced by `bash`"), "{message}");
@@ -1143,6 +1204,20 @@ fn missing_tool_scenario() {
             assert!(message.contains(TOOL_SEARCH_NAME), "{tool_name}: {message}");
         }
     }
+    {
+        let catalog = vec![api_tool("read_file")];
+        for (retired, replacement, argument) in [
+            ("memory_get", "memory_search", "`id`"),
+            ("session_get", "session_search", "`session_id`"),
+            ("context_archive_get", "context_archive_search", "`id`"),
+        ] {
+            let message = missing_tool_error_message(retired, &catalog);
+            assert!(
+                message.contains(replacement) && message.contains(argument),
+                "{retired}: {message}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1150,7 +1225,7 @@ fn missing_shell_scenario() {
     // Scenario consolidation of: missing_shell_tool_error_message_names_allow_shell_gate, missing_shell_tool_error_message_keeps_allow_shell_hint_with_suggestions
     // from missing_shell_tool_error_message_names_allow_shell_gate
     {
-        let catalog = vec![api_tool("read_file")];
+        let catalog = vec![api_tool("read_file"), api_tool(TOOL_SEARCH_NAME)];
 
         for tool_name in [
             "bash",
@@ -1161,7 +1236,6 @@ fn missing_shell_scenario() {
             "terminal_wait",
             "terminal_send",
             "terminal_cancel",
-            "terminal/run",
         ] {
             let message = missing_tool_error_message(tool_name, &catalog);
             assert!(message.contains("not available in the current tool catalog"));
@@ -1169,7 +1243,10 @@ fn missing_shell_scenario() {
                 message.contains("allow_shell = false"),
                 "{tool_name}: {message}"
             );
-            assert!(message.contains("allow_shell"), "{tool_name}: {message}");
+            assert!(
+                message.contains("shell_tool = false"),
+                "{tool_name}: {message}"
+            );
             assert!(
                 message.contains("/config allow_shell true"),
                 "{tool_name}: {message}"
@@ -1187,7 +1264,7 @@ fn missing_shell_scenario() {
     }
     // from missing_shell_tool_error_message_keeps_allow_shell_hint_with_suggestions
     {
-        let catalog = vec![api_tool("task_shell_starter")];
+        let catalog = vec![api_tool("task_shell_starter"), api_tool(TOOL_SEARCH_NAME)];
 
         let message = missing_tool_error_message("task_shell_start", &catalog);
 
@@ -1692,4 +1769,344 @@ fn mode_notice_is_recorded_on_entering_plan_or_operate_and_on_leaving_it() {
         .add_message(crate::runtime_handoff::legacy_operate_contract_runtime_message());
     engine.record_mode_notice(AppMode::Agent);
     assert!(notices(&engine)[0].starts_with("Mode: Work."));
+}
+
+#[tokio::test]
+async fn skills_context_emits_once_reemits_after_compaction_and_preloads_always_load() {
+    let _lock = lock_test_env();
+    let home = tempdir().expect("home");
+    let _codewhale_home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let _user_home = EnvVarGuard::set("HOME", home.path());
+    let _user_profile = EnvVarGuard::set("USERPROFILE", home.path());
+    let workspace = tempdir().expect("workspace");
+    let skills_root = tempdir().expect("skills_root");
+    let mut skills_config = codewhale_runtime::config::SkillsConfig::default();
+    skills_config.bundled.install = Some(codewhale_runtime::config::BundledSkillsInstall::None);
+    skills_config.scan_codewhale_only = Some(true);
+
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: workspace.path().to_path_buf(),
+            skills_dir: skills_root.path().to_path_buf(),
+            skills_config: Arc::new(skills_config.clone()),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    let skills_notes = |engine: &Engine| {
+        engine
+            .session
+            .messages
+            .iter()
+            .filter_map(crate::runtime_handoff::skills_context_display)
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+
+    engine.record_current_skills_context().await;
+    assert!(skills_notes(&engine).is_empty());
+
+    let skill_dir = skills_root.path().join("demo-skill");
+    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: demo-skill\ndescription: Run demo checks cleanly.\n---\n\nAlways run demo-check before finishing.\n",
+    )
+    .expect("write SKILL.md");
+
+    let prompt_before = engine.session.system_prompt.clone();
+    engine.record_current_skills_context().await;
+    assert_eq!(engine.session.system_prompt, prompt_before);
+    let recorded = skills_notes(&engine);
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert!(recorded[0].contains("demo-skill"), "{recorded:?}");
+    assert!(
+        engine
+            .session
+            .messages
+            .iter()
+            .all(crate::runtime_handoff::is_internal_runtime_handoff)
+    );
+
+    engine.record_current_skills_context().await;
+    assert_eq!(skills_notes(&engine).len(), 1);
+
+    engine.session.messages.clear();
+    engine.record_current_skills_context().await;
+    assert_eq!(skills_notes(&engine).len(), 1);
+
+    let mut always_config = skills_config;
+    always_config.always_load = Some(vec!["demo-skill".to_string(), "missing-skill".to_string()]);
+    let (mut always_engine, handle) = Engine::new(
+        EngineConfig {
+            workspace: workspace.path().to_path_buf(),
+            skills_dir: skills_root.path().to_path_buf(),
+            skills_config: Arc::new(always_config),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    always_engine.record_current_skills_context().await;
+    let recorded = skills_notes(&always_engine);
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert!(
+        recorded[0].contains("<always_loaded_skills>")
+            && recorded[0].contains("Always run demo-check before finishing."),
+        "{recorded:?}"
+    );
+    assert!(recorded[0].contains("(already preloaded)"), "{recorded:?}");
+    assert!(recorded[0].contains("missing-skill"), "{recorded:?}");
+
+    let mut rx = handle.rx_event.write().await;
+    let mut saw_warning = false;
+    while let Ok(event) = rx.try_recv() {
+        if let Event::Status { message } = event
+            && message.contains("missing-skill")
+        {
+            saw_warning = true;
+        }
+    }
+    assert!(
+        saw_warning,
+        "expected Event::Status warning for missing-skill"
+    );
+
+    std::fs::create_dir_all(skill_dir.join("agents")).expect("create policy dir");
+    std::fs::write(
+        skill_dir.join("agents/openai.yaml"),
+        "policy:\n  allow_implicit_invocation: false\n",
+    )
+    .expect("write policy");
+    always_engine.session.messages.clear();
+    always_engine.record_current_skills_context().await;
+    assert!(
+        skills_notes(&always_engine)
+            .iter()
+            .all(|message| { !message.contains("Always run demo-check before finishing.") })
+    );
+}
+
+#[tokio::test]
+async fn skills_context_invalidates_immediately_when_skill_state_changes() {
+    let _lock = lock_test_env();
+    let home = tempdir().expect("home");
+    let _codewhale_home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let _user_home = EnvVarGuard::set("HOME", home.path());
+    let _user_profile = EnvVarGuard::set("USERPROFILE", home.path());
+    let workspace = tempdir().expect("workspace");
+    let skills_root = tempdir().expect("skills_root");
+    let skill_dir = skills_root.path().join("toggle-skill");
+    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: toggle-skill\ndescription: Toggleable skill.\n---\n\nToggleable body.\n",
+    )
+    .expect("write SKILL.md");
+
+    let mut skills_config = codewhale_runtime::config::SkillsConfig::default();
+    skills_config.bundled.install = Some(codewhale_runtime::config::BundledSkillsInstall::None);
+    skills_config.scan_codewhale_only = Some(true);
+
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: workspace.path().to_path_buf(),
+            skills_dir: skills_root.path().to_path_buf(),
+            skills_config: Arc::new(skills_config),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    let skills_notes = |engine: &Engine| {
+        engine
+            .session
+            .messages
+            .iter()
+            .filter_map(crate::runtime_handoff::skills_context_display)
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+
+    engine.record_current_skills_context().await;
+    let first = skills_notes(&engine);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(first[0].contains("toggle-skill"), "{first:?}");
+
+    let mut store = codewhale_runtime::skill_state::SkillStateStore::load_default()
+        .expect("load skill state store");
+    store
+        .set_enabled("toggle-skill", false)
+        .expect("disable skill");
+
+    engine.record_current_skills_context().await;
+    let after_disable = skills_notes(&engine);
+    assert_eq!(after_disable.len(), 2, "{after_disable:?}");
+    assert!(
+        !after_disable[1].contains("toggle-skill"),
+        "{after_disable:?}"
+    );
+
+    std::fs::write(home.path().join("skills_state.toml"), "disabled = []\n")
+        .expect("simulate out-of-process skill re-enable");
+    engine.record_current_skills_context().await;
+    let after_reenable = skills_notes(&engine);
+    assert_eq!(after_reenable.len(), 3, "{after_reenable:?}");
+    assert!(
+        after_reenable[2].contains("toggle-skill"),
+        "{after_reenable:?}"
+    );
+}
+
+#[tokio::test]
+async fn fleet_coordination_context_records_only_on_transitions_and_preserves_prefix() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: workspace.path().to_path_buf(),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    let fleet_notes = |engine: &Engine| {
+        engine
+            .session
+            .messages
+            .iter()
+            .filter_map(crate::runtime_handoff::fleet_coordination_notice_display)
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+
+    let prompt_before = engine.session.system_prompt.clone();
+    assert!(!engine.record_fleet_coordination_context(false));
+    assert!(fleet_notes(&engine).is_empty());
+
+    assert!(engine.record_fleet_coordination_context(true));
+    assert_eq!(engine.session.system_prompt, prompt_before);
+    assert_eq!(fleet_notes(&engine).len(), 1);
+    assert!(fleet_notes(&engine)[0].contains("Fleet mode is active"));
+    assert!(
+        engine
+            .session
+            .messages
+            .iter()
+            .all(crate::runtime_handoff::is_internal_runtime_handoff)
+    );
+
+    assert!(!engine.record_fleet_coordination_context(true));
+    assert_eq!(fleet_notes(&engine).len(), 1);
+
+    assert!(engine.record_fleet_coordination_context(false));
+    let notes = fleet_notes(&engine);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[1].contains("Fleet mode is now off"), "{notes:?}");
+
+    assert!(!engine.record_fleet_coordination_context(false));
+    assert_eq!(fleet_notes(&engine).len(), 2);
+}
+
+#[tokio::test]
+async fn fleet_stall_wakes_the_idle_coordinator_once_with_internal_provenance() {
+    use crate::llm_client::mock::{MockLlmClient, canned};
+    use crate::tools::subagent::{FleetBoardMemberState, FleetBoardPostKind};
+
+    let workspace = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(workspace.path());
+    let model = Arc::new(MockLlmClient::new(vec![canned::simple_text_turn(
+        "Board checked.",
+    )]));
+    let (mut engine, handle) = Engine::new_with_model_client(
+        deterministic_engine_config(workspace.path()),
+        &Config::default(),
+        model.clone(),
+    );
+    assert!(engine.record_fleet_coordination_context(true));
+    let session = engine.session.id.clone();
+    let post = {
+        let mut manager = engine.subagent_manager.write().await;
+        let worker = manager.fleet_board_post(
+            &session,
+            "scout".into(),
+            None,
+            vec![],
+            "worker-payload-canary".into(),
+            FleetBoardPostKind::Message,
+        );
+        manager.fleet_board_set_member_state(
+            &session,
+            "scout",
+            None,
+            None,
+            None,
+            None,
+            FleetBoardMemberState::Done,
+            None,
+        );
+        let now = worker.created_at_ms + 30_000;
+        assert!(
+            manager
+                .check_and_nudge_fleet_stall(&session, true, now)
+                .is_none()
+        );
+        let post = manager
+            .check_and_nudge_fleet_stall(&session, false, now)
+            .unwrap();
+        assert!(post.is_coordinator_stall());
+        assert!(
+            manager
+                .check_and_nudge_fleet_stall(&session, false, now + 90_000)
+                .is_none()
+        );
+        post
+    };
+    let seq = post.seq;
+    engine.deliver_fleet_stall(post).await;
+    assert_eq!(model.call_count(), 1);
+    assert!(engine.fleet_coordinator_active());
+    let marker = format!("Fleet monitor #{seq}");
+    let message = engine.session.messages.iter().find(|message| {
+        message.content.iter().any(|block| matches!(block, codewhale_models::ContentBlock::Text { text, .. } if text.contains(&marker)))
+    }).expect("monitor handoff was recorded");
+    assert!(crate::runtime_handoff::is_internal_runtime_handoff(message));
+    assert!(
+        !serde_json::to_string(message)
+            .unwrap()
+            .contains("worker-payload-canary")
+    );
+    let mut rx = handle.rx_event.write().await;
+    assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(event,
+        Event::SubAgentMailbox { owner_session_id, seq: seen, .. } if owner_session_id == session && seen == seq
+    )));
+}
+
+#[tokio::test]
+async fn fleet_stall_respects_session_mode_host_queue_and_cancellation() {
+    use crate::llm_client::mock::MockLlmClient;
+    let workspace = tempdir().unwrap();
+    let model = Arc::new(MockLlmClient::new(Vec::new()));
+    let (mut engine, handle) = Engine::new_with_model_client(
+        deterministic_engine_config(workspace.path()),
+        &Config::default(),
+        model.clone(),
+    );
+    engine.resume_idle_fleet_coordinator(1).await;
+    assert!(engine.record_fleet_coordination_context(true));
+    engine.config.runtime_services.active_thread_id = Some("host-managed".into());
+    engine.resume_idle_fleet_coordinator(2).await;
+    engine.config.runtime_services.active_thread_id = None;
+    let session = std::mem::replace(&mut engine.session.id, "other".into());
+    engine.resume_idle_fleet_coordinator(3).await;
+    engine.session.id = session;
+    {
+        let mut controls = engine.turn_controls.lock().unwrap();
+        let pending = controls.fresh();
+        controls.pending.push_back(pending);
+    }
+    engine.resume_idle_fleet_coordinator(4).await;
+    engine.turn_controls.lock().unwrap().pending.clear();
+    assert!(engine.record_fleet_coordination_context(false));
+    engine.resume_idle_fleet_coordinator(5).await;
+    assert!(engine.record_fleet_coordination_context(true));
+    handle.cancel();
+    engine.resume_idle_fleet_coordinator(6).await;
+    assert_eq!(model.call_count(), 0);
 }

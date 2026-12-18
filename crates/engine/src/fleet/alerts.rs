@@ -641,6 +641,7 @@ mod tests {
     #[test]
     fn fleet_alert_verifier_failed_event_is_derived_from_receipt() {
         let receipt = FleetReceipt {
+            outcome: None,
             run_id: FleetRunId::from("run-1"),
             task_id: "task-a".to_string(),
             worker_id: "worker-1".to_string(),

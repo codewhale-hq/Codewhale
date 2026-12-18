@@ -200,16 +200,17 @@ impl LifecycleOutbox {
         };
         let (reply, completed) = oneshot::channel();
         inner.enqueue(OutboxCommand::Flush(reply))?;
-        tokio::time::timeout(timeout, completed)
+        let outcome = tokio::time::timeout(timeout, completed)
             .await
             .context("lifecycle outbox flush timed out; queued events may be incomplete")?
-            .context("lifecycle outbox writer stopped before flush completed")
+            .context("lifecycle outbox writer stopped before flush completed")?;
+        outcome.map_err(anyhow::Error::msg)
     }
 }
 
 enum OutboxCommand {
     Event(LifecycleEvent),
-    Flush(oneshot::Sender<()>),
+    Flush(oneshot::Sender<std::result::Result<(), String>>),
 }
 
 struct OutboxInner {
@@ -285,6 +286,7 @@ impl OutboxInner {
             webhook: self.webhook.clone(),
             next_seq: 1,
             fallback_nonce: uuid::Uuid::new_v4().simple().to_string(),
+            pending_write_error: None,
             receiver,
         };
         self.writer_spawned.store(true, Ordering::Release);
@@ -302,6 +304,7 @@ struct WriterState {
     /// fan-out still proceeds monotonically.
     next_seq: u64,
     fallback_nonce: String,
+    pending_write_error: Option<String>,
     receiver: Receiver<OutboxCommand>,
 }
 
@@ -344,6 +347,7 @@ impl WriterState {
                     path = %self.path.display(),
                     "lifecycle outbox write failed"
                 );
+                self.pending_write_error = Some(error.to_string());
             }
             if !replies.is_empty() {
                 // The flush barrier covers every delivery attempt queued
@@ -351,8 +355,12 @@ impl WriterState {
                 // spawned (mirroring the pre-batching serial writer, where
                 // a Flush was only reached after prior webhooks finished).
                 while webhooks.join_next().await.is_some() {}
+                let outcome = match self.pending_write_error.take() {
+                    Some(error) => Err(error),
+                    None => Ok(()),
+                };
                 for reply in replies {
-                    let _ = reply.send(());
+                    let _ = reply.send(outcome.clone());
                 }
             }
         }
@@ -899,6 +907,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn flush_reports_failed_local_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("outbox-dir");
+        std::fs::create_dir_all(&path).expect("create directory at outbox path");
+        let outbox = LifecycleOutbox::new(Some(path), None, None);
+        outbox.emit(event("turn_start", "turn.started"));
+        let error = outbox
+            .flush(Duration::from_secs(2))
+            .await
+            .expect_err("failed local outbox write must fail flush");
+        assert!(!error.to_string().is_empty());
+    }
+
+    #[tokio::test]
     async fn appends_one_jsonl_line_per_event_with_envelope_schema() {
         let (_dir, path) = temp_outbox_path("schema.jsonl");
         let mut state = WriterState {
@@ -906,6 +928,7 @@ mod tests {
             webhook: None,
             next_seq: 0,
             fallback_nonce: "test-nonce".to_string(),
+            pending_write_error: None,
             receiver: tokio::sync::mpsc::channel(OUTBOX_QUEUE_CAPACITY).1,
         };
         deliver_all(&mut state, vec![event("turn_start", "turn.started")]).await;
@@ -936,6 +959,7 @@ mod tests {
             webhook: None,
             next_seq: 0,
             fallback_nonce: "test-nonce".to_string(),
+            pending_write_error: None,
             receiver: tokio::sync::mpsc::channel(OUTBOX_QUEUE_CAPACITY).1,
         };
         let workspace = "/home/cw/wt-lane";
@@ -1051,6 +1075,7 @@ mod tests {
             webhook: None,
             next_seq: 0,
             fallback_nonce: "test-nonce".to_string(),
+            pending_write_error: None,
             receiver: tokio::sync::mpsc::channel(OUTBOX_QUEUE_CAPACITY).1,
         };
         deliver_all(
@@ -1069,6 +1094,7 @@ mod tests {
             webhook: None,
             next_seq: 0,
             fallback_nonce: "test-nonce".to_string(),
+            pending_write_error: None,
             receiver: tokio::sync::mpsc::channel(OUTBOX_QUEUE_CAPACITY).1,
         };
         deliver_all(&mut reopened, vec![event("turn_start", "turn.started")]).await;
@@ -1337,7 +1363,11 @@ mod tests {
             None,
         );
         outbox.emit(event("turn_start", "turn.started"));
-        outbox.flush(Duration::from_secs(5)).await.expect("flush");
+        let error = outbox
+            .flush(Duration::from_secs(5))
+            .await
+            .expect_err("failed local outbox write must fail flush");
+        assert!(!error.to_string().is_empty());
 
         let requests = server.received_requests().await.expect("requests");
         assert_eq!(
