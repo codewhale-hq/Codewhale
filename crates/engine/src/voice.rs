@@ -425,7 +425,10 @@ fn local_whisper(config: &Config) -> Option<(PathBuf, PathBuf)> {
         .map(PathBuf::from)
         .or_else(|| {
             let voice = config.voice.as_ref()?;
-            if !matches!(voice.asr, AsrBackend::Auto | AsrBackend::LocalWhisper) {
+            if !matches!(
+                voice.selected_asr(),
+                AsrBackend::Auto | AsrBackend::LocalWhisper
+            ) {
                 return None;
             }
             voice
@@ -575,8 +578,8 @@ fn configured_asr_model(config: &Config, kind: &str, default: &str) -> String {
         .as_ref()
         .and_then(|voice| {
             let model = voice.asr_model.as_deref()?.trim();
-            let local_model = voice.asr == AsrBackend::LocalWhisper
-                || (voice.asr == AsrBackend::Auto
+            let local_model = voice.selected_asr() == AsrBackend::LocalWhisper
+                || (voice.selected_asr() == AsrBackend::Auto
                     && kind != "provider"
                     && Path::new(model).is_absolute());
             (!local_model && !model.is_empty() && model != "auto").then_some(model)
@@ -607,7 +610,7 @@ pub fn resolve_asr_choice(config: &Config) -> (String, String) {
             match config
                 .voice
                 .as_ref()
-                .map(|voice| voice.asr)
+                .map(codewhale_config::voice::VoiceConfig::selected_asr)
                 .unwrap_or_default()
             {
                 AsrBackend::Deepseek => ("deepseek", crate::deepseek_media::DEEPSEEK_ASR_MODEL),
@@ -1108,7 +1111,7 @@ fn tts_backend(config: &Config) -> TtsBackend {
     match config
         .voice
         .as_ref()
-        .map(|voice| voice.tts)
+        .map(codewhale_config::voice::VoiceConfig::selected_tts)
         .unwrap_or_default()
     {
         TtsBackend::Auto if active_mimo_tts_ready(config) => TtsBackend::XiaomiMimo,
@@ -1181,6 +1184,16 @@ pub fn check_tts(config: &Config) -> Result<(), VoiceTtsError> {
                 "wav",
             )
             .map_err(VoiceTtsError::InvalidInput)?;
+        }
+        TtsBackend::XiaomiMimo
+            if tts_model(config, backend)
+                .to_ascii_lowercase()
+                .contains("voicedesign") =>
+        {
+            return Err(VoiceTtsError::InvalidInput(
+                "MiMo voice-design models need a design prompt, which read-aloud does not send"
+                    .into(),
+            ));
         }
         TtsBackend::XiaomiMimo
             if voice_provider(config, ProviderKind::XiaomiMimo)
@@ -1822,7 +1835,7 @@ mod tests {
         assert_eq!(error.reason(), "invalid_input");
         let mut other = config.clone();
         other.provider = Some("openai".into());
-        other.voice.get_or_insert_with(Default::default).tts = TtsBackend::Deepseek;
+        other.voice.get_or_insert_with(Default::default).tts = Some(TtsBackend::Deepseek);
         assert!(!upload_available(&other));
         assert!(!deepseek_tts_stream_available(&other));
         assert!(!tts_available(&other));
@@ -1884,8 +1897,8 @@ mod tests {
             GROQ_ASR_MODEL
         );
         let profile = config.voice.get_or_insert_with(Default::default);
-        profile.tts = TtsBackend::Os;
-        profile.asr = AsrBackend::LocalWhisper;
+        profile.tts = Some(TtsBackend::Os);
+        profile.asr = Some(AsrBackend::LocalWhisper);
         assert_eq!(tts_choice(&config), ("os", "system"));
         assert!(!deepseek_tts_stream_available(&config));
         assert_eq!(
@@ -1895,6 +1908,24 @@ mod tests {
             "missing_dependency"
         );
         assert!(!upload_available(&config));
+    }
+
+    #[test]
+    fn mimo_voice_design_model_is_not_advertised_as_ready() {
+        use crate::test_support::{EnvVarGuard, lock_test_env};
+        let _lock = lock_test_env();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = EnvVarGuard::set("CODEWHALE_HOME", temp.path());
+        let _base = EnvVarGuard::remove("CODEWHALE_BASE_URL");
+        let _cli_key = EnvVarGuard::remove(codewhale_config::CLI_API_KEY_ENV);
+        let mut config = Config::from_saved_document(
+            "provider = 'xiaomi-mimo'\n[providers.xiaomi_mimo]\napi_key = 'fixture-key'\n[voice]\ntts = 'xiaomi-mimo'\n",
+            None,
+        )
+        .unwrap();
+        assert!(check_tts(&config).is_ok());
+        config.voice.as_mut().unwrap().tts_model = Some("mimo-v2.5-tts-voicedesign".into());
+        assert_eq!(check_tts(&config).unwrap_err().reason(), "invalid_input");
     }
 
     #[tokio::test]

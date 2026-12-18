@@ -2689,7 +2689,10 @@ fn run() -> Result<()> {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
             run_tui_in_process(&cli, &resolved_runtime, tui_args("speech", args))
         }
-        Some(Commands::Voice(args)) => voice::run(&mut store, account_profile.as_deref(), args),
+        Some(Commands::Voice(args)) => {
+            let profile = account_profile.as_deref();
+            voice::run_for_cli(&mut store, &cli, &runtime_overrides, profile, args)
+        }
         Some(Commands::Sessions(args)) => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
             run_tui_in_process(&cli, &resolved_runtime, tui_args("sessions", args))

@@ -34,6 +34,26 @@ fn parse_backend<T: DeserializeOwned>(value: &str) -> std::result::Result<T, Err
     T::deserialize(StrDeserializer::new(value))
 }
 
+pub(crate) fn run_for_cli(
+    store: &mut ConfigStore,
+    cli: &crate::Cli,
+    overrides: &codewhale_config::CliRuntimeOverrides,
+    profile: Option<&str>,
+    args: VoiceArgs,
+) -> Result<()> {
+    bridge_per_run_overrides(store, cli, overrides);
+    run(store, profile, args)
+}
+
+fn bridge_per_run_overrides(
+    store: &ConfigStore,
+    cli: &crate::Cli,
+    overrides: &codewhale_config::CliRuntimeOverrides,
+) {
+    let resolved = crate::resolve_runtime_for_diagnostic_dispatch(store, overrides);
+    crate::apply_tui_env(cli, &resolved, &[]);
+}
+
 pub(crate) fn run(store: &mut ConfigStore, profile: Option<&str>, args: VoiceArgs) -> Result<()> {
     let VoiceCommand::Setup {
         tts,
@@ -41,12 +61,7 @@ pub(crate) fn run(store: &mut ConfigStore, profile: Option<&str>, args: VoiceArg
         yes,
         print_only,
     } = args.command;
-    let mut config = Config::load_with(
-        Some(store.path().to_owned()),
-        profile,
-        ConfigEnvironmentPolicy::StructuralDiagnostic,
-        &mut |_| Ok(()),
-    )?;
+    let mut config = load_setup_config(store, profile)?;
     let can_save =
         !print_only && (yes || (io::stdin().is_terminal() && io::stdout().is_terminal()));
     if can_save {
@@ -60,16 +75,16 @@ pub(crate) fn run(store: &mut ConfigStore, profile: Option<&str>, args: VoiceArg
     }
     let mut voice = config.voice.clone().unwrap_or_default();
     if let Some(tts) = tts
-        && tts != voice.tts
+        && tts != voice.selected_tts()
     {
-        voice.tts = tts;
+        voice.tts = Some(tts);
         voice.tts_model = None;
         voice.tts_voice = None;
     }
     if let Some(asr) = asr
-        && asr != voice.asr
+        && asr != voice.selected_asr()
     {
-        voice.asr = asr;
+        voice.asr = Some(asr);
         voice.asr_model = None;
     }
     config.voice = Some(voice.clone());
@@ -108,6 +123,15 @@ pub(crate) fn run(store: &mut ConfigStore, profile: Option<&str>, args: VoiceArg
     store.save_voice_preferences(voice)?;
     println!("Saved voice preferences to {}", store.path().display());
     Ok(())
+}
+
+fn load_setup_config(store: &ConfigStore, profile: Option<&str>) -> Result<Config> {
+    Config::load_with(
+        Some(store.path().to_owned()),
+        profile,
+        ConfigEnvironmentPolicy::Runtime,
+        &mut |_| Ok(()),
+    )
 }
 
 #[cfg(test)]
@@ -173,8 +197,8 @@ mod tests {
             codewhale_config::ProviderKind::Openai
         );
         let voice = saved.config.voice.expect("persisted voice preferences");
-        assert_eq!(voice.tts, TtsBackend::Os);
-        assert_eq!(voice.asr, AsrBackend::LocalWhisper);
+        assert_eq!(voice.tts, Some(TtsBackend::Os));
+        assert_eq!(voice.asr, Some(AsrBackend::LocalWhisper));
 
         let path = directory.path().join("no-provider.toml");
         let original = "# provider is selected by the environment\n";
@@ -186,6 +210,68 @@ mod tests {
         let saved: toml::Table = toml::from_str(&raw)?;
         assert_eq!(saved.len(), 1);
         assert!(saved.contains_key("voice"));
+        Ok(())
+    }
+
+    #[test]
+    fn voice_setup_checks_with_the_per_run_provider_key_without_saving_it() -> Result<()> {
+        use crate::tests::{ScopedEnvVar, env_lock};
+        let _lock = env_lock();
+        let mut names = codewhale_config::ProviderKind::ALL
+            .into_iter()
+            .flat_map(crate::provider_env_vars)
+            .copied()
+            .collect::<Vec<_>>();
+        names.extend([
+            codewhale_config::CLI_API_KEY_ENV,
+            codewhale_config::CLI_API_KEY_SOURCE_ENV,
+            codewhale_config::LEGACY_CLI_API_KEY_SOURCE_ENV,
+            "CODEWHALE_PROVIDER",
+            "DEEPSEEK_PROVIDER",
+            "CODEWHALE_MODEL",
+            "CODEWHALE_BASE_URL",
+            "CODEWHALE_TELEMETRY",
+            "DEEPSEEK_TELEMETRY",
+            codewhale_config::TELEMETRY_FLOOR_ENV,
+        ]);
+        names.sort_unstable();
+        names.dedup();
+        let _clean_env = names
+            .into_iter()
+            .map(ScopedEnvVar::remove)
+            .collect::<Vec<_>>();
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, "[voice]\ntts = 'xiaomi-mimo'\n")?;
+        let store = ConfigStore::load(Some(path.clone()))?;
+        let check = |store: &ConfigStore| -> Result<bool> {
+            Ok(voice_core::check_tts(&load_setup_config(store, None)?).is_ok())
+        };
+        assert!(
+            !check(&store)?,
+            "without a key the MiMo selection is not ready"
+        );
+
+        let argv = [
+            "codewhale",
+            "--provider",
+            "xiaomi-mimo",
+            "--api-key",
+            "per-run-mimo-key",
+        ];
+        let cli = crate::Cli::try_parse_from(argv)?;
+        let overrides = codewhale_config::CliRuntimeOverrides {
+            provider: Some(codewhale_config::ProviderKind::XiaomiMimo),
+            api_key: Some("per-run-mimo-key".into()),
+            ..Default::default()
+        };
+        bridge_per_run_overrides(&store, &cli, &overrides);
+
+        assert!(
+            check(&store)?,
+            "the per-run key reaches the readiness check"
+        );
+        assert!(!std::fs::read_to_string(path)?.contains("per-run-mimo-key"));
         Ok(())
     }
 }

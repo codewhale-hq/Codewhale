@@ -10379,7 +10379,7 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         extension_host: override_cfg.extension_host.or(base.extension_host),
         plugins: override_cfg.plugins.or(base.plugins),
         notifications: override_cfg.notifications.or(base.notifications),
-        voice: override_cfg.voice.or(base.voice),
+        voice: codewhale_config::voice::VoiceConfig::layer(base.voice, override_cfg.voice),
         approval: override_cfg.approval.or(base.approval),
         network: override_cfg.network.or(base.network),
         network_layer_is_managed: override_cfg.network_layer_is_managed
