@@ -9,7 +9,7 @@ pub const CONSENT_MARKER_KEY: &str = "third_party_search";
 pub const CONSENT_MARKER_VERSION: u64 = 1;
 pub const CONSENT_APPROVAL_KEY_PREFIX: &str = "search-consent:";
 
-pub const DECLINED_MESSAGE: &str = "Web search is off: the person chose not to send searches to a third-party search service. Continue without searching the web. They can turn it back on with `/config search.third_party on`.";
+pub const DECLINED_MESSAGE: &str = "Web search is off: the person chose not to send searches to a third-party search service. Continue without searching the web. They can turn it back on with `/config search.third_party on`, unless a profile or managed configuration turned it off.";
 pub const WITHHELD_MESSAGE: &str = "Third-party web search has not been enabled yet, so this search was not sent. Continue without searching the web.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

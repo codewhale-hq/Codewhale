@@ -6,7 +6,7 @@
       "osArchitecture": "x64",
       "qualification": {
         "result": "PASS",
-        "kind": "reporter exact-OS export resolution plus 31 documented Microsoft named API minima",
+        "kind": "reporter exact-OS export resolution plus 33 documented Microsoft named API minima",
         "evidence": {
           "issue": "https://github.com/codewhale-hq/Codewhale/issues/6953",
           "binary": "https://github.com/codewhale-hq/Codewhale/releases/download/v0.10.1/codewhale-windows-x64.exe",
@@ -16,7 +16,7 @@
           "previous_sha256": "f7b35a1e928f67884637f36b01fc72854f50690130f191bac3bcf62ece3c1d84"
         },
         "runtimeAcceptance": "Final 0.10.2 release bytes on 14393 not run",
-        "qualifiedPairs": 487,
+        "qualifiedPairs": 489,
         "namedApiContracts": [
           {
             "dll": "advapi32.dll",
@@ -203,6 +203,18 @@
             "symbol": "SwitchToFiber",
             "minimumClient": "Windows XP",
             "source": "https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-switchtofiber"
+          },
+          {
+            "dll": "advapi32.dll",
+            "symbol": "RegEnumKeyExW",
+            "minimumClient": "Windows 2000 Professional",
+            "source": "https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regenumkeyexw"
+          },
+          {
+            "dll": "advapi32.dll",
+            "symbol": "RegQueryValueExW",
+            "minimumClient": "Windows 2000 Professional",
+            "source": "https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regqueryvalueexw"
           }
         ],
         "namedApiContractEvidence": {
@@ -273,6 +285,17 @@
                 "kernel32.dll!SwitchToFiber"
               ],
               "scope": "Six Kernel32 exports (Windows Fiber APIs from codewhale-workflow-py/monty stacker and GetACP from Windows shell ANSI fallback #7735) plus two UCRT math exports (fma, rint) from monty; documented Microsoft API minima below the unchanged 14393 floor, also resolved 470/470 via native GetProcAddress on Windows 11 x64 26200.7840. Not a 14393 startup or installer run."
+            },
+            {
+              "candidateRun": "https://github.com/codewhale-hq/Codewhale/actions/runs/50329901775",
+              "source": "abee27d83e947d38687b5441b859b3fc431ed856",
+              "binarySha256": "8721fa1006abbeed95fd528bd6c0092067caa3ead254f5ebede96c78890de8f0",
+              "importReceiptArtifactSha256": "b6ffe276165a8b33a220a671871809ff670043972cc81a64057407cfc73c8975",
+              "pairs": [
+                "advapi32.dll!RegEnumKeyExW",
+                "advapi32.dll!RegQueryValueExW"
+              ],
+              "scope": "Two Advapi32 registry exports that gix-path 0.14 (gix 0.91, #7568) imports through winreg 0.56 to find Git for Windows and MSYS2 installer registrations; documented Microsoft API minima below the unchanged 14393 floor. The candidate failed only on these two pairs (454 imports). Not a native x64 export probe, 14393 startup or installer run."
             }
           ]
         }
@@ -312,8 +335,10 @@
           "OpenProcessToken",
           "OpenThreadToken",
           "RegCloseKey",
+          "RegEnumKeyExW",
           "RegEnumValueW",
           "RegOpenKeyExW",
+          "RegQueryValueExW",
           "RevertToSelf",
           "SetEntriesInAclW",
           "SetKernelObjectSecurity",
@@ -1160,6 +1185,24 @@
             "kernel32Sha256": "3b05fea371380c19022ca18c8ece9690057108954794038e9818f0dfeaf1cb46",
             "resolved": 459,
             "unresolved": 0
+          },
+          {
+            "pairs": [
+              "advapi32.dll!RegEnumKeyExW",
+              "advapi32.dll!RegQueryValueExW"
+            ],
+            "time": "2026-12-19T01:02:18.5684762Z",
+            "osBuild": "26200.10251",
+            "processArchitecture": "ARM64",
+            "source": "abee27d83e947d38687b5441b859b3fc431ed856",
+            "buildRun": "https://github.com/codewhale-hq/Codewhale/actions/runs/50329901775",
+            "probeRun": "https://github.com/codewhale-hq/Codewhale/actions/runs/50422369568",
+            "binarySha256": "45369dfa85a7443176932ff42db47d97c5fa7fb9604e4501eb00edbb5cc353f8",
+            "importReceiptArtifactSha256": "2671e82f1795e4671a022a3321dbabcda6e78ec339c050b10469a4487e11db32",
+            "probeReceiptArtifactSha256": "f0c6ce6bd21f4a97a23947318a3d707fe32f9c447c02e2ac0316eb37d5d42f36",
+            "advapi32Sha256": "3ccbecd8cfa018de7d4e5adde0692388a1d04ee572a4e3ca2a608f34369e8317",
+            "resolved": 442,
+            "unresolved": 0
           }
         ]
       },
@@ -1198,8 +1241,10 @@
           "OpenProcessToken",
           "OpenThreadToken",
           "RegCloseKey",
+          "RegEnumKeyExW",
           "RegEnumValueW",
           "RegOpenKeyExW",
+          "RegQueryValueExW",
           "RevertToSelf",
           "SetEntriesInAclW",
           "SetKernelObjectSecurity",

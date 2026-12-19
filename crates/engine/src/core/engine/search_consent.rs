@@ -73,6 +73,9 @@ impl Engine {
         session: &SessionSearch,
         saved: Option<PersistedSearchChoice>,
     ) -> SearchThirdParty {
+        if self.api_config.third_party_search_is_locked_off() {
+            return SearchThirdParty::Off;
+        }
         if let Some(value) = session.unsaved
             && saved.is_none_or(|choice| {
                 matches!(choice.third_party, None | Some(SearchThirdParty::Ask))
