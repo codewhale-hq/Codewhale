@@ -104,6 +104,7 @@ pub fn auto_review_paused_receipt(locale: Locale, reason: &str) -> String {
 /// The reason goes through the secret redactor: a reviewer's rationale can
 /// quote the command it judged. The caller adds `session_id`.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn tool_gate_audit_record(
     agent_id: Option<&str>,
     tool_id: &str,
