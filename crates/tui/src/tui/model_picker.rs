@@ -6596,7 +6596,7 @@ mod tests {
         assert!(!route.context_window.source.is_verified());
         assert_eq!(
             route.candidate.capabilities().image_input,
-            SupportState::Unknown
+            SupportState::Supported
         );
         assert_eq!(
             route.candidate.capabilities().native_tool_calls,

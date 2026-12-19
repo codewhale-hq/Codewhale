@@ -406,19 +406,24 @@ fn effective_max_output_tokens_for_route_with_cap(
     // model-only request larger than half of whatever window is in force also
     // yields to the window-relative reservation.
     // Explicit requests and documented ceilings retain their existing rules.
-    let model_only_cap = if provider == ProviderKind::Custom {
-        explicit_max_output_tokens_override().unwrap_or_else(|| {
-            codewhale_models::generation_default_for_model(model)
-                .unwrap_or(window / 2)
-                .min(automatic_cap)
-        })
+    let explicit_override = explicit_max_output_tokens_override();
+    let declared_route_override = provider != ProviderKind::OpenaiCodex
+        && route_limits.is_some_and(|limits| limits.output_declared);
+    let model_only_cap = if let Some(tokens) = explicit_override {
+        tokens
+    } else if let Some(route_cap) = route_cap.filter(|_| declared_route_override) {
+        route_cap
+    } else if provider == ProviderKind::Custom {
+        codewhale_models::generation_default_for_model(model)
+            .unwrap_or(window / 2)
+            .min(automatic_cap)
     } else {
         effective_max_output_tokens_with_cap(model, automatic_cap)
     };
     let window_known = route_limits
         .and_then(|limits| limits.context_tokens)
         .is_some_and(|tokens| (1..=u64::from(u32::MAX)).contains(&tokens));
-    let requested_cap = if explicit_max_output_tokens_override().is_none()
+    let requested_cap = if explicit_override.is_none()
         && codewhale_models::max_output_tokens_for_model(model).is_none()
         && route_cap.is_none()
         && matches!(
@@ -438,13 +443,11 @@ fn effective_max_output_tokens_for_route_with_cap(
     // fact — absence keeps a labeled automatic allowance
     // (see `output_ceiling_source`). A concrete route/offering maximum is the
     // missing evidence for that exact route and may replace only the generic
-    // uncatalogued guess on a routed offering. An
-    // explicit request may also rise past a compatibility cap to a maximum
-    // the operator declared for this exact model and endpoint. Otherwise known
-    // compatibility caps stay authoritative and are still intersected with
-    // any route maximum.
-    let declared_route_override = explicit_max_output_tokens_override().is_some()
-        && route_limits.is_some_and(|limits| limits.output_declared);
+    // uncatalogued guess on a routed offering. An operator-declared maximum
+    // for this exact model and endpoint also outranks the generic automatic
+    // and compatibility caps (still bounded by the context window and any
+    // explicit env override). Otherwise known compatibility caps stay
+    // authoritative and are still intersected with any route maximum.
     let cap = match (compatibility_source, route_cap) {
         // A concrete route/offering maximum is evidence about this exact
         // route. It therefore outranks the generic fallback that exists only
@@ -453,9 +456,7 @@ fn effective_max_output_tokens_for_route_with_cap(
         // can never raise the caller's requested cap.
         (OutputCeilingSource::Uncatalogued(_), Some(route_cap)) => requested_cap.min(route_cap),
         (_, Some(route_cap)) if declared_route_override => requested_cap.min(route_cap),
-        (OutputCeilingSource::Uncatalogued(_), None)
-            if explicit_max_output_tokens_override().is_some() =>
-        {
+        (OutputCeilingSource::Uncatalogued(_), None) if explicit_override.is_some() => {
             requested_cap
         }
         _ => {
@@ -565,9 +566,11 @@ pub fn route_output_reservation_with_window(
 }
 
 fn shares_context_window(route_limits: Option<RouteLimits>, window: u32) -> bool {
-    route_limits
+    let window_known = route_limits
         .and_then(|limits| limits.context_tokens)
-        .is_some_and(|tokens| (1..=u64::from(u32::MAX)).contains(&tokens))
+        .is_some_and(|tokens| (1..=u64::from(u32::MAX)).contains(&tokens));
+    let output_declared = route_limits.is_some_and(|limits| limits.output_declared);
+    (window_known || output_declared)
         && explicit_max_output_tokens_override().is_none()
         && route_output_limit_tokens(route_limits).is_some_and(|cap| cap > window / 2)
 }
@@ -1482,6 +1485,127 @@ mod tests {
         assert_eq!(
             route_output_reservation(ProviderKind::Custom, model, Some(small)),
             cap
+        );
+    }
+
+    #[test]
+    fn declared_custom_model_output_limit_is_honored_without_sixty_four_k_clamp() {
+        let _lock = crate::test_support::lock_test_env();
+        let _canonical = crate::test_support::EnvVarGuard::remove("CODEWHALE_MAX_OUTPUT_TOKENS");
+        let _legacy = crate::test_support::EnvVarGuard::remove("DEEPSEEK_MAX_OUTPUT_TOKENS");
+        let model = "uncatalogued-custom-output-test";
+
+        for output in [128_000_u32, 384_000_u32] {
+            let limits = RouteLimits {
+                context_tokens: Some(1_000_000),
+                output_tokens: Some(u64::from(output)),
+                output_declared: true,
+                ..RouteLimits::default()
+            };
+            for provider in [
+                ProviderKind::Custom,
+                ProviderKind::Openai,
+                ProviderKind::Anthropic,
+                ProviderKind::Deepseek,
+            ] {
+                assert_eq!(
+                    effective_max_output_tokens_for_route(provider, model, Some(limits)),
+                    output,
+                    "{provider:?} output={output}"
+                );
+            }
+        }
+
+        let full_window = RouteLimits {
+            context_tokens: Some(128_000),
+            output_tokens: Some(128_000),
+            output_declared: true,
+            ..RouteLimits::default()
+        };
+        let clamped =
+            effective_max_output_tokens_for_route(ProviderKind::Custom, model, Some(full_window));
+        assert_eq!(
+            u64::from(clamped),
+            ContextBudget::new(128_000, 0, 128_000).output_cap_tokens
+        );
+        assert!(clamped < 128_000);
+
+        let undeclared = RouteLimits {
+            context_tokens: Some(1_000_000),
+            output_tokens: Some(128_000),
+            output_declared: false,
+            ..RouteLimits::default()
+        };
+        assert_eq!(
+            effective_max_output_tokens_for_route(ProviderKind::Custom, model, Some(undeclared)),
+            API_MAX_OUTPUT_TOKENS
+        );
+
+        let _env_lower =
+            crate::test_support::EnvVarGuard::set("CODEWHALE_MAX_OUTPUT_TOKENS", "32000");
+        let declared_large = RouteLimits {
+            context_tokens: Some(1_000_000),
+            output_tokens: Some(128_000),
+            output_declared: true,
+            ..RouteLimits::default()
+        };
+        assert_eq!(
+            effective_max_output_tokens_for_route(
+                ProviderKind::Custom,
+                model,
+                Some(declared_large)
+            ),
+            32_000
+        );
+        drop(_env_lower);
+
+        let output_only = RouteLimits {
+            context_tokens: None,
+            output_tokens: Some(128_000),
+            output_declared: true,
+            ..RouteLimits::default()
+        };
+        let custom_reservation =
+            route_output_reservation(ProviderKind::Custom, model, Some(output_only));
+        let custom_budget = route_context_budget(ProviderKind::Custom, model, Some(output_only), 0)
+            .expect("output-only custom route budget");
+        assert_eq!(custom_reservation, 32_000);
+        assert!(custom_budget.input_budget_ceiling > 1_024);
+        assert_eq!(
+            request_output_cap_for_input(
+                ProviderKind::Custom,
+                model,
+                Some(output_only),
+                125_952,
+                80_000
+            ),
+            Some(46_976)
+        );
+
+        let ollama_reservation =
+            route_output_reservation(ProviderKind::Ollama, model, Some(output_only));
+        let ollama_budget = route_context_budget(ProviderKind::Ollama, model, Some(output_only), 0)
+            .expect("output-only ollama route budget");
+        assert_eq!(ollama_reservation, 2_048);
+        assert!(ollama_budget.input_budget_ceiling > 1_024);
+
+        let codex_declared = RouteLimits {
+            context_tokens: Some(1_000_000),
+            output_tokens: Some(128_000),
+            output_declared: true,
+            ..RouteLimits::default()
+        };
+        assert_eq!(
+            effective_max_output_tokens_for_route(
+                ProviderKind::OpenaiCodex,
+                "gpt-5.5",
+                Some(codex_declared)
+            ),
+            CODEX_OAUTH_MAX_OUTPUT_TOKENS
+        );
+        assert_eq!(
+            route_output_reservation(ProviderKind::OpenaiCodex, "gpt-5.5", Some(codex_declared)),
+            CODEX_OAUTH_MAX_OUTPUT_TOKENS
         );
     }
 

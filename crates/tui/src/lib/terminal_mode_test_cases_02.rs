@@ -1344,22 +1344,16 @@ fn permission_mode_flag_parses_for_root_and_exec_and_respects_managed_switch() {
         disabled: true,
         ..Default::default()
     });
-    let err = validate_cli_permission_mode(
-        Some(PermissionMode::AutoReview),
-        &config,
-        false,
-        "conflict",
-    )
-    .expect_err("auto-review flag must fail when auto_review.disabled = true");
+    let err =
+        validate_cli_permission_mode(Some(PermissionMode::AutoReview), &config, false, "conflict")
+            .expect_err("auto-review flag must fail when auto_review.disabled = true");
     assert!(err.to_string().contains("auto_review.disabled = true"));
 
     assert!(
-        validate_cli_permission_mode(Some(PermissionMode::Ask), &config, false, "conflict")
-            .is_ok()
+        validate_cli_permission_mode(Some(PermissionMode::Ask), &config, false, "conflict").is_ok()
     );
     assert!(
-        validate_cli_permission_mode(Some(PermissionMode::Ask), &config, true, "conflict")
-            .is_err()
+        validate_cli_permission_mode(Some(PermissionMode::Ask), &config, true, "conflict").is_err()
     );
 }
 
@@ -1413,4 +1407,25 @@ fn exec_rejects_zero_max_turns() {
     let err = Cli::try_parse_from(["codewhale", "exec", "--max-turns", "0", "hello"])
         .expect_err("max-turns must be >= 1");
     assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+}
+
+#[test]
+fn exec_parses_atif_trajectory_path() {
+    let cli = Cli::try_parse_from([
+        "codewhale",
+        "exec",
+        "--atif-trajectory",
+        "/var/logs/trajectory.json",
+        "hello",
+    ])
+    .expect("exec should accept --atif-trajectory");
+    match cli.command {
+        Some(Commands::Exec(args)) => {
+            assert_eq!(
+                args.atif_trajectory,
+                Some(PathBuf::from("/var/logs/trajectory.json"))
+            );
+        }
+        other => panic!("expected Exec command, got {other:?}"),
+    }
 }

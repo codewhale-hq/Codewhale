@@ -804,6 +804,205 @@
     }
 
     #[test]
+    fn observed_reasoning_content_replays_on_custom_and_compat_routes_without_placeholders() {
+        let with_thinking = MessageRequest {
+            model: "my-custom-thinker".to_string(),
+            messages: vec![
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text {
+                        text: "check".to_string(),
+                        cache_control: None,
+                    }],
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: vec![
+                        ContentBlock::Thinking {
+                            signature: None,
+                            state: None,
+                            redacted_data: None,
+                            thinking: "checking state".to_string(),
+                        },
+                        ContentBlock::ToolUse {
+                            execution_id: None,
+                            id: "call_1".to_string(),
+                            name: "read_file".to_string(),
+                            input: json!({ "path": "a.rs" }),
+                            caller: None,
+                            thought_signature: None,
+                        },
+                    ],
+                },
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ToolResult {
+                        execution: None,
+                        execution_id: None,
+                        tool_use_id: "call_1".to_string(),
+                        content: "ok".to_string(),
+                        is_error: None,
+                        content_blocks: None,
+                    }],
+                },
+            ],
+            max_tokens: 1024,
+            system: None,
+            tools: None,
+            tool_choice: None,
+            metadata: None,
+            thinking: None,
+            reasoning_effort: Some("high".to_string()),
+            stream: None,
+            temperature: None,
+            top_p: None,
+            safety_check: None,
+            title: None,
+        };
+        let without_thinking = MessageRequest {
+            messages: vec![
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text {
+                        text: "check".to_string(),
+                        cache_control: None,
+                    }],
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: vec![ContentBlock::ToolUse {
+                        execution_id: None,
+                        id: "call_1".to_string(),
+                        name: "read_file".to_string(),
+                        input: json!({ "path": "a.rs" }),
+                        caller: None,
+                        thought_signature: None,
+                    }],
+                },
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ToolResult {
+                        execution: None,
+                        execution_id: None,
+                        tool_use_id: "call_1".to_string(),
+                        content: "ok".to_string(),
+                        is_error: None,
+                        content_blocks: None,
+                    }],
+                },
+            ],
+            ..with_thinking.clone()
+        };
+        let find_assistant = |messages: &[Value]| {
+            messages
+                .iter()
+                .find(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+                .cloned()
+                .expect("assistant message")
+        };
+
+        for provider in [
+            ProviderKind::Custom,
+            ProviderKind::Vllm,
+            ProviderKind::Ollama,
+            ProviderKind::Openrouter,
+        ] {
+            let replayed = super::chat::build_chat_messages_for_request_and_provider_and_route(
+                &with_thinking,
+                provider,
+                "https://compat.example.test/v1",
+            );
+            assert_eq!(
+                find_assistant(&replayed)
+                    .get("reasoning_content")
+                    .and_then(Value::as_str),
+                Some("checking state"),
+                "{provider:?}"
+            );
+            let omitted = super::chat::build_chat_messages_for_request_and_provider_and_route(
+                &without_thinking,
+                provider,
+                "https://compat.example.test/v1",
+            );
+            assert!(
+                find_assistant(&omitted).get("reasoning_content").is_none(),
+                "{provider:?} must not synthesize placeholder reasoning_content"
+            );
+        }
+
+        let mut off_request = with_thinking.clone();
+        off_request.reasoning_effort = Some("off".to_string());
+        let off = super::chat::build_chat_messages_for_request_and_provider_and_route(
+            &off_request,
+            ProviderKind::Custom,
+            "https://compat.example.test/v1",
+        );
+        assert!(find_assistant(&off).get("reasoning_content").is_none());
+
+        for provider in [ProviderKind::Openai, ProviderKind::Xai] {
+            let stripped = super::chat::build_chat_messages_for_request_and_provider_and_route(
+                &with_thinking,
+                provider,
+                "",
+            );
+            assert!(
+                find_assistant(&stripped).get("reasoning_content").is_none(),
+                "{provider:?}"
+            );
+        }
+
+        for (provider, base_url) in [
+            (ProviderKind::Custom, "https://api.openai.com/v1"),
+            (ProviderKind::Custom, "https://api.x.ai/v1"),
+            (ProviderKind::Custom, "https://api.mistral.ai/v1"),
+            (
+                ProviderKind::Custom,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                ProviderKind::Custom,
+                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                ProviderKind::Custom,
+                "https://coding-intl.dashscope.aliyuncs.com/v1",
+            ),
+            (
+                ProviderKind::Custom,
+                "https://workspace-123.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                ProviderKind::ModelstudioTokenPlanAnthropic,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            ),
+        ] {
+            let stripped = super::chat::build_chat_messages_for_request_and_provider_and_route(
+                &with_thinking,
+                provider,
+                base_url,
+            );
+            assert!(
+                find_assistant(&stripped).get("reasoning_content").is_none(),
+                "{provider:?} {base_url}"
+            );
+        }
+
+        let mut deepseek_on_custom = without_thinking.clone();
+        deepseek_on_custom.model = "deepseek-v4-flash".to_string();
+        let placeholder = super::chat::build_chat_messages_for_request_and_provider_and_route(
+            &deepseek_on_custom,
+            ProviderKind::Custom,
+            "https://compat.example.test/v1",
+        );
+        assert_eq!(
+            find_assistant(&placeholder)
+                .get("reasoning_content")
+                .and_then(Value::as_str),
+            Some(super::chat::REASONING_REPLAY_PLACEHOLDER)
+        );
+    }
+
+    #[test]
     fn chat_messages_replay_tool_round_reasoning_before_new_user_turn() {
         let messages = vec![
             Message {

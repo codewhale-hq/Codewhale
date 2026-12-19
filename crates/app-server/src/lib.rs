@@ -2,8 +2,10 @@
 #![allow(clippy::too_many_arguments)]
 
 pub mod acp_server;
+pub mod atif;
 pub mod eval;
 pub mod exec_agent;
+mod exec_stream_analysis;
 pub mod fleet_preview;
 pub mod mcp_server;
 pub mod remote_control;

@@ -42,6 +42,8 @@ pub enum SearchProvider {
         alias = "baidu-ai-search"
     )]
     Baidu,
+    #[serde(alias = "baidu-html", alias = "baiduhtml")]
+    BaiduHtml,
     /// Volcengine Ark web_search via Responses API. Requires api_key.
     /// Free tier: 20K queries/month per API key. Falls back to
     /// `VOLCENGINE_API_KEY` / `VOLCENGINE_ARK_API_KEY` / `ARK_API_KEY`
@@ -88,6 +90,7 @@ impl SearchProvider {
             "baidu" | "baidu-search" | "baidu_search" | "baidu-ai-search" | "baidu_ai_search" => {
                 Some(Self::Baidu)
             }
+            "baidu_html" | "baidu-html" | "baiduhtml" => Some(Self::BaiduHtml),
             "volcengine" | "ark" | "volc" | "volcengine-ark" => Some(Self::Volcengine),
             "sofya" => Some(Self::Sofya),
             "serply" => Some(Self::Serply),
@@ -108,6 +111,7 @@ impl SearchProvider {
             Self::Metaso => "metaso",
             Self::Searxng => "searxng",
             Self::Baidu => "baidu",
+            Self::BaiduHtml => "baidu_html",
             Self::Volcengine => "volcengine",
             Self::Sofya => "sofya",
             Self::Serply => "serply",
@@ -118,7 +122,7 @@ impl SearchProvider {
 
     #[must_use]
     pub fn names_hint() -> &'static str {
-        "bing, duckduckgo, firecrawl, tavily, bocha, metaso, searxng, baidu, volcengine, sofya, serply, deepseek, searchapi"
+        "bing, duckduckgo, firecrawl, tavily, bocha, metaso, searxng, baidu, baidu_html, volcengine, sofya, serply, deepseek, searchapi"
     }
 }
 
@@ -345,6 +349,7 @@ impl SearchProvider {
             Self::Metaso => "Metaso",
             Self::Searxng => "SearXNG",
             Self::Baidu => "Baidu",
+            Self::BaiduHtml => "Baidu HTML",
             Self::Volcengine => "Volcengine",
             Self::Sofya => "Sofya",
             Self::Serply => "Serply",
@@ -355,7 +360,10 @@ impl SearchProvider {
 
     #[must_use]
     pub fn is_keyless(self) -> bool {
-        matches!(self, Self::Bing | Self::DuckDuckGo | Self::Firecrawl)
+        matches!(
+            self,
+            Self::Bing | Self::DuckDuckGo | Self::BaiduHtml | Self::Firecrawl
+        )
     }
 
     fn dedicated_key_envs(self) -> &'static [&'static str] {
@@ -594,6 +602,23 @@ mod tests {
             let _managed = EnvVarGuard::set("CODEWHALE_MANAGED_CONFIG_PATH", &managed);
             assert_eq!(resolve(None), (SearchProvider::DuckDuckGo, None));
         });
+    }
+
+    #[test]
+    fn baidu_html_search_provider_aliases_parse_and_round_trip() {
+        for value in ["baidu_html", "baidu-html", "baiduhtml", "Baidu_Html"] {
+            assert_eq!(
+                SearchProvider::parse(value),
+                Some(SearchProvider::BaiduHtml),
+                "{value}"
+            );
+        }
+        assert_eq!(SearchProvider::BaiduHtml.as_str(), "baidu_html");
+        assert!(SearchProvider::BaiduHtml.is_keyless());
+        let json = serde_json::to_string(&SearchProvider::BaiduHtml).expect("serialize");
+        assert_eq!(json, "\"baidu_html\"");
+        let decoded: SearchProvider = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded, SearchProvider::BaiduHtml);
     }
 
     #[test]

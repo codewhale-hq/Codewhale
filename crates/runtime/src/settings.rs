@@ -26,9 +26,9 @@ use codewhale_config::settings_schema::DEFAULT_TUI_THEME;
 /// keyboard state. Older releases accepted two rows, which left only one
 /// content row and could hide every actionable item behind the goal title.
 pub const WORK_SURFACE_TOP_HEIGHT_MIN: u16 = 5;
-pub const WORK_SURFACE_TOP_HEIGHT_MAX: u16 = 16;
-pub(crate) const WORK_SURFACE_SIDE_WIDTH_MIN: u16 = 26;
-pub(crate) const WORK_SURFACE_SIDE_WIDTH_MAX: u16 = 80;
+pub const WORK_SURFACE_TOP_HEIGHT_MAX: u16 = 40;
+pub const WORK_SURFACE_SIDE_WIDTH_MIN: u16 = 26;
+pub const WORK_SURFACE_SIDE_WIDTH_MAX: u16 = 120;
 pub(crate) const THINKING_PREVIEW_LINES_MAX: usize = 40;
 pub(crate) const COMPACT_THRESHOLD_MIN: u8 = 10;
 pub(crate) const COMPACT_THRESHOLD_MAX: u8 = 100;

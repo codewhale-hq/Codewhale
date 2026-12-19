@@ -24,9 +24,7 @@ use codewhale_execpolicy::canonical_action::canonical_action_alias;
 use codewhale_runtime::settings::InlineDiffMode;
 use codewhale_tui_kit::menu_style::{StatusKind, status_mark};
 
-/// Persisted Ocean work-surface placement. Bottom is deliberately absent: the
-/// composer and phase footer own the shell's lower edge. `Off` hides the rail
-/// outright (rail unification, 0.9.4).
+/// Persisted Ocean work-surface placement. `Off` hides the rail outright.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WorkSurfacePlacement {
     /// Under the composer — the default (round 3, 2026-09-01: the bar's
@@ -316,8 +314,8 @@ pub(super) const RECENT_ONLY_TTL_MS: u64 = 4_000;
 pub(super) const ACTIVITY_RECEIPT_TTL_MS: u64 = 3_000;
 pub(super) const TOP_HEIGHT_MIN: u16 = codewhale_runtime::settings::WORK_SURFACE_TOP_HEIGHT_MIN;
 pub(super) const TOP_HEIGHT_MAX: u16 = codewhale_runtime::settings::WORK_SURFACE_TOP_HEIGHT_MAX;
-pub(super) const SIDE_WIDTH_MIN: u16 = 26;
-pub(super) const SIDE_WIDTH_MAX: u16 = 80;
+pub(super) const SIDE_WIDTH_MIN: u16 = codewhale_runtime::settings::WORK_SURFACE_SIDE_WIDTH_MIN;
+pub(super) const SIDE_WIDTH_MAX: u16 = codewhale_runtime::settings::WORK_SURFACE_SIDE_WIDTH_MAX;
 
 /// Which restored work rows belong to a prior session instance (#4416).
 ///
@@ -354,6 +352,7 @@ pub struct WorkSurfaceState {
     pub top_height: u16,
     pub side_width: u16,
     pub(super) resizing: bool,
+    pub(super) dock_drag: super::dock_drag::DockDragState,
     pub(super) divider_hovered: bool,
     pub(super) resize_anchor_column: u16,
     pub(super) resize_anchor_row: u16,
@@ -422,7 +421,7 @@ impl Default for WorkSurfaceState {
 impl WorkSurfaceState {
     #[must_use]
     pub(crate) fn is_resizing(&self) -> bool {
-        self.resizing
+        self.resizing || self.dock_drag.active
     }
 
     /// The placement actually rendered this frame (after the narrow-terminal
@@ -450,6 +449,7 @@ impl WorkSurfaceState {
             top_height: top_height.clamp(TOP_HEIGHT_MIN, TOP_HEIGHT_MAX),
             side_width: side_width.clamp(SIDE_WIDTH_MIN, SIDE_WIDTH_MAX),
             resizing: false,
+            dock_drag: super::dock_drag::DockDragState::default(),
             divider_hovered: false,
             resize_anchor_column: 0,
             resize_anchor_row: 0,

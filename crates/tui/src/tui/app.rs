@@ -1315,6 +1315,12 @@ pub struct SidebarHoverState {
     pub sections: Vec<SidebarHoverSection>,
 }
 
+impl SidebarHoverState {
+    pub fn clear(&mut self) {
+        self.sections.clear();
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LiveFleetBoardState {
     pub plan: Option<codewhale_engine::tools::subagent::FleetPlan>,
