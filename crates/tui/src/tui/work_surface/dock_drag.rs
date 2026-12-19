@@ -203,7 +203,7 @@ pub fn render_dock_preview(frame: &mut Frame, viewport: Rect, app: &mut App) {
         WorkSurfacePlacement::Right => " Dock Right ",
         WorkSurfacePlacement::Off => return,
     };
-    let mut block = Block::default()
+    let block = Block::default()
         .borders(Borders::ALL)
         .border_type(if ascii {
             BorderType::Plain
@@ -211,9 +211,6 @@ pub fn render_dock_preview(frame: &mut Frame, viewport: Rect, app: &mut App) {
             BorderType::Rounded
         })
         .border_style(Style::default().fg(fg).add_modifier(Modifier::BOLD));
-    if !ascii {
-        block = block.border_type(BorderType::Rounded);
-    }
     block.render(rect, frame.buffer_mut());
     let label_len = label.len() as u16;
     if rect.width > label_len.saturating_add(2) {
