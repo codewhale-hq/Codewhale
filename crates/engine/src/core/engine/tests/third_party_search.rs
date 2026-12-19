@@ -946,6 +946,39 @@ async fn a_saved_provider_neither_replaces_nor_permits_past_a_higher_layer() {
 }
 
 #[tokio::test]
+async fn a_managed_off_reaches_every_agent_whatever_the_person_saved() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let managed = dir.path().join("managed.toml");
+    fs::write(
+        &managed,
+        "[search]\nnative = false\nthird_party = \"off\"\n",
+    )
+    .expect("managed");
+    let _managed = EnvVarGuard::set("CODEWHALE_MANAGED_CONFIG_PATH", &managed);
+    for document in ["", "[search]\nthird_party = \"on\"\n"] {
+        let path = dir.path().join("config.toml");
+        fs::write(&path, document).expect("config");
+        let api = Config::load(Some(path), None)
+            .expect("load")
+            .with_legacy_root(Some("child-local-fixture".into()), None);
+        let session = SearchSession::open(dir.path(), api);
+        let (child, grandchild) = session.child_and_grandchild(session.context());
+        let agents = [
+            ("root", &session.engine),
+            ("child", &child),
+            ("grandchild", &grandchild),
+        ];
+        assert_searches(&session, &agents, DECLINED_MESSAGE, document).await;
+        session.save("third_party", "on");
+        session.save("provider", SearchProvider::Bing.as_str());
+        assert_searches(&session, &agents, DECLINED_MESSAGE, "after saving on").await;
+        assert!(!session.engine.search_consent_pending());
+    }
+}
+
+#[tokio::test]
 async fn the_card_names_the_provider_the_search_would_use() {
     let dir = tempdir().expect("tempdir");
     let _home = crate::test_support::SealedHome::at(dir.path());
