@@ -33,7 +33,7 @@ mod plan;
 pub(crate) mod text;
 mod thinking;
 mod tool_failure;
-mod tool_output;
+pub(super) mod tool_output;
 mod tool_run;
 mod turn_fold;
 

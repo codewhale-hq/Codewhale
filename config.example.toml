@@ -1052,17 +1052,19 @@ base_url = "https://api.deepseek.com/beta"
 # ─────────────────────────────────────────────────────────────────────────────────
 # Choose which backend the Web tool's search uses. Default is keyless Firecrawl
 # (bounded per-IP quota; `[search] api_key` or FIRECRAWL_API_KEY raises it).
-# Bing and DuckDuckGo HTML scraping need no API key. Tavily, Bocha, Metaso,
+# Bing, DuckDuckGo, and opt-in Baidu HTML scraping need no API key. Tavily, Bocha, Metaso,
 # Baidu, Volcengine, Sofya, Serply, DeepSeek and SearchApi need an api_key;
 # SearXNG needs base_url.
 # API runtime failures and empty responses visibly degrade through DuckDuckGo
-# then Bing. Missing configuration and network-policy denials fail closed.
+# then Bing. Baidu HTML is opt-in only via provider = "baidu_html".
+# Missing configuration and network-policy denials fail closed.
 #
 # [search]
-# provider = "firecrawl"   # firecrawl | bing | duckduckgo | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi
+# provider = "firecrawl"   # firecrawl | bing | duckduckgo | tavily | bocha | metaso | searxng | baidu | baidu_html | volcengine | sofya | serply | deepseek | searchapi
 #                            # firecrawl:  Firecrawl Cloud search, keyless with a bounded per-IP quota
 #                            # duckduckgo: HTML scrape with Bing fallback
 #                            # bing:       HTML scrape, no API key
+#                            # baidu_html: opt-in Baidu HTML scrape for Chinese queries, no API key
 #                            # tavily:     https://tavily.com — AI search, needs api_key
 #                            #             TAVILY_API_KEY set + provider unset auto-selects tavily
 #                            #             at runtime; it is never written to config.toml

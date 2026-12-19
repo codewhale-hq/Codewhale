@@ -32,6 +32,9 @@ const MIN_SLOT_COLS: u16 = 6;
 /// The image files the draft currently attaches, in attachment order.
 #[must_use]
 pub fn attached_image_paths(app: &App) -> Vec<PathBuf> {
+    if !app.input.contains("[Attached ") {
+        return Vec::new();
+    }
     codewhale_core::media_attachment_references(&app.input)
         .into_iter()
         .filter(|reference| reference.kind == "image")
@@ -42,14 +45,13 @@ pub fn attached_image_paths(app: &App) -> Vec<PathBuf> {
 /// Widget drawing every attached image as a row of cell thumbnails.
 pub struct AttachmentPreviewWidget<'a> {
     app: &'a App,
-    paths: Vec<PathBuf>,
+    paths: &'a [PathBuf],
 }
 
 impl<'a> AttachmentPreviewWidget<'a> {
     /// `None` when the draft has no image to preview.
     #[must_use]
-    pub fn for_app(app: &'a App) -> Option<Self> {
-        let paths = attached_image_paths(app);
+    pub fn for_paths(app: &'a App, paths: &'a [PathBuf]) -> Option<Self> {
         (!paths.is_empty()).then_some(Self { app, paths })
     }
 
@@ -158,7 +160,7 @@ impl Renderable for AttachmentPreviewWidget<'_> {
         }
         let slot = Self::slot_width(width, self.paths.len());
         let mut max_rows = 0u16;
-        for path in &self.paths {
+        for path in self.paths.iter() {
             let Some(thumbnail) = self.app.attachment_preview.get(path) else {
                 continue;
             };
@@ -212,13 +214,15 @@ mod tests {
             test_tui_options("."),
             &codewhale_runtime::config::Config::default(),
         );
-        assert!(AttachmentPreviewWidget::for_app(&app).is_none());
+        let paths = attached_image_paths(&app);
+        assert!(AttachmentPreviewWidget::for_paths(&app, &paths).is_none());
     }
 
     #[test]
     fn an_undecoded_attachment_takes_no_rows() {
         let app = app_with_attachments(&["/tmp/never-decoded.png"]);
-        let widget = AttachmentPreviewWidget::for_app(&app).expect("widget");
+        let paths = attached_image_paths(&app);
+        let widget = AttachmentPreviewWidget::for_paths(&app, &paths).expect("widget");
         assert_eq!(widget.desired_height(80), 0);
     }
 
@@ -232,7 +236,8 @@ mod tests {
     #[test]
     fn a_widget_keeps_every_attached_path() {
         let app = app_with_attachments(&["/tmp/a.png", "/tmp/b.png", "/tmp/c.png"]);
-        let widget = AttachmentPreviewWidget::for_app(&app).expect("widget");
+        let paths = attached_image_paths(&app);
+        let widget = AttachmentPreviewWidget::for_paths(&app, &paths).expect("widget");
         assert_eq!(widget.paths.len(), 3);
     }
 }

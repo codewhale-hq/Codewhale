@@ -1278,9 +1278,12 @@ const SELECTION_AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(30);
 /// fixed cadence; when the mouse returns inside, disarm it.
 pub(crate) fn update_selection_drag(app: &mut App, mouse: MouseEvent) {
     if let Some(point) = selection_point_from_mouse(app, mouse) {
+        let head_changed = app.viewport.transcript_selection.head != Some(point);
+        let autoscroll_cleared = app.viewport.selection_autoscroll.take().is_some();
         app.viewport.transcript_selection.head = Some(point);
-        app.viewport.selection_autoscroll = None;
-        app.needs_redraw = true;
+        if head_changed || autoscroll_cleared {
+            app.needs_redraw = true;
+        }
         return;
     }
 
@@ -1303,13 +1306,19 @@ pub(crate) fn update_selection_drag(app: &mut App, mouse: MouseEvent) {
     let max_col = area.x.saturating_add(area.width.saturating_sub(1));
     let column = mouse.column.clamp(area.x, max_col);
 
-    // Fire on the next tick immediately by setting `next_tick` to now.
-    app.viewport.selection_autoscroll = Some(SelectionAutoscroll {
-        direction,
-        column,
-        next_tick: Instant::now(),
-    });
-    app.needs_redraw = true;
+    let unchanged = matches!(
+        app.viewport.selection_autoscroll,
+        Some(existing) if existing.direction == direction && existing.column == column
+    );
+    if !unchanged {
+        // Fire on the next tick immediately by setting `next_tick` to now.
+        app.viewport.selection_autoscroll = Some(SelectionAutoscroll {
+            direction,
+            column,
+            next_tick: Instant::now(),
+        });
+        app.needs_redraw = true;
+    }
 }
 
 /// Advance the drag-edge auto-scroll one step if its cadence has elapsed.
@@ -4820,6 +4829,27 @@ mod tests {
         assert_eq!(entries[0].action, ContextMenuAction::CopySelection);
         assert!(entries[0].primary);
         assert_eq!(entries[0].hint, "y");
+    }
+
+    #[test]
+    fn selection_drag_skips_redraw_on_same_cell() {
+        let root = tempdir().expect("tempdir");
+        let mut app = app_with_answer(root.path(), "alpha beta gamma");
+        let drag = |column, row| MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let point = super::selection_point_from_mouse(&app, drag(2, 0)).expect("point");
+        app.viewport.transcript_selection.head = Some(point);
+        app.needs_redraw = false;
+
+        super::update_selection_drag(&mut app, drag(2, 0));
+        assert!(!app.needs_redraw);
+
+        super::update_selection_drag(&mut app, drag(5, 0));
+        assert!(app.needs_redraw);
     }
 }
 

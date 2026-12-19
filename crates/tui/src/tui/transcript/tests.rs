@@ -2887,6 +2887,33 @@ fn truncate_spans_to_width_preserves_zwj_grapheme_clusters() {
 }
 
 #[test]
+fn line_with_group_rail_wraps_long_rows_instead_of_clipping() {
+    let text = "tool failed \u{00B7} Failed to locate tool: Tool 'prune_context' is not available in the current tool catalog.";
+    let line = Line::from(Span::raw(text));
+    let rows = line_with_group_rail(
+        &line,
+        Some(crate::tui::widgets::tool_card::CardRail::Middle),
+        40,
+    );
+    assert!(rows.len() > 1, "expected wrapping, got {rows:?}");
+    for row in &rows {
+        assert!(row.width() <= 40, "row over width: {row:?}");
+    }
+    let joined: String = rows
+        .iter()
+        .map(|row| {
+            let rendered: String = row.spans.iter().map(|span| span.content.as_ref()).collect();
+            rendered
+                .strip_prefix("\u{2502} ")
+                .or_else(|| rendered.strip_prefix("  "))
+                .unwrap_or(&rendered)
+                .to_string()
+        })
+        .collect();
+    assert_eq!(joined, text);
+}
+
+#[test]
 fn transcript_cache_resolves_workspace_inline_code_links_only_when_settled() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("ws");
@@ -3064,4 +3091,324 @@ fn copying_part_of_a_failed_row_leaves_the_rails_behind() {
             );
         }
     }
+}
+
+#[test]
+fn copying_wrapped_continuation_rows_keeps_all_content_columns() {
+    use crate::tui::selection::TranscriptSelectionPoint;
+
+    let mut app = crate::tui::app::App::new(
+        crate::tui::test_support::test_tui_options(std::path::PathBuf::from(".")),
+        &codewhale_runtime::config::Config::default(),
+    );
+    let cell = HistoryCell::Tool(ToolCell::Generic(crate::tui::history::GenericToolCell {
+        name: "read_file".to_string(),
+        status: ToolStatus::Failed,
+        input_summary: None,
+        output: Some("0123456789abcdefghij0123456789klmnopqrst0123456789".to_string()),
+        prompts: None,
+        spillover_path: None,
+        output_summary: None,
+        is_diff: false,
+    }));
+    app.history = vec![
+        cell.clone(),
+        HistoryCell::Tool(ToolCell::Generic(crate::tui::history::GenericToolCell {
+            name: "read_file".to_string(),
+            status: ToolStatus::Failed,
+            input_summary: None,
+            output: Some("tail".to_string()),
+            prompts: None,
+            spillover_path: None,
+            output_summary: None,
+            is_diff: false,
+        })),
+    ];
+    app.resync_history_revisions();
+    let width = 20u16;
+    app.viewport.transcript_cache.ensure(
+        &app.history,
+        &app.history_revisions,
+        width,
+        app.transcript_render_options(),
+    );
+    let long_body = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let cached = &mut app.viewport.transcript_cache.per_cell[0];
+    Arc::make_mut(&mut cached.lines).push(Line::from(Span::raw(long_body)));
+    Arc::make_mut(&mut cached.links).push(Vec::new());
+    Arc::make_mut(&mut cached.copy_prefix_widths).push(0);
+    Arc::make_mut(&mut cached.copy_separators).push(CopyLineSeparator::Newline);
+    app.viewport
+        .transcript_cache
+        .flatten(app.transcript_render_options().spacing);
+
+    let wrapped_rows: Vec<usize> = app
+        .viewport
+        .transcript_cache
+        .line_meta()
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, meta)| {
+            let last_line = app.viewport.transcript_cache.per_cell[0].lines.len() - 1;
+            (meta.cell_line() == Some((0, last_line))).then_some(idx)
+        })
+        .collect();
+    assert!(
+        wrapped_rows.len() >= 3,
+        "expected wrapped continuation rows: {wrapped_rows:?}"
+    );
+    for &row in &wrapped_rows[1..] {
+        assert_eq!(
+            app.viewport.transcript_cache.line_meta()[row].copy_prefix_width(),
+            0
+        );
+        assert_eq!(app.viewport.transcript_cache.rail_prefix_width(row), 2);
+    }
+
+    app.viewport.transcript_selection.anchor = Some(TranscriptSelectionPoint {
+        line_index: wrapped_rows[0],
+        column: 0,
+    });
+    app.viewport.transcript_selection.head = Some(TranscriptSelectionPoint {
+        line_index: *wrapped_rows.last().unwrap(),
+        column: usize::from(width),
+    });
+    let copied = crate::tui::mouse_ui::selection_to_text(&app).expect("copied wrapped rows");
+    assert_eq!(copied.replace('\n', ""), long_body);
+}
+
+#[test]
+fn split_links_by_row_preserves_continuation_and_narrow_links() {
+    use codewhale_tui_kit::osc8::LineLink;
+
+    let line = Line::from(Span::raw("abcdefghij"));
+    let wrapped = line_with_group_rail_inner(
+        &line,
+        Some(crate::tui::widgets::tool_card::CardRail::Middle),
+        10,
+        false,
+    );
+    assert_eq!(wrapped.lines.len(), 2);
+    let links = vec![
+        LineLink {
+            col_start: 4,
+            col_end: 9,
+            target: "https://example.com".to_string(),
+            line: None,
+        },
+        LineLink {
+            col_start: 8,
+            col_end: 8,
+            target: "https://one-col.example".to_string(),
+            line: Some(7),
+        },
+    ];
+    let split = TranscriptViewCache::split_links_by_row(
+        &links,
+        &wrapped.lines,
+        wrapped.outer_prefix_width,
+        wrapped.inner_rail_width,
+        10,
+    );
+    assert_eq!(
+        split[0],
+        vec![LineLink {
+            col_start: 6,
+            col_end: 9,
+            target: "https://example.com".to_string(),
+            line: None,
+        }]
+    );
+    assert_eq!(
+        split[1],
+        vec![
+            LineLink {
+                col_start: 2,
+                col_end: 3,
+                target: "https://example.com".to_string(),
+                line: None,
+            },
+            LineLink {
+                col_start: 2,
+                col_end: 2,
+                target: "https://one-col.example".to_string(),
+                line: Some(7),
+            },
+        ]
+    );
+
+    let narrow = line_with_group_rail_inner(
+        &line,
+        Some(crate::tui::widgets::tool_card::CardRail::Middle),
+        2,
+        false,
+    );
+    assert_eq!(narrow.outer_prefix_width, 0);
+    assert_eq!(narrow.inner_rail_width, 0);
+    let narrow_split = TranscriptViewCache::split_links_by_row(
+        &[LineLink {
+            col_start: 0,
+            col_end: 5,
+            target: "https://narrow.example".to_string(),
+            line: None,
+        }],
+        &narrow.lines,
+        narrow.outer_prefix_width,
+        narrow.inner_rail_width,
+        2,
+    );
+    assert_eq!(narrow_split[0][0].col_start, 0);
+    assert_eq!(narrow_split[0][0].col_end, 1);
+}
+
+#[test]
+fn successful_path_preview_stays_on_one_line_while_failed_wraps() {
+    let path =
+        "/Users/example/projects/codewhale/crates/tui/src/tui/transcript/very/long/path/to/file.rs";
+    let options = TranscriptRenderOptions {
+        low_motion: true,
+        ..TranscriptRenderOptions::default()
+    };
+    let make_cell = |status| {
+        HistoryCell::Tool(ToolCell::Exec(crate::tui::history::ExecCell {
+            command: "cat file".to_string(),
+            description: None,
+            status,
+            output: Some(path.to_string()),
+            live_output: None,
+            shell_task_id: None,
+            owner_agent_id: None,
+            owner_agent_name: None,
+            started_at: None,
+            duration_ms: None,
+            stale_elapsed_since_output_ms: None,
+            waiting: None,
+            source: crate::tui::history::ExecSource::Assistant,
+            interaction: None,
+            output_summary: None,
+        }))
+    };
+    for calm_mode in [false, true] {
+        let options = TranscriptRenderOptions {
+            calm_mode,
+            ..options
+        };
+        let mut success_cache = TranscriptViewCache::new();
+        let success_cells = vec![make_cell(ToolStatus::Success)];
+        success_cache.ensure(&success_cells, &[1], 40, options);
+        assert_eq!(
+            success_cache.total_lines(),
+            2,
+            "successful path row should stay intact (calm={calm_mode}): {:?}",
+            plain_lines(&success_cache)
+        );
+        assert!(
+            plain_lines(&success_cache)[1].ends_with("..."),
+            "expected truncated intact path row (calm={calm_mode}): {:?}",
+            plain_lines(&success_cache)
+        );
+
+        let mut failed_cache = TranscriptViewCache::new();
+        let failed_cells = vec![make_cell(ToolStatus::Failed)];
+        failed_cache.ensure(&failed_cells, &[1], 40, options);
+        assert!(
+            failed_cache.total_lines() > 2,
+            "failed path row should wrap (calm={calm_mode}): {:?}",
+            plain_lines(&failed_cache)
+        );
+    }
+}
+
+#[test]
+fn railed_wrapping_preserves_continuation_rails_metadata_and_leading_space() {
+    use crate::tui::widgets::tool_card::CardRail;
+    use ratatui::layout::Alignment;
+
+    let style = Style::default().fg(codewhale_palette::WHALE_ACTION);
+    let styled = Line::from(Span::raw("alpha beta gamma delta epsilon"))
+        .style(style)
+        .alignment(Alignment::Center);
+    for (rail, first_prefix, mid_prefix, last_prefix) in [
+        (CardRail::Top, "\u{256D} ", "\u{2502} ", "\u{2502} "),
+        (CardRail::Middle, "\u{2502} ", "\u{2502} ", "\u{2502} "),
+        (CardRail::Bottom, "\u{2502} ", "\u{2502} ", "\u{2570} "),
+    ] {
+        let rows = line_with_group_rail_inner(&styled, Some(rail), 14, false).lines;
+        assert!(rows.len() >= 3, "expected 3+ rows for {rail:?}: {rows:?}");
+        assert_eq!(
+            rows.first().unwrap().spans[0].content.as_ref(),
+            first_prefix
+        );
+        assert_eq!(rows[1].spans[0].content.as_ref(), mid_prefix);
+        assert_eq!(rows.last().unwrap().spans[0].content.as_ref(), last_prefix);
+        for row in &rows {
+            assert_eq!(row.style, style);
+            assert_eq!(row.alignment, Some(Alignment::Center));
+        }
+    }
+
+    let indent_line = Line::from(vec![
+        Span::styled(
+            codewhale_tui_kit::glyphs::TRANSCRIPT_RAIL,
+            Style::default().fg(codewhale_palette::TEXT_DIM),
+        ),
+        Span::raw("alpha beta gamma delta"),
+    ]);
+    let indented = line_with_group_rail_inner(&indent_line, Some(CardRail::Indent), 16, false);
+    assert_eq!(indented.outer_prefix_width, 2);
+    assert_eq!(indented.inner_rail_width, 2);
+    assert!(indented.lines.len() >= 2);
+    for row in &indented.lines {
+        assert_eq!(row.spans[0].content.as_ref(), "  ");
+        assert_eq!(
+            row.spans[1].content.as_ref(),
+            codewhale_tui_kit::glyphs::TRANSCRIPT_RAIL
+        );
+    }
+
+    let wrapped = wrap_spans_to_width(vec![Span::raw("  abcdefghij")], 6);
+    assert!(wrapped.len() >= 2);
+    let first: String = wrapped[0].iter().map(|s| s.content.as_ref()).collect();
+    assert!(
+        !first.trim().is_empty(),
+        "row 0 should not be whitespace-only: {wrapped:?}"
+    );
+}
+
+#[test]
+fn repaint_action_hints_bails_out_when_previous_row_was_wrapped() {
+    let options = TranscriptRenderOptions {
+        low_motion: true,
+        ..TranscriptRenderOptions::default()
+    };
+    let cells = vec![
+        HistoryCell::Thinking {
+            content: "short reasoning".to_string(),
+            streaming: false,
+            duration_secs: None,
+        },
+        assistant_cell("Done.", false),
+    ];
+    let mut cache = TranscriptViewCache::new();
+    cache.ensure(&cells, &[1, 1], 40, options);
+    assert!(cache.lines.len() >= 2);
+
+    let duplicate_line = cache.lines[0].clone();
+    let duplicate_meta = cache.line_meta[0];
+    cache.lines.insert(1, duplicate_line);
+    cache.line_links.insert(1, Vec::new());
+    cache.rail_prefix_widths.insert(1, 0);
+    cache.line_meta.insert(1, duplicate_meta);
+    for start in cache.cell_line_starts.iter_mut().skip(1) {
+        *start += 1;
+    }
+
+    let repainted = cache.repaint_action_hints(HintChange {
+        previous: Some(0),
+        next: None,
+    });
+    assert!(
+        !repainted,
+        "must rebuild when previous entry spanned 2 rows"
+    );
 }

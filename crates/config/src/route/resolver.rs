@@ -592,8 +592,9 @@ impl RouteResolver {
             {
                 continue;
             }
-            // Positive declarations are not verified executable capabilities.
-            // Explicit negatives can still restrict a route conservatively.
+            // Positive `modalities.input` image declarations are honored as
+            // Supported; other positive capability flags remain unverified.
+            // Explicit negatives still restrict a route conservatively.
             let declared = offering.capabilities;
             offering.capabilities = RouteCapabilities {
                 attachments: if model.attachment == Some(false) {
@@ -601,11 +602,7 @@ impl RouteResolver {
                 } else {
                     Default::default()
                 },
-                image_input: if declared.image_input == super::CapabilityState::Unsupported {
-                    declared.image_input
-                } else {
-                    Default::default()
-                },
+                image_input: declared.image_input,
                 reasoning: if model.reasoning == Some(false) {
                     declared.reasoning
                 } else {

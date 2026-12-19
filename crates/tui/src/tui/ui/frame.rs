@@ -1738,7 +1738,7 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
     app.view_stack
         .set_focus_texture(app.focus_texture, app.ui_theme);
     app.view_stack.set_locale(app.ui_locale);
-    app.sidebar_hover = crate::tui::app::SidebarHoverState::default();
+    app.sidebar_hover.clear();
     app.viewport.last_prompt_area = None;
     app.viewport.interaction_targets.clear();
     crate::tui::agent_view::sync_from_app(app);
@@ -1940,9 +1940,12 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
     let desired_attachment_preview_height = if (mini && !mini_cfg.keep_input) || pet_main {
         0
     } else {
-        crate::tui::widgets::attachment_preview::AttachmentPreviewWidget::for_app(app)
-            .map(|widget| widget.desired_height(shell_area.width))
-            .unwrap_or(0)
+        crate::tui::widgets::attachment_preview::AttachmentPreviewWidget::for_paths(
+            app,
+            &attached_images,
+        )
+        .map(|widget| widget.desired_height(shell_area.width))
+        .unwrap_or(0)
     };
     let attachment_preview_height = desired_attachment_preview_height
         .min(body_height / 4)
@@ -2173,7 +2176,10 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
     // picture is visible before the turn is sent.
     if attachment_preview_height > 0
         && let Some(widget) =
-            crate::tui::widgets::attachment_preview::AttachmentPreviewWidget::for_app(app)
+            crate::tui::widgets::attachment_preview::AttachmentPreviewWidget::for_paths(
+                app,
+                &attached_images,
+            )
     {
         let area = body_chunks[attachment_preview_slot];
         widget.render(area, f.buffer_mut());
@@ -2363,6 +2369,7 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
         app.effective_low_motion_for_status(),
         &app.ui_theme,
     );
+    crate::tui::work_surface::render_dock_preview(f, shell_area, app);
     if !app.view_stack.is_empty() {
         // The live transcript overlay snapshots the app's history + active
         // cell on each render so streaming mutations propagate. Other views
