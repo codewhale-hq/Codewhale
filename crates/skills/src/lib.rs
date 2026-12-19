@@ -107,6 +107,7 @@ pub const MAX_AVAILABLE_SKILLS_CHARS: usize =
 pub struct SkillListingConfig {
     max_description_chars: usize,
     budget_fraction: f64,
+    keep_every_description: bool,
 }
 
 impl Default for SkillListingConfig {
@@ -119,19 +120,28 @@ impl SkillListingConfig {
     const DEFAULT: Self = Self {
         max_description_chars: DEFAULT_SKILL_DESCRIPTION_CHARS,
         budget_fraction: SKILL_BUDGET_CONTEXT_PERCENT / 100.0,
+        keep_every_description: true,
     };
 
     pub fn from_config(config: &codewhale_runtime::config::SkillsConfig) -> Self {
+        let budget_fraction = config
+            .listing_budget_fraction
+            .filter(|value| value.is_finite() && *value > 0.0 && *value <= 1.0);
         Self {
             max_description_chars: config
                 .listing_max_description_chars
                 .filter(|value| (1..=40_000).contains(value))
                 .unwrap_or(Self::DEFAULT.max_description_chars),
-            budget_fraction: config
-                .listing_budget_fraction
-                .filter(|value| value.is_finite() && *value > 0.0 && *value <= 1.0)
-                .unwrap_or(Self::DEFAULT.budget_fraction),
+            budget_fraction: budget_fraction.unwrap_or(Self::DEFAULT.budget_fraction),
+            keep_every_description: budget_fraction.is_none(),
         }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub const fn with_explicit_budget(mut self, budget_fraction: f64) -> Self {
+        self.budget_fraction = budget_fraction;
+        self.keep_every_description = false;
+        self
     }
 
     pub const fn max_description_chars(self) -> usize {
@@ -2637,21 +2647,6 @@ Skills are optional instruction packs. This index exposes routing metadata; bodi
         WARNING_HEADING.chars().count() + omitted_warnings_line(warnings.len()).chars().count()
     };
     let fixed = HEADER.chars().count() + USAGE.chars().count() + warning_omission_reserve;
-    // Warnings are rendered after the index and share the budget; give them a
-    // bounded slice so a noisy install cannot erase the index, and vice versa.
-    let warning_slice = if warnings.is_empty() {
-        0
-    } else {
-        (budget_chars / 5).min(8 * (MAX_SKILL_WARNING_CHARS + 4))
-    };
-    let index_budget = budget_chars.saturating_sub(fixed + warning_slice);
-    let shortened_budget = index_budget.saturating_sub(shortened_reserve);
-
-    let mut out = String::from(HEADER);
-    let mut omitted = 0usize;
-    let mut shortened = 0usize;
-
-    // Tier 1: full descriptions.
     let full_lines: Vec<_> = rows
         .iter()
         .map(|row| {
@@ -2663,6 +2658,42 @@ Skills are optional instruction packs. This index exposes routing metadata; bodi
         .iter()
         .map(|(line, _)| line.chars().count())
         .sum();
+    let warning_cap = 8 * (MAX_SKILL_WARNING_CHARS + 4);
+    let budget_chars = if listing_config.keep_every_description {
+        let desc_full: usize = full_lines.iter().map(|(_, len)| len).sum();
+        let reserved: usize = full_lines
+            .iter()
+            .map(|(_, len)| (*len).min(MIN_SHORTENED_DESCRIPTION_CHARS))
+            .sum();
+        let needed =
+            fixed + shortened_reserve + (full_total - desc_full) + reserved + 2 * rows.len();
+        let needed = if warnings.is_empty() {
+            needed
+        } else {
+            (needed * 5).div_ceil(4).min(needed + warning_cap)
+        };
+        budget_chars.max(needed.min(MAX_AVAILABLE_SKILLS_CHARS_CEILING))
+    } else {
+        budget_chars
+    };
+    if let Some(measurement) = &mut measurement {
+        measurement.budget_tokens = skill_index_tokens(budget_chars);
+    }
+    // Warnings are rendered after the index and share the budget; give them a
+    // bounded slice so a noisy install cannot erase the index, and vice versa.
+    let warning_slice = if warnings.is_empty() {
+        0
+    } else {
+        (budget_chars / 5).min(warning_cap)
+    };
+    let index_budget = budget_chars.saturating_sub(fixed + warning_slice);
+    let shortened_budget = index_budget.saturating_sub(shortened_reserve);
+
+    let mut out = String::from(HEADER);
+    let mut omitted = 0usize;
+    let mut shortened = 0usize;
+
+    // Tier 1: full descriptions.
     let capped = rows
         .iter()
         .filter(|row| row.exceeds_index_cap(listing_config.max_description_chars))
