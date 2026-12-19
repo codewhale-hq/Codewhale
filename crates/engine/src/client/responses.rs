@@ -975,6 +975,23 @@ impl CodewhaleClient {
         &self,
         prepared: &super::PreparedOutboundRequest,
     ) -> Result<MessageResponse> {
+        let budget = super::non_streaming_request_envelope();
+        crate::llm_client::rate_limit::active_timeout_total(
+            budget,
+            self.fold_responses_message(prepared),
+        )
+        .await
+        .map_err(|_| {
+            let error = LlmError::Timeout(budget);
+            codewhale_runtime::retry_status::failed(error.to_string());
+            error
+        })?
+    }
+
+    async fn fold_responses_message(
+        &self,
+        prepared: &super::PreparedOutboundRequest,
+    ) -> Result<MessageResponse> {
         use futures_util::StreamExt;
 
         let model = prepared.wire_model.clone();
