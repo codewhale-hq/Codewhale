@@ -16,9 +16,9 @@ use super::mode::MotionPolicy;
 pub struct FrameRequester {
     /// Earliest instant a requester wants a frame.
     next_due: Option<Instant>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     request_count: u64,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     emit_count: u64,
 }
 
@@ -39,7 +39,7 @@ impl FrameRequester {
             return;
         }
         let capped = earliest.max(now);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             self.request_count = self.request_count.saturating_add(1);
         }
@@ -70,7 +70,7 @@ impl FrameRequester {
             return false;
         }
         self.next_due = None;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             self.emit_count = self.emit_count.saturating_add(1);
         }
@@ -78,13 +78,13 @@ impl FrameRequester {
     }
 
     #[must_use]
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn request_count(&self) -> u64 {
         self.request_count
     }
 
     #[must_use]
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn emit_count(&self) -> u64 {
         self.emit_count
     }

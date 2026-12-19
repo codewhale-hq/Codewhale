@@ -198,12 +198,12 @@ fn default_path() -> Option<PathBuf> {
     // Unit tests exercise mention selection heavily and must never read from or
     // append to a developer's real Codewhale home. Integration and release QA
     // processes use an explicit isolated CODEWHALE_HOME instead.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         None
     }
 
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         codewhale_config::codewhale_home()
             .ok()

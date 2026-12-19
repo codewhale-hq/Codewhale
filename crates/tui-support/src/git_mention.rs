@@ -139,7 +139,7 @@ pub struct GitMentionCache {
 impl GitMentionCache {
     /// Number of distinct mentions resolved so far this submit. Used by tests
     /// to prove one submit shells out once per mention.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {

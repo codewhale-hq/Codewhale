@@ -251,7 +251,7 @@ impl MentionDiscovery {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_scanner<F>(scanner: F) -> Self
     where
         F: Fn(&MentionDiscoveryKey, &dyn Fn() -> bool) -> Vec<String> + Send + Sync + 'static,
