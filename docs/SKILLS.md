@@ -364,7 +364,7 @@ Installed skills from trusted project roots, `~/.codewhale/skills`, enabled plug
 
 Bundled policy governs installed copies only: discovery applies `disabled` and `selected` to a shipped copy, identified by its path and a byte-for-byte body match, so a skill you wrote yourself survives them. `always_load` sees the result rather than re-deciding it — a name the registry carries is preloaded as-is, and only a name the registry does not carry is reported against the bundled list that excludes it. Naming your own skill in both `always_load` and `disabled` is therefore not a configuration error; the entry loads. Preloaded bodies are capped at 64 KiB per skill and 128 KiB total with a warning if truncated.
 
-For a large catalog, tune both settings together. Raising only the description cap can still leave too little room for the full list. For example, a cap of `400` and a fraction of `0.05` allow up to 25,600 characters for the whole index on a 128,000-token route. Check the result with `codewhale doctor --context-json`. When the full list exceeds its budget, the renderer reserves up to 40 characters per description before sharing the remaining space. If even those previews cannot fit, it lists names. Automatic compaction retains the latest catalog or its withdrawal.
+For a large catalog, tune both settings together. Raising only the description cap can still leave too little room for the full list. For example, a cap of `400` and a fraction of `0.05` allow up to 25,600 characters for the whole index on a 128,000-token route. Check the result with `codewhale doctor --context-json`. When the full list exceeds its budget, the renderer reserves up to 40 characters per description before sharing the remaining space. If `listing_budget_fraction` is unset, the budget first grows, up to 40,000 characters, until those previews fit; a fraction you set, including `0.002`, is applied exactly. If even those previews cannot fit, it lists names. Automatic compaction retains the latest catalog or its withdrawal.
 
 The preview favors trigger clauses (`Use when:` and localized markers such as `Триггеры:` or `触发条件：`) and shortens descriptions before falling back to names; the names-only tier keeps a skill's path when it fits. When descriptions are shortened, the context report includes a count in the preview detail. Descriptions exceeding the configured cap without a recognized trigger produce a load warning. `/skills inspect` shows a localized note with the same effective cap.
 
@@ -386,7 +386,7 @@ skills_dir = "/path/to/skills"
 # Owned Codewhale roots and an explicit skills_dir override still apply.
 scan_codewhale_only = false
 listing_max_description_chars = 120
-listing_budget_fraction = 0.002
+# listing_budget_fraction = 0.002
 always_load = []
 
 # Optional registry / install size overrides used by --remote, sync, and install.

@@ -81,8 +81,8 @@ const MIN_AVAILABLE_SKILLS_CHARS: usize = 2_400;
 /// Ceiling for the index budget: past this, `load_skill name="list"` is a
 /// better deal than the preview page even on a 1M window.
 const MAX_AVAILABLE_SKILLS_CHARS_CEILING: usize = 40_000;
-/// Share of the context window the catalog preview may take. Conservative on
-/// purpose — the index is routing metadata, not the work.
+/// Default share of the context window for the catalog preview. Conservative
+/// on purpose — the index is routing metadata, not the work.
 const SKILL_BUDGET_CONTEXT_PERCENT: f64 = 0.2;
 /// Chars-per-token estimate for the budget; matches the conservative
 /// estimator used by the context report.
@@ -135,13 +135,6 @@ impl SkillListingConfig {
             budget_fraction: budget_fraction.unwrap_or(Self::DEFAULT.budget_fraction),
             keep_every_description: budget_fraction.is_none(),
         }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub const fn with_explicit_budget(mut self, budget_fraction: f64) -> Self {
-        self.budget_fraction = budget_fraction;
-        self.keep_every_description = false;
-        self
     }
 
     pub const fn max_description_chars(self) -> usize {
