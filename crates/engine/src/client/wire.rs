@@ -9,6 +9,7 @@ use serde_json::Value;
 use codewhale_config::ProviderKind;
 use codewhale_models::{ContentBlock, MessageRequest, ServerToolUsage, SystemPrompt, Usage};
 use std::sync::{Mutex as StdMutex, OnceLock};
+use std::time::Duration;
 
 pub fn saturating_u32(value: u64) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
@@ -489,19 +490,85 @@ pub fn release_stream_buffer(mut buf: Vec<u8>) {
 
 /// Maximum bytes to read from an error response body (64 KB).
 pub const ERROR_BODY_MAX_BYTES: usize = 64 * 1024;
+pub const ERROR_BODY_READ_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_ERROR_BODY_READ_TIMEOUT: Duration;
+}
+
+#[cfg(test)]
+pub(super) async fn with_error_body_read_timeout<F: std::future::Future>(
+    timeout: Duration,
+    future: F,
+) -> F::Output {
+    TEST_ERROR_BODY_READ_TIMEOUT.scope(timeout, future).await
+}
+
+fn effective_timeout(limit: Duration) -> Duration {
+    #[cfg(test)]
+    let limit = TEST_ERROR_BODY_READ_TIMEOUT
+        .try_with(|&value| value)
+        .unwrap_or(limit);
+    limit
+}
+
+pub(super) async fn read_retry_error_body(
+    response: reqwest::Response,
+    attempt_total: Option<Duration>,
+) -> (String, bool) {
+    let timeout = attempt_total.is_none().then_some(ERROR_BODY_READ_TIMEOUT);
+    bounded_error_text_with_timeout(response, ERROR_BODY_MAX_BYTES, timeout).await
+}
+
+async fn bounded_error_text_with_timeout(
+    response: reqwest::Response,
+    max_bytes: usize,
+    timeout: Option<Duration>,
+) -> (String, bool) {
+    use futures_util::StreamExt;
+    if max_bytes == 0 {
+        return (String::new(), false);
+    }
+    let deadline = timeout.map(|limit| tokio::time::Instant::now() + effective_timeout(limit));
+    let mut stream = response.bytes_stream();
+    let mut buf = Vec::with_capacity(max_bytes.min(8192));
+    loop {
+        let next = if let Some(deadline) = deadline {
+            match tokio::time::timeout_at(deadline, stream.next()).await {
+                Ok(next) => next,
+                Err(_) => return (String::new(), false),
+            }
+        } else {
+            stream.next().await
+        };
+        match next {
+            Some(Ok(chunk)) => {
+                if chunk.len() >= max_bytes - buf.len() {
+                    return (String::new(), false);
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            None => return (String::from_utf8_lossy(&buf).into_owned(), true),
+            Some(Err(_)) => return (String::new(), false),
+        }
+    }
+}
 
 /// Read an error response body with a size limit to prevent unbounded allocation.
 pub async fn bounded_error_text(response: reqwest::Response, max_bytes: usize) -> String {
     use futures_util::StreamExt;
+    if max_bytes == 0 {
+        return String::new();
+    }
     let mut stream = response.bytes_stream();
     let mut buf = Vec::with_capacity(max_bytes.min(8192));
-    while let Some(chunk) = stream.next().await {
-        let Ok(chunk) = chunk else { break };
-        let remaining = max_bytes.saturating_sub(buf.len());
-        if remaining == 0 {
+    while let Some(Ok(chunk)) = stream.next().await {
+        let remaining = max_bytes - buf.len();
+        buf.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        if buf.len() >= max_bytes {
             break;
         }
-        buf.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
     }
     String::from_utf8_lossy(&buf).into_owned()
 }
@@ -575,9 +642,183 @@ fn decode_bare_hex_escapes(input: &str) -> String {
 }
 
 #[cfg(test)]
+pub(super) mod error_body_test_support {
+    use super::Duration;
+    use axum::body::Bytes;
+    use futures_util::{Stream, StreamExt, stream};
+    use std::convert::Infallible;
+
+    pub(in crate::client) struct TestServer(tokio::task::JoinHandle<()>);
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    pub(in crate::client) async fn serve(app: axum::Router) -> (String, TestServer) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, TestServer(server))
+    }
+
+    pub(in crate::client) fn stalled_chunks(
+        initial: Option<Bytes>,
+    ) -> impl Stream<Item = Result<Bytes, Infallible>> {
+        stream::iter(initial.map(Ok)).chain(stream::pending())
+    }
+
+    pub(in crate::client) fn trickling_chunks(
+        prefix: &'static str,
+    ) -> impl Stream<Item = Result<Bytes, Infallible>> {
+        let rest = stream::unfold((), |()| async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Some((Ok(Bytes::from_static(b".")), ()))
+        });
+        stream::iter([Ok(Bytes::from(prefix))]).chain(rest)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Bytes;
+    use error_body_test_support::{stalled_chunks, trickling_chunks};
+    use futures_util::{StreamExt, stream};
     use serde_json::json;
+    use std::convert::Infallible;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const ERROR_BODY_TEST_WATCHDOG: Duration = Duration::from_secs(10);
+
+    fn error_response(body: reqwest::Body) -> reqwest::Response {
+        reqwest::Response::from(
+            http::Response::builder()
+                .status(http::StatusCode::SERVICE_UNAVAILABLE)
+                .body(body)
+                .unwrap(),
+        )
+    }
+
+    fn unexpected_body_poll() -> impl futures_util::Stream<Item = Result<Bytes, Infallible>> {
+        stream::poll_fn(|_| panic!("error body polled after reaching the byte cap"))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn error_body_deadline_bounds_a_headers_only_response() {
+        let response = error_response(reqwest::Body::wrap_stream(stalled_chunks(None)));
+        let limit = Duration::from_millis(250);
+        let started = tokio::time::Instant::now();
+        let result = tokio::time::timeout(
+            ERROR_BODY_TEST_WATCHDOG,
+            bounded_error_text_with_timeout(response, ERROR_BODY_MAX_BYTES, Some(limit)),
+        )
+        .await
+        .expect("error body read deadline expires before the watchdog");
+        assert_eq!(result, (String::new(), false));
+        assert!(started.elapsed() >= limit);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn error_body_deadline_is_absolute_and_discards_trickled_bytes() {
+        let chunks = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&chunks);
+        let body = reqwest::Body::wrap_stream(
+            trickling_chunks(r#"{"message":"secret-pre"#).inspect(move |_| {
+                count.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        let limit = Duration::from_millis(250);
+        let started = tokio::time::Instant::now();
+        let result = tokio::time::timeout(
+            ERROR_BODY_TEST_WATCHDOG,
+            with_error_body_read_timeout(limit, read_retry_error_body(error_response(body), None)),
+        )
+        .await
+        .expect("trickling cannot postpone the absolute error body deadline");
+        assert_eq!(result, (String::new(), false));
+        assert!(chunks.load(Ordering::Relaxed) > 1);
+        assert!(started.elapsed() >= limit);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn error_body_byte_caps_return_without_another_poll() {
+        let response = |size| {
+            let chunks = stream::iter([
+                Ok(Bytes::from_static(b"x")),
+                Ok(Bytes::from(vec![b'x'; size - 1])),
+            ])
+            .chain(unexpected_body_poll());
+            error_response(reqwest::Body::wrap_stream(chunks))
+        };
+        let expected = "x".repeat(ERROR_BODY_MAX_BYTES);
+        for size in [ERROR_BODY_MAX_BYTES, ERROR_BODY_MAX_BYTES + 1] {
+            let text = tokio::time::timeout(
+                ERROR_BODY_TEST_WATCHDOG,
+                bounded_error_text(response(size), ERROR_BODY_MAX_BYTES),
+            )
+            .await
+            .expect("size-only read returns at the cap without waiting for EOF");
+            assert_eq!(text, expected);
+
+            let result = tokio::time::timeout(
+                ERROR_BODY_TEST_WATCHDOG,
+                with_error_body_read_timeout(
+                    Duration::from_secs(30),
+                    read_retry_error_body(response(size), None),
+                ),
+            )
+            .await
+            .expect("retry read returns at the cap before its deadline");
+            assert_eq!(result, (String::new(), false));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn error_body_zero_byte_caps_do_not_poll() {
+        let response = || error_response(reqwest::Body::wrap_stream(unexpected_body_poll()));
+        tokio::time::timeout(ERROR_BODY_TEST_WATCHDOG, async {
+            assert!(bounded_error_text(response(), 0).await.is_empty());
+            assert_eq!(
+                bounded_error_text_with_timeout(response(), 0, None).await,
+                (String::new(), false),
+            );
+        })
+        .await
+        .expect("zero-byte reads return without waiting for body data");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn error_body_read_keeps_the_caller_pinned_total() {
+        let body = reqwest::Body::wrap_stream(stream::once(async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok::<_, Infallible>("complete provider diagnostic")
+        }));
+        let result = tokio::time::timeout(
+            ERROR_BODY_TEST_WATCHDOG,
+            with_error_body_read_timeout(
+                Duration::from_millis(50),
+                read_retry_error_body(error_response(body), Some(Duration::from_secs(30))),
+            ),
+        )
+        .await
+        .expect("caller-pinned read completes within the watchdog");
+        assert_eq!(result, ("complete provider diagnostic".to_string(), true));
+    }
+
+    #[tokio::test]
+    async fn retry_error_body_discards_a_prefix_on_stream_error() {
+        let body = reqwest::Body::wrap_stream(stream::iter([
+            Ok(r#"{"message":"secret-pre"#),
+            Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)),
+        ]));
+        assert_eq!(
+            read_retry_error_body(error_response(body), Some(Duration::from_secs(30))).await,
+            (String::new(), false),
+        );
+    }
 
     #[test]
     fn tool_name_encoding_is_collision_free_for_hostile_names() {

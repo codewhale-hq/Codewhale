@@ -845,6 +845,193 @@ async fn stream_open_retry_path_sets_no_total_deadline() {
     assert_eq!(text, "data: [DONE]\n\n");
 }
 
+async fn stream_open_error_server(
+    respond: impl Fn(usize) -> axum::response::Response + Send + Sync + Clone + 'static,
+) -> (
+    String,
+    Arc<AtomicUsize>,
+    wire::error_body_test_support::TestServer,
+) {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let server_requests = Arc::clone(&requests);
+    let app = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move || {
+            let attempt = server_requests.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(respond(attempt))
+        }),
+    );
+    let (url, server) = wire::error_body_test_support::serve(app).await;
+    (url, requests, server)
+}
+
+const STREAM_OPEN_ERROR_TEST_WATCHDOG: Duration = Duration::from_secs(10);
+const STREAM_OPEN_ERROR_TEST_BODY_LIMIT: Duration = Duration::from_millis(250);
+
+fn stream_open_error_test_client(url: &str, isolated: bool) -> CodewhaleClient {
+    let mut client = deepseek_request_boundary_client(url, url.to_owned());
+    client.isolated_request_state = isolated;
+    client.retry.enabled = true;
+    client.retry.max_retries = 1;
+    client.retry.initial_delay = 0.0;
+    client.retry.rate_limit.initial_delay_secs = 1;
+    client.retry.rate_limit.max_attempts = 2;
+    client
+}
+
+#[tokio::test]
+async fn stream_open_error_body_deadline_keeps_503_classification() {
+    use axum::{body::Body, response::IntoResponse};
+    use wire::error_body_test_support::stalled_chunks;
+
+    let _env_lock = crate::test_support::lock_test_env();
+    const DIAGNOSTIC: &str = "upstream temporarily unavailable";
+    for isolated in [false, true] {
+        let (url, requests, _server) = stream_open_error_server(|attempt| {
+            let body = if attempt == 0 {
+                Body::from_stream(stalled_chunks(None))
+            } else {
+                Body::from(DIAGNOSTIC)
+            };
+            (http::StatusCode::SERVICE_UNAVAILABLE, body).into_response()
+        })
+        .await;
+        let client = stream_open_error_test_client(&url, isolated);
+        let cases = [
+            ("", STREAM_OPEN_ERROR_TEST_BODY_LIMIT),
+            (DIAGNOSTIC, wire::ERROR_BODY_READ_TIMEOUT),
+        ];
+        for (index, (expected, limit)) in cases.into_iter().enumerate() {
+            let request = k3_request_fixture("deepseek-v4-pro", Some("off"), true);
+            let result = tokio::time::timeout(
+                STREAM_OPEN_ERROR_TEST_WATCHDOG,
+                wire::with_error_body_read_timeout(limit, client.create_message_stream(request)),
+            )
+            .await
+            .expect("stream open must classify a 503 within the watchdog");
+            let error = result.err().expect("HTTP 503 must reject the stream open");
+            assert!(
+                matches!(error.downcast_ref::<LlmError>(), Some(LlmError::ServerError { status: 503, message }) if message == expected),
+                "isolated={isolated}, request={index}: {error:#}"
+            );
+            assert_eq!(requests.load(Ordering::SeqCst), index + 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn stream_open_incomplete_429_body_refuses_retry_and_preserves_header_hint() {
+    use axum::{
+        body::{Body, Bytes},
+        response::IntoResponse,
+    };
+    use wire::error_body_test_support::{stalled_chunks, trickling_chunks};
+
+    let _env_lock = crate::test_support::lock_test_env();
+    const PREFIX: &str = r#"{"error":{"message":"deepseek-request-boundary-"#;
+    for isolated in [false, true] {
+        for (trickles, with_header) in [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let (url, requests, _server) = stream_open_error_server(move |_| {
+                let mut headers = http::HeaderMap::new();
+                if with_header {
+                    headers.insert(
+                        http::header::RETRY_AFTER,
+                        http::HeaderValue::from_static("1"),
+                    );
+                }
+                let body = if trickles {
+                    Body::from_stream(trickling_chunks(PREFIX))
+                } else {
+                    Body::from_stream(stalled_chunks(
+                        with_header.then(|| Bytes::from_static(PREFIX.as_bytes())),
+                    ))
+                };
+                (http::StatusCode::TOO_MANY_REQUESTS, headers, body).into_response()
+            })
+            .await;
+            let client = stream_open_error_test_client(&url, isolated);
+            let request = k3_request_fixture("deepseek-v4-pro", Some("off"), true);
+            let result = tokio::time::timeout(
+                STREAM_OPEN_ERROR_TEST_WATCHDOG,
+                wire::with_error_body_read_timeout(
+                    STREAM_OPEN_ERROR_TEST_BODY_LIMIT,
+                    client.create_message_stream(request),
+                ),
+            )
+            .await
+            .expect("stream open must classify an incomplete 429 within the watchdog");
+            let error = result.err().expect("HTTP 429 must reject the stream open");
+            assert!(
+                matches!(
+                    error.downcast_ref::<LlmError>(),
+                    Some(LlmError::QuotaWindow {
+                        message,
+                        retry_after,
+                        transmission: crate::llm_client::RequestTransmission::Rejected,
+                    }) if message.is_empty() && *retry_after == with_header.then_some(Duration::from_secs(1))
+                ),
+                "isolated={isolated}, trickles={trickles}, with_header={with_header}: {error:#}"
+            );
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn stream_open_complete_429_body_allows_rate_limit_retry() {
+    use axum::response::IntoResponse;
+
+    let _env_lock = crate::test_support::lock_test_env();
+    for isolated in [false, true] {
+        let (url, requests, _server) = stream_open_error_server(|attempt| {
+            if attempt == 0 {
+                (
+                    http::StatusCode::TOO_MANY_REQUESTS,
+                    [(http::header::RETRY_AFTER, "0")],
+                    "too many requests",
+                )
+                    .into_response()
+            } else {
+                (
+                    [(http::header::CONTENT_TYPE, "text/event-stream")],
+                    concat!(
+                        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n",
+                    ),
+                )
+                    .into_response()
+            }
+        })
+        .await;
+        let client = stream_open_error_test_client(&url, isolated);
+        let (text, saw_stop) = tokio::time::timeout(STREAM_OPEN_ERROR_TEST_WATCHDOG, async {
+            let mut stream = client
+                .create_message_stream(k3_request_fixture("deepseek-v4-pro", Some("off"), true))
+                .await
+                .expect("retry opens the healthy stream");
+            let mut text = String::new();
+            let mut saw_stop = false;
+            while let Some(event) = stream.next().await {
+                match event.expect("retry yields valid SSE events") {
+                    StreamEvent::ContentBlockDelta {
+                        delta: Delta::TextDelta { text: chunk },
+                        ..
+                    } => text.push_str(&chunk),
+                    StreamEvent::MessageStop => saw_stop = true,
+                    _ => {}
+                }
+            }
+            (text, saw_stop)
+        })
+        .await
+        .expect("complete error body and retry finish within the watchdog");
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        assert_eq!(text, "recovered");
+        assert!(saw_stop);
+    }
+}
+
 /// A caller that pins its own, larger per-attempt total (`list_models`
 /// pins 30s) must keep it: `.timeout()` on the builder is a pure
 /// overwrite, so an unconditional envelope would silently replace the
@@ -874,6 +1061,51 @@ async fn pinned_request_total_survives_the_shared_retry_envelope() {
         .await
         .expect("caller-pinned total must not be overwritten by the envelope");
     assert!(response.status().is_success());
+}
+
+#[tokio::test]
+async fn isolated_retry_error_body_keeps_the_caller_pinned_total() {
+    use axum::{body::Body, response::IntoResponse};
+    use futures_util::stream;
+    use std::convert::Infallible;
+
+    let _env_lock = crate::test_support::lock_test_env();
+    let (url, requests, _server) = stream_open_error_server(|_| {
+        let tail = stream::once(async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok::<_, Infallible>("provider diagnostic")
+        });
+        let body = Body::from_stream(stream::iter([Ok("complete ")]).chain(tail));
+        (http::StatusCode::SERVICE_UNAVAILABLE, body).into_response()
+    })
+    .await;
+    let client = stream_open_error_test_client(&url, true);
+    let endpoint = format!("{url}/v1/chat/completions");
+    let attempt_total = Duration::from_secs(30);
+    let result = tokio::time::timeout(
+        STREAM_OPEN_ERROR_TEST_WATCHDOG,
+        wire::with_error_body_read_timeout(
+            Duration::from_millis(50),
+            client.send_with_retry_total_error_body(
+                attempt_total,
+                || client.http_client.post(&endpoint).timeout(attempt_total),
+                &ErrorBodyDisclosure::Full,
+                crate::llm_client::RetryOperation::Inference,
+            ),
+        ),
+    )
+    .await
+    .expect("caller-pinned isolated request finishes within the watchdog");
+    let error = result.expect_err("HTTP 503 must reject the isolated request");
+    assert!(
+        matches!(
+            error.downcast_ref::<LlmError>(),
+            Some(LlmError::ServerError { status: 503, message })
+                if message == "complete provider diagnostic"
+        ),
+        "{error:#}"
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
 
 /// The per-chunk line cap is backpressure relief, not a data budget. When
