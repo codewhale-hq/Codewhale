@@ -5,6 +5,7 @@
 
 pub mod agent_roster;
 pub mod backtrack;
+pub mod color_scale;
 pub mod coordination_detail;
 pub mod file_frecency;
 pub mod file_tree;
@@ -12,7 +13,11 @@ pub mod format_helpers;
 pub mod frame_rate_limiter;
 pub mod gate_receipts;
 pub mod git_mention;
+pub mod hot_tail;
+pub mod hover_hit;
 pub mod image_preview;
 pub mod mention_completion;
+pub mod motion;
+pub mod route_save_prompt;
 pub mod thinking_checkpoint;
 pub mod transcript_cache;

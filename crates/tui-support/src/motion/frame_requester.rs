@@ -2,7 +2,7 @@
 //!
 //! Widgets ask for a future frame; this scheduler merges requests and emits
 //! at most one wake deadline compatible with the existing frame-cap
-//! philosophy in [`crate::tui::frame_rate_limiter`]. It does **not** run a
+//! philosophy in [`crate::frame_rate_limiter`]. It does **not** run a
 //! competing animation loop — the main `ui` poll loop remains the sole
 //! emitter of `terminal.draw`.
 
@@ -92,8 +92,8 @@ impl FrameRequester {
 
 #[cfg(test)]
 mod tests {
+    use super::MotionPolicy;
     use super::*;
-    use crate::tui::motion::MotionPolicy;
 
     #[test]
     fn coalesces_multiple_requests_into_one_emit() {

@@ -11,7 +11,7 @@
 use ratatui::style::{Color, Modifier, Style};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::tui::ocean;
+use super::color_scale::scale_color;
 
 /// Default hot-tail length in graphemes.
 pub const HOT_TAIL_GRAPHEMES: usize = 12;
@@ -54,7 +54,7 @@ pub fn breath_luminance(elapsed_ms: u128, reduced_motion: bool) -> f32 {
 #[must_use]
 pub fn hot_tail_style(base_fg: Color, elapsed_ms: u128, reduced_motion: bool) -> Style {
     let scale = breath_luminance(elapsed_ms, reduced_motion);
-    let fg = ocean::scale_color(base_fg, scale);
+    let fg = scale_color(base_fg, scale);
     Style::default().fg(fg).add_modifier(Modifier::BOLD)
 }
 

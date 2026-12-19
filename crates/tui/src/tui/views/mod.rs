@@ -46,7 +46,7 @@ pub mod fleet_roster;
 pub mod fleet_setup;
 pub mod mode_picker;
 pub(crate) mod rounded;
-pub mod route_save_prompt;
+pub use codewhale_tui_support::route_save_prompt;
 pub(crate) mod router_setup;
 pub mod search_consent;
 pub mod skills_manager;

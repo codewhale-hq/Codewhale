@@ -7,13 +7,13 @@ use ratatui::{
     style::{Color, Modifier, Style},
 };
 
-use crate::tui::ocean;
+use super::color_scale::scale_color;
 
 /// Kind of interactive surface under the pointer.
 ///
 /// Slice G central registry: every clickable primitive family has a kind so
 /// per-screen renderers register one rect and the shared
-/// [`crate::tui::hover_layer`] paints the feedback. Selection (keyboard)
+/// [`hover_layer`] paints the feedback. Selection (keyboard)
 /// styling stays in [`codewhale_tui_kit::menu_style`]; these kinds only drive the
 /// pointer layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +44,7 @@ pub fn link_hover_style(fg: Color, reduced_motion: bool, elapsed_ms: u128) -> St
         1.10 + (phase * std::f32::consts::TAU).sin().abs() * 0.12
     };
     Style::default()
-        .fg(ocean::scale_color(fg, scale))
+        .fg(scale_color(fg, scale))
         .add_modifier(Modifier::UNDERLINED | Modifier::BOLD)
 }
 
