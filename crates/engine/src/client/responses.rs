@@ -983,7 +983,9 @@ impl CodewhaleClient {
         .await
         .map_err(|_| {
             let error = LlmError::Timeout(budget);
-            codewhale_runtime::retry_status::failed(error.to_string());
+            if !self.isolated_request_state {
+                codewhale_runtime::retry_status::failed(error.to_string());
+            }
             error
         })?
     }

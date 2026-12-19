@@ -772,6 +772,65 @@ async fn gemini_keepalives_do_not_extend_the_non_streaming_envelope() {
     panic!("a streaming caller must still receive the late completion");
 }
 
+// This synchronous guard deliberately spans every await: the assertion
+// requires exclusive access to process-global retry state for the full call.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test(flavor = "current_thread")]
+async fn isolated_keepalive_timeout_leaves_foreground_retry_state() {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+
+    let _env_lock = crate::test_support::lock_test_env();
+    let _retry_guard = codewhale_runtime::retry_status::test_guard();
+    let _envelope = NonStreamingEnvelopeGuard::millis(1000);
+    codewhale_runtime::retry_status::clear();
+    codewhale_runtime::retry_status::start(7, Duration::from_secs(60), "foreground sentinel");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = axum::Router::new().fallback(axum::routing::post(|| async {
+        Sse::new(futures_util::stream::pending::<
+            Result<Event, std::convert::Infallible>,
+        >())
+        .keep_alive(KeepAlive::new().interval(Duration::from_millis(100)))
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let model = "gemini-3.1-pro-preview";
+    let mut config = Config::default();
+    config.provider = Some("google".to_string());
+    config.default_text_model = Some(model.to_string());
+    config.providers = Some(ProvidersConfig {
+        google: ProviderConfig {
+            api_key: Some("AIzaTestKey123".to_string()),
+            base_url: Some(format!("http://{address}/v1beta")),
+            model: Some(model.to_string()),
+            ..ProviderConfig::default()
+        },
+        ..ProvidersConfig::default()
+    });
+    let client = CodewhaleClient::new(&config).unwrap();
+    let mut request = minimal_zen_request(model);
+    request.model = model.to_string();
+    let err = client
+        .create_message_without_response_cache(
+            request,
+            crate::llm_client::RequestRetryObservation::isolated(),
+        )
+        .await
+        .expect_err("SSE keepalives must not keep an isolated request alive");
+    server.abort();
+    assert!(
+        matches!(err.downcast_ref::<LlmError>(), Some(LlmError::Timeout(_))),
+        "{err:#}"
+    );
+    match codewhale_runtime::retry_status::snapshot() {
+        codewhale_runtime::retry_status::RetryState::Active(banner) => {
+            assert_eq!(banner.attempt, 7);
+            assert_eq!(banner.reason, "foreground sentinel");
+        }
+        state => panic!("isolated timeout mutated retry state: {state:?}"),
+    }
+    codewhale_runtime::retry_status::clear();
+}
+
 #[tokio::test]
 async fn retry_after_beyond_recovery_budget_returns_typed_refusal() {
     let _env_lock = crate::test_support::lock_test_env();
