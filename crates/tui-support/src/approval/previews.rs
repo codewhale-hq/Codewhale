@@ -12,7 +12,7 @@ use codewhale_execpolicy::canonical_action::canonical_action_alias;
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_tools::patch_preflight::{NormalizedApplyPatchInput, normalize_apply_patch_input};
 
-pub(super) fn file_write_preview_lines(tool_name: &str, params: &Value) -> Option<Vec<String>> {
+pub fn file_write_preview_lines(tool_name: &str, params: &Value) -> Option<Vec<String>> {
     match canonical_action_alias(tool_name, params) {
         "write_file" => {
             let content = param_text(params, &["content"])?;
@@ -105,7 +105,7 @@ fn push_changed_lines(lines: &mut Vec<String>, old: &str, new: &str, max_lines: 
     }
 }
 
-pub(super) fn exact_edit_file_preview_lines(params: &Value, locale: Locale) -> Option<Vec<String>> {
+pub fn exact_edit_file_preview_lines(params: &Value, locale: Locale) -> Option<Vec<String>> {
     if let Some(edits) = params.get("edits").and_then(Value::as_array) {
         let mut lines = Vec::new();
         for (index, edit) in edits.iter().enumerate() {
@@ -207,7 +207,7 @@ fn append_preview_truncation(lines: &mut Vec<String>, line: String, limit: usize
     }
 }
 
-pub(super) fn apply_patch_preview_lines(patch: &str) -> Option<Vec<String>> {
+pub fn apply_patch_preview_lines(patch: &str) -> Option<Vec<String>> {
     const PREVIEW_LIMIT: usize = 7;
 
     let mut lines = Vec::new();
@@ -291,7 +291,7 @@ fn changes_preview_lines(changes: &[Value]) -> Option<Vec<String>> {
     if lines.is_empty() { None } else { Some(lines) }
 }
 
-pub(super) fn param_text(params: &Value, keys: &[&str]) -> Option<String> {
+pub fn param_text(params: &Value, keys: &[&str]) -> Option<String> {
     let Value::Object(map) = params else {
         return None;
     };
@@ -311,7 +311,7 @@ pub(super) fn param_text(params: &Value, keys: &[&str]) -> Option<String> {
     None
 }
 
-pub(super) fn localize_detail_label(label: &str, locale: Locale) -> Cow<'static, str> {
+pub fn localize_detail_label(label: &str, locale: Locale) -> Cow<'static, str> {
     match label {
         "Command" => tr(locale, MessageId::ApprovalLabelCommand),
         "Dir" => tr(locale, MessageId::ApprovalLabelDir),
@@ -342,7 +342,7 @@ pub(super) fn localize_detail_label(label: &str, locale: Locale) -> Cow<'static,
     }
 }
 
-pub(super) fn localize_preview_shell_line(
+pub fn localize_preview_shell_line(
     tool_name: &str,
     line: &str,
     locale: Locale,
@@ -353,7 +353,7 @@ pub(super) fn localize_preview_shell_line(
     }
 }
 
-pub(crate) fn format_shell_command_for_approval(command: &str) -> Vec<String> {
+pub fn format_shell_command_for_approval(command: &str) -> Vec<String> {
     if let Some(preview) = parse_printf_write_file_command(command) {
         return format_printf_write_file_preview(preview);
     }
@@ -581,13 +581,13 @@ fn split_unquoted_redirect(command: &str) -> Option<(&str, &str)> {
     None
 }
 
-pub(super) struct DockedPromptParts {
+pub struct DockedPromptParts {
     pub verb: String,
     pub subject: String,
     pub outside_workspace: bool,
 }
 
-pub(super) fn docked_prompt_parts(
+pub fn docked_prompt_parts(
     tool_name: &str,
     params: &Value,
     workspace: &std::path::Path,
@@ -732,7 +732,7 @@ pub(super) fn docked_prompt_parts(
     }
 }
 
-pub(super) fn receipt_subject(
+pub fn receipt_subject(
     tool_name: &str,
     params: &Value,
     workspace: &std::path::Path,

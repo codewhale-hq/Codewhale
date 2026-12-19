@@ -3,13 +3,13 @@ use std::path::{Path, PathBuf};
 use codewhale_runtime::config::Config;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct SetupPersistenceFacts {
-    pub(super) home_result: String,
-    pub(super) config_result: String,
-    pub(super) state_result: String,
-    pub(super) constitution_result: String,
-    pub(super) memory_result: String,
-    pub(super) result: String,
+pub struct SetupPersistenceFacts {
+    pub home_result: String,
+    pub config_result: String,
+    pub state_result: String,
+    pub constitution_result: String,
+    pub memory_result: String,
+    pub result: String,
 }
 
 impl Default for SetupPersistenceFacts {
@@ -26,7 +26,7 @@ impl Default for SetupPersistenceFacts {
 }
 
 impl SetupPersistenceFacts {
-    pub(super) fn from_paths(
+    pub fn from_paths(
         config_path_override: Option<PathBuf>,
         config: &Config,
         codewhale_home: &Path,

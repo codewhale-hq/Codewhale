@@ -70,13 +70,13 @@ impl SettingsPickerController {
     }
 
     #[must_use]
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn tabs(&self) -> &[String] {
         &self.tabs
     }
 
     #[must_use]
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn active_tab(&self) -> usize {
         self.active_tab
     }
@@ -90,13 +90,13 @@ impl SettingsPickerController {
     }
 
     #[must_use]
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn query(&self) -> &str {
         &self.query
     }
 
     #[must_use]
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn original_id(&self) -> &str {
         &self.original_id
     }
@@ -107,7 +107,7 @@ impl SettingsPickerController {
         &self.filtered
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn tab_match_counts(&self) -> Vec<(String, usize)> {
         let query = self.query.to_ascii_lowercase();
@@ -197,7 +197,7 @@ impl SettingsPickerController {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_query(&mut self, query: impl Into<String>) {
         let keep = self.selected_id().map(str::to_string);
         self.query = query.into();

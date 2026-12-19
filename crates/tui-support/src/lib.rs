@@ -4,6 +4,7 @@
 //! and verified without compiling the full terminal UI crate.
 
 pub mod agent_roster;
+pub mod approval;
 pub mod backtrack;
 pub mod color_scale;
 pub mod coordination_detail;
@@ -18,6 +19,9 @@ pub mod hover_hit;
 pub mod image_preview;
 pub mod mention_completion;
 pub mod motion;
+pub mod pet_sim;
 pub mod route_save_prompt;
+pub mod settings_picker;
+pub mod setup_persistence;
 pub mod thinking_checkpoint;
 pub mod transcript_cache;

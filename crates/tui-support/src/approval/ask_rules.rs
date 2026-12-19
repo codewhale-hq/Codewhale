@@ -47,15 +47,15 @@ impl PermissionRuleSavePreview {
     }
 }
 
-pub(super) const SAVE_PREVIEW_MAX_ENTRIES: usize = 4;
+pub const SAVE_PREVIEW_MAX_ENTRIES: usize = 4;
 
 #[must_use]
-pub(crate) fn format_allow_rules_pattern(rules: &[ToolAskRule]) -> Option<String> {
+pub fn format_allow_rules_pattern(rules: &[ToolAskRule]) -> Option<String> {
     build_save_preview(rules, SAVE_PREVIEW_MAX_ENTRIES).map(|preview| preview.pattern_text())
 }
 
 #[must_use]
-pub(super) fn build_save_preview(
+pub fn build_save_preview(
     rules: &[ToolAskRule],
     max_entries: usize,
 ) -> Option<PermissionRuleSavePreview> {

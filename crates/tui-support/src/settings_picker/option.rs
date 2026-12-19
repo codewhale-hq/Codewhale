@@ -2,7 +2,7 @@
 //!
 //! Every picker row declares current/default/effective values, availability,
 //! help/detail copy, and optional per-row actions. The option list is pure
-//! data: hosts map [`super::PickerNavResult`] into their own preview/commit
+//! data: hosts map [`crate::settings_picker::controller::PickerNavResult`] into their own preview/commit
 //! actions, so a single option list can drive live preview without mutating
 //! commit policy.
 
@@ -31,7 +31,7 @@ impl<T> SettingValues<T> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingAvailability {
     Available,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Disabled {
         reason: Cow<'static, str>,
     },
@@ -44,7 +44,7 @@ impl SettingAvailability {
     }
 
     #[must_use]
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn disabled_reason(&self) -> Option<&str> {
         match self {
             Self::Available => None,
@@ -152,7 +152,7 @@ impl SettingOptionBuilder {
     }
 
     #[must_use]
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn action(mut self, action: SettingItemAction) -> Self {
         self.action = Some(action);
         self
