@@ -716,6 +716,63 @@ async fn responses_keepalives_do_not_extend_the_non_streaming_envelope() {
 }
 
 #[tokio::test]
+async fn gemini_keepalives_do_not_extend_the_non_streaming_envelope() {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use futures_util::StreamExt;
+
+    let _env_lock = crate::test_support::lock_test_env();
+    let _envelope = NonStreamingEnvelopeGuard::millis(2000);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = axum::Router::new().fallback(axum::routing::post(|| async {
+        Sse::new(futures_util::stream::once(async {
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            Ok::<_, std::convert::Infallible>(Event::default().data(
+                r#"{"responseId":"resp_late","candidates":[{"content":{"role":"model","parts":[{"text":"late"}]},"finishReason":"STOP"}]}"#,
+            ))
+        }))
+        .keep_alive(KeepAlive::new().interval(Duration::from_millis(100)))
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let model = "gemini-3.1-pro-preview";
+    let mut config = Config::default();
+    config.provider = Some("google".to_string());
+    config.default_text_model = Some(model.to_string());
+    config.providers = Some(ProvidersConfig {
+        google: ProviderConfig {
+            api_key: Some("AIzaTestKey123".to_string()),
+            base_url: Some(format!("http://{address}/v1beta")),
+            model: Some(model.to_string()),
+            ..ProviderConfig::default()
+        },
+        ..ProvidersConfig::default()
+    });
+    let client = CodewhaleClient::new(&config).unwrap();
+    let mut request = minimal_zen_request(model);
+    request.model = model.to_string();
+    let err = client
+        .create_message(request.clone())
+        .await
+        .expect_err("SSE keepalives must not keep a blocking request alive");
+    assert!(
+        matches!(
+            err.downcast_ref::<LlmError>(),
+            Some(LlmError::Timeout(duration)) if *duration == Duration::from_secs(2)
+        ),
+        "{err:#}"
+    );
+
+    let mut stream = client.create_message_stream(request).await.unwrap();
+    while let Some(event) = stream.next().await {
+        if matches!(event.unwrap(), StreamEvent::MessageStop) {
+            server.abort();
+            return;
+        }
+    }
+    panic!("a streaming caller must still receive the late completion");
+}
+
+#[tokio::test]
 async fn retry_after_beyond_recovery_budget_returns_typed_refusal() {
     let _env_lock = crate::test_support::lock_test_env();
     let _envelope = NonStreamingEnvelopeGuard::millis(2000);
