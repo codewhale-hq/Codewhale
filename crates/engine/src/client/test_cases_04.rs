@@ -951,6 +951,42 @@
             );
         }
 
+        for (provider, base_url) in [
+            (ProviderKind::Custom, "https://api.openai.com/v1"),
+            (ProviderKind::Custom, "https://api.x.ai/v1"),
+            (ProviderKind::Custom, "https://api.mistral.ai/v1"),
+            (
+                ProviderKind::Custom,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                ProviderKind::Custom,
+                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                ProviderKind::Custom,
+                "https://coding-intl.dashscope.aliyuncs.com/v1",
+            ),
+            (
+                ProviderKind::Custom,
+                "https://workspace-123.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                ProviderKind::ModelstudioTokenPlanAnthropic,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            ),
+        ] {
+            let stripped = super::chat::build_chat_messages_for_request_and_provider_and_route(
+                &with_thinking,
+                provider,
+                base_url,
+            );
+            assert!(
+                find_assistant(&stripped).get("reasoning_content").is_none(),
+                "{provider:?} {base_url}"
+            );
+        }
+
         let mut deepseek_on_custom = without_thinking.clone();
         deepseek_on_custom.model = "deepseek-v4-flash".to_string();
         let placeholder = super::chat::build_chat_messages_for_request_and_provider_and_route(

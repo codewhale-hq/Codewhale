@@ -407,7 +407,8 @@ fn effective_max_output_tokens_for_route_with_cap(
     // yields to the window-relative reservation.
     // Explicit requests and documented ceilings retain their existing rules.
     let explicit_override = explicit_max_output_tokens_override();
-    let declared_route_override = route_limits.is_some_and(|limits| limits.output_declared);
+    let declared_route_override = provider != ProviderKind::OpenaiCodex
+        && route_limits.is_some_and(|limits| limits.output_declared);
     let model_only_cap = if let Some(tokens) = explicit_override {
         tokens
     } else if let Some(route_cap) = route_cap.filter(|_| declared_route_override) {
@@ -565,9 +566,11 @@ pub fn route_output_reservation_with_window(
 }
 
 fn shares_context_window(route_limits: Option<RouteLimits>, window: u32) -> bool {
-    route_limits
+    let window_known = route_limits
         .and_then(|limits| limits.context_tokens)
-        .is_some_and(|tokens| (1..=u64::from(u32::MAX)).contains(&tokens))
+        .is_some_and(|tokens| (1..=u64::from(u32::MAX)).contains(&tokens));
+    let output_declared = route_limits.is_some_and(|limits| limits.output_declared);
+    (window_known || output_declared)
         && explicit_max_output_tokens_override().is_none()
         && route_output_limit_tokens(route_limits).is_some_and(|cap| cap > window / 2)
 }
@@ -1553,6 +1556,56 @@ mod tests {
                 Some(declared_large)
             ),
             32_000
+        );
+        drop(_env_lower);
+
+        let output_only = RouteLimits {
+            context_tokens: None,
+            output_tokens: Some(128_000),
+            output_declared: true,
+            ..RouteLimits::default()
+        };
+        let custom_reservation =
+            route_output_reservation(ProviderKind::Custom, model, Some(output_only));
+        let custom_budget = route_context_budget(ProviderKind::Custom, model, Some(output_only), 0)
+            .expect("output-only custom route budget");
+        assert_eq!(custom_reservation, 32_000);
+        assert!(custom_budget.input_budget_ceiling > 1_024);
+        assert_eq!(
+            request_output_cap_for_input(
+                ProviderKind::Custom,
+                model,
+                Some(output_only),
+                125_952,
+                80_000
+            ),
+            Some(46_976)
+        );
+
+        let ollama_reservation =
+            route_output_reservation(ProviderKind::Ollama, model, Some(output_only));
+        let ollama_budget = route_context_budget(ProviderKind::Ollama, model, Some(output_only), 0)
+            .expect("output-only ollama route budget");
+        assert_eq!(ollama_reservation, 2_048);
+        assert!(ollama_budget.input_budget_ceiling > 1_024);
+
+        let codex_declared = RouteLimits {
+            context_tokens: Some(1_000_000),
+            output_tokens: Some(128_000),
+            output_declared: true,
+            ..RouteLimits::default()
+        };
+        assert_eq!(
+            effective_max_output_tokens_for_route(
+                ProviderKind::OpenaiCodex,
+                "gpt-5.5",
+                Some(codex_declared)
+            ),
+            CODEX_OAUTH_MAX_OUTPUT_TOKENS
+        );
+        assert_eq!(
+            route_output_reservation(ProviderKind::OpenaiCodex, "gpt-5.5", Some(codex_declared)),
+            CODEX_OAUTH_MAX_OUTPUT_TOKENS
         );
     }
 

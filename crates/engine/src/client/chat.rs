@@ -4152,22 +4152,6 @@ fn should_replay_reasoning_content_for_provider(
     should_replay_reasoning_content_for_provider_on_route(provider, "", model, effort)
 }
 
-/// Route-aware reasoning replay policy.
-///
-/// Keep the bare K3 identifier out of the global model catalog: direct
-/// Moonshot and arbitrary OpenAI-compatible routes can also expose a `k3`
-/// model name, but only Kimi Code's exact membership-plan endpoint has this
-/// replay contract.
-///
-/// The K3.1 family spellings inherit the K3 replay contract verbatim through
-/// their own arm below — always-reasoning, so like bare K3 the arm precedes
-/// the effort check. All four spellings replay on both vendor routes (the
-/// membership and direct-platform endpoints, including the overseas
-/// `api.kimi.ai` alias); models-overview documents the K3-series constraints
-/// as shared with `kimi-k3`, and the API answers HTTP 400 — "thinking is
-/// enabled but reasoning_content is missing in assistant tool call message" —
-/// when a later tool turn's assistant message lost the field
-/// (<https://www.kimi.com/code/docs/kimi-code/error-reference.html>).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReasoningReplayMode {
     None,
@@ -4185,6 +4169,33 @@ impl ReasoningReplayMode {
     }
 }
 
+fn is_observed_reasoning_excluded_host(base_url: &str) -> bool {
+    let trimmed = base_url.trim().trim_end_matches('/').to_ascii_lowercase();
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return false;
+    };
+    let rest = rest
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(rest)
+        .trim_end_matches('/');
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.strip_suffix(":443").unwrap_or(host);
+    matches!(
+        host,
+        "api.openai.com"
+            | "api.x.ai"
+            | "api.mistral.ai"
+            | "api.eu.mistral.ai"
+            | "api.us.mistral.ai"
+    ) || (host.ends_with(".maas.aliyuncs.com") && path == "compatible-mode/v1")
+        || (host == "coding-intl.dashscope.aliyuncs.com" && path == "v1")
+        || (matches!(
+            host,
+            "dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com"
+        ) && path == "compatible-mode/v1")
+}
+
 fn reasoning_replay_mode_for_route(
     provider: ProviderKind,
     base_url: &str,
@@ -4196,6 +4207,7 @@ fn reasoning_replay_mode_for_route(
     }
     if !effort_explicitly_disables_thinking(effort)
         && !is_exact_modelstudio_chat_route(provider, base_url)
+        && !is_observed_reasoning_excluded_host(base_url)
         && !matches!(
             provider,
             ProviderKind::Openai
@@ -4209,6 +4221,22 @@ fn reasoning_replay_mode_for_route(
     ReasoningReplayMode::None
 }
 
+/// Route-aware reasoning replay policy.
+///
+/// Keep the bare K3 identifier out of the global model catalog: direct
+/// Moonshot and arbitrary OpenAI-compatible routes can also expose a `k3`
+/// model name, but only Kimi Code's exact membership-plan endpoint has this
+/// replay contract.
+///
+/// The K3.1 family spellings inherit the K3 replay contract verbatim through
+/// their own arm below — always-reasoning, so like bare K3 the arm precedes
+/// the effort check. All four spellings replay on both vendor routes (the
+/// membership and direct-platform endpoints, including the overseas
+/// `api.kimi.ai` alias); models-overview documents the K3-series constraints
+/// as shared with `kimi-k3`, and the API answers HTTP 400 — "thinking is
+/// enabled but reasoning_content is missing in assistant tool call message" —
+/// when a later tool turn's assistant message lost the field
+/// (<https://www.kimi.com/code/docs/kimi-code/error-reference.html>).
 fn should_replay_reasoning_content_for_provider_on_route(
     provider: ProviderKind,
     base_url: &str,
