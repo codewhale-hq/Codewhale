@@ -350,6 +350,22 @@ model = "qwen3.8-max"
 
 将 `provider`、`api_key` 和 `base_url` 保存在用户配置或进程环境中。项目本地配置覆盖层刻意不能设置这些键，因此仓库无法静默地把提示或凭据重定向到另一个端点。
 
+### Hopscotch
+
+Hopscotch 是托管的 OpenAI 兼容 LLM 路由服务。Codewhale 未内置 Hopscotch 提供商条目，可参照英文文档中的 Tinker 示例，在 `config.toml` 中将其固定为命名的 OpenAI 兼容路由。
+
+```toml
+provider = "hopscotch"
+
+[providers.hopscotch]
+kind = "openai-compatible"
+base_url = "https://api.hopscotchlabs.ai/v1"
+api_key_env = "HOPSCOTCH_API_KEY"
+model = "z-ai/glm-5.3"
+```
+
+模型 ID 的格式为 `provider/model`，例如 `z-ai/glm-5.3` 或 `anthropic/claude-sonnet-5-5`；`GET https://api.hopscotchlabs.ai/v1/models` 会列出你的密钥可用的模型 ID。在 <https://platform.hopscotchlabs.ai/keys> 创建密钥。Hopscotch 没有 embeddings 端点。详见 [Hopscotch 文档](https://docs.hopscotchlabs.ai/integrations/overview)。
+
 ## 本地模型（DS4、Ollama、vLLM、SGLang）
 
 自托管的 OpenAI 兼容运行时是一等路由，默认无密钥——只有当你的服务器需要密钥时才设置 API 密钥。启动你的运行时，然后用 `--provider` / `/provider` 或配置表把 Codewhale 指向它。

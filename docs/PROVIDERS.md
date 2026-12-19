@@ -719,6 +719,28 @@ environment. Project-local config overlays intentionally cannot set those keys,
 so a repository cannot silently redirect prompts or credentials to another
 endpoint.
 
+### Hopscotch
+
+Hopscotch is a hosted OpenAI-compatible LLM router. It has no bundled provider
+row, so pin it as a named OpenAI-compatible route in `config.toml`, as in the
+Tinker example above.
+
+```toml
+provider = "hopscotch"
+
+[providers.hopscotch]
+kind = "openai-compatible"
+base_url = "https://api.hopscotchlabs.ai/v1"
+api_key_env = "HOPSCOTCH_API_KEY"
+model = "z-ai/glm-5.3"
+```
+
+Model IDs are `provider/model`, for example `z-ai/glm-5.3` or
+`anthropic/claude-sonnet-5-5`; `GET https://api.hopscotchlabs.ai/v1/models`
+lists the IDs your key can use. Create the key at <https://platform.hopscotchlabs.ai/keys>.
+Hopscotch has no embeddings endpoint. See the
+[Hopscotch docs](https://docs.hopscotchlabs.ai/integrations/overview).
+
 ## Local Models (DS4, Ollama, vLLM, SGLang)
 
 Self-hosted OpenAI-compatible runtimes are first-class routes and are keyless
