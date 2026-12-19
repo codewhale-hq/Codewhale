@@ -946,6 +946,33 @@ async fn a_saved_provider_neither_replaces_nor_permits_past_a_higher_layer() {
 }
 
 #[tokio::test]
+async fn a_higher_layer_that_turns_search_off_outranks_a_saved_yes() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let mut api = SearchSession::with_config(
+        dir.path(),
+        "[search]\nnative = false\nthird_party = \"on\"\n",
+    )
+    .api;
+    api.search = Some(codewhale_runtime::config::SearchConfig {
+        native: Some(false),
+        third_party: Some(SearchThirdParty::Off),
+        ..Default::default()
+    });
+    api.search_layer_outranks_document = true;
+    let session = SearchSession::open(dir.path(), api);
+    assert!(!session.engine.search_consent_pending());
+    assert_eq!(
+        session.context().third_party_search.get(),
+        ThirdPartySearch::Declined
+    );
+    let (child, grandchild) = session.child_and_grandchild(session.context());
+    let agents = [("child", &child), ("grandchild", &grandchild)];
+    assert_searches(&session, &agents, DECLINED_MESSAGE, "with search off above").await;
+}
+
+#[tokio::test]
 async fn the_card_names_the_provider_the_search_would_use() {
     let dir = tempdir().expect("tempdir");
     let _home = crate::test_support::SealedHome::at(dir.path());
