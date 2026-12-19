@@ -5,8 +5,8 @@ use crate::tui::ui::apply::{
 };
 use crate::tui::ui::approval_routing::resolve_stale_parent_request;
 use codewhale_engine::purge::{
-    PREVIEW_APPLY_LABEL, PREVIEW_CANCEL_LABEL, PREVIEW_QUESTION_ID, PREVIEW_REQUEST_ID_PREFIX,
-    preview_confirmed, preview_request,
+    PREVIEW_APPLY_LABEL, PREVIEW_CANCEL_LABEL, PREVIEW_REQUEST_ID_PREFIX, preview_confirmed,
+    preview_request,
 };
 use codewhale_localization::{Locale, MessageId, tr};
 use ratatui::{buffer::Buffer, layout::Rect};
@@ -278,7 +278,47 @@ fn purge_preview_modal_keeps_english_copy_for_english_locale() {
 }
 
 #[test]
-fn every_shipped_locale_round_trips_purge_preview_answers() {
+fn localized_locale_submits_canonical_labels_and_passes_engine_validation() {
+    let mut app = create_test_app();
+    app.ui_locale = Locale::ZhHans;
+    let id = format!("{PREVIEW_REQUEST_ID_PREFIX}localized-confirm");
+    present_user_input_request(&mut app, id, preview());
+
+    let view = app
+        .view_stack
+        .user_input_view()
+        .expect("purge preview modal");
+    let question = &view.request().questions[0];
+    assert_eq!(
+        question.options[0].label,
+        tr(Locale::ZhHans, MessageId::PurgePreviewApplyLabel)
+    );
+    assert_eq!(
+        question.options[1].label,
+        tr(Locale::ZhHans, MessageId::PurgePreviewCancelLabel)
+    );
+
+    let apply_answers = view.answers_for_selection(0);
+    assert_eq!(apply_answers[0].label, PREVIEW_APPLY_LABEL);
+    assert_eq!(apply_answers[0].value, PREVIEW_APPLY_LABEL);
+    preview()
+        .validate_response(&codewhale_engine::tools::user_input::UserInputResponse {
+            answers: apply_answers,
+        })
+        .expect("first apply submission passes canonical engine validation");
+
+    let cancel_answers = view.answers_for_selection(1);
+    assert_eq!(cancel_answers[0].label, PREVIEW_CANCEL_LABEL);
+    assert_eq!(cancel_answers[0].value, PREVIEW_CANCEL_LABEL);
+    preview()
+        .validate_response(&codewhale_engine::tools::user_input::UserInputResponse {
+            answers: cancel_answers,
+        })
+        .expect("first cancel submission passes canonical engine validation");
+}
+
+#[test]
+fn every_shipped_locale_renders_localized_copy_and_submits_canonical_answers() {
     for locale in Locale::shipped_complete() {
         for cancel in [false, true] {
             let mut app = create_test_app();
@@ -288,39 +328,24 @@ fn every_shipped_locale_round_trips_purge_preview_answers() {
                 locale.tag()
             );
             present_user_input_request(&mut app, id.clone(), preview());
-            let question = &app
-                .view_stack
-                .user_input_view()
-                .expect("purge preview modal")
-                .request()
-                .questions[0];
-            if *locale != Locale::En {
-                assert_ne!(question.header, "Purge preview", "{}", locale.tag());
-                assert_ne!(
-                    question.question,
-                    "Apply these context purge operations?",
-                    "{}",
-                    locale.tag()
-                );
-                assert_ne!(
-                    question.options[0].label,
-                    PREVIEW_APPLY_LABEL,
-                    "{}",
-                    locale.tag()
-                );
-                assert_ne!(
-                    question.options[1].label,
-                    PREVIEW_CANCEL_LABEL,
-                    "{}",
-                    locale.tag()
-                );
-                assert_ne!(
-                    question.options[0].label,
-                    question.options[1].label,
-                    "{}",
-                    locale.tag()
-                );
-            }
+
+            let rendered = without_cjk_spacing(&render_modal(&app));
+            let localized = if cancel {
+                tr(*locale, MessageId::PurgePreviewCancelLabel)
+            } else {
+                tr(*locale, MessageId::PurgePreviewApplyLabel)
+            };
+            assert!(
+                rendered.contains(without_cjk_spacing(localized.as_ref()).as_str()),
+                "{} missing {localized:?} in:\n{rendered}",
+                locale.tag()
+            );
+            assert!(
+                !rendered.contains(PREVIEW_APPLY_LABEL) || *locale == Locale::En,
+                "{} leaked canonical Apply label:\n{rendered}",
+                locale.tag()
+            );
+
             if cancel {
                 app.view_stack.handle_key(KeyEvent::from(KeyCode::Down));
             }
@@ -329,59 +354,46 @@ fn every_shipped_locale_round_trips_purge_preview_answers() {
                 panic!("{} expected submission, got {events:?}", locale.tag());
             };
             assert_eq!(tool_id, &id, "{}", locale.tag());
-            if *locale != Locale::En {
-                let picked = if cancel {
-                    tr(*locale, MessageId::PurgePreviewCancelLabel)
-                } else {
-                    tr(*locale, MessageId::PurgePreviewApplyLabel)
-                };
-                assert_eq!(
-                    response.answers[0].value.as_str(),
-                    picked.as_ref(),
-                    "{}",
-                    locale.tag()
-                );
-            }
-            let displayed = codewhale_engine::purge::preview_request("preview");
-            let mut displayed = displayed;
-            displayed.questions[0].options[0].label =
-                tr(*locale, MessageId::PurgePreviewApplyLabel).into_owned();
-            displayed.questions[0].options[1].label =
-                tr(*locale, MessageId::PurgePreviewCancelLabel).into_owned();
-            displayed
-                .validate_response(response)
-                .unwrap_or_else(|error| panic!("{}: {error:?}", locale.tag()));
-            assert_eq!(response.answers[0].id, PREVIEW_QUESTION_ID);
-            let expected = if cancel {
-                tr(*locale, MessageId::PurgePreviewCancelLabel)
-            } else {
-                tr(*locale, MessageId::PurgePreviewApplyLabel)
-            };
             assert_eq!(
-                response.answers[0].value.as_str(),
-                expected.as_ref(),
+                response.answers[0].value,
+                if cancel {
+                    PREVIEW_CANCEL_LABEL
+                } else {
+                    PREVIEW_APPLY_LABEL
+                },
                 "{}",
                 locale.tag()
             );
+            assert_eq!(response.answers[0].label, response.answers[0].value);
+            assert!(preview_confirmed(response) == !cancel, "{}", locale.tag());
+            preview()
+                .validate_response(response)
+                .unwrap_or_else(|error| panic!("{}: {error:?}", locale.tag()));
         }
     }
 }
 
 #[tokio::test]
-async fn purge_preview_localized_confirmation_reaches_engine_for_canonicalization() {
+async fn purge_preview_localized_submission_reaches_engine_as_canonical_response() {
     let mut app = create_test_app();
     app.ui_locale = Locale::ZhHans;
     let mut mock = mock_engine_handle();
     let id = format!("{PREVIEW_REQUEST_ID_PREFIX}localized-confirm");
     present_user_input_request(&mut app, id.clone(), preview());
 
+    let view = app
+        .view_stack
+        .user_input_view()
+        .expect("purge preview modal");
+    let answers = view.answers_for_selection(0);
     let events = app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter));
     let [ViewEvent::UserInputSubmitted { tool_id, response }] = events.as_slice() else {
         panic!("expected localized confirmation, got {events:?}");
     };
+    assert_eq!(response.answers[0].value, PREVIEW_APPLY_LABEL);
     assert_eq!(
-        response.answers[0].value.as_str(),
-        tr(Locale::ZhHans, MessageId::PurgePreviewApplyLabel).as_ref()
+        response,
+        &codewhale_engine::tools::user_input::UserInputResponse { answers }
     );
     let (tool_id, response) = (tool_id.clone(), response.clone());
     let handle = mock.handle.clone();
@@ -392,18 +404,12 @@ async fn purge_preview_localized_confirmation_reaches_engine_for_canonicalizatio
     );
     let (received_id, received_response) = received.expect("engine received the confirmation");
     assert_eq!(received_id, id);
-    let displayed = codewhale_engine::purge::preview_request("preview");
-    let mut displayed = displayed;
-    displayed.questions[0].options[0].label =
-        tr(Locale::ZhHans, MessageId::PurgePreviewApplyLabel).into_owned();
-    displayed.questions[0].options[1].label =
-        tr(Locale::ZhHans, MessageId::PurgePreviewCancelLabel).into_owned();
-    displayed
+    preview()
         .validate_response(&received_response)
-        .expect("engine validation accepts localized confirmation");
+        .expect("engine validation accepts canonical confirmation");
     assert_eq!(
         received_response.answers[0].value.as_str(),
-        tr(Locale::ZhHans, MessageId::PurgePreviewApplyLabel).as_ref()
+        PREVIEW_APPLY_LABEL
     );
     assert!(app.pending_user_input_prompt.is_none());
 }

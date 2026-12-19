@@ -52,19 +52,46 @@ fn choice(label: &str) -> UserInputResponse {
 }
 
 #[test]
-fn localized_purge_preview_answer_is_received_as_a_canonical_choice() {
-    let response = choice("应用清理");
-    let mut request = crate::purge::preview_request("preview");
-    request.questions[0].options[0].label = "应用清理".to_string();
-    request.questions[0].options[1].label = "取消".to_string();
-    let canonical = crate::core::engine::purge::canonical_purge_response(&request, &response);
+fn canonical_purge_preview_answers_pass_engine_validation() {
+    let request = crate::purge::preview_request("preview");
+    let canonical = crate::core::engine::purge::canonical_purge_response(
+        &request,
+        &choice(PREVIEW_APPLY_LABEL),
+    );
+    request
+        .validate_response(&canonical)
+        .expect("canonical apply answers remain valid");
     assert_eq!(canonical.answers[0].label, PREVIEW_APPLY_LABEL);
     assert_eq!(canonical.answers[0].value, PREVIEW_APPLY_LABEL);
     assert!(crate::purge::preview_confirmed(&canonical));
 
-    let cancelled = crate::core::engine::purge::canonical_purge_response(&request, &choice("取消"));
+    let cancelled = crate::core::engine::purge::canonical_purge_response(
+        &request,
+        &choice(PREVIEW_CANCEL_LABEL),
+    );
+    request
+        .validate_response(&cancelled)
+        .expect("canonical cancel answers remain valid");
     assert_eq!(cancelled.answers[0].value, PREVIEW_CANCEL_LABEL);
     assert!(!crate::purge::preview_confirmed(&cancelled));
+}
+
+#[test]
+fn canonical_purge_response_leaves_unrecognized_choices_unchanged() {
+    let request = crate::purge::preview_request("preview");
+    let unchanged =
+        crate::core::engine::purge::canonical_purge_response(&request, &choice("应用清理"));
+    assert_eq!(unchanged.answers[0].value, "应用清理");
+    assert!(!crate::purge::preview_confirmed(&unchanged));
+}
+
+#[test]
+fn canonical_purge_response_requires_two_options() {
+    let mut request = crate::purge::preview_request("preview");
+    request.questions[0].options.truncate(1);
+    let unchanged =
+        crate::core::engine::purge::canonical_purge_response(&request, &choice("Cancel"));
+    assert_eq!(unchanged.answers[0].value, "Cancel");
 }
 
 fn purge_engine_config(workspace: &Path) -> EngineConfig {

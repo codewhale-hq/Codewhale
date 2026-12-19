@@ -15,17 +15,16 @@ pub(super) fn canonical_purge_response(
     let Some(question) = request.questions.first() else {
         return response;
     };
+    let (Some(apply), Some(cancel)) = (question.options.first(), question.options.get(1)) else {
+        return response;
+    };
     for answer in &mut response.answers {
         if answer.id != PREVIEW_QUESTION_ID {
             continue;
         }
-        let canonical = if answer.label == question.options[0].label
-            || answer.value == question.options[0].label
-        {
+        let canonical = if answer.label == apply.label || answer.value == apply.label {
             Some(PREVIEW_APPLY_LABEL)
-        } else if answer.label == question.options[1].label
-            || answer.value == question.options[1].label
-        {
+        } else if answer.label == cancel.label || answer.value == cancel.label {
             Some(PREVIEW_CANCEL_LABEL)
         } else {
             None
