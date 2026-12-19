@@ -9,7 +9,7 @@
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_models::{ToolProjectionWarning, Usage};
 
-pub(super) fn tool_projection_warning(
+pub fn tool_projection_warning(
     locale: Locale,
     provider: &str,
     omitted_tool_names: &[String],
@@ -29,7 +29,7 @@ pub(super) fn tool_projection_warning(
 /// combinations of `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`
 /// being present or absent so we never report "0% cache hit" for an
 /// API call that didn't surface telemetry at all.
-pub(super) fn cache_warmup_result(
+pub fn cache_warmup_result(
     locale: Locale,
     usage: &Usage,
     warning: Option<&ToolProjectionWarning>,
@@ -60,7 +60,7 @@ pub(super) fn cache_warmup_result(
 
 /// Render the response body for `/models` / `models list` — the current
 /// model is starred and other available models follow underneath.
-pub(super) fn available_models_message(
+pub fn available_models_message(
     locale: codewhale_localization::Locale,
     current_provider: &str,
     current_model: &str,

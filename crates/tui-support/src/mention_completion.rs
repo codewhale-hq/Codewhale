@@ -19,18 +19,18 @@ use codewhale_runtime::working_set::Workspace;
 /// Keep discovery memory and background work bounded even when the workspace
 /// is an unignored drive root. The popup itself renders far fewer rows, but a
 /// larger cached pool preserves useful fuzzy matching across keystrokes.
-pub(crate) const MAX_MENTION_DISCOVERY_CANDIDATES: usize = 20_000;
+pub const MAX_MENTION_DISCOVERY_CANDIDATES: usize = 20_000;
 
 const MENTION_DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum MentionDiscoveryBehavior {
+pub enum MentionDiscoveryBehavior {
     Fuzzy,
     Browser { partial: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MentionDiscoveryKey {
+pub struct MentionDiscoveryKey {
     pub workspace: PathBuf,
     pub cwd: Option<PathBuf>,
     pub walk_depth: usize,
@@ -39,7 +39,7 @@ pub(crate) struct MentionDiscoveryKey {
 }
 
 impl MentionDiscoveryKey {
-    pub(crate) fn fuzzy(
+    pub fn fuzzy(
         workspace: PathBuf,
         cwd: Option<PathBuf>,
         walk_depth: usize,
@@ -54,7 +54,7 @@ impl MentionDiscoveryKey {
         }
     }
 
-    pub(crate) fn browser(
+    pub fn browser(
         workspace: PathBuf,
         cwd: Option<PathBuf>,
         walk_depth: usize,
@@ -226,7 +226,7 @@ struct CachedMentionDiscovery {
 /// discovery. The only synchronous work on the UI thread is key comparison,
 /// cloning an already-bounded in-memory result, and briefly locking a request
 /// slot that the worker never holds while scanning.
-pub(crate) struct MentionDiscovery {
+pub struct MentionDiscovery {
     scanner: Arc<MentionScanner>,
     worker: Option<MentionDiscoveryWorker>,
     generation: u64,
@@ -252,7 +252,7 @@ impl MentionDiscovery {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_scanner<F>(scanner: F) -> Self
+    pub fn with_scanner<F>(scanner: F) -> Self
     where
         F: Fn(&MentionDiscoveryKey, &dyn Fn() -> bool) -> Vec<String> + Send + Sync + 'static,
     {
@@ -261,7 +261,7 @@ impl MentionDiscovery {
 
     /// Start or refresh discovery for `key`. Returns immediately even if a
     /// previous generation is stalled inside one filesystem read.
-    pub(crate) fn ensure_requested(&mut self, key: MentionDiscoveryKey) {
+    pub fn ensure_requested(&mut self, key: MentionDiscoveryKey) {
         let cache_is_fresh = self.cached.as_ref().is_some_and(|cached| {
             cached.key == key && cached.collected_at.elapsed() < MENTION_DISCOVERY_CACHE_TTL
         });
@@ -309,7 +309,7 @@ impl MentionDiscovery {
 
     /// Apply one completed result if it still belongs to the current
     /// generation. Returns `true` when the visible cache changed.
-    pub(crate) fn poll(&mut self) -> bool {
+    pub fn poll(&mut self) -> bool {
         let Some(result) = self
             .worker
             .as_ref()
@@ -333,7 +333,7 @@ impl MentionDiscovery {
         true
     }
 
-    pub(crate) fn cached_entries(&self, key: &MentionDiscoveryKey) -> Option<&[String]> {
+    pub fn cached_entries(&self, key: &MentionDiscoveryKey) -> Option<&[String]> {
         self.cached
             .as_ref()
             .filter(|cached| &cached.key == key)
@@ -345,7 +345,7 @@ impl MentionDiscovery {
     /// scan for exactly this workspace/cwd/depth/symlink configuration —
     /// browser-mode caches cover a single directory and are not a usable
     /// resolution index.
-    pub(crate) fn fuzzy_candidates(
+    pub fn fuzzy_candidates(
         &self,
         workspace: &std::path::Path,
         cwd: &Option<PathBuf>,
@@ -366,7 +366,7 @@ impl MentionDiscovery {
 
     /// Cancel the active generation while keeping a same-key cache available
     /// for the next mention.
-    pub(crate) fn cancel(&mut self) {
+    pub fn cancel(&mut self) {
         if self.in_flight.is_none() {
             return;
         }
@@ -379,7 +379,7 @@ impl MentionDiscovery {
 
     /// Drop cached and in-flight state after workspace/completion settings
     /// change. Any late worker result is rejected by the new generation.
-    pub(crate) fn invalidate(&mut self) {
+    pub fn invalidate(&mut self) {
         let generation = self.next_generation();
         if let Some(worker) = &self.worker {
             worker.cancel(generation);

@@ -11,7 +11,7 @@ use codewhale_engine::tools::subagent::coord::{DecisionStatus, ReconciliationRec
 use codewhale_localization::{Locale, MessageId, tr};
 
 #[must_use]
-pub(crate) fn summary(locale: Locale, projection: &CoordinationDetailProjection) -> String {
+pub fn summary(locale: Locale, projection: &CoordinationDetailProjection) -> String {
     [
         tr(locale, MessageId::CoordinationSummaryDecisions)
             .replace("{count}", &projection.decisions.len().to_string()),
@@ -24,7 +24,7 @@ pub(crate) fn summary(locale: Locale, projection: &CoordinationDetailProjection)
 }
 
 #[must_use]
-pub(crate) fn needs_attention(projection: &CoordinationDetailProjection) -> bool {
+pub fn needs_attention(projection: &CoordinationDetailProjection) -> bool {
     !projection.process_lock_held
         || projection
             .decisions
@@ -46,7 +46,7 @@ pub(crate) fn needs_attention(projection: &CoordinationDetailProjection) -> bool
 /// Those fields inform delegated prompts and headless inspection, but they can
 /// contain operator-authored detail that does not belong in ambient TUI chrome.
 #[must_use]
-pub(crate) fn format(locale: Locale, projection: &CoordinationDetailProjection) -> String {
+pub fn format(locale: Locale, projection: &CoordinationDetailProjection) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,

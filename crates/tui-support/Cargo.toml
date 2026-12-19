@@ -13,11 +13,17 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 codewhale-config = { path = "../config", version = "0.10.6" }
+codewhale-engine = { path = "../engine", version = "0.10.6" }
 codewhale-dependencies = { path = "../dependencies", version = "0.10.6" }
+codewhale-localization = { path = "../localization", version = "0.10.6" }
+codewhale-models = { path = "../models", version = "0.10.6" }
 codewhale-palette = { path = "../palette", version = "0.10.6" }
+codewhale-runtime = { path = "../runtime", version = "0.10.6" }
+codewhale-sanitize = { path = "../sanitize", version = "0.10.6" }
 codewhale-tui-kit = { path = "../tui-kit", version = "0.10.6" }
 codewhale-util = { path = "../util", version = "0.10.6" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+parking_lot = "0.12"
 ratatui = { version = "=0.30.2", features = ["unstable-rendered-line-info"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -26,4 +32,6 @@ tracing.workspace = true
 unicode-width = "0.2"
 
 [dev-dependencies]
+codewhale-agent-contract = { path = "../agent-contract", version = "0.10.6", features = ["test-support"] }
+codewhale-engine = { path = "../engine", version = "0.10.6", features = ["test-support"] }
 tempfile.workspace = true
