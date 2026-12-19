@@ -2887,6 +2887,33 @@ fn truncate_spans_to_width_preserves_zwj_grapheme_clusters() {
 }
 
 #[test]
+fn line_with_group_rail_wraps_long_rows_instead_of_clipping() {
+    let text = "tool failed \u{00B7} Failed to locate tool: Tool 'prune_context' is not available in the current tool catalog.";
+    let line = Line::from(Span::raw(text));
+    let rows = line_with_group_rail(
+        &line,
+        Some(crate::tui::widgets::tool_card::CardRail::Middle),
+        40,
+    );
+    assert!(rows.len() > 1, "expected wrapping, got {rows:?}");
+    for row in &rows {
+        assert!(row.width() <= 40, "row over width: {row:?}");
+    }
+    let joined: String = rows
+        .iter()
+        .map(|row| {
+            let rendered: String = row.spans.iter().map(|span| span.content.as_ref()).collect();
+            rendered
+                .strip_prefix("\u{2502} ")
+                .or_else(|| rendered.strip_prefix("  "))
+                .unwrap_or(&rendered)
+                .to_string()
+        })
+        .collect();
+    assert_eq!(joined, text);
+}
+
+#[test]
 fn transcript_cache_resolves_workspace_inline_code_links_only_when_settled() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("ws");
