@@ -33,7 +33,7 @@ use super::model::{
     plan_step_row_ids, visible_rows_for, visible_rows_for_panel,
 };
 
-mod layout;
+pub(super) mod layout;
 mod rows;
 
 #[cfg(test)]
@@ -93,7 +93,16 @@ pub(super) fn render_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, as
     } else {
         area
     };
-    let tab_area = if framed {
+    let grip_area = super::dock_drag::grip_rect(area, framed);
+    app.work_surface.dock_drag.grip_area = grip_area;
+    let tab_area = if let Some(grip) = grip_area {
+        Rect::new(
+            grip.right(),
+            area.y,
+            area.width.saturating_sub(2 + grip.width),
+            1,
+        )
+    } else if framed {
         Rect::new(
             area.x.saturating_add(1),
             area.y,
@@ -115,6 +124,9 @@ pub(super) fn render_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, as
     let rows = visible_rows_for_panel(app);
     if app.work_surface.panel == RailPanel::Terminal {
         let border_color = render_frame(frame, area, placement, ascii, app);
+        if let Some(grip) = grip_area {
+            super::dock_drag::render_grip(frame, grip, app, ascii);
+        }
         if show_tabs {
             render_dock_tabs_with_ascii(frame, tab_area, app, ascii);
             register_dock_targets(app);
@@ -170,6 +182,9 @@ pub(super) fn render_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, as
     app.work_surface.clamp_viewport(&rows);
 
     let border_color = render_frame(frame, area, placement, ascii, app);
+    if let Some(grip) = grip_area {
+        super::dock_drag::render_grip(frame, grip, app, ascii);
+    }
     if show_tabs {
         render_dock_tabs_with_ascii(frame, tab_area, app, ascii);
         register_dock_targets(app);

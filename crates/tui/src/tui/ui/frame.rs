@@ -2363,6 +2363,7 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
         app.effective_low_motion_for_status(),
         &app.ui_theme,
     );
+    crate::tui::work_surface::render_dock_preview(f, shell_area, app);
     if !app.view_stack.is_empty() {
         // The live transcript overlay snapshots the app's history + active
         // cell on each render so streaming mutations propagate. Other views

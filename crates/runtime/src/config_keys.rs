@@ -482,7 +482,8 @@ mod tests {
         assert_eq!(properties["max_input_history"]["type"], "integer");
         assert_eq!(properties["max_input_history"]["minimum"], 0);
         assert_eq!(properties["work_surface_top_height"]["minimum"], 5);
-        assert_eq!(properties["work_surface_side_width"]["maximum"], 80);
+        assert_eq!(properties["work_surface_top_height"]["maximum"], 40);
+        assert_eq!(properties["work_surface_side_width"]["maximum"], 120);
         assert_eq!(properties["auto_compact_threshold_percent"]["maximum"], 100);
         assert!(!properties.contains_key("max_history"));
         assert!(!properties.contains_key("provider"));

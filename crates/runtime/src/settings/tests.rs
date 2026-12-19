@@ -497,8 +497,13 @@ fn work_surface_drag_sizes_round_trip_with_bounded_values() {
     let restored: Settings = toml::from_str(&body).expect("restore settings");
     assert_eq!(restored.work_surface_top_height, 9);
     assert_eq!(restored.work_surface_side_width, 54);
-    assert!(settings.set("work_surface_top_height", "17").is_err());
+    settings.set("work_surface_top_height", "40").unwrap();
+    settings.set("work_surface_side_width", "120").unwrap();
+    assert_eq!(settings.work_surface_top_height, 40);
+    assert_eq!(settings.work_surface_side_width, 120);
+    assert!(settings.set("work_surface_top_height", "41").is_err());
     assert!(settings.set("work_surface_top_height", "4").is_err());
+    assert!(settings.set("work_surface_side_width", "121").is_err());
     assert!(settings.set("work_surface_side_width", "25").is_err());
 }
 

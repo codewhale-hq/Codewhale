@@ -102,6 +102,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Option<Option<SidebarRowActio
         }
         return None;
     }
+    if app.work_surface.dock_drag.active && key.code == KeyCode::Esc {
+        app.work_surface.dock_drag.cancel();
+        app.needs_redraw = true;
+        return Some(None);
+    }
     if app.focus() == crate::tui::shell_key_routing::Focus::TerminalPanel {
         return super::terminal::handle_key(app, key).then_some(None);
     }
@@ -235,7 +240,12 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent) -> MouseOutcome {
     };
     let placement = app.work_surface.effective_placement;
     let framed = area.width >= 4 && area.height >= 3;
-    let on_divider = if framed {
+    let on_grip = app
+        .work_surface
+        .dock_drag
+        .grip_area
+        .is_some_and(|grip| grip.contains((mouse.column, mouse.row).into()));
+    let on_divider = if framed && !on_grip {
         match placement {
             WorkSurfacePlacement::Off => false,
             WorkSurfacePlacement::Top => {
@@ -263,13 +273,85 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent) -> MouseOutcome {
         false
     };
 
-    if matches!(mouse.kind, MouseEventKind::Moved) && app.work_surface.divider_hovered != on_divider
-    {
-        app.work_surface.divider_hovered = on_divider;
-        app.needs_redraw = true;
+    if matches!(mouse.kind, MouseEventKind::Moved) {
+        let mut changed = false;
+        if app.work_surface.dock_drag.hovered != on_grip {
+            app.work_surface.dock_drag.hovered = on_grip;
+            changed = true;
+        }
+        if app.work_surface.divider_hovered != on_divider {
+            app.work_surface.divider_hovered = on_divider;
+            changed = true;
+        }
+        if changed {
+            app.needs_redraw = true;
+        }
     }
 
     match mouse.kind {
+        MouseEventKind::Moved if on_grip => {
+            if app.work_surface.hovered_tab.take().is_some()
+                || app.work_surface.hovered.take().is_some()
+            {
+                app.needs_redraw = true;
+            }
+            return MouseOutcome {
+                consumed: true,
+                action: None,
+            };
+        }
+        MouseEventKind::Down(MouseButton::Left) if on_grip => {
+            app.work_surface.hovered_tab = None;
+            app.work_surface.hovered = None;
+            app.work_surface.divider_hovered = false;
+            app.work_surface.dock_drag.active = true;
+            app.work_surface.dock_drag.hovered = true;
+            app.work_surface.dock_drag.start_column = mouse.column;
+            app.work_surface.dock_drag.start_row = mouse.row;
+            app.work_surface.dock_drag.target = None;
+            app.needs_redraw = true;
+            return MouseOutcome {
+                consumed: true,
+                action: None,
+            };
+        }
+        MouseEventKind::Drag(MouseButton::Left) if app.work_surface.dock_drag.active => {
+            let viewport = app.work_surface.dock_drag.viewport.unwrap_or(area);
+            let target = if super::dock_drag::moved_past_threshold(
+                &app.work_surface.dock_drag,
+                mouse.column,
+                mouse.row,
+            ) {
+                Some(super::dock_drag::target_edge(
+                    viewport,
+                    mouse.column,
+                    mouse.row,
+                ))
+            } else {
+                None
+            };
+            if app.work_surface.dock_drag.target != target {
+                app.work_surface.dock_drag.target = target;
+                app.needs_redraw = true;
+            }
+            return MouseOutcome {
+                consumed: true,
+                action: None,
+            };
+        }
+        MouseEventKind::Up(MouseButton::Left) if app.work_surface.dock_drag.active => {
+            let target = app.work_surface.dock_drag.target.take();
+            app.work_surface.dock_drag.active = false;
+            app.work_surface.dock_drag.hovered = on_grip;
+            if let Some(target) = target {
+                super::dock_drag::commit_placement(app, target);
+            }
+            app.needs_redraw = true;
+            return MouseOutcome {
+                consumed: true,
+                action: None,
+            };
+        }
         MouseEventKind::Moved if on_divider => {
             if app.work_surface.hovered_tab.take().is_some()
                 || app.work_surface.hovered.take().is_some()
