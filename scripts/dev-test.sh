@@ -71,6 +71,7 @@ tools             cargo test -p codewhale-tools --lib --locked
 tui               cargo test -p codewhale-tui --lib --locked
 tui-kit           cargo test -p codewhale-tui-kit --lib --locked
 tui-integrations  cargo test -p codewhale-tui-integrations --lib --locked
+tui-support       cargo test -p codewhale-tui-support --lib --locked
 skill-install     cargo test -p codewhale-skill-install --lib --locked
 sandbox           cargo test -p codewhale-sandbox --lib --locked
 palette           cargo test -p codewhale-palette --lib --locked
@@ -238,6 +239,7 @@ case $area in
   tui) pkg=codewhale-tui ;;
   tui-kit) pkg=codewhale-tui-kit ;;
   tui-integrations) pkg=codewhale-tui-integrations ;;
+  tui-support) pkg=codewhale-tui-support ;;
   skill-install) pkg=codewhale-skill-install ;;
   sandbox) pkg=codewhale-sandbox ;;
   palette) pkg=codewhale-palette ;;

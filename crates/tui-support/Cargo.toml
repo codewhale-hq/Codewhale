@@ -1,0 +1,29 @@
+[package]
+name = "codewhale-tui-support"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Terminal-independent support utilities split out of the Codewhale terminal UI"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+codewhale-config = { path = "../config", version = "0.10.6" }
+codewhale-dependencies = { path = "../dependencies", version = "0.10.6" }
+codewhale-palette = { path = "../palette", version = "0.10.6" }
+codewhale-tui-kit = { path = "../tui-kit", version = "0.10.6" }
+codewhale-util = { path = "../util", version = "0.10.6" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+ratatui = { version = "=0.30.2", features = ["unstable-rendered-line-info"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+unicode-width = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true

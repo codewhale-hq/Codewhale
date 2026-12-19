@@ -3,17 +3,17 @@ use std::time::{Duration, Instant};
 
 use unicode_width::UnicodeWidthStr;
 
-pub(crate) const THINKING_STREAMING_PREVIEW_LINE_LIMIT: usize = 3;
+pub const THINKING_STREAMING_PREVIEW_LINE_LIMIT: usize = 3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Checkpoints {
+pub struct Checkpoints {
     pub excerpts: [Option<(usize, usize)>; 2],
     pub tail: usize,
     pub emphasis: u8,
 }
 
 #[derive(Default, Debug)]
-pub(crate) struct ThinkingReadWindow {
+pub struct ThinkingReadWindow {
     recent_rows: VecDeque<Instant>,
     column: usize,
     unread_rows: usize,

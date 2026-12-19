@@ -141,6 +141,7 @@ impl GitMentionCache {
     /// to prove one submit shells out once per mention.
     #[cfg(test)]
     #[must_use]
+    #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
         self.resolved.len()
     }

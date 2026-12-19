@@ -1950,6 +1950,7 @@ dependencies = [
  "codewhale-tools",
  "codewhale-tui-integrations",
  "codewhale-tui-kit",
+ "codewhale-tui-support",
  "codewhale-util",
  "codewhale-workflow",
  "colored",
@@ -2033,6 +2034,26 @@ dependencies = [
  "similar 3.2.1",
  "syntect",
  "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
+name = "codewhale-tui-support"
+version = "0.10.6"
+dependencies = [
+ "anyhow",
+ "codewhale-config",
+ "codewhale-dependencies",
+ "codewhale-palette",
+ "codewhale-tui-kit",
+ "codewhale-util",
+ "image",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
  "unicode-width",
 ]
 

@@ -39,6 +39,7 @@ members = [
     "crates/tui",
     "crates/tui-integrations",
     "crates/tui-kit",
+    "crates/tui-support",
     "crates/util",
     "crates/dependencies",
     "crates/snapshot",

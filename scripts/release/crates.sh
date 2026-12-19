@@ -58,6 +58,7 @@ release_crates=(
   codewhale-engine
   codewhale-app-server
   codewhale-tui-integrations
+  codewhale-tui-support
   codewhale-tui
   codewhale-cli
 )

@@ -24,7 +24,7 @@ use std::collections::VecDeque;
 use ratatui::text::Line;
 
 #[derive(Debug, Clone)]
-pub(crate) struct CachedTranscriptLine {
+pub struct CachedTranscriptLine {
     pub line: Line<'static>,
     pub links: Vec<codewhale_tui_kit::osc8::LineLink>,
 }
@@ -140,6 +140,7 @@ impl TranscriptCache {
     }
 
     #[cfg(test)]
+    #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }

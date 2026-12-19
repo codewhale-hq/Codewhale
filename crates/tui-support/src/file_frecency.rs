@@ -240,7 +240,7 @@ fn scoped_key(workspace: &str, path: &str) -> String {
     }
 }
 
-pub(crate) fn poll_loaded() -> bool {
+pub fn poll_loaded() -> bool {
     LOADED_SIGNAL.swap(false, Ordering::AcqRel)
 }
 
