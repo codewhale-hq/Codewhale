@@ -1,16 +1,12 @@
 //! Ocean Work Graph surface ownership.
 //!
 //! This is called the "workbar" or the "work surface". Fresh settings default
-//! to `Bottom` (round 3, 2026-09-01); `Top`, `Left`, and `Right` remain
-//! supported and `Off` hides it. It is not the header
-//! ([`crate::tui::underwater`]) and not the footer.
+//! to `Bottom`; `Top`, `Left`, and `Right` remain supported and `Off` hides it.
 //!
 //! Two settings are orthogonal and are routinely mixed up:
 //!
-//! - **placement** — where it renders. `Bottom` (fresh default) | `Top` |
-//!   `Left` | `Right` | `Off`. Drag-resizing the divider persists
-//!   `work_surface_top_height` (5..=16) or `work_surface_side_width`
-//!   (26..=80) to `settings.toml`.
+//! - **placement** — `Bottom` (default) | `Top` | `Left` | `Right` | `Off`
+//!   (`work_surface_top_height` 5..=40, `work_surface_side_width` 26..=120).
 //! - **panel** — what it shows. [`RailPanel`]: `Tasks` (default) | `Agents` |
 //!   `Background` | `Terminal` | `Files` | `Notepad` | `Context` | `Git` | `Price`, from
 //!   the `rail_panel` setting. The legacy `sidebar_focus` key migrates into
@@ -61,12 +57,15 @@
 //! Placement, scrolling, selection, and pager ownership remain local to this
 //! component. Every visible work row derives from the active-session graph.
 
+mod dock_drag;
 mod input;
 mod interaction;
 mod model;
 mod render;
 mod terminal;
 mod views;
+
+pub use dock_drag::render_dock_preview;
 
 pub use input::{cycle_view, enter_agents, handle_key, handle_mouse};
 pub(crate) use interaction::{agent_details_closed, release_focus, select_dock_panel};
@@ -4474,7 +4473,7 @@ mod tests {
         assert_eq!(buf[(79, 0)].symbol(), "+");
         assert_eq!(buf[(0, 5)].symbol(), "+");
         assert_eq!(buf[(79, 5)].symbol(), "+");
-        assert_eq!(buf[(1, 0)].symbol(), "-");
+        assert_eq!([1, 2, 3].map(|x| buf[(x, 0)].symbol()), [":", ":", "-"]);
         assert_eq!(buf[(1, 5)].symbol(), "-");
         assert_eq!(buf[(0, 2)].symbol(), "|");
 

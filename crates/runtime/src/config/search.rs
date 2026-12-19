@@ -42,6 +42,8 @@ pub enum SearchProvider {
         alias = "baidu-ai-search"
     )]
     Baidu,
+    #[serde(alias = "baidu-html", alias = "baiduhtml")]
+    BaiduHtml,
     /// Volcengine Ark web_search via Responses API. Requires api_key.
     /// Free tier: 20K queries/month per API key. Falls back to
     /// `VOLCENGINE_API_KEY` / `VOLCENGINE_ARK_API_KEY` / `ARK_API_KEY`
@@ -88,6 +90,7 @@ impl SearchProvider {
             "baidu" | "baidu-search" | "baidu_search" | "baidu-ai-search" | "baidu_ai_search" => {
                 Some(Self::Baidu)
             }
+            "baidu_html" | "baidu-html" | "baiduhtml" => Some(Self::BaiduHtml),
             "volcengine" | "ark" | "volc" | "volcengine-ark" => Some(Self::Volcengine),
             "sofya" => Some(Self::Sofya),
             "serply" => Some(Self::Serply),
@@ -108,6 +111,7 @@ impl SearchProvider {
             Self::Metaso => "metaso",
             Self::Searxng => "searxng",
             Self::Baidu => "baidu",
+            Self::BaiduHtml => "baidu_html",
             Self::Volcengine => "volcengine",
             Self::Sofya => "sofya",
             Self::Serply => "serply",
@@ -118,7 +122,7 @@ impl SearchProvider {
 
     #[must_use]
     pub fn names_hint() -> &'static str {
-        "bing, duckduckgo, firecrawl, tavily, bocha, metaso, searxng, baidu, volcengine, sofya, serply, deepseek, searchapi"
+        "bing, duckduckgo, firecrawl, tavily, bocha, metaso, searxng, baidu, baidu_html, volcengine, sofya, serply, deepseek, searchapi"
     }
 }
 
@@ -345,6 +349,7 @@ impl SearchProvider {
             Self::Metaso => "Metaso",
             Self::Searxng => "SearXNG",
             Self::Baidu => "Baidu",
+            Self::BaiduHtml => "Baidu HTML",
             Self::Volcengine => "Volcengine",
             Self::Sofya => "Sofya",
             Self::Serply => "Serply",
@@ -355,7 +360,10 @@ impl SearchProvider {
 
     #[must_use]
     pub fn is_keyless(self) -> bool {
-        matches!(self, Self::Bing | Self::DuckDuckGo | Self::Firecrawl)
+        matches!(
+            self,
+            Self::Bing | Self::DuckDuckGo | Self::BaiduHtml | Self::Firecrawl
+        )
     }
 
     fn dedicated_key_envs(self) -> &'static [&'static str] {
@@ -450,7 +458,28 @@ pub struct PersistedSearchChoice {
     pub provider: Option<SearchProvider>,
 }
 
+pub(super) fn layer_search(
+    base: Option<SearchConfig>,
+    over: Option<SearchConfig>,
+    base_outranks_document: bool,
+) -> Option<SearchConfig> {
+    let base_is_off = base_outranks_document
+        && base.as_ref().and_then(|search| search.third_party) == Some(SearchThirdParty::Off);
+    let mut search = over.or(base)?;
+    if base_is_off {
+        search.third_party = Some(SearchThirdParty::Off);
+    }
+    Some(search)
+}
+
 impl super::Config {
+    #[must_use]
+    pub fn third_party_search_is_locked_off(&self) -> bool {
+        self.search_layer_outranks_document
+            && self.search.as_ref().and_then(|search| search.third_party)
+                == Some(SearchThirdParty::Off)
+    }
+
     #[must_use]
     pub fn saved_search_provider_is_outranked(&self) -> bool {
         self.search_layer_outranks_document || search_env_provider().is_some()
@@ -497,6 +526,9 @@ impl super::Config {
         &self,
         config_path: Option<&std::path::Path>,
     ) -> SearchThirdPartyResolution {
+        if self.third_party_search_is_locked_off() {
+            return SearchThirdPartyResolution::resolve(Some(SearchThirdParty::Off), false);
+        }
         SearchThirdPartyResolution::with_persisted(
             self.saved_search_choice(config_path),
             self.search.as_ref().and_then(|search| search.third_party),
@@ -533,7 +565,7 @@ pub fn read_persisted_search_choice(
 mod tests {
     use super::super::Config;
     use super::super::tests::with_search_consent_env;
-    use super::SearchProvider;
+    use super::{SearchProvider, SearchThirdParty};
     use crate::test_support::EnvVarGuard;
 
     #[test]
@@ -569,6 +601,73 @@ mod tests {
             drop(unmanaged);
             let _managed = EnvVarGuard::set("CODEWHALE_MANAGED_CONFIG_PATH", &managed);
             assert_eq!(resolve(None), (SearchProvider::DuckDuckGo, None));
+        });
+    }
+
+    #[test]
+    fn baidu_html_search_provider_aliases_parse_and_round_trip() {
+        for value in ["baidu_html", "baidu-html", "baiduhtml", "Baidu_Html"] {
+            assert_eq!(
+                SearchProvider::parse(value),
+                Some(SearchProvider::BaiduHtml),
+                "{value}"
+            );
+        }
+        assert_eq!(SearchProvider::BaiduHtml.as_str(), "baidu_html");
+        assert!(SearchProvider::BaiduHtml.is_keyless());
+        let json = serde_json::to_string(&SearchProvider::BaiduHtml).expect("serialize");
+        assert_eq!(json, "\"baidu_html\"");
+        let decoded: SearchProvider = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded, SearchProvider::BaiduHtml);
+    }
+
+    #[test]
+    fn third_party_search_off_in_any_layer_holds() {
+        with_search_consent_env(&[], || {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("config.toml");
+            let managed = dir.path().join("managed.toml");
+            let _managed = EnvVarGuard::set("CODEWHALE_MANAGED_CONFIG_PATH", &managed);
+            let off = "third_party = \"off\"";
+            let on = "third_party = \"on\"";
+            let pin = "provider = \"bing\"";
+            for (user, profile, overlay, expected) in [
+                ("", "", off, SearchThirdParty::Off),
+                (on, "", off, SearchThirdParty::Off),
+                (pin, "", off, SearchThirdParty::Off),
+                (on, on, off, SearchThirdParty::Off),
+                (off, "", on, SearchThirdParty::Off),
+                (off, "", pin, SearchThirdParty::Off),
+                (on, off, "", SearchThirdParty::Off),
+                (on, off, pin, SearchThirdParty::Off),
+                (on, off, on, SearchThirdParty::Off),
+                (on, pin, "", SearchThirdParty::On),
+                (on, "", pin, SearchThirdParty::On),
+            ] {
+                let table = |name: &str, body: &str| {
+                    if body.is_empty() {
+                        String::new()
+                    } else {
+                        format!("[{name}]\n{body}\n")
+                    }
+                };
+                std::fs::write(
+                    &path,
+                    format!(
+                        "{}[profiles.work]\n{}",
+                        table("search", user),
+                        table("profiles.work.search", profile)
+                    ),
+                )
+                .expect("write config");
+                std::fs::write(&managed, table("search", overlay)).expect("write managed");
+                let config = Config::load(Some(path.clone()), Some("work")).expect("load");
+                assert_eq!(
+                    config.live_search_third_party_resolution(Some(&path)).value,
+                    expected,
+                    "user={user:?} profile={profile:?} managed={overlay:?}"
+                );
+            }
         });
     }
 }

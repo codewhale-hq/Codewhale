@@ -763,10 +763,9 @@ fn render_available_skills_context_keeps_every_name_when_descriptions_overflow()
         create_skill_dir(&tmpdir, &format!("skill-{i:03}"), &body);
     }
 
-    let rendered = crate::render_available_skills_context(&tmpdir.path().join("skills"))
-        .expect("skill context");
+    let rendered = explicit_budget_index(&tmpdir.path().join("skills"));
 
-    // 100 × 100 chars of description is ~10k, far over the default budget:
+    // 100 × 100 chars of description is ~10k, far over the 2,400-char budget:
     // tier 1 cannot fit, so descriptions shrink or names stand alone.
     for i in 0..100 {
         let name = format!("- skill-{i:03}");
@@ -814,6 +813,84 @@ fn mixed_description_lengths_share_the_shortened_budget_without_losing_rows() {
     }
 }
 
+fn explicit_budget_config() -> super::SkillListingConfig {
+    super::SkillListingConfig::from_config(&codewhale_runtime::config::SkillsConfig {
+        listing_budget_fraction: Some(0.002),
+        ..Default::default()
+    })
+}
+
+fn explicit_budget_index(root: &std::path::Path) -> String {
+    let registry = super::SkillRegistry::discover(root);
+    let config = explicit_budget_config();
+    super::render_skills_block_with_configured_root(
+        &registry,
+        "en",
+        root,
+        None,
+        config,
+        config.budget_chars(None),
+    )
+    .unwrap()
+}
+
+#[test]
+fn default_budget_keeps_a_description_for_every_skill() {
+    let tmpdir = TempDir::new().unwrap();
+    let root = tmpdir.path().join("skills");
+    for i in 0..65 {
+        let description = format!(
+            "{} — Use when: the user asks for sample {i}",
+            "a".repeat(super::DEFAULT_SKILL_DESCRIPTION_CHARS + 40)
+        );
+        write_skill(&root, &format!("skill-sample-{i:03}"), &description, "body");
+    }
+
+    let rendered = crate::render_available_skills_context(&root).unwrap();
+    let rows: Vec<_> = rendered
+        .lines()
+        .filter(|line| line.starts_with("- skill-sample-"))
+        .collect();
+    assert_eq!(rows.len(), 65, "{rendered}");
+    for row in rows {
+        let (_, description) = row.split_once(": ").expect(row);
+        let (description, _) = description.rsplit_once(" (file: ").expect(row);
+        assert!(
+            description.chars().count() >= super::MIN_SHORTENED_DESCRIPTION_CHARS - 1,
+            "{row}"
+        );
+    }
+    assert!(!rendered.contains("additional skills omitted"));
+    assert!(rendered.chars().count() > super::MIN_AVAILABLE_SKILLS_CHARS);
+
+    let registry = super::SkillRegistry::discover(&root);
+    let measurement = super::measure_available_skills_index(
+        &registry,
+        "en",
+        &root,
+        None,
+        super::SkillListingConfig::default(),
+        super::SkillListingConfig::default().budget_chars(None),
+        &std::collections::HashSet::new(),
+    );
+    assert_eq!(measurement.names_only, 0);
+    assert!(measurement.tokens <= measurement.budget_tokens);
+}
+
+#[test]
+fn an_explicit_budget_fraction_is_honored_even_when_rows_go_names_only() {
+    let tmpdir = TempDir::new().unwrap();
+    let root = tmpdir.path().join("skills");
+    let description = "a".repeat(super::DEFAULT_SKILL_DESCRIPTION_CHARS + 40);
+    for i in 0..65 {
+        write_skill(&root, &format!("skill-sample-{i:03}"), &description, "body");
+    }
+
+    let rendered = explicit_budget_index(&root);
+    assert!(rendered.chars().count() <= super::MIN_AVAILABLE_SKILLS_CHARS);
+    assert!(!rendered.contains(&"a".repeat(super::MIN_SHORTENED_DESCRIPTION_CHARS)));
+}
+
 #[test]
 fn names_only_index_keeps_names_before_individual_warning_details() {
     let tmpdir = TempDir::new().unwrap();
@@ -823,7 +900,7 @@ fn names_only_index_keeps_names_before_individual_warning_details() {
         write_skill(&root, &format!("skill-sample-{i:03}"), &description, "body");
     }
 
-    let rendered = crate::render_available_skills_context(&root).unwrap();
+    let rendered = explicit_budget_index(&root);
     assert_eq!(
         rendered
             .lines()
@@ -845,7 +922,7 @@ fn names_only_index_omits_skills_only_when_bare_names_overflow() {
         write_skill(&root, &format!("skill-{i:03}"), "Test routing", "body");
     }
 
-    let rendered = crate::render_available_skills_context(&root).unwrap();
+    let rendered = explicit_budget_index(&root);
     assert_eq!(
         rendered
             .lines()
@@ -955,27 +1032,42 @@ fn render_skills_block_holds_budget_with_five_digit_omission_counts() {
         registry.warnings.push(format!("warning {i:05}"));
     }
 
-    let rendered =
-        super::render_skills_block(&registry, "en", tmpdir.path()).expect("skill context");
-    let omitted_skills = rendered
-        .lines()
-        .find(|line| line.contains("additional skills omitted"))
-        .and_then(|line| line.split_whitespace().nth(2))
-        .and_then(|count| count.parse::<usize>().ok())
-        .expect("skill omission count");
-    let omitted_warnings = rendered
-        .lines()
-        .find(|line| line.contains("additional warnings omitted"))
-        .and_then(|line| line.split_whitespace().nth(2))
-        .and_then(|count| count.parse::<usize>().ok())
-        .expect("warning omission count");
+    for (config, budget) in [
+        (explicit_budget_config(), super::MIN_AVAILABLE_SKILLS_CHARS),
+        (
+            super::SkillListingConfig::default(),
+            super::MAX_AVAILABLE_SKILLS_CHARS_CEILING,
+        ),
+    ] {
+        let rendered = super::render_skills_block_with_configured_root(
+            &registry,
+            "en",
+            tmpdir.path(),
+            None,
+            config,
+            config.budget_chars(None),
+        )
+        .expect("skill context");
+        let omitted_skills = rendered
+            .lines()
+            .find(|line| line.contains("additional skills omitted"))
+            .and_then(|line| line.split_whitespace().nth(2))
+            .and_then(|count| count.parse::<usize>().ok())
+            .expect("skill omission count");
+        let omitted_warnings = rendered
+            .lines()
+            .find(|line| line.contains("additional warnings omitted"))
+            .and_then(|line| line.split_whitespace().nth(2))
+            .and_then(|count| count.parse::<usize>().ok())
+            .expect("warning omission count");
 
-    assert!(omitted_skills > 9_999, "fixture must exercise five digits");
-    assert!(
-        omitted_warnings > 9_999,
-        "fixture must exercise five digits"
-    );
-    assert!(rendered.chars().count() <= super::MAX_AVAILABLE_SKILLS_CHARS);
+        assert!(omitted_skills > 9_999, "fixture must exercise five digits");
+        assert!(
+            omitted_warnings > 9_999,
+            "fixture must exercise five digits"
+        );
+        assert!(rendered.chars().count() <= budget, "{budget}");
+    }
 }
 
 #[test]
@@ -3383,7 +3475,7 @@ fn tier3_names_only_preserves_skill_paths_when_budget_allows() {
         "en",
         tmpdir.path(),
         None,
-        super::SkillListingConfig::default(),
+        explicit_budget_config(),
         3_000,
     )
     .expect("skill context");

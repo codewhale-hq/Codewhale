@@ -35223,7 +35223,7 @@ mod work_surface {
 
     #[test]
     fn readable_top_height_is_stable_and_yields_cleanly_when_starved() {
-        // `work_surface_top_height` is a preference over 5..=16 that drag-resizing
+        // `work_surface_top_height` is a preference over 5..=40 that drag-resizing
         // persists. Every accepted value has room for actual work, while the
         // ambient budget may still hide the whole rail to protect the ocean.
         let panel = RailPanel::Agents;

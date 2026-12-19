@@ -29,7 +29,8 @@ use super::web::deepseek::{
     self, SEARCH_ENDPOINT as DEEPSEEK_ENDPOINT, search_key as deepseek_search_key,
 };
 use super::web::scrape::{
-    BROWSER_USER_AGENT as USER_AGENT, ScrapedSearchResult, is_duckduckgo_challenge,
+    BROWSER_USER_AGENT as USER_AGENT, ScrapedSearchResult, is_baidu_challenge,
+    is_duckduckgo_challenge, parse_baidu_html_results as scrape_baidu_html_results,
     parse_bing_results as scrape_bing_results,
     parse_duckduckgo_results as scrape_duckduckgo_results,
 };
@@ -37,6 +38,8 @@ use super::web::scrape::{
 const DUCKDUCKGO_ENDPOINT: &str = "https://html.duckduckgo.com/html/";
 const BING_HOST: &str = "www.bing.com";
 const BING_ENDPOINT: &str = "https://www.bing.com/search";
+const BAIDU_HTML_HOST: &str = "www.baidu.com";
+const BAIDU_HTML_ENDPOINT: &str = "https://www.baidu.com/s";
 const FIRECRAWL_ENDPOINT: &str = "https://api.firecrawl.dev/v2/search";
 const TAVILY_ENDPOINT: &str = "https://api.tavily.com/search";
 const BOCHA_ENDPOINT: &str = "https://api.bochaai.com/v1/web-search";
@@ -500,6 +503,7 @@ pub fn search_probe_target(
             true,
         ),
         SearchProvider::Baidu => (BAIDU_ENDPOINT, false),
+        SearchProvider::BaiduHtml => (BAIDU_HTML_ENDPOINT, false),
         SearchProvider::Volcengine => (VOLCENGINE_RESPONSES_ENDPOINT, false),
         SearchProvider::Sofya => (SOFYA_ENDPOINT, false),
         SearchProvider::Serply => (SERPLY_ENDPOINT, false),
@@ -578,7 +582,7 @@ impl ToolSpec for WebSearchTool {
     }
 
     fn description(&self) -> &'static str {
-        "Search the web and return ranked results with URLs, snippets, session-scoped ref_ids, and an execution receipt. `web.run` opens a result ref_id when the short summary is not enough. When the exact active route reports a documented first-party server-side search tool, it is tried first; otherwise keyless Firecrawl is the default. Configured API backends visibly degrade through DuckDuckGo then Bing when unavailable, and every hop is recorded. Configuration and network-policy errors fail closed. Explicit Bing and private DuckDuckGo-compatible routes do not cross providers. Set `[search] provider = \"firecrawl\" | \"bing\" | \"tavily\" | \"bocha\" | \"metaso\" | \"searxng\" | \"baidu\" | \"volcengine\" | \"sofya\" | \"serply\" | \"deepseek\" | \"searchapi\"` in config.toml. Firecrawl Cloud works keyless with a bounded quota. `fetch_url` retrieves a known canonical URL directly."
+        "Search the web and return ranked results with URLs, snippets, session-scoped ref_ids, and an execution receipt. `web.run` opens a result ref_id when the short summary is not enough. When the exact active route reports a documented first-party server-side search tool, it is tried first; otherwise keyless Firecrawl is the default. Configured API backends visibly degrade through DuckDuckGo then Bing when unavailable, and every hop is recorded. Configuration and network-policy errors fail closed. Explicit Bing, Baidu HTML, and private DuckDuckGo-compatible routes do not cross providers. Keyless Baidu HTML for Chinese queries is opt-in only via `[search] provider = \"baidu_html\"`. Set `[search] provider = \"firecrawl\" | \"bing\" | \"duckduckgo\" | \"tavily\" | \"bocha\" | \"metaso\" | \"searxng\" | \"baidu\" | \"baidu_html\" | \"volcengine\" | \"sofya\" | \"serply\" | \"deepseek\" | \"searchapi\"` in config.toml. Firecrawl Cloud works keyless with a bounded quota. `fetch_url` retrieves a known canonical URL directly."
     }
 
     fn input_schema(&self) -> Value {
@@ -2049,6 +2053,7 @@ const fn default_backend_host(backend: BackendId) -> Option<&'static str> {
         BackendId::Metaso => Some("metaso.cn"),
         BackendId::Searxng => None,
         BackendId::Baidu => Some("qianfan.baidubce.com"),
+        BackendId::BaiduHtml => Some(BAIDU_HTML_HOST),
         BackendId::Volcengine => Some("ark.cn-beijing.volces.com"),
         BackendId::Sofya => Some("sofya.co"),
         BackendId::Serply => Some("api.serply.io"),
@@ -2530,7 +2535,7 @@ pub async fn run_backend_search(
             degraded: Vec::new(),
             note: None,
         }),
-        SearchProvider::Bing | SearchProvider::DuckDuckGo => {
+        SearchProvider::Bing | SearchProvider::DuckDuckGo | SearchProvider::BaiduHtml => {
             run_scrape_search(provider, query, timeout_ms, context).await
         }
     }
@@ -2543,6 +2548,7 @@ const DUCKDUCKGO_BUDGET_SHARE: f64 = 0.6;
 #[derive(Clone, Copy)]
 struct ScrapeEndpoints<'a> {
     bing: &'a str,
+    baidu_html: &'a str,
     allow_bing_fallback: Option<bool>,
 }
 
@@ -2550,6 +2556,7 @@ impl Default for ScrapeEndpoints<'static> {
     fn default() -> Self {
         Self {
             bing: BING_ENDPOINT,
+            baidu_html: BAIDU_HTML_ENDPOINT,
             allow_bing_fallback: None,
         }
     }
@@ -2598,6 +2605,20 @@ async fn run_scrape_search_with_endpoints(
         })?;
     let max_results = usize::from(query.max_results);
     let mut degraded = Vec::new();
+
+    if provider == SearchProvider::BaiduHtml {
+        return baidu_html::run_direct_baidu_html_search(
+            &client,
+            query,
+            max_results,
+            endpoints.baidu_html,
+            budget,
+            context,
+            decider,
+            degraded,
+        )
+        .await;
+    }
 
     if provider == SearchProvider::Bing {
         check_policy(decider, BING_HOST)?;
@@ -2703,50 +2724,20 @@ async fn run_scrape_search_with_endpoints(
                 ToolError::ExecutionFailed { message, .. } => message,
                 other => other.to_string(),
             };
-            check_policy(decider, BING_HOST)?;
-            return match run_bing_search(
+            return baidu_html::fallback_after_duckduckgo(
                 &client,
-                &query.query,
-                query.locale.as_deref(),
+                query,
                 max_results,
-                endpoints.bing,
-                bing_budget(),
+                endpoints,
+                started,
+                budget,
                 context,
+                decider,
+                degraded,
+                Some(error),
+                false,
             )
-            .await
-            {
-                Ok(results) if !results.is_empty() => {
-                    degraded.push(DegradedReason::BackendUnavailable {
-                        backend: BackendId::DuckDuckGo,
-                    });
-                    degraded.push(DegradedReason::BackendFallback {
-                        from: BackendId::DuckDuckGo,
-                        to: BackendId::Bing,
-                    });
-                    prune_fallback_locale_ignored(&mut degraded, query.locale.as_deref());
-                    Ok(BackendSearch {
-                        backend: BackendId::Bing,
-                        source: "bing".to_string(),
-                        backend_detail: None,
-                        results: normalize_entries(results),
-                        degraded,
-                        note: Some(format!("{error}; used Bing fallback")),
-                    })
-                }
-                Ok(_) => Err((ToolError::execution_failed(format!(
-                    "{error}; Bing fallback returned no results"
-                )))
-                .into()),
-                Err(bing_error) if !bing_error.content() => Err(bing_error),
-                Err(bing_error) => Err((ToolError::execution_failed(format!(
-                    "{error}; Bing fallback failed: {}",
-                    match &bing_error.error {
-                        ToolError::ExecutionFailed { message, .. } => message.clone(),
-                        other => other.to_string(),
-                    }
-                )))
-                .into()),
-            };
+            .await;
         }
         Err(error) => return Err(error),
     };
@@ -2793,55 +2784,20 @@ async fn run_scrape_search_with_endpoints(
         });
     }
 
-    check_policy(decider, BING_HOST)?;
-    match run_bing_search(
+    baidu_html::fallback_after_duckduckgo(
         &client,
-        &query.query,
-        query.locale.as_deref(),
+        query,
         max_results,
-        endpoints.bing,
-        bing_budget(),
+        endpoints,
+        started,
+        budget,
         context,
+        decider,
+        degraded,
+        None,
+        blocked,
     )
     .await
-    {
-        Ok(results) if !results.is_empty() => {
-            degraded.push(DegradedReason::ScrapeFallback {
-                from: BackendId::DuckDuckGo,
-                to: BackendId::Bing,
-            });
-            prune_fallback_locale_ignored(&mut degraded, query.locale.as_deref());
-            Ok(BackendSearch {
-                backend: BackendId::Bing,
-                source: "bing".to_string(),
-                backend_detail: None,
-                results: normalize_entries(results),
-                degraded,
-                note: Some(if blocked {
-                    "DuckDuckGo returned a bot challenge; used Bing fallback".to_string()
-                } else {
-                    "DuckDuckGo returned no parseable results; used Bing fallback".to_string()
-                }),
-            })
-        }
-        Err(error) if !error.content() => Err(error),
-        Ok(_) if blocked => Err((ToolError::execution_failed(
-            "DuckDuckGo returned a bot challenge and Bing fallback returned no results",
-        ))
-        .into()),
-        Err(error) if blocked => Err((ToolError::execution_failed(format!(
-            "DuckDuckGo returned a bot challenge and Bing fallback failed: {error}"
-        )))
-        .into()),
-        Ok(_) | Err(_) => Ok(BackendSearch {
-            backend: BackendId::DuckDuckGo,
-            source: "duckduckgo".to_string(),
-            backend_detail: None,
-            results: Vec::new(),
-            degraded,
-            note: None,
-        }),
-    }
 }
 
 /// Fetch the DuckDuckGo HTML results page. A transport failure or a non-2xx
@@ -4172,6 +4128,7 @@ mod tests {
                 SearchProvider::Baidu,
                 "https://qianfan.baidubce.com/v2/ai_search/web_search",
             ),
+            (SearchProvider::BaiduHtml, "https://www.baidu.com/s"),
             (
                 SearchProvider::Volcengine,
                 "https://ark.cn-beijing.volces.com/api/v3/responses",
@@ -6658,6 +6615,7 @@ mod tests {
             &context,
             ScrapeEndpoints {
                 bing: &format!("{}/bing", server.uri()),
+                baidu_html: &format!("{}/baidu", server.uri()),
                 allow_bing_fallback: Some(true),
             },
         )
@@ -6751,6 +6709,7 @@ mod tests {
             &context,
             ScrapeEndpoints {
                 bing: &format!("{}/bing", server.uri()),
+                baidu_html: &format!("{}/baidu", server.uri()),
                 allow_bing_fallback: Some(true),
             },
         )
@@ -6831,6 +6790,7 @@ mod tests {
                 &context,
                 ScrapeEndpoints {
                     bing: &bing,
+                    baidu_html: &format!("{}/baidu", server.uri()),
                     allow_bing_fallback: Some(true),
                 },
             )
@@ -6873,6 +6833,7 @@ mod tests {
             &context,
             ScrapeEndpoints {
                 bing: &bing,
+                baidu_html: &format!("{}/baidu", server.uri()),
                 allow_bing_fallback: Some(false),
             },
         )
@@ -6927,6 +6888,7 @@ mod tests {
                 &context,
                 ScrapeEndpoints {
                     bing: &format!("{}/bing", server.uri()),
+                    baidu_html: &format!("{}/baidu", server.uri()),
                     allow_bing_fallback: Some(true),
                 },
             ),
@@ -6994,6 +6956,7 @@ mod tests {
                 &context,
                 ScrapeEndpoints {
                     bing: &format!("{}/bing", server.uri()),
+                    baidu_html: &format!("{}/baidu", server.uri()),
                     allow_bing_fallback: None,
                 },
             )
@@ -7618,3 +7581,6 @@ mod tests {
 #[cfg(test)]
 #[path = "web/search_host_tests.rs"]
 mod host_tests;
+
+#[path = "web/baidu_html.rs"]
+mod baidu_html;

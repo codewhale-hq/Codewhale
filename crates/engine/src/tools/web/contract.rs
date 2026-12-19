@@ -28,6 +28,8 @@ pub enum BackendId {
     Metaso,
     Searxng,
     Baidu,
+    #[serde(rename = "baidu_html")]
+    BaiduHtml,
     Volcengine,
     Sofya,
     Serply,
@@ -50,6 +52,7 @@ impl BackendId {
             Self::Metaso => "metaso",
             Self::Searxng => "searxng",
             Self::Baidu => "baidu",
+            Self::BaiduHtml => "baidu_html",
             Self::Volcengine => "volcengine",
             Self::Sofya => "sofya",
             Self::Serply => "serply",
