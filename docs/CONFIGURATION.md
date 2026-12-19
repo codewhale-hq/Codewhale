@@ -2323,8 +2323,8 @@ Common settings keys:
   shows cost. In every panel except `context`, rows are selectable and
   clickable and open their detail surface. `Alt+!`/`Alt+@`/`Alt+#`/`Alt+$`
   switch panels live.
-- `work_surface_top_height` (2–16) and `work_surface_side_width` (26–80):
-  ceilings for the top strip's height and the side workbar's width. Both are
+- `work_surface_top_height` (2–40) and `work_surface_side_width` (26–120):
+  ceilings for the top/bottom strip's height and the side workbar's width. Both are
   normally persisted by dragging the divider rather than edited by hand; the
   strip still auto-fits its content below the ceiling.
 - `composer_density` (`compact`, `comfortable`, or `spacious`; default
@@ -3936,21 +3936,26 @@ graduate behind real gated flags.
 ## Web Search Provider
 
 `web_search` uses keyless Firecrawl by default. Runtime failure or an exhausted
-keyless quota degrades visibly through DuckDuckGo and Bing. China deployments
-can explicitly select Baidu, Metaso, Volcengine, or a trusted SearXNG endpoint;
-Codewhale does not guess geography from locale or model provider.
+keyless quota degrades visibly through DuckDuckGo and Bing. Baidu HTML scraping
+is never called by default; China deployments can opt in to keyless Baidu HTML
+with `[search] provider = "baidu_html"` (or select keyed Baidu, Metaso,
+Volcengine, or a trusted SearXNG endpoint). Codewhale does not guess geography
+from locale or model provider.
 
 Configured API providers are attempted first. Runtime failure or an empty
 result visibly degrades through DuckDuckGo and then Bing; the structured search
-receipt records every hop. Missing configuration and network-policy denials
-fail closed without sending the query to another provider.
+receipt records every hop. When a Han-only query falls back from DuckDuckGo
+without `provider = "baidu_html"`, the note or error suggests opting in to
+`[search] provider = "baidu_html"` or configuring a keyed search provider.
+Missing configuration and network-policy denials fail closed without sending
+the query to another provider.
 
 **Third-party search consent.** `[search] third_party` decides whether a
 search may be sent to a third-party search service: every backend except the
 active route's provider-native search and a self-hosted `base_url` endpoint
 (SearXNG, or a DuckDuckGo-compatible endpoint with `provider = "duckduckgo"`).
-Keyless Firecrawl, DuckDuckGo and Bing scraping and the keyed services are
-third-party.
+Keyless Firecrawl, DuckDuckGo, Bing and Baidu HTML scraping and the keyed
+services are third-party.
 
 - `"ask"` (default): the first search that would use a third-party service in
   an interactive session raises a **Third-party web search** card: choose the

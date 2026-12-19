@@ -433,6 +433,7 @@ pub enum CommandSearchProvider {
     Metaso,
     Searxng,
     Baidu,
+    BaiduHtml,
     Volcengine,
     Sofya,
     Serply,

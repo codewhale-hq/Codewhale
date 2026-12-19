@@ -12,8 +12,13 @@ use super::{progress_shares_goal_row, top_goal_title, top_todo_progress};
 
 const SIDE_RAIL_MIN_HOST_WIDTH: u16 = 72;
 const SIDE_RAIL_MIN_CHAT_WIDTH: u16 = 40;
+const TOP_HEIGHT_MAX_PERCENT: u16 = 60;
+const SIDE_WIDTH_MAX_PERCENT: u16 = 60;
 
-fn effective_placement(configured: WorkSurfacePlacement, host_width: u16) -> WorkSurfacePlacement {
+pub(crate) fn effective_placement(
+    configured: WorkSurfacePlacement,
+    host_width: u16,
+) -> WorkSurfacePlacement {
     if configured == WorkSurfacePlacement::Off {
         return WorkSurfacePlacement::Off;
     }
@@ -145,8 +150,9 @@ pub fn height(app: &mut App, width: u16, terminal_height: u16, rail_budget: u16)
 /// against ambient room alone. Both are monotone non-decreasing in terminal
 /// height, which is what keeps the strip from blinking across a resize.
 fn ambient_cap(terminal_height: u16, rail_budget: u16) -> u16 {
-    terminal_height
-        .saturating_div(2)
+    let proportional =
+        (u32::from(terminal_height).saturating_mul(u32::from(TOP_HEIGHT_MAX_PERCENT)) / 100) as u16;
+    proportional
         .clamp(model::TOP_HEIGHT_MIN, model::TOP_HEIGHT_MAX)
         .min(rail_budget)
 }
@@ -173,6 +179,7 @@ pub(crate) fn collapse_strip(app: &mut App) {
     app.work_surface.opened = None;
     app.work_surface.hovered = None;
     app.work_surface.resizing = false;
+    app.work_surface.dock_drag.clear_all();
     app.work_surface.divider_hovered = false;
     app.work_surface.dock_tabs.clear();
     app.work_surface.pressed_tab = None;
@@ -208,10 +215,18 @@ pub fn split_chat(app: &mut App, area: Rect, min_chat_width: u16) -> (Rect, Opti
     }
 
     let min_chat_width = min_chat_width.max(SIDE_RAIL_MIN_CHAT_WIDTH);
+    let max_proportional =
+        (u32::from(area.width).saturating_mul(u32::from(SIDE_WIDTH_MAX_PERCENT)) / 100) as u16;
+    let max_side_width = max_proportional
+        .clamp(model::SIDE_WIDTH_MIN, model::SIDE_WIDTH_MAX)
+        .min(area.width.saturating_sub(min_chat_width));
     let rail_width = app
         .work_surface
         .side_width
-        .clamp(model::SIDE_WIDTH_MIN, model::SIDE_WIDTH_MAX)
+        .clamp(
+            model::SIDE_WIDTH_MIN,
+            max_side_width.max(model::SIDE_WIDTH_MIN),
+        )
         .min(area.width.saturating_sub(min_chat_width));
     if rail_width < model::SIDE_WIDTH_MIN {
         // Too narrow for a side column — fall back to Top. The caller will

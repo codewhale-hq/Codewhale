@@ -1,11 +1,11 @@
 {
   "sourceRepository": "codewhale-hq/codewhale-platform",
-  "sourceCommit": "405446d18787499be640d8e0d31c490fb9214848",
+  "sourceCommit": "ac526aa0ca192055f683b7dde996de917c8099d2",
   "files": [
     {
       "source": "packages/contracts/src/legal-documents.js",
       "path": "legal-documents.js",
-      "sha256": "432b641926dfe748d08c047bc809b3df69e5543adf1919f5267b6104aa85d328"
+      "sha256": "f668b91789f3feeca7bd82d352188a288dd2af0e7ac22fc9d39ef76fec96ae0b"
     },
     {
       "source": "packages/contracts/src/legal-documents.d.ts",
@@ -15,7 +15,7 @@
     {
       "source": "apps/web-next/shared/components/legal/legal-content.tsx",
       "path": "legal-content.tsx",
-      "sha256": "865bd6dee6210aef72ae6a19066aaac3ee76fd278e9cbee44b5b53e5bda7e4ae"
+      "sha256": "28253dbff4c75aa9c1dba745041fc0404d513bb5889e034166954923d6e85745"
     }
   ]
 }

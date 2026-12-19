@@ -1251,7 +1251,7 @@ model = "Same"
             assert_eq!(
                 route.candidate.capabilities().image_input,
                 if identity == &alpha {
-                    codewhale_config::route::CapabilityState::Unknown
+                    codewhale_config::route::CapabilityState::Supported
                 } else {
                     codewhale_config::route::CapabilityState::Unsupported
                 },

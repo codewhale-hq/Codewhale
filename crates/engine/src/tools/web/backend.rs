@@ -50,6 +50,7 @@ pub enum ConfiguredSearchBackend<'a> {
     Metaso(BackendContext<'a>),
     Searxng(BackendContext<'a>),
     Baidu(BackendContext<'a>),
+    BaiduHtml(BackendContext<'a>),
     Volcengine(BackendContext<'a>),
     Sofya(BackendContext<'a>),
     Serply(BackendContext<'a>),
@@ -77,6 +78,7 @@ impl<'a> ConfiguredSearchBackend<'a> {
             SearchProvider::Metaso => Self::Metaso(backend),
             SearchProvider::Searxng => Self::Searxng(backend),
             SearchProvider::Baidu => Self::Baidu(backend),
+            SearchProvider::BaiduHtml => Self::BaiduHtml(backend),
             SearchProvider::Volcengine => Self::Volcengine(backend),
             SearchProvider::Sofya => Self::Sofya(backend),
             SearchProvider::Serply => Self::Serply(backend),
@@ -95,6 +97,7 @@ impl<'a> ConfiguredSearchBackend<'a> {
             Self::Metaso(_) => SearchProvider::Metaso,
             Self::Searxng(_) => SearchProvider::Searxng,
             Self::Baidu(_) => SearchProvider::Baidu,
+            Self::BaiduHtml(_) => SearchProvider::BaiduHtml,
             Self::Volcengine(_) => SearchProvider::Volcengine,
             Self::Sofya(_) => SearchProvider::Sofya,
             Self::Serply(_) => SearchProvider::Serply,
@@ -113,6 +116,7 @@ impl<'a> ConfiguredSearchBackend<'a> {
             | Self::Metaso(context)
             | Self::Searxng(context)
             | Self::Baidu(context)
+            | Self::BaiduHtml(context)
             | Self::Volcengine(context)
             | Self::Sofya(context)
             | Self::Serply(context)
@@ -149,8 +153,10 @@ impl<'a> SearchBackendChain<'a> {
                 context, selected,
             )));
         }
-        if !matches!(selected, SearchProvider::Bing | SearchProvider::DuckDuckGo)
-            && admitted(SearchProvider::DuckDuckGo)
+        if !matches!(
+            selected,
+            SearchProvider::Bing | SearchProvider::DuckDuckGo | SearchProvider::BaiduHtml
+        ) && admitted(SearchProvider::DuckDuckGo)
         {
             backends.push(Box::new(ConfiguredSearchBackend::from_provider(
                 context,
@@ -334,6 +340,7 @@ impl SearchBackend for ConfiguredSearchBackend<'_> {
             SearchProvider::Metaso => BackendId::Metaso,
             SearchProvider::Searxng => BackendId::Searxng,
             SearchProvider::Baidu => BackendId::Baidu,
+            SearchProvider::BaiduHtml => BackendId::BaiduHtml,
             SearchProvider::Volcengine => BackendId::Volcengine,
             SearchProvider::Sofya => BackendId::Sofya,
             SearchProvider::Serply => BackendId::Serply,
@@ -739,6 +746,7 @@ mod tests {
             (SearchProvider::Metaso, BackendId::Metaso),
             (SearchProvider::Searxng, BackendId::Searxng),
             (SearchProvider::Baidu, BackendId::Baidu),
+            (SearchProvider::BaiduHtml, BackendId::BaiduHtml),
             (SearchProvider::Volcengine, BackendId::Volcengine),
             (SearchProvider::Sofya, BackendId::Sofya),
             (SearchProvider::Serply, BackendId::Serply),
@@ -773,6 +781,7 @@ mod tests {
             (SearchProvider::Bocha, QueryCapabilityState::Unsupported),
             (SearchProvider::Metaso, QueryCapabilityState::Unsupported),
             (SearchProvider::Baidu, QueryCapabilityState::Unsupported),
+            (SearchProvider::BaiduHtml, QueryCapabilityState::Unsupported),
             (
                 SearchProvider::Volcengine,
                 QueryCapabilityState::Unsupported,
