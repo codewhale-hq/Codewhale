@@ -960,7 +960,9 @@ async fn a_managed_off_reaches_every_agent_whatever_the_person_saved() {
     for document in ["", "[search]\nthird_party = \"on\"\n"] {
         let path = dir.path().join("config.toml");
         fs::write(&path, document).expect("config");
-        let api = Config::load(Some(path), None).expect("load");
+        let api = Config::load(Some(path), None)
+            .expect("load")
+            .with_legacy_root(Some("child-local-fixture".into()), None);
         let session = SearchSession::open(dir.path(), api);
         let (child, grandchild) = session.child_and_grandchild(session.context());
         let agents = [
