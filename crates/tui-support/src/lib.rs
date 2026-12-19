@@ -8,6 +8,7 @@ pub mod approval;
 pub mod backtrack;
 pub mod color_scale;
 pub mod coordination_detail;
+pub mod display_refresh;
 pub mod file_frecency;
 pub mod file_tree;
 pub mod format_helpers;

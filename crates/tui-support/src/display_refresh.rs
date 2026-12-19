@@ -2,7 +2,7 @@
 //!
 //! Adapted from Grok's host display-refresh probe: measure once per process,
 //! clamp to sane bounds, and never panic into the render loop. SSH / missing
-//! FFI paths fall back to the fixed [`crate::tui::frame_rate_limiter`] defaults.
+//! FFI paths fall back to the fixed [`crate::frame_rate_limiter`] defaults.
 
 use std::time::{Duration, Instant};
 
@@ -70,11 +70,11 @@ const _: fn(DisplayRefreshProbeResult) -> &'static str = DisplayRefreshProbeResu
 /// a headless CI runner sees — and any test that wants a specific panel says
 /// so with [`DisplayRefreshPin`].
 pub fn probe_display_refresh() -> DisplayRefreshProbeResult {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         pinned_probe()
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         static CACHE: std::sync::OnceLock<DisplayRefreshProbeResult> = std::sync::OnceLock::new();
         *CACHE.get_or_init(probe_uncached)
@@ -83,7 +83,7 @@ pub fn probe_display_refresh() -> DisplayRefreshProbeResult {
 
 /// What a test observes when it has not pinned a panel: no measurement, so
 /// [`animation_interval_for_hz`] falls back to [`FALLBACK_ANIMATION_MS`].
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const UNMEASURED: DisplayRefreshProbeResult = DisplayRefreshProbeResult {
     hz: None,
     source: DisplayRefreshSource::None,
@@ -91,13 +91,13 @@ const UNMEASURED: DisplayRefreshProbeResult = DisplayRefreshProbeResult {
     duration_ms: 0,
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static PINNED: std::cell::Cell<Option<DisplayRefreshProbeResult>> =
         const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn pinned_probe() -> DisplayRefreshProbeResult {
     PINNED.with(|pinned| pinned.get().unwrap_or(UNMEASURED))
 }
@@ -107,15 +107,15 @@ fn pinned_probe() -> DisplayRefreshProbeResult {
 /// Thread-local rather than process-global: the cadence tests run in parallel
 /// with everything else, and a shared cell would let one test's panel decide
 /// another's interval.
-#[cfg(test)]
-pub(crate) struct DisplayRefreshPin {
+#[cfg(any(test, feature = "test-support"))]
+pub struct DisplayRefreshPin {
     previous: Option<DisplayRefreshProbeResult>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl DisplayRefreshPin {
     /// Pin a measured panel at `hz`, as if the host reported it.
-    pub(crate) fn measured(hz: u32) -> Self {
+    pub fn measured(hz: u32) -> Self {
         let accepted = accept_hz(hz);
         Self::install(DisplayRefreshProbeResult {
             hz: accepted,
@@ -135,7 +135,7 @@ impl DisplayRefreshPin {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for DisplayRefreshPin {
     fn drop(&mut self) {
         PINNED.with(|pinned| pinned.set(self.previous));
@@ -203,14 +203,14 @@ fn terminal_is_ghostty_values(term_program: &str, term: &str) -> bool {
 /// they pin environment values; production caches the immutable startup env.
 #[must_use]
 pub fn terminal_is_ghostty() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         terminal_is_ghostty_values(
             &std::env::var("TERM_PROGRAM").unwrap_or_default(),
             &std::env::var("TERM").unwrap_or_default(),
         )
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *CACHE.get_or_init(|| {
@@ -224,11 +224,11 @@ pub fn terminal_is_ghostty() -> bool {
 
 #[must_use]
 pub fn terminal_is_apple_terminal() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         false
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *CACHE.get_or_init(|| {
@@ -315,7 +315,7 @@ pub fn adaptive_animation_interval_ms(low_motion: bool) -> u64 {
 /// the historical 120 FPS draw cap and never undercutting low-motion 30 FPS.
 #[must_use]
 pub fn draw_min_interval_for_hz(display_hz: Option<u32>, low_motion: bool) -> Duration {
-    use super::frame_rate_limiter::{LOW_MOTION_MIN_FRAME_INTERVAL, MIN_FRAME_INTERVAL};
+    use crate::frame_rate_limiter::{LOW_MOTION_MIN_FRAME_INTERVAL, MIN_FRAME_INTERVAL};
     if low_motion {
         return LOW_MOTION_MIN_FRAME_INTERVAL;
     }
@@ -373,10 +373,10 @@ pub fn cadence_tier_from_signals(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod tests {
     use super::*;
-    use crate::tui::frame_rate_limiter::{LOW_MOTION_MIN_FRAME_INTERVAL, MIN_FRAME_INTERVAL};
+    use crate::frame_rate_limiter::{LOW_MOTION_MIN_FRAME_INTERVAL, MIN_FRAME_INTERVAL};
 
     #[test]
     fn falls_back_to_default_when_probe_has_no_hz() {
@@ -408,7 +408,7 @@ mod tests {
 
     #[test]
     fn ghostty_separates_ambient_and_interactive_cadence() {
-        let _guard = crate::test_support::lock_test_env();
+        let _guard = codewhale_util::test_env_lock::lock_test_env();
         let previous_program = std::env::var_os("TERM_PROGRAM");
         let previous_term = std::env::var_os("TERM");
         // SAFETY: serialized by the process-wide test environment lock.

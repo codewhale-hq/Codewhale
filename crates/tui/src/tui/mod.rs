@@ -38,7 +38,7 @@ pub mod context_menu;
 pub(crate) mod control_socket;
 pub(crate) mod conversation_mode;
 pub(crate) use codewhale_tui_support::coordination_detail;
-pub mod display_refresh;
+pub use codewhale_tui_support::display_refresh;
 pub mod external_agent;
 pub mod external_editor;
 pub mod feedback_picker;
