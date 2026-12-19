@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added GPT-6.3 Astra (`gpt-6.3-astra`) to the OpenAI API catalog and ChatGPT/Codex fallback roster, with its 1.05M context window, 128K output limit, and low/medium/high/xhigh/max reasoning levels.
 - Embedded hosts can inspect a model route’s output token ceiling and cancel a specific turn by ID without stopping a later turn. Thanks [@asto18089](https://github.com/asto18089) ([#7783](https://github.com/codewhale-hq/Codewhale/pull/7783), [#7784](https://github.com/codewhale-hq/Codewhale/pull/7784)).
 - `prune_context inspect` suggests up to four older tool-result groups to offload durably and estimates the context space each could free.
 - Lowercase `read` accepts `max_bytes` for a smaller numbered text window and provides the next line offset when more lines remain.

@@ -735,6 +735,7 @@ openai	gpt-6.1-sol	offering	gpt-6.1-sol	gpt-6.1-sol	gpt-6.1-sol	gpt-6.1-sol	gpt-
 openai	gpt-6.1-terra	offering	gpt-6.1-terra	gpt-6.1-terra	gpt-6.1-terra	gpt-6.1-terra	gpt-6.1-terra	gpt-6.1-terra	openai/gpt-6.1-terra	gpt-6.1-terra	chat	1050000	route_canonical
 openai	gpt-6.2-astra	offering	gpt-6.2-astra	gpt-6.2-astra	gpt-6.2-astra	gpt-6.2-astra	gpt-6.2-astra	gpt-6.2-astra	openai/gpt-6.2-astra	gpt-6.2-astra	chat	1050000	route_canonical
 openai	gpt-6.2-sol	offering	gpt-6.2-sol	gpt-6.2-sol	gpt-6.2-sol	gpt-6.2-sol	gpt-6.2-sol	gpt-6.2-sol	openai/gpt-6.2-sol	gpt-6.2-sol	chat	1050000	route_canonical
+openai	gpt-6.3-astra	offering	gpt-6.3-astra	gpt-6.3-astra	gpt-6.3-astra	gpt-6.3-astra	gpt-6.3-astra	gpt-6.3-astra	openai/gpt-6.3-astra	gpt-6.3-astra	chat	1050000	route_canonical
 openai	gpt53-codex	carried	gpt53-codex	gpt53-codex	gpt53-codex	gpt53-codex	gpt53-codex	gpt53-codex	-	gpt53-codex	chat	-	route_canonical
 openai	gpt56	carried	gpt56	gpt56	gpt56	gpt56	gpt56	gpt56	-	gpt56	chat	-	route_canonical
 openai	gpt56-luna	carried	gpt56-luna	gpt56-luna	gpt56-luna	gpt56-luna	gpt56-luna	gpt56-luna	-	gpt56-luna	chat	-	route_canonical

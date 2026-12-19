@@ -848,7 +848,7 @@ async fn codex_selected_effort_reaches_preview_wire_and_restored_receipt_unchang
             endpoint_identity: Some(
                 codewhale_config::descriptors::defaults::DEFAULT_OPENAI_CODEX_BASE_URL.to_string(),
             ),
-            model: Some("gpt-6-astra".to_string()),
+            model: Some("gpt-6.3-astra".to_string()),
             ts: 1,
             operation: None,
         };
@@ -864,7 +864,7 @@ async fn codex_selected_effort_reaches_preview_wire_and_restored_receipt_unchang
             .unwrap();
         assert_eq!(restored, selected);
         let mut request = minimal_responses_request();
-        request.model = "gpt-6-astra".to_string();
+        request.model = "gpt-6.3-astra".to_string();
         request.reasoning_effort = restored
             .api_value_for_provider(ProviderKind::OpenaiCodex)
             .map(str::to_string);
@@ -886,7 +886,7 @@ async fn codex_selected_effort_reaches_preview_wire_and_restored_receipt_unchang
         .zip(["low", "medium", "high", "xhigh", "max", "ultra"])
     {
         let body: Value = serde_json::from_slice(&request.body).unwrap();
-        assert_eq!(body["model"], "gpt-6-astra");
+        assert_eq!(body["model"], "gpt-6.3-astra");
         assert_eq!(body["reasoning"]["effort"], effort);
     }
 }

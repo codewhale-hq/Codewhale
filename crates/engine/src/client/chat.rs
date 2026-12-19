@@ -7081,6 +7081,36 @@ mod alias_thinking_detection_tests {
     }
 
     #[test]
+    fn gpt_63_astra_uses_documented_reasoning_ladder_and_completion_limit() {
+        for (requested, expected) in [
+            ("low", "low"),
+            ("medium", "medium"),
+            ("high", "high"),
+            ("xhigh", "xhigh"),
+            ("max", "max"),
+            ("minimal", "low"),
+        ] {
+            let mut body = json!({"model": "gpt-6.3-astra", "max_tokens": 8192});
+            apply_provider_token_limit(
+                &mut body,
+                ProviderKind::Openai,
+                "https://api.openai.com/v1",
+                "gpt-6.3-astra",
+                8192,
+            );
+            apply_openai_reasoning_effort(
+                &mut body,
+                ProviderKind::Openai,
+                "gpt-6.3-astra",
+                Some(requested),
+            );
+            assert!(body.get("max_tokens").is_none());
+            assert_eq!(body["max_completion_tokens"], json!(8192));
+            assert_eq!(body["reasoning_effort"], json!(expected));
+        }
+    }
+
+    #[test]
     fn grok_47_and_46_use_exact_first_party_reasoning_effort_ladder() {
         // Both catalog rows document low/medium/high/xhigh; reasoning cannot
         // be disabled, so `off` is the documented default `high`.
