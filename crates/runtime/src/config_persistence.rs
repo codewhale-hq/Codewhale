@@ -248,7 +248,10 @@ fn guard_search_provider_switch(
     if current != target
         && !matches!(
             target,
-            SearchProvider::Bing | SearchProvider::DuckDuckGo | SearchProvider::Searxng
+            SearchProvider::Bing
+                | SearchProvider::DuckDuckGo
+                | SearchProvider::BaiduHtml
+                | SearchProvider::Searxng
         )
     {
         anyhow::bail!(
