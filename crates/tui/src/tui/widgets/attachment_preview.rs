@@ -11,6 +11,7 @@
 //! running, or when the terminal is in ASCII-safe mode, so the transcript
 //! never loses rows to a preview that cannot be drawn.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 use ratatui::buffer::Buffer;
@@ -32,6 +33,9 @@ const MIN_SLOT_COLS: u16 = 6;
 /// The image files the draft currently attaches, in attachment order.
 #[must_use]
 pub fn attached_image_paths(app: &App) -> Vec<PathBuf> {
+    if !app.input.contains("[Attached ") {
+        return Vec::new();
+    }
     codewhale_core::media_attachment_references(&app.input)
         .into_iter()
         .filter(|reference| reference.kind == "image")
@@ -42,7 +46,7 @@ pub fn attached_image_paths(app: &App) -> Vec<PathBuf> {
 /// Widget drawing every attached image as a row of cell thumbnails.
 pub struct AttachmentPreviewWidget<'a> {
     app: &'a App,
-    paths: Vec<PathBuf>,
+    paths: Cow<'a, [PathBuf]>,
 }
 
 impl<'a> AttachmentPreviewWidget<'a> {
@@ -50,7 +54,18 @@ impl<'a> AttachmentPreviewWidget<'a> {
     #[must_use]
     pub fn for_app(app: &'a App) -> Option<Self> {
         let paths = attached_image_paths(app);
-        (!paths.is_empty()).then_some(Self { app, paths })
+        (!paths.is_empty()).then_some(Self {
+            app,
+            paths: Cow::Owned(paths),
+        })
+    }
+
+    #[must_use]
+    pub fn for_paths(app: &'a App, paths: &'a [PathBuf]) -> Option<Self> {
+        (!paths.is_empty()).then_some(Self {
+            app,
+            paths: Cow::Borrowed(paths),
+        })
     }
 
     /// Width one thumbnail gets when `count` pictures share `width`.
@@ -158,7 +173,7 @@ impl Renderable for AttachmentPreviewWidget<'_> {
         }
         let slot = Self::slot_width(width, self.paths.len());
         let mut max_rows = 0u16;
-        for path in &self.paths {
+        for path in self.paths.iter() {
             let Some(thumbnail) = self.app.attachment_preview.get(path) else {
                 continue;
             };
