@@ -33,6 +33,7 @@ DeepSeek 仍是默认提供商，但 `ProviderKind::ALL` 中的每个条目都�
 | Opper | `https://api.opper.ai/v3/compat` | `claude-sonnet-4-6`、`gpt-5.4-mini`（池名称）；`anthropic/claude-sonnet-4-6` | `OPPER_API_KEY` |
 | 腾讯 TokenHub | `https://tokenhub-intl.tencentcloudmaas.com/v1` | `hy4` | `TENCENT_API_KEY` |
 | WorldRouter | `https://inference-api.worldrouter.ai/v1` | `claude-sonnet-5-5`、`deepseek-v4-flash`、`gemini-4-neon` | `WORLDROUTER_API_KEY` |
+| GenMagic | `https://genmagic.co/api/v1` | `deepseek/deepseek-v3.2`、`anthropic/claude-sonnet-5`、`openai/gpt-5-mini` | `GENMAGIC_API_KEY` |
 | TrustedRouter | `https://api.trustedrouter.com/v1` | `deepseek/deepseek-v4-flash`、`anthropic/claude-sonnet-4.5`；`trustedrouter/auto`（路由） | `TRUSTEDROUTER_API_KEY` |
 | Prime Intellect | `https://api.pinference.ai/api/v1` | `thinkingmachines/inkling-2-small`、`z-ai/glm-5.4`、`deepseek/deepseek-v4.1-flash-1017` | `PRIME_API_KEY` |
 
@@ -62,6 +63,8 @@ WorldRouter 是 OpenAI 兼容网关，一个密钥即可使用 Claude、GPT、Ge
 `deepseek-v4.1-flash-1017`，也可在 `[providers.cysuo]` 中设置 `model`，或用
 `--model` 传入模型 ID。Codewhale 会将模型 ID 原样发送至 `POST /v1/chat/completions`。
 费率取决于请求实际命中的供应商资源，Codewhale 显示费用为未知。参见[词元所调用指南](https://cysuo.com/docs/api-reference/guide)。
+
+GenMagic 是 OpenAI 兼容的 Chat Completions 网关（`https://genmagic.co/api/v1`），模型 ID 采用 `vendor/model` 格式，例如 `deepseek/deepseek-v3.2`、`anthropic/claude-sonnet-5`、`openai/gpt-5-mini`。可用模型通过 `GET https://genmagic.co/api/v1/models` 发现（非对话条目会按 `category` 与 `output_modalities` 自动过滤）。在 <https://genmagic.co/get-api-key> 创建密钥并设置 `GENMAGIC_API_KEY`，文档见 <https://genmagic.co/developers>。
 
 使用 `/provider tencent` 选择腾讯 TokenHub 国际端点，模型 ID 为 `hy4`，密钥环境变量为 `TENCENT_API_KEY`。腾讯文档给出的上下文为 1M，最大输入为 960K，最大输出为 64K，并支持图像、工具和推理。可用模型以认证后的 `/v1/models` 为准；若列表未提供限制信息，仍使用兼容路由的保守默认值，可将 `providers.tencent.model_context_windows.hy4` 显式设为 `1000000`，不影响同一网关上的其他模型。直连价格未经核验，不会套用 OpenRouter 的价格。OpenRouter 上的正式版 ID 是 `tencent/hy4`，支持 1,048,576 上下文、65,536 最大输出及 `none`、`low`、`high` 推理级别。预览版和现有 HY3 选择保持不变。文档见 <https://www.tencentcloud.com/document/product/1300/80695>。
 Go 内置描述符保留 `https://opencode.ai/zen/go/v1` 以兼容现有配置。该内置连接通过 `https://opencode.ai/inference/go/v1/models` 获取经过身份验证的模型清单。

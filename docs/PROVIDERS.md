@@ -67,6 +67,7 @@ against the vendor's own docs before trusting any value here:
 | Opper | `https://api.opper.ai/v3/compat` | `claude-sonnet-4-6`, `gpt-5.4-mini` (pool names); `anthropic/claude-sonnet-4-6` | `OPPER_API_KEY` |
 | Tencent TokenHub | `https://tokenhub-intl.tencentcloudmaas.com/v1` | `hy4` | `TENCENT_API_KEY` |
 | LLMTR | `https://llmtr.com/v1` | `minimax/minimax-m3.1-flash`; namespaced `vendor/model` ids, from the live catalog | `LLMTR_API_KEY` |
+| GenMagic | `https://genmagic.co/api/v1` | `deepseek/deepseek-v3.2`; namespaced `vendor/model` ids (`anthropic/claude-sonnet-5`, `openai/gpt-5-mini`), from the live catalog | `GENMAGIC_API_KEY` |
 | WorldRouter | `https://inference-api.worldrouter.ai/v1` | `claude-sonnet-5-5`, `deepseek-v4-flash`, `gemini-4-neon` | `WORLDROUTER_API_KEY` |
 | TrustedRouter | `https://api.trustedrouter.com/v1` | `deepseek/deepseek-v4-flash`, `anthropic/claude-sonnet-4.5`; `trustedrouter/auto` (router) | `TRUSTEDROUTER_API_KEY` |
 | Prime Intellect | `https://api.pinference.ai/api/v1` | `thinkingmachines/inkling-2-small`, `z-ai/glm-5.4`, `deepseek/deepseek-v4.1-flash-1017` | `PRIME_API_KEY` |
@@ -205,6 +206,13 @@ permission scope from
 public listing does not verify the key). For team billing accounts, configure
 `X-Prime-Team-ID` under `[providers.prime.http_headers]`. Docs:
 <https://docs.primeintellect.ai/inference/overview>.
+
+GenMagic is an OpenAI-compatible Chat Completions gateway at
+`https://genmagic.co/api/v1`. Model ids are namespaced `vendor/model`, such as
+`deepseek/deepseek-v3.2`, `anthropic/claude-sonnet-5`, or `openai/gpt-5-mini`.
+Model discovery reads `GET https://genmagic.co/api/v1/models` (non-chat entries
+are filtered out by `category` and `output_modalities`). Set `GENMAGIC_API_KEY`
+from <https://genmagic.co/get-api-key>. Docs: <https://genmagic.co/developers>.
 
 Tencent TokenHub is available as `/provider tencent` (aliases `tokenhub`,
 `tencent-tokenhub`, and `hunyuan`) on the existing Chat Completions transport.
