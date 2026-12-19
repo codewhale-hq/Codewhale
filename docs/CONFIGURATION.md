@@ -3975,7 +3975,9 @@ Unattended runs (`codewhale exec`, automations and other turns with nobody to
 answer) never raise the card, and for them `"ask"` behaves as `"on"`.
 Sub-agents and Fleet workers never raise it either; a sub-agent of an
 interactive session follows the person's answer and, until there is one, does
-not contact a third-party search service. `"off"` is honored everywhere. Change it with
+not contact a third-party search service. `"off"` is honored everywhere: in a
+profile or managed `[search]` table it also holds over the person's own saved
+choice, and a person's own `"off"` holds under a managed `"on"`. Change it with
 `/config search.third_party ask|on|off`; `ask` removes the key. Running
 sessions read it and the saved `provider` together before each web search, so
 a provider saved in one session applies to the others from their next search.
