@@ -915,6 +915,32 @@ fn is_path_or_url_like(line: &str) -> bool {
     path.finish()
 }
 
+pub(crate) fn is_intact_path_line(line: &Line<'static>) -> bool {
+    let spans = line.spans.as_slice();
+    if spans
+        .first()
+        .is_none_or(|span| span.content.as_ref() != TRANSCRIPT_RAIL)
+    {
+        return false;
+    }
+    let start = if spans
+        .get(1)
+        .is_some_and(|span| matches!(span.content.as_ref(), "result:" | "output:"))
+        && spans
+            .get(2)
+            .is_some_and(|span| span.content.as_ref() == " ")
+    {
+        3
+    } else {
+        1
+    };
+    let mut path = PathLike::default();
+    for span in &spans[start..] {
+        path.push(span.content.as_ref());
+    }
+    path.finish()
+}
+
 /// Detect whether a line contains a `path:line` pattern that could be
 /// opened by `first_file_line_reference`. Returns a distinctive style
 /// (underline + blue) when the pattern matches, or `None` otherwise.

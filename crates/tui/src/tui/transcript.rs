@@ -50,6 +50,7 @@ struct CachedCell {
     /// spacing never depends on strings, palette, terminal depth, or motion.
     kind: TranscriptBlockKind,
     is_tool_groupable: bool,
+    keep_paths_intact: bool,
     fold_action: Option<CellFoldAction>,
     /// Only the changing Assistant cell carries incremental parser state;
     /// stable lines stay above its replaceable-tail index.
@@ -504,6 +505,7 @@ impl TranscriptViewCache {
                         ends_blank: false,
                         kind: TranscriptBlockKind::Answer,
                         is_tool_groupable: false,
+                        keep_paths_intact: false,
                         fold_action: None,
                         incremental_markdown: Some(Box::default()),
                         hot_tail_original: None,
@@ -554,6 +556,7 @@ impl TranscriptViewCache {
                 cached.ends_blank = last_line_is_blank(&cached.lines);
                 cached.kind = TranscriptBlockKind::Answer;
                 cached.is_tool_groupable = false;
+                cached.keep_paths_intact = false;
                 cached.fold_action = None;
                 // The spacer and group rail between this cell and its
                 // predecessor depend on what this cell is. A tool, hidden, or
@@ -711,6 +714,14 @@ impl TranscriptViewCache {
             {
                 return false;
             }
+            if self
+                .line_meta
+                .get(at + 1)
+                .and_then(TranscriptLineMeta::cell_line)
+                == Some((cell_index, line_in_cell))
+            {
+                return false;
+            }
             let mut rows = self.flat_cell_line(hint.as_deref(), cell_index, line_in_cell);
             // A wrapped hint spans several rows; let the caller rebuild the tail.
             if rows.len() != 1 {
@@ -783,30 +794,22 @@ impl TranscriptViewCache {
                 rendered_line_count,
             )
         };
-        let final_lines = line_with_group_rail(line, rail, usize::from(self.width));
-        let final_links = if is_hint {
-            Vec::new()
-        } else {
-            links_with_group_rail(
-                cached.links.get(line_in_cell).map_or(&[], Vec::as_slice),
-                rail,
-                usize::from(self.width),
-            )
-        };
+        let keep_intact =
+            cached.keep_paths_intact && crate::tui::history::tool_output::is_intact_path_line(line);
+        let wrapped = line_with_group_rail_inner(line, rail, usize::from(self.width), keep_intact);
+        let final_lines = wrapped.lines;
+        let outer_prefix_width = wrapped.outer_prefix_width;
+        let inner_rail_width = wrapped.inner_rail_width;
         let rail_prefix_width = final_lines.first().map_or(0, |final_line| {
-            if rail == Some(crate::tui::widgets::tool_card::CardRail::Indent) {
-                2 + compute_rail_prefix_width(line)
+            if outer_prefix_width > 0 {
+                outer_prefix_width
+                    .saturating_add(compute_rail_prefix_width(line))
+                    .min(final_line.width())
             } else {
                 compute_rail_prefix_width(final_line)
             }
         });
-        let continuation_prefix_width = if rail
-            .is_some_and(|rail| !crate::tui::widgets::tool_card::rail_glyph(rail).is_empty())
-        {
-            2
-        } else {
-            0
-        };
+        let continuation_prefix_width = outer_prefix_width.saturating_add(inner_rail_width);
         let copy_prefix_width = if is_hint {
             final_lines.first().map_or(0, |final_line| {
                 final_line.width().saturating_sub(rail_prefix_width)
@@ -823,8 +826,17 @@ impl TranscriptViewCache {
             .get(line_in_cell)
             .copied()
             .unwrap_or(CopyLineSeparator::Newline);
-        let row_links =
-            Self::split_links_by_row(&final_links, &final_lines, continuation_prefix_width);
+        let row_links = if is_hint {
+            Vec::new()
+        } else {
+            Self::split_links_by_row(
+                cached.links.get(line_in_cell).map_or(&[], Vec::as_slice),
+                &final_lines,
+                outer_prefix_width,
+                inner_rail_width,
+                usize::from(self.width),
+            )
+        };
         let last_row = final_lines.len().saturating_sub(1);
         final_lines
             .into_iter()
@@ -838,11 +850,7 @@ impl TranscriptViewCache {
                 let meta = TranscriptLineMeta::CellLine {
                     cell_index,
                     line_in_cell,
-                    copy_prefix_width: if index == 0 {
-                        copy_prefix_width
-                    } else {
-                        continuation_prefix_width
-                    },
+                    copy_prefix_width: if index == 0 { copy_prefix_width } else { 0 },
                     copy_separator_after: if index == last_row {
                         copy_separator_after
                     } else {
@@ -855,43 +863,43 @@ impl TranscriptViewCache {
             .collect()
     }
 
-    /// Split whole-line links across the wrapped rows, clamping each piece to
-    /// its row.
     fn split_links_by_row(
         links: &[codewhale_tui_kit::osc8::LineLink],
         rows: &[Line<'static>],
-        prefix_width: usize,
+        outer_prefix_width: usize,
+        inner_rail_width: usize,
+        max_width: usize,
     ) -> Vec<Vec<codewhale_tui_kit::osc8::LineLink>> {
         let mut result = vec![Vec::new(); rows.len()];
-        let mut starts = Vec::with_capacity(rows.len());
-        let mut cursor = 0usize;
-        for row in rows {
-            starts.push(cursor);
-            cursor += row.width().saturating_sub(prefix_width);
+        if links.is_empty() || max_width == 0 {
+            return result;
         }
-        for link in links {
-            for (index, row) in rows.iter().enumerate() {
-                let content_width = row.width().saturating_sub(prefix_width);
-                let row_start = if index == 0 {
-                    0
-                } else {
-                    prefix_width + starts[index]
-                };
-                let row_end = row_start
-                    + if index == 0 {
-                        row.width()
-                    } else {
-                        content_width
-                    };
-                let start = link.col_start.max(row_start);
-                let end = link.col_end.min(row_end);
-                if start >= end {
+        let rendered_prefix = outer_prefix_width.saturating_add(inner_rail_width);
+        let mut orig_cursor = inner_rail_width;
+        for (index, row) in rows.iter().enumerate() {
+            let content_width = row.width().saturating_sub(rendered_prefix);
+            let orig_start = orig_cursor;
+            orig_cursor = orig_cursor.saturating_add(content_width);
+            if content_width == 0 {
+                continue;
+            }
+            let orig_end_incl = orig_start.saturating_add(content_width - 1);
+            for link in links {
+                let start = link.col_start.max(orig_start);
+                let end = link.col_end.min(orig_end_incl);
+                if start > end {
                     continue;
                 }
-                let shift = starts[index];
+                let col_start = rendered_prefix.saturating_add(start - orig_start);
+                if col_start >= max_width {
+                    continue;
+                }
+                let col_end = rendered_prefix
+                    .saturating_add(end - orig_start)
+                    .min(max_width - 1);
                 result[index].push(codewhale_tui_kit::osc8::LineLink {
-                    col_start: start - shift,
-                    col_end: end - shift,
+                    col_start,
+                    col_end,
                     target: link.target.clone(),
                     line: link.line,
                 });
@@ -1130,6 +1138,7 @@ fn render_cached_cell(
     link_resolver: Option<&mut codewhale_tui_kit::markdown_render::WorkspaceLinkResolver<'_>>,
 ) -> CachedCell {
     let is_tool_groupable = matches!(cell, HistoryCell::Tool(_));
+    let keep_paths_intact = matches!(cell, HistoryCell::Tool(tool) if !tool.is_failed());
     let render_width = if is_tool_groupable {
         width.saturating_sub(2).max(1)
     } else {
@@ -1172,6 +1181,7 @@ fn render_cached_cell(
         ends_blank,
         kind: TranscriptBlockKind::for_cell(cell),
         is_tool_groupable,
+        keep_paths_intact,
         fold_action,
         incremental_markdown: None,
         hot_tail_original: None,
@@ -1326,47 +1336,135 @@ fn tool_group_rail(
     Some(rail)
 }
 
+struct WrappedRailedLine {
+    lines: Vec<Line<'static>>,
+    outer_prefix_width: usize,
+    inner_rail_width: usize,
+}
+
+fn line_with_metadata(line: &Line<'static>, spans: Vec<Span<'static>>) -> Line<'static> {
+    let mut rendered = Line::from(spans).style(line.style);
+    rendered.alignment = line.alignment;
+    rendered
+}
+
 fn line_with_group_rail(
     line: &Line<'static>,
     rail: Option<crate::tui::widgets::tool_card::CardRail>,
     max_width: usize,
 ) -> Vec<Line<'static>> {
-    use crate::tui::widgets::tool_card::rail_glyph;
+    line_with_group_rail_inner(line, rail, max_width, false).lines
+}
+
+fn line_with_group_rail_inner(
+    line: &Line<'static>,
+    rail: Option<crate::tui::widgets::tool_card::CardRail>,
+    max_width: usize,
+    keep_intact: bool,
+) -> WrappedRailedLine {
+    use crate::tui::widgets::tool_card::{CardRail, rail_glyph};
 
     let Some(rail) = rail else {
-        return vec![line.clone()];
+        return WrappedRailedLine {
+            lines: vec![line.clone()],
+            outer_prefix_width: 0,
+            inner_rail_width: 0,
+        };
     };
     let glyph = rail_glyph(rail);
     if glyph.is_empty() {
-        return wrap_spans_to_width(line.spans.clone(), max_width)
-            .into_iter()
-            .map(Line::from)
-            .collect();
+        let rows = if keep_intact {
+            vec![line_with_metadata(
+                line,
+                truncate_spans_to_width(line.spans.clone(), max_width),
+            )]
+        } else {
+            wrap_spans_to_width(line.spans.clone(), max_width)
+                .into_iter()
+                .map(|spans| line_with_metadata(line, spans))
+                .collect()
+        };
+        return WrappedRailedLine {
+            lines: rows,
+            outer_prefix_width: 0,
+            inner_rail_width: 0,
+        };
     }
 
     let prefix_width = unicode_width::UnicodeWidthStr::width(glyph) + 1;
     let content_width = max_width.saturating_sub(prefix_width);
     if content_width == 0 {
-        return vec![Line::from(truncate_spans_to_width(
-            line.spans.clone(),
-            max_width,
-        ))];
+        return WrappedRailedLine {
+            lines: vec![line_with_metadata(
+                line,
+                truncate_spans_to_width(line.spans.clone(), max_width),
+            )],
+            outer_prefix_width: 0,
+            inner_rail_width: 0,
+        };
     }
     let prefix_style = Style::default().fg(codewhale_palette::TEXT_DIM);
-    wrap_spans_to_width(line.spans.clone(), content_width)
+    if keep_intact {
+        let mut row = Vec::with_capacity(line.spans.len() + 1);
+        row.push(Span::styled(format!("{glyph} "), prefix_style));
+        row.extend(line.spans.iter().cloned());
+        return WrappedRailedLine {
+            lines: vec![line_with_metadata(
+                line,
+                truncate_spans_to_width(row, max_width),
+            )],
+            outer_prefix_width: prefix_width,
+            inner_rail_width: 0,
+        };
+    }
+    let inner_rail = if rail == CardRail::Indent {
+        line.spans
+            .first()
+            .filter(|span| span.content.as_ref() == codewhale_tui_kit::glyphs::TRANSCRIPT_RAIL)
+            .and_then(|span| {
+                let width = codewhale_tui_kit::ui_text::text_display_width(span.content.as_ref());
+                (content_width > width).then(|| (span.clone(), width))
+            })
+    } else {
+        None
+    };
+    let (body_spans, inner_rail_width, wrap_width) = match &inner_rail {
+        Some((_, width)) => (line.spans[1..].to_vec(), *width, content_width - *width),
+        None => (line.spans.clone(), 0, content_width),
+    };
+    let wrapped = wrap_spans_to_width(body_spans, wrap_width);
+    let last_row = wrapped.len().saturating_sub(1);
+    let lines = wrapped
         .into_iter()
         .enumerate()
         .map(|(index, spans)| {
-            let mut row = Vec::with_capacity(spans.len() + 1);
-            row.push(if index == 0 {
-                Span::styled(format!("{glyph} "), prefix_style)
+            let mut row = Vec::with_capacity(spans.len() + 1 + usize::from(inner_rail.is_some()));
+            let rail_text = match rail {
+                CardRail::Top if index == 0 => format!("{glyph} "),
+                CardRail::Top | CardRail::Middle => {
+                    format!("{} ", rail_glyph(CardRail::Middle))
+                }
+                CardRail::Bottom if index == last_row => format!("{glyph} "),
+                CardRail::Bottom => format!("{} ", rail_glyph(CardRail::Middle)),
+                CardRail::Indent | CardRail::Single => " ".repeat(prefix_width),
+            };
+            row.push(if rail == CardRail::Indent {
+                Span::raw(rail_text)
             } else {
-                Span::raw(" ".repeat(prefix_width))
+                Span::styled(rail_text, prefix_style)
             });
+            if let Some((inner, _)) = &inner_rail {
+                row.push(inner.clone());
+            }
             row.extend(spans);
-            Line::from(row)
+            line_with_metadata(line, row)
         })
-        .collect()
+        .collect();
+    WrappedRailedLine {
+        lines,
+        outer_prefix_width: prefix_width,
+        inner_rail_width,
+    }
 }
 
 /// Wrap styled spans to `max_width` display columns, keeping every grapheme in
@@ -1397,7 +1495,12 @@ fn wrap_spans_to_width(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Vec<S
             let split = row
                 .iter()
                 .rposition(|(text, _, _)| text.chars().all(char::is_whitespace))
-                .filter(|&index| index + 1 < row.len())
+                .filter(|&index| {
+                    index + 1 < row.len()
+                        && row[..index]
+                            .iter()
+                            .any(|(text, _, _)| !text.chars().all(char::is_whitespace))
+                })
                 .map(|index| index + 1);
             match split {
                 Some(at) => {
@@ -1405,6 +1508,10 @@ fn wrap_spans_to_width(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Vec<S
                     rows.push(std::mem::take(&mut row));
                     row_width = rest.iter().map(|(_, _, width)| width).sum();
                     row = rest;
+                    if row_width + grapheme.2 > max_width && !row.is_empty() {
+                        rows.push(std::mem::take(&mut row));
+                        row_width = 0;
+                    }
                 }
                 None => {
                     rows.push(std::mem::take(&mut row));
@@ -1431,26 +1538,6 @@ fn merge_graphemes(graphemes: Vec<(String, Style, usize)>) -> Vec<Span<'static>>
         }
     }
     spans
-}
-
-fn links_with_group_rail(
-    links: &[codewhale_tui_kit::osc8::LineLink],
-    rail: Option<crate::tui::widgets::tool_card::CardRail>,
-    max_width: usize,
-) -> Vec<codewhale_tui_kit::osc8::LineLink> {
-    let shift = rail
-        .map(crate::tui::widgets::tool_card::rail_glyph)
-        .filter(|glyph| !glyph.is_empty())
-        .map_or(0, |glyph| unicode_width::UnicodeWidthStr::width(glyph) + 1);
-    links
-        .iter()
-        .map(|link| link.shifted(shift))
-        .filter(|link| link.col_start < max_width)
-        .map(|mut link| {
-            link.col_end = link.col_end.min(max_width.saturating_sub(1));
-            link
-        })
-        .collect()
 }
 
 /// Return the display-column count of consecutive visual-only decorative
