@@ -12,7 +12,10 @@ use std::fmt::Write;
 use tokio::sync::mpsc::Sender;
 
 use crate::core::events::Event;
-use crate::llm_client::LlmClient;
+use crate::core::model_client::ModelClient;
+use crate::tools::user_input::{
+    UserInputOption, UserInputQuestion, UserInputRequest, UserInputResponse,
+};
 use codewhale_config::ProviderKind;
 use codewhale_models::Role;
 use codewhale_models::{ContentBlock, Message, MessageRequest, Tool};
@@ -103,6 +106,49 @@ pub struct PurgeResult {
     pub replaced_count: usize,
     /// Messages preserved in a durable session artifact instead of active context.
     pub offloaded_count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct PurgePlan {
+    pub ops: Vec<PurgeOp>,
+    pub preview: String,
+}
+
+pub const PREVIEW_QUESTION_ID: &str = "purge_preview";
+pub const PREVIEW_APPLY_LABEL: &str = "Apply purge";
+pub const PREVIEW_CANCEL_LABEL: &str = "Cancel";
+
+pub fn preview_request(preview: &str) -> UserInputRequest {
+    UserInputRequest {
+        require_typed_answers: false,
+        questions: vec![UserInputQuestion {
+            header: "Purge preview".to_string(),
+            id: PREVIEW_QUESTION_ID.to_string(),
+            question: "Apply these context purge operations?".to_string(),
+            detail: Some(preview.to_string()),
+            intent: None,
+            options: vec![
+                UserInputOption {
+                    label: PREVIEW_APPLY_LABEL.to_string(),
+                    description: "Apply the previewed operations to the conversation history"
+                        .to_string(),
+                },
+                UserInputOption {
+                    label: PREVIEW_CANCEL_LABEL.to_string(),
+                    description: "Keep the conversation history unchanged".to_string(),
+                },
+            ],
+            allow_free_text: false,
+            multi_select: false,
+        }],
+    }
+}
+
+pub fn preview_confirmed(response: &UserInputResponse) -> bool {
+    response
+        .answers
+        .iter()
+        .any(|answer| answer.id == PREVIEW_QUESTION_ID && answer.label == PREVIEW_APPLY_LABEL)
 }
 
 // ── Event emission helpers ──────────────────────────────────────────────────
@@ -915,25 +961,15 @@ pub fn build_purge_tool() -> Tool {
 
 // ── Orchestration ────────────────────────────────────────────────────────────
 
-/// Run a full purge cycle: build the prompt, call the model with the
-/// `purge_context` tool, parse the response, and execute the operations.
-///
-/// Returns the `PurgeResult` with the modified message list on success,
-/// or a human-readable error string on failure.
-///
-/// Cost reporting is handled internally as a side-effect of the API call.
-/// The caller is responsible for emitting start/completed/failed events
-/// and for replacing the session message list with `PurgeResult.messages`.
-pub async fn run_purge(
-    client: &impl LlmClient,
+pub async fn plan_purge(
+    client: &dyn ModelClient,
     provider: ProviderKind,
-    session_id: &str,
     messages: &[Message],
     model: &str,
     reasoning_effort: Option<String>,
     max_tokens: u32,
     accounting_origin: Option<crate::cost_status::NativeUsageOrigin>,
-) -> Result<PurgeResult, String> {
+) -> Result<PurgePlan, String> {
     // 1. Build the purge prompt from the current conversation.
     let prompt = build_purge_prompt(messages);
 
@@ -1033,10 +1069,83 @@ pub async fn run_purge(
         Some(input) => {
             let ops = parse_purge_operations(&input, messages.len())
                 .map_err(|e| format!("Purge parse error: {e}"))?;
-            execute_purge_operations(messages, &ops, session_id)
+            let preview = format_purge_preview(messages, &ops);
+            Ok(PurgePlan { ops, preview })
         }
         None => Err("Purge: model did not call purge_context tool".to_string()),
     }
+}
+
+pub fn apply_purge(
+    messages: &[Message],
+    plan: &PurgePlan,
+    session_id: &str,
+) -> Result<PurgeResult, String> {
+    execute_purge_operations(messages, &plan.ops, session_id)
+}
+
+const PREVIEW_MAX_OPERATIONS: usize = 20;
+
+fn format_purge_preview(messages: &[Message], ops: &[PurgeOp]) -> String {
+    let mut buf = String::new();
+    let _ = writeln!(
+        buf,
+        "Purge preview: {} operation(s) on {} message(s). Nothing changes until you confirm.",
+        ops.len(),
+        messages.len()
+    );
+    for (idx, op) in ops.iter().enumerate() {
+        if idx >= PREVIEW_MAX_OPERATIONS {
+            let _ = writeln!(buf, "… and {} more operation(s)", ops.len() - idx);
+            break;
+        }
+        match op {
+            PurgeOp::Remove { msg_id } => {
+                let _ = writeln!(
+                    buf,
+                    "- remove message {msg_id}{}",
+                    describe_purge_target(messages, *msg_id)
+                );
+            }
+            PurgeOp::Offload { msg_id } => {
+                let _ = writeln!(
+                    buf,
+                    "- offload message {msg_id}{}",
+                    describe_purge_target(messages, *msg_id)
+                );
+            }
+            PurgeOp::Replace {
+                msg_id,
+                block_idx,
+                pattern,
+                with,
+            } => {
+                let _ = writeln!(
+                    buf,
+                    "- replace message {msg_id} block {block_idx}: /{}/ → \"{}\"",
+                    truncate_str(pattern.as_str(), 80),
+                    truncate_str(with, 80)
+                );
+            }
+        }
+    }
+    buf
+}
+
+fn describe_purge_target(messages: &[Message], msg_id: usize) -> String {
+    let Some(message) = msg_id.checked_sub(1).and_then(|idx| messages.get(idx)) else {
+        return String::new();
+    };
+    let snippet = message
+        .content
+        .first()
+        .map(block_content_text)
+        .unwrap_or_default();
+    format!(
+        " ({}, \"{}\")",
+        message.role,
+        truncate_str(snippet, TEXT_SNIPPET_CHARS)
+    )
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────────
@@ -1044,7 +1153,31 @@ pub async fn run_purge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::user_input::{UserInputAnswer, UserInputAnswerKind};
     use serde_json::json;
+
+    async fn run_purge(
+        client: &dyn ModelClient,
+        provider: ProviderKind,
+        session_id: &str,
+        messages: &[Message],
+        model: &str,
+        reasoning_effort: Option<String>,
+        max_tokens: u32,
+        accounting_origin: Option<crate::cost_status::NativeUsageOrigin>,
+    ) -> Result<PurgeResult, String> {
+        let plan = plan_purge(
+            client,
+            provider,
+            messages,
+            model,
+            reasoning_effort,
+            max_tokens,
+            accounting_origin,
+        )
+        .await?;
+        apply_purge(messages, &plan, session_id)
+    }
 
     fn msg_text(role: &str, text: &str) -> Message {
         Message {
@@ -1687,6 +1820,84 @@ mod tests {
             assert_eq!(result.removed_count, 1);
             assert_eq!(result.messages.len(), 2);
         }
+    }
+
+    #[tokio::test]
+    async fn plan_purge_previews_without_touching_history_or_offload_storage() {
+        let _env = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let _cost_guard = crate::cost_status::test_scope();
+        let mock = MockLlmClient::new(vec![]);
+        mock.push_message_response(msg_response_with_tool_call(json!([
+            {"op": "offload", "msg": 2}
+        ])));
+
+        let messages = vec![
+            msg_text("user", "keep this"),
+            msg_text("assistant", "archive this later"),
+        ];
+        let before = messages.clone();
+
+        let plan = plan_purge(
+            &mock,
+            ProviderKind::Deepseek,
+            &messages,
+            "mock",
+            None,
+            4096,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(mock.call_count(), 1);
+        assert_eq!(messages, before);
+        assert!(
+            plan.preview.contains("offload message 2"),
+            "{}",
+            plan.preview
+        );
+        assert!(
+            plan.preview.contains("archive this later"),
+            "{}",
+            plan.preview
+        );
+        assert!(
+            !home.path().join("sessions").exists(),
+            "planning must not publish an offload pointer"
+        );
+
+        let result = apply_purge(&messages, &plan, "purge-plan-test").unwrap();
+        assert_eq!(result.offloaded_count, 1);
+        assert_eq!(result.messages.len(), 2);
+        assert_eq!(result.messages[0], before[0]);
+        assert_eq!(messages, before);
+        assert!(
+            home.path()
+                .join("sessions")
+                .join("purge-plan-test")
+                .join("artifacts")
+                .exists(),
+            "applying must publish the offload pointer"
+        );
+    }
+
+    #[test]
+    fn preview_only_confirms_the_apply_choice() {
+        let choice = |label: &str| UserInputResponse {
+            answers: vec![UserInputAnswer {
+                kind: Some(UserInputAnswerKind::Choice),
+                id: PREVIEW_QUESTION_ID.to_string(),
+                label: label.to_string(),
+                value: label.to_string(),
+            }],
+        };
+        assert!(preview_confirmed(&choice(PREVIEW_APPLY_LABEL)));
+        assert!(!preview_confirmed(&choice(PREVIEW_CANCEL_LABEL)));
+        assert!(!preview_confirmed(&UserInputResponse {
+            answers: Vec::new()
+        }));
     }
 
     #[test]

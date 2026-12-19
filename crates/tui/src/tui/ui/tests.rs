@@ -62,6 +62,7 @@ mod conversation_undo;
 mod mcp_account_switch;
 mod model_picker_actions;
 mod plan_handoff;
+mod purge_preview;
 mod runtime_store_binding;
 
 #[test]

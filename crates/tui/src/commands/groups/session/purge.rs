@@ -37,7 +37,7 @@ impl ContractRegisterCommand<CommandResult> for PurgeCmd {
 /// Pure `/purge` — byte-identical to the baseline `session::purge`.
 pub(in crate::commands) fn purge_pure(_arg: Option<&str>) -> CommandResult {
     CommandResult::with_message_and_action(
-        "Agent context purge triggered...".to_string(),
+        "Agent preparing context purge preview...".to_string(),
         SessionAction::PurgeContext,
     )
 }
@@ -52,7 +52,7 @@ mod tests {
         let result = purge_pure(Some("ignored"));
         assert_eq!(
             result.message.as_deref(),
-            Some("Agent context purge triggered...")
+            Some("Agent preparing context purge preview...")
         );
         assert!(matches!(result.action, Some(SessionAction::PurgeContext)));
         assert!(!result.is_error);

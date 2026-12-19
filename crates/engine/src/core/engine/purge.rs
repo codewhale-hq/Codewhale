@@ -1,0 +1,184 @@
+use super::*;
+
+use crate::purge::{
+    apply_purge, emit_purge_completed, emit_purge_failed, emit_purge_started, plan_purge,
+    preview_confirmed, preview_request,
+};
+
+impl Engine {
+    pub(super) async fn handle_purge(&mut self) {
+        let zero_usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            ..Usage::default()
+        };
+        let Some(client) = self.model_client.clone() else {
+            let message = "Purge unavailable: API client not configured".to_string();
+            emit_purge_failed(&self.tx_event, message.clone()).await;
+            let _ = self
+                .send_event(Event::error(ErrorEnvelope::fatal_auth(message.clone())))
+                .await;
+            self.emit_purge_turn_complete(zero_usage, TurnOutcomeStatus::Failed, Some(message))
+                .await;
+            return;
+        };
+        if !self.config.user_input_responder
+            || self.host_profile != EngineHostProfile::Normal
+            || self.is_acp_turn()
+        {
+            let message =
+                "Purge preview requires an interactive host; the conversation was not changed"
+                    .to_string();
+            emit_purge_failed(&self.tx_event, message.clone()).await;
+            self.emit_purge_turn_complete(zero_usage, TurnOutcomeStatus::Failed, Some(message))
+                .await;
+            return;
+        }
+
+        emit_purge_started(
+            &self.tx_event,
+            "Agent preparing a purge preview\u{2026}".to_string(),
+        )
+        .await;
+        let messages_before = self.session.messages.len();
+        let messages_snapshot: Vec<Message> = self.session.messages.to_vec();
+        let origin = if let Some(origin) = self.turn_accounting_origin() {
+            Some(origin)
+        } else {
+            let scope = crate::cost_status::scope_token();
+            let session_id = self.session.id.clone();
+            match codewhale_runtime::runtime_control::owner_work(move || {
+                let manager = crate::session_manager::SessionManager::default_location()?;
+                Ok(crate::cost_status::NativeUsageOrigin::session(
+                    scope,
+                    manager.sessions_dir().to_path_buf(),
+                    session_id,
+                ))
+            })
+            .await
+            {
+                Ok(origin) => Some(origin),
+                Err(error) => {
+                    tracing::warn!(%error, "purge accounting admission failed; continuing with unknown cost");
+                    None
+                }
+            }
+        };
+        let plan = match plan_purge(
+            client.as_ref(),
+            self.api_provider,
+            &messages_snapshot,
+            &self.session.model,
+            self.session.reasoning_effort.clone(),
+            client.effective_max_output_tokens(&self.session.model),
+            origin,
+        )
+        .await
+        {
+            Ok(plan) => plan,
+            Err(error) => {
+                emit_purge_failed(&self.tx_event, error.clone()).await;
+                self.emit_purge_turn_complete(zero_usage, TurnOutcomeStatus::Failed, Some(error))
+                    .await;
+                return;
+            }
+        };
+
+        let request_id = format!("codewhale:purge-preview:{}", uuid::Uuid::new_v4());
+        let decision = self
+            .await_user_input_withdrawal(
+                &request_id,
+                preview_request(&plan.preview),
+                CancellationToken::new(),
+                None,
+                None,
+            )
+            .await;
+        let confirmed = match decision {
+            Ok(response) => preview_confirmed(&response),
+            Err(ToolError::Cancelled { .. }) => false,
+            Err(error) => {
+                let message = format!("Purge preview failed: {error}");
+                emit_purge_failed(&self.tx_event, message.clone()).await;
+                self.emit_purge_turn_complete(zero_usage, TurnOutcomeStatus::Failed, Some(message))
+                    .await;
+                return;
+            }
+        };
+        if !confirmed {
+            emit_purge_failed(
+                &self.tx_event,
+                "Purge cancelled; conversation unchanged.".to_string(),
+            )
+            .await;
+            return;
+        }
+        if self.session.messages.to_vec() != messages_snapshot {
+            let message =
+                "Purge preview expired: conversation changed before confirmation; nothing was applied."
+                    .to_string();
+            emit_purge_failed(&self.tx_event, message.clone()).await;
+            self.emit_purge_turn_complete(zero_usage, TurnOutcomeStatus::Failed, Some(message))
+                .await;
+            return;
+        }
+
+        let result = match apply_purge(&messages_snapshot, &plan, &self.session.id) {
+            Ok(result) => result,
+            Err(error) => {
+                emit_purge_failed(&self.tx_event, error.clone()).await;
+                self.emit_purge_turn_complete(zero_usage, TurnOutcomeStatus::Failed, Some(error))
+                    .await;
+                return;
+            }
+        };
+        let changed = result.messages != messages_snapshot;
+        let messages_after = result.messages.len();
+        self.session.replace_messages(result.messages);
+        if changed && let Some(pm) = self.session.prefix_stability.as_mut() {
+            pm.note_history_reset("purge");
+        }
+        self.emit_session_updated().await;
+
+        let summary = format!(
+            "Purge complete: {messages_before} → {messages_after} messages \
+                 ({} removed, {} condensed, {} offloaded)",
+            result.removed_count, result.replaced_count, result.offloaded_count,
+        );
+        emit_purge_completed(
+            &self.tx_event,
+            messages_before,
+            messages_after,
+            result.removed_count,
+            result.replaced_count,
+            summary,
+        )
+        .await;
+        self.emit_purge_turn_complete(zero_usage, TurnOutcomeStatus::Completed, None)
+            .await;
+    }
+
+    async fn emit_purge_turn_complete(
+        &self,
+        usage: Usage,
+        status: TurnOutcomeStatus,
+        error: Option<String>,
+    ) {
+        let _ = self
+            .send_event(Event::TurnComplete {
+                source_accounting: true,
+                turn_id: None,
+                submission_id: None,
+                compaction_id: None,
+                usage,
+                parent_route_usage: Usage::default(),
+                routed_usage_dropped_records: 0,
+                status,
+                error,
+                error_source: Some(TurnErrorSource::Runtime),
+                tool_catalog: None,
+                base_url: None,
+            })
+            .await;
+    }
+}
