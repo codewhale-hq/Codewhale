@@ -28,7 +28,7 @@ pub mod background_finished;
 pub mod background_indicator;
 pub mod backtrack;
 pub mod behavioral_tips;
-pub mod clipboard;
+pub use codewhale_tui_clipboard as clipboard;
 pub mod color_compat;
 pub mod command_palette;
 pub mod composer_chrome;

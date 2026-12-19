@@ -1,0 +1,33 @@
+[package]
+name = "codewhale-tui-clipboard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Clipboard text, rich-paste and image handling split out of the Codewhale terminal UI"
+
+[lints]
+workspace = true
+
+[features]
+test-support = ["codewhale-runtime/test-support"]
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.23.1"
+codewhale-engine = { path = "../engine", version = "0.10.6" }
+codewhale-paths = { path = "../paths", version = "0.10.6" }
+codewhale-runtime = { path = "../runtime", version = "0.10.6" }
+codewhale-util = { path = "../util", version = "0.10.6" }
+htmd = "0.5.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+tracing.workspace = true
+wait-timeout = "0.2"
+
+[target.'cfg(any(target_os = "macos", target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))'.dependencies]
+arboard = { version = "3.4", features = ["wayland-data-control"] }
+
+[dev-dependencies]
+codewhale-runtime = { path = "../runtime", version = "0.10.6", features = ["test-support"] }
+tempfile.workspace = true

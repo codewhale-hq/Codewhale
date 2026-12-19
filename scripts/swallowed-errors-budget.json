@@ -8,7 +8,7 @@
   "crates/telemetry/src/actor.rs": {
     "spawn": 2
   },
-  "crates/tui/src/tui/clipboard.rs": {
+  "crates/tui-clipboard/src/lib.rs": {
     "spawn": 2
   },
   "crates/tui/src/tui/session_boot.rs": {
