@@ -206,7 +206,7 @@ struct AtifSnapshot {
     terminal_usage: Option<Usage>,
     saw_step_usage: bool,
     compaction_count: u64,
-    unrecovered_truncations: u64,
+    pending_spillover: HashMap<String, Value>,
     partial_reason: Option<String>,
     load_subagents: bool,
 }
@@ -227,7 +227,7 @@ pub struct AtifRecorder {
     terminal_usage: Option<Usage>,
     saw_step_usage: bool,
     compaction_count: u64,
-    unrecovered_truncations: u64,
+    pending_spillover: HashMap<String, Value>,
     finalized: bool,
 }
 
@@ -255,7 +255,7 @@ impl AtifRecorder {
             terminal_usage: None,
             saw_step_usage: false,
             compaction_count: 0,
-            unrecovered_truncations: 0,
+            pending_spillover: HashMap::new(),
             finalized: false,
         };
         recorder.steps.push(AtifStep {
@@ -325,13 +325,8 @@ impl AtifRecorder {
             Event::ToolCallComplete {
                 id, name, result, ..
             } => {
-                let (content, extra, subagent_ids, unrecovered) = match result {
+                let (content, extra, subagent_ids, pending_meta) = match result {
                     Ok(output) => {
-                        let (recovered, did_recover, unrecovered) = recover_full_tool_output(
-                            &output.content,
-                            output.metadata.as_ref(),
-                            &self.session_id,
-                        );
                         let mut extra = Map::new();
                         if !output.success {
                             extra.insert("is_error".to_string(), Value::Bool(true));
@@ -347,36 +342,34 @@ impl AtifRecorder {
                                 Value::String(artifact_id.to_string()),
                             );
                         }
-                        if did_recover {
-                            extra.insert("full_output_recovered".to_string(), Value::Bool(true));
-                        }
-                        if unrecovered {
-                            extra.insert("truncated_unrecovered".to_string(), Value::Bool(true));
-                        }
+                        let pending_meta = output
+                            .metadata
+                            .as_ref()
+                            .filter(|meta| needs_spillover_recovery(meta))
+                            .cloned();
                         let subagent_ids = if is_subagent_tool_name(name) {
-                            extract_subagent_ids_from_result(output.metadata.as_ref(), &recovered)
+                            extract_subagent_ids_from_result(
+                                output.metadata.as_ref(),
+                                &output.content,
+                            )
                         } else {
                             Vec::new()
                         };
-                        (recovered, extra, subagent_ids, unrecovered)
+                        (output.content.clone(), extra, subagent_ids, pending_meta)
                     }
                     Err(err) => {
                         let raw_error = err.to_string();
-                        let (recovered, did_recover, unrecovered) =
-                            recover_full_tool_output(&raw_error, err.metadata(), &self.session_id);
                         let mut extra = Map::new();
                         extra.insert("is_error".to_string(), Value::Bool(true));
-                        if did_recover {
-                            extra.insert("full_output_recovered".to_string(), Value::Bool(true));
-                        }
-                        if unrecovered {
-                            extra.insert("truncated_unrecovered".to_string(), Value::Bool(true));
-                        }
-                        (recovered, extra, Vec::new(), unrecovered)
+                        let pending_meta = err
+                            .metadata()
+                            .filter(|meta| needs_spillover_recovery(meta))
+                            .cloned();
+                        (raw_error, extra, Vec::new(), pending_meta)
                     }
                 };
-                if unrecovered {
-                    self.unrecovered_truncations = self.unrecovered_truncations.saturating_add(1);
+                if let Some(meta) = pending_meta {
+                    self.pending_spillover.insert(id.clone(), meta);
                 }
                 let mut result_extra = extra;
                 if !subagent_ids.is_empty() {
@@ -550,7 +543,7 @@ impl AtifRecorder {
         let path = self.output_path.clone();
         let snapshot = self.snapshot(None, false);
         let result = tokio::task::spawn_blocking(move || {
-            let trajectory = build_trajectory(snapshot);
+            let trajectory = build_trajectory(snapshot, |candidate| candidate.canonicalize().ok());
             write_trajectory_atomic(&path, &trajectory)
         })
         .await;
@@ -571,7 +564,7 @@ impl AtifRecorder {
         let path = self.output_path.clone();
         let snapshot = self.snapshot(partial_reason, true);
         tokio::task::spawn_blocking(move || {
-            let trajectory = build_trajectory(snapshot);
+            let trajectory = build_trajectory(snapshot, |candidate| candidate.canonicalize().ok());
             write_trajectory_atomic(&path, &trajectory)
         })
         .await
@@ -582,13 +575,16 @@ impl AtifRecorder {
         self.flush_current_step();
         self.finalized = true;
         let snapshot = self.snapshot(partial_reason, true);
-        let trajectory = build_trajectory(snapshot);
+        let trajectory = build_trajectory(snapshot, |_| None);
         write_trajectory_atomic(&self.output_path, &trajectory)
     }
 
+    #[cfg(test)]
     pub fn build_trajectory_for_test(&mut self, partial_reason: Option<String>) -> AtifTrajectory {
         self.flush_current_step();
-        build_trajectory(self.snapshot(partial_reason, true))
+        build_trajectory(self.snapshot(partial_reason, true), |candidate| {
+            candidate.canonicalize().ok()
+        })
     }
 
     fn ensure_current(&mut self) -> &mut PendingAgentStep {
@@ -696,7 +692,7 @@ impl AtifRecorder {
             terminal_usage: self.terminal_usage.clone(),
             saw_step_usage: self.saw_step_usage,
             compaction_count: self.compaction_count,
-            unrecovered_truncations: self.unrecovered_truncations,
+            pending_spillover: self.pending_spillover.clone(),
             partial_reason,
             load_subagents,
         }
@@ -717,7 +713,16 @@ impl Drop for AtifRecorder {
     }
 }
 
-fn build_trajectory(mut snapshot: AtifSnapshot) -> AtifTrajectory {
+fn build_trajectory<F>(mut snapshot: AtifSnapshot, canonicalize: F) -> AtifTrajectory
+where
+    F: Fn(&Path) -> Option<PathBuf>,
+{
+    let unrecovered_truncations = resolve_pending_spillovers(
+        &mut snapshot.steps,
+        &snapshot.pending_spillover,
+        &snapshot.session_id,
+        &canonicalize,
+    );
     let mut subagent_trajectories = Vec::new();
     let mut unrecovered_subagents = 0_u64;
     let mut embedded_subagent_ids: BTreeSet<String> = BTreeSet::new();
@@ -786,10 +791,10 @@ fn build_trajectory(mut snapshot: AtifSnapshot) -> AtifTrajectory {
             json!(snapshot.compaction_count),
         );
     }
-    if snapshot.unrecovered_truncations > 0 {
+    if unrecovered_truncations > 0 {
         extra.insert(
             "truncated_tool_outputs_unrecovered".to_string(),
-            json!(snapshot.unrecovered_truncations),
+            json!(unrecovered_truncations),
         );
     }
     if unrecovered_subagents > 0 {
@@ -799,7 +804,7 @@ fn build_trajectory(mut snapshot: AtifSnapshot) -> AtifTrajectory {
         );
     }
     let is_partial = snapshot.partial_reason.is_some()
-        || snapshot.unrecovered_truncations > 0
+        || unrecovered_truncations > 0
         || unrecovered_subagents > 0
         || matches!(
             snapshot.turn_status,
@@ -1366,7 +1371,94 @@ fn read_session_artifact_text(session_id: &str, artifact_id: &str) -> Option<Str
     Some(text)
 }
 
-fn read_confined_spillover_path(raw: &str, session_id: &str) -> Option<String> {
+fn needs_spillover_recovery(metadata: &Value) -> bool {
+    if !metadata
+        .get("truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    if metadata
+        .get("output_persistence_failed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    if metadata.get("evidence_routing").and_then(Value::as_str) == Some("inline") {
+        return false;
+    }
+    ["artifact_id", "artifact_path", "spillover_path"]
+        .into_iter()
+        .any(|key| {
+            metadata
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.trim().is_empty())
+        })
+}
+
+fn resolve_pending_spillovers<F>(
+    steps: &mut [AtifStep],
+    pending_spillover: &HashMap<String, Value>,
+    session_id: &str,
+    canonicalize: &F,
+) -> u64
+where
+    F: Fn(&Path) -> Option<PathBuf>,
+{
+    if pending_spillover.is_empty() {
+        return 0;
+    }
+    let mut unrecovered_count = 0_u64;
+    for step in steps {
+        let subagent_calls: BTreeSet<String> = step
+            .tool_calls
+            .as_ref()
+            .into_iter()
+            .flatten()
+            .filter(|call| is_subagent_tool_name(&call.function_name))
+            .map(|call| call.tool_call_id.clone())
+            .collect();
+        let Some(observation) = step.observation.as_mut() else {
+            continue;
+        };
+        for result in &mut observation.results {
+            let Some(meta) = pending_spillover.get(&result.source_call_id) else {
+                continue;
+            };
+            let content = result.content.as_deref().unwrap_or_default();
+            let (recovered, did_recover, unrecovered) =
+                recover_full_tool_output(content, Some(meta), session_id, canonicalize);
+            result.content = Some(recovered.clone());
+            let mut extra = result.extra.take().unwrap_or_default();
+            if did_recover {
+                extra.insert("full_output_recovered".to_string(), Value::Bool(true));
+            }
+            if unrecovered {
+                extra.insert("truncated_unrecovered".to_string(), Value::Bool(true));
+                unrecovered_count = unrecovered_count.saturating_add(1);
+            }
+            if did_recover && subagent_calls.contains(&result.source_call_id) {
+                let ids = extract_subagent_ids_from_result(Some(meta), &recovered);
+                if !ids.is_empty() {
+                    extra.insert(
+                        "subagent_ids".to_string(),
+                        Value::Array(ids.into_iter().map(Value::String).collect()),
+                    );
+                }
+            }
+            result.extra = (!extra.is_empty()).then_some(extra);
+        }
+    }
+    unrecovered_count
+}
+
+fn read_confined_spillover_path<F>(raw: &str, session_id: &str, canonicalize: &F) -> Option<String>
+where
+    F: Fn(&Path) -> Option<PathBuf>,
+{
     let candidate = PathBuf::from(raw);
     if !candidate.is_absolute()
         || candidate
@@ -1382,15 +1474,15 @@ fn read_confined_spillover_path(raw: &str, session_id: &str) -> Option<String> {
     {
         return None;
     }
-    let canonical = candidate.canonicalize().ok()?;
+    let canonical = canonicalize(&candidate)?;
     if !canonical.is_file() {
         return None;
     }
     let session_root = artifact_sessions_root()
         .filter(|_| is_valid_session_id(session_id))
         .map(|root| root.join(session_id).join("artifacts"))
-        .and_then(|root| root.canonicalize().ok());
-    let legacy_root = spillover_root().and_then(|root| root.canonicalize().ok());
+        .and_then(|root| canonicalize(&root));
+    let legacy_root = spillover_root().and_then(|root| canonicalize(&root));
     let inside_session = session_root
         .as_ref()
         .is_some_and(|root| canonical.starts_with(root));
@@ -1403,19 +1495,19 @@ fn read_confined_spillover_path(raw: &str, session_id: &str) -> Option<String> {
     fs::read_to_string(&canonical).ok()
 }
 
-fn recover_full_tool_output(
+fn recover_full_tool_output<F>(
     content: &str,
     metadata: Option<&Value>,
     session_id: &str,
-) -> (String, bool, bool) {
+    canonicalize: &F,
+) -> (String, bool, bool)
+where
+    F: Fn(&Path) -> Option<PathBuf>,
+{
     let Some(metadata) = metadata else {
         return (content.to_string(), false, false);
     };
-    let truncated = metadata
-        .get("truncated")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if !truncated {
+    if !needs_spillover_recovery(metadata) {
         return (content.to_string(), false, false);
     }
     if metadata
@@ -1424,9 +1516,6 @@ fn recover_full_tool_output(
         .unwrap_or(false)
     {
         return (content.to_string(), false, true);
-    }
-    if metadata.get("evidence_routing").and_then(Value::as_str) == Some("inline") {
-        return (content.to_string(), false, false);
     }
     let artifact_id = metadata
         .get("artifact_id")
@@ -1440,9 +1529,6 @@ fn recover_full_tool_output(
         .get("spillover_path")
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty());
-    if artifact_id.is_none() && artifact_path.is_none() && spillover_path.is_none() {
-        return (content.to_string(), false, false);
-    }
     if let Some(owner) = metadata.get("artifact_session_id").and_then(Value::as_str)
         && owner != session_id
     {
@@ -1454,7 +1540,7 @@ fn recover_full_tool_output(
         return (full_text, true, false);
     }
     for raw_path in [artifact_path, spillover_path].into_iter().flatten() {
-        if let Some(full_text) = read_confined_spillover_path(raw_path, session_id) {
+        if let Some(full_text) = read_confined_spillover_path(raw_path, session_id, canonicalize) {
             return (full_text, true, false);
         }
     }
@@ -1965,6 +2051,7 @@ mod tests {
         fs::create_dir_all(&active_dir).unwrap();
         let parent_dir_escape = format!("{}/../../secret.txt", active_dir.display());
 
+        let canon = |candidate: &Path| candidate.canonicalize().ok();
         let (recovered, did_recover, unrecovered) = recover_full_tool_output(
             "preview",
             Some(&json!({
@@ -1972,6 +2059,7 @@ mod tests {
                 "artifact_path": secret.display().to_string(),
             })),
             "sess-active",
+            &canon,
         );
         assert_eq!(recovered, "preview");
         assert!(!did_recover);
@@ -1984,6 +2072,7 @@ mod tests {
                 "artifact_path": parent_dir_escape,
             })),
             "sess-active",
+            &canon,
         );
         assert_eq!(recovered, "preview");
         assert!(!did_recover);
@@ -1998,6 +2087,7 @@ mod tests {
                 "artifact_path": other_path.display().to_string(),
             })),
             "sess-active",
+            &canon,
         );
         assert_eq!(recovered, "preview");
         assert!(!did_recover);
@@ -2015,6 +2105,7 @@ mod tests {
                     "artifact_path": link_path.display().to_string(),
                 })),
                 "sess-active",
+                &canon,
             );
             assert_eq!(recovered, "preview");
             assert!(!did_recover);
