@@ -3936,14 +3936,17 @@ graduate behind real gated flags.
 ## Web Search Provider
 
 `web_search` uses keyless Firecrawl by default. Runtime failure or an exhausted
-keyless quota degrades visibly through DuckDuckGo and Bing; Chinese queries try
-the keyless Baidu HTML SERP between DuckDuckGo and Bing. China deployments
-can explicitly select Baidu, Metaso, Volcengine, or a trusted SearXNG endpoint;
-Codewhale does not guess geography from locale or model provider.
+keyless quota degrades visibly through DuckDuckGo and Bing. Baidu HTML scraping
+is never called by default; China deployments can opt in to keyless Baidu HTML
+with `[search] provider = "baidu_html"` (or select keyed Baidu, Metaso,
+Volcengine, or a trusted SearXNG endpoint). Codewhale does not guess geography
+from locale or model provider.
 
 Configured API providers are attempted first. Runtime failure or an empty
-result visibly degrades through DuckDuckGo and then Bing (after a Baidu HTML
-hop for Chinese queries); the structured search receipt records every hop.
+result visibly degrades through DuckDuckGo and then Bing; the structured search
+receipt records every hop. When a Han-only query falls back from DuckDuckGo
+without `provider = "baidu_html"`, the note or error suggests opting in to
+`[search] provider = "baidu_html"` or configuring a keyed search provider.
 Missing configuration and network-policy denials fail closed without sending
 the query to another provider.
 

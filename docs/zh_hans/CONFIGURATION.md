@@ -1914,9 +1914,9 @@ code_mode = true # 默认启用：由 execute_tools 组合 MCP/插件/原生调�
 
 ## 网页搜索提供商
 
-`web_search` 默认使用无 key 的 Firecrawl。运行时失败或耗尽无 key 配额会通过 DuckDuckGo 和 Bing 可见地降级；中文查询会在 DuckDuckGo 与 Bing 之间先尝试无 key 的百度 HTML 搜索结果页。中国部署可以显式选择百度、秘塔、火山引擎或受信任的 SearXNG 端点；Codewhale 不从区域设置或模型提供商猜测地理位置。
+`web_search` 默认使用无 key 的 Firecrawl。运行时失败或耗尽无 key 配额会通过 DuckDuckGo 和 Bing 可见地降级。默认不会请求百度 HTML 搜索结果页；中国部署可以通过 `[search] provider = "baidu_html"` 显式启用无 key 的百度 HTML 搜索（或显式选择需要 API 密钥的百度、秘塔、火山引擎或受信任的 SearXNG 端点）。Codewhale 不从区域设置或模型提供商猜测地理位置。
 
-配置的 API 提供商先被尝试。运行时失败或空结果通过 DuckDuckGo 然后 Bing 可见地降级（中文查询在二者之间先经过百度 HTML 一跳）；结构化搜索回执记录每一步。缺失配置和网络策略拒绝失败关闭，不把查询发送到另一个提供商。
+配置的 API 提供商先被尝试。运行时失败或空结果通过 DuckDuckGo 然后 Bing 可见地降级；结构化搜索回执记录每一步。纯汉字查询在未启用 `provider = "baidu_html"` 而从 DuckDuckGo 降级时，回执备注或错误信息会提示可以启用 `[search] provider = "baidu_html"` 或配置需要 API 密钥的搜索提供商。缺失配置和网络策略拒绝失败关闭，不把查询发送到另一个提供商。
 
 **第三方搜索授权。** `[search] third_party` 决定搜索能否发送到第三方搜索服务：除当前路由的提供商原生搜索和自托管的 `base_url` 端点（SearXNG，或 `provider = "duckduckgo"` 时兼容 DuckDuckGo 的端点）之外，所有后端都属于第三方。无 key 的 Firecrawl、DuckDuckGo、Bing 与百度 HTML 抓取以及需要 key 的服务都是第三方。
 

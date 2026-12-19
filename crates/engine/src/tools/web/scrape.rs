@@ -195,14 +195,10 @@ fn get_baidu_noise_re() -> &'static Regex {
     })
 }
 
-/// Detect Baidu's bot-verification interstitial HTML.
 pub fn is_baidu_challenge(html: &str) -> bool {
     html.contains("wappass.baidu.com") || html.contains("百度安全验证") || html.contains("安全验证")
 }
 
-/// Parse Baidu HTML SERP results. Blocks without a title are cards, not
-/// organic hits, and are skipped; the `mu` attribute carries the destination
-/// URL while the visible href is a `www.baidu.com/link?url=` redirect.
 pub fn parse_baidu_html_results(html: &str, max_results: usize) -> Vec<ScrapedSearchResult> {
     let blocks: Vec<_> = get_baidu_block_re().find_iter(html).collect();
     let mut results = Vec::new();
@@ -266,9 +262,6 @@ fn baidu_snippet(fragment: &str) -> Option<String> {
     Some(trimmed.chars().take(BAIDU_SNIPPET_MAX_CHARS).collect())
 }
 
-/// Offset of the `</div>` that closes a `<div>` whose opening tag just ended
-/// before `rest`. Baidu nests elements inside the abstract container, so the
-/// snippet must stop at the matching close rather than run to the block end.
 fn closing_div_offset(rest: &str) -> Option<usize> {
     let bytes = rest.as_bytes();
     let tag_at = |at: usize, needle: &[u8]| {
@@ -305,26 +298,36 @@ fn closing_div_offset(rest: &str) -> Option<usize> {
     None
 }
 
+fn is_http_or_https_url(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https"))
+}
+
 fn normalize_baidu_html_url(mu: Option<&str>, href: &str) -> String {
     if let Some(mu) = mu {
         let decoded = decode_html_entities(mu.trim());
-        if decoded.starts_with("http://") || decoded.starts_with("https://") {
+        if is_http_or_https_url(&decoded) {
             return decoded;
         }
     }
     let href = decode_html_entities(href.trim());
     if href.starts_with("//") {
-        return format!("https:{href}");
+        let candidate = format!("https:{href}");
+        return if is_http_or_https_url(&candidate) {
+            candidate
+        } else {
+            String::new()
+        };
     }
     if href.starts_with('/') {
         return format!("https://www.baidu.com{href}");
     }
-    href
+    if is_http_or_https_url(&href) {
+        href
+    } else {
+        String::new()
+    }
 }
 
-/// Baidu promoted cards keep their landing page behind a `baidu.php` jump URL
-/// rather than the destination in `mu`; a title-bearing ad card otherwise
-/// looks like an organic hit.
 fn is_baidu_ad_url(url: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(url) else {
         return false;
@@ -821,6 +824,35 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].title, "Organic Hit");
         assert_eq!(results[0].url, "https://docs.example.com/guide");
+    }
+
+    #[test]
+    fn baidu_html_url_rejects_non_http_schemes() {
+        let html = r#"
+            <div class="c-container">
+              <h3><a href="javascript:alert(1)">JS Link</a></h3>
+              <div data-module="abstract">Bad.</div>
+            </div>
+            <div class="c-container">
+              <h3><a href="data:text/html,<h1>hi</h1>">Data Link</a></h3>
+              <div data-module="abstract">Bad.</div>
+            </div>
+            <div class="c-container">
+              <h3><a href="file:///etc/passwd">File Link</a></h3>
+              <div data-module="abstract">Bad.</div>
+            </div>
+            <div class="c-container">
+              <h3><a href="JAVASCRIPT:void(0)">Upper JS Link</a></h3>
+              <div data-module="abstract">Bad.</div>
+            </div>
+            <div class="c-container">
+              <h3><a href="https://safe.example/page">Safe Link</a></h3>
+              <div data-module="abstract">Good.</div>
+            </div>
+        "#;
+        let results = parse_baidu_html_results(html, 10);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].url, "https://safe.example/page");
     }
 
     #[test]
