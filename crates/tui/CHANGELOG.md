@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.10.6] - Unreleased candidate
+## [0.10.6] - 2026-12-19
 
-The Codewhale v0.10.6 source candidate restores tool cards and answers when you reopen a session. You can return to an unanswered question from Home, see what a worker finished before reaching its budget, and confirm which worker to stop on the Fleet board. Terminal and Desktop sign-in share the same local profile.
+Codewhale v0.10.6 adds Agent View (`F6` or `/view`), which lists every conversation, sub-agent and Fleet worker beside the one you are reading, and restores tool cards and answers when you reopen a session. You can return to an unanswered question from Home, see what a worker finished before reaching its budget, and confirm which worker to stop on the Fleet board. Terminal and Desktop sign-in share the same local profile. You can also steer a running turn with images, import a terminal color scheme with `/theme import`, and move an MCP server to another account with `/mcp switch-account`.
 
 ### Added
 
@@ -40,6 +40,13 @@ The Codewhale v0.10.6 source candidate restores tool cards and answers when you 
 - Added automated Simplified Chinese documentation and locale review routing (`zh-hans-review` check, PR/issue auto-labeling with `lang:zh` and `area:localization`, automatic `@SparkofSpike` review requests, and `zh-review:bypass` maintainer escape hatch).
 - With device enrollment enabled, use `codewhale login` or `/login` to approve short-lived access to your account models. You can approve account connectors separately for a trusted project. Remote control requires separate approval for each folder. Provider keys stay in your account vault.
 - In Desktop, you can give a reviewed plugin access for the current workspace session and disconnect it from Connectors. Codewhale checks that access is still active before sending each request. The token stays in memory, separate from terminal credentials.
+- Agent View (`F6` or `/view`) shows every conversation, sub-agent, Fleet run and Fleet worker beside the selected conversation, grouped as Pinned, Needs you, Working, Unread, Recent and Older. Approve or deny waiting decisions from the list, search, pin, mark unread, rename, stop or archive a conversation, see each conversation's model, and cycle between split, list-only and conversation-only layouts with `Tab`. The status line and terminal title count the decisions waiting on you, and `agent_view_on_start` (off by default) opens Agent View when Codewhale starts.
+- Use `codewhale account handoff` to send a Git workspace task to Codewhale Cloud with explicit approval, then follow its result, export a verified patch, or stop the handoff.
+- Reconnect an MCP server to a different account with `/mcp reconnect <name>` or `/mcp switch-account <name>`. Codewhale clears that server's stored grant, asks the provider to revoke it when supported, starts a fresh sign-in that prompts for an account choice, and reconnects so the new account's tools replace the old ones. Cancelling leaves the server clearly signed out or the old connection intact, and the connected account or workspace is shown when the provider reports it. Desktop and the Runtime API expose the same action.
+- Select Cysuo in `/provider` and save your `CYSUO_API_KEY` to use its OpenAI-compatible endpoint. `/model` lists the models your key can use. Thanks [@BaoBaoGitHub](https://github.com/BaoBaoGitHub) ([#7761](https://github.com/codewhale-hq/Codewhale/pull/7761)).
+- Added `codewhale voice setup` to discover or choose shared speech and transcription backends, and **Read this message** to the terminal's assistant reply menu.
+- Send images into a running turn with steer. Steer requests validate and persist image attachments with the steered user message, accept them with the same limits as a new turn, and preserve the exact image blocks when the turn commits. The Runtime API and file-backed sessions replay the steered message with its images.
+- `/theme import <file>` turns a Base16 or Base24 YAML scheme, a Ghostty theme, a Windows Terminal scheme, an iTerm2 `.itermcolors` preset or a Codewhale theme JSON into a `custom:<name>` theme and switches to it. Colors that fall below WCAG AA contrast are raised and listed, and the active custom theme now reloads in the background when its file is saved.
 
 ### Changed
 
@@ -64,6 +71,9 @@ The Codewhale v0.10.6 source candidate restores tool cards and answers when you 
 - The website and the docs now start you with the Codewhale desktop app on macOS and Linux x64, and with the terminal app on Windows. The install page has a section for each app, and the README, the install guide and the first-time guide give the desktop app’s first steps.
 - Provider setup distinguishes saved keys from checked connections. In the model picker, an empty provider search can expand across providers with Esc while keeping your search text. The picker previews the session action and shows shorter price estimates.
 - Codewhale gives a progress update only when something changed: a finding, a decision, or a new plan. While the work is simply continuing, it stays quiet and keeps going.
+- Auto-Review now approves an MCP tool without consulting the reviewer when the tool declares `readOnlyHint: true` and does not declare `destructiveHint: true`. Tools without annotations still go through review, explicit `deny` and `ask` rules still win, and Ask and Accept Edits keep prompting for these tools unless they come from a reviewed plugin.
+- `codewhale exec` and `--output-format stream-json` sessions no longer appear in `codewhale sessions`, the session picker, or the default session lists until you resume one interactively. `--resume <id>` still opens them directly and makes them visible; older sessions without a mode stay listed.
+- Sub-agents, workflow workers and Fleet workers no longer get `request_user_input` or `request_plugin_install` unless their tools list names them. A permission prompt a sub-agent raises is withdrawn and denied after 60 seconds without an answer. Messaging a sub-agent or Fleet worker directly keeps its own model, provider and reasoning level, and a tool list sent with the message can only narrow its tools.
 
 ### Fixed
 
@@ -172,10 +182,27 @@ The Codewhale v0.10.6 source candidate restores tool cards and answers when you 
 - Fleet now shows changes in nested folders on Windows and includes their file hashes in the task result.
 - After you review a plugin or connect an account in Desktop, your conversation can use the new tools without restarting. Desktop keeps your choice when you select **Not now** and shows the source of installed plugins.
 - Plugin installation tests on macOS now work when the temporary directory ends in a slash.
+- Runtime Auto chat classifiers no longer send requests with session keys revoked before admission. If a classifier or parent turn is refused for a stale session key, callers can retry with the same operation key without losing recorded classifier usage. After a session key is revoked or replaced, agents, follow-ups, compaction and other work already in progress stop sending it on their next model request.
+- The changelog marks upcoming versions as unreleased and shows the latest release’s publication date from GitHub.
+- MCP tools, resources, resource templates and prompts are listed in a stable name order regardless of connection or server ordering, so the model catalog and MCP listings stay byte-stable for prompt caching.
+- `codewhale doctor --probe-api` now reads your OpenCode Go account model listing before its live check, as `exec` does, so a working Go key passes. When the listing can't be read, doctor names the reason and suggests replacing the key only when Go refused it.
+- Enabling Fleet mode with a follow-up message during a running turn now lets sub-agents spawned later in that turn read and post on the Fleet board.
+- Codewhale now runs one Git status check at a time for each repository and shares the result. On Windows, a slow repository could previously stack up hundreds of `git.exe` processes and saturate the CPU. A failed status check now reports its error instead of starting four more Git commands. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7809](https://github.com/codewhale-hq/Codewhale/issues/7809), [#7814](https://github.com/codewhale-hq/Codewhale/pull/7814)).
+- On Windows, user skills stored under a relocated `~/.codewhale` directory junction are offered to the model again instead of being quietly limited to explicit `/skill` calls with a path warning ([#7818](https://github.com/codewhale-hq/Codewhale/issues/7818)).
+- Closing a local session on macOS no longer reports “Socket is not connected” when the Runtime disconnects before receiving the closing handshake.
+- The model picker leaves out models that an OpenAI-compatible provider marks as image, video, audio, embedding or other non-chat models. Models with unfamiliar labels stay in the list. Thanks [@founden-bot](https://github.com/founden-bot) ([#7687](https://github.com/codewhale-hq/Codewhale/pull/7687)).
+- A new Git repository with no commits shows its branch name in Desktop instead of "Detached HEAD".
+- Requests no longer carry a `[harness]` status line after every tool result. Version 0.10.5 added that line as new user text on each step and dropped it from the next request, which gave the model a new user message between tool calls and broke prompt-cache reuse at that point. Rate limits on the provider in use and high context use are now reported as saved session history: high context use once, and rate limits with an expiry time, again only if they outlast it. Thanks [@LmeSzinc](https://github.com/LmeSzinc) ([#7812](https://github.com/codewhale-hq/Codewhale/issues/7812)).
+- `[tools.overrides] "prune_context" = { type = "disabled" }` now removes the tool and its context notice. Codewhale no longer adds `prune_context` to the live tool list at half the context window, which reset the cached prefix even when nothing was pruned. The tool now reports how many later tokens a change would resend without cache reuse. Thanks [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX) ([#7810](https://github.com/codewhale-hq/Codewhale/issues/7810)).
+- Failed tool calls now show their reason in the terminal transcript. Errors wrap onto the next line instead of being cut at the edge of the window, including errors that name a file path and long shell failures. Very long errors stay short and name the key that opens the full text. A sub-agent request that fails before the agent starts now has a row too. Thanks [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX) ([#7813](https://github.com/codewhale-hq/Codewhale/issues/7813)).
+- A web search provider you save, on the search card or with `/config search.provider … --save`, now applies to every running session and its sub-agents from their next search, and to sessions opened later. Before, a search could be allowed by that choice but still go to the previous provider. Sub-agents at any depth also follow the main session's current answer. Enabling search keeps the active provider when a profile, environment setting or session choice takes precedence ([#7795](https://github.com/codewhale-hq/Codewhale/issues/7795)).
+- Fleet workers leave out tools you turned off with `type = "disabled"` under `[tools.overrides]`, including in a managed configuration, and sub-agents follow `[search] native = false` ([#7795](https://github.com/codewhale-hq/Codewhale/issues/7795)).
+- A web search provider chosen during a session also applies to its sub-agents ([#7795](https://github.com/codewhale-hq/Codewhale/issues/7795)).
 
 ### Security
 
 - Bundled web and extension dependencies move to patched `semver` releases, closing a denial-of-service advisory in version-range parsing (GHSA-rfgr-cjwv-66j6).
+- Credential files for Grok CLI, DeepSeek Harness and user-consented external provider logins stay unreachable from agent tools. MCP OAuth endpoints must be HTTPS or loopback HTTP, browser sign-in URLs are validated clean, unsafe MCP server and tool names are rejected, and reserved MCP metadata is stripped from tool responses.
 
 ### Known issues
 
