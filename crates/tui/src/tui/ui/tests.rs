@@ -3789,13 +3789,14 @@ async fn mcp_reload_failure_keeps_pending_state_and_live_snapshot() {
         servers: Vec::new(),
     });
     let previous = app.mcp_snapshot.clone();
+    let expected_config_path = app.mcp_config_path.clone();
     let config = Config::default();
     let mut mock = mock_engine_handle();
     let handle = mock.handle.clone();
     let respond = async {
         match mock.rx_op.recv().await.expect("reload op") {
             Op::ReloadMcp { config_path, tx } => {
-                assert_eq!(config_path, PathBuf::from("mcp.json"));
+                assert_eq!(config_path, expected_config_path);
                 let sender = tx.lock().unwrap().take().expect("reload reply sender");
                 sender
                     .send(Err("safe config parse failure".to_string()))

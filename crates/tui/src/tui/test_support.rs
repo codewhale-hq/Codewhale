@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 /// Default `TuiOptions` for tests, pinned to the deepseek-v4-pro fixture route.
 pub(crate) fn test_tui_options(workspace: impl AsRef<Path>) -> crate::tui::app::TuiOptions {
     let workspace = workspace.as_ref().to_path_buf();
+    let mcp_config_path = workspace.join("mcp.json");
     crate::tui::app::TuiOptions {
         model: "deepseek-v4-pro".to_string(),
         workspace,
@@ -27,7 +28,7 @@ pub(crate) fn test_tui_options(workspace: impl AsRef<Path>) -> crate::tui::app::
         max_subagents: 1,
         skills_dir: PathBuf::from("."),
         memory_path: PathBuf::from("memory.md"),
-        mcp_config_path: PathBuf::from("mcp.json"),
+        mcp_config_path,
         use_memory: false,
         // Majority-of-fixtures defaults, measured across the 89 literals this
         // helper replaced. Modules that need the other value say so explicitly.
