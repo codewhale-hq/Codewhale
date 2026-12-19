@@ -377,10 +377,10 @@ const RATE_LIMIT_PAUSE_RECHECK_INTERVAL: Duration = Duration::from_millis(250);
 /// the connection and then stalls — or a gateway answering 429 +
 /// `Retry-After: 3600` forever — wedged the caller indefinitely.
 ///
-/// Streaming paths never carry it: their opens go through
-/// `send_stream_open_with_retry`, which sets no per-request total (a total
-/// would ride on the returned body and hard-cut a live stream), so a stream
-/// stays bounded by its open cap and per-chunk idle checks only.
+/// Streaming opens go through `send_stream_open_with_retry` with no
+/// per-request total, which would hard-cut a live stream. SSE keep-alive
+/// comments reset their per-chunk idle checks, so a blocking call that folds
+/// a stream into one message runs the open and fold inside this envelope.
 pub(super) const NON_STREAMING_REQUEST_ENVELOPE: Duration = Duration::from_secs(1800);
 
 #[cfg(any(test, feature = "test-support"))]
