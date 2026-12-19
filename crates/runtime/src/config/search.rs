@@ -458,11 +458,18 @@ impl super::Config {
 
     #[must_use]
     pub fn applicable_search_choice(&self, saved: PersistedSearchChoice) -> PersistedSearchChoice {
+        let layer_turned_off = self.search_layer_outranks_document
+            && self.search.as_ref().and_then(|search| search.third_party)
+                == Some(SearchThirdParty::Off);
         PersistedSearchChoice {
             provider: saved
                 .provider
                 .filter(|_| !self.saved_search_provider_is_outranked()),
-            ..saved
+            third_party: if layer_turned_off {
+                Some(SearchThirdParty::Off)
+            } else {
+                saved.third_party
+            },
         }
     }
 
@@ -533,7 +540,7 @@ pub fn read_persisted_search_choice(
 mod tests {
     use super::super::Config;
     use super::super::tests::with_search_consent_env;
-    use super::SearchProvider;
+    use super::{SearchProvider, SearchThirdParty};
     use crate::test_support::EnvVarGuard;
 
     #[test]
@@ -569,6 +576,59 @@ mod tests {
             drop(unmanaged);
             let _managed = EnvVarGuard::set("CODEWHALE_MANAGED_CONFIG_PATH", &managed);
             assert_eq!(resolve(None), (SearchProvider::DuckDuckGo, None));
+        });
+    }
+
+    #[test]
+    fn a_higher_layer_that_turns_search_off_outranks_the_saved_answer() {
+        with_search_consent_env(&[], || {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("config.toml");
+            let managed = dir.path().join("managed.toml");
+            std::fs::write(
+                &path,
+                "[search]\nthird_party = \"on\"\n[profiles.locked.search]\nthird_party = \"off\"\n[profiles.open.search]\nthird_party = \"ask\"\n",
+            )
+            .expect("write");
+            let resolve = |profile: Option<&str>| {
+                let config = Config::load(Some(path.clone()), profile).expect("load");
+                (
+                    config.live_search_third_party_resolution(Some(&path)).value,
+                    config.saved_search_choice(Some(&path)).unwrap().third_party,
+                )
+            };
+            let unmanaged = EnvVarGuard::remove("CODEWHALE_MANAGED_CONFIG_PATH");
+            assert_eq!(
+                resolve(None),
+                (SearchThirdParty::On, Some(SearchThirdParty::On))
+            );
+            assert_eq!(
+                resolve(Some("locked")),
+                (SearchThirdParty::Off, Some(SearchThirdParty::Off))
+            );
+            assert_eq!(
+                resolve(Some("open")),
+                (SearchThirdParty::On, Some(SearchThirdParty::On)),
+                "only a layer's off outranks the person's saved answer"
+            );
+            drop(unmanaged);
+
+            std::fs::write(&managed, "[search]\nthird_party = \"off\"\n").expect("write");
+            let _managed = EnvVarGuard::set("CODEWHALE_MANAGED_CONFIG_PATH", &managed);
+            assert_eq!(
+                resolve(None),
+                (SearchThirdParty::Off, Some(SearchThirdParty::Off))
+            );
+            assert_eq!(
+                resolve(Some("open")),
+                (SearchThirdParty::Off, Some(SearchThirdParty::Off))
+            );
+
+            std::fs::write(&managed, "[search]\nprovider = \"bing\"\n").expect("write");
+            assert_eq!(
+                resolve(None),
+                (SearchThirdParty::On, Some(SearchThirdParty::On))
+            );
         });
     }
 }
