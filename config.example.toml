@@ -1056,7 +1056,8 @@ base_url = "https://api.deepseek.com/beta"
 # Baidu, Volcengine, Sofya, Serply, DeepSeek and SearchApi need an api_key;
 # SearXNG needs base_url.
 # API runtime failures and empty responses visibly degrade through DuckDuckGo
-# then Bing. Missing configuration and network-policy denials fail closed.
+# then Bing (Chinese queries try the Baidu HTML SERP in between).
+# Missing configuration and network-policy denials fail closed.
 #
 # [search]
 # provider = "firecrawl"   # firecrawl | bing | duckduckgo | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi

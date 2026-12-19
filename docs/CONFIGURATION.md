@@ -3936,21 +3936,23 @@ graduate behind real gated flags.
 ## Web Search Provider
 
 `web_search` uses keyless Firecrawl by default. Runtime failure or an exhausted
-keyless quota degrades visibly through DuckDuckGo and Bing. China deployments
+keyless quota degrades visibly through DuckDuckGo and Bing; Chinese queries try
+the keyless Baidu HTML SERP between DuckDuckGo and Bing. China deployments
 can explicitly select Baidu, Metaso, Volcengine, or a trusted SearXNG endpoint;
 Codewhale does not guess geography from locale or model provider.
 
 Configured API providers are attempted first. Runtime failure or an empty
-result visibly degrades through DuckDuckGo and then Bing; the structured search
-receipt records every hop. Missing configuration and network-policy denials
-fail closed without sending the query to another provider.
+result visibly degrades through DuckDuckGo and then Bing (after a Baidu HTML
+hop for Chinese queries); the structured search receipt records every hop.
+Missing configuration and network-policy denials fail closed without sending
+the query to another provider.
 
 **Third-party search consent.** `[search] third_party` decides whether a
 search may be sent to a third-party search service: every backend except the
 active route's provider-native search and a self-hosted `base_url` endpoint
 (SearXNG, or a DuckDuckGo-compatible endpoint with `provider = "duckduckgo"`).
-Keyless Firecrawl, DuckDuckGo and Bing scraping and the keyed services are
-third-party.
+Keyless Firecrawl, DuckDuckGo, Bing and Baidu HTML scraping and the keyed
+services are third-party.
 
 - `"ask"` (default): the first search that would use a third-party service in
   an interactive session raises a **Third-party web search** card: choose the

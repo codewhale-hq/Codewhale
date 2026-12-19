@@ -27,6 +27,11 @@ static TAG_RE: OnceLock<Regex> = OnceLock::new();
 static BING_RESULT_RE: OnceLock<Regex> = OnceLock::new();
 static BING_TITLE_RE: OnceLock<Regex> = OnceLock::new();
 static BING_SNIPPET_RE: OnceLock<Regex> = OnceLock::new();
+static BAIDU_BLOCK_RE: OnceLock<Regex> = OnceLock::new();
+static BAIDU_H3_RE: OnceLock<Regex> = OnceLock::new();
+static BAIDU_H3_ANCHOR_RE: OnceLock<Regex> = OnceLock::new();
+static BAIDU_MU_RE: OnceLock<Regex> = OnceLock::new();
+static BAIDU_NOISE_RE: OnceLock<Regex> = OnceLock::new();
 
 fn get_title_re() -> &'static Regex {
     TITLE_RE.get_or_init(|| {
@@ -155,6 +160,179 @@ pub fn parse_bing_results(html: &str, max_results: usize) -> Vec<ScrapedSearchRe
 /// Detect DuckDuckGo bot-challenge interstitial HTML.
 pub fn is_duckduckgo_challenge(html: &str) -> bool {
     html.contains("anomaly-modal") || html.contains("Unfortunately, bots use DuckDuckGo too")
+}
+
+fn get_baidu_block_re() -> &'static Regex {
+    BAIDU_BLOCK_RE.get_or_init(|| {
+        Regex::new(r#"(?is)<div[^>]*\bclass="[^"]*\bc-container\b[^"]*"[^>]*>"#)
+            .expect("baidu block regex pattern is valid")
+    })
+}
+
+fn get_baidu_h3_re() -> &'static Regex {
+    BAIDU_H3_RE.get_or_init(|| {
+        Regex::new(r"(?is)<h3[^>]*>(.*?)</h3>").expect("baidu h3 regex pattern is valid")
+    })
+}
+
+fn get_baidu_h3_anchor_re() -> &'static Regex {
+    BAIDU_H3_ANCHOR_RE.get_or_init(|| {
+        Regex::new(r#"(?is)<a[^>]*href="([^"]*)"[^>]*>(.*?)</a>"#)
+            .expect("baidu h3 anchor regex pattern is valid")
+    })
+}
+
+fn get_baidu_mu_re() -> &'static Regex {
+    BAIDU_MU_RE.get_or_init(|| {
+        Regex::new(r#"(?i)\bmu="([^"]+)""#).expect("baidu mu regex pattern is valid")
+    })
+}
+
+fn get_baidu_noise_re() -> &'static Regex {
+    BAIDU_NOISE_RE.get_or_init(|| {
+        Regex::new(r"(?is)<!--.*?-->|<script[^>]*>.*?</script>|<style[^>]*>.*?</style>")
+            .expect("baidu noise regex pattern is valid")
+    })
+}
+
+/// Detect Baidu's bot-verification interstitial HTML.
+pub fn is_baidu_challenge(html: &str) -> bool {
+    html.contains("wappass.baidu.com") || html.contains("百度安全验证") || html.contains("安全验证")
+}
+
+/// Parse Baidu HTML SERP results. Blocks without a title are cards, not
+/// organic hits, and are skipped; the `mu` attribute carries the destination
+/// URL while the visible href is a `www.baidu.com/link?url=` redirect.
+pub fn parse_baidu_html_results(html: &str, max_results: usize) -> Vec<ScrapedSearchResult> {
+    let blocks: Vec<_> = get_baidu_block_re().find_iter(html).collect();
+    let mut results = Vec::new();
+    for (index, block_match) in blocks.iter().enumerate() {
+        if results.len() >= max_results {
+            break;
+        }
+        let end = blocks
+            .get(index + 1)
+            .map_or(html.len(), |next| next.start());
+        let open_tag = block_match.as_str();
+        let block = &html[block_match.start()..end];
+        let Some(h3) = get_baidu_h3_re().captures(block) else {
+            continue;
+        };
+        let h3_html = h3.get(1).map(|m| m.as_str()).unwrap_or("");
+        let (href, title_html) = match get_baidu_h3_anchor_re().captures(h3_html) {
+            Some(anchor) => (
+                anchor.get(1).map(|m| m.as_str()).unwrap_or(""),
+                anchor.get(2).map(|m| m.as_str()).unwrap_or(""),
+            ),
+            None => ("", h3_html),
+        };
+        let title = normalize_text(title_html);
+        if title.is_empty() {
+            continue;
+        }
+        let mu = get_baidu_mu_re()
+            .captures(open_tag)
+            .and_then(|cap| cap.get(1))
+            .map(|m| m.as_str());
+        let url = normalize_baidu_html_url(mu, href);
+        if url.is_empty() || is_known_spam_url(&url) || is_baidu_ad_url(&url) {
+            continue;
+        }
+        let after_h3 = &block[h3.get(0).map_or(0, |m| m.end())..];
+        let snippet = baidu_snippet(after_h3).filter(|s| !s.is_empty());
+        results.push(ScrapedSearchResult {
+            title,
+            url,
+            snippet,
+        });
+    }
+    results
+}
+
+const BAIDU_SNIPPET_MAX_CHARS: usize = 240;
+
+fn baidu_snippet(fragment: &str) -> Option<String> {
+    let marker = fragment.find("data-module=\"abstract\"")?;
+    let open_end = fragment[marker..]
+        .find('>')
+        .map(|close| marker + close + 1)?;
+    let rest = &fragment[open_end..];
+    let region = &rest[..closing_div_offset(rest).unwrap_or(rest.len())];
+    let cleaned = normalize_text(&get_baidu_noise_re().replace_all(region, " "));
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(BAIDU_SNIPPET_MAX_CHARS).collect())
+}
+
+/// Offset of the `</div>` that closes a `<div>` whose opening tag just ended
+/// before `rest`. Baidu nests elements inside the abstract container, so the
+/// snippet must stop at the matching close rather than run to the block end.
+fn closing_div_offset(rest: &str) -> Option<usize> {
+    let bytes = rest.as_bytes();
+    let tag_at = |at: usize, needle: &[u8]| {
+        bytes
+            .get(at..at + needle.len())
+            .is_some_and(|slice| slice.eq_ignore_ascii_case(needle))
+    };
+    let mut depth = 1usize;
+    let mut cursor = 0usize;
+    while let Some(relative) = rest[cursor..].find('<') {
+        let at = cursor + relative;
+        let is_close = tag_at(at, b"</div")
+            && bytes
+                .get(at + 5)
+                .is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b'>');
+        let is_open = tag_at(at, b"<div")
+            && bytes
+                .get(at + 4)
+                .is_some_and(|byte| byte.is_ascii_whitespace() || matches!(*byte, b'>' | b'/'));
+        if is_close || is_open {
+            if is_close {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at);
+                }
+            } else {
+                depth += 1;
+            }
+            cursor = rest[at..].find('>').map_or(rest.len(), |gt| at + gt + 1);
+        } else {
+            cursor = at + 1;
+        }
+    }
+    None
+}
+
+fn normalize_baidu_html_url(mu: Option<&str>, href: &str) -> String {
+    if let Some(mu) = mu {
+        let decoded = decode_html_entities(mu.trim());
+        if decoded.starts_with("http://") || decoded.starts_with("https://") {
+            return decoded;
+        }
+    }
+    let href = decode_html_entities(href.trim());
+    if href.starts_with("//") {
+        return format!("https:{href}");
+    }
+    if href.starts_with('/') {
+        return format!("https://www.baidu.com{href}");
+    }
+    href
+}
+
+/// Baidu promoted cards keep their landing page behind a `baidu.php` jump URL
+/// rather than the destination in `mu`; a title-bearing ad card otherwise
+/// looks like an organic hit.
+fn is_baidu_ad_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    host.eq_ignore_ascii_case("www.baidu.com") && parsed.path().starts_with("/baidu.php")
 }
 
 /// Evidence-based filter for the domain family in #964. A broad same-domain
@@ -577,6 +755,84 @@ mod tests {
         ));
         assert!(!is_duckduckgo_challenge(
             r#"<a class="result__a" href="https://example.com">ok</a>"#
+        ));
+    }
+
+    #[test]
+    fn parses_baidu_html_results_skips_cards_and_reads_mu() {
+        let html = r#"
+            <div class="result c-container xpath-log new-pmd" mu="https://docs.example.com/guide">
+              <h3 class="cosc-title"><a href="http://www.baidu.com/link?url=abc">Example <em>Guide</em></a></h3>
+              <div data-module="abstract" class="content-gap_3jlQr">
+                A concise <b>summary</b> of the guide.
+                <script>var track = 1;</script>
+              </div>
+              <div class="extra">Copied footer</div>
+            </div>
+            <div class="result-op c-container" mu="http://nourl.ubs.baidu.com/279">
+              <div>Card without a heading</div>
+            </div>
+            <div class="result c-container" mu="https://no-abstract.example.com/page">
+              <h3><a href="/link?url=xyz">No abstract</a></h3>
+            </div>
+        "#;
+        let results = parse_baidu_html_results(html, 10);
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].title, "Example Guide");
+        assert_eq!(results[0].url, "https://docs.example.com/guide");
+        assert_eq!(
+            results[0].snippet.as_deref(),
+            Some("A concise summary of the guide.")
+        );
+        assert_eq!(results[1].title, "No abstract");
+        assert_eq!(results[1].url, "https://no-abstract.example.com/page");
+        assert_eq!(results[1].snippet, None);
+    }
+
+    #[test]
+    fn baidu_html_url_falls_back_to_href_when_mu_is_missing() {
+        let html = r#"
+            <div class="c-container">
+              <h3><a href="//example.com/from-href">Fallback</a></h3>
+              <div data-module="abstract">Snippet.</div>
+            </div>
+        "#;
+        let results = parse_baidu_html_results(html, 5);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].url, "https://example.com/from-href");
+    }
+
+    #[test]
+    fn parses_baidu_html_results_skips_promoted_baidu_redirects() {
+        let html = r#"
+            <div class="result c-container" mu="https://www.baidu.com/baidu.php?url=abc">
+              <h3><a href="http://www.baidu.com/baidu.php?url=abc">Sponsored Card</a></h3>
+            </div>
+            <div class="result c-container">
+              <h3><a href="https://www.baidu.com/baidu.php?url=def">Sponsored Without mu</a></h3>
+            </div>
+            <div class="result c-container xpath-log new-pmd" mu="https://docs.example.com/guide">
+              <h3><a href="http://www.baidu.com/link?url=xyz">Organic Hit</a></h3>
+              <div data-module="abstract">Real result.</div>
+            </div>
+        "#;
+        let results = parse_baidu_html_results(html, 5);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title, "Organic Hit");
+        assert_eq!(results[0].url, "https://docs.example.com/guide");
+    }
+
+    #[test]
+    fn is_baidu_challenge_detects_verification_interstitial() {
+        assert!(is_baidu_challenge(
+            r#"<html><body>百度安全验证</body></html>"#
+        ));
+        assert!(is_baidu_challenge(
+            r#"<a href="https://wappass.baidu.com/static/captcha/tuxing.html">"#
+        ));
+        assert!(!is_baidu_challenge(
+            r#"<div class="result c-container"><h3>正常结果</h3></div>"#
         ));
     }
 }
