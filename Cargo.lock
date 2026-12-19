@@ -1948,6 +1948,7 @@ dependencies = [
  "codewhale-snapshot",
  "codewhale-telemetry",
  "codewhale-tools",
+ "codewhale-tui-integrations",
  "codewhale-tui-kit",
  "codewhale-util",
  "codewhale-workflow",
@@ -1998,6 +1999,26 @@ dependencies = [
  "windows",
  "windows-sys 0.61.2",
  "wiremock",
+]
+
+[[package]]
+name = "codewhale-tui-integrations"
+version = "0.10.6"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "codewhale-config",
+ "codewhale-engine",
+ "codewhale-palette",
+ "codewhale-runtime",
+ "dirs 7.0.0",
+ "ratatui",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
 ]
 
 [[package]]

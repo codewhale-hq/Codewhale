@@ -23,27 +23,27 @@ use super::receipt::write_atomic;
 use super::skin::{self, SKIN_SOURCE};
 use super::{brand, scene};
 
-pub(crate) const BUNDLE_DIR: &str = "bundle";
-pub(crate) const BUNDLE_PACKAGE_NAME: &str = "codewhale-dsh-bundle";
-pub(crate) const BUNDLE_PATCH_FILE: &str = "cordis.patch.yml";
-pub(crate) const BUNDLE_PROFILE: &str = "codewhale";
-pub(crate) const BUNDLE_CLIENT_FILE: &str = "lib/client.js";
-pub(crate) const BUNDLE_INDEX_FILE: &str = "lib/index.js";
+pub const BUNDLE_DIR: &str = "bundle";
+pub const BUNDLE_PACKAGE_NAME: &str = "codewhale-dsh-bundle";
+pub const BUNDLE_PATCH_FILE: &str = "cordis.patch.yml";
+pub const BUNDLE_PROFILE: &str = "codewhale";
+pub const BUNDLE_CLIENT_FILE: &str = "lib/client.js";
+pub const BUNDLE_INDEX_FILE: &str = "lib/index.js";
 /// Last row of `cordis.patch.yml` when the skin is enabled. Appended after the
 /// identity overlay so the `--patch` overlay file stays byte-identical.
-pub(crate) const SKIN_INSERT_YAML: &str =
+pub const SKIN_INSERT_YAML: &str =
     "- insert: [{ id: codewhale-skin, name: codewhale-dsh-bundle }]\n";
 
 /// Which shipped DSH app bundle the dedicated profile boots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum DshAppBundle {
+pub enum DshAppBundle {
     Web,
     Headless,
 }
 
 impl DshAppBundle {
-    pub(crate) fn parse(value: &str) -> Option<Self> {
+    pub fn parse(value: &str) -> Option<Self> {
         match value {
             "web" => Some(Self::Web),
             "headless" => Some(Self::Headless),
@@ -51,7 +51,7 @@ impl DshAppBundle {
         }
     }
 
-    pub(crate) fn package_name(self) -> &'static str {
+    pub fn package_name(self) -> &'static str {
         match self {
             Self::Web => "@deepseek-ai/dsh-web-app",
             Self::Headless => "@deepseek-ai/dsh-headless",
@@ -61,36 +61,36 @@ impl DshAppBundle {
 
 /// Durable facts about an installed bundle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct DshBundleRecord {
-    pub(crate) installed_at: String,
-    pub(crate) updated_at: String,
-    pub(crate) profile: String,
+pub struct DshBundleRecord {
+    pub installed_at: String,
+    pub updated_at: String,
+    pub profile: String,
     /// `$DSH_HOME/profiles/codewhale` (DSH-owned).
-    pub(crate) profile_dir: PathBuf,
+    pub profile_dir: PathBuf,
     /// `$CODEWHALE_HOME/integrations/dsh/bundle` (Codewhale-owned).
-    pub(crate) bundle_dir: PathBuf,
-    pub(crate) package_name: String,
-    pub(crate) package_version: String,
+    pub bundle_dir: PathBuf,
+    pub package_name: String,
+    pub package_version: String,
     /// SHA-256 of `cordis.patch.yml` (identical to the overlay text).
-    pub(crate) patch_sha256: String,
-    pub(crate) app_bundle: DshAppBundle,
+    pub patch_sha256: String,
+    pub app_bundle: DshAppBundle,
     /// Where the app bundle was linked from (the installed launcher).
-    pub(crate) app_bundle_source: PathBuf,
-    pub(crate) pnpm_version: String,
+    pub app_bundle_source: PathBuf,
+    pub pnpm_version: String,
     /// SHA-256 of the combined `dsh plugin` output (never the text itself).
-    pub(crate) pnpm_output_sha256: String,
+    pub pnpm_output_sha256: String,
 }
 
 /// Availability of the plugin path on this machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum BundleAvailability {
+pub enum BundleAvailability {
     Available { pnpm_version: String },
     NotAvailable { reason: String },
 }
 
 impl BundleAvailability {
-    pub(crate) fn label(&self) -> String {
+    pub fn label(&self) -> String {
         match self {
             Self::Available { pnpm_version } => format!("available (pnpm {pnpm_version})"),
             Self::NotAvailable { reason } => format!("not available: {reason}"),
@@ -115,7 +115,7 @@ fn find_on_path(path: Option<&std::ffi::OsString>, names: &[&str]) -> Option<Pat
 }
 
 /// Probe pnpm on `PATH` (dsh shells out to it by name).
-pub(crate) fn bundle_availability(
+pub fn bundle_availability(
     path: Option<&std::ffi::OsString>,
     runner: &dyn DshRunner,
 ) -> BundleAvailability {
@@ -153,7 +153,7 @@ pub(crate) fn bundle_availability(
 
 /// Resolve the installed launcher's package root (`…/@deepseek-ai/dsh`)
 /// from the `dsh` binary path (an npm bin shim symlink to `lib/bin.js`).
-pub(crate) fn launcher_package_root(binary: &Path) -> Option<PathBuf> {
+pub fn launcher_package_root(binary: &Path) -> Option<PathBuf> {
     let resolved = std::fs::canonicalize(binary).ok()?;
     // …/@deepseek-ai/dsh/lib/bin.js → …/@deepseek-ai/dsh
     let mut dir = resolved.parent()?.to_path_buf();
@@ -184,7 +184,7 @@ fn is_dsh_package_root(dir: &Path) -> bool {
 
 /// The shipped app bundle directory inside the installed launcher, if it
 /// declares `dsh.bundle.patch`.
-pub(crate) fn app_bundle_source(binary: &Path, app: DshAppBundle) -> Result<PathBuf> {
+pub fn app_bundle_source(binary: &Path, app: DshAppBundle) -> Result<PathBuf> {
     let root = launcher_package_root(binary).ok_or_else(|| {
         anyhow::anyhow!(
             "cannot locate the installed dsh package root from {}",
@@ -203,7 +203,7 @@ pub(crate) fn app_bundle_source(binary: &Path, app: DshAppBundle) -> Result<Path
     Ok(dir)
 }
 
-pub(crate) fn bundle_version(codewhale_version: &str, patch_sha256: &str) -> String {
+pub fn bundle_version(codewhale_version: &str, patch_sha256: &str) -> String {
     format!(
         "{codewhale_version}+dsh.{}",
         &patch_sha256[..12.min(patch_sha256.len())]
@@ -212,7 +212,7 @@ pub(crate) fn bundle_version(codewhale_version: &str, patch_sha256: &str) -> Str
 
 /// Identity overlay plus the optional skin insert row. The `--patch` overlay
 /// file is never this text — only the dedicated profile's `cordis.patch.yml`.
-pub(crate) fn render_bundle_patch(overlay_text: &str, skin: bool) -> String {
+pub fn render_bundle_patch(overlay_text: &str, skin: bool) -> String {
     if !skin {
         return overlay_text.to_string();
     }
@@ -227,7 +227,7 @@ pub(crate) fn render_bundle_patch(overlay_text: &str, skin: bool) -> String {
 /// Files the bundle package consists of (all Codewhale-owned). `ocean` only
 /// matters with `skin`: it splices the ambient scene into `lib/client.js`
 /// (dsh serves one client file per plugin, so there is no `lib/scene.js`).
-pub(crate) fn render_bundle_files(
+pub fn render_bundle_files(
     codewhale_version: &str,
     overlay_text: &str,
     skin: bool,
@@ -304,7 +304,7 @@ pub(crate) fn render_bundle_files(
 
 /// Write (or rewrite) the bundle package. Returns the identity-overlay SHA-256
 /// (not the on-disk patch hash, which may include the skin insert row).
-pub(crate) fn write_bundle(
+pub fn write_bundle(
     bundle_dir: &Path,
     codewhale_version: &str,
     overlay_text: &str,
@@ -339,7 +339,7 @@ fn remove_client_half(bundle_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn remove_bundle_files(bundle_dir: &Path) -> Result<Vec<PathBuf>> {
+pub fn remove_bundle_files(bundle_dir: &Path) -> Result<Vec<PathBuf>> {
     let mut removed = Vec::new();
     for name in [
         "package.json",
@@ -365,7 +365,7 @@ pub(crate) fn remove_bundle_files(bundle_dir: &Path) -> Result<Vec<PathBuf>> {
 /// On-disk client half vs the receipt's skin/ocean decision. `None` means in
 /// sync. The scene lives inside `lib/client.js`, so the byte comparison covers
 /// it: an ocean toggle or a drifted scene reads as a modified client half.
-pub(crate) fn client_half_stale(bundle_dir: &Path, skin: bool, ocean: bool) -> Option<String> {
+pub fn client_half_stale(bundle_dir: &Path, skin: bool, ocean: bool) -> Option<String> {
     let client = bundle_dir.join(BUNDLE_CLIENT_FILE);
     let present = client.is_file();
     if skin {
@@ -388,11 +388,11 @@ pub(crate) fn client_half_stale(bundle_dir: &Path, skin: bool, ocean: bool) -> O
 
 /// Outcome of one `dsh plugin …` invocation (output is hashed, not kept).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PluginCommandOutcome {
-    pub(crate) args: Vec<String>,
-    pub(crate) success: bool,
-    pub(crate) output_sha256: String,
-    pub(crate) output_excerpt: String,
+pub struct PluginCommandOutcome {
+    pub args: Vec<String>,
+    pub success: bool,
+    pub output_sha256: String,
+    pub output_excerpt: String,
 }
 
 fn run_dsh_plugin(
@@ -435,7 +435,7 @@ fn run_dsh_plugin(
 
 /// Install the app bundle (linked from the installed launcher) and then the
 /// Codewhale bundle, in that order so Codewhale's rows patch last.
-pub(crate) fn install_into_profile(
+pub fn install_into_profile(
     runner: &dyn DshRunner,
     detection: &DshDetection,
     app: DshAppBundle,
@@ -470,7 +470,7 @@ pub(crate) fn install_into_profile(
     Ok((app_source, outcomes))
 }
 
-pub(crate) fn remove_from_profile(
+pub fn remove_from_profile(
     runner: &dyn DshRunner,
     detection: &DshDetection,
 ) -> Result<PluginCommandOutcome> {
@@ -495,7 +495,7 @@ pub(crate) fn remove_from_profile(
 
 /// Read the dedicated profile's `dsh.profile.bundles` (DSH-owned manifest,
 /// read-only) so status can prove the bundle is actually composed.
-pub(crate) fn profile_bundles(profile_dir: &Path) -> Option<Vec<String>> {
+pub fn profile_bundles(profile_dir: &Path) -> Option<Vec<String>> {
     let text = std::fs::read_to_string(profile_dir.join("package.json")).ok()?;
     let json: serde_json::Value = serde_json::from_str(&text).ok()?;
     Some(

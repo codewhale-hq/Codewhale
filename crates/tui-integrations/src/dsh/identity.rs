@@ -10,37 +10,37 @@ use sha2::{Digest, Sha256};
 
 /// Non-secret facts about the route Codewhale is currently configured to use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct CodewhaleRouteIdentity {
+pub struct CodewhaleRouteIdentity {
     /// Exact configured provider id (e.g. `deepseek`, `ollama`, `zai`, or a
     /// named custom table key).
-    pub(crate) provider_id: String,
+    pub provider_id: String,
     /// Human label for the provider.
-    pub(crate) provider_label: String,
+    pub provider_label: String,
     /// Exact model id put on the wire.
-    pub(crate) model: String,
+    pub model: String,
     /// Resolved base URL (structural; must not carry credentials).
-    pub(crate) base_url: String,
+    pub base_url: String,
     /// Wire protocol Codewhale speaks to this endpoint.
-    pub(crate) protocol: WireProtocol,
+    pub protocol: WireProtocol,
     /// Canonical credential env var name for the provider, if it has one.
-    pub(crate) api_key_env: Option<String>,
+    pub api_key_env: Option<String>,
     /// True when the route is a keyless self-hosted endpoint (loopback
     /// Ollama/LM Studio/vLLM/SGLang): no credential reference is written.
-    pub(crate) keyless_local: bool,
+    pub keyless_local: bool,
     /// Codewhale reasoning tier as configured (`off|low|medium|high|xhigh|max|ultra`).
-    pub(crate) reasoning_effort: Option<String>,
+    pub reasoning_effort: Option<String>,
     /// Codewhale sandbox mode (`read-only|workspace-write|danger-full-access|external-sandbox`).
-    pub(crate) sandbox_mode: Option<String>,
+    pub sandbox_mode: Option<String>,
     /// Codewhale approval policy (`suggest|auto|never`).
-    pub(crate) approval_policy: Option<String>,
-    pub(crate) yolo: bool,
+    pub approval_policy: Option<String>,
+    pub yolo: bool,
     /// Workspace the launch is bound to.
-    pub(crate) workspace: String,
+    pub workspace: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum WireProtocol {
+pub enum WireProtocol {
     ChatCompletions,
     Responses,
     AnthropicMessages,
@@ -50,14 +50,14 @@ pub(crate) enum WireProtocol {
 /// DSH permission mode mirrored from the Codewhale posture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum DshPermissionMode {
+pub enum DshPermissionMode {
     ReadOnly,
     WorkspaceWrite,
     DangerFullAccess,
 }
 
 impl DshPermissionMode {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::ReadOnly => "read-only",
             Self::WorkspaceWrite => "workspace-write",
@@ -69,7 +69,7 @@ impl DshPermissionMode {
 /// Which DSH adapter carries the route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum DshAdapter {
+pub enum DshAdapter {
     /// `@deepseek-ai/dsh-llm-deepseek`, route id `deepseek-official`.
     DeepseekNative,
     /// `@deepseek-ai/dsh-llm-pi-ai` hand-declared route. The route names the
@@ -82,24 +82,24 @@ pub(crate) enum DshAdapter {
 
 /// The identity as it will be written into the overlay, plus disclosures.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct MappedIdentity {
-    pub(crate) source: CodewhaleRouteIdentity,
-    pub(crate) adapter: DshAdapter,
+pub struct MappedIdentity {
+    pub source: CodewhaleRouteIdentity,
+    pub adapter: DshAdapter,
     /// DSH `reasoningEffort` (`off|high|max`) for the native adapter; `None`
     /// when Codewhale has no explicit tier or the adapter cannot express it.
-    pub(crate) dsh_reasoning_effort: Option<String>,
-    pub(crate) permission_mode: DshPermissionMode,
+    pub dsh_reasoning_effort: Option<String>,
+    pub permission_mode: DshPermissionMode,
     /// Facts the user must know that the overlay cannot enforce.
-    pub(crate) disclosures: Vec<String>,
+    pub disclosures: Vec<String>,
 }
 
 impl MappedIdentity {
-    pub(crate) fn mappable(&self) -> bool {
+    pub fn mappable(&self) -> bool {
         !matches!(self.adapter, DshAdapter::Unsupported { .. })
     }
 
     /// The `provider` value DSH sees for this route.
-    pub(crate) fn dsh_provider(&self) -> Option<&str> {
+    pub fn dsh_provider(&self) -> Option<&str> {
         match &self.adapter {
             DshAdapter::DeepseekNative => Some("deepseek-official"),
             DshAdapter::PiAiOpenAiCompatible { route_id } => Some(route_id),
@@ -109,7 +109,7 @@ impl MappedIdentity {
 }
 
 /// Map a Codewhale reasoning tier onto DSH's `off | high | max`.
-pub(crate) fn dsh_reasoning_effort(effort: Option<&str>) -> Option<&'static str> {
+pub fn dsh_reasoning_effort(effort: Option<&str>) -> Option<&'static str> {
     match effort.map(|e| e.trim().to_ascii_lowercase()).as_deref() {
         None | Some("") => None,
         Some("off" | "none" | "disabled" | "false") => Some("off"),
@@ -121,7 +121,7 @@ pub(crate) fn dsh_reasoning_effort(effort: Option<&str>) -> Option<&'static str>
 
 /// Mirror the Codewhale posture. Full access is only granted when Codewhale
 /// itself runs with full access *and* the caller confirmed it explicitly.
-pub(crate) fn permission_mode_for(
+pub fn permission_mode_for(
     identity: &CodewhaleRouteIdentity,
     allow_full_access: bool,
 ) -> (DshPermissionMode, Option<String>) {
@@ -203,7 +203,7 @@ fn base_url_is_structural(url: &str) -> Result<(), String> {
 /// `<baseURL>/chat/completions` with no protocol switch — so
 /// Responses-dialect DeepSeek routes (e.g. `deepseek-v4-flash`) ride the
 /// pi-ai hand-declared route instead.
-pub(crate) fn pi_ai_api_for(protocol: WireProtocol) -> &'static str {
+pub fn pi_ai_api_for(protocol: WireProtocol) -> &'static str {
     match protocol {
         WireProtocol::ChatCompletions => "openai-completions",
         WireProtocol::Responses => "openai-responses",
@@ -224,10 +224,7 @@ fn route_id_for(provider_id: &str) -> String {
     out.trim_end_matches('-').to_string()
 }
 
-pub(crate) fn map_identity(
-    identity: &CodewhaleRouteIdentity,
-    allow_full_access: bool,
-) -> MappedIdentity {
+pub fn map_identity(identity: &CodewhaleRouteIdentity, allow_full_access: bool) -> MappedIdentity {
     let mut disclosures = Vec::new();
     let (permission_mode, note) = permission_mode_for(identity, allow_full_access);
     if let Some(note) = note {
@@ -325,7 +322,7 @@ fn yaml_str(value: &str) -> String {
 
 /// Render the DSH `--patch` overlay for a mapped identity. Deterministic for
 /// a given identity so its SHA-256 can detect drift.
-pub(crate) fn render_overlay(mapped: &MappedIdentity) -> Option<String> {
+pub fn render_overlay(mapped: &MappedIdentity) -> Option<String> {
     let src = &mapped.source;
     let mut out = String::new();
     out.push_str("# DeepSeek Harness connected through Codewhale.\n");
@@ -384,7 +381,7 @@ pub(crate) fn render_overlay(mapped: &MappedIdentity) -> Option<String> {
     Some(out)
 }
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     hex_lower(&hasher.finalize())

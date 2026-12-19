@@ -18,11 +18,11 @@ use super::skin::SkinTokens;
 use codewhale_palette::UiTheme;
 
 /// `localStorage` key that turns the scene off in the browser (`"off"`).
-pub(crate) const OCEAN_STORAGE_KEY: &str = "codewhale.ocean";
+pub const OCEAN_STORAGE_KEY: &str = "codewhale.ocean";
 /// Body class that turns the scene off in the browser.
-pub(crate) const OCEAN_OFF_CLASS: &str = "codewhale-ocean-off";
+pub const OCEAN_OFF_CLASS: &str = "codewhale-ocean-off";
 /// `window` handle the scene exposes (`start`, `stop`, `setIntensity`, `setScheme`).
-pub(crate) const OCEAN_WINDOW_HANDLE: &str = "__codewhaleOcean";
+pub const OCEAN_WINDOW_HANDLE: &str = "__codewhaleOcean";
 
 /// Alpha of `--dsw-alias-bg-base` while the scene is on. The frame and the
 /// centre column both paint this token, so the effective veil over the main
@@ -35,11 +35,11 @@ const SIDEBAR_VEIL_ALPHA: &str = "0.78";
 
 /// The scene script fragment: defines `createOcean(palette)`; no module
 /// syntax, no top-level side effects.
-pub(crate) fn bundle_scene_js() -> &'static str {
+pub fn bundle_scene_js() -> &'static str {
     include_str!("scene.js")
 }
 
-pub(crate) fn scene_sha256() -> String {
+pub fn scene_sha256() -> String {
     sha256_hex(bundle_scene_js().as_bytes())
 }
 
@@ -63,7 +63,7 @@ fn rgba(color: Color, alpha: &str) -> String {
 
 /// Palette the scene reads: `{ light: {base, accent, ink, dim}, dark: {...} }`,
 /// rendered from the same TUI palettes as the skin tokens.
-pub(crate) fn ocean_palette() -> BTreeMap<&'static str, BTreeMap<&'static str, String>> {
+pub fn ocean_palette() -> BTreeMap<&'static str, BTreeMap<&'static str, String>> {
     fn one(theme: &UiTheme) -> BTreeMap<&'static str, String> {
         let mut m = BTreeMap::new();
         m.insert("base", hex(theme.surface_bg));
@@ -79,14 +79,14 @@ pub(crate) fn ocean_palette() -> BTreeMap<&'static str, BTreeMap<&'static str, S
     map
 }
 
-pub(crate) fn ocean_palette_json() -> String {
+pub fn ocean_palette_json() -> String {
     serde_json::to_string_pretty(&ocean_palette()).expect("ocean palette is json")
 }
 
 /// Background tokens re-issued as translucent rgba while the scene is on.
 /// Same colours as the skin table (`bg-base` = `surface_bg`; the sidebar
 /// takes `panel_bg`), so with the scene off nothing shifts.
-pub(crate) fn ocean_veil_tokens() -> BTreeMap<String, SkinTokens> {
+pub fn ocean_veil_tokens() -> BTreeMap<String, SkinTokens> {
     let (light, dark) = super::skin::browser_themes();
     let mut map = BTreeMap::new();
     map.insert(
@@ -106,6 +106,6 @@ pub(crate) fn ocean_veil_tokens() -> BTreeMap<String, SkinTokens> {
     map
 }
 
-pub(crate) fn ocean_veil_json() -> String {
+pub fn ocean_veil_json() -> String {
     serde_json::to_string_pretty(&ocean_veil_tokens()).expect("ocean veil is json")
 }

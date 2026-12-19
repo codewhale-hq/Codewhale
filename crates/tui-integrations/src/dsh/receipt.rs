@@ -12,12 +12,12 @@ use serde::{Deserialize, Serialize};
 
 use super::identity::MappedIdentity;
 
-pub(crate) const RECEIPT_SCHEMA_VERSION: u32 = 1;
-pub(crate) const MAX_HISTORY: usize = 256;
+pub const RECEIPT_SCHEMA_VERSION: u32 = 1;
+pub const MAX_HISTORY: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum DshReceiptEvent {
+pub enum DshReceiptEvent {
     Connect,
     Update,
     Disable,
@@ -28,7 +28,7 @@ pub(crate) enum DshReceiptEvent {
 }
 
 impl DshReceiptEvent {
-    pub(crate) fn as_str(&self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             Self::Connect => "connect",
             Self::Update => "update",
@@ -47,58 +47,58 @@ fn default_true() -> bool {
 
 /// The live connection record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct DshConnectionRecord {
-    pub(crate) connected_at: String,
-    pub(crate) updated_at: String,
-    pub(crate) dsh_version: Option<String>,
-    pub(crate) dsh_binary: Option<PathBuf>,
-    pub(crate) dsh_home: PathBuf,
+pub struct DshConnectionRecord {
+    pub connected_at: String,
+    pub updated_at: String,
+    pub dsh_version: Option<String>,
+    pub dsh_binary: Option<PathBuf>,
+    pub dsh_home: PathBuf,
     /// `web` or `headless`.
-    pub(crate) profile: String,
-    pub(crate) overlay_path: PathBuf,
-    pub(crate) overlay_sha256: String,
+    pub profile: String,
+    pub overlay_path: PathBuf,
+    pub overlay_sha256: String,
     /// Palette applied through the bundle profile via `overrideTokens`.
     /// Serialized as `skin` (the receipt field the spec names); older
     /// documents that wrote `skin_enabled` still load.
     #[serde(default, rename = "skin", alias = "skin_enabled")]
-    pub(crate) skin_enabled: bool,
-    pub(crate) skin_path: Option<PathBuf>,
+    pub skin_enabled: bool,
+    pub skin_path: Option<PathBuf>,
     /// SHA-256 of the rendered TOKENS JSON (not of a stylesheet).
-    pub(crate) skin_sha256: Option<String>,
+    pub skin_sha256: Option<String>,
     /// Ambient ocean scene spliced into the bundle's client half (only
     /// meaningful with `skin`). Serialized as `ocean`; receipts written before
     /// the scene existed load as `true` (the default) and are reported stale
     /// by the client-half byte check until `update` rewrites them.
     #[serde(default = "default_true", rename = "ocean")]
-    pub(crate) ocean_enabled: bool,
-    pub(crate) disabled: bool,
+    pub ocean_enabled: bool,
+    pub disabled: bool,
     /// Documented plugin path, when installed into the dedicated profile.
     #[serde(default)]
-    pub(crate) bundle: Option<super::bundle::DshBundleRecord>,
-    pub(crate) identity: MappedIdentity,
+    pub bundle: Option<super::bundle::DshBundleRecord>,
+    pub identity: MappedIdentity,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct DshReceiptEntry {
-    pub(crate) event: DshReceiptEvent,
-    pub(crate) at: String,
-    pub(crate) codewhale_version: String,
-    pub(crate) dsh_version: Option<String>,
-    pub(crate) dsh_home: PathBuf,
-    pub(crate) overlay_sha256: Option<String>,
-    pub(crate) skin_sha256: Option<String>,
+pub struct DshReceiptEntry {
+    pub event: DshReceiptEvent,
+    pub at: String,
+    pub codewhale_version: String,
+    pub dsh_version: Option<String>,
+    pub dsh_home: PathBuf,
+    pub overlay_sha256: Option<String>,
+    pub skin_sha256: Option<String>,
     /// `provider/model` the overlay pinned, when applicable.
-    pub(crate) identity_summary: Option<String>,
-    pub(crate) permission_mode: Option<String>,
-    pub(crate) note: Option<String>,
+    pub identity_summary: Option<String>,
+    pub permission_mode: Option<String>,
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct DshReceiptDocument {
-    pub(crate) schema_version: u32,
-    pub(crate) current: Option<DshConnectionRecord>,
+pub struct DshReceiptDocument {
+    pub schema_version: u32,
+    pub current: Option<DshConnectionRecord>,
     #[serde(default)]
-    pub(crate) history: Vec<DshReceiptEntry>,
+    pub history: Vec<DshReceiptEntry>,
 }
 
 impl Default for DshReceiptDocument {
@@ -112,7 +112,7 @@ impl Default for DshReceiptDocument {
 }
 
 impl DshReceiptDocument {
-    pub(crate) fn load(path: &Path) -> Result<Self> {
+    pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read(path) {
             Ok(bytes) => {
                 let doc: Self = serde_json::from_slice(&bytes)
@@ -134,7 +134,7 @@ impl DshReceiptDocument {
         }
     }
 
-    pub(crate) fn push(&mut self, entry: DshReceiptEntry) {
+    pub fn push(&mut self, entry: DshReceiptEntry) {
         self.history.push(entry);
         if self.history.len() > MAX_HISTORY {
             let excess = self.history.len() - MAX_HISTORY;
@@ -142,7 +142,7 @@ impl DshReceiptDocument {
         }
     }
 
-    pub(crate) fn save(&self, path: &Path) -> Result<()> {
+    pub fn save(&self, path: &Path) -> Result<()> {
         let parent = path
             .parent()
             .ok_or_else(|| anyhow::anyhow!("receipt path has no parent"))?;
@@ -154,7 +154,7 @@ impl DshReceiptDocument {
 
 /// Write via a sibling temp file + rename so a crash never leaves a torn
 /// receipt or overlay behind.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| anyhow::anyhow!("path has no parent"))?;
@@ -175,6 +175,6 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn now_rfc3339() -> String {
+pub fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339()
 }

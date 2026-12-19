@@ -17,13 +17,13 @@
 //! permissions. DSH is an integrated harness surface, not a second Fleet
 //! scheduler.
 
-pub(crate) mod brand;
-pub(crate) mod bundle;
-pub(crate) mod detect;
-pub(crate) mod identity;
-pub(crate) mod receipt;
-pub(crate) mod scene;
-pub(crate) mod skin;
+pub mod brand;
+pub mod bundle;
+pub mod detect;
+pub mod identity;
+pub mod receipt;
+pub mod scene;
+pub mod skin;
 
 #[cfg(test)]
 mod tests;
@@ -33,42 +33,42 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-pub(crate) use bundle::{BundleAvailability, DshAppBundle, DshBundleRecord};
-pub(crate) use detect::{DetectEnv, DshCompatibility, DshDetection, DshRunner, ProcessRunner};
-pub(crate) use identity::{
+pub use bundle::{BundleAvailability, DshAppBundle, DshBundleRecord};
+pub use detect::{DetectEnv, DshCompatibility, DshDetection, DshRunner, ProcessRunner};
+pub use identity::{
     CodewhaleRouteIdentity, DshAdapter, MappedIdentity, WireProtocol, map_identity, render_overlay,
     sha256_hex,
 };
-pub(crate) use receipt::{
+pub use receipt::{
     DshConnectionRecord, DshReceiptDocument, DshReceiptEntry, DshReceiptEvent, now_rfc3339,
     write_atomic,
 };
 
-pub(crate) const INTEGRATION_DIR: &str = "integrations/dsh";
-pub(crate) const OVERLAY_FILE: &str = "codewhale.patch.yml";
-pub(crate) const RECEIPT_FILE: &str = "receipt.json";
-pub(crate) const SKIN_FILE: &str = "codewhale-dsh-skin.css";
-pub(crate) const SKIN_PREVIEW_FILE: &str = "codewhale-dsh-skin-preview.html";
-pub(crate) const RELATIONSHIP_LABEL: &str = "DeepSeek Harness connected through Codewhale";
-pub(crate) const CLI_COMMAND: &str = "codewhale integrations dsh";
+pub const INTEGRATION_DIR: &str = "integrations/dsh";
+pub const OVERLAY_FILE: &str = "codewhale.patch.yml";
+pub const RECEIPT_FILE: &str = "receipt.json";
+pub const SKIN_FILE: &str = "codewhale-dsh-skin.css";
+pub const SKIN_PREVIEW_FILE: &str = "codewhale-dsh-skin-preview.html";
+pub const RELATIONSHIP_LABEL: &str = "DeepSeek Harness connected through Codewhale";
+pub const CLI_COMMAND: &str = "codewhale integrations dsh";
 
 /// Codewhale-owned files for this integration.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DshPaths {
+pub struct DshPaths {
     /// The Codewhale home these paths live under; the integration's audit
     /// events are written to its `audit.log` (#6534).
-    pub(crate) codewhale_home: PathBuf,
-    pub(crate) root: PathBuf,
-    pub(crate) overlay: PathBuf,
-    pub(crate) receipt: PathBuf,
-    pub(crate) skin: PathBuf,
-    pub(crate) skin_preview: PathBuf,
+    pub codewhale_home: PathBuf,
+    pub root: PathBuf,
+    pub overlay: PathBuf,
+    pub receipt: PathBuf,
+    pub skin: PathBuf,
+    pub skin_preview: PathBuf,
     /// Codewhale-owned bundle package directory (documented DSH plugin path).
-    pub(crate) bundle_dir: PathBuf,
+    pub bundle_dir: PathBuf,
 }
 
 impl DshPaths {
-    pub(crate) fn under(codewhale_home: &Path) -> Self {
+    pub fn under(codewhale_home: &Path) -> Self {
         let root = codewhale_home.join(INTEGRATION_DIR);
         Self {
             overlay: root.join(OVERLAY_FILE),
@@ -81,7 +81,7 @@ impl DshPaths {
         }
     }
 
-    pub(crate) fn from_process() -> Result<Self> {
+    pub fn from_process() -> Result<Self> {
         Ok(Self::under(&codewhale_config::codewhale_home()?))
     }
 }
@@ -89,7 +89,7 @@ impl DshPaths {
 /// Honest integration state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
-pub(crate) enum DshIntegrationState {
+pub enum DshIntegrationState {
     /// No `dsh` on PATH.
     NotInstalled,
     /// `dsh` exists but could not report a version.
@@ -112,7 +112,7 @@ pub(crate) enum DshIntegrationState {
 }
 
 impl DshIntegrationState {
-    pub(crate) fn label(&self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self {
             Self::NotInstalled => "not-installed",
             Self::Offline { .. } => "offline",
@@ -125,39 +125,39 @@ impl DshIntegrationState {
         }
     }
 
-    pub(crate) fn launchable(&self) -> bool {
+    pub fn launchable(&self) -> bool {
         matches!(self, Self::Connected { .. } | Self::StaleVersion { .. })
     }
 }
 
 /// Everything status/plan/doctor need, computed without side effects.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct DshStatusReport {
-    pub(crate) state: DshIntegrationState,
-    pub(crate) detection: DshDetection,
-    pub(crate) record: Option<DshConnectionRecord>,
-    pub(crate) overlay_present: bool,
-    pub(crate) overlay_sha256_on_disk: Option<String>,
+pub struct DshStatusReport {
+    pub state: DshIntegrationState,
+    pub detection: DshDetection,
+    pub record: Option<DshConnectionRecord>,
+    pub overlay_present: bool,
+    pub overlay_sha256_on_disk: Option<String>,
     /// The identity Codewhale would write *now* (may be `None` when the route
     /// could not be resolved).
-    pub(crate) current_identity: Option<MappedIdentity>,
-    pub(crate) current_identity_error: Option<String>,
+    pub current_identity: Option<MappedIdentity>,
+    pub current_identity_error: Option<String>,
     /// DSH `settings.yaml` namespaces that shadow overlay rows per field.
-    pub(crate) shadowing_namespaces: Vec<String>,
+    pub shadowing_namespaces: Vec<String>,
     /// Whether the documented plugin path (pnpm) is usable here.
-    pub(crate) bundle_availability: BundleAvailability,
+    pub bundle_availability: BundleAvailability,
     /// The dedicated profile's `dsh.profile.bundles` when the bundle is
     /// installed (read from DSH's manifest, read-only).
-    pub(crate) bundle_profile_bundles: Option<Vec<String>>,
-    pub(crate) bundle_patch_present: bool,
-    pub(crate) paths_root: PathBuf,
-    pub(crate) overlay_path: PathBuf,
-    pub(crate) receipt_path: PathBuf,
+    pub bundle_profile_bundles: Option<Vec<String>>,
+    pub bundle_patch_present: bool,
+    pub paths_root: PathBuf,
+    pub overlay_path: PathBuf,
+    pub receipt_path: PathBuf,
 }
 
 const SHADOWING_NAMESPACES: &[&str] = &["agent-default-model", "llm-deepseek", "llm-pi-ai"];
 
-pub(crate) fn shadowing_namespaces(detection: &DshDetection) -> Vec<String> {
+pub fn shadowing_namespaces(detection: &DshDetection) -> Vec<String> {
     detection
         .settings_namespaces
         .iter()
@@ -195,7 +195,7 @@ fn client_or_patch_stale(
     None
 }
 
-pub(crate) fn compute_status(
+pub fn compute_status(
     paths: &DshPaths,
     detection: DshDetection,
     current_identity: Result<CodewhaleRouteIdentity, String>,
@@ -339,27 +339,27 @@ pub(crate) fn compute_status(
 
 /// What `connect`/`update` will write, spelled out before any write happens.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct DshPlan {
-    pub(crate) mapped: MappedIdentity,
-    pub(crate) overlay_path: PathBuf,
-    pub(crate) overlay_text: String,
-    pub(crate) overlay_sha256: String,
-    pub(crate) receipt_path: PathBuf,
+pub struct DshPlan {
+    pub mapped: MappedIdentity,
+    pub overlay_path: PathBuf,
+    pub overlay_text: String,
+    pub overlay_sha256: String,
+    pub receipt_path: PathBuf,
     /// Palette decision for the bundle profile. The `--patch` overlay never
     /// carries skin code; `skin_path` stays unset (no CSS export).
-    pub(crate) skin: bool,
-    pub(crate) skin_path: Option<PathBuf>,
+    pub skin: bool,
+    pub skin_path: Option<PathBuf>,
     /// Ambient ocean scene inside the bundle's client half; only meaningful
     /// with `skin`. Default on; `update --ocean false` turns it off.
-    pub(crate) ocean: bool,
-    pub(crate) profile: String,
-    pub(crate) launch_command: String,
-    pub(crate) env_exports: Vec<(String, String)>,
-    pub(crate) shadowing_namespaces: Vec<String>,
-    pub(crate) disclosures: Vec<String>,
+    pub ocean: bool,
+    pub profile: String,
+    pub launch_command: String,
+    pub env_exports: Vec<(String, String)>,
+    pub shadowing_namespaces: Vec<String>,
+    pub disclosures: Vec<String>,
 }
 
-pub(crate) fn plan(
+pub fn plan(
     paths: &DshPaths,
     detection: &DshDetection,
     identity: &CodewhaleRouteIdentity,
@@ -446,7 +446,7 @@ fn identity_summary(mapped: &MappedIdentity) -> String {
 /// Write the overlay and the receipt. `event` is `Connect` for a first
 /// connection or `Update` for a rewrite. Skin is a receipt decision for the
 /// bundle profile; no stylesheet is written.
-pub(crate) fn apply_plan(
+pub fn apply_plan(
     paths: &DshPaths,
     detection: &DshDetection,
     plan: &DshPlan,
@@ -538,7 +538,7 @@ pub(crate) fn apply_plan(
     Ok(record)
 }
 
-pub(crate) fn set_disabled(paths: &DshPaths, disabled: bool) -> Result<DshConnectionRecord> {
+pub fn set_disabled(paths: &DshPaths, disabled: bool) -> Result<DshConnectionRecord> {
     let mut doc = DshReceiptDocument::load(&paths.receipt)?;
     let Some(mut record) = doc.current.take() else {
         anyhow::bail!(
@@ -577,7 +577,7 @@ pub(crate) fn set_disabled(paths: &DshPaths, disabled: bool) -> Result<DshConnec
 
 /// Delete only Codewhale-owned files; keep the receipt history with a
 /// terminal `remove` entry. Never touches `$DSH_HOME`.
-pub(crate) fn remove(paths: &DshPaths) -> Result<Vec<PathBuf>> {
+pub fn remove(paths: &DshPaths) -> Result<Vec<PathBuf>> {
     let mut doc = DshReceiptDocument::load(&paths.receipt)?;
     if doc.current.as_ref().is_some_and(|r| r.bundle.is_some()) {
         anyhow::bail!(
@@ -627,21 +627,21 @@ pub(crate) fn remove(paths: &DshPaths) -> Result<Vec<PathBuf>> {
 /// The exact process a launch runs. Returned (not spawned) so callers and
 /// tests can inspect it; `spawn_launch` executes it with inherited stdio.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LaunchSpec {
-    pub(crate) binary: PathBuf,
-    pub(crate) args: Vec<String>,
-    pub(crate) env: Vec<(String, String)>,
+pub struct LaunchSpec {
+    pub binary: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
     /// Variables Codewhale itself injected into this process (a `--api-key`
     /// or keyring-bridged credential) that must not leak into the child.
-    pub(crate) strip_env: Vec<String>,
-    pub(crate) cwd: PathBuf,
+    pub strip_env: Vec<String>,
+    pub cwd: PathBuf,
 }
 
 /// Names to strip from the child environment when Codewhale's own dispatcher
 /// materialized a credential into this process. A key the user exported in
 /// their shell is theirs and is left alone; a key Codewhale bridged from
 /// `--api-key` or the keyring is Codewhale's and is not handed over.
-pub(crate) fn launch_env_strip_list(
+pub fn launch_env_strip_list(
     api_key_source: Option<&str>,
     provider_env_vars: &[String],
 ) -> Vec<String> {
@@ -661,7 +661,7 @@ pub(crate) fn launch_env_strip_list(
 }
 
 impl LaunchSpec {
-    pub(crate) fn display(&self) -> String {
+    pub fn display(&self) -> String {
         let mut out = String::new();
         for (k, v) in &self.env {
             out.push_str(&format!("{k}={v} "));
@@ -675,7 +675,7 @@ impl LaunchSpec {
     }
 }
 
-pub(crate) fn launch_spec(
+pub fn launch_spec(
     report: &DshStatusReport,
     profile_override: Option<&str>,
     extra_args: &[String],
@@ -756,7 +756,7 @@ pub(crate) fn launch_spec(
     })
 }
 
-pub(crate) fn spawn_launch(spec: &LaunchSpec) -> Result<i32> {
+pub fn spawn_launch(spec: &LaunchSpec) -> Result<i32> {
     let mut command = std::process::Command::new(&spec.binary);
     command.args(&spec.args).current_dir(&spec.cwd);
     for name in &spec.strip_env {
@@ -773,7 +773,7 @@ pub(crate) fn spawn_launch(spec: &LaunchSpec) -> Result<i32> {
 
 /// Install the Codewhale bundle into the dedicated `codewhale` DSH profile via
 /// the documented `dsh plugin --profile codewhale add <path>` (pnpm).
-pub(crate) fn install_bundle(
+pub fn install_bundle(
     paths: &DshPaths,
     detection: &DshDetection,
     runner: &dyn DshRunner,
@@ -885,7 +885,7 @@ pub(crate) fn install_bundle(
 /// `dsh plugin --profile codewhale remove codewhale-dsh-bundle`, then delete
 /// only the Codewhale-owned bundle files. The DSH profile directory (and the
 /// app bundle link dsh recorded there) is DSH-owned and is left in place.
-pub(crate) fn remove_bundle(
+pub fn remove_bundle(
     paths: &DshPaths,
     detection: &DshDetection,
     runner: &dyn DshRunner,
@@ -930,12 +930,12 @@ pub(crate) fn remove_bundle(
     Ok(removed)
 }
 /// Probe the documented plugin path (pnpm on `PATH`) with the real runner.
-pub(crate) fn bundle_availability_now() -> BundleAvailability {
+pub fn bundle_availability_now() -> BundleAvailability {
     bundle::bundle_availability(std::env::var_os("PATH").as_ref(), &ProcessRunner)
 }
 
 /// Derive the non-secret route identity from a loaded Codewhale config.
-pub(crate) fn codewhale_route_identity(
+pub fn codewhale_route_identity(
     config: &codewhale_runtime::config::Config,
     workspace: &Path,
 ) -> Result<CodewhaleRouteIdentity, String> {
@@ -985,7 +985,7 @@ pub(crate) fn codewhale_route_identity(
 }
 
 /// One-line status for the TUI setup on-ramp and doctor. Side-effect free.
-pub(crate) fn status_line(report: &DshStatusReport) -> String {
+pub fn status_line(report: &DshStatusReport) -> String {
     let version = report.detection.version.as_deref().unwrap_or("?");
     match &report.state {
         DshIntegrationState::NotInstalled => {

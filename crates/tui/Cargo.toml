@@ -108,6 +108,7 @@ codewhale-skill-install = { path = "../skill-install", version = "0.10.6" }
 codewhale-skills = { path = "../skills", version = "0.10.6" }
 codewhale-util = { path = "../util", version = "0.10.6" }
 codewhale-tui-kit = { path = "../tui-kit", version = "0.10.6" }
+codewhale-tui-integrations = { path = "../tui-integrations", version = "0.10.6" }
 codewhale-error-taxonomy = { path = "../error-taxonomy", version = "0.10.6" }
 codewhale-tools = { path = "../tools", version = "0.10.6" }
 codewhale-workflow = { path = "../workflow", version = "0.10.6" }

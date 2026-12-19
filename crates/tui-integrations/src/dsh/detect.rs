@@ -13,7 +13,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 /// The exact `dsh` release this integration was verified against.
-pub(crate) const VERIFIED_DSH_VERSION: &str = "0.1.0-rc.6";
+pub const VERIFIED_DSH_VERSION: &str = "0.1.0-rc.6";
 
 /// Parse the text `dsh --version` prints as a semver version.
 ///
@@ -21,7 +21,7 @@ pub(crate) const VERIFIED_DSH_VERSION: &str = "0.1.0-rc.6";
 /// or a bare `0.1.0`), so this accepts any valid semver rather than a fixed
 /// suffix shape. A leading `v` is tolerated. Text that is not a version is
 /// `None`.
-pub(crate) fn parse_dsh_version(raw: &str) -> Option<semver::Version> {
+pub fn parse_dsh_version(raw: &str) -> Option<semver::Version> {
     let raw = raw.trim();
     semver::Version::parse(raw.strip_prefix('v').unwrap_or(raw)).ok()
 }
@@ -29,7 +29,7 @@ pub(crate) fn parse_dsh_version(raw: &str) -> Option<semver::Version> {
 /// How the installed `dsh` relates to the verified release.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum DshCompatibility {
+pub enum DshCompatibility {
     /// Exactly the verified release.
     Verified,
     /// Newer than the verified release: launchable, but unverified.
@@ -43,7 +43,7 @@ pub(crate) enum DshCompatibility {
 }
 
 impl DshCompatibility {
-    pub(crate) fn label(&self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self {
             Self::Verified => "verified",
             Self::NewerUnverified { .. } => "newer-unverified",
@@ -56,7 +56,7 @@ impl DshCompatibility {
 
 /// Classify a version string against [`VERIFIED_DSH_VERSION`] and whether the
 /// launcher advertises `--patch`.
-pub(crate) fn classify_version(raw: &str, supports_patch: bool) -> DshCompatibility {
+pub fn classify_version(raw: &str, supports_patch: bool) -> DshCompatibility {
     let Some(version) = parse_dsh_version(raw) else {
         return DshCompatibility::Unparsed {
             raw: raw.trim().to_string(),
@@ -82,30 +82,30 @@ pub(crate) fn classify_version(raw: &str, supports_patch: bool) -> DshCompatibil
 /// Raw facts about one `dsh` installation. Every field is derived without
 /// writing to disk or reading a credential value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct DshDetection {
+pub struct DshDetection {
     /// Resolved launcher path when one is on `PATH`.
-    pub(crate) binary: Option<PathBuf>,
+    pub binary: Option<PathBuf>,
     /// `dsh --version` output when it ran.
-    pub(crate) version: Option<String>,
-    pub(crate) compatibility: DshCompatibility,
+    pub version: Option<String>,
+    pub compatibility: DshCompatibility,
     /// Whether the launcher help text advertises `--patch`.
-    pub(crate) supports_patch: bool,
+    pub supports_patch: bool,
     /// `$DSH_HOME` (or `~/.dsh`), whether or not it exists yet.
-    pub(crate) dsh_home: PathBuf,
-    pub(crate) dsh_home_exists: bool,
-    pub(crate) dsh_home_from_env: bool,
+    pub dsh_home: PathBuf,
+    pub dsh_home_exists: bool,
+    pub dsh_home_from_env: bool,
     /// Profile directory names under `$DSH_HOME/profiles`.
-    pub(crate) profiles: Vec<String>,
+    pub profiles: Vec<String>,
     /// Top-level namespaces present in `$DSH_HOME/settings.yaml`.
-    pub(crate) settings_namespaces: Vec<String>,
+    pub settings_namespaces: Vec<String>,
     /// `$DSH_HOME/.credentials.yaml` exists (values are never read).
-    pub(crate) credentials_present: bool,
+    pub credentials_present: bool,
     /// Whether the credentials file is `0600` (POSIX only; `None` elsewhere).
-    pub(crate) credentials_mode_ok: Option<bool>,
+    pub credentials_mode_ok: Option<bool>,
 }
 
 impl DshDetection {
-    pub(crate) fn installed(&self) -> bool {
+    pub fn installed(&self) -> bool {
         self.binary.is_some()
     }
 }
@@ -113,14 +113,14 @@ impl DshDetection {
 /// Environment facts detection reads. Injected so tests never depend on the
 /// machine's real `PATH`, `HOME`, or `DSH_HOME`.
 #[derive(Debug, Clone)]
-pub(crate) struct DetectEnv {
-    pub(crate) path: Option<OsString>,
-    pub(crate) home: Option<PathBuf>,
-    pub(crate) dsh_home: Option<OsString>,
+pub struct DetectEnv {
+    pub path: Option<OsString>,
+    pub home: Option<PathBuf>,
+    pub dsh_home: Option<OsString>,
 }
 
 impl DetectEnv {
-    pub(crate) fn from_process() -> Self {
+    pub fn from_process() -> Self {
         Self {
             path: std::env::var_os("PATH"),
             home: dirs::home_dir(),
@@ -130,12 +130,12 @@ impl DetectEnv {
 }
 
 /// Runs the launcher. Injected so tests can stub `--version`/`--help`.
-pub(crate) trait DshRunner {
+pub trait DshRunner {
     /// Returns `(exit_success, stdout+stderr)`.
     fn run(&self, binary: &Path, args: &[&str]) -> std::io::Result<(bool, String)>;
 }
 
-pub(crate) struct ProcessRunner;
+pub struct ProcessRunner;
 
 impl DshRunner for ProcessRunner {
     fn run(&self, binary: &Path, args: &[&str]) -> std::io::Result<(bool, String)> {
@@ -154,7 +154,7 @@ impl DshRunner for ProcessRunner {
 
 /// Resolve `$DSH_HOME` like `dsh-home-paths`: a non-blank env value (with
 /// `~` expansion), else `~/.dsh`.
-pub(crate) fn resolve_dsh_home(env: &DetectEnv) -> (PathBuf, bool) {
+pub fn resolve_dsh_home(env: &DetectEnv) -> (PathBuf, bool) {
     if let Some(raw) = env.dsh_home.as_ref() {
         let text = raw.to_string_lossy();
         let trimmed = text.trim();
@@ -191,7 +191,7 @@ fn find_on_path(path: Option<&OsString>) -> Option<PathBuf> {
 /// Top-level YAML mapping keys of a settings document, without a YAML parser:
 /// a key is a line with no leading whitespace ending in `:` (optionally with
 /// an inline value). Bounded to the first 64 KiB.
-pub(crate) fn settings_namespaces(text: &str) -> Vec<String> {
+pub fn settings_namespaces(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for raw in text.lines().take(4096) {
         if raw.starts_with([' ', '\t', '#', '-']) || raw.trim().is_empty() {
@@ -211,7 +211,7 @@ pub(crate) fn settings_namespaces(text: &str) -> Vec<String> {
     out
 }
 
-pub(crate) fn detect(env: &DetectEnv, runner: &dyn DshRunner) -> DshDetection {
+pub fn detect(env: &DetectEnv, runner: &dyn DshRunner) -> DshDetection {
     let (dsh_home, dsh_home_from_env) = resolve_dsh_home(env);
     let dsh_home_exists = dsh_home.is_dir();
     let mut profiles = Vec::new();

@@ -18,13 +18,13 @@ use codewhale_palette::{
 };
 
 /// Source id passed to `overrideTokens` and used as the client module id.
-pub(crate) const SKIN_SOURCE: &str = "codewhale-dsh-bundle";
+pub const SKIN_SOURCE: &str = "codewhale-dsh-bundle";
 
 /// One alias token's light/dark CSS values, rendered from the TUI palette.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SkinTokens {
-    pub(crate) light: String,
-    pub(crate) dark: String,
+pub struct SkinTokens {
+    pub light: String,
+    pub dark: String,
 }
 
 fn hex(color: Color) -> String {
@@ -57,7 +57,7 @@ pub(super) fn browser_themes() -> (UiTheme, UiTheme) {
 
 /// Alias name → (light, dark). Keys are `--dsw-alias-*`; values are palette
 /// hex constants only — no secrets, no user data, no environment.
-pub(crate) fn skin_tokens() -> BTreeMap<String, (String, String)> {
+pub fn skin_tokens() -> BTreeMap<String, (String, String)> {
     let (light, dark) = browser_themes();
     let mut map = BTreeMap::new();
     let mut add = |name: &str, pick: fn(&UiTheme) -> Color| {
@@ -107,7 +107,7 @@ pub(crate) fn skin_tokens() -> BTreeMap<String, (String, String)> {
     map
 }
 
-pub(crate) fn skin_token_objects() -> BTreeMap<String, SkinTokens> {
+pub fn skin_token_objects() -> BTreeMap<String, SkinTokens> {
     skin_tokens()
         .into_iter()
         .map(|(name, (light, dark))| (name, SkinTokens { light, dark }))
@@ -115,11 +115,11 @@ pub(crate) fn skin_token_objects() -> BTreeMap<String, SkinTokens> {
 }
 
 /// Deterministic TOKENS JSON object (alias → `{light, dark}`).
-pub(crate) fn skin_tokens_json() -> String {
+pub fn skin_tokens_json() -> String {
     serde_json::to_string_pretty(&skin_token_objects()).expect("skin tokens are json")
 }
 
-pub(crate) fn skin_tokens_sha256() -> String {
+pub fn skin_tokens_sha256() -> String {
     super::identity::sha256_hex(skin_tokens_json().as_bytes())
 }
 
@@ -151,7 +151,7 @@ fn indent_json_block(json: &str, indent: &str) -> String {
 /// translucent rgba over the opaque table. The browser-side off switch
 /// (`localStorage["codewhale.ocean"] = "off"` or body class
 /// `codewhale-ocean-off`) skips both the canvas and the veil.
-pub(crate) fn bundle_client_js(ocean: bool) -> String {
+pub fn bundle_client_js(ocean: bool) -> String {
     let version = env!("CARGO_PKG_VERSION");
     let tokens = indent_json_block(&skin_tokens_json(), "\t\t");
     let brand = indent_json_block(super::brand::bundle_brand_js().trim_end(), "\t\t");
@@ -212,6 +212,6 @@ window.__ModuleLoader__.load({{\n\
 }
 
 /// Trivial Node cordis plugin: `apply` is a no-op so the insert-row entry mounts.
-pub(crate) fn bundle_index_js() -> String {
+pub fn bundle_index_js() -> String {
     "function apply() {}\nexport { apply };\n".to_string()
 }

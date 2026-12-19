@@ -8,10 +8,10 @@
 use super::identity::sha256_hex;
 
 /// Plain client script fragment spliced into the generated bundle client.
-pub(crate) fn bundle_brand_js() -> &'static str {
+pub fn bundle_brand_js() -> &'static str {
     include_str!("brand.js")
 }
 
-pub(crate) fn brand_sha256() -> String {
+pub fn brand_sha256() -> String {
     sha256_hex(bundle_brand_js().as_bytes())
 }
