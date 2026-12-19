@@ -104,6 +104,32 @@ pub(crate) fn answer_transcript_text(
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+pub(crate) fn localize_for_presentation(
+    id: &str,
+    request: UserInputRequest,
+    locale: Locale,
+) -> UserInputRequest {
+    let mut request = request;
+    if locale == Locale::En || !codewhale_engine::purge::is_purge_preview_request_id(id) {
+        return request;
+    }
+    let Some(question) = request.questions.first_mut() else {
+        return request;
+    };
+    if question.id != codewhale_engine::purge::PREVIEW_QUESTION_ID {
+        return request;
+    }
+    question.header = tr(locale, MessageId::PurgePreviewHeader).into_owned();
+    question.question = tr(locale, MessageId::PurgePreviewQuestion).into_owned();
+    if let [apply, cancel] = question.options.as_mut_slice() {
+        apply.label = tr(locale, MessageId::PurgePreviewApplyLabel).into_owned();
+        apply.description = tr(locale, MessageId::PurgePreviewApplyDescription).into_owned();
+        cancel.label = tr(locale, MessageId::PurgePreviewCancelLabel).into_owned();
+        cancel.description = tr(locale, MessageId::PurgePreviewCancelDescription).into_owned();
+    }
+    request
+}
+
 pub(crate) fn recorded_answer(
     input: serde_json::Value,
     answers: &[codewhale_protocol::UserInputAnswerEvent],
@@ -204,6 +230,13 @@ pub struct UserInputView {
     scroll_offset: Cell<usize>,
     max_scroll: Cell<usize>,
     option_hitboxes: RefCell<Vec<Rect>>,
+}
+
+#[cfg(test)]
+impl UserInputView {
+    pub(crate) fn request(&self) -> &UserInputRequest {
+        &self.request
+    }
 }
 
 impl UserInputView {

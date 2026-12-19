@@ -1197,6 +1197,12 @@
   "UserInputCustomPlaceholder": "(अपना उत्तर लिखें)",
 
   "UserInputAnswerUnrebuildable": "इस अनुरोध का उत्तर पुनर्निर्मित नहीं हो सका; चयन ऊपर के परिणाम में पढ़ा जा सकता है।",
+  "PurgePreviewHeader": "सफ़ाई का पूर्वावलोकन",
+  "PurgePreviewQuestion": "क्या ये संदर्भ सफ़ाई ऑपरेशन लागू करें?",
+  "PurgePreviewApplyLabel": "सफ़ाई लागू करें",
+  "PurgePreviewApplyDescription": "पूर्वावलोकन किए गए ऑपरेशन वार्तालाप इतिहास पर लागू करें",
+  "PurgePreviewCancelLabel": "रद्द करें",
+  "PurgePreviewCancelDescription": "वार्तालाप इतिहास अपरिवर्तित रखें",
   "UserInputHintSubmit": "जमा करें",
   "UserInputHintBack": "वापस",
   "UserInputHintMove": "घुमाएँ",

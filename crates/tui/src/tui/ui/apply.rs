@@ -4102,9 +4102,11 @@ pub(crate) fn apply_user_input_submission_result(app: &mut App, tool_id: &str, r
 }
 
 pub(crate) fn present_user_input_request(app: &mut App, id: String, request: UserInputRequest) {
+    let display_request =
+        crate::tui::user_input::localize_for_presentation(&id, request.clone(), app.ui_locale);
     app.pending_user_input_prompt = Some((id.clone(), request.clone()));
     app.view_stack
-        .push(UserInputView::new(id, request, app.ui_locale));
+        .push(UserInputView::new(id, display_request, app.ui_locale));
 }
 
 pub(crate) async fn apply_user_input_submitted(

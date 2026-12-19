@@ -1216,6 +1216,12 @@
   "UserInputCustomPlaceholder": "(nhập câu trả lời của bạn)",
 
   "UserInputAnswerUnrebuildable": "Không thể dựng lại câu trả lời cho yêu cầu này; lựa chọn vẫn đọc được trong kết quả ở trên.",
+  "PurgePreviewHeader": "Xem trước thao tác dọn dẹp",
+  "PurgePreviewQuestion": "Áp dụng các thao tác dọn dẹp ngữ cảnh này?",
+  "PurgePreviewApplyLabel": "Áp dụng dọn dẹp",
+  "PurgePreviewApplyDescription": "Áp dụng các thao tác đã xem trước vào lịch sử trò chuyện",
+  "PurgePreviewCancelLabel": "Hủy",
+  "PurgePreviewCancelDescription": "Giữ nguyên lịch sử trò chuyện",
   "UserInputHintSubmit": "gửi",
   "UserInputHintBack": "quay lại",
   "UserInputHintMove": "di chuyển",

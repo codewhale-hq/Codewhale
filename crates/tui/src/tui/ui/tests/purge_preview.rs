@@ -5,14 +5,47 @@ use crate::tui::ui::apply::{
 };
 use crate::tui::ui::approval_routing::resolve_stale_parent_request;
 use codewhale_engine::purge::{
-    PREVIEW_APPLY_LABEL, PREVIEW_REQUEST_ID_PREFIX, preview_confirmed, preview_request,
+    PREVIEW_APPLY_LABEL, PREVIEW_CANCEL_LABEL, PREVIEW_QUESTION_ID, PREVIEW_REQUEST_ID_PREFIX,
+    preview_confirmed, preview_request,
 };
+use codewhale_localization::{Locale, MessageId, tr};
+use ratatui::{buffer::Buffer, layout::Rect};
 
 fn preview() -> codewhale_engine::tools::user_input::UserInputRequest {
     preview_request(
         "Purge preview: 1 operation(s) on 3 message(s). Nothing changes until you confirm.\n\
          - remove message 2 (assistant, \"remove me\")",
     )
+}
+
+fn render_modal(app: &App) -> String {
+    let area = Rect::new(0, 0, 120, 60);
+    let mut buf = Buffer::empty(area);
+    app.view_stack.render(area, &mut buf);
+    (0..area.height)
+        .map(|y| {
+            (0..area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn without_cjk_spacing(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    for (idx, ch) in chars.iter().enumerate() {
+        if *ch == ' ' && idx > 0 && idx + 1 < chars.len() {
+            let prev_cjk = !chars[idx - 1].is_ascii();
+            let next_cjk = !chars[idx + 1].is_ascii();
+            if prev_cjk || next_cjk {
+                continue;
+            }
+        }
+        out.push(*ch);
+    }
+    out
 }
 
 #[test]
@@ -148,4 +181,229 @@ async fn purge_preview_request_survives_idle_stale_parent_routing() {
             [ViewEvent::UserInputSubmitted { tool_id, .. }] if tool_id == &id
         ));
     }
+}
+
+#[test]
+fn purge_preview_modal_localizes_fixed_copy_for_non_english_locale() {
+    let mut app = create_test_app();
+    app.ui_locale = Locale::ZhHans;
+    let id = format!("{PREVIEW_REQUEST_ID_PREFIX}localized");
+    present_user_input_request(&mut app, id, preview());
+
+    let question = &app
+        .view_stack
+        .user_input_view()
+        .expect("purge preview modal")
+        .request()
+        .questions[0];
+    assert_eq!(
+        question.header,
+        tr(Locale::ZhHans, MessageId::PurgePreviewHeader)
+    );
+    assert_eq!(
+        question.question,
+        tr(Locale::ZhHans, MessageId::PurgePreviewQuestion)
+    );
+    assert_eq!(
+        question.options[0].label,
+        tr(Locale::ZhHans, MessageId::PurgePreviewApplyLabel)
+    );
+    assert_eq!(
+        question.options[0].description,
+        tr(Locale::ZhHans, MessageId::PurgePreviewApplyDescription)
+    );
+    assert_eq!(
+        question.options[1].label,
+        tr(Locale::ZhHans, MessageId::PurgePreviewCancelLabel)
+    );
+    assert_eq!(
+        question.options[1].description,
+        tr(Locale::ZhHans, MessageId::PurgePreviewCancelDescription)
+    );
+    assert!(
+        question
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("- remove message 2")
+    );
+
+    let rendered = render_modal(&app);
+    let rendered = without_cjk_spacing(&rendered);
+    for expected in [
+        tr(Locale::ZhHans, MessageId::PurgePreviewHeader),
+        tr(Locale::ZhHans, MessageId::PurgePreviewQuestion),
+        tr(Locale::ZhHans, MessageId::PurgePreviewApplyLabel),
+        tr(Locale::ZhHans, MessageId::PurgePreviewApplyDescription),
+        tr(Locale::ZhHans, MessageId::PurgePreviewCancelLabel),
+        tr(Locale::ZhHans, MessageId::PurgePreviewCancelDescription),
+    ] {
+        assert!(
+            rendered.contains(expected.as_ref()),
+            "missing {expected:?} in:\n{rendered}"
+        );
+    }
+    assert!(
+        !rendered.contains("Apply these context purge operations?"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains(PREVIEW_APPLY_LABEL), "{rendered}");
+    assert!(
+        !rendered.contains("Keep the conversation history unchanged"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn purge_preview_modal_keeps_english_copy_for_english_locale() {
+    let mut app = create_test_app();
+    app.ui_locale = Locale::En;
+    let id = format!("{PREVIEW_REQUEST_ID_PREFIX}english");
+    present_user_input_request(&mut app, id, preview());
+
+    let rendered = render_modal(&app);
+    for expected in [
+        "Purge preview",
+        "Apply these context purge operations?",
+        PREVIEW_APPLY_LABEL,
+        "Apply the previewed operations to the conversation history",
+        "Cancel",
+        "Keep the conversation history unchanged",
+    ] {
+        assert!(
+            rendered.contains(expected),
+            "missing {expected:?} in:\n{rendered}"
+        );
+    }
+}
+
+#[test]
+fn every_shipped_locale_round_trips_purge_preview_answers() {
+    for locale in Locale::shipped_complete() {
+        for cancel in [false, true] {
+            let mut app = create_test_app();
+            app.ui_locale = *locale;
+            let id = format!(
+                "{PREVIEW_REQUEST_ID_PREFIX}locale-{}-{cancel}",
+                locale.tag()
+            );
+            present_user_input_request(&mut app, id.clone(), preview());
+            let question = &app
+                .view_stack
+                .user_input_view()
+                .expect("purge preview modal")
+                .request()
+                .questions[0];
+            if *locale != Locale::En {
+                assert_ne!(question.header, "Purge preview", "{}", locale.tag());
+                assert_ne!(
+                    question.question,
+                    "Apply these context purge operations?",
+                    "{}",
+                    locale.tag()
+                );
+                assert_ne!(
+                    question.options[0].label,
+                    PREVIEW_APPLY_LABEL,
+                    "{}",
+                    locale.tag()
+                );
+                assert_ne!(
+                    question.options[1].label,
+                    PREVIEW_CANCEL_LABEL,
+                    "{}",
+                    locale.tag()
+                );
+                assert_ne!(
+                    question.options[0].label,
+                    question.options[1].label,
+                    "{}",
+                    locale.tag()
+                );
+            }
+            if cancel {
+                app.view_stack.handle_key(KeyEvent::from(KeyCode::Down));
+            }
+            let events = app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter));
+            let [ViewEvent::UserInputSubmitted { tool_id, response }] = events.as_slice() else {
+                panic!("{} expected submission, got {events:?}", locale.tag());
+            };
+            assert_eq!(tool_id, &id, "{}", locale.tag());
+            if *locale != Locale::En {
+                let picked = if cancel {
+                    tr(*locale, MessageId::PurgePreviewCancelLabel)
+                } else {
+                    tr(*locale, MessageId::PurgePreviewApplyLabel)
+                };
+                assert_eq!(
+                    response.answers[0].value.as_str(),
+                    picked.as_ref(),
+                    "{}",
+                    locale.tag()
+                );
+            }
+            let displayed = codewhale_engine::purge::preview_request("preview");
+            let mut displayed = displayed;
+            displayed.questions[0].options[0].label =
+                tr(*locale, MessageId::PurgePreviewApplyLabel).into_owned();
+            displayed.questions[0].options[1].label =
+                tr(*locale, MessageId::PurgePreviewCancelLabel).into_owned();
+            displayed
+                .validate_response(response)
+                .unwrap_or_else(|error| panic!("{}: {error:?}", locale.tag()));
+            assert_eq!(response.answers[0].id, PREVIEW_QUESTION_ID);
+            let expected = if cancel {
+                tr(*locale, MessageId::PurgePreviewCancelLabel)
+            } else {
+                tr(*locale, MessageId::PurgePreviewApplyLabel)
+            };
+            assert_eq!(
+                response.answers[0].value.as_str(),
+                expected.as_ref(),
+                "{}",
+                locale.tag()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn purge_preview_localized_confirmation_reaches_engine_for_canonicalization() {
+    let mut app = create_test_app();
+    app.ui_locale = Locale::ZhHans;
+    let mut mock = mock_engine_handle();
+    let id = format!("{PREVIEW_REQUEST_ID_PREFIX}localized-confirm");
+    present_user_input_request(&mut app, id.clone(), preview());
+
+    let events = app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter));
+    let [ViewEvent::UserInputSubmitted { tool_id, response }] = events.as_slice() else {
+        panic!("expected localized confirmation, got {events:?}");
+    };
+    assert_eq!(
+        response.answers[0].value.as_str(),
+        tr(Locale::ZhHans, MessageId::PurgePreviewApplyLabel).as_ref()
+    );
+    let (tool_id, response) = (tool_id.clone(), response.clone());
+    let handle = mock.handle.clone();
+
+    let (_, received) = tokio::join!(
+        apply_user_input_submitted(&mut app, &handle, tool_id, response),
+        mock.recv_user_input_submission(),
+    );
+    let (received_id, received_response) = received.expect("engine received the confirmation");
+    assert_eq!(received_id, id);
+    let displayed = codewhale_engine::purge::preview_request("preview");
+    let mut displayed = displayed;
+    displayed.questions[0].options[0].label =
+        tr(Locale::ZhHans, MessageId::PurgePreviewApplyLabel).into_owned();
+    displayed.questions[0].options[1].label =
+        tr(Locale::ZhHans, MessageId::PurgePreviewCancelLabel).into_owned();
+    displayed
+        .validate_response(&received_response)
+        .expect("engine validation accepts localized confirmation");
+    assert_eq!(
+        received_response.answers[0].value.as_str(),
+        tr(Locale::ZhHans, MessageId::PurgePreviewApplyLabel).as_ref()
+    );
+    assert!(app.pending_user_input_prompt.is_none());
 }

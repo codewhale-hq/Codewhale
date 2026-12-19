@@ -51,6 +51,22 @@ fn choice(label: &str) -> UserInputResponse {
     }
 }
 
+#[test]
+fn localized_purge_preview_answer_is_received_as_a_canonical_choice() {
+    let response = choice("应用清理");
+    let mut request = crate::purge::preview_request("preview");
+    request.questions[0].options[0].label = "应用清理".to_string();
+    request.questions[0].options[1].label = "取消".to_string();
+    let canonical = crate::core::engine::purge::canonical_purge_response(&request, &response);
+    assert_eq!(canonical.answers[0].label, PREVIEW_APPLY_LABEL);
+    assert_eq!(canonical.answers[0].value, PREVIEW_APPLY_LABEL);
+    assert!(crate::purge::preview_confirmed(&canonical));
+
+    let cancelled = crate::core::engine::purge::canonical_purge_response(&request, &choice("取消"));
+    assert_eq!(cancelled.answers[0].value, PREVIEW_CANCEL_LABEL);
+    assert!(!crate::purge::preview_confirmed(&cancelled));
+}
+
 fn purge_engine_config(workspace: &Path) -> EngineConfig {
     EngineConfig {
         workspace: workspace.to_path_buf(),

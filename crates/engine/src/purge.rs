@@ -670,32 +670,14 @@ pub fn parse_purge_operations(
 
 /// Execute a list of purge operations against the message history.
 ///
-/// Operations are processed in the order given but effective removal runs
-/// from highest index to lowest to keep earlier indices stable. After all
-/// user-requested operations, tool‑call/result pair cascading runs to
-/// prevent orphaned blocks.
 pub fn execute_purge_operations(
     messages: &[Message],
     ops: &[PurgeOp],
     session_id: &str,
 ) -> Result<PurgeResult, String> {
-    let mut offloaded: FastHashSet<usize> = ops
-        .iter()
-        .filter_map(|op| {
-            if let PurgeOp::Offload { msg_id } = op {
-                msg_id.checked_sub(1).filter(|idx| *idx < messages.len())
-            } else {
-                None
-            }
-        })
-        .collect();
-    let pairs = ops
-        .iter()
-        .any(|op| matches!(op, PurgeOp::Offload { .. } | PurgeOp::Remove { .. }))
-        .then(|| ToolPairs::new(messages));
-    if let Some(pairs) = &pairs {
-        pairs.close(&mut offloaded);
-    }
+    let PurgeExpansion {
+        offloaded, removed, ..
+    } = expand_purge_targets(messages, ops);
     // Publish original, full-fidelity messages before any destructive operation.
     // Failure leaves the caller's conversation intact, including mixed operations.
     let mut pointer = if offloaded.is_empty() {
@@ -704,19 +686,11 @@ pub fn execute_purge_operations(
         Some(publish_offloaded_context(session_id, messages, &offloaded)?)
     };
     let mut msgs = messages.to_vec();
-    let mut msg_indices_to_remove: FastHashSet<usize> = FastHashSet::default();
     let mut replaced_count = 0usize;
 
-    // Phase 1: collect removes and apply replaces.
     for op in ops {
         match op {
-            PurgeOp::Remove { msg_id } => {
-                let idx = msg_id.saturating_sub(1);
-                if idx < msgs.len() {
-                    msg_indices_to_remove.insert(idx);
-                }
-            }
-            PurgeOp::Offload { .. } => {}
+            PurgeOp::Remove { .. } | PurgeOp::Offload { .. } => {}
             PurgeOp::Replace {
                 msg_id,
                 block_idx,
@@ -737,13 +711,8 @@ pub fn execute_purge_operations(
         }
     }
 
-    // Phase 2: cascade removal to tool-call/result counterparts.
-    if let Some(pairs) = &pairs {
-        pairs.close(&mut msg_indices_to_remove);
-    }
-
     // Archival takes precedence over remove/replace when a paired group overlaps.
-    let removed_count = msg_indices_to_remove.difference(&offloaded).count();
+    let removed_count = removed.len();
     let first_offloaded = offloaded.iter().min().copied();
     let mut retained = Vec::with_capacity(msgs.len());
     for (idx, msg) in msgs.into_iter().enumerate() {
@@ -758,7 +727,7 @@ pub fn execute_purge_operations(
                 }],
             });
         }
-        if !offloaded.contains(&idx) && !msg_indices_to_remove.contains(&idx) {
+        if !offloaded.contains(&idx) && !removed.contains(&idx) {
             retained.push(msg);
         }
     }
@@ -834,6 +803,69 @@ fn cascade_tool_pair_removals(messages: &[Message], remove_set: &mut FastHashSet
     }
 }
 
+struct PurgeExpansion {
+    offloaded: FastHashSet<usize>,
+    removed: FastHashSet<usize>,
+    implicit_offloads: Vec<(usize, usize)>,
+    implicit_removals: Vec<(usize, usize)>,
+}
+
+fn expand_purge_targets(messages: &[Message], ops: &[PurgeOp]) -> PurgeExpansion {
+    let mut direct_offloads: FastHashSet<usize> = FastHashSet::default();
+    let mut direct_removals: FastHashSet<usize> = FastHashSet::default();
+    for op in ops {
+        match op {
+            PurgeOp::Offload { msg_id } => {
+                if let Some(idx) = msg_id.checked_sub(1).filter(|idx| *idx < messages.len()) {
+                    direct_offloads.insert(idx);
+                }
+            }
+            PurgeOp::Remove { msg_id } => {
+                let idx = msg_id.saturating_sub(1);
+                if idx < messages.len() {
+                    direct_removals.insert(idx);
+                }
+            }
+            PurgeOp::Replace { .. } => {}
+        }
+    }
+    if direct_offloads.is_empty() && direct_removals.is_empty() {
+        return PurgeExpansion {
+            offloaded: FastHashSet::default(),
+            removed: FastHashSet::default(),
+            implicit_offloads: Vec::new(),
+            implicit_removals: Vec::new(),
+        };
+    }
+
+    let pairs = ToolPairs::new(messages);
+    let mut offloaded = direct_offloads.clone();
+    let offload_parents = pairs.close_with_parents(&mut offloaded);
+    let mut removed = direct_removals.clone();
+    let remove_parents = pairs.close_with_parents(&mut removed);
+    removed.retain(|idx| !offloaded.contains(idx));
+
+    let mut implicit_offloads: Vec<(usize, usize)> = offloaded
+        .iter()
+        .filter(|idx| !direct_offloads.contains(idx))
+        .map(|idx| (*idx, offload_parents.get(idx).copied().unwrap_or(*idx)))
+        .collect();
+    implicit_offloads.sort_unstable();
+    let mut implicit_removals: Vec<(usize, usize)> = removed
+        .iter()
+        .filter(|idx| !direct_removals.contains(idx))
+        .map(|idx| (*idx, remove_parents.get(idx).copied().unwrap_or(*idx)))
+        .collect();
+    implicit_removals.sort_unstable();
+
+    PurgeExpansion {
+        offloaded,
+        removed,
+        implicit_offloads,
+        implicit_removals,
+    }
+}
+
 struct ToolPairs {
     neighbors: Vec<Vec<usize>>,
     paired_blocks: Vec<usize>,
@@ -887,12 +919,31 @@ impl ToolPairs {
                 }
             }
         }
+        for neighbors in &mut pairs.neighbors {
+            neighbors.sort_unstable();
+        }
         pairs
     }
 
     fn close(&self, selected: &mut FastHashSet<usize>) {
         let mut pending: Vec<_> = selected.iter().copied().collect();
         self.walk(&mut pending, |idx| selected.insert(idx));
+    }
+
+    fn close_with_parents(&self, selected: &mut FastHashSet<usize>) -> FastHashMap<usize, usize> {
+        let mut parent = FastHashMap::default();
+        let mut pending: Vec<_> = selected.iter().copied().collect();
+        pending.sort_unstable();
+        pending.reverse();
+        while let Some(idx) = pending.pop() {
+            for &paired in &self.neighbors[idx] {
+                if selected.insert(paired) {
+                    parent.insert(paired, idx);
+                    pending.push(paired);
+                }
+            }
+        }
+        parent
     }
 
     fn walk(&self, pending: &mut Vec<usize>, mut visit: impl FnMut(usize) -> bool) {
@@ -1090,9 +1141,8 @@ pub fn apply_purge(
     execute_purge_operations(messages, &plan.ops, session_id)
 }
 
-const PREVIEW_MAX_OPERATIONS: usize = 20;
-
 fn format_purge_preview(messages: &[Message], ops: &[PurgeOp]) -> String {
+    let expansion = expand_purge_targets(messages, ops);
     let mut buf = String::new();
     let _ = writeln!(
         buf,
@@ -1100,11 +1150,7 @@ fn format_purge_preview(messages: &[Message], ops: &[PurgeOp]) -> String {
         ops.len(),
         messages.len()
     );
-    for (idx, op) in ops.iter().enumerate() {
-        if idx >= PREVIEW_MAX_OPERATIONS {
-            let _ = writeln!(buf, "… and {} more operation(s)", ops.len() - idx);
-            break;
-        }
+    for op in ops {
         match op {
             PurgeOp::Remove { msg_id } => {
                 let _ = writeln!(
@@ -1133,6 +1179,30 @@ fn format_purge_preview(messages: &[Message], ops: &[PurgeOp]) -> String {
                     truncate_str(with, 80)
                 );
             }
+        }
+    }
+    let mut implicit: Vec<(usize, &str, usize)> = expansion
+        .implicit_removals
+        .iter()
+        .map(|&(idx, paired)| (idx, "remove", paired))
+        .chain(
+            expansion
+                .implicit_offloads
+                .iter()
+                .map(|&(idx, paired)| (idx, "offload", paired)),
+        )
+        .collect();
+    implicit.sort_unstable_by_key(|(idx, ..)| *idx);
+    if !implicit.is_empty() {
+        let _ = writeln!(buf, "Also changed by tool-call pairing:");
+        for (idx, action, paired) in implicit {
+            let _ = writeln!(
+                buf,
+                "- also {action} message {} (paired with {}):{}",
+                idx + 1,
+                paired + 1,
+                describe_purge_target(messages, idx + 1)
+            );
         }
     }
     buf
@@ -1904,6 +1974,179 @@ mod tests {
         assert!(!preview_confirmed(&UserInputResponse {
             answers: Vec::new()
         }));
+    }
+
+    fn preview_listed_ids(preview: &str, prefixes: &[&str]) -> Vec<usize> {
+        preview
+            .lines()
+            .filter_map(|line| {
+                prefixes
+                    .iter()
+                    .find_map(|prefix| line.strip_prefix(prefix))
+                    .and_then(|rest| rest.split(' ').next())
+                    .and_then(|id| id.parse().ok())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn preview_lists_paired_removals_and_matches_the_applied_change() {
+        let messages = vec![
+            msg_text("user", "keep prompt"),
+            msg_tool_use("call_remove", "read_file", json!({"path": "remove.rs"})),
+            msg_tool_result("call_remove", "paired removal result"),
+            msg_text("assistant", "keep answer"),
+        ];
+        let ops = vec![PurgeOp::Remove { msg_id: 2 }];
+        let preview = format_purge_preview(&messages, &ops);
+        assert!(preview.contains("- remove message 2 ("), "{preview}");
+        assert!(
+            preview.contains(
+                "- also remove message 3 (paired with 2): (user, \"paired removal result\")"
+            ),
+            "{preview}"
+        );
+        assert!(!preview.contains("also remove message 1"), "{preview}");
+        assert!(!preview.contains("also remove message 4"), "{preview}");
+
+        let listed = preview_listed_ids(&preview, &["- remove message ", "- also remove message "]);
+        assert_eq!(listed, vec![2, 3]);
+
+        let result = execute_purge_operations(&messages, &ops, "purge-remove-pair").unwrap();
+        assert_eq!(result.removed_count, 2);
+        assert_eq!(
+            result.messages,
+            vec![messages[0].clone(), messages[3].clone()]
+        );
+        let applied: Vec<usize> = (1..=messages.len())
+            .filter(|id| !result.messages.contains(&messages[id - 1]))
+            .collect();
+        assert_eq!(applied, listed);
+    }
+
+    #[test]
+    fn preview_lists_paired_offloads_and_matches_the_applied_change() {
+        use crate::test_support::{EnvVarGuard, lock_test_env};
+        let _env = lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _state = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let messages = vec![
+            msg_text("user", "keep prompt"),
+            msg_tool_use("call_offload", "read_file", json!({"path": "offload.rs"})),
+            msg_tool_result("call_offload", "paired offload result"),
+            msg_text("assistant", "keep answer"),
+        ];
+        let ops = vec![PurgeOp::Offload { msg_id: 2 }];
+        let preview = format_purge_preview(&messages, &ops);
+        assert!(preview.contains("- offload message 2 ("), "{preview}");
+        assert!(
+            preview.contains(
+                "- also offload message 3 (paired with 2): (user, \"paired offload result\")"
+            ),
+            "{preview}"
+        );
+        assert!(!preview.contains("also offload message 1"), "{preview}");
+        assert!(!preview.contains("also offload message 4"), "{preview}");
+
+        let listed =
+            preview_listed_ids(&preview, &["- offload message ", "- also offload message "]);
+        assert_eq!(listed, vec![2, 3]);
+
+        let result = execute_purge_operations(&messages, &ops, "purge-offload-pair").unwrap();
+        assert_eq!(result.offloaded_count, 2);
+        assert_eq!(result.removed_count, 0);
+        assert_eq!(result.messages.len(), 3);
+        assert_eq!(result.messages[0], messages[0]);
+        assert_eq!(result.messages[2], messages[3]);
+        let pointer = block_content_text(&result.messages[1].content[0]);
+        assert!(
+            pointer.starts_with("[Offloaded context: 2 messages"),
+            "{pointer}"
+        );
+        let applied: Vec<usize> = (1..=messages.len())
+            .filter(|id| !result.messages.contains(&messages[id - 1]))
+            .collect();
+        assert_eq!(applied, listed);
+    }
+
+    #[test]
+    fn preview_pair_expansion_is_ordered_and_deduplicated() {
+        let messages: Vec<Message> = serde_json::from_value(json!([
+            {"role":"user","content":[{"type":"text","text":"start"}]},
+            {"role":"assistant","content":[
+                {"type":"tool_use","id":"a","name":"read","input":{}},
+                {"type":"tool_use","id":"b","name":"read","input":{}}
+            ]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"result a"}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"b","content":"result b"}]},
+            {"role":"assistant","content":[{"type":"text","text":"end"}]}
+        ]))
+        .unwrap();
+
+        let single = vec![PurgeOp::Remove { msg_id: 4 }];
+        let preview = format_purge_preview(&messages, &single);
+        let implicit: Vec<&str> = preview
+            .lines()
+            .filter(|line| line.starts_with("- also remove"))
+            .collect();
+        assert_eq!(
+            implicit,
+            vec![
+                "- also remove message 2 (paired with 4): (assistant, \"\")",
+                "- also remove message 3 (paired with 2): (user, \"result a\")",
+            ],
+            "{preview}"
+        );
+        let result = execute_purge_operations(&messages, &single, "purge-pair-chain").unwrap();
+        assert_eq!(result.removed_count, 3);
+        assert_eq!(
+            result.messages,
+            vec![messages[0].clone(), messages[4].clone()]
+        );
+
+        let overlapping = vec![
+            PurgeOp::Remove { msg_id: 4 },
+            PurgeOp::Remove { msg_id: 2 },
+            PurgeOp::Remove { msg_id: 3 },
+            PurgeOp::Remove { msg_id: 2 },
+        ];
+        let preview = format_purge_preview(&messages, &overlapping);
+        assert!(
+            preview
+                .lines()
+                .all(|line| !line.starts_with("- also remove")),
+            "{preview}"
+        );
+        let result =
+            execute_purge_operations(&messages, &overlapping, "purge-pair-overlap").unwrap();
+        assert_eq!(result.removed_count, 3);
+        assert_eq!(
+            result.messages,
+            vec![messages[0].clone(), messages[4].clone()]
+        );
+    }
+
+    #[test]
+    fn preview_lists_every_operation_without_truncation() {
+        let messages: Vec<Message> = (1..=25)
+            .map(|id| msg_text("user", &format!("message {id}")))
+            .collect();
+        let ops: Vec<PurgeOp> = (1..=25).map(|msg_id| PurgeOp::Remove { msg_id }).collect();
+        let preview = format_purge_preview(&messages, &ops);
+        assert!(!preview.contains("more operation(s)"), "{preview}");
+        assert_eq!(
+            preview
+                .lines()
+                .filter(|line| line.starts_with("- remove message "))
+                .count(),
+            25
+        );
+        for id in 1..=25 {
+            assert!(
+                preview.contains(&format!("- remove message {id} (")),
+                "{preview}"
+            );
+        }
     }
 
     #[test]

@@ -1197,6 +1197,12 @@
   "UserInputCustomPlaceholder": "(введите ответ)",
 
   "UserInputAnswerUnrebuildable": "Ответ на этот запрос не удалось восстановить; выбор по-прежнему виден в результате выше.",
+  "PurgePreviewHeader": "Предпросмотр очистки",
+  "PurgePreviewQuestion": "Применить эти операции очистки контекста?",
+  "PurgePreviewApplyLabel": "Применить очистку",
+  "PurgePreviewApplyDescription": "Применить показанные операции к истории диалога",
+  "PurgePreviewCancelLabel": "Отмена",
+  "PurgePreviewCancelDescription": "Оставить историю диалога без изменений",
   "UserInputHintSubmit": "отправить",
   "UserInputHintBack": "назад",
   "UserInputHintMove": "перейти",

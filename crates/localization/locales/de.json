@@ -1197,6 +1197,12 @@
   "UserInputCustomPlaceholder": "(Antwort eingeben)",
 
   "UserInputAnswerUnrebuildable": "Die Antwort auf diese Anfrage konnte nicht wiederhergestellt werden; die Auswahl bleibt im Ergebnis oben lesbar.",
+  "PurgePreviewHeader": "Bereinigungsvorschau",
+  "PurgePreviewQuestion": "Diese Kontextbereinigungen anwenden?",
+  "PurgePreviewApplyLabel": "Bereinigung anwenden",
+  "PurgePreviewApplyDescription": "Die angezeigten Vorgänge auf den Gesprächsverlauf anwenden",
+  "PurgePreviewCancelLabel": "Abbrechen",
+  "PurgePreviewCancelDescription": "Den Gesprächsverlauf unverändert lassen",
   "UserInputHintSubmit": "senden",
   "UserInputHintBack": "zurück",
   "UserInputHintMove": "bewegen",

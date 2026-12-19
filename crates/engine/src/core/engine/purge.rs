@@ -2,8 +2,41 @@ use super::*;
 
 use crate::purge::{
     PREVIEW_REQUEST_ID_PREFIX, apply_purge, emit_purge_completed, emit_purge_failed,
-    emit_purge_started, plan_purge, preview_confirmed, preview_request,
+    emit_purge_started, plan_purge, preview_request,
 };
+
+pub(super) fn canonical_purge_response(
+    request: &crate::tools::user_input::UserInputRequest,
+    response: &crate::tools::user_input::UserInputResponse,
+) -> crate::tools::user_input::UserInputResponse {
+    use crate::purge::{PREVIEW_APPLY_LABEL, PREVIEW_CANCEL_LABEL, PREVIEW_QUESTION_ID};
+
+    let mut response = response.clone();
+    let Some(question) = request.questions.first() else {
+        return response;
+    };
+    for answer in &mut response.answers {
+        if answer.id != PREVIEW_QUESTION_ID {
+            continue;
+        }
+        let canonical = if answer.label == question.options[0].label
+            || answer.value == question.options[0].label
+        {
+            Some(PREVIEW_APPLY_LABEL)
+        } else if answer.label == question.options[1].label
+            || answer.value == question.options[1].label
+        {
+            Some(PREVIEW_CANCEL_LABEL)
+        } else {
+            None
+        };
+        if let Some(canonical) = canonical {
+            answer.label = canonical.to_string();
+            answer.value = canonical.to_string();
+        }
+    }
+    response
+}
 
 impl Engine {
     pub(super) async fn handle_purge(&mut self) {
@@ -86,17 +119,21 @@ impl Engine {
         };
 
         let request_id = format!("{PREVIEW_REQUEST_ID_PREFIX}{}", uuid::Uuid::new_v4());
+        let request = preview_request(&plan.preview);
         let decision = self
             .await_user_input_withdrawal(
                 &request_id,
-                preview_request(&plan.preview),
+                request.clone(),
                 CancellationToken::new(),
                 None,
                 None,
             )
             .await;
         let confirmed = match decision {
-            Ok(response) => preview_confirmed(&response),
+            Ok(response) => {
+                let canonical = canonical_purge_response(&request, &response);
+                crate::purge::preview_confirmed(&canonical)
+            }
             Err(ToolError::Cancelled { .. }) => false,
             Err(error) => {
                 let message = format!("Purge preview failed: {error}");

@@ -1197,6 +1197,12 @@
   "UserInputCustomPlaceholder": "(введіть відповідь)",
 
   "UserInputAnswerUnrebuildable": "Відповідь на цей запит не вдалося відтворити; вибір залишається видимим у результаті вище.",
+  "PurgePreviewHeader": "Попередній перегляд очищення",
+  "PurgePreviewQuestion": "Застосувати ці операції очищення контексту?",
+  "PurgePreviewApplyLabel": "Застосувати очищення",
+  "PurgePreviewApplyDescription": "Застосувати показані операції до історії розмови",
+  "PurgePreviewCancelLabel": "Скасувати",
+  "PurgePreviewCancelDescription": "Залишити історію розмови без змін",
   "UserInputHintSubmit": "надіслати",
   "UserInputHintBack": "назад",
   "UserInputHintMove": "рухатися",

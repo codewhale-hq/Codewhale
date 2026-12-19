@@ -1197,6 +1197,12 @@
   "UserInputCustomPlaceholder": "(ketik jawaban Anda)",
 
   "UserInputAnswerUnrebuildable": "Jawaban untuk permintaan ini tidak dapat dibangun ulang; pilihan tetap terbaca di hasil di atas.",
+  "PurgePreviewHeader": "Pratinjau pembersihan",
+  "PurgePreviewQuestion": "Terapkan operasi pembersihan konteks ini?",
+  "PurgePreviewApplyLabel": "Terapkan pembersihan",
+  "PurgePreviewApplyDescription": "Terapkan operasi yang dipratinjau ke riwayat percakapan",
+  "PurgePreviewCancelLabel": "Batal",
+  "PurgePreviewCancelDescription": "Biarkan riwayat percakapan tidak berubah",
   "UserInputHintSubmit": "kirim",
   "UserInputHintBack": "kembali",
   "UserInputHintMove": "pindah",

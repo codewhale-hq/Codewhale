@@ -1216,6 +1216,12 @@
   "UserInputCustomPlaceholder": "(digite sua resposta)",
 
   "UserInputAnswerUnrebuildable": "A resposta a esta solicitação não pôde ser reconstruída; a escolha continua legível no resultado acima.",
+  "PurgePreviewHeader": "Prévia da limpeza",
+  "PurgePreviewQuestion": "Aplicar estas operações de limpeza do contexto?",
+  "PurgePreviewApplyLabel": "Aplicar limpeza",
+  "PurgePreviewApplyDescription": "Aplicar as operações exibidas ao histórico da conversa",
+  "PurgePreviewCancelLabel": "Cancelar",
+  "PurgePreviewCancelDescription": "Manter o histórico da conversa inalterado",
   "UserInputHintSubmit": "enviar",
   "UserInputHintBack": "voltar",
   "UserInputHintMove": "mover",

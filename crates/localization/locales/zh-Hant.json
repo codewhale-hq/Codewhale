@@ -1214,6 +1214,12 @@
   "UserInputCustomPlaceholder": "（輸入你的回覆）",
 
   "UserInputAnswerUnrebuildable": "無法重建此請求的回答；你的選擇仍可在上方結果中查看。",
+  "PurgePreviewHeader": "清理預覽",
+  "PurgePreviewQuestion": "要套用這些上下文清理操作嗎？",
+  "PurgePreviewApplyLabel": "套用清理",
+  "PurgePreviewApplyDescription": "將預覽的操作套用到對話歷史",
+  "PurgePreviewCancelLabel": "取消",
+  "PurgePreviewCancelDescription": "保持對話歷史不變",
   "UserInputHintSubmit": "提交",
   "UserInputHintBack": "返回",
   "UserInputHintMove": "移動",
