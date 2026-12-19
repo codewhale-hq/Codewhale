@@ -10376,7 +10376,11 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         advisor: override_cfg.advisor.or(base.advisor),
         skills: merge_skills_config(base.skills, override_cfg.skills),
         snapshots: override_cfg.snapshots.or(base.snapshots),
-        search: override_cfg.search.or(base.search),
+        search: search::layer_search(
+            base.search,
+            override_cfg.search,
+            base.search_layer_outranks_document,
+        ),
         goal: override_cfg.goal.or(base.goal),
         memory: override_cfg.memory.or(base.memory),
         speech: override_cfg.speech.or(base.speech),
