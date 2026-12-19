@@ -5171,12 +5171,10 @@ impl CodewhaleClient {
 
     /// Apply `disclosure` to one provider error body.
     ///
-    /// Redaction runs on the raw bytes, *before* `sanitize_http_error_body`
-    /// truncates them, so a secret can never be split across the truncation
-    /// boundary and survive as a fragment. The result is then checked against
+    /// Redaction runs on the captured body *before* `sanitize_http_error_body`
+    /// truncates the display message. The result is then checked against
     /// every value this client knows is secret; if one is still there the
-    /// whole body is dropped, which is exactly the behaviour this path had
-    /// before #6173. The fallback is the old contract, not a weaker one.
+    /// whole body is dropped, preserving the fallback from before #6173.
     ///
     /// Known limitation: this removes what the *client* knows is secret. A
     /// credential the user configured outside Codewhale — in a proxy, say —
@@ -5443,7 +5441,7 @@ impl CodewhaleClient {
         self.refuse_revoked_session_key()?;
         if self.isolated_request_state {
             return self
-                .send_with_isolated_retry(attempt, disclosure, operation)
+                .send_with_isolated_retry(attempt, attempt_total, disclosure, operation)
                 .await;
         }
         let mut retry_cfg: LlmRetryConfig = self.retry.clone().into();
@@ -5532,7 +5530,8 @@ impl CodewhaleClient {
                         status.as_u16(),
                         response.headers(),
                     );
-                    let raw = bounded_error_text(response, ERROR_BODY_MAX_BYTES).await;
+                    let (raw, body_complete) =
+                        wire::read_retry_error_body(response, attempt_total).await;
                     let body_retry_after = retry_delay_from_error_body(&raw)
                         .max(crate::llm_client::rate_limit::body_delay(&raw));
                     let body = self.disclosed_http_error_body(disclosure, status.as_u16(), &raw);
@@ -5563,7 +5562,7 @@ impl CodewhaleClient {
                         (None, Some(native), _) => native,
                         (None, None, route) => route,
                     };
-                    let error = if retry_refused {
+                    let error = if retry_refused || !body_complete {
                         error.into_non_retryable()
                     } else {
                         error
@@ -5669,6 +5668,7 @@ impl CodewhaleClient {
     async fn send_with_isolated_retry<F, Fut>(
         &self,
         mut attempt: F,
+        attempt_total: Option<Duration>,
         disclosure: &ErrorBodyDisclosure,
         operation: crate::llm_client::RetryOperation,
     ) -> Result<reqwest::Response>
@@ -5706,7 +5706,8 @@ impl CodewhaleClient {
                         status.as_u16(),
                         response.headers(),
                     );
-                    let raw = bounded_error_text(response, ERROR_BODY_MAX_BYTES).await;
+                    let (raw, body_complete) =
+                        wire::read_retry_error_body(response, attempt_total).await;
                     let body_retry_after = retry_delay_from_error_body(&raw)
                         .max(crate::llm_client::rate_limit::body_delay(&raw));
                     let body = self.disclosed_http_error_body(disclosure, status.as_u16(), &raw);
@@ -5737,7 +5738,7 @@ impl CodewhaleClient {
                         (None, Some(native), _) => native,
                         (None, None, route) => route,
                     };
-                    let error = if retry_refused {
+                    let error = if retry_refused || !body_complete {
                         error.into_non_retryable()
                     } else {
                         error
@@ -5757,7 +5758,6 @@ impl CodewhaleClient {
             })),
         )
         .await;
-
         request_result.map_err(|err| anyhow::Error::new(err.last_error))
     }
 
