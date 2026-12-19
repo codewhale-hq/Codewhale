@@ -18560,8 +18560,6 @@ source_usage_records: Default::default(),
                 lsp_config,
                 runtime_services: crate::tools::spec::RuntimeToolServices {
                     fleet_authority: assignment.as_ref().map(|binding| binding.authority.clone()),
-                    session_mcp_config_path: None,
-                    mcp_read_grants_withheld: false,
                     runtime_mcp_servers: (!isolated_chat && !self.host_profile.is_acp()).then(
                         || {
                             (
@@ -18622,13 +18620,11 @@ source_usage_records: Default::default(),
                     } else {
                         Some(Arc::new(self.clone()))
                     },
-                    work: None,
                     shell_manager: Some(shell_manager),
                     persist_services_enabled: assignment.is_none(),
                     hook_executor: Some(Arc::clone(&thread_hooks)),
-                    handle_store: crate::tools::handle::new_shared_handle_store(),
-                    rlm_sessions: crate::rlm::session::new_shared_rlm_session_store(),
                     media_originals_dir: codewhale_runtime::media_originals::default_store_dir(),
+                    ..Default::default()
                 },
                 subagent_model_overrides: if isolated_chat {
                     HashMap::new()

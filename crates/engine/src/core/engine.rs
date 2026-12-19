@@ -6992,7 +6992,7 @@ impl Engine {
         }
         let builder = if let Some(child) = self.child_host.as_ref() {
             let mut runtime = child.authority.nested_runtime(
-                tool_context.clone(),
+                self.child_tool_context(tool_context.clone()),
                 self.tx_subagent_completion.clone(),
                 SubAgentForkContext {
                     messages: self.messages_with_turn_metadata(),
@@ -11979,9 +11979,8 @@ impl Engine {
 fn default_plugin_tools_dir() -> PathBuf {
     codewhale_config::codewhale_home()
         .ok()
-        .or_else(|| codewhale_paths::user_home().map(|home| home.join(".codewhale")))
-        .map(|home| home.join("tools"))
-        .unwrap_or_default()
+        .or_else(|| codewhale_paths::user_home().map(|h| h.join(".codewhale")))
+        .map_or_else(PathBuf::new, |home| home.join("tools"))
 }
 
 fn plugin_tools_dir(tools_config: Option<&codewhale_runtime::config::ToolsConfig>) -> PathBuf {

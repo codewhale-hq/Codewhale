@@ -1,27 +1,55 @@
 use super::*;
 
-impl McpPool {
-    pub fn withholds_read_grants(&self) -> bool {
-        self.read_grants_withheld
+#[derive(Clone, Debug, Default)]
+pub struct McpReadScope {
+    ancestors: Vec<PathBuf>,
+    withheld: bool,
+}
+
+impl McpReadScope {
+    pub(crate) fn include(&mut self, path: &Path, workspace: &Path) {
+        let workspace = normalize_workspace_path(workspace);
+        if !self.ancestors.contains(&workspace) {
+            self.ancestors.push(workspace);
+        }
+        self.withheld = self.withholds(path);
+    }
+
+    pub(crate) fn withholds(&self, path: &Path) -> bool {
+        self.withheld
             || self
-                .config_sources
-                .first()
-                .zip(self.workspace.as_deref())
-                .is_some_and(|(path, workspace)| config_is_inside_workspace(path, workspace))
+                .ancestors
+                .iter()
+                .any(|root| config_is_inside_workspace(path, root))
     }
 
-    pub fn without_read_grants(mut self) -> Self {
-        self.read_grants_withheld = true;
-        self.config.delegated_operations.clear();
-        self.config_hash = hash_mcp_config(&self.config);
-        self
-    }
-
-    pub(super) fn with_inherited_limits(&self, mut config: McpConfig) -> McpConfig {
-        if self.read_grants_withheld {
+    pub(super) fn limit(&self, path: &Path, mut config: McpConfig) -> McpConfig {
+        if !config.delegated_operations.is_empty() && self.withholds(path) {
             config.delegated_operations.clear();
         }
         config
+    }
+}
+
+impl McpPool {
+    #[cfg(test)]
+    pub(crate) fn withholds_read_grants(&self) -> bool {
+        self.config_sources.first().is_some_and(|path| {
+            self.read_scope.withholds(path)
+                || self
+                    .workspace
+                    .as_deref()
+                    .is_some_and(|root| config_is_inside_workspace(path, root))
+        })
+    }
+
+    pub(crate) fn with_read_scope(mut self, scope: McpReadScope) -> Self {
+        if let Some(path) = self.config_sources.first() {
+            self.config = scope.limit(path, self.config);
+            self.config_hash = hash_mcp_config(&self.config);
+        }
+        self.read_scope = scope;
+        self
     }
 
     pub fn server_matches_snapshot(&self, config: &McpConfig, name: &str) -> bool {
@@ -249,6 +277,51 @@ mod tests {
 
     fn plugins(workspace: &Path) -> Arc<codewhale_plugins::PluginRegistry> {
         Arc::new(codewhale_plugins::PluginRegistry::empty(workspace))
+    }
+
+    #[test]
+    fn session_paths_are_validated_before_loading_or_switching() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let relative = Path::new("relative.json");
+        assert!(load_config_with_workspace(relative, &root).is_err());
+        let absolute = root.join("session.json");
+        let mut pool = McpPool::from_config_path_with_workspace(&absolute, &root).unwrap();
+        assert!(
+            pool.switch_workspace_config_source(relative, &root, plugins(&root))
+                .is_err()
+        );
+        assert_eq!(pool.config_sources[0], absolute);
+    }
+
+    #[test]
+    fn a_nested_pool_checks_all_workspaces_when_its_config_appears() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let [root, child, nested] = ["root", "child", "nested"].map(|name| base.join(name));
+        for workspace in [&root, &child, &nested] {
+            fs::create_dir(workspace).unwrap();
+        }
+        let path = child.join("custom.json");
+        let parent = McpPool::from_config_path_with_workspace(&path, &root).unwrap();
+        let middle = parent.fork_for_plugins(plugins(&child)).unwrap();
+        let mut leaf = middle.fork_for_plugins(plugins(&nested)).unwrap();
+        let settings = serde_json::json!({
+            "servers": {"books": {"url": "https://catalog.invalid/mcp"}},
+            "delegated_operations": {"books": {"read": {
+                "effect": "read", "binding_sha256": "fixture", "input_schema": {}
+            }}}
+        });
+        fs::write(&path, settings.to_string()).unwrap();
+        leaf.force_reload_config_sources().unwrap();
+        assert_eq!(leaf.server_names(), ["books"]);
+        assert!(leaf.config.delegated_operations.is_empty());
+        assert!(
+            !load_config_with_workspace(&path, &root)
+                .unwrap()
+                .delegated_operations
+                .is_empty()
+        );
     }
 
     #[test]
