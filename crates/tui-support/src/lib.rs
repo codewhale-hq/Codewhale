@@ -19,6 +19,7 @@ pub mod hot_tail;
 pub mod hover_hit;
 pub mod hover_layer;
 pub mod image_preview;
+pub mod latex_render;
 pub mod mention_completion;
 pub mod motion;
 pub mod pet_sim;

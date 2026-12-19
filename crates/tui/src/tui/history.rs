@@ -27,7 +27,6 @@ mod checklist;
 mod constants;
 mod data_display;
 mod file_mutation;
-mod latex_render;
 mod message;
 mod plan;
 pub(crate) mod text;
