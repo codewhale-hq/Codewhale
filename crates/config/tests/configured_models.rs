@@ -55,7 +55,7 @@ fn persisted_model_roundtrip_reload_drives_immutable_route() {
     assert_eq!(old.limits().context_tokens, Some(96000));
     assert_eq!(old.limits().input_tokens, Some(88000));
     assert_eq!(old.limits().output_tokens, Some(8000));
-    assert_eq!(old.capabilities().image_input, CapabilityState::Unknown);
+    assert_eq!(old.capabilities().image_input, CapabilityState::Supported);
     assert_eq!(
         old.capabilities().native_tool_calls,
         CapabilityState::Unknown
@@ -411,9 +411,14 @@ fn all_positive_declared_capabilities_stay_unverified() {
         } else {
             CapabilityState::Unknown
         };
+        let expected_image_input = match flag {
+            Some(true) => CapabilityState::Supported,
+            Some(false) => CapabilityState::Unsupported,
+            None => CapabilityState::Unknown,
+        };
+        assert_eq!(caps.image_input, expected_image_input);
         for capability in [
             caps.reasoning,
-            caps.image_input,
             caps.attachments,
             caps.native_tool_calls,
             caps.structured_output,
