@@ -4,21 +4,20 @@ use codewhale_engine::core::events::{Event, TurnOutcomeStatus};
 use codewhale_engine::tools::subagent::{
     AgentRunUsage, load_subagent_transcript_artifact, subagent_status_name,
 };
+use codewhale_engine::tools::truncate::spillover_root;
 use codewhale_models::{ContentBlock, Message, Usage};
 use codewhale_runtime::artifacts::{
-    session_artifact_absolute_path, session_artifact_relative_path,
+    artifact_sessions_root, is_valid_session_id, open_session_relative,
+    session_artifact_relative_path,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeSet, HashMap};
-use std::fs::{self, File};
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 
 pub const ATIF_SCHEMA_VERSION: &str = "ATIF-v1.7";
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AtifTrajectory {
@@ -314,7 +313,7 @@ impl AtifRecorder {
             Event::ToolCallStarted {
                 id, name, input, ..
             } => {
-                self.flush_if_previous_step_settled();
+                self.flush_if_tool_results_received();
                 let current = self.ensure_current();
                 current.tool_calls.push(AtifToolCall {
                     tool_call_id: id.clone(),
@@ -431,7 +430,6 @@ impl AtifRecorder {
                         .insert("stop_reason".to_string(), Value::String(reason.clone()));
                 }
                 current.metrics = Some(metrics);
-                self.flush_current_step();
                 true
             }
             Event::CompactionCompleted {
@@ -604,6 +602,16 @@ impl AtifRecorder {
             .current
             .as_ref()
             .is_some_and(|step| step.saw_tool_result || step.metrics.is_some())
+        {
+            self.flush_current_step();
+        }
+    }
+
+    fn flush_if_tool_results_received(&mut self) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|step| step.saw_tool_result)
         {
             self.flush_current_step();
         }
@@ -857,12 +865,7 @@ fn build_subagent_trajectory(
     let (mut steps, missing_transcript) =
         match load_subagent_transcript_artifact(state_root, &record.id) {
             Ok(messages) if !messages.is_empty() => (
-                messages_to_steps(
-                    &messages,
-                    model_name.as_deref(),
-                    known_subagent_ids,
-                    &record.id,
-                ),
+                messages_to_steps(&messages, model_name.as_deref(), known_subagent_ids),
                 false,
             ),
             _ => {
@@ -947,11 +950,11 @@ fn messages_to_steps(
     messages: &[Message],
     model_name: Option<&str>,
     known_subagent_ids: &BTreeSet<String>,
-    artifact_session_id: &str,
 ) -> Vec<AtifStep> {
     let mut steps: Vec<AtifStep> = Vec::new();
     let mut call_to_step: HashMap<String, usize> = HashMap::new();
     let mut call_to_name: HashMap<String, String> = HashMap::new();
+    let mut id_to_canonical_call: HashMap<String, String> = HashMap::new();
 
     for message in messages {
         match message.role.as_str() {
@@ -969,28 +972,22 @@ fn messages_to_steps(
                         } => {
                             let call_key = execution_id
                                 .as_deref()
-                                .filter(|id| call_to_step.contains_key(*id))
-                                .unwrap_or(tool_use_id.as_str());
-                            let (recovered, did_recover, unrecovered) =
-                                recover_full_tool_output(content, None, artifact_session_id);
+                                .and_then(|id| id_to_canonical_call.get(id))
+                                .or_else(|| id_to_canonical_call.get(tool_use_id.as_str()))
+                                .map(String::as_str)
+                                .unwrap_or_else(|| {
+                                    execution_id.as_deref().unwrap_or(tool_use_id.as_str())
+                                });
                             let mut extra = Map::new();
                             if *is_error == Some(true) {
                                 extra.insert("is_error".to_string(), Value::Bool(true));
-                            }
-                            if did_recover {
-                                extra
-                                    .insert("full_output_recovered".to_string(), Value::Bool(true));
-                            }
-                            if unrecovered {
-                                extra
-                                    .insert("truncated_unrecovered".to_string(), Value::Bool(true));
                             }
                             let tool_name = call_to_name
                                 .get(call_key)
                                 .map(String::as_str)
                                 .unwrap_or_default();
                             if is_subagent_tool_name(tool_name) {
-                                let ids = extract_subagent_ids_from_result(None, &recovered);
+                                let ids = extract_subagent_ids_from_result(None, content);
                                 if !ids.is_empty() {
                                     extra.insert(
                                         "subagent_ids".to_string(),
@@ -1000,7 +997,7 @@ fn messages_to_steps(
                             }
                             let obs = AtifObservationResult {
                                 source_call_id: call_key.to_string(),
-                                content: Some(recovered),
+                                content: Some(content.clone()),
                                 subagent_trajectory_ref: None,
                                 extra: (!extra.is_empty()).then_some(extra),
                             };
@@ -1024,8 +1021,12 @@ fn messages_to_steps(
                             content,
                             ..
                         } => {
+                            let call_key = id_to_canonical_call
+                                .get(tool_use_id.as_str())
+                                .cloned()
+                                .unwrap_or_else(|| tool_use_id.clone());
                             let obs = AtifObservationResult {
-                                source_call_id: tool_use_id.clone(),
+                                source_call_id: call_key,
                                 content: Some(serde_json::to_string(content).unwrap_or_default()),
                                 subagent_trajectory_ref: None,
                                 extra: None,
@@ -1081,6 +1082,8 @@ fn messages_to_steps(
                             ..
                         } => {
                             let call_id = execution_id.clone().unwrap_or_else(|| id.clone());
+                            id_to_canonical_call.insert(call_id.clone(), call_id.clone());
+                            id_to_canonical_call.insert(id.clone(), call_id.clone());
                             call_to_step.insert(call_id.clone(), step_idx);
                             call_to_step.insert(id.clone(), step_idx);
                             call_to_name.insert(call_id.clone(), name.clone());
@@ -1342,54 +1345,116 @@ fn extract_subagent_ids_from_result(metadata: Option<&Value>, content: &str) -> 
     ids
 }
 
+fn is_safe_artifact_id(artifact_id: &str) -> bool {
+    !artifact_id.is_empty()
+        && artifact_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
+
+fn read_session_artifact_text(session_id: &str, artifact_id: &str) -> Option<String> {
+    if !is_valid_session_id(session_id) || !is_safe_artifact_id(artifact_id) {
+        return None;
+    }
+    let relative = session_artifact_relative_path(artifact_id);
+    let mut file = open_session_relative(session_id, &relative, false)
+        .ok()?
+        .open_file()
+        .ok()?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+fn read_confined_spillover_path(raw: &str, session_id: &str) -> Option<String> {
+    let candidate = PathBuf::from(raw);
+    if !candidate.is_absolute()
+        || candidate
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        return None;
+    }
+    if fs::symlink_metadata(&candidate)
+        .ok()?
+        .file_type()
+        .is_symlink()
+    {
+        return None;
+    }
+    let canonical = candidate.canonicalize().ok()?;
+    if !canonical.is_file() {
+        return None;
+    }
+    let session_root = artifact_sessions_root()
+        .filter(|_| is_valid_session_id(session_id))
+        .map(|root| root.join(session_id).join("artifacts"))
+        .and_then(|root| root.canonicalize().ok());
+    let legacy_root = spillover_root().and_then(|root| root.canonicalize().ok());
+    let inside_session = session_root
+        .as_ref()
+        .is_some_and(|root| canonical.starts_with(root));
+    let inside_legacy = legacy_root
+        .as_ref()
+        .is_some_and(|root| canonical.starts_with(root));
+    if !inside_session && !inside_legacy {
+        return None;
+    }
+    fs::read_to_string(&canonical).ok()
+}
+
 fn recover_full_tool_output(
     content: &str,
     metadata: Option<&Value>,
     session_id: &str,
 ) -> (String, bool, bool) {
+    let Some(metadata) = metadata else {
+        return (content.to_string(), false, false);
+    };
     let truncated = metadata
-        .and_then(|m| m.get("truncated"))
+        .get("truncated")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if !truncated {
         return (content.to_string(), false, false);
     }
     if metadata
-        .and_then(|m| m.get("output_persistence_failed"))
+        .get("output_persistence_failed")
         .and_then(Value::as_bool)
         .unwrap_or(false)
     {
         return (content.to_string(), false, true);
     }
-    let mut candidates = Vec::new();
-    if let Some(path) = metadata
-        .and_then(|m| m.get("artifact_path"))
-        .and_then(Value::as_str)
-    {
-        candidates.push(PathBuf::from(path));
+    if metadata.get("evidence_routing").and_then(Value::as_str) == Some("inline") {
+        return (content.to_string(), false, false);
     }
-    if let Some(path) = metadata
-        .and_then(|m| m.get("spillover_path"))
+    let artifact_id = metadata
+        .get("artifact_id")
         .and_then(Value::as_str)
-    {
-        candidates.push(PathBuf::from(path));
-    }
-    if let Some(artifact_id) = metadata
-        .and_then(|m| m.get("artifact_id"))
+        .filter(|value| !value.trim().is_empty());
+    let artifact_path = metadata
+        .get("artifact_path")
         .and_then(Value::as_str)
-    {
-        let owner = metadata
-            .and_then(|m| m.get("artifact_session_id"))
-            .and_then(Value::as_str)
-            .unwrap_or(session_id);
-        if let Some(path) =
-            session_artifact_absolute_path(owner, &session_artifact_relative_path(artifact_id))
-        {
-            candidates.push(path);
-        }
+        .filter(|value| !value.trim().is_empty());
+    let spillover_path = metadata
+        .get("spillover_path")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty());
+    if artifact_id.is_none() && artifact_path.is_none() && spillover_path.is_none() {
+        return (content.to_string(), false, false);
     }
-    for candidate in candidates {
-        if let Ok(full_text) = fs::read_to_string(&candidate) {
+    if let Some(owner) = metadata.get("artifact_session_id").and_then(Value::as_str)
+        && owner != session_id
+    {
+        return (content.to_string(), false, true);
+    }
+    if let Some(id) = artifact_id
+        && let Some(full_text) = read_session_artifact_text(session_id, id)
+    {
+        return (full_text, true, false);
+    }
+    for raw_path in [artifact_path, spillover_path].into_iter().flatten() {
+        if let Some(full_text) = read_confined_spillover_path(raw_path, session_id) {
             return (full_text, true, false);
         }
     }
@@ -1402,32 +1467,14 @@ pub fn write_trajectory_atomic(path: &Path, trajectory: &AtifTrajectory) -> Resu
         _ => Path::new("."),
     };
     fs::create_dir_all(parent)?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("trajectory.json");
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp_path = parent.join(format!(".{file_name}.tmp-{}-{seq}", std::process::id()));
     let mut payload = serde_json::to_vec_pretty(trajectory)?;
     payload.push(b'\n');
 
-    let write_result = (|| -> Result<()> {
-        let mut file = File::create(&temp_path)?;
-        file.write_all(&payload)?;
-        file.flush()?;
-        file.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(error) = write_result {
-        let _ = fs::remove_file(&temp_path);
-        return Err(error);
-    }
-
-    if let Err(error) = fs::rename(&temp_path, path) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(error.into());
-    }
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(&payload)?;
+    temp.flush()?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|err| err.error)?;
     Ok(())
 }
 
@@ -1467,13 +1514,37 @@ mod tests {
         fs::write(path, out).unwrap();
     }
 
-    #[tokio::test]
-    async fn emits_full_untruncated_reasoning_tool_output_and_metrics() {
+    struct TestArtifactRootGuard {
+        prior: Option<PathBuf>,
+    }
+
+    impl TestArtifactRootGuard {
+        fn set(root: PathBuf) -> Self {
+            Self {
+                prior: codewhale_runtime::artifacts::set_test_artifact_sessions_root(Some(root)),
+            }
+        }
+    }
+
+    impl Drop for TestArtifactRootGuard {
+        fn drop(&mut self) {
+            codewhale_runtime::artifacts::set_test_artifact_sessions_root(self.prior.take());
+        }
+    }
+
+    #[test]
+    fn emits_full_untruncated_reasoning_tool_output_and_metrics() {
+        let _guard = codewhale_runtime::artifacts::TEST_ARTIFACT_SESSIONS_GUARD
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let tmp = tempdir().unwrap();
+        let sessions_root = tmp.path().join("sessions");
+        let _root = TestArtifactRootGuard::set(sessions_root);
         let trajectory_path = tmp.path().join("nested").join("trajectory.json");
         let full_output = "LINE\n".repeat(4000);
-        let artifact_path = tmp.path().join("full-tool-output.txt");
-        fs::write(&artifact_path, &full_output).unwrap();
+        let (artifact_path, _) =
+            codewhale_runtime::artifacts::write_session_artifact("sess-1", "art-1", &full_output)
+                .unwrap();
 
         let mut recorder = AtifRecorder::new(
             trajectory_path.clone(),
@@ -1495,12 +1566,6 @@ mod tests {
             index: 0,
             content: "Checking now.".to_string(),
         });
-        recorder.observe_event(&Event::ToolCallStarted {
-            id: "call-1".to_string(),
-            model_call: None,
-            name: "bash".to_string(),
-            input: json!({ "command": "cat big.log" }),
-        });
         recorder.observe_event(&Event::TurnUsage {
             accounting: None,
             max_output_tokens: Some(4096),
@@ -1517,11 +1582,18 @@ mod tests {
             request_ms: Some(900),
             finish_reason: Some("tool_use".to_string()),
         });
+        recorder.observe_event(&Event::ToolCallStarted {
+            id: "call-1".to_string(),
+            model_call: None,
+            name: "bash".to_string(),
+            input: json!({ "command": "cat big.log" }),
+        });
 
         let mut result = ToolResult::success("truncated preview...");
         result.metadata = Some(json!({
             "truncated": true,
             "artifact_id": "art-1",
+            "artifact_session_id": "sess-1",
             "artifact_path": artifact_path.display().to_string(),
         }));
         recorder.observe_event(&Event::ToolCallComplete {
@@ -1568,7 +1640,7 @@ mod tests {
             base_url: None,
         });
 
-        recorder.finalize(None).await.unwrap();
+        recorder.finalize_sync(None).unwrap();
 
         let raw = fs::read_to_string(&trajectory_path).unwrap();
         let parsed: Value = serde_json::from_str(&raw).unwrap();
@@ -1863,5 +1935,186 @@ mod tests {
             "interrupted_before_finalize"
         );
         assert_eq!(parsed["steps"][1]["reasoning_content"], "partial thought");
+        let entries: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 1);
+    }
+
+    #[test]
+    fn refuses_symlink_out_of_root_and_cross_session_artifact_reads() {
+        let _guard = codewhale_runtime::artifacts::TEST_ARTIFACT_SESSIONS_GUARD
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let tmp = tempdir().unwrap();
+        let sessions_root = tmp.path().join("sessions");
+        let _root = TestArtifactRootGuard::set(sessions_root.clone());
+
+        let secret = tmp.path().join("secret.txt");
+        fs::write(&secret, "TOP SECRET").unwrap();
+
+        let (other_path, _) = codewhale_runtime::artifacts::write_session_artifact(
+            "other-sess",
+            "art-other",
+            "OTHER",
+        )
+        .unwrap();
+
+        let active_dir = sessions_root.join("sess-active").join("artifacts");
+        fs::create_dir_all(&active_dir).unwrap();
+        let parent_dir_escape = format!("{}/../../secret.txt", active_dir.display());
+
+        let (recovered, did_recover, unrecovered) = recover_full_tool_output(
+            "preview",
+            Some(&json!({
+                "truncated": true,
+                "artifact_path": secret.display().to_string(),
+            })),
+            "sess-active",
+        );
+        assert_eq!(recovered, "preview");
+        assert!(!did_recover);
+        assert!(unrecovered);
+
+        let (recovered, did_recover, unrecovered) = recover_full_tool_output(
+            "preview",
+            Some(&json!({
+                "truncated": true,
+                "artifact_path": parent_dir_escape,
+            })),
+            "sess-active",
+        );
+        assert_eq!(recovered, "preview");
+        assert!(!did_recover);
+        assert!(unrecovered);
+
+        let (recovered, did_recover, unrecovered) = recover_full_tool_output(
+            "preview",
+            Some(&json!({
+                "truncated": true,
+                "artifact_id": "art-other",
+                "artifact_session_id": "other-sess",
+                "artifact_path": other_path.display().to_string(),
+            })),
+            "sess-active",
+        );
+        assert_eq!(recovered, "preview");
+        assert!(!did_recover);
+        assert!(unrecovered);
+
+        #[cfg(unix)]
+        {
+            let link_path = active_dir.join("sym-art.txt");
+            std::os::unix::fs::symlink(&secret, &link_path).unwrap();
+            let (recovered, did_recover, unrecovered) = recover_full_tool_output(
+                "preview",
+                Some(&json!({
+                    "truncated": true,
+                    "artifact_id": "sym-art",
+                    "artifact_path": link_path.display().to_string(),
+                })),
+                "sess-active",
+            );
+            assert_eq!(recovered, "preview");
+            assert!(!did_recover);
+            assert!(unrecovered);
+        }
+    }
+
+    #[test]
+    fn inline_paging_truncated_metadata_does_not_mark_partial() {
+        let tmp = tempdir().unwrap();
+        let mut recorder = AtifRecorder::new(
+            tmp.path().join("inline.json"),
+            "sess-inline".to_string(),
+            tmp.path().to_path_buf(),
+            "model-x".to_string(),
+            "Read slice",
+        );
+        recorder.observe_event(&Event::ToolCallStarted {
+            id: "c1".to_string(),
+            model_call: None,
+            name: "read".to_string(),
+            input: json!({ "path": "big.rs" }),
+        });
+        let mut inline_paged = ToolResult::success("lines 1..100");
+        inline_paged.metadata = Some(json!({
+            "truncated": true,
+            "evidence_routing": "inline",
+        }));
+        recorder.observe_event(&Event::ToolCallComplete {
+            id: "c1".to_string(),
+            model_call: None,
+            name: "read".to_string(),
+            result: Ok(inline_paged),
+        });
+        recorder.observe_event(&Event::ToolCallStarted {
+            id: "c2".to_string(),
+            model_call: None,
+            name: "read".to_string(),
+            input: json!({ "path": "big.rs" }),
+        });
+        let mut no_spill_keys = ToolResult::success("lines 101..200");
+        no_spill_keys.metadata = Some(json!({
+            "truncated": true,
+        }));
+        recorder.observe_event(&Event::ToolCallComplete {
+            id: "c2".to_string(),
+            model_call: None,
+            name: "read".to_string(),
+            result: Ok(no_spill_keys),
+        });
+        let value = serde_json::to_value(recorder.build_trajectory_for_test(None)).unwrap();
+        assert!(
+            value
+                .get("extra")
+                .and_then(|extra| extra.get("partial"))
+                .is_none()
+        );
+        assert!(
+            value["steps"][1]["observation"]["results"][0]
+                .get("extra")
+                .is_none()
+        );
+        assert!(
+            value["steps"][2]["observation"]["results"][0]
+                .get("extra")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn messages_to_steps_matches_canonical_execution_id_when_result_omits_it() {
+        let messages = vec![
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::ToolUse {
+                    id: "wire-1".to_string(),
+                    name: "read".to_string(),
+                    input: json!({ "path": "lib.rs" }),
+                    execution_id: Some("exec-1".to_string()),
+                    caller: None,
+                    thought_signature: None,
+                }],
+            },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::ToolResult {
+                    execution: None,
+                    tool_use_id: "wire-1".to_string(),
+                    content: "ok".to_string(),
+                    execution_id: None,
+                    is_error: Some(false),
+                    content_blocks: None,
+                }],
+            },
+        ];
+        let steps = messages_to_steps(&messages, Some("m"), &BTreeSet::new());
+        assert_eq!(steps.len(), 1);
+        let call_id = &steps[0].tool_calls.as_ref().unwrap()[0].tool_call_id;
+        let source_call_id = &steps[0].observation.as_ref().unwrap().results[0].source_call_id;
+        assert_eq!(call_id, "exec-1");
+        assert_eq!(source_call_id, "exec-1");
     }
 }
