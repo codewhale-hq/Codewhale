@@ -3,7 +3,10 @@ use super::*;
 use crate::tui::ui::apply::{
     apply_user_input_cancelled, apply_user_input_submitted, present_user_input_request,
 };
-use codewhale_engine::purge::{PREVIEW_APPLY_LABEL, preview_confirmed, preview_request};
+use crate::tui::ui::approval_routing::resolve_stale_parent_request;
+use codewhale_engine::purge::{
+    PREVIEW_APPLY_LABEL, PREVIEW_REQUEST_ID_PREFIX, preview_confirmed, preview_request,
+};
 
 fn preview() -> codewhale_engine::tools::user_input::UserInputRequest {
     preview_request(
@@ -103,4 +106,46 @@ async fn purge_preview_cancel_reaches_the_engine_as_cancellation() {
     assert_eq!(cancelled.as_deref(), Some(id.as_str()));
     assert!(app.pending_user_input_prompt.is_none());
     assert!(app.view_stack.is_empty());
+}
+
+#[tokio::test]
+async fn purge_preview_request_survives_idle_stale_parent_routing() {
+    for (is_loading, suppress) in [(false, false), (true, true)] {
+        let mut app = create_test_app();
+        app.is_loading = is_loading;
+        app.is_purging = true;
+        app.suppress_stream_events_until_turn_complete = suppress;
+        let mut mock = mock_engine_handle();
+        let id = format!("{PREVIEW_REQUEST_ID_PREFIX}idle-test");
+        let event = EngineEvent::UserInputRequired {
+            id: id.clone(),
+            request: preview(),
+        };
+
+        let resolved = resolve_stale_parent_request(&mut app, &mock.handle, &event).await;
+        assert!(
+            !resolved,
+            "purge preview must not be treated as stale parent"
+        );
+        let canceled = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            mock.recv_user_input_cancellation(),
+        )
+        .await;
+        assert!(
+            canceled.is_err(),
+            "no cancellation should be sent to engine"
+        );
+
+        let EngineEvent::UserInputRequired { id, request } = event else {
+            unreachable!("fixture is UserInputRequired");
+        };
+        present_user_input_request(&mut app, id.clone(), request);
+        assert_eq!(app.view_stack.top_kind(), Some(ModalKind::UserInput));
+        let events = app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(
+            events.as_slice(),
+            [ViewEvent::UserInputSubmitted { tool_id, .. }] if tool_id == &id
+        ));
+    }
 }

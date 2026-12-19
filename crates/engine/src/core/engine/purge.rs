@@ -1,8 +1,8 @@
 use super::*;
 
 use crate::purge::{
-    apply_purge, emit_purge_completed, emit_purge_failed, emit_purge_started, plan_purge,
-    preview_confirmed, preview_request,
+    PREVIEW_REQUEST_ID_PREFIX, apply_purge, emit_purge_completed, emit_purge_failed,
+    emit_purge_started, plan_purge, preview_confirmed, preview_request,
 };
 
 impl Engine {
@@ -35,6 +35,7 @@ impl Engine {
             return;
         }
 
+        let _turn_control = self.begin_turn_control();
         emit_purge_started(
             &self.tx_event,
             "Agent preparing a purge preview\u{2026}".to_string(),
@@ -84,7 +85,7 @@ impl Engine {
             }
         };
 
-        let request_id = format!("codewhale:purge-preview:{}", uuid::Uuid::new_v4());
+        let request_id = format!("{PREVIEW_REQUEST_ID_PREFIX}{}", uuid::Uuid::new_v4());
         let decision = self
             .await_user_input_withdrawal(
                 &request_id,
@@ -111,6 +112,9 @@ impl Engine {
                 "Purge cancelled; conversation unchanged.".to_string(),
             )
             .await;
+            let status = self.settle_turn_cancel_slot(TurnOutcomeStatus::Completed);
+            self.emit_purge_turn_complete(zero_usage, status, None)
+                .await;
             return;
         }
         if self.session.messages.to_vec() != messages_snapshot {
@@ -154,7 +158,8 @@ impl Engine {
             summary,
         )
         .await;
-        self.emit_purge_turn_complete(zero_usage, TurnOutcomeStatus::Completed, None)
+        let status = self.settle_turn_cancel_slot(TurnOutcomeStatus::Completed);
+        self.emit_purge_turn_complete(zero_usage, status, None)
             .await;
     }
 

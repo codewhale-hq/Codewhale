@@ -111,6 +111,8 @@ async fn purge_preview_then_confirm_applies_the_same_operations_once() {
     engine.session.messages = before.clone().into();
     let session_id = engine.session.id.clone();
     let artifacts = session_artifacts_dir(home.path(), &session_id);
+    engine.cancel_token.cancel();
+    *engine.cancel_reason.lock().unwrap() = Some(CancelReason::User);
     let task = tokio::spawn(async move {
         engine.handle_purge().await;
         engine
@@ -130,6 +132,7 @@ async fn purge_preview_then_confirm_applies_the_same_operations_once() {
     let Event::UserInputRequired { id, request } = preview else {
         unreachable!("predicate selected UserInputRequired");
     };
+    assert!(crate::purge::is_purge_preview_request_id(&id));
     let question = &request.questions[0];
     let detail = question.detail.as_deref().unwrap_or_default();
     assert!(detail.contains("- remove message 2"), "{detail}");
@@ -151,6 +154,16 @@ async fn purge_preview_then_confirm_applies_the_same_operations_once() {
     assert_eq!(engine.session.messages.len(), 2);
     assert_eq!(engine.session.messages[0], before[0]);
     assert_eq!(engine.session.messages[1], before[2]);
+    assert!(!engine.cancel_token.is_cancelled());
+    assert!(!handle.is_cancelled());
+    assert!(
+        engine
+            .turn_controls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -216,6 +229,23 @@ async fn purge_cancel_leaves_history_offload_storage_and_prefix_state_untouched(
         }
         let engine = task.await.unwrap();
 
+        let (seen, terminal) =
+            recv_until(&handle, |event| matches!(event, Event::TurnComplete { .. })).await;
+        assert!(
+            seen.iter().any(|event| matches!(
+                event,
+                Event::PurgeFailed { message } if message == "Purge cancelled; conversation unchanged."
+            )),
+            "cancel must keep its purge receipt: {seen:?}"
+        );
+        assert!(matches!(
+            terminal,
+            Event::TurnComplete {
+                status: TurnOutcomeStatus::Completed,
+                error: None,
+                ..
+            }
+        ));
         assert_eq!(
             serde_json::to_vec(&engine.session.messages.to_vec()).unwrap(),
             serde_json::to_vec(&before).unwrap()
@@ -235,5 +265,78 @@ async fn purge_cancel_leaves_history_offload_storage_and_prefix_state_untouched(
             "cancel must not publish an offload pointer"
         );
         assert_eq!(mock.call_count(), 1);
+        assert!(
+            engine
+                .turn_controls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .active
+                .is_none()
+        );
     }
+}
+
+#[tokio::test]
+async fn purge_preview_wait_remains_cancellable_by_engine_handle() {
+    let _env = lock_test_env();
+    let home = tempdir().unwrap();
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let _cost = crate::cost_status::test_scope();
+    let workspace = tempdir().unwrap();
+    let mock = Arc::new(MockLlmClient::new(Vec::new()));
+    mock.push_message_response(purge_response(json!([
+        {"op": "offload", "msg": 2}
+    ])));
+    let (mut engine, handle) = Engine::new_with_model_client(
+        purge_engine_config(workspace.path()),
+        &Config::default(),
+        mock.clone(),
+    );
+    let before = vec![
+        text_message(Role::User, "keep this"),
+        text_message(Role::Assistant, "archive this later"),
+    ];
+    engine.session.messages = before.clone().into();
+    let session_id = engine.session.id.clone();
+    let artifacts = session_artifacts_dir(home.path(), &session_id);
+    let task = tokio::spawn(async move {
+        engine.handle_purge().await;
+        engine
+    });
+
+    recv_until(&handle, |event| {
+        matches!(event, Event::UserInputRequired { .. })
+    })
+    .await;
+    handle.cancel_with_reason(CancelReason::User);
+    let engine = task.await.unwrap();
+
+    let (seen, terminal) =
+        recv_until(&handle, |event| matches!(event, Event::TurnComplete { .. })).await;
+    assert!(
+        seen.iter().any(|event| matches!(
+            event,
+            Event::PurgeFailed { message } if message == "Purge cancelled; conversation unchanged."
+        )),
+        "engine cancel during preview must keep its purge receipt: {seen:?}"
+    );
+    assert!(matches!(
+        terminal,
+        Event::TurnComplete {
+            status: TurnOutcomeStatus::Interrupted,
+            error: None,
+            ..
+        }
+    ));
+    assert_eq!(engine.session.messages.to_vec(), before);
+    assert!(!artifacts.exists());
+    assert_eq!(mock.call_count(), 1);
+    assert!(
+        engine
+            .turn_controls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active
+            .is_none()
+    );
 }

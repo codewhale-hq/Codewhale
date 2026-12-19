@@ -115,8 +115,14 @@ pub struct PurgePlan {
 }
 
 pub const PREVIEW_QUESTION_ID: &str = "purge_preview";
+pub const PREVIEW_REQUEST_ID_PREFIX: &str = "codewhale:purge-preview:";
 pub const PREVIEW_APPLY_LABEL: &str = "Apply purge";
 pub const PREVIEW_CANCEL_LABEL: &str = "Cancel";
+
+pub fn is_purge_preview_request_id(id: &str) -> bool {
+    id.strip_prefix(PREVIEW_REQUEST_ID_PREFIX)
+        .is_some_and(|suffix| !suffix.is_empty())
+}
 
 pub fn preview_request(preview: &str) -> UserInputRequest {
     UserInputRequest {
@@ -1898,6 +1904,13 @@ mod tests {
         assert!(!preview_confirmed(&UserInputResponse {
             answers: Vec::new()
         }));
+    }
+
+    #[test]
+    fn purge_preview_request_id_matches_only_prefixed_nonempty_ids() {
+        assert!(is_purge_preview_request_id("codewhale:purge-preview:abc"));
+        assert!(!is_purge_preview_request_id("codewhale:purge-preview:"));
+        assert!(!is_purge_preview_request_id("stale-question"));
     }
 
     #[test]
