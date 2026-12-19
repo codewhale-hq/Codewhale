@@ -719,6 +719,32 @@ environment. Project-local config overlays intentionally cannot set those keys,
 so a repository cannot silently redirect prompts or credentials to another
 endpoint.
 
+### airub
+
+[airub](https://airub.ru) provides an OpenAI-compatible API. Its
+[documentation](https://airub.ru/docs) is in Russian.
+
+airub has no bundled provider row, so pin it as a named OpenAI-compatible
+route in `config.toml`, as in the Tinker example above. Create a key in your
+airub account and export it as `AIRUB_API_KEY`.
+
+```toml
+provider = "airub"
+
+[providers.airub]
+kind = "openai-compatible"
+base_url = "https://api.airub.ru/v1"
+api_key_env = "AIRUB_API_KEY"
+model = "model-id-from-your-list"
+```
+
+Set `model` to an ID that `GET https://api.airub.ru/v1/models` lists for your
+key. Some models are served only on OpenAI Responses, as the
+[airub documentation](https://airub.ru/docs/clients/github-copilot) notes; for
+such a model add `wire = "responses"` to the table so requests go to
+`https://api.airub.ru/v1/responses`. Codewhale has no price data for this
+route, so cost stays unknown.
+
 ## Local Models (DS4, Ollama, vLLM, SGLang)
 
 Self-hosted OpenAI-compatible runtimes are first-class routes and are keyless
