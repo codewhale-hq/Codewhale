@@ -103,9 +103,11 @@ Tinker conversation, tool call, or image input. See the vendor's
 and [model list](https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/).
 
 AICraft's roster spans DeepSeek, Anthropic Claude, Google Gemini, Qwen, GLM,
-MiniMax and Doubao ids on its OpenAI-compatible endpoint. The authority is
-`GET https://aicraftapi.com/v1/models` with your key — pick a model from that
-list, not from this table.
+MiniMax and Doubao ids on its OpenAI-compatible endpoint. The same API is served
+from two hosts: `https://aicraftapi.com/v1` for mainland China and
+`https://aicraftapi.net/v1` elsewhere; point the base URL at whichever one your
+network reaches. The authority is `GET /v1/models` on that host with your key —
+pick a model from that list, not from this table.
 Tsubasa implements only `GET /v1/models` and Chat Completions. Its two public
 model ids share a 32,768-token context, smaller than the 128,000 tokens Codewhale assumes
 for an unknown model, so set it on the route after saving:
