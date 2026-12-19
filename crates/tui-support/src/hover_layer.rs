@@ -16,15 +16,13 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::tui::hover_hit::{
-    HoverHit, HoverTargetKind, copy_affordance, hit_test, link_hover_style,
-};
+use super::hover_hit::{HoverHit, HoverTargetKind, copy_affordance, hit_test, link_hover_style};
 use codewhale_palette as palette;
 
 /// Pointer position from the last mouse move (column, row).
 static POINTER: Mutex<Option<(u16, u16)>> = Mutex::new(None);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub static HOVER_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 // Targets registered for the current frame (thread-local for render path).
@@ -46,7 +44,7 @@ pub fn register(hit: HoverHit) {
     FRAME_TARGETS.with(|t| t.borrow_mut().push(hit));
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn registered_targets() -> Vec<HoverHit> {
     FRAME_TARGETS.with(|targets| targets.borrow().clone())
 }

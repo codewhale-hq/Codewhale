@@ -16,6 +16,7 @@ pub mod gate_receipts;
 pub mod git_mention;
 pub mod hot_tail;
 pub mod hover_hit;
+pub mod hover_layer;
 pub mod image_preview;
 pub mod mention_completion;
 pub mod motion;

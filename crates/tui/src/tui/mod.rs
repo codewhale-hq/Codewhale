@@ -61,7 +61,7 @@ pub mod history;
 pub use codewhale_tui_support::hot_tail;
 pub mod hotbar;
 pub use codewhale_tui_support::hover_hit;
-pub mod hover_layer;
+pub use codewhale_tui_support::hover_layer;
 pub(crate) use codewhale_tui_support::image_preview;
 pub mod infoline;
 pub mod key_actions;
