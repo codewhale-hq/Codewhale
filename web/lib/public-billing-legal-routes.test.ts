@@ -34,21 +34,21 @@ describe("public legal routes and retired pricing", () => {
       "/en/legal/privacy",
     ]);
     for (const id of ["terms", "privacy"] as const) {
-      expect(LEGAL_DOCUMENTS[id]).toEqual({ version: "2026-10-04", status: "effective", effectiveAt: "2026-10-04" });
-      expect(formatLegalDocumentStatus(id, getChrome("en").dateLocale)).toContain("October 4, 2026");
-      expect(formatLegalDocumentStatus(id, getChrome("de").dateLocale)).toContain("4. Oktober 2026");
+      expect(LEGAL_DOCUMENTS[id]).toEqual({ version: "2026-12-17", status: "effective", effectiveAt: "2026-12-17" });
+      expect(formatLegalDocumentStatus(id, getChrome("en").dateLocale)).toContain("December 17, 2026");
+      expect(formatLegalDocumentStatus(id, getChrome("de").dateLocale)).toContain("17. Dezember 2026");
     }
   });
 
   it("pins the single publication authority and fails on vendored metadata drift", () => {
     const pin = JSON.parse(readFileSync(new URL("vendor/legal-documents/PIN.json", webRoot), "utf8"));
     expect(pin.sourceRepository).toBe("codewhale-hq/codewhale-platform");
-    expect(pin.sourceCommit).toBe("405446d18787499be640d8e0d31c490fb9214848");
+    expect(pin.sourceCommit).toBe("ac526aa0ca192055f683b7dde996de917c8099d2");
     expect(pin.files.map((row: { path: string }) => row.path).sort()).toEqual(["legal-content.tsx", "legal-documents.d.ts", "legal-documents.js"]);
     expect(pin.files.find((row: { path: string }) => row.path === "legal-content.tsx")).toEqual({
       source: "apps/web-next/shared/components/legal/legal-content.tsx",
       path: "legal-content.tsx",
-      sha256: "865bd6dee6210aef72ae6a19066aaac3ee76fd278e9cbee44b5b53e5bda7e4ae",
+      sha256: "28253dbff4c75aa9c1dba745041fc0404d513bb5889e034166954923d6e85745",
     });
     for (const row of pin.files) {
       const data = readFileSync(new URL(`vendor/legal-documents/${row.path}`, webRoot));
@@ -61,15 +61,15 @@ describe("public legal routes and retired pricing", () => {
     expect(PrivacyContent).toBe(PinnedPrivacyContent);
   });
 
-  it("renders the complete October 4 documents in English and Chinese page chrome", async () => {
+  it("renders the complete December 17 documents in English and Chinese page chrome", async () => {
     for (const locale of ["en", "zh"]) {
       const html = renderToStaticMarkup(await TermsPage({ params: Promise.resolve({ locale }) }));
       const privacy = renderToStaticMarkup(await PrivacyPage({ params: Promise.resolve({ locale }) }));
       for (const document of [html, privacy]) {
         expect(document).toContain('data-legal-status="effective"');
-        expect(document).toContain('data-legal-version="2026-10-04"');
-        expect(document).toContain('data-legal-effective-at="2026-10-04"');
-        expect(document).toContain(locale === "en" ? "October 4, 2026" : "2026年10月4日");
+        expect(document).toContain('data-legal-version="2026-12-17"');
+        expect(document).toContain('data-legal-effective-at="2026-12-17"');
+        expect(document).toContain(locale === "en" ? "December 17, 2026" : "2026年12月17日");
         expect(document).not.toMatch(/Not yet in effect|尚未生效|\[SELLER|\[SUPPORT/);
         expect(document).toContain("Shannon Labs, Inc.");
         expect(document).toContain('href="mailto:help@codewhale.net"');
@@ -78,7 +78,7 @@ describe("public legal routes and retired pricing", () => {
       }
       expect(html).toContain(renderToStaticMarkup(createElement(PinnedTermsContent)));
       expect(privacy).toContain(renderToStaticMarkup(createElement(PinnedPrivacyContent)));
-      for (const id of ["purchases", "platform-fee", "no-automatic-charges", "expiry", "refunds", "governing-law"]) {
+      for (const id of ["plans", "hours", "eligibility", "price", "renewal", "cancel", "duplicates", "refunds", "disputes", "governing-law", "term-changes"]) {
         expect(html).toContain(`id="${id}"`);
       }
       expect(privacy).toContain('id="processors"');
