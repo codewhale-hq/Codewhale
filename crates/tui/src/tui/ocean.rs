@@ -596,8 +596,6 @@ pub fn mix_colors(from: Color, to: Color, amount: f32) -> Color {
     }
 }
 
-pub use codewhale_tui_support::color_scale::scale_color;
-
 #[must_use]
 fn mix(from: (u8, u8, u8), to: (u8, u8, u8), amount: f32) -> (u8, u8, u8) {
     let amount = amount.clamp(0.0, 1.0);
