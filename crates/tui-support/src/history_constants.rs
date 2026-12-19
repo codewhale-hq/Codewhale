@@ -26,11 +26,11 @@
 /// Six is the knee: +25 points over the old cap of 3, where 8 adds only 4
 /// more and 10 only 2. At 3 the *median* command was clipped, which is the
 /// "run cards never show enough" complaint at its source.
-pub(super) const TOOL_COMMAND_LINE_LIMIT: usize = 6;
+pub const TOOL_COMMAND_LINE_LIMIT: usize = 6;
 
 /// Failed generic and MCP results keep a six-row head/tail excerpt.
 /// Stored output remains available through explicit source copying and details.
-pub(super) const TOOL_FAILURE_PREVIEW_LINES: usize = 6;
+pub const TOOL_FAILURE_PREVIEW_LINES: usize = 6;
 
 /// Wrapped rows of tool *output* shown in a live card before the details
 /// affordance takes over.
@@ -40,49 +40,48 @@ pub(super) const TOOL_FAILURE_PREVIEW_LINES: usize = 6;
 /// Twenty covers three quarters of real results while still leaving half of
 /// a 40-row terminal for everything else; 24 buys under three points for
 /// four more rows.
-pub(super) const TOOL_OUTPUT_LINE_LIMIT: usize = 20;
+pub const TOOL_OUTPUT_LINE_LIMIT: usize = 20;
 
 /// Rows of output a *successful* live `run` card shows before the details
 /// affordance takes over. One opening row and two closing rows retain a quick
 /// read on what the command did and how it ended (a test run's pass and fail
 /// counts) while keeping routine successes quiet; failures keep their larger
 /// preview budget. Explicit source copying and details retain the stored result.
-pub(super) const TOOL_SUCCESS_OUTPUT_PREVIEW_LINES: usize = 3;
+pub const TOOL_SUCCESS_OUTPUT_PREVIEW_LINES: usize = 3;
 
 /// Characters of the summary shown after `·` in a tool-card header. Real
 /// commands run far longer than any header (p50 = 251 chars), so this is a
 /// glance budget, not a fit budget — the header line is width-clipped
 /// downstream regardless. 72 keeps the header inside an 80-column terminal
 /// while showing meaningfully more of the command on a wide one.
-pub(super) const TOOL_HEADER_SUMMARY_LIMIT: usize = 72;
-pub(super) const CALM_HEADLINE_MIN_WIDTH: usize = 12;
+pub const TOOL_HEADER_SUMMARY_LIMIT: usize = 72;
+pub const CALM_HEADLINE_MIN_WIDTH: usize = 12;
 
 /// Contiguous rows taken from the start of a truncated output.
 ///
 /// `p50` of a real `Bash` result is 9 source lines, so a 10-row head shows
 /// the whole opening of a median result rather than a fragment of it.
-pub(super) const TOOL_OUTPUT_HEAD_LINES: usize = 10;
+pub const TOOL_OUTPUT_HEAD_LINES: usize = 10;
 
 /// Contiguous rows taken from the end of a truncated output — where exit
 /// status, totals, and error summaries land. Head + tail = 16 of the 20-row
 /// budget, leaving 4 rows for importance-ranked lines from the middle.
-pub(super) const TOOL_OUTPUT_TAIL_LINES: usize = 6;
-#[cfg(test)]
-pub(super) const TOOL_RUNNING_SYMBOLS: [&str; 8] =
-    codewhale_tui_kit::spinner::BRAILLE_SPINNER_FRAMES;
-#[cfg(test)]
-pub(super) const TOOL_STATUS_SYMBOL_MS: u64 = codewhale_tui_kit::spinner::BRAILLE_SPINNER_FRAME_MS;
+pub const TOOL_OUTPUT_TAIL_LINES: usize = 6;
+#[cfg(any(test, feature = "test-support"))]
+pub const TOOL_RUNNING_SYMBOLS: [&str; 8] = codewhale_tui_kit::spinner::BRAILLE_SPINNER_FRAMES;
+#[cfg(any(test, feature = "test-support"))]
+pub const TOOL_STATUS_SYMBOL_MS: u64 = codewhale_tui_kit::spinner::BRAILLE_SPINNER_FRAME_MS;
 /// Visual marker for the user role at the start of their message line. Solid
 /// vertical bar — no animation; user input is a finished thing.
-pub(super) const USER_GLYPH: &str = codewhale_tui_kit::glyphs::USER;
+pub const USER_GLYPH: &str = codewhale_tui_kit::glyphs::USER;
 /// Visual marker for the assistant role. Solid bullet that pulses at 2s
 /// cycle while the response is streaming, holds full brightness when idle.
-pub(super) const ASSISTANT_GLYPH: &str = codewhale_tui_kit::glyphs::CURRENT;
+pub const ASSISTANT_GLYPH: &str = codewhale_tui_kit::glyphs::CURRENT;
 /// Transcript body left rail. Solid 1/8 block (`▏`) followed by a space —
 /// used as a visual left-margin anchor for continuation lines, tool-card
 /// detail rows, and affordance lines. Dimmed so it guides the eye without
 /// competing with content.
-pub(super) const TRANSCRIPT_RAIL: &str = codewhale_tui_kit::glyphs::TRANSCRIPT_RAIL;
+pub const TRANSCRIPT_RAIL: &str = codewhale_tui_kit::glyphs::TRANSCRIPT_RAIL;
 /// Total rendered rows a non-failed tool card keeps when `show_tool_details`
 /// is off or calm mode is on — both shipped defaults, so this is the cap a user
 /// actually sees.
@@ -94,7 +93,7 @@ pub(super) const TRANSCRIPT_RAIL: &str = codewhale_tui_kit::glyphs::TRANSCRIPT_R
 /// did that do?" without opening anything, and still a card rather than a
 /// wall. Failures are excluded from this path entirely and keep their full
 /// budget.
-pub(super) const TOOL_SUMMARY_CARD_LINES: usize = 6;
+pub const TOOL_SUMMARY_CARD_LINES: usize = 6;
 
-pub(super) const TOOL_DONE_SYMBOL: &str = codewhale_tui_kit::glyphs::DONE;
-pub(super) const TOOL_FAILED_SYMBOL: &str = codewhale_tui_kit::glyphs::FAILED;
+pub const TOOL_DONE_SYMBOL: &str = codewhale_tui_kit::glyphs::DONE;
+pub const TOOL_FAILED_SYMBOL: &str = codewhale_tui_kit::glyphs::FAILED;

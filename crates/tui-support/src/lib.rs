@@ -15,6 +15,7 @@ pub mod format_helpers;
 pub mod frame_rate_limiter;
 pub mod gate_receipts;
 pub mod git_mention;
+pub mod history_constants;
 pub mod hot_tail;
 pub mod hover_hit;
 pub mod hover_layer;
