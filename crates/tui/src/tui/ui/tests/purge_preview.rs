@@ -12,10 +12,26 @@ use codewhale_localization::{Locale, MessageId, tr};
 use ratatui::{buffer::Buffer, layout::Rect};
 
 fn preview() -> codewhale_engine::tools::user_input::UserInputRequest {
-    preview_request(
-        "Purge preview: 1 operation(s) on 3 message(s). Nothing changes until you confirm.\n\
-         - remove message 2 (assistant, \"remove me\")",
-    )
+    preview_request(preview_detail())
+}
+
+fn preview_detail() -> &'static str {
+    "Purge preview: 6 operation(s) on 8 message(s). Nothing changes until you confirm.\n\
+     - remove message 1 (user, \"keep prompt\")\n\
+     - offload message 4 (assistant, \"archive me\")\n\
+     - replace message 2 block 0: /read \\d+ files/ → \"read files\" (matched: \"read 12 files\", 1 occurrence(s))\n\
+     - replace message 3 block 0: /missing pattern/ → \"x\" (no match)\n\
+     Also changed by tool-call pairing:\n\
+     - also remove message 6 (paired with 5): (user, \"paired removal result\")\n\
+     - also offload message 8 (paired with 7): (user, \"paired offload result\")"
+}
+
+fn localized(locale: Locale, id: MessageId, args: &[(&str, &str)]) -> String {
+    let mut copy = tr(locale, id).into_owned();
+    for (key, value) in args {
+        copy = copy.replace(&format!("{{{key}}}"), value);
+    }
+    copy
 }
 
 fn render_modal(app: &App) -> String {
@@ -48,6 +64,22 @@ fn without_cjk_spacing(text: &str) -> String {
     out
 }
 
+const ENGLISH_FIXED_COPY: &[&str] = &[
+    "Purge preview: 6 operation(s) on 8 message(s). Nothing changes until you confirm.",
+    "operation(s)",
+    "Nothing changes until you confirm.",
+    "- remove message",
+    "- offload message",
+    "- also remove message",
+    "- also offload message",
+    "Also changed by tool-call pairing:",
+    " (paired with ",
+    "matched:",
+    "no match",
+    "- replace message",
+    "occurrence(s)",
+];
+
 #[test]
 fn purge_preview_opens_in_the_shared_user_input_modal() {
     let mut app = create_test_app();
@@ -61,7 +93,7 @@ fn purge_preview_opens_in_the_shared_user_input_modal() {
         .expect("purge preview is the pending user input");
     assert_eq!(pending_id, &id);
     let detail = pending.questions[0].detail.as_deref().unwrap_or_default();
-    assert!(detail.contains("- remove message 2"), "{detail}");
+    assert!(detail.contains("- remove message 1"), "{detail}");
     assert_eq!(pending.questions[0].options[0].label, PREVIEW_APPLY_LABEL);
 
     let events = app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter));
@@ -220,13 +252,107 @@ fn purge_preview_modal_localizes_fixed_copy_for_non_english_locale() {
         question.options[1].description,
         tr(Locale::ZhHans, MessageId::PurgePreviewCancelDescription)
     );
-    assert!(
-        question
-            .detail
-            .as_deref()
-            .unwrap_or_default()
-            .contains("- remove message 2")
-    );
+    let detail = question.detail.as_deref().unwrap_or_default();
+    for fixed_english in ENGLISH_FIXED_COPY {
+        assert!(
+            !detail.contains(fixed_english),
+            "detail kept the English copy {fixed_english:?}: {detail}"
+        );
+    }
+    for dynamic in [
+        "user",
+        "keep prompt",
+        "assistant",
+        "archive me",
+        "read 12 files",
+        "missing pattern",
+        "paired removal result",
+        "paired offload result",
+    ] {
+        assert!(
+            detail.contains(dynamic),
+            "detail dropped the dynamic part {dynamic:?}: {detail}"
+        );
+    }
+    for expected in [
+        localized(
+            Locale::ZhHans,
+            MessageId::PurgePreviewSummary,
+            &[("ops", "6"), ("messages", "8")],
+        ),
+        localized(
+            Locale::ZhHans,
+            MessageId::PurgePreviewRemove,
+            &[("id", "1"), ("role", "user"), ("snippet", "keep prompt")],
+        ),
+        localized(
+            Locale::ZhHans,
+            MessageId::PurgePreviewOffload,
+            &[
+                ("id", "4"),
+                ("role", "assistant"),
+                ("snippet", "archive me"),
+            ],
+        ),
+        format!(
+            "{} {}",
+            localized(
+                Locale::ZhHans,
+                MessageId::PurgePreviewReplace,
+                &[
+                    ("id", "2"),
+                    ("block", "0"),
+                    ("pattern", "read \\d+ files"),
+                    ("with", "read files"),
+                ],
+            ),
+            localized(
+                Locale::ZhHans,
+                MessageId::PurgePreviewReplaceMatched,
+                &[("matched", "read 12 files"), ("count", "1")],
+            ),
+        ),
+        format!(
+            "{} {}",
+            localized(
+                Locale::ZhHans,
+                MessageId::PurgePreviewReplace,
+                &[
+                    ("id", "3"),
+                    ("block", "0"),
+                    ("pattern", "missing pattern"),
+                    ("with", "x"),
+                ],
+            ),
+            tr(Locale::ZhHans, MessageId::PurgePreviewReplaceNoMatch),
+        ),
+        localized(Locale::ZhHans, MessageId::PurgePreviewPairedHeader, &[]),
+        localized(
+            Locale::ZhHans,
+            MessageId::PurgePreviewPairedRemove,
+            &[
+                ("id", "6"),
+                ("paired", "5"),
+                ("role", "user"),
+                ("snippet", "paired removal result"),
+            ],
+        ),
+        localized(
+            Locale::ZhHans,
+            MessageId::PurgePreviewPairedOffload,
+            &[
+                ("id", "8"),
+                ("paired", "7"),
+                ("role", "user"),
+                ("snippet", "paired offload result"),
+            ],
+        ),
+    ] {
+        assert!(
+            detail.contains(expected.as_str()),
+            "detail is missing the localized copy {expected:?}: {detail}"
+        );
+    }
 
     let rendered = render_modal(&app);
     let rendered = without_cjk_spacing(&rendered);
@@ -261,6 +387,18 @@ fn purge_preview_modal_keeps_english_copy_for_english_locale() {
     let id = format!("{PREVIEW_REQUEST_ID_PREFIX}english");
     present_user_input_request(&mut app, id, preview());
 
+    let question = &app
+        .view_stack
+        .user_input_view()
+        .expect("purge preview modal")
+        .request()
+        .questions[0];
+    assert_eq!(
+        question.detail.as_deref(),
+        Some(preview_detail()),
+        "the english preview must stay byte-identical"
+    );
+
     let rendered = render_modal(&app);
     for expected in [
         "Purge preview",
@@ -274,6 +412,133 @@ fn purge_preview_modal_keeps_english_copy_for_english_locale() {
             rendered.contains(expected),
             "missing {expected:?} in:\n{rendered}"
         );
+    }
+}
+
+#[test]
+fn every_shipped_locale_localizes_the_preview_detail() {
+    for locale in Locale::shipped_complete() {
+        let mut app = create_test_app();
+        app.ui_locale = *locale;
+        let id = format!("{PREVIEW_REQUEST_ID_PREFIX}detail-{}", locale.tag());
+        present_user_input_request(&mut app, id, preview());
+
+        let detail = app
+            .view_stack
+            .user_input_view()
+            .expect("purge preview modal")
+            .request()
+            .questions[0]
+            .detail
+            .clone()
+            .unwrap_or_default();
+        if *locale == Locale::En {
+            assert_eq!(detail, preview_detail());
+            continue;
+        }
+        for english in ENGLISH_FIXED_COPY {
+            assert!(
+                !detail.contains(english),
+                "{} kept the English copy {english:?}: {detail}",
+                locale.tag()
+            );
+        }
+        for dynamic in [
+            "user",
+            "keep prompt",
+            "assistant",
+            "archive me",
+            "read 12 files",
+            "missing pattern",
+            "paired removal result",
+            "paired offload result",
+        ] {
+            assert!(
+                detail.contains(dynamic),
+                "{} dropped the dynamic part {dynamic:?}: {detail}",
+                locale.tag()
+            );
+        }
+        for expected in [
+            localized(
+                *locale,
+                MessageId::PurgePreviewSummary,
+                &[("ops", "6"), ("messages", "8")],
+            ),
+            localized(
+                *locale,
+                MessageId::PurgePreviewRemove,
+                &[("id", "1"), ("role", "user"), ("snippet", "keep prompt")],
+            ),
+            localized(
+                *locale,
+                MessageId::PurgePreviewOffload,
+                &[
+                    ("id", "4"),
+                    ("role", "assistant"),
+                    ("snippet", "archive me"),
+                ],
+            ),
+            format!(
+                "{} {}",
+                localized(
+                    *locale,
+                    MessageId::PurgePreviewReplace,
+                    &[
+                        ("id", "2"),
+                        ("block", "0"),
+                        ("pattern", "read \\d+ files"),
+                        ("with", "read files"),
+                    ],
+                ),
+                localized(
+                    *locale,
+                    MessageId::PurgePreviewReplaceMatched,
+                    &[("matched", "read 12 files"), ("count", "1")],
+                ),
+            ),
+            format!(
+                "{} {}",
+                localized(
+                    *locale,
+                    MessageId::PurgePreviewReplace,
+                    &[
+                        ("id", "3"),
+                        ("block", "0"),
+                        ("pattern", "missing pattern"),
+                        ("with", "x"),
+                    ],
+                ),
+                tr(*locale, MessageId::PurgePreviewReplaceNoMatch),
+            ),
+            localized(*locale, MessageId::PurgePreviewPairedHeader, &[]),
+            localized(
+                *locale,
+                MessageId::PurgePreviewPairedRemove,
+                &[
+                    ("id", "6"),
+                    ("paired", "5"),
+                    ("role", "user"),
+                    ("snippet", "paired removal result"),
+                ],
+            ),
+            localized(
+                *locale,
+                MessageId::PurgePreviewPairedOffload,
+                &[
+                    ("id", "8"),
+                    ("paired", "7"),
+                    ("role", "user"),
+                    ("snippet", "paired offload result"),
+                ],
+            ),
+        ] {
+            assert!(
+                detail.contains(expected.as_str()),
+                "{} is missing the localized copy {expected:?}: {detail}",
+                locale.tag()
+            );
+        }
     }
 }
 

@@ -127,6 +127,9 @@ pub(crate) fn localize_for_presentation(
         cancel.label = tr(locale, MessageId::PurgePreviewCancelLabel).into_owned();
         cancel.description = tr(locale, MessageId::PurgePreviewCancelDescription).into_owned();
     }
+    if let Some(detail) = question.detail.as_mut() {
+        *detail = codewhale_engine::purge::localize_purge_preview(detail, locale);
+    }
     request
 }
 
