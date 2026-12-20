@@ -1422,10 +1422,66 @@ fn exec_parses_atif_trajectory_path() {
     match cli.command {
         Some(Commands::Exec(args)) => {
             assert_eq!(
-                args.atif_trajectory,
+                args.export.atif_version.unwrap_or_default(),
+                codewhale_app_server::atif::AtifVersion::V1
+            );
+            assert_eq!(
+                args.export.atif_trajectory,
                 Some(PathBuf::from("/var/logs/trajectory.json"))
             );
         }
         other => panic!("expected Exec command, got {other:?}"),
+    }
+}
+
+#[test]
+fn exec_accepts_explicit_atif_versions_with_a_trajectory_path() {
+    use codewhale_app_server::atif::AtifVersion;
+    for (version, expected) in [
+        ("1", AtifVersion::V1),
+        ("2", AtifVersion::V2),
+        ("2-events", AtifVersion::V2Events),
+    ] {
+        let cli = Cli::try_parse_from([
+            "codewhale",
+            "exec",
+            "--atif-version",
+            version,
+            "--atif-trajectory",
+            "trace",
+            "hello",
+        ])
+        .expect("a supported ATIF version requires a path");
+        let Some(Commands::Exec(args)) = cli.command else {
+            panic!("expected exec command");
+        };
+        assert_eq!(args.export.atif_version, Some(expected));
+    }
+}
+
+#[test]
+fn exec_rejects_invalid_atif_flag_combinations() {
+    use clap::error::ErrorKind;
+    for (flags, expected) in [
+        (
+            vec!["--atif-version", "2"],
+            ErrorKind::MissingRequiredArgument,
+        ),
+        (
+            vec!["--atif-trajectory", "trace", "--atif-version", "3"],
+            ErrorKind::InvalidValue,
+        ),
+        (
+            vec!["--atif-trajectory", "trace", "--agent", "external"],
+            ErrorKind::ArgumentConflict,
+        ),
+    ] {
+        let cli = Cli::try_parse_from(
+            ["codewhale", "exec"]
+                .into_iter()
+                .chain(flags)
+                .chain(["hello"]),
+        );
+        assert_eq!(cli.expect_err("invalid ATIF options").kind(), expected);
     }
 }

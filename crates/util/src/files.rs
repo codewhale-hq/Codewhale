@@ -570,6 +570,10 @@ impl WorkspaceFile {
         )
     }
 
+    pub fn publish_private_retained(&self, bytes: &[u8]) -> io::Result<File> {
+        self.atomic_write_retained(&mut io::Cursor::new(bytes), false, Some(0o600), true)
+    }
+
     fn atomic_write_retained(
         &self,
         reader: &mut impl io::Read,
@@ -607,9 +611,15 @@ impl WorkspaceFile {
                 // to land: the handle, the single link and the publication
                 // below are what this writer guarantees.
                 if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(mode))
-                    && !mount_cannot_extend_guard(&self.directory)
+                    && (mode == 0o600 || !mount_cannot_extend_guard(&self.directory))
                 {
                     return Err(error);
+                }
+                if mode == 0o600 && file.metadata()?.permissions().mode() & 0o777 != mode {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "private publication requires mode 0600",
+                    ));
                 }
             }
             io::copy(reader, &mut file)?;
@@ -1098,9 +1108,9 @@ impl WorkspaceFile {
             return Err(invalid_path());
         }
         let target = workspace.join(relative.parent().ok_or_else(invalid_path)?);
-        let mut pinned = WindowsDirectory::open_inner(&target, create, false)?;
-        pinned.ancestors.extend(root.ancestors);
-        let ancestors = pinned.ancestors;
+        let pinned = WindowsDirectory::open_inner(&target, create, false)?;
+        let mut ancestors = root.ancestors;
+        ancestors.extend(pinned.ancestors);
         let directory = pinned.directory;
         Ok(Self {
             _ancestors: ancestors,
@@ -1198,7 +1208,7 @@ impl WorkspaceFile {
     }
 
     pub fn publish_from_reader(&self, reader: &mut impl io::Read) -> io::Result<()> {
-        self.atomic_write_retained(reader, false).map(drop)
+        self.atomic_write_retained(reader, false, false).map(drop)
     }
 
     pub fn replace(&self, bytes: &[u8]) -> io::Result<()> {
@@ -1206,7 +1216,7 @@ impl WorkspaceFile {
     }
 
     fn atomic_write(&self, bytes: &[u8], replace: bool) -> io::Result<()> {
-        self.atomic_write_retained(&mut io::Cursor::new(bytes), replace)
+        self.atomic_write_retained(&mut io::Cursor::new(bytes), replace, false)
             .map(drop)
     }
 
@@ -1218,7 +1228,11 @@ impl WorkspaceFile {
     }
 
     pub fn publish_retained(&self, bytes: &[u8], _executable: bool) -> io::Result<File> {
-        self.atomic_write_retained(&mut io::Cursor::new(bytes), false)
+        self.atomic_write_retained(&mut io::Cursor::new(bytes), false, false)
+    }
+
+    pub fn publish_private_retained(&self, bytes: &[u8]) -> io::Result<File> {
+        self.atomic_write_retained(&mut io::Cursor::new(bytes), false, true)
     }
 
     pub fn open_retained(&self) -> io::Result<File> {
@@ -1250,16 +1264,28 @@ impl WorkspaceFile {
         Ok(())
     }
 
-    fn atomic_write_retained(&self, reader: &mut impl io::Read, replace: bool) -> io::Result<File> {
+    fn atomic_write_retained(
+        &self,
+        reader: &mut impl io::Read,
+        replace: bool,
+        private: bool,
+    ) -> io::Result<File> {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{
             DELETE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ,
         };
 
+        let verbatim = private
+            .then(|| windows_verbatim_path(self._ancestors.last().ok_or_else(invalid_path)?))
+            .transpose()?;
+        let directory = verbatim.as_deref().unwrap_or(&self.directory);
         let mut temporary = retry_windows_io(false, || {
             tempfile::Builder::new()
                 .prefix(".fleet-write-")
-                .make_in(&self.directory, |path| {
+                .make_in(directory, |path| {
+                    if private {
+                        return create_private_windows_publication(path);
+                    }
                     std::fs::OpenOptions::new()
                         .write(true)
                         .create_new(true)
@@ -1288,6 +1314,69 @@ impl WorkspaceFile {
             }
         }
     }
+}
+
+#[cfg(windows)]
+fn windows_verbatim_path(file: &File) -> io::Result<std::path::PathBuf> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
+    };
+
+    let handle = file.as_raw_handle();
+    let flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
+    let needed = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, flags) };
+    if needed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buffer = vec![0; needed as usize];
+    let written = unsafe { GetFinalPathNameByHandleW(handle, buffer.as_mut_ptr(), needed, flags) };
+    if written == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if written >= needed {
+        return Err(invalid_path());
+    }
+    Ok(std::ffi::OsString::from_wide(&buffer[..written as usize]).into())
+}
+
+#[cfg(windows)]
+fn create_private_windows_publication(path: &Path) -> io::Result<File> {
+    use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CREATE_NEW, CreateFileW, DELETE, FILE_ALL_ACCESS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ,
+    };
+
+    let acl = codewhale_config::windows_identity::OwnerOnlyAcl::new(FILE_ALL_ACCESS, false)
+        .map_err(io::Error::other)?;
+    let path = path
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect::<Vec<_>>();
+    if path[..path.len() - 1].contains(&0) {
+        return Err(invalid_path());
+    }
+    acl.with_security_attributes(|attributes| {
+        let handle = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
+                FILE_SHARE_READ,
+                attributes.cast(),
+                CREATE_NEW,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Ok(Err(io::Error::last_os_error()));
+        }
+        Ok(Ok(unsafe { File::from_raw_handle(handle) }))
+    })
+    .map_err(io::Error::other)?
 }
 
 #[cfg(windows)]
@@ -1668,6 +1757,26 @@ mod windows_publication_tests {
 mod windows_root_link_tests {
     use super::*;
 
+    #[test]
+    fn private_publication_uses_a_verbatim_parent_beyond_max_path() {
+        use std::io::{Read, Seek};
+
+        let temp = tempfile::tempdir().unwrap();
+        let component = "folder".repeat(10);
+        let mut relative = std::path::PathBuf::new();
+        for _ in 0..5 {
+            relative.push(&component);
+        }
+        std::fs::create_dir_all(temp.path().join(&relative)).unwrap();
+        relative.push("export.ndjson");
+        let target = WorkspaceFile::open_delivery(temp.path(), &relative).unwrap();
+        let mut retained = target.publish_private_retained(b"initial\n").unwrap();
+        retained.rewind().unwrap();
+        let mut text = String::new();
+        retained.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "initial\n");
+    }
+
     fn make_junction(link: &Path, target: &Path) {
         let output = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
@@ -1794,6 +1903,10 @@ impl WorkspaceFile {
     pub fn identity_probe_with_max_links(&self, _max_links: u64) -> io::Result<File> {
         self.identity_probe()
     }
+    pub fn publish_private_retained(&self, _: &[u8]) -> io::Result<File> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     pub fn publish_retained(&self, _: &[u8], _: bool) -> io::Result<File> {
         Err(io::ErrorKind::Unsupported.into())
     }

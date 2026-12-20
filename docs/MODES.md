@@ -397,6 +397,16 @@ Run `codewhale --help` for the canonical list. Common flags:
 - Put exec flags before the prompt. A prompt starting with `-` needs `--` first, for example `codewhale exec -- "- explain this option"`. A lone `-` is literal text. Known exec long flags (including `--flag=value`) after the prompt are rejected unless they follow an explicit `--`, which marks them as literal prompt text.
 - `codewhale exec --prompt-file <PATH>` / `cat prompt.txt | codewhale exec --prompt-file -`: read the prompt from a file or stdin instead of argv, for prompts past the OS per-argument limit (~128 KiB on Linux). Conflicts with a positional prompt, and a positional `-` is literal prompt text; `--prompt-file -` is refused with `--parent-death-watch`, which owns stdin
 - `codewhale exec --atif-trajectory <PATH>`: write an atomic ATIF-v1.7 JSON trajectory (including full untruncated reasoning, tool outputs recovered from spillover artifacts, per-step token metrics, compaction markers, and linked sub-agent trajectories) as steps complete and on run exit, error, cancel, or EOF. Cannot be combined with `--agent`.
+- `codewhale exec --atif-trajectory <PATH> --atif-version 2`: write an atomic ATIF-v2.0 NDJSON document (`trajectories`) on exit. The root and recorded subagents share a session ID and have separate trajectory IDs and step records.
+- `codewhale exec --atif-trajectory <PATH> --atif-version 2-events`: stream ATIF-v2.0 NDJSON (`events`) to a **new** file while the run is active. Tool results and compaction outcomes are synced as they settle; subagent transcripts are exported from their recorded artifacts. After a crash, the final line may be incomplete and the run may lack a terminal record. Both v2 modes require an output path without symlinked parent directories. Omit `--atif-version` (or set it to `1`) for the existing v1.7 export.
+
+An explicit v2 export failure makes `exec` fail without replacing an earlier
+turn error. Batch v2 exports include inherited subagent history when it is
+available. Live v2 exports link to the source trajectory and fork event when
+the inherited prefix can be matched, and mark the export partial when it
+cannot be reconstructed. Child transcripts include request nudges but do not
+persist per-checkpoint LLM usage. The export marks those compaction steps as
+unmeasured and reports measured child-run usage separately from step totals.
 - `codewhale exec --resume <ID|PREFIX> <PROMPT>` / `--session-id <ID|PREFIX>`: continue a saved session non-interactively
 - `codewhale exec --continue <PROMPT>`: continue the most recent saved session for this workspace non-interactively
 - `codewhale fork <ID|PREFIX>` / `codewhale fork --last`: copy a saved session into a new sibling session; forked sessions retain additive parent-session metadata and show that lineage in session listings
