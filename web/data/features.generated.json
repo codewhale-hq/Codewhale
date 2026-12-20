@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "f356d7c3776e8ad29ab0ab1d4789d27c37107aa9d756e898f9964874171ea435"
+    "sha256": "e5288e38bce5375286b3698f2078c0c57db6e75d71d0d1b3e41eece94a26d5b6"
   },
   "features": [
     {
@@ -947,7 +947,7 @@
     {
       "id": "headless-exec",
       "name": "Headless exec",
-      "summary": "codewhale exec runs headless turns with JSON usage receipts and optional ATIF-v1.7 output (--atif-trajectory).",
+      "summary": "codewhale exec runs headless turns with JSON usage receipts and optional ATIF output: v1.7 JSON by default, or v2.0 NDJSON trajectories or live events with --atif-version.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

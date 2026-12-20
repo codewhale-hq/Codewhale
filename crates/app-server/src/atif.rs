@@ -17,6 +17,136 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
+mod v2;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum AtifVersion {
+    #[default]
+    #[value(name = "1")]
+    V1,
+    #[value(name = "2")]
+    V2,
+    #[value(name = "2-events")]
+    V2Events,
+}
+
+pub(crate) struct ExecExport(Export);
+
+enum Export {
+    V1(Box<AtifRecorder>),
+    V2(Box<v2::Recorder>),
+}
+
+pub(crate) struct ExecExportContext<'a> {
+    pub session_id: &'a str,
+    pub workspace: &'a Path,
+    pub state_root: &'a Path,
+    pub model: &'a str,
+    pub client: &'a codewhale_engine::client::CodewhaleClient,
+    pub prompt: &'a str,
+    pub user_content: &'a str,
+}
+
+pub(crate) enum PendingExecExport {
+    Legacy {
+        path: PathBuf,
+        session_id: String,
+        state_root: PathBuf,
+        model: String,
+        prompt: String,
+    },
+    Ready(Option<ExecExport>),
+}
+
+impl PendingExecExport {
+    pub(crate) async fn prepare(
+        export: Option<(PathBuf, AtifVersion)>,
+        context: ExecExportContext<'_>,
+    ) -> Result<Self> {
+        let Some((path, version)) = export else {
+            return Ok(Self::Ready(None));
+        };
+        let session_id = context.session_id.to_owned();
+        let state_root = context.state_root.to_owned();
+        let model = context.model.to_owned();
+        if version == AtifVersion::V1 {
+            return Ok(Self::Legacy {
+                path,
+                session_id,
+                state_root,
+                model,
+                prompt: context.prompt.to_owned(),
+            });
+        }
+        let mut recorder = Box::new(v2::Recorder::new(
+            path,
+            version,
+            session_id,
+            context.workspace.to_owned(),
+            model,
+            context.user_content,
+        ));
+        let state_root = match tokio::fs::canonicalize(&state_root).await {
+            Ok(root) => root,
+            Err(error) => {
+                tracing::debug!(%error, "could not resolve ATIF manager state root");
+                state_root
+            }
+        };
+        recorder.set_context(state_root, context.client.clone());
+        recorder.start().await?;
+        Ok(Self::Ready(Some(ExecExport(Export::V2(recorder)))))
+    }
+
+    pub(crate) fn submitted(self) -> Option<ExecExport> {
+        match self {
+            Self::Legacy {
+                path,
+                session_id,
+                state_root,
+                model,
+                prompt,
+            } => Some(ExecExport(Export::V1(Box::new(AtifRecorder::new(
+                path, session_id, state_root, model, &prompt,
+            ))))),
+            Self::Ready(mut recorder) => {
+                if let Some(ExecExport(Export::V2(recorder))) = &mut recorder {
+                    recorder.arm();
+                }
+                recorder
+            }
+        }
+    }
+}
+
+impl ExecExport {
+    pub(crate) fn is_v2(&self) -> bool {
+        matches!(self.0, Export::V2(_))
+    }
+
+    pub(crate) async fn observe(&mut self, event: &Event) {
+        match &mut self.0 {
+            Export::V1(recorder) => {
+                if recorder.observe_event(event) {
+                    recorder.checkpoint().await;
+                }
+            }
+            Export::V2(recorder) => recorder.observe(event).await,
+        }
+    }
+
+    pub(crate) async fn finalize(
+        &mut self,
+        partial_reason: Option<String>,
+        error: Option<&str>,
+    ) -> Result<()> {
+        match &mut self.0 {
+            Export::V1(recorder) => recorder.finalize(partial_reason).await,
+            Export::V2(recorder) => recorder.finalize(partial_reason, error).await,
+        }
+    }
+}
+
 pub const ATIF_SCHEMA_VERSION: &str = "ATIF-v1.7";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -276,19 +406,13 @@ impl AtifRecorder {
     pub fn observe_event(&mut self, event: &Event) -> bool {
         match event {
             Event::SessionUpdated {
-                session_id,
-                model,
-                workspace,
-                ..
+                session_id, model, ..
             } => {
                 if !session_id.trim().is_empty() {
                     self.session_id = session_id.clone();
                 }
                 if !model.trim().is_empty() {
                     self.model_name = Some(model.clone());
-                }
-                if !workspace.as_os_str().is_empty() {
-                    self.state_root = workspace.clone();
                 }
                 false
             }
@@ -709,7 +833,20 @@ impl Drop for AtifRecorder {
         } else {
             None
         };
-        let _ = self.finalize_sync(reason);
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            if let Err(error) = self.finalize_sync(reason) {
+                tracing::warn!(%error, path = %self.output_path.display(), "ATIF interrupted trajectory write failed");
+            }
+            return;
+        };
+        let path = self.output_path.clone();
+        let snapshot = self.snapshot(reason, true);
+        handle.spawn_blocking(move || {
+            let trajectory = build_trajectory(snapshot, |candidate| candidate.canonicalize().ok());
+            if let Err(error) = write_trajectory_atomic(&path, &trajectory) {
+                tracing::warn!(%error, path = %path.display(), "ATIF interrupted trajectory write failed");
+            }
+        });
     }
 }
 
@@ -1372,31 +1509,17 @@ fn read_session_artifact_text(session_id: &str, artifact_id: &str) -> Option<Str
 }
 
 fn needs_spillover_recovery(metadata: &Value) -> bool {
-    if !metadata
-        .get("truncated")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return false;
-    }
-    if metadata
-        .get("output_persistence_failed")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return true;
-    }
-    if metadata.get("evidence_routing").and_then(Value::as_str) == Some("inline") {
-        return false;
-    }
-    ["artifact_id", "artifact_path", "spillover_path"]
-        .into_iter()
-        .any(|key| {
-            metadata
-                .get(key)
-                .and_then(Value::as_str)
-                .is_some_and(|value| !value.trim().is_empty())
-        })
+    metadata["truncated"] == true
+        && (metadata["output_persistence_failed"] == true
+            || metadata.get("artifact_complete").is_some()
+            || (metadata["evidence_routing"] != "inline"
+                && ["artifact_id", "artifact_path", "spillover_path"]
+                    .into_iter()
+                    .any(|key| {
+                        metadata[key]
+                            .as_str()
+                            .is_some_and(|value| !value.trim().is_empty())
+                    })))
 }
 
 fn resolve_pending_spillovers<F>(
@@ -1475,24 +1598,23 @@ where
         return None;
     }
     let canonical = canonicalize(&candidate)?;
-    if !canonical.is_file() {
-        return None;
-    }
     let session_root = artifact_sessions_root()
         .filter(|_| is_valid_session_id(session_id))
-        .map(|root| root.join(session_id).join("artifacts"))
-        .and_then(|root| canonicalize(&root));
+        .and_then(|root| canonicalize(&root))
+        .map(|root| root.join(session_id).join("artifacts"));
     let legacy_root = spillover_root().and_then(|root| canonicalize(&root));
-    let inside_session = session_root
-        .as_ref()
-        .is_some_and(|root| canonical.starts_with(root));
-    let inside_legacy = legacy_root
-        .as_ref()
-        .is_some_and(|root| canonical.starts_with(root));
-    if !inside_session && !inside_legacy {
-        return None;
+    for root in [session_root, legacy_root].into_iter().flatten() {
+        if let Ok(relative) = canonical.strip_prefix(&root) {
+            let mut file = codewhale_util::files::WorkspaceFile::open_delivery(&root, relative)
+                .ok()?
+                .open_file()
+                .ok()?;
+            let mut text = String::new();
+            file.read_to_string(&mut text).ok()?;
+            return Some(text);
+        }
     }
-    fs::read_to_string(&canonical).ok()
+    None
 }
 
 fn recover_full_tool_output<F>(
@@ -1504,17 +1626,22 @@ fn recover_full_tool_output<F>(
 where
     F: Fn(&Path) -> Option<PathBuf>,
 {
-    let Some(metadata) = metadata else {
+    let Some(metadata) = metadata.filter(|metadata| needs_spillover_recovery(metadata)) else {
         return (content.to_string(), false, false);
     };
-    if !needs_spillover_recovery(metadata) {
-        return (content.to_string(), false, false);
-    }
-    if metadata
-        .get("output_persistence_failed")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+    recover_spilled_output(content, metadata, session_id, canonicalize)
+}
+
+fn recover_spilled_output<F>(
+    content: &str,
+    metadata: &Value,
+    session_id: &str,
+    canonicalize: &F,
+) -> (String, bool, bool)
+where
+    F: Fn(&Path) -> Option<PathBuf>,
+{
+    if metadata["output_persistence_failed"] == true || metadata["artifact_complete"] == false {
         return (content.to_string(), false, true);
     }
     let artifact_id = metadata
@@ -1572,7 +1699,11 @@ mod tests {
     use codewhale_models::Role;
     use tempfile::tempdir;
 
-    fn write_subagent_transcript(state_root: &Path, agent_id: &str, messages: &[Message]) {
+    pub(super) fn write_subagent_transcript(
+        state_root: &Path,
+        agent_id: &str,
+        messages: &[Message],
+    ) {
         let digest = codewhale_runtime::hashing::sha256_hex(agent_id.as_bytes());
         let dir = state_root
             .join(".codewhale")
@@ -1600,12 +1731,12 @@ mod tests {
         fs::write(path, out).unwrap();
     }
 
-    struct TestArtifactRootGuard {
+    pub(super) struct TestArtifactRootGuard {
         prior: Option<PathBuf>,
     }
 
     impl TestArtifactRootGuard {
-        fn set(root: PathBuf) -> Self {
+        pub(super) fn set(root: PathBuf) -> Self {
             Self {
                 prior: codewhale_runtime::artifacts::set_test_artifact_sessions_root(Some(root)),
             }
