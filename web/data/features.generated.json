@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "e5288e38bce5375286b3698f2078c0c57db6e75d71d0d1b3e41eece94a26d5b6"
+    "sha256": "d4b9fad32255c7479c49052398f09db24260ccabce750a71cf62c752b15ec2db"
   },
   "features": [
     {
@@ -867,7 +867,7 @@
     {
       "id": "hooks",
       "name": "Hook plugins",
-      "summary": "A plugin kind: runs user commands on session and tool events, with an execution receipt after shell tools.",
+      "summary": "Hooks run commands on session and tool events and provide shell execution receipts. The optional lifecycle outbox recovers its sequence from complete records after a restart.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

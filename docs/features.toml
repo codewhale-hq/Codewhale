@@ -661,7 +661,7 @@ owner = "crates/net/src/import_claude.rs"
 [[feature]]
 id = "hooks"
 name = "Hook plugins"
-summary = "A plugin kind: runs user commands on session and tool events, with an execution receipt after shell tools."
+summary = "Hooks run commands on session and tool events and provide shell execution receipts. The optional lifecycle outbox recovers its sequence from complete records after a restart."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/HOOKS.md"

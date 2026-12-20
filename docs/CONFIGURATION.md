@@ -3682,8 +3682,9 @@ Each line is a `RuntimeEventEnvelope`:
  "created_at": "…", "payload": {…}}
 ```
 
-- `seq` is monotonic per outbox file and recovers from the last written
-  line when a new process opens the file.
+- On restart, the writer continues `seq` and preserves the file identifier
+  from the last complete record in the final 64 KiB. A missing final newline
+  is fine. The writer skips incomplete JSON.
 - Lines are written one complete JSON line per append, serialized by an
   internal writer task and flushed before the next event; concurrent
   sessions writing the same path do not interleave bytes mid-line, but
