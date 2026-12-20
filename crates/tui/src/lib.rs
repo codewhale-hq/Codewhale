@@ -23991,9 +23991,6 @@ mod mcp_add_arg_tests {
 }
 
 #[cfg(test)]
-mod config_stay_tests;
-
-#[cfg(test)]
 mod plugins_cli_tests {
     use super::*;
     use clap::Parser;

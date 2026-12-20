@@ -17,9 +17,15 @@ mod qa_harness;
 // `crate::tool_parser` path the suites use.
 use codewhale_core::tool_parser;
 
+// The lib test target's `test_support` re-export, for suites moved out of it.
+mod test_support {
+    pub(crate) use codewhale_engine::test_support::*;
+}
+
 mod adaptive_evidence_acceptance;
 #[cfg(unix)]
 mod auto_review_acceptance;
+mod config_stay_tests;
 mod coordination_acceptance;
 mod creator_exec;
 mod diagnostic_read_only;
