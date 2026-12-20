@@ -1369,6 +1369,24 @@ async fn runtime_chat_provider_gate_blocks_only_attached_run_participants() {
     );
 }
 
+impl CodewhaleClient {
+    pub(crate) fn provider_permit_queue_for_test(&self) -> Arc<tokio::sync::Notify> {
+        self.request_concurrency
+            .as_ref()
+            .expect("configured provider request limiter")
+            .queued
+            .clone()
+    }
+
+    pub(crate) async fn hold_provider_request_permit_for_test(&self) -> impl FnOnce() {
+        let permit = self
+            .acquire_provider_request_permit()
+            .await
+            .expect("configured provider request limiter");
+        move || drop(permit)
+    }
+}
+
 #[tokio::test]
 async fn provider_request_scenario() {
     // Scenario consolidation of: provider_request_concurrency_limiter_is_shared_across_client_clones, provider_request_permit_lives_until_stream_is_consumed

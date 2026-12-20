@@ -1,5 +1,7 @@
 use super::*;
 
+mod deadline;
+
 #[tokio::test]
 async fn rejected_manual_compaction_route_closes_typed_lifecycle() {
     let _env_lock = lock_test_env();
