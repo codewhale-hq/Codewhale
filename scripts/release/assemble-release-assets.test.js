@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { parsePackJson } = require("./npm-wrapper-smoke");
 
 const {
   allReleaseAssetNames,
@@ -228,7 +229,7 @@ test("bundle helper creates reproducible archives from paths with spaces under a
     fs.mkdirSync(extracted);
     execFileSync(
       "tar",
-      ["-xzf", path.join(output, "codewhale-linux-x64.tar.gz"), "-C", extracted],
+      ["-xzpf", path.join(output, "codewhale-linux-x64.tar.gz"), "-C", extracted],
       { stdio: "pipe" },
     );
     for (const entry of ["codewhale", "codew", "install.sh"]) {
@@ -412,7 +413,7 @@ test("both npm packages ship the canonical release notices", () => {
       const result = execFileSync("npm", ["pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", destination], {
         cwd: path.join(repoRoot, "npm", packageName), encoding: "utf8",
       });
-      const archive = path.join(destination, JSON.parse(result)[0].filename);
+      const archive = path.join(destination, parsePackJson(result));
       for (const document of ["LICENSE", "THIRD_PARTY_NOTICES.md", "docs/THIRD_PARTY_NOTICES.md"]) {
         const actual = execFileSync("tar", ["-xOzf", archive, "package/codewhale-notices/" + document]);
         assert.deepEqual(actual, fs.readFileSync(path.join(repoRoot, document)));

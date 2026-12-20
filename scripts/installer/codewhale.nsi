@@ -80,31 +80,96 @@ BrandingText "${PRODUCT_NAME} Installer"
   ${EndIf}
 !macroend
 
+!macro PrepareOwnershipCheck
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\Codewhale.Setup") p.r0 ?e'
+  Pop $1
+  ${If} $0 == 0
+  ${OrIf} $1 == 183
+    IfSilent +2
+      MessageBox MB_ICONSTOP|MB_OK "Another Codewhale setup or uninstall may be running. Try again when it has finished."
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\ownership.ps1" "update-user-path.ps1"
+!macroend
+
+!macro CheckOwnership OPERATION
+  ClearErrors
+  StrCpy $0 -1
+  ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\ownership.ps1" -Operation ${OPERATION} -Entry "$INSTDIR\bin" -Shortcut "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"' $0
+  ${If} ${Errors}
+  ${OrIf} $0 != 0
+    DetailPrint "Codewhale ownership or PATH check failed (${OPERATION}, exit $0)."
+    IfSilent +2
+      MessageBox MB_ICONSTOP|MB_OK "Codewhale could not verify this folder, its registration or your PATH. Check the installed location in Apps. After an interrupted plugin host setup, retry the same package in that folder with the host selected."
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+!macroend
+
 Section "Install" SecInstall
+  SectionIn RO
+  !insertmacro PrepareOwnershipCheck
+!ifdef COMPILED_HOST
+  Call CheckSelectedHost
+!else
+  !insertmacro CheckOwnership CheckInstall
+!endif
   ${If} ${FileExists} "$INSTDIR\codewhale-notices"
+  ${OrIf} ${FileExists} "$INSTDIR\.codewhale-install"
+  ${OrIf} ${FileExists} "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
+  ${OrIf} ${FileExists} "$INSTDIR\Uninstall.exe"
+  ${OrIf} ${FileExists} "$INSTDIR\update-user-path.ps1"
+  ${OrIf} ${FileExists} "$INSTDIR\bin\codewhale.exe"
+  ${OrIf} ${FileExists} "$INSTDIR\bin\codew.exe"
+  ${OrIf} ${FileExists} "$INSTDIR\bin\codewhale.bat"
+  ${OrIf} ${FileExists} "$INSTDIR\bin\.codewhale-install.sha256"
+  ${OrIf} ${FileExists} "$INSTDIR\bin\codewhale-extension-host.exe"
+  ${OrIf} ${FileExists} "$INSTDIR\bin\codewhale-extension-host.LICENSES.txt"
+  ${OrIf} ${FileExists} "$INSTDIR\bin\codewhale-extension-host.relink-source.tar.gz"
+  ${OrIf} ${FileExists} "$INSTDIR\bin\codewhale-extension-host.release.json"
     !insertmacro ReadInstallOwner
     ReadRegStr $0 HKCU "Software\${PRODUCT_NAME}" "NoticesDir"
+    ReadRegStr $2 HKCU "Software\${PRODUCT_NAME}" "PendingInstallDir"
     ${If} $0 != "$INSTDIR\codewhale-notices"
-    ${OrIf} $1 != "CodeWhale"
+    ${AndIf} $2 != "$INSTDIR"
+      StrCpy $1 ""
+    ${EndIf}
+    ${If} $1 != "CodeWhale"
       IfSilent +2
-        MessageBox MB_ICONSTOP|MB_OK "The release notices destination already exists. Choose another installation directory."
+        MessageBox MB_ICONSTOP|MB_OK "Setup found files it cannot verify as part of a previous Codewhale installation. Choose another installation directory."
       SetErrorLevel 1
       Abort
     ${EndIf}
   ${EndIf}
   SetOutPath "$INSTDIR"
   ClearErrors
-  FileOpen $0 "$INSTDIR\.codewhale-install" w
-  ${IfNot} ${Errors}
-    FileWrite $0 "CodeWhale"
-    FileClose $0
-  ${EndIf}
+  WriteRegStr HKCU "Software\${PRODUCT_NAME}" "PendingInstallDir" "$INSTDIR"
   ${If} ${Errors}
-    DetailPrint "Could not write the CodeWhale install ownership marker to $INSTDIR."
-    IfSilent +2
-      MessageBox MB_ICONSTOP|MB_OK "CodeWhale could not record ownership of $INSTDIR. Installation has stopped."
     SetErrorLevel 1
     Abort
+  ${EndIf}
+  ${IfNot} ${FileExists} "$INSTDIR\.codewhale-install"
+    ClearErrors
+    GetTempFileName $0 "$INSTDIR"
+    ${IfNot} ${Errors}
+      FileOpen $1 "$0" w
+      ${IfNot} ${Errors}
+        FileWrite $1 "CodeWhale"
+        FileClose $1
+        ${IfNot} ${Errors}
+          Rename "$0" "$INSTDIR\.codewhale-install"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    !insertmacro ReadInstallOwner
+    ${If} $1 != "CodeWhale"
+      IfSilent +2
+        MessageBox MB_ICONSTOP|MB_OK "Codewhale could not record ownership of $INSTDIR. Retry setup in the same folder."
+      SetErrorLevel 1
+      Abort
+    ${EndIf}
   ${EndIf}
   File "update-user-path.ps1"
   ClearErrors
@@ -127,16 +192,11 @@ Section "Install" SecInstall
   File "codewhale.bat"
 
   ; Write uninstaller
+  ClearErrors
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\${PRODUCT_NAME}"
   CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk" "$INSTDIR\bin\codewhale.bat" "" "$INSTDIR\bin\codewhale.exe" 0
-
-  ; NSIS strings default to 1024 characters. ReadRegStr returns an empty string
-  ; when a registry value exceeds that limit, which used to make a long user
-  ; PATH look absent and overwrite it. Use PowerShell/.NET registry APIs so the
-  ; complete raw value and its REG_SZ/REG_EXPAND_SZ kind are preserved.
-  Call AddToUserPath
 
   ; Store install directory for uninstaller
   WriteRegStr HKCU "Software\${PRODUCT_NAME}" "InstallDir" "$INSTDIR"
@@ -149,24 +209,29 @@ Section "Install" SecInstall
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}" "NoModify" 1
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}" "NoRepair" 1
 
+  ${If} ${Errors}
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+
+  ; NSIS strings default to 1024 characters. ReadRegStr returns an empty string
+  ; when a registry value exceeds that limit, which used to make a long user
+  ; PATH look absent and overwrite it. Use PowerShell/.NET registry APIs so the
+  ; complete raw value and its REG_SZ/REG_EXPAND_SZ kind are preserved.
+  !insertmacro CheckOwnership Add
+  ClearErrors
+  DeleteRegValue HKCU "Software\${PRODUCT_NAME}" "PendingInstallDir"
+  ${If} ${Errors}
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+
   ; Calculate and store installed size
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}" "EstimatedSize" "$0"
 SectionEnd
-
-Function AddToUserPath
-  ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\update-user-path.ps1" -Operation Add -Entry "$INSTDIR\bin"' $0
-  IntCmp $0 0 add_path_done
-    DetailPrint "Failed to add CodeWhale to the current-user PATH (exit code $0)."
-    IfSilent +2
-      MessageBox MB_ICONSTOP|MB_OK "CodeWhale could not safely update your user PATH. Installation has stopped without replacing the existing PATH."
-    SetErrorLevel 1
-    Abort
-
-  add_path_done:
-    SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
-FunctionEnd
 
 ;--------------------------------
 ; Uninstaller Section
@@ -174,22 +239,70 @@ FunctionEnd
 ; Only a reviewed release build defines COMPILED_HOST. The component is
 ; explicitly opt-in and never changes [extension_host] runtime = "node".
 !ifdef COMPILED_HOST
-Section /o "Compiled plugin host (Bun, opt-in)" SecCompiledHost
-  SetOutPath "$INSTDIR\bin"
+!macro ExtractHost
   File "codewhale-extension-host.exe"
   File "codewhale-extension-host.LICENSES.txt"
   File "codewhale-extension-host.relink-source.tar.gz"
   File "codewhale-extension-host.release.json"
+!macroend
+
+Section /o "Compiled plugin host (Bun, opt-in)" SecCompiledHost
+  ClearErrors
+  WriteRegStr HKCU "Software\${PRODUCT_NAME}" "PendingCompiledHostDir" "$INSTDIR\bin"
+  ${If} ${Errors}
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  SetOutPath "$INSTDIR\bin"
+  ClearErrors
+  !insertmacro ExtractHost
+  ${If} ${Errors}
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  ClearErrors
+  WriteRegStr HKCU "Software\${PRODUCT_NAME}" "CompiledHostDir" "$INSTDIR\bin"
+  ${If} ${Errors}
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
   WriteRegDWORD HKCU "Software\${PRODUCT_NAME}" "CompiledHostInstalled" 1
+  ${If} ${Errors}
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  ClearErrors
+  DeleteRegValue HKCU "Software\${PRODUCT_NAME}" "PendingCompiledHostDir"
+  ${If} ${Errors}
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
 SectionEnd
+
+Function CheckSelectedHost
+  SectionGetFlags ${SecCompiledHost} $0
+  IntOp $0 $0 & 1
+  ${If} $0 != 0
+    ReadRegStr $1 HKCU "Software\${PRODUCT_NAME}" "PendingCompiledHostDir"
+    ${If} $1 == "$INSTDIR\bin"
+      SetOutPath "$PLUGINSDIR"
+      !insertmacro ExtractHost
+    ${EndIf}
+    !insertmacro CheckOwnership CheckHost
+  ${Else}
+    !insertmacro CheckOwnership CheckInstall
+  ${EndIf}
+FunctionEnd
 !endif
 
 !macro RemoveOwnedFile FILE
-  ClearErrors
-  Delete "${FILE}"
-  ${If} ${Errors}
-    DetailPrint "Could not remove ${FILE}."
-    IntOp $R9 $R9 + 1
+  ${If} ${FileExists} "${FILE}"
+    ClearErrors
+    Delete "${FILE}"
+    ${If} ${Errors}
+      DetailPrint "Could not remove ${FILE}."
+      IntOp $R9 $R9 + 1
+    ${EndIf}
   ${EndIf}
 !macroend
 
@@ -207,14 +320,20 @@ SectionEnd
 !macroend
 
 Section "Uninstall"
+  !insertmacro PrepareOwnershipCheck
   StrCpy $R9 0
   Call un.RequireOwnership
 
   ; Remove only CodeWhale's exact entry before deleting the helper. The helper
   ; handles PATH values longer than NSIS_MAX_STRLEN without truncation.
-  Call un.RemoveFromUserPath
+  !insertmacro CheckOwnership Remove
+  SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
 
   ; Remove binaries, launcher, and Start Menu shortcut (single binary)
+  !insertmacro CheckOwnership CheckRemove
+  !insertmacro RemoveOwnedFile "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
+  !insertmacro RemoveOwnedDir "$SMPROGRAMS\${PRODUCT_NAME}"
+
   !insertmacro RemoveOwnedFile "$INSTDIR\bin\codewhale.exe"
   !insertmacro RemoveOwnedFile "$INSTDIR\bin\codew.exe"
   !insertmacro RemoveOwnedFile "$INSTDIR\bin\codewhale.bat"
@@ -231,31 +350,33 @@ Section "Uninstall"
     ${EndIf}
     !insertmacro RemoveOwnedDir "$INSTDIR\codewhale-notices\docs"
     !insertmacro RemoveOwnedDir "$INSTDIR\codewhale-notices"
-    ${If} $R9 == 0
-      ClearErrors
-      DeleteRegValue HKCU "Software\${PRODUCT_NAME}" "NoticesDir"
-      ${If} ${Errors}
-        IntOp $R9 $R9 + 1
-      ${EndIf}
-    ${EndIf}
   ${EndIf}
-  Delete "$INSTDIR\bin\.codewhale-install.sha256"
-  Delete "$INSTDIR\bin\codewhale.old-*"
-  Delete "$INSTDIR\bin\codew.old-*"
+  !insertmacro RemoveOwnedFile "$INSTDIR\bin\.codewhale-install.sha256"
   ReadRegDWORD $R0 HKCU "Software\${PRODUCT_NAME}" "CompiledHostInstalled"
+  ReadRegStr $R1 HKCU "Software\${PRODUCT_NAME}" "CompiledHostDir"
   ${If} $R0 == 1
+  ${AndIf} $R1 == "$INSTDIR\bin"
     !insertmacro RemoveOwnedFile "$INSTDIR\bin\codewhale-extension-host.exe"
     !insertmacro RemoveOwnedFile "$INSTDIR\bin\codewhale-extension-host.LICENSES.txt"
     !insertmacro RemoveOwnedFile "$INSTDIR\bin\codewhale-extension-host.relink-source.tar.gz"
     !insertmacro RemoveOwnedFile "$INSTDIR\bin\codewhale-extension-host.release.json"
   ${EndIf}
-  !insertmacro RemoveOwnedFile "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
-  !insertmacro RemoveOwnedDir "$SMPROGRAMS\${PRODUCT_NAME}"
-
+  ${If} $R9 == 0
+    Call un.RequireOwnership
+    !insertmacro CheckOwnership CheckRemove
+    !insertmacro RemoveOwnedFile "$INSTDIR\update-user-path.ps1"
+  ${EndIf}
+  ${If} $R9 == 0
+    !insertmacro RemoveOwnedFile "$INSTDIR\Uninstall.exe"
+  ${EndIf}
   ${If} $R9 == 0
     ClearErrors
+    DeleteRegValue HKCU "Software\${PRODUCT_NAME}" "NoticesDir"
+    ${If} ${Errors}
+      IntOp $R9 $R9 + 1
+    ${EndIf}
     ReadRegStr $0 HKCU "Software\${PRODUCT_NAME}" "InstallDir"
-    ${IfNot} ${Errors}
+    ${If} $0 == "$INSTDIR"
       ClearErrors
       DeleteRegValue HKCU "Software\${PRODUCT_NAME}" "InstallDir"
       ${If} ${Errors}
@@ -264,20 +385,25 @@ Section "Uninstall"
       ${EndIf}
     ${EndIf}
     ClearErrors
-    ReadRegDWORD $0 HKCU "Software\${PRODUCT_NAME}" "CompiledHostInstalled"
-    ${IfNot} ${Errors}
+    ReadRegDWORD $R0 HKCU "Software\${PRODUCT_NAME}" "CompiledHostInstalled"
+    ReadRegStr $R1 HKCU "Software\${PRODUCT_NAME}" "CompiledHostDir"
+    ${If} $R0 == 1
+    ${AndIf} $R1 == "$INSTDIR\bin"
       ClearErrors
       DeleteRegValue HKCU "Software\${PRODUCT_NAME}" "CompiledHostInstalled"
+      DeleteRegValue HKCU "Software\${PRODUCT_NAME}" "CompiledHostDir"
       ${If} ${Errors}
-        DetailPrint "Could not remove the CodeWhale CompiledHostInstalled registry value."
+        DetailPrint "Could not remove the CodeWhale compiled host registration."
         IntOp $R9 $R9 + 1
       ${EndIf}
     ${EndIf}
     ClearErrors
     DeleteRegKey /ifempty HKCU "Software\${PRODUCT_NAME}"
     ClearErrors
-    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}" "DisplayName"
-    ${IfNot} ${Errors}
+    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}" "UninstallString"
+    ReadRegStr $1 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}" "QuietUninstallString"
+    ${If} $0 == '"$INSTDIR\Uninstall.exe"'
+    ${AndIf} $1 == '"$INSTDIR\Uninstall.exe" /S'
       ClearErrors
       DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
       ${If} ${Errors}
@@ -288,13 +414,7 @@ Section "Uninstall"
   ${EndIf}
 
   ${If} $R9 == 0
-    !insertmacro RemoveOwnedFile "$INSTDIR\Uninstall.exe"
-    ${If} $R9 == 0
-      !insertmacro RemoveOwnedFile "$INSTDIR\.codewhale-install"
-    ${EndIf}
-    ${If} $R9 == 0
-      !insertmacro RemoveOwnedFile "$INSTDIR\update-user-path.ps1"
-    ${EndIf}
+    !insertmacro RemoveOwnedFile "$INSTDIR\.codewhale-install"
   ${EndIf}
 
   !insertmacro RemoveOwnedDir "$INSTDIR\bin"
@@ -303,33 +423,24 @@ Section "Uninstall"
   ${If} $R9 > 0
     DetailPrint "CodeWhale uninstall did not remove $R9 item(s)."
     IfSilent +2
-      MessageBox MB_ICONEXCLAMATION|MB_OK "CodeWhale uninstall did not remove $R9 item(s). Check the uninstall details; if Uninstall.exe is still present, run it again, otherwise remove the remaining CodeWhale files manually."
+      MessageBox MB_ICONEXCLAMATION|MB_OK "CodeWhale uninstall did not remove $R9 item(s). Check the uninstall details and registration. Close open applications before retrying from the registered folder."
     SetErrorLevel 1
   ${EndIf}
 SectionEnd
 
 Function un.RequireOwnership
   !insertmacro ReadInstallOwner
-  StrCmp $1 "CodeWhale" un_ownership_ok
-
-    DetailPrint "Refusing to uninstall: $INSTDIR is not a CodeWhale-owned install root."
+  ReadRegStr $0 HKCU "Software\${PRODUCT_NAME}" "InstallDir"
+  ReadRegStr $2 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}" "UninstallString"
+  ReadRegStr $3 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}" "QuietUninstallString"
+  ${If} $1 != "CodeWhale"
+  ${OrIf} $0 != "$INSTDIR"
+  ${OrIf} $2 != '"$INSTDIR\Uninstall.exe"'
+  ${OrIf} $3 != '"$INSTDIR\Uninstall.exe" /S'
+    DetailPrint "Refusing to uninstall without consistent Codewhale ownership of $INSTDIR."
     IfSilent +2
-      MessageBox MB_ICONSTOP|MB_OK "CodeWhale could not verify that $INSTDIR is its installation. No files were removed."
+      MessageBox MB_ICONSTOP|MB_OK "Codewhale cannot verify that this uninstaller belongs to the current installation. Check the location in Apps."
     SetErrorLevel 1
     Abort
-
-  un_ownership_ok:
-FunctionEnd
-
-Function un.RemoveFromUserPath
-  ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\update-user-path.ps1" -Operation Remove -Entry "$INSTDIR\bin"' $0
-  IntCmp $0 0 remove_path_done
-    DetailPrint "Failed to remove CodeWhale from the current-user PATH (exit code $0)."
-    IfSilent +2
-      MessageBox MB_ICONSTOP|MB_OK "CodeWhale could not safely update your user PATH. Uninstallation has stopped without removing CodeWhale files or replacing the existing PATH."
-    SetErrorLevel 1
-    Abort
-
-  remove_path_done:
-    SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+  ${EndIf}
 FunctionEnd
