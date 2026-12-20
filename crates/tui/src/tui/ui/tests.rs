@@ -61,6 +61,7 @@ mod conversation_mode;
 mod conversation_undo;
 mod mcp_account_switch;
 mod model_picker_actions;
+mod persistence_actor_tests;
 mod plan_handoff;
 mod runtime_store_binding;
 

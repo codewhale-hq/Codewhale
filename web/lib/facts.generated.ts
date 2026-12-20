@@ -42,7 +42,7 @@ export interface RepoFacts {
 }
 
 export const FACTS: RepoFacts = {
-  "generatedAt": "2026-12-14T11:05:02.056Z",
+  "generatedAt": "2026-12-20T22:16:12.377Z",
   "sourceRevision": null,
   "sourceCommittedAt": null,
   "version": "0.10.6",
@@ -89,6 +89,7 @@ export const FACTS: RepoFacts = {
     "tools",
     "tui",
     "tui-kit",
+    "tui-persistence",
     "util",
     "workflow",
     "workflow-py"

@@ -1,0 +1,25 @@
+[package]
+name = "codewhale-tui-persistence"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Dedicated persistence actor for session save and checkpoint I/O, split out of the Codewhale terminal UI"
+
+[lints]
+workspace = true
+
+[dependencies]
+codewhale-engine = { path = "../engine", version = "0.10.6" }
+codewhale-runtime = { path = "../runtime", version = "0.10.6" }
+codewhale-util = { path = "../util", version = "0.10.6" }
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+codewhale-engine = { path = "../engine", version = "0.10.6", features = ["test-support"] }
+codewhale-models = { path = "../models", version = "0.10.6" }
+serde_json.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
