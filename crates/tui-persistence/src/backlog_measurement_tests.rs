@@ -174,11 +174,13 @@ fn drain_retained_requests(receiver: &mut PersistRequestReceiver) -> (usize, usi
 
 fn measure_paused_persistence_backlog() -> PersistenceBacklogObservation {
     let tmp = tempfile::tempdir().expect("isolated measurement home");
-    let _env_lock = crate::test_support::lock_test_env();
-    let _home = crate::test_support::EnvVarGuard::set("HOME", tmp.path());
-    let _userprofile = crate::test_support::EnvVarGuard::set("USERPROFILE", tmp.path());
-    let _codewhale_home =
-        crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", tmp.path().join(".codewhale"));
+    let _env_lock = codewhale_util::test_env_lock::lock_test_env();
+    let _home = codewhale_util::test_env_lock::EnvVarGuard::set("HOME", tmp.path());
+    let _userprofile = codewhale_util::test_env_lock::EnvVarGuard::set("USERPROFILE", tmp.path());
+    let _codewhale_home = codewhale_util::test_env_lock::EnvVarGuard::set(
+        "CODEWHALE_HOME",
+        tmp.path().join(".codewhale"),
+    );
 
     let (tx, mut receiver) = persistence_request_channel();
     let handle = PersistActorHandle { tx };
