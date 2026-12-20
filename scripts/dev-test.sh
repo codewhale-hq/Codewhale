@@ -213,6 +213,7 @@ fi
 
 pkg=
 target=--lib
+build_canonical_cli=1
 case $area in
   account-cli) pkg=codewhale-account-cli ;;
   agent-contract) pkg=codewhale-agent-contract ;;
@@ -275,6 +276,7 @@ case $area in
     pkg=codewhale-tui
     target=--test
     harness=config_stay
+    build_canonical_cli=0
     ;;
   *)
     printf '%s\n' "dev-test: unknown area: $area (try --list)" >&2
@@ -314,7 +316,7 @@ CODEWHALE_CACHE_ROOT=$(codewhale_dev_cache_root)
 export CODEWHALE_CACHE_ROOT
 # Engine acceptance launches the canonical CLI, which is not a binary target
 # of the Engine library package. Build it with the same cache/lock topology.
-if [ "$target" = "--test" ]; then
+if [ "$target" = "--test" ] && [ "$build_canonical_cli" = 1 ]; then
   "$repo_root/scripts/with-hermetic-test-home.sh" "$repo_root/scripts/dev-cargo.sh" \
     build -p codewhale-cli --bin codewhale --locked
 fi

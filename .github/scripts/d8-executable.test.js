@@ -55,12 +55,18 @@ for (const area of ["tui-integration", "tui-cucumber", "tui-config-stay"]) {
   test(`${area} builds the canonical executable before isolated acceptance`, (t) => {
     const f = fixture(t); const { result, calls } = f.run(area);
     assert.equal(result.status, 0, result.stderr + result.stdout);
-    assert.equal(calls.length, 2);
-    const build = calls[0].args.slice(calls[0].args.indexOf("build"));
-    assert.deepEqual(build, ["build", "-p", "codewhale-cli", "--bin", "codewhale", "--locked"]);
-    const check = calls[1].args.slice(calls[1].args.indexOf("test"));
     const harness = { "tui-integration": "integration", "tui-cucumber": "cucumber", "tui-config-stay": "config_stay" }[area];
-    assert.deepEqual(check, ["test", "-p", "codewhale-tui", "--test", harness, "--locked", "filter with spaces"]);
+    if (area === "tui-config-stay") {
+      assert.equal(calls.length, 1);
+      const check = calls[0].args.slice(calls[0].args.indexOf("test"));
+      assert.deepEqual(check, ["test", "-p", "codewhale-tui", "--test", harness, "--locked", "filter with spaces"]);
+    } else {
+      assert.equal(calls.length, 2);
+      const build = calls[0].args.slice(calls[0].args.indexOf("build"));
+      assert.deepEqual(build, ["build", "-p", "codewhale-cli", "--bin", "codewhale", "--locked"]);
+      const check = calls[1].args.slice(calls[1].args.indexOf("test"));
+      assert.deepEqual(check, ["test", "-p", "codewhale-tui", "--test", harness, "--locked", "filter with spaces"]);
+    }
     for (const call of calls) {
       assert.notEqual(call.home, f.home);
       assert.equal(fs.existsSync(call.home), false, "temporary test HOME is removed");
