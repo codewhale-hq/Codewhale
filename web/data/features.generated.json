@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "61be584fac7c1fc730ad338cdca458340eb36960680ca98bb43411a538487d63"
+    "sha256": "f356d7c3776e8ad29ab0ab1d4789d27c37107aa9d756e898f9964874171ea435"
   },
   "features": [
     {
@@ -947,7 +947,7 @@
     {
       "id": "headless-exec",
       "name": "Headless exec",
-      "summary": "codewhale exec runs one headless turn from a script and ends every JSON run with a usage receipt.",
+      "summary": "codewhale exec runs headless turns with JSON usage receipts and optional ATIF-v1.7 output (--atif-trajectory).",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
