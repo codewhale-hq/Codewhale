@@ -89,7 +89,7 @@ pub(super) fn render_message_with_copy_metadata_for_palette_and_links(
     let content_width = usize::from(width.saturating_sub(prefix_width_u16).max(1));
     let mut lines = Vec::new();
     // Pre-process $...$ and $$...$$ LaTeX math expressions into Unicode
-    let content_rendered = super::latex_render::render_latex_in_text(content);
+    let content_rendered = codewhale_tui_support::latex_render::render_latex_in_text(content);
     let rendered = markdown_render::render_markdown_tagged_with_palette_and_links(
         &content_rendered,
         content_width as u16,
@@ -136,7 +136,7 @@ pub(crate) fn update_streaming_message_render(
     let prefix_width_u16 = u16::try_from(prefix_width.saturating_add(2)).unwrap_or(u16::MAX);
     let content_width = width.saturating_sub(prefix_width_u16).max(1);
     // Pre-process $...$ and $$...$$ LaTeX math expressions into Unicode
-    let content = super::latex_render::render_latex_in_text(content);
+    let content = codewhale_tui_support::latex_render::render_latex_in_text(content);
     let delta = cache.update(
         &content,
         content_width,
@@ -255,7 +255,7 @@ pub(super) fn render_plain_message(
     let prefix_width_u16 = u16::try_from(prefix_width.saturating_add(2)).unwrap_or(u16::MAX);
     let content_width = width.saturating_sub(prefix_width_u16).max(1);
     // Pre-process $...$ and $$...$$ LaTeX math expressions into Unicode
-    let content_rendered = super::latex_render::render_latex_in_text(content);
+    let content_rendered = codewhale_tui_support::latex_render::render_latex_in_text(content);
     let rendered = markdown_render::render_plain_text(&content_rendered, content_width, body_style);
     let mut lines = Vec::with_capacity(rendered.len());
 

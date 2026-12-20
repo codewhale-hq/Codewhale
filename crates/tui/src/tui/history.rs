@@ -24,10 +24,8 @@ mod approval_receipt;
 mod archived_context;
 mod automation;
 mod checklist;
-mod constants;
 mod data_display;
 mod file_mutation;
-mod latex_render;
 mod message;
 mod plan;
 pub(crate) mod text;
@@ -49,6 +47,7 @@ pub use data_display::DataDisplayCell;
 
 #[cfg(test)]
 use checklist::{ChecklistChange, ChecklistItemSnapshot, ChecklistSnapshot};
+use codewhale_tui_support::history_constants as constants;
 use constants::{
     ASSISTANT_GLYPH, CALM_HEADLINE_MIN_WIDTH, TOOL_COMMAND_LINE_LIMIT, TOOL_DONE_SYMBOL,
     TOOL_FAILED_SYMBOL, TOOL_FAILURE_PREVIEW_LINES, TOOL_HEADER_SUMMARY_LIMIT,

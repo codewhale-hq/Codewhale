@@ -27,8 +27,7 @@ use crate::tui::ocean::{self, OceanColumn};
 
 #[path = "ambient_life/pet_cameo.rs"]
 mod pet_cameo;
-#[path = "ambient_life/pet_sim.rs"]
-pub mod pet_sim;
+pub use codewhale_tui_support::pet_sim;
 #[cfg(test)]
 #[path = "ambient_life/pet_widget.rs"]
 pub mod pet_widget;
