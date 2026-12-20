@@ -25,6 +25,7 @@ mod creator_exec;
 mod diagnostic_read_only;
 mod dotenv_authority;
 mod eval_harness;
+mod exec_exit_semantics;
 mod exec_prompt_input;
 mod exec_stream_drop_acceptance;
 mod exec_turn_usage;
@@ -38,6 +39,7 @@ mod reasoning_content_replayed_after_tool_call;
 mod shell_denial_acceptance;
 mod skill_cli;
 mod telemetry_contract;
+mod telemetry_counters;
 #[cfg(unix)]
 mod tool_policy_acceptance;
 mod verifiers_harness_contract;
