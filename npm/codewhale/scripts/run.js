@@ -44,7 +44,7 @@ function printVersionFallback(binaryName, error) {
     process.env.DEEPSEEK_VERSION ||
     pkg.codewhaleBinaryVersion || pkg.deepseekBinaryVersion || pkg.version;
   console.log(`${binaryName} (npm wrapper) v${pkg.version}`);
-  console.log(`binary: not installed (expected v${binVersion})`);
+  console.log(`binary: unavailable (expected v${binVersion})`);
   console.log(`repo: ${pkg.repository?.url || "N/A"}`);
   if (error) {
     console.error(`${binaryName}: native binary unavailable: ${error.message || String(error)}`);
@@ -139,7 +139,7 @@ async function run(binaryName, options = {}) {
   } catch (error) {
     if (versionFlag) {
       printVersionFallback(binaryName, error);
-      return exit(0);
+      return exit(1);
     }
     throw error;
   }
@@ -149,7 +149,7 @@ async function run(binaryName, options = {}) {
   if (result.error) {
     if (versionFlag) {
       printVersionFallback(binaryName, result.error);
-      return exit(0);
+      return exit(1);
     }
     throw result.error;
   }

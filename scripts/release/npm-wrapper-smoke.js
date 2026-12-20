@@ -620,6 +620,7 @@ async function verifyPackedTarball(tarballPath, options = {}) {
       }
       if (
         combined.includes("binary: not installed") ||
+        combined.includes("binary: unavailable (expected v") ||
         combined.includes("native binary unavailable")
       ) {
         throw new Error(

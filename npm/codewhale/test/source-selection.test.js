@@ -16,7 +16,7 @@ const {
   shouldRaceFirstPartyMirrors,
   transportOptions,
 } = require("../scripts/artifacts");
-const { run, _internal } = require("../scripts/install");
+const { getBinaryPath, run, _internal } = require("../scripts/install");
 
 const VERSION = "0.9.10";
 const REPO = "codewhale-hq/CodeWhale";
@@ -445,6 +445,92 @@ test("locked source downloads each required binary once from the winner", async 
       "",
     ].join("\n"),
   );
+});
+
+async function verifiedPair(t) {
+  const dir = await makeTempDir(t);
+  const content = Buffer.from("verified CLI");
+  const paths = {
+    codewhale: { asset: CODEWHALE_ASSET, target: path.join(dir, "codewhale") },
+    codew: { asset: CODEW_ASSET, target: path.join(dir, "codew") },
+  };
+  const options = {
+    env: { CODEWHALE_VERSION: VERSION, CODEWHALE_RELEASE_BASE_URL: "https://fixture.invalid/" },
+    releaseDir: dir,
+    paths,
+    fetchText: async () => manifestFor({ [CODEWHALE_ASSET]: content, [CODEW_ASSET]: content }),
+    download: async (url, destination) => fs.promises.writeFile(destination, content),
+  };
+  await run({ ...options, context: "install" });
+  const offline = {
+    ...options,
+    fetchText: async () => { throw new Error("offline"); },
+    download: async () => assert.fail("unexpected binary download"),
+  };
+  return { options, offline, paths };
+}
+
+for (const [name, peer] of [["codewhale", "codew"], ["codew", "codewhale"]]) {
+  test(`${name} runs offline without ${peer} and never substitutes for it`, async (t) => {
+    const { offline, paths } = await verifiedPair(t);
+    await fs.promises.unlink(paths[peer].target);
+    assert.equal(await getBinaryPath(name, offline), paths[name].target);
+    assert.equal(fs.existsSync(paths[peer].target), false);
+    await assert.rejects(getBinaryPath(peer, offline), /offline/);
+    offline.env.CODEWHALE_DISABLE_INSTALL = "1";
+    assert.equal(await getBinaryPath(name, offline), paths[name].target);
+    await assert.rejects(getBinaryPath(peer, offline), /installation disabled/);
+  });
+}
+
+test("the legacy tui alias selects codewhale and unknown names fail before repair", async (t) => {
+  const { offline, paths } = await verifiedPair(t);
+  await fs.promises.unlink(paths.codew.target);
+  assert.equal(await getBinaryPath("codewhale-tui", offline), paths.codewhale.target);
+  await assert.rejects(getBinaryPath("unknown", offline), /Unknown binary/);
+});
+
+test("a partial upgrade, wrong asset or changed bytes require verification", async (t) => {
+  const { offline, paths } = await verifiedPair(t);
+  const target = paths.codew.target;
+  const receipt = `${target}.verified.json`;
+  const original = await fs.promises.readFile(receipt);
+  await fs.promises.writeFile(`${target}.version`, "0.8.0");
+  await assert.rejects(getBinaryPath("codew", offline), /offline/);
+  await fs.promises.writeFile(`${target}.version`, VERSION);
+  await fs.promises.copyFile(`${paths.codewhale.target}.verified.json`, receipt);
+  await assert.rejects(getBinaryPath("codew", offline), /offline/);
+  await fs.promises.writeFile(receipt, "{");
+  await assert.rejects(getBinaryPath("codew", offline), /offline/);
+  await fs.promises.writeFile(receipt, original);
+  await fs.promises.writeFile(target, "changed bytes");
+  await assert.rejects(getBinaryPath("codew", offline), /offline/);
+  offline.env.CODEWHALE_DISABLE_INSTALL = "1";
+  await assert.rejects(getBinaryPath("codew", offline), /installation disabled/);
+  assert.equal(await getBinaryPath("codewhale", offline), paths.codewhale.target);
+});
+
+test("a legacy version marker needs a manifest check before offline reuse", async (t) => {
+  const { options, offline, paths } = await verifiedPair(t);
+  const target = paths.codewhale.target;
+  await fs.promises.unlink(`${target}.verified.json`);
+  await assert.rejects(getBinaryPath("codewhale", offline), /offline/);
+  options.download = offline.download;
+  assert.equal(await getBinaryPath("codewhale", options), target);
+  await fs.promises.unlink(paths.codew.target);
+  assert.equal(await getBinaryPath("codewhale", offline), target);
+});
+
+test("cached binaries cannot bypass a version override, forced refresh or host request", async (t) => {
+  const { offline } = await verifiedPair(t);
+  for (const override of [
+    { CODEWHALE_VERSION: "0.9.11" },
+    { CODEWHALE_FORCE_DOWNLOAD: "1" },
+    { CODEWHALE_INSTALL_COMPILED_HOST: "1" },
+  ]) {
+    const env = { ...offline.env, ...override };
+    await assert.rejects(getBinaryPath("codewhale", { ...offline, env }), /offline/);
+  }
 });
 
 test("run locks both binaries to the first valid manifest source", async (t) => {

@@ -20,7 +20,7 @@ const net = require("net");
 const tls = require("tls");
 const crypto = require("crypto");
 const { URL } = require("url");
-const { mkdir, chmod, stat, rename, readFile, unlink, writeFile } = fs.promises;
+const { mkdir, chmod, lstat, rename, readFile, unlink, writeFile } = fs.promises;
 const { createWriteStream } = fs;
 const path = require("path");
 const os = require("os");
@@ -1180,13 +1180,14 @@ async function downloadText(url, options = {}) {
   }, context, options.signal);
 }
 
-async function readLocalVersion(file) {
+async function readMarker(file) {
+  if (!(await fileExists(file))) return "";
   return readFile(file, "utf8").catch(() => "");
 }
 
 async function fileExists(file) {
   try {
-    const result = await stat(file);
+    const result = await lstat(file);
     return result.isFile();
   } catch {
     return false;
@@ -1210,8 +1211,41 @@ function parseChecksumManifest(text) {
 }
 
 async function sha256File(filePath) {
-  const content = await readFile(filePath);
-  return crypto.createHash("sha256").update(content).digest("hex");
+  const hash = crypto.createHash("sha256");
+  for await (const chunk of fs.createReadStream(filePath, { highWaterMark: 1024 * 1024 })) {
+    hash.update(chunk);
+  }
+  return hash.digest("hex");
+}
+
+function binaryReceipt(version, asset, sha256) {
+  return JSON.stringify({ version: String(version), asset, sha256 });
+}
+
+async function writeMarker(file, value) {
+  const temporary = `${file}.${crypto.randomUUID()}.tmp`;
+  await writeFile(temporary, value, { flag: "wx" });
+  try {
+    await rename(temporary, file);
+  } catch (error) {
+    await unlink(temporary).catch(() => {});
+    throw error;
+  }
+}
+
+async function recordVerifiedBinary(target, asset, version, checksums) {
+  const receipt = binaryReceipt(version, asset, checksums.get(asset));
+  await writeMarker(`${target}.verified.json`, receipt);
+  await writeMarker(`${target}.version`, String(version));
+}
+
+async function verifiedBinary(target, asset, version) {
+  if (!(await fileExists(target)) || (await readMarker(`${target}.version`)) !== String(version)) {
+    return false;
+  }
+  const receipt = await readMarker(`${target}.verified.json`);
+  if (!receipt) return false;
+  return receipt === binaryReceipt(version, asset, await sha256File(target));
 }
 
 async function verifyChecksum(filePath, assetName, checksums, sourceLabel) {
@@ -1488,7 +1522,7 @@ function existingBinaryCandidates(targetPath, assetName) {
   return candidates;
 }
 
-async function adoptExistingBinaryIfValid(targetPath, assetName, version, getChecksums, marker) {
+async function adoptExistingBinaryIfValid(targetPath, assetName, version, getChecksums) {
   const candidates = [];
   for (const candidate of existingBinaryCandidates(targetPath, assetName)) {
     if (await fileExists(candidate)) {
@@ -1511,7 +1545,7 @@ async function adoptExistingBinaryIfValid(targetPath, assetName, version, getChe
     if (process.platform !== "win32") {
       await chmod(targetPath, 0o755);
     }
-    await writeFile(marker, String(version), "utf8");
+    await recordVerifiedBinary(targetPath, assetName, version, checksums);
     return true;
   }
   return false;
@@ -1531,18 +1565,13 @@ async function resolveLockedSource(options) {
 }
 
 async function ensureBinary(targetPath, assetName, version, repo, getChecksums, options = {}) {
-  const marker = `${targetPath}.version`;
   const env = options.env || process.env;
   const downloadIfNeeded = shouldForceDownload(env);
   if (!downloadIfNeeded) {
-    const existing = await fileExists(targetPath);
-    if (existing) {
-      const markerVersion = await readLocalVersion(marker);
-      if (markerVersion === String(version)) {
-        return targetPath;
-      }
+    if (await verifiedBinary(targetPath, assetName, version)) {
+      return targetPath;
     }
-    if (await adoptExistingBinaryIfValid(targetPath, assetName, version, getChecksums, marker)) {
+    if (await adoptExistingBinaryIfValid(targetPath, assetName, version, getChecksums)) {
       const locked = await resolveLockedSource(options);
       if (locked.sourceId) {
         await writeSourceReceipt(targetPath, {
@@ -1576,7 +1605,7 @@ async function ensureBinary(targetPath, assetName, version, repo, getChecksums, 
     await chmod(destination, 0o755);
   }
   await rename(destination, targetPath);
-  await writeFile(marker, String(version), "utf8");
+  await recordVerifiedBinary(targetPath, assetName, version, checksums);
   if (locked.sourceId) {
     await writeSourceReceipt(targetPath, {
       id: locked.sourceId,
@@ -1784,20 +1813,29 @@ async function run(options = {}) {
   } finally { if (preparedHost) await preparedHost.cleanup(); }
 }
 
-async function getBinaryPath(name) {
-  await run({ context: "runtime" });
-  const paths = binaryPaths();
-  if (name === "codewhale") {
-    return paths.codewhale.target;
+async function getBinaryPath(name, options = {}) {
+  const command = name === "codewhale-tui" ? "codewhale" : name;
+  if (command !== "codewhale" && command !== "codew") {
+    throw new Error(`Unknown binary: ${name}`);
   }
-  if (name === "codew") {
-    return paths.codew.target;
+  const env = options.env || process.env;
+  const paths = options.paths || binaryPaths();
+  const { target, asset } = paths[command];
+  const version = resolvePackageVersion(pkg, env);
+  if (
+    !shouldForceDownload(env) &&
+    !compiledHosts.requested(env) &&
+    await verifiedBinary(target, asset, version)
+  ) {
+    return target;
   }
-  if (name === "codewhale-tui") {
-    // v0.9.5 single-binary: codewhale-tui is now an alias to codewhale for backwards compat
-    return paths.codewhale.target;
+  if (shouldDisableInstall(env)) {
+    throw new NonRetryableError(
+      `Cannot prepare ${asset} v${version} with installation disabled. Enable installation to verify or repair it.`,
+    );
   }
-  throw new Error(`Unknown binary: ${name}`);
+  await run({ ...options, paths, context: "runtime" });
+  return target;
 }
 
 module.exports = {

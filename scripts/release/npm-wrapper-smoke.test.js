@@ -351,17 +351,18 @@ test("verifyPackedTarball rejects wrapper version fallback when native binary is
       ),
       "utf8",
     );
-    await fsp.writeFile(
-      path.join(pkgDir, "bin", "codewhale.js"),
-      '#!/usr/bin/env node\nconsole.log("codewhale (npm wrapper) v0.10.6\\nbinary: not installed (expected v0.10.6)");\n',
-      { mode: 0o755 },
-    );
-
-    const tarball = await packPackage(pkgDir, packDir);
-    await assert.rejects(
-      verifyPackedTarball(tarball),
-      /fell back to missing-binary wrapper output/,
-    );
+    for (const state of ["not installed", "unavailable"]) {
+      await fsp.writeFile(
+        path.join(pkgDir, "bin", "codewhale.js"),
+        `#!/usr/bin/env node\nconsole.log("codewhale (npm wrapper) v0.10.6\\nbinary: ${state} (expected v0.10.6)");\n`,
+        { mode: 0o755 },
+      );
+      const tarball = await packPackage(pkgDir, packDir);
+      await assert.rejects(
+        verifyPackedTarball(tarball),
+        /fell back to missing-binary wrapper output/,
+      );
+    }
   } finally {
     await removeSmokeWorkspace(tempRoot);
   }

@@ -69,7 +69,7 @@ test("codew wrapper dispatches the native shortcut binary", async () => {
   ]);
 });
 
-test("version flags fall back to package metadata when the binary is unavailable", async () => {
+test("version flags report wrapper diagnostics and fail when resolution fails", async () => {
   const originalLog = console.log;
   const originalError = console.error;
   const lines = [];
@@ -97,14 +97,32 @@ test("version flags fall back to package metadata when the binary is unavailable
     console.error = originalError;
   }
 
-  assert.deepEqual(exits, [0]);
+  assert.deepEqual(exits, [1]);
   assert.match(lines.join("\n"), /codewhale \(npm wrapper\) v/);
   // The fallback must not claim a binary version that is not installed.
   assert.doesNotMatch(lines.join("\n"), /binary version: v/);
-  assert.match(lines.join("\n"), /binary: not installed \(expected v[^)]+\)/);
+  assert.match(lines.join("\n"), /binary: unavailable \(expected v[^)]+\)/);
   const stderr = errors.join("\n");
   assert.match(stderr, /ENOTFOUND github\.com/);
   assert.match(stderr, /codewhale install hint:/);
+});
+
+test("codew -V reports a native startup error and fails", async (t) => {
+  const logs = t.mock.method(console, "log", () => {});
+  const errors = t.mock.method(console, "error", () => {});
+  const result = await run("codew", {
+    args: ["-V"],
+    getBinaryPath: async () => "/fixture/codew",
+    spawn: () => {
+      const child = new EventEmitter();
+      process.nextTick(() => child.emit("error", new Error("EACCES")));
+      return child;
+    },
+    exit: (status) => status,
+  });
+  assert.equal(result, 1);
+  assert.match(logs.mock.calls[0].arguments[0], /codew \(npm wrapper\) v/);
+  assert.match(errors.mock.calls[0].arguments[0], /codew: native binary unavailable: EACCES/);
 });
 
 test("start failures print the install hint for download errors", () => {
