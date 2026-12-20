@@ -45,7 +45,14 @@ Linux x64 it concurrently probes the GitHub Releases and CNB first-party
 checksum manifests for this package version, locks the first source that
 validates, and downloads binaries only from that source. If GitHub release
 assets are temporarily unreachable, install continues and the wrapper retries
-the download on first run.
+missing downloads on first use. A checksum failure still fails installation
+even if the other download hit a temporary network error. With pnpm the
+optional postinstall defers both downloads to first use.
+
+Before going offline after an upgrade, check that `codewhale --version` and
+`codew --version` both print the native version. A successful npm install
+can leave only the wrapper. Once the assets are accessible again, run
+`npm rebuild codewhale` in the project to retry a local installation.
 
 Each command checks its own cached binary against the version, platform asset
 and SHA-256 recorded at installation. A verified `codewhale` or `codew` can

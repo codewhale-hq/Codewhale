@@ -1043,8 +1043,9 @@ function streamToFile(response, destination, progress, signal) {
         signal.removeEventListener("abort", onAbort);
       }
       if (err) {
+        if (sink.closed) return reject(err);
+        sink.once("close", () => reject(err));
         sink.destroy();
-        reject(err);
       } else {
         resolve();
       }
@@ -1588,23 +1589,23 @@ async function ensureBinary(targetPath, assetName, version, repo, getChecksums, 
   const url = locked.baseUrl
     ? releaseAssetUrlFromBase(assetName, locked.baseUrl)
     : releaseAssetUrl(assetName, version, repo);
-  const destination = `${targetPath}.${process.pid}.${Date.now()}.download`;
+  const destination = `${targetPath}.${crypto.randomUUID()}.download`;
   const downloadFn = options.download || download;
   const progressName = locked.sourceLabel
     ? `${assetName} from ${locked.sourceLabel}`
     : assetName;
-  await downloadFn(url, destination, { assetName: progressName, context: options.context, env });
   try {
+    await downloadFn(url, destination, { assetName: progressName, context: options.context, env });
     await verifyChecksum(destination, assetName, checksums, locked.sourceLabel);
     preflightGlibc(destination);
+    if (process.platform !== "win32") {
+      await chmod(destination, 0o755);
+    }
+    await rename(destination, targetPath);
   } catch (error) {
     await unlink(destination).catch(() => {});
     throw error;
   }
-  if (process.platform !== "win32") {
-    await chmod(destination, 0o755);
-  }
-  await rename(destination, targetPath);
   await recordVerifiedBinary(targetPath, assetName, version, checksums);
   if (locked.sourceId) {
     await writeSourceReceipt(targetPath, {
@@ -1795,20 +1796,19 @@ async function run(options = {}) {
     ? await prepareCompiledHost({ version, releaseDir, source: await getSource(), context, options })
     : undefined;
   try {
-    await Promise.all([
-    ensureBinary(paths.codewhale.target, paths.codewhale.asset, version, repo, getChecksums, {
-      context,
-      getSource,
-      download: options.download,
-      env,
-    }),
-    ensureBinary(paths.codew.target, paths.codew.asset, version, repo, getChecksums, {
-      context,
-      getSource,
-      download: options.download,
-      env,
-    }),
-  ]); // single binary
+    const results = await Promise.allSettled(
+      [paths.codewhale, paths.codew].map(({ target, asset }) =>
+        ensureBinary(target, asset, version, repo, getChecksums, {
+          context,
+          getSource,
+          download: options.download,
+          env,
+        }),
+      ),
+    );
+    const failures = results.filter((result) => result.status === "rejected");
+    const failure = failures.find(({ reason }) => !isRetryable(reason)) || failures[0];
+    if (failure) throw failure.reason;
     if (preparedHost) await preparedHost.publish();
   } finally { if (preparedHost) await preparedHost.cleanup(); }
 }
@@ -1883,7 +1883,7 @@ if (require.main === module) {
     }
     if (shouldIgnoreInstallFailure("install", error)) {
       console.error(
-        "Optional install enabled; continuing without a usable binary. The download will be retried on first run.",
+        "Optional install incomplete. The wrapper will retry missing downloads on first use.",
       );
       process.exit(0);
     }

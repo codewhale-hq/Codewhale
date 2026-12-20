@@ -156,7 +156,7 @@ NODE
       write_crlf_file scripts/release/install.ps1 "${stage_dir}/install.ps1"
     else
       cp scripts/release/install.sh "${stage_dir}/"
-      chmod +x "${stage_dir}/install.sh"
+      chmod 0755 "${stage_dir}/install.sh"
     fi
   fi
 

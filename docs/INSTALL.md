@@ -1483,18 +1483,23 @@ pkg install -y ca-certificates curl tar gzip coreutils
 When the release includes `codewhale-android-arm64.tar.gz`, install it with the
 archive's bundled installer. Passing `PREFIX="$PREFIX"` matters: the installer
 defaults to `~/.local`, while Termux users normally expect commands under
-`$PREFIX/bin`.
+`$PREFIX/bin`. Run the whole block in Bash. It uses a fresh directory in
+your home and stops before extraction if either download or verification fails.
 
 ```bash
-cd "$HOME"
-curl -L -O https://github.com/codewhale-hq/CodeWhale/releases/latest/download/codewhale-android-arm64.tar.gz
-curl -L -O https://github.com/codewhale-hq/CodeWhale/releases/latest/download/codewhale-bundles-sha256.txt
-sha256sum -c codewhale-bundles-sha256.txt --ignore-missing
-
-tar xzf codewhale-android-arm64.tar.gz
-cd codewhale-android-arm64
-PREFIX="$PREFIX" ./install.sh
 hash -r
+(
+  set -euo pipefail
+  cd "$(mktemp -d "$HOME/codewhale-android.XXXXXXXX")"
+  base=https://github.com/codewhale-hq/CodeWhale/releases/latest/download
+  archive=codewhale-android-arm64.tar.gz
+  curl -fsSLO --proto '=https' --proto-redir '=https' "$base/$archive"
+  curl -fsSLO --proto '=https' --proto-redir '=https' "$base/codewhale-bundles-sha256.txt"
+  awk -v file="$archive" '$2 == file { row = $0; count++ } END { if (count != 1) exit 1; print row }' codewhale-bundles-sha256.txt | sha256sum -c -
+  tar xzf "$archive"
+  cd codewhale-android-arm64
+  PREFIX="$PREFIX" ./install.sh
+)
 ```
 
 If you are validating from source or building a release candidate locally,

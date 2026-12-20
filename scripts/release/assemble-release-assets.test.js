@@ -47,18 +47,16 @@ function createBundleInputs(input) {
   }
 }
 
-function runBundle(input, output, sourceDateEpoch) {
+function runBundle(input, output, sourceDateEpoch, restrictive = false) {
   const env = { ...process.env };
   if (sourceDateEpoch === undefined) {
     delete env.SOURCE_DATE_EPOCH;
   } else {
     env.SOURCE_DATE_EPOCH = sourceDateEpoch;
   }
-  return spawnSync(
-    "bash",
-    [path.join(repoRoot, "scripts/release/create-release-bundles.sh"), input, output],
-    { cwd: repoRoot, encoding: "utf8", env },
-  );
+  const args = [path.join(repoRoot, "scripts/release/create-release-bundles.sh"), input, output];
+  if (restrictive) args.unshift("-c", 'umask 077; exec bash "$@"', "bundle");
+  return spawnSync("bash", args, { cwd: repoRoot, encoding: "utf8", env });
 }
 
 function makeIntermediateArtifacts(root) {
@@ -180,7 +178,7 @@ test("assembly creates and verifies the exact release asset directory", async ()
   }
 });
 
-test("bundle helper emits reproducible timestamped tar and zip archives from paths with spaces", () => {
+test("bundle helper creates reproducible archives from paths with spaces under a restrictive umask", () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codewhale-bundle-assembly-"));
   const input = path.join(tempRoot, "input artifacts with spaces");
   const output = path.join(tempRoot, "output bundles with spaces");
@@ -188,8 +186,8 @@ test("bundle helper emits reproducible timestamped tar and zip archives from pat
   const sourceDateEpoch = "1700000000";
   try {
     createBundleInputs(input);
-    assert.equal(runBundle(input, output, sourceDateEpoch).status, 0);
-    assert.equal(runBundle(input, repeatedOutput, sourceDateEpoch).status, 0);
+    assert.equal(runBundle(input, output, sourceDateEpoch, true).status, 0);
+    assert.equal(runBundle(input, repeatedOutput, sourceDateEpoch, true).status, 0);
     assert.deepEqual(
       fs.readdirSync(output).sort(),
       [...BUNDLE_ASSET_NAMES, BUNDLE_CHECKSUM_MANIFEST].sort(),
