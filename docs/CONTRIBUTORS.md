@@ -43,7 +43,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 
 - **[azharpratama](https://github.com/azharpratama)** — made their first contribution by wrapping railed transcript activity rows on narrow terminals ([#7820](https://github.com/codewhale-hq/Codewhale/pull/7820), refs [#7813](https://github.com/codewhale-hq/Codewhale/issues/7813)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — kept blocking Responses API requests within their deadline when a provider sends only keep-alive comments ([#7824](https://github.com/codewhale-hq/Codewhale/pull/7824)) and limited the wait for a stalled error message when a provider refuses a streaming request ([#7863](https://github.com/codewhale-hq/Codewhale/pull/7863), refs [#6184](https://github.com/codewhale-hq/Codewhale/issues/6184)).
-- **[NieZhuZhu](https://github.com/NieZhuZhu)** — preserved hook event sequences after restart ([#7873](https://github.com/codewhale-hq/Codewhale/pull/7873)).
+- **[NieZhuZhu](https://github.com/NieZhuZhu)** — preserved hook event sequences after restart ([#7873](https://github.com/codewhale-hq/Codewhale/pull/7873)) and enabled IPv6 release downloads in the npm installer ([#7874](https://github.com/codewhale-hq/Codewhale/pull/7874)).
 
 </details>
 
