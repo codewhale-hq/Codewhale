@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -68,4 +72,30 @@ test("checkReleaseBaseline fails closed when derived baseline is null even for a
   assert.deepEqual(checkReleaseBaseline(committed, release, sampleBaseline(70)), []);
   assert.deepEqual(checkReleaseBaseline(committed, release, null, { allowShallow: true }), []);
   assert.equal(checkReleaseBaseline(committed, release, sampleBaseline(78)).length, 1);
+});
+
+test("the website CLI consumes Wrangler's build output without uploading it", (t) => {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const cwd = mkdtempSync(join(root, ".build-check-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "cloudflare.config.ts"), `
+    import { defineConfig } from "cf/config";
+    export default defineConfig({ worker: {
+      name: "build-check", entrypoint: "worker.js", compatibilityDate: "2025-04-01"
+    } });
+  `);
+  writeFileSync(join(cwd, "worker.js"), "export default { fetch() { return new Response('ok'); } };");
+  const env = {
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+    HOME: cwd, USERPROFILE: cwd, XDG_CONFIG_HOME: cwd, CI: "1",
+    WRANGLER_SEND_METRICS: "false", DO_NOT_TRACK: "1",
+  };
+  for (const [bin, ...args] of [
+    ["wrangler/bin/cf-wrangler.js", "build"],
+    ["cf/bin/cf", "deploy", "--prebuilt", "--dry-run"],
+  ]) {
+    execFileSync(process.execPath, [join(root, "node_modules", bin), ...args], {
+      cwd, env, timeout: 30_000, stdio: "pipe",
+    });
+  }
 });

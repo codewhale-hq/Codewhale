@@ -60,10 +60,10 @@ const reviewed = [
   },
   {
     "package": "cf",
-    "version": "1.0.0-beta.12",
-    "file": "dist/autoconfig-PfnbLuEO.mjs",
-    "original": "d0d55fbdc213153837647f7bf4bd03709d36b68b2f9ad8399800fafc0ff02eef",
-    "patched": "daf62fbe10ebbd56171a9a51905b35f2f402312a27bc164699cbb6582eb57cc9",
+    "version": "1.2.0",
+    "file": "dist/wrangler-migration-5c948e92.mjs",
+    "original": "c6125d8fede6aded777a233dfb6377a5e55bd34d80473cefcb65544a117b743e",
+    "patched": "6624bb4aeea4667301c8a29f627773be75fa12d0410846496318a47490f0b9a3",
     "edits": [
       {
         "before": "firstPhasePreProcess(e){let t=!1;",
@@ -84,27 +84,11 @@ const reviewed = [
   },
   {
     "package": "cf",
-    "version": "1.0.0-beta.12",
-    "file": "dist/d1-MvAQMvvo.mjs",
-    "original": "0342fd94228a09739c49fe12234c37f9b69ef9b2e0181c7f2831fc9b675eb366",
-    "patched": "c73b1da5735ab719be0dc90b7998559815797c9f4b1a6c1c77efc7723088f6eb",
-    "edits": [
-      {
-        "before": "firstPhasePreProcess(e){let t=!1;",
-        "after": "firstPhasePreProcess(e){const{braceExpandMax=100_000}=this.options;let t=!1;",
-        "count": 1
-      },
-      {
-        "before": "if(a!==`..`||!o||o===`.`||o===`..`||!s||s===`.`||s===`..`)continue;",
-        "after": "if(a!==`..`||!o||o===`.`||o===`..`||!s||s===`.`||s===`..`||e.length>=braceExpandMax)continue;",
-        "count": 1
-      },
-      {
-        "before": "secondPhasePreProcess(e){for(let t=0;t<e.length-1;t++)",
-        "after": "secondPhasePreProcess(e){if(e.length>1000)return e;for(let t=0;t<e.length-1;t++)",
-        "count": 1
-      }
-    ]
+    "version": "1.2.0",
+    "file": "dist/d1-036ee590.mjs",
+    "original": "38741b77850ae4f0c7c45959c1fd4aa8146e4a4252876e8179e2c37b30396b4a",
+    "patched": "38741b77850ae4f0c7c45959c1fd4aa8146e4a4252876e8179e2c37b30396b4a",
+    "edits": []
   },
   {
     "package": "wrangler",
