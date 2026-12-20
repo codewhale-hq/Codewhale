@@ -1135,17 +1135,14 @@ async function settleHeldReplies(chatId, text) {
     startChatRecovery(chatId);
     return "released";
   }
-  const seen = delivery.outputs.some((entry) => entry.status === "accepted" || entry.status === "unconfirmed");
-  if (seen) {
-    const settled = await updateDelivery(chatId, (draft) => {
-      for (const entry of draft.outputs) if (entry.status === "held") entry.status = "skipped";
-      return true;
-    });
-    if (settled?.outputs.every((entry) => SETTLED_OUTPUTS.has(entry.status))) await threadStore.patchChat(chatId, { activeTurnId: null });
-    return "skipped";
-  }
-  await updateDelivery(chatId, (draft) => {
+  const updated = await updateDelivery(chatId, (draft) => {
+    const seenResult = draft.outputs.some((entry) => (entry.status === "accepted" || entry.status === "unconfirmed")
+      && entry.key.startsWith("result:"));
+    for (const entry of draft.outputs) {
+      if (entry.status === "held" && (seenResult || !entry.key.startsWith("result:"))) entry.status = "skipped";
+    }
     const index = draft.outputs.findIndex((entry) => entry.status === "held");
+    if (index < 0) return true;
     const key = `waiting:${crypto.randomUUID()}`;
     draft.outputs.splice(index, 0, { key: `${key}:0`, status: "held",
       text: "你有一条之前的回复（下一条）。你刚才的消息还没有发给 Codewhale，看完后请重新发送。/ You have an earlier answer (next message). Your new message was not run yet; send it again after reading.",
@@ -1153,6 +1150,10 @@ async function settleHeldReplies(chatId, text) {
     draft.releaseHeld = true;
     return true;
   });
+  if (!updated?.outputs.some((entry) => entry.status === "held")) {
+    if (updated?.outputs.every((entry) => SETTLED_OUTPUTS.has(entry.status))) await threadStore.patchChat(chatId, { activeTurnId: null });
+    return "skipped";
+  }
   startChatRecovery(chatId);
   return "consumed";
 }

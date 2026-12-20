@@ -71,7 +71,11 @@ async function fixture(t, options = {}) {
       state.streams.add(res); res.on("close", () => state.streams.delete(res));
       return;
     }
-    if (url.pathname === "/v1/approvals/approval-1") { state.decisions.push(body); state.approvals = []; return json(res, {}); }
+    if (req.method === "POST" && state.approvals.some(({ id }) => url.pathname === `/v1/approvals/${id}`)) {
+      state.decisions.push(body);
+      state.approvals = state.approvals.filter(({ id }) => url.pathname !== `/v1/approvals/${id}`);
+      return json(res, {});
+    }
     return json(res, { error: url.pathname }, 404);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -133,6 +137,48 @@ test("production process keeps polling and owner approvals live, dedupes real me
   await until(async () => !(await f.disk()).chats?.alice?.activeTurnId, "accepted output did not settle");
   const disk = await f.disk(); assert.ok(disk.messages.length >= 3); assert.equal(disk.chats.alice.contextToken, "context-fixture");
   assert.equal(f.logs.includes("private original prompt"), false);
+});
+
+test("a follow-up delivers the unseen answer after approval notices used the reply budget", async (t) => {
+  const f = await fixture(t);
+  const answer = "Finished the requested work.";
+  const followUp = "Now summarize your result";
+  f.batches.push([incoming(1, "Do the work")]);
+  f.start({ WEIXIN_MAX_SENDS_PER_MESSAGE: "2" });
+  await until(() => f.streams.size, "stream missing");
+
+  for (const id of ["approval-1", "approval-2"]) {
+    const approval = { id, turn_id: "turn-1", tool_name: "fixture-tool" };
+    f.approvals = [approval];
+    f.event("approval.required", approval);
+    await until(async () => (await f.disk()).chats?.alice?.turnDelivery?.outputs.some((entry) => entry.key === `approval:${id}:0` && entry.status === "accepted"), `approval notice missing for ${id}`);
+    const response = await fetch(`${f.account.baseUrl}/v1/approvals/${id}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision: "allow", remember: false }),
+    });
+    assert.equal(response.status, 200);
+  }
+
+  f.event("item.delta", { kind: "agent_message", delta: answer });
+  f.complete(answer);
+  await until(async () => (await f.disk()).chats?.alice?.turnDelivery?.outputs.some((entry) => entry.key === "result:0" && entry.status === "held"), "final answer was not held");
+  assert.equal(f.sent.length, 2);
+
+  f.batches.push([incoming(2, followUp)]);
+  await until(async () => {
+    const chat = (await f.disk()).chats?.alice;
+    return (chat?.turnDelivery?.terminal && !chat.activeTurnId) || f.posts.length > 1;
+  }, "held final answer did not settle");
+  assert.equal(f.posts.length, 1, "follow-up reached Runtime before it was resent");
+  const replies = f.sent.slice(2).map((msg) => msg.item_list[0].text_item.text);
+  assert.equal(replies.length, 2);
+  assert.match(replies[0], /Your new message was not run yet; send it again after reading\./);
+  assert.equal(replies[1], answer);
+
+  f.batches.push([incoming(3, followUp)]);
+  await until(() => f.posts.length === 2, "resent prompt did not reach Runtime");
+  assert.equal(f.posts[1].prompt, followUp);
 });
 
 test("restart reattaches exact accepted turn and preserves accumulator across EOF", async (t) => {
