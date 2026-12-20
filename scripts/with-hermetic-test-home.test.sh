@@ -190,7 +190,8 @@ test "$status" -eq 37
 child_home=$(cat "$fixture/dev-home")
 test ! -d "${child_home%/*}"
 test "$(cat "$fixture/outer/home/.codewhale/fleets/selected")" = 'My fleet'
-printf '%s\n' 'ok 8 - dev-test preserves failure status and cleans only its temporary home'
+count=$((count + 1))
+printf 'ok %s - dev-test preserves failure status and cleans only its temporary home\n' "$count"
 
 # Exercise Windows cygpath path normalization, backslash toolchain resolution,
 # and AppData provisioning required by sccache and Windows known-folder lookups.
@@ -245,7 +246,8 @@ run_win_fixture "$repo_root/scripts/with-hermetic-test-home.sh" sh -c '
 ' sh "$fixture"
 win_child_home=$(cat "$fixture/win-child-home")
 test ! -d "${win_child_home%/*}"
-printf '%s\n' 'ok 9 - cygpath path normalization, backslash toolchain resolution and hermetic AppData'
+count=$((count + 1))
+printf 'ok %s - cygpath path normalization, backslash toolchain resolution and hermetic AppData\n' "$count"
 
 # The guard 8b6dad20e introduced: libtest exits 0 when a filter matches
 # nothing, which has been mistaken for a pass here before. With an explicit
@@ -260,7 +262,8 @@ grep -q 'refusing green' "$fixture/dev-output"
 run_fixture env CODEWHALE_DEV_NEXTEST=1 TEST_CARGO_SILENT=1 \
   "$repo_root/scripts/dev-test.sh" config 'filter $(matching nothing)' \
   > "$fixture/dev-output" 2>&1
-printf '%s\n' 'ok 10 - a filtered libtest run with no test result refuses green'
+count=$((count + 1))
+printf 'ok %s - a filtered libtest run with no test result refuses green\n' "$count"
 
 for test_dir in \
   crates/tui/tests crates/tui/tests/ \
@@ -279,7 +282,8 @@ do
     test -p codewhale-tui --test "$harness" --locked > "$fixture/expected-argv"
   cmp "$fixture/expected-argv" "$fixture/dev-argv"
 done
-printf '%s\n' 'ok 11 - dev-test runs the full harness for TUI test directories'
+count=$((count + 1))
+printf 'ok %s - dev-test runs the full harness for TUI test directories\n' "$count"
 
 (
   cd "$fixture"
@@ -292,6 +296,7 @@ printf '%s\n' 'ok 11 - dev-test runs the full harness for TUI test directories'
     cmp "$fixture/relative-argv" "$fixture/dev-argv"
   done
 )
-printf '%s\n' 'ok 12 - dev-test accepts absolute source and test directory paths from outside the repository'
+count=$((count + 1))
+printf 'ok %s - dev-test accepts absolute source and test directory paths from outside the repository\n' "$count"
 
-printf '%s\n' 'test result: 12 passed; 0 failed'
+printf 'test result: %s passed; 0 failed\n' "$count"
