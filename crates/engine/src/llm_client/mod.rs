@@ -499,29 +499,19 @@ fn opencode_go_hint(message: &str) -> &'static str {
 impl std::fmt::Display for LlmError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LlmError::QuotaWindow {
-                message,
-                retry_after,
-                ..
-            } => {
-                let hint = opencode_go_hint(message);
-                match retry_after {
-                    Some(d) => write!(
-                        f,
-                        "Rate limit exceeded: {message}; quota window resets in {}; automatic retry stopped{hint}",
-                        format_duration(*d)
-                    ),
-                    None => write!(
-                        f,
-                        "Rate limit exceeded: {message}; automatic retry stopped{hint}"
-                    ),
+            LlmError::QuotaWindow { message, .. } | LlmError::RateLimited { message, .. } => {
+                f.write_str("Rate limit exceeded")?;
+                if !message.trim().is_empty() {
+                    write!(f, ": {message}")?;
                 }
+                if let LlmError::QuotaWindow { retry_after, .. } = self {
+                    if let Some(delay) = retry_after {
+                        write!(f, "; quota window resets in {}", format_duration(*delay))?;
+                    }
+                    f.write_str("; automatic retry stopped")?;
+                }
+                f.write_str(opencode_go_hint(message))
             }
-            LlmError::RateLimited { message, .. } => write!(
-                f,
-                "Rate limit exceeded: {message}{}",
-                opencode_go_hint(message)
-            ),
             LlmError::QuotaExhausted(error) => {
                 write!(f, "Provider plan quota exhausted: {}", error.message)
             }
