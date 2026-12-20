@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "d4b9fad32255c7479c49052398f09db24260ccabce750a71cf62c752b15ec2db"
+    "sha256": "ebbdebab3279d88c347d422062802558ed3136064042ac22a026af400197f8fc"
   },
   "features": [
     {
@@ -867,7 +867,7 @@
     {
       "id": "hooks",
       "name": "Hook plugins",
-      "summary": "Hooks run commands on session and tool events and provide shell execution receipts. The optional lifecycle outbox recovers its sequence from complete records after a restart.",
+      "summary": "Hooks run on session and tool events and provide shell receipts. The outbox resumes after the last complete record.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -947,7 +947,7 @@
     {
       "id": "headless-exec",
       "name": "Headless exec",
-      "summary": "codewhale exec runs headless turns with JSON usage receipts and optional ATIF output: v1.7 JSON by default, or v2.0 NDJSON trajectories or live events with --atif-version.",
+      "summary": "codewhale exec reports usage in JSON. ATIF exports default to v1.7 and support v2.0 NDJSON trajectories or live events.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

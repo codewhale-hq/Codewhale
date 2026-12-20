@@ -245,7 +245,7 @@ mod tests {
         junction(&root.path().join(".codewhale"), &app);
         assert_eq!(load(root.path(), "worker").await.unwrap().messages.len(), 1);
         fs::remove_dir(root.path().join(".codewhale")).unwrap();
-        let inner = root.path().join(".codewhale/state");
+        let inner = root.path().join(".codewhale").join("state");
         fs::create_dir_all(inner.parent().unwrap()).unwrap();
         junction(&inner, &app.join("state"));
         assert!(load(root.path(), "worker").await.is_err());
