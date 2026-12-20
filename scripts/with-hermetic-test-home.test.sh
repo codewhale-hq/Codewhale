@@ -129,7 +129,7 @@ ln -s "$fixture/toolchain/rustc" "$fixture/bin/rustc"
 
 count=3
 for runner in 0 1; do
-  for area in config tui-integration; do
+  for area in config tui-integration tui-config-stay; do
     : > "$fixture/dev-argv-log"
     run_fixture env CODEWHALE_DEV_NEXTEST="$runner" \
       "$repo_root/scripts/dev-test.sh" "$area" 'one argument $(not run)' > "$fixture/dev-output"
@@ -148,8 +148,12 @@ for runner in 0 1; do
         grep -Fx -- 'codewhale-config' "$fixture/dev-argv-log" >/dev/null
         grep -Fx -- '--lib' "$fixture/dev-argv-log" >/dev/null
       else
+        case $area in
+          tui-integration) harness=integration ;;
+          tui-config-stay) harness=config_stay ;;
+        esac
         grep -Fx -- 'codewhale-tui' "$fixture/dev-argv-log" >/dev/null
-        grep -Fx -- 'integration' "$fixture/dev-argv-log" >/dev/null
+        grep -Fx -- "$harness" "$fixture/dev-argv-log" >/dev/null
       fi
     else
       {
@@ -161,7 +165,11 @@ for runner in 0 1; do
         if [ "$area" = config ]; then
           printf '%s\n' -p codewhale-config --lib
         else
-          printf '%s\n' -p codewhale-tui --test integration
+          case $area in
+            tui-integration) harness=integration ;;
+            tui-config-stay) harness=config_stay ;;
+          esac
+          printf '%s\n' -p codewhale-tui --test "$harness"
         fi
         printf '%s\n' --locked 'one argument $(not run)'
       } > "$fixture/expected-argv"
@@ -257,10 +265,12 @@ printf '%s\n' 'ok 10 - a filtered libtest run with no test result refuses green'
 for test_dir in \
   crates/tui/tests crates/tui/tests/ \
   crates/tui/tests/integration crates/tui/tests/integration/ \
-  crates/tui/tests/cucumber crates/tui/tests/cucumber/
+  crates/tui/tests/cucumber crates/tui/tests/cucumber/ \
+  crates/tui/tests/config_stay crates/tui/tests/config_stay/
 do
   case $test_dir in
     */cucumber|*/cucumber/) harness=cucumber ;;
+    */config_stay|*/config_stay/) harness=config_stay ;;
     *) harness=integration ;;
   esac
   run_fixture env CODEWHALE_DEV_NEXTEST=0 \

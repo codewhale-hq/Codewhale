@@ -86,6 +86,7 @@ lsp               cargo test -p codewhale-lsp --lib --locked
 repl              cargo test -p codewhale-repl --lib --locked
 tui-integration   cargo test -p codewhale-tui --test integration --locked
 tui-cucumber      cargo test -p codewhale-tui --test cucumber --locked
+tui-config-stay   cargo test -p codewhale-tui --test config_stay --locked
 workflow          cargo test -p codewhale-workflow --lib --locked
 workflow-py       cargo test -p codewhale-workflow-py --lib --locked
 
@@ -100,6 +101,7 @@ crates/tui/src/<file>.rs            tui  <file>::
 crates/runtime/src/<file>.rs        runtime  <file>::
 crates/tui/tests/integration/       tui-integration  <stem>
 crates/tui/tests/cucumber/          tui-cucumber  <stem>
+crates/tui/tests/config_stay/       tui-config-stay  <stem>
 crates/tui/tests/                  tui-integration
 
 When cargo-nextest is on PATH, the run stage is `cargo nextest run`
@@ -148,6 +150,13 @@ if [ "$area" != plugins ] && [ -e "$area" ] || printf '%s' "$area" | grep -q /; 
       ;;
     crates/tui/tests/cucumber/*)
       area=tui-cucumber
+      extra=$(basename "$rel" .rs)
+      ;;
+    crates/tui/tests/config_stay|crates/tui/tests/config_stay/)
+      area=tui-config-stay
+      ;;
+    crates/tui/tests/config_stay/*)
+      area=tui-config-stay
       extra=$(basename "$rel" .rs)
       ;;
     crates/tui/tests|crates/tui/tests/|crates/tui/tests/integration|crates/tui/tests/integration/)
@@ -261,6 +270,11 @@ case $area in
     pkg=codewhale-tui
     target=--test
     harness=cucumber
+    ;;
+  tui-config-stay)
+    pkg=codewhale-tui
+    target=--test
+    harness=config_stay
     ;;
   *)
     printf '%s\n' "dev-test: unknown area: $area (try --list)" >&2
