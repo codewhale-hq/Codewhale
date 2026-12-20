@@ -1,10 +1,15 @@
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
+const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const http = require("node:http");
+const https = require("node:https");
+const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
+const { Readable } = require("node:stream");
 const test = require("node:test");
+const tls = require("node:tls");
 
 const {
   CHECKSUM_MANIFEST,
@@ -364,6 +369,71 @@ test("explicit release base and CNB override take precedence over the race", asy
 
   assert.equal(cnbSource.id, "cnb");
   assert.deepEqual(fetched, [`${cnbReleaseBaseUrl(VERSION)}${CHECKSUM_MANIFEST}`]);
+});
+
+test("explicit IPv6 HTTPS mirror uses bare socket hosts and bracketed authorities", async (t) => {
+  const baseUrl = "https://[::1]:8443/assets/";
+  const files = { [CODEWHALE_ASSET]: "ipv6-codewhale", [CODEW_ASSET]: "ipv6-codew" };
+  const manifest = manifestFor(files);
+  const select = () => _internal.selectReleaseSource(linuxSelectOptions({
+    env: { CODEWHALE_RELEASE_BASE_URL: baseUrl },
+  }));
+
+  for (const [name, value] of Object.entries({
+    HTTPS_PROXY: "http://[::2]:8080",
+    NO_PROXY: "[::1]:8443",
+  })) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+
+  let connectRequest;
+  const proxySocket = new EventEmitter();
+  proxySocket.write = (data) => {
+    connectRequest = data;
+    proxySocket.emit("data", Buffer.from("HTTP/1.1 200 Connection Established\r\n\r\n"));
+  };
+  const connectProxy = t.mock.method(net, "connect", () => {
+    process.nextTick(() => proxySocket.emit("connect"));
+    return proxySocket;
+  });
+  const tlsSocket = new EventEmitter();
+  const connectTls = t.mock.method(tls, "connect", () => {
+    process.nextTick(() => tlsSocket.emit("secureConnect"));
+    return tlsSocket;
+  });
+  const request = t.mock.method(https, "request", (options, respond) => {
+    assert.equal(options.headers.Host, "[::1]:8443");
+    assert.equal(options.path, `/assets/${CHECKSUM_MANIFEST}`);
+    return Object.assign(new EventEmitter(), {
+      end: () => respond(Object.assign(Readable.from([manifest]), { statusCode: 200, headers: {} })),
+    });
+  });
+
+  const directSource = await select();
+  assert.equal(directSource.id, "override");
+  assert.equal(directSource.baseUrl, baseUrl);
+  assert.deepEqual(directSource.checksums, new Map(
+    Object.entries(files).map(([asset, body]) => [asset, sha256(body)]),
+  ));
+  assert.equal(request.mock.calls[0].arguments[0].host, "::1");
+  assert.equal(connectProxy.mock.callCount(), 0);
+
+  process.env.NO_PROXY = "localhost";
+  assert.deepEqual(await select(), directSource);
+  assert.equal(connectProxy.mock.callCount(), 1);
+  assert.deepEqual(connectProxy.mock.calls[0].arguments[0], { host: "::2", port: 8080 });
+  assert.deepEqual(connectRequest.split("\r\n").slice(0, 2), [
+    "CONNECT [::1]:8443 HTTP/1.1",
+    "Host: [::1]:8443",
+  ]);
+  const [tlsOptions] = connectTls.mock.calls[0].arguments;
+  assert.equal(tlsOptions.host, "::1");
+  assert.equal(tlsOptions.servername, undefined);
 });
 
 test("locked source downloads each required binary once from the winner", async (t) => {

@@ -393,6 +393,11 @@ function getProxyUrl(targetUrl) {
   return null;
 }
 
+function socketHostname(url) {
+  const { hostname } = url;
+  return hostname.startsWith("[") ? hostname.slice(1, -1) : hostname;
+}
+
 function shouldBypassProxy(host) {
   const raw = process.env.NO_PROXY || process.env.no_proxy;
   if (!raw) {
@@ -408,7 +413,11 @@ function shouldBypassProxy(host) {
       return true;
     }
     // Strip leading dot and any explicit port.
-    const stripped = entry.replace(/^\./, "").replace(/:.*$/, "");
+    const stripped = entry.startsWith("[")
+      ? entry.replace(/\]:.*$/, "]")
+      : net.isIP(entry) === 6
+        ? `[${entry}]`
+        : entry.replace(/^\./, "").replace(/:.*$/, "");
     if (!stripped) {
       continue;
     }
@@ -438,8 +447,9 @@ function parseProxy(proxyStr) {
   }
   return {
     protocol: u.protocol,
-    host: u.hostname,
+    host: socketHostname(u),
     port,
+    authority: `${u.hostname}:${port}`,
     auth,
     raw: proxyStr,
   };
@@ -462,7 +472,7 @@ function connectThroughProxy(proxy, targetHost, targetPort, timeoutMs) {
 
     const timer = timeoutMs > 0
       ? setTimeout(() => fail(new DownloadTimeoutError(
-          `proxy CONNECT to ${proxy.host}:${proxy.port} timed out after ${timeoutMs} ms`,
+          `proxy CONNECT to ${proxy.authority} timed out after ${timeoutMs} ms`,
         )), timeoutMs)
       : null;
 
@@ -470,7 +480,7 @@ function connectThroughProxy(proxy, targetHost, targetPort, timeoutMs) {
       if (timer) clearTimeout(timer);
       // Surface proxy host so the user can fix it.
       const wrapped = new Error(
-        `proxy connection failed (${proxy.host}:${proxy.port}): ${err.message}`,
+        `proxy connection failed (${proxy.authority}): ${err.message}`,
       );
       wrapped.code = err.code;
       fail(wrapped);
@@ -496,7 +506,7 @@ function connectThroughProxy(proxy, targetHost, targetPort, timeoutMs) {
           if (buf.length > 16 * 1024) {
             socket.removeListener("data", onData);
             fail(new Error(
-              `proxy ${proxy.host}:${proxy.port} returned an oversized response header`,
+              `proxy ${proxy.authority} returned an oversized response header`,
             ));
           }
           return;
@@ -506,13 +516,13 @@ function connectThroughProxy(proxy, targetHost, targetPort, timeoutMs) {
         const firstLine = head.split(/\r?\n/, 1)[0] || "";
         const m = firstLine.match(/^HTTP\/\d\.\d\s+(\d{3})/);
         if (!m) {
-          fail(new Error(`proxy ${proxy.host}:${proxy.port} returned invalid CONNECT reply: ${firstLine}`));
+          fail(new Error(`proxy ${proxy.authority} returned invalid CONNECT reply: ${firstLine}`));
           return;
         }
         const code = Number.parseInt(m[1], 10);
         if (code !== 200) {
           fail(new Error(
-            `proxy ${proxy.host}:${proxy.port} refused CONNECT to ${targetHost}:${targetPort}: HTTP ${code}`,
+            `proxy ${proxy.authority} refused CONNECT to ${targetHost}:${targetPort}: HTTP ${code}`,
           ));
           return;
         }
@@ -560,6 +570,7 @@ function httpRequest(rawUrl, opts = {}) {
     }
 
     const proxyStr = !shouldBypassProxy(url.hostname) ? getProxyUrl(url) : null;
+    const hostname = socketHostname(url);
     const isHttps = url.protocol === "https:";
     const port = url.port
       ? Number.parseInt(url.port, 10)
@@ -667,10 +678,10 @@ function httpRequest(rawUrl, opts = {}) {
       }, stallMs);
     };
 
-    const launch = (socket) => {
+    const launch = () => {
       const reqOptions = {
         method: "GET",
-        host: url.hostname,
+        host: hostname,
         port,
         path: `${url.pathname}${url.search || ""}`,
         headers: {
@@ -680,19 +691,6 @@ function httpRequest(rawUrl, opts = {}) {
           Connection: "close",
         },
       };
-      if (socket) {
-        reqOptions.createConnection = () => socket;
-        if (isHttps) {
-          // Wrap raw TCP socket from CONNECT in TLS.
-          const tlsSocket = tls.connect({
-            socket,
-            servername: url.hostname,
-            ALPNProtocols: ["http/1.1"],
-          });
-          tlsSocket.once("error", (err) => fail(err));
-          reqOptions.createConnection = () => tlsSocket;
-        }
-      }
       const client = isHttps ? https : http;
       try {
         req = client.request(reqOptions, (response) => {
@@ -808,7 +806,8 @@ function httpRequest(rawUrl, opts = {}) {
           }
           const tlsSocket = tls.connect({
             socket: tcpSocket,
-            servername: url.hostname,
+            host: hostname,
+            servername: net.isIP(hostname) ? undefined : hostname,
             ALPNProtocols: ["http/1.1"],
           });
           tlsSocket.once("error", (err) => fail(err));
@@ -865,7 +864,7 @@ function httpRequest(rawUrl, opts = {}) {
     }
 
     // No proxy — direct connection.
-    launch(null);
+    launch();
   });
 }
 
