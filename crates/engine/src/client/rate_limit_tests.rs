@@ -184,11 +184,24 @@ async fn rate_limit_isolated_unknown_quota_uses_route_classification() {
     )
     .unwrap();
     client.retry.enabled = false;
-    let error = client.send_with_isolated_retry(|| async {
-        Ok(reqwest::Response::from(http::Response::builder().status(429).body(reqwest::Body::from(
-            r#"{"error":{"code":null,"type":"insufficient_quota","message":"TPM exceeded"}}"#
-        )).unwrap()))
-    }, &ErrorBodyDisclosure::Full,crate::llm_client::RetryOperation::ReadOnly).await.unwrap_err();
+    let error = client
+        .send_with_isolated_retry(
+            || async {
+                Ok(reqwest::Response::from(
+                    http::Response::builder()
+                        .status(429)
+                        .body(reqwest::Body::from(
+                            r#"{"error":{"code":null,"type":"insufficient_quota","message":"TPM exceeded"}}"#,
+                        ))
+                        .unwrap(),
+                ))
+            },
+            None,
+            &ErrorBodyDisclosure::Full,
+            crate::llm_client::RetryOperation::ReadOnly,
+        )
+        .await
+        .unwrap_err();
     assert!(matches!(
         error.downcast_ref::<LlmError>(),
         Some(LlmError::RateLimited { .. })
