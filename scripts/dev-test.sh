@@ -155,6 +155,10 @@ if [ "$area" != plugins ] && [ -e "$area" ] || printf '%s' "$area" | grep -q /; 
     crates/tui/tests/config_stay|crates/tui/tests/config_stay/)
       area=tui-config-stay
       ;;
+    crates/tui/tests/config_stay/config_stay_tests/*)
+      area=tui-config-stay
+      extra="config_stay_tests::$(basename "$rel" .rs)::"
+      ;;
     crates/tui/tests/config_stay/*)
       area=tui-config-stay
       extra=$(basename "$rel" .rs)

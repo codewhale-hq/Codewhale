@@ -299,4 +299,12 @@ printf 'ok %s - dev-test runs the full harness for TUI test directories\n' "$cou
 count=$((count + 1))
 printf 'ok %s - dev-test accepts absolute source and test directory paths from outside the repository\n' "$count"
 
+run_fixture env CODEWHALE_DEV_NEXTEST=0 \
+  "$repo_root/scripts/dev-test.sh" crates/tui/tests/config_stay/config_stay_tests/config.rs > "$fixture/dev-output"
+printf '%s\n' --config "build.build-dir = \"$fixture/outer/home/.cache/codewhale/build/{workspace-path-hash}\"" \
+  test -p codewhale-tui --test config_stay --locked 'config_stay_tests::config::' > "$fixture/expected-argv"
+cmp "$fixture/expected-argv" "$fixture/dev-argv"
+count=$((count + 1))
+printf 'ok %s - a config_stay test file path maps to a module-qualified filter\n' "$count"
+
 printf 'test result: %s passed; 0 failed\n' "$count"

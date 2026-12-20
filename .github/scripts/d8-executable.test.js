@@ -51,12 +51,18 @@ console.log("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filte
   };
 }
 
-for (const area of ["tui-integration", "tui-cucumber", "tui-config-stay"]) {
-  test(`${area} builds the canonical executable before isolated acceptance`, (t) => {
+for (const [area, harness, buildsCli] of [
+  ["tui-integration", "integration", true],
+  ["tui-cucumber", "cucumber", true],
+  ["tui-config-stay", "config_stay", false],
+]) {
+  const title = buildsCli
+    ? `${area} builds the canonical executable before isolated acceptance`
+    : `${area} runs isolated acceptance without building the canonical executable`;
+  test(title, (t) => {
     const f = fixture(t); const { result, calls } = f.run(area);
     assert.equal(result.status, 0, result.stderr + result.stdout);
-    const harness = { "tui-integration": "integration", "tui-cucumber": "cucumber", "tui-config-stay": "config_stay" }[area];
-    if (area === "tui-config-stay") {
+    if (!buildsCli) {
       assert.equal(calls.length, 1);
       const check = calls[0].args.slice(calls[0].args.indexOf("test"));
       assert.deepEqual(check, ["test", "-p", "codewhale-tui", "--test", harness, "--locked", "filter with spaces"]);
