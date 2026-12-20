@@ -70,6 +70,7 @@ telemetry         cargo test -p codewhale-telemetry --lib --locked
 tools             cargo test -p codewhale-tools --lib --locked
 tui               cargo test -p codewhale-tui --lib --locked
 tui-kit           cargo test -p codewhale-tui-kit --lib --locked
+tui-clipboard     cargo test -p codewhale-tui-clipboard --lib --locked
 skill-install     cargo test -p codewhale-skill-install --lib --locked
 sandbox           cargo test -p codewhale-sandbox --lib --locked
 palette           cargo test -p codewhale-palette --lib --locked
@@ -236,6 +237,7 @@ case $area in
   tools) pkg=codewhale-tools ;;
   tui) pkg=codewhale-tui ;;
   tui-kit) pkg=codewhale-tui-kit ;;
+  tui-clipboard) pkg=codewhale-tui-clipboard ;;
   skill-install) pkg=codewhale-skill-install ;;
   sandbox) pkg=codewhale-sandbox ;;
   palette) pkg=codewhale-palette ;;

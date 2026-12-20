@@ -11,16 +11,26 @@
 //! Copy falls back to OSC 52 (or tmux `load-buffer -w`), paste arrives through
 //! terminal input, and image clipboard reads are unavailable.
 
-#[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
+#[cfg(all(
+    target_os = "linux",
+    not(target_env = "ohos"),
+    not(any(test, feature = "test-support"))
+))]
 mod primary;
 
 use std::ffi::OsStr;
-#[cfg(any(not(test), all(test, unix)))]
+#[cfg(any(
+    not(any(test, feature = "test-support")),
+    all(any(test, feature = "test-support"), unix)
+))]
 use std::io::Write;
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
-#[cfg(any(not(test), all(test, unix)))]
+#[cfg(any(
+    not(any(test, feature = "test-support")),
+    all(any(test, feature = "test-support"), unix)
+))]
 use std::process::{Command, Stdio};
 #[cfg(any(
     target_os = "macos",
@@ -31,7 +41,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 #[cfg(all(
-    not(test),
+    not(any(test, feature = "test-support")),
     any(
         target_os = "macos",
         target_os = "windows",
@@ -56,40 +66,46 @@ use image::{ImageBuffer, Rgba};
 const OSC52_MAX_BYTES: usize = 100 * 1024;
 const PRIMARY_MAX_BYTES: usize = 1024 * 1024;
 #[cfg(any(
-    test,
+    any(test, feature = "test-support"),
     target_os = "macos",
     target_os = "windows",
     all(target_os = "linux", not(target_env = "ohos"))
 ))]
 const MAX_CLIPBOARD_HTML_BYTES: usize = 1024 * 1024;
 #[cfg(any(
-    test,
+    any(test, feature = "test-support"),
     target_os = "macos",
     target_os = "windows",
     all(target_os = "linux", not(target_env = "ohos"))
 ))]
 const MAX_CLIPBOARD_TEXT_BYTES: usize = 16 * 1024 * 1024;
 #[cfg(any(
-    all(test, unix),
+    all(any(test, feature = "test-support"), unix),
     target_os = "macos",
     all(target_os = "linux", not(target_env = "ohos"))
 ))]
 const WAYLAND_CLIPBOARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 #[cfg(any(
-    all(test, unix),
+    all(any(test, feature = "test-support"), unix),
     target_os = "macos",
     all(target_os = "linux", not(target_env = "ohos"))
 ))]
 const WL_PASTE_MAX_BYTES: u64 = MAX_CLIPBOARD_TEXT_BYTES as u64;
-#[cfg(any(not(test), all(test, unix)))]
+#[cfg(any(
+    not(any(test, feature = "test-support")),
+    all(any(test, feature = "test-support"), unix)
+))]
 const TMUX_CLIPBOARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
-#[cfg(any(not(test), all(test, unix)))]
+#[cfg(any(
+    not(any(test, feature = "test-support")),
+    all(any(test, feature = "test-support"), unix)
+))]
 const TMUX_STDERR_MAX_BYTES: u64 = 64 * 1024;
 
 /// Convert rich clipboard content without loading its linked resources. Keep
 /// the plain representation as a lossless fallback for empty/oversized HTML.
 #[cfg(any(
-    test,
+    any(test, feature = "test-support"),
     target_os = "macos",
     target_os = "windows",
     all(target_os = "linux", not(target_env = "ohos"))
@@ -118,7 +134,7 @@ fn clipboard_markdown(html: &str) -> Option<String> {
 }
 
 #[cfg(any(
-    test,
+    any(test, feature = "test-support"),
     target_os = "macos",
     target_os = "windows",
     all(target_os = "linux", not(target_env = "ohos"))
@@ -331,7 +347,7 @@ impl PastedImage {
 /// Clipboard payloads supported by the TUI.
 #[cfg_attr(
     all(
-        not(test),
+        not(any(test, feature = "test-support")),
         not(any(
             target_os = "macos",
             target_os = "windows",
@@ -348,7 +364,7 @@ pub enum ClipboardContent {
 
 /// A clipboard read: answered at once (a test double, or no readable
 /// endpoint) or still running on the reader thread.
-pub(crate) enum ClipboardRead {
+pub enum ClipboardRead {
     Ready(Option<ClipboardContent>),
     Pending(std::sync::mpsc::Receiver<Option<ClipboardContent>>),
 }
@@ -373,7 +389,7 @@ struct TerminalClipboardWriter {
 }
 
 impl TerminalClipboardWriter {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     fn spawn() -> Result<Self> {
         Self::spawn_with(|request| write_text_to_terminal_client(&request.text, request.in_tmux))
     }
@@ -428,7 +444,7 @@ pub enum CopyTransport {
     /// Targets with no native clipboard (e.g. OpenHarmony) never build it.
     #[cfg_attr(
         all(
-            not(test),
+            not(any(test, feature = "test-support")),
             not(any(
                 target_os = "macos",
                 target_os = "windows",
@@ -448,14 +464,18 @@ pub enum CopyTransport {
 pub struct ClipboardHandler {
     terminal_context: TerminalClipboardContext,
     terminal_writer: Option<TerminalClipboardWriter>,
-    #[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
+    #[cfg(all(
+        target_os = "linux",
+        not(target_env = "ohos"),
+        not(any(test, feature = "test-support"))
+    ))]
     primary: Option<primary::PrimarySelection>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     primary_enabled: bool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     primary_text: Option<String>,
     #[cfg(all(
-        not(test),
+        not(any(test, feature = "test-support")),
         any(
             target_os = "macos",
             target_os = "windows",
@@ -464,7 +484,7 @@ pub struct ClipboardHandler {
     ))]
     clipboard: Option<Clipboard>,
     #[cfg(all(
-        not(test),
+        not(any(test, feature = "test-support")),
         any(
             target_os = "macos",
             target_os = "windows",
@@ -473,7 +493,7 @@ pub struct ClipboardHandler {
     ))]
     clipboard_init_attempted: bool,
     #[cfg(all(
-        not(test),
+        not(any(test, feature = "test-support")),
         any(
             target_os = "macos",
             target_os = "windows",
@@ -481,16 +501,16 @@ pub struct ClipboardHandler {
         )
     ))]
     clipboard_init_pending: Option<std::sync::mpsc::Receiver<Option<Clipboard>>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     written_text: Vec<String>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fail_text_writes: bool,
     /// A deterministic clipboard answer for tests; `None` means the host
     /// clipboard answers, which tests must never touch.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     clipboard_content: Option<ClipboardContent>,
     /// A read that answers when the test sends on the paired sender.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pending_read: Option<std::sync::mpsc::Receiver<Option<ClipboardContent>>>,
 }
 
@@ -508,14 +528,18 @@ impl ClipboardHandler {
         Self {
             terminal_context,
             terminal_writer: None,
-            #[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
+            #[cfg(all(
+                target_os = "linux",
+                not(target_env = "ohos"),
+                not(any(test, feature = "test-support"))
+            ))]
             primary: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             primary_enabled: false,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             primary_text: None,
             #[cfg(all(
-                not(test),
+                not(any(test, feature = "test-support")),
                 any(
                     target_os = "macos",
                     target_os = "windows",
@@ -524,7 +548,7 @@ impl ClipboardHandler {
             ))]
             clipboard: None,
             #[cfg(all(
-                not(test),
+                not(any(test, feature = "test-support")),
                 any(
                     target_os = "macos",
                     target_os = "windows",
@@ -533,7 +557,7 @@ impl ClipboardHandler {
             ))]
             clipboard_init_attempted: false,
             #[cfg(all(
-                not(test),
+                not(any(test, feature = "test-support")),
                 any(
                     target_os = "macos",
                     target_os = "windows",
@@ -541,19 +565,19 @@ impl ClipboardHandler {
                 )
             ))]
             clipboard_init_pending: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             written_text: Vec::new(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             fail_text_writes: false,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             clipboard_content: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             pending_read: None,
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_test(in_ssh_session: bool, in_tmux: bool) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(in_ssh_session: bool, in_tmux: bool) -> Self {
         Self::with_terminal_context(TerminalClipboardContext {
             endpoint: if in_ssh_session {
                 ClipboardEndpoint::TerminalClient
@@ -566,8 +590,8 @@ impl ClipboardHandler {
 
     /// A clipboard whose writes go to the terminal (OSC 52) and always
     /// succeed, for receipt tests.
-    #[cfg(test)]
-    pub(crate) fn terminal_only_for_test() -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn terminal_only_for_test() -> Self {
         let mut handler = Self::for_test(true, false);
         handler.terminal_writer =
             Some(TerminalClipboardWriter::spawn_with(|_| Ok(())).expect("terminal writer"));
@@ -577,8 +601,8 @@ impl ClipboardHandler {
     /// Construct a deterministic unavailable clipboard for command tests.
     /// A clipboard whose read answers `content` exactly, for tests that must
     /// not touch the host clipboard.
-    #[cfg(test)]
-    pub(crate) fn with_content_for_test(content: ClipboardContent) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_content_for_test(content: ClipboardContent) -> Self {
         let mut handler = Self::for_test(false, false);
         handler.clipboard_content = Some(content);
         handler
@@ -586,17 +610,17 @@ impl ClipboardHandler {
 
     /// A clipboard whose next read is still running until the returned
     /// sender answers it.
-    #[cfg(test)]
-    pub(crate) fn with_pending_read_for_test()
-    -> (Self, std::sync::mpsc::Sender<Option<ClipboardContent>>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_pending_read_for_test() -> (Self, std::sync::mpsc::Sender<Option<ClipboardContent>>)
+    {
         let mut handler = Self::for_test(false, false);
         let (tx, rx) = std::sync::mpsc::channel();
         handler.pending_read = Some(rx);
         (handler, tx)
     }
 
-    #[cfg(test)]
-    pub(crate) fn unavailable_for_test(in_ssh_session: bool) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unavailable_for_test(in_ssh_session: bool) -> Self {
         let mut handler = Self::for_test(in_ssh_session, false);
         handler.fail_text_writes = true;
         handler
@@ -606,16 +630,16 @@ impl ClipboardHandler {
     /// the terminal client's clipboard. Paste must be initiated by the local
     /// terminal so it arrives as bracketed paste (or a raw paste burst on
     /// older terminals).
-    pub(crate) fn requires_terminal_paste(&self) -> bool {
+    pub fn requires_terminal_paste(&self) -> bool {
         self.terminal_context.requires_terminal_paste()
     }
 
-    pub(crate) fn uses_primary_selection(&self) -> bool {
-        #[cfg(test)]
+    pub fn uses_primary_selection(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
         {
             self.primary_enabled
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         {
             cfg!(all(target_os = "linux", not(target_env = "ohos")))
         }
@@ -623,7 +647,7 @@ impl ClipboardHandler {
 
     /// Automatic selection never writes CLIPBOARD or sends OSC 52. A remote
     /// terminal without a forwarded display owns its own selection and paste.
-    pub(crate) fn write_primary_text(&mut self, text: &str) -> Result<()> {
+    pub fn write_primary_text(&mut self, text: &str) -> Result<()> {
         if !self.uses_primary_selection()
             || !self.terminal_context.permits_native_read()
             || text.is_empty()
@@ -631,7 +655,7 @@ impl ClipboardHandler {
         {
             bail!("PRIMARY selection unavailable");
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             if self.fail_text_writes {
                 bail!("test PRIMARY unavailable");
@@ -639,21 +663,28 @@ impl ClipboardHandler {
             self.primary_text = Some(text.to_string());
             Ok(())
         }
-        #[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
+        #[cfg(all(
+            target_os = "linux",
+            not(target_env = "ohos"),
+            not(any(test, feature = "test-support"))
+        ))]
         {
             self.primary_selection()?.write(text)
         }
-        #[cfg(all(not(test), not(all(target_os = "linux", not(target_env = "ohos")))))]
+        #[cfg(all(
+            not(any(test, feature = "test-support")),
+            not(all(target_os = "linux", not(target_env = "ohos")))
+        ))]
         {
             bail!("PRIMARY selection unavailable")
         }
     }
 
-    pub(crate) fn read_primary_text(&mut self) -> Option<String> {
+    pub fn read_primary_text(&mut self) -> Option<String> {
         if !self.uses_primary_selection() || !self.terminal_context.permits_native_read() {
             return None;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             if self.fail_text_writes {
                 None
@@ -661,17 +692,28 @@ impl ClipboardHandler {
                 self.primary_text.clone()
             }
         }
-        #[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
+        #[cfg(all(
+            target_os = "linux",
+            not(target_env = "ohos"),
+            not(any(test, feature = "test-support"))
+        ))]
         {
             self.primary_selection().ok()?.read()
         }
-        #[cfg(all(not(test), not(all(target_os = "linux", not(target_env = "ohos")))))]
+        #[cfg(all(
+            not(any(test, feature = "test-support")),
+            not(all(target_os = "linux", not(target_env = "ohos")))
+        ))]
         {
             None
         }
     }
 
-    #[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
+    #[cfg(all(
+        target_os = "linux",
+        not(target_env = "ohos"),
+        not(any(test, feature = "test-support"))
+    ))]
     fn primary_selection(&mut self) -> Result<&primary::PrimarySelection> {
         if self.primary.is_none() {
             self.primary = Some(primary::PrimarySelection::spawn()?);
@@ -679,8 +721,8 @@ impl ClipboardHandler {
         Ok(self.primary.as_ref().expect("PRIMARY worker initialized"))
     }
 
-    #[cfg(test)]
-    pub(crate) fn enable_primary_for_test(&mut self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enable_primary_for_test(&mut self) {
         self.primary_enabled = true;
     }
 
@@ -693,7 +735,7 @@ impl ClipboardHandler {
     /// handler stays in fallback/no-op mode and `read`/`write_text` fall
     /// through to their OSC 52 and pbcopy/powershell fallbacks.
     #[cfg(all(
-        not(test),
+        not(any(test, feature = "test-support")),
         any(
             target_os = "macos",
             target_os = "windows",
@@ -749,9 +791,9 @@ impl ClipboardHandler {
     ///
     /// `workspace` is used as a fallback location when `~/.codewhale/` cannot
     /// be resolved (e.g. running with a stripped HOME in CI sandboxes).
-    pub(crate) fn read(&mut self, workspace: &Path, prefer_markdown: bool) -> ClipboardRead {
+    pub fn read(&mut self, workspace: &Path, prefer_markdown: bool) -> ClipboardRead {
         // Tests never touch the host clipboard.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             let _ = (workspace, prefer_markdown);
             match self.pending_read.take() {
@@ -759,7 +801,7 @@ impl ClipboardHandler {
                 None => ClipboardRead::Ready(self.clipboard_content.clone()),
             }
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         {
             // With no display exported over SSH there is no readable clipboard
             // endpoint. A forwarded X11/Wayland display is explicit and remains
@@ -808,7 +850,7 @@ impl ClipboardHandler {
     /// The transport is only known here: native is tried first and OSC 52 or
     /// tmux is the fallback.
     pub fn write_text_status(&mut self, text: &str) -> Result<CopyTransport> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             if let Some(writer) = self.terminal_writer.as_ref() {
                 return writer
@@ -822,7 +864,7 @@ impl ClipboardHandler {
             Ok(CopyTransport::Native)
         }
 
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         {
             if self.terminal_context.write_order() == ClipboardWriteOrder::TerminalClientOnly {
                 return self
@@ -866,7 +908,7 @@ impl ClipboardHandler {
         }
     }
 
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     fn enqueue_terminal_write(&mut self, text: &str) -> Result<()> {
         if !self.terminal_context.in_tmux {
             if text.len() > OSC52_MAX_BYTES {
@@ -891,27 +933,37 @@ impl ClipboardHandler {
     /// Successes are intentionally quiet because callers already show their
     /// normal copy receipt. Failures are drained by the event loop and replace
     /// that optimistic receipt with an actionable error.
-    pub(crate) fn poll_write_completion(&self) -> Option<TerminalClipboardWriteCompletion> {
+    pub fn poll_write_completion(&self) -> Option<TerminalClipboardWriteCompletion> {
         self.terminal_writer
             .as_ref()
             .and_then(TerminalClipboardWriter::poll_completion)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn last_written_text(&self) -> Option<&str> {
         self.written_text.last().map(String::as_str)
     }
 }
 
+impl Default for ClipboardHandler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Blocking clipboard read; runs only on the `clipboard-read` thread.
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn read_native_clipboard(workspace: &Path, prefer_markdown: bool) -> Option<ClipboardContent> {
-    #[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
+    #[cfg(all(
+        target_os = "linux",
+        not(target_env = "ohos"),
+        not(any(test, feature = "test-support"))
+    ))]
     if !prefer_markdown && let Ok(text) = read_text_with_wlpaste() {
         return Some(ClipboardContent::Text(text));
     }
 
-    #[cfg(all(target_os = "macos", not(test)))]
+    #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
     if !prefer_markdown {
         match read_text_with_pbpaste() {
             Ok(text) if !text.is_empty() => return Some(ClipboardContent::Text(text)),
@@ -956,14 +1008,18 @@ fn read_native_clipboard(workspace: &Path, prefer_markdown: bool) -> Option<Clip
             // after it has been pasted somewhere else first. .NET's
             // Clipboard.GetImage() handles those, so ask it before
             // deciding the clipboard holds no image.
-            #[cfg(all(target_os = "windows", not(test)))]
+            #[cfg(all(target_os = "windows", not(any(test, feature = "test-support"))))]
             if let Some(pasted) = read_image_via_powershell(workspace) {
                 return Some(ClipboardContent::Image(pasted));
             }
         }
     }
 
-    #[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
+    #[cfg(all(
+        target_os = "linux",
+        not(target_env = "ohos"),
+        not(any(test, feature = "test-support"))
+    ))]
     if prefer_markdown && let Ok(text) = read_text_with_wlpaste() {
         return Some(ClipboardContent::Text(text));
     }
@@ -972,12 +1028,12 @@ fn read_native_clipboard(workspace: &Path, prefer_markdown: bool) -> Option<Clip
     None
 }
 
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
 fn write_text_with_pbcopy(text: &str) -> Result<()> {
     write_text_with_stdin_command("pbcopy", &[], text, "pbcopy")
 }
 
-#[cfg(all(target_os = "windows", not(test)))]
+#[cfg(all(target_os = "windows", not(any(test, feature = "test-support"))))]
 fn write_text_with_set_clipboard(text: &str) -> Result<()> {
     write_text_with_stdin_command(
         "powershell.exe",
@@ -987,7 +1043,10 @@ fn write_text_with_set_clipboard(text: &str) -> Result<()> {
     )
 }
 
-#[cfg(all(any(target_os = "macos", target_os = "windows"), not(test)))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    not(any(test, feature = "test-support"))
+))]
 fn write_text_with_stdin_command(
     program: &str,
     args: &[&str],
@@ -1017,12 +1076,16 @@ fn write_text_with_stdin_command(
     Ok(())
 }
 
-#[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
+#[cfg(all(
+    target_os = "linux",
+    not(target_env = "ohos"),
+    not(any(test, feature = "test-support"))
+))]
 fn write_text_with_wlcopy(text: &str) -> Result<()> {
     write_text_with_wlcopy_using_argv("wl-copy", text)
 }
 
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
 fn read_text_with_pbpaste() -> Result<String> {
     read_text_from_bounded_command(
         "pbpaste",
@@ -1032,12 +1095,19 @@ fn read_text_with_pbpaste() -> Result<String> {
     )
 }
 
-#[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
+#[cfg(all(
+    target_os = "linux",
+    not(target_env = "ohos"),
+    not(any(test, feature = "test-support"))
+))]
 fn read_text_with_wlpaste() -> Result<String> {
     read_text_with_wlpaste_using_argv("wl-paste")
 }
 
-#[cfg(any(not(test), all(test, unix)))]
+#[cfg(any(
+    not(any(test, feature = "test-support")),
+    all(any(test, feature = "test-support"), unix)
+))]
 fn wait_bounded_clipboard_child(
     mut child: std::process::Child,
     program: &str,
@@ -1063,7 +1133,11 @@ fn wait_bounded_clipboard_child(
     }
 }
 
-#[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
+#[cfg(all(
+    target_os = "linux",
+    not(target_env = "ohos"),
+    not(any(test, feature = "test-support"))
+))]
 fn wait_wayland_clipboard_child(
     child: std::process::Child,
     program: &str,
@@ -1072,7 +1146,7 @@ fn wait_wayland_clipboard_child(
 }
 
 #[cfg(any(
-    all(test, unix),
+    all(any(test, feature = "test-support"), unix),
     target_os = "macos",
     all(target_os = "linux", not(target_env = "ohos"))
 ))]
@@ -1121,7 +1195,10 @@ fn read_text_from_bounded_command(
     String::from_utf8(bytes).with_context(|| format!("{program} returned non-UTF-8 text"))
 }
 
-#[cfg(any(all(test, unix), all(target_os = "linux", not(target_env = "ohos"))))]
+#[cfg(any(
+    all(any(test, feature = "test-support"), unix),
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
 fn read_text_with_wlpaste_using_argv(program: &str) -> Result<String> {
     read_text_from_bounded_command(
         program,
@@ -1131,7 +1208,11 @@ fn read_text_with_wlpaste_using_argv(program: &str) -> Result<String> {
     )
 }
 
-#[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
+#[cfg(all(
+    target_os = "linux",
+    not(target_env = "ohos"),
+    not(any(test, feature = "test-support"))
+))]
 fn write_text_with_wlcopy_using_argv(program: &str, text: &str) -> Result<()> {
     let mut child = Command::new(program)
         .stdin(Stdio::piped())
@@ -1166,7 +1247,7 @@ fn write_text_with_wlcopy_using_argv(program: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn write_text_to_terminal_client(text: &str, in_tmux: bool) -> Result<()> {
     if in_tmux {
         return write_text_with_tmux(text);
@@ -1174,7 +1255,7 @@ fn write_text_to_terminal_client(text: &str, in_tmux: bool) -> Result<()> {
     write_text_with_osc52(text)
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn write_text_with_tmux(text: &str) -> Result<()> {
     write_text_with_tmux_using_argv("tmux", &[], text)
 }
@@ -1183,12 +1264,18 @@ fn write_text_with_tmux(text: &str) -> Result<()> {
 /// Unlike DCS passthrough, `load-buffer -w` works with tmux's default
 /// `allow-passthrough off` policy and returns a non-zero status when tmux
 /// cannot honor the command.
-#[cfg(any(not(test), all(test, unix)))]
+#[cfg(any(
+    not(any(test, feature = "test-support")),
+    all(any(test, feature = "test-support"), unix)
+))]
 fn write_text_with_tmux_using_argv(program: &str, prefix_args: &[&str], text: &str) -> Result<()> {
     write_text_with_tmux_using_argv_with_timeout(program, prefix_args, text, TMUX_CLIPBOARD_TIMEOUT)
 }
 
-#[cfg(any(not(test), all(test, unix)))]
+#[cfg(any(
+    not(any(test, feature = "test-support")),
+    all(any(test, feature = "test-support"), unix)
+))]
 fn write_text_with_tmux_using_argv_with_timeout(
     program: &str,
     prefix_args: &[&str],
@@ -1263,7 +1350,7 @@ fn write_text_with_tmux_using_argv_with_timeout(
     Ok(())
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn write_text_with_osc52(text: &str) -> Result<()> {
     let mut stdout = io::stdout();
     if !stdout.is_terminal() {
@@ -1320,7 +1407,7 @@ fn clipboard_image_target(
 /// Encode an RGBA `ImageData` from arboard as PNG and persist it. Returns
 /// the resulting path along with metadata used to render the paste hint.
 #[cfg(all(
-    not(test),
+    not(any(test, feature = "test-support")),
     any(
         target_os = "macos",
         target_os = "windows",
@@ -1442,7 +1529,7 @@ fn save_image_as_png_in(dir: &Path, image: &ImageData) -> Result<PastedImage> {
 /// for that timeout; a clipboard owner that never renders the format is the
 /// case this guards against, and failing closed after ten seconds beats
 /// freezing the TUI.
-#[cfg(all(target_os = "windows", not(test)))]
+#[cfg(all(target_os = "windows", not(any(test, feature = "test-support"))))]
 fn powershell_path() -> std::path::PathBuf {
     std::env::var_os("SystemRoot")
         .map(|root| {
@@ -1455,7 +1542,7 @@ fn powershell_path() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("powershell.exe"))
 }
 
-#[cfg(all(target_os = "windows", not(test)))]
+#[cfg(all(target_os = "windows", not(any(test, feature = "test-support"))))]
 fn read_image_via_powershell(workspace: &Path) -> Option<PastedImage> {
     use base64::Engine as _;
     use std::io::Read as _;
@@ -2216,7 +2303,7 @@ exit 0
 
         // Every subprocess must inherit the same terminal environment, not
         // another fixture's transient PATH/TERM/multiplexer overrides.
-        let _env = crate::test_support::lock_test_env();
+        let _env = codewhale_util::test_env_lock::lock_test_env();
 
         let version = match Command::new("tmux").arg("-V").output() {
             Ok(output) if output.status.success() => output,
