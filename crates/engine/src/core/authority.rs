@@ -555,13 +555,9 @@ pub fn write_carve_out_posture(
 /// without git keeps the modal.
 #[must_use]
 pub fn paths_within_workspace_write_carve_out(workspace: &Path, paths: &[String]) -> bool {
-    workspace_is_git_work_tree(workspace)
-        && paths_pass_write_carve_out_exclusions(workspace, paths)
+    workspace_is_git_work_tree(workspace) && paths_pass_write_carve_out_exclusions(workspace, paths)
 }
 
-/// Whether every target path resolves inside `workspace` and avoids the write
-/// carve-out exclusions (`.git` internals, `.codewhale`, credentials, and
-/// symlink hops into them), without requiring a git work-tree marker.
 #[must_use]
 pub(crate) fn paths_pass_write_carve_out_exclusions(workspace: &Path, paths: &[String]) -> bool {
     if paths.is_empty() {

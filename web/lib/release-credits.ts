@@ -41,6 +41,7 @@ export const UNRELEASED_CONTRIBUTORS: string[] = [
   "@kwy404",
   "@lisniuse",
   "@NieZhuZhu",
+  "@Zechariah-0703",
 ];
 
 /**
