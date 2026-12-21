@@ -18,6 +18,7 @@ use codewhale_engine::route_receipt::ExecRouteBinding;
 use codewhale_engine::session_manager;
 use codewhale_engine::session_manager::SessionManager;
 use codewhale_engine::session_manager::truncate_id;
+use codewhale_engine::session_roles::SessionRole;
 use codewhale_models::ContentBlock;
 use codewhale_models::Message;
 use codewhale_models::Role;
@@ -35,6 +36,13 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
+
+mod resume_binding;
+
+use resume_binding::{
+    EXEC_RESUME_RESELECT, check_exec_resume_authority, check_exec_resume_endpoint,
+    load_exec_route_binding_key, required_exec_resume_binding,
+};
 
 /// Resolve the headless `exec` model-step ceiling.
 ///
@@ -134,6 +142,7 @@ async fn persist_exec_checkpoint(
     deadline: Instant,
     source: &mut Option<codewhale_engine::session_manager::SessionWriteReceipt>,
     binding: Option<&ExecRouteBinding>,
+    session_role: Option<&SessionRole>,
 ) {
     if turn_id != Some(request.caller.turn_id.as_str()) {
         request.fail("exec session checkpoint does not match its active turn");
@@ -166,7 +175,7 @@ async fn persist_exec_checkpoint(
         return;
     };
     let write_request = Arc::clone(&request);
-    let binding = binding.cloned();
+    let (binding, session_role) = (binding.cloned(), session_role.cloned());
     let mut writer = tokio::task::spawn_blocking(
         move || -> Result<codewhale_engine::session_manager::SessionPublication> {
             let snapshot = &write_request.snapshot;
@@ -189,6 +198,7 @@ async fn persist_exec_checkpoint(
                 &captured_source,
                 &captured_owner,
                 snapshot.agent_preset.as_deref(),
+                session_role.as_ref(),
             )?;
             Ok(publication)
         },
@@ -274,6 +284,7 @@ pub async fn run_exec_agent(
     // store.
     one_shot: bool,
     conversation_mode: Option<String>,
+    session_role: Option<SessionRole>,
     receipt_written: &AtomicBool,
     json_schema: Option<ExecJsonSchema>,
     atif_trajectory: Option<(PathBuf, crate::atif::AtifVersion)>,
@@ -350,6 +361,9 @@ pub async fn run_exec_agent(
         || conversation_mode.clone(),
         |saved| saved.agent_preset.clone(),
     );
+    let exec_session_role = resume_session
+        .as_ref()
+        .map_or(session_role, |saved| saved.session_role.clone());
     let exec_is_fresh = resume_session.is_none();
 
     let exec_session_id = fleet_capture
@@ -746,6 +760,7 @@ pub async fn run_exec_agent(
     let engine_config = EngineConfig {
         model: effective_model.clone(),
         active_route_limits,
+        session_role: exec_session_role.clone(),
         workspace: workspace.clone(),
         session_id: Some(exec_session_id.clone()),
         session_checkpoint_backend: Some(
@@ -964,6 +979,7 @@ pub async fn run_exec_agent(
                 workspace: saved.metadata.workspace,
                 mode,
                 agent_preset: saved.agent_preset,
+                session_role: saved.session_role,
             })
             .await?;
         loaded_session_id = Some(saved_id.clone());
@@ -986,6 +1002,7 @@ pub async fn run_exec_agent(
                 workspace: snapshot.workspace,
                 mode,
                 agent_preset: exec_agent_preset.clone(),
+                session_role: exec_session_role.clone(),
             })
             .await?;
     }
@@ -1714,6 +1731,7 @@ pub async fn run_exec_agent(
                             source,
                             owner,
                             exec_agent_preset.as_deref(),
+                            exec_session_role.as_ref(),
                         )
                     });
                     match saved {
@@ -1857,6 +1875,7 @@ pub async fn run_exec_agent(
                                 exec_deadline,
                                 &mut exec_write_receipt,
                                 Some(&route_binding),
+                                exec_session_role.as_ref(),
                             )
                             .await
                         }
@@ -2441,6 +2460,7 @@ mod tests {
             Instant::now() + Duration::from_secs(3),
             &mut source,
             Some(&binding),
+            None,
         )
         .await;
         assert!(receive.await.unwrap().unwrap());
@@ -2481,6 +2501,7 @@ mod tests {
             source.as_ref().unwrap(),
             snapshot.source.as_ref().unwrap(),
             None,
+            None,
         )
         .unwrap();
         source = Some(publication.write_receipt());
@@ -2493,6 +2514,7 @@ mod tests {
             &engine.handle,
             Instant::now() + Duration::from_secs(3),
             &mut source,
+            None,
             None,
         )
         .await;
@@ -2524,6 +2546,7 @@ mod tests {
                 Instant::now() + Duration::from_secs(3),
                 &mut source,
                 None,
+                None,
             )
             .await;
             assert!(receive.await.unwrap().is_err(), "{mismatch}");
@@ -2549,6 +2572,7 @@ mod tests {
             Instant::now() + Duration::from_secs(3),
             &mut source,
             None,
+            None,
         )
         .await;
         assert!(receive.await.unwrap().is_err());
@@ -2562,6 +2586,7 @@ mod tests {
             &engine.handle,
             Instant::now() + Duration::from_secs(3),
             &mut source,
+            None,
             None,
         )
         .await;
@@ -2583,6 +2608,7 @@ mod tests {
             Instant::now() + Duration::from_secs(3),
             &mut source,
             None,
+            None,
         )
         .await;
         assert!(receive.await.unwrap().is_err());
@@ -2596,6 +2622,7 @@ mod tests {
             &engine.handle,
             Instant::now(),
             &mut source,
+            None,
             None,
         )
         .await;
@@ -2611,7 +2638,7 @@ mod tests {
     }
 
     #[test]
-    fn exec_session_file_keeps_the_conversation_mode_it_was_started_in() {
+    fn exec_session_file_keeps_the_mode_and_role_it_was_started_in() {
         let tmp = tempfile::tempdir().unwrap();
         let manager =
             codewhale_engine::session_manager::SessionManager::new(tmp.path().join("exec-mode"))
@@ -2623,39 +2650,46 @@ mod tests {
         .unwrap();
         let owner =
             codewhale_engine::core::ops::SessionSnapshotSource::turn("exec-turn".into(), None);
-        let save = |source: &codewhale_engine::session_manager::SessionWriteReceipt,
-                    preset: Option<&str>| {
-            crate::exec_agent::persist_exec_session(
-                &messages,
-                "model",
-                crate::exec_agent::PersistedProviderRoute {
-                    kind: "custom",
-                    id: None,
-                    binding: None,
-                },
-                &workspace,
-                &None,
-                Some("exec-mode-session"),
-                1,
-                None,
-                &manager,
-                &[],
-                None,
-                source,
-                &owner,
-                preset,
-            )
-            .unwrap()
-        };
+        let save =
+            |source: &codewhale_engine::session_manager::SessionWriteReceipt,
+             preset: Option<&str>,
+             role: Option<&codewhale_engine::session_roles::SessionRole>| {
+                crate::exec_agent::persist_exec_session(
+                    &messages,
+                    "model",
+                    crate::exec_agent::PersistedProviderRoute {
+                        kind: "custom",
+                        id: None,
+                        binding: None,
+                    },
+                    &workspace,
+                    &None,
+                    Some("exec-mode-session"),
+                    1,
+                    None,
+                    &manager,
+                    &[],
+                    None,
+                    source,
+                    &owner,
+                    preset,
+                    role,
+                )
+                .unwrap()
+            };
+        let role = codewhale_engine::session_roles::from_inline("reviewer", "Read diffs only.")
+            .expect("role");
         let first = save(
             &manager.expect_absent_session("exec-mode-session").unwrap(),
             Some("creator"),
+            Some(&role),
         );
         let saved = manager.load_session_snapshot("exec-mode-session").unwrap();
         assert_eq!(saved.agent_preset.as_deref(), Some("creator"));
 
-        save(&first.write_receipt(), None);
+        save(&first.write_receipt(), None, None);
         let saved = manager.load_session_snapshot("exec-mode-session").unwrap();
+        assert_eq!(saved.session_role.as_ref(), Some(&role));
         assert_eq!(
             saved.agent_preset.as_deref(),
             Some("creator"),
@@ -3622,67 +3656,6 @@ fn exec_stream_final_answer_text(
     (!text.is_empty()).then_some(text)
 }
 
-async fn load_exec_route_binding_key(
-    manager: Result<Arc<SessionManager>>,
-    create: bool,
-) -> Option<[u8; 32]> {
-    let result = async {
-        let sessions_dir = tokio::fs::canonicalize(manager?.sessions_dir()).await?;
-        codewhale_runtime::runtime_control::owner_work(move || {
-            SessionManager::exec_route_binding_key(&sessions_dir, create)
-        })
-        .await
-    }
-    .await;
-    match result {
-        Ok(key) => Some(key),
-        Err(error) => {
-            tracing::debug!(%error, "exec route binding key unavailable");
-            None
-        }
-    }
-}
-
-fn required_exec_resume_binding(
-    saved: Option<&session_manager::SavedSession>,
-    explicitly_reselected_route: bool,
-) -> Option<&ExecRouteBinding> {
-    saved
-        .filter(|_| !explicitly_reselected_route)
-        .and_then(|saved| saved.metadata.exec_route_binding.as_ref())
-}
-
-const EXEC_RESUME_RESELECT: &str = "The saved provider binding changed or could not be verified. Re-run with an explicit --provider or --model to confirm the current route.";
-
-fn check_exec_resume_endpoint(
-    required: Option<&ExecRouteBinding>,
-    key: Option<&[u8; 32]>,
-    base_url: &str,
-) -> Result<()> {
-    if let Some(required) = required {
-        anyhow::ensure!(
-            required.authority.is_some()
-                && key.is_some_and(|key| {
-                    required.endpoint.as_deref()
-                        == Some(ExecRouteBinding::endpoint_tag(key, base_url).as_str())
-                }),
-            "{EXEC_RESUME_RESELECT}"
-        );
-    }
-    Ok(())
-}
-
-fn check_exec_resume_authority(
-    required: Option<&ExecRouteBinding>,
-    current: &ExecRouteBinding,
-) -> Result<()> {
-    anyhow::ensure!(
-        required.is_none_or(|required| required.matches(current)),
-        "{EXEC_RESUME_RESELECT}"
-    );
-    Ok(())
-}
-
 #[derive(Clone, Copy)]
 struct PersistedProviderRoute<'a> {
     kind: &'a str,
@@ -3705,6 +3678,7 @@ fn persist_exec_session(
     source: &session_manager::SessionWriteReceipt,
     owner: &codewhale_engine::core::ops::SessionSnapshotSource,
     agent_preset: Option<&str>,
+    session_role: Option<&SessionRole>,
 ) -> Result<session_manager::SessionPublication> {
     let captured = source.capture(session_manager::SessionWriteOwner::Engine(owner.clone()))?;
     if checkpoint.is_some() {
@@ -3752,6 +3726,9 @@ fn persist_exec_session(
     };
     if saved.agent_preset.is_none() {
         saved.agent_preset = agent_preset.map(str::to_string);
+    }
+    if saved.session_role.is_none() {
+        saved.session_role = session_role.cloned();
     }
     saved.write_receipt = Some(captured);
     stamp_exec_session_metadata(

@@ -328,6 +328,7 @@ pub struct EngineConfig {
     /// Session-pinned skill discovery, bundle policy and ambient index limits.
     pub skills_config: std::sync::Arc<codewhale_runtime::config::SkillsConfig>,
     pub agent_preset: Option<String>,
+    pub session_role: Option<crate::session_roles::SessionRole>,
     /// Immutable plugin authority snapshot scoped to `workspace`. Normal App
     /// hosts provide this explicitly; headless/embed callers that leave it
     /// unset receive a fresh workspace-specific snapshot in [`Engine::new`].
@@ -618,6 +619,7 @@ impl Default for EngineConfig {
             skills_dir: codewhale_skills::default_skills_dir(),
             skills_config: Default::default(),
             agent_preset: None,
+            session_role: None,
             plugin_registry: None,
             instructions: Vec::new(),
             project_context_pack_enabled: false,
@@ -2663,6 +2665,7 @@ impl Engine {
             session.id = session_id.to_string();
         }
         session.agent_preset = config.agent_preset.clone();
+        session.session_role = config.session_role.clone();
         if let Some(attachment) = extension_host.as_ref() {
             attachment.set_identity(
                 Some(session.id.clone()),
@@ -5105,6 +5108,7 @@ impl Engine {
                         Op::SetFleetRoster { roster } => {
                             self.config.fleet_roster = roster;
                         }
+                        Op::SetSessionRole { role } => self.set_session_role(role).await,
                         Op::SyncSession {
                             expected,
                             control,
@@ -5116,6 +5120,7 @@ impl Engine {
                             workspace,
                             mode,
                             agent_preset,
+                            session_role,
                         } => {
                             if expected
                                 .as_deref()
@@ -5136,9 +5141,10 @@ impl Engine {
                             } else {
                                 previous_session_id.clone()
                             };
-                            let keep_conversation_mode = next_session_id == previous_session_id
-                                && !self.session.messages.is_empty()
-                                && self.session.agent_preset != agent_preset;
+                            let keep_identity = next_session_id == previous_session_id
+                                && !self.session.messages.is_empty();
+                            let keep_conversation_mode =
+                                keep_identity && self.session.agent_preset != agent_preset;
                             let closed_session_id = (next_session_id != previous_session_id)
                                 .then_some(previous_session_id);
                             // SyncSession installs a conversation's identity; an id
@@ -5212,6 +5218,9 @@ impl Engine {
                                 );
                             } else {
                                 self.session.agent_preset = agent_preset;
+                            }
+                            if !keep_identity {
+                                self.install_session_role(session_role);
                             }
                             self.config.model.clone_from(&self.session.model);
                             self.config.workspace = workspace.clone();
@@ -11291,42 +11300,6 @@ impl Engine {
             .await;
     }
 
-    fn planned_project_instructions_message(
-        assembly: Option<&crate::project_context::InstructionAssembly>,
-        messages: &[Message],
-    ) -> Option<Message> {
-        let previous = messages.iter().rev().find(|message| {
-            crate::runtime_handoff::project_instructions_display(message).is_some()
-        });
-        let block = assembly
-            .and_then(|assembly| assembly.block.as_deref())
-            .filter(|block| !block.trim().is_empty());
-        if block.is_none() && previous.is_none() {
-            return None;
-        }
-        let label = assembly
-            .and_then(|assembly| {
-                assembly
-                    .source_path
-                    .as_deref()
-                    .or(assembly.constitution_source_path.as_deref())
-            })
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "AGENTS.md".to_string());
-        let message = crate::runtime_handoff::project_instructions_runtime_message(block, &label);
-        (previous != Some(&message)).then_some(message)
-    }
-
-    async fn record_current_project_instructions(&mut self) {
-        let assembly = self.session.instruction_assembly.clone();
-        if let Some(message) =
-            Self::planned_project_instructions_message(assembly.as_deref(), &self.session.messages)
-        {
-            self.add_session_message(message).await;
-        }
-    }
-
     async fn discover_skills_context(
         &mut self,
         context_window_tokens: Option<u32>,
@@ -13388,6 +13361,7 @@ mod approval;
 mod approval_publication;
 mod compaction;
 mod context;
+mod recorded_guidance;
 mod search_consent;
 pub(crate) use context::offers_retrieval;
 pub mod handle;

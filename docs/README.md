@@ -29,6 +29,7 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
 - [Run other agents in Codewhale](OTHER_AGENTS.md)
 - [Agent fleet](FLEET.md), [sub-agents](SUBAGENTS.md), and the
   [fleet and workflow tutorial](FLEET_WORKFLOW_TUTORIAL.md)
+- [Session roles](SESSION_ROLES.md): tell a conversation which work it owns
 - [Workflow authoring](WORKFLOW_AUTHORING.md),
   [automatic workflows](AUTOMATIC_WORKFLOWS.md), and
   [experimental workflow search](WORKFLOW_EXPERIMENTAL_SEARCH.md)

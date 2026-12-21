@@ -6,10 +6,12 @@ mod docs_manifest;
 #[cfg(not(target_env = "ohos"))]
 mod hashing;
 mod metrics;
+mod passthrough;
 #[cfg(not(target_env = "ohos"))]
 mod update;
 mod voice;
 
+use passthrough::{forward_root_exec_flags, refuse_unused_role, root_tui_passthrough};
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -163,6 +165,12 @@ struct Cli {
     /// `creator`). With `--resume` or `--continue` it must match the saved mode.
     #[arg(long = "conversation-mode", value_name = "MODE")]
     conversation_mode: Option<String>,
+    /// Session role for a new interactive session: a role id resolved from
+    /// `.codewhale/roles/<id>.md` (or `.codewhale/agents/<id>.toml`) in the
+    /// workspace, or from `$CODEWHALE_HOME`. The role is the session's identity
+    /// and is fixed once the conversation starts.
+    #[arg(long = "role", value_name = "ROLE_ID")]
+    role: Option<String>,
     #[arg(
         long = "agent",
         value_name = "AGENT_ID",
@@ -722,7 +730,11 @@ fn prepare_raw_provider_tui_dispatch(
     }
 
     let passthrough = match command {
-        Some(Commands::Exec(args)) => tui_args("exec", args.clone()),
+        Some(Commands::Exec(args)) => {
+            let mut exec_args = tui_args("exec", args.clone());
+            forward_root_exec_flags(cli, &mut exec_args);
+            exec_args
+        }
         Some(Commands::Fleet(args)) => tui_args("fleet", args.clone()),
         Some(Commands::Agents(args)) => tui_args("agents", args.clone()),
         _ => unreachable!("raw provider validation only permits Exec and Fleet"),
@@ -2548,6 +2560,7 @@ fn run() -> Result<()> {
     if let Some(warning) = argv_secret_warning(&cli, command.as_ref()) {
         eprintln!("{warning}");
     }
+    refuse_unused_role(&cli, command.as_ref())?;
     if matches!(command, None | Some(Commands::Exec(_))) {
         codewhale_config::require_explicit_config_exists(cli.config.clone())?;
         if let Some(dir) = cli.workspace.as_ref()
@@ -2756,22 +2769,7 @@ fn run() -> Result<()> {
             if !has_agent_flag && !route_requires_go_inventory(&resolved_runtime) {
                 ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
             }
-            if let Some(agent) = cli.agent.as_deref()
-                && !exec_args
-                    .iter()
-                    .any(|arg| arg == "--agent" || arg.starts_with("--agent="))
-            {
-                exec_args.insert(1, agent.to_string());
-                exec_args.insert(1, "--agent".to_string());
-            }
-            if let Some(transport) = cli.agent_transport.as_deref()
-                && !exec_args
-                    .iter()
-                    .any(|arg| arg == "--agent-transport" || arg.starts_with("--agent-transport="))
-            {
-                exec_args.insert(1, transport.to_string());
-                exec_args.insert(1, "--agent-transport".to_string());
-            }
+            forward_root_exec_flags(&cli, &mut exec_args);
             run_tui_in_process(&cli, &resolved_runtime, exec_args)
         }
         Some(Commands::Agents(args)) => {
@@ -3109,73 +3107,6 @@ fn ensure_dispatch_model_valid(cli: &Cli, resolved: &ResolvedRuntimeOptions) -> 
         resolved.ensure_valid_model()?;
     }
     Ok(())
-}
-
-fn root_tui_passthrough(cli: &Cli) -> Result<Vec<String>> {
-    let mut forwarded = Vec::new();
-    if cli.continue_session {
-        forwarded.push("--continue".to_string());
-    }
-    let resume_session_id = cli
-        .resume
-        .as_deref()
-        .or(cli.session_id.as_deref())
-        .map(str::trim);
-    if resume_session_id.is_some_and(str::is_empty) {
-        // A shell expanding an unset variable -- `codewhale --resume
-        // "$SESSION_ID"` -- must not quietly become a fresh session. The user
-        // asked to resume; starting new loses the session they meant, and the
-        // mistake is invisible until the history is gone.
-        bail!(
-            "--resume/--session-id needs a session id, but got an empty value \
-             (an unset shell variable?). Use `codewhale --continue` to resume \
-             the most recent session."
-        );
-    }
-    if let Some(session_id) = resume_session_id {
-        forwarded.push("--resume".to_string());
-        forwarded.push(session_id.to_string());
-    }
-    if let Some(mode) = cli.conversation_mode.as_deref() {
-        forwarded.push("--conversation-mode".to_string());
-        forwarded.push(mode.to_string());
-    }
-    if let Some(agent) = cli.agent.as_deref() {
-        forwarded.push("--agent".to_string());
-        forwarded.push(agent.to_string());
-    }
-    if let Some(transport) = cli.agent_transport.as_deref() {
-        forwarded.push("--agent-transport".to_string());
-        forwarded.push(transport.to_string());
-    }
-
-    let prompt =
-        cli.prompt_flag
-            .iter()
-            .chain(cli.prompt.iter())
-            .fold(String::new(), |mut acc, part| {
-                if !acc.is_empty() {
-                    acc.push(' ');
-                }
-                acc.push_str(part);
-                acc
-            });
-    if !prompt.is_empty() {
-        if cli.continue_session {
-            bail!(
-                "`codewhale --continue` resumes the interactive TUI. Use `codewhale exec --continue <PROMPT>` to continue a session non-interactively."
-            );
-        }
-        if let Some(session_id) = resume_session_id {
-            bail!(
-                "`codewhale --resume {session_id}` resumes the interactive TUI. Use `codewhale exec --resume {session_id} <PROMPT>` to continue a session non-interactively."
-            );
-        }
-        forwarded.push("--prompt".to_string());
-        forwarded.push(prompt);
-    }
-
-    Ok(forwarded)
 }
 
 fn resolve_runtime_for_dispatch(

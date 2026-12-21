@@ -573,20 +573,7 @@ async fn spawn_tui_engine_with_session(
     let handle = spawn_tui_engine(app, config, mcp_handoff).await;
     let restored = async {
         {
-            handle
-                .send(Op::SyncSession {
-                    expected: None,
-                    control: app.session_sync_control(),
-                    session_id: app.current_session_id.clone(),
-                    messages: app.api_messages.as_ref().clone(),
-                    system_prompt: app.system_prompt.clone(),
-                    system_prompt_override: false,
-                    model: app.model.clone(),
-                    workspace: app.workspace.clone(),
-                    mode: app.mode,
-                    agent_preset: app.agent_preset(),
-                })
-                .await?;
+            handle.send(app.session_sync_op()).await?;
         }
         // FIFO snapshot acknowledgement also proves the restore was processed.
         let snapshot = handle.get_session_snapshot().await?;
@@ -1030,6 +1017,7 @@ pub(crate) mod frame;
 mod overlays;
 mod provider_routes;
 mod session_state;
+mod window_reroot;
 
 pub(crate) use frame::*;
 pub(crate) use overlays::*;

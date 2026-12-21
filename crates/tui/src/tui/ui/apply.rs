@@ -1841,20 +1841,7 @@ async fn apply_command_result_inner(
                         })
                         .await;
                 }
-                let _ = engine_handle
-                    .send(Op::SyncSession {
-                        expected: None,
-                        control: app.session_sync_control(),
-                        session_id: app.current_session_id.clone(),
-                        messages: app.api_messages.as_ref().clone(),
-                        system_prompt: app.system_prompt.clone(),
-                        system_prompt_override: false,
-                        model: app.model.clone(),
-                        workspace: app.workspace.clone(),
-                        mode: app.mode,
-                        agent_preset: app.agent_preset(),
-                    })
-                    .await;
+                let _ = engine_handle.send(app.session_sync_op()).await;
                 let _ = engine_handle
                     .send(Op::SetCompaction {
                         config: app.compaction_config(),
@@ -1877,8 +1864,22 @@ async fn apply_command_result_inner(
                 app.launch.dismiss();
                 app.launch.status = None;
             }
-            AppAction::NewSession { sync, force, draft } => {
-                if let Err(error) = begin_fresh_session(app, engine_handle, sync, force, draft) {
+            AppAction::NewSession {
+                sync,
+                force,
+                draft,
+                role_id,
+            } => {
+                let role = crate::tui::session_role::requested(
+                    role_id.as_deref(),
+                    app.external_agent.is_some(),
+                    &app.workspace,
+                )
+                .await;
+                let started = role.and_then(|role| {
+                    begin_fresh_session(app, engine_handle, sync, force, draft, role)
+                });
+                if let Err(error) = started {
                     surface_session_load_failure(app, error);
                 }
             }
@@ -1975,6 +1976,7 @@ async fn apply_command_result_inner(
                         workspace,
                         mode,
                         agent_preset,
+                        session_role: app.session_role.clone(),
                     })
                     .await;
                 let _ = engine_handle
@@ -1986,6 +1988,9 @@ async fn apply_command_result_inner(
                 if is_full_reset {
                     finish_or_hold_launch_reset(app);
                 }
+            }
+            AppAction::SetSessionRole { role_id } => {
+                crate::tui::session_role::show_or_set(app, engine_handle, role_id).await;
             }
             AppAction::SetWorkspaceTrust { trusted, save } => {
                 let result = crate::commands::set_workspace_trust(app, trusted, save).await;
@@ -2088,20 +2093,7 @@ async fn apply_command_result_inner(
                 }
                 replace_tui_engine(app, config, engine_handle).await;
                 if !app.api_messages.is_empty() {
-                    let _ = engine_handle
-                        .send(Op::SyncSession {
-                            expected: None,
-                            control: app.session_sync_control(),
-                            session_id: app.current_session_id.clone(),
-                            messages: app.api_messages.as_ref().clone(),
-                            system_prompt: app.system_prompt.clone(),
-                            system_prompt_override: false,
-                            model: app.model.clone(),
-                            workspace: app.workspace.clone(),
-                            mode: app.mode,
-                            agent_preset: app.agent_preset(),
-                        })
-                        .await;
+                    let _ = engine_handle.send(app.session_sync_op()).await;
                 }
             }
             AppAction::ConversationUndo {
@@ -3518,20 +3510,7 @@ async fn apply_command_result_inner(
                         // Rebuild the engine with the new config so API key/model/base URL take effect.
                         replace_tui_engine(app, config, engine_handle).await;
                         if !app.api_messages.is_empty() {
-                            let _ = engine_handle
-                                .send(Op::SyncSession {
-                                    expected: None,
-                                    control: app.session_sync_control(),
-                                    session_id: app.current_session_id.clone(),
-                                    messages: app.api_messages.as_ref().clone(),
-                                    system_prompt: app.system_prompt.clone(),
-                                    system_prompt_override: false,
-                                    model: app.model.clone(),
-                                    workspace: app.workspace.clone(),
-                                    mode: app.mode,
-                                    agent_preset: app.agent_preset(),
-                                })
-                                .await;
+                            let _ = engine_handle.send(app.session_sync_op()).await;
                         }
                         let provider = app.provider_identity_for_persistence();
                         let content = app
@@ -5603,6 +5582,7 @@ pub(crate) fn apply_loaded_session_with_goal(
             None
         }
     };
+    app.install_session_role(session.session_role.clone());
     app.session.total_tokens = u32::try_from(session.metadata.total_tokens).unwrap_or(u32::MAX);
     app.session.total_conversation_tokens = app.session.total_tokens;
     app.session.displayed_cost_high_water = 0.0;

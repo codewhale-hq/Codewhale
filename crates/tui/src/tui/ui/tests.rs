@@ -64,6 +64,7 @@ mod model_picker_actions;
 mod persistence_actor_tests;
 mod plan_handoff;
 mod runtime_store_binding;
+mod session_role;
 
 #[test]
 fn failed_engine_channel_settles_classifier_batch_once() {
@@ -9756,12 +9757,10 @@ fn authoritative_user_message(text: &str) -> Message {
 fn saved_session_with_messages(messages: Vec<Message>) -> SavedSession {
     SavedSession {
         write_receipt: None,
-
         schema_version: 1,
         metadata: codewhale_engine::session_manager::SessionMetadata {
             publication_id: None,
             native_mutation_observation: None,
-
             id: uuid::Uuid::new_v4().to_string(),
             title: "resume recovery".to_string(),
             title_is_custom: false,
@@ -9798,6 +9797,7 @@ fn saved_session_with_messages(messages: Vec<Message>) -> SavedSession {
         turn_outcomes: Vec::new(),
         delegated_writes: std::collections::BTreeMap::new(),
         agent_preset: None,
+        session_role: None,
     }
 }
 

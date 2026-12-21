@@ -60,6 +60,7 @@ impl CommandGroup for SessionCommands {
                 Box::new(ContextualCommand::from_contract::<HostRegistration<relay::RelayCmd>>().expect("session registration")),
                 Box::new(ContextualCommand::from_contract::<HostRegistration<remote_control::RemoteControlCmd>>().expect("session registration")),
                 Box::new(ContextualCommand::from_contract::<HostRegistration<remote_env::RemoteEnvCmd>>().expect("session registration")),
+                Box::new(ContextualCommand::from_contract::<HostRegistration<role::RoleCmd>>().expect("session registration")),
                 Box::new(ContextualCommand::from_contract::<HostRegistration<export::ExportCmd>>().expect("session registration")),
                 Box::new(ContextualCommand::from_contract::<HostRegistration<StructcopyRegistration>>().expect("structcopy registration")),
             ];
@@ -86,9 +87,18 @@ pub(in crate::commands) fn host_result(result: SessionCommandResult) -> CommandR
                 codewhale_app_server::remote_control::RemoteControlAction::Stop
             }
         }),
-        SessionAction::NewSession { sync, force, draft } => {
-            AppAction::NewSession { sync, force, draft }
-        }
+        SessionAction::NewSession {
+            sync,
+            force,
+            draft,
+            role_id,
+        } => AppAction::NewSession {
+            sync,
+            force,
+            draft,
+            role_id,
+        },
+        SessionAction::SetSessionRole { role_id } => AppAction::SetSessionRole { role_id },
         SessionAction::SyncSession(sync) => AppAction::SyncSession {
             session_id: sync.session_id,
             messages: sync.messages,

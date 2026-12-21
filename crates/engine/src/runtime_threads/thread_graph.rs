@@ -214,6 +214,7 @@ mod tests {
             environment: None,
             agent_preset: None,
             pull_request: None,
+            session_role: None,
         }
     }
 

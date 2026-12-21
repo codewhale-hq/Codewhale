@@ -814,6 +814,7 @@ async fn edit_last_turn_restores_the_exchange_when_the_replacement_never_starts(
             workspace: tmp.path().to_path_buf(),
             mode: AppMode::Agent,
             agent_preset: None,
+            session_role: None,
         })
         .await
         .unwrap();
@@ -854,6 +855,7 @@ async fn sync_with_mode(
             workspace: workspace.to_path_buf(),
             mode: AppMode::Agent,
             agent_preset: agent_preset.map(str::to_string),
+            session_role: None,
         })
         .await
         .unwrap();

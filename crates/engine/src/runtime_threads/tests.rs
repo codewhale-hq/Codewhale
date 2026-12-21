@@ -3077,6 +3077,7 @@ fn sample_thread(thread_id: &str) -> ThreadRecord {
         environment: None,
         agent_preset: None,
         pull_request: None,
+        session_role: None,
         disallowed_tools: Vec::new(),
     }
 }
@@ -20908,42 +20909,11 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
     let created_at = started_at - chrono::Duration::seconds(1);
 
     let thread = ThreadRecord {
-        origin: None,
-        schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
-        id: "thr_restart".to_string(),
         created_at,
         updated_at: created_at,
-        model: DEFAULT_TEXT_MODEL.to_string(),
-        model_provider: None,
-        model_provider_id: None,
-        reasoning_effort: None,
-        allowed_tools: None,
-        add_dirs: Vec::new(),
-        workspace: PathBuf::from("."),
-        mode: "agent".to_string(),
-        whale_id: None,
-        child_posture: None,
         permission_posture: None,
-        allow_shell: false,
-        trust_mode: false,
-        auto_approve: false,
         latest_turn_id: Some("turn_in_progress".to_string()),
-        latest_response_bookmark: None,
-        archived: false,
-        system_prompt: None,
-        task_id: None,
-        parent_thread_id: None,
-        parent_edge_kind: None,
-        run_id: None,
-        title: None,
-        session_id: None,
-        saved_session_checkpoint: None,
-        last_read: None,
-        executor: None,
-        environment: None,
-        agent_preset: None,
-        pull_request: None,
-        disallowed_tools: Vec::new(),
+        ..sample_thread("thr_restart")
     };
     manager.store.save_thread(&thread)?;
 
@@ -23080,6 +23050,7 @@ mod conversation_modes;
 mod external_agent;
 mod item_index;
 mod literal_auto;
+mod session_role;
 mod setup_offers;
 mod steer_images;
 mod task_ownership;
@@ -23358,6 +23329,7 @@ mod runtime_image_inputs {
                 workspace: stored_thread.workspace.clone(),
                 mode: AppMode::Agent,
                 agent_preset: None,
+                session_role: None,
             })
             .await?;
         let followup = reopened

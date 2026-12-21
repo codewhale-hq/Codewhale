@@ -499,6 +499,13 @@ pub enum Op {
         workspace: PathBuf,
         mode: AppMode,
         agent_preset: Option<String>,
+        session_role: Option<crate::session_roles::SessionRole>,
+    },
+
+    /// Install, replace or clear the conversation's role. Refused once the
+    /// conversation has messages.
+    SetSessionRole {
+        role: Option<crate::session_roles::SessionRole>,
     },
 
     /// Rewind only the exact conversation observed by the caller. The Engine

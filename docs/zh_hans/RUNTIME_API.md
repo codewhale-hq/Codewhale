@@ -1221,10 +1221,13 @@ fork 还可能包含 `backtrack_depth_from_tail` 与 `dropped_turn_id`，而
   "mode": "agent",
   "title": "User-set thread title",
   "system_prompt": "You are a useful assistant.",
+  "role": "reviewer",
   "model_provider": "custom",
   "model_provider_id": "lm-studio"
 }
 ```
+
+`role` 设置线程的[会话角色](./SESSION_ROLES.md)：关于此对话职责的指引，以一条 user 角色消息写入记录，线程有回合后即固定。id 从工作区或 `$CODEWHALE_HOME` 解析；`role_text` 直接提供文本，两者同时存在时以它为准；空的 `role` 会清除角色。`POST /v1/threads` 接受同样的两个字段。角色不会替换系统提示词，也不能放宽权限、工具、路径、网络访问或审批策略。
 
 `system_prompt` 的修改从下一个回合开始生效：已加载的引擎会被卸载，并用新的提示词根据线程历史重建。与修改 `workspace` 一样，线程有正在运行的回合时会拒绝该修改。
 

@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "54ed9b7223bce5bdad5f5b1062f063d62ac574eba8958b97c2312a6a4f6415d1"
+    "sha256": "03c9f3409d814eab56662329f62bf59fea6c36e98383a85e67e52652492f49cb"
   },
   "features": [
     {
@@ -1652,6 +1652,20 @@
       "flag": null,
       "docs": "docs/RUNTIME_API.md",
       "registryLine": 1209
+    },
+    {
+      "id": "session-roles",
+      "name": "Session roles",
+      "summary": "Gives a conversation a named role as recorded guidance; it never changes permissions.",
+      "status": "experimental",
+      "surfaces": {
+        "tui": "preview",
+        "api": "preview"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/SESSION_ROLES.md",
+      "registryLine": 1219
     }
   ]
 }
