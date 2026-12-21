@@ -10,8 +10,8 @@ use codewhale_secrets::account::AccountSessionSnapshot;
 use serde_json::{Value, json};
 
 use super::{
-    CloudClient, CloudTransport, HttpMethod, expect_json, json_body, same_account_session,
-    validate_resource_id,
+    CloudClient, CloudTransport, HttpMethod, expect_json, json_body, region::refuse_us_offer,
+    same_account_session, validate_resource_id,
 };
 
 const PLACEMENTS: &str = "/api/placements";
@@ -352,6 +352,11 @@ fn start<T: CloudTransport>(
         source.patch.is_empty() || args.include_edits,
         "Review the tracked Git diff and pass --include-edits to send it"
     );
+    refuse_us_offer(
+        &account.get("/api/computers")?,
+        "Workspace handoff",
+        &format!("codewhale account handoff status {}", args.thread_id),
+    )?;
     let to = match args.environment {
         Some(id) => json!({ "kind": "cloud", "environment_id": id }),
         None => json!({ "kind": "cloud" }),

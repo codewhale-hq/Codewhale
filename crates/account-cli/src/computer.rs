@@ -1,3 +1,4 @@
+use super::region::{ComputeRegion, insist};
 use super::*;
 use serde_json::{Value, json};
 
@@ -9,6 +10,12 @@ pub(crate) struct ComputerOptions {
         help = "Run on this account cloud computer (preview)"
     )]
     pub computer: Option<String>,
+    #[arg(
+        long,
+        value_enum,
+        help = "Send only if the cloud computer runs in this region"
+    )]
+    pub region: Option<ComputeRegion>,
     #[arg(
         long,
         value_name = "ID",
@@ -78,6 +85,7 @@ pub(crate) struct ComputerOptions {
 impl ComputerOptions {
     pub fn selected(&self) -> bool {
         self.computer.is_some()
+            || self.region.is_some()
             || self.thread.is_some()
             || self.cloud_provider.is_some()
             || self.cloud_model.is_some()
@@ -106,14 +114,44 @@ pub(crate) struct SessionArgs {
     pub operation_key: Option<String>,
 }
 
-struct SessionClient<'a, 'b, T: CloudTransport> {
+pub(super) struct SessionClient<'a, 'b, T: CloudTransport> {
     client: &'a CloudClient<'b, T>,
     account: String,
     session: String,
 }
 
-impl<T: CloudTransport> SessionClient<'_, '_, T> {
-    fn snapshot(&self) -> Result<AccountSessionSnapshot> {
+impl<'a, 'b, T: CloudTransport> SessionClient<'a, 'b, T> {
+    pub(super) fn open(client: &'a CloudClient<'b, T>) -> Result<Self> {
+        let user = client.me()?;
+        let stored = client
+            .load_auth()?
+            .context("Sign in with `codewhale login` first")?;
+        let session = stored
+            .bundle
+            .session
+            .as_ref()
+            .filter(|session| !session.id.is_empty())
+            .context("Sign in again to establish a durable account session")?
+            .id
+            .clone();
+        let account = Self {
+            client,
+            account: user.id,
+            session,
+        };
+        account.snapshot()?;
+        Ok(account)
+    }
+
+    pub(super) fn account(&self) -> &str {
+        &self.account
+    }
+
+    pub(super) fn computers(&self) -> Result<Value> {
+        self.request(HttpMethod::Get, "/api/computers", None)
+    }
+
+    pub(super) fn snapshot(&self) -> Result<AccountSessionSnapshot> {
         let snapshot = self.client.account_store.snapshot()?;
         let stored = snapshot
             .load()?
@@ -124,6 +162,35 @@ impl<T: CloudTransport> SessionClient<'_, '_, T> {
             bail!("The signed-in account changed. Recover the original session before retrying.");
         }
         Ok(snapshot)
+    }
+
+    pub(super) fn computer(&self, id: &str) -> Result<Value> {
+        let reply = self.request(HttpMethod::Get, &format!("/api/computers/{id}"), None)?;
+        let computer = &reply["computer"];
+        if computer["id"].as_str() != Some(id)
+            || computer["ownerId"].as_str() != Some(&self.account)
+        {
+            bail!("This computer does not belong to the signed-in account.");
+        }
+        Ok(computer.clone())
+    }
+
+    pub(super) fn renew(&self) -> Result<()> {
+        self.client.me()?;
+        self.snapshot().map(|_| ())
+    }
+
+    pub(super) fn post_once(&self, path: &str, body: &Value) -> Result<CloudResponse> {
+        let stored = self
+            .snapshot()?
+            .load()?
+            .context("Sign in with `codewhale login` first")?;
+        self.client.transport.execute(CloudRequest {
+            method: HttpMethod::Post,
+            path: path.into(),
+            bearer: Some(stored.bundle.access_token),
+            body: Some(json_body(body)?),
+        })
     }
 
     fn request(&self, method: HttpMethod, path: &str, body: Option<Value>) -> Result<Value> {
@@ -303,31 +370,14 @@ pub(super) fn run<T: CloudTransport, W: Write>(
     if !operation_key.starts_with(|value: char| value.is_ascii_alphanumeric()) {
         bail!("The operation key must start with a letter or number.");
     }
-    let user = client.me()?;
+    let account = SessionClient::open(client)?;
     if options
         .expected_account
         .as_deref()
-        .is_some_and(|id| id != user.id)
+        .is_some_and(|id| id != account.account)
     {
         bail!("The signed-in account changed. Reopen the original cloud conversation.");
     }
-    let stored = client
-        .load_auth()?
-        .context("Sign in with `codewhale login` first")?;
-    let session = stored
-        .bundle
-        .session
-        .as_ref()
-        .filter(|session| !session.id.is_empty())
-        .context("Sign in again to establish a durable account session")?
-        .id
-        .clone();
-    let account = SessionClient {
-        client,
-        account: user.id,
-        session,
-    };
-    account.snapshot()?;
     let key = if options.key_stdin {
         Some(zeroize::Zeroizing::new(key_reader(KeyReadMode::Stdin)?))
     } else {
@@ -395,7 +445,7 @@ pub(super) fn run<T: CloudTransport, W: Write>(
         portable_model(&local, config)?;
     }
     let selected = if options.computer.is_none() && options.thread.is_none() {
-        let list = account.request(HttpMethod::Get, "/api/computers", None)?;
+        let list = account.computers()?;
         let machines = list["computers"]
             .as_array()
             .context("The account computer list is unavailable")?;
@@ -409,7 +459,7 @@ pub(super) fn run<T: CloudTransport, W: Write>(
         match running.as_slice() {
             [computer] => computer["id"].as_str().map(str::to_string),
             [] => bail!(
-                "No cloud computer is running. Start one in Codewhale Computers, then dispatch your task."
+                "No cloud computer is running. Start one with `codewhale account computers start ID` or in Codewhale Computers, then dispatch your task."
             ),
             _ => bail!(
                 "More than one computer is running. Choose --computer <id>; `codewhale account computers list` shows their IDs."
@@ -429,15 +479,20 @@ pub(super) fn run<T: CloudTransport, W: Write>(
     if options.thread.is_some() && thread["computerId"].as_str() != Some(&computer) {
         bail!("The conversation belongs to a different computer.");
     }
-    let machine = account.request(HttpMethod::Get, &format!("/api/computers/{computer}"), None)?;
-    if machine["computer"]["id"].as_str() != Some(&computer)
-        || machine["computer"]["ownerId"].as_str() != Some(&account.account)
+    let machine = account.computer(&computer)?;
+    let runs_in = ComputeRegion::parse(machine["computeRegion"].as_str());
+    if !prompt.is_empty() || options.prepare_model || options.key_stdin || options.approve.is_some()
     {
-        bail!("This computer does not belong to the signed-in account.");
+        insist(options.region, runs_in, "Nothing was sent.")?;
     }
-    if machine["computer"]["status"] != "running" {
+    if machine["status"] != "running" {
         if clear_provider.is_some() {
             bail!("This computer is not running. No key removal was confirmed.");
+        }
+        if machine["actions"]["start"]["reason"] == "computer_host_unavailable" {
+            bail!(
+                "This computer is not running, and the service no longer runs computers where it is, so it cannot start again. `codewhale account computers list` shows your others, and `codewhale dispatch --computer ID \"your task\"` starts a conversation there."
+            );
         }
         bail!(
             "Start this computer with `codewhale account computers start {computer}`, then retry the same session."
@@ -706,6 +761,9 @@ pub(super) fn run<T: CloudTransport, W: Write>(
         )?;
     } else {
         writeln!(out, "Cloud conversation: {thread_id}\nComputer: {computer}")?;
+        if let Some(region) = runs_in {
+            writeln!(out, "Runs in: {}", region.place())?;
+        }
         if let Some(turn) = result.get("turn") {
             writeln!(
                 out,

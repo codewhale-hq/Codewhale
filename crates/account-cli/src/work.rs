@@ -761,6 +761,13 @@ fn default_seconds(offer: &WorkOffer) -> u64 {
         })
 }
 
+pub(super) fn refuse_us_offer<T: CloudTransport>(
+    client: &CloudClient<'_, T>,
+    check: &str,
+) -> Result<()> {
+    region::refuse_us_offer(&client.computers()?, "Agent Work", check)
+}
+
 fn load_work_offer<T: CloudTransport>(client: &CloudClient<'_, T>) -> Result<WorkOffer> {
     let value: Value = expect_json(
         client.execute_authenticated(HttpMethod::Get, "/api/sandbox/work-offer", None)?,
@@ -995,6 +1002,10 @@ pub(super) fn quote<T: CloudTransport, W: Write>(
 ) -> Result<QuotedLaunch> {
     let id = validate_work_uuid(id)?;
     let operation_key = validate_operation_key(operation_key)?;
+    refuse_us_offer(
+        client,
+        &format!("codewhale account agents work-status {id}"),
+    )?;
     let mut target = load_launch_target(client, id)?;
     let recovery_from = recovery_from
         .map(|id| validate_resource_id(id, "Workspace"))
@@ -1116,7 +1127,7 @@ pub(super) fn quote<T: CloudTransport, W: Write>(
     )?;
     writeln!(
         out,
-        "Computer: small cloud computer in the EU, up to {seconds} seconds"
+        "Computer: small cloud computer in the EU or the UK, up to {seconds} seconds"
     )?;
     if offer.funding == "compute_cu" {
         writeln!(
@@ -1136,7 +1147,7 @@ pub(super) fn quote<T: CloudTransport, W: Write>(
     }
     writeln!(
         out,
-        "EU placement: Codewhale admission attestation. Repository code and Work files are admitted to EU compute."
+        "EU or UK placement: Codewhale admission attestation. Repository code and Work files are admitted to EU or UK compute."
     )?;
     if let Some(title) = text_at(&quote, &["confirmCopy", "title"]) {
         writeln!(out, "{title}")?;
@@ -1182,7 +1193,7 @@ pub(super) struct DispatchOptions<'a> {
 }
 
 /// `codewhale dispatch`: record Work, review its quote, then launch it once
-/// the member has consented to EU compute for this launch.
+/// the member has consented to EU or UK compute for this launch.
 pub(super) fn dispatch<T: CloudTransport, W: Write>(
     client: &CloudClient<'_, T>,
     out: &mut W,
@@ -1229,7 +1240,7 @@ pub(super) fn dispatch<T: CloudTransport, W: Write>(
     } else if options.interactive {
         write!(
             out,
-            "Start this on a new cloud computer in the EU? Your repository code and Work files run there. [y/N] "
+            "Start this on a new cloud computer in the EU or the UK? Your repository code and Work files run there. [y/N] "
         )?;
         out.flush()?;
         matches!(
@@ -1276,7 +1287,7 @@ pub(super) fn launch<T: CloudTransport, W: Write>(
 ) -> Result<()> {
     if !confirm_eu_compute {
         bail!(
-            "Cloud Work runs your source context and Work files on a cloud computer in the EU. Nothing was sent; re-run with --confirm-eu-compute to agree"
+            "Cloud Work runs your source context and Work files on a cloud computer in the EU or the UK. Nothing was sent; re-run with --confirm-eu-compute to agree"
         );
     }
     let id = validate_work_uuid(id)?;
@@ -1285,6 +1296,10 @@ pub(super) fn launch<T: CloudTransport, W: Write>(
     if !valid_confirmation(confirmation) {
         bail!("Confirmation must be the value printed by `codewhale account agents work-quote`");
     }
+    refuse_us_offer(
+        client,
+        &format!("codewhale account agents work-status {id}"),
+    )?;
     let mut target = load_launch_target(client, id)?;
     // A queued Work is checked against the Agent and Project as they are now.
     // Any other state is a replay of a launch that already ran (or a Work that

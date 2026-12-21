@@ -147,6 +147,13 @@ fn client<'a>(http: &'a ReqwestTransport, origin: &'a str) -> CloudClient<'a, Re
     client
 }
 
+fn offer(region: &str) -> (u16, Value) {
+    (
+        200,
+        json!({ "computers": [], "computeOffer": { "available": true, "computeRegion": region } }),
+    )
+}
+
 fn placement(phase: &str, execution: Option<&str>) -> Value {
     json!({ "placement": { "id": "handoff-one", "execution": {
         "phase": phase, "threadId": execution, "turnId": execution.map(|_| "turn-one")
@@ -157,6 +164,7 @@ fn placement(phase: &str, execution: Option<&str>) -> Value {
 fn start_quotes_without_edits_and_replays_the_same_approved_request_after_refresh() {
     let dir = committed_repo();
     let (origin, worker) = mock(vec![
+        offer("eu"),
         (
             200,
             json!({ "cost": "computer_time", "requires_allocation": true }),
@@ -203,7 +211,12 @@ fn start_quotes_without_edits_and_replays_the_same_approved_request_after_refres
     )
     .unwrap();
     assert_eq!(receipt["placement"]["id"], "handoff-one");
-    let requests = worker.join().unwrap();
+    let mut requests = worker.join().unwrap();
+    let read = requests.remove(0);
+    assert_eq!(
+        (read.method.as_str(), read.path.as_str()),
+        ("GET", "/api/computers")
+    );
     assert_eq!(
         (requests[0].method.as_str(), requests[0].path.as_str()),
         ("POST", "/api/placements/quote")
@@ -343,10 +356,13 @@ fn snapshot_uses_only_staged_text_and_never_allocates_without_approval() {
     );
 
     let dir = committed_repo();
-    let (origin, worker) = mock(vec![(
-        200,
-        json!({ "cost": "computer_time", "requires_allocation": true }),
-    )]);
+    let (origin, worker) = mock(vec![
+        offer("eu"),
+        (
+            200,
+            json!({ "cost": "computer_time", "requires_allocation": true }),
+        ),
+    ]);
     let http = transport(&origin);
     let client = client(&http, &origin);
     let mut account = HandoffAccount {
@@ -379,7 +395,50 @@ fn snapshot_uses_only_staged_text_and_never_allocates_without_approval() {
             .to_string()
             .contains("--allow-allocation")
     );
-    assert_eq!(worker.join().unwrap()[0].path, "/api/placements/quote");
+    assert_eq!(worker.join().unwrap()[1].path, "/api/placements/quote");
+}
+
+#[test]
+fn start_refuses_a_us_offer_and_points_at_an_earlier_send() {
+    let dir = committed_repo();
+    let (origin, worker) = mock(vec![offer("us")]);
+    let http = transport(&origin);
+    let client = client(&http, &origin);
+    let mut account = HandoffAccount {
+        client: &client,
+        snapshot: client.account_store.snapshot().unwrap(),
+        follow: false,
+    };
+    let HandoffCommand::Start(args) = args(&[
+        "start",
+        "local",
+        "task",
+        "--environment",
+        "env-one",
+        "--provider",
+        "deepseek",
+        "--model",
+        "deepseek-chat",
+        "--operation-key",
+        "key",
+        "--confirm",
+        "--include-edits",
+        "--allow-allocation",
+    ])
+    .command
+    else {
+        unreachable!()
+    };
+    let refusal = start(&mut account, dir.path(), args)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        refusal,
+        "Workspace handoff can only run in the EU or the UK, and this account's cloud computers now run in the United States, so this request was not sent. If you sent it before that change, check it with `codewhale account handoff status local`. For a new task, use `codewhale dispatch \"your task\"` on a running cloud computer."
+    );
+    let requests = worker.join().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, "GET");
 }
 
 #[test]

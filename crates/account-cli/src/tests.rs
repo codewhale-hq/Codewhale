@@ -12,6 +12,7 @@ use serde_json::json;
 use super::*;
 
 mod cloud_login;
+mod compute_region;
 
 #[derive(Debug, Parser)]
 #[command(name = "codewhale", bin_name = "codewhale")]
@@ -268,15 +269,6 @@ fn parses_cloud_command_matrix_and_rejects_inline_keys() {
                 }
             })
         ));
-        let command = [
-            "codewhale",
-            "account",
-            "computers",
-            "create",
-            "Trial",
-            trial_flag,
-        ];
-        assert!(Cli::try_parse_from(command).is_err());
     }
     assert!(
         Cli::try_parse_from(["codewhale", "account", "computers", "usage", "computer-1"]).is_err()
@@ -2155,14 +2147,19 @@ fn account_computers_use_the_same_account_api_and_report_queued_starts() {
     store
         .save(auth("access-secret", "refresh-secret", "acct-123"))
         .unwrap();
-    let mut queued = computer(ID, "suspended");
+    let saved = compute_region::saved("us");
+    let mut queued = saved.clone();
     queued["startQueueReason"] = json!("active_limit");
     let transport = FakeTransport::new(vec![
         response(200, json!({"computers": [computer(ID, "suspended")]})),
-        response(200, json!({"computer": computer(ID, "suspended")})),
-        response(200, json!({"computer": computer(ID, "suspended")})),
+        response(200, account("acct-123")),
+        response(200, compute_region::listing("us")),
+        response(200, json!({"computer": saved})),
+        response(200, json!({"computer": saved})),
+        response(200, account("acct-123")),
+        response(200, compute_region::listing("us")),
         response(202, json!({"computer": queued, "queued": true})),
-        response(200, json!({"computer": computer(ID, "suspended")})),
+        response(200, json!({"computer": saved})),
         response(200, json!({"deleted": true, "computerId": ID})),
     ]);
     let mut output = Vec::new();
@@ -2177,9 +2174,19 @@ fn account_computers_use_the_same_account_api_and_report_queued_starts() {
             "computers",
             "create",
             "Account pilot",
+            "--region",
+            "us",
         ],
         vec!["codewhale", "account", "computers", "show", ID],
-        vec!["codewhale", "account", "computers", "start", ID],
+        vec![
+            "codewhale",
+            "account",
+            "computers",
+            "start",
+            ID,
+            "--region",
+            "us",
+        ],
         vec!["codewhale", "account", "computers", "pause", ID],
         vec![
             "codewhale",
@@ -2216,8 +2223,12 @@ fn account_computers_use_the_same_account_api_and_report_queued_starts() {
             .collect::<Vec<_>>(),
         vec![
             "/api/computers",
+            "/api/me",
+            "/api/computers",
             "/api/computers",
             "/api/computers/123e4567-e89b-42d3-a456-426614174000",
+            "/api/me",
+            "/api/computers",
             "/api/computers/123e4567-e89b-42d3-a456-426614174000/start",
             "/api/computers/123e4567-e89b-42d3-a456-426614174000/pause",
             "/api/computers/123e4567-e89b-42d3-a456-426614174000",
@@ -2229,11 +2240,13 @@ fn account_computers_use_the_same_account_api_and_report_queued_starts() {
             .all(|request| request.bearer.as_deref() == Some("access-secret"))
     );
     assert!(requests[0].method == HttpMethod::Get);
-    assert!(requests[1].method == HttpMethod::Post);
-    assert!(requests[5].method == HttpMethod::Delete);
+    assert!(requests[3].method == HttpMethod::Post);
+    assert_eq!(body_of(&requests[7]), json!({ "computeRegionOptIn": "us" }));
+    assert_eq!(body_of(&requests[8]), json!({}));
+    assert!(requests[9].method == HttpMethod::Delete);
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(requests[1].body.as_ref().unwrap()).unwrap(),
-        json!({"name":"Account pilot"})
+        body_of(&requests[3]),
+        json!({"name":"Account pilot", "computeRegionOptIn": "us"})
     );
     let output = String::from_utf8(output).unwrap();
     assert!(output.contains("Account ID: acct-123"));
@@ -2253,16 +2266,15 @@ fn account_computers_refuse_unsafe_ids_machine_keys_and_unconfirmed_delete() {
         .save_auth(auth("access-secret", "refresh-secret", "acct-123"))
         .unwrap();
     assert!(client.computer("../other").is_err());
-    assert!(client.computer_action("id/other", "start").is_err());
+    assert!(client.pause_computer("id/other").is_err());
     assert!(client.delete_computer("id?other").is_err());
-    assert!(client.create_computer("un\nsafe", false, false).is_err());
-    assert!(client.create_computer("Trial", true, false).is_err());
     assert!(client.computer_usage("../other").is_err());
     let error = run_computers(
         CloudComputersCommand::List { json: false },
         &client,
         &machine::MachineKeyEnv::from_raw(Some("machine-key-present")),
         &mut Vec::new(),
+        None,
     )
     .unwrap_err();
     assert!(
@@ -2344,135 +2356,6 @@ fn account_computers_json_preserves_server_metering_and_entitlement() {
             expected
         );
     }
-}
-
-#[test]
-fn account_computers_explicit_eu_consent_omits_legacy_trial_fields() {
-    const ID: &str = "123e4567-e89b-42d3-a456-426614174000";
-    let (secrets, _) = test_secrets();
-    AccountSessionStore::new(secrets.clone(), Some("default"), DEFAULT_API_BASE)
-        .save(auth("access-secret", "refresh-secret", "acct-123"))
-        .unwrap();
-    let transport = FakeTransport::new(vec![
-        response(
-            422,
-            json!({"code":"computer_vm_eu_opt_in_required", "message":"untrusted server text"}),
-        ),
-        response(201, json!({"computer": computer(ID, "suspended")})),
-    ]);
-    let machine = machine::MachineKeyEnv::default();
-    let mut argv = vec!["codewhale", "account", "computers", "create", "Member"];
-    let (result, _) = run_account(&argv, &machine, &secrets, &transport);
-    let error = result.unwrap_err();
-    assert!(!outcome_unknown(&error));
-    let message = error.to_string();
-    assert!(message.contains("--eu-compute-opt-in"));
-    assert!(!message.contains("untrusted server text"));
-    assert_eq!(transport.requests().len(), 1);
-
-    argv.push("--eu-compute-opt-in");
-    let (result, output) = run_account(&argv, &machine, &secrets, &transport);
-    result.unwrap();
-    assert!(output.contains("Saved Computer identity"));
-    assert!(output.contains("Workspace data region:"));
-    let requests = transport.requests();
-    assert_eq!(requests.len(), 2);
-    for request in requests.iter() {
-        assert_eq!(request.method, HttpMethod::Post);
-        assert_eq!(request.path, "/api/computers");
-    }
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(requests[0].body.as_ref().unwrap()).unwrap(),
-        json!({"name": "Member"})
-    );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(requests[1].body.as_ref().unwrap()).unwrap(),
-        json!({"name": "Member", "euComputeOptIn": true})
-    );
-}
-
-#[test]
-fn account_computers_trial_sends_neutral_consent_and_reads_legacy_receipts() {
-    const ID: &str = "123e4567-e89b-42d3-a456-426614174000";
-    let (_temp, mut config) = test_config();
-    let (secrets, _) = test_secrets();
-    AccountSessionStore::new(secrets.clone(), Some("default"), DEFAULT_API_BASE)
-        .save(auth("access-secret", "refresh-secret", "acct-123"))
-        .unwrap();
-    let usage = json!({
-        "computerId": ID,
-        "provider": "boat",
-        "meter": "provider_billable_seconds",
-        "trialLimitSeconds": 7200,
-        "usedSeconds": 360,
-        "remainingSeconds": 6840,
-        "customerChargeDollars": 0,
-        "receipts": [{"operationId": "operation-1", "seconds": 360}]
-    });
-    let transport = FakeTransport::new(vec![
-        response(201, json!({"computer": computer(ID, "suspended")})),
-        response(200, usage.clone()),
-    ]);
-    let mut output = Vec::new();
-    let mut key_reader = |_| bail!("unused");
-    let mut opener = |_| true;
-    let mut sleeper = |_| {};
-    for (index, argv) in [
-        vec![
-            "codewhale",
-            "account",
-            "computers",
-            "create",
-            "Trial",
-            "--computer-trial",
-            "--eu-compute-opt-in",
-        ],
-        vec!["codewhale", "account", "computers", "usage", ID, "--json"],
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        run_with(
-            None,
-            command(&argv),
-            "default",
-            DEFAULT_API_BASE,
-            &mut config,
-            &secrets,
-            &secrets,
-            &machine::MachineKeyEnv::default(),
-            &transport,
-            &mut output,
-            &mut key_reader,
-            &mut opener,
-            &mut sleeper,
-        )
-        .unwrap();
-        if index == 0 {
-            assert!(String::from_utf8_lossy(&output).contains("Saved Computer identity"));
-            output.clear();
-        }
-    }
-    let requests = transport.requests();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].method, HttpMethod::Post);
-    assert_eq!(requests[0].path, "/api/computers");
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(requests[0].body.as_ref().unwrap()).unwrap(),
-        json!({"name": "Trial", "euComputeOptIn": true})
-    );
-    assert_eq!(requests[1].method, HttpMethod::Get);
-    assert_eq!(requests[1].path, format!("/api/computers/{ID}/usage"));
-    assert!(requests[1].body.is_none());
-    assert!(
-        requests
-            .iter()
-            .all(|request| request.bearer.as_deref() == Some("access-secret"))
-    );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&output).unwrap(),
-        usage
-    );
 }
 
 #[test]
@@ -3488,6 +3371,10 @@ fn work_item(status: &str) -> serde_json::Value {
     json!({ "id": "run-1", "agentId": "agent-1", "status": status, "objective": "Fix the build" })
 }
 
+fn offer_step() -> Scripted {
+    reply(200, compute_region::listing("eu"))
+}
+
 fn agents_step() -> Scripted {
     reply(200, json!({ "agents": [agent("agent-1", "Whale")] }))
 }
@@ -4231,18 +4118,13 @@ fn work_result_json_prints_the_raw_result_and_attempts() {
 #[test]
 fn work_quote_builds_the_c5_request_from_served_records_and_prints_the_disclosure() {
     let secrets = signed_in();
-    let transport = FakeTransport::new(vec![
-        response(200, work_run("queued")),
-        response(200, json!({ "agents": [agent("agent-1", "Whale")] })),
-        response(
-            200,
-            json!({ "projects": [{
-            "id": "project-codewhale", "name": "Codewhale",
-            "defaultRepoProvider": "github", "defaultRepo": "octo-org/app"
-        }] }),
-        ),
-        response(200, work_offer()),
-        response(200, work_quote()),
+    let transport = ScriptedTransport::new(vec![
+        offer_step(),
+        reply(200, work_run("queued")),
+        agents_step(),
+        projects_step(),
+        reply(200, work_offer()),
+        reply(200, work_quote()),
     ]);
     let (result, output) = run_agent_command(&transport, &secrets, &QUOTE_ARGV);
     result.unwrap();
@@ -4253,6 +4135,7 @@ fn work_quote_builds_the_c5_request_from_served_records_and_prints_the_disclosur
             .map(|request| request.path.as_str())
             .collect::<Vec<_>>(),
         [
+            "/api/computers",
             format!("/api/runs/{WORK_ID}").as_str(),
             "/api/agents",
             "/api/projects",
@@ -4260,9 +4143,9 @@ fn work_quote_builds_the_c5_request_from_served_records_and_prints_the_disclosur
             "/api/sandbox/launch-quote"
         ]
     );
-    assert_eq!(requests[4].method, HttpMethod::Post);
+    assert_eq!(requests[5].method, HttpMethod::Post);
     assert_eq!(
-        body_of(&requests[4]),
+        body_of(&requests[5]),
         json!({
             "workRunId": WORK_ID, "agentId": "agent-1", "projectId": "project-codewhale",
             "repo": "octo-org/app", "provider": "github", "prompt": "Fix the build",
@@ -4277,10 +4160,10 @@ fn work_quote_builds_the_c5_request_from_served_records_and_prints_the_disclosur
         "Nothing has started and nothing is charged.",
         "Repository: octo-org/app",
         "deepseek/deepseek-flash",
-        "small cloud computer in the EU, up to 300 seconds",
+        "small cloud computer in the EU or the UK, up to 300 seconds",
         "Funding: trial credit; Codewhale credits charged: $0",
         "Provider cost estimate: $0.0207",
-        "EU placement",
+        "EU or UK placement",
         "Run this five-minute trial Work?",
         "Trial credit covers its computer time.[31m",
         "Confirmation: tok.abc-123_DEF",
@@ -4301,18 +4184,19 @@ fn work_quote_builds_the_c5_request_from_served_records_and_prints_the_disclosur
 #[test]
 fn work_quote_refuses_before_quoting_anything_it_cannot_launch_or_would_charge_for() {
     let secrets = signed_in();
-    // Not queued: only the Work is read.
-    let transport = FakeTransport::new(vec![response(200, work_run("running"))]);
+    // Not queued: only the offer and the Work are read.
+    let transport = ScriptedTransport::new(vec![offer_step(), reply(200, work_run("running"))]);
     let (result, _) = run_agent_command(&transport, &secrets, &QUOTE_ARGV);
     assert!(chain(&result.unwrap_err()).contains("only queued Work can be quoted"));
-    assert_eq!(transport.requests().len(), 1);
+    assert_eq!(transport.requests().len(), 2);
 
     // The Agent moved to another Project after the Work was created.
     let mut moved = agent("agent-1", "Whale");
     moved["projectId"] = json!("project-other");
-    let transport = FakeTransport::new(vec![
-        response(200, work_run("queued")),
-        response(200, json!({ "agents": [moved] })),
+    let transport = ScriptedTransport::new(vec![
+        offer_step(),
+        reply(200, work_run("queued")),
+        reply(200, json!({ "agents": [moved] })),
     ]);
     let (result, _) = run_agent_command(&transport, &secrets, &QUOTE_ARGV);
     assert!(chain(&result.unwrap_err()).contains("no longer bound to this Work's Project"));
@@ -4320,7 +4204,7 @@ fn work_quote_refuses_before_quoting_anything_it_cannot_launch_or_would_charge_f
     // A non-GitHub Work cannot use cloud Work.
     let mut cnb = work_run("queued");
     cnb["run"]["repoProvider"] = json!("cnb");
-    let transport = FakeTransport::new(vec![response(200, cnb)]);
+    let transport = ScriptedTransport::new(vec![offer_step(), reply(200, cnb)]);
     let (result, _) = run_agent_command(&transport, &secrets, &QUOTE_ARGV);
     assert!(chain(&result.unwrap_err()).contains("GitHub repositories only"));
 
@@ -4345,18 +4229,13 @@ fn work_quote_refuses_before_quoting_anything_it_cannot_launch_or_would_charge_f
     ] {
         let mut quote = work_quote();
         tamper(&mut quote);
-        let transport = FakeTransport::new(vec![
-            response(200, work_run("queued")),
-            response(200, json!({ "agents": [agent("agent-1", "Whale")] })),
-            response(
-                200,
-                json!({ "projects": [{
-                "id": "project-codewhale", "name": "Codewhale",
-                "defaultRepoProvider": "github", "defaultRepo": "octo-org/app"
-            }] }),
-            ),
-            response(200, work_offer()),
-            response(200, quote),
+        let transport = ScriptedTransport::new(vec![
+            offer_step(),
+            reply(200, work_run("queued")),
+            agents_step(),
+            projects_step(),
+            reply(200, work_offer()),
+            reply(200, quote),
         ]);
         let (result, output) = run_agent_command(&transport, &secrets, &QUOTE_ARGV);
         assert!(chain(&result.unwrap_err()).contains("Refusing to print a confirmation"));
@@ -4365,6 +4244,7 @@ fn work_quote_refuses_before_quoting_anything_it_cannot_launch_or_would_charge_f
 
     // Server refusals keep their code and gain the next step.
     let transport = ScriptedTransport::new(vec![
+        offer_step(),
         reply(200, work_run("queued")),
         agents_step(),
         projects_step(),
@@ -4381,6 +4261,7 @@ fn work_quote_refuses_before_quoting_anything_it_cannot_launch_or_would_charge_f
         let mut quote = work_quote();
         quote["confirmation"]["token"] = json!(token);
         let transport = ScriptedTransport::new(vec![
+            offer_step(),
             reply(200, work_run("queued")),
             agents_step(),
             projects_step(),
@@ -4468,6 +4349,7 @@ fn work_confirmation_stdin_rejects_untrusted_input_without_echo_and_bounds_reads
 fn work_confirmation_stdin_proof_reaches_only_the_confirmed_request() {
     let secrets = signed_in();
     let transport = ScriptedTransport::new(vec![
+        offer_step(),
         reply(200, work_run("queued")),
         agents_step(),
         projects_step(),
@@ -4488,7 +4370,7 @@ fn work_confirmation_stdin_proof_reaches_only_the_confirmed_request() {
     )
     .unwrap();
     assert_eq!(
-        body_of(&transport.requests()[3])["launchQuoteConfirmation"],
+        body_of(&transport.requests()[4])["launchQuoteConfirmation"],
         proof
     );
     let output = String::from_utf8(output).unwrap();
@@ -4525,6 +4407,7 @@ fn work_launch_requires_eu_consent_and_sends_the_confirmed_c5_request() {
     assert!(transport.requests().is_empty());
 
     let transport = ScriptedTransport::new(vec![
+        offer_step(),
         reply(200, work_run("queued")),
         agents_step(),
         projects_step(),
@@ -4533,10 +4416,10 @@ fn work_launch_requires_eu_consent_and_sends_the_confirmed_c5_request() {
     let (result, output) = run_agent_command(&transport, &secrets, &LAUNCH_ARGV);
     result.unwrap();
     let requests = transport.requests();
-    assert_eq!(requests[3].path, "/api/cloud-sessions");
-    assert_eq!(requests[3].method, HttpMethod::Post);
+    assert_eq!(requests[4].path, "/api/cloud-sessions");
+    assert_eq!(requests[4].method, HttpMethod::Post);
     assert_eq!(
-        body_of(&requests[3]),
+        body_of(&requests[4]),
         json!({
             "workRunId": WORK_ID, "agentId": "agent-1", "projectId": "project-codewhale",
             "repo": "octo-org/app", "provider": "github", "prompt": "Fix the build",
@@ -4576,22 +4459,23 @@ fn work_launch_is_replay_safe_after_the_work_has_already_started() {
     // instead of dying on a local "not queued" check.
     let secrets = signed_in();
     let transport = ScriptedTransport::new(vec![
+        offer_step(),
         reply(200, work_run("running")),
         reply(200, cloud_session()),
     ]);
     let (result, output) = run_agent_command(&transport, &secrets, &LAUNCH_ARGV);
     result.unwrap();
     let requests = transport.requests();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[1].path, "/api/cloud-sessions");
-    assert_eq!(body_of(&requests[1])["operationKey"], "launch-1");
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2].path, "/api/cloud-sessions");
+    assert_eq!(body_of(&requests[2])["operationKey"], "launch-1");
     assert!(output.contains("Work launched"));
 }
 
 #[test]
 fn work_launch_reports_unknown_and_refused_outcomes_without_guessing() {
     let secrets = signed_in();
-    let steps = |last: Scripted| vec![reply(200, work_run("running")), last];
+    let steps = |last: Scripted| vec![offer_step(), reply(200, work_run("running")), last];
     for lost in [
         Scripted::Unreachable,
         reply(504, json!({ "code": "gateway_timeout" })),

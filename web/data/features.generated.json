@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "6624afae8bf82de5e5178ef4c0e88ce8067c37337bda49f2b029131e65ed035d"
+    "sha256": "54ed9b7223bce5bdad5f5b1062f063d62ac574eba8958b97c2312a6a4f6415d1"
   },
   "features": [
     {
@@ -60,7 +60,7 @@
     {
       "id": "cloud-computer-dispatch",
       "name": "Cloud computer conversations",
-      "summary": "Run cloud conversations in terminal and Desktop. Trials require --eu-compute-opt-in and an eligible account.",
+      "summary": "Run cloud conversations in terminal and Desktop. Creating or starting a computer needs your agreement to its region.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -1212,7 +1212,7 @@
     {
       "id": "account-workspace-handoff",
       "name": "Account workspace handoff",
-      "summary": "Send an approved Git task to Codewhale Cloud, follow the result, export a patch, or stop the handoff.",
+      "summary": "Send an approved Git task to a cloud computer in the EU or the UK, follow the result, export a patch, or stop it.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"

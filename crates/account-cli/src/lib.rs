@@ -36,6 +36,7 @@ mod device_start;
 pub mod dispatch;
 mod handoff;
 pub mod machine;
+mod region;
 mod session;
 mod transport;
 
@@ -329,7 +330,7 @@ enum CloudAgentsCommand {
         /// Do not ask before launching (also needs --confirm-eu-compute).
         #[arg(long)]
         yes: bool,
-        /// Agree that repository code and Work files run on EU compute.
+        /// Agree that repository code and Work files run on EU or UK compute.
         #[arg(long)]
         confirm_eu_compute: bool,
     },
@@ -360,7 +361,7 @@ enum CloudAgentsCommand {
     },
     /// Quote offered computer time for Work. Nothing starts.
     ///
-    /// Prints the funding, EU placement and time disclosure plus a short-lived
+    /// Prints the funding, EU or UK placement and time disclosure plus a short-lived
     /// confirmation for `work-launch`. Reuse one --operation-key for the quote
     /// and the launch.
     WorkQuote {
@@ -379,11 +380,11 @@ enum CloudAgentsCommand {
         )]
         recovery_from: Option<String>,
     },
-    /// Start quoted Work on EU compute using the reviewed computer balance or trial.
+    /// Start quoted Work on EU or UK compute using the reviewed computer balance or trial.
     ///
     /// Requires the confirmation printed by `work-quote` and --confirm-eu-compute,
-    /// which agrees that repository code and Work files run on a cloud
-    /// computer in the EU. Re-running with the same --operation-key and --confirmation is
+    /// which agrees that repository code and Work files run on a cloud computer
+    /// in the EU or the UK. Re-running with the same --operation-key and --confirmation is
     /// safe: it replays the launch instead of starting another computer.
     WorkLaunch {
         id: String,
@@ -392,7 +393,7 @@ enum CloudAgentsCommand {
         /// Confirmation printed by `work-quote`; use - to read bounded piped stdin.
         #[arg(long)]
         confirmation: String,
-        /// Agree that repository code and Work files run on EU compute.
+        /// Agree that repository code and Work files run on EU or UK compute.
         #[arg(long)]
         confirm_eu_compute: bool,
         #[arg(
@@ -420,16 +421,28 @@ enum CloudComputersCommand {
         json: bool,
     },
     /// Save a Computer identity; compute is allocated only when it starts.
+    #[command(
+        long_about = "Save a Computer identity; compute is allocated only when it starts.\n\nSays where the computer will run. A terminal asks once; a script must name the region with --region."
+    )]
     Create {
         name: String,
         #[arg(
             long,
             alias = "boat-trial",
-            requires = "eu_compute_opt_in",
             help = "Use the trial option. Your account determines eligibility and hosting"
         )]
         computer_trial: bool,
-        #[arg(long, help = "Agree to run this computer's code and files in the EU")]
+        #[arg(
+            long,
+            value_enum,
+            help = "Agree to run this computer's code and files in this region"
+        )]
+        region: Option<region::ComputeRegion>,
+        #[arg(
+            long,
+            conflicts_with = "region",
+            help = "Older spelling of --region eu"
+        )]
         eu_compute_opt_in: bool,
     },
     /// Show one Computer; --json includes allowance and meter data.
@@ -446,7 +459,18 @@ enum CloudComputersCommand {
         json: bool,
     },
     /// Start a Computer, subject to the account's plan and capacity.
-    Start { id: String },
+    #[command(
+        long_about = "Start a Computer, subject to the account's plan and capacity.\n\nA terminal asks once. A script must name the region with --region. The command waits until the computer is running or queued. That can take several minutes, and stopping the command does not stop the computer."
+    )]
+    Start {
+        id: String,
+        #[arg(
+            long,
+            value_enum,
+            help = "Agree to run this computer's code and files in this region"
+        )]
+        region: Option<region::ComputeRegion>,
+    },
     /// Pause a Computer.
     Pause { id: String },
     /// Permanently delete a Computer and its provider allocation.
@@ -587,9 +611,17 @@ struct AccountComputer {
     owner_id: String,
     name: String,
     region: String,
+    #[serde(default)]
+    compute_region: Option<String>,
     status: String,
     #[serde(default)]
     start_queue_reason: String,
+}
+
+impl AccountComputer {
+    fn runs_in(&self) -> Option<region::ComputeRegion> {
+        region::ComputeRegion::parse(self.compute_region.as_deref())
+    }
 }
 
 #[derive(Deserialize)]
@@ -602,6 +634,8 @@ struct ComputerResponse {
     computer: AccountComputer,
     #[serde(default)]
     queued: bool,
+    #[serde(default)]
+    started: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -652,13 +686,6 @@ struct AccountGitHubBinding {
 #[derive(Deserialize)]
 struct GitHubBindingListResponse {
     bindings: Vec<AccountGitHubBinding>,
-}
-
-#[derive(Serialize)]
-struct ComputerCreateRequest<'a> {
-    name: &'a str,
-    #[serde(rename = "euComputeOptIn", skip_serializing_if = "Option::is_none")]
-    eu_compute_opt_in: Option<bool>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -1360,48 +1387,14 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
         expect_json(response, &[200])
     }
 
-    fn create_computer(
-        &self,
-        name: &str,
-        computer_trial: bool,
-        eu_compute_opt_in: bool,
-    ) -> Result<AccountComputer> {
-        if computer_trial && !eu_compute_opt_in {
-            bail!("A computer trial requires both --computer-trial and --eu-compute-opt-in");
-        }
-        let name = validate_computer_name(name)?;
-        let response = self.execute_authenticated(
-            HttpMethod::Post,
-            "/api/computers",
-            Some(json_body(&ComputerCreateRequest {
-                name: &name,
-                eu_compute_opt_in: eu_compute_opt_in.then_some(true),
-            })?),
-        )?;
-        let result: ComputerResponse = expect_json(response, &[200, 201])?;
-        Ok(result.computer)
-    }
-
-    fn computer_action(&self, id: &str, action: &str) -> Result<ComputerResponse> {
+    fn pause_computer(&self, id: &str) -> Result<ComputerResponse> {
         let id = validate_computer_id(id)?;
         let response = self.execute_authenticated(
             HttpMethod::Post,
-            &format!("/api/computers/{id}/{action}"),
-            None,
+            &format!("/api/computers/{id}/pause"),
+            Some(json_body(&serde_json::json!({}))?),
         )?;
-        let status = response.status;
-        let result: ComputerResponse = expect_json(
-            response,
-            if action == "start" {
-                &[200, 202]
-            } else {
-                &[200]
-            },
-        )?;
-        if status == 202 && !result.queued {
-            bail!("The Codewhale service returned a queued start without queue details");
-        }
-        Ok(result)
+        expect_json(response, &[200])
     }
 
     fn delete_computer(&self, id: &str) -> Result<()> {
@@ -2692,6 +2685,7 @@ fn run_agents<T: CloudTransport, W: Write>(
             let operation_key = operation_key.unwrap_or_else(|| format!("dispatch-o-{stamp}"));
             validate_operation_key(&message_id)?;
             validate_operation_key(&operation_key)?;
+            work::refuse_us_offer(client, "codewhale dispatch --show ID")?;
             let selected = prepare_work_agent(client, agent.as_deref())?;
             let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
             work::dispatch(
@@ -2812,6 +2806,13 @@ fn write_computer<W: Write>(out: &mut W, computer: &AccountComputer) -> Result<(
     writeln!(out, "Status: {}", printable(&computer.status))?;
     writeln!(
         out,
+        "Runs in: {}",
+        computer
+            .runs_in()
+            .map_or("not stated by the service", region::ComputeRegion::place)
+    )?;
+    writeln!(
+        out,
         "Workspace data region: {}",
         printable(&computer.region)
     )?;
@@ -2830,6 +2831,7 @@ fn run_computers<T: CloudTransport, W: Write>(
     client: &CloudClient<'_, T>,
     machine: &machine::MachineKeyEnv,
     out: &mut W,
+    input: Option<&mut dyn io::BufRead>,
 ) -> Result<()> {
     // Machine keys are intentionally narrower than an interactive account
     // session. A present key must never silently fall back to a human login.
@@ -2855,17 +2857,10 @@ fn run_computers<T: CloudTransport, W: Write>(
         }
         CloudComputersCommand::Create {
             name,
-            computer_trial,
+            computer_trial: _,
+            region,
             eu_compute_opt_in,
-        } => {
-            let computer = client.create_computer(&name, computer_trial, eu_compute_opt_in)?;
-            write_computer(out, &computer)?;
-            writeln!(
-                out,
-                "Saved Computer identity; compute is allocated when you start it."
-            )?;
-            Ok(())
-        }
+        } => region::create(client, out, &name, region, eu_compute_opt_in, input),
         CloudComputersCommand::Show { id, json } => {
             let response = client.computer(&id)?;
             if json {
@@ -2882,22 +2877,11 @@ fn run_computers<T: CloudTransport, W: Write>(
             }
             write_computer_json(out, &client.computer_usage(&id)?)
         }
-        CloudComputersCommand::Start { id } => {
-            let result = client.computer_action(&id, "start")?;
-            if result.queued {
-                writeln!(out, "Computer start queued.")?;
-                if !result.computer.start_queue_reason.is_empty() {
-                    writeln!(
-                        out,
-                        "Reason: {}",
-                        printable(&result.computer.start_queue_reason)
-                    )?;
-                }
-            }
-            write_computer(out, &result.computer)
+        CloudComputersCommand::Start { id, region } => {
+            region::start(client, out, &id, region, input)
         }
         CloudComputersCommand::Pause { id } => {
-            let result = client.computer_action(&id, "pause")?;
+            let result = client.pause_computer(&id)?;
             write_computer(out, &result.computer)
         }
         CloudComputersCommand::Delete { id, discard_files } => {
@@ -3079,10 +3063,10 @@ pub fn run(args: CloudArgs, profile: Option<&str>, config: &mut ConfigStore) -> 
     };
     let mut opener = |url: String| webbrowser::open(&url).is_ok();
     let mut sleeper = |duration| thread::sleep(duration);
-    let mut login_input = io::BufReader::new(io::stdin());
+    let mut input = io::BufReader::new(io::stdin());
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     run_with(
-        interactive.then_some(&mut login_input),
+        interactive.then_some(&mut input),
         args.command,
         &profile,
         &api_base.display,
@@ -3159,7 +3143,7 @@ pub fn reject_inline_api_key(api_key: Option<&str>) -> Result<()> {
 
 #[allow(clippy::too_many_arguments)]
 fn run_with<T: CloudTransport, W: Write>(
-    login_input: Option<&mut dyn io::BufRead>,
+    input: Option<&mut dyn io::BufRead>,
     command: CloudCommand,
     profile: &str,
     api_base: &str,
@@ -3197,7 +3181,7 @@ fn run_with<T: CloudTransport, W: Write>(
                 "Keeping your configured {} route.",
                 config.config.provider.as_str()
             )?;
-            if let Some(mut reader) = login_input
+            if let Some(mut reader) = input
                 && !enrolled
                 && !machine.is_present()
                 && api_base == DEFAULT_API_BASE
@@ -3323,7 +3307,7 @@ fn run_with<T: CloudTransport, W: Write>(
             }
         },
         CloudCommand::Computers(computers) => {
-            run_computers(computers.command, &client, machine, out)
+            run_computers(computers.command, &client, machine, out, input)
         }
         CloudCommand::Session(args) => computer::run(
             args,
@@ -3796,8 +3780,17 @@ fn is_vendor_code(code: &str) -> bool {
 
 fn neutral_error_text(code: &str) -> Option<&'static str> {
     Some(match code {
+        "computer_vm_region_opt_in_required" => {
+            "Cloud computers now run in the United States, and nothing was created or started. If you agree to that, run the command again with --region us"
+        }
         "computer_vm_eu_opt_in_required" => {
-            "This computer runs code and files in the EU. If you agree, add --eu-compute-opt-in to account computers create"
+            "Cloud computers now run in the EU or the UK, and nothing was created or started. If you agree to that, run the command again with --region eu"
+        }
+        "computer_region_mismatch" => {
+            "This computer is not in the region where the service runs computers now, so nothing was created or started. See where yours run with `codewhale account computers list`"
+        }
+        "computer_host_unavailable" => {
+            "The service no longer runs computers where this one is. Its records are kept. Use another computer, or create one with `codewhale account computers create NAME`"
         }
         "boat_task_replay_expired" | "work_task_replay_expired" => {
             "The earlier request can no longer be replayed and needs operator reconciliation"

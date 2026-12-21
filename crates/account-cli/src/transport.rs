@@ -11,6 +11,16 @@ use super::{
 
 const MAX_RESPONSE_BYTES: u64 = 256 * 1024;
 
+fn waits_for_a_computer(request: &CloudRequest) -> bool {
+    request.method == HttpMethod::Post
+        && (request.path == "/api/cloud-sessions"
+            || request
+                .path
+                .strip_prefix("/api/computers/")
+                .and_then(|path| path.strip_suffix("/start"))
+                .is_some_and(|id| validate_resource_id(id, "Computer").is_ok()))
+}
+
 #[derive(Clone)]
 pub(super) struct ReqwestTransport {
     base: Url,
@@ -31,14 +41,12 @@ impl ReqwestTransport {
             .context("failed to initialize the Codewhale account HTTP client")?;
         Ok(Self { base, client })
     }
-}
 
-impl CloudTransport for ReqwestTransport {
-    fn execute(&self, request: CloudRequest) -> Result<CloudResponse> {
-        self.execute_with_key(request, None)
-    }
-
-    fn execute_with_key(&self, request: CloudRequest, key: Option<&str>) -> Result<CloudResponse> {
+    pub(super) fn prepare(
+        &self,
+        request: CloudRequest,
+        key: Option<&str>,
+    ) -> Result<(reqwest::blocking::Request, u64)> {
         let url = self
             .base
             .join(request.path.trim_start_matches('/'))
@@ -83,9 +91,10 @@ impl CloudTransport for ReqwestTransport {
                 "application/json"
             },
         );
-        // Hosted launch waits for provider creation and guest bootstrap. Its
-        // HTTP deadline is separate from the guest's bounded trial runtime.
-        if request.method == HttpMethod::Post && request.path == "/api/cloud-sessions" {
+        // Hosted launch and computer start wait for provider creation and guest
+        // bootstrap. Their HTTP deadline is separate from the guest's bounded
+        // trial runtime.
+        if waits_for_a_computer(&request) {
             builder = builder.timeout(Duration::from_secs(600));
         }
         if let Some(token) = request.bearer {
@@ -99,7 +108,21 @@ impl CloudTransport for ReqwestTransport {
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(body);
         }
-        let response = builder.send().map_err(|source| {
+        let request = builder
+            .build()
+            .context("failed to build the Codewhale account request")?;
+        Ok((request, max_response_bytes))
+    }
+}
+
+impl CloudTransport for ReqwestTransport {
+    fn execute(&self, request: CloudRequest) -> Result<CloudResponse> {
+        self.execute_with_key(request, None)
+    }
+
+    fn execute_with_key(&self, request: CloudRequest, key: Option<&str>) -> Result<CloudResponse> {
+        let (request, max_response_bytes) = self.prepare(request, key)?;
+        let response = self.client.execute(request).map_err(|source| {
             CloudTransportError::new("could not reach the Codewhale service", source)
         })?;
         let status = response.status().as_u16();

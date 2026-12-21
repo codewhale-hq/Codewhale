@@ -172,12 +172,14 @@ codewhale account handoff stop local-fix
   `local-fix`. `start` sends the task you supply; it does not upload your
   conversation, attachments, or untracked files. The branch's current commit
   must be available in GitHub; the CLI does not push.
-- `--confirm` approves EU or UK cloud compute. Omit `--allow-allocation` to
-  refuse starting a new computer; you can still use compatible running
-  capacity. Review any tracked diff locally and pass `--include-edits` to
-  approve sending it. Patches cannot include paths with Git filter attributes
-  such as Git LFS; commit and push those changes first. For a Git branch
-  without a first commit, omit `--environment` and use
+- `--confirm` approves EU or UK cloud compute, the only place a handoff runs.
+  When your account's computers run in the United States, `start` stops before
+  sending anything; use [`codewhale dispatch`](CLOUD_DISPATCH.md) instead.
+- Omit `--allow-allocation` to refuse starting a new computer; you can still use
+  compatible running capacity. Review any tracked diff locally and pass
+  `--include-edits` to approve sending it. Patches cannot include paths with Git
+  filter attributes such as Git LFS; commit and push those changes first. For a
+  Git branch without a first commit, omit `--environment` and use
   `--snapshot --include-edits --allow-allocation` to send staged text files only.
 - `status` (also `list`) accepts one or more known local thread IDs; the
   service does not list all handoffs. `resume` is shorthand for `logs --follow`.
@@ -198,7 +200,7 @@ codewhale account handoff stop local-fix
 
 | Command | Use |
 | --- | --- |
-| `codewhale account computers` | List, create, pause and manage cloud computers. |
+| `codewhale account computers` | List, create, start, pause and manage cloud computers. See [where they run](CLOUD_DISPATCH.md#create-and-start-a-cloud-computer). |
 | `codewhale dispatch`, `codewhale account session` | Start or continue a conversation on a cloud computer. See [Cloud computer dispatch](CLOUD_DISPATCH.md). |
 | `codewhale account agents` | Manage named agents and their saved model. |
 | `codewhale account projects`, `codewhale account github` | List projects and the GitHub repositories the account may use. |

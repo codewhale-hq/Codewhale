@@ -18,18 +18,37 @@ printf 'Review the failing checks' | codewhale dispatch
 Dispatch selects your only running account computer and the configured model.
 When several computers are running, use `--computer COMPUTER_ID`. List them with
 `codewhale account computers list`. Dispatch does not allocate or start a computer implicitly.
+Add `--region us` or `--region eu` to send your task only if the computer runs there.
 
-## Create a cloud computer
+## Create and start a cloud computer
 
-If you agree to run your code and files in the EU, use
-`codewhale account computers create NAME --eu-compute-opt-in`. Without the
-opt-in flag, the CLI sends no consent and the service may decline the request.
-The older `--computer-trial` option requires the same explicit consent. Your account
-determines eligibility and usage charges. The service selects the configured host.
+The service decides where cloud computers run. Today that is the United States.
+Codewhale says where a computer will run before it creates or starts one, and
+needs your agreement to run your code and files there.
 
-Creation saves the computer. To start it, use `codewhale account computers start COMPUTER_ID`.
-Your account's compute allowance and the service's capacity limits still apply.
-You can also manage cloud computers in Desktop.
+```sh
+codewhale account computers create NAME
+codewhale account computers start COMPUTER_ID
+```
+
+In a terminal, each command asks once. In a script, name the region yourself:
+
+| Option | You agree to run in |
+| --- | --- |
+| `--region us` | The United States |
+| `--region eu` | The EU or the UK |
+
+Agreeing to one region never covers the other. If the service offers a different
+region, or changes it while you decide, the command says so and creates or starts
+nothing. A saved computer stays in its region: if the service no longer runs
+computers there, create a new one. The older `--eu-compute-opt-in` option of
+`create` means `--region eu`. A `--computer-trial` needs the same agreement.
+
+Creation saves the computer, and starting it uses computer time. Your account
+determines eligibility and usage charges, and the service's capacity limits still
+apply. `codewhale account computers list` and `show` print where each computer runs.
+If an answer is lost, the command says so and does not send the request again:
+check the list before you retry. You can also manage cloud computers in Desktop.
 
 ## Continue, inspect and stop
 
@@ -102,8 +121,10 @@ Do not start another conversation to recover an uncertain send.
 The earlier `dispatch` Agent Work flow, including its repository and file
 context options, remains available when an Agent Work option such as `--agent`
 or `--context-file` is supplied.
-Work-only flags cannot be mixed with computer conversations. This preview does
-not move local folders or repository checkouts into a VM.
+Work-only flags cannot be mixed with computer conversations. Agent Work runs
+only in the EU or the UK. When your account's computers run in the United States,
+its dispatch, quote and launch commands stop before sending anything. This preview
+does not move local folders or repository checkouts into a VM.
 
 Conversations on one computer share that computer's files. Select a separate
 computer when you need filesystem isolation.

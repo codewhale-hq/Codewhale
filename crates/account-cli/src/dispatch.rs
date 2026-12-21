@@ -32,7 +32,7 @@ pub struct DispatchArgs {
     /// Account dispatch: skip the question (needs --confirm-eu-compute).
     #[arg(long)]
     yes: bool,
-    /// Account dispatch: agree that repository code and Work files run on EU compute.
+    /// Account dispatch: agree that repository code and Work files run on EU or UK compute.
     #[arg(long)]
     confirm_eu_compute: bool,
     /// Account dispatch: replay key for a retry after an uncertain response.
