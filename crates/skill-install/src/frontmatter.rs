@@ -392,6 +392,14 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
                 metadata.insert(key, values?.join(", "));
                 i += 1;
             } else {
+                let quoted = value
+                    .starts_with(['"', '\''])
+                    .then(|| yaml_rust2::YamlLoader::load_from_str(value).ok())
+                    .flatten()
+                    .and_then(|documents| match documents.as_slice() {
+                        [yaml_rust2::Yaml::String(text)] => Some(text.clone()),
+                        _ => None,
+                    });
                 let unquoted = match value {
                     v if (v.starts_with('"') && v.ends_with('"') && v.len() >= 2)
                         || (v.starts_with('\'') && v.ends_with('\'') && v.len() >= 2) =>
@@ -401,7 +409,7 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
                     _ => value,
                 };
                 i += 1;
-                let mut text = unquoted.to_string();
+                let mut text = quoted.unwrap_or_else(|| unquoted.to_string());
                 // Wrapped plain scalars continue at a deeper indentation.
                 // A colon in that continuation belongs to the value, not a
                 // new metadata key. Quoted/flow values retain their grammar.
@@ -464,6 +472,18 @@ dependencies:
         assert_eq!(metadata["description"], "real routing");
         assert_eq!(metadata["metadata.name"], "impostor");
         assert_eq!(metadata["metadata.nested.name"], "deeper");
+        assert_eq!(metadata["license"], "MIT");
+    }
+
+    #[test]
+    fn quoted_scalars_follow_yaml_escapes_and_trailing_comments() {
+        let (metadata, _) = parse_frontmatter(
+            "---\nname: demo\ndescription: \"Run \\\"deploy\\\" first\"\nargument-hint: 'it''s a [path]'\nlicense: \"MIT\" # spdx\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(metadata["description"], "Run \"deploy\" first");
+        assert_eq!(metadata["argument-hint"], "it's a [path]");
         assert_eq!(metadata["license"], "MIT");
     }
 
