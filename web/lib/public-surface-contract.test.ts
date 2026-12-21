@@ -513,8 +513,11 @@ done
     expect(matrix.trust.telemetry).toContain(`Codewhale ${matrix.sourceCandidate.version} counts anonymous usage by default`);
     expect(matrix.trust.telemetry).toContain("discloses it at first launch");
     expect(matrix.trust.telemetry).toContain("policy notice version 6");
-    expect(matrix.trust.telemetry).toContain("Codewhale as the sole first-party collector");
-    expect(matrix.trust.telemetry).not.toMatch(/PostHog/i);
+    expect(matrix.trust.telemetry).toContain("policy notice version 6, naming Codewhale");
+    expect(matrix.trust.telemetry).not.toContain("naming Codewhale and PostHog");
+    expect(matrix.trust.telemetry).toContain("optional PostHog forwarding for eligible legacy schema-3/v3 and schema-2/v2 batches");
+    expect(matrix.trust.telemetry).toContain("verified IP-safe egress");
+    expect(matrix.trust.telemetry).toContain("current schema v4/6/5 batches stay first-party only");
     expect(matrix.trust.telemetry).toContain("earlier 0.9.11 release asked first");
     expect(matrix.trust.telemetry).toContain("never records any acceptance");
     expect(matrix.trust.telemetry).toContain("opt-out recorded under the earlier opt-in policy stays off");

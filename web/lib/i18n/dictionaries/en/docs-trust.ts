@@ -57,14 +57,14 @@ export const docsTrust: DocsTrustDict = {
       title: "Know what usage counting sends",
       blocks: [
         {
-          p: "Codewhale counts anonymous usage by default and says so the first time you launch it, naming Codewhale as the sole first-party collector. Here is exactly what it covers:",
+          p: "Codewhale counts anonymous usage by default and says so the first time you launch it, naming Codewhale. Here is exactly what it covers:",
         },
         {
           rows: [
             ["Never sent", "Prompts, responses, code, diffs, file contents, file or repository or branch names, paths, model ids outside the bundled public catalog, MCP server names, API keys or tokens, error message text, keystrokes, or any per-turn or per-tool timeline."],
             ["Sent while on", "Version and platform classes, session length and outcome, built-in provider IDs, bundled public-catalog model IDs (custom/private/local models map to \"other\"), aggregate token totals, built-in tool call and error counts, feature and error counts as fixed categories, and a random install id that changes every 90 days."],
             ["Where it goes", "`https://telemetry.codewhale.net/v1/telemetry`, a first-party service whose source is in the repository. It stores no IP address, country, or location, keeps no request logs, and holds raw data for three months; only aggregate daily totals with no install id are kept longer."],
-            ["First-party only", "Counts are stored only in Codewhale's Cloudflare Analytics Engine ingest; no third-party analytics processor is used."],
+            ["PostHog", "Forwarding to PostHog happens only for validated legacy schema-3 / notice-5 and schema-2 / consent-4 batches, only if the service operator configures it separately with verified IP-safe egress; it carries the same fields and nothing more. Current schema 4, 6 and website schema 5 stay first-party only."],
           ],
         },
       ],
