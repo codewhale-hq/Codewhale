@@ -526,10 +526,29 @@ fn close_keys_and_shell_shortcuts() {
         ViewAction::Close
     ));
 
-    assert!(shell_shortcut(&key(KeyCode::F(6))).is_some());
-    assert!(shell_shortcut(&KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL)).is_some());
-    assert!(shell_shortcut(&KeyEvent::new(KeyCode::F(6), KeyModifiers::SHIFT)).is_none());
-    assert!(shell_shortcut(&key(KeyCode::Char('v'))).is_none());
+    let workspace = tempfile::tempdir().unwrap();
+    let mut app = crate::tui::test_support::test_app_with_options(
+        crate::tui::test_support::test_tui_options(workspace.path()),
+    );
+    let board = KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL);
+    assert!(
+        shell_shortcut(&app, &KeyEvent::new(KeyCode::F(6), KeyModifiers::SHIFT)).is_none()
+            && shell_shortcut(&app, &key(KeyCode::Char('v'))).is_none()
+    );
+
+    shell_shortcut(&app, &key(KeyCode::F(6))).unwrap()(&mut app);
+    assert_eq!(app.view_stack.top_kind(), Some(ModalKind::AgentView));
+    assert!(shell_shortcut(&app, &key(KeyCode::F(6))).is_none());
+    assert!(shell_shortcut(&app, &board).is_none());
+    app.view_stack.handle_key(key(KeyCode::F(6)));
+    assert!(app.view_stack.is_empty());
+
+    shell_shortcut(&app, &board).unwrap()(&mut app);
+    assert_eq!(app.view_stack.top_kind(), Some(ModalKind::AgentBoard));
+    assert!(shell_shortcut(&app, &board).is_none());
+    assert!(shell_shortcut(&app, &key(KeyCode::F(6))).is_some());
+    app.view_stack.handle_key(board);
+    assert!(app.view_stack.is_empty());
 }
 
 #[test]

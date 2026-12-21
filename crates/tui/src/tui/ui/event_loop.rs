@@ -7052,7 +7052,7 @@ pub(crate) async fn run_event_loop(
                 continue;
             }
 
-            if let Some(open) = crate::tui::agent_view::shell_shortcut(&key) {
+            if let Some(open) = crate::tui::agent_view::shell_shortcut(app, &key) {
                 open(app);
                 app.needs_redraw = true;
                 continue;

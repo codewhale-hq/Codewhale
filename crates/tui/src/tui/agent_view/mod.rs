@@ -1072,10 +1072,13 @@ pub(crate) fn open_from_app(app: &mut App) {
     app.view_stack.push(view);
 }
 
-pub(crate) fn shell_shortcut(key: &KeyEvent) -> Option<fn(&mut App)> {
-    if key_shortcuts::is_agent_view_shortcut(key) {
+pub(crate) fn shell_shortcut(app: &App, key: &KeyEvent) -> Option<fn(&mut App)> {
+    let open = app.view_stack.top_kind();
+    if open == Some(ModalKind::AgentView) {
+        None
+    } else if key_shortcuts::is_agent_view_shortcut(key) {
         Some(open_from_app)
-    } else if key_shortcuts::is_agent_board_shortcut(key) {
+    } else if key_shortcuts::is_agent_board_shortcut(key) && open != Some(ModalKind::AgentBoard) {
         Some(crate::tui::agent_board::open_from_app)
     } else {
         None
