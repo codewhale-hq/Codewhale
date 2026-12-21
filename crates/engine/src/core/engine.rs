@@ -10843,11 +10843,7 @@ impl Engine {
     }
 
     fn conversation_loadout(&self) -> crate::conversation_modes::Loadout {
-        if self.creator_available
-            && self.child_host.is_none()
-            && self.rlm_host.is_none()
-            && !self.api_config.runtime_chat_isolated
-        {
+        if self.creator_eligible() {
             crate::conversation_modes::loadout(self.session.agent_preset.as_deref())
         } else {
             crate::conversation_modes::Loadout::STANDARD
@@ -10933,8 +10929,11 @@ impl Engine {
                 self.api_config.extension_host.as_ref(),
             );
             let plugin_creator_enabled = self.config.features.enabled(Feature::PluginCreator);
-            crate::conversation_modes::creator_unavailable_reason(options, plugin_creator_enabled)
-                .await
+            tokio::select! {
+                biased;
+                () = self.cancel_token.cancelled() => return,
+                reason = crate::conversation_modes::creator_unavailable_reason(options, plugin_creator_enabled) => reason,
+            }
         } else {
             None
         };

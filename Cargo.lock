@@ -1949,6 +1949,7 @@ dependencies = [
  "codewhale-telemetry",
  "codewhale-tools",
  "codewhale-tui-kit",
+ "codewhale-tui-persistence",
  "codewhale-util",
  "codewhale-workflow",
  "colored",
@@ -2013,6 +2014,21 @@ dependencies = [
  "syntect",
  "unicode-segmentation",
  "unicode-width",
+]
+
+[[package]]
+name = "codewhale-tui-persistence"
+version = "0.10.6"
+dependencies = [
+ "codewhale-engine",
+ "codewhale-models",
+ "codewhale-runtime",
+ "codewhale-util",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

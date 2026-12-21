@@ -362,9 +362,9 @@ move_to_recovery() {
   stored="$recovery_dir/$(printf '%03d' "$recovery_seq")-$(basename "$file")"
   digest="$(sha256_file "$file" | tr '[:upper:]' '[:lower:]')"
   size="$(wc -c < "$file" | tr -d ' ')"
+  printf '%s\t%s\n' "$stored" "$file" >> "$forced_backups" || fail "cannot record how to restore $file; it was not replaced"
   mv "$file" "$stored" || fail "cannot move $file to the recovery folder; it was not replaced"
   printf '%s\t%s\t%s\t%s\n' "$file" "$stored" "$digest" "$size" >> "$recovery_dir/manifest.tsv"
-  printf '%s\t%s\n' "$stored" "$file" >> "$forced_backups"
 }
 
 stage=""
@@ -457,14 +457,13 @@ check_destination() {
       say "Upgrading $destination (previous file kept in $recovery_dir for 30 days)"
       return
     fi
-    cat >&2 <<EOF
-codewhale install: $destination is not a Codewhale release file this installer can upgrade
-(it is a symlink, belongs to another user, or is a different program). It was not changed.
-To install beside it, choose a fresh directory:
-  curl -fsSL https://codewhale.net/install.sh | CODEWHALE_INSTALL_DIR="\$HOME/.local/codewhale/bin" sh
-To move a regular file you own aside and install anyway (it goes to ~/.codewhale/recovery, not deleted):
-  curl -fsSL https://codewhale.net/install.sh | CODEWHALE_FORCE_REINSTALL=1 sh
-EOF
+    printf '%s\n' \
+      "codewhale install: $destination is not a Codewhale release file this installer can upgrade" \
+      '(it is a symlink, belongs to another user, or is a different program). It was not changed.' \
+      'To install beside it, choose a fresh directory:' \
+      '  curl -fsSL https://codewhale.net/install.sh | CODEWHALE_INSTALL_DIR="$HOME/.local/codewhale/bin" sh' \
+      'To move a regular file you own aside and install anyway (it goes to ~/.codewhale/recovery, not deleted):' \
+      '  curl -fsSL https://codewhale.net/install.sh | CODEWHALE_FORCE_REINSTALL=1 sh' >&2
     exit 1
   fi
 }

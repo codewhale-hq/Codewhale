@@ -22,6 +22,9 @@ contract.
 Hooks fire in the interactive TUI and in the engine turn loop, which the
 Runtime API threads behind the desktop app and web drive as well.
 
+To record lifecycle events without running a shell command, configure the
+optional [lifecycle outbox](CONFIGURATION.md#lifecycle-outbox-lifecycle_outbox).
+
 | Surface | Fires hooks |
 | --- | --- |
 | `codewhale` / `codew` interactive TUI | yes |

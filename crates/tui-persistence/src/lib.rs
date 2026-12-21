@@ -272,11 +272,11 @@ impl PersistActorHandle {
     }
 
     /// Whether the latest save of each session document landed.
-    pub(crate) fn session_save_health(&self) -> SaveHealthReading {
+    pub fn session_save_health(&self) -> SaveHealthReading {
         self.tx.health.reading()
     }
 
-    pub(crate) fn record_skipped_session_save(&self, session_id: &str, reason: &str) {
+    pub fn record_skipped_session_save(&self, session_id: &str, reason: &str) {
         self.tx.health.record_skipped(session_id, reason);
     }
 
@@ -368,7 +368,7 @@ static ACTOR_TX: OnceLock<PersistActorHandle> = OnceLock::new();
 
 static SIGNAL_CHECKPOINT: Mutex<Option<oneshot::Sender<oneshot::Sender<()>>>> = Mutex::new(None);
 
-pub(crate) fn register_signal_checkpoint() -> oneshot::Receiver<oneshot::Sender<()>> {
+pub fn register_signal_checkpoint() -> oneshot::Receiver<oneshot::Sender<()>> {
     let (tx, rx) = oneshot::channel();
     *SIGNAL_CHECKPOINT
         .lock()
@@ -376,7 +376,7 @@ pub(crate) fn register_signal_checkpoint() -> oneshot::Receiver<oneshot::Sender<
     rx
 }
 
-pub(crate) async fn flush_for_signal_exit() {
+pub async fn flush_for_signal_exit() {
     let Some(handle) = ACTOR_TX.get() else {
         return;
     };
@@ -427,7 +427,7 @@ pub fn persist(request: PersistRequest) {
     let _ = persist_checked(request);
 }
 
-pub(crate) fn persist_checked(request: PersistRequest) -> Result<(), String> {
+pub fn persist_checked(request: PersistRequest) -> Result<(), String> {
     let label = request_label(&request);
     let receipt = request.receipt();
     if try_persist(request) {
@@ -453,7 +453,7 @@ pub(crate) fn persist_checked(request: PersistRequest) -> Result<(), String> {
 
 /// Order synchronous lifecycle saves after all previously queued snapshots.
 /// Refuse a single-thread runtime rather than deadlocking its persistence task.
-pub(crate) fn flush_before_transition() -> Result<(), String> {
+pub fn flush_before_transition() -> Result<(), String> {
     let Some(handle) = ACTOR_TX.get() else {
         return Ok(());
     };
@@ -501,11 +501,11 @@ fn request_label(request: &PersistRequest) -> &'static str {
 /// Graph projections use this acknowledgement as their publish boundary.
 /// [`PersistActorHandle::session_save_health`] of the global actor; `None`
 /// before it starts.
-pub(crate) fn session_save_health() -> Option<SaveHealthReading> {
+pub fn session_save_health() -> Option<SaveHealthReading> {
     ACTOR_TX.get().map(PersistActorHandle::session_save_health)
 }
 
-pub(crate) fn record_skipped_session_save(session_id: &str, reason: &str) {
+pub fn record_skipped_session_save(session_id: &str, reason: &str) {
     if let Some(handle) = ACTOR_TX.get() {
         handle.record_skipped_session_save(session_id, reason);
     }
@@ -950,10 +950,10 @@ fn flush_inner(
 /// A later successful save of the same session clears its entry, so a
 /// transient failure does not leave a standing alarm.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct SessionSaveHealth(Arc<std::sync::Mutex<SaveHealthState>>);
+pub struct SessionSaveHealth(Arc<std::sync::Mutex<SaveHealthState>>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SaveHealthFailure {
+pub enum SaveHealthFailure {
     Io(std::io::ErrorKind),
     Skipped(String),
 }
@@ -976,10 +976,10 @@ struct SaveHealthState {
 
 /// One reading of [`SessionSaveHealth`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SaveHealthReading {
-    pub(crate) generation: u64,
+pub struct SaveHealthReading {
+    pub generation: u64,
     /// A session whose latest save failed, and how, while any has.
-    pub(crate) failing: Option<(String, SaveHealthFailure)>,
+    pub failing: Option<(String, SaveHealthFailure)>,
 }
 
 impl SessionSaveHealth {
@@ -1035,7 +1035,6 @@ impl SessionSaveHealth {
 }
 
 #[cfg(test)]
-#[path = "persistence_actor/tests.rs"]
 mod backlog_measurement_tests;
 
 #[cfg(test)]
@@ -1485,68 +1484,6 @@ mod tests {
         let healed = handle.session_save_health();
         assert_eq!(healed.failing, None, "a later save clears the failure");
         assert!(healed.generation > failed.generation);
-
-        handle.try_send(PersistRequest::Shutdown);
-        task.await.expect("persistence actor join");
-    }
-
-    #[tokio::test]
-    async fn successful_completed_commit_retires_skipped_snapshot_notice() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let sessions_dir = tmp.path().join("sessions");
-        let manager = SessionManager::new(sessions_dir).expect("manager");
-        let mut session = codewhale_engine::session_manager::create_saved_session_with_mode(
-            &[],
-            "deepseek-v4-pro",
-            tmp.path(),
-            0,
-            None,
-            Some("agent"),
-        );
-        session.write_receipt = Some(
-            manager
-                .expect_absent_session(&session.metadata.id)
-                .expect("native fresh source"),
-        );
-        session
-            .capture_publication(codewhale_engine::session_manager::SessionWriteOwner::control())
-            .expect("native producer");
-        let session_id = session.metadata.id.clone();
-        let (handle, task) = spawn_persistence_actor(manager);
-        let mut app = crate::tui::test_support::test_app_with_options(
-            crate::tui::test_support::test_tui_options(std::path::PathBuf::from(".")),
-        );
-        app.status_toasts.clear();
-        let mut seen = 0;
-
-        let reason = "Engine session snapshot timed out after 2000 ms";
-        handle.record_skipped_session_save(&session_id, reason);
-        crate::tui::ui::surface_session_save_health(
-            &mut app,
-            Some(handle.session_save_health()),
-            &mut seen,
-        );
-        assert_eq!(app.status_toasts.len(), 1, "the skipped save is surfaced");
-        assert!(
-            app.status_toasts[0].text.contains(reason),
-            "{:?}",
-            app.status_toasts
-        );
-
-        handle.try_send(PersistRequest::CompletedCommit { session });
-        let (reply, receiver) = tokio::sync::oneshot::channel();
-        handle.try_send(PersistRequest::FlushAndReport { reply });
-        receiver.await.expect("flush");
-        assert_eq!(handle.session_save_health().failing, None);
-        crate::tui::ui::surface_session_save_health(
-            &mut app,
-            Some(handle.session_save_health()),
-            &mut seen,
-        );
-        assert!(
-            app.status_toasts.is_empty(),
-            "the successful save retires the notice"
-        );
 
         handle.try_send(PersistRequest::Shutdown);
         task.await.expect("persistence actor join");

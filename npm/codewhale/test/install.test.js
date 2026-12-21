@@ -233,11 +233,11 @@ test("manual binaries with mismatched checksums are not adopted", async (t) => {
     assetName,
     "0.8.25",
     async () => new Map([[assetName, sha256(Buffer.from("different bytes"))]]),
-    `${target}.version`,
   );
 
   assert.equal(adopted, false);
   assert.equal(await exists(`${target}.version`), false);
+  assert.equal(await exists(`${target}.verified.json`), false);
 });
 
 test("resolvePackageVersion honors codewhaleBinaryVersion precedence (#3769)", () => {

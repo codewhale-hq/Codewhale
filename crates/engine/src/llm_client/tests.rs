@@ -120,6 +120,31 @@ fn retryability_distinguishes_transient_failures_from_durable_failures() {
 }
 
 #[test]
+fn rate_limit_display_omits_blank_details_and_preserves_retry_guidance() {
+    for (body, headline) in [
+        ("", "Rate limit exceeded"),
+        (" \t\n", "Rate limit exceeded"),
+        (
+            "Too many requests",
+            "Rate limit exceeded: Too many requests",
+        ),
+    ] {
+        let error = LlmError::from_http_response(429, body);
+        assert_eq!(error.to_string(), headline);
+        assert_eq!(
+            error.into_non_retryable().to_string(),
+            format!("{headline}; automatic retry stopped")
+        );
+        let delay = Some(Duration::from_secs(120));
+        let window = LlmError::from_http_response_with_retry_hints(429, body, delay, None);
+        assert_eq!(
+            window.into_non_retryable().to_string(),
+            format!("{headline}; quota window resets in 2m00s; automatic retry stopped")
+        );
+    }
+}
+
+#[test]
 fn quota_window_display_prints_reset_time_as_plain_text() {
     let windowed = LlmError::QuotaWindow {
         message: "Free usage limit reached".into(),

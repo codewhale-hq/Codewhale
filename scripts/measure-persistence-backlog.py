@@ -19,7 +19,7 @@ RUSTC_VERSION_ENV = "CODEWHALE_TEST_PERSISTENCE_BACKLOG_RUSTC_VERSION"
 CARGO_VERSION_ENV = "CODEWHALE_TEST_PERSISTENCE_BACKLOG_CARGO_VERSION"
 ROOT = Path(__file__).resolve().parent.parent
 TEST_NAME = (
-    "tui::persistence_actor::backlog_measurement_tests::"
+    "backlog_measurement_tests::"
     "write_paused_persistence_backlog_measurement_receipt"
 )
 
@@ -34,14 +34,11 @@ def measurement_command() -> list[str]:
         "test",
         "--locked",
         # Match the feature set CI's `cargo nextest run --workspace
-        # --all-features` already built. Default features are a *different*
-        # unification (this crate's `--all-features` adds `web` and
-        # `long-running-tests`), so asking for them here rebuilt the crate and
-        # its dependents from scratch — ten minutes of the macOS leg spent
-        # recompiling artifacts the previous step had already produced.
+        # --all-features` already built. This crate defines no features of its
+        # own, so the flag resolves to the same graph and costs nothing here.
         "--all-features",
         "-p",
-        "codewhale-tui",
+        "codewhale-tui-persistence",
         "--lib",
         TEST_NAME,
         "--",

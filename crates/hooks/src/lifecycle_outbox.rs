@@ -587,7 +587,7 @@ fn append_batch_locked_sync(
             let mut file = crate::open_private_append_sync(path)?;
             if needs_leading_newline {
                 file.write_all(b"\n")
-                    .context("failed to terminate torn outbox line")?;
+                    .context("failed to terminate outbox line")?;
             }
             for line in &lines {
                 let mut record = Vec::with_capacity(line.len() + 1);
@@ -638,30 +638,17 @@ fn recover_tail_state_sync(path: &Path) -> Result<OutboxTailState> {
             needs_leading_newline: false,
         });
     }
-    let start = len.saturating_sub(SEQ_RECOVERY_TAIL_BYTES);
+    let start = len.saturating_sub(SEQ_RECOVERY_TAIL_BYTES + 1);
     file.seek(SeekFrom::Start(start))?;
     let mut tail = vec![0u8; (len - start) as usize];
     file.read_exact(&mut tail)?;
 
     let needs_leading_newline = tail.last() != Some(&b'\n');
-    let mut scan = match tail.iter().rposition(|byte| *byte == b'\n') {
-        // Bytes after the final newline are a torn trailing line from a crash
-        // mid-write; scan only complete newline-terminated lines before it.
-        Some(last_nl) => &tail[..last_nl],
-        None => {
-            return Ok(OutboxTailState {
-                next_seq: 1,
-                nonce: None,
-                needs_leading_newline,
-            });
+    let mut lines = tail.rsplit(|byte| *byte == b'\n').peekable();
+    while let Some(line_bytes) = lines.next() {
+        if start != 0 && lines.peek().is_none() {
+            break;
         }
-    };
-
-    loop {
-        let (line_bytes, rest) = match scan.iter().rposition(|byte| *byte == b'\n') {
-            Some(idx) => (&scan[idx + 1..], Some(&scan[..idx])),
-            None => (scan, None),
-        };
         if let Ok(line) = std::str::from_utf8(line_bytes) {
             let trimmed = line.trim();
             if !trimmed.is_empty()
@@ -680,17 +667,12 @@ fn recover_tail_state_sync(path: &Path) -> Result<OutboxTailState> {
                 });
             }
         }
-        match rest {
-            Some(next_scan) => scan = next_scan,
-            None => {
-                return Ok(OutboxTailState {
-                    next_seq: 1,
-                    nonce: None,
-                    needs_leading_newline,
-                });
-            }
-        }
     }
+    Ok(OutboxTailState {
+        next_seq: 1,
+        nonce: None,
+        needs_leading_newline,
+    })
 }
 
 /// Recover the seq to continue from: the `seq` of the outbox file's last
@@ -1341,6 +1323,69 @@ mod tests {
             .collect();
         let seqs: Vec<u64> = parsed.iter().map(|env| env.seq).collect();
         assert_eq!(seqs, vec![1, 2, 3]);
+    }
+
+    #[tokio::test]
+    async fn reopen_preserves_valid_final_record_without_newline() {
+        for record_count in [1_u64, 2] {
+            let (_dir, path) = temp_outbox_path("events.jsonl");
+            let first = LifecycleOutbox::new(Some(path.clone()), None, None);
+            for _ in 0..record_count {
+                first.emit(event("turn_start", "turn.started"));
+            }
+            first.flush(Duration::from_secs(5)).await.expect("flush");
+            drop(first);
+
+            let raw = tokio::fs::read_to_string(&path).await.expect("read outbox");
+            let without_newline = raw.strip_suffix('\n').expect("final newline");
+            tokio::fs::write(&path, without_newline)
+                .await
+                .expect("remove final newline");
+
+            let second = LifecycleOutbox::new(Some(path.clone()), None, None);
+            second.emit(event("turn_end", "turn.completed"));
+            second.flush(Duration::from_secs(5)).await.expect("flush");
+
+            let raw = tokio::fs::read_to_string(&path).await.expect("read outbox");
+            let parsed: Vec<RuntimeEventEnvelope> = raw
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("parse envelope"))
+                .collect();
+            let seqs: Vec<u64> = parsed.iter().map(|env| env.seq).collect();
+            assert_eq!(seqs, (1..=record_count + 1).collect::<Vec<_>>());
+            let nonce = parsed[0].extra[OUTBOX_NONCE_FIELD]
+                .as_str()
+                .expect("outbox nonce");
+            for envelope in &parsed[1..] {
+                assert_eq!(envelope.extra[OUTBOX_NONCE_FIELD].as_str(), Some(nonce));
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_distinguishes_an_aligned_tail_from_a_truncated_record() {
+        let (_dir, path) = temp_outbox_path("boundary.jsonl");
+        let batch = build_batch_envelopes(
+            &path,
+            &[event("turn_start", "turn.started")],
+            2,
+            "original",
+            false,
+        )
+        .expect("encode record");
+        let mut bytes = format!("prefix\n{}\n", batch.lines[0]).into_bytes();
+        bytes.resize(b"prefix\n".len() + SEQ_RECOVERY_TAIL_BYTES as usize, b'x');
+        std::fs::write(&path, &bytes).expect("aligned tail");
+        let state = recover_tail_state_sync(&path).expect("recover aligned record");
+        assert_eq!(state.next_seq, 3);
+        assert_eq!(state.nonce.as_deref(), Some("original"));
+        assert!(state.needs_leading_newline);
+
+        bytes[b"prefix".len()] = b'x';
+        std::fs::write(&path, &bytes).expect("truncated record");
+        let state = recover_tail_state_sync(&path).expect("skip truncated record");
+        assert_eq!(state.next_seq, 1);
+        assert_eq!(state.nonce, None);
     }
 
     #[tokio::test]

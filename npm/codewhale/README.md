@@ -45,7 +45,20 @@ Linux x64 it concurrently probes the GitHub Releases and CNB first-party
 checksum manifests for this package version, locks the first source that
 validates, and downloads binaries only from that source. If GitHub release
 assets are temporarily unreachable, install continues and the wrapper retries
-the download on first run.
+missing downloads on first use. A checksum failure still fails installation
+even if the other download hit a temporary network error. With pnpm the
+optional postinstall defers both downloads to first use.
+
+Before going offline after an upgrade, check that `codewhale --version` and
+`codew --version` both print the native version. A successful npm install
+can leave only the wrapper. Once the assets are accessible again, run
+`npm rebuild codewhale` in the project to retry a local installation.
+
+Each command checks its own cached binary against the version, platform asset
+and SHA-256 recorded at installation. A verified `codewhale` or `codew` can
+start offline even if the other binary is missing. Older caches with only a
+version marker need a manifest check once. If the requested binary cannot
+start, `--version` and `-V` print wrapper diagnostics and exit nonzero.
 
 ## First run
 
@@ -112,7 +125,7 @@ guide.
 | `CODEWHALE_VERSION` | Override the release version to download. |
 | `CODEWHALE_GITHUB_REPO` | Override the source repo. Defaults to `codewhale-hq/CodeWhale`. |
 | `CODEWHALE_FORCE_DOWNLOAD=1` | Force download even when the cached binary is already present. |
-| `CODEWHALE_DISABLE_INSTALL=1` | Skip install-time download. |
+| `CODEWHALE_DISABLE_INSTALL=1` | Skip downloads. At runtime the requested binary must already be verified. |
 | `CODEWHALE_OPTIONAL_INSTALL=1` | Make install-time retryable download failures warn and exit `0` instead of failing `npm install`. |
 | `CODEWHALE_QUIET_INSTALL=1` | Suppress installer progress messages. |
 | `CODEWHALE_DOWNLOAD_TIMEOUT_MS` | Override the total download budget. |
@@ -125,9 +138,10 @@ legacy aliases, after the canonical Codewhale names.
 ### Proxies
 
 Downloads respect `HTTPS_PROXY` / `HTTP_PROXY` (CONNECT tunneling included)
-and `NO_PROXY`, so the wrapper works behind corporate proxies. For fully
-offline installs, set `CODEWHALE_DISABLE_INSTALL=1` or point
-`CODEWHALE_RELEASE_BASE_URL` at a local mirror.
+and `NO_PROXY`, so the wrapper works behind corporate proxies. On a fresh
+install, `CODEWHALE_DISABLE_INSTALL=1` leaves only the wrapper. To prepare
+for offline use, allow the installer to verify the binaries first. You can
+point `CODEWHALE_RELEASE_BASE_URL` at a local mirror for this step.
 
 ## Release integrity
 

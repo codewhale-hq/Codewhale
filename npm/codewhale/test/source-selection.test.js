@@ -1,10 +1,15 @@
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
+const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const http = require("node:http");
+const https = require("node:https");
+const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
+const { Readable } = require("node:stream");
 const test = require("node:test");
+const tls = require("node:tls");
 
 const {
   CHECKSUM_MANIFEST,
@@ -16,7 +21,7 @@ const {
   shouldRaceFirstPartyMirrors,
   transportOptions,
 } = require("../scripts/artifacts");
-const { run, _internal } = require("../scripts/install");
+const { getBinaryPath, run, _internal } = require("../scripts/install");
 
 const VERSION = "0.9.10";
 const REPO = "codewhale-hq/CodeWhale";
@@ -366,6 +371,75 @@ test("explicit release base and CNB override take precedence over the race", asy
   assert.deepEqual(fetched, [`${cnbReleaseBaseUrl(VERSION)}${CHECKSUM_MANIFEST}`]);
 });
 
+test("explicit IPv6 HTTPS mirror uses bare socket hosts and bracketed authorities", async (t) => {
+  const baseUrl = "https://[::1]:8443/assets/";
+  const files = { [CODEWHALE_ASSET]: "ipv6-codewhale", [CODEW_ASSET]: "ipv6-codew" };
+  const manifest = manifestFor(files);
+  const select = () => _internal.selectReleaseSource(linuxSelectOptions({
+    env: { CODEWHALE_RELEASE_BASE_URL: baseUrl },
+  }));
+
+  for (const [name, value] of Object.entries({
+    HTTPS_PROXY: "http://[::2]:8080",
+    NO_PROXY: "[::1]:8443",
+  })) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+
+  let connectRequest;
+  const proxySocket = new EventEmitter();
+  proxySocket.write = (data) => {
+    connectRequest = data;
+    proxySocket.emit("data", Buffer.from("HTTP/1.1 200 Connection Established\r\n\r\n"));
+  };
+  const connectProxy = t.mock.method(net, "connect", () => {
+    process.nextTick(() => proxySocket.emit("connect"));
+    return proxySocket;
+  });
+  const tlsSocket = new EventEmitter();
+  const connectTls = t.mock.method(tls, "connect", () => {
+    process.nextTick(() => tlsSocket.emit("secureConnect"));
+    return tlsSocket;
+  });
+  const request = t.mock.method(https, "request", (options, respond) => {
+    assert.equal(options.headers.Host, "[::1]:8443");
+    assert.equal(options.path, `/assets/${CHECKSUM_MANIFEST}`);
+    return Object.assign(new EventEmitter(), {
+      end: () => respond(Object.assign(Readable.from([manifest]), { statusCode: 200, headers: {} })),
+    });
+  });
+
+  const directSource = await select();
+  assert.equal(directSource.id, "override");
+  assert.equal(directSource.baseUrl, baseUrl);
+  assert.deepEqual(directSource.checksums, new Map(
+    Object.entries(files).map(([asset, body]) => [asset, sha256(body)]),
+  ));
+  assert.equal(request.mock.calls[0].arguments[0].host, "::1");
+  for (const entry of ["::1", "0:0:0:0:0:0:0:1", "[0:0:0:0:0:0:0:1]:8443"]) {
+    process.env.NO_PROXY = entry;
+    assert.deepEqual(await select(), directSource);
+  }
+  assert.equal(connectProxy.mock.callCount(), 0);
+
+  process.env.NO_PROXY = "localhost";
+  assert.deepEqual(await select(), directSource);
+  assert.equal(connectProxy.mock.callCount(), 1);
+  assert.deepEqual(connectProxy.mock.calls[0].arguments[0], { host: "::2", port: 8080 });
+  assert.deepEqual(connectRequest.split("\r\n").slice(0, 2), [
+    "CONNECT [::1]:8443 HTTP/1.1",
+    "Host: [::1]:8443",
+  ]);
+  const [tlsOptions] = connectTls.mock.calls[0].arguments;
+  assert.equal(tlsOptions.host, "::1");
+  assert.equal(tlsOptions.servername, undefined);
+});
+
 test("locked source downloads each required binary once from the winner", async (t) => {
   const dir = await makeTempDir(t);
   const cnbWhale = Buffer.from("cnb-codewhale-bytes");
@@ -445,6 +519,207 @@ test("locked source downloads each required binary once from the winner", async 
       "",
     ].join("\n"),
   );
+});
+
+async function verifiedPair(t) {
+  const dir = await makeTempDir(t);
+  const content = Buffer.from("verified CLI");
+  const paths = {
+    codewhale: { asset: CODEWHALE_ASSET, target: path.join(dir, "codewhale") },
+    codew: { asset: CODEW_ASSET, target: path.join(dir, "codew") },
+  };
+  const options = {
+    env: { CODEWHALE_VERSION: VERSION, CODEWHALE_RELEASE_BASE_URL: "https://fixture.invalid/" },
+    releaseDir: dir,
+    paths,
+    fetchText: async () => manifestFor({ [CODEWHALE_ASSET]: content, [CODEW_ASSET]: content }),
+    download: async (url, destination) => fs.promises.writeFile(destination, content),
+  };
+  await run({ ...options, context: "install" });
+  const offline = {
+    ...options,
+    fetchText: async () => { throw new Error("offline"); },
+    download: async () => assert.fail("unexpected binary download"),
+  };
+  return { options, offline, paths };
+}
+
+for (const [name, peer] of [["codewhale", "codew"], ["codew", "codewhale"]]) {
+  test(`${name} runs offline without ${peer} and never substitutes for it`, async (t) => {
+    const { offline, paths } = await verifiedPair(t);
+    await fs.promises.unlink(paths[peer].target);
+    assert.equal(await getBinaryPath(name, offline), paths[name].target);
+    assert.equal(fs.existsSync(paths[peer].target), false);
+    await assert.rejects(getBinaryPath(peer, offline), /offline/);
+    offline.env.CODEWHALE_DISABLE_INSTALL = "1";
+    assert.equal(await getBinaryPath(name, offline), paths[name].target);
+    await assert.rejects(getBinaryPath(peer, offline), /installation disabled/);
+  });
+}
+
+test("the legacy tui alias selects codewhale and unknown names fail before repair", async (t) => {
+  const { offline, paths } = await verifiedPair(t);
+  await fs.promises.unlink(paths.codew.target);
+  assert.equal(await getBinaryPath("codewhale-tui", offline), paths.codewhale.target);
+  await assert.rejects(getBinaryPath("unknown", offline), /Unknown binary/);
+});
+
+test("a partial upgrade, wrong asset or changed bytes require verification", async (t) => {
+  const { offline, paths } = await verifiedPair(t);
+  const target = paths.codew.target;
+  const receipt = `${target}.verified.json`;
+  const original = await fs.promises.readFile(receipt);
+  await fs.promises.writeFile(`${target}.version`, "0.8.0");
+  await assert.rejects(getBinaryPath("codew", offline), /offline/);
+  await fs.promises.writeFile(`${target}.version`, VERSION);
+  await fs.promises.copyFile(`${paths.codewhale.target}.verified.json`, receipt);
+  await assert.rejects(getBinaryPath("codew", offline), /offline/);
+  await fs.promises.writeFile(receipt, "{");
+  await assert.rejects(getBinaryPath("codew", offline), /offline/);
+  await fs.promises.writeFile(receipt, original);
+  await fs.promises.writeFile(target, "changed bytes");
+  await assert.rejects(getBinaryPath("codew", offline), /offline/);
+  offline.env.CODEWHALE_DISABLE_INSTALL = "1";
+  await assert.rejects(getBinaryPath("codew", offline), /installation disabled/);
+  assert.equal(await getBinaryPath("codewhale", offline), paths.codewhale.target);
+});
+
+test("a legacy version marker needs a manifest check before offline reuse", async (t) => {
+  const { options, offline, paths } = await verifiedPair(t);
+  const target = paths.codewhale.target;
+  await fs.promises.unlink(`${target}.verified.json`);
+  await assert.rejects(getBinaryPath("codewhale", offline), /offline/);
+  options.download = offline.download;
+  assert.equal(await getBinaryPath("codewhale", options), target);
+  await fs.promises.unlink(paths.codew.target);
+  assert.equal(await getBinaryPath("codewhale", offline), target);
+});
+
+test("cached binaries cannot bypass a version override, forced refresh or host request", async (t) => {
+  const { offline } = await verifiedPair(t);
+  for (const override of [
+    { CODEWHALE_VERSION: "0.9.11" },
+    { CODEWHALE_FORCE_DOWNLOAD: "1" },
+    { CODEWHALE_INSTALL_COMPILED_HOST: "1" },
+  ]) {
+    const env = { ...offline.env, ...override };
+    await assert.rejects(getBinaryPath("codewhale", { ...offline, env }), /offline/);
+  }
+});
+
+function interruptedTransfer() {
+  return Object.assign(new Error("transfer reset"), { code: "ECONNRESET" });
+}
+
+for (const interrupted of [CODEWHALE_ASSET, CODEW_ASSET]) {
+  test(`a reset on ${interrupted} cannot mask a later checksum failure`, async (t) => {
+    const { options, paths } = await verifiedPair(t);
+    const failed = deferred();
+    const before = await fs.promises.readdir(options.releaseDir);
+    options.env.CODEWHALE_FORCE_DOWNLOAD = "1";
+    options.download = async (url, destination) => {
+      await fs.promises.writeFile(destination, "incomplete");
+      if (url.endsWith(interrupted)) {
+        failed.resolve();
+        throw interruptedTransfer();
+      }
+      await failed.promise;
+    };
+    await assert.rejects(run({ ...options, context: "install" }), (error) => {
+      assert.match(error.message, /Checksum mismatch/);
+      assert.equal(_internal.shouldIgnoreInstallFailure("install", error, ["--optional"], {}), false);
+      return true;
+    });
+    assert.deepEqual(await fs.promises.readdir(options.releaseDir), before);
+    for (const { target } of Object.values(paths)) {
+      assert.equal(await fs.promises.readFile(target, "utf8"), "verified CLI");
+    }
+  });
+}
+
+test("two interrupted downloads remove only their own partials", async (t) => {
+  const { options } = await verifiedPair(t);
+  const other = path.join(options.releaseDir, "codew.other.download");
+  const backup = path.join(options.releaseDir, "codewhale.previous");
+  await fs.promises.writeFile(other, "in progress");
+  await fs.promises.writeFile(backup, "backup");
+  const before = await fs.promises.readdir(options.releaseDir);
+  const first = deferred();
+  options.env.CODEWHALE_FORCE_DOWNLOAD = "1";
+  options.download = async (url, destination) => {
+    await fs.promises.writeFile(destination, "partial");
+    if (url.endsWith(CODEW_ASSET)) first.resolve();
+    else await first.promise;
+    throw interruptedTransfer();
+  };
+  await assert.rejects(run({ ...options, context: "install" }), (error) => {
+    assert.equal(_internal.shouldIgnoreInstallFailure("install", error, ["--optional"], {}), true);
+    assert.equal(_internal.shouldIgnoreInstallFailure("runtime", error, ["--optional"], {}), false);
+    return true;
+  });
+  assert.deepEqual(await fs.promises.readdir(options.releaseDir), before);
+  assert.equal(await fs.promises.readFile(other, "utf8"), "in progress");
+  assert.equal(await fs.promises.readFile(backup, "utf8"), "backup");
+});
+
+test("two attempts for one target never share a partial or delete each other's bytes", async (t) => {
+  const dir = await makeTempDir(t);
+  const target = path.join(dir, "codew");
+  const ready = deferred();
+  const release = deferred();
+  t.mock.method(Date, "now", () => 12345);
+  const install = (download) => _internal.ensureBinary(
+    target, CODEW_ASSET, VERSION, REPO,
+    async () => new Map([[CODEW_ASSET, sha256("verified CLI")]]),
+    { download, env: { CODEWHALE_FORCE_DOWNLOAD: "1" } },
+  );
+  const first = install(async (url, file) => {
+    await fs.promises.writeFile(file, "verified CLI");
+    ready.resolve(file);
+    await release.promise;
+  });
+  const held = await ready.promise;
+  try {
+    await assert.rejects(install(async (url, file) => {
+      assert.notEqual(file, held);
+      await fs.promises.writeFile(file, "partial");
+      throw interruptedTransfer();
+    }), /transfer reset/);
+    assert.equal(await fs.promises.readFile(held, "utf8"), "verified CLI");
+  } finally {
+    release.resolve();
+    await first;
+  }
+  assert.equal(await fs.promises.readFile(target, "utf8"), "verified CLI");
+  assert.deepEqual((await fs.promises.readdir(dir)).filter(name => name.endsWith(".download")), []);
+});
+
+test("a sibling can finish verification after an earlier network error", async (t) => {
+  const { options, offline, paths } = await verifiedPair(t);
+  for (const { target } of Object.values(paths)) await fs.promises.unlink(target);
+  const first = deferred();
+  const download = options.download;
+  options.download = async (url, destination) => {
+    if (url.endsWith(CODEWHALE_ASSET)) {
+      first.resolve();
+      throw interruptedTransfer();
+    }
+    await first.promise;
+    await download(url, destination);
+  };
+  await assert.rejects(run({ ...options, context: "install" }), /transfer reset/);
+  assert.equal(await getBinaryPath("codew", offline), paths.codew.target);
+  await assert.rejects(getBinaryPath("codewhale", offline), /offline/);
+});
+
+test("pnpm optional postinstall still defers a missing binary to runtime", async (t) => {
+  const { offline, paths } = await verifiedPair(t);
+  await fs.promises.unlink(paths.codewhale.target);
+  offline.env.CODEWHALE_OPTIONAL_INSTALL = "1";
+  offline.env.npm_config_user_agent = "pnpm/10.11.0";
+  await run({ ...offline, context: "install" });
+  assert.equal(fs.existsSync(paths.codewhale.target), false);
+  await assert.rejects(getBinaryPath("codewhale", offline), /offline/);
 });
 
 test("run locks both binaries to the first valid manifest source", async (t) => {

@@ -37,6 +37,8 @@ pub mod docs_manifest;
 /// Guarded installation I/O reusing Engine's confined file primitives.
 mod doctor;
 mod doctor_fix;
+#[path = "lib/exec_export_args.rs"]
+mod exec_export_args;
 mod fleet_results;
 use codewhale_engine::fleet::executor::exec_stream_final_answer_excerpt;
 mod integrations;
@@ -653,8 +655,8 @@ struct ExecArgs {
     /// JSON Schema (inline JSON or `@file`) the final answer must satisfy.
     #[arg(long = "json-schema", value_name = "SCHEMA")]
     json_schema: Option<String>,
-    #[arg(long = "atif-trajectory", value_name = "PATH")]
-    atif_trajectory: Option<PathBuf>,
+    #[command(flatten)]
+    export: exec_export_args::ExecExportArgs,
     #[arg(
         value_name = "PROMPT",
         trailing_var_arg = true,
@@ -16577,9 +16579,7 @@ async fn run_exec_command(
     if agent_id.is_some() && args.json_schema.is_some() {
         bail!("--json-schema cannot be used with --agent.");
     }
-    if agent_id.is_some() && args.atif_trajectory.is_some() {
-        bail!("--atif-trajectory cannot be used with --agent.");
-    }
+    args.export.validate_agent(agent_id)?;
     let exec_json_schema = match args.json_schema.as_deref() {
         Some(raw) => Some(parse_exec_json_schema(raw).await?),
         None => None,
@@ -16822,7 +16822,7 @@ async fn run_exec_command(
             exec_conversation_mode,
             receipt_written,
             exec_json_schema,
-            args.atif_trajectory,
+            args.export.into_export(),
         )
         .await
     }

@@ -3,6 +3,8 @@
 //! the engine, and drives the exec output stream to completion.
 //!
 
+mod export;
+
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
@@ -274,7 +276,7 @@ pub async fn run_exec_agent(
     conversation_mode: Option<String>,
     receipt_written: &AtomicBool,
     json_schema: Option<ExecJsonSchema>,
-    atif_trajectory: Option<PathBuf>,
+    atif_trajectory: Option<(PathBuf, crate::atif::AtifVersion)>,
 ) -> Result<()> {
     use codewhale_config::AppMode;
     use codewhale_engine::compaction::CompactionConfig;
@@ -1007,16 +1009,21 @@ pub async fn run_exec_agent(
     drop(startup_timing);
     let exec_turn_started_at = Instant::now();
 
-    let user_content = match json_schema.as_ref() {
-        Some(js) => {
-            let schema_text =
-                serde_json::to_string_pretty(&js.schema).unwrap_or_else(|_| js.schema.to_string());
-            format!(
-                "{prompt}\n\nReturn ONLY a JSON value matching this JSON Schema. No prose, no explanation:\n```json\n{schema_text}\n```"
-            )
-        }
-        None => prompt.to_string(),
-    };
+    let user_content = export::submitted_prompt(prompt, json_schema.as_ref());
+    let pending_export = crate::atif::PendingExecExport::prepare(
+        atif_trajectory,
+        crate::atif::ExecExportContext {
+            session_id: &exec_session_id,
+            workspace: &exec_session_workspace,
+            state_root: &workspace,
+            model: &effective_model,
+            client: &validated_route.client,
+            prompt,
+            user_content: &user_content,
+        },
+    )
+    .await
+    .context("could not open ATIF export")?;
 
     engine_handle
         .send(Op::SendMessage(TurnSpec {
@@ -1055,6 +1062,8 @@ pub async fn run_exec_agent(
             submission_id: None,
         }))
         .await?;
+
+    let mut atif_recorder = pending_export.submitted();
 
     // Lifecycle outbox: the headless submission boundary, before the Engine
     // reports TurnStarted. No-op when the feature is disabled.
@@ -1115,15 +1124,6 @@ pub async fn run_exec_agent(
     let exec_deadline = exec_turn_started_at
         .checked_add(execution_config.turn_wall_clock())
         .unwrap_or_else(|| exec_turn_started_at + Duration::from_secs(100 * 365 * 86_400));
-    let mut atif_recorder = atif_trajectory.map(|path| {
-        crate::atif::AtifRecorder::new(
-            path,
-            exec_session_id.clone(),
-            exec_session_workspace.clone(),
-            effective_model.clone(),
-            prompt,
-        )
-    });
     let mut events = ExecAgentEvents::new(engine_handle.clone(), exec_deadline);
     loop {
         let Some(event) = events.next().await else {
@@ -1139,10 +1139,8 @@ pub async fn run_exec_agent(
 
         codewhale_engine::tools::subagent::log_subagent_lifecycle_audit(&event);
         summary.record_agent_event(&event);
-        if let Some(recorder) = atif_recorder.as_mut()
-            && recorder.observe_event(&event)
-        {
-            recorder.checkpoint().await;
+        if let Some(recorder) = atif_recorder.as_mut() {
+            recorder.observe(&event).await;
         }
         match event {
             Event::TurnStarted { turn_id, .. } => {
@@ -1962,6 +1960,15 @@ pub async fn run_exec_agent(
         }
     }
 
+    let export_result = export::finalize(atif_recorder, &summary).await;
+    if output_format == ExecOutputFormat::StreamJson
+        && let Err(error) = &export_result
+    {
+        emit_exec_stream_event(&ExecStreamEvent::Error {
+            error: error.to_string(),
+        })?;
+    }
+    let result = export::command_result(&mut summary, export_result);
     summary.settle(
         settled_usage,
         routed_usage_dropped_records,
@@ -2065,38 +2072,11 @@ pub async fn run_exec_agent(
         tracing::warn!(target: "lifecycle_outbox", %error, "exec lifecycle outbox did not drain before exit");
     }
 
-    if let Some(recorder) = atif_recorder.as_mut() {
-        let partial_reason = match summary.status.as_deref() {
-            Some("failed" | "canceled" | "interrupted") => summary
-                .termination_reason
-                .clone()
-                .or_else(|| summary.status.clone()),
-            _ => None,
-        };
-        if let Err(error) = recorder.finalize(partial_reason).await {
-            tracing::warn!(%error, "could not write ATIF trajectory");
-        }
-    }
-
     if json_output {
         write_exec_json_receipt(&summary, receipt_written)?;
     }
 
-    if let Some(error) = summary.error.as_ref()
-        && !error.trim().is_empty()
-    {
-        bail!("exec turn failed: {error}");
-    }
-
-    if matches!(
-        summary.status.as_deref(),
-        Some("failed" | "canceled" | "interrupted")
-    ) {
-        let status = summary.status.as_deref().unwrap_or("unknown");
-        bail!("exec turn ended with status {status}");
-    }
-
-    Ok(())
+    result
 }
 
 fn exec_retry_status(message: &str) -> Option<ExecStreamEvent> {

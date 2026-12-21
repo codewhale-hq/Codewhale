@@ -1135,24 +1135,32 @@ async function settleHeldReplies(chatId, text) {
     startChatRecovery(chatId);
     return "released";
   }
-  const seen = delivery.outputs.some((entry) => entry.status === "accepted" || entry.status === "unconfirmed");
-  if (seen) {
-    const settled = await updateDelivery(chatId, (draft) => {
-      for (const entry of draft.outputs) if (entry.status === "held") entry.status = "skipped";
-      return true;
-    });
-    if (settled?.outputs.every((entry) => SETTLED_OUTPUTS.has(entry.status))) await threadStore.patchChat(chatId, { activeTurnId: null });
-    return "skipped";
-  }
-  await updateDelivery(chatId, (draft) => {
+  const updated = await updateDelivery(chatId, (draft) => {
+    const seenResult = draft.outputs.some((entry) => (entry.status === "accepted" || entry.status === "unconfirmed")
+      && entry.key.startsWith("result:"));
+    for (const entry of draft.outputs) {
+      if (entry.status === "held" && (seenResult || !entry.key.startsWith("result:"))) entry.status = "skipped";
+    }
     const index = draft.outputs.findIndex((entry) => entry.status === "held");
+    if (index < 0) return true;
+    const needsMore = sendAllowance(state) === 2 && draft.outputs.slice(index + 1).some((entry) => entry.status === "held");
     const key = `waiting:${crypto.randomUUID()}`;
     draft.outputs.splice(index, 0, { key: `${key}:0`, status: "held",
-      text: "你有一条之前的回复（下一条）。你刚才的消息还没有发给 Codewhale，看完后请重新发送。/ You have an earlier answer (next message). Your new message was not run yet; send it again after reading.",
+      text: needsMore
+        ? "下一条是上次回复的第一部分，回复「继续」查看其余部分。刚才的消息还没有运行，看完后请重新发送。/ The first part of your earlier answer is next. Reply 继续 or more for the rest. Your new message was not run yet. Send it again after reading."
+        : "你有一条之前的回复（下一条）。你刚才的消息还没有发给 Codewhale，看完后请重新发送。/ You have an earlier answer (next message). Your new message was not run yet; send it again after reading.",
       clientId: crypto.createHash("sha256").update(`${draft.accountId}:${draft.turnId}:${key}`).digest("hex") });
-    draft.releaseHeld = true;
+    draft.releaseHeld = !needsMore;
+    if (needsMore) {
+      draft.outputs[index].status = "queued";
+      draft.outputs[index + 1].status = "queued";
+    }
     return true;
   });
+  if (!updated?.outputs.some((entry) => entry.status === "held")) {
+    if (updated?.outputs.every((entry) => SETTLED_OUTPUTS.has(entry.status))) await threadStore.patchChat(chatId, { activeTurnId: null });
+    return "skipped";
+  }
   startChatRecovery(chatId);
   return "consumed";
 }

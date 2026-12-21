@@ -59,9 +59,9 @@ cp "$INSTALL_TEST_ASSETS/$asset" "$output"
     INSTALL_TEST_DOCTOR_ENV: path.join(root, "doctor-env"),
     INSTALL_TEST_DOWNLOADS: path.join(root, "downloads") };
   for (const key of ["CODEWHALE_RELEASE_BASE_URL", "DEEPSEEK_TUI_RELEASE_BASE_URL", "CODEWHALE_SKIP_GLIBC_CHECK", "DEEPSEEK_TUI_SKIP_GLIBC_CHECK", "DEEPSEEK_SKIP_GLIBC_CHECK", "TERMUX_VERSION", "CODEWHALE_HOME", "CODEWHALE_FORCE_REINSTALL", "CODEWHALE_INSTALL_COMPILED_HOST", "SHELL", "ZDOTDIR"]) delete env[key];
-  function run(args = []) {
+  function run(args = [], cwd) {
     const script = kind === "website" ? path.join(repo, "web/public/install.sh") : path.join(archive, "install.sh");
-    return spawnSync(kind === "website" ? "sh" : "bash", [script, ...args], { env, encoding: "utf8", timeout: 10000 });
+    return spawnSync(kind === "website" ? "sh" : "bash", [script, ...args], { cwd, env, encoding: "utf8", timeout: 10000 });
   }
   function prepare() { fs.mkdirSync(env.CODEWHALE_INSTALL_DIR, { recursive: true }); }
   function untouched() {
@@ -102,6 +102,12 @@ test("website: three failed attempts end with the retry hint and install nothing
   assert.ok(result.stderr.includes("Download failed. This is usually a network blip; run the same command again."), result.stderr);
   assert.equal(fs.existsSync(path.join(f.destination, "codewhale")), false);
 });
+
+function runFromReadOnlyDirectory(f) {
+  const cwd = path.join(f.root, "read only");
+  fs.mkdirSync(cwd, { mode: 0o555 });
+  return f.run([], cwd);
+}
 
 for (const kind of ["website", "archive"]) {
   test(`${kind}: fresh installation verifies bytes, executable modes, and PATH shadowing`, t => {
@@ -234,12 +240,43 @@ exec /bin/ln "$@"
     f.untouched();
   });
 
-  test(`${kind}: refuses a non-Codewhale file at the destination without executing it`, t => {
+  for (const backup of ["001-codewhale", "002-codew"]) {
+    test(`${kind}: a recovery manifest failure after moving ${backup} restores both commands`, t => {
+      const f = fixture(t, kind);
+      if (kind === "archive") f.env.TERMUX_VERSION = "0.118.3";
+      f.prepare();
+      const previous = ["codewhale", "codew"].map(name => path.join(f.destination, name));
+      const older = `${bytes}echo codewhale-updater old-build\n`;
+      for (const file of previous) executable(file, older);
+      executable(path.join(f.bin, "mv"), `#!/bin/sh
+set -e
+/bin/mv "$@"
+case "$2" in
+  */${backup})
+    manifest="$(dirname "$2")/manifest.tsv"
+    if [ -f "$manifest" ]; then /bin/mv "$manifest" "$manifest.held"; fi
+    mkdir "$manifest"
+    ;;
+esac
+`);
+      const result = f.run();
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /manifest\.tsv/);
+      for (const file of previous) {
+        assert.equal(fs.readFileSync(file, "utf8"), older);
+        fs.accessSync(file, fs.constants.X_OK);
+      }
+      assert.deepEqual(fs.readdirSync(f.destination).sort(), ["codew", "codewhale"]);
+      f.untouched();
+    });
+  }
+
+  test(`${kind}: refuses a non-Codewhale file at the destination without executing it from a read-only directory`, t => {
     const f = fixture(t, kind); f.prepare();
     const primary = path.join(f.destination, "codewhale");
     const newer = bytes.replace("0.9.11", "0.9.12");
     executable(primary, newer);
-    const result = f.run();
+    const result = runFromReadOnlyDirectory(f);
     assert.notEqual(result.status, 0);
     assert.ok(result.stderr.includes(primary), result.stderr);
     assert.match(result.stderr, /fresh (directory|prefix)/);
@@ -333,14 +370,14 @@ exec /bin/ln "$@"
     f.untouched();
   });
 
-  test(`${kind}: a failed second publication removes the command this run published`, t => {
+  test(`${kind}: a failed second publication removes the command this run published from a read-only directory`, t => {
     const f = fixture(t, kind);
     // Another writer claims codew between preflight and its publication.
     executable(path.join(f.bin, "ln"), `#!/bin/sh
 case "$(basename "$1")" in codew) printf 'another writer' > "$2codew" ;; esac
 exec /bin/ln "$@"
 `);
-    const result = f.run();
+    const result = runFromReadOnlyDirectory(f);
     assert.notEqual(result.status, 0, result.stdout);
     assert.equal(fs.existsSync(path.join(f.destination, "codewhale")), false, "no half-installed pair is left behind");
     assert.equal(fs.readFileSync(path.join(f.destination, "codew"), "utf8"), "another writer");

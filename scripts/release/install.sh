@@ -237,9 +237,9 @@ move_to_recovery() {
     stored="$recovery_dir/$(printf '%03d' "$recovery_seq")-$(basename "$file")"
     digest="$(sha256_file "$file" | tr '[:upper:]' '[:lower:]')"
     size="$(wc -c < "$file" | tr -d ' ')"
+    forced_backups+=("$stored"$'\t'"$file")
     mv "$file" "$stored"
     printf '%s\t%s\t%s\t%s\n' "$file" "$stored" "$digest" "$size" >> "$recovery_dir/manifest.tsv"
-    forced_backups+=("$stored"$'\t'"$file")
 }
 
 # The image is an explicit installer choice; presence never changes Core's
@@ -249,27 +249,28 @@ receipt_name=".codewhale-install.sha256"
 forced_backups=()
 stage=""
 stage_dir=""
-# Commands this run published, as "source<TAB>destination" lines. If a later
+# Commands this run published, as source and destination pairs. If a later
 # publication fails, they are removed again (only while each is still the
 # exact file this run wrote), so a failed install leaves no half-installed
 # pair; files that were already installed are never touched.
-published=""
+published=()
 rollback_published() {
-    local src dst
-    while IFS=$'\t' read -r src dst; do
-        [[ -n "$dst" ]] || continue
+    local i src dst
+    for ((i = 0; i < ${#published[@]}; i += 2)); do
+        src="${published[i]}"
+        dst="${published[i+1]}"
         if [[ ! -L "$dst" && -f "$dst" ]] && cmp -s "$src" "$dst"; then
             rm -f "$dst"
             echo "Removed $dst: this install did not complete." >&2
         fi
-    done <<< "$published"
+    done
 }
 on_exit() {
     local status=$? dst backup
     if [[ -n "$stage" ]]; then rm -f "$stage"; fi
     if [[ -n "$stage_dir" ]]; then rmdir "$stage_dir"; fi
-    if [[ "$status" -ne 0 && -n "$published" ]]; then rollback_published; fi
     if [[ "$status" -ne 0 ]]; then
+        rollback_published
         for entry in ${forced_backups[@]+"${forced_backups[@]}"}; do
             backup="${entry%%$'\t'*}"
             dst="${entry#*$'\t'}"
@@ -340,7 +341,7 @@ install_binary() {
         echo "ERROR: installed path changed during publication: $dst" >&2
         return 1
     }
-    published+="$src"$'\t'"$dst"$'\n'
+    published+=("$src" "$dst")
     rm -f "$stage"
     rmdir "$stage_dir"
     stage=""

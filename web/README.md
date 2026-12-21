@@ -58,7 +58,7 @@ npm run compare:deployed-facts -- --expected-revision <exact-40-character-sha>
 
 The Worker configuration now lives in `cloudflare.config.ts`; it retains the
 existing namespace IDs, domains, cron schedules and SQLite Durable Object.
-`npm ci` installs pinned `cf` and Cloudflare bundler versions. Use Node 22.18 or
+`npm ci` installs pinned `cf` and Cloudflare bundler versions. Use Node 22.19 or
 newer. OpenNext currently consumes a generated legacy configuration in the
 ignored `.cloudflare/` directory, derived from that same source with
 Cloudflare's configuration SDK.
@@ -69,12 +69,10 @@ npx cf deploy --prebuilt --dry-run # local validation; no upload
 npm run preview                   # local Worker with populated local cache
 ```
 
-The pinned cf beta's Next.js detection currently invokes plain `next build`,
-which does not produce the OpenNext Worker. `build:cloudflare` therefore runs
-OpenNext first and invokes cf's installed bundler (`cf-wrangler.js`) to emit
-Build Output. This is a build step; production deployment uses `cf deploy
---prebuilt`. Do not add a custom post-cache build to `wrangler.config.ts`:
-rebuilding there changes the cache identity after OpenNext populates it.
+The OpenNext build produces the Worker and its assets. Wrangler then bundles
+them into Cloudflare Build Output. The installed `cf` must read the same
+format. The release gate builds a small local Worker with this toolchain and
+checks its output using `cf deploy --prebuilt --dry-run`.
 
 After production approval, the manual workflow runs `npm run deploy`,
 populates the remote OpenNext cache, and passes the exact prebuilt bundle to

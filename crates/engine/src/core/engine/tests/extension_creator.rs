@@ -581,6 +581,71 @@ async fn extension_creator_names_do_not_raise_the_always_load_notice() {
     }
 }
 
+#[test]
+fn stop_releases_a_pending_creator_probe_and_the_next_turn_can_run() {
+    let _home = crate::test_support::SealedHome::new();
+    let workspace = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let config = Config::default();
+        let mock = Arc::new(MockLlmClient::new(vec![canned::simple_text_turn("Ready.")]));
+        let (mut engine, handle) = Engine::new_with_model_client(
+            deterministic_engine_config(workspace.path()),
+            &config,
+            mock.clone(),
+        );
+        engine.config.features.enable(Feature::PluginCreator);
+        engine.api_config.extension_host =
+            Some(codewhale_config::extension_host::ExtensionHostConfig {
+                node: Some(workspace.path().join("missing-node").display().to_string()),
+                ..Default::default()
+            });
+        let (started, occupied) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let worker = tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            wait.blocking_recv()
+        });
+        occupied.await.unwrap();
+        {
+            let _unforced = CreatorAvailabilityGuard::unforced();
+            let _turn = engine.begin_turn_control();
+            engine.creator_available = true;
+            let probe = engine.refresh_creator_availability();
+            tokio::pin!(probe);
+            assert!(futures_util::poll!(probe.as_mut()).is_pending());
+            handle.cancel();
+            assert!(futures_util::poll!(probe.as_mut()).is_ready());
+        }
+        assert!(!engine.creator_available);
+        release.send(()).unwrap();
+        worker.await.unwrap().unwrap();
+
+        let _available = CreatorAvailabilityGuard::set(None);
+        let Op::SendMessage(spec) = external_user_message_op("Next", AppMode::Agent, &config)
+        else {
+            unreachable!()
+        };
+        let outcome =
+            tokio::time::timeout(model_turn_event_timeout(), engine.handle_send_message(spec))
+                .await
+                .unwrap();
+        assert!(matches!(
+            outcome,
+            SendMessageOutcome::Finished {
+                status: TurnOutcomeStatus::Completed,
+                ..
+            }
+        ));
+        assert!(engine.creator_available);
+        assert_eq!(mock.call_count(), 1);
+    });
+}
+
 #[tokio::test]
 async fn extension_standard_thread_catalog_head_is_unchanged() {
     let _home = crate::test_support::SealedHome::new();
