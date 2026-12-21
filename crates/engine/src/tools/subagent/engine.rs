@@ -647,8 +647,9 @@ impl ChildAuthority {
                 ApprovalRequirement::Auto => true,
                 ApprovalRequirement::Suggest => {
                     self.grant.files == codewhale_agent_contract::worker_profile::FileGrant::Write
-                        && (self.accept_edits
-                            || Self::role_can_delegate_writes(&self.agent_type)
+                        && (((self.accept_edits
+                            || Self::role_can_delegate_writes(&self.agent_type))
+                            && self.write_targets_pass_exclusions(registry, name, input))
                             || self.workspace_write_carve_out_permits(registry, name, input))
                 }
                 ApprovalRequirement::Required => false,
@@ -658,6 +659,18 @@ impl ChildAuthority {
         // Builder is the named implementation role. Custom may write only when
         // its profile, explicit scope, and execution envelope all agree.
         matches!(agent_type, FleetRole::Builder | FleetRole::Custom)
+    }
+
+    fn write_targets_pass_exclusions(
+        &self,
+        registry: &ToolRegistry,
+        name: &str,
+        input: &Value,
+    ) -> bool {
+        crate::core::authority::paths_pass_write_carve_out_exclusions(
+            &registry.context().workspace,
+            &raw_mutation_target_paths(name, input),
+        )
     }
 
     pub fn workspace_write_carve_out_permits(
