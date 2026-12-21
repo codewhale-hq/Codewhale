@@ -208,6 +208,12 @@ pub struct DiagnosticFreshness {
     pub freshness: Option<&'static str>,
 }
 
+impl DiagnosticFreshness {
+    fn is_superseded(&self) -> bool {
+        self.diagnostic_version.is_some() && self.diagnostic_version != self.document_version
+    }
+}
+
 struct DiagnosticPollSuccess {
     block: DiagnosticBlock,
     freshness: DiagnosticFreshness,
@@ -365,7 +371,9 @@ impl LspManager {
             .poll_diagnostics_outcome(file, text, transport, self.config.include_warnings)
             .await
         {
-            DiagnosticPollOutcome::Success(result) if !result.block.items.is_empty() => {
+            DiagnosticPollOutcome::Success(result)
+                if !result.block.items.is_empty() && !result.freshness.is_superseded() =>
+            {
                 Some(result.block)
             }
             DiagnosticPollOutcome::Success(_)
@@ -384,11 +392,12 @@ impl LspManager {
         include_warnings: bool,
     ) -> DiagnosticPollOutcome {
         let wait = Duration::from_millis(self.config.poll_after_edit_ms);
-        // The outer bound owns timeout reporting, including time waiting for
-        // another operation on the same transport. An explicit empty
-        // publishDiagnostics payload is a successful publication.
-        let inner_wait = wait.saturating_add(Duration::from_millis(100));
-        let raw = match timeout(wait, transport.diagnostics_for(file, text, inner_wait)).await {
+        // The transport owns the wait so it can still answer when the server
+        // stays silent; the outer bound only stops one that overruns. An
+        // explicit empty publishDiagnostics payload is a successful
+        // publication.
+        let outer_wait = wait.saturating_add(Duration::from_millis(100));
+        let raw = match timeout(outer_wait, transport.diagnostics_for(file, text, wait)).await {
             Ok(Ok(items)) => items,
             Ok(Err(err)) => {
                 tracing::debug!(?err, file = %file.display(), "lsp: diagnostics call failed");
@@ -2026,6 +2035,35 @@ pub mod tests {
         assert_eq!(result["freshness"], "unverified");
         assert!(result["diagnostic_version"].is_null());
         assert_eq!(result["total_diagnostic_count"], 0);
+    }
+
+    #[tokio::test]
+    async fn diagnostic_freshness_silent_repeat_is_labelled_for_reads_and_kept_out_of_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("main.rs");
+        std::fs::write(&file, "fn main() {}").unwrap();
+        let config = LspConfig {
+            poll_after_edit_ms: 300,
+            ..LspConfig::default()
+        };
+        let manager = LspManager::new(config, root.path().to_owned());
+        let (transport, mut outbound, diag) = client::tests::diagnostic_fixture();
+        manager
+            .install_test_transport(Language::Rust, Arc::new(transport))
+            .await;
+        let (first, ()) = tokio::join!(manager.diagnostics_payload(&file, None), async {
+            client::tests::next_document(&mut outbound).await;
+            diag.send((file.clone(), Some(1), vec![client::tests::diagnostic(3)]))
+                .await
+                .unwrap();
+        });
+        assert_eq!(first.unwrap()["freshness"], "verified");
+        let repeated = manager.diagnostics_payload(&file, None).await.unwrap();
+        assert_eq!(repeated["freshness"], "unverified");
+        assert_eq!(repeated["document_version"], 2);
+        assert_eq!(repeated["diagnostic_version"], 1);
+        assert_eq!(repeated["items"][0]["line"], 3);
+        assert!(manager.diagnostics_for(&file, 1).await.is_none());
     }
 
     #[tokio::test]
