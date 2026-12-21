@@ -48,6 +48,7 @@ fit together is in [Architecture](../ARCHITECTURE.md).
 | `codewhale-telemetry` | `crates/telemetry` | Anonymous, user-disableable product usage counting for Codewhale |
 | `codewhale-tools` | `crates/tools` | Tool invocation lifecycle, schema validation, and scheduler parallelism for Codewhale |
 | `codewhale-tui` | `crates/tui` | Terminal UI for open-source and open-weight coding models |
+| `codewhale-tui-clipboard` | `crates/tui-clipboard` | Clipboard text, rich-paste and image handling split out of the Codewhale terminal UI |
 | `codewhale-tui-kit` | `crates/tui-kit` | Terminal rendering kit for Codewhale: markdown, diff, text, scrolling, paste and link helpers. |
 | `codewhale-tui-persistence` | `crates/tui-persistence` | Dedicated persistence actor for session save and checkpoint I/O, split out of the Codewhale terminal UI |
 | `codewhale-util` | `crates/util` | Codewhale shared utilities, confined workspace files, path identity and file locks |

@@ -1948,6 +1948,7 @@ dependencies = [
  "codewhale-snapshot",
  "codewhale-telemetry",
  "codewhale-tools",
+ "codewhale-tui-clipboard",
  "codewhale-tui-kit",
  "codewhale-tui-persistence",
  "codewhale-util",
@@ -1999,6 +2000,24 @@ dependencies = [
  "windows",
  "windows-sys 0.61.2",
  "wiremock",
+]
+
+[[package]]
+name = "codewhale-tui-clipboard"
+version = "0.10.6"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "base64 0.23.1",
+ "codewhale-engine",
+ "codewhale-paths",
+ "codewhale-runtime",
+ "codewhale-util",
+ "htmd",
+ "image",
+ "tempfile",
+ "tracing",
+ "wait-timeout",
 ]
 
 [[package]]

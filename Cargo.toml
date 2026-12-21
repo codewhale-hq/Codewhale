@@ -37,6 +37,7 @@ members = [
     "crates/telemetry",
     "crates/tools",
     "crates/tui",
+    "crates/tui-clipboard",
     "crates/tui-kit",
     "crates/tui-persistence",
     "crates/util",
