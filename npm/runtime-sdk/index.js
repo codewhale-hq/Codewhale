@@ -1,4 +1,5 @@
 const DEFAULT_BASE_URL = "http://127.0.0.1:7878";
+const MAX_ERROR_BODY_CHARS = 4096;
 
 export class RuntimeApiError extends Error {
   constructor(message, options = {}) {
@@ -258,12 +259,46 @@ function fleetEventPath(path, options) {
 }
 
 async function readErrorBody(response) {
+  let reader;
+  let text = "";
   try {
-    const text = await response.text();
-    return text.length > 4096 ? `${text.slice(0, 4096)}...` : text;
+    const body = response.body;
+    if (typeof body?.getReader !== "function") {
+      return truncateErrorBody(await response.text());
+    }
+
+    reader = body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    while (text.length <= MAX_ERROR_BODY_CHARS) {
+      const { done, value } = await reader.read();
+      if (done) {
+        text += decoder.decode();
+        if (text.length <= MAX_ERROR_BODY_CHARS) return text;
+        break;
+      }
+
+      let offset = 0;
+      while (offset < value.byteLength && text.length <= MAX_ERROR_BODY_CHARS) {
+        const end = offset + (MAX_ERROR_BODY_CHARS + 1 - text.length);
+        text += decoder.decode(value.subarray(offset, end), { stream: true });
+        offset = end;
+      }
+    }
+    await reader.cancel().catch(() => {});
   } catch {
-    return "";
+    await reader?.cancel().catch(() => {});
+  } finally {
+    reader?.releaseLock();
   }
+  return truncateErrorBody(text);
+}
+
+function truncateErrorBody(text) {
+  if (text.length <= MAX_ERROR_BODY_CHARS) return text;
+  const end = text.codePointAt(MAX_ERROR_BODY_CHARS - 1) > 0xffff
+    ? MAX_ERROR_BODY_CHARS - 1
+    : MAX_ERROR_BODY_CHARS;
+  return `${text.slice(0, end)}...`;
 }
 
 async function* parseEventStream(body, { maxFrameChars = Infinity, requireBoundary = false } = {}) {

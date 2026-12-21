@@ -373,6 +373,121 @@ test("ordinary HTTP errors remain RuntimeApiError", async () => {
     (error) =>
       error instanceof RuntimeApiError &&
       !(error instanceof RuntimeCapabilityError) &&
-      error.status === 500,
+      error.status === 500 &&
+      error.method === "GET" &&
+      error.path === "/v1/fleet/runs/run-1" &&
+      error.body === '{"error":"bad"}',
+  );
+});
+
+test("oversized HTTP error bodies are truncated and canceled without another pull", async () => {
+  const prefix = "x".repeat(4096);
+  let pulls = 0;
+  let canceled = false;
+  const body = new ReadableStream({
+    pull(controller) {
+      pulls += 1;
+      if (pulls > 1) throw new Error("unexpected extra pull");
+      controller.enqueue(new TextEncoder().encode(`${prefix}extra`));
+    },
+    cancel() {
+      canceled = true;
+    },
+  }, { highWaterMark: 0 });
+  const fetch = fakeFetch(() => new Response(body, { status: 503 }));
+  const client = new CodeWhaleRuntimeClient({ fetch });
+
+  await assert.rejects(
+    () => client.listFleetRuns(),
+    (error) =>
+      error instanceof RuntimeApiError &&
+      error.status === 503 &&
+      error.method === "GET" &&
+      error.path === "/v1/fleet/runs" &&
+      error.body === `${prefix}...`,
+  );
+  assert.equal(pulls, 1);
+  assert.equal(canceled, true);
+  assert.equal(body.locked, false);
+});
+
+test("HTTP error body limits count UTF-16 units without splitting surrogate pairs", async () => {
+  const encoder = new TextEncoder();
+  for (const [prefix, expectedSuffix] of [
+    ["service unavailable: ", "🐋"],
+    ["x".repeat(4094), "🐋"],
+    ["x".repeat(4095), "..."],
+  ]) {
+    const bytes = encoder.encode(`\uFEFF${prefix}🐋`);
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, 1));
+        controller.enqueue(bytes.subarray(1, bytes.length - 2));
+        controller.enqueue(bytes.subarray(bytes.length - 2));
+        controller.close();
+      },
+    });
+    const fetch = fakeFetch(() => new Response(body, { status: 500 }));
+    const client = new CodeWhaleRuntimeClient({ fetch });
+
+    await assert.rejects(
+      () => client.listFleetRuns(),
+      (error) => error instanceof RuntimeApiError && error.body === `${prefix}${expectedSuffix}`,
+    );
+    assert.equal(body.locked, false);
+  }
+});
+
+test("HTTP error bodies flush incomplete UTF-8 at EOF before applying the limit", async () => {
+  const prefix = "x".repeat(4096);
+  const bytes = new TextEncoder().encode(`${prefix}🐋`);
+  const fetch = fakeFetch(() => new Response(bytes.subarray(0, bytes.length - 1), { status: 500 }));
+  const client = new CodeWhaleRuntimeClient({ fetch });
+
+  await assert.rejects(
+    () => client.listFleetRuns(),
+    (error) => error instanceof RuntimeApiError && error.body === `${prefix}...`,
+  );
+});
+
+test("HTTP error body read failures preserve any diagnostic prefix", async () => {
+  const encoder = new TextEncoder();
+  for (const prefix of ["upstream unavailable", ""]) {
+    let pulls = 0;
+    const body = new ReadableStream({
+      pull(controller) {
+        pulls += 1;
+        if (pulls === 1 && prefix) {
+          controller.enqueue(encoder.encode(prefix));
+          return;
+        }
+        throw new Error("connection lost");
+      },
+    }, { highWaterMark: 0 });
+    const fetch = fakeFetch(() => new Response(body, { status: 503 }));
+    const client = new CodeWhaleRuntimeClient({ fetch });
+
+    await assert.rejects(
+      () => client.listFleetRuns(),
+      (error) => error instanceof RuntimeApiError && error.status === 503 && error.body === prefix,
+    );
+    assert.equal(body.locked, false);
+  }
+});
+
+test("text-only mock responses still report bounded capability errors", async () => {
+  const prefix = "x".repeat(4096);
+  const fetch = fakeFetch(() => ({ ok: false, status: 501, text: async () => `${prefix}extra` }));
+  const client = new CodeWhaleRuntimeClient({ fetch });
+
+  await assert.rejects(
+    () => client.createFleetRun({ name: "future" }),
+    (error) =>
+      error instanceof RuntimeCapabilityError &&
+      error.capability === "fleet_run_create" &&
+      error.status === 501 &&
+      error.method === "POST" &&
+      error.path === "/v1/fleet/runs" &&
+      error.body === `${prefix}...`,
   );
 });
