@@ -131,7 +131,7 @@ Every subsequent release must be signed. Confirm
 `codewhale-artifacts-sha256.txt.sig` is among the release assets before the
 release is announced.
 
-After changing `LICENSE`, `THIRD_PARTY_NOTICES.md` or `docs/THIRD_PARTY_NOTICES.md`, run `scripts/release/sync-package-notices.sh` and commit the refreshed package files. Cargo and npm archive checks compare their contents with these sources.
+After adding a published crate, or changing `LICENSE`, `THIRD_PARTY_NOTICES.md` or `docs/THIRD_PARTY_NOTICES.md`, run `scripts/release/sync-package-notices.sh` and commit the refreshed package files. CI runs it with `--check`. Cargo and npm archive checks compare their contents with these sources.
 
 `publish-crates.sh` requires Cargo 1.90 or newer for multi-package verification;
 this release-tool requirement is separate from the workspace's Rust 1.89 MSRV.

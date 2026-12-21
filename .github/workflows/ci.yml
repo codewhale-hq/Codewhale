@@ -187,6 +187,8 @@ jobs:
         run: python3 scripts/check-bundled-plugin-claims.py
       - name: Check docs version drift
         run: python3 scripts/check-docs-drift.py --version-drift-only
+      - name: Check packaged license and notices
+        run: ./scripts/release/sync-package-notices.sh --check
       - name: Check OHOS dependency graph
         run: ./scripts/release/check-ohos-deps.sh
       - name: Check release helper contracts
