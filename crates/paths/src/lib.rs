@@ -270,7 +270,7 @@ pub fn strip_worktree_suffix(path: &Path) -> PathBuf {
 #[must_use]
 pub fn stable_hex(path: &Path) -> String {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in path.to_string_lossy().as_bytes() {
+    for byte in path.as_os_str().as_encoded_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
@@ -280,6 +280,58 @@ pub fn stable_hex(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stable_hex_preserves_utf8_path_digest() {
+        assert_eq!(
+            stable_hex(Path::new("/tmp/project-café")),
+            "8659b6542b4b281a"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stable_hex_distinguishes_non_utf8_paths() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        assert_distinct_hex_digests([
+            Path::new(OsStr::from_bytes(b"/tmp/project-\xfe")),
+            Path::new(OsStr::from_bytes(b"/tmp/project-\xff")),
+            Path::new("/tmp/project-\u{fffd}"),
+        ]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stable_hex_distinguishes_lone_surrogates() {
+        use std::os::windows::ffi::OsStringExt;
+
+        let path_with_surrogate = |surrogate| {
+            let wide: Vec<_> = r"C:\tmp\project-"
+                .encode_utf16()
+                .chain([surrogate])
+                .collect();
+            PathBuf::from(OsString::from_wide(&wide))
+        };
+        assert_distinct_hex_digests([
+            &path_with_surrogate(0xd800),
+            &path_with_surrogate(0xd801),
+            Path::new("C:\\tmp\\project-\u{fffd}"),
+        ]);
+    }
+
+    #[cfg(any(unix, windows))]
+    fn assert_distinct_hex_digests(paths: [&Path; 3]) {
+        let [first, second, replacement] = paths.map(stable_hex);
+        assert_ne!(first, second);
+        assert_ne!(first, replacement);
+        assert_ne!(second, replacement);
+        for digest in [first, second, replacement] {
+            assert_eq!(digest.len(), 16);
+            assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        }
+    }
 
     #[test]
     fn unicode_path_values_are_trimmed_and_whitespace_is_unset() {
