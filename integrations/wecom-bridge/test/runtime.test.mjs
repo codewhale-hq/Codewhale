@@ -159,6 +159,45 @@ test("an observation timeout finishes the open WeCom preview", async (t) => {
   });
 });
 
+test("a rejected WeCom start notice does not prevent turn completion", async (t) => {
+  const requests = [];
+  const answer = "Example answer";
+  const { calls, result } = await runBridge(t, (route, response) => {
+    requests.push(route);
+    switch (route) {
+      case "POST /v1/threads": return { id: "thread-1" };
+      case "GET /v1/threads/thread-1": return { latest_seq: 0, turns: [] };
+      case "POST /v1/threads/thread-1/turns": return { turn: { id: "turn-1" } };
+      case "GET /v1/threads/thread-1/events":
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        writeEvents(response, 1, 1, [delta(answer), terminal()]);
+        response.end();
+        return;
+    }
+  }, {
+    scenario: async ({ send, onReply, readChat }) => {
+      let activeTurnIdAtNotice;
+      onReply(async ({ text }) => {
+        if (text === "Started turn turn-1") {
+          activeTurnIdAtNotice = (await readChat()).activeTurnId;
+          throw new Error("Fixture start notice rejected");
+        }
+      });
+      await send("message-1", "Send an example");
+      return { activeTurnIdAtNotice, finished: await readChat() };
+    }
+  });
+  assert.equal(requests.filter((route) => route === "POST /v1/threads/thread-1/turns").length, 1);
+  assert.equal(requests.filter((route) => route === "GET /v1/threads/thread-1/events").length, 1);
+  assert.deepEqual(calls.map(({ text, finish }) => [text, finish]), [
+    ["Started turn turn-1", true],
+    [answer, false],
+    [answer, true],
+  ]);
+  assert.equal(result.activeTurnIdAtNotice, "turn-1");
+  assert.equal(result.finished.activeTurnId, null);
+});
+
 test("/new isolates the new WeCom reply and cursor from the old observer", async (t) => {
   let threadCount = 0;
   let oldStream;
