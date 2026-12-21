@@ -1530,3 +1530,52 @@ fn aborted_durable_launch_surfaces_and_logs_reconcile_failure() {
         "{logs}"
     );
 }
+
+#[test]
+fn empty_session_close_needs_no_store_but_the_next_write_still_requires_it() {
+    let tmp = tempdir().unwrap();
+    let blocked = tmp.path().join(".codewhale");
+    std::fs::write(&blocked, b"occupied").unwrap();
+    let path = blocked.join("state").join(SUBAGENT_STATE_FILE);
+    let mut manager = SubAgentManager::new(tmp.path().to_path_buf(), 2).with_state_path(path);
+    assert!(manager.store_authority.is_none());
+    for session in ["startup", "second"] {
+        assert_eq!(
+            manager.finalize_session_close_for_session(session).unwrap(),
+            0
+        );
+    }
+    assert!(manager.with_store_transaction(|_| Ok(())).is_err());
+    assert_eq!(std::fs::read(&blocked).unwrap(), b"occupied");
+    std::fs::remove_file(&blocked).unwrap();
+    manager.with_store_transaction(|_| Ok(())).unwrap();
+    assert!(manager.store_authority.is_some());
+}
+
+#[tokio::test]
+async fn session_close_requires_durability_for_an_agent_or_a_headless_worker() {
+    for headless in [false, true] {
+        let tmp = tempdir().unwrap();
+        let blocked = tmp.path().join("blocked-state");
+        std::fs::create_dir(&blocked).unwrap();
+        let mut manager =
+            SubAgentManager::new(tmp.path().to_path_buf(), 2).with_state_path(blocked);
+        assert!(manager.store_authority.is_none());
+        let id = manager.insert_test_running_agent("protected", tmp.path());
+        if headless {
+            manager.agents.remove(&id);
+        } else {
+            manager.worker_records.remove(&id);
+        }
+        assert!(
+            manager
+                .finalize_session_close_for_session("workspace")
+                .is_err()
+        );
+        if headless {
+            assert!(!manager.worker_records[&id].status.is_terminal());
+        } else {
+            assert_eq!(manager.agents[&id].status, SubAgentStatus::Running);
+        }
+    }
+}

@@ -4,6 +4,8 @@
 //! Moved verbatim out of `ui.rs`.
 
 use super::*;
+use codewhale_engine::core::ops::SessionSnapshot;
+use codewhale_engine::session_manager::SessionWriteOwner;
 
 pub(crate) struct OfflineQueueTransition {
     lease: Arc<codewhale_engine::session_manager::OfflineQueueLease>,
@@ -1249,6 +1251,162 @@ pub(crate) fn resume_launch_session(app: &mut App, session_id: &str) -> commands
     commands::CommandResult::action(AppAction::LoadSession(path))
 }
 
+pub(crate) struct PendingLaunch {
+    previous: Option<(String, SessionWriteOwner)>,
+    requested: Option<(String, SessionWriteOwner)>,
+}
+
+pub(crate) fn session_confirmation_pending(app: &App) -> bool {
+    app.pending_fresh_session.is_some()
+        || app
+            .pending_launch
+            .as_ref()
+            .is_some_and(|launch| launch.requested.is_some())
+}
+
+pub(crate) fn finish_or_hold_launch_reset(app: &mut App) {
+    if let Some(launch) = app.pending_launch.as_mut() {
+        if launch.requested.is_none() {
+            launch.requested = app
+                .current_session_id
+                .clone()
+                .zip(app.session_write_owner.clone());
+        }
+    } else {
+        persist_full_reset_snapshot(app);
+    }
+}
+
+pub(crate) async fn await_engine_session_sync(
+    engine_handle: &EngineHandle,
+    session_id: Option<&str>,
+    owner: Option<&SessionWriteOwner>,
+    previous: Option<&(String, SessionWriteOwner)>,
+) -> Result<Option<SessionSnapshot>> {
+    let snapshot = tokio::time::timeout(
+        super::event_loop::LAUNCH_SESSION_SYNC_WAIT,
+        engine_handle.get_session_snapshot(),
+    )
+    .await
+    .map_err(|_| {
+        anyhow::anyhow!("The Engine session has not been confirmed; the draft is preserved.")
+    })??;
+    if previous.is_some_and(|(id, prior)| {
+        id == &snapshot.session_id
+            && snapshot
+                .source
+                .as_ref()
+                .is_some_and(|source| prior.matches_source(source))
+    }) {
+        return Ok(Some(snapshot));
+    }
+    anyhow::ensure!(
+        session_id == Some(snapshot.session_id.as_str())
+            && owner
+                .zip(snapshot.source.as_ref())
+                .is_some_and(|(owner, source)| owner.matches_source(source)),
+        "The Engine session acknowledgement does not match this UI; the draft is preserved."
+    );
+    Ok(None)
+}
+
+async fn confirm_pending_launch(
+    app: &mut App,
+    engine: &EngineHandle,
+    mut retry: bool,
+) -> Result<()> {
+    loop {
+        let launch = app.pending_launch.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("The Engine session has not been confirmed; the draft is preserved.")
+        })?;
+        let Some((id, owner)) = launch.requested.as_ref().filter(|(id, owner)| {
+            app.current_session_id.as_ref() == Some(id)
+                && app.session_write_owner.as_ref() == Some(owner)
+        }) else {
+            anyhow::bail!("The Engine session has not been confirmed; the draft is preserved.");
+        };
+        let Some(previous) =
+            await_engine_session_sync(engine, Some(id), Some(owner), launch.previous.as_ref())
+                .await?
+        else {
+            app.pending_launch = None;
+            return Ok(());
+        };
+        if !retry {
+            anyhow::bail!(kept_session_notice(id, &previous.session_id));
+        }
+        let control = codewhale_engine::core::ops::SessionControlId::new();
+        engine.try_send(Op::SyncSession {
+            expected: Some(Box::new(previous)),
+            control: control.clone(),
+            session_id: app.current_session_id.clone(),
+            messages: Vec::new(),
+            system_prompt: None,
+            system_prompt_override: false,
+            model: app.model.clone(),
+            workspace: app.workspace.clone(),
+            mode: app.mode,
+            agent_preset: app.agent_preset(),
+        })?;
+        app.session_write_owner = Some(SessionWriteOwner::Control(control));
+        if let Some(launch) = app.pending_launch.as_mut() {
+            launch.requested = app
+                .current_session_id
+                .clone()
+                .zip(app.session_write_owner.clone());
+        }
+        retry = false;
+    }
+}
+
+pub(crate) async fn confirm_launch(
+    terminal: &mut AppTerminal,
+    app: &mut App,
+    engine: &mut EngineHandle,
+    config: &mut Config,
+) -> Result<bool> {
+    let retry = session_confirmation_pending(app);
+    if app.pending_launch.is_none() {
+        let previous = app
+            .current_session_id
+            .clone()
+            .zip(app.session_write_owner.clone());
+        let result = begin_launch_session(app, None);
+        if result.is_error {
+            apply_command_result(terminal, app, engine, config, result).await?;
+            return Ok(false);
+        }
+        app.pending_launch = Some(PendingLaunch {
+            previous,
+            requested: None,
+        });
+        apply_command_result(terminal, app, engine, config, result).await?;
+    } else if !retry {
+        let Some(id) = app.current_session_id.clone() else {
+            return Ok(false);
+        };
+        let result = launch_sync_request(app, id);
+        apply_command_result(terminal, app, engine, config, result).await?;
+    }
+    if !session_confirmation_pending(app) {
+        return Ok(false);
+    }
+    if let Err(error) = confirm_pending_launch(app, engine, retry).await {
+        surface_session_load_failure(app, error.to_string());
+        return Ok(false);
+    }
+    persist_full_reset_snapshot(app);
+    Ok(true)
+}
+
+fn kept_session_notice(request: &str, previous: &str) -> String {
+    format!(
+        "Could not start new session {}: the Engine kept session {}. The current draft and transcript were preserved.",
+        codewhale_engine::session_manager::truncate_id(request),
+        codewhale_engine::session_manager::truncate_id(previous)
+    )
+}
+
 pub(crate) fn begin_launch_session(
     app: &mut App,
     workspace: Option<PathBuf>,
@@ -1258,14 +1416,17 @@ pub(crate) fn begin_launch_session(
         Ok(transition) => transition,
         Err(error) => return commands::CommandResult::error(error),
     };
+    let receipt = match prepare_fresh_session_write(&session_id) {
+        Ok(receipt) => receipt,
+        Err(error) => return commands::CommandResult::error(error),
+    };
     install_offline_queue_transition(app, transition);
     if let Some(workspace) = workspace {
         app.workspace = workspace;
     }
     app.set_current_session_id(Some(session_id.clone()));
-    if let Err(error) = expect_fresh_session(app, &session_id) {
-        return commands::CommandResult::error(error);
-    }
+    app.session_write_receipt = Some(receipt);
+    app.session_write_owner = Some(SessionWriteOwner::control());
     app.current_session_metadata = None;
     app.window_title = None;
     app.composer_color = None;
@@ -1277,6 +1438,10 @@ pub(crate) fn begin_launch_session(
         .leave_for_new_session(app.ambient_clock_ms, motion);
     app.launch.status = None;
     app.retire_deferred_prompt_notice();
+    launch_sync_request(app, session_id)
+}
+
+fn launch_sync_request(app: &App, session_id: String) -> commands::CommandResult {
     commands::CommandResult::action(AppAction::SyncSession {
         session_id: Some(session_id),
         messages: Vec::new(),
@@ -1937,6 +2102,188 @@ mod stall_outbox_tests {
 mod launch_resume_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn unconfirmed_launch_does_not_publish_a_session_on_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::tui::test_support::test_app_with_options(
+            crate::tui::test_support::test_tui_options(dir.path()),
+        );
+        app.set_current_session_id(Some("requested".into()));
+        app.pending_launch = Some(PendingLaunch {
+            previous: None,
+            requested: None,
+        });
+        let manager = SessionManager::new(dir.path().join("sessions")).unwrap();
+        let (handle, actor) = persistence_actor::spawn_persistence_actor(manager);
+        assert!(
+            !super::super::event_loop::persist_settled_session_on_shutdown(&mut app, &handle)
+                .unwrap()
+        );
+        assert!(handle.try_send(PersistRequest::Shutdown));
+        actor.await.unwrap();
+    }
+
+    async fn next_launch_op(rx: &mut tokio::sync::mpsc::Receiver<Op>) -> Op {
+        tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn return_snapshot(rx: &mut tokio::sync::mpsc::Receiver<Op>, snapshot: SessionSnapshot) {
+        let Op::GetSessionSnapshot { tx } = next_launch_op(rx).await else {
+            panic!("expected a session read before any send");
+        };
+        tx.lock().unwrap().take().unwrap().send(snapshot).unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejected_launch_holds_draft_and_queue_until_an_exact_retry_acknowledgement() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::tui::test_support::test_app_with_options(
+            crate::tui::test_support::test_tui_options(dir.path()),
+        );
+        let mut mock = codewhale_engine::core::engine::mock_engine_handle();
+        let previous = SessionWriteOwner::control();
+        let retained = SessionSnapshot {
+            session_id: "startup".into(),
+            source: previous.snapshot_source(),
+            messages: Vec::new(),
+            total_tokens: 0,
+            model: app.model.clone(),
+            model_provider: "deepseek".into(),
+            model_provider_id: None,
+            workspace: app.workspace.clone(),
+            system_prompt: None,
+            instruction_assembly: None,
+            mode: app.mode.as_setting().to_string(),
+            agent_preset: None,
+        };
+        app.set_current_session_id(Some("requested".into()));
+        let original = app.session_sync_control();
+        app.pending_launch = Some(PendingLaunch {
+            previous: Some((retained.session_id.clone(), previous)),
+            requested: None,
+        });
+        finish_or_hold_launch_reset(&mut app);
+        app.input = "still my draft".into();
+        app.cursor_position = 4;
+        app.pending_paste_reference = Some("paste".into());
+        app.queued_messages
+            .push_back(QueuedMessage::new("later".into(), None));
+        let queue = app.queued_messages.clone();
+
+        let (rejected, ()) = tokio::join!(
+            confirm_pending_launch(&mut app, &mock.handle, false),
+            return_snapshot(&mut mock.rx_op, retained.clone()),
+        );
+        assert!(
+            rejected
+                .unwrap_err()
+                .to_string()
+                .contains("Engine kept session")
+        );
+        assert!(app.pending_launch.is_some());
+        assert!(
+            !send_queued_message_at_index_now(&mut app, &Config::default(), &mock.handle, 0)
+                .await
+                .unwrap()
+        );
+        assert!(mock.rx_op.try_recv().is_err());
+
+        assert!(
+            !send_next_queued_message_now(&mut app, &Config::default(), &mock.handle)
+                .await
+                .unwrap()
+        );
+        app.auto_submit_initial_input = true;
+        submit_initial_input_if_ready(&mut app, &Config::default(), &mock.handle)
+            .await
+            .unwrap();
+        assert!(app.auto_submit_initial_input);
+        app.auto_submit_initial_input = false;
+        app.remote_control
+            .force_mirror_connected_for_tests("run_fixture", "turn_idle");
+        let prompt = codewhale_app_server::remote_control::RemoteCommand::Prompt {
+            turn_id: "turn_remote".to_string(),
+            prompt: "do not queue this".to_string(),
+        };
+        app.remote_control.queue_remote_event_for_tests(
+            codewhale_app_server::remote_control::RemoteEvent::Command {
+                run_id: "run_fixture".to_string(),
+                seq: 1,
+                command: prompt.clone(),
+            },
+        );
+        assert!(
+            drain_remote_control_events(&mut app, &Config::default(), &mock.handle)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            app.remote_control.status(),
+            codewhale_app_server::remote_control::Status::Connected
+        );
+        assert!(
+            !app.remote_control
+                .active_turn_matches("run_fixture", "turn_remote")
+        );
+        assert_eq!(app.input, "still my draft");
+        assert_eq!(app.queued_messages, queue);
+        assert!(app.queued_draft.is_none());
+        assert!(mock.rx_op.try_recv().is_err());
+
+        let foreign = SessionSnapshot {
+            source: SessionWriteOwner::control().snapshot_source(),
+            ..retained.clone()
+        };
+        let (stale, ()) = tokio::join!(
+            confirm_pending_launch(&mut app, &mock.handle, true),
+            return_snapshot(&mut mock.rx_op, foreign),
+        );
+        assert!(stale.unwrap_err().to_string().contains("does not match"));
+        assert!(mock.rx_op.try_recv().is_err());
+        for accept in [false, true] {
+            let (result, ()) = tokio::join!(
+                confirm_pending_launch(&mut app, &mock.handle, true),
+                async {
+                    return_snapshot(&mut mock.rx_op, retained.clone()).await;
+                    let Op::SyncSession {
+                        expected,
+                        session_id,
+                        control,
+                        ..
+                    } = next_launch_op(&mut mock.rx_op).await
+                    else {
+                        panic!("retry must compare and switch before accepting input");
+                    };
+                    assert_eq!(expected.as_deref(), Some(&retained));
+                    assert_eq!(session_id.as_deref(), Some("requested"));
+                    assert_ne!(control, original);
+                    let mut reply = retained.clone();
+                    if accept {
+                        reply.session_id = session_id.unwrap();
+                        reply.source = SessionWriteOwner::Control(control).snapshot_source();
+                    }
+                    return_snapshot(&mut mock.rx_op, reply).await;
+                },
+            );
+            assert_eq!(result.is_ok(), accept);
+            assert_eq!(app.pending_launch.is_none(), accept);
+            assert_eq!(app.input, "still my draft");
+            assert_eq!(app.cursor_position, 4);
+            assert_eq!(app.pending_paste_reference.as_deref(), Some("paste"));
+            assert_eq!(app.queued_messages, queue);
+            assert!(mock.rx_op.try_recv().is_err());
+        }
+        assert!(
+            !app.remote_control
+                .claim_command("run_fixture", 1, &prompt)
+                .unwrap()
+        );
+        assert!(app.queued_draft.is_none());
+    }
+
     /// A recent-work row that vanished behind the card must leave the card
     /// up with a status — never strand the user on an empty stage.
     #[test]
@@ -2298,11 +2645,7 @@ pub(crate) fn poll_fresh_session(app: &mut App, engine: &EngineHandle) -> bool {
             {
                 surface_session_load_failure(
                     app,
-                    format!(
-                        "Could not start new session {}: the Engine kept session {}. The current draft and transcript were preserved.",
-                        codewhale_engine::session_manager::truncate_id(&pending.id),
-                        codewhale_engine::session_manager::truncate_id(&snapshot.session_id)
-                    ),
+                    kept_session_notice(&pending.id, &snapshot.session_id),
                 );
                 return false;
             }

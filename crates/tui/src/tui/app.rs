@@ -40,7 +40,8 @@ use codewhale_engine::pricing::CostEstimate;
 use codewhale_engine::provider_readiness::{has_api_key, has_api_key_for};
 use codewhale_engine::reasoning_preference::{EffectiveReasoningEffort, ReasoningEffort};
 use codewhale_engine::session_manager::{
-    SessionContextReference, SessionMetadata, SessionWorkState,
+    OfflineQueueLease, SessionContextReference, SessionMetadata, SessionWorkState,
+    SessionWriteOwner, SessionWriteReceipt,
 };
 use codewhale_engine::tools::plan::{PlanState, SharedPlanState, new_shared_plan_state};
 use codewhale_engine::tools::shell::new_shared_shell_manager;
@@ -2371,12 +2372,10 @@ pub struct App {
     pub current_session_id: Option<String>,
     pub(crate) conversation_mode: Option<String>,
     pub(crate) conversation_mode_unavailable: Option<String>,
-    pub(crate) session_write_receipt:
-        Option<codewhale_engine::session_manager::SessionWriteReceipt>,
-    pub(crate) session_write_owner: Option<codewhale_engine::session_manager::SessionWriteOwner>,
+    pub(crate) session_write_receipt: Option<SessionWriteReceipt>,
+    pub(crate) session_write_owner: Option<SessionWriteOwner>,
     /// Exclusive editor ownership, shared with outstanding queue writes.
-    pub(crate) offline_queue_lease:
-        Option<std::sync::Arc<codewhale_engine::session_manager::OfflineQueueLease>>,
+    pub(crate) offline_queue_lease: Option<Arc<OfflineQueueLease>>,
     /// Last non-contended Work snapshot captured in this App. The outer
     /// option distinguishes "never captured" from a captured empty state.
     pub(crate) last_known_work_state: Option<Option<SessionWorkState>>,
@@ -2389,6 +2388,7 @@ pub struct App {
     /// preserves in-process ordering and mailbox retry state only.
     pub(crate) pending_goal_controls: VecDeque<PendingGoalControl>,
     pub(crate) pending_fresh_session: Option<crate::tui::ui::PendingFreshSession>,
+    pub(crate) pending_launch: Option<crate::tui::ui::PendingLaunch>,
     /// Metadata for the active session, cached in memory so automatic
     /// checkpoints never synchronously reload and parse a growing JSON file on
     /// the UI thread.
@@ -4644,7 +4644,7 @@ impl App {
     #[must_use]
     pub fn session_transition_blockers(&self) -> Vec<String> {
         let mut blockers = Vec::new();
-        if self.pending_fresh_session.is_some() {
+        if self.pending_fresh_session.is_some() || self.pending_launch.is_some() {
             blockers.push("a new session is awaiting Engine confirmation".to_string());
         }
 
@@ -5935,8 +5935,7 @@ impl App {
 
     pub(crate) fn session_sync_control(&mut self) -> codewhale_engine::core::ops::SessionControlId {
         let id = codewhale_engine::core::ops::SessionControlId::new();
-        self.session_write_owner =
-            Some(codewhale_engine::session_manager::SessionWriteOwner::Control(id.clone()));
+        self.session_write_owner = Some(SessionWriteOwner::Control(id.clone()));
         id
     }
 
@@ -5949,7 +5948,7 @@ impl App {
             || self.is_loading
             || !self.queued_messages.is_empty()
             || self.queued_draft.is_some()
-            || self.pending_fresh_session.is_some()
+            || crate::tui::ui::session_confirmation_pending(self)
     }
 
     pub(crate) fn install_conversation_mode(
@@ -5977,6 +5976,7 @@ impl App {
             self.mcp_announced_problems.clear();
             self.session_write_receipt = None;
             self.session_write_owner = None;
+            self.pending_launch = None;
             self.subagent_cache.clear();
             self.subagent_terminal_seen_at.clear();
             self.subagent_cache_received_at = None;

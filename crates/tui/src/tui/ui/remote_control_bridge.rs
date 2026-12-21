@@ -196,16 +196,26 @@ pub(crate) async fn drain_remote_control_events(
                         turn_id,
                         prompt,
                     } => {
-                        if app.is_loading || app.dispatch_in_flight {
+                        let blocked = if app.pending_launch.is_some()
+                            || app.pending_fresh_session.is_some()
+                        {
+                            Some(
+                                "Wait for the terminal to confirm the new session before sending a prompt.",
+                            )
+                        } else if app.is_loading || app.dispatch_in_flight {
+                            Some(
+                                "A turn is already running; the next prompt starts when it finishes.",
+                            )
+                        } else {
+                            None
+                        };
+                        if let Some(reason) = blocked {
                             app.remote_control.acknowledge(
                                 &run_id,
                                 seq,
                                 &command,
                                 "failed",
-                                Some(
-                                    "A turn is already running; the next prompt starts when it finishes."
-                                        .to_string(),
-                                ),
+                                Some(reason.to_string()),
                             );
                             continue;
                         }
