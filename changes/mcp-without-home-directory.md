@@ -1,5 +1,4 @@
 ---
 section: Fixed
 ---
-When no home directory can be found, Codewhale says how to set one for your
-MCP servers and still loads approved project servers.
+When no home directory can be found, `codewhale mcp` no longer reads `mcp.json` from the current folder.

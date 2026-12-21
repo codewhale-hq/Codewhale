@@ -635,7 +635,7 @@ owner = "crates/plugins/src/marketplace"
 [[feature]]
 id = "script-tools"
 name = "Script tools"
-summary = "Scripts in ~/.codewhale/tools follow session approvals. Without a home directory, script tools stay off."
+summary = "Scripts in ~/.codewhale/tools become approval-gated tools; [tools.overrides] disables built-ins, never replaces them."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/CONFIGURATION.md#script-tools-and-overrides"

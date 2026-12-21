@@ -3762,8 +3762,6 @@ always_load = ["Git", "notify"]
 
 ### Script tools and overrides
 
-If Codewhale cannot find your home directory, script tools stay off.
-
 Scripts in `~/.codewhale/tools/` (or `[tools].plugin_dir`) that start with a
 `# name:` header become model-visible tools, and `/plugin tools` lists them.
 The script reads the tool's JSON input on stdin and writes a JSON
