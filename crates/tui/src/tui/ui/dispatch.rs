@@ -449,7 +449,7 @@ pub(crate) async fn submit_initial_input_if_ready(
     config: &Config,
     engine_handle: &EngineHandle,
 ) -> Result<()> {
-    if app.pending_fresh_session.is_some() {
+    if app.pending_fresh_session.is_some() || app.pending_launch.is_some() {
         return Ok(());
     }
     if !app.auto_submit_initial_input || app.input.trim().is_empty() {
@@ -530,6 +530,9 @@ pub(crate) async fn send_next_queued_message_now(
     config: &Config,
     engine_handle: &EngineHandle,
 ) -> Result<bool> {
+    if app.pending_launch.is_some() {
+        return Ok(false);
+    }
     let Some((message, recovery)) = take_next_queued_message(app) else {
         return Ok(false);
     };
@@ -543,6 +546,9 @@ pub(crate) async fn send_queued_message_at_index_now(
     engine_handle: &EngineHandle,
     index: usize,
 ) -> Result<bool> {
+    if app.pending_launch.is_some() {
+        return Ok(false);
+    }
     let was_held = index < app.held_restored_queue;
     let Some(message) = app.take_queued_message_for_dispatch(index) else {
         app.show_command_result(
@@ -748,7 +754,7 @@ pub(crate) async fn dispatch_user_message_with_recovery(
     message: QueuedMessage,
     recovery: DispatchRecovery,
 ) -> Result<()> {
-    if app.pending_fresh_session.is_some() {
+    if app.pending_fresh_session.is_some() || app.pending_launch.is_some() {
         restore_queued_or_draft_message(app, recovery, message);
         app.show_command_result(
             "A new session is awaiting Engine confirmation; sending is paused.".to_string(),
@@ -2131,7 +2137,7 @@ pub(crate) async fn dispatch_composer_message(
     recovery: DispatchRecovery,
     action: ComposerSubmitAction,
 ) -> Result<()> {
-    if app.pending_fresh_session.is_some() {
+    if app.pending_fresh_session.is_some() || app.pending_launch.is_some() {
         restore_queued_or_draft_message(app, recovery, message);
         app.show_command_result(
             "A new session is awaiting Engine confirmation; sending is paused.".to_string(),
