@@ -11,7 +11,7 @@ service.
 
 ## Sign in
 
-The 0.10.6 preview restores terminal sign-in for existing accounts. On
+0.10.6 restores terminal sign-in for existing accounts. On
 0.10.5, sign in from Settings > Account in Codewhale Desktop instead.
 
 Desktop and the terminal share a session on the same computer when the

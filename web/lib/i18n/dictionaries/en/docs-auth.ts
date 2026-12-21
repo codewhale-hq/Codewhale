@@ -91,7 +91,7 @@ codewhale --provider anthropic --model claude-sonnet-5-5`,
       title: "Codewhale accounts",
       blocks: [
         {
-          p: "A provider key and a Codewhale account are different things. Local use never needs an account. The 0.10.6 preview supports sign-in for existing accounts. Cloud computers are invite-only. Provider keys stay on your machine with `codewhale auth set`.",
+          p: "A provider key and a Codewhale account are different things. Local use never needs an account. 0.10.6 supports sign-in for existing accounts. Cloud computers are invite-only. Provider keys stay on your machine with `codewhale auth set`.",
         },
         {
           rows: [

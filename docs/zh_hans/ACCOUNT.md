@@ -7,7 +7,7 @@
 
 ## 登录
 
-0.10.6 预览版为已有账号恢复了终端登录。在 0.10.5 中，请改为在 Codewhale 桌面应用的 Settings > Account 中登录。
+0.10.6 为已有账号恢复了终端登录。在 0.10.5 中，请改为在 Codewhale 桌面应用的 Settings > Account 中登录。
 
 在同一台电脑上，桌面应用和终端在配置档（profile）与服务一致时共享会话。终端依次使用 `--profile`、`CODEWHALE_PROFILE`、旧版 `DEEPSEEK_PROFILE`，最后使用 `default`。在任一端退出登录，都会同时退出该配置档在两端的登录。
 

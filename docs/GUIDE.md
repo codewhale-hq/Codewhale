@@ -409,7 +409,7 @@ task can use a direct agent; continued work reuses it through `followup`.
 your account has access. Cloud availability and admission come from the account
 service.
 
-Local work needs no Codewhale account. In the 0.10.6 preview,
+Local work needs no Codewhale account. In 0.10.6,
 `codewhale account status` shows the [account](ACCOUNT.md) for this profile.
 `/login` opens account sign-in inside the
 TUI, with a browser link and code, Copy, and Cancel. `/connect` connects a model provider or local model. Signing in

@@ -39,7 +39,9 @@ visible credit in commits, the changelog or release notes, and this contributor 
 ## Contributors by time
 
 <details open>
-<summary><strong>Unreleased</strong></summary>
+<summary><strong>v0.10.6 — Session recovery, Fleet and provider fixes</strong></summary>
+
+**Contributions**
 
 - **[Zechariah-0703](https://github.com/Zechariah-0703)** — reported and fixed two approval issues in settings imports and delegated file edits.
 - **[azharpratama](https://github.com/azharpratama)** — made their first contribution by wrapping railed transcript activity rows on narrow terminals ([#7820](https://github.com/codewhale-hq/Codewhale/pull/7820), refs [#7813](https://github.com/codewhale-hq/Codewhale/issues/7813)).
@@ -60,14 +62,6 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — kept WeCom replies and approval requests coming when the start message fails ([#7891](https://github.com/codewhale-hq/Codewhale/pull/7891)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — kept nested code blocks out of Markdown memory imports ([#7892](https://github.com/codewhale-hq/Codewhale/pull/7892)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — stopped a late Telegram interrupt from bringing back a finished turn ([#7894](https://github.com/codewhale-hq/Codewhale/pull/7894)).
-
-</details>
-
-<details open>
-<summary><strong>v0.10.6 — Session recovery, Fleet and provider fixes</strong></summary>
-
-**Contributions**
-
 - **[LmeSzinc](https://github.com/LmeSzinc)** — compared 0.10.4 and 0.10.5 on the same machine to show that one request was answered several times, and pointed to the status line behind it ([#7812](https://github.com/codewhale-hq/Codewhale/issues/7812)).
 - **[7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX)** — reported clipped tool errors in the terminal ([#7813](https://github.com/codewhale-hq/Codewhale/issues/7813)) and the cache cost of pruning context ([#7810](https://github.com/codewhale-hq/Codewhale/issues/7810)).
 - **[BaoBaoGitHub](https://github.com/BaoBaoGitHub)** — first contribution: added Cysuo as a bundled provider with offline discovery tests ([#7761](https://github.com/codewhale-hq/Codewhale/pull/7761)).

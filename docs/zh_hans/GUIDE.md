@@ -254,7 +254,7 @@ Work 模式是大多数贡献工作的默认模式。它允许 Codewhale 读文�
 
 `operate` 仍会按 Work 解析，因此旧的设置或脚本可以继续使用。Work 保留这套直接工具面，以及审批、沙箱、shell、ask 规则和仓库保护。小型或紧密耦合的工作直接处理。多步骤委派使用简洁的工作流计划，明确依赖关系、工作范围，并在步骤间传递完成证据。Fleet 配置和管理的就是这些子智能体及其角色。一个范围明确、可独立完成的任务可以直接交给一个智能体；后续工作通过 `followup` 继续使用同一个智能体。`codewhale dispatch "<task>"` 在账号拥有相应访问权限时使用 Codewhale 云端计算机运行工作；可用性和准入由账号服务决定。
 
-本地工作无需 Codewhale 账号。在 0.10.6 预览版中，`codewhale account status` 显示此配置档的[账号](ACCOUNT.md)。`/login` 在 TUI 内开始账号登录，显示浏览器链接和验证码，并提供复制和取消操作。`/connect` 连接模型提供商或本地模型。登录会保留已选择的模型和未发送的消息；账号已登录与模型可用是不同的状态。
+本地工作无需 Codewhale 账号。在 0.10.6 中，`codewhale account status` 显示此配置档的[账号](ACCOUNT.md)。`/login` 在 TUI 内开始账号登录，显示浏览器链接和验证码，并提供复制和取消操作。`/connect` 连接模型提供商或本地模型。登录会保留已选择的模型和未发送的消息；账号已登录与模型可用是不同的状态。
 
 `/logout`、`codewhale logout` 和 `codewhale account logout` 仅退出 Codewhale 账号，保留本地模型连接和对话。如需同时移除所有已保存的提供商凭据，请使用 `codewhale logout --all` 并确认；非交互使用可通过 `--all --yes` 确认。
 

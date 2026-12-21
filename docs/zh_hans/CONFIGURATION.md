@@ -250,7 +250,7 @@ allow_shell = true
 
 ### 账号提供商密钥
 
-`/connect` 提供“在此电脑上连接”；在 0.10.6 预览版中还提供“使用 Codewhale 继续”（见[账号](ACCOUNT.md)）。
+`/connect` 提供“在此电脑上连接”；在 0.10.6 中还提供“使用 Codewhale 继续”（见[账号](ACCOUNT.md)）。
 账号方式会登录，并列出账号服务报告的可用模型连接。没有就绪的连接时，可以重试或改为在本机设置。
 仅登录账号不会提供模型访问权限，也不会更改已选择的模型。使用本地提供商密钥或本地模型从不需要账号；
 请用 `/provider` 或 `codewhale auth set --provider <provider>` 管理它们。
@@ -264,7 +264,7 @@ codewhale account keys remove deepseek   # remove the account's saved key
 
 登录绝不会上传本地密钥；移除账号中的密钥不会改变本地副本，也不会撤销提供商侧的密钥。
 
-账号会话与提供商密钥分开保存。在 0.10.6 预览版中，`/login` 在 TUI 内登录，`codewhale login` 从 shell 登录。
+账号会话与提供商密钥分开保存。在 0.10.6 中，`/login` 在 TUI 内登录，`codewhale login` 从 shell 登录。
 `codewhale account status` 查看会话。`/logout`、`codewhale logout` 和 `codewhale account logout`
 只移除所选 `--profile` 的账号会话。明确执行的 `codewhale logout --all` 还会清除已保存的模型凭据。
 账号会话使用私有 `0600` Codewhale secrets 文件，按 profile 和账号 API 来源隔离，

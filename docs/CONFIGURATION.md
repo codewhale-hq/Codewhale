@@ -491,7 +491,7 @@ equivalent is unset.
 ### Account provider keys
 
 `/connect` offers Connect on this computer, and Continue with Codewhale
-in the 0.10.6 preview (see [Account](ACCOUNT.md)). The
+in 0.10.6 (see [Account](ACCOUNT.md)). The
 account path signs in and lists usable model connections reported by the
 account service. When none are ready, it offers retry or on-computer setup.
 Sign-in alone does not supply model access or change the selected model.
@@ -508,7 +508,7 @@ codewhale account keys remove deepseek   # remove the account's saved key
 Login never uploads local keys, and removing an account key does not change
 local copies or revoke the key at the provider.
 
-The account session is separate from provider keys. In the 0.10.6 preview, `/login` signs in inside
+The account session is separate from provider keys. In 0.10.6, `/login` signs in inside
 the TUI and `codewhale login` does so from the shell. `codewhale account status`
 inspects it. `/logout`, `codewhale logout` and `codewhale account logout` remove
 only the account session for the selected `--profile`. The explicit
