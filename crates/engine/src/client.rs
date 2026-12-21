@@ -6555,13 +6555,12 @@ fn extract_row_capabilities(row: &ListedCapabilitiesFields) -> ListedRowCapabili
     } else {
         explicit_tool_flags.into_iter().flatten().next()
     };
-    let tool_call = explicit_tool_support
-        .or_else(|| {
-            param_support(&|p| {
-                p == "tools" || p == "tool_choice" || p == "functions" || p.contains("tool")
-            })
-        })
-        .or_else(|| feature_support(&["tools", "tool_calling", "function_calling"]));
+    let tool_call = explicit_tool_support.or_else(|| {
+        param_support(&|p| p.contains("tool") || p == "functions")
+            .filter(|supported| *supported)
+            .or_else(|| feature_support(&["tools", "tool_calling", "function_calling"]))
+            .filter(|supported| *supported)
+    });
 
     let structured_output = row
         .structured_output

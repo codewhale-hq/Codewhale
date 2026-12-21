@@ -383,3 +383,30 @@ fn unified_live_models_extract_extended_limits_and_capabilities() {
         vec![json!({ "type": "effort", "values": ["low", "medium", "high"] })]
     );
 }
+
+#[test]
+fn generic_listing_omitting_tools_stays_unclaimed() {
+    let delta = catalog_delta_from_models_body(
+        ProviderKind::Custom,
+        "opendesign".to_string(),
+        "https://amr-link.open-design.ai",
+        r#"{"data":[
+            {"id":"relay-model","supported_parameters":["reasoning","include_reasoning"]},
+            {"id":"explicit-off","tool_call":false,"supported_parameters":["tools"]},
+            {"id":"feature-row","supported_features":["tools"],"supported_parameters":[]}
+        ]}"#,
+        &[],
+    )
+    .expect("generic route delta");
+    let row = |id: &str| {
+        delta
+            .offerings
+            .iter()
+            .find(|row| row.wire_model_id == id)
+            .unwrap()
+    };
+    assert_eq!(row("relay-model").tool_call, None);
+    assert_eq!(row("relay-model").reasoning, Some(true));
+    assert_eq!(row("explicit-off").tool_call, Some(false));
+    assert_eq!(row("feature-row").tool_call, Some(true));
+}
