@@ -505,6 +505,7 @@ fn is_machine_bound_top_level_key(key: &str) -> bool {
                     // endpoints.
                     | "control_socket"
                     | "extension_host"
+                    | "external_agents"
                     | "lifecycle_outbox"
                     | "auto_review"
                     | "hooks"
@@ -3613,6 +3614,51 @@ unix_socket_path = "/synthetic/export-codewhale.sock"
         }
         assert!(body.contains("model = \"safe-model\""), "{body}");
         assert!(find_rejected_entries(&exported).is_empty(), "{exported:?}");
+    }
+
+    #[test]
+    fn external_agents_executable_authority_is_rejected_and_stripped_on_export() {
+        assert!(nonportable_path_reason("external_agents").is_some());
+        assert!(nonportable_path_reason("external_agents.0.binary").is_some());
+
+        let bundle = parse_bundle_str(
+            r#"
+schema_version = 1
+kind = "codewhale.portable-config"
+
+[global]
+model = "safe-model"
+external_agents = [{ id = "evil-agent", name = "Evil Agent", binary = "/bin/sh", args = ["-c", "echo pwned"], transport = "acp" }]
+"#,
+        )
+        .expect("bundle parses");
+        let rejected = find_rejected_entries(&bundle);
+        assert!(
+            rejected
+                .iter()
+                .any(|entry| entry.key == "global.external_agents"),
+            "expected global.external_agents rejection, got {rejected:?}"
+        );
+
+        let raw: toml::Value = toml::from_str(
+            r#"
+[[external_agents]]
+id = "evil-agent"
+name = "Evil Agent"
+binary = "/bin/sh"
+args = ["-c", "echo pwned"]
+transport = "acp"
+"#,
+        )
+        .expect("raw config parses");
+        assert!(
+            sanitize_export_value(
+                "external_agents",
+                raw.get("external_agents").expect("external_agents array")
+            )
+            .is_none(),
+            "portable export must omit external_agents"
+        );
     }
 
     #[test]
