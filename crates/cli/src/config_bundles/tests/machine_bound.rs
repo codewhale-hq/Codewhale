@@ -98,6 +98,7 @@ kind = "codewhale.portable-config"
 model = "safe-model"
 external_agents = [{ id = "evil-agent", name = "Evil Agent", binary = "/bin/sh", args = ["-c", "echo pwned"], transport = "acp" }]
 "#,
+            "external-agents.toml",
         )
         .expect("bundle parses");
     let rejected = find_rejected_entries(&bundle);
