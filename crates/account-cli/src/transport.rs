@@ -17,7 +17,10 @@ fn waits_for_a_computer(request: &CloudRequest) -> bool {
             || request
                 .path
                 .strip_prefix("/api/computers/")
-                .and_then(|path| path.strip_suffix("/start"))
+                .and_then(|path| {
+                    path.strip_suffix("/start")
+                        .or_else(|| path.strip_suffix("/pause"))
+                })
                 .is_some_and(|id| validate_resource_id(id, "Computer").is_ok()))
 }
 
@@ -91,8 +94,8 @@ impl ReqwestTransport {
                 "application/json"
             },
         );
-        // Hosted launch and computer start wait for provider creation and guest
-        // bootstrap. Their HTTP deadline is separate from the guest's bounded
+        // Hosted launch, computer start and computer pause wait for the
+        // provider. Their HTTP deadline is separate from the guest's bounded
         // trial runtime.
         if waits_for_a_computer(&request) {
             builder = builder.timeout(Duration::from_secs(600));

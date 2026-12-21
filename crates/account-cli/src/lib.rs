@@ -1393,8 +1393,18 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
             HttpMethod::Post,
             &format!("/api/computers/{id}/pause"),
             Some(json_body(&serde_json::json!({}))?),
-        )?;
-        expect_json(response, &[200])
+        );
+        response
+            .and_then(|response| expect_json(response, &[200]))
+            .map_err(|err| {
+                if outcome_unknown(&err) {
+                    err.context(format!(
+                        "The service did not confirm this pause, and the computer may still be running and using computer time. Check `codewhale account computers show {id}`."
+                    ))
+                } else {
+                    err
+                }
+            })
     }
 
     fn delete_computer(&self, id: &str) -> Result<()> {

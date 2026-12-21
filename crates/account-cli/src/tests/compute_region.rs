@@ -640,84 +640,66 @@ fn a_lost_answer_is_unknown_and_is_not_sent_again() {
 }
 
 #[test]
-fn a_rejected_session_is_renewed_once_and_a_failed_renewal_started_nothing() {
-    let expired = || reply(401, json!({ "code": "access_token_expired" }));
-    for (argv, read) in create_and_start() {
-        let creates = argv[1] == "create";
-        let done = if creates {
-            created("us")
-        } else {
-            started("us")
-        };
-        let ran = run(
-            &argv,
-            None,
-            vec![
-                me(),
-                read,
-                expired(),
-                expired(),
-                reply(
-                    200,
-                    auth_json("renewed-access", "renewed-refresh", "acct-123"),
-                ),
-                me(),
-                done,
-            ],
-        );
-        ran.result.as_ref().unwrap();
-        let sent: Vec<_> = ran
-            .requests
-            .iter()
-            .filter(|request| request.method == HttpMethod::Post)
-            .map(|request| (request.path.as_str(), request.bearer.as_deref()))
-            .collect();
-        assert_eq!(sent.len(), 3);
-        assert_eq!(sent[0].0, sent[2].0);
-        assert_eq!(sent[0].1, Some("access-secret"));
-        assert_eq!(sent[1].0, "/api/auth/refresh");
-        assert_eq!(sent[2].1, Some("renewed-access"));
-        assert_eq!(ran.requests[2].body, ran.requests[6].body);
-    }
-    for unreachable in [true, false] {
+fn a_refused_sign_in_is_unknown_and_is_not_sent_again() {
+    for code in ["access_token_expired", "computer_provider_unavailable"] {
         for (argv, read) in create_and_start() {
-            let renewal = if unreachable {
-                Scripted::Unreachable
-            } else {
-                reply(503, json!({ "code": "temporarily_unavailable" }))
-            };
-            let ran = run(&argv, None, vec![me(), read, expired(), expired(), renewal]);
+            let refused = reply(401, json!({ "code": code }));
+            let ran = run(&argv, None, vec![me(), read, refused, me(), created("us")]);
             let refusal = ran.refusal();
             assert!(
-                refusal.starts_with(if argv[1] == "create" {
-                    "Nothing was created."
+                refusal.contains(if argv[1] == "create" {
+                    "it may already exist. Check `codewhale account computers list`"
                 } else {
-                    "Nothing was started."
+                    "may already be starting. Check `codewhale account computers show"
                 }),
                 "{refusal}"
             );
-            assert!(!refusal.contains("may already"), "{refusal}");
+            assert!(!refusal.contains("Nothing was"), "{refusal}");
+            assert_eq!(ran.sent().len(), 1);
         }
     }
 }
 
 #[test]
-fn a_refusal_that_is_not_about_the_session_is_unknown_and_is_not_sent_again() {
+fn an_expired_sign_in_is_renewed_before_the_request_is_sent() {
+    let expired = || reply(401, json!({ "code": "access_token_expired" }));
     for (argv, read) in create_and_start() {
-        let refused = reply(401, json!({ "code": "computer_provider_unavailable" }));
-        let ran = run(&argv, None, vec![me(), read, refused, me()]);
+        let done = if argv[1] == "create" {
+            created("us")
+        } else {
+            started("us")
+        };
+        let renewed = reply(
+            200,
+            auth_json("renewed-access", "renewed-refresh", "acct-123"),
+        );
+        let ran = run(&argv, None, vec![expired(), renewed, me(), read, done]);
+        ran.result.as_ref().unwrap();
+        let last = ran.requests.last().unwrap();
+        assert_eq!(last.method, HttpMethod::Post);
+        assert_eq!(last.bearer.as_deref(), Some("renewed-access"));
+    }
+}
+
+#[test]
+fn a_pause_without_a_clear_answer_says_the_computer_may_still_run() {
+    for answer in [
+        Scripted::Unreachable,
+        reply(503, json!({ "code": "gateway_timeout" })),
+    ] {
+        let ran = run(&["computers", "pause", ID], None, vec![answer]);
         let refusal = ran.refusal();
-        assert!(refusal.contains("still accepts your sign-in"), "{refusal}");
+        assert!(refusal.contains("did not confirm this pause"), "{refusal}");
         assert!(
-            refusal.contains(if argv[1] == "create" {
-                "it may already exist. Check `codewhale account computers list`"
-            } else {
-                "may already be starting. Check `codewhale account computers show"
-            }),
+            refusal.contains("may still be running")
+                && refusal.contains(&format!("computers show {ID}")),
             "{refusal}"
         );
-        assert_eq!(ran.sent().len(), 1);
+        assert_eq!(ran.requests.len(), 1);
     }
+    let refused = reply(409, json!({ "code": "computer_not_running" }));
+    let ran = run(&["computers", "pause", ID], None, vec![refused]);
+    assert!(!ran.refusal().contains("may still be running"));
 }
 
 #[test]
@@ -1226,7 +1208,7 @@ fn agent_work_keeps_working_when_no_offer_names_a_region() {
 }
 
 #[test]
-fn only_a_start_or_a_launch_may_take_ten_minutes() {
+fn only_a_start_a_pause_or_a_launch_may_take_ten_minutes() {
     let transport =
         transport::ReqwestTransport::new(Url::parse(DEFAULT_API_BASE).unwrap()).unwrap();
     let start = format!("/api/computers/{ID}/start");
@@ -1235,7 +1217,7 @@ fn only_a_start_or_a_launch_may_take_ten_minutes() {
         (HttpMethod::Post, start.as_str(), Some(600)),
         (HttpMethod::Post, "/api/cloud-sessions", Some(600)),
         (HttpMethod::Get, start.as_str(), None),
-        (HttpMethod::Post, pause.as_str(), None),
+        (HttpMethod::Post, pause.as_str(), Some(600)),
         (HttpMethod::Post, "/api/computers", None),
         (HttpMethod::Post, "/api/computers/a/b/start", None),
     ] {

@@ -184,11 +184,6 @@ impl<'a, 'b, T: CloudTransport> SessionClient<'a, 'b, T> {
             .access_token)
     }
 
-    pub(super) fn renewed_token(&self, rejected: &str) -> Result<Option<String>> {
-        self.client.me()?;
-        Ok(Some(self.access_token()?).filter(|token| token != rejected))
-    }
-
     pub(super) fn post_once(
         &self,
         bearer: String,
