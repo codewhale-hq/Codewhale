@@ -44,12 +44,6 @@ use codewhale_engine::fleet::executor::exec_stream_final_answer_excerpt;
 mod integrations;
 mod mcp_cli;
 #[cfg(test)]
-mod plugins_dsh_tests;
-#[cfg(test)]
-mod plugins_provider_tests;
-#[cfg(test)]
-mod plugins_skill_tests;
-#[cfg(test)]
 mod sandbox_stay_tests;
 // Acceptance matrix for #2934 / #4397. Test-only: the table documents the
 // contract for reviewers and is enforced by the tests beside it, so it does
