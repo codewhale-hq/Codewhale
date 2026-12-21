@@ -25,6 +25,7 @@ import {
   createdByBridge,
   createRuntimeClient,
   decideApproval as decideRuntimeApproval,
+  errorText,
   listOwnedThreads,
   settleLegacyOwners,
   THREAD_NOT_OWNED_MESSAGE,
@@ -67,7 +68,12 @@ const config = {
 
 const { runtimeJson, authHeaders } = createRuntimeClient(config);
 
+const sdkLogger = Object.fromEntries(["error", "warn", "info", "debug", "trace"].map(
+  (level) => [level, (...parts) => console[level](`[${level}]:`, ...parts.map(errorText))]
+));
+
 const sdkConfig = {
+  logger: sdkLogger,
   appId: config.appId,
   appSecret: config.appSecret,
   domain: resolveLarkDomain(config.domain)
@@ -91,10 +97,10 @@ await settleLegacyOwners(
   { onSettled: (settledThreadIds) => reattachActiveTurns(settledThreadIds) }
 );
 
-const dispatcher = new Lark.EventDispatcher({}).register({
+const dispatcher = new Lark.EventDispatcher({ logger: sdkLogger }).register({
   "im.message.receive_v1": async (data) => {
     void handleIncomingMessage(data).catch((error) => {
-      console.error("failed to handle incoming Feishu message", error);
+      console.error("failed to handle incoming Feishu message", errorText(error));
     });
   }
 });
@@ -108,7 +114,7 @@ if (!config.allowlist.length && !config.allowUnlisted) {
 
 wsClient.start({ eventDispatcher: dispatcher });
 void reattachActiveTurns().catch((error) => {
-  console.error("failed to reattach active Feishu bridge turns", error);
+  console.error("failed to reattach active Feishu bridge turns", errorText(error));
 });
 
 async function handleIncomingMessage(event) {
@@ -321,7 +327,7 @@ async function runPrompt(chatId, prompt, identity) {
     try {
       await sendText(chatId, `Started turn ${turnId || "(unknown)"}`, deliveryOptions);
     } catch (error) {
-      console.error("failed to send Feishu turn start notice", error?.message);
+      console.error("failed to send Feishu turn start notice", errorText(error));
     }
 
     if (await streamTurnEvents(chatId, state.threadId, turnId, sinceSeq, deliveryOptions)) {
@@ -413,7 +419,7 @@ async function reattachActiveTurns(onlyThreadIds = null) {
         });
       }
     } catch (error) {
-      console.error(`failed to reattach Feishu turn ${turnId} for ${chatId}`, error);
+      console.error(`failed to reattach Feishu turn ${turnId} for ${chatId}`, errorText(error));
     } finally {
       if (tasks?.get(chatId) === task) tasks.delete(chatId);
     }
@@ -663,7 +669,7 @@ async function sendText(chatId, text, options = {}) {
         continue;
       } catch (error) {
         canReply = false;
-        console.warn("Feishu reply API failed; falling back to message create", error);
+        console.warn("Feishu reply API failed; falling back to message create", errorText(error));
       }
     }
     const result = await createMessage({

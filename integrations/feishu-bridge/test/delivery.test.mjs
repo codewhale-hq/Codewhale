@@ -10,14 +10,32 @@ import { promisify } from "node:util";
 const entry = fileURLToPath(new URL("../src/index.mjs", import.meta.url));
 const dataModule = (source) => `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
 const sdk = dataModule(`
+  const failedRequest = (config) =>
+    Object.assign(new Error("socket hang up"), { config, cause: { code: "ECONNRESET" } });
   export class Client {
+    constructor({ appSecret, logger = console }) {
+      this.appSecret = appSecret;
+      this.logger = logger;
+    }
+    rejectWhenAsked() {
+      if (process.env.FIXTURE_FAILED_REQUEST === "token") {
+        const error = failedRequest({ data: JSON.stringify({ app_secret: this.appSecret }) });
+        this.logger.error([error, { config: error.config }]);
+        throw error;
+      }
+      if (process.env.FIXTURE_FAILED_REQUEST === "message") {
+        throw failedRequest({ headers: { Authorization: "Bearer fixture-token" } });
+      }
+    }
     im = { v1: { message: {
       reply: async ({ path }) => {
         console.log("fixture reply", path.message_id);
+        this.rejectWhenAsked();
         return { code: Number(process.env.FIXTURE_REPLY_CODE) };
       },
       create: async ({ data }) => {
         console.log("fixture create", data.receive_id);
+        this.rejectWhenAsked();
         return { code: Number(process.env.FIXTURE_CREATE_CODE) };
       },
     } } };
@@ -46,7 +64,7 @@ const loader = dataModule(`
   }
 `);
 
-async function runBridge(t, replyCode, createCode) {
+async function runBridge(t, replyCode, createCode, env = {}) {
   const root = await mkdtemp(join(tmpdir(), "cw-feishu-delivery-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return promisify(execFile)(process.execPath, ["--experimental-loader", loader, entry], {
@@ -62,6 +80,7 @@ async function runBridge(t, replyCode, createCode) {
       CODEWHALE_CHAT_ALLOWLIST: "fixture-chat",
       FIXTURE_REPLY_CODE: String(replyCode),
       FIXTURE_CREATE_CODE: String(createCode),
+      ...env,
     },
   });
 }
@@ -84,3 +103,12 @@ test("Feishu keeps a successfully delivered reply in its original conversation",
   assert.match(stdout, /fixture reply fixture-message/);
   assert.doesNotMatch(stdout, /fixture create/);
 });
+
+for (const [request, secret] of [["message", "fixture-token"], ["token", "fixture-only"]]) {
+  test(`Feishu logs a failed ${request} request without its credentials`, async (t) => {
+    const { stdout, stderr } = await runBridge(t, 0, 0, { FIXTURE_FAILED_REQUEST: request });
+    assert.match(stderr, /Feishu reply API failed[^]*socket hang up[^]*Caused by: ECONNRESET/);
+    assert.match(stderr, /failed to handle incoming Feishu message[^]*socket hang up/);
+    assert.ok(!`${stdout}${stderr}`.includes(secret), `the log contains ${secret}`);
+  });
+}

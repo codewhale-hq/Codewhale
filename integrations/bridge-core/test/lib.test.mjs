@@ -10,6 +10,7 @@ import {
   commandAction,
   createRuntimeClient,
   envFirst,
+  errorText,
   parseBool,
   parseCommand,
   parseEnvText,
@@ -488,4 +489,17 @@ test("observeTurn advances the cursor only after a record's effect succeeds", as
     onTerminal: async () => {}
   }), /send failed/);
   assert.deepEqual(cursors, [{ lastSeq: 1, responseText: "hi" }]);
+});
+
+test("errorText keeps the reason for a failure and hides the request attached to it", () => {
+  const config = { headers: { Authorization: "Bearer fixture-token" } };
+  const error = Object.assign(
+    new Error("fetch failed", { cause: new Error("connect ECONNREFUSED 127.0.0.1:1") }),
+    { config }
+  );
+  assert.match(errorText(error), /fetch failed[^]*Caused by: connect ECONNREFUSED/);
+  const text = errorText([error, { message: "bad request", config }]);
+  assert.match(text, /bad request/);
+  assert.doesNotMatch(text, /fixture-token/);
+  assert.equal(errorText("plain text"), "plain text");
 });

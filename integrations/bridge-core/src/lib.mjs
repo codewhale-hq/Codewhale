@@ -1,4 +1,5 @@
 import { chmod, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { inspect } from "node:util";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -489,7 +490,7 @@ export async function settleLegacyOwners(store, runtimeJson, accept, { retryMs =
       const settled = new Set([...pendingBefore].filter((id) => !stillPending.has(id)));
       if (settled.size) {
         await Promise.resolve(onSettled(settled)).catch((error) => {
-          console.error("failed after settling legacy thread owners", error);
+          console.error("failed after settling legacy thread owners", errorText(error));
         });
       }
     }
@@ -961,6 +962,13 @@ export function createRuntimeClient({ runtimeUrl, runtimeToken, runtimeRequestTi
   }
 
   return { runtimeJson, authHeaders };
+}
+
+export function errorText(error) {
+  if (Array.isArray(error)) return error.map(errorText).join(" ");
+  if (!(error instanceof Error)) return typeof error === "string" ? error : inspect(error, { depth: 0 });
+  const reason = error.cause?.message || error.cause?.code;
+  return reason ? `${error.stack}\nCaused by: ${reason}` : error.stack;
 }
 
 export function compactRuntimeError(status, body) {
