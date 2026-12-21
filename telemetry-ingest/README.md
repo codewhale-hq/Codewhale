@@ -178,9 +178,11 @@ Not "does not"; **cannot**, given the code as written:
   no open-keyed map. Every field is an integer, a boolean, or a closed enum,
   except `app_version`, `git_sha` and `panic_site` — each of which has a regex
   here, so a path, a prompt, a URL, or a branch name fails the shape check.
-- **A provider table name.** `providers` entries must be lowercase hyphenated ids
-  and the array must be sorted and deduplicated; `acme_internal_gateway` is
-  rejected. (See "known gap" below.)
+- **Provider IDs outside the accepted format.** The collector accepts lowercase
+  letters, digits and internal hyphens up to 32 characters. Schema 4 and 6 also
+  accept the exact built-in spellings `siliconflow-CN` and
+  `modelstudio-coding-plan-anthropic` in `session_end.providers` and
+  `model_usage.provider`. Lists must still be sorted and deduplicated.
 - **A panic message.** Only `panic_site`, and only inside the `crates/`
   allowlist or the literal `<dep>`.
 - **Per-event timestamps.** There are none in the schema; only `sent_at`,
@@ -188,14 +190,10 @@ Not "does not"; **cannot**, given the code as written:
 - **Response content.** Every response is a bare status with a `null` body, so
   the endpoint cannot echo back what it received or what it holds.
 
-**Known gap, stated plainly.** `providers` is the one field whose *value* space
-this endpoint cannot close. The authoritative list is
-`codewhale_config::provider::all_providers()`, a Rust registry with no generated
-artifact to read, and hard-coding a copy here would drift into silently dropping
-a real user's route. The client closes it (`Event::is_bounded` →
-`is_known_provider_id`) before the POST is made; the server enforces the shape a
-closed `&'static str` enum can produce, plus the doc's sorted-and-deduplicated
-rule. If a generated provider-id list ever lands in the repo, wire it in here.
+The client checks provider IDs against its registry before sending. The
+collector checks their format, so a private table name that fits that format
+could pass validation. The collector tests use the Engine descriptor file to
+check the current built-in spellings against both provider fields.
 
 ### Retention
 

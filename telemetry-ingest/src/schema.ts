@@ -357,17 +357,18 @@ const PANIC_SITE_RE = /^crates\/[A-Za-z0-9_/.-]+\.rs:\d+:\d+$/;
 /**
  * `ProviderKind::as_str()` shape.
  *
- * This is the one field whose *value* space the endpoint cannot close: the
- * authoritative list is `codewhale_config::provider::all_providers()`, a Rust
- * registry with no generated artifact to read, and hard-coding a copy here
- * would drift into silently dropping a real user's route. The client closes it
- * with `Event::is_bounded` -> `is_known_provider_id` before the POST is made;
- * the server enforces the shape a closed `&'static str` enum can produce
- * (lowercase, hyphen-joined, bounded) and the doc's sorted-and-deduplicated
- * rule, which is what catches a client that started sending the customer's own
- * `[providers.<name>]` table key.
+ * The client checks the registry before sending. The collector bounds the
+ * shape and accepts two additional built-in spellings for v4 and v6 only.
  */
 const PROVIDER_RE = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/;
+
+function isProviderId(value: unknown, version: number): value is string {
+  return typeof value === "string" && (
+    PROVIDER_RE.test(value) ||
+    ((version === SCHEMA_VERSION || version === V6_SCHEMA_VERSION) &&
+      (value === "siliconflow-CN" || value === "modelstudio-coding-plan-anthropic"))
+  );
+}
 
 const U32_MAX = 4294967295;
 
@@ -600,7 +601,8 @@ function u32Fields(
   return null;
 }
 
-function validateEvent(value: unknown, where: string, v6 = false): string | null {
+function validateEvent(value: unknown, where: string, version: number): string | null {
+  const v6 = version === V6_SCHEMA_VERSION;
   if (!isPlainObject(value)) return `${where}: not an object`;
   const name = value.event;
   const eventFields = v6 ? V6_EVENT_FIELDS : EVENT_FIELDS;
@@ -667,7 +669,7 @@ function validateEvent(value: unknown, where: string, v6 = false): string | null
       }
       let previous: string | null = null;
       for (const provider of providers) {
-        if (typeof provider !== "string" || !PROVIDER_RE.test(provider)) {
+        if (!isProviderId(provider, version)) {
           return `${where}.providers: not a provider id`;
         }
         // The doc says "sorted, deduplicated". A client that started shipping
@@ -694,7 +696,7 @@ function validateEvent(value: unknown, where: string, v6 = false): string | null
     case "funnel_usage":
       return u32Map(value.counters, FUNNEL_COUNTER_FIELDS, `${where}.counters`);
     case "model_usage": {
-      if (typeof value.provider !== "string" || !PROVIDER_RE.test(value.provider)) {
+      if (!isProviderId(value.provider, version)) {
         return `${where}.provider: not a provider id`;
       }
       if (typeof value.model !== "string" || !MODEL_RE.test(value.model)) {
@@ -740,12 +742,13 @@ function validateEvent(value: unknown, where: string, v6 = false): string | null
 export function validateBatch(value: unknown): Accepted | Rejection {
   if (!isPlainObject(value)) return { ok: false, reason: "batch: not an object" };
 
-  const legacy = value.schema_version === 1;
-  const explicitConsent = value.schema_version === 2;
-  const v3 = value.schema_version === V3_SCHEMA_VERSION;
-  const v4 = value.schema_version === SCHEMA_VERSION;
-  const funnel = value.schema_version === FUNNEL_SCHEMA_VERSION;
-  const v6 = value.schema_version === V6_SCHEMA_VERSION;
+  const version = value.schema_version;
+  const legacy = version === 1;
+  const explicitConsent = version === 2;
+  const v3 = version === V3_SCHEMA_VERSION;
+  const v4 = version === SCHEMA_VERSION;
+  const funnel = version === FUNNEL_SCHEMA_VERSION;
+  const v6 = version === V6_SCHEMA_VERSION;
   const preUsage = legacy || explicitConsent || v3;
   if (!legacy && !explicitConsent && !v3 && !v4 && !funnel && !v6) {
     return { ok: false, reason: "batch.schema_version: unsupported" };
@@ -826,7 +829,7 @@ export function validateBatch(value: unknown): Accepted | Rejection {
         return { ok: false, reason: "events: operations_summary requires control-plane surface" };
       }
     }
-    const eventError = validateEvent(event, `events[${index}]`, v6);
+    const eventError = validateEvent(event, `events[${index}]`, version);
     if (eventError) return { ok: false, reason: eventError };
   }
 
