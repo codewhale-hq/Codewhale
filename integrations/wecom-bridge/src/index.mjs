@@ -434,9 +434,13 @@ async function streamTurnEvents(chatId, frame, threadId, turnId, sinceSeq) {
     threadId,
     turnId,
     sinceSeq,
-    responseText: (await threadStore.getChat(chatId))?.responseText || "",
     timeoutMs: config.turnTimeoutMs,
-    saveCursor: (cursor) => threadStore.patchChat(chatId, cursor),
+    saveCursor: (cursor) => {
+      const current = threadStore.data.chats[chatId];
+      if (turnId && current?.threadId === threadId && current?.activeTurnId === turnId) {
+        return threadStore.patchChat(chatId, cursor);
+      }
+    },
     onDelta: async (text) => {
       if (!previewLimitReached) {
         previewLimitReached = splitReply(text).length > 1;
@@ -596,14 +600,6 @@ async function decideApproval(chatId, action, frame) {
     await replyText(frame, `Approval ${approvalId} is not waiting in this chat.`);
     return false;
   }
-
-  // Clear activeTurnId so the user can send follow-up messages
-  // immediately instead of being blocked by activeTurnBlock
-  // while the SSE stream processes the turn cancellation.
-  await threadStore.patchChat(chatId, {
-    activeTurnId: null,
-    updatedAt: new Date().toISOString()
-  });
 
   await replyText(frame, `Approval ${approvalId}: ${decision}${remember ? " and remember" : ""}`);
   return true;

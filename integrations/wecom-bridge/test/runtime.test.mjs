@@ -12,21 +12,37 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const entry = fileURLToPath(new URL("../src/index.mjs", import.meta.url));
 
-const transport = `
+const transport = (scenario, input) => `
 import { EventEmitter } from "node:events";
+import { readFile } from "node:fs/promises";
 let id = 0;
 const calls = [];
 export const generateReqId = () => String(++id);
 export class WSClient extends EventEmitter {
   connect() {
-    const frame = { body: { msgid: "message-1", chatid: "fixture-chat", from: { userid: "fixture-user" },
-      msgtype: "text", text: { content: "Send an example" } } };
-    this.listeners("message")[0](frame).then(() => {
-      process.stdout.write("REPLIES " + JSON.stringify(calls) + "\\n", () => process.exit(0));
+    const run = (${scenario});
+    run({
+      input: ${JSON.stringify(input)},
+      send: (msgid, content) => this.listeners("message")[0]({ body: {
+        msgid, chatid: "fixture-chat", from: { userid: "fixture-user" }, msgtype: "text", text: { content }
+      } }),
+      onReply: (hook) => { this.replyHook = hook; },
+      control: async (route) => {
+        const response = await fetch(process.env.CODEWHALE_RUNTIME_URL + route, { method: "POST" });
+        if (!response.ok) throw new Error("Fixture request failed: " + route);
+      },
+      readChat: async () => JSON.parse(await readFile(process.env.WECOM_THREAD_MAP_PATH, "utf8")).chats["fixture-chat"]
+    }).then((result) => {
+      process.stdout.write("REPLIES " + JSON.stringify({ calls, result }) + "\\n", () => process.exit(0));
+    }, (error) => {
+      console.error(error);
+      process.exit(1);
     });
   }
-  async replyStream(_frame, id, text, finish) {
-    calls.push({ id, text, finish });
+  async replyStream(frame, id, text, finish) {
+    const reply = { messageId: frame.body.msgid, id, text, finish };
+    calls.push(reply);
+    await this.replyHook?.(reply);
   }
 }
 `;
@@ -40,29 +56,19 @@ export function resolve(specifier, context, nextResolve) {
 }
 `;
 
-async function repliesFor(t, events, { endStream = true, timeoutMs = 900_000 } = {}) {
+async function runBridge(t, handleRequest, {
+  scenario = async ({ send }) => send("message-1", "Send an example"), input = null, timeoutMs = 900_000
+} = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), "codewhale-wecom #replies-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  await writeFile(path.join(dir, "transport.mjs"), transport);
+  await writeFile(path.join(dir, "transport.mjs"), transport(scenario, input));
   const loaderPath = path.join(dir, "loader.mjs");
   await writeFile(loaderPath, loader);
 
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     const route = new URL(request.url, "http://localhost").pathname;
-    if (route === "/v1/threads/thread-1/events") {
-      response.writeHead(200, { "content-type": "text/event-stream" });
-      response.write(events.map(([event, payload], index) => `data: ${JSON.stringify({
-        event, payload, thread_id: "thread-1", turn_id: "turn-1", seq: index + 1,
-      })}\n\n`).join(""));
-      if (endStream) response.end();
-      return;
-    }
-    const routes = {
-      "POST /v1/threads": { id: "thread-1" },
-      "GET /v1/threads/thread-1": { latest_seq: 0, turns: [] },
-      "POST /v1/threads/thread-1/turns": { turn: { id: "turn-1" } },
-    };
-    const body = routes[`${request.method} ${route}`];
+    const body = await handleRequest(`${request.method} ${route}`, response, request);
+    if (response.headersSent) return;
     response.writeHead(body ? 200 : 404, { "content-type": "application/json" });
     response.end(JSON.stringify(body ?? { error: route }));
   });
@@ -88,9 +94,34 @@ async function repliesFor(t, events, { endStream = true, timeoutMs = 900_000 } =
   });
   const receipt = stdout.split("\n").find((line) => line.startsWith("REPLIES "));
   assert.ok(receipt);
-  const [started, ...replies] = JSON.parse(receipt.slice("REPLIES ".length));
+  return JSON.parse(receipt.slice("REPLIES ".length));
+}
+
+function writeEvents(response, n, seq, events) {
+  response.write(events.map(([event, payload], index) => `data: ${JSON.stringify({
+    event, payload, thread_id: `thread-${n}`, turn_id: `turn-${n}`, seq: seq + index,
+  })}\n\n`).join(""));
+}
+
+const delta = (text) => ["item.delta", { kind: "agent_message", delta: text }];
+const terminal = (status = "completed") => ["turn.completed", { turn: { status } }];
+
+async function repliesFor(t, events, { endStream = true, timeoutMs = 900_000 } = {}) {
+  const { calls: [started, ...replies] } = await runBridge(t, (route, response) => {
+    if (route === "GET /v1/threads/thread-1/events") {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      writeEvents(response, 1, 1, events);
+      if (endStream) response.end();
+      return;
+    }
+    return {
+      "POST /v1/threads": { id: "thread-1" },
+      "GET /v1/threads/thread-1": { latest_seq: 0, turns: [] },
+      "POST /v1/threads/thread-1/turns": { turn: { id: "turn-1" } },
+    }[route];
+  }, { timeoutMs });
   assert.equal(started?.text, "Started turn turn-1");
-  return replies;
+  return replies.map(({ id, text, finish }) => ({ id, text, finish }));
 }
 
 test("a long WeCom reply stays within the message cap and arrives in full", async (t) => {
@@ -127,3 +158,125 @@ test("an observation timeout finishes the open WeCom preview", async (t) => {
     finish: true,
   });
 });
+
+test("/new isolates the new WeCom reply and cursor from the old observer", async (t) => {
+  let threadCount = 0;
+  let oldStream;
+  const { calls, result } = await runBridge(t, (route, response) => {
+    switch (route) {
+      case "POST /v1/threads": return { id: `thread-${++threadCount}` };
+      case "GET /v1/threads/thread-1": return { latest_seq: 0, turns: [] };
+      case "GET /v1/threads/thread-2": return { latest_seq: 10, turns: [] };
+      case "POST /v1/threads/thread-1/turns": return { turn: { id: "turn-1" } };
+      case "POST /v1/threads/thread-2/turns": return { turn: { id: "turn-2" } };
+      case "GET /v1/threads/thread-1/events":
+        oldStream = response;
+        oldStream.writeHead(200, { "content-type": "text/event-stream" });
+        writeEvents(oldStream, 1, 1, [delta("O")]);
+        return;
+      case "POST /fixture/old-delta":
+        writeEvents(oldStream, 1, 2, [delta("LD"), delta("")]);
+        return {};
+      case "GET /v1/threads/thread-2/events":
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        writeEvents(response, 2, 11, [delta("NEW"), terminal()]);
+        response.end();
+        return;
+      case "POST /fixture/finish-old":
+        writeEvents(oldStream, 1, 4, [terminal()]);
+        oldStream.end();
+        return {};
+    }
+  }, {
+    scenario: async ({ send, onReply, control, readChat }) => {
+      let resolveFirstPreview;
+      let resolveAfterLateDelta;
+      const firstPreview = new Promise((resolve) => { resolveFirstPreview = resolve; });
+      const afterLateDelta = new Promise((resolve) => { resolveAfterLateDelta = resolve; });
+      let latePreviews = 0;
+      onReply(async ({ messageId, text, finish }) => {
+        if (messageId === "old" && !finish && text === "O") resolveFirstPreview();
+        if (messageId === "old" && !finish && text === "OLD" && ++latePreviews === 2) resolveAfterLateDelta();
+        if (messageId === "next" && text === "Started turn turn-2") {
+          await control("/fixture/old-delta");
+          await afterLateDelta;
+        }
+      });
+      const old = send("old", "First prompt");
+      await firstPreview;
+      await send("switch", "/new");
+      await send("next", "Second prompt");
+      const before = await readChat();
+      await control("/fixture/finish-old");
+      await old;
+      return { before, after: await readChat() };
+    }
+  });
+  const finals = (messageId) => calls.filter((reply) => reply.messageId === messageId && reply.finish).map((reply) => reply.text);
+  assert.deepEqual(finals("next"), ["Started turn turn-2", "NEW"]);
+  assert.deepEqual(finals("old"), ["Started turn turn-1", "OLD"]);
+  assert.equal(result.before.threadId, "thread-2");
+  assert.equal(result.before.lastSeq, 12);
+  assert.equal(result.before.activeTurnId, null);
+  assert.equal(result.before.responseText, "");
+  assert.deepEqual(result.after, result.before);
+});
+
+for (const [decision, status, reply] of [["allow", "completed", "Approved answer"], ["deny", "canceled", "Turn canceled."]]) {
+  test(`/${decision} leaves cursor tracking to the turn's ${status} event`, async (t) => {
+    let stream;
+    const decisions = [];
+    const { calls, result } = await runBridge(t, async (route, response, request) => {
+      switch (route) {
+        case "POST /v1/threads": return { id: "thread-1" };
+        case "GET /v1/threads/thread-1": return {
+          latest_seq: stream ? 1 : 0,
+          turns: stream ? [{ id: "turn-1", status: "in_progress" }] : [],
+          pending_approvals: stream && !decisions.length ? [{ id: "approval-1", turn_id: "turn-1" }] : [],
+        };
+        case "POST /v1/threads/thread-1/turns": return { turn: { id: "turn-1" } };
+        case "POST /v1/threads/thread-1/turns/turn-1/steer": return {};
+        case "GET /v1/threads/thread-1/events":
+          stream = response;
+          stream.writeHead(200, { "content-type": "text/event-stream" });
+          writeEvents(stream, 1, 1, [["approval.required", { approval_id: "approval-1" }]]);
+          return;
+        case "POST /v1/approvals/approval-1": {
+          let body = "";
+          for await (const chunk of request) body += chunk;
+          decisions.push(JSON.parse(body));
+          return {};
+        }
+        case "POST /fixture/settle":
+          writeEvents(stream, 1, 2, status === "completed"
+            ? [delta("Approved answer"), terminal()]
+            : [["turn.lifecycle", { status }]]);
+          stream.end();
+          return {};
+      }
+    }, {
+      input: decision,
+      scenario: async ({ send, onReply, control, readChat, input }) => {
+        let resolveApproval;
+        const approval = new Promise((resolve) => { resolveApproval = resolve; });
+        onReply(({ text }) => { if (text.includes("approval_id=approval-1")) resolveApproval(); });
+        const turn = send("turn", "Do something requiring approval");
+        await approval;
+        await send("decision", `/${input} approval-1`);
+        const { activeTurnId } = await readChat();
+        if (input === "allow") await send("follow-up", "More detail");
+        await control("/fixture/settle");
+        await turn;
+        return { activeTurnId, finished: await readChat() };
+      }
+    });
+    assert.deepEqual(decisions, [{ decision, remember: false }]);
+    if (decision === "allow") {
+      assert.ok(calls.some(({ messageId, text }) => messageId === "follow-up" && text === "[running] forwarded to the active turn: More detail"));
+    }
+    assert.equal(calls.filter(({ messageId, finish }) => messageId === "turn" && finish).at(-1)?.text, reply);
+    assert.equal(result.activeTurnId, "turn-1");
+    assert.equal(result.finished.lastSeq, status === "completed" ? 3 : 2);
+    assert.equal(result.finished.activeTurnId, null);
+  });
+}
