@@ -406,7 +406,11 @@ async function runPrompt(chatId, prompt, frame) {
     responseText: "",
     updatedAt: new Date().toISOString()
   });
-  await replyText(frame, `Started turn ${turnId || "(unknown)"}`);
+  try {
+    await replyText(frame, `Started turn ${turnId || "(unknown)"}`);
+  } catch (error) {
+    console.error("Failed to send WeCom turn start notice", error);
+  }
 
   if (await streamTurnEvents(chatId, frame, state.threadId, turnId, sinceSeq)) {
     await threadStore.finishObservedTurn(chatId, state.threadId, turnId);

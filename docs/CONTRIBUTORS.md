@@ -56,6 +56,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — stopped a late Feishu interrupt from bringing back a finished turn ([#7889](https://github.com/codewhale-hq/Codewhale/pull/7889)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — stopped the Runtime SDK from downloading oversized error responses in full ([#7890](https://github.com/codewhale-hq/Codewhale/pull/7890)).
 - **[kwy404](https://github.com/kwy404)** — made their first contribution by reading quoted skill and agent metadata as YAML ([#7868](https://github.com/codewhale-hq/Codewhale/pull/7868)).
+- **[NieZhuZhu](https://github.com/NieZhuZhu)** — kept WeCom replies and approval requests coming when the start message fails ([#7891](https://github.com/codewhale-hq/Codewhale/pull/7891)).
 
 </details>
 
