@@ -82,7 +82,7 @@ export function isPublishedRelease(value: unknown): value is PublishedReleaseFac
     value.tag === `v${value.version}` &&
     typeof value.publishedAt === "string" &&
     Number.isFinite(Date.parse(value.publishedAt)) &&
-    value.url === `https://github.com/codewhale-hq/CodeWhale/releases/tag/${value.tag}` &&
+    value.url === `https://github.com/codewhale-hq/Codewhale/releases/tag/${value.tag}` &&
     (value.readAt === undefined ||
       (typeof value.readAt === "string" && Number.isFinite(Date.parse(value.readAt)))) &&
     (value.assets === undefined ||

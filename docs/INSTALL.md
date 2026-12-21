@@ -252,7 +252,7 @@ Expected output:
 
 ```
 Installing Codewhale for linux-x64
-Release assets: https://github.com/codewhale-hq/CodeWhale/releases/latest/download
+Release assets: https://github.com/codewhale-hq/Codewhale/releases/latest/download
 Install dir: /home/you/.local/bin
 Checksums verified
 Installed checksummed release commands:
@@ -269,7 +269,7 @@ Added to ~/.bashrc so new shells find codewhale (skip this with --no-modify-path
 Only those three lines were added; nothing else in the file was changed. Shells that are already open do not reread the profile.
 To undo, run:
   cw_tmp="$(mktemp)" && sed -e '/^# >>> codewhale PATH >>>$/{$!N;$!N;/\n# <<< codewhale PATH <<<$/d;}' ~/.bashrc > "$cw_tmp" && cat "$cw_tmp" > ~/.bashrc; rm -f "$cw_tmp"
-PATH help: https://github.com/codewhale-hq/CodeWhale/blob/main/docs/INSTALL.md#put-it-on-your-path
+PATH help: https://github.com/codewhale-hq/Codewhale/blob/main/docs/INSTALL.md#put-it-on-your-path
 
 Run this now, in this shell:
   export PATH="$HOME/.local/bin:$PATH"; hash -r

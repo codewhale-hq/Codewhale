@@ -22,7 +22,7 @@ import { FACTS as BUILD_FACTS } from "./facts.generated";
 import { isPublishedRelease, isRepoFacts, newestPublishedRelease } from "./facts";
 import { fetchLatestPublishedRelease } from "./published-release";
 
-const RAW_ROOT = "https://raw.githubusercontent.com/codewhale-hq/CodeWhale";
+const RAW_ROOT = "https://raw.githubusercontent.com/codewhale-hq/Codewhale";
 const KV_KEY = "facts:current";
 const LOG_KEY = "facts:drift-log";
 
@@ -48,7 +48,7 @@ async function fetchText(path: string, revision: string): Promise<string | null>
 async function fetchSourceMarker(ghToken?: string): Promise<SourceMarker | null> {
   try {
     const response = await withPublicFallback(ghToken, (auth) =>
-      fetchBoundedText("https://api.github.com/repos/codewhale-hq/CodeWhale/commits/main", {
+      fetchBoundedText("https://api.github.com/repos/codewhale-hq/Codewhale/commits/main", {
         headers: {
           Accept: "application/vnd.github+json",
           "User-Agent": "codewhale-web-drift",

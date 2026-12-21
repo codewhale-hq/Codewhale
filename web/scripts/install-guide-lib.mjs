@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { Marked, Renderer } from "marked";
 import GithubSlugger from "github-slugger";
 
-const DOCS_URL = "https://github.com/codewhale-hq/CodeWhale/blob/main/docs/";
+const DOCS_URL = "https://github.com/codewhale-hq/Codewhale/blob/main/docs/";
 
 function docLink(href, sourcePath, resolveLink) {
   const documentUrl = new URL(sourcePath, DOCS_URL);

@@ -39,7 +39,7 @@
     "tag": "v0.10.5",
     "version": "0.10.5",
     "publishedAt": "2026-12-09T22:49:03Z",
-    "url": "https://github.com/codewhale-hq/CodeWhale/releases/tag/v0.10.5",
+    "url": "https://github.com/codewhale-hq/Codewhale/releases/tag/v0.10.5",
     "sources": [
       "web/data/latest-published-release.json"
     ]
@@ -236,7 +236,7 @@
     ]
   },
   "repository": {
-    "canonical": "https://github.com/codewhale-hq/CodeWhale",
+    "canonical": "https://github.com/codewhale-hq/Codewhale",
     "mirrors": [
       "https://cnb.cool/codewhale.net/codewhale",
       "https://npmmirror.com/package/codewhale"

@@ -42,7 +42,7 @@ export interface RepoFacts {
 }
 
 export const FACTS: RepoFacts = {
-  "generatedAt": "2026-12-20T22:16:12.377Z",
+  "generatedAt": "2026-12-21T04:22:36.530Z",
   "sourceRevision": null,
   "sourceCommittedAt": null,
   "version": "0.10.6",
@@ -1225,7 +1225,7 @@ export const FACTS: RepoFacts = {
     "tag": "v0.10.5",
     "version": "0.10.5",
     "publishedAt": "2026-12-09T22:49:03Z",
-    "url": "https://github.com/codewhale-hq/CodeWhale/releases/tag/v0.10.5",
+    "url": "https://github.com/codewhale-hq/Codewhale/releases/tag/v0.10.5",
     "readAt": "2026-12-09T22:49:52.042Z",
     "assets": [
       {
