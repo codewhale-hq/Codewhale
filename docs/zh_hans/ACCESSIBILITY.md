@@ -98,12 +98,12 @@ Tilix 和 Terminator 的会话会自动以低动效模式启动，因为这类�
   无障碍服务的终端（例如 macOS Terminal.app、iTerm2、Ghostty、Windows Terminal）
   都会把渲染后的内容原样透传。
 * 如果 `low_motion = true` 时仍有界面元素产生动效，请针对
-  [`PRIOR: Screen-reader / accessibility flag`](https://github.com/codewhale-hq/CodeWhale/issues/450)
+  [`PRIOR: Screen-reader / accessibility flag`](https://github.com/codewhale-hq/Codewhale/issues/450)
   提一个 issue，并附上截图或终端录制。
 
 ## 相关 issue / 历史
 
-* [#450](https://github.com/codewhale-hq/CodeWhale/issues/450) ——
+* [#450](https://github.com/codewhale-hq/Codewhale/issues/450) ——
   记录已有的开关，加入 `NO_ANIMATIONS` 启动覆盖，并撰写本页。
-* [#449](https://github.com/codewhale-hq/CodeWhale/issues/449) ——
+* [#449](https://github.com/codewhale-hq/Codewhale/issues/449) ——
   页脚状态栏现在使用当前主题的对比配色对，而不再用单独定制的调色板。

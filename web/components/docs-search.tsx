@@ -366,7 +366,7 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
           body={t.emptyBody}
           action={
             <a
-              href="https://github.com/codewhale-hq/CodeWhale/tree/main/docs"
+              href="https://github.com/codewhale-hq/Codewhale/tree/main/docs"
               target="_blank"
               rel="noreferrer"
               className="portal-button portal-button-secondary"

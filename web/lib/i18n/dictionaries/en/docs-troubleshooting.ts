@@ -122,7 +122,7 @@ docker run --rm -it \\
           lang: "Terminal",
         },
         {
-          p: "This uses the published image documented in the [Docker guide](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/DOCKER.md) (pin a release tag for reproducible installs). It runs as a non-root user; keep settings in the named volume, use one volume per project and never bake keys into the image.",
+          p: "This uses the published image documented in the [Docker guide](https://github.com/codewhale-hq/Codewhale/blob/main/docs/DOCKER.md) (pin a release tag for reproducible installs). It runs as a non-root user; keep settings in the named volume, use one volume per project and never bake keys into the image.",
         },
       ],
     },

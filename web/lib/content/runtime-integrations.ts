@@ -46,7 +46,7 @@ export const INTEGRATIONS: Integration[] = [
       en: "Early companion for the local runtime. It can open Codewhale in a terminal, start and check the Runtime API, and show read-only thread summaries and restore points. It does not yet provide full chat, inline edits, or editor actions.",
       zh: "本地 Runtime 的早期配套扩展。它可以在终端中打开 Codewhale、启动并检查 Runtime API，以及显示只读线程摘要和还原点；目前尚不提供完整聊天、内联编辑或编辑器操作。",
     },
-    href: "https://github.com/codewhale-hq/CodeWhale/tree/main/extensions/vscode",
+    href: "https://github.com/codewhale-hq/Codewhale/tree/main/extensions/vscode",
   },
   {
     name: "CodeWhale GUI (VS Code)",
@@ -64,7 +64,7 @@ export const INTEGRATIONS: Integration[] = [
       en: "First-party Telegram bot bridge. Start a headless Codewhale session, then chat with it from any Telegram client — approvals, tool results, and completions surface inline.",
       zh: "官方 Telegram 机器人桥接。启动无头 Codewhale 会话，在任何 Telegram 客户端中与之对话——审批、工具结果和完成状态内联展示。",
     },
-    href: "https://github.com/codewhale-hq/CodeWhale/tree/main/integrations/telegram-bridge",
+    href: "https://github.com/codewhale-hq/Codewhale/tree/main/integrations/telegram-bridge",
   },
   {
     name: "Feishu / Lark Bridge",
@@ -73,7 +73,7 @@ export const INTEGRATIONS: Integration[] = [
       en: "First-party Feishu / Lark bot bridge. Chat-native agent loop inside your Feishu workspace with approval messages, session linking, and audit trail.",
       zh: "官方飞书 / Lark 机器人桥接。在飞书工作区内实现聊天原生 Agent 循环，支持审批消息、会话关联和审计日志。",
     },
-    href: "https://github.com/codewhale-hq/CodeWhale/tree/main/integrations/feishu-bridge",
+    href: "https://github.com/codewhale-hq/Codewhale/tree/main/integrations/feishu-bridge",
   },
   {
     name: "Weixin Bridge",
@@ -83,7 +83,7 @@ export const INTEGRATIONS: Integration[] = [
       en: "Experimental Weixin / WeChat bridge. Receive agent completions and approvals inside WeChat; early-stage and not recommended for production deployments.",
       zh: "实验性微信桥接。在微信中接收 Agent 完成通知和审批；早期阶段，不建议用于生产环境。",
     },
-    href: "https://github.com/codewhale-hq/CodeWhale/tree/main/integrations/weixin-bridge",
+    href: "https://github.com/codewhale-hq/Codewhale/tree/main/integrations/weixin-bridge",
   },
 ];
 

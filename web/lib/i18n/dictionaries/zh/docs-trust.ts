@@ -25,7 +25,7 @@ export const docsTrust: DocsTrustDict = {
           "note": "未提供 --prompt 时，路由和请求体不可用。已配置的分类器、钩子或待处理运行状态也可能阻止精确预览；清单会说明原因。"
         },
         {
-          "p": "[阅读请求预览约定](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/PREVIEW_REQUEST.md)"
+          "p": "[阅读请求预览约定](https://github.com/codewhale-hq/Codewhale/blob/main/docs/PREVIEW_REQUEST.md)"
         }
       ]
     },

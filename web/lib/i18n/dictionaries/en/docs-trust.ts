@@ -30,7 +30,7 @@ export const docsTrust: DocsTrustDict = {
           "note": "Without --prompt, route and body are unavailable. A configured classifier, hooks or pending runtime work can also prevent an exact preview; the manifest states why."
         },
         {
-          "p": "[Read the request preview contract](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/PREVIEW_REQUEST.md)"
+          "p": "[Read the request preview contract](https://github.com/codewhale-hq/Codewhale/blob/main/docs/PREVIEW_REQUEST.md)"
         }
       ]
     },

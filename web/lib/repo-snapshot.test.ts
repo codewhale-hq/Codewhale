@@ -27,7 +27,7 @@ function github(options: { rejectToken?: 401 | 403; empty?: boolean } = {}) {
       const items = open || options.empty ? [] : [{
         number: 7,
         title: "fix: one thing",
-        html_url: "https://github.com/codewhale-hq/CodeWhale/pull/7",
+        html_url: "https://github.com/codewhale-hq/Codewhale/pull/7",
         user: { login: "alice", avatar_url: "https://avatars.githubusercontent.com/alice" },
         pull_request: { merged_at: "2026-12-13T00:00:00Z" },
         author_association: "CONTRIBUTOR",

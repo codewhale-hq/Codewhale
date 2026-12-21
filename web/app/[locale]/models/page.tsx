@@ -100,7 +100,7 @@ export default async function ModelsPage({ params }: { params: Promise<{ locale:
           title={t(MODELS_COPY.setupTitle)}
           scope={t(MODELS_COPY.setupLead)}
           link={
-            <Link href="https://github.com/codewhale-hq/CodeWhale/blob/main/docs/PROVIDERS.md" className="section-link">
+            <Link href="https://github.com/codewhale-hq/Codewhale/blob/main/docs/PROVIDERS.md" className="section-link">
               {t(MODELS_COPY.providerDocs)}
               <Icon name="external" className="icon" />
             </Link>
@@ -161,7 +161,7 @@ export default async function ModelsPage({ params }: { params: Promise<{ locale:
           </details>
           <p className="section-scope mt-5">
             {t(MODELS_COPY.missing)}{" "}
-            <Link href="https://github.com/codewhale-hq/CodeWhale/issues/new/choose" className="link">{t(MODELS_COPY.request)}</Link>
+            <Link href="https://github.com/codewhale-hq/Codewhale/issues/new/choose" className="link">{t(MODELS_COPY.request)}</Link>
           </p>
         </Section>
       </div>

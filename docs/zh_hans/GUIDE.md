@@ -46,7 +46,7 @@ Codewhale 是一个编码智能体（agent），可在桌面应用或终端中�
 curl -fsSL https://codewhale.net/install.sh | sh
 ```
 
-Windows 用户请选择 [GitHub Releases](https://github.com/codewhale-hq/CodeWhale/releases/latest)
+Windows 用户请选择 [GitHub Releases](https://github.com/codewhale-hq/Codewhale/releases/latest)
 中的对应安装器或压缩包。已有的直接安装先运行 `codewhale update --check`，再运行
 `codewhale update`。npm 和 Cargo 是次要打包方式；没有兼容预编译资源的平台仍可使用
 受支持的 Cargo 源码构建路径。目录已占用、包管理器安装及 PATH 配置请参阅

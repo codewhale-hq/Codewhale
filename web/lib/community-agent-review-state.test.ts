@@ -146,7 +146,7 @@ function stubAdminEnv(kv: FakeKv, lock?: FakeDraftClaimLock) {
     ...(lock ? { DRAFT_CLAIM_LOCK: lock } : {}),
     MAINTAINER_TOKEN: "local-fixture-token-0123456789-abcdefghij",
     MAINTAINER_GITHUB_PAT: "ghp_test",
-    GITHUB_REPO: "codewhale-hq/CodeWhale",
+    GITHUB_REPO: "codewhale-hq/Codewhale",
   });
 }
 
@@ -161,7 +161,7 @@ function stubGitHub(status = 201, existing: unknown[] = []) {
     if ((init?.method ?? "GET") === "GET") return jsonResponse(existing);
     posts.push(url);
     if (url.endsWith("/issues")) {
-      return jsonResponse({ number: 900, html_url: "https://github.com/codewhale-hq/CodeWhale/issues/900" }, status);
+      return jsonResponse({ number: 900, html_url: "https://github.com/codewhale-hq/Codewhale/issues/900" }, status);
     }
     return jsonResponse({ id: 1 }, status);
   });
@@ -330,7 +330,7 @@ describe("weekly digest publication requires maintainer approval", () => {
 
     const body = JSON.parse(kv.values.get(draftKey)!).bodyEn as string;
     const title = body.split("\n")[0].replace(/^#+\s*/, "").trim();
-    const posts = stubGitHub(201, [{ number: 901, html_url: "https://github.com/codewhale-hq/CodeWhale/issues/901", title, body }]);
+    const posts = stubGitHub(201, [{ number: 901, html_url: "https://github.com/codewhale-hq/Codewhale/issues/901", title, body }]);
     const retry = await act(kv, { action: "post", draftKey, lang: "en" });
     await expect(retry.json()).resolves.toMatchObject({ ok: true, number: 901, published: true });
     expect(posts).toEqual([]);
@@ -360,7 +360,7 @@ describe("weekly digest publication requires maintainer approval", () => {
     const bodies: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
       bodies.push(String(init?.body));
-      return jsonResponse({ number: 900, html_url: "https://github.com/codewhale-hq/CodeWhale/issues/900" }, 201);
+      return jsonResponse({ number: 900, html_url: "https://github.com/codewhale-hq/Codewhale/issues/900" }, 201);
     }));
     const res = await act(kv, { action: "post", draftKey, lang: "en" });
     await expect(res.json()).resolves.toMatchObject({

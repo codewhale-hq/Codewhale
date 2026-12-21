@@ -108,7 +108,7 @@ export const VOICE_CONSTRAINTS = `Voice constraints (apply to ALL output):
 - For Chinese drafts, end with: "— 由社区助理草拟，待维护者审阅"
 - Chinese output should sound like it was written by a Chinese-fluent maintainer, not machine-translated. Rewrite in zh-CN, do not translate.`;
 
-export const DIGEST_PROMPT = `You are the editor of a weekly digest for the Codewhale open source project (codewhale-hq/CodeWhale).
+export const DIGEST_PROMPT = `You are the editor of a weekly digest for the Codewhale open source project (codewhale-hq/Codewhale).
 
 Given the week's activity (PRs, issues, releases, contributors), produce a JSON object:
 {

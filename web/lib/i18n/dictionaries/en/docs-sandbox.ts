@@ -30,7 +30,7 @@ export const docsSandbox: DocsSandboxDict = {
           "p": "Hard denied command prefixes cannot be overridden by a typed allow. An allow never removes later safety checks, repository restrictions or sandbox limits."
         },
         {
-          "p": "[Read the authorization order and matching rules](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/AUTHORIZATION_ORDER.md)"
+          "p": "[Read the authorization order and matching rules](https://github.com/codewhale-hq/Codewhale/blob/main/docs/AUTHORIZATION_ORDER.md)"
         }
       ]
     },

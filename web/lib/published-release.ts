@@ -3,7 +3,7 @@ import type { PublishedReleaseFact } from "./facts";
 import { withPublicFallback } from "./github-auth";
 
 const REPOSITORIES = {
-  terminal: "codewhale-hq/CodeWhale",
+  terminal: "codewhale-hq/Codewhale",
   computerUse: "codewhale-hq/codewhale-cu-plugin",
 } as const;
 

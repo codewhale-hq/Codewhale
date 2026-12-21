@@ -25,7 +25,7 @@ describe("canonical installation guide", () => {
   it("resolves relative docs and preserves duplicate-heading and legacy anchors", () => {
     const guide = buildInstallGuide('# Start\n\n## Notes\n\n## Notes\n\n<a id="legacy"></a>\n\n[Keys](KEYBINDINGS.md) [Notes](INSTALL.md#notes-1) [Old](#legacy)\n');
     expect(guide.anchors).toEqual(["start", "notes", "notes-1", "legacy"]);
-    expect(guide.chunks[0].text).toContain('href="https://github.com/codewhale-hq/CodeWhale/blob/main/docs/KEYBINDINGS.md"');
+    expect(guide.chunks[0].text).toContain('href="https://github.com/codewhale-hq/Codewhale/blob/main/docs/KEYBINDINGS.md"');
     expect(guide.chunks[0].text).toContain('href="#notes-1"');
     expect(installAnchorErrors("INSTALL.md#notes-1 INSTALL.md#missing", guide.anchors)).toEqual(["missing"]);
   });
@@ -39,8 +39,8 @@ describe("canonical installation guide", () => {
     const guide = buildInstallGuide('# 安装\n\n<a id="通过-cargo-安装"></a>\n\n[镜像](CNB_MIRROR.md) [英文](../INSTALL.md) [源码](INSTALL.md#通过-cargo-安装)\n', { sourcePath: "zh_hans/INSTALL.md" });
     const html = guide.chunks.map((chunk) => chunk.text).join("\n");
     expect(guide.anchors).toEqual(["安装", "通过-cargo-安装"]);
-    expect(html).toContain('href="https://github.com/codewhale-hq/CodeWhale/blob/main/docs/zh_hans/CNB_MIRROR.md"');
-    expect(html).toContain('href="https://github.com/codewhale-hq/CodeWhale/blob/main/docs/INSTALL.md"');
+    expect(html).toContain('href="https://github.com/codewhale-hq/Codewhale/blob/main/docs/zh_hans/CNB_MIRROR.md"');
+    expect(html).toContain('href="https://github.com/codewhale-hq/Codewhale/blob/main/docs/INSTALL.md"');
     expect(html).toContain('href="#%E9%80%9A%E8%BF%87-cargo-%E5%AE%89%E8%A3%85"');
   });
 

@@ -17,7 +17,7 @@
 | 1 | 对照 [Windows 支持表](ENVIRONMENTS.md#windows-支持与发布验收) 确认操作系统、架构与终端环境。当前版本的 Windows Terminal 需要内部版本 19041+ 或 Windows 11。 | ☐ |
 | 2 | 确认用户账号为**标准用户**（非本地管理员）。安装程序不需要提权。 | ☐ |
 | 3 | 确认出站 HTTPS（443 端口）可访问 `api.openai.com`（或课程使用的任意 LLM 提供商）。 | ☐ |
-| 4 | 获取安装程序：从最新[发布页](https://github.com/codewhale-hq/CodeWhale/releases/latest)或院系内部镜像下载 `CodeWhaleSetup.exe`。 | ☐ |
+| 4 | 获取安装程序：从最新[发布页](https://github.com/codewhale-hq/Codewhale/releases/latest)或院系内部镜像下载 `CodeWhaleSetup.exe`。 | ☐ |
 | 5 | 部署前对照 `codewhale-artifacts-sha256.txt` 校验 SHA-256 哈希值。 | ☐ |
 | 6 | 注意：公开发布的安装程序目前尚未签名，可能会触发 Windows SmartScreen 拦截，除非贵机构在部署前自行签名。 | ☐ |
 
@@ -57,9 +57,9 @@ $binDir = "$env:LOCALAPPDATA\Programs\CodeWhale\bin"
 New-Item -ItemType Directory -Force -Path $binDir
 
 # 2. 下载二进制文件（按需替换为内部镜像地址或指定发布标签）
-$tag = (Invoke-RestMethod -Uri "https://api.github.com/repos/codewhale-hq/CodeWhale/releases/latest").tag_name
-Invoke-WebRequest -Uri "https://github.com/codewhale-hq/CodeWhale/releases/download/$tag/codewhale-windows-x64.exe"     -OutFile "$binDir\codewhale.exe"
-Invoke-WebRequest -Uri "https://github.com/codewhale-hq/CodeWhale/releases/download/$tag/codew-windows-x64.exe"         -OutFile "$binDir\codew.exe"
+$tag = (Invoke-RestMethod -Uri "https://api.github.com/repos/codewhale-hq/Codewhale/releases/latest").tag_name
+Invoke-WebRequest -Uri "https://github.com/codewhale-hq/Codewhale/releases/download/$tag/codewhale-windows-x64.exe"     -OutFile "$binDir\codewhale.exe"
+Invoke-WebRequest -Uri "https://github.com/codewhale-hq/Codewhale/releases/download/$tag/codew-windows-x64.exe"         -OutFile "$binDir\codew.exe"
 
 # 3. 添加到用户 PATH（持久化）
 $currentPath = [Environment]::GetEnvironmentVariable("Path", "User")
