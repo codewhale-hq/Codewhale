@@ -7284,23 +7284,23 @@ impl SubAgentManager {
         self.with_store_transaction(|held| held.finalize_session_close_inner(None))
     }
 
-    pub fn finalize_session_close_for_session(&mut self, active_session_id: &str) -> Result<usize> {
+    pub fn finalize_session_close_for_session(&mut self, session: &str) -> Result<usize> {
+        if self.agents.is_empty() && self.worker_records.is_empty() {
+            return Ok(0);
+        }
         if (self.state_path.is_none() || self.store_authority.is_some())
             && !self.agents.values().any(|agent| {
-                self.owns_store_record(&agent.id)
-                    && self.agent_is_owned_by_session(agent, active_session_id)
+                self.owns_store_record(&agent.id) && self.agent_is_owned_by_session(agent, session)
             })
             && !self.worker_records.values().any(|record| {
                 self.owns_store_record(&record.spec.worker_id)
-                    && !active_session_id.is_empty()
-                    && record.owner_session_id == active_session_id
+                    && !session.is_empty()
+                    && record.owner_session_id == session
             })
         {
             return Ok(0);
         }
-        self.with_store_transaction(|held| {
-            held.finalize_session_close_inner(Some(active_session_id))
-        })
+        self.with_store_transaction(|held| held.finalize_session_close_inner(Some(session)))
     }
 
     fn finalize_session_close_inner(&mut self, active_session_id: Option<&str>) -> Result<usize> {
