@@ -55,7 +55,7 @@ crates/*/locales/*.json text eol=lf
 docs/FLEET_WORKFLOW_TUTORIAL.md text eol=lf
 # The dsh bundle scene is include_str!() into the generated client.js and
 # hashed for stale detection; CRLF would change both across platforms.
-crates/tui/src/integrations/dsh/*.js text eol=lf
+crates/tui-integrations/src/dsh/*.js text eol=lf
 # The native DSH import fixture bundle is hashed into the conversion receipt,
 # so a CRLF checkout changed the expected digest on Windows.
 scripts/fixtures/dsh-web-app/** text eol=lf

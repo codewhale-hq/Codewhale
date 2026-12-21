@@ -597,18 +597,6 @@ pub fn mix_colors(from: Color, to: Color, amount: f32) -> Color {
 }
 
 #[must_use]
-pub fn scale_color(value: Color, brightness: f32) -> Color {
-    let Some((r, g, b)) = rgb(value) else {
-        return value;
-    };
-    color((
-        (f32::from(r) * brightness).round().clamp(0.0, 255.0) as u8,
-        (f32::from(g) * brightness).round().clamp(0.0, 255.0) as u8,
-        (f32::from(b) * brightness).round().clamp(0.0, 255.0) as u8,
-    ))
-}
-
-#[must_use]
 fn mix(from: (u8, u8, u8), to: (u8, u8, u8), amount: f32) -> (u8, u8, u8) {
     let amount = amount.clamp(0.0, 1.0);
     let channel = |a: u8, b: u8| {

@@ -1949,8 +1949,10 @@ dependencies = [
  "codewhale-telemetry",
  "codewhale-tools",
  "codewhale-tui-clipboard",
+ "codewhale-tui-integrations",
  "codewhale-tui-kit",
  "codewhale-tui-persistence",
+ "codewhale-tui-support",
  "codewhale-util",
  "codewhale-workflow",
  "colored",
@@ -2021,6 +2023,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "codewhale-tui-integrations"
+version = "0.10.6"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "codewhale-config",
+ "codewhale-engine",
+ "codewhale-palette",
+ "codewhale-runtime",
+ "dirs 7.0.0",
+ "ratatui",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+]
+
+[[package]]
 name = "codewhale-tui-kit"
 version = "0.10.6"
 dependencies = [
@@ -2048,6 +2070,37 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "codewhale-tui-support"
+version = "0.10.6"
+dependencies = [
+ "anyhow",
+ "codewhale-agent-contract",
+ "codewhale-config",
+ "codewhale-dependencies",
+ "codewhale-engine",
+ "codewhale-execpolicy",
+ "codewhale-localization",
+ "codewhale-models",
+ "codewhale-palette",
+ "codewhale-runtime",
+ "codewhale-sanitize",
+ "codewhale-tools",
+ "codewhale-tui-kit",
+ "codewhale-util",
+ "image",
+ "parking_lot 0.12.5",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "shlex 2.0.1",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

@@ -41,7 +41,6 @@ mod doctor_fix;
 mod exec_export_args;
 mod fleet_results;
 use codewhale_engine::fleet::executor::exec_stream_final_answer_excerpt;
-mod integrations;
 mod mcp_cli;
 #[cfg(test)]
 mod sandbox_stay_tests;
@@ -95,6 +94,7 @@ use codewhale_runtime::config::{
 };
 use codewhale_runtime::features::{Feature, render_feature_table};
 use codewhale_runtime::{logging, startup_trace};
+use codewhale_tui_integrations::commands::IntegrationsCommand;
 
 #[cfg(windows)]
 fn configure_windows_console_utf8() {
@@ -2206,99 +2206,6 @@ pub fn exec_options_help() -> String {
         .to_string()
 }
 
-#[derive(Subcommand, Debug, Clone)]
-pub(crate) enum IntegrationsCommand {
-    /// Official DeepSeek Harness (`dsh`) connected through Codewhale
-    Dsh {
-        #[command(subcommand)]
-        command: DshIntegrationCommand,
-    },
-}
-
-#[derive(Subcommand, Debug, Clone)]
-pub(crate) enum DshIntegrationCommand {
-    /// Detect dsh and report the integration state without writing anything
-    Status {
-        /// Emit machine-readable JSON
-        #[arg(long, default_value_t = false)]
-        json: bool,
-    },
-    /// Show exactly what `connect`/`update` would write, without writing it
-    Plan {
-        #[arg(long, default_value_t = false)]
-        json: bool,
-        /// DSH profile the overlay targets (`web` or `headless`)
-        #[arg(long, default_value = "web")]
-        profile: String,
-        /// Mirror Codewhale full access as DSH danger-full-access (only when Codewhale itself runs with full access)
-        #[arg(long, default_value_t = false)]
-        allow_full_access: bool,
-        /// Record the Codewhale palette (skin) decision for the bundle profile; applied via DSH's `overrideTokens`, never through the overlay
-        #[arg(long, default_value_t = false)]
-        skin: bool,
-    },
-    /// Write the overlay and receipt under $CODEWHALE_HOME/integrations/dsh
-    Connect {
-        #[arg(long, default_value = "web")]
-        profile: String,
-        #[arg(long, default_value_t = false)]
-        allow_full_access: bool,
-        #[arg(long, default_value_t = false)]
-        skin: bool,
-        /// Confirm the disclosed plan without an interactive prompt (required when stdin is not a terminal)
-        #[arg(long, default_value_t = false)]
-        yes: bool,
-    },
-    /// Re-derive the overlay from the current Codewhale route
-    Update {
-        #[arg(long)]
-        profile: Option<String>,
-        #[arg(long, default_value_t = false)]
-        allow_full_access: bool,
-        /// Turn the bundle-profile skin on/off (`--skin false`; defaults to the previous choice)
-        #[arg(long)]
-        skin: Option<bool>,
-        /// Turn the ambient ocean scene behind the DSH web UI on/off (`--ocean false`; defaults to the previous choice, initially on; needs the skin)
-        #[arg(long)]
-        ocean: Option<bool>,
-        #[arg(long, default_value_t = false)]
-        yes: bool,
-    },
-    /// Run dsh with the Codewhale overlay; extra args go to the dsh app
-    Launch {
-        /// Override the recorded profile (`web` or `headless`)
-        #[arg(long)]
-        profile: Option<String>,
-        /// Print the exact command instead of running it
-        #[arg(long, default_value_t = false)]
-        dry_run: bool,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
-    /// Keep the overlay but refuse launches
-    Disable,
-    /// Allow launches again
-    Enable,
-    /// Delete Codewhale-owned files only; $DSH_HOME is never touched
-    Remove {
-        #[arg(long, default_value_t = false)]
-        yes: bool,
-    },
-    /// Documented DSH plugin path: install the Codewhale bundle into a dedicated `codewhale` DSH profile via `dsh plugin add` (pnpm required)
-    InstallBundle {
-        /// Which shipped DSH app the dedicated profile boots (`web` or `headless`)
-        #[arg(long, default_value = "web")]
-        app: String,
-        #[arg(long, default_value_t = false)]
-        yes: bool,
-    },
-    /// `dsh plugin --profile codewhale remove codewhale-dsh-bundle`, then delete only Codewhale-owned bundle files
-    RemoveBundle {
-        #[arg(long, default_value_t = false)]
-        yes: bool,
-    },
-}
-
 #[derive(Args, Debug, Clone)]
 struct FeaturesCli {
     #[command(subcommand)]
@@ -3383,7 +3290,7 @@ async fn run_async_main_dispatch(
                 // environment values never enter this path.
                 let config = load_structural_config_from_cli(&cli)?;
                 let workspace = resolve_workspace(&cli);
-                integrations::cli::run(&config, &workspace, command)
+                codewhale_tui_integrations::cli::run(&config, &workspace, command)
             }
             Commands::Sandbox(args) => {
                 let config = load_config_from_cli(&cli)?;
@@ -8725,8 +8632,8 @@ fn doctor_provider_model_report_json(config: &Config) -> serde_json::Value {
 fn doctor_dsh_integration_report(
     config: &Config,
     workspace: &Path,
-) -> anyhow::Result<crate::integrations::dsh::DshStatusReport> {
-    use crate::integrations::dsh;
+) -> anyhow::Result<codewhale_tui_integrations::dsh::DshStatusReport> {
+    use codewhale_tui_integrations::dsh;
     let paths = dsh::DshPaths::from_process()?;
     let detection = dsh::detect::detect(&dsh::DetectEnv::from_process(), &dsh::ProcessRunner);
     let identity = dsh::codewhale_route_identity(config, workspace);
@@ -8744,7 +8651,7 @@ fn doctor_dsh_integration_lines(config: &Config, workspace: &Path) -> Vec<String
         Ok(report) => {
             let mut lines = vec![
                 format!("state: {}", report.state.label()),
-                crate::integrations::dsh::status_line(&report),
+                codewhale_tui_integrations::dsh::status_line(&report),
                 format!(
                     "owned files: {} (overlay {})",
                     codewhale_util::utils::display_path(&report.paths_root),
@@ -8771,7 +8678,7 @@ fn doctor_dsh_integration_json(config: &Config, workspace: &Path) -> serde_json:
     match doctor_dsh_integration_report(config, workspace) {
         Ok(report) => serde_json::json!({
             "state": report.state.label(),
-            "summary": crate::integrations::dsh::status_line(&report),
+            "summary": codewhale_tui_integrations::dsh::status_line(&report),
             "dsh_version": report.detection.version,
             "compatibility": report.detection.compatibility.label(),
             "overlay_present": report.overlay_present,

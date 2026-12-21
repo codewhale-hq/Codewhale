@@ -44,14 +44,13 @@ use codewhale_config::{
 mod fleet_draft;
 mod model_draft;
 mod operate;
-mod persistence;
 mod provider;
 mod remote;
 mod tools_mcp;
 
+use codewhale_tui_support::setup_persistence::SetupPersistenceFacts;
 pub(crate) use fleet_draft::{draft_fleet_profile_with_model, workspace_fingerprint};
 pub(crate) use model_draft::draft_constitution_with_model;
-use persistence::SetupPersistenceFacts;
 pub(crate) use provider::record_configured_route;
 use remote::SetupRemoteFacts;
 

@@ -219,7 +219,7 @@ impl SetupToolsMcpFacts {
 /// only runs `dsh --version`/`--help` and reads `$DSH_HOME` inventory; it
 /// never writes or reads a credential value.
 fn dsh_integration_result(config: &Config, workspace: &Path) -> String {
-    use crate::integrations::dsh;
+    use codewhale_tui_integrations::dsh;
     let paths = match dsh::DshPaths::from_process() {
         Ok(paths) => paths,
         Err(error) => return format!("unavailable — {error}"),

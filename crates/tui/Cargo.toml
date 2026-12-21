@@ -110,6 +110,8 @@ codewhale-util = { path = "../util", version = "0.10.6" }
 codewhale-tui-kit = { path = "../tui-kit", version = "0.10.6" }
 codewhale-tui-persistence = { path = "../tui-persistence", version = "0.10.6" }
 codewhale-tui-clipboard = { path = "../tui-clipboard", version = "0.10.6" }
+codewhale-tui-integrations = { path = "../tui-integrations", version = "0.10.6" }
+codewhale-tui-support = { path = "../tui-support", version = "0.10.6" }
 codewhale-error-taxonomy = { path = "../error-taxonomy", version = "0.10.6" }
 codewhale-tools = { path = "../tools", version = "0.10.6" }
 codewhale-workflow = { path = "../workflow", version = "0.10.6" }
@@ -168,6 +170,7 @@ codewhale-engine = { path = "../engine", version = "0.10.6", features = ["test-s
 codewhale-skills = { path = "../skills", version = "0.10.6", features = ["test-support"] }
 codewhale-tui-kit = { path = "../tui-kit", version = "0.10.6", features = ["test-support"] }
 codewhale-tui-clipboard = { path = "../tui-clipboard", version = "0.10.6", features = ["test-support"] }
+codewhale-tui-support = { path = "../tui-support", version = "0.10.6", features = ["test-support"] }
 codewhale-dependencies = { path = "../dependencies", version = "0.10.6", features = ["test-support"] }
 codewhale-error-taxonomy = { path = "../error-taxonomy", version = "0.10.6", features = ["test-support"] }
 codewhale-lsp = { path = "../lsp", version = "0.10.6", features = ["test-support"] }
