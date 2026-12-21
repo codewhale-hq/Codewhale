@@ -1162,6 +1162,7 @@ fn quoted_in(text: &str, key: &str) -> bool {
 fn declared_dsh_keys(verified: &[(String, Vec<u8>)]) -> Vec<&'static (&'static str, DshSeat)> {
     let texts: Vec<String> = verified
         .iter()
+        .filter(|(path, _)| path.rsplit('/').next() != Some("package.json"))
         .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
         .collect();
     DSH_SEAT_TABLE
@@ -3645,6 +3646,30 @@ exports.apply = function () {
                 "expected '{slot}' to map to '{expected_seat}'"
             );
         }
+    }
+
+    #[test]
+    fn dsh_slots_come_from_client_code_and_never_from_a_package_manifest() {
+        let keys = |client: &str, manifests: &[&str]| -> Vec<&'static str> {
+            let mut verified = vec![(
+                "lib/client.js".to_string(),
+                format!("exports.slots = [{client}];").into_bytes(),
+            )];
+            verified.extend(manifests.iter().map(|path| {
+                (
+                    (*path).to_string(),
+                    br#"{"name":"demo","main":"lib/index.js"}"#.to_vec(),
+                )
+            }));
+            declared_dsh_keys(&verified)
+                .into_iter()
+                .map(|(key, _)| *key)
+                .collect()
+        };
+        let manifests = ["package.json", "node_modules/dep/package.json"];
+        assert_eq!(keys("'settings.section'", &[]), ["settings.section"]);
+        assert_eq!(keys("'settings.section'", &manifests), ["settings.section"]);
+        assert_eq!(keys("'main'", &manifests), ["main"]);
     }
 
     #[test]

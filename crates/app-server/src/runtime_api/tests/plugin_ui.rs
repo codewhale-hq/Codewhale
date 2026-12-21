@@ -496,7 +496,7 @@ async fn plugin_ui_dsh_client_serves_admitted_seats_and_denies_and_revokes() -> 
     fs::create_dir_all(package.join("node_modules/mapped"))?;
     fs::write(
         package.join("node_modules/mapped/package.json"),
-        r#"{"exports":{".":{"import":"./selected.cjs","default":"./missing.cjs"}}}"#,
+        r#"{"main":"./selected.cjs","exports":{".":{"import":"./selected.cjs","default":"./missing.cjs"}}}"#,
     )?;
     fs::write(
         package.join("node_modules/mapped/selected.cjs"),
