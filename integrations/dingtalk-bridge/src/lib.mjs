@@ -44,13 +44,21 @@ export function authorized(config, identity) {
     (identity.kind === "1" || (identity.kind === "2" && config.allowGroups && config.conversations.has(`${identity.botTenant}:${identity.conversationId}`))));
 }
 
-export function replyRoute(data, now = Date.now()) {
+class ReplyRouteExpiredError extends Error {}
+
+function validateReplyRoute(data, now, ExpiryError = Error) {
   const url = new URL(data.sessionWebhook);
+  const expiresAt = data.sessionWebhookExpiredTime;
   if (url.protocol !== "https:" || url.hostname !== "oapi.dingtalk.com" || url.port || url.username || url.password || url.hash ||
-      url.pathname !== "/robot/sendBySession" || !url.search || !Number.isSafeInteger(data.sessionWebhookExpiredTime) || data.sessionWebhookExpiredTime <= now) {
+      url.pathname !== "/robot/sendBySession" || !url.search || !Number.isSafeInteger(expiresAt)) {
     throw new Error("DingTalk reply route is invalid or expired");
   }
-  return { url: url.href, expiresAt: data.sessionWebhookExpiredTime };
+  if (expiresAt <= now) throw new ExpiryError("DingTalk reply route is invalid or expired");
+  return { url: url.href, expiresAt };
+}
+
+export function replyRoute(data, now = Date.now()) {
+  return validateReplyRoute(data, now);
 }
 
 export function incoming(config, frame, now = Date.now()) {
@@ -72,10 +80,11 @@ export function incoming(config, frame, now = Date.now()) {
 
 export function createReplySender({ client, fetchImpl = fetch, now = Date.now }) {
   return async (route, content) => {
-    replyRoute({ sessionWebhook: route.url, sessionWebhookExpiredTime: route.expiresAt }, now());
+    const data = { sessionWebhook: route.url, sessionWebhookExpiredTime: route.expiresAt };
+    validateReplyRoute(data, now(), ReplyRouteExpiredError);
     const token = await client.getAccessToken();
-    replyRoute({ sessionWebhook: route.url, sessionWebhookExpiredTime: route.expiresAt }, now());
-    const response = await fetchImpl(route.url, {
+    const { url } = validateReplyRoute(data, now(), ReplyRouteExpiredError);
+    const response = await fetchImpl(url, {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
       headers: { "content-type": "application/json", "x-acs-dingtalk-access-token": token },
       body: JSON.stringify({ msgtype: "text", text: { content } })
@@ -354,12 +363,18 @@ export class DingTalkBridge {
       });
       if (!next) return;
       let confirmed = false;
-      try { await this.sendReply(next.route, next.entry.chunks[next.entry.index]); confirmed = true; } catch {}
+      let failureStatus = "uncertain";
+      try {
+        await this.sendReply(next.route, next.entry.chunks[next.entry.index]);
+        confirmed = true;
+      } catch (error) {
+        if (error instanceof ReplyRouteExpiredError) failureStatus = "awaiting_route";
+      }
       await this.mutate(async () => {
         const state = await this.store.getChat(chatId);
         await this.store.patchChat(chatId, { outbox: state.outbox.map((item) => item.id !== next.entry.id ? item : {
           ...item, index: confirmed ? item.index + 1 : item.index,
-          status: confirmed ? item.index + 1 === item.chunks.length ? "sent" : "pending" : "uncertain"
+          status: confirmed ? item.index + 1 === item.chunks.length ? "sent" : "pending" : failureStatus
         }) });
       });
     }
