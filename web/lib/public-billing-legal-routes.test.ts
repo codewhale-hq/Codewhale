@@ -43,12 +43,12 @@ describe("public legal routes and retired pricing", () => {
   it("pins the single publication authority and fails on vendored metadata drift", () => {
     const pin = JSON.parse(readFileSync(new URL("vendor/legal-documents/PIN.json", webRoot), "utf8"));
     expect(pin.sourceRepository).toBe("codewhale-hq/codewhale-platform");
-    expect(pin.sourceCommit).toBe("ac526aa0ca192055f683b7dde996de917c8099d2");
+    expect(pin.sourceCommit).toBe("9e7724520cf1e47f29f251e35bf466dc3e8992d0");
     expect(pin.files.map((row: { path: string }) => row.path).sort()).toEqual(["legal-content.tsx", "legal-documents.d.ts", "legal-documents.js"]);
     expect(pin.files.find((row: { path: string }) => row.path === "legal-content.tsx")).toEqual({
       source: "apps/web-next/shared/components/legal/legal-content.tsx",
       path: "legal-content.tsx",
-      sha256: "28253dbff4c75aa9c1dba745041fc0404d513bb5889e034166954923d6e85745",
+      sha256: "04869a753afd76b373e22620f0c2978b2345a49ef7a052fa57a9d9c191ca924c",
     });
     for (const row of pin.files) {
       const data = readFileSync(new URL(`vendor/legal-documents/${row.path}`, webRoot));
@@ -83,7 +83,9 @@ describe("public legal routes and retired pricing", () => {
       }
       expect(privacy).toContain('id="processors"');
       expect(privacy).toContain('id="payments"');
-      expect(privacy).not.toMatch(/PostHog/i);
+      expect(privacy).toContain("<strong>PostHog</strong> receives aggregate anonymous usage counts from older Codewhale clients through the telemetry service when configured; it never receives your content.");
+      expect(privacy).toContain("<strong>Amazon Web Services (AWS)</strong> provides account database hosting on Amazon RDS and account sign-in through Amazon Cognito.");
+      expect(privacy).not.toMatch(/Supabase/i);
     }
   });
 

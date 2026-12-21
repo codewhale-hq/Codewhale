@@ -26,7 +26,8 @@ export function PrivacyContent() {
       <p><strong>Stripe</strong> processes payments, calculates sales tax, and handles receipts, refunds and payment disputes when you make a purchase.</p>
       <p><strong>Agent 37 Inc.</strong> (agent37.com) hosts Codewhale cloud computers. It runs them in France or the United Kingdom, and we cannot choose which. It states that backups of these disks are stored in the European Union, and that each machine’s own record (its id, size and status) is stored in the United States.</p>
       <p><strong>Cloudflare</strong> hosts the Codewhale web app and API, routes and secures requests, stores account authentication and session state, and stores anonymous usage totals in Cloudflare Analytics Engine when Usage data is enabled.</p>
-      <p><strong>Supabase</strong> provides sign-in and the database that holds your account and product records.</p>
+      <p><strong>PostHog</strong> receives aggregate anonymous usage counts from older Codewhale clients through the telemetry service when configured; it never receives your content.</p>
+      <p><strong>Amazon Web Services (AWS)</strong> provides account database hosting on Amazon RDS and account sign-in through Amazon Cognito.</p>
       <p><strong>Resend</strong> delivers email we send you.</p>
       <p><strong>beehiiv</strong> holds the email address of anyone who confirms the Codewhale updates signup, and sends and hosts the newsletter. We send it that address and a tag for the list you joined. It records delivery, opens and clicks for the newsletter, and keeps the address, marked unsubscribed, after you unsubscribe. If we suppress an address that never confirmed, we still tell it to unsubscribe that address. It never receives your account or product data.</p>
       <p>Services you connect yourself, such as GitHub or your own model provider, handle information under their own terms.</p>
