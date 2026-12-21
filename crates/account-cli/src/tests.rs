@@ -4300,6 +4300,7 @@ fn work_confirmation_stdin_is_exposed_without_a_token_in_argv() {
     let help = Cli::try_parse_from(["codewhale", "account", "agents", "work-launch", "--help"])
         .unwrap_err()
         .to_string();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(help.contains("bounded piped stdin"));
 }
 
