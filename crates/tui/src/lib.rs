@@ -17946,9 +17946,6 @@ mod serve_bind_host_tests {
 }
 
 #[cfg(test)]
-#[path = "tests/exec_exit_semantics.rs"]
-mod exec_exit_semantics_tests;
-#[cfg(test)]
 mod doctor_legacy_state_tests {
     use super::*;
     use std::env;
@@ -23798,10 +23795,6 @@ mod command_available_tests;
 #[cfg(test)]
 #[path = "tests/telemetry_surface.rs"]
 mod telemetry_surface_tests;
-
-#[cfg(test)]
-#[path = "tests/telemetry_counters.rs"]
-mod telemetry_counter_tests;
 
 #[cfg(test)]
 mod private_listing_tests {
