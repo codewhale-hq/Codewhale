@@ -4033,6 +4033,7 @@ ignored:
 | SearXNG | `time_range` | `language`, as given |
 | Serply | not sent (undocumented) | `hl` language, `gl` country |
 | SearchApi | `time_period=last_day/last_week/last_month/last_year` | `hl` language, `gl` country |
+| SpecStream | not sent (no time window parameter) | `language`, `country` |
 | DeepSeek | not sent | not sent (`localization` takes an IP address) |
 | Provider-native | declined; the search falls through to the configured provider | not sent |
 
@@ -4127,6 +4128,17 @@ lower-ranked rows carry a `google.com/goto?url=...` redirect as their link; they
 are passed through unchanged. This is a search-tool backend only; it does not
 add a SearchApi model provider.
 
+**SpecStream** ([docs](https://specstream.ai/docs)) returns ranked web sources
+with title, URL, and snippet from
+`GET https://api.specstream.ai/v1/web-search?speed=fast`. Set
+`provider = "specstream"` (`spec-stream` and `spec_stream` are also accepted) and
+supply `[search] api_key` or the `SPECSTREAM_API_KEY` env var. Results are read
+from `data.sources`; a source with an empty snippet uses its joined
+`highlights`, and a source without a URL is skipped. After an HTTP error the
+search falls back to DuckDuckGo, then Bing, and the search receipt records that
+SpecStream was unavailable. This is a search-tool backend only; it does not add
+a SpecStream model provider.
+
 **DeepSeek** ([docs](https://api-docs.deepseek.com/guides/search)) uses
 `POST https://api.deepseek.com/v1/tools/search`. Set `provider = "deepseek"`
 (`deep-seek` and `deepseek-search` are also accepted) and supply `[search] api_key`
@@ -4151,7 +4163,7 @@ any non-empty `[search] api_key` and is configured by that key or
 
 ```toml
 [search]
-provider = "firecrawl" # also duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi
+provider = "firecrawl" # also duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream
 # base_url = "https://search.example/" # optional with provider = "duckduckgo"; required with "searxng"
 # api_key = "YOUR_KEY" # optional for firecrawl; required by the other API providers
 # native = false # provider-native search: unset = only when no provider is configured

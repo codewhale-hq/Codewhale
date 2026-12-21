@@ -11,6 +11,7 @@ function count(value: unknown, max = 10): number { if (!Number.isSafeInteger(val
 function rustTrim(value: string): string { return value.replace(/^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g, '') }
 function firstPresent(value: Row, keys: string[]): unknown { for (const key of keys) if (own(value,key)) return value[key]; return undefined }
 function firstText(value: Row, keys: string[]): string | undefined { for (const key of keys) { const found = string(value[key]); if (found !== undefined) { const trimmed = rustTrim(found); if (trimmed) return trimmed } } return undefined }
+function joinedText(value: unknown): string | undefined { const joined = array(value).map(string).filter((item): item is string => item !== undefined).map(rustTrim).filter(Boolean).join(' '); return joined || undefined }
 function integer(facts: Row, path: string): string | undefined { const value = facts[path]; if (value === undefined) return undefined; const number = row(value); if (number.i64 === null || number.i64 === undefined) return undefined; const result = text(number.i64); if (!/^-?\d{1,19}$/.test(result) || BigInt(result) < -9223372036854775808n || BigInt(result)>9223372036854775807n) throw new Error('invalid captured web integer'); return result }
 function number(facts: Row, path: string): number { const value = facts[path]; if (value === undefined) return 0; const result = Number(text(row(value).score)); if (!Number.isFinite(result)) throw new Error('invalid captured web score'); return result }
 function result(metadata: Json) { return { ok: true as const, result: { success: true, content: '', metadata } } }
@@ -81,6 +82,15 @@ function provider(input: Row): Json {
     case 'sofya': items=array(parsed.results); snippetKeys=['content','description']; trim=false; break
     case 'serply': items=array(parsed.results); urlKeys=['link']; snippetKeys=['description','snippet']; trim=false; break
     case 'searchapi': items=array(parsed.organic_results); urlKeys=['link']; snippetKeys=['snippet']; trim=false; break
+    case 'specstream': {
+      const data = parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data) ? row(parsed.data) : {}
+      items=array(data.sources).map(value=>{
+        if(!value || typeof value!=='object' || Array.isArray(value) || firstText(row(value),['snippet'])!==undefined)return value
+        const highlights=joinedText(row(value).highlights)
+        return {...row(value),snippet:highlights ?? null}
+      })
+      snippetKeys=['snippet']; break
+    }
     case 'volcengine': {
       if (own(parsed,'error')) {
         const value = parsed.error && typeof parsed.error==='object' && !Array.isArray(parsed.error) ? row(parsed.error) : {}
@@ -166,6 +176,7 @@ function request(input: Row): Json {
     case 'baidu':payload={messages:[{role:'user',content:query}],search_source:'baidu_search_v2',resource_type_filter:[{type:'web',top_k:max}]};break
     case 'volcengine':payload={input:[{role:'user',content:[{type:'input_text',text:`Search the web for: ${query}\n\nCRITICAL: Respond ONLY with a valid JSON object. No markdown, no explanation.\nSchema: {"results":[{"title":"...","url":"https://...","snippet":"..."}]}\n- results: 1-${max} most relevant pages\n- title: page title (required)\n- url: full URL starting with https:// (required)\n- snippet: 1-2 sentence factual summary (required)\n- If zero results: {"results":[]}\n- Your entire response must be valid, parseable JSON.`}]}]};break
     case 'serply':pairs=[['q',query],['num',String(max)],...(language===undefined?[]:[['hl',language]]),...(region===undefined?[]:[['gl',region.toLowerCase()]])];break
+    case 'specstream':pairs=[['q',query],['num',String(max)],['speed','fast'],...(language===undefined?[]:[['language',language]]),...(region===undefined?[]:[['country',region.toLowerCase()]])];break
     case 'searchapi':pairs=[['q',query],['engine','google'],['num',String(max)],...(window===undefined?[]:[['time_period',`last_${window}`]]),...(language===undefined?[]:[['hl',language]]),...(region===undefined?[]:[['gl',region.toLowerCase()]])];break
     case 'searxng':pairs=[['q',query],['format','json'],...(window===undefined?[]:[['time_range',window]]),...(locale===undefined?[]:[['language',locale]])];break
     case 'bing':case 'duckduckgo':pairs=[['q',query]];break

@@ -3785,17 +3785,8 @@ fn is_workspace_dotenv_credential_key(key: &str) -> bool {
     codewhale_config::provider::providers_sorted_for_display()
         .into_iter()
         .any(|provider| provider.env_vars().contains(&key))
-        || matches!(
-            key,
-            "DEEPSEEK_SEARCH_API_KEY"
-                | "SOFYA_API_KEY"
-                | "SERPLY_API_KEY"
-                | "SEARCHAPI_API_KEY"
-                | "METASO_API_KEY"
-                | "BAIDU_SEARCH_API_KEY"
-                | "TAVILY_API_KEY"
-                | "DEEPSEEK_SANDBOX_API_KEY"
-        )
+        || codewhale_runtime::config::is_dedicated_search_key_env(key)
+        || matches!(key, "DEEPSEEK_SEARCH_API_KEY" | "DEEPSEEK_SANDBOX_API_KEY")
 }
 
 fn dotenv_has_variable_expansion(contents: &str) -> bool {

@@ -136,7 +136,7 @@ pub async fn read_response_with_limit(
     read_bounded_response(response, context, maximum).await
 }
 
-pub(super) async fn read_bounded_response(
+pub(in crate::tools) async fn read_bounded_response(
     mut response: reqwest::Response,
     context: &ToolContext,
     maximum: usize,

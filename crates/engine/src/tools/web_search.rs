@@ -1,6 +1,6 @@
 //! Bounded provider-native/configured web search with explicit fallback receipts.
 //! Adapters include Firecrawl, Tavily, Bocha, Metaso, SearXNG, Baidu,
-//! Volcengine, Sofya, Serply, DeepSeek, and SearchApi; browsing remains a separate `web.run` workflow.
+//! Volcengine, Sofya, Serply, DeepSeek, SearchApi, and SpecStream; browsing remains a separate `web.run` workflow.
 //! `[search]` example:
 //!   provider = "firecrawl"  # keyless on Firecrawl Cloud; optional api_key
 //!   base_url = `"https://search.example/"`  # DDG-compatible URL or SearXNG instance
@@ -35,6 +35,11 @@ use super::web::scrape::{
     parse_duckduckgo_results as scrape_duckduckgo_results,
 };
 
+mod filters;
+pub(crate) mod specstream;
+
+use filters::{PreparedFilters, QueryFilters};
+
 const DUCKDUCKGO_ENDPOINT: &str = "https://html.duckduckgo.com/html/";
 const BING_HOST: &str = "www.bing.com";
 const BING_ENDPOINT: &str = "https://www.bing.com/search";
@@ -60,75 +65,6 @@ const NATIVE_SEARCH_ROUND_TRIP_ALLOWANCE_MS: u64 = 30_000;
 /// answer is lost to the timeout rather than returned whole.
 const NATIVE_SEARCH_ASSUMED_TOKENS_PER_SEC: u64 = 40;
 const VOLCENGINE_MIN_TIMEOUT_MS: u64 = 90_000;
-
-/// The recency and locale knobs an adapter forwards to its backend.
-///
-/// Recency is rounded *up* to the backend's nearest window (day, week, month,
-/// year), so `recency = 10` days asks for the last month: results are never
-/// cut tighter than requested, but may be older than asked. Locale is a BCP 47
-/// style tag (`en`, `en-US`, `de_DE`); each backend takes the part it accepts.
-#[derive(Debug, Clone, Copy, Default)]
-struct QueryFilters<'a> {
-    recency: Option<Recency>,
-    locale: Option<&'a str>,
-    prepared: Option<&'a PreparedFilters>,
-}
-
-impl<'a> QueryFilters<'a> {
-    fn of(query: &'a SearchQuery) -> Self {
-        Self {
-            prepared: None,
-            recency: query.recency,
-            locale: query
-                .locale
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty()),
-        }
-    }
-
-    /// `day` / `week` / `month` / `year`, rounded up from the request.
-    fn window(self) -> Option<&'a str> {
-        if let Some(prepared) = self.prepared {
-            return prepared.window.as_deref();
-        }
-        self.recency.map(|recency| match recency.days() {
-            0..=1 => "day",
-            2..=7 => "week",
-            8..=31 => "month",
-            _ => "year",
-        })
-    }
-
-    /// Lowercase language subtag (`en` from `en-US`).
-    fn language(self) -> Option<String> {
-        if let Some(prepared) = self.prepared {
-            return prepared.language.clone();
-        }
-        let language = self.locale?.split(['-', '_']).next()?;
-        (matches!(language.len(), 2 | 3) && language.chars().all(|ch| ch.is_ascii_alphabetic()))
-            .then(|| language.to_ascii_lowercase())
-    }
-
-    /// Two-letter region subtag, uppercase (`US` from `en-US`).
-    fn region(self) -> Option<String> {
-        if let Some(prepared) = self.prepared {
-            return prepared.region.clone();
-        }
-        let region = self.locale?.split(['-', '_']).nth(1)?;
-        (region.len() == 2 && region.chars().all(|ch| ch.is_ascii_alphabetic()))
-            .then(|| region.to_ascii_uppercase())
-    }
-}
-
-#[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PreparedFilters {
-    kind: String,
-    window: Option<String>,
-    language: Option<String>,
-    region: Option<String>,
-}
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -160,7 +96,7 @@ async fn host_request(
     .await?;
     let valid = proposal.kind == "web_request"
         && match backend {
-            "serply" | "searchapi" | "searxng" | "bing" | "duckduckgo" => {
+            "serply" | "searchapi" | "specstream" | "searxng" | "bing" | "duckduckgo" => {
                 proposal.payload.is_null()
                     && proposal.pairs.first() == Some(&("q".into(), query.into()))
                     && proposal
@@ -180,6 +116,8 @@ async fn host_request(
                             "q" | "num" | "hl" | "gl" | "format" | "time_range" | "language"
                         ) || (backend == "searchapi"
                             && ((key == "engine" && value == "google") || key == "time_period"))
+                            || (backend == "specstream"
+                                && ((key == "speed" && value == "fast") || key == "country"))
                     })
             }
             "volcengine" => {
@@ -273,6 +211,8 @@ fn provider_projection(value: &Value, urls: &mut OpaqueUrls, secret: Option<&str
                         key.as_str(),
                         "results"
                             | "organic_results"
+                            | "sources"
+                            | "highlights"
                             | "title"
                             | "name"
                             | "url"
@@ -509,6 +449,7 @@ pub fn search_probe_target(
         SearchProvider::Serply => (SERPLY_ENDPOINT, false),
         SearchProvider::DeepSeek => (DEEPSEEK_ENDPOINT, false),
         SearchProvider::SearchApi => (SEARCHAPI_ENDPOINT, false),
+        SearchProvider::SpecStream => (specstream::ENDPOINT, false),
     };
 
     let mut url = reqwest::Url::parse(raw).map_err(|_| SearchProbeTargetError::Invalid)?;
@@ -582,7 +523,7 @@ impl ToolSpec for WebSearchTool {
     }
 
     fn description(&self) -> &'static str {
-        "Search the web and return ranked results with URLs, snippets, session-scoped ref_ids, and an execution receipt. `web.run` opens a result ref_id when the short summary is not enough. When the exact active route reports a documented first-party server-side search tool, it is tried first; otherwise keyless Firecrawl is the default. Configured API backends visibly degrade through DuckDuckGo then Bing when unavailable, and every hop is recorded. Configuration and network-policy errors fail closed. Explicit Bing, Baidu HTML, and private DuckDuckGo-compatible routes do not cross providers. Keyless Baidu HTML for Chinese queries is opt-in only via `[search] provider = \"baidu_html\"`. Set `[search] provider = \"firecrawl\" | \"bing\" | \"duckduckgo\" | \"tavily\" | \"bocha\" | \"metaso\" | \"searxng\" | \"baidu\" | \"baidu_html\" | \"volcengine\" | \"sofya\" | \"serply\" | \"deepseek\" | \"searchapi\"` in config.toml. Firecrawl Cloud works keyless with a bounded quota. `fetch_url` retrieves a known canonical URL directly."
+        "Search the web and return ranked results with URLs, snippets, session-scoped ref_ids, and an execution receipt. `web.run` opens a result ref_id when the short summary is not enough. When the exact active route reports a documented first-party server-side search tool, it is tried first; otherwise keyless Firecrawl is the default. Configured API backends visibly degrade through DuckDuckGo then Bing when unavailable, and every hop is recorded. Configuration and network-policy errors fail closed. Explicit Bing, Baidu HTML, and private DuckDuckGo-compatible routes do not cross providers. Keyless Baidu HTML for Chinese queries is opt-in only via `[search] provider = \"baidu_html\"`. Set `[search] provider = \"firecrawl\" | \"bing\" | \"duckduckgo\" | \"tavily\" | \"bocha\" | \"metaso\" | \"searxng\" | \"baidu\" | \"baidu_html\" | \"volcengine\" | \"sofya\" | \"serply\" | \"deepseek\" | \"searchapi\" | \"specstream\"` in config.toml. Firecrawl Cloud works keyless with a bounded quota. `fetch_url` retrieves a known canonical URL directly."
     }
 
     fn input_schema(&self) -> Value {
@@ -2004,6 +1945,9 @@ fn preflight_search_provider(context: &ToolContext) -> Result<(), ToolError> {
                 "SearchApi search is not configured: it requires an API key. Set `[search] api_key` in config.toml or the SEARCHAPI_API_KEY env var.",
             )
         }
+        SearchProvider::SpecStream if specstream::search_key(context).is_none() => {
+            not_configured(specstream::NOT_CONFIGURED)
+        }
         SearchProvider::DeepSeek if deepseek_search_key(context).is_none() => not_configured(
             "DeepSeek search is not configured: it requires an API key. Set `[search] api_key` in config.toml or the DEEPSEEK_API_KEY env var.",
         ),
@@ -2059,6 +2003,7 @@ const fn default_backend_host(backend: BackendId) -> Option<&'static str> {
         BackendId::Serply => Some("api.serply.io"),
         BackendId::DeepSeek => Some("api.deepseek.com"),
         BackendId::SearchApi => Some("www.searchapi.io"),
+        BackendId::SpecStream => Some("api.specstream.ai"),
     }
 }
 
@@ -2523,6 +2468,13 @@ pub async fn run_backend_search(
                 BackendId::SearchApi,
                 tool.run_searchapi_search(&query.query, filters, max_results, timeout_ms, context)
                     .await?,
+            ))
+        }
+        SearchProvider::SpecStream => {
+            check_policy(context.network_policy.as_ref(), "api.specstream.ai")?;
+            Ok(simple(
+                BackendId::SpecStream,
+                specstream::search(&query.query, filters, max_results, timeout_ms, context).await?,
             ))
         }
         SearchProvider::DeepSeek => Ok(BackendSearch {
@@ -4142,6 +4094,10 @@ mod tests {
             (
                 SearchProvider::SearchApi,
                 "https://www.searchapi.io/api/v1/search",
+            ),
+            (
+                SearchProvider::SpecStream,
+                "https://api.specstream.ai/v1/web-search",
             ),
         ];
 

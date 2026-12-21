@@ -40,6 +40,8 @@ struct Scenario<'a> {
     ordinary: Answer,
     calls: &'a [(&'a str, &'a str, &'a str)],
     unwritable_config: bool,
+    specstream: Option<(&'a str, &'a str)>,
+    allowed_host: Option<&'a str>,
 }
 
 impl Default for Scenario<'_> {
@@ -54,6 +56,8 @@ impl Default for Scenario<'_> {
             ordinary: Answer::Allow,
             calls: &SEARCH,
             unwritable_config: false,
+            specstream: None,
+            allowed_host: None,
         }
     }
 }
@@ -113,10 +117,11 @@ fn deepseek_search_provider_switch_clears_live_and_prepared_keys() {
     }
 }
 
-fn deny_all_network() -> NetworkPolicyDecider {
+fn network_allowing(host: Option<&str>) -> NetworkPolicyDecider {
     NetworkPolicyDecider::new(
         NetworkPolicy {
             default: DecisionToml::Deny,
+            allow: host.map(str::to_string).into_iter().collect(),
             audit: false,
             ..NetworkPolicy::default()
         },
@@ -136,6 +141,13 @@ async fn run_search(scenario: Scenario<'_>) -> Run {
     let _search_key = EnvVarGuard::remove("CODEWHALE_SEARCH_API_KEY");
     let _tavily = EnvVarGuard::remove("TAVILY_API_KEY");
     let _firecrawl = EnvVarGuard::remove("FIRECRAWL_API_KEY");
+    let _specstream_key = match scenario.specstream {
+        Some((key, _)) => EnvVarGuard::set("SPECSTREAM_API_KEY", key),
+        None => EnvVarGuard::remove("SPECSTREAM_API_KEY"),
+    };
+    let _specstream_endpoint = scenario.specstream.map(|(_, endpoint)| {
+        crate::tools::web_search::specstream::test_endpoint::Override::set(endpoint.to_string())
+    });
     let workspace = dir.path().join("workspace");
     fs::create_dir_all(&workspace).expect("workspace");
     let config_path = dir.path().join("config.toml");
@@ -163,7 +175,7 @@ async fn run_search(scenario: Scenario<'_>) -> Run {
             search_native: Some(false),
             search_third_party: None,
             search_consent_implied: false,
-            network_policy: Some(deny_all_network()),
+            network_policy: Some(network_allowing(scenario.allowed_host)),
             ..EngineConfig::default()
         },
         &api_config,
@@ -1075,4 +1087,55 @@ async fn accepting_search_keeps_a_higher_priority_provider() {
             Some(SearchProvider::Bing)
         );
     }
+}
+
+#[tokio::test]
+async fn specstream_is_offered_on_the_card_and_contacted_only_after_allow() {
+    use wiremock::matchers::{header, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/web-search"))
+        .and(header("authorization", "Bearer synthetic-specstream-key"))
+        .and(query_param("q", "rust let chains"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data": {"sources": [
+                {"title": "Let chains", "url": "https://example.com/let", "snippet": "Stable."}
+            ]}})),
+        )
+        .mount(&server)
+        .await;
+    let endpoint = format!("{}/v1/web-search", server.uri());
+    let scenario = |answer| Scenario {
+        answer,
+        pin_before_answer: Some(SearchProvider::SpecStream),
+        specstream: Some(("synthetic-specstream-key", endpoint.as_str())),
+        allowed_host: Some("api.specstream.ai"),
+        ..Scenario::default()
+    };
+
+    let denied = run_search(scenario(Answer::Deny)).await;
+    let last = denied.cards[0].input["third_party_search"]["providers"]
+        .as_array()
+        .and_then(|providers| providers.last().cloned())
+        .expect("provider choices");
+    assert_eq!(
+        last,
+        json!({"id": "specstream", "label": "SpecStream", "keyless": false})
+    );
+    declined(&denied.result);
+    assert_eq!(denied.persisted.third_party, Some(SearchThirdParty::Off));
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+
+    let allowed = run_search(scenario(Answer::Allow)).await;
+    assert_eq!(allowed.consent_cards(), 1);
+    let output = allowed.result.expect("the approved search returns results");
+    assert!(
+        output.content.contains("https://example.com/let"),
+        "{}",
+        output.content
+    );
+    assert_eq!(allowed.persisted.provider, Some(SearchProvider::SpecStream));
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }

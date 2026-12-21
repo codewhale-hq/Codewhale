@@ -74,6 +74,11 @@ pub enum SearchProvider {
     /// `SEARCHAPI_API_KEY` env var when `[search] api_key` is not set.
     #[serde(rename = "searchapi", alias = "search-api", alias = "search_api")]
     SearchApi,
+    /// SpecStream web search API (<https://specstream.ai/docs>). Requires
+    /// api_key; returns ranked web sources with snippets. Falls back to the
+    /// `SPECSTREAM_API_KEY` env var when `[search] api_key` is not set.
+    #[serde(rename = "specstream", alias = "spec-stream", alias = "spec_stream")]
+    SpecStream,
 }
 
 impl SearchProvider {
@@ -96,6 +101,7 @@ impl SearchProvider {
             "serply" => Some(Self::Serply),
             "deepseek" | "deep-seek" | "deepseek-search" => Some(Self::DeepSeek),
             "searchapi" | "search-api" | "search_api" => Some(Self::SearchApi),
+            "specstream" | "spec-stream" | "spec_stream" => Some(Self::SpecStream),
             _ => None,
         }
     }
@@ -117,12 +123,13 @@ impl SearchProvider {
             Self::Serply => "serply",
             Self::DeepSeek => "deepseek",
             Self::SearchApi => "searchapi",
+            Self::SpecStream => "specstream",
         }
     }
 
     #[must_use]
     pub fn names_hint() -> &'static str {
-        "bing, duckduckgo, firecrawl, tavily, bocha, metaso, searxng, baidu, baidu_html, volcengine, sofya, serply, deepseek, searchapi"
+        "bing, duckduckgo, firecrawl, tavily, bocha, metaso, searxng, baidu, baidu_html, volcengine, sofya, serply, deepseek, searchapi, specstream"
     }
 }
 
@@ -223,11 +230,12 @@ pub struct SearchConfig {
     /// SearXNG instance root or `/search` endpoint.
     #[serde(default)]
     pub base_url: Option<String>,
-    /// Optional for Firecrawl; required for Tavily, Bocha, Metaso, Baidu, Volcengine, Sofya, Serply, DeepSeek, or SearchApi.
+    /// Optional for Firecrawl; required for Tavily, Bocha, Metaso, Baidu, Volcengine, Sofya, Serply, DeepSeek, SearchApi, or SpecStream.
     /// Metaso also falls back to the `METASO_API_KEY` env var.
     /// Baidu also falls back to `BAIDU_SEARCH_API_KEY` env var.
     /// Serply also falls back to the `SERPLY_API_KEY` env var.
     /// SearchApi also falls back to the `SEARCHAPI_API_KEY` env var.
+    /// SpecStream also falls back to the `SPECSTREAM_API_KEY` env var.
     /// Volcengine also falls back to `VOLCENGINE_API_KEY` / `VOLCENGINE_ARK_API_KEY` / `ARK_API_KEY` env vars.
     ///
     /// This slot is shared across providers. `TAVILY_API_KEY` is **not**
@@ -355,6 +363,7 @@ impl SearchProvider {
             Self::Serply => "Serply",
             Self::DeepSeek => "DeepSeek",
             Self::SearchApi => "SearchApi",
+            Self::SpecStream => "SpecStream",
         }
     }
 
@@ -379,6 +388,7 @@ impl SearchProvider {
             Self::Sofya => &["SOFYA_API_KEY"],
             Self::Serply => &["SERPLY_API_KEY"],
             Self::SearchApi => &["SEARCHAPI_API_KEY"],
+            Self::SpecStream => &["SPECSTREAM_API_KEY"],
             Self::DeepSeek => &["DEEPSEEK_API_KEY"],
             _ => &[],
         }
@@ -394,7 +404,7 @@ pub struct SearchProviderOption {
     pub keyless: bool,
 }
 
-const KEYED_PROVIDER_ORDER: [SearchProvider; 9] = [
+const KEYED_PROVIDER_ORDER: [SearchProvider; 10] = [
     SearchProvider::Tavily,
     SearchProvider::Bocha,
     SearchProvider::Metaso,
@@ -404,7 +414,15 @@ const KEYED_PROVIDER_ORDER: [SearchProvider; 9] = [
     SearchProvider::Serply,
     SearchProvider::DeepSeek,
     SearchProvider::SearchApi,
+    SearchProvider::SpecStream,
 ];
+
+#[must_use]
+pub fn is_dedicated_search_key_env(name: &str) -> bool {
+    KEYED_PROVIDER_ORDER
+        .iter()
+        .any(|provider| provider.dedicated_key_envs().contains(&name))
+}
 
 #[must_use]
 pub fn search_provider_options(
@@ -565,7 +583,10 @@ pub fn read_persisted_search_choice(
 mod tests {
     use super::super::Config;
     use super::super::tests::with_search_consent_env;
-    use super::{SearchProvider, SearchThirdParty};
+    use super::{
+        KEYED_PROVIDER_ORDER, SearchProvider, SearchThirdParty, is_dedicated_search_key_env,
+        search_provider_options,
+    };
     use crate::test_support::EnvVarGuard;
 
     #[test]
@@ -669,5 +690,58 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn explicit_specstream_search_provider_is_preserved() {
+        let config: Config = toml::from_str(
+            r#"
+            [search]
+            provider = "specstream"
+            "#,
+        )
+        .expect("specstream search config");
+
+        assert_eq!(
+            config.search.and_then(|search| search.provider),
+            Some(SearchProvider::SpecStream)
+        );
+    }
+
+    #[test]
+    fn specstream_search_provider_parses_aliases_and_round_trips() {
+        for value in ["specstream", "SpecStream", "spec-stream", "spec_stream"] {
+            assert_eq!(
+                SearchProvider::parse(value),
+                Some(SearchProvider::SpecStream),
+                "{value}"
+            );
+        }
+        assert_eq!(SearchProvider::SpecStream.as_str(), "specstream");
+        let json = serde_json::to_string(&SearchProvider::SpecStream).expect("serialize");
+        assert_eq!(json, "\"specstream\"");
+        assert_eq!(
+            serde_json::from_str::<SearchProvider>(&json).expect("deserialize"),
+            SearchProvider::SpecStream
+        );
+    }
+
+    #[test]
+    fn specstream_is_the_last_keyed_choice_and_never_the_default() {
+        assert_eq!(SearchProvider::default(), SearchProvider::Firecrawl);
+        assert_eq!(
+            KEYED_PROVIDER_ORDER.last(),
+            Some(&SearchProvider::SpecStream)
+        );
+        assert!(!SearchProvider::SpecStream.is_keyless());
+        assert!(is_dedicated_search_key_env("SPECSTREAM_API_KEY"));
+        assert!(!is_dedicated_search_key_env("AWS_SECRET_ACCESS_KEY"));
+        let options = search_provider_options(SearchProvider::SpecStream, Some("ss-1"));
+        let last = options.last().expect("the configured provider is offered");
+        assert_eq!(
+            (last.id.as_str(), last.label.as_str(), last.keyless),
+            ("specstream", "SpecStream", false)
+        );
+        assert!(!options[0].keyless);
     }
 }
