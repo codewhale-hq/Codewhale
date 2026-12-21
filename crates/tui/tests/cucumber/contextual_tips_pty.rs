@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use super::qa_harness::{
+    Frame,
     harness::{Harness, SealedWorkspace, make_sealed_workspace},
     keys,
 };
@@ -62,6 +63,30 @@ fn impressions(workspace: &SealedWorkspace) -> i64 {
         .unwrap_or(0)
 }
 
+fn tips_click_target(frame: &Frame) -> Option<(u16, u16)> {
+    if frame.synchronized_output_pending() || !frame.contains("Search: tips") {
+        return None;
+    }
+    frame
+        .find_text("Contextual tips")
+        .filter(|&(row, _)| frame.row(row).contains("Off"))
+}
+
+#[test]
+fn contextual_tips_click_waits_for_the_filtered_row() {
+    let mut frame = Frame::new(32, 100);
+    frame.feed(b"\x1b[4;5HSearch: ti\x1b[19;5HContextual tips  Off");
+    assert_eq!(tips_click_target(&frame), None);
+
+    frame.feed(b"\x1b[?2026h\x1b[4;5HSearch: tips  (1/72)  Esc clear");
+    assert!(frame.contains("Search: tips"));
+    assert_eq!(frame.find_text("Contextual tips"), Some((18, 4)));
+    assert_eq!(tips_click_target(&frame), None);
+
+    frame.feed(b"\x1b[7;5HContextual tips  Off\x1b[19;1H\x1b[2K\x1b[?2026l");
+    assert_eq!(tips_click_target(&frame), Some((6, 4)));
+}
+
 #[test]
 fn contextual_tips_opt_out_survives_restart_and_preserves_caps() {
     let workspace = make_sealed_workspace().unwrap();
@@ -97,20 +122,24 @@ fn contextual_tips_opt_out_survives_restart_and_preserves_caps() {
     for ch in "tips".chars() {
         tui.send(ch.to_string()).unwrap();
     }
-    tui.wait_for_text("Search: tips", TIMEOUT).unwrap();
-    tui.wait_for_text("Contextual tips", TIMEOUT).unwrap();
-    let frame = tui.frame();
-    let row = (0..frame.rows())
-        .find(|&row| frame.row(row).contains("Contextual tips"))
-        .unwrap();
-    tui.send(keys::mouse::click(row, 4)).unwrap();
+    let mut target = None;
+    tui.wait_for(
+        |frame| {
+            target = tips_click_target(frame);
+            target.is_some()
+        },
+        TIMEOUT,
+    )
+    .unwrap();
+    let (row, col) = target.unwrap();
+    tui.send(keys::mouse::click(row, col)).unwrap();
     tui.wait_for_idle(Duration::from_millis(150), TIMEOUT)
         .unwrap();
     assert_eq!(
         settings(&workspace)["contextual_tips"].as_bool(),
         Some(false)
     );
-    tui.send(keys::mouse::click(row, 4)).unwrap();
+    tui.send(keys::mouse::click(row, col)).unwrap();
     tui.wait_for(
         |frame| {
             (0..frame.rows()).any(|row| {

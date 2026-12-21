@@ -36,10 +36,10 @@ desktop app are all clients of it. A fix in the engine reaches
 every client, and no client grows a second agent loop.
 
 What is still open: the largest crates still need to be split
-([#5316](https://github.com/codewhale-hq/CodeWhale/issues/5316),
-[#5586](https://github.com/codewhale-hq/CodeWhale/issues/5586)), and the desktop
+([#5316](https://github.com/codewhale-hq/Codewhale/issues/5316),
+[#5586](https://github.com/codewhale-hq/Codewhale/issues/5586)), and the desktop
 app is still being completed
-([#4986](https://github.com/codewhale-hq/CodeWhale/issues/4986)); Desktop is
+([#4986](https://github.com/codewhale-hq/Codewhale/issues/4986)); Desktop is
 downloadable for macOS and Linux from `codewhale.net/app`.
 
 ### 2. Every model is a peer
@@ -50,8 +50,8 @@ behaves differently is described by a profile, not by special cases scattered
 through the code.
 
 What is still open: Responses API behavior needs to move into provider profiles
-([#5092](https://github.com/codewhale-hq/CodeWhale/issues/5092),
-[#5093](https://github.com/codewhale-hq/CodeWhale/issues/5093)), and the
+([#5092](https://github.com/codewhale-hq/Codewhale/issues/5092),
+[#5093](https://github.com/codewhale-hq/Codewhale/issues/5093)), and the
 community uses many providers and models that we have not tested. The
 [provider list](PROVIDERS.md) is a standing project, so additions and
 corrections are welcome at any time.
@@ -76,10 +76,10 @@ use and see their work in one place.
 
 What is still open: long-running work needs to survive restarts and
 cancellation cleanly, a finished goal needs independent verification
-([#6013](https://github.com/codewhale-hq/CodeWhale/issues/6013)), and context
+([#6013](https://github.com/codewhale-hq/Codewhale/issues/6013)), and context
 needs to stay useful in very long sessions
-([#7206](https://github.com/codewhale-hq/CodeWhale/issues/7206),
-[#6426](https://github.com/codewhale-hq/CodeWhale/issues/6426)).
+([#7206](https://github.com/codewhale-hq/Codewhale/issues/7206),
+[#6426](https://github.com/codewhale-hq/Codewhale/issues/6426)).
 
 ### 5. Bring what you already have
 
@@ -101,11 +101,11 @@ extra.
 
 What is still open: translation is a standing project
 ([localization matrix](LOCALIZATION.md),
-[Chinese localization group](https://github.com/codewhale-hq/CodeWhale/issues/6804)),
+[Chinese localization group](https://github.com/codewhale-hq/Codewhale/issues/6804)),
 and so are input methods
-([#2323](https://github.com/codewhale-hq/CodeWhale/issues/2323)), screen
+([#2323](https://github.com/codewhale-hq/Codewhale/issues/2323)), screen
 readers ([accessibility](ACCESSIBILITY.md)) and new platforms such as FreeBSD
-([#1097](https://github.com/codewhale-hq/CodeWhale/issues/1097)).
+([#1097](https://github.com/codewhale-hq/Codewhale/issues/1097)).
 
 ### 7. A project that helps build itself
 
@@ -114,22 +114,22 @@ agent can pick up and finish, and a person reviews the result. The better the
 tool gets, the faster it can improve, and the more a clear report is worth.
 
 What is still open: memory that carries across sessions
-([#6050](https://github.com/codewhale-hq/CodeWhale/issues/6050)) and skills
+([#6050](https://github.com/codewhale-hq/Codewhale/issues/6050)) and skills
 that Codewhale learns with your approval
-([#5860](https://github.com/codewhale-hq/CodeWhale/issues/5860)) are both at
+([#5860](https://github.com/codewhale-hq/Codewhale/issues/5860)) are both at
 the design stage.
 
 ## Releases
 
 The latest release is on the
-[releases page](https://github.com/codewhale-hq/CodeWhale/releases). `main`
+[releases page](https://github.com/codewhale-hq/Codewhale/releases). `main`
 holds the next one while it is being built.
 
 | Milestone | What it is for |
 | --- | --- |
-| [0.11](https://github.com/codewhale-hq/CodeWhale/milestone/72) | This release is in progress. It reworks the architecture with smaller crates, provider profiles, one command contract and cache-stable context folding. Released versions, 0.10.5 and 0.10.4 among them, are in the [changelog](../CHANGELOG.md); [DSH compatibility](DSH_COMPATIBILITY.md) lists which DeepSeek Harness plugins activate. |
-| [1.0](https://github.com/codewhale-hq/CodeWhale/milestone/66) | This longer-term release brings the desktop app to every platform and adds pluggable memory and approved skill learning. |
-| [Backlog](https://github.com/codewhale-hq/CodeWhale/milestone/69) | These are ideas we kept without a release, and nothing here blocks one. |
+| [0.11](https://github.com/codewhale-hq/Codewhale/milestone/72) | This release is in progress. It reworks the architecture with smaller crates, provider profiles, one command contract and cache-stable context folding. Released versions, 0.10.5 and 0.10.4 among them, are in the [changelog](../CHANGELOG.md); [DSH compatibility](DSH_COMPATIBILITY.md) lists which DeepSeek Harness plugins activate. |
+| [1.0](https://github.com/codewhale-hq/Codewhale/milestone/66) | This longer-term release brings the desktop app to every platform and adds pluggable memory and approved skill learning. |
+| [Backlog](https://github.com/codewhale-hq/Codewhale/milestone/69) | These are ideas we kept without a release, and nothing here blocks one. |
 
 Scope moves between milestones as we learn. If something you need is in a later
 milestone or missing, say so on its issue or open one, because that is how
@@ -137,12 +137,12 @@ priorities get corrected.
 
 ## Where to start
 
-- The [help wanted](https://github.com/codewhale-hq/CodeWhale/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
+- The [help wanted](https://github.com/codewhale-hq/Codewhale/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
   label marks scoped issues that a contributor can pick up, and you can comment
   on one to claim it.
-- You can add a 👍 to any [open issue](https://github.com/codewhale-hq/CodeWhale/issues)
+- You can add a 👍 to any [open issue](https://github.com/codewhale-hq/Codewhale/issues)
   you care about, and we read that as a real signal.
-- [Ideas](https://github.com/codewhale-hq/CodeWhale/discussions/categories/ideas)
+- [Ideas](https://github.com/codewhale-hq/Codewhale/discussions/categories/ideas)
   in Discussions is the place for something you want to talk through before it
   becomes an issue.
 - You can chat on [Discord](https://discord.gg/37gfS3ksug), or add `hunterbown`

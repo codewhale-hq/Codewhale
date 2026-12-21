@@ -54,6 +54,10 @@ impl Frame {
         self.captured_at = Some(Instant::now());
     }
 
+    pub fn synchronized_output_pending(&self) -> bool {
+        self.term.synchronized_output()
+    }
+
     pub fn resize(&mut self, rows: u16, cols: u16) {
         self.term.resize(grid_size(rows, cols));
     }

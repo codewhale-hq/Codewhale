@@ -8,7 +8,7 @@ body:
         All feedback is welcome, and you do not need a fix or a plan. English or 中文 are both fine.
 
         First impressions, confusing wording, an awkward step, a screen that looks wrong, something you liked: it all helps.
-        For something broken, the [bug report](https://github.com/codewhale-hq/CodeWhale/issues/new?template=bug_report.yml) form asks for the details we need to reproduce it.
+        For something broken, the [bug report](https://github.com/codewhale-hq/Codewhale/issues/new?template=bug_report.yml) form asks for the details we need to reproduce it.
 
   - type: textarea
     id: feedback

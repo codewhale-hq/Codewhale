@@ -13,7 +13,7 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
 - [Keybindings](KEYBINDINGS.md)
 - [The whale view](PET_MODE.md): `/whale` shows a glanceable whale per terminal, with replies and agents on demand
 - [Modes and permission postures](MODES.md), [Auto-Review](AUTO_REVIEW.md), and [Creator mode](CREATOR_MODE.md)
-- [Configuration](CONFIGURATION.md)
+- [Configuration](CONFIGURATION.md) and [HTTP rate-limit retries](rate-limit-retries.md)
 - [Providers and local models](PROVIDERS.md), [models and providers](MODELS_AND_PROVIDERS.md),
   [local model reasoning controls](LOCAL_MODEL_REASONING.md),
   [Mistral Vibe Code](MISTRAL_VIBE.md), and the [Model Lab roadmap](MODEL_LAB.md)
@@ -24,6 +24,7 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
 ## Using Codewhale
 
 - [Local browser client](WEB.md) (`codewhale web`)
+- [Cloud computer dispatch (preview)](CLOUD_DISPATCH.md)
 - [Use Codewhale from your editor](ACP.md) (`codewhale serve --acp`)
 - [Run other agents in Codewhale](OTHER_AGENTS.md)
 - [Agent fleet](FLEET.md), [sub-agents](SUBAGENTS.md), and the
@@ -33,19 +34,19 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
   [experimental workflow search](WORKFLOW_EXPERIMENTAL_SEARCH.md)
 - [Skills](SKILLS.md) and [evaluating skill changes](SKILL_EVALUATION.md)
 - [User memory](MEMORY.md)
-- [`read_media`](READ_MEDIA.md), [voice input](VOICE_INPUT.md), and [`/preview-request`](PREVIEW_REQUEST.md)
+- [`read_media`](READ_MEDIA.md), [voice input](VOICE_INPUT.md), [speech, translation and video models](MEDIA_MODELS.md), and [`/preview-request`](PREVIEW_REQUEST.md)
 
 ## Extending Codewhale
 
 - [MCP servers](MCP.md)
 - [Hooks](HOOKS.md)
 - [Installing plugins](PLUGINS.md), [writing a plugin](PLUGIN_AUTHORING.md),
-  [plugin bundles](PLUGIN_BUNDLES.md), [the first-party marketplace](PLUGIN_MARKETPLACE.md),
-  and [Claude plugin compatibility](CLAUDE_PLUGIN_COMPAT.md)
+  [plugin bundles](PLUGIN_BUNDLES.md), [plugin-defined AI providers and OAuth](PLUGIN_PROVIDERS.md),
+  [the first-party marketplace](PLUGIN_MARKETPLACE.md), and [Claude plugin compatibility](CLAUDE_PLUGIN_COMPAT.md)
 - [Writing a plugin tool](EXTENSIONS.md) (experimental `extension_host`)
 - [LSP: PHP and custom language servers](LSP_PHP_CUSTOM.md)
 - [Runtime API and integration contract](RUNTIME_API.md) and [Native Runtime attachment](NATIVE_RUNTIME.md)
-- [GitHub App setup](GITHUB_APP.md)
+- [GitHub App setup](GITHUB_APP.md) and the [GitHub review bot action](GITHUB_ACTION.md)
 - [DeepSeek Harness integration](INTEGRATIONS_DSH.md),
   [DSH plugin compatibility](DSH_PLUGIN_COMPAT.md) and the
   [published DSH package table](DSH_COMPATIBILITY.md)
@@ -67,6 +68,7 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
 - [Agent runtime](AGENT_RUNTIME.md) and [Codewhale Agent](CODEWHALE_AGENT.md)
 - [Command and control-plane contract](COMMAND_CONTROL_PLANE.md)
 - [Tool surface](TOOL_SURFACE.md)
+- [Runtime HTTP route inventory](RUNTIME_ROUTES.md) and [exact route inventory](ROUTE_INVENTORY.md)
 - [Prompt-cache stability](CACHE.md)
 - [Workroom architecture](architecture/WORKROOM_ARCHITECTURE.md)
 - Design notes: [`architecture/`](architecture), [`design/`](design),

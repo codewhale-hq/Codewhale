@@ -167,17 +167,15 @@ test("turn streams debounce last-seq writes and flush before exit", async () => 
   const streamTurnEvents = extractFunction(source, "streamTurnEvents");
   const flushLastSeq = extractFunction(source, "flushLastSeq");
   const streamWithoutFlushHelper = streamTurnEvents.replace(flushLastSeq, "");
+  const cursorWrite = /await threadStore\.patchChat\(chatId, \{ lastSeq: latestSeq, responseText\b/;
 
   assert.match(source, /const LAST_SEQ_FLUSH_INTERVAL_MS = 2000;/);
-  assert.doesNotMatch(
-    streamWithoutFlushHelper,
-    /await threadStore\.patchChat\(chatId, \{ lastSeq: latestSeq, responseText, turnTerminal \}\);/
-  );
+  assert.doesNotMatch(streamWithoutFlushHelper, cursorWrite);
   assert.match(streamTurnEvents, /await flushLastSeq\(false\);/);
   assert.match(streamTurnEvents, /await flushLastSeq\(true\);/);
   assert.match(flushLastSeq, /if \(latestSeq <= flushedSeq\) return;/);
   assert.match(flushLastSeq, /Date\.now\(\) - lastSeqFlushAt < LAST_SEQ_FLUSH_INTERVAL_MS/);
-  assert.match(flushLastSeq, /await threadStore\.patchChat\(chatId, \{ lastSeq: latestSeq, responseText, turnTerminal \}\);/);
+  assert.match(flushLastSeq, cursorWrite);
   assert.match(flushLastSeq, /flushedSeq = latestSeq;/);
 });
 

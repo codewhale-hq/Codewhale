@@ -1302,7 +1302,10 @@ pub(super) fn launch<T: CloudTransport, W: Write>(
     body["customerEuPlacementConsent"] = json!(true);
 
     let refused = |err: anyhow::Error| -> anyhow::Error {
-        if http_code(&err) == Some("boat_task_replay_expired") {
+        if matches!(
+            http_code(&err),
+            Some("work_task_replay_expired" | "boat_task_replay_expired")
+        ) {
             return err.context(format!(
                 "The launch outcome is unknown and the provider's safe replay window expired. Run `codewhale account agents work-status {id}` and `work-result {id}`; operator reconciliation is required. Do not submit a new operation key or retry the provider allocation"
             ));

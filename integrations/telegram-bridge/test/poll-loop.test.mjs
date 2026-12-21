@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -142,3 +143,110 @@ test("a 200 sendMessage response without ok=true is not treated as delivered", a
   assert.equal(stats.attempts, 2, `unconfirmed 200 response was not retried: ${JSON.stringify(stats)}`);
   assert.ok(stats.offsets.includes(601), `update offset did not advance after ok=true: ${JSON.stringify(stats)}`);
 });
+
+test("unconfirmed progress is not resent and the initiator can retrieve the whole reply", async (t) => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "telegram-progress-"));
+  t.after(() => fs.rm(stateDir, { recursive: true, force: true }));
+  const confirmed = "A".repeat(256);
+  const unconfirmed = "B".repeat(256);
+  const updates = ["hello", "/status", "/status", "/status"].map((input, index) => {
+    const update = message(700 + index, -111, input);
+    update.message.chat.type = "group";
+    update.message.from.id = index === 1 ? 222 : 111;
+    return update;
+  });
+  const fixture = [new URL("../src/index.mjs", import.meta.url).href, updates, confirmed, unconfirmed];
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    "--input-type=module", "--eval", `await (${runProgressFixture})(${JSON.stringify(fixture)});`
+  ], {
+    env: {
+      ...process.env,
+      TELEGRAM_BOT_TOKEN: "123:test",
+      TELEGRAM_API_BASE: "http://telegram.test",
+      TELEGRAM_CHAT_ALLOWLIST: "-111",
+      TELEGRAM_ALLOW_GROUPS: "true",
+      TELEGRAM_REQUIRE_PREFIX_IN_GROUP: "false",
+      TELEGRAM_MAX_REPLY_CHARS: "256",
+      TELEGRAM_THREAD_MAP_PATH: path.join(stateDir, "thread-map.json"),
+      TELEGRAM_UPDATE_OFFSET: "0",
+      CODEWHALE_RUNTIME_URL: "http://runtime.test",
+      CODEWHALE_RUNTIME_TOKEN: "test",
+      CODEWHALE_TURN_TIMEOUT_MS: "10000"
+    },
+    timeout: 10000
+  });
+
+  const { sends, cursors } = JSON.parse(stdout.trim().split("\n").at(-1));
+  const replyTo = (id) => sends.filter((send) => send.updateId === id).map((send) => send.text).join("").replaceAll("\\", "");
+  assert.deepEqual(cursors, ["0", "3"]);
+  assert.ok(replyTo(702).includes(`Retained reply (the earlier delivery may have succeeded):\n\n${confirmed}${unconfirmed}TAIL`), replyTo(702));
+  assert.match(replyTo(700), /retrieve the full reply with \/status/);
+  assert.deepEqual(sends.filter(({ updateId, text }) => updateId === 700 && /A{10}|B{10}|TAIL/.test(text)).map(({ text }) => text), [confirmed, unconfirmed]);
+  assert.doesNotMatch(replyTo(701), /Retained reply|TAIL/);
+  assert.doesNotMatch(replyTo(703), /Retained reply|TAIL/);
+});
+
+async function runProgressFixture([entry, updates, confirmed, unconfirmed]) {
+  const { readFile } = await import("node:fs/promises");
+  let now = Date.now();
+  Date.now = () => now;
+  const sends = [];
+  const cursors = [];
+  let updateId;
+  const turn = { id: "turn", thread_id: "thread", status: "completed" };
+  const delta = (seq, delta) => ({ seq, event: "item.delta", payload: { kind: "agent_message", delta } });
+
+  globalThis.fetch = async (url, { body } = {}) => {
+    const route = new URL(url);
+    const json = (payload, status = 200) => new Response(JSON.stringify(payload), { status });
+    switch (route.pathname) {
+      case "/bot123:test/getUpdates": {
+        const update = updates.find((candidate) => candidate.update_id >= (JSON.parse(body).offset || 0));
+        if (!update) {
+          process.emit("SIGTERM");
+          return json({ ok: true, result: [] });
+        }
+        if (update !== updates[0]) {
+          const state = JSON.parse(await readFile(process.env.TELEGRAM_THREAD_MAP_PATH, "utf8"));
+          if (cursors.length < 2 || state.chats["-111"].activeTurnId !== null) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            return json({ ok: true, result: [] });
+          }
+        }
+        updateId = update.update_id;
+        return json({ ok: true, result: [update] });
+      }
+      case "/bot123:test/sendMessage": {
+        const { text } = JSON.parse(body);
+        sends.push({ updateId, text });
+        if (updateId === updates[0].update_id) {
+          if (text === confirmed || text === unconfirmed) now += 15001;
+          if (text === unconfirmed) return json({ ok: false, error_code: 503 }, 503);
+        }
+        return json({ ok: true, result: { message_id: sends.length } });
+      }
+      case "/bot123:test/sendChatAction":
+      case "/bot123:test/setMyCommands":
+        return json({ ok: true, result: true });
+      case "/v1/threads/thread/events": {
+        const cursor = route.searchParams.get("since_seq");
+        cursors.push(cursor);
+        now += 15001;
+        const records = cursor === "0"
+          ? [delta(1, confirmed + unconfirmed[0]), delta(2, unconfirmed.slice(1) + "T"), delta(3, "A"), { event: "stream.end" }]
+          : [delta(4, "IL"), { seq: 5, event: "turn.completed", payload: { turn } }];
+        return new Response(records.map((record) => `data: ${JSON.stringify({ ...record, thread_id: "thread", turn_id: "turn" })}\n\n`).join(""));
+      }
+      case "/v1/threads": return json({ id: "thread" });
+      case "/v1/threads/thread": return json({ latest_seq: 0, turns: [] });
+      case "/v1/threads/thread/turns": return json({ turn });
+      case "/health": return json({ status: "ok" });
+      case "/v1/runtime/info": return json({ capabilities: {} });
+      case "/v1/workspace/status": return json({ workspace: "test" });
+      default: throw new Error(`Unexpected request: ${url}`);
+    }
+  };
+
+  await import(entry);
+  console.log(JSON.stringify({ sends, cursors }));
+}

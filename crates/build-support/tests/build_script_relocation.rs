@@ -132,3 +132,29 @@ fn tui_build_does_not_compile_or_embed_computer_use() {
     assert!(!directives.contains("computer-use"));
     assert!(!directives.contains("CODEWHALE_CU_SIGN_IDENTITY"));
 }
+
+#[test]
+fn cli_links_for_flexible_page_sizes_only_on_android_arm64() {
+    let fixture = Fixture::new();
+    let manifest = fixture.0.path().join("manifest");
+    std::fs::create_dir(&manifest).unwrap();
+    let executable = fixture.compile("cli", include_str!("../../cli/build.rs"), &manifest);
+    for (os, arch, enabled) in [
+        ("android", "aarch64", true),
+        ("android", "x86_64", false),
+        ("linux", "aarch64", false),
+        ("macos", "aarch64", false),
+    ] {
+        let output = checked(
+            run_script(&executable, &manifest, fixture.0.path())
+                .env("CARGO_CFG_TARGET_OS", os)
+                .env("CARGO_CFG_TARGET_ARCH", arch),
+        );
+        let directives = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            directives.contains("cargo:rustc-link-arg-bin=codewhale=-Wl,-z,max-page-size=16384"),
+            enabled,
+            "{os}/{arch}"
+        );
+    }
+}

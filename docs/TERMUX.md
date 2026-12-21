@@ -11,7 +11,7 @@ should know about.
 ## Installation
 
 Use the Android-specific GitHub release archive (`codewhale-android-arm64.tar.gz`)
-from the [latest release](https://github.com/codewhale-hq/CodeWhale/releases/latest);
+from the [latest release](https://github.com/codewhale-hq/Codewhale/releases/latest);
 device support remains **preview**.
 Follow [the Android / Termux installation steps](INSTALL.md#android--termux-arm64-preview)
 to verify the archive against the matching `codewhale-bundles-sha256.txt`, then

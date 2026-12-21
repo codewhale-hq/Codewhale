@@ -79,7 +79,7 @@ owner = "crates/release/src/autoupdate.rs"
 [[feature]]
 id = "cloud-computer-dispatch"
 name = "Cloud computer conversations"
-summary = "Confirm EU compute with --eu-compute-opt-in when creating a computer. Run cloud conversations from terminal and Desktop."
+summary = "Run cloud conversations in terminal and Desktop. Trials require --eu-compute-opt-in and an eligible account."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.3"

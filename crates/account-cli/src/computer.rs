@@ -409,7 +409,7 @@ pub(super) fn run<T: CloudTransport, W: Write>(
         match running.as_slice() {
             [computer] => computer["id"].as_str().map(str::to_string),
             [] => bail!(
-                "No Boat computer is running. Start one in Codewhale Computers, then dispatch your task."
+                "No cloud computer is running. Start one in Codewhale Computers, then dispatch your task."
             ),
             _ => bail!(
                 "More than one computer is running. Choose --computer <id>; `codewhale account computers list` shows their IDs."
@@ -790,7 +790,7 @@ fn portable_model(
         || local.insecure_skip_tls_verify
     {
         bail!(
-            "Cloud dispatch needs a model endpoint reachable over HTTPS from Boat. A model running only on this computer cannot continue after it disconnects."
+            "Cloud dispatch needs a model endpoint reachable over HTTPS from the cloud computer. A model running only on this computer cannot continue after it disconnects."
         );
     }
     if codewhale_config::auth_mode_disables_api_key(local.auth_mode.as_deref())
@@ -817,9 +817,9 @@ fn portable_model(
             .is_some_and(|mode| !matches!(mode, "api_key" | "auto"))
     {
         bail!(
-            "This configured connection cannot be copied to Boat. Use a portable API-key model connection; device-bound sign-ins stay on their credential owner."
+            "This configured connection cannot be copied to the cloud computer. Use a portable API-key model connection. Device-bound sign-ins stay on the original device."
         );
     }
-    validate_api_key(local.api_key.as_deref().context("Configure a model API key in Codewhale before dispatching. Boat provides the computer, not model credentials.")?)?;
+    validate_api_key(local.api_key.as_deref().context("Configure a model API key in Codewhale before dispatching. Cloud computers require your own model credentials.")?)?;
     Ok(())
 }

@@ -1,16 +1,16 @@
 name: Feature request
 description: Suggest an idea or an improvement. 功能建议。
-labels: ["enhancement"]
+labels: ["enhancement", "needs-triage"]
 body:
   - type: markdown
     attributes:
       value: |
         Thanks for the idea. English or 中文 are both fine. Short is good.
 
-        This is the best place to start a feature, even if you plan to build it yourself: agree on the shape first, then share a branch here. Already have a working branch or patch? Use the [Contribution form](https://github.com/codewhale-hq/CodeWhale/issues/new?template=contribution.yml). The [roadmap](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/ROADMAP.md) shows what is already planned.
+        This is the best place to start a feature, even if you plan to build it yourself: agree on the shape first, then share a branch here. Already have a working branch or patch? Use the [Contribution form](https://github.com/codewhale-hq/Codewhale/issues/new?template=contribution.yml). The [roadmap](https://github.com/codewhale-hq/Codewhale/blob/main/docs/ROADMAP.md) shows what is already planned.
 
         If someone already asked for this, add a 👍 to their issue instead.
-        Want to talk it through first? Use [Discussions](https://github.com/codewhale-hq/CodeWhale/discussions) or [Discord](https://discord.gg/37gfS3ksug).
+        Want to talk it through first? Use [Discussions](https://github.com/codewhale-hq/Codewhale/discussions) or [Discord](https://discord.gg/37gfS3ksug).
 
   - type: checkboxes
     id: searched

@@ -268,17 +268,15 @@ fn parses_cloud_command_matrix_and_rejects_inline_keys() {
                 }
             })
         ));
-        assert!(
-            Cli::try_parse_from([
-                "codewhale",
-                "account",
-                "computers",
-                "create",
-                "Trial",
-                trial_flag
-            ])
-            .is_err()
-        );
+        let command = [
+            "codewhale",
+            "account",
+            "computers",
+            "create",
+            "Trial",
+            trial_flag,
+        ];
+        assert!(Cli::try_parse_from(command).is_err());
     }
     assert!(
         Cli::try_parse_from(["codewhale", "account", "computers", "usage", "computer-1"]).is_err()
@@ -2394,7 +2392,7 @@ fn account_computers_explicit_eu_consent_omits_legacy_trial_fields() {
 }
 
 #[test]
-fn account_computers_boat_trial_and_usage_send_explicit_consent_and_read_receipts() {
+fn account_computers_trial_sends_neutral_consent_and_reads_legacy_receipts() {
     const ID: &str = "123e4567-e89b-42d3-a456-426614174000";
     let (_temp, mut config) = test_config();
     let (secrets, _) = test_secrets();
@@ -2461,7 +2459,7 @@ fn account_computers_boat_trial_and_usage_send_explicit_consent_and_read_receipt
     assert_eq!(requests[0].path, "/api/computers");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(requests[0].body.as_ref().unwrap()).unwrap(),
-        json!({"name": "Trial", "provider": "boat", "boatEuComputeOptIn": true})
+        json!({"name": "Trial", "euComputeOptIn": true})
     );
     assert_eq!(requests[1].method, HttpMethod::Get);
     assert_eq!(requests[1].path, format!("/api/computers/{ID}/usage"));
@@ -4632,17 +4630,16 @@ fn work_launch_reports_unknown_and_refused_outcomes_without_guessing() {
         assert!(output.is_empty());
         assert!(!message.contains("tok.abc-123_DEF") && !message.contains("access-secret"));
     }
-    let transport = ScriptedTransport::new(steps(reply(
-        409,
-        json!({ "code": "boat_task_replay_expired" }),
-    )));
-    let (result, output) = run_agent_command(&transport, &secrets, &LAUNCH_ARGV);
-    let message = chain(&result.unwrap_err());
-    assert!(message.contains("launch outcome is unknown"));
-    assert!(message.contains("operator reconciliation is required"));
-    assert!(message.contains("Do not submit a new operation key"));
-    assert!(!message.contains("re-run this exact command"));
-    assert!(output.is_empty());
+    for code in ["work_task_replay_expired", "boat_task_replay_expired"] {
+        let transport = ScriptedTransport::new(steps(reply(409, json!({ "code": code }))));
+        let (result, output) = run_agent_command(&transport, &secrets, &LAUNCH_ARGV);
+        let message = chain(&result.unwrap_err());
+        assert!(message.contains("launch outcome is unknown"));
+        assert!(message.contains("operator reconciliation is required"));
+        assert!(message.contains("Do not submit a new operation key"));
+        assert!(!message.contains("re-run this exact command"));
+        assert!(output.is_empty());
+    }
 
     let transport =
         ScriptedTransport::new(steps(reply(409, json!({ "code": "launch_in_progress" }))));

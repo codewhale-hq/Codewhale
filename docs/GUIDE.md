@@ -57,7 +57,7 @@ curl -fsSL https://codewhale.net/install.sh | sh
 ```
 
 Windows users should choose the matching installer or archive from
-[GitHub Releases](https://github.com/codewhale-hq/CodeWhale/releases/latest).
+[GitHub Releases](https://github.com/codewhale-hq/Codewhale/releases/latest).
 For an existing direct install, use `codewhale update --check`, then
 `codewhale update`. npm and Cargo remain secondary packaging routes; Cargo
 also supports source builds where a compatible prebuilt is unavailable.

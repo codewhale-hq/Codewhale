@@ -314,9 +314,6 @@ pub enum InstallError {
 /// 5. Atomic-rename the staging directory → `<name>/`.
 /// 6. Write `.installed-from` and return [`InstalledSkill`].
 ///
-/// `update = false` rejects an existing destination. Pass `update = true`
-/// from [`update`] to allow replacement.
-///
 /// Convenience wrapper over [`install_with_registry`] that uses the bundled
 /// [`DEFAULT_REGISTRY_URL`]. Public for downstream consumers (tests, runtime
 /// API) even though the slash-command path always goes through
@@ -358,21 +355,45 @@ pub async fn install_with_registry(
 
     // Try each URL in order — GitHub returns 404 for `main` on master-only
     // repos, and we don't want to fail the install on that.
-    let (bytes, source_url) = match download_first_success(&urls, network, max_size).await? {
-        DownloadOutcome::Bytes { bytes, url } => (bytes, url),
+    let archive = match download_first_success(&urls, network, max_size).await? {
+        DownloadOutcome::Archive(archive) => archive,
         DownloadOutcome::NeedsApproval(host) => return Ok(InstallOutcome::NeedsApproval(host)),
         DownloadOutcome::Denied(host) => return Ok(InstallOutcome::NetworkDenied(host)),
     };
 
     // Compute a checksum before unpacking so [`update`] can detect upstream
     // no-op changes without redoing the extract.
-    let checksum = sha256_hex(&bytes);
+    let checksum = sha256_hex(&archive.bytes);
+    let installed = install_downloaded_archive(
+        &source, archive, checksum, skills_dir, max_size, update, None,
+    )
+    .await?;
+    Ok(InstallOutcome::Installed(installed))
+}
 
+async fn install_downloaded_archive(
+    source: &InstallSource,
+    archive: DownloadedArchive,
+    checksum: String,
+    skills_dir: &Path,
+    max_size: u64,
+    update: bool,
+    expected_name: Option<&str>,
+) -> Result<InstalledSkill> {
+    let DownloadedArchive { bytes, url } = archive;
     let staged = {
         let skills_dir = skills_dir.to_path_buf();
-        tokio::task::spawn_blocking(move || stage_tarball(&bytes, &skills_dir, max_size))
-            .await
-            .context("skill staging task failed")??
+        let expected_name = expected_name.map(str::to_owned);
+        tokio::task::spawn_blocking(move || {
+            stage_tarball_with_expected_name(
+                &bytes,
+                &skills_dir,
+                max_size,
+                expected_name.as_deref(),
+            )
+        })
+        .await
+        .context("skill staging task failed")??
     };
 
     // Move the staged dir into its final location. If `update` is set and the
@@ -425,10 +446,9 @@ pub async fn install_with_registry(
 
     // Write the marker last so a partial install never leaves a stale
     // .installed-from on disk. Prefer v2 with package content digest.
-    let spec = source_spec_string(&source);
+    let spec = source_spec_string(source);
     {
         let final_path = final_path.clone();
-        let source_url = source_url.clone();
         let checksum = checksum.clone();
         let skill_name = staged.skill_name.clone();
         tokio::task::spawn_blocking(move || {
@@ -440,7 +460,7 @@ pub async fn install_with_registry(
                     write_installed_from_v2(
                         &final_path,
                         &spec,
-                        Some(&source_url),
+                        Some(&url),
                         &checksum,
                         &content_digest,
                         &skill_name,
@@ -460,11 +480,11 @@ pub async fn install_with_registry(
         .context("skill finalize task failed")??;
     }
 
-    Ok(InstallOutcome::Installed(InstalledSkill {
+    Ok(InstalledSkill {
         name: staged.skill_name,
         path: final_path,
         source_checksum: checksum,
-    }))
+    })
 }
 
 /// Re-fetch a previously installed skill and replace it on disk if the
@@ -522,28 +542,28 @@ pub async fn update_with_registry(
         UrlResolution::NeedsApproval(host) => return Ok(UpdateResult::NeedsApproval(host)),
         UrlResolution::Denied(host) => return Ok(UpdateResult::NetworkDenied(host)),
     };
-    let (bytes, _url) = match download_first_success(&urls, network, max_size).await? {
-        DownloadOutcome::Bytes { bytes, url } => (bytes, url),
+    let archive = match download_first_success(&urls, network, max_size).await? {
+        DownloadOutcome::Archive(archive) => archive,
         DownloadOutcome::NeedsApproval(host) => return Ok(UpdateResult::NeedsApproval(host)),
         DownloadOutcome::Denied(host) => return Ok(UpdateResult::NetworkDenied(host)),
     };
 
-    let checksum = sha256_hex(&bytes);
+    let checksum = sha256_hex(&archive.bytes);
     if checksum == marker.source_checksum() {
         return Ok(UpdateResult::NoChange);
     }
 
-    // Bytes changed — fall back to the regular install path with `update = true`
-    // so we get the same atomic-replace semantics. Content updates must not
-    // inherit a previous trust marker. The shared extractor excludes archive
-    // markers on every install, including an update of an untrusted package.
-    let outcome =
-        install_with_registry(source, skills_dir, max_size, network, true, registry_url).await?;
-    match outcome {
-        InstallOutcome::Installed(installed) => Ok(UpdateResult::Updated(installed)),
-        InstallOutcome::NeedsApproval(host) => Ok(UpdateResult::NeedsApproval(host)),
-        InstallOutcome::NetworkDenied(host) => Ok(UpdateResult::NetworkDenied(host)),
-    }
+    let installed = install_downloaded_archive(
+        &source,
+        archive,
+        checksum,
+        skills_dir,
+        max_size,
+        true,
+        Some(name),
+    )
+    .await?;
+    Ok(UpdateResult::Updated(installed))
 }
 
 /// Remove a community-installed skill.
@@ -1108,9 +1128,14 @@ enum UrlResolution {
 }
 
 enum DownloadOutcome {
-    Bytes { bytes: Vec<u8>, url: String },
+    Archive(DownloadedArchive),
     NeedsApproval(String),
     Denied(String),
+}
+
+struct DownloadedArchive {
+    bytes: Vec<u8>,
+    url: String,
 }
 
 /// Outcome of [`fetch_tarball`], shared with the plugin installer (#5182) so
@@ -1144,7 +1169,9 @@ pub async fn fetch_tarball(
     };
     Ok(
         match download_first_success(&urls, network, max_size).await? {
-            DownloadOutcome::Bytes { bytes, url } => FetchOutcome::Bytes { bytes, url },
+            DownloadOutcome::Archive(DownloadedArchive { bytes, url }) => {
+                FetchOutcome::Bytes { bytes, url }
+            }
             DownloadOutcome::NeedsApproval(host) => FetchOutcome::NeedsApproval(host),
             DownloadOutcome::Denied(host) => FetchOutcome::Denied(host),
         },
@@ -1227,10 +1254,10 @@ async fn download_first_success(
         }
         match download_with_cap(url, network, max_size).await? {
             DownloadAttempt::Bytes(bytes) => {
-                return Ok(DownloadOutcome::Bytes {
+                return Ok(DownloadOutcome::Archive(DownloadedArchive {
                     bytes,
                     url: url.clone(),
-                });
+                }));
             }
             DownloadAttempt::NotFound(status) => {
                 last_status = Some(status);
@@ -1296,16 +1323,33 @@ struct StagedSkill {
 
 /// Validate a tarball and extract it into a fresh hidden staging dir under `skills_dir`.
 fn stage_tarball(bytes: &[u8], skills_dir: &Path, max_size: u64) -> Result<StagedSkill> {
-    fs::create_dir_all(skills_dir)
-        .with_context(|| format!("failed to create skills directory {}", skills_dir.display()))?;
+    stage_tarball_with_expected_name(bytes, skills_dir, max_size, None)
+}
 
+fn stage_tarball_with_expected_name(
+    bytes: &[u8],
+    skills_dir: &Path,
+    max_size: u64,
+    expected_name: Option<&str>,
+) -> Result<StagedSkill> {
     // Two passes: first determine the skill name (and therefore the staged
     // dir) by finding the SKILL.md, then extract under that staged dir.
     // Both passes share the same archive bytes; we reset by wrapping fresh
     // decoders.
 
     let scan = scan_tarball(bytes, max_size)?;
+    if let Some(expected_name) = expected_name
+        && scan.skill_name != expected_name
+    {
+        bail!(
+            "cannot update skill '{expected_name}': archive name mismatch (SKILL.md declares '{}'); \
+             use an archive with the original SKILL.md name or install the renamed skill separately",
+            scan.skill_name
+        );
+    }
 
+    fs::create_dir_all(skills_dir)
+        .with_context(|| format!("failed to create skills directory {}", skills_dir.display()))?;
     let staged_path = tempfile::Builder::new()
         .prefix(".staging-")
         .tempdir_in(skills_dir)
@@ -2185,6 +2229,15 @@ mod tests {
         std::net::SocketAddr,
         std::sync::Arc<std::sync::atomic::AtomicUsize>,
     ) {
+        counting_response_server(move || response.as_bytes().to_vec()).await
+    }
+
+    async fn counting_response_server(
+        respond: impl Fn() -> Vec<u8> + Send + 'static,
+    ) -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2194,11 +2247,11 @@ mod tests {
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
                 counter.fetch_add(1, Ordering::SeqCst);
-                let response = response.clone();
+                let response = respond();
                 tokio::spawn(async move {
                     let mut buf = [0u8; 1024];
                     let _ = socket.read(&mut buf).await;
-                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.write_all(&response).await;
                 });
             }
         });
@@ -2316,6 +2369,98 @@ mod tests {
             format!("{err:#}").contains("malformed .installed-from"),
             "unexpected error: {err:#}"
         );
+    }
+
+    #[tokio::test]
+    async fn remote_update_rejects_renamed_archive_without_touching_installs() {
+        use std::sync::{Arc, Mutex, atomic::Ordering};
+
+        let tarball = |skill_md: &[u8], data: &[u8]| {
+            skill_tarball(&[("SKILL.md", skill_md, 0o644), ("data.txt", data, 0o644)])
+        };
+        let body = Arc::new(Mutex::new(tarball(SKILL_MD, b"original")));
+        let (addr, hits) = counting_response_server({
+            let body = Arc::clone(&body);
+            move || {
+                let body = body.lock().unwrap();
+                let mut response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                response.extend_from_slice(&body);
+                response
+            }
+        })
+        .await;
+        let root = tempfile::tempdir().unwrap();
+        let skills_dir = root.path();
+        let policy = NetworkPolicy {
+            allow: vec!["127.0.0.1".to_string()],
+            audit: false,
+            ..NetworkPolicy::default()
+        };
+        let install_from = |path: &str| {
+            install(
+                InstallSource::DirectUrl(format!("http://{addr}/{path}.tar.gz")),
+                skills_dir,
+                SMALL_CAP,
+                &policy,
+                false,
+            )
+        };
+        assert!(matches!(
+            install_from("demo").await.unwrap(),
+            InstallOutcome::Installed(_)
+        ));
+
+        let snapshot = |dir: &Path| {
+            ["SKILL.md", "data.txt", INSTALLED_FROM_MARKER]
+                .map(|file| fs::read(dir.join(file)).unwrap())
+        };
+        let demo = skills_dir.join("demo");
+        let demo_before = snapshot(&demo);
+        let renamed = skills_dir.join("demo-v2");
+        for occupied in [false, true] {
+            let renamed_before = if occupied {
+                *body.lock().unwrap() = tarball(
+                    b"---\nname: demo-v2\ndescription: unrelated\n---\nbody",
+                    b"unrelated",
+                );
+                assert!(matches!(
+                    install_from("unrelated").await.unwrap(),
+                    InstallOutcome::Installed(_)
+                ));
+                Some(snapshot(&renamed))
+            } else {
+                None
+            };
+            *body.lock().unwrap() = tarball(
+                b"---\nname: demo-v2\ndescription: renamed\n---\nbody",
+                b"updated",
+            );
+            let hits_before = hits.load(Ordering::SeqCst);
+            let err = update("demo", skills_dir, SMALL_CAP, &policy)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("cannot update skill 'demo'"), "{err}");
+            assert!(
+                err.contains("name mismatch (SKILL.md declares 'demo-v2')"),
+                "{err}"
+            );
+            assert_eq!(hits.load(Ordering::SeqCst), hits_before + 1);
+            assert_eq!(snapshot(&demo), demo_before);
+            if let Some(previous) = renamed_before {
+                assert_eq!(snapshot(&renamed), previous);
+            } else {
+                assert!(!renamed.try_exists().unwrap());
+            }
+            assert_eq!(
+                fs::read_dir(skills_dir).unwrap().count(),
+                1 + usize::from(occupied)
+            );
+        }
     }
 
     #[test]

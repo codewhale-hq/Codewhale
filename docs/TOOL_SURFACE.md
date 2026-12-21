@@ -72,7 +72,7 @@ The direct schemas deliberately stay small:
 | `update_goal` | terminal status | Mark the goal complete or blocked. |
 | `task_shell_wait` | `task_id`, optional `wait`, `timeout_ms`, `cancel`, `gate` | Poll or stop a background shell task. Completion still arrives as a runtime event, so use it for early output, true barriers, or gate evidence. |
 | `present` | `files`, optional `note` | Declare 1–32 existing workspace files as final deliverables with a read-only SHA-256 handoff receipt; nothing is copied or moved. |
-| `load_skill` | optional `name`, `query` | Load a named skill's `SKILL.md` body and companion-file list; omit `name` or use `name="list"` to list eligible skills, or use `query` to search names and descriptions. |
+| `load_skill` | optional `name`, `query`, `include_external` | Load a skill by name for its full description, `SKILL.md` body and companion file list. A `query` searches names, aliases and full descriptions, including global compatible skills. Omit `name` or use `name="list"` for compact project and Codewhale previews. Add `include_external=true` to list global skills too. |
 | `execute_tools` | `code` | Run a Python program that discovers, loads and calls tools through one gate (code mode). |
 | `tool_search` | `query`, optional matching controls | Discover policy-allowed deferred tools and add selected schemas to this conversation's toolbox. Offered only where `execute_tools` is not eager. |
 

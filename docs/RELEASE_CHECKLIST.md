@@ -135,9 +135,9 @@ known limitations and publication approval. These proofs are separate.
 - [ ] The live milestone, Contribution issues and PR queue no longer contain work intended for this
       version:
       ```
-      gh issue list --repo codewhale-hq/CodeWhale --milestone "vX.Y.Z" --state open
-      gh issue list --repo codewhale-hq/CodeWhale --label contribution --state open
-      gh pr list --repo codewhale-hq/CodeWhale --state open --limit 100
+      gh issue list --repo codewhale-hq/Codewhale --milestone "vX.Y.Z" --state open
+      gh issue list --repo codewhale-hq/Codewhale --label contribution --state open
+      gh pr list --repo codewhale-hq/Codewhale --state open --limit 100
       ```
 - [ ] Any remaining same-theme work is explicitly retargeted to a later
       version or called out as a known issue. Do not freeze/tag while still
@@ -146,7 +146,7 @@ known limitations and publication approval. These proofs are separate.
       maintainer has deliberately chosen to publish exactly that older SHA:
       ```
       git ls-remote origin refs/heads/main refs/tags/vX.Y.Z
-      gh release view vX.Y.Z --repo codewhale-hq/CodeWhale
+      gh release view vX.Y.Z --repo codewhale-hq/Codewhale
       ./scripts/release/check-published.sh X.Y.Z
       ```
 - [ ] If `vX.Y.Z` exists with no GitHub Release/packages and `main` has moved
@@ -289,7 +289,7 @@ authority.
       what the checkpoint ships into the prerelease section by hand.
 - [ ] Write the CHANGELOG section as `## [X.Y.Z-prerelease] - YYYY-MM-DD` with a
       compare link from the last published tag, for example
-      `[0.11.0-beta.1]: https://github.com/codewhale-hq/CodeWhale/compare/v0.10.3...v0.11.0-beta.1`.
+      `[0.11.0-beta.1]: https://github.com/codewhale-hq/Codewhale/compare/v0.10.3...v0.11.0-beta.1`.
 - [ ] Prepare the workspace with
       `./scripts/release/prepare-release.sh X.Y.Z-prerelease`, commit the bump
       on `main`, and check `./scripts/release/check-versions.sh --require-dated-release`
@@ -361,7 +361,7 @@ authority.
 - [ ] The live GitHub Release body has its own `## Contributors` or
       `## Credits` section; do not rely on "see CHANGELOG" alone. Verify with:
       ```
-      gh release view vX.Y.Z --repo codewhale-hq/CodeWhale --json body \
+      gh release view vX.Y.Z --repo codewhale-hq/Codewhale --json body \
         --jq '.body | test("## (Contributors|Credits)")'
       ```
 - [ ] Verify that the signed release assets include

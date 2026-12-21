@@ -729,7 +729,9 @@ export function apply(ctx) {
   const first = commandNamed(host, 'first').handle
   const second = commandNamed(host, 'second').handle
   // The early, idempotent disposer unregisters `first` once and leaves `second`.
-  await host.waitFor((message) => message.method === 'registry/unregister', 2000)
+  if (!host.registry.some((entry) => entry.op === 'unregister' && entry.handle === first)) {
+    await host.waitFor((message) => message.method === 'registry/unregister' && message.params.handle === first, 2000)
+  }
   await new Promise((resolve) => setTimeout(resolve, 50))
   const unregisters = host.registry.filter((entry) => entry.op === 'unregister')
   assert.deepEqual(unregisters.map((entry) => entry.handle), [first])
