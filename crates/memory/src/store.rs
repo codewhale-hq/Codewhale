@@ -975,16 +975,20 @@ impl MemoryBackend for Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let old: Option<(String, i64)> = tx
+        let old: Option<(String, i64, i64)> = tx
             .query_row(
-                "SELECT id,revision FROM checkpoints WHERE scope=?1 AND checkpoint_key=?2",
+                "SELECT id,revision,expires_at FROM checkpoints WHERE scope=?1 AND checkpoint_key=?2",
                 params![draft.scope.key()?, draft.key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
         let (id, revision) = match old {
             None if expected_revision.is_none() => (Uuid::new_v4().to_string(), 1),
-            Some((id, rev)) if expected_revision == Some(rev) => (id, rev + 1),
+            Some((id, rev, expires_at))
+                if expected_revision == (expires_at > now).then_some(rev) =>
+            {
+                (id, rev + 1)
+            }
             _ => return Err(Error::RevisionConflict),
         };
         let mut memories = Vec::new();
