@@ -58,6 +58,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[kwy404](https://github.com/kwy404)** — made their first contribution by reading quoted skill and agent metadata as YAML ([#7868](https://github.com/codewhale-hq/Codewhale/pull/7868)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — kept WeCom replies and approval requests coming when the start message fails ([#7891](https://github.com/codewhale-hq/Codewhale/pull/7891)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — kept nested code blocks out of Markdown memory imports ([#7892](https://github.com/codewhale-hq/Codewhale/pull/7892)).
+- **[NieZhuZhu](https://github.com/NieZhuZhu)** — stopped a late Telegram interrupt from bringing back a finished turn ([#7894](https://github.com/codewhale-hq/Codewhale/pull/7894)).
 
 </details>
 

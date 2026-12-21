@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import * as bridgeCore from "../../bridge-core/src/lib.mjs";
+import * as telegramLib from "../src/lib.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -187,4 +190,154 @@ test("Telegram sends MarkdownV2 with plain-text fallback on parse errors", async
   assert.match(sendText, /isTelegramMarkdownParseError\(error\)/);
   assert.match(sendText, /telegramMessageBody\(chunk, \{ markdown: false, maxChars: config\.maxReplyChars \}\)/);
   assert.match(sendText, /await telegramApi\("sendMessage", fallbackBody\);/);
+});
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+async function interruptFixture(activeTurnId = "turn-1") {
+  const chatId = "123";
+  const threadId = "thread-1";
+  const botAccountId = "fixture-bot";
+  const runtimeUrl = "http://runtime.test";
+  const threadRoute = `/v1/threads/${threadId}`;
+  const identity = { chatId, chatType: "private", userId: chatId, isBot: false, messageKey: "follow-up" };
+  const store = new bridgeCore.ThreadStore(null, { messageLimit: 500 });
+  store.writeSnapshot = async () => {};
+  await store.recordThreadOwner(chatId, threadId);
+  await store.setChat(chatId, {
+    threadId, activeTurnId, lastSeq: 2, authorizedIdentity: identity,
+    updatedAt: "2000-01-01T00:00:00.000Z"
+  });
+  await store.recordTurnOrigin(chatId, threadId, "turn-1", `telegram-user:${identity.userId}`);
+
+  const posted = deferred();
+  const reply = deferred();
+  let interrupted = false;
+  const prompts = [];
+  const scheduled = [];
+  const sent = [];
+  const env = {
+    ...bridgeCore,
+    ...telegramLib,
+    createHash,
+    threadStore: store,
+    botAccountId,
+    runtimeCapabilities: {},
+    activeTurnTasks: new Map(),
+    stopping: false,
+    TYPING_INTERVAL_MS: 2000,
+    LAST_SEQ_FLUSH_INTERVAL_MS: 2000,
+    TELEGRAM_SYSTEM_PROMPT: "fixture prompt",
+    config: { runtimeUrl, allowlist: [chatId], maxReplyChars: 3500, turnTimeoutMs: 5000, model: "auto" },
+    authHeaders: () => ({}),
+    runtimeJson: async (route, { method = "GET", body } = {}) => {
+      switch (`${method} ${route}`) {
+        case `GET ${threadRoute}`:
+          return {
+            latest_seq: interrupted ? 3 : 2,
+            turns: [{ id: "turn-1", status: interrupted ? "interrupted" : "in_progress" }]
+          };
+        case `POST ${threadRoute}/turns/turn-1/interrupt`:
+          interrupted = true;
+          posted.resolve();
+          await reply.promise;
+          return {};
+        case `POST ${threadRoute}/turns`:
+          prompts.push(body.prompt);
+          return { turn: { id: "turn-2", thread_id: threadId } };
+        default:
+          assert.fail(`Unexpected Runtime request: ${method} ${route}`);
+      }
+    },
+    fetch: async (url) => {
+      const cursor = Number(new URL(url).searchParams.get("since_seq"));
+      assert.equal(url, `${runtimeUrl}${threadRoute}/events?since_seq=${cursor}`);
+      assert.ok(interrupted);
+      assert.ok(cursor === 2 || cursor === 3, `Unexpected SSE cursor: ${cursor}`);
+      const event = cursor === 2
+        ? { seq: 3, turn_id: "turn-1", event: "turn.lifecycle", payload: { status: "interrupted" } }
+        : { seq: 4, turn_id: "turn-2", event: "turn.completed" };
+      return new Response(`data: ${JSON.stringify({ thread_id: threadId, ...event })}\n\n`);
+    },
+    sendText: async (id, text, options) => { sent.push({ id, text, options }); },
+    sendTypingAction: async () => {},
+    startTrackedTurnStream: (id) => { scheduled.push(id); }
+  };
+  const source = await readBridgeSource();
+  const functions = [
+    "handleCommand", "interruptActiveTurn", "startPromptTurn", "turnActor", "runPrompt",
+    "recoveryAllowed", "supportsAdmissionRecovery", "releaseUnownedRecovery", "clearActiveTurn",
+    "streamTurnEvents", "sendTurnText", "retainTurnReply"
+  ].map((name) => extractFunction(source, name)).join("\n");
+  const { handleCommand, runPrompt } = new Function(...Object.keys(env),
+    `${functions}\nreturn { handleCommand, runPrompt };`)(...Object.values(env));
+
+  const command = (text) => handleCommand(chatId, telegramLib.parseCommand(text), identity);
+  async function interruptWhile(beforeReply = async () => {}) {
+    const interrupt = command("/interrupt");
+    try {
+      await Promise.race([
+        posted.promise,
+        interrupt.then(() => assert.fail("interrupt returned before posting to the Runtime"))
+      ]);
+      await beforeReply();
+    } finally {
+      reply.resolve();
+      await interrupt;
+    }
+    assert.deepEqual(sent.at(-1), {
+      id: chatId, text: "Interrupt requested for turn-1", options: { replyMarkup: telegramLib.controlKeyboard() }
+    });
+  }
+  return { chatId, store, command, interruptWhile, runPrompt, prompts, scheduled, sent };
+}
+
+test("a late interrupt response does not resurrect a delivered turn or block the next prompt", async () => {
+  const { chatId, store, command, interruptWhile, runPrompt, prompts, scheduled, sent } = await interruptFixture();
+  let cleared;
+  await interruptWhile(async () => {
+    assert.equal(await runPrompt(chatId), true);
+    cleared = await store.getChat(chatId);
+    assert.equal(cleared.activeTurnId, null);
+    assert.equal(cleared.lastSeq, 3);
+  });
+  assert.deepEqual(await store.getChat(chatId), cleared);
+
+  await command("another prompt");
+  assert.deepEqual(scheduled, [chatId]);
+  assert.equal(await runPrompt(chatId), true);
+  assert.deepEqual(prompts, ["another prompt"]);
+  const current = await store.getChat(chatId);
+  assert.equal(current.activeTurnId, null);
+  assert.equal(current.lastSeq, 4);
+  assert.deepEqual(sent.map(({ text }) => text), [
+    "Turn interrupted.", "Interrupt requested for turn-1", "Started turn turn-2", "Turn completed."
+  ]);
+});
+
+for (const [label, threadId] of [["a newer turn on the same thread", "thread-1"], ["a switched thread", "thread-2"]]) {
+  test(`a late interrupt response leaves ${label} intact`, async () => {
+    const { chatId, store, interruptWhile } = await interruptFixture();
+    const replacement = { threadId, activeTurnId: "turn-2", lastSeq: 4, updatedAt: "2000-01-02T00:00:00.000Z" };
+    await interruptWhile(() => store.setChat(chatId, replacement));
+    assert.deepEqual(await store.getChat(chatId), replacement);
+  });
+}
+
+test("interrupt acknowledges an unwatched Runtime turn without starting to track it", async () => {
+  const { chatId, store, interruptWhile } = await interruptFixture(null);
+  const before = await store.getChat(chatId);
+  await interruptWhile();
+  assert.deepEqual(await store.getChat(chatId), before);
+});
+
+test("interrupt leaves the active turn and cursor intact when the turn is still tracked", async () => {
+  const { chatId, store, interruptWhile } = await interruptFixture();
+  const before = await store.getChat(chatId);
+  await interruptWhile();
+  assert.deepEqual(await store.getChat(chatId), before);
 });
