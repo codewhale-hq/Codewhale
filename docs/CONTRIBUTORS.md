@@ -50,6 +50,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — protected installed skills during renamed updates ([#7881](https://github.com/codewhale-hq/Codewhale/pull/7881)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — kept DingTalk reply chunks when their delivery route expired before sending ([#7883](https://github.com/codewhale-hq/Codewhale/pull/7883)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — enabled reuse of expired checkpoint names without resetting revisions ([#7884](https://github.com/codewhale-hq/Codewhale/pull/7884)).
+- **[NieZhuZhu](https://github.com/NieZhuZhu)** — checked the plugin catalog size before replacing the saved list ([#7885](https://github.com/codewhale-hq/Codewhale/pull/7885)).
 
 </details>
 

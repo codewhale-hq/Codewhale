@@ -25,7 +25,11 @@ use codewhale_util::path_identity::metadata_is_link_or_reparse;
 use codewhale_util::path_identity::windows_file_identity;
 
 pub mod gc;
+mod state_json;
 mod withdrawn;
+
+use state_json::save_state;
+pub(crate) use state_json::save_state_with_size_check;
 
 const STATE_SCHEMA_VERSION: u32 = 1;
 const MAX_REVIEW_HISTORY: usize = 32;
@@ -1665,16 +1669,14 @@ fn load_state_from_file(path: &Path, file: fs::File) -> Result<PluginStateFile, 
     Ok(state)
 }
 
-fn save_state(path: &Path, state: &PluginStateFile) -> Result<(), String> {
-    save_state_with_hardener(path, state, harden_plugin_state_file)
-}
-
 /// Publish a hardened JSON document atomically. Generic over the schema so
 /// sibling Codewhale-owned stores (e.g. the marketplace catalog store) share
 /// the exact durability and no-follow path this registry was audited for.
-pub fn save_state_with_hardener<T: serde::Serialize>(
+pub use state_json::save_state_with_hardener;
+
+fn write_state_with_hardener(
     path: &Path,
-    state: &T,
+    serialize: impl FnOnce() -> Result<String, String>,
     harden_temporary: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
     let parent = path
@@ -1683,9 +1685,7 @@ pub fn save_state_with_hardener<T: serde::Serialize>(
         .ok_or_else(|| "Plugin state path must have a private parent directory".to_string())?;
     ensure_private_plugin_state_directory(parent)?;
 
-    let mut body = serde_json::to_string_pretty(state)
-        .map_err(|error| format!("failed to serialize {}: {error}", path.display()))?;
-    body.push('\n');
+    let body = serialize()?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)
         .map_err(|error| format!("failed to create private plugin state temp file: {error}"))?;
     temporary
