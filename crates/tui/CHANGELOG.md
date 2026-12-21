@@ -267,7 +267,7 @@ Codewhale v0.10.6 adds Agent View (`F6` or `/view`), which lists every conversat
 
 - On Windows, browser sign-in with ChatGPT can still fail during identity verification (#7203). The reported Paseo approval behavior remains under investigation (#6992). Check the startup permission summary before starting work.
 - Android support remains a [Termux preview](https://github.com/codewhale-hq/Codewhale/blob/main/docs/TERMUX.md). Windows 10 version 1607 and native Windows ARM64 still need runtime checks for this build (#7756).
-- The stream deadline fix addresses a pending read. Other causes of long session stalls remain under investigation (#6184). The skill catalog changes retain the existing discovery limits (#7432).
+- The stream deadline fix addresses a pending read. Other causes of long session stalls remain under investigation (#6184). By default the catalog still shortens each skill description to 120 characters (#7432).
 
 ### Contributors
 
