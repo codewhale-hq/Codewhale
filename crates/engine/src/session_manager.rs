@@ -10,6 +10,7 @@ use crate::approval_log::{ApprovalReceipt, ApprovalReceiptStore, ApprovalReplay}
 use crate::model_routing::AutoRouteReceipt;
 use crate::project_context::find_git_root;
 use crate::route_runtime::ContextWindowResolution;
+use crate::runtime_threads::manager::require_prior_spend;
 use crate::tools::goal::{GoalPauseReason, GoalSnapshot};
 use crate::tools::plan::PlanSnapshot;
 use crate::tools::todo::TodoListSnapshot;
@@ -1599,12 +1600,8 @@ impl SessionCostSnapshot {
         } else {
             (&mut self.subagent_cost_usd, &mut self.subagent_cost_cny)
         };
-        if *usd + f64::EPSILON < old_usd || *cny + f64::EPSILON < old_cny {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "usage projection is missing its prior monetary contribution",
-            ));
-        }
+        require_prior_spend(*usd, old_usd, self.displayed_cost_high_water_usd)?;
+        require_prior_spend(*cny, old_cny, self.displayed_cost_high_water_cny)?;
         if previous.is_some_and(|old| {
             self.priced_turns < old.priced
                 || self.unpriced_turns < old.unpriced

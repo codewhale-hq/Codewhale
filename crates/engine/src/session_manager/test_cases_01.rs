@@ -1611,6 +1611,67 @@
         assert_eq!(loaded.metadata.cost.accounted_usage_sources.len(), 1);
     }
 
+    #[test]
+    fn a_large_request_corrected_to_zero_does_not_block_later_cost_updates() {
+        use crate::cost_status::{
+            EffectiveRouteEnvelope, NativeUsageSource, RuntimeUsageMissingReason,
+            UsageSourceContribution, UsageSpendOwner, usage_source_fingerprint,
+        };
+        use crate::llm_client::ProviderUsageCoverage;
+
+        let route = EffectiveRouteEnvelope::capture_observed(
+            ProviderKind::Deepseek,
+            "deepseek",
+            "deepseek-v4-flash",
+            Some("https://api.deepseek.com/v1"),
+            Utc::now(),
+        );
+        let revise = |source: &NativeUsageSource, input_tokens, coverage| {
+            source.prepare(
+                &route,
+                &codewhale_models::Usage {
+                    input_tokens,
+                    ..Default::default()
+                },
+                coverage,
+                RuntimeUsageMissingReason::RequestOutcomeUnknown,
+            )
+        };
+        let corrected = |small_tokens| {
+            let large = NativeUsageSource::capture("large", UsageSpendOwner::Primary);
+            let small = NativeUsageSource::capture("small", UsageSpendOwner::Primary);
+            let mut cost = SessionCostSnapshot::default();
+            for record in [
+                revise(&large, 40_000_000, ProviderUsageCoverage::Incomplete),
+                revise(&small, small_tokens, ProviderUsageCoverage::Incomplete),
+                revise(&large, 0, ProviderUsageCoverage::Rejected),
+            ] {
+                cost.project_usage_record(&record).unwrap();
+            }
+            (cost, small)
+        };
+        let key = usage_source_fingerprint("small");
+        let tokens = (1..500)
+            .find(|tokens| {
+                let (cost, _) = corrected(*tokens);
+                cost.session_cost_cny + f64::EPSILON < cost.accounted_usage_sources[&key].cny
+            })
+            .expect("a large correction leaves the total short of the remaining request");
+
+        let (mut cost, small) = corrected(tokens);
+        let settled = revise(&small, tokens + 1, ProviderUsageCoverage::Reported);
+        cost.project_usage_record(&settled).unwrap();
+        let expected = UsageSourceContribution::for_record(&settled);
+        assert!((cost.session_cost_usd - expected.usd).abs() < 1e-12);
+        assert!((cost.session_cost_cny - expected.cny).abs() < 1e-12);
+        assert_eq!((cost.priced_turns, cost.unpriced_turns), (1, 0));
+
+        let (mut short, small) = corrected(tokens);
+        short.session_cost_cny = 0.0;
+        let settled = revise(&small, tokens + 1, ProviderUsageCoverage::Reported);
+        assert!(short.project_usage_record(&settled).is_err());
+    }
+
     /// The USD and CNY totals a snapshot reports are projections of one
     /// dual-currency accumulation, never two independent sums that could
     /// disagree (#4939).

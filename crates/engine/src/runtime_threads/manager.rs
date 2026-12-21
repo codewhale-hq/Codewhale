@@ -18,6 +18,7 @@ pub use permission_rules::{
     StandingGrantView, StandingGrantsListing, StandingRuleIneligible,
 };
 use session_cost::merge_legacy;
+pub(crate) use session_cost::require_prior_spend;
 pub(super) use tool_receipts::redact_runtime_tool_history;
 pub use tool_receipts::{receipt_secret_values, tool_receipt_detail};
 use workspace_mcp::WorkspaceMcpAuth;
@@ -10405,24 +10406,28 @@ impl RuntimeThreadManager {
                 old_primary.usd,
                 all.parent.cost_usd,
                 primary.usd,
+                cost.displayed_cost_high_water_usd,
             )?;
             merge_legacy(
                 &mut cost.session_cost_cny,
                 old_primary.cny,
                 all.parent.cost_cny,
                 primary.cny,
+                cost.displayed_cost_high_water_cny,
             )?;
             merge_legacy(
                 &mut cost.subagent_cost_usd,
                 old_aux.usd,
                 all.routed_children.cost_usd,
                 auxiliary.usd,
+                cost.displayed_cost_high_water_usd,
             )?;
             merge_legacy(
                 &mut cost.subagent_cost_cny,
                 old_aux.cny,
                 all.routed_children.cost_cny,
                 auxiliary.cny,
+                cost.displayed_cost_high_water_cny,
             )?;
             let combined = all.combined();
             for (total, old, all, current) in [
