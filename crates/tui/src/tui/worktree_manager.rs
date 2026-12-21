@@ -12,7 +12,6 @@ use std::sync::{Arc, Mutex};
 use crate::tui::views::{ModalKind, ModalView, ViewAction, ViewEvent};
 use codewhale_dependencies::{ExternalTool, Git};
 use codewhale_engine::git_status::{self, GitStatusSnapshot, WorktreeEntry};
-use codewhale_lane::WorktreeProvision;
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
 use codewhale_tui_kit::menu_style;
@@ -848,7 +847,9 @@ impl WorktreeManagerView {
                         Ok(()) => {
                             let trusted = codewhale_runtime::config::is_workspace_trusted(&repo);
                             let (setup_notice, setup_error) =
-                                match WorktreeProvision::run_setup(&repo, &path, trusted) {
+                                match codewhale_engine::hooks::authority::run_approved_worktree_setup(
+                                    &repo, &path, trusted,
+                                ) {
                                     Ok(notice) => (notice, None),
                                     Err(err) => (None, Some(format!("{err:#}"))),
                                 };

@@ -153,7 +153,11 @@ fn create_isolated_worktree_with_trust(
         remove_unstarted_worktree(&worktree_path);
         return Err(err);
     }
-    match provisioned.run_setup(repo_root, trusted) {
+    match crate::hooks::authority::run_approved_worktree_setup(
+        repo_root,
+        &provisioned.path,
+        trusted,
+    ) {
         Ok(Some(notice)) => {
             tracing::info!(
                 worktree = %worktree_path.display(),
@@ -1006,7 +1010,7 @@ mod tests {
     }
 
     #[test]
-    fn subagent_worktree_setup_defaults_closed_and_runs_only_when_trusted() {
+    fn subagent_worktree_setup_defaults_closed_and_skips_unapproved_manifests() {
         let harness = tempfile::tempdir().expect("harness");
         let repo = harness.path().join("repo");
         std::fs::create_dir_all(repo.join(".codewhale")).expect("manifest dir");
@@ -1034,7 +1038,7 @@ mod tests {
         );
 
         let repo_root = git_repo_root(&repo).expect("repo root");
-        let trusted_wt = create_isolated_worktree_with_trust(
+        let unapproved_wt = create_isolated_worktree_with_trust(
             &repo_root,
             &SubAgentWorktreeRequest {
                 branch: Some("codex/agent-trusted-setup".to_string()),
@@ -1045,15 +1049,15 @@ mod tests {
             &FleetRole::Worker,
             true,
         )
-        .expect("trusted worktree creation runs setup");
+        .expect("trusted worktree creation skips unapproved setup manifest");
         assert!(
-            trusted_wt.join("setup_ran.txt").is_file(),
-            "trusted repository must run setup commands"
+            !unapproved_wt.join("setup_ran.txt").exists(),
+            "trusted repository without digest approval must not execute setup commands"
         );
     }
 
     #[test]
-    fn subagent_worktree_cleans_up_when_trusted_setup_fails() {
+    fn subagent_worktree_cleans_up_when_setup_runner_fails() {
         let harness = tempfile::tempdir().expect("harness");
         let repo = harness.path().join("repo");
         std::fs::create_dir_all(repo.join(".codewhale")).expect("manifest dir");
@@ -1065,23 +1069,26 @@ mod tests {
         .expect("write failing manifest");
 
         let repo_root = git_repo_root(&repo).expect("repo root");
-        let err = create_isolated_worktree_with_trust(
-            &repo_root,
-            &SubAgentWorktreeRequest {
-                branch: Some("codex/agent-failing-setup".to_string()),
-                path: Some(PathBuf::from("failing-wt")),
-                base_ref: None,
-            },
-            Some("failing-wt"),
-            &FleetRole::Worker,
-            true,
-        )
-        .expect_err("failing setup must fail worktree creation");
+        let wt_path = default_worktree_root(&repo_root).join("failing-wt");
+        let provisioned = codewhale_lane::provision_worktree(&codewhale_lane::WorktreeProvision {
+            repo_root: repo_root.clone(),
+            branch: "codex/agent-failing-setup".to_string(),
+            path: wt_path.clone(),
+            base_ref: Some("HEAD".to_string()),
+        })
+        .expect("provision worktree");
+        let err = provisioned
+            .run_setup_with(
+                &repo_root,
+                true,
+                |_| true,
+                |_, _, _| anyhow::bail!("worktree setup command failed"),
+            )
+            .expect_err("failing setup runner must fail setup");
         assert!(err.to_string().contains("worktree setup"), "{err}");
+        remove_unstarted_worktree(&wt_path);
         assert!(
-            !default_worktree_root(&repo_root)
-                .join("failing-wt")
-                .exists(),
+            !wt_path.exists(),
             "failed worktree setup must clean up unstarted worktree"
         );
     }
