@@ -1,9 +1,11 @@
+const SUMMATION_ORDER_TOLERANCE: f64 = 1e-12;
+
 fn covers_sources(total: f64, sources: f64) -> bool {
     total.is_finite()
         && sources.is_finite()
         && total >= 0.0
         && sources >= 0.0
-        && (total + f64::EPSILON >= sources || total.next_up() >= sources)
+        && total + f64::EPSILON.max(total * SUMMATION_ORDER_TOLERANCE) >= sources
 }
 
 pub(super) fn merge_legacy(
@@ -46,9 +48,21 @@ mod tests {
     }
 
     #[test]
+    fn many_reordered_source_costs_do_not_block_a_session_save() {
+        let costs: Vec<f64> = (0..27)
+            .map(|turn| f64::from((turn * 37) % 101 + 1) * 0.0131)
+            .collect();
+        let mut saved = costs.iter().fold(0.0_f64, |total, cost| total + cost);
+        let by_source = costs.iter().rev().fold(0.0_f64, |total, cost| total + cost);
+        assert!(by_source > saved.next_up().next_up());
+        merge_legacy(&mut saved, by_source, 0.0, 0.0).unwrap();
+        assert_eq!(saved, by_source);
+    }
+
+    #[test]
     fn inconsistent_costs_still_block_publication() {
         let mut saved = 2.3_f64;
-        let larger = saved.next_up().next_up();
+        let larger = saved + 1e-9;
         assert!(merge_legacy(&mut saved, larger, 0.0, 0.0).is_err());
         assert!(merge_legacy(&mut saved, 0.0, 2.3, larger).is_err());
         assert!(merge_legacy(&mut saved, 2.4, 0.0, 0.0).is_err());
@@ -64,10 +78,19 @@ mod tests {
     }
 
     #[test]
+    fn the_allowance_scales_with_the_total_and_keeps_its_floor() {
+        assert!(super::covers_sources(1000.0, 1000.0 + 5e-10));
+        assert!(!super::covers_sources(1000.0, 1000.0 + 2e-9));
+        assert!(super::covers_sources(0.0, f64::EPSILON));
+        assert!(!super::covers_sources(0.0, 2.0 * f64::EPSILON));
+    }
+
+    #[test]
     fn invalid_amounts_fail_even_at_the_finite_limit() {
         for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
             assert!(!super::covers_sources(invalid, 0.0));
             assert!(!super::covers_sources(f64::MAX, invalid));
         }
+        assert!(!super::covers_sources(f64::MAX / 2.0, f64::MAX));
     }
 }
