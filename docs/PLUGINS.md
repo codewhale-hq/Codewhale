@@ -83,6 +83,14 @@ catalogs you have added with `/plugin marketplace add`.
 It explains the match and gives the next review, enable, or catalog-install
 step, but never installs, trusts, or enables a bundle on its own.
 
+## Saved marketplace size
+
+The combined list of catalogs in `marketplaces.json` can use up to 1 MiB.
+Codewhale counts the file as it will be saved, including JSON formatting.
+If a catalog would exceed the limit, Codewhale keeps the previous list.
+Try a smaller catalog or remove one you no longer need before trying again.
+This check leaves files that already exceed the limit untouched.
+
 ## How Codewhale offers plugins
 
 Codewhale is helpful about plugins, not pushy. The rules:
