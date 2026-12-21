@@ -367,7 +367,7 @@ api_key_env = "HOPSCOTCH_API_KEY"
 model = "z-ai/glm-5.3"
 ```
 
-模型 ID 的格式为 `provider/model`，例如 `z-ai/glm-5.3` 或 `anthropic/claude-sonnet-5-5`；`GET https://api.hopscotchlabs.ai/v1/models` 会列出你的密钥可用的模型 ID。在 <https://platform.hopscotchlabs.ai/keys> 创建密钥。Hopscotch 没有 embeddings 端点。详见 [Hopscotch 文档](https://docs.hopscotchlabs.ai/integrations/overview)。
+模型 ID 的格式为 `provider/model`，例如 `z-ai/glm-5.3` 或 `anthropic/claude-sonnet-5-5`；`GET https://api.hopscotchlabs.ai/v1/models` 会列出你的密钥可用的模型 ID。在 <https://platform.hopscotchlabs.ai/keys> 创建密钥。本节只介绍对话模型；Hopscotch 也在 `/v1/embeddings` 提供 embeddings 接口（例如 `cohere/embed-english-v3.0`）。详见 [Hopscotch 文档](https://docs.hopscotchlabs.ai/integrations/overview)。
 
 ## 本地模型（DS4、Ollama、vLLM、SGLang）
 

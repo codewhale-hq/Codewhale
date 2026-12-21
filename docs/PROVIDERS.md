@@ -749,7 +749,8 @@ model = "z-ai/glm-5.3"
 Model IDs are `provider/model`, for example `z-ai/glm-5.3` or
 `anthropic/claude-sonnet-5-5`; `GET https://api.hopscotchlabs.ai/v1/models`
 lists the IDs your key can use. Create the key at <https://platform.hopscotchlabs.ai/keys>.
-Hopscotch has no embeddings endpoint. See the
+This section covers chat models. Hopscotch also serves embeddings at `/v1/embeddings`
+(for example `cohere/embed-english-v3.0`). See the
 [Hopscotch docs](https://docs.hopscotchlabs.ai/integrations/overview).
 
 ## Local Models (DS4, Ollama, vLLM, SGLang)
