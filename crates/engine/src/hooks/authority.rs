@@ -25,6 +25,13 @@ pub(crate) const MCP_FILE: ProjectFileKind = ProjectFileKind {
     review_hint: "/mcp review, then /mcp approve <digest>",
 };
 
+pub(crate) const WORKTREES_FILE: ProjectFileKind = ProjectFileKind {
+    label: "worktree setup",
+    file_name: "worktrees.toml",
+    receipt_key: codewhale_runtime::config::WORKTREES_RECEIPT_KEY,
+    review_hint: "approve the .codewhale/worktrees.toml digest in user config",
+};
+
 pub struct ReviewedProjectFile {
     pub workspace: std::path::PathBuf,
     pub digest: String,
@@ -172,6 +179,124 @@ pub fn approve_project_hooks(workspace: &Path, reviewed_digest: &str) -> Result<
         }
         Ok(None)
     })
+}
+
+pub fn review_project_worktrees(workspace: &Path) -> Result<ReviewedProjectFile, String> {
+    review_project_file(workspace, WORKTREES_FILE)
+}
+
+pub fn approved_project_worktrees(workspace: &Path) -> Result<ReviewedProjectFile, String> {
+    approved_project_file(workspace, WORKTREES_FILE)
+}
+
+pub fn approve_project_worktrees(workspace: &Path, reviewed_digest: &str) -> Result<(), String> {
+    approve_project_file(workspace, WORKTREES_FILE, reviewed_digest, |_| Ok(None))
+}
+
+#[must_use]
+pub fn is_worktree_manifest_digest_approved(workspace: &Path, bytes: &[u8]) -> bool {
+    if !codewhale_runtime::config::is_workspace_trusted(workspace) {
+        return false;
+    }
+    let Ok(canonical_workspace) = workspace.canonicalize() else {
+        return false;
+    };
+    let digest: String = Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    codewhale_runtime::config::project_receipt_for_workspace(
+        &canonical_workspace,
+        WORKTREES_FILE.receipt_key,
+    )
+    .as_deref()
+        == Some(digest.as_str())
+}
+
+/// Run `.codewhale/worktrees.toml` setup commands only when the repository is
+/// trusted, the exact manifest SHA-256 digest is approved in user config, and
+/// an OS sandbox is available to confine execution to the new worktree with
+/// network access disabled.
+pub fn run_approved_worktree_setup(
+    repo_root: &Path,
+    worktree_path: &Path,
+    trusted: bool,
+) -> anyhow::Result<Option<String>> {
+    codewhale_lane::WorktreeProvision::run_setup_with(
+        repo_root,
+        worktree_path,
+        trusted,
+        |bytes| is_worktree_manifest_digest_approved(repo_root, bytes),
+        run_sandboxed_worktree_setup_command,
+    )
+}
+
+fn run_sandboxed_worktree_setup_command(
+    repo_root: &Path,
+    worktree_path: &Path,
+    cmd: &str,
+) -> anyhow::Result<String> {
+    use anyhow::Context as _;
+    use codewhale_sandbox::{CommandSpec, SandboxManager, SandboxPolicy, SandboxType};
+
+    let policy = SandboxPolicy::WorkspaceWrite {
+        writable_roots: vec![worktree_path.to_path_buf()],
+        network_access: false,
+        exclude_tmpdir: false,
+        exclude_slash_tmp: false,
+    };
+    let spec = CommandSpec::shell(
+        cmd,
+        worktree_path.to_path_buf(),
+        std::time::Duration::from_secs(120),
+    )
+    .with_policy(policy)
+    .with_env_var("CODEWHALE_REPO_ROOT", &repo_root.to_string_lossy())
+    .with_env_var("CODEWHALE_WORKTREE_PATH", &worktree_path.to_string_lossy());
+    let manager = SandboxManager::with_bwrap_preference(true);
+    let exec_env = manager
+        .try_prepare(&spec)
+        .map_err(|reason| anyhow::anyhow!("refusing to run worktree setup command: {reason}"))?;
+    if spec.sandbox_policy.should_sandbox() && exec_env.sandbox_type == SandboxType::None {
+        anyhow::bail!(
+            "refusing to run worktree setup command `{cmd}` without an available OS sandbox"
+        );
+    }
+    let (program, args) = exec_env
+        .command
+        .split_first()
+        .ok_or_else(|| anyhow::anyhow!("sandbox produced empty command for `{cmd}`"))?;
+    let output = std::process::Command::new(program)
+        .args(args)
+        .current_dir(&exec_env.cwd)
+        .envs(&exec_env.env)
+        .output()
+        .with_context(|| format!("run sandboxed worktree setup command `{cmd}`"))?;
+    drop(exec_env);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let snippet = |raw: &str| {
+        let line = raw
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("");
+        let mut out = line.chars().take(120).collect::<String>();
+        if line.chars().count() > 120 {
+            out.push_str("...");
+        }
+        (!out.is_empty()).then_some(out)
+    };
+    if !output.status.success() {
+        let detail = snippet(&stderr).or_else(|| snippet(&stdout)).unwrap_or_default();
+        anyhow::bail!(
+            "worktree setup command `{cmd}` failed ({}){}{}",
+            output.status,
+            if detail.is_empty() { "" } else { ": " },
+            detail
+        );
+    }
+    Ok(snippet(&stdout).or_else(|| snippet(&stderr)).unwrap_or_default())
 }
 
 /// The Native floor is sufficient for Native-authored shell contributions; it is not a legacy Hooks grant.

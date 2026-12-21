@@ -8067,6 +8067,7 @@ pub fn set_workspace_trust(workspace: &Path, trusted: bool) -> Result<PathBuf> {
 /// Project file approvals live only in user-owned config, never in the repo.
 pub const HOOKS_RECEIPT_KEY: &str = "hooks_sha256";
 pub const MCP_RECEIPT_KEY: &str = "mcp_sha256";
+pub const WORKTREES_RECEIPT_KEY: &str = "worktrees_sha256";
 
 pub fn project_receipt_for_workspace(workspace: &Path, key: &str) -> Option<String> {
     let raw = fs::read_to_string(default_config_path().ok()?).ok()?;

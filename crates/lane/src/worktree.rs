@@ -49,7 +49,6 @@ pub struct ProvisionedWorktree {
 
 const MAX_WORKTREE_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_WORKTREE_SETUP_COMMANDS: usize = 64;
-const MAX_SETUP_OUTPUT_SNIPPET_CHARS: usize = 240;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct WorktreeSetupManifest {
@@ -71,18 +70,61 @@ impl WorktreeSetupManifest {
 }
 
 impl WorktreeProvision {
+    /// Fail-closed default entry point: setup commands require both an
+    /// approved manifest digest and a sandboxed command runner via
+    /// [`Self::run_setup_with`].
     pub fn run_setup(
         repo_root: &Path,
         worktree_path: &Path,
         trusted: bool,
     ) -> Result<Option<String>> {
-        run_worktree_setup(repo_root, worktree_path, trusted)
+        Self::run_setup_with(
+            repo_root,
+            worktree_path,
+            trusted,
+            |_| false,
+            |_, _, _| {
+                bail!("refusing to run worktree setup without digest approval and a sandboxed runner")
+            },
+        )
+    }
+
+    pub fn run_setup_with(
+        repo_root: &Path,
+        worktree_path: &Path,
+        trusted: bool,
+        approved_manifest_check: impl FnOnce(&[u8]) -> bool,
+        run_command: impl FnMut(&Path, &Path, &str) -> Result<String>,
+    ) -> Result<Option<String>> {
+        run_worktree_setup(
+            repo_root,
+            worktree_path,
+            trusted,
+            approved_manifest_check,
+            run_command,
+        )
     }
 }
 
 impl ProvisionedWorktree {
     pub fn run_setup(&self, repo_root: &Path, trusted: bool) -> Result<Option<String>> {
-        run_worktree_setup(repo_root, &self.path, trusted)
+        WorktreeProvision::run_setup(repo_root, &self.path, trusted)
+    }
+
+    pub fn run_setup_with(
+        &self,
+        repo_root: &Path,
+        trusted: bool,
+        approved_manifest_check: impl FnOnce(&[u8]) -> bool,
+        run_command: impl FnMut(&Path, &Path, &str) -> Result<String>,
+    ) -> Result<Option<String>> {
+        run_worktree_setup(
+            repo_root,
+            &self.path,
+            trusted,
+            approved_manifest_check,
+            run_command,
+        )
     }
 }
 
@@ -90,6 +132,8 @@ fn run_worktree_setup(
     repo_root: &Path,
     worktree_path: &Path,
     trusted: bool,
+    approved_manifest_check: impl FnOnce(&[u8]) -> bool,
+    mut run_command: impl FnMut(&Path, &Path, &str) -> Result<String>,
 ) -> Result<Option<String>> {
     let manifest_path = repo_root.join(".codewhale").join("worktrees.toml");
     reject_linked_below(repo_root, &manifest_path)?;
@@ -133,6 +177,12 @@ fn run_worktree_setup(
             ".codewhale/worktrees.toml exceeds maximum size of {MAX_WORKTREE_MANIFEST_BYTES} bytes"
         );
     }
+    if !approved_manifest_check(&bytes) {
+        return Ok(Some(
+            "Skipped .codewhale/worktrees.toml setup: manifest digest is unapproved or changed"
+                .to_string(),
+        ));
+    }
     let raw = String::from_utf8(bytes).context("parse .codewhale/worktrees.toml as UTF-8")?;
     let manifest = parse_worktree_manifest(&raw)?;
     let commands = manifest.commands_for_platform(cfg!(windows));
@@ -141,7 +191,7 @@ fn run_worktree_setup(
     }
     let mut last_output = String::new();
     for cmd in &commands {
-        let snippet = execute_setup_command(repo_root, worktree_path, cmd)?;
+        let snippet = run_command(repo_root, worktree_path, cmd)?;
         if !snippet.is_empty() {
             last_output = snippet;
         }
@@ -157,63 +207,6 @@ fn run_worktree_setup(
             commands.len()
         )))
     }
-}
-
-fn execute_setup_command(repo_root: &Path, worktree_path: &Path, cmd: &str) -> Result<String> {
-    #[cfg(windows)]
-    let mut command = {
-        let mut c = Command::new("cmd");
-        c.args(["/C", cmd]);
-        c
-    };
-    #[cfg(not(windows))]
-    let mut command = {
-        let mut c = Command::new("sh");
-        c.args(["-c", cmd]);
-        c
-    };
-    let output = command
-        .current_dir(worktree_path)
-        .env("CODEWHALE_REPO_ROOT", repo_root)
-        .env("CODEWHALE_WORKTREE_PATH", worktree_path)
-        .output()
-        .with_context(|| format!("run worktree setup command `{cmd}`"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !output.status.success() {
-        let detail = compact_output_snippet(&stderr)
-            .or_else(|| compact_output_snippet(&stdout))
-            .unwrap_or_default();
-        bail!(
-            "worktree setup command `{cmd}` failed ({}){}{}",
-            output.status,
-            if detail.is_empty() { "" } else { ": " },
-            detail
-        );
-    }
-    Ok(compact_output_snippet(&stdout)
-        .or_else(|| compact_output_snippet(&stderr))
-        .unwrap_or_default())
-}
-
-fn compact_output_snippet(raw: &str) -> Option<String> {
-    let line = raw
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty())?;
-    let mut out = String::new();
-    for ch in line.chars() {
-        if ch.is_control() {
-            continue;
-        }
-        if out.chars().count() >= MAX_SETUP_OUTPUT_SNIPPET_CHARS {
-            out.push_str("...");
-            break;
-        }
-        out.push(ch);
-    }
-    if out.is_empty() { None } else { Some(out) }
 }
 
 fn parse_worktree_manifest(raw: &str) -> Result<WorktreeSetupManifest> {
@@ -1128,14 +1121,39 @@ pub(crate) mod tests {
             "untrusted repository must never execute setup commands"
         );
 
-        let trusted = provisioned.run_setup(&repo, true).unwrap();
+        let unapproved = provisioned.run_setup(&repo, true).unwrap();
+        assert!(
+            unapproved
+                .as_deref()
+                .is_some_and(|msg| msg.contains("unapproved")),
+            "{unapproved:?}"
+        );
+        assert!(
+            !wt_path.join("setup_marker.txt").exists(),
+            "trusted repository without digest approval must skip setup commands"
+        );
+
+        let mut seen = Vec::new();
+        let trusted = provisioned
+            .run_setup_with(
+                &repo,
+                true,
+                |bytes| std::str::from_utf8(bytes).is_ok_and(|raw| raw.contains("setup-ok")),
+                |_repo, wt, cmd| {
+                    seen.push((wt.to_path_buf(), cmd.to_string()));
+                    Ok("ready".to_string())
+                },
+            )
+            .unwrap();
         assert!(
             trusted
                 .as_deref()
                 .is_some_and(|msg| msg.contains("Ran 1 setup command") && msg.contains("ready")),
             "{trusted:?}"
         );
-        assert!(wt_path.join("setup_marker.txt").is_file());
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, wt_path);
+        assert!(seen[0].1.contains("setup-ok"));
     }
 
     #[test]
