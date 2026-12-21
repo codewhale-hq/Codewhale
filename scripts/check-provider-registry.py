@@ -211,7 +211,7 @@ def report_tui_catalog_contract(tui_config_rs: str) -> list[str]:
         errors.append("TUI must not define a duplicate provider enum or ordinal bridge")
     # The exact private historical enum in config/tests.rs is the serde
     # counterpart, not a production owner. Check every other Rust consumer.
-    counterpart = ROOT / "crates/tui/src/config_stay_tests/config.rs"
+    counterpart = ROOT / "crates/tui/tests/config_stay/config_stay_tests/config.rs"
     for path in (ROOT / "crates").rglob("*.rs"):
         source = read(path)
         if path != counterpart and re.search(r"\bApiProvider\b", source):

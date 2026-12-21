@@ -51,15 +51,28 @@ console.log("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filte
   };
 }
 
-for (const area of ["tui-integration", "tui-cucumber"]) {
-  test(`${area} builds the canonical executable before isolated acceptance`, (t) => {
+for (const [area, harness, buildsCli] of [
+  ["tui-integration", "integration", true],
+  ["tui-cucumber", "cucumber", true],
+  ["tui-config-stay", "config_stay", false],
+]) {
+  const title = buildsCli
+    ? `${area} builds the canonical executable before isolated acceptance`
+    : `${area} runs isolated acceptance without building the canonical executable`;
+  test(title, (t) => {
     const f = fixture(t); const { result, calls } = f.run(area);
     assert.equal(result.status, 0, result.stderr + result.stdout);
-    assert.equal(calls.length, 2);
-    const build = calls[0].args.slice(calls[0].args.indexOf("build"));
-    assert.deepEqual(build, ["build", "-p", "codewhale-cli", "--bin", "codewhale", "--locked"]);
-    const check = calls[1].args.slice(calls[1].args.indexOf("test"));
-    assert.deepEqual(check, ["test", "-p", "codewhale-tui", "--test", area === "tui-integration" ? "integration" : "cucumber", "--locked", "filter with spaces"]);
+    if (!buildsCli) {
+      assert.equal(calls.length, 1);
+      const check = calls[0].args.slice(calls[0].args.indexOf("test"));
+      assert.deepEqual(check, ["test", "-p", "codewhale-tui", "--test", harness, "--locked", "filter with spaces"]);
+    } else {
+      assert.equal(calls.length, 2);
+      const build = calls[0].args.slice(calls[0].args.indexOf("build"));
+      assert.deepEqual(build, ["build", "-p", "codewhale-cli", "--bin", "codewhale", "--locked"]);
+      const check = calls[1].args.slice(calls[1].args.indexOf("test"));
+      assert.deepEqual(check, ["test", "-p", "codewhale-tui", "--test", harness, "--locked", "filter with spaces"]);
+    }
     for (const call of calls) {
       assert.notEqual(call.home, f.home);
       assert.equal(fs.existsSync(call.home), false, "temporary test HOME is removed");

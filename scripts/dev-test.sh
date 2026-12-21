@@ -87,6 +87,7 @@ lsp               cargo test -p codewhale-lsp --lib --locked
 repl              cargo test -p codewhale-repl --lib --locked
 tui-integration   cargo test -p codewhale-tui --test integration --locked
 tui-cucumber      cargo test -p codewhale-tui --test cucumber --locked
+tui-config-stay   cargo test -p codewhale-tui --test config_stay --locked
 workflow          cargo test -p codewhale-workflow --lib --locked
 workflow-py       cargo test -p codewhale-workflow-py --lib --locked
 
@@ -101,6 +102,7 @@ crates/tui/src/<file>.rs            tui  <file>::
 crates/runtime/src/<file>.rs        runtime  <file>::
 crates/tui/tests/integration/       tui-integration  <stem>
 crates/tui/tests/cucumber/          tui-cucumber  <stem>
+crates/tui/tests/config_stay/       tui-config-stay  <stem>
 crates/tui/tests/                  tui-integration
 
 When cargo-nextest is on PATH, the run stage is `cargo nextest run`
@@ -149,6 +151,17 @@ if [ "$area" != plugins ] && [ -e "$area" ] || printf '%s' "$area" | grep -q /; 
       ;;
     crates/tui/tests/cucumber/*)
       area=tui-cucumber
+      extra=$(basename "$rel" .rs)
+      ;;
+    crates/tui/tests/config_stay|crates/tui/tests/config_stay/)
+      area=tui-config-stay
+      ;;
+    crates/tui/tests/config_stay/config_stay_tests/*)
+      area=tui-config-stay
+      extra="config_stay_tests::$(basename "$rel" .rs)::"
+      ;;
+    crates/tui/tests/config_stay/*)
+      area=tui-config-stay
       extra=$(basename "$rel" .rs)
       ;;
     crates/tui/tests|crates/tui/tests/|crates/tui/tests/integration|crates/tui/tests/integration/)
@@ -205,6 +218,7 @@ fi
 
 pkg=
 target=--lib
+build_canonical_cli=1
 case $area in
   account-cli) pkg=codewhale-account-cli ;;
   agent-contract) pkg=codewhale-agent-contract ;;
@@ -264,6 +278,12 @@ case $area in
     target=--test
     harness=cucumber
     ;;
+  tui-config-stay)
+    pkg=codewhale-tui
+    target=--test
+    harness=config_stay
+    build_canonical_cli=0
+    ;;
   *)
     printf '%s\n' "dev-test: unknown area: $area (try --list)" >&2
     exit 2
@@ -302,7 +322,7 @@ CODEWHALE_CACHE_ROOT=$(codewhale_dev_cache_root)
 export CODEWHALE_CACHE_ROOT
 # Engine acceptance launches the canonical CLI, which is not a binary target
 # of the Engine library package. Build it with the same cache/lock topology.
-if [ "$target" = "--test" ]; then
+if [ "$target" = "--test" ] && [ "$build_canonical_cli" = 1 ]; then
   "$repo_root/scripts/with-hermetic-test-home.sh" "$repo_root/scripts/dev-cargo.sh" \
     build -p codewhale-cli --bin codewhale --locked
 fi

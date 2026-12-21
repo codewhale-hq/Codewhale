@@ -69,7 +69,7 @@
     "crates/tui-kit/src/markdown_render.rs": 4811,
     "crates/tui/src/commands/config_main_host.rs": 6697,
     "crates/tui/src/commands/contract.rs": 8890,
-    "crates/tui/src/config_stay_tests/config.rs": 4815,
+    "crates/tui/tests/config_stay/config_stay_tests/config.rs": 4815,
     "crates/tui/src/lib.rs": 24237,
     "crates/tui/src/tui/app.rs": 8897,
     "crates/tui/src/tui/app/tests.rs": 8988,
