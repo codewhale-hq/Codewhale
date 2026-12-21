@@ -411,6 +411,22 @@ test("oversized HTTP error bodies are truncated and canceled without another pul
   assert.equal(body.locked, false);
 });
 
+test("an oversized HTTP error is reported while the caller holds an unread copy", { timeout: 5000 }, async () => {
+  const copies = [];
+  const fetch = fakeFetch(() => {
+    const response = new Response("x".repeat(20000), { status: 500 });
+    copies.push(response.clone());
+    return response;
+  });
+  const client = new CodeWhaleRuntimeClient({ fetch });
+
+  await assert.rejects(
+    () => client.listFleetRuns(),
+    (error) => error instanceof RuntimeApiError && error.body === `${"x".repeat(4096)}...`,
+  );
+  assert.equal(copies.length, 1);
+});
+
 test("HTTP error body limits count UTF-16 units without splitting surrogate pairs", async () => {
   const encoder = new TextEncoder();
   for (const [prefix, expectedSuffix] of [

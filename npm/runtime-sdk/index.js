@@ -284,9 +284,9 @@ async function readErrorBody(response) {
         offset = end;
       }
     }
-    await reader.cancel().catch(() => {});
+    reader.cancel().catch(() => {});
   } catch {
-    await reader?.cancel().catch(() => {});
+    reader?.cancel().catch(() => {});
   } finally {
     reader?.releaseLock();
   }
