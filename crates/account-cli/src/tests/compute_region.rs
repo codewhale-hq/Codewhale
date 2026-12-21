@@ -1253,6 +1253,7 @@ fn help_names_both_places_and_what_a_start_does() {
     let help = Cli::try_parse_from(start.iter().copied().chain(["--help"]))
         .unwrap_err()
         .to_string();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(help.contains("does not stop the computer"), "{help}");
     assert!(help.contains("asks once"), "{help}");
     assert!(Cli::try_parse_from(start.iter().copied().chain([ID, "--region", "ap"])).is_err());
