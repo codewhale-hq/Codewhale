@@ -538,6 +538,9 @@ Overrides:
 Custom paths must be absolute; a relative `mcp_config_path` falls back to the
 user-global path rather than changing with the launch directory.
 
+If Codewhale cannot find your home directory, it explains how to set one.
+Project servers you have already approved can still load in a trusted workspace.
+
 Codewhale also reads `<workspace>/.codewhale/mcp.json`, but only after the
 workspace is trusted in user-owned configuration **and** you have approved the
 exact contents of that file. A stdio entry is a command line and a server that

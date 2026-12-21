@@ -121,6 +121,9 @@ parent-derived profile. The child's tool catalog, its dispatch refusals, and
 its capability envelope all read the same fields — a tool that is visible is
 callable, and a tool that is denied never appears.
 
+Sub-agents use the [MCP configuration](MCP.md#config-file-location) of the
+session that started them. The child’s tool permissions still apply.
+
 Children run without interactive tools: `request_user_input` and
 `request_plugin_install` reach a sub-agent, workflow worker or Fleet worker only
 when its `tools` list names them. A person who messages a running or finished

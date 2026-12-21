@@ -109,7 +109,7 @@ owner = "crates/engine/src/core/engine/tool_catalog.rs"
 [[feature]]
 id = "subagents"
 name = "Sub-agents"
-summary = "Child agents have their own budgets, run without interactive prompts unless granted and report back to Whale homes."
+summary = "Sub-agents use the parent session’s MCP settings and their own budgets. Interactive tools need explicit grants."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.1.0"
@@ -163,7 +163,7 @@ owner = "crates/mcp"
 [[feature]]
 id = "mcp-security-hardening"
 name = "MCP security hardening"
-summary = "Credential files stay off limits, OAuth requires HTTPS or loopback, and unsafe MCP names and metadata are rejected."
+summary = "Project servers need approval. OAuth requires HTTPS or loopback. Codewhale filters unsafe names and metadata."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/MCP.md#safety-notes"
@@ -182,7 +182,7 @@ owner = "crates/engine/src/core/engine/tool_preparation.rs"
 [[feature]]
 id = "mcp-apps"
 name = "MCP Apps"
-summary = "Sandboxed SEP-1865 ui:// views in chat and the side panel. App-only tools stay hidden from the model."
+summary = "Desktop and web show sandboxed SEP-1865 ui:// views in chat and the side panel. The model cannot see app-only tools."
 status = "experimental"
 surfaces = { desktop = "preview", web = "preview", api = "preview" }
 docs = "docs/MCP.md#mcp-apps"
@@ -635,7 +635,7 @@ owner = "crates/plugins/src/marketplace"
 [[feature]]
 id = "script-tools"
 name = "Script tools"
-summary = "Scripts in ~/.codewhale/tools become approval-gated tools; [tools.overrides] disables built-ins, never replaces them."
+summary = "Scripts in ~/.codewhale/tools follow session approvals. Without a home directory, script tools stay off."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/CONFIGURATION.md#script-tools-and-overrides"

@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "1dee2c03f124c274c86ab6ce59d604718756404fe271932871f4cabfaca44040"
+    "sha256": "7941f0d244234384e5df27fa1d0bb13a6d491e0b3747b847c4ed3d79339fe554"
   },
   "features": [
     {
@@ -99,7 +99,7 @@
     {
       "id": "subagents",
       "name": "Sub-agents",
-      "summary": "Child agents have their own budgets, run without interactive prompts unless granted and report back to Whale homes.",
+      "summary": "Sub-agents use the parent session’s MCP settings and their own budgets. Interactive tools need explicit grants.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -167,7 +167,7 @@
     {
       "id": "mcp-security-hardening",
       "name": "MCP security hardening",
-      "summary": "Credential files stay off limits, OAuth requires HTTPS or loopback, and unsafe MCP names and metadata are rejected.",
+      "summary": "Project servers need approval. OAuth requires HTTPS or loopback. Codewhale filters unsafe names and metadata.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -195,7 +195,7 @@
     {
       "id": "mcp-apps",
       "name": "MCP Apps",
-      "summary": "Sandboxed SEP-1865 ui:// views in chat and the side panel. App-only tools stay hidden from the model.",
+      "summary": "Desktop and web show sandboxed SEP-1865 ui:// views in chat and the side panel. The model cannot see app-only tools.",
       "status": "experimental",
       "surfaces": {
         "desktop": "preview",
@@ -828,7 +828,7 @@
     {
       "id": "script-tools",
       "name": "Script tools",
-      "summary": "Scripts in ~/.codewhale/tools become approval-gated tools; [tools.overrides] disables built-ins, never replaces them.",
+      "summary": "Scripts in ~/.codewhale/tools follow session approvals. Without a home directory, script tools stay off.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
