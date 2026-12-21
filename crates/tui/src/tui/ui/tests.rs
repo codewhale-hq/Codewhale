@@ -63,6 +63,7 @@ mod mcp_account_switch;
 mod model_picker_actions;
 mod persistence_actor_tests;
 mod plan_handoff;
+mod purge_preview;
 mod runtime_store_binding;
 
 #[test]

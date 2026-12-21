@@ -33,7 +33,6 @@ use crate::compaction::{
 use crate::core::model_client::SharedModelClient;
 use crate::mcp::{McpPool, McpSupervisorUpdate};
 use crate::prompts;
-use crate::purge::{emit_purge_completed, emit_purge_failed, emit_purge_started, run_purge};
 #[cfg(test)]
 use crate::route_runtime::resolve_runtime_route;
 use crate::route_runtime::{
@@ -5413,9 +5412,6 @@ impl Engine {
                             }
                         }
                         Op::PurgeContext => {
-                            if let Some(pm) = self.session.prefix_stability.as_mut() {
-                                pm.note_history_reset("clear");
-                            }
                             self.handle_purge().await;
                         }
                         Op::EditLastTurn {
@@ -8968,134 +8964,6 @@ impl Engine {
             self.reconcile_non_completed_goal_turn(&outcome).await;
         }
         outcome
-    }
-
-    async fn handle_purge(&mut self) {
-        let zero_usage = Usage {
-            input_tokens: 0,
-            output_tokens: 0,
-            ..Usage::default()
-        };
-        let Some(client) = self.codewhale_client.clone() else {
-            let message = "Purge unavailable: API client not configured".to_string();
-            emit_purge_failed(&self.tx_event, message.clone()).await;
-            let _ = self
-                .send_event(Event::error(ErrorEnvelope::fatal_auth(message.clone())))
-                .await;
-            let _ = self
-                .send_event(Event::TurnComplete {
-                    source_accounting: true,
-
-                    // Purge carries none of the turn, submission or compaction
-                    // identities: it never starts a model turn.
-                    turn_id: None,
-                    submission_id: None,
-                    compaction_id: None,
-                    usage: zero_usage,
-                    parent_route_usage: Usage::default(),
-                    routed_usage_dropped_records: 0,
-                    status: TurnOutcomeStatus::Failed,
-                    error: Some(message),
-                    // Purge is a local runtime operation.
-                    error_source: Some(TurnErrorSource::Runtime),
-                    tool_catalog: None,
-                    base_url: None,
-                })
-                .await;
-            return;
-        };
-
-        emit_purge_started(
-            &self.tx_event,
-            "Agent context purge in progress\u{2026}".to_string(),
-        )
-        .await;
-        let messages_before = self.session.messages.len();
-
-        let purge = async {
-            let origin = if let Some(origin) = self.turn_accounting_origin() {
-                Some(origin)
-            } else {
-                    let scope = crate::cost_status::scope_token();
-                    let session_id = self.session.id.clone();
-                    match codewhale_runtime::runtime_control::owner_work(move || {
-                        let manager = crate::session_manager::SessionManager::default_location()?;
-                        Ok(crate::cost_status::NativeUsageOrigin::session(
-                            scope,
-                            manager.sessions_dir().to_path_buf(),
-                            session_id,
-                        ))
-                    })
-                    .await
-                    {
-                        Ok(origin) => Some(origin),
-                        Err(error) => {
-                            tracing::warn!(%error, "purge accounting admission failed; continuing with unknown cost");
-                            None
-                        }
-                    }
-                };
-            run_purge(
-                &client,
-                self.api_provider,
-                &self.session.id,
-                &self.session.messages,
-                &self.session.model,
-                self.session.reasoning_effort.clone(),
-                client.effective_max_output_tokens(&self.session.model),
-                origin,
-            )
-            .await
-        }
-        .await;
-        let (status, error) = match purge {
-            Ok(result) => {
-                let messages_after = result.messages.len();
-                self.session.replace_messages(result.messages);
-                self.emit_session_updated().await;
-
-                let summary = format!(
-                    "Purge complete: {messages_before} → {messages_after} messages \
-                         ({} removed, {} condensed, {} offloaded)",
-                    result.removed_count, result.replaced_count, result.offloaded_count,
-                );
-                emit_purge_completed(
-                    &self.tx_event,
-                    messages_before,
-                    messages_after,
-                    result.removed_count,
-                    result.replaced_count,
-                    summary,
-                )
-                .await;
-                (TurnOutcomeStatus::Completed, None)
-            }
-            Err(e) => {
-                emit_purge_failed(&self.tx_event, e.clone()).await;
-                (TurnOutcomeStatus::Failed, Some(e))
-            }
-        };
-
-        let _ = self
-            .send_event(Event::TurnComplete {
-                source_accounting: true,
-
-                // Purge carries none of the turn, submission or compaction
-                // identities: it never starts a model turn.
-                turn_id: None,
-                submission_id: None,
-                compaction_id: None,
-                usage: zero_usage,
-                parent_route_usage: Usage::default(),
-                routed_usage_dropped_records: 0,
-                status,
-                error,
-                // Purge is a local runtime operation.
-                error_source: Some(TurnErrorSource::Runtime),
-                tool_catalog: None,
-                base_url: None,
-            })
-            .await;
     }
 
     /// Turn-visible background shell jobs still running right now, formatted
@@ -13388,6 +13256,7 @@ mod approval;
 mod approval_publication;
 mod compaction;
 mod context;
+mod purge;
 mod search_consent;
 pub(crate) use context::offers_retrieval;
 pub mod handle;

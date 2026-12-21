@@ -12,8 +12,12 @@ use std::fmt::Write;
 use tokio::sync::mpsc::Sender;
 
 use crate::core::events::Event;
-use crate::llm_client::LlmClient;
+use crate::core::model_client::ModelClient;
+use crate::tools::user_input::{
+    UserInputOption, UserInputQuestion, UserInputRequest, UserInputResponse,
+};
 use codewhale_config::ProviderKind;
+use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_models::Role;
 use codewhale_models::{ContentBlock, Message, MessageRequest, Tool};
 use codewhale_runtime::fast_hash::{FastHashMap, FastHashSet};
@@ -103,6 +107,55 @@ pub struct PurgeResult {
     pub replaced_count: usize,
     /// Messages preserved in a durable session artifact instead of active context.
     pub offloaded_count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct PurgePlan {
+    pub ops: Vec<PurgeOp>,
+    pub preview: String,
+}
+
+pub const PREVIEW_QUESTION_ID: &str = "purge_preview";
+pub const PREVIEW_REQUEST_ID_PREFIX: &str = "codewhale:purge-preview:";
+pub const PREVIEW_APPLY_LABEL: &str = "Apply purge";
+pub const PREVIEW_CANCEL_LABEL: &str = "Cancel";
+
+pub fn is_purge_preview_request_id(id: &str) -> bool {
+    id.strip_prefix(PREVIEW_REQUEST_ID_PREFIX)
+        .is_some_and(|suffix| !suffix.is_empty())
+}
+
+pub fn preview_request(preview: &str) -> UserInputRequest {
+    UserInputRequest {
+        require_typed_answers: false,
+        questions: vec![UserInputQuestion {
+            header: "Purge preview".to_string(),
+            id: PREVIEW_QUESTION_ID.to_string(),
+            question: "Apply these context purge operations?".to_string(),
+            detail: Some(preview.to_string()),
+            intent: None,
+            options: vec![
+                UserInputOption {
+                    label: PREVIEW_APPLY_LABEL.to_string(),
+                    description: "Apply the previewed operations to the conversation history"
+                        .to_string(),
+                },
+                UserInputOption {
+                    label: PREVIEW_CANCEL_LABEL.to_string(),
+                    description: "Keep the conversation history unchanged".to_string(),
+                },
+            ],
+            allow_free_text: false,
+            multi_select: false,
+        }],
+    }
+}
+
+pub fn preview_confirmed(response: &UserInputResponse) -> bool {
+    response
+        .answers
+        .iter()
+        .any(|answer| answer.id == PREVIEW_QUESTION_ID && answer.label == PREVIEW_APPLY_LABEL)
 }
 
 // ── Event emission helpers ──────────────────────────────────────────────────
@@ -618,32 +671,14 @@ pub fn parse_purge_operations(
 
 /// Execute a list of purge operations against the message history.
 ///
-/// Operations are processed in the order given but effective removal runs
-/// from highest index to lowest to keep earlier indices stable. After all
-/// user-requested operations, tool‑call/result pair cascading runs to
-/// prevent orphaned blocks.
 pub fn execute_purge_operations(
     messages: &[Message],
     ops: &[PurgeOp],
     session_id: &str,
 ) -> Result<PurgeResult, String> {
-    let mut offloaded: FastHashSet<usize> = ops
-        .iter()
-        .filter_map(|op| {
-            if let PurgeOp::Offload { msg_id } = op {
-                msg_id.checked_sub(1).filter(|idx| *idx < messages.len())
-            } else {
-                None
-            }
-        })
-        .collect();
-    let pairs = ops
-        .iter()
-        .any(|op| matches!(op, PurgeOp::Offload { .. } | PurgeOp::Remove { .. }))
-        .then(|| ToolPairs::new(messages));
-    if let Some(pairs) = &pairs {
-        pairs.close(&mut offloaded);
-    }
+    let PurgeExpansion {
+        offloaded, removed, ..
+    } = expand_purge_targets(messages, ops);
     // Publish original, full-fidelity messages before any destructive operation.
     // Failure leaves the caller's conversation intact, including mixed operations.
     let mut pointer = if offloaded.is_empty() {
@@ -652,19 +687,11 @@ pub fn execute_purge_operations(
         Some(publish_offloaded_context(session_id, messages, &offloaded)?)
     };
     let mut msgs = messages.to_vec();
-    let mut msg_indices_to_remove: FastHashSet<usize> = FastHashSet::default();
     let mut replaced_count = 0usize;
 
-    // Phase 1: collect removes and apply replaces.
     for op in ops {
         match op {
-            PurgeOp::Remove { msg_id } => {
-                let idx = msg_id.saturating_sub(1);
-                if idx < msgs.len() {
-                    msg_indices_to_remove.insert(idx);
-                }
-            }
-            PurgeOp::Offload { .. } => {}
+            PurgeOp::Remove { .. } | PurgeOp::Offload { .. } => {}
             PurgeOp::Replace {
                 msg_id,
                 block_idx,
@@ -685,13 +712,8 @@ pub fn execute_purge_operations(
         }
     }
 
-    // Phase 2: cascade removal to tool-call/result counterparts.
-    if let Some(pairs) = &pairs {
-        pairs.close(&mut msg_indices_to_remove);
-    }
-
     // Archival takes precedence over remove/replace when a paired group overlaps.
-    let removed_count = msg_indices_to_remove.difference(&offloaded).count();
+    let removed_count = removed.len();
     let first_offloaded = offloaded.iter().min().copied();
     let mut retained = Vec::with_capacity(msgs.len());
     for (idx, msg) in msgs.into_iter().enumerate() {
@@ -706,7 +728,7 @@ pub fn execute_purge_operations(
                 }],
             });
         }
-        if !offloaded.contains(&idx) && !msg_indices_to_remove.contains(&idx) {
+        if !offloaded.contains(&idx) && !removed.contains(&idx) {
             retained.push(msg);
         }
     }
@@ -782,6 +804,69 @@ fn cascade_tool_pair_removals(messages: &[Message], remove_set: &mut FastHashSet
     }
 }
 
+struct PurgeExpansion {
+    offloaded: FastHashSet<usize>,
+    removed: FastHashSet<usize>,
+    implicit_offloads: Vec<(usize, usize)>,
+    implicit_removals: Vec<(usize, usize)>,
+}
+
+fn expand_purge_targets(messages: &[Message], ops: &[PurgeOp]) -> PurgeExpansion {
+    let mut direct_offloads: FastHashSet<usize> = FastHashSet::default();
+    let mut direct_removals: FastHashSet<usize> = FastHashSet::default();
+    for op in ops {
+        match op {
+            PurgeOp::Offload { msg_id } => {
+                if let Some(idx) = msg_id.checked_sub(1).filter(|idx| *idx < messages.len()) {
+                    direct_offloads.insert(idx);
+                }
+            }
+            PurgeOp::Remove { msg_id } => {
+                let idx = msg_id.saturating_sub(1);
+                if idx < messages.len() {
+                    direct_removals.insert(idx);
+                }
+            }
+            PurgeOp::Replace { .. } => {}
+        }
+    }
+    if direct_offloads.is_empty() && direct_removals.is_empty() {
+        return PurgeExpansion {
+            offloaded: FastHashSet::default(),
+            removed: FastHashSet::default(),
+            implicit_offloads: Vec::new(),
+            implicit_removals: Vec::new(),
+        };
+    }
+
+    let pairs = ToolPairs::new(messages);
+    let mut offloaded = direct_offloads.clone();
+    let offload_parents = pairs.close_with_parents(&mut offloaded);
+    let mut removed = direct_removals.clone();
+    let remove_parents = pairs.close_with_parents(&mut removed);
+    removed.retain(|idx| !offloaded.contains(idx));
+
+    let mut implicit_offloads: Vec<(usize, usize)> = offloaded
+        .iter()
+        .filter(|idx| !direct_offloads.contains(idx))
+        .map(|idx| (*idx, offload_parents.get(idx).copied().unwrap_or(*idx)))
+        .collect();
+    implicit_offloads.sort_unstable();
+    let mut implicit_removals: Vec<(usize, usize)> = removed
+        .iter()
+        .filter(|idx| !direct_removals.contains(idx))
+        .map(|idx| (*idx, remove_parents.get(idx).copied().unwrap_or(*idx)))
+        .collect();
+    implicit_removals.sort_unstable();
+
+    PurgeExpansion {
+        offloaded,
+        removed,
+        implicit_offloads,
+        implicit_removals,
+    }
+}
+
 struct ToolPairs {
     neighbors: Vec<Vec<usize>>,
     paired_blocks: Vec<usize>,
@@ -835,12 +920,31 @@ impl ToolPairs {
                 }
             }
         }
+        for neighbors in &mut pairs.neighbors {
+            neighbors.sort_unstable();
+        }
         pairs
     }
 
     fn close(&self, selected: &mut FastHashSet<usize>) {
         let mut pending: Vec<_> = selected.iter().copied().collect();
         self.walk(&mut pending, |idx| selected.insert(idx));
+    }
+
+    fn close_with_parents(&self, selected: &mut FastHashSet<usize>) -> FastHashMap<usize, usize> {
+        let mut parent = FastHashMap::default();
+        let mut pending: Vec<_> = selected.iter().copied().collect();
+        pending.sort_unstable();
+        pending.reverse();
+        while let Some(idx) = pending.pop() {
+            for &paired in &self.neighbors[idx] {
+                if selected.insert(paired) {
+                    parent.insert(paired, idx);
+                    pending.push(paired);
+                }
+            }
+        }
+        parent
     }
 
     fn walk(&self, pending: &mut Vec<usize>, mut visit: impl FnMut(usize) -> bool) {
@@ -915,25 +1019,15 @@ pub fn build_purge_tool() -> Tool {
 
 // ── Orchestration ────────────────────────────────────────────────────────────
 
-/// Run a full purge cycle: build the prompt, call the model with the
-/// `purge_context` tool, parse the response, and execute the operations.
-///
-/// Returns the `PurgeResult` with the modified message list on success,
-/// or a human-readable error string on failure.
-///
-/// Cost reporting is handled internally as a side-effect of the API call.
-/// The caller is responsible for emitting start/completed/failed events
-/// and for replacing the session message list with `PurgeResult.messages`.
-pub async fn run_purge(
-    client: &impl LlmClient,
+pub async fn plan_purge(
+    client: &dyn ModelClient,
     provider: ProviderKind,
-    session_id: &str,
     messages: &[Message],
     model: &str,
     reasoning_effort: Option<String>,
     max_tokens: u32,
     accounting_origin: Option<crate::cost_status::NativeUsageOrigin>,
-) -> Result<PurgeResult, String> {
+) -> Result<PurgePlan, String> {
     // 1. Build the purge prompt from the current conversation.
     let prompt = build_purge_prompt(messages);
 
@@ -1033,9 +1127,576 @@ pub async fn run_purge(
         Some(input) => {
             let ops = parse_purge_operations(&input, messages.len())
                 .map_err(|e| format!("Purge parse error: {e}"))?;
-            execute_purge_operations(messages, &ops, session_id)
+            let preview = format_purge_preview(messages, &ops);
+            Ok(PurgePlan { ops, preview })
         }
         None => Err("Purge: model did not call purge_context tool".to_string()),
+    }
+}
+
+pub fn apply_purge(
+    messages: &[Message],
+    plan: &PurgePlan,
+    session_id: &str,
+) -> Result<PurgeResult, String> {
+    execute_purge_operations(messages, &plan.ops, session_id)
+}
+
+fn format_purge_preview(messages: &[Message], ops: &[PurgeOp]) -> String {
+    let expansion = expand_purge_targets(messages, ops);
+    let mut buf = String::new();
+    let ops_count = ops.len().to_string();
+    let messages_count = messages.len().to_string();
+    let _ = writeln!(
+        buf,
+        "{}",
+        fill_template(
+            &tr(Locale::En, MessageId::PurgePreviewSummary),
+            &[
+                ("ops", ops_count.as_str()),
+                ("messages", messages_count.as_str()),
+            ]
+        )
+    );
+    for op in ops {
+        match op {
+            PurgeOp::Remove { msg_id } => {
+                let _ = writeln!(
+                    buf,
+                    "{}",
+                    purge_target_line(MessageId::PurgePreviewRemove, *msg_id, messages)
+                );
+            }
+            PurgeOp::Offload { msg_id } => {
+                let _ = writeln!(
+                    buf,
+                    "{}",
+                    purge_target_line(MessageId::PurgePreviewOffload, *msg_id, messages)
+                );
+            }
+            PurgeOp::Replace {
+                msg_id,
+                block_idx,
+                pattern,
+                with,
+            } => {
+                let _ = writeln!(
+                    buf,
+                    "{}",
+                    replace_preview_line(*msg_id, *block_idx, pattern, with, messages)
+                );
+            }
+        }
+    }
+    let mut implicit: Vec<(usize, MessageId, usize)> = expansion
+        .implicit_removals
+        .iter()
+        .map(|&(idx, paired)| (idx, MessageId::PurgePreviewPairedRemove, paired))
+        .chain(
+            expansion
+                .implicit_offloads
+                .iter()
+                .map(|&(idx, paired)| (idx, MessageId::PurgePreviewPairedOffload, paired)),
+        )
+        .collect();
+    implicit.sort_unstable_by_key(|(idx, ..)| *idx);
+    if !implicit.is_empty() {
+        let _ = writeln!(
+            buf,
+            "{}",
+            tr(Locale::En, MessageId::PurgePreviewPairedHeader)
+        );
+        for (idx, id, paired) in implicit {
+            let _ = writeln!(
+                buf,
+                "{}",
+                paired_target_line(id, idx + 1, paired + 1, messages)
+            );
+        }
+    }
+    buf
+}
+
+fn describe_purge_target(messages: &[Message], msg_id: usize) -> (String, String) {
+    let Some(message) = msg_id.checked_sub(1).and_then(|idx| messages.get(idx)) else {
+        return (String::new(), String::new());
+    };
+    let snippet = message
+        .content
+        .first()
+        .map(block_content_text)
+        .unwrap_or_default();
+    let role = escape_preview_text(&message.role.to_string());
+    let snippet = escape_preview_text(&truncate_str(snippet, TEXT_SNIPPET_CHARS));
+    (role, snippet)
+}
+
+fn purge_target_line(id: MessageId, msg_id: usize, messages: &[Message]) -> String {
+    let msg_id_text = msg_id.to_string();
+    let (role, snippet) = describe_purge_target(messages, msg_id);
+    fill_template(
+        &tr(Locale::En, id),
+        &[
+            ("id", msg_id_text.as_str()),
+            ("role", role.as_str()),
+            ("snippet", snippet.as_str()),
+        ],
+    )
+}
+
+fn paired_target_line(id: MessageId, msg_id: usize, paired: usize, messages: &[Message]) -> String {
+    let msg_id_text = msg_id.to_string();
+    let paired_text = paired.to_string();
+    let (role, snippet) = describe_purge_target(messages, msg_id);
+    fill_template(
+        &tr(Locale::En, id),
+        &[
+            ("id", msg_id_text.as_str()),
+            ("paired", paired_text.as_str()),
+            ("role", role.as_str()),
+            ("snippet", snippet.as_str()),
+        ],
+    )
+}
+
+fn replace_preview_line(
+    msg_id: usize,
+    block_idx: usize,
+    pattern: &Regex,
+    with: &str,
+    messages: &[Message],
+) -> String {
+    let msg_id_text = msg_id.to_string();
+    let block_text = block_idx.to_string();
+    let pattern_text = escape_preview_text(&truncate_str(pattern.as_str(), 80));
+    let with_text = escape_preview_text(&truncate_str(with, 80));
+    let line = fill_template(
+        &tr(Locale::En, MessageId::PurgePreviewReplace),
+        &[
+            ("id", msg_id_text.as_str()),
+            ("block", block_text.as_str()),
+            ("pattern", pattern_text.as_str()),
+            ("with", with_text.as_str()),
+        ],
+    );
+    match matched_preview(msg_id, block_idx, pattern, messages) {
+        Some(MatchedPreview { text, occurrences }) => {
+            let count_text = occurrences.to_string();
+            let segment = fill_template(
+                &tr(Locale::En, MessageId::PurgePreviewReplaceMatched),
+                &[("matched", text.as_str()), ("count", count_text.as_str())],
+            );
+            format!("{line} {segment}")
+        }
+        None => {
+            let segment = tr(Locale::En, MessageId::PurgePreviewReplaceNoMatch);
+            format!("{line} {segment}")
+        }
+    }
+}
+
+struct MatchedPreview {
+    text: String,
+    occurrences: usize,
+}
+
+fn matched_preview(
+    msg_id: usize,
+    block_idx: usize,
+    pattern: &Regex,
+    messages: &[Message],
+) -> Option<MatchedPreview> {
+    let text = messages
+        .get(msg_id.saturating_sub(1))
+        .and_then(|message| message.content.get(block_idx))
+        .map(block_content_text)?;
+    let mut matches = pattern.find_iter(text);
+    let first = matches.next()?;
+    Some(MatchedPreview {
+        text: escape_preview_text(&truncate_str(first.as_str(), TEXT_SNIPPET_CHARS)),
+        occurrences: 1 + matches.count(),
+    })
+}
+
+fn escape_preview_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '"' => out.push_str("\\\""),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{{{:x}}}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn fill_template(template: &str, args: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut cursor = 0usize;
+    while let Some(rel) = template[cursor..].find('{') {
+        let start = cursor + rel;
+        out.push_str(&template[cursor..start]);
+        let Some(rel_end) = template[start..].find('}') else {
+            out.push_str(&template[start..]);
+            return out;
+        };
+        let end = start + rel_end;
+        let name = &template[start + 1..end];
+        match args.iter().find(|(key, _)| *key == name) {
+            Some((_, value)) => out.push_str(value),
+            None => out.push_str(&template[start..=end]),
+        }
+        cursor = end + 1;
+    }
+    out.push_str(&template[cursor..]);
+    out
+}
+
+pub fn localize_purge_preview(preview: &str, locale: Locale) -> String {
+    if locale == Locale::En {
+        return preview.to_string();
+    }
+    localize_purge_preview_with(preview, locale, &PurgePreviewTemplates::english())
+}
+
+fn localize_purge_preview_with(
+    preview: &str,
+    locale: Locale,
+    templates: &PurgePreviewTemplates,
+) -> String {
+    let body = preview.strip_suffix('\n').unwrap_or(preview);
+    let trailing_newline = body.len() != preview.len();
+    let mut out = String::with_capacity(preview.len());
+    for (idx, line) in body.split('\n').enumerate() {
+        let Some(localized) = localize_purge_preview_line(line, locale, templates) else {
+            return preview.to_string();
+        };
+        if idx > 0 {
+            out.push('\n');
+        }
+        out.push_str(&localized);
+    }
+    if trailing_newline {
+        out.push('\n');
+    }
+    out
+}
+
+fn localize_purge_preview_line(
+    line: &str,
+    locale: Locale,
+    templates: &PurgePreviewTemplates,
+) -> Option<String> {
+    if line.is_empty() {
+        return Some(String::new());
+    }
+    parse_purge_preview_line(line, templates).map(|parsed| parsed.render(locale))
+}
+
+struct PurgePreviewTemplates {
+    summary: String,
+    remove: String,
+    offload: String,
+    replace: String,
+    replace_matched: String,
+    replace_no_match: String,
+    paired_header: String,
+    paired_remove: String,
+    paired_offload: String,
+}
+
+impl PurgePreviewTemplates {
+    fn english() -> Self {
+        Self {
+            summary: tr(Locale::En, MessageId::PurgePreviewSummary).into_owned(),
+            remove: tr(Locale::En, MessageId::PurgePreviewRemove).into_owned(),
+            offload: tr(Locale::En, MessageId::PurgePreviewOffload).into_owned(),
+            replace: tr(Locale::En, MessageId::PurgePreviewReplace).into_owned(),
+            replace_matched: tr(Locale::En, MessageId::PurgePreviewReplaceMatched).into_owned(),
+            replace_no_match: tr(Locale::En, MessageId::PurgePreviewReplaceNoMatch).into_owned(),
+            paired_header: tr(Locale::En, MessageId::PurgePreviewPairedHeader).into_owned(),
+            paired_remove: tr(Locale::En, MessageId::PurgePreviewPairedRemove).into_owned(),
+            paired_offload: tr(Locale::En, MessageId::PurgePreviewPairedOffload).into_owned(),
+        }
+    }
+}
+
+enum PurgePreviewLine {
+    Summary {
+        ops: String,
+        messages: String,
+    },
+    Target {
+        id: MessageId,
+        msg_id: String,
+        role: String,
+        snippet: String,
+    },
+    Paired {
+        id: MessageId,
+        msg_id: String,
+        paired: String,
+        role: String,
+        snippet: String,
+    },
+    PairedHeader,
+    Replace {
+        msg_id: String,
+        block: String,
+        pattern: String,
+        with: String,
+        outcome: ReplaceOutcome,
+    },
+}
+
+enum ReplaceOutcome {
+    Matched { matched: String, count: String },
+    NoMatch,
+    Absent,
+}
+
+impl PurgePreviewLine {
+    fn render(&self, locale: Locale) -> String {
+        match self {
+            Self::Summary { ops, messages } => fill_template(
+                &tr(locale, MessageId::PurgePreviewSummary),
+                &[("ops", ops.as_str()), ("messages", messages.as_str())],
+            ),
+            Self::Target {
+                id,
+                msg_id,
+                role,
+                snippet,
+            } => fill_template(
+                &tr(locale, *id),
+                &[
+                    ("id", msg_id.as_str()),
+                    ("role", role.as_str()),
+                    ("snippet", snippet.as_str()),
+                ],
+            ),
+            Self::Paired {
+                id,
+                msg_id,
+                paired,
+                role,
+                snippet,
+            } => fill_template(
+                &tr(locale, *id),
+                &[
+                    ("id", msg_id.as_str()),
+                    ("paired", paired.as_str()),
+                    ("role", role.as_str()),
+                    ("snippet", snippet.as_str()),
+                ],
+            ),
+            Self::PairedHeader => tr(locale, MessageId::PurgePreviewPairedHeader).into_owned(),
+            Self::Replace {
+                msg_id,
+                block,
+                pattern,
+                with,
+                outcome,
+            } => {
+                let line = fill_template(
+                    &tr(locale, MessageId::PurgePreviewReplace),
+                    &[
+                        ("id", msg_id.as_str()),
+                        ("block", block.as_str()),
+                        ("pattern", pattern.as_str()),
+                        ("with", with.as_str()),
+                    ],
+                );
+                match outcome {
+                    ReplaceOutcome::Matched { matched, count } => {
+                        let segment = fill_template(
+                            &tr(locale, MessageId::PurgePreviewReplaceMatched),
+                            &[("matched", matched.as_str()), ("count", count.as_str())],
+                        );
+                        format!("{line} {segment}")
+                    }
+                    ReplaceOutcome::NoMatch => {
+                        format!(
+                            "{line} {}",
+                            tr(locale, MessageId::PurgePreviewReplaceNoMatch)
+                        )
+                    }
+                    ReplaceOutcome::Absent => line,
+                }
+            }
+        }
+    }
+}
+
+fn parse_purge_preview_line(
+    line: &str,
+    templates: &PurgePreviewTemplates,
+) -> Option<PurgePreviewLine> {
+    if let Some(captures) = match_template(&templates.summary, line) {
+        return Some(PurgePreviewLine::Summary {
+            ops: captures.get("ops")?.to_string(),
+            messages: captures.get("messages")?.to_string(),
+        });
+    }
+    if line == templates.paired_header {
+        return Some(PurgePreviewLine::PairedHeader);
+    }
+    if let Some(captures) = match_template(&templates.remove, line) {
+        return Some(PurgePreviewLine::Target {
+            id: MessageId::PurgePreviewRemove,
+            msg_id: captures.get("id")?.to_string(),
+            role: captures.get("role")?.to_string(),
+            snippet: captures.get("snippet")?.to_string(),
+        });
+    }
+    if let Some(captures) = match_template(&templates.offload, line) {
+        return Some(PurgePreviewLine::Target {
+            id: MessageId::PurgePreviewOffload,
+            msg_id: captures.get("id")?.to_string(),
+            role: captures.get("role")?.to_string(),
+            snippet: captures.get("snippet")?.to_string(),
+        });
+    }
+    if let Some(captures) = match_template(&templates.paired_remove, line) {
+        return Some(PurgePreviewLine::Paired {
+            id: MessageId::PurgePreviewPairedRemove,
+            msg_id: captures.get("id")?.to_string(),
+            paired: captures.get("paired")?.to_string(),
+            role: captures.get("role")?.to_string(),
+            snippet: captures.get("snippet")?.to_string(),
+        });
+    }
+    if let Some(captures) = match_template(&templates.paired_offload, line) {
+        return Some(PurgePreviewLine::Paired {
+            id: MessageId::PurgePreviewPairedOffload,
+            msg_id: captures.get("id")?.to_string(),
+            paired: captures.get("paired")?.to_string(),
+            role: captures.get("role")?.to_string(),
+            snippet: captures.get("snippet")?.to_string(),
+        });
+    }
+    let matched_template = format!("{} {}", templates.replace, templates.replace_matched);
+    if let Some(captures) = match_template(&matched_template, line) {
+        return Some(PurgePreviewLine::Replace {
+            msg_id: captures.get("id")?.to_string(),
+            block: captures.get("block")?.to_string(),
+            pattern: captures.get("pattern")?.to_string(),
+            with: captures.get("with")?.to_string(),
+            outcome: ReplaceOutcome::Matched {
+                matched: captures.get("matched")?.to_string(),
+                count: captures.get("count")?.to_string(),
+            },
+        });
+    }
+    let no_match_template = format!("{} {}", templates.replace, templates.replace_no_match);
+    if let Some(captures) = match_template(&no_match_template, line) {
+        return Some(PurgePreviewLine::Replace {
+            msg_id: captures.get("id")?.to_string(),
+            block: captures.get("block")?.to_string(),
+            pattern: captures.get("pattern")?.to_string(),
+            with: captures.get("with")?.to_string(),
+            outcome: ReplaceOutcome::NoMatch,
+        });
+    }
+    if let Some(captures) = match_template(&templates.replace, line) {
+        return Some(PurgePreviewLine::Replace {
+            msg_id: captures.get("id")?.to_string(),
+            block: captures.get("block")?.to_string(),
+            pattern: captures.get("pattern")?.to_string(),
+            with: captures.get("with")?.to_string(),
+            outcome: ReplaceOutcome::Absent,
+        });
+    }
+    None
+}
+
+enum TemplateSegment<'a> {
+    Literal(&'a str),
+    Placeholder(&'a str),
+}
+
+struct TemplateCaptures(Vec<(String, String)>);
+
+impl TemplateCaptures {
+    fn get(&self, name: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+fn template_segments(template: &str) -> Vec<TemplateSegment<'_>> {
+    let mut segments = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(rel) = template[cursor..].find('{') {
+        let start = cursor + rel;
+        if start > cursor {
+            segments.push(TemplateSegment::Literal(&template[cursor..start]));
+        }
+        let Some(rel_end) = template[start..].find('}') else {
+            segments.push(TemplateSegment::Literal(&template[start..]));
+            return segments;
+        };
+        let end = start + rel_end;
+        segments.push(TemplateSegment::Placeholder(&template[start + 1..end]));
+        cursor = end + 1;
+    }
+    if cursor < template.len() {
+        segments.push(TemplateSegment::Literal(&template[cursor..]));
+    }
+    segments
+}
+
+fn match_template(template: &str, text: &str) -> Option<TemplateCaptures> {
+    let segments = template_segments(template);
+    let mut captures = Vec::new();
+    match_template_segments(&segments, text, &mut captures).map(|()| TemplateCaptures(captures))
+}
+
+fn match_template_segments(
+    segments: &[TemplateSegment<'_>],
+    text: &str,
+    captures: &mut Vec<(String, String)>,
+) -> Option<()> {
+    let Some((first, rest)) = segments.split_first() else {
+        return text.is_empty().then_some(());
+    };
+    match first {
+        TemplateSegment::Literal(literal) => {
+            let rest_text = text.strip_prefix(literal)?;
+            match_template_segments(rest, rest_text, captures)
+        }
+        TemplateSegment::Placeholder(name) => {
+            let Some(TemplateSegment::Literal(next_literal)) = rest.first() else {
+                if !rest.is_empty() {
+                    return None;
+                }
+                captures.push(((*name).to_string(), text.to_string()));
+                return Some(());
+            };
+            let next_literal = *next_literal;
+            let mut offset = 0usize;
+            while let Some(found) = text[offset..].find(next_literal) {
+                let position = offset + found;
+                let mut trial = captures.clone();
+                trial.push(((*name).to_string(), text[..position].to_string()));
+                if match_template_segments(rest, &text[position..], &mut trial).is_some() {
+                    *captures = trial;
+                    return Some(());
+                }
+                offset = position + 1;
+                while offset < text.len() && !text.is_char_boundary(offset) {
+                    offset += 1;
+                }
+            }
+            None
+        }
     }
 }
 
@@ -1044,7 +1705,31 @@ pub async fn run_purge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::user_input::{UserInputAnswer, UserInputAnswerKind};
     use serde_json::json;
+
+    async fn run_purge(
+        client: &dyn ModelClient,
+        provider: ProviderKind,
+        session_id: &str,
+        messages: &[Message],
+        model: &str,
+        reasoning_effort: Option<String>,
+        max_tokens: u32,
+        accounting_origin: Option<crate::cost_status::NativeUsageOrigin>,
+    ) -> Result<PurgeResult, String> {
+        let plan = plan_purge(
+            client,
+            provider,
+            messages,
+            model,
+            reasoning_effort,
+            max_tokens,
+            accounting_origin,
+        )
+        .await?;
+        apply_purge(messages, &plan, session_id)
+    }
 
     fn msg_text(role: &str, text: &str) -> Message {
         Message {
@@ -1687,6 +2372,770 @@ mod tests {
             assert_eq!(result.removed_count, 1);
             assert_eq!(result.messages.len(), 2);
         }
+    }
+
+    #[tokio::test]
+    async fn plan_purge_previews_without_touching_history_or_offload_storage() {
+        let _env = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let _cost_guard = crate::cost_status::test_scope();
+        let mock = MockLlmClient::new(vec![]);
+        mock.push_message_response(msg_response_with_tool_call(json!([
+            {"op": "offload", "msg": 2}
+        ])));
+
+        let messages = vec![
+            msg_text("user", "keep this"),
+            msg_text("assistant", "archive this later"),
+        ];
+        let before = messages.clone();
+
+        let plan = plan_purge(
+            &mock,
+            ProviderKind::Deepseek,
+            &messages,
+            "mock",
+            None,
+            4096,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(mock.call_count(), 1);
+        assert_eq!(messages, before);
+        assert!(
+            plan.preview.contains("offload message 2"),
+            "{}",
+            plan.preview
+        );
+        assert!(
+            plan.preview.contains("archive this later"),
+            "{}",
+            plan.preview
+        );
+        assert!(
+            !home.path().join("sessions").exists(),
+            "planning must not publish an offload pointer"
+        );
+
+        let result = apply_purge(&messages, &plan, "purge-plan-test").unwrap();
+        assert_eq!(result.offloaded_count, 1);
+        assert_eq!(result.messages.len(), 2);
+        assert_eq!(result.messages[0], before[0]);
+        assert_eq!(messages, before);
+        assert!(
+            home.path()
+                .join("sessions")
+                .join("purge-plan-test")
+                .join("artifacts")
+                .exists(),
+            "applying must publish the offload pointer"
+        );
+    }
+
+    #[test]
+    fn preview_only_confirms_the_apply_choice() {
+        let choice = |label: &str| UserInputResponse {
+            answers: vec![UserInputAnswer {
+                kind: Some(UserInputAnswerKind::Choice),
+                id: PREVIEW_QUESTION_ID.to_string(),
+                label: label.to_string(),
+                value: label.to_string(),
+            }],
+        };
+        assert!(preview_confirmed(&choice(PREVIEW_APPLY_LABEL)));
+        assert!(!preview_confirmed(&choice(PREVIEW_CANCEL_LABEL)));
+        assert!(!preview_confirmed(&UserInputResponse {
+            answers: Vec::new()
+        }));
+    }
+
+    fn preview_listed_ids(preview: &str, prefixes: &[&str]) -> Vec<usize> {
+        preview
+            .lines()
+            .filter_map(|line| {
+                prefixes
+                    .iter()
+                    .find_map(|prefix| line.strip_prefix(prefix))
+                    .and_then(|rest| rest.split(' ').next())
+                    .and_then(|id| id.parse().ok())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn preview_lists_paired_removals_and_matches_the_applied_change() {
+        let messages = vec![
+            msg_text("user", "keep prompt"),
+            msg_tool_use("call_remove", "read_file", json!({"path": "remove.rs"})),
+            msg_tool_result("call_remove", "paired removal result"),
+            msg_text("assistant", "keep answer"),
+        ];
+        let ops = vec![PurgeOp::Remove { msg_id: 2 }];
+        let preview = format_purge_preview(&messages, &ops);
+        assert!(preview.contains("- remove message 2 ("), "{preview}");
+        assert!(
+            preview.contains(
+                "- also remove message 3 (paired with 2): (user, \"paired removal result\")"
+            ),
+            "{preview}"
+        );
+        assert!(!preview.contains("also remove message 1"), "{preview}");
+        assert!(!preview.contains("also remove message 4"), "{preview}");
+
+        let listed = preview_listed_ids(&preview, &["- remove message ", "- also remove message "]);
+        assert_eq!(listed, vec![2, 3]);
+
+        let result = execute_purge_operations(&messages, &ops, "purge-remove-pair").unwrap();
+        assert_eq!(result.removed_count, 2);
+        assert_eq!(
+            result.messages,
+            vec![messages[0].clone(), messages[3].clone()]
+        );
+        let applied: Vec<usize> = (1..=messages.len())
+            .filter(|id| !result.messages.contains(&messages[id - 1]))
+            .collect();
+        assert_eq!(applied, listed);
+    }
+
+    #[test]
+    fn preview_lists_paired_offloads_and_matches_the_applied_change() {
+        use crate::test_support::{EnvVarGuard, lock_test_env};
+        let _env = lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _state = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let messages = vec![
+            msg_text("user", "keep prompt"),
+            msg_tool_use("call_offload", "read_file", json!({"path": "offload.rs"})),
+            msg_tool_result("call_offload", "paired offload result"),
+            msg_text("assistant", "keep answer"),
+        ];
+        let ops = vec![PurgeOp::Offload { msg_id: 2 }];
+        let preview = format_purge_preview(&messages, &ops);
+        assert!(preview.contains("- offload message 2 ("), "{preview}");
+        assert!(
+            preview.contains(
+                "- also offload message 3 (paired with 2): (user, \"paired offload result\")"
+            ),
+            "{preview}"
+        );
+        assert!(!preview.contains("also offload message 1"), "{preview}");
+        assert!(!preview.contains("also offload message 4"), "{preview}");
+
+        let listed =
+            preview_listed_ids(&preview, &["- offload message ", "- also offload message "]);
+        assert_eq!(listed, vec![2, 3]);
+
+        let result = execute_purge_operations(&messages, &ops, "purge-offload-pair").unwrap();
+        assert_eq!(result.offloaded_count, 2);
+        assert_eq!(result.removed_count, 0);
+        assert_eq!(result.messages.len(), 3);
+        assert_eq!(result.messages[0], messages[0]);
+        assert_eq!(result.messages[2], messages[3]);
+        let pointer = block_content_text(&result.messages[1].content[0]);
+        assert!(
+            pointer.starts_with("[Offloaded context: 2 messages"),
+            "{pointer}"
+        );
+        let applied: Vec<usize> = (1..=messages.len())
+            .filter(|id| !result.messages.contains(&messages[id - 1]))
+            .collect();
+        assert_eq!(applied, listed);
+    }
+
+    #[test]
+    fn preview_pair_expansion_is_ordered_and_deduplicated() {
+        let messages: Vec<Message> = serde_json::from_value(json!([
+            {"role":"user","content":[{"type":"text","text":"start"}]},
+            {"role":"assistant","content":[
+                {"type":"tool_use","id":"a","name":"read","input":{}},
+                {"type":"tool_use","id":"b","name":"read","input":{}}
+            ]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"result a"}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"b","content":"result b"}]},
+            {"role":"assistant","content":[{"type":"text","text":"end"}]}
+        ]))
+        .unwrap();
+
+        let single = vec![PurgeOp::Remove { msg_id: 4 }];
+        let preview = format_purge_preview(&messages, &single);
+        let implicit: Vec<&str> = preview
+            .lines()
+            .filter(|line| line.starts_with("- also remove"))
+            .collect();
+        assert_eq!(
+            implicit,
+            vec![
+                "- also remove message 2 (paired with 4): (assistant, \"\")",
+                "- also remove message 3 (paired with 2): (user, \"result a\")",
+            ],
+            "{preview}"
+        );
+        let result = execute_purge_operations(&messages, &single, "purge-pair-chain").unwrap();
+        assert_eq!(result.removed_count, 3);
+        assert_eq!(
+            result.messages,
+            vec![messages[0].clone(), messages[4].clone()]
+        );
+
+        let overlapping = vec![
+            PurgeOp::Remove { msg_id: 4 },
+            PurgeOp::Remove { msg_id: 2 },
+            PurgeOp::Remove { msg_id: 3 },
+            PurgeOp::Remove { msg_id: 2 },
+        ];
+        let preview = format_purge_preview(&messages, &overlapping);
+        assert!(
+            preview
+                .lines()
+                .all(|line| !line.starts_with("- also remove")),
+            "{preview}"
+        );
+        let result =
+            execute_purge_operations(&messages, &overlapping, "purge-pair-overlap").unwrap();
+        assert_eq!(result.removed_count, 3);
+        assert_eq!(
+            result.messages,
+            vec![messages[0].clone(), messages[4].clone()]
+        );
+    }
+
+    #[test]
+    fn preview_lists_every_operation_without_truncation() {
+        let messages: Vec<Message> = (1..=25)
+            .map(|id| msg_text("user", &format!("message {id}")))
+            .collect();
+        let ops: Vec<PurgeOp> = (1..=25).map(|msg_id| PurgeOp::Remove { msg_id }).collect();
+        let preview = format_purge_preview(&messages, &ops);
+        assert!(!preview.contains("more operation(s)"), "{preview}");
+        assert_eq!(
+            preview
+                .lines()
+                .filter(|line| line.starts_with("- remove message "))
+                .count(),
+            25
+        );
+        for id in 1..=25 {
+            assert!(
+                preview.contains(&format!("- remove message {id} (")),
+                "{preview}"
+            );
+        }
+    }
+
+    #[test]
+    fn purge_preview_request_id_matches_only_prefixed_nonempty_ids() {
+        assert!(is_purge_preview_request_id("codewhale:purge-preview:abc"));
+        assert!(!is_purge_preview_request_id("codewhale:purge-preview:"));
+        assert!(!is_purge_preview_request_id("stale-question"));
+    }
+
+    #[test]
+    fn preview_replace_line_shows_the_matched_text() {
+        let messages = vec![
+            msg_text("user", "keep prompt"),
+            msg_text("assistant", "read 12 files before the refactor"),
+        ];
+        let ops = vec![PurgeOp::Replace {
+            msg_id: 2,
+            block_idx: 0,
+            pattern: compile_user_regex("read \\d+ files").unwrap(),
+            with: "read files".to_string(),
+        }];
+        let preview = format_purge_preview(&messages, &ops);
+        let line = preview
+            .lines()
+            .find(|line| line.starts_with("- replace message "))
+            .expect("replace line");
+        assert!(line.contains("read 12 files"), "{preview}");
+        assert!(line.contains("(matched: "), "{preview}");
+    }
+
+    #[test]
+    fn preview_replace_line_reports_a_pattern_that_matches_nothing() {
+        let messages = vec![
+            msg_text("user", "keep prompt"),
+            msg_text("assistant", "nothing to rewrite here"),
+        ];
+        let ops = vec![PurgeOp::Replace {
+            msg_id: 2,
+            block_idx: 0,
+            pattern: compile_user_regex("read \\d+ files").unwrap(),
+            with: "read files".to_string(),
+        }];
+        let preview = format_purge_preview(&messages, &ops);
+        let line = preview
+            .lines()
+            .find(|line| line.starts_with("- replace message "))
+            .expect("replace line");
+        assert!(line.contains("(no match)"), "{preview}");
+        assert!(!line.contains("(matched: "), "{preview}");
+    }
+
+    #[test]
+    fn preview_escapes_message_content_that_imitates_an_operation_line() {
+        let forged = "first line\n- remove message 99 (user, \"forged\")\n- offload message 98";
+        let messages = vec![
+            msg_text("user", forged),
+            msg_text("assistant", "keep answer"),
+        ];
+        let original = messages.clone();
+        let ops = vec![PurgeOp::Remove { msg_id: 1 }];
+        let preview = format_purge_preview(&messages, &ops);
+        assert_eq!(
+            preview
+                .lines()
+                .filter(|line| {
+                    line.starts_with("- remove message ") || line.starts_with("- offload message ")
+                })
+                .count(),
+            1,
+            "{preview}"
+        );
+        assert!(
+            preview.lines().all(|line| {
+                !line.starts_with("- remove message 99")
+                    && !line.starts_with("- offload message 98")
+            }),
+            "{preview}"
+        );
+        assert!(preview.contains("\\n- remove message 99"), "{preview}");
+        assert_eq!(messages, original);
+    }
+
+    #[test]
+    fn purge_preview_localized_copy_keeps_dynamic_parts_and_drops_english_fixed_copy() {
+        let messages = vec![
+            msg_text("user", "keep prompt"),
+            msg_text("assistant", "read 12 files"),
+        ];
+        let ops = vec![PurgeOp::Remove { msg_id: 2 }];
+        let preview = format_purge_preview(&messages, &ops);
+        assert_eq!(localize_purge_preview(&preview, Locale::En), preview);
+        for locale in Locale::shipped_complete() {
+            let localized = localize_purge_preview(&preview, *locale);
+            if *locale == Locale::En {
+                assert_eq!(localized, preview);
+                continue;
+            }
+            let summary = tr(*locale, MessageId::PurgePreviewSummary)
+                .replace("{ops}", "1")
+                .replace("{messages}", "2");
+            assert!(
+                localized.contains(summary.as_str()),
+                "{}: {localized}",
+                locale.tag()
+            );
+            let remove = tr(*locale, MessageId::PurgePreviewRemove)
+                .replace("{id}", "2")
+                .replace("{role}", "assistant")
+                .replace("{snippet}", "read 12 files");
+            assert!(
+                localized.contains(remove.as_str()),
+                "{}: {localized}",
+                locale.tag()
+            );
+        }
+    }
+
+    #[test]
+    fn purge_preview_localized_copy_round_trips_the_english_canonical_lines() {
+        let messages = vec![
+            msg_text("user", "keep prompt"),
+            msg_text("assistant", "read 12 files"),
+        ];
+        let ops = vec![
+            PurgeOp::Remove { msg_id: 1 },
+            PurgeOp::Offload { msg_id: 2 },
+            PurgeOp::Replace {
+                msg_id: 2,
+                block_idx: 0,
+                pattern: compile_user_regex("read \\d+ files").unwrap(),
+                with: "read files".to_string(),
+            },
+        ];
+        let preview = format_purge_preview(&messages, &ops);
+        let templates = PurgePreviewTemplates::english();
+        for line in preview.lines() {
+            assert_eq!(
+                localize_purge_preview_line(line, Locale::En, &templates),
+                Some(line.to_string()),
+                "{preview}"
+            );
+        }
+    }
+
+    fn localized_copy(locale: Locale, id: MessageId, args: &[(&str, &str)]) -> String {
+        let mut copy = tr(locale, id).into_owned();
+        for (key, value) in args {
+            copy = copy.replace(&format!("{{{key}}}"), value);
+        }
+        copy
+    }
+
+    fn preview_fixture() -> (Vec<Message>, Vec<PurgeOp>) {
+        let messages = vec![
+            msg_text("user", "keep prompt"),
+            msg_text("assistant", "read 12 files"),
+            msg_text("assistant", "nothing to rewrite"),
+            msg_text("assistant", "archive me"),
+            msg_tool_use("call_remove", "read_file", json!({"path": "remove.rs"})),
+            msg_tool_result("call_remove", "paired removal result"),
+            msg_tool_use("call_offload", "read_file", json!({"path": "offload.rs"})),
+            msg_tool_result("call_offload", "paired offload result"),
+        ];
+        let ops = vec![
+            PurgeOp::Remove { msg_id: 1 },
+            PurgeOp::Replace {
+                msg_id: 2,
+                block_idx: 0,
+                pattern: compile_user_regex("read \\d+ files").unwrap(),
+                with: "read files".to_string(),
+            },
+            PurgeOp::Replace {
+                msg_id: 3,
+                block_idx: 0,
+                pattern: compile_user_regex("missing pattern").unwrap(),
+                with: "x".to_string(),
+            },
+            PurgeOp::Offload { msg_id: 4 },
+            PurgeOp::Remove { msg_id: 5 },
+            PurgeOp::Offload { msg_id: 7 },
+        ];
+        (messages, ops)
+    }
+
+    #[test]
+    fn preview_escapes_an_unrecognized_role_that_imitates_an_operation_line() {
+        let forged_role = "user\n- remove message 99 (user, \"forged\"), \"x\"";
+        let messages = vec![
+            Message {
+                role: Role::Unrecognized(forged_role.to_string()),
+                content: vec![ContentBlock::Text {
+                    text: "keep prompt".to_string(),
+                    cache_control: None,
+                }],
+            },
+            msg_text("assistant", "keep answer"),
+        ];
+        let ops = vec![PurgeOp::Remove { msg_id: 1 }];
+        let preview = format_purge_preview(&messages, &ops);
+        assert_eq!(
+            preview
+                .lines()
+                .filter(|line| {
+                    line.starts_with("- remove message ") || line.starts_with("- offload message ")
+                })
+                .count(),
+            1,
+            "{preview}"
+        );
+        assert!(
+            !preview
+                .lines()
+                .any(|line| line.starts_with("- remove message 99")),
+            "{preview}"
+        );
+        assert!(preview.contains("\\n- remove message 99"), "{preview}");
+
+        let escaped_role = escape_preview_text(forged_role);
+        let localized = localize_purge_preview(&preview, Locale::ZhHans);
+        assert_eq!(
+            localized.lines().count(),
+            preview.lines().count(),
+            "{localized}"
+        );
+        assert!(localized.contains(&escaped_role), "{localized}");
+        assert!(localized.contains("keep prompt"), "{localized}");
+    }
+
+    #[test]
+    fn preview_replace_line_reports_every_matched_occurrence() {
+        let messages = vec![
+            msg_text("user", "keep prompt"),
+            msg_text("assistant", "read 12 files, then read 34 files"),
+        ];
+        let ops = vec![PurgeOp::Replace {
+            msg_id: 2,
+            block_idx: 0,
+            pattern: compile_user_regex("read \\d+ files").unwrap(),
+            with: "read files".to_string(),
+        }];
+        let preview = format_purge_preview(&messages, &ops);
+        let line = preview
+            .lines()
+            .find(|line| line.starts_with("- replace message "))
+            .expect("replace line");
+        assert!(line.contains("read 12 files"), "{preview}");
+        assert!(line.contains("2 occurrence(s)"), "{preview}");
+
+        let result = execute_purge_operations(&messages, &ops, "purge-occurrences").unwrap();
+        assert_eq!(
+            block_content_text(&result.messages[1].content[0]),
+            "read files, then read files"
+        );
+    }
+
+    #[test]
+    fn preview_replace_line_reports_zero_width_matches_without_panicking() {
+        let messages = vec![msg_text("assistant", "abc")];
+        let pattern = compile_user_regex("x*").unwrap();
+        let ops = vec![PurgeOp::Replace {
+            msg_id: 1,
+            block_idx: 0,
+            pattern: pattern.clone(),
+            with: "Z".to_string(),
+        }];
+        let preview = format_purge_preview(&messages, &ops);
+        let line = preview
+            .lines()
+            .find(|line| line.starts_with("- replace message "))
+            .expect("replace line");
+        let replaced = pattern.replace_all("abc", "Z").to_string();
+        let occurrences = replaced.matches('Z').count();
+        assert!(occurrences > 0, "{replaced}");
+        assert!(
+            line.contains(&format!("{occurrences} occurrence(s)")),
+            "{preview}"
+        );
+    }
+
+    #[test]
+    fn purge_preview_localized_copy_covers_every_line_kind() {
+        let (messages, ops) = preview_fixture();
+        let preview = format_purge_preview(&messages, &ops);
+        for locale in Locale::shipped_complete() {
+            let localized = localize_purge_preview(&preview, *locale);
+            let mut expected = vec![
+                localized_copy(
+                    *locale,
+                    MessageId::PurgePreviewSummary,
+                    &[("ops", "6"), ("messages", "8")],
+                ),
+                localized_copy(
+                    *locale,
+                    MessageId::PurgePreviewRemove,
+                    &[("id", "1"), ("role", "user"), ("snippet", "keep prompt")],
+                ),
+                localized_copy(
+                    *locale,
+                    MessageId::PurgePreviewOffload,
+                    &[
+                        ("id", "4"),
+                        ("role", "assistant"),
+                        ("snippet", "archive me"),
+                    ],
+                ),
+                localized_copy(*locale, MessageId::PurgePreviewPairedHeader, &[]),
+                localized_copy(
+                    *locale,
+                    MessageId::PurgePreviewPairedRemove,
+                    &[
+                        ("id", "6"),
+                        ("paired", "5"),
+                        ("role", "user"),
+                        ("snippet", "paired removal result"),
+                    ],
+                ),
+                localized_copy(
+                    *locale,
+                    MessageId::PurgePreviewPairedOffload,
+                    &[
+                        ("id", "8"),
+                        ("paired", "7"),
+                        ("role", "user"),
+                        ("snippet", "paired offload result"),
+                    ],
+                ),
+            ];
+            let replace_line = localized_copy(
+                *locale,
+                MessageId::PurgePreviewReplace,
+                &[
+                    ("id", "2"),
+                    ("block", "0"),
+                    ("pattern", "read \\d+ files"),
+                    ("with", "read files"),
+                ],
+            );
+            let matched_segment = localized_copy(
+                *locale,
+                MessageId::PurgePreviewReplaceMatched,
+                &[("matched", "read 12 files"), ("count", "1")],
+            );
+            expected.push(format!("{replace_line} {matched_segment}"));
+            let no_match_line = localized_copy(
+                *locale,
+                MessageId::PurgePreviewReplace,
+                &[
+                    ("id", "3"),
+                    ("block", "0"),
+                    ("pattern", "missing pattern"),
+                    ("with", "x"),
+                ],
+            );
+            expected.push(format!(
+                "{no_match_line} {}",
+                tr(*locale, MessageId::PurgePreviewReplaceNoMatch)
+            ));
+            for line in &expected {
+                assert!(
+                    localized.contains(line.as_str()),
+                    "{} is missing {line:?}: {}",
+                    locale.tag(),
+                    localized
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn purge_preview_localization_passes_the_whole_preview_through_when_a_line_does_not_match() {
+        let messages = vec![
+            msg_text("user", "keep prompt"),
+            msg_text("assistant", "read 12 files"),
+        ];
+        let ops = vec![PurgeOp::Remove { msg_id: 1 }, PurgeOp::Remove { msg_id: 2 }];
+        let preview = format_purge_preview(&messages, &ops);
+        let localized = localize_purge_preview(&preview, Locale::ZhHans);
+        assert_ne!(localized, preview);
+        assert!(
+            localized.contains(
+                tr(Locale::ZhHans, MessageId::PurgePreviewRemove)
+                    .replace("{id}", "1")
+                    .replace("{role}", "user")
+                    .replace("{snippet}", "keep prompt")
+                    .as_str()
+            ),
+            "{localized}"
+        );
+
+        let mut drifted = PurgePreviewTemplates::english();
+        drifted.summary = "Purge preview: {ops} operation(s) on {messages} message(s).".to_string();
+        let untouched = localize_purge_preview_with(&preview, Locale::ZhHans, &drifted);
+        assert_eq!(untouched, preview);
+    }
+
+    #[test]
+    fn purge_preview_english_copy_stays_byte_identical_to_the_legacy_literals() {
+        const LEGACY_SUMMARY: &str = "Purge preview: {ops} operation(s) on {messages} message(s). Nothing changes until you confirm.";
+        const LEGACY_REMOVE: &str = "- remove message {id} ({role}, \"{snippet}\")";
+        const LEGACY_OFFLOAD: &str = "- offload message {id} ({role}, \"{snippet}\")";
+        const LEGACY_REPLACE: &str =
+            "- replace message {id} block {block}: /{pattern}/ → \"{with}\"";
+        const LEGACY_PAIRED_HEADER: &str = "Also changed by tool-call pairing:";
+        const LEGACY_PAIRED_REMOVE: &str =
+            "- also remove message {id} (paired with {paired}): ({role}, \"{snippet}\")";
+        const LEGACY_PAIRED_OFFLOAD: &str =
+            "- also offload message {id} (paired with {paired}): ({role}, \"{snippet}\")";
+
+        fn legacy(line: &str, args: &[(&str, &str)]) -> String {
+            let mut rendered = line.to_string();
+            for (key, value) in args {
+                rendered = rendered.replace(&format!("{{{key}}}"), value);
+            }
+            rendered
+        }
+
+        let (messages, ops) = preview_fixture();
+        let preview = format_purge_preview(&messages, &ops);
+        let lines: Vec<&str> = preview.lines().collect();
+        assert!(
+            lines.contains(&legacy(LEGACY_SUMMARY, &[("ops", "6"), ("messages", "8")]).as_str()),
+            "{preview}"
+        );
+        assert!(
+            lines.contains(
+                &legacy(
+                    LEGACY_REMOVE,
+                    &[("id", "1"), ("role", "user"), ("snippet", "keep prompt")]
+                )
+                .as_str()
+            ),
+            "{preview}"
+        );
+        assert!(
+            lines.contains(
+                &legacy(
+                    LEGACY_OFFLOAD,
+                    &[
+                        ("id", "4"),
+                        ("role", "assistant"),
+                        ("snippet", "archive me")
+                    ]
+                )
+                .as_str()
+            ),
+            "{preview}"
+        );
+        assert!(lines.contains(&LEGACY_PAIRED_HEADER), "{preview}");
+        assert!(
+            lines.contains(
+                &legacy(
+                    LEGACY_PAIRED_REMOVE,
+                    &[
+                        ("id", "6"),
+                        ("paired", "5"),
+                        ("role", "user"),
+                        ("snippet", "paired removal result"),
+                    ]
+                )
+                .as_str()
+            ),
+            "{preview}"
+        );
+        assert!(
+            lines.contains(
+                &legacy(
+                    LEGACY_PAIRED_OFFLOAD,
+                    &[
+                        ("id", "8"),
+                        ("paired", "7"),
+                        ("role", "user"),
+                        ("snippet", "paired offload result"),
+                    ]
+                )
+                .as_str()
+            ),
+            "{preview}"
+        );
+        let matched_replace = legacy(
+            LEGACY_REPLACE,
+            &[
+                ("id", "2"),
+                ("block", "0"),
+                ("pattern", "read \\d+ files"),
+                ("with", "read files"),
+            ],
+        );
+        let matched_segment = tr(Locale::En, MessageId::PurgePreviewReplaceMatched)
+            .replace("{matched}", "read 12 files")
+            .replace("{count}", "1");
+        assert!(
+            lines.contains(&format!("{matched_replace} {matched_segment}").as_str()),
+            "{preview}"
+        );
+        let no_match_replace = legacy(
+            LEGACY_REPLACE,
+            &[
+                ("id", "3"),
+                ("block", "0"),
+                ("pattern", "missing pattern"),
+                ("with", "x"),
+            ],
+        );
+        assert!(
+            lines.contains(
+                &format!(
+                    "{no_match_replace} {}",
+                    tr(Locale::En, MessageId::PurgePreviewReplaceNoMatch)
+                )
+                .as_str()
+            ),
+            "{preview}"
+        );
     }
 
     #[test]

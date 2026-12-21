@@ -3463,7 +3463,7 @@ mod tests {
         let purge = execute("/purge", &mut app);
         assert_eq!(
             purge.message.as_deref(),
-            Some("Agent context purge triggered...")
+            Some("Agent preparing context purge preview...")
         );
         assert!(matches!(purge.action, Some(AppAction::PurgeContext)));
 

@@ -104,6 +104,63 @@ pub(crate) fn answer_transcript_text(
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+pub(crate) fn localize_for_presentation(
+    id: &str,
+    request: UserInputRequest,
+    locale: Locale,
+) -> UserInputRequest {
+    let mut request = request;
+    if locale == Locale::En || !codewhale_engine::purge::is_purge_preview_request_id(id) {
+        return request;
+    }
+    let Some(question) = request.questions.first_mut() else {
+        return request;
+    };
+    if question.id != codewhale_engine::purge::PREVIEW_QUESTION_ID {
+        return request;
+    }
+    question.header = tr(locale, MessageId::PurgePreviewHeader).into_owned();
+    question.question = tr(locale, MessageId::PurgePreviewQuestion).into_owned();
+    if let [apply, cancel] = question.options.as_mut_slice() {
+        apply.label = tr(locale, MessageId::PurgePreviewApplyLabel).into_owned();
+        apply.description = tr(locale, MessageId::PurgePreviewApplyDescription).into_owned();
+        cancel.label = tr(locale, MessageId::PurgePreviewCancelLabel).into_owned();
+        cancel.description = tr(locale, MessageId::PurgePreviewCancelDescription).into_owned();
+    }
+    if let Some(detail) = question.detail.as_mut() {
+        *detail = codewhale_engine::purge::localize_purge_preview(detail, locale);
+    }
+    request
+}
+
+pub(crate) fn canonical_submission_labels(request: &UserInputRequest) -> Option<Vec<String>> {
+    let question = request.questions.first()?;
+    if question.id != codewhale_engine::purge::PREVIEW_QUESTION_ID {
+        return None;
+    }
+    Some(
+        question
+            .options
+            .iter()
+            .map(|option| option.label.clone())
+            .collect(),
+    )
+}
+
+pub(crate) fn build_localized_view(
+    id: &str,
+    request: UserInputRequest,
+    locale: Locale,
+) -> UserInputView {
+    let canonical_option_labels = if codewhale_engine::purge::is_purge_preview_request_id(id) {
+        canonical_submission_labels(&request)
+    } else {
+        None
+    };
+    let display_request = localize_for_presentation(id, request, locale);
+    UserInputView::new_with_canonical_labels(id, display_request, locale, canonical_option_labels)
+}
+
 pub(crate) fn recorded_answer(
     input: serde_json::Value,
     answers: &[codewhale_protocol::UserInputAnswerEvent],
@@ -187,6 +244,7 @@ pub struct UserInputView {
     page_rows: Cell<usize>,
     tool_id: String,
     request: UserInputRequest,
+    canonical_option_labels: Option<Vec<String>>,
     locale: Locale,
     question_index: usize,
     selected: usize,
@@ -206,6 +264,13 @@ pub struct UserInputView {
     option_hitboxes: RefCell<Vec<Rect>>,
 }
 
+#[cfg(test)]
+impl UserInputView {
+    pub(crate) fn request(&self) -> &UserInputRequest {
+        &self.request
+    }
+}
+
 impl UserInputView {
     pub fn new(tool_id: impl Into<String>, request: UserInputRequest, locale: Locale) -> Self {
         let mode = if request
@@ -222,6 +287,42 @@ impl UserInputView {
             page_rows: Cell::new(1),
             tool_id: tool_id.into(),
             request,
+            canonical_option_labels: None,
+            locale,
+            question_index: 0,
+            selected: 0,
+            mode,
+            other_input: String::new(),
+            answered: Vec::new(),
+            multi_pending: Vec::new(),
+            manual_scroll: false,
+            scroll_offset: Cell::new(0),
+            max_scroll: Cell::new(0),
+            option_hitboxes: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn new_with_canonical_labels(
+        tool_id: impl Into<String>,
+        request: UserInputRequest,
+        locale: Locale,
+        canonical_option_labels: Option<Vec<String>>,
+    ) -> Self {
+        let mode = if request
+            .questions
+            .first()
+            .is_some_and(|question| question.options.is_empty())
+        {
+            InputMode::OtherInput
+        } else {
+            InputMode::Selecting
+        };
+        Self {
+            drafts: vec![None; request.questions.len()],
+            page_rows: Cell::new(1),
+            tool_id: tool_id.into(),
+            request,
+            canonical_option_labels,
             locale,
             question_index: 0,
             selected: 0,
@@ -318,19 +419,37 @@ impl UserInputView {
 
     /// Build the answer(s) for the current question from a single selected
     /// option index (single-select and the confirm step of multi-select).
-    fn answers_for_selection(&self, index: usize) -> Vec<UserInputAnswer> {
+    pub(crate) fn answers_for_selection(&self, index: usize) -> Vec<UserInputAnswer> {
         let question = self.current_question();
         let option = &question.options[index];
+        let label = self
+            .canonical_option_labels
+            .as_ref()
+            .and_then(|labels| labels.get(index).cloned())
+            .unwrap_or_else(|| option.label.clone());
         vec![UserInputAnswer {
             id: question.id.clone(),
-            label: option.label.clone(),
-            value: option.label.clone(),
+            label: label.clone(),
+            value: label,
             kind: Some(UserInputAnswerKind::Choice),
         }]
     }
 
     fn committed_answers(&self) -> Vec<UserInputAnswer> {
         self.answered.iter().flatten().cloned().collect()
+    }
+
+    fn canonical_validation_request(&self) -> UserInputRequest {
+        let mut request = self.request.clone();
+        if let (Some(question), Some(labels)) = (
+            request.questions.first_mut(),
+            self.canonical_option_labels.as_ref(),
+        ) {
+            for (option, label) in question.options.iter_mut().zip(labels) {
+                option.label.clone_from(label);
+            }
+        }
+        request
     }
 
     fn advance_question(&mut self, mut new_answers: Vec<UserInputAnswer>) -> ViewAction {
@@ -347,7 +466,8 @@ impl UserInputView {
             let response = UserInputResponse {
                 answers: self.committed_answers(),
             };
-            if let Err(error) = self.request.validate_response(&response) {
+            let validation_request = self.canonical_validation_request();
+            if let Err(error) = validation_request.validate_response(&response) {
                 self.answered.pop();
                 return ViewAction::Emit(ViewEvent::StatusToast {
                     level: crate::tui::app::StatusToastLevel::Warning,

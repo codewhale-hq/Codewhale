@@ -10,6 +10,8 @@ use super::observer_hooks::{
 use super::task_projection::refresh_active_task_panel;
 use super::*;
 
+use codewhale_engine::tools::user_input::{UserInputRequest, UserInputResponse};
+
 pub(super) fn apply_approve_auto_review_retry(
     app: &mut App,
     engine_handle: &EngineHandle,
@@ -3329,7 +3331,7 @@ async fn apply_command_result_inner(
                     );
                 } else {
                     app.show_command_result(
-                        "Agent purging context...".to_string(),
+                        "Agent preparing context purge preview...".to_string(),
                         StatusToastLevel::Info,
                     );
                 }
@@ -4084,7 +4086,11 @@ pub(crate) fn apply_user_input_submission_result(app: &mut App, tool_id: &str, r
                 .cloned()
             {
                 app.view_stack
-                    .push(UserInputView::new(id, request, app.ui_locale));
+                    .push(crate::tui::user_input::build_localized_view(
+                        &id,
+                        request,
+                        app.ui_locale,
+                    ));
             }
             app.push_status_toast_record(
                 StatusToast::new(
@@ -4096,6 +4102,54 @@ pub(crate) fn apply_user_input_submission_result(app: &mut App, tool_id: &str, r
                 .for_event(format!("input-submit:{tool_id}")),
             );
         }
+    }
+}
+
+pub(crate) fn present_user_input_request(app: &mut App, id: String, request: UserInputRequest) {
+    app.pending_user_input_prompt = Some((id.clone(), request.clone()));
+    app.view_stack
+        .push(crate::tui::user_input::build_localized_view(
+            &id,
+            request,
+            app.ui_locale,
+        ));
+}
+
+pub(crate) async fn apply_user_input_submitted(
+    app: &mut App,
+    engine_handle: &EngineHandle,
+    tool_id: String,
+    response: UserInputResponse,
+) {
+    let answer = crate::tui::user_input::answer_transcript_text(
+        app.pending_user_input_prompt
+            .as_ref()
+            .filter(|(id, _)| id == &tool_id)
+            .map(|(_, request)| request),
+        &response,
+    );
+    let result = engine_handle
+        .submit_user_input(tool_id.clone(), response)
+        .await;
+    let delivered = result.is_ok();
+    apply_user_input_submission_result(app, &tool_id, result);
+    if delivered {
+        record_user_input_answer(app, &tool_id, answer);
+    }
+}
+
+pub(crate) async fn apply_user_input_cancelled(
+    app: &mut App,
+    engine_handle: &EngineHandle,
+    tool_id: String,
+) {
+    let result = engine_handle.cancel_user_input(tool_id.clone()).await;
+    let delivered = result.is_ok();
+    apply_user_input_submission_result(app, &tool_id, result);
+    if delivered {
+        app.add_message(HistoryCell::System {
+            content: "User input cancelled".to_string(),
+        });
     }
 }
 

@@ -2395,34 +2395,10 @@ pub(crate) async fn handle_view_events(
                 .await?;
             }
             ViewEvent::UserInputSubmitted { tool_id, response } => {
-                let answer = crate::tui::user_input::answer_transcript_text(
-                    app.pending_user_input_prompt
-                        .as_ref()
-                        .filter(|(id, _)| id == &tool_id)
-                        .map(|(_, request)| request),
-                    &response,
-                );
-                let result = engine_handle
-                    .submit_user_input(tool_id.clone(), response)
-                    .await;
-                let delivered = result.is_ok();
-                apply_user_input_submission_result(app, &tool_id, result);
-                if delivered {
-                    crate::tui::ui::apply::record_user_input_answer(app, &tool_id, answer);
-                }
+                apply_user_input_submitted(app, engine_handle, tool_id, response).await;
             }
             ViewEvent::UserInputCancelled { tool_id } => {
-                // A cancel is an answer too: when it cannot reach the engine
-                // the question is still pending there, so reopen it the way a
-                // failed submit does instead of recording a cancel (U02-04).
-                let result = engine_handle.cancel_user_input(tool_id.clone()).await;
-                let delivered = result.is_ok();
-                apply_user_input_submission_result(app, &tool_id, result);
-                if delivered {
-                    app.add_message(HistoryCell::System {
-                        content: "User input cancelled".to_string(),
-                    });
-                }
+                apply_user_input_cancelled(app, engine_handle, tool_id).await;
             }
             ViewEvent::SessionSelected {
                 session_id,
