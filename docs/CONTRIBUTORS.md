@@ -49,6 +49,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — protected the WeCom progress cursor from late events after a thread switch ([#7880](https://github.com/codewhale-hq/Codewhale/pull/7880)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — protected installed skills during renamed updates ([#7881](https://github.com/codewhale-hq/Codewhale/pull/7881)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — kept DingTalk reply chunks when their delivery route expired before sending ([#7883](https://github.com/codewhale-hq/Codewhale/pull/7883)).
+- **[NieZhuZhu](https://github.com/NieZhuZhu)** — enabled reuse of expired checkpoint names without resetting revisions ([#7884](https://github.com/codewhale-hq/Codewhale/pull/7884)).
 
 </details>
 

@@ -851,6 +851,55 @@ fn checkpoint_compare_and_swap_and_resume() {
     assert!(r.reconcile_pending_operations);
 }
 #[test]
+fn expired_checkpoint_key_can_be_reused_without_resetting_revision() {
+    let clock = Arc::new(AtomicI64::new(NOW));
+    let copy = clock.clone();
+    let mut s = Store::in_memory_with_clock(move || copy.load(Ordering::SeqCst)).unwrap();
+    let session = Scope::user("t", "u").session("s");
+    let a = Access::operator(vec![session.clone()]).unwrap();
+    let snapshot = Snapshot::default();
+    let key = "before-compaction";
+    let expires_at = NOW + 10;
+    let mut d = CheckpointDraft {
+        scope: session.clone(),
+        key: key.into(),
+        state: WorkingState {
+            summary: "old state".into(),
+            next_steps: vec![],
+            artifact_refs: vec![],
+            pending_operations: vec![],
+        },
+        memory_ids: vec![],
+        expires_at: Some(expires_at),
+    };
+    let cp = s.save_checkpoint(&a, d.clone(), None, &snapshot).unwrap();
+    assert_eq!(cp.revision, 1);
+
+    clock.store(expires_at, Ordering::SeqCst);
+    assert!(matches!(
+        s.resume(&a, &session, key, &snapshot),
+        Err(Error::NotFound)
+    ));
+
+    d.state.summary = "fresh state".into();
+    d.expires_at = None;
+    assert!(matches!(
+        s.save_checkpoint(&a, d.clone(), Some(1), &snapshot),
+        Err(Error::RevisionConflict)
+    ));
+    let cp = s.save_checkpoint(&a, d.clone(), None, &snapshot).unwrap();
+    assert_eq!(cp.revision, 2);
+    let r = s.resume(&a, &session, key, &snapshot).unwrap();
+    assert_eq!(r.checkpoint.revision, 2);
+    assert_eq!(r.checkpoint.draft.state.summary, "fresh state");
+    assert!(matches!(
+        s.save_checkpoint(&a, d.clone(), Some(1), &snapshot),
+        Err(Error::RevisionConflict)
+    ));
+    let cp = s.save_checkpoint(&a, d, Some(2), &snapshot).unwrap();
+    assert_eq!(cp.revision, 3);
+}
+#[test]
 fn forgetting_purges_citing_checkpoint() {
     let (mut s, _, n) = setup();
     let session = n.session("s");
