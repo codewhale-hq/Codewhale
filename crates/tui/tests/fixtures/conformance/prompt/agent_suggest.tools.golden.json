@@ -283,7 +283,7 @@
   },
   {
     "name": "load_skill",
-    "description": "Load a skill by exact name for its full description, SKILL.md body and companion file list. Use query=\"...\" to search names, aliases and full descriptions, including global compatible skills. Use name=\"list\" for compact previews of project and Codewhale skills. Add include_external=true to list global skills too. Load the matching skill before starting that work unless it is already preloaded. Resolves global and plugin skills that `read` cannot reach.",
+    "description": "Load a skill by exact name for its full description, SKILL.md body and companion file list. Use query=\"...\" to search all skill names, aliases and full descriptions. Use name=\"list\" for compact previews of project and Codewhale skills. Add include_external=true for global skills. Load before starting unless preloaded. This reaches global and plugin skills beyond `read`.",
     "input_schema": {
       "additionalProperties": false,
       "properties": {

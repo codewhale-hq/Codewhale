@@ -91,10 +91,10 @@ impl ToolSpec for LoadSkillTool {
 
     fn description(&self) -> &'static str {
         "Load a skill by exact name for its full description, SKILL.md body and companion file list. \
-         Use query=\"...\" to search names, aliases and full descriptions, including global compatible skills. \
+         Use query=\"...\" to search all skill names, aliases and full descriptions. \
          Use name=\"list\" for compact previews of project and Codewhale skills. Add include_external=true \
-         to list global skills too. Load the matching skill before starting that work unless it is \
-         already preloaded. Resolves global and plugin skills that `read` cannot reach."
+         for global skills. Load before starting unless preloaded. This reaches global and plugin \
+         skills beyond `read`."
     }
 
     fn input_schema(&self) -> Value {
@@ -1682,6 +1682,9 @@ mod tests {
         let guidance = tool.description();
         assert!(!guidance.contains("no skills index"));
         assert!(guidance.contains("exact name"));
+        assert!(guidance.contains("query="));
+        assert!(guidance.contains("full descriptions"));
+        assert!(guidance.contains("preloaded"));
         assert!(guidance.contains("compact previews"));
         assert!(guidance.contains("include_external=true"));
         assert_eq!(
