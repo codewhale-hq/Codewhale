@@ -379,7 +379,7 @@ SSH remote-process cleanup limitations still apply: a lost local connection
 does not prove the remote process stopped. Remote tasks should remain bounded.
 
 This preview does not enroll an agent as a separate node, implement the app's
-per-machine consent flow, allocate Boat computers, sync workspaces, or enable
+per-machine consent flow, allocate cloud computers, sync workspaces, or enable
 remote custom workers in the managed Fleet API. Those authority and lifecycle
 paths remain owned by their existing runtime/platform surfaces. It is the
 placement and connectivity foundation for that integration. ShannonNet stays

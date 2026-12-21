@@ -426,7 +426,7 @@ enum CloudComputersCommand {
             long,
             alias = "boat-trial",
             requires = "eu_compute_opt_in",
-            help = "Use the legacy trial request. Your account determines eligibility"
+            help = "Use the trial option. Your account determines eligibility and hosting"
         )]
         computer_trial: bool,
         #[arg(long, help = "Agree to run this computer's code and files in the EU")]
@@ -657,12 +657,8 @@ struct GitHubBindingListResponse {
 #[derive(Serialize)]
 struct ComputerCreateRequest<'a> {
     name: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    provider: Option<&'static str>,
     #[serde(rename = "euComputeOptIn", skip_serializing_if = "Option::is_none")]
     eu_compute_opt_in: Option<bool>,
-    #[serde(rename = "boatEuComputeOptIn", skip_serializing_if = "Option::is_none")]
-    boat_eu_compute_opt_in: Option<bool>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -1379,9 +1375,7 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
             "/api/computers",
             Some(json_body(&ComputerCreateRequest {
                 name: &name,
-                provider: computer_trial.then_some("boat"),
-                eu_compute_opt_in: (eu_compute_opt_in && !computer_trial).then_some(true),
-                boat_eu_compute_opt_in: computer_trial.then_some(true),
+                eu_compute_opt_in: eu_compute_opt_in.then_some(true),
             })?),
         )?;
         let result: ComputerResponse = expect_json(response, &[200, 201])?;
@@ -3883,14 +3877,17 @@ fn outcome_unknown(err: &anyhow::Error) -> bool {
                 || http.code().is_some_and(|code| {
                     code.ends_with("_outcome_unknown")
                         || matches!(
-                            code,
-                            "boat_task_replay_expired"
-                                | "boat_task_create_in_progress"
-                                | "boat_task_cleanup_pending"
-                                | "boat_task_receipt_invalid"
-                                | "boat_task_authority_changed"
-                                | "boat_task_stop_unconfirmed"
-                                | "boat_task_usage_pending"
+                            code.strip_prefix("work_task_")
+                                .or_else(|| code.strip_prefix("boat_task_")),
+                            Some(
+                                "replay_expired"
+                                    | "create_in_progress"
+                                    | "cleanup_pending"
+                                    | "receipt_invalid"
+                                    | "authority_changed"
+                                    | "stop_unconfirmed"
+                                    | "usage_pending"
+                            )
                         )
                 })
         })

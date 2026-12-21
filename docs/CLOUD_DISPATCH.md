@@ -24,8 +24,8 @@ When several computers are running, use `--computer COMPUTER_ID`. List them with
 If you agree to run your code and files in the EU, use
 `codewhale account computers create NAME --eu-compute-opt-in`. Without the
 opt-in flag, the CLI sends no consent and the service may decline the request.
-The older `--computer-trial` option also requires explicit consent. Your account
-determines trial eligibility and usage charges.
+The older `--computer-trial` option requires the same explicit consent. Your account
+determines eligibility and usage charges. The service selects the configured host.
 
 Creation saves the computer. To start it, use `codewhale account computers start COMPUTER_ID`.
 Your account's compute allowance and the service's capacity limits still apply.
