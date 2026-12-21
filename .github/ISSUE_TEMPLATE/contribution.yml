@@ -7,11 +7,11 @@ body:
       value: |
         Thank you for contributing. English or 中文 are both fine. Short is good, and rough is fine.
 
-        A maintainer reads this, brings accepted work up to date with `main`, runs the Linux, macOS and Windows checks and writes the changelog entry. You are credited as the commit's author when your change lands, or as co-author when it is adapted or rebuilt from your idea, and you get a note saying what was kept, adapted or left out. [How contributions land](https://github.com/codewhale-hq/CodeWhale/blob/main/CONTRIBUTING.md#how-your-contribution-lands).
+        A maintainer reads this, brings accepted work up to date with `main`, runs the Linux, macOS and Windows checks and writes the changelog entry. You are credited as the commit's author when your change lands, or as co-author when it is adapted or rebuilt from your idea, and you get a note saying what was kept, adapted or left out. [How contributions land](https://github.com/codewhale-hq/Codewhale/blob/main/CONTRIBUTING.md#how-your-contribution-lands).
 
         - This form is for everything in this repository: code, docs, translations, website, providers.
         - Plugin catalog entries go to [codewhale-plugin-marketplace](https://github.com/codewhale-hq/codewhale-plugin-marketplace).
-        - Security problem? Do not post it here. Use a [private advisory](https://github.com/codewhale-hq/CodeWhale/security/advisories/new).
+        - Security problem? Do not post it here. Use a [private advisory](https://github.com/codewhale-hq/Codewhale/security/advisories/new).
 
   - type: dropdown
     id: kind

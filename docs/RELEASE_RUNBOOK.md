@@ -71,10 +71,10 @@ release anchor; later main commits cannot change its contents.
 Before tagging, verify the live queue and existing anchors:
 
 ```bash
-gh issue list --repo codewhale-hq/CodeWhale --milestone "vX.Y.Z" --state open
-gh pr list --repo codewhale-hq/CodeWhale --state open --limit 100
+gh issue list --repo codewhale-hq/Codewhale --milestone "vX.Y.Z" --state open
+gh pr list --repo codewhale-hq/Codewhale --state open --limit 100
 git ls-remote origin refs/heads/main refs/tags/vX.Y.Z
-gh release view vX.Y.Z --repo codewhale-hq/CodeWhale
+gh release view vX.Y.Z --repo codewhale-hq/Codewhale
 ./scripts/release/check-published.sh X.Y.Z
 ```
 
@@ -731,17 +731,17 @@ exceptional recovery sequence:
 ```bash
 # 1. land the verified fix on canonical main, then freeze its new candidate
 # 2. delete the premature Release + tag
-gh release delete vX.Y.Z --repo codewhale-hq/CodeWhale --yes --cleanup-tag
+gh release delete vX.Y.Z --repo codewhale-hq/Codewhale --yes --cleanup-tag
 git push origin :refs/tags/vX.Y.Z    # belt-and-suspenders
 git tag -d vX.Y.Z                    # local
 # 3. validate the fixed HEAD: full CI and RC (Parity included), same exact SHA
 candidate_sha="$(git rev-parse HEAD)"
 gh workflow run ci.yml --repo codewhale-hq/Codewhale --ref main \
   -f expected_sha="${candidate_sha}"
-gh workflow run release-candidate.yml --repo codewhale-hq/CodeWhale --ref main \
+gh workflow run release-candidate.yml --repo codewhale-hq/Codewhale --ref main \
   -f expected_sha="${candidate_sha}"
 # 4. after both receipts and approval, recut at that same HEAD
-gh workflow run auto-tag.yml --repo codewhale-hq/CodeWhale --ref main
+gh workflow run auto-tag.yml --repo codewhale-hq/Codewhale --ref main
 # 5. release.yml rebuilds assets; rebuild + reinstall locally from the new tag
 ```
 
@@ -787,7 +787,7 @@ for that version — bump to the next patch instead.
     [docs/INSTALL.md](INSTALL.md#7-build-from-source)
   - manual assets: download binaries or the platform archive plus the matching
     `codewhale-artifacts-sha256.txt` or `codewhale-bundles-sha256.txt`
-    manifest from `https://github.com/codewhale-hq/CodeWhale/releases/tag/vX.Y.Z`
+    manifest from `https://github.com/codewhale-hq/Codewhale/releases/tag/vX.Y.Z`
   - workspace files: use `/restore list [N]` and `/restore <N>` for side-git
     snapshots; this does not change the installed binary version or rewrite
     conversation history

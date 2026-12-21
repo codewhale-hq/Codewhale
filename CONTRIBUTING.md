@@ -12,13 +12,13 @@ Codewhale is going and where help counts most.
 
 | You have | Best place |
 | --- | --- |
-| A bug, a crash, or behavior that surprised you | [Bug report](https://github.com/codewhale-hq/CodeWhale/issues/new?template=bug_report.yml) |
-| An idea or a feature you want | [Feature request](https://github.com/codewhale-hq/CodeWhale/issues/new?template=feature_request.yml), or [Ideas](https://github.com/codewhale-hq/CodeWhale/discussions/categories/ideas) to talk it through first |
-| Feedback on how something looks, reads or feels | [Feedback](https://github.com/codewhale-hq/CodeWhale/issues/new?template=feedback.yml) |
-| A question | [Q&A](https://github.com/codewhale-hq/CodeWhale/discussions/categories/q-a) or [Discord](https://discord.gg/37gfS3ksug) |
-| A security problem | A [private advisory](https://github.com/codewhale-hq/CodeWhale/security/advisories/new), never a public issue ([policy](.github/SECURITY.md)) |
-| A fix, a branch, a patch, a translation, a provider or model, a docs or website change | [Contribution](https://github.com/codewhale-hq/CodeWhale/issues/new?template=contribution.yml) ([how it lands](#how-your-contribution-lands)) |
-| A design, a failing test, or an audit of a platform or provider | [Contribution](https://github.com/codewhale-hq/CodeWhale/issues/new?template=contribution.yml) |
+| A bug, a crash, or behavior that surprised you | [Bug report](https://github.com/codewhale-hq/Codewhale/issues/new?template=bug_report.yml) |
+| An idea or a feature you want | [Feature request](https://github.com/codewhale-hq/Codewhale/issues/new?template=feature_request.yml), or [Ideas](https://github.com/codewhale-hq/Codewhale/discussions/categories/ideas) to talk it through first |
+| Feedback on how something looks, reads or feels | [Feedback](https://github.com/codewhale-hq/Codewhale/issues/new?template=feedback.yml) |
+| A question | [Q&A](https://github.com/codewhale-hq/Codewhale/discussions/categories/q-a) or [Discord](https://discord.gg/37gfS3ksug) |
+| A security problem | A [private advisory](https://github.com/codewhale-hq/Codewhale/security/advisories/new), never a public issue ([policy](.github/SECURITY.md)) |
+| A fix, a branch, a patch, a translation, a provider or model, a docs or website change | [Contribution](https://github.com/codewhale-hq/Codewhale/issues/new?template=contribution.yml) ([how it lands](#how-your-contribution-lands)) |
+| A design, a failing test, or an audit of a platform or provider | [Contribution](https://github.com/codewhale-hq/Codewhale/issues/new?template=contribution.yml) |
 | A plugin catalog entry | [codewhale-plugin-marketplace](https://github.com/codewhale-hq/codewhale-plugin-marketplace) |
 
 If you are not sure, open an issue. Nothing is filed in the wrong place for
@@ -34,7 +34,7 @@ them in an issue costs you a few sentences.
 
 So for a new feature:
 
-1. Open a [feature request](https://github.com/codewhale-hq/CodeWhale/issues/new?template=feature_request.yml).
+1. Open a [feature request](https://github.com/codewhale-hq/Codewhale/issues/new?template=feature_request.yml).
    Say what you are trying to do and what gets in the way. A proposed design is
    welcome and optional.
 2. Tick "I would like to work on this" if you want to build it.
@@ -42,18 +42,18 @@ So for a new feature:
    undecided. Then share a branch on the same issue.
 
 If you already have a working branch or patch, share it through the
-[Contribution form](https://github.com/codewhale-hq/CodeWhale/issues/new?template=contribution.yml) and we will have the same conversation there.
+[Contribution form](https://github.com/codewhale-hq/Codewhale/issues/new?template=contribution.yml) and we will have the same conversation there.
 
 ## Standing projects
 
-These are always open. Send work through the [Contribution form](https://github.com/codewhale-hq/CodeWhale/issues/new?template=contribution.yml);
+These are always open. Send work through the [Contribution form](https://github.com/codewhale-hq/Codewhale/issues/new?template=contribution.yml);
 no earlier issue is needed:
 
 - **Translations.** You can improve the terminal language packs, the translated
   READMEs in `docs/i18n/`, the website, and the translated docs in
   `docs/zh_hans/` and `docs/id/`. The [localization matrix](docs/LOCALIZATION.md)
   shows what each language has and how to add one, and the
-  [Chinese localization group](https://github.com/codewhale-hq/CodeWhale/issues/6804)
+  [Chinese localization group](https://github.com/codewhale-hq/Codewhale/issues/6804)
   is recruiting.
 - **Providers and models.** You can add a missing provider or a new model, or
   correct a price, a context size or a provider quirk.
@@ -69,7 +69,7 @@ no earlier issue is needed:
   what you ran, what happened and what you expected.
 - **Planned work.** You can take anything in a
   [milestone](docs/ROADMAP.md#releases) or anything labelled
-  [help wanted](https://github.com/codewhale-hq/CodeWhale/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22).
+  [help wanted](https://github.com/codewhale-hq/Codewhale/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22).
   Comment on the issue to claim it so two people do not build the same thing.
 
 Large changes to planned work are easier in layers; see
@@ -111,8 +111,8 @@ If an issue for planned work is missing one of these, say so on it. That is a bu
 
 1. Fork and clone the repository:
    ```bash
-   git clone https://github.com/YOUR_USERNAME/CodeWhale.git
-   cd CodeWhale
+   git clone https://github.com/YOUR_USERNAME/Codewhale.git
+   cd Codewhale
    ```
 
 2. Build the current engine and terminal:
@@ -360,7 +360,7 @@ Co-author a *person* freely; the address must be their GitHub-linked one
 
 ## How Your Contribution Lands
 
-Open a [Contribution](https://github.com/codewhale-hq/CodeWhale/issues/new?template=contribution.yml) and describe the change. A branch on your fork, a
+Open a [Contribution](https://github.com/codewhale-hq/Codewhale/issues/new?template=contribution.yml) and describe the change. A branch on your fork, a
 commit, a gist or a pasted patch is optional, and so is finishing it. Name anyone
 else whose commits are in the branch.
 
@@ -553,7 +553,7 @@ licensed under the MIT License.
 
 ## Questions?
 
-Ask in [Discussions](https://github.com/codewhale-hq/CodeWhale/discussions) or
+Ask in [Discussions](https://github.com/codewhale-hq/Codewhale/discussions) or
 on [Discord](https://discord.gg/37gfS3ksug), or add the maintainer, Hunter, on
 WeChat (`hunterbown`) and ask to join the Whale Brothers group. Everyone is
 welcome.

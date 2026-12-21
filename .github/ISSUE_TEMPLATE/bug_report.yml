@@ -1,13 +1,13 @@
 name: Bug report
 description: Something is broken or behaves wrong. 报告问题。
-labels: ["bug"]
+labels: ["bug", "needs-triage"]
 body:
   - type: markdown
     attributes:
       value: |
         Thanks for reporting. English or 中文 are both fine.
 
-        - Security problem? Do not post it here. Use a [private advisory](https://github.com/codewhale-hq/CodeWhale/security/advisories/new).
+        - Security problem? Do not post it here. Use a [private advisory](https://github.com/codewhale-hq/Codewhale/security/advisories/new).
         - Already reported? Add a 👍 to that issue instead of opening a new one.
         - Remove API keys and tokens from anything you paste.
 

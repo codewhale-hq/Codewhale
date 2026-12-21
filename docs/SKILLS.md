@@ -352,7 +352,7 @@ Audit and mutation share a bounded package digest:
 ## Readiness
 
 The audit model has a readiness field and optional provider hook for a future
-readiness cache ([#4407](https://github.com/codewhale-hq/CodeWhale/issues/4407)).
+readiness cache ([#4407](https://github.com/codewhale-hq/Codewhale/issues/4407)).
 Today, when no cache is wired, readiness is always **`Unknown`**. The manager
 does not run readiness probes and does not block mutations on readiness.
 

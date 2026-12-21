@@ -23,7 +23,7 @@ separately and verify the result while preserving published tags.
 ## Provenance
 
 **GitHub is the sole canonical source.** All releases, tags, and source code
-originate at `github.com/codewhale-hq/CodeWhale`. The CNB mirror is a read-only
+originate at `github.com/codewhale-hq/Codewhale`. The CNB mirror is a read-only
 replica maintained by the `Sync to CNB` workflow — it exists solely to serve
 users behind GFW-blocked or slow GitHub connections.
 
@@ -119,7 +119,7 @@ git ls-remote https://cnb.cool/codewhale.net/codewhale.git \
     refs/tags/vX.Y.Z
 
 # Quick check: is CNB's main at the same commit as origin/main?
-gh_main=$(git ls-remote https://github.com/codewhale-hq/CodeWhale.git refs/heads/main | awk '{print $1}')
+gh_main=$(git ls-remote https://github.com/codewhale-hq/Codewhale.git refs/heads/main | awk '{print $1}')
 cnb_main=$(git ls-remote https://cnb.cool/codewhale.net/codewhale.git refs/heads/main | awk '{print $1}')
 test "$gh_main" = "$cnb_main" && echo "in sync" || echo "DIVERGED: gh=$gh_main cnb=$cnb_main"
 ```
@@ -127,7 +127,7 @@ test "$gh_main" = "$cnb_main" && echo "in sync" || echo "DIVERGED: gh=$gh_main c
 Or check the workflow run directly:
 
 ```bash
-gh run list --workflow=sync-cnb.yml --repo codewhale-hq/CodeWhale --limit 5
+gh run list --workflow=sync-cnb.yml --repo codewhale-hq/Codewhale --limit 5
 ```
 
 If the most recent run for the release tag is `success`, the mirror
@@ -148,10 +148,10 @@ without pushing anything:
 
 ```bash
 # Prefer rerunning the existing failed tag run when one exists.
-gh run rerun <failed-tag-run-id> --repo codewhale-hq/CodeWhale
+gh run rerun <failed-tag-run-id> --repo codewhale-hq/Codewhale
 
 # If no tag run exists, dispatch from the exact existing release tag.
-gh workflow run sync-cnb.yml --repo codewhale-hq/CodeWhale --ref vX.Y.Z
+gh workflow run sync-cnb.yml --repo codewhale-hq/Codewhale --ref vX.Y.Z
 ```
 
 Do not omit `--ref` when repairing a tag: a default-branch dispatch syncs
@@ -167,11 +167,11 @@ expired:
    with `repo` (push) scope.
 2. Update the `CNB_GIT_TOKEN` repository secret:
    ```bash
-   gh secret set CNB_GIT_TOKEN --repo codewhale-hq/CodeWhale
+   gh secret set CNB_GIT_TOKEN --repo codewhale-hq/Codewhale
    ```
 3. Re-trigger the workflow on a recent commit:
    ```bash
-   gh workflow run sync-cnb.yml --repo codewhale-hq/CodeWhale
+   gh workflow run sync-cnb.yml --repo codewhale-hq/Codewhale
    ```
 4. Confirm the run succeeds via `gh run list --workflow=sync-cnb.yml`.
 
