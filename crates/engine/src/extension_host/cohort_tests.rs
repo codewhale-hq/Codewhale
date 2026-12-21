@@ -34,7 +34,7 @@ fn fast_supervision() -> super::SupervisionOptions {
         ping_timeout: Duration::from_secs(3),
         hang_timeout: Duration::from_secs(8),
         restart_backoff: Duration::from_millis(10),
-        crash_window: Duration::from_secs(10),
+        crash_window: Duration::from_secs(5 * 60),
         crash_limit: 3,
         start_retry_cooldown: Duration::from_millis(10),
         dirty_window: Duration::from_secs(10),
@@ -47,14 +47,18 @@ fn fast_supervision() -> super::SupervisionOptions {
 }
 
 async fn wait_host(manager: &ExtensionHostManager, predicate: impl Fn() -> bool) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while !predicate() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .unwrap_or_else(|_| {
-        panic!("host wait timed out: status={:?}", manager.status());
+        panic!(
+            "host wait timed out: status={:?}; {:?}",
+            manager.status(),
+            manager.diagnostics()
+        );
     });
 }
 

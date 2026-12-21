@@ -611,7 +611,7 @@ mod tests {
         assert!(bridge.usage_snapshot().await.nested_events.is_empty());
     }
 
-    struct PendingClient(MockLlmClient);
+    struct PendingClient(MockLlmClient, Arc<tokio::sync::Notify>);
 
     impl Replies for PendingClient {
         fn effective_route_envelope(
@@ -628,6 +628,7 @@ mod tests {
             &self,
             _: MessageRequest,
         ) -> Pin<Box<dyn Future<Output = Result<MessageResponse>> + Send + '_>> {
+            self.1.notify_one();
             Box::pin(std::future::pending())
         }
     }
@@ -635,23 +636,44 @@ mod tests {
     #[tokio::test]
     async fn parent_deadline_interrupts_plain_and_recursive_model_calls() {
         for depth in [0, 1] {
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
             let bridge = BridgeFixture::new(
-                Arc::new(PendingClient(MockLlmClient::new(Vec::new()))),
+                Arc::new(PendingClient(
+                    MockLlmClient::new(Vec::new()),
+                    entered.clone(),
+                )),
                 "child-model".into(),
                 depth,
             )
-            .with_deadline(Some(
-                tokio::time::Instant::now() + Duration::from_millis(500),
-            ))
+            .with_deadline(Some(deadline))
             .with_gate(Some(
                 crate::tools::codemode::NestedCallGate::admitting_for_test(),
             ));
-            let response = tokio::time::timeout(
-                Duration::from_secs(5),
-                bridge.dispatch_rlm("bounded nested context".into(), None),
-            )
+            let mut dispatch =
+                std::pin::pin!(bridge.dispatch_rlm("bounded nested context".into(), None));
+            tokio::time::timeout(Duration::from_secs(45), async {
+                tokio::select! {
+                    biased;
+                    () = entered.notified() => {}
+                    response = &mut dispatch => panic!(
+                        "the nested call ended before reaching the model: {:?}",
+                        response.error
+                    ),
+                }
+            })
             .await
-            .expect("a child must not replace the inherited budget");
+            .expect("the nested call must reach the model");
+            tokio::time::pause();
+            tokio::time::advance(
+                deadline.saturating_duration_since(tokio::time::Instant::now())
+                    + Duration::from_millis(1),
+            )
+            .await;
+            tokio::time::resume();
+            let response = tokio::time::timeout(Duration::from_secs(10), &mut dispatch)
+                .await
+                .expect("a child must not replace the inherited budget");
             assert!(
                 response
                     .error
