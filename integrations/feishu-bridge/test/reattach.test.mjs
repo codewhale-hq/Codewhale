@@ -448,6 +448,22 @@ test("interrupt does not resurrect a turn delivered before the POST replies and 
   ]);
 });
 
+test("a rejected start notice still delivers the turn", async (t) => {
+  const { store, interrupt, reattachActiveTurns, runPrompt, seenRequests, sent } = await withInterruptFixture(t);
+  await interrupt(reattachActiveTurns);
+  const deliver = sent.push.bind(sent);
+  sent.push = (message) => {
+    if (message.text === "Started turn turn-2") throw new Error("Fixture start notice rejected");
+    return deliver(message);
+  };
+
+  await runPrompt("oc_chat", "another prompt", makeIdentity("oc_chat", "om_second"));
+
+  assert.equal(seenRequests.at(-1), "GET /v1/threads/thr-1/events?since_seq=3");
+  assert.equal(sent.at(-1).text, "Turn completed.");
+  assert.equal((await store.getChat("oc_chat")).activeTurnId, null);
+});
+
 for (const command of ["/new", "/resume thr-2"]) {
   test(`interrupt does not overwrite the turn cursor after ${command} rebinds the chat`, async (t) => {
     const { store, handleCommand, interrupt } = await withInterruptFixture(t);

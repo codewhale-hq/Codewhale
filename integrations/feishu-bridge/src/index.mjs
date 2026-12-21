@@ -318,7 +318,11 @@ async function runPrompt(chatId, prompt, identity) {
       responseText: "",
       updatedAt: new Date().toISOString()
     });
-    await sendText(chatId, `Started turn ${turnId || "(unknown)"}`, deliveryOptions);
+    try {
+      await sendText(chatId, `Started turn ${turnId || "(unknown)"}`, deliveryOptions);
+    } catch (error) {
+      console.error("failed to send Feishu turn start notice", error?.message);
+    }
 
     if (await streamTurnEvents(chatId, state.threadId, turnId, sinceSeq, deliveryOptions)) {
       await threadStore.finishObservedTurn(chatId, state.threadId, turnId);
