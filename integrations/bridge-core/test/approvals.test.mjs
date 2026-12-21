@@ -9,7 +9,7 @@ import path from "node:path";
 import url from "node:url";
 import {
   ApprovalOwnershipError, THREAD_NOT_OWNED_MESSAGE, ThreadOwnershipError, ThreadStore, decideApproval, settleStoredApproval,
-  admitTurn, createRuntimeClient, activeTurnBlock, latestRunningTurn, readThreadEvents, readJsonSafe, compactRuntimeError, observeTurn, turnOutcomeText
+  admitTurn, createRuntimeClient, activeTurnBlock, latestRunningTurn, readThreadEvents, readJsonSafe, compactRuntimeError, observeTurn, turnOutcomeText, turnTerminalStatus
 } from "../src/lib.mjs";
 import { isAllowed, isGroupChat } from "../../telegram-bridge/src/lib.mjs";
 import { incomingIdentity as wecomIdentity } from "../../wecom-bridge/src/lib.mjs";
@@ -313,7 +313,7 @@ test("Telegram shipping SSE mints a bound button and actual callback human contr
       { event: "stream.end", thread_id: threadId, last_seq: 1, retryable: true, reason: "runtime_shutdown" }];
     const telegram = await import("../../telegram-bridge/src/lib.mjs");
     const env = environment(store, runtime, {
-      authHeaders: runtime.authHeaders, readThreadEvents, readJsonSafe, compactRuntimeError,
+      authHeaders: runtime.authHeaders, readThreadEvents, readJsonSafe, compactRuntimeError, turnTerminalStatus, turnOutcomeText,
       sendTypingAction: async () => {}, TYPING_INTERVAL_MS: 2000, LAST_SEQ_FLUSH_INTERVAL_MS: 2000,
       approvalKeyboard: telegram.approvalKeyboard
     });
