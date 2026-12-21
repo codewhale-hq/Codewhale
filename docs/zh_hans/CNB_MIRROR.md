@@ -27,7 +27,7 @@ GitHub、npm 与 npmmirror 的最新已发布版本为 **0.10.0**，两个 npm �
 ## 来源
 
 **GitHub 是唯一的权威源。** 所有发布、标签和源代码都源自
-`github.com/codewhale-hq/CodeWhale`。CNB 镜像是 `Sync to CNB` 工作流维护的只读副本，
+`github.com/codewhale-hq/Codewhale`。CNB 镜像是 `Sync to CNB` 工作流维护的只读副本，
 它存在的唯一目的，是服务 GitHub 被 GFW 封锁或连接缓慢的用户。
 
 每个 CNB 发布都附带 `codewhale-artifacts-sha256.txt`，这是 CNB 构建的
@@ -111,7 +111,7 @@ git ls-remote https://cnb.cool/codewhale.net/codewhale.git \
     refs/tags/vX.Y.Z
 
 # Quick check: is CNB's main at the same commit as origin/main?
-gh_main=$(git ls-remote https://github.com/codewhale-hq/CodeWhale.git refs/heads/main | awk '{print $1}')
+gh_main=$(git ls-remote https://github.com/codewhale-hq/Codewhale.git refs/heads/main | awk '{print $1}')
 cnb_main=$(git ls-remote https://cnb.cool/codewhale.net/codewhale.git refs/heads/main | awk '{print $1}')
 test "$gh_main" = "$cnb_main" && echo "in sync" || echo "DIVERGED: gh=$gh_main cnb=$cnb_main"
 ```
@@ -119,7 +119,7 @@ test "$gh_main" = "$cnb_main" && echo "in sync" || echo "DIVERGED: gh=$gh_main c
 或者直接查看工作流运行：
 
 ```bash
-gh run list --workflow=sync-cnb.yml --repo codewhale-hq/CodeWhale --limit 5
+gh run list --workflow=sync-cnb.yml --repo codewhale-hq/Codewhale --limit 5
 ```
 
 如果该发布标签最近一次运行是 `success`，说明镜像已经跟上。如果是 `failure`，
@@ -138,10 +138,10 @@ workflow dispatch 路径。
 
 ```bash
 # Prefer rerunning the existing failed tag run when one exists.
-gh run rerun <failed-tag-run-id> --repo codewhale-hq/CodeWhale
+gh run rerun <failed-tag-run-id> --repo codewhale-hq/Codewhale
 
 # If no tag run exists, dispatch from the exact existing release tag.
-gh workflow run sync-cnb.yml --repo codewhale-hq/CodeWhale --ref vX.Y.Z
+gh workflow run sync-cnb.yml --repo codewhale-hq/Codewhale --ref vX.Y.Z
 ```
 
 修复标签时不要省略 `--ref`：在默认分支上 dispatch 同步的是 `main`，
@@ -155,11 +155,11 @@ gh workflow run sync-cnb.yml --repo codewhale-hq/CodeWhale --ref vX.Y.Z
 1. 登录 `cnb.cool`，生成一个带 `repo`（push）权限的新个人访问 token。
 2. 更新 `CNB_GIT_TOKEN` 仓库 secret：
    ```bash
-   gh secret set CNB_GIT_TOKEN --repo codewhale-hq/CodeWhale
+   gh secret set CNB_GIT_TOKEN --repo codewhale-hq/Codewhale
    ```
 3. 在最近的提交上重新触发工作流：
    ```bash
-   gh workflow run sync-cnb.yml --repo codewhale-hq/CodeWhale
+   gh workflow run sync-cnb.yml --repo codewhale-hq/Codewhale
    ```
 4. 用 `gh run list --workflow=sync-cnb.yml` 确认运行成功。
 

@@ -58,6 +58,8 @@
 20. [OTHER_AGENTS.md](./OTHER_AGENTS.md) —— 在 Codewhale 中安装、登录并运行外部智能体
 21. [ACP.md](./ACP.md) —— 在编辑器中使用 Codewhale：通过 ACP（`codewhale serve --acp`）接入 Zed 等编辑器、权限与限制说明
 22. [ACCOUNT.md](./ACCOUNT.md) —— 登录 Codewhale 账号：本地与云端边界、账号内保存提供商密钥与 CI 机器令牌
+23. [MEDIA_MODELS.md](./MEDIA_MODELS.md) —— 语音、翻译与视频模型：当前支持与候选能力、限制与验证要求
+24. [PLUGIN_PROVIDERS.md](./PLUGIN_PROVIDERS.md) —— 插件定义的 AI 提供商与 OAuth：声明、授权与令牌托管
 
 ## 四、开发者（阅读源码或为 Codewhale 贡献）
 
@@ -92,7 +94,7 @@
 
 ## 翻译状态
 
-若想问询文档的翻译排期与逐篇状态，可在 [issue #5482](https://github.com/codewhale-hq/CodeWhale/issues/5482) 跟踪。
+若想问询文档的翻译排期与逐篇状态，可在 [issue #5482](https://github.com/codewhale-hq/Codewhale/issues/5482) 跟踪。
 
 截至 2026-09-29，本目录已收录上文列出的全部中文译文。译文可能落后于英文原版：请以各篇顶部的 `last synced with English revision` 日期为准，并对照英文原版核对命令、参数与配置项。
 

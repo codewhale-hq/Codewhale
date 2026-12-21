@@ -273,7 +273,7 @@ ASCII 名称保留现有命令拼写。包含非 ASCII 字符的名称会获得�
 
 ## 就绪状态
 
-审计模型有一个就绪状态字段和可选的就绪信息提供钩子（provider hook），用于将来的就绪缓存（[#4407](https://github.com/codewhale-hq/CodeWhale/issues/4407)）。目前，当没有接入缓存时，就绪状态始终为 **`Unknown`**。管理器不运行就绪探针，也不会因就绪状态而阻止变更。
+审计模型有一个就绪状态字段和可选的就绪信息提供钩子（provider hook），用于将来的就绪缓存（[#4407](https://github.com/codewhale-hq/Codewhale/issues/4407)）。目前，当没有接入缓存时，就绪状态始终为 **`Unknown`**。管理器不运行就绪探针，也不会因就绪状态而阻止变更。
 
 ## 配置项
 

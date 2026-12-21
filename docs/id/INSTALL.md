@@ -5,7 +5,7 @@ Halaman ini mencakup setiap jalur instalasi yang didukung dan penanganan masalah
 Jika Anda hanya menginginkan versi singkat, lihat [README utama](../../README.md#install) atau [README Bahasa Indonesia](../i18n/README.id.md#pemasangan).
 
 Perintah `latest` memilih rilis stabil terbaru yang sudah diterbitkan di
-[GitHub Releases](https://github.com/codewhale-hq/CodeWhale/releases/latest),
+[GitHub Releases](https://github.com/codewhale-hq/Codewhale/releases/latest),
 bukan build kandidat dari kode sumber.
 
 ---
@@ -21,7 +21,7 @@ curl -fsSL https://codewhale.net/install.sh | sh
 Skrip ini akan mengunduh biner rilis `codewhale` dan `codew` yang cocok, memverifikasinya terhadap `codewhale-artifacts-sha256.txt`, dan menginstalnya ke `~/.local/bin` secara bawaan. Nama aset `codewhale-tui-*` hanya dipertahankan untuk kompatibilitas updater lama dan bukan perintah ketiga.
 
 Di Windows, pilih installer atau arsip yang sesuai dari
-[GitHub Releases](https://github.com/codewhale-hq/CodeWhale/releases/latest).
+[GitHub Releases](https://github.com/codewhale-hq/Codewhale/releases/latest).
 Untuk instalasi biner langsung yang sudah ada:
 
 ```bash

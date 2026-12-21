@@ -67,7 +67,7 @@ Codewhale 从不自动删除旧目录。
 - **主机**：`api.deepseek.com`（全球）。带拼写错误的旧主机名 `api.deepseeki.com`
   不是 DeepSeek 的官方端点，也不再被任何 URL 启发式判断识别；同样不会作为
   备用地址提供（#1079）。
-- **GitHub 仓库地址**：`https://github.com/codewhale-hq/CodeWhale`。
+- **GitHub 仓库地址**：`https://github.com/codewhale-hq/Codewhale`。
   过渡期间，旧的 `Hmbown/DeepSeek-TUI` 地址会重定向到这里。
 - **Homebrew tap 与 formula**：formula 名为 `codewhale`。tap 的 GitHub 仓库
   在改名之前仍是 `Hmbown/homebrew-deepseek-tui`；当前的安装路径是
@@ -221,7 +221,7 @@ Docker 镜像和 CNB 镜像都改成了 Codewhale；官方的 DeepSeek 提供商
 ## 报告改名相关的问题
 
 如果你的安装在迁移期间坏了，请在
-<https://github.com/codewhale-hq/CodeWhale/issues> 开一个 issue，并附上：
+<https://github.com/codewhale-hq/Codewhale/issues> 开一个 issue，并附上：
 
 - `codewhale --version` 的输出（如果你还在用 shim，就是 `deepseek --version`）。
 - 你用的安装方式（npm、cargo、brew、手动）。
