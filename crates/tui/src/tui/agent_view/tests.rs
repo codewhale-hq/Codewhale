@@ -755,3 +755,32 @@ fn transcript_projection_skips_harness_text_and_previews_tools() {
     assert!(texts.contains(&"Done."));
     assert!(!texts.iter().any(|text| text.contains("hidden")));
 }
+
+#[test]
+fn f6_leaves_an_unanswered_approval_on_screen() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut app = crate::tui::test_support::test_app_with_options(
+        crate::tui::test_support::test_tui_options(workspace.path()),
+    );
+    let f6 = key(KeyCode::F(6));
+    let approval = |id: &str| {
+        crate::tui::approval::ApprovalView::new(crate::tui::approval::ApprovalRequest::new(
+            id,
+            "bash",
+            "Run command",
+            &serde_json::json!({"command": "git status"}),
+            id,
+        ))
+    };
+
+    shell_shortcut(&app, &f6).unwrap()(&mut app);
+    app.view_stack.push(approval("over-agent-view"));
+    shell_shortcut(&app, &f6).unwrap()(&mut app);
+    assert!(!app.view_stack.contains_kind(ModalKind::AgentView));
+    assert_eq!(app.view_stack.top_kind(), Some(ModalKind::Approval));
+
+    shell_shortcut(&app, &f6).unwrap()(&mut app);
+    assert_eq!(app.view_stack.top_kind(), Some(ModalKind::AgentView));
+    app.view_stack.handle_key(f6);
+    assert_eq!(app.view_stack.top_kind(), Some(ModalKind::Approval));
+}

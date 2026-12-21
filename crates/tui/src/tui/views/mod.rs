@@ -106,6 +106,12 @@ pub enum ModalKind {
     PlanArtifact,
 }
 
+impl ModalKind {
+    fn awaits_answer(self) -> bool {
+        matches!(self, Self::Approval | Self::Elevation | Self::UserInput)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ModalPaint {
     settings_water: Option<OceanColumn>,
@@ -1866,27 +1872,33 @@ impl ViewStack {
     /// ahead and must not answer that prompt. Two quick answers cannot confirm
     /// the next prompt.
     pub fn key_predates_top_approval(&self, observed_at: std::time::Instant) -> bool {
-        matches!(
-            self.top_kind(),
-            Some(ModalKind::Approval | ModalKind::Elevation | ModalKind::UserInput)
-        ) && self
-            .top_since
-            .is_some_and(|top_since| observed_at < top_since)
+        self.top_awaits_answer()
+            && self
+                .top_since
+                .is_some_and(|top_since| observed_at < top_since)
+    }
+
+    pub(crate) fn top_awaits_answer(&self) -> bool {
+        self.top_kind().is_some_and(ModalKind::awaits_answer)
     }
 
     pub fn contains_kind(&self, kind: ModalKind) -> bool {
         self.views.iter().any(|view| view.kind() == kind)
     }
 
-    /// Close the named view and any child modal opened above it. This keeps a
-    /// shell-global toggle from stacking a duplicate parent behind its picker.
+    /// Close the named view and any child modal opened above it, except a card
+    /// that still waits for an answer. This keeps a shell-global toggle from
+    /// stacking a duplicate parent behind its picker.
     pub fn pop_through_kind(&mut self, kind: ModalKind) -> bool {
-        while let Some(view) = self.pop() {
-            if view.kind() == kind {
-                return true;
-            }
-        }
-        false
+        let Some(index) = self.views.iter().rposition(|view| view.kind() == kind) else {
+            return false;
+        };
+        let top = self.top_identity();
+        let mut closed = self.views.split_off(index);
+        closed.retain(|view| view.kind().awaits_answer());
+        self.views.append(&mut closed);
+        self.note_top_change(top);
+        true
     }
 
     pub fn set_approval_dock_canvas(&mut self, canvas: Option<Rect>) {
@@ -14479,5 +14491,22 @@ context_window = 131072
             "the matching gate must match"
         );
         assert!(stack.is_empty());
+    }
+
+    #[test]
+    fn closing_a_view_keeps_a_card_that_waits_for_an_answer() {
+        use crate::tui::approval::{ApprovalRequest, ApprovalView};
+        use crate::tui::views::{HelpView, ModalKind, ViewStack};
+
+        let help = || HelpView::new_for_locale(codewhale_localization::Locale::En);
+        let input = serde_json::json!({ "file": "a" });
+        let card = ApprovalRequest::new("tool_A", "edit", "Edit A", &input, "key_A");
+        let mut stack = ViewStack::new();
+        stack.push(help());
+        stack.push(ApprovalView::new(card));
+        assert!(stack.pop_through_kind(ModalKind::Help));
+        assert_eq!(stack.top_kind(), Some(ModalKind::Approval));
+        assert!(!stack.pop_through_kind(ModalKind::Help));
+        assert_eq!(stack.top_kind(), Some(ModalKind::Approval));
     }
 }
