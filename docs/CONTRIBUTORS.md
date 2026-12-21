@@ -54,6 +54,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[lisniuse](https://github.com/lisniuse)** — made their first contribution by reporting and fixing a session save that failed on cost rounding ([#7887](https://github.com/codewhale-hq/Codewhale/pull/7887), refs [#7886](https://github.com/codewhale-hq/Codewhale/issues/7886)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — kept workspaces with non-Unicode folder names from sharing snapshots and locks ([#7888](https://github.com/codewhale-hq/Codewhale/pull/7888)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — stopped a late Feishu interrupt from bringing back a finished turn ([#7889](https://github.com/codewhale-hq/Codewhale/pull/7889)).
+- **[NieZhuZhu](https://github.com/NieZhuZhu)** — stopped the Runtime SDK from downloading oversized error responses in full ([#7890](https://github.com/codewhale-hq/Codewhale/pull/7890)).
 
 </details>
 
