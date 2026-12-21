@@ -2160,6 +2160,7 @@ fn account_computers_use_the_same_account_api_and_report_queued_starts() {
         response(200, compute_region::listing("us")),
         response(202, json!({"computer": queued, "queued": true})),
         response(200, json!({"computer": saved})),
+        response(200, account("acct-123")),
         response(200, json!({"deleted": true, "computerId": ID})),
     ]);
     let mut output = Vec::new();
@@ -2231,6 +2232,7 @@ fn account_computers_use_the_same_account_api_and_report_queued_starts() {
             "/api/computers",
             "/api/computers/123e4567-e89b-42d3-a456-426614174000/start",
             "/api/computers/123e4567-e89b-42d3-a456-426614174000/pause",
+            "/api/me",
             "/api/computers/123e4567-e89b-42d3-a456-426614174000",
         ]
     );
@@ -2243,7 +2245,8 @@ fn account_computers_use_the_same_account_api_and_report_queued_starts() {
     assert!(requests[3].method == HttpMethod::Post);
     assert_eq!(body_of(&requests[7]), json!({ "computeRegionOptIn": "us" }));
     assert_eq!(body_of(&requests[8]), json!({}));
-    assert!(requests[9].method == HttpMethod::Delete);
+    assert!(requests[10].method == HttpMethod::Delete);
+    assert_eq!(body_of(&requests[10]), json!({ "discardFiles": true }));
     assert_eq!(
         body_of(&requests[3]),
         json!({"name":"Account pilot", "computeRegionOptIn": "us"})
@@ -2284,10 +2287,13 @@ fn account_computers_refuse_unsafe_ids_machine_keys_and_unconfirmed_delete() {
     );
     assert!(transport.requests().is_empty());
 
-    let denied = FakeTransport::new(vec![response(
-        200,
-        json!({"deleted": false, "computerId": "123e4567-e89b-42d3-a456-426614174000"}),
-    )]);
+    let denied = FakeTransport::new(vec![
+        response(200, account("acct-123")),
+        response(
+            200,
+            json!({"deleted": false, "computerId": "123e4567-e89b-42d3-a456-426614174000"}),
+        ),
+    ]);
     let client = CloudClient::new(&denied, &secrets, "default", DEFAULT_API_BASE);
     assert!(
         client

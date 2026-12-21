@@ -702,6 +702,118 @@ fn a_pause_without_a_clear_answer_says_the_computer_may_still_run() {
     assert!(!ran.refusal().contains("may still be running"));
 }
 
+fn unreadable() -> Scripted {
+    Scripted::Reply(CloudResponse {
+        status: 200,
+        body: b"{".to_vec(),
+        retry_after: None,
+    })
+}
+
+#[test]
+fn a_pause_still_being_confirmed_or_unreadable_says_the_computer_may_still_run() {
+    for (answer, words) in [
+        (
+            reply(409, json!({ "code": "computer_vm_cleanup_pending" })),
+            "still confirming this stop",
+        ),
+        (
+            reply(409, json!({ "code": "computer_vm_usage_pending" })),
+            "still confirming this stop",
+        ),
+        (unreadable(), "did not confirm this pause"),
+    ] {
+        let ran = run(&["computers", "pause", ID], None, vec![answer]);
+        let refusal = ran.refusal();
+        for words in [
+            words,
+            "may still be running and using computer time",
+            &format!("Check `codewhale account computers show {ID}`"),
+        ] {
+            assert!(refusal.contains(words), "{refusal}");
+        }
+        assert_eq!(ran.requests.len(), 1);
+    }
+}
+
+#[test]
+fn a_start_refused_while_a_stop_is_pending_does_not_claim_it_may_be_starting() {
+    let refused = reply(409, json!({ "code": "computer_vm_cleanup_pending" }));
+    let ran = run(
+        &["computers", "start", ID, "--region", "us"],
+        None,
+        vec![me(), offers("us"), refused],
+    );
+    assert!(!ran.refusal().contains("may already"), "{}", ran.refusal());
+}
+
+const DELETE: [&str; 4] = ["computers", "delete", ID, "--discard-files"];
+
+#[test]
+fn a_delete_without_a_clear_answer_is_unknown_and_is_not_sent_again() {
+    let deleted = || reply(200, json!({ "deleted": true, "computerId": ID }));
+    for answer in [
+        Scripted::Unreachable,
+        reply(503, json!({ "code": "gateway_timeout" })),
+        reply(401, json!({ "code": "access_token_expired" })),
+        reply(409, json!({ "code": "computer_vm_cleanup_pending" })),
+        reply(409, json!({ "code": "computer_vm_usage_pending" })),
+        reply(409, json!({ "code": "computer_delete_unconfirmed" })),
+        reply(200, json!({ "deleted": false, "computerId": ID })),
+        reply(200, json!({ "deleted": true, "computerId": "computer-2" })),
+        unreadable(),
+    ] {
+        let ran = run(&DELETE, None, vec![me(), answer, me(), deleted()]);
+        let refusal = ran.refusal();
+        for words in [
+            "did not confirm this deletion",
+            "may already be deleted",
+            "may still be running",
+            "Check `codewhale account computers list`",
+        ] {
+            assert!(refusal.contains(words), "{refusal}");
+        }
+        assert_eq!(ran.sent().len(), 1);
+        assert!(!ran.output.contains("Deleted Computer"));
+    }
+}
+
+#[test]
+fn a_refused_delete_stays_a_plain_refusal() {
+    let refused = reply(409, json!({ "code": "computer_files_discard_required" }));
+    let ran = run(&DELETE, None, vec![me(), refused]);
+    assert!(!ran.refusal().contains("may already"), "{}", ran.refusal());
+    assert_eq!(ran.sent().len(), 1);
+    let ran = run(&DELETE, None, vec![Scripted::Unreachable]);
+    assert!(
+        ran.refusal().starts_with("Nothing was deleted."),
+        "{}",
+        ran.refusal()
+    );
+    assert!(ran.sent().is_empty());
+}
+
+#[test]
+fn an_expired_sign_in_is_renewed_before_a_delete_is_sent() {
+    let ran = run(
+        &DELETE,
+        None,
+        vec![
+            reply(401, json!({ "code": "access_token_expired" })),
+            reply(
+                200,
+                auth_json("renewed-access", "renewed-refresh", "acct-123"),
+            ),
+            me(),
+            reply(200, json!({ "deleted": true, "computerId": ID })),
+        ],
+    );
+    ran.result.as_ref().unwrap();
+    let last = ran.requests.last().unwrap();
+    assert_eq!(last.method, HttpMethod::Delete);
+    assert_eq!(last.bearer.as_deref(), Some("renewed-access"));
+}
+
 #[test]
 fn refusals_from_the_service_are_plain_and_final() {
     for (status, code, words) in [
@@ -1208,16 +1320,20 @@ fn agent_work_keeps_working_when_no_offer_names_a_region() {
 }
 
 #[test]
-fn only_a_start_a_pause_or_a_launch_may_take_ten_minutes() {
+fn only_a_start_a_pause_a_delete_or_a_launch_may_take_ten_minutes() {
     let transport =
         transport::ReqwestTransport::new(Url::parse(DEFAULT_API_BASE).unwrap()).unwrap();
     let start = format!("/api/computers/{ID}/start");
     let pause = format!("/api/computers/{ID}/pause");
+    let computer = format!("/api/computers/{ID}");
     for (method, path, limit) in [
         (HttpMethod::Post, start.as_str(), Some(600)),
         (HttpMethod::Post, "/api/cloud-sessions", Some(600)),
         (HttpMethod::Get, start.as_str(), None),
         (HttpMethod::Post, pause.as_str(), Some(600)),
+        (HttpMethod::Delete, computer.as_str(), Some(600)),
+        (HttpMethod::Get, computer.as_str(), None),
+        (HttpMethod::Delete, pause.as_str(), None),
         (HttpMethod::Post, "/api/computers", None),
         (HttpMethod::Post, "/api/computers/a/b/start", None),
     ] {

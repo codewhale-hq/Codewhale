@@ -1395,9 +1395,18 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
             Some(json_body(&serde_json::json!({}))?),
         );
         response
-            .and_then(|response| expect_json(response, &[200]))
+            .and_then(|response| {
+                if response.status != 200 {
+                    return Err(response_error(&response));
+                }
+                read_final_reply(&response)
+            })
             .map_err(|err| {
-                if outcome_unknown(&err) {
+                if still_pending(&err) {
+                    err.context(format!(
+                        "The service is still confirming this stop, and the computer may still be running and using computer time. Check `codewhale account computers show {id}`."
+                    ))
+                } else if outcome_unknown(&err) {
                     err.context(format!(
                         "The service did not confirm this pause, and the computer may still be running and using computer time. Check `codewhale account computers show {id}`."
                     ))
@@ -1409,16 +1418,43 @@ impl<'a, T: CloudTransport> CloudClient<'a, T> {
 
     fn delete_computer(&self, id: &str) -> Result<()> {
         let id = validate_computer_id(id)?;
-        let response = self.execute_authenticated(
-            HttpMethod::Delete,
-            &format!("/api/computers/{id}"),
-            Some(json_body(&serde_json::json!({ "discardFiles": true }))?),
-        )?;
-        let result: ComputerDeleteResponse = expect_json(response, &[200])?;
-        if !result.deleted || result.computer_id != id {
-            bail!("The Codewhale service did not confirm deletion of Computer {id}");
-        }
-        Ok(())
+        self.me().context("Nothing was deleted.")?;
+        let stored = self
+            .load_auth()?
+            .context("Nothing was deleted. Sign in with `codewhale login` first")?;
+        self.transport
+            .execute(CloudRequest {
+                method: HttpMethod::Delete,
+                path: format!("/api/computers/{id}"),
+                bearer: Some(stored.bundle.access_token),
+                body: Some(json_body(&serde_json::json!({ "discardFiles": true }))?),
+            })
+            .and_then(|response| {
+                if response.status != 200 {
+                    return Err(single_send_error(&response));
+                }
+                let result: ComputerDeleteResponse = read_final_reply(&response)?;
+                if !result.deleted || result.computer_id != id {
+                    return Err(CloudTransportError::new(
+                        "The reply does not say this computer was deleted",
+                        io::Error::other("the deletion was not confirmed"),
+                    )
+                    .into());
+                }
+                Ok(())
+            })
+            .map_err(|err| {
+                if still_pending(&err)
+                    || outcome_unknown(&err)
+                    || http_code(&err).is_some_and(|code| code.ends_with("_unconfirmed"))
+                {
+                    err.context(
+                        "The service did not confirm this deletion. The computer and its files may already be deleted, or it may still be running and using computer time. Check `codewhale account computers list`.",
+                    )
+                } else {
+                    err
+                }
+            })
     }
 
     fn computer_file_revision(&self, computer_id: &str, path: &str) -> Result<serde_json::Value> {
@@ -3731,6 +3767,25 @@ fn expect_empty(response: CloudResponse, statuses: &[u16]) -> Result<()> {
     }
 }
 
+fn read_final_reply<T: DeserializeOwned>(response: &CloudResponse) -> Result<T> {
+    serde_json::from_slice(&response.body).map_err(|source| {
+        CloudTransportError::new("The Codewhale service returned an unreadable reply", source)
+            .into()
+    })
+}
+
+fn single_send_error(response: &CloudResponse) -> anyhow::Error {
+    if response.status == 401 {
+        CloudTransportError::new(
+            "The service refused the sign-in it had just accepted",
+            io::Error::other(response_error(response)),
+        )
+        .into()
+    } else {
+        response_error(response)
+    }
+}
+
 fn parse_json_body<T: DeserializeOwned>(body: &[u8]) -> Result<T> {
     serde_json::from_slice(body).context("The Codewhale service returned an invalid JSON response")
 }
@@ -3868,6 +3923,15 @@ impl std::error::Error for CloudTransportError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(self.source.as_ref())
     }
+}
+
+fn http_code(err: &anyhow::Error) -> Option<&str> {
+    err.downcast_ref::<CloudHttpError>()
+        .and_then(CloudHttpError::code)
+}
+
+fn still_pending(err: &anyhow::Error) -> bool {
+    http_code(err).is_some_and(|code| code.ends_with("_pending"))
 }
 
 /// Whether a failed mutating request may still have taken effect.

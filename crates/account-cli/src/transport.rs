@@ -12,16 +12,17 @@ use super::{
 const MAX_RESPONSE_BYTES: u64 = 256 * 1024;
 
 fn waits_for_a_computer(request: &CloudRequest) -> bool {
-    request.method == HttpMethod::Post
-        && (request.path == "/api/cloud-sessions"
-            || request
-                .path
-                .strip_prefix("/api/computers/")
-                .and_then(|path| {
-                    path.strip_suffix("/start")
-                        .or_else(|| path.strip_suffix("/pause"))
-                })
-                .is_some_and(|id| validate_resource_id(id, "Computer").is_ok()))
+    let computer = request.path.strip_prefix("/api/computers/");
+    let id = match request.method {
+        HttpMethod::Post if request.path == "/api/cloud-sessions" => return true,
+        HttpMethod::Post => computer.and_then(|path| {
+            path.strip_suffix("/start")
+                .or_else(|| path.strip_suffix("/pause"))
+        }),
+        HttpMethod::Delete => computer,
+        _ => None,
+    };
+    id.is_some_and(|id| validate_resource_id(id, "Computer").is_ok())
 }
 
 #[derive(Clone)]
@@ -94,7 +95,7 @@ impl ReqwestTransport {
                 "application/json"
             },
         );
-        // Hosted launch, computer start and computer pause wait for the
+        // Hosted launch and computer start, pause and delete wait for the
         // provider. Their HTTP deadline is separate from the guest's bounded
         // trial runtime.
         if waits_for_a_computer(&request) {

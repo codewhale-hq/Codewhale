@@ -222,19 +222,10 @@ fn read_reply<T: CloudTransport>(
     region: ComputeRegion,
     response: &CloudResponse,
 ) -> Result<ComputerResponse> {
-    if response.status == 401 {
-        return Err(CloudTransportError::new(
-            "The service refused the sign-in it had just accepted",
-            io::Error::other(response_error(response)),
-        )
-        .into());
-    }
     if !(200..300).contains(&response.status) {
-        return Err(response_error(response));
+        return Err(single_send_error(response));
     }
-    let reply: ComputerResponse = serde_json::from_slice(&response.body).map_err(|source| {
-        CloudTransportError::new("The Codewhale service returned an unreadable reply", source)
-    })?;
+    let reply: ComputerResponse = read_final_reply(response)?;
     account.snapshot().map_err(|err| {
         CloudTransportError::new(
             "The reply came after the signed-in account changed",
