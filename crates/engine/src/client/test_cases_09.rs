@@ -388,8 +388,8 @@ fn unified_live_models_extract_extended_limits_and_capabilities() {
 fn generic_listing_omitting_tools_stays_unclaimed() {
     let delta = catalog_delta_from_models_body(
         ProviderKind::Custom,
-        "opendesign".to_string(),
-        "https://amr-link.open-design.ai",
+        "example-relay".to_string(),
+        "https://relay.example",
         r#"{"data":[
             {"id":"relay-model","supported_parameters":["reasoning","include_reasoning"]},
             {"id":"explicit-off","tool_call":false,"supported_parameters":["tools"]},

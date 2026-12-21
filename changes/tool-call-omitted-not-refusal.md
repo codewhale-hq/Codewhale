@@ -1,10 +1,6 @@
 ---
 section: Fixed
+prs: #7896
+credit: @SparkofSpike
 ---
-Stopped treating a model listing that omits `tools` from `supported_parameters`
-or its feature list as an explicit refusal to call tools: for generic
-OpenAI-compatible route offerings, only an explicit `tool_call: false` /
-`supports_tools: false` / `capabilities.tools.supported: false` now marks
-native tool calls unsupported, so gateways with incomplete capability metadata
-(such as opendesign) no longer fail with "The selected provider offering does
-not support tool calls".
+A custom or relay provider whose model list does not mention tools no longer makes Codewhale refuse tool use for that model. Codewhale now blocks tools only when the provider says the model does not support them.
