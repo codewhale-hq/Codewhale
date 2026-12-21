@@ -2573,6 +2573,7 @@
   "ExecSandboxHelp": "Kebijakan sandbox untuk proses ini; setiap --sandbox selain danger-full-access (atau sandbox_mode yang setara dalam konfigurasi) menonaktifkan mode kepercayaan.",
   "ExecPromptHelp": "Prompt untuk dikirim ke model. Letakkan -- sebelum prompt yang diawali - atau memuat flag exec sebagai teks literal; gunakan --prompt-file - untuk membaca input standar.",
   "ExecFlagAfterPrompt": "{flag} muncul setelah prompt dan akan dianggap sebagai teks. Letakkan flag sebelum prompt, atau letakkan flag yang dimaksudkan sebagai teks literal setelah --.",
+  "ResumeIndexingHistory": "Mengindeks riwayat tersimpan sesi ini. Ini hanya diperlukan sekali dan dapat memakan waktu beberapa menit untuk sesi besar.",
   "InstructionNoticeHeader": "Instruksi tetap dipangkas atau dilewati sebelum sesi ini dimulai:",
   "InstructionNoticeMore": "…dan {count} lagi; daftar lengkap ada di /context report.",
   "InstructionNoticeLine": "instruksi: {scope} {label} ({origin}, {action}, {limit})",

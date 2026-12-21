@@ -23078,6 +23078,7 @@ mod acp_hooks {
 mod child_outcomes;
 mod conversation_modes;
 mod external_agent;
+mod item_index;
 mod literal_auto;
 mod setup_offers;
 mod steer_images;

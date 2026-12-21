@@ -2573,6 +2573,7 @@
   "ExecSandboxHelp": "Política de sandbox para esta ejecución; cualquier --sandbox distinto de danger-full-access (o un sandbox_mode equivalente en la configuración) desactiva el modo de confianza.",
   "ExecPromptHelp": "Prompt que se enviará al modelo. Coloca -- antes de un prompt que empiece con - o contenga una opción literal de exec; usa --prompt-file - para leer la entrada estándar.",
   "ExecFlagAfterPrompt": "{flag} aparece después del prompt y se trataría como texto. Coloca las opciones antes del prompt o, para usarlas como texto literal, después de --.",
+  "ResumeIndexingHistory": "Indexando el historial guardado de esta sesión. Solo hace falta una vez y puede tardar varios minutos si la sesión es grande.",
   "InstructionNoticeHeader": "Se recortaron u omitieron instrucciones permanentes antes de que empezara esta sesión:",
   "InstructionNoticeMore": "…y {count} más; la lista completa está en /context report.",
   "InstructionNoticeLine": "instrucciones: {scope} {label} ({origin}, {action}, {limit})",

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use codewhale_engine::runtime_threads::{
-    RuntimeTurnStatus, manager::CreateThreadRequest, manager::RuntimeThreadManager,
+    RuntimeTurnStatus, TurnRecord, manager::CreateThreadRequest, manager::RuntimeThreadManager,
     manager::ThreadDetail, manager::ThreadListFilter,
 };
 use codewhale_engine::session_manager::{
@@ -725,7 +725,11 @@ pub(super) fn stamp_session_provider_from_thread(
 /// Items are still repaired, just not here: `get_thread_detail` closes a
 /// terminal turn's leftovers in the snapshot it already holds.
 pub(super) fn thread_detail_has_live_work(detail: &ThreadDetail) -> bool {
-    detail.turns.iter().any(|turn| {
+    turns_have_live_work(&detail.turns)
+}
+
+pub(super) fn turns_have_live_work(turns: &[TurnRecord]) -> bool {
+    turns.iter().any(|turn| {
         matches!(
             turn.status,
             RuntimeTurnStatus::Queued | RuntimeTurnStatus::InProgress

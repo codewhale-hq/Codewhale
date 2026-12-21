@@ -4255,7 +4255,7 @@ impl RuntimeThreadStore {
         // as it found it — a `GET` that rewrote a file would violate that for
         // every reader, and the tests that snapshot a store to prove a route is
         // read-only would be right to fail. Caching is [`Self::cache_item_index`],
-        // called deliberately by the startup warm-up.
+        // called deliberately by the startup and resume warm-ups.
         if differs_from_cache {
             self.item_index_differs_from_cache
                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -4266,10 +4266,10 @@ impl RuntimeThreadStore {
     /// Build the item index and leave it on disk for the next process.
     ///
     /// The write belongs to a caller that has decided to pay for it — the
-    /// server's startup warm-up — and not to the reads it saves. A cache cannot
-    /// be wrong here, only absent: every id in the file is checked against the
-    /// directory listing before it is used, so a stale entry costs a record read
-    /// and nothing else.
+    /// server's startup warm-up or a terminal resume — and not to the reads it
+    /// saves. A cache cannot be wrong here, only absent: every id in the file is
+    /// checked against the directory listing before it is used, so a stale entry
+    /// costs a record read and nothing else.
     pub fn cache_item_index(&self) -> Result<()> {
         self.ensure_item_index()?;
         if !self.persist_caches {
@@ -4344,12 +4344,9 @@ impl RuntimeThreadStore {
 
     /// Publish the cache for the next process.
     ///
-    /// Deliberately not [`write_json_atomic`]: that one syncs the payload and
-    /// then the parent directory, which is what a durable record owes and what a
-    /// cache does not. Losing this file to a crash costs the next process one
-    /// full read — the state every process was in before it existed — so the
-    /// write is a plain rename over a temporary, atomic for readers and cheap
-    /// for the caller.
+    /// The temporary has a unique name, so two writers cannot touch each
+    /// other's, and it is synced before the rename, so a crash leaves either the
+    /// previous file or the whole new one.
     fn write_persisted_item_index(&self, by_item: &HashMap<String, String>) -> Result<()> {
         let Some(path) = self.item_index_path() else {
             return Ok(());
@@ -4359,17 +4356,8 @@ impl RuntimeThreadStore {
             schema_version: ITEM_INDEX_SCHEMA_VERSION,
             by_item: by_item.clone(),
         })?;
-        // Named for this process so two of them cannot overwrite each other's
-        // temporary; the rename below is what publishes it either way.
-        let temporary = path.with_file_name(format!(
-            "{ITEM_INDEX_CACHE_FILE}.{}.tmp",
-            std::process::id()
-        ));
-        fs::write(&temporary, payload)
-            .with_context(|| format!("Failed to write {}", temporary.display()))?;
-        fs::rename(&temporary, &path)
-            .with_context(|| format!("Failed to publish {}", path.display()))?;
-        Ok(())
+        codewhale_util::utils::write_atomic(&path, &payload)
+            .with_context(|| format!("Failed to publish {}", path.display()))
     }
 
     /// The turn an item belongs to, without materializing the record.

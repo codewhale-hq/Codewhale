@@ -2573,6 +2573,7 @@
   "ExecSandboxHelp": "本次執行的沙盒原則；danger-full-access 以外的任何 --sandbox（或設定中等效的 sandbox_mode）都會關閉信任模式。",
   "ExecPromptHelp": "傳送給模型的提示詞。若以 - 開頭或包含作為文字的 exec 旗標，請在提示詞前加 --；使用 --prompt-file - 讀取標準輸入。",
   "ExecFlagAfterPrompt": "{flag} 位於提示詞之後，會被視為文字。請將旗標放在提示詞之前，或將作為文字的旗標放在 -- 之後。",
+  "ResumeIndexingHistory": "正在為此工作階段的已儲存歷史建立索引。只需進行一次，大型工作階段可能需要幾分鐘。",
   "InstructionNoticeHeader": "常駐指令在此工作階段開始前已被截斷或略過：",
   "InstructionNoticeMore": "…另有 {count} 項；完整清單見 /context report。",
   "InstructionNoticeLine": "指令：{scope} {label}（{origin}, {action}, {limit}）",

@@ -1,7 +1,25 @@
 use anyhow::Result;
 use codewhale_protocol::MAX_CANONICAL_HISTORY_BYTES;
 
+use super::{RuntimeThreadManager, runtime_usage_partition_parent};
+use crate::runtime_threads::TurnRecord;
 use crate::session_manager::SavedSession;
+
+impl RuntimeThreadManager {
+    /// One thread's turns, as [`Self::get_thread_detail`] reports them, without
+    /// opening any item record.
+    pub async fn thread_turns(&self, id: &str) -> Result<Vec<TurnRecord>> {
+        let _projection = self.reconciled_projection(id).await?;
+        let store = self.store.clone();
+        let id = id.to_string();
+        history_owner_work(move || {
+            let mut turns = store.list_turns_for_thread(&id)?;
+            turns.retain(|turn| runtime_usage_partition_parent(turn).is_none());
+            Ok(turns)
+        })
+        .await
+    }
+}
 
 pub async fn history_owner_work<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,

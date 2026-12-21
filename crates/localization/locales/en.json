@@ -2573,6 +2573,7 @@
   "ExecSandboxHelp": "Sandbox policy for this run; any --sandbox other than danger-full-access (or an equivalent sandbox_mode in config) disables trust mode.",
   "ExecPromptHelp": "Prompt to send to the model. Put -- before a prompt starting with - or containing a literal exec flag; use --prompt-file - to read stdin.",
   "ExecFlagAfterPrompt": "{flag} appears after the prompt and would be treated as text. Put flags before the prompt, or put literal flag text after --.",
+  "ResumeIndexingHistory": "Indexing this session's saved history. This is needed once and can take several minutes for a large session.",
   "InstructionNoticeHeader": "Standing instructions were trimmed or skipped before this session started:",
   "InstructionNoticeMore": "…and {count} more; the full list is in /context report.",
   "InstructionNoticeLine": "instructions: {scope} {label} ({origin}, {action}, {limit})",

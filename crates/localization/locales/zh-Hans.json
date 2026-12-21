@@ -2573,6 +2573,7 @@
   "ExecSandboxHelp": "本次运行的沙箱策略；danger-full-access 以外的任何 --sandbox（或配置中等效的 sandbox_mode）都会关闭信任模式。",
   "ExecPromptHelp": "发送给模型的提示词。若以 - 开头或包含作为文本的 exec 标志，请在提示词前加 --；使用 --prompt-file - 读取标准输入。",
   "ExecFlagAfterPrompt": "{flag} 位于提示词之后，会被当作文本。请将标志放在提示词之前，或将作为文本的标志放在 -- 之后。",
+  "ResumeIndexingHistory": "正在为此会话的已保存历史建立索引。只需进行一次，大型会话可能需要几分钟。",
   "InstructionNoticeHeader": "常驻指令在本会话开始前已被截断或跳过：",
   "InstructionNoticeMore": "…另有 {count} 项；完整列表见 /context report。",
   "InstructionNoticeLine": "指令：{scope} {label}（{origin}, {action}, {limit}）",

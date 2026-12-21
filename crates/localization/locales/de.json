@@ -2573,6 +2573,7 @@
   "ExecSandboxHelp": "Sandbox-Richtlinie für diesen Lauf; jedes --sandbox außer danger-full-access (oder ein entsprechender sandbox_mode in der Konfiguration) deaktiviert den Vertrauensmodus.",
   "ExecPromptHelp": "Prompt für das Modell. Setze -- vor einen Prompt, der mit - beginnt oder eine exec-Option als wörtlichen Text enthält; --prompt-file - liest die Standardeingabe.",
   "ExecFlagAfterPrompt": "{flag} steht nach dem Prompt und würde als Text behandelt. Setze Optionen vor den Prompt oder wörtlichen Optionstext nach --.",
+  "ResumeIndexingHistory": "Der gespeicherte Verlauf dieser Sitzung wird indiziert. Das ist nur einmal nötig und kann bei einer großen Sitzung mehrere Minuten dauern.",
   "InstructionNoticeHeader": "Dauerhafte Anweisungen wurden vor Sitzungsbeginn gekürzt oder übersprungen:",
   "InstructionNoticeMore": "…und {count} weitere; die vollständige Liste steht in /context report.",
   "InstructionNoticeLine": "Anweisungen: {scope} {label} ({origin}, {action}, {limit})",

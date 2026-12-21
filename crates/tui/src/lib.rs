@@ -12279,6 +12279,35 @@ enum MountedHistoryIntent {
     Fork,
 }
 
+async fn index_saved_history(
+    runtime: &Arc<codewhale_engine::runtime_threads::manager::RuntimeThreadManager>,
+) {
+    let runtime = Arc::clone(runtime);
+    let mut indexing = std::pin::pin!(
+        codewhale_engine::runtime_threads::manager::history::history_owner_work(move || {
+            runtime.warm_item_index()
+        })
+    );
+    let indexed = match tokio::time::timeout(Duration::from_secs(1), &mut indexing).await {
+        Ok(indexed) => indexed,
+        Err(_) => {
+            let settings =
+                codewhale_runtime::settings::Settings::load_read_only().unwrap_or_default();
+            eprintln!(
+                "{}",
+                codewhale_localization::tr(
+                    codewhale_localization::resolve_locale(&settings.locale),
+                    codewhale_localization::MessageId::ResumeIndexingHistory,
+                )
+            );
+            indexing.await
+        }
+    };
+    if let Err(error) = indexed {
+        tracing::warn!(%error, "saved history could not be indexed before this resume");
+    }
+}
+
 async fn prepare_mounted_session(
     cli: &Cli,
     mut prepared: PreparedInteractiveConfig,
@@ -12499,6 +12528,7 @@ async fn prepare_mounted_session(
             || "inactive canonical owner could not admit its worker authority; no history mutation attempted".to_string(),
             |key| format!("retained operation {key}; worker authority could not be admitted; no mutation attempted"),
         ))?;
+    index_saved_history(&runtime).await;
     let binding = runtime.session_store_binding();
     let operation_key = cli
         .operation_key
@@ -20211,6 +20241,8 @@ mod mounted_history_tests {
     };
     use codewhale_engine::session_manager::{SavedSession, SessionGoalState, SessionWorkState};
     use codewhale_runtime::session_tree::{SessionEntryKind, SessionJournal};
+
+    include!("lib/mounted_history_item_index.rs");
 
     fn config() -> Config {
         let mut config = {

@@ -2573,6 +2573,7 @@
   "ExecSandboxHelp": "この実行のサンドボックスポリシー。danger-full-access 以外の --sandbox（または設定内の同等の sandbox_mode）は信頼モードを無効にします。",
   "ExecPromptHelp": "モデルに送信するプロンプト。- で始まる場合や exec のフラグを文字列として含む場合は、プロンプトの前に -- を置いてください。標準入力を読むには --prompt-file - を使用してください。",
   "ExecFlagAfterPrompt": "{flag} がプロンプトの後にあり、文字列として扱われます。フラグはプロンプトの前に置くか、文字列として渡す場合は -- の後に置いてください。",
+  "ResumeIndexingHistory": "このセッションの保存済み履歴の索引を作成しています。必要なのは一度だけですが、大きなセッションでは数分かかることがあります。",
   "InstructionNoticeHeader": "常設の指示は、このセッションの開始前に切り詰められたか、スキップされました:",
   "InstructionNoticeMore": "…ほか {count} 件。全一覧は /context report にあります。",
   "InstructionNoticeLine": "指示: {scope} {label} ({origin}, {action}, {limit})",

@@ -2573,6 +2573,7 @@
   "ExecSandboxHelp": "Política de sandbox d’aquesta execució; qualsevol --sandbox diferent de danger-full-access (o un sandbox_mode equivalent a la configuració) desactiva el mode de confiança.",
   "ExecPromptHelp": "Indicació que s’enviarà al model. Posa -- abans d’una indicació que comenci amb - o contingui una opció literal d’exec; fes servir --prompt-file - per llegir l’entrada estàndard.",
   "ExecFlagAfterPrompt": "{flag} apareix després de la indicació i es tractaria com a text. Posa les opcions abans de la indicació o, per usar-les com a text literal, després de --.",
+  "ResumeIndexingHistory": "S'està indexant l'historial desat d'aquesta sessió. Només cal fer-ho una vegada i pot trigar uns quants minuts si la sessió és gran.",
   "InstructionNoticeHeader": "S'han retallat o ometut instruccions permanents abans de començar aquesta sessió:",
   "InstructionNoticeMore": "…i {count} més; la llista completa és a /context report.",
   "InstructionNoticeLine": "instruccions: {scope} {label} ({origin}, {action}, {limit})",

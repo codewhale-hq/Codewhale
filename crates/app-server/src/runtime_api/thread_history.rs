@@ -1031,9 +1031,9 @@ async fn settle_prepared_history_operation(
         paths_equivalent_async(&thread.workspace, workspace).await,
         "reserved target workspace changed"
     );
-    let detail = runtime.get_thread_detail(&thread.id).await?;
+    let turns = runtime.thread_turns(&thread.id).await?;
     ensure!(
-        !super::sessions::thread_detail_has_live_work(&detail),
+        !super::sessions::turns_have_live_work(&turns),
         "reserved target has pending work"
     );
     let dir = sessions_dir.to_path_buf();
@@ -1107,7 +1107,7 @@ async fn settle_prepared_history_operation(
         if checkpoint != Some(saved.messages.len()) {
             if from == 0 {
                 ensure!(
-                    detail.turns.is_empty() && detail.items.is_empty(),
+                    turns.is_empty(),
                     "reserved target process history is unproven; recovery required"
                 );
             } else {
@@ -1241,9 +1241,9 @@ async fn mutate_in_owner(
                         || paths_equivalent_async(&thread.workspace, &request.workspace).await,
                     "Resume source workspace differs from selected admission"
                 );
-                let detail = runtime.get_thread_detail(runtime_thread_id).await?;
+                let turns = runtime.thread_turns(runtime_thread_id).await?;
                 ensure!(
-                    !super::sessions::thread_detail_has_live_work(&detail),
+                    !super::sessions::turns_have_live_work(&turns),
                     "selected history has pending work; wait before resume or fork"
                 );
                 let (snapshot, source) =
@@ -1347,9 +1347,9 @@ async fn mutate_in_owner(
                         shell_quote_path(&observed.metadata.workspace),
                         observed.metadata.id,
                     );
-                    let detail = runtime.get_thread_detail(&thread.id).await?;
+                    let turns = runtime.thread_turns(&thread.id).await?;
                     ensure!(
-                        !super::sessions::thread_detail_has_live_work(&detail),
+                        !super::sessions::turns_have_live_work(&turns),
                         "saved history holder has pending work"
                     );
                     let checkpoint = thread
@@ -1362,8 +1362,7 @@ async fn mutate_in_owner(
                     )?;
                     let released =
                         if codewhale_engine::runtime_threads::checkpoint_covers_every_turn(
-                            checkpoint,
-                            &detail.turns,
+                            checkpoint, &turns,
                         ) {
                             match covered {
                                 Some(len) if len == observed.messages.len() => {
@@ -1807,12 +1806,12 @@ async fn mutate_in_owner(
         }
     })
     .await?;
-    let detail = runtime.get_thread_detail(&thread.id).await?;
+    let turns = runtime.thread_turns(&thread.id).await?;
     ensure!(
-        !super::sessions::thread_detail_has_live_work(&detail),
+        !super::sessions::turns_have_live_work(&turns),
         "canonical target has pending work"
     );
-    if detail.turns.is_empty() && detail.items.is_empty() {
+    if turns.is_empty() {
         runtime
             .seed_thread_from_messages_with_history_operation(
                 &thread.id,

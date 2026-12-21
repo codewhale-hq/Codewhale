@@ -2573,6 +2573,7 @@
   "ExecSandboxHelp": "이번 실행의 샌드박스 정책입니다. danger-full-access 이외의 --sandbox(또는 설정의 동등한 sandbox_mode)는 신뢰 모드를 끕니다.",
   "ExecPromptHelp": "모델에 보낼 프롬프트입니다. -로 시작하거나 exec 플래그를 일반 텍스트로 포함하는 프롬프트 앞에는 --를 넣으세요. 표준 입력을 읽으려면 --prompt-file -를 사용하세요.",
   "ExecFlagAfterPrompt": "{flag}가 프롬프트 뒤에 있어 텍스트로 처리됩니다. 플래그는 프롬프트 앞에 넣고, 일반 텍스트로 사용할 플래그는 -- 뒤에 넣으세요.",
+  "ResumeIndexingHistory": "이 세션의 저장된 기록을 색인하고 있습니다. 한 번만 필요하며, 큰 세션은 몇 분 걸릴 수 있습니다.",
   "InstructionNoticeHeader": "상시 지침이 이 세션이 시작되기 전에 잘리거나 건너뛰어졌습니다:",
   "InstructionNoticeMore": "…외 {count}건. 전체 목록은 /context report에 있습니다.",
   "InstructionNoticeLine": "지침: {scope} {label} ({origin}, {action}, {limit})",
