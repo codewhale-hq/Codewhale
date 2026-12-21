@@ -8,6 +8,7 @@ pub mod history;
 mod native_fleet;
 mod permission_rules;
 mod refused_turn;
+mod session_cost;
 #[cfg(test)]
 mod session_key_admission;
 mod tool_receipts;
@@ -16,6 +17,7 @@ pub use permission_rules::{
     PermissionRuleView, PermissionRulesListing, PermissionRulesUnavailable, StalePermissionToken,
     StandingGrantView, StandingGrantsListing, StandingRuleIneligible,
 };
+use session_cost::merge_legacy;
 pub(super) use tool_receipts::redact_runtime_tool_history;
 pub use tool_receipts::{receipt_secret_values, tool_receipt_detail};
 use workspace_mcp::WorkspaceMcpAuth;
@@ -10398,16 +10400,6 @@ impl RuntimeThreadManager {
                     *count = count.saturating_add(u64::from(value));
                 }
             }
-            let merge_legacy = |total: &mut f64, old: f64, all: f64, current: f64| -> Result<()> {
-                anyhow::ensure!(
-                    total.is_finite()
-                        && *total + f64::EPSILON >= old
-                        && all + f64::EPSILON >= current,
-                    "session cost has no exact legacy/source decomposition"
-                );
-                *total = (*total - old).max((all - current).max(0.0)) + old;
-                Ok(())
-            };
             merge_legacy(
                 &mut cost.session_cost_usd,
                 old_primary.usd,
