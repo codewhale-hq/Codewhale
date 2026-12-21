@@ -136,7 +136,7 @@ ${hash}  codew
       assert.equal(downloads.length, 2);
       assert.ok(downloads.some(url => url.endsWith("/codewhale-macos-arm64")));
       assert.ok(!downloads.some(url => url.endsWith("/codew-macos-arm64")));
-      assert.ok(downloads.every(url => url.startsWith("https://github.com/codewhale-hq/CodeWhale/releases/download/v0.9.11/")));
+      assert.ok(downloads.every(url => url.startsWith("https://github.com/codewhale-hq/Codewhale/releases/download/v0.9.11/")));
     }
     f.untouched();
   });
