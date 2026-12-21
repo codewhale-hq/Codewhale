@@ -42,8 +42,8 @@ pub const GITHUB_MIGRATION_HELP: &str = r#"Install the official GitHub release i
   command -v codewhale codew
 Future updates: "$codewhale_install_dir/codewhale" update
 Keep the chosen PATH directory in your shell profile after verifying it.
-Windows: https://github.com/codewhale-hq/CodeWhale/releases/latest
-PATH and migration: https://github.com/codewhale-hq/CodeWhale/blob/main/docs/INSTALL.md"#;
+Windows: https://github.com/codewhale-hq/Codewhale/releases/latest
+PATH and migration: https://github.com/codewhale-hq/Codewhale/blob/main/docs/INSTALL.md"#;
 
 pub const DESKTOP_APP_UPDATE: &str = "Codewhale > Check for Updates";
 

@@ -72,7 +72,7 @@ Anything that targets the DeepSeek provider API stays exactly as it was:
   `api.deepseeki.com` is not an official DeepSeek endpoint and is no
   longer recognized in any URL heuristic; it is not offered as a
   fallback (#1079).
-- **GitHub repository URL**: `https://github.com/codewhale-hq/CodeWhale`.
+- **GitHub repository URL**: `https://github.com/codewhale-hq/Codewhale`.
   The old `Hmbown/DeepSeek-TUI` URL redirects there during the transition.
 - **Homebrew tap and formula**: the formula is `codewhale`. The tap GitHub
   repo is still `Hmbown/homebrew-deepseek-tui` until it is renamed;
@@ -249,7 +249,7 @@ to Codewhale; the official DeepSeek provider, model IDs, env vars, and
 ## Reporting issues with the rename
 
 If your install broke during the migration, please open an issue at
-<https://github.com/codewhale-hq/CodeWhale/issues> and include:
+<https://github.com/codewhale-hq/Codewhale/issues> and include:
 
 - The output of `codewhale --version` (or `deepseek --version` if you're
   still on the shim).

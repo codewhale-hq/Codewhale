@@ -8,11 +8,11 @@ ManifestVersion: 1.12.0
 
 Publisher: Hmbown
 PublisherUrl: https://github.com/Hmbown
-PublisherSupportUrl: https://github.com/codewhale-hq/CodeWhale/issues
+PublisherSupportUrl: https://github.com/codewhale-hq/Codewhale/issues
 PackageName: CodeWhale
-PackageUrl: https://github.com/codewhale-hq/CodeWhale
+PackageUrl: https://github.com/codewhale-hq/Codewhale
 License: MIT
-LicenseUrl: https://github.com/codewhale-hq/CodeWhale/blob/main/LICENSE
+LicenseUrl: https://github.com/codewhale-hq/Codewhale/blob/main/LICENSE
 Copyright: Copyright (c) Hmbown
 ShortDescription: Terminal coding agent for supported hosted and local models
 Description: |
@@ -28,10 +28,10 @@ Tags:
   - ai
   - coding-agent
   - rust
-ReleaseNotesUrl: https://github.com/codewhale-hq/CodeWhale/releases/tag/v0.10.5
+ReleaseNotesUrl: https://github.com/codewhale-hq/Codewhale/releases/tag/v0.10.5
 Documentations:
   - DocumentLabel: Install guide
-    DocumentUrl: https://github.com/codewhale-hq/CodeWhale/blob/main/docs/INSTALL.md
+    DocumentUrl: https://github.com/codewhale-hq/Codewhale/blob/main/docs/INSTALL.md
 
 InstallerType: portable
 Commands:

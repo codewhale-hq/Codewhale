@@ -359,7 +359,7 @@ fn client_user_agent(_api_provider: ProviderKind) -> &'static str {
     concat!(
         "Mozilla/5.0 (compatible; codewhale/",
         env!("CARGO_PKG_VERSION"),
-        "; +https://github.com/codewhale-hq/CodeWhale)"
+        "; +https://github.com/codewhale-hq/Codewhale)"
     )
 }
 
@@ -3289,7 +3289,7 @@ pub async fn verify_provider_api_key(
         .user_agent(concat!(
             "Mozilla/5.0 (compatible; codewhale/",
             env!("CARGO_PKG_VERSION"),
-            "; +https://github.com/codewhale-hq/CodeWhale)"
+            "; +https://github.com/codewhale-hq/Codewhale)"
         ))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(15))

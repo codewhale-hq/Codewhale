@@ -1,4 +1,4 @@
 ---
 section: Fixed
 ---
-Website facts, release links and the install script now use the canonical `codewhale-hq/Codewhale` repository URL.
+The website, both install scripts, the updater, package metadata and in-app links now use the canonical `codewhale-hq/Codewhale` repository URL.

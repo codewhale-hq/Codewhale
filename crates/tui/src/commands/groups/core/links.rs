@@ -65,7 +65,7 @@ fn render_links(
     );
     let _ = writeln!(
         message,
-        "{} `https://github.com/codewhale-hq/CodeWhale`",
+        "{} `https://github.com/codewhale-hq/Codewhale`",
         label("links_git_hub")?
     );
     let _ = writeln!(

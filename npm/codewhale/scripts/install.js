@@ -127,7 +127,7 @@ function resolveRepo(env = process.env) {
     env.CODEWHALE_GITHUB_REPO ||
     env.DEEPSEEK_TUI_GITHUB_REPO ||
     env.DEEPSEEK_GITHUB_REPO ||
-    "codewhale-hq/CodeWhale"
+    "codewhale-hq/Codewhale"
   );
 }
 
@@ -271,7 +271,7 @@ function installFailureHint(error) {
     "    CODEWHALE_RELEASE_BASE_URL=https://<mirror>/<release-asset-directory>/",
     "  or CODEWHALE_USE_CNB_MIRROR=1 on Linux x64.",
     "  The directory must contain codewhale-artifacts-sha256.txt and the platform binaries.",
-    "  See https://github.com/codewhale-hq/CodeWhale/blob/main/docs/INSTALL.md#npm-binary-download-times-out",
+    "  See https://github.com/codewhale-hq/Codewhale/blob/main/docs/INSTALL.md#npm-binary-download-times-out",
   ].join("\n");
 }
 
@@ -1437,7 +1437,7 @@ async function raceFirstPartyManifests(sources, options) {
 
 async function selectReleaseSource(options) {
   const version = options.version;
-  const repo = options.repo || "codewhale-hq/CodeWhale";
+  const repo = options.repo || "codewhale-hq/Codewhale";
   const env = options.env || process.env;
   const platform =
     options.platform === undefined || options.platform === null

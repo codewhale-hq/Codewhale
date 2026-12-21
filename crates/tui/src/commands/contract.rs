@@ -8433,7 +8433,7 @@ mod tests {
         let mut app = control_test_app(&tmpdir);
         init_control_git_repo(
             tmpdir.path(),
-            &format!("https://hunter:{secret}@github.com/codewhale-hq/CodeWhale.git"),
+            &format!("https://hunter:{secret}@github.com/codewhale-hq/Codewhale.git"),
             "main",
         );
 
@@ -8442,11 +8442,11 @@ mod tests {
             let mut parts = bundle.parts();
             let facet = parts.control.as_deref_mut().expect("control slot");
             let target = facet.resolve_hosted_work_target().expect("target");
-            assert_eq!(target.repo, "codewhale-hq/CodeWhale");
+            assert_eq!(target.repo, "codewhale-hq/Codewhale");
             assert_eq!(target.branch, "main");
             assert_eq!(
                 target.url,
-                "https://app.codewhale.net/work?repo=codewhale-hq%2FCodeWhale&branch=main"
+                "https://app.codewhale.net/work?repo=codewhale-hq%2FCodewhale&branch=main"
             );
             assert!(!target.url.contains(secret));
             assert!(!target.repo.contains(secret));

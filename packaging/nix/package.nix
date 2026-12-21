@@ -126,7 +126,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   meta = {
     description = "Provider-neutral coding agent for the terminal";
-    homepage = "https://github.com/codewhale-hq/CodeWhale";
+    homepage = "https://github.com/codewhale-hq/Codewhale";
     license = lib.licenses.mit;
     mainProgram = "codewhale";
   };

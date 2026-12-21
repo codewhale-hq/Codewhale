@@ -507,7 +507,7 @@ else
       say "This installer does not edit fish's configuration. Put $install_dir first on PATH in future shells (run once):"
       say "  fish_add_path \"$path_dir\""
       say "It takes effect in this fish shell and in new ones (fish 3.2 or newer)."
-      say "PATH help: https://github.com/codewhale-hq/CodeWhale/blob/main/docs/INSTALL.md#put-it-on-your-path"
+      say "PATH help: https://github.com/codewhale-hq/Codewhale/blob/main/docs/INSTALL.md#put-it-on-your-path"
       say ""
       say "Then check it:"
       say "  codewhale --version"
@@ -544,7 +544,7 @@ else
         say "  $persist_line"
         say "To undo that later, delete the three lines between and including the marker lines."
       fi
-      say "PATH help: https://github.com/codewhale-hq/CodeWhale/blob/main/docs/INSTALL.md#put-it-on-your-path"
+      say "PATH help: https://github.com/codewhale-hq/Codewhale/blob/main/docs/INSTALL.md#put-it-on-your-path"
       say ""
       say "Run this now, in this shell:"
       say "  export PATH=\"$path_dir:\$PATH\"; hash -r"
@@ -553,11 +553,11 @@ else
       ;;
     unsafe-path)
       say "Add $install_dir first to PATH in your shell's startup file; its name contains shell-special characters, so no command line is printed for it and nothing was edited."
-      say "PATH help: https://github.com/codewhale-hq/CodeWhale/blob/main/docs/INSTALL.md#put-it-on-your-path"
+      say "PATH help: https://github.com/codewhale-hq/Codewhale/blob/main/docs/INSTALL.md#put-it-on-your-path"
       ;;
     *)
       say "Add $install_dir first to PATH in your shell's startup file; this installer has no PATH line for ${shell_name:-an unknown shell} and edited nothing."
-      say "PATH help: https://github.com/codewhale-hq/CodeWhale/blob/main/docs/INSTALL.md#put-it-on-your-path"
+      say "PATH help: https://github.com/codewhale-hq/Codewhale/blob/main/docs/INSTALL.md#put-it-on-your-path"
       say ""
       say "Until then, run it by its full path:"
       say "  \"$install_dir/codewhale\" --version"

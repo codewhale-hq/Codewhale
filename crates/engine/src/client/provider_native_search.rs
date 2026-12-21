@@ -1261,14 +1261,14 @@ mod tests {
                     "type": "web_search_call",
                     "action": {
                         "type": "open_page",
-                        "url": "https://github.com/codewhale-hq/CodeWhale"
+                        "url": "https://github.com/codewhale-hq/Codewhale"
                     }
                 },
                 {
                     "type": "message",
                     "content": [{
                         "type": "output_text",
-                        "text": "Official repository: https://github.com/codewhale-hq/CodeWhale",
+                        "text": "Official repository: https://github.com/codewhale-hq/Codewhale",
                         "annotations": []
                     }]
                 }
@@ -1279,12 +1279,12 @@ mod tests {
 
         assert_eq!(
             parsed.answer.as_deref(),
-            Some("Official repository: https://github.com/codewhale-hq/CodeWhale")
+            Some("Official repository: https://github.com/codewhale-hq/Codewhale")
         );
         assert_eq!(parsed.citations.len(), 1);
         assert_eq!(
             parsed.citations[0].url,
-            "https://github.com/codewhale-hq/CodeWhale"
+            "https://github.com/codewhale-hq/Codewhale"
         );
     }
 

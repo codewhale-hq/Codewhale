@@ -124,11 +124,11 @@ function unsupportedBuildHint() {
     "",
     "Or build from a checkout:",
     "",
-    "  git clone https://github.com/codewhale-hq/CodeWhale.git",
-    "  cd CodeWhale",
+    "  git clone https://github.com/codewhale-hq/Codewhale.git",
+    "  cd Codewhale",
     "  cargo install --path crates/cli --locked   # single binary",
     "",
-    "See https://github.com/codewhale-hq/CodeWhale/blob/main/docs/INSTALL.md",
+    "See https://github.com/codewhale-hq/Codewhale/blob/main/docs/INSTALL.md",
     "for cross-compilation, mirror, Linux ARM64, FreeBSD, and winget specifics.",
   ].join("\n");
 }
@@ -140,7 +140,7 @@ function openHarmonyDirections() {
     "  curl -fsSL https://codewhale.net/install.sh | sh",
     "",
     "Or build the native aarch64-unknown-linux-ohos binary from source by following",
-    "\"Cross-Compiling To OpenHarmony\" in docs/HarmonyOS.md of codewhale-hq/CodeWhale.",
+    "\"Cross-Compiling To OpenHarmony\" in docs/HarmonyOS.md of codewhale-hq/Codewhale.",
   ].join("\n");
 }
 
@@ -163,7 +163,7 @@ function ensureTrailingSlash(baseUrl) {
   return trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
 }
 
-function githubReleaseBaseUrl(version, repo = "codewhale-hq/CodeWhale") {
+function githubReleaseBaseUrl(version, repo = "codewhale-hq/Codewhale") {
   return `https://github.com/${repo}/releases/download/v${version}/`;
 }
 
@@ -201,7 +201,7 @@ function isCnbSupportedTarget(
   return platform === "linux" && arch === "x64";
 }
 
-function releaseBaseUrl(version, repo = "codewhale-hq/CodeWhale") {
+function releaseBaseUrl(version, repo = "codewhale-hq/Codewhale") {
   // CODEWHALE_RELEASE_BASE_URL is the canonical override.
   // DEEPSEEK_TUI_RELEASE_BASE_URL / DEEPSEEK_RELEASE_BASE_URL are legacy aliases.
   const override = explicitReleaseBase();
@@ -233,7 +233,7 @@ function shouldRaceFirstPartyMirrors(
   );
 }
 
-function firstPartyReleaseSources(version, repo = "codewhale-hq/CodeWhale") {
+function firstPartyReleaseSources(version, repo = "codewhale-hq/Codewhale") {
   return [
     {
       id: "github",
@@ -264,11 +264,11 @@ function assertCnbMirrorSupportedPlatform(
   );
 }
 
-function releaseAssetUrl(baseName, version, repo = "codewhale-hq/CodeWhale") {
+function releaseAssetUrl(baseName, version, repo = "codewhale-hq/Codewhale") {
   return releaseAssetUrlFromBase(baseName, releaseBaseUrl(version, repo));
 }
 
-function checksumManifestUrl(version, repo = "codewhale-hq/CodeWhale") {
+function checksumManifestUrl(version, repo = "codewhale-hq/Codewhale") {
   return releaseAssetUrl(CHECKSUM_MANIFEST, version, repo);
 }
 

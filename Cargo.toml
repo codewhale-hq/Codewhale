@@ -60,7 +60,7 @@ edition = "2024"
 # The floor is what CI's MSRV job builds (1.98), required by monty 1.7.0.
 rust-version = "1.98"
 license = "MIT"
-repository = "https://github.com/codewhale-hq/CodeWhale"
+repository = "https://github.com/codewhale-hq/Codewhale"
 
 # Record the policy CI already applies via `RUSTFLAGS: -Dwarnings`.
 # Member crates opt in with `[lints] workspace = true`. This does not add

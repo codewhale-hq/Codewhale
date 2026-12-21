@@ -74,7 +74,7 @@ crate_index_path() {
 
 crate_index_has() {
   local body
-  body="$(curl -fsSL -A "CodeWhale release (https://github.com/codewhale-hq/CodeWhale)" \
+  body="$(curl -fsSL -A "CodeWhale release (https://github.com/codewhale-hq/Codewhale)" \
     "https://index.crates.io/$(crate_index_path "$1")" 2>/dev/null)" || return 1
   grep -qF "\"vers\":\"$2\"" <<<"${body}"
 }

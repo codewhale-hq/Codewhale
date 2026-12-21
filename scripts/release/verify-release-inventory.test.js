@@ -11,7 +11,7 @@ const { allReleaseAssetNames, CHECKSUM_MANIFEST, CHECKSUM_SIGNATURE } = require(
 const compiledHosts = require("../../npm/codewhale/scripts/compiled-hosts");
 const { run } = require("./verify-release-inventory");
 
-const REPO = "codewhale-hq/CodeWhale";
+const REPO = "codewhale-hq/Codewhale";
 const TAG = "v0.10.1";
 
 function escapeRegExp(value) {

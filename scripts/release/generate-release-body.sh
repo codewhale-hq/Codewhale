@@ -69,7 +69,7 @@ curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION="${tag}" sh
 For Windows, use the matching installer or archive below. For an existing
 direct install, run \`codewhale update\`; it prints the executable path and
 keeps newer builds. If the install directory is occupied by a different build,
-use the fresh-directory migration in [the installation guide](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/INSTALL.md).
+use the fresh-directory migration in [the installation guide](https://github.com/codewhale-hq/Codewhale/blob/main/docs/INSTALL.md).
 
 ### Secondary packaging — npm and Cargo
 
@@ -189,7 +189,7 @@ fi
 
 cat <<EOF
 
-See [CHANGELOG.md](https://github.com/codewhale-hq/CodeWhale/blob/main/CHANGELOG.md) for full notes and [docs/CHANGELOG_ARCHIVE.md](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/CHANGELOG_ARCHIVE.md) for older releases.
+See [CHANGELOG.md](https://github.com/codewhale-hq/Codewhale/blob/main/CHANGELOG.md) for full notes and [docs/CHANGELOG_ARCHIVE.md](https://github.com/codewhale-hq/Codewhale/blob/main/docs/CHANGELOG_ARCHIVE.md) for older releases.
 EOF
 }
 
@@ -198,7 +198,7 @@ if (( ${#body} >= 125000 )); then
   if [[ -z "${details}" ]]; then
     summary=""
   fi
-  details="The full notes exceed GitHub's release-description limit. Read the [complete changelog for ${tag}](https://github.com/codewhale-hq/CodeWhale/blob/${tag}/CHANGELOG.md)."
+  details="The full notes exceed GitHub's release-description limit. Read the [complete changelog for ${tag}](https://github.com/codewhale-hq/Codewhale/blob/${tag}/CHANGELOG.md)."
   body="$(render_body)"
 fi
 if (( ${#body} >= 125000 )); then

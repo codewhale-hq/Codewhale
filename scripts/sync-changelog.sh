@@ -34,7 +34,7 @@ awk -v keep="$KEEP" '
 printf '%s\n' \
   '---' \
   '' \
-  'Older releases: [CHANGELOG.md](https://github.com/codewhale-hq/CodeWhale/blob/main/CHANGELOG.md) and [docs/CHANGELOG_ARCHIVE.md](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/CHANGELOG_ARCHIVE.md).' \
+  'Older releases: [CHANGELOG.md](https://github.com/codewhale-hq/Codewhale/blob/main/CHANGELOG.md) and [docs/CHANGELOG_ARCHIVE.md](https://github.com/codewhale-hq/Codewhale/blob/main/docs/CHANGELOG_ARCHIVE.md).' \
   >> "$tmp"
 if [ "$CHECK" = 1 ]; then
   if cmp -s "$tmp" "$root/crates/tui/CHANGELOG.md"; then

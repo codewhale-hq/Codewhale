@@ -5,9 +5,9 @@ use codewhale_command_contract::handler::{
 use codewhale_command_contract::metadata::{CommandInfo, RegisterCommand};
 use codewhale_command_contract::outcome::CommandResult;
 
-pub const SECURITY_POLICY_URL: &str = "https://github.com/codewhale-hq/CodeWhale/security/policy";
+pub const SECURITY_POLICY_URL: &str = "https://github.com/codewhale-hq/Codewhale/security/policy";
 pub const FEATURE_URL: &str =
-    "https://github.com/codewhale-hq/CodeWhale/issues/new?template=feature_request.yml";
+    "https://github.com/codewhale-hq/Codewhale/issues/new?template=feature_request.yml";
 
 pub struct ClearCmd;
 impl<A: From<ClearedConversation>> RegisterCommand<CommandResult<A>> for ClearCmd {

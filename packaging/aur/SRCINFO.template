@@ -20,11 +20,11 @@ pkgbase = codewhale-bin
 	conflicts = deepseek-tui-bin
 	replaces = deepseek-tui-bin
 	options = !strip
-	source = LICENSE-@PKGVER@::https://raw.githubusercontent.com/codewhale-hq/CodeWhale/v@PKGVER@/LICENSE
+	source = LICENSE-@PKGVER@::https://raw.githubusercontent.com/codewhale-hq/Codewhale/v@PKGVER@/LICENSE
 	sha256sums = @LICENSE_SHA256@
-	source_x86_64 = codewhale-bin-@PKGVER@-x86_64.tar.gz::https://github.com/codewhale-hq/CodeWhale/releases/download/v@PKGVER@/codewhale-linux-x64.tar.gz
+	source_x86_64 = codewhale-bin-@PKGVER@-x86_64.tar.gz::https://github.com/codewhale-hq/Codewhale/releases/download/v@PKGVER@/codewhale-linux-x64.tar.gz
 	sha256sums_x86_64 = @X86_64_SHA256@
-	source_aarch64 = codewhale-bin-@PKGVER@-aarch64.tar.gz::https://github.com/codewhale-hq/CodeWhale/releases/download/v@PKGVER@/codewhale-linux-arm64.tar.gz
+	source_aarch64 = codewhale-bin-@PKGVER@-aarch64.tar.gz::https://github.com/codewhale-hq/Codewhale/releases/download/v@PKGVER@/codewhale-linux-arm64.tar.gz
 	sha256sums_aarch64 = @AARCH64_SHA256@
 
 pkgname = codewhale-bin

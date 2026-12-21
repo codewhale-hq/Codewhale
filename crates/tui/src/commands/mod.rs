@@ -2082,7 +2082,7 @@ mod tests {
             let msg = result.message.expect("links commands should return text");
             assert!(msg.contains("https://codewhale.net/en/docs"));
             assert!(msg.contains("https://codewhale.net/en/community"));
-            assert!(msg.contains("https://github.com/codewhale-hq/CodeWhale"));
+            assert!(msg.contains("https://github.com/codewhale-hq/Codewhale"));
             assert!(msg.contains("https://app.codewhale.net"));
             assert!(msg.contains("separate sign-in"));
             assert!(msg.contains("not connected to the current local session"));

@@ -335,7 +335,7 @@ function transformWebSnapshot(operation, value) {
 }
 
 // src/builtin/shared/github-adapter.ts
-var REPOSITORY = "codewhale-hq/CodeWhale";
+var REPOSITORY = "codewhale-hq/Codewhale";
 function row2(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid GitHub snapshot");
   return value;

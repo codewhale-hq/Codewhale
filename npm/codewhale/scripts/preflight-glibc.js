@@ -75,13 +75,13 @@ function buildFromSourceHint() {
     "",
     "Or build from a checkout:",
     "",
-    "  git clone https://github.com/codewhale-hq/CodeWhale.git",
-    "  cd CodeWhale",
+    "  git clone https://github.com/codewhale-hq/Codewhale.git",
+    "  cd Codewhale",
     "  cargo install --path crates/cli --locked",
     "  bin=$(dirname \"$(command -v codewhale)\")",
     "  ln -sf \"$bin/codewhale\" \"$bin/codew\"",
     "",
-    "See https://github.com/codewhale-hq/CodeWhale/blob/main/docs/INSTALL.md",
+    "See https://github.com/codewhale-hq/Codewhale/blob/main/docs/INSTALL.md",
   ].join("\n");
 }
 

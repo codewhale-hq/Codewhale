@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const test = require("node:test");
 const os = require("os");
+const fs = require("node:fs");
 
 const ARTIFACTS_PATH = path.join(__dirname, "..", "scripts", "artifacts.js");
 
@@ -237,7 +238,7 @@ test("validateReleaseUrl enforces HTTPS and allowlisted release hosts", () => {
   const { redactUrl, validateReleaseUrl } = require(ARTIFACTS_PATH);
 
   assert.equal(
-    validateReleaseUrl("https://github.com/codewhale-hq/CodeWhale/releases/download/v1.0.0/asset").hostname,
+    validateReleaseUrl("https://github.com/codewhale-hq/Codewhale/releases/download/v1.0.0/asset").hostname,
     "github.com",
   );
   assert.equal(
@@ -289,4 +290,14 @@ test("validateReleaseUrl enforces HTTPS and allowlisted release hosts", () => {
     redactUrl("http://user:secret@not a valid host/path"),
     "http://not a valid host/path",
   );
+});
+
+test("source build hints enter the directory their clone creates", () => {
+  for (const file of ["artifacts.js", "preflight-glibc.js"]) {
+    const source = fs.readFileSync(path.join(__dirname, "..", "scripts", file), "utf8");
+    const [, cloned, entered] = source.match(
+      /git clone https:\/\/github\.com\/codewhale-hq\/([\w-]+)\.git",\s*" *cd ([\w-]+)"/,
+    );
+    assert.equal(entered, cloned, file);
+  }
 });

@@ -31,7 +31,7 @@ function resolveRepo() {
     process.env.CODEWHALE_GITHUB_REPO ||
     process.env.DEEPSEEK_TUI_GITHUB_REPO ||
     process.env.DEEPSEEK_GITHUB_REPO ||
-    "codewhale-hq/CodeWhale"
+    "codewhale-hq/Codewhale"
   );
 }
 
