@@ -597,7 +597,7 @@ owner = "crates/engine/src/session_manager.rs"
 [[feature]]
 id = "memory"
 name = "User memory"
-summary = "Opt-in local store of preferences and conventions that persists across sessions."
+summary = "Keep preferences across sessions with opt-in local memory. Reuse expired checkpoint names without resetting revisions."
 status = "flagged"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/MEMORY.md"
@@ -617,7 +617,7 @@ owner = "crates/skills/src"
 [[feature]]
 id = "plugins"
 name = "Plugins"
-summary = "Install, review and trust bundles, see their source, authorize bundled DSH UI, preview packages, and restore snapshots."
+summary = "Review, install and trust bundles, authorize DSH UI and restore snapshots. Saved catalogs share a 1 MiB limit."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/PLUGINS.md"
@@ -626,7 +626,7 @@ owner = "crates/plugins/src"
 [[feature]]
 id = "computer-use"
 name = "Computer Use"
-summary = "Isolated Mac background container with window-scoped sharing, virtual display parking and a live MCP App viewport."
+summary = "Install Computer Use from the catalog for isolated Mac sessions, window sharing, display parking and a live MCP view."
 status = "experimental"
 surfaces = { tui = "preview", desktop = "preview", web = "preview", api = "preview" }
 docs = "docs/PLUGIN_BUNDLES.md"

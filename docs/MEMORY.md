@@ -213,6 +213,16 @@ enabled = true                    # default false; or set DEEPSEEK_MEMORY=on
 | Backend               | `off`                         | `[memory] backend = "native"`         |
 | Store root            | `~/.codewhale/memory/`        | derived from `memory_path`            |
 
+## Reusing a checkpoint name
+
+When a session checkpoint expires, `resume` can no longer recover it.
+To save a new checkpoint with the same name, omit the expected revision.
+The new revision continues the previous sequence. A save that supplies the
+expired receipt returns `RevisionConflict`.
+
+If another writer saved first, read the current checkpoint before deciding
+whether to replace it. An active checkpoint still requires its current revision.
+
 ## Related
 
 - `docs/SUBAGENTS.md` — sub-agents inherit memory and can use the
