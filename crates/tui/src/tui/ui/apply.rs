@@ -1674,7 +1674,7 @@ async fn apply_command_result_inner(
     // cannot land between these reads and their use: the dispatcher owns the
     // command result being applied.
     let task_manager = app.task_manager();
-    if app.pending_fresh_session.is_some()
+    if session_confirmation_pending(app)
         && !matches!(
             result.action.as_ref(),
             None | Some(
@@ -1984,7 +1984,7 @@ async fn apply_command_result_inner(
                     .await;
                 let _ = engine_handle.try_send(Op::ListSubAgents);
                 if is_full_reset {
-                    persist_full_reset_snapshot(app);
+                    finish_or_hold_launch_reset(app);
                 }
             }
             AppAction::SetWorkspaceTrust { trusted, save } => {

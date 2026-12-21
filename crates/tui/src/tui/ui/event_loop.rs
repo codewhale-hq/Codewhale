@@ -359,7 +359,10 @@ pub(super) fn persist_settled_session_on_shutdown(
     app: &mut App,
     handle: &persistence_actor::PersistActorHandle,
 ) -> Result<bool, String> {
-    if turn_unsettled_for_shutdown(app) || app.current_session_id.is_none() {
+    if turn_unsettled_for_shutdown(app)
+        || app.current_session_id.is_none()
+        || app.pending_launch.is_some()
+    {
         return Ok(false);
     }
     let manager = SessionManager::default_location().map_err(|error| error.to_string())?;
@@ -603,30 +606,6 @@ async fn await_terminal_snapshot_with_timeout<T>(
     })?
 }
 
-/// Require the exact Engine identity before a startup submit consumes its draft.
-pub(crate) async fn await_engine_session_sync(
-    engine_handle: &EngineHandle,
-    session_id: Option<&str>,
-    owner: Option<&codewhale_engine::session_manager::SessionWriteOwner>,
-) -> Result<()> {
-    let snapshot = tokio::time::timeout(
-        LAUNCH_SESSION_SYNC_WAIT,
-        engine_handle.get_session_snapshot(),
-    )
-    .await
-    .map_err(|_| {
-        anyhow::anyhow!("The Engine session has not been confirmed; the draft is preserved.")
-    })??;
-    anyhow::ensure!(
-        session_id == Some(snapshot.session_id.as_str())
-            && owner
-                .zip(snapshot.source.as_ref())
-                .is_some_and(|(owner, source)| owner.matches_source(source)),
-        "The Engine session acknowledgement does not match this UI; the draft is preserved."
-    );
-    Ok(())
-}
-
 fn persist_current_session_goal(app: &App) -> Result<(), String> {
     let session_id = app
         .current_session_id
@@ -757,10 +736,7 @@ async fn apply_launch_action(
         }
         crate::tui::underwater::LaunchAction::ReturnToSession => app.launch.dismiss(),
         crate::tui::underwater::LaunchAction::NewSession => {
-            let result = begin_launch_session(app, None);
-            if apply_command_result(terminal, app, engine_handle, config, result).await? {
-                return Ok(true);
-            }
+            confirm_launch(terminal, app, engine_handle, config).await?;
         }
         crate::tui::underwater::LaunchAction::ResumeSession(session_id) => {
             crate::tui::underwater::open_launch_resume_confirm(app, &session_id);
@@ -1999,7 +1975,11 @@ async fn submit_decided_composer_input(
     protect_paste: bool,
     now: Instant,
 ) -> Result<bool> {
-    if app.pending_fresh_session.is_some() {
+    if app.pending_fresh_session.is_some()
+        || (app.pending_launch.is_some()
+            && looks_like_slash_command_input(&app.input)
+            && commands::pending_session_control_command(&app.input))
+    {
         if looks_like_slash_command_input(&app.input)
             && commands::pending_session_control_command(&app.input)
             && app.composer_enter_would_submit(protect_paste, now)
@@ -2050,26 +2030,13 @@ async fn submit_decided_composer_input(
         }
     }
 
-    if app.launch.visible {
-        app.launch.dissolve_card(app.ambient_clock_ms);
-        if launch_submit_held(app, protect_paste, now) {
-            return Ok(false);
+    if app.launch.visible || app.pending_launch.is_some() {
+        if app.launch.visible {
+            app.launch.dissolve_card(app.ambient_clock_ms);
         }
-        let result = begin_launch_session(app, None);
-        if result.is_error {
-            return apply_command_result(terminal, app, engine_handle, config, result).await;
-        }
-        if apply_command_result(terminal, app, engine_handle, config, result).await? {
-            return Ok(true);
-        }
-        if let Err(error) = await_engine_session_sync(
-            engine_handle,
-            app.current_session_id.as_deref(),
-            app.session_write_owner.as_ref(),
-        )
-        .await
+        if launch_submit_held(app, protect_paste, now)
+            || !confirm_launch(terminal, app, engine_handle, config).await?
         {
-            super::session_state::surface_session_load_failure(app, error.to_string());
             return Ok(false);
         }
     }
@@ -7830,7 +7797,10 @@ pub(crate) async fn run_event_loop(
                 // terminals encode it exactly like bare Enter.
                 _ if is_forced_submit_key(key) => {
                     let action = app.decide_composer_submit(ComposerSubmitChord::CtrlEnter);
-                    if app.pending_fresh_session.is_some() {
+                    if app.pending_fresh_session.is_some()
+                        || app.pending_launch.is_some()
+                        || (app.launch.visible && !app.launch.return_to_session)
+                    {
                         if submit_decided_composer_input(
                             terminal,
                             app,
@@ -9295,7 +9265,7 @@ mod session_boot_event_tests {
 
 #[cfg(test)]
 mod launch_session_sync_tests {
-    use super::await_engine_session_sync;
+    use super::super::session_state::await_engine_session_sync;
     use codewhale_config::AppMode;
     use codewhale_engine::core::engine::{Engine, EngineConfig};
     use codewhale_engine::core::ops::Op;
@@ -9358,13 +9328,17 @@ mod launch_session_sync_tests {
             "queued is not installed: the engine has not run the sync yet"
         );
 
-        await_engine_session_sync(
-            &handle,
-            Some("launch-session"),
-            Some(&codewhale_engine::session_manager::SessionWriteOwner::Control(control)),
-        )
-        .await
-        .expect("exact Engine acknowledgement");
+        assert!(
+            await_engine_session_sync(
+                &handle,
+                Some("launch-session"),
+                Some(&codewhale_engine::session_manager::SessionWriteOwner::Control(control)),
+                None,
+            )
+            .await
+            .expect("exact Engine acknowledgement")
+            .is_none()
+        );
         assert!(
             caller_view(workspace.path(), Some("launch-session"), None).is_some(),
             "after the wait the new session resolves to this engine's caller"
