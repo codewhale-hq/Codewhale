@@ -203,10 +203,17 @@ fn send<T: CloudTransport>(
         ComputerRequest::Start { id } => (format!("/api/computers/{id}/start"), json!({})),
     };
     body["computeRegionOptIn"] = json!(region.id());
-    let mut response = account.post_once(&path, &body);
+    let token = account.access_token().context(request.nothing())?;
+    let mut response = account.post_once(token.clone(), &path, &body);
     if matches!(&response, Ok(response) if response.status == 401) {
-        account.renew().context(request.nothing())?;
-        response = account.post_once(&path, &body);
+        response = match account.renewed_token(&token).context(request.nothing())? {
+            Some(renewed) => account.post_once(renewed, &path, &body),
+            None => Err(CloudTransportError::new(
+                "The service refused this request but still accepts your sign-in",
+                io::Error::other("HTTP 401"),
+            )
+            .into()),
+        };
     }
     response
         .and_then(|response| read_reply(account, request, region, &response))

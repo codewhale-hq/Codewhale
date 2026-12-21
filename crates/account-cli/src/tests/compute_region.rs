@@ -702,6 +702,25 @@ fn a_rejected_session_is_renewed_once_and_a_failed_renewal_started_nothing() {
 }
 
 #[test]
+fn a_refusal_that_is_not_about_the_session_is_unknown_and_is_not_sent_again() {
+    for (argv, read) in create_and_start() {
+        let refused = reply(401, json!({ "code": "computer_provider_unavailable" }));
+        let ran = run(&argv, None, vec![me(), read, refused, me()]);
+        let refusal = ran.refusal();
+        assert!(refusal.contains("still accepts your sign-in"), "{refusal}");
+        assert!(
+            refusal.contains(if argv[1] == "create" {
+                "it may already exist. Check `codewhale account computers list`"
+            } else {
+                "may already be starting. Check `codewhale account computers show"
+            }),
+            "{refusal}"
+        );
+        assert_eq!(ran.sent().len(), 1);
+    }
+}
+
+#[test]
 fn refusals_from_the_service_are_plain_and_final() {
     for (status, code, words) in [
         (

@@ -175,20 +175,30 @@ impl<'a, 'b, T: CloudTransport> SessionClient<'a, 'b, T> {
         Ok(computer.clone())
     }
 
-    pub(super) fn renew(&self) -> Result<()> {
-        self.client.me()?;
-        self.snapshot().map(|_| ())
-    }
-
-    pub(super) fn post_once(&self, path: &str, body: &Value) -> Result<CloudResponse> {
-        let stored = self
+    pub(super) fn access_token(&self) -> Result<String> {
+        Ok(self
             .snapshot()?
             .load()?
-            .context("Sign in with `codewhale login` first")?;
+            .context("Sign in with `codewhale login` first")?
+            .bundle
+            .access_token)
+    }
+
+    pub(super) fn renewed_token(&self, rejected: &str) -> Result<Option<String>> {
+        self.client.me()?;
+        Ok(Some(self.access_token()?).filter(|token| token != rejected))
+    }
+
+    pub(super) fn post_once(
+        &self,
+        bearer: String,
+        path: &str,
+        body: &Value,
+    ) -> Result<CloudResponse> {
         self.client.transport.execute(CloudRequest {
             method: HttpMethod::Post,
             path: path.into(),
-            bearer: Some(stored.bundle.access_token),
+            bearer: Some(bearer),
             body: Some(json_body(body)?),
         })
     }
