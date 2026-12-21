@@ -47,6 +47,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — added optional ATIF v2 exports ([#7872](https://github.com/codewhale-hq/Codewhale/pull/7872)), preserved hook event sequences after restart ([#7873](https://github.com/codewhale-hq/Codewhale/pull/7873)), enabled IPv6 release downloads in the npm installer ([#7874](https://github.com/codewhale-hq/Codewhale/pull/7874)) and recovered waiting Weixin answers after approval notices ([#7875](https://github.com/codewhale-hq/Codewhale/pull/7875)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — preserved Telegram answers when a progress update fails ([#7879](https://github.com/codewhale-hq/Codewhale/pull/7879)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — kept late WeCom events out of a new thread ([#7880](https://github.com/codewhale-hq/Codewhale/pull/7880)).
+- **[NieZhuZhu](https://github.com/NieZhuZhu)** — protected installed skills during renamed updates ([#7881](https://github.com/codewhale-hq/Codewhale/pull/7881)).
 
 </details>
 
