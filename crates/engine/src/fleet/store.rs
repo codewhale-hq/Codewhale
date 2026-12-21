@@ -997,33 +997,46 @@ pub fn delete_fleet(
 /// can never hide the personal Fleet — the personal default is only overridden
 /// for this folder, visibly.
 pub fn resolve_selected_fleet(workspace: &Path) -> Result<Option<SelectedFleet>, FleetStoreError> {
-    let ws_dir = workspace_fleets_dir(workspace);
-    if let Some(name) = read_selection_result(&ws_dir)? {
-        // A workspace selection may name a personal Fleet (selected for this
-        // folder only): resolve workspace first, then personal, and report
-        // the scope the Fleet actually lives in.
-        let ws_path = ws_dir.join(format!("{}.toml", slugify(&name)));
-        if ws_path.is_file() {
-            return Ok(Some(SelectedFleet {
-                name,
-                scope: FleetScope::Workspace,
-                path: ws_path,
-            }));
-        }
-        if let Ok(dir) = personal_fleets_dir() {
-            let personal_path = dir.join(format!("{}.toml", slugify(&name)));
-            if personal_path.is_file() {
+    resolve_selected_fleet_with_workspace(workspace, true)
+}
+
+/// Resolve the active Fleet selection, ignoring workspace-local
+/// `.codewhale/fleets/selected` when `allow_workspace_selection` is `false`
+/// (untrusted workspace or `--no-project-config`). Personal user-global
+/// selection still applies.
+pub fn resolve_selected_fleet_with_workspace(
+    workspace: &Path,
+    allow_workspace_selection: bool,
+) -> Result<Option<SelectedFleet>, FleetStoreError> {
+    if allow_workspace_selection {
+        let ws_dir = workspace_fleets_dir(workspace);
+        if let Some(name) = read_selection_result(&ws_dir)? {
+            // A workspace selection may name a personal Fleet (selected for this
+            // folder only): resolve workspace first, then personal, and report
+            // the scope the Fleet actually lives in.
+            let ws_path = ws_dir.join(format!("{}.toml", slugify(&name)));
+            if ws_path.is_file() {
                 return Ok(Some(SelectedFleet {
                     name,
-                    scope: FleetScope::Personal,
-                    path: personal_path,
+                    scope: FleetScope::Workspace,
+                    path: ws_path,
                 }));
             }
+            if let Ok(dir) = personal_fleets_dir() {
+                let personal_path = dir.join(format!("{}.toml", slugify(&name)));
+                if personal_path.is_file() {
+                    return Ok(Some(SelectedFleet {
+                        name,
+                        scope: FleetScope::Personal,
+                        path: personal_path,
+                    }));
+                }
+            }
+            return Err(FleetStoreError::NotFound(format!(
+                "selected fleet `{name}` (folder selection at {})",
+                ws_dir.join(SELECTED_FILE).display()
+            )));
         }
-        return Err(FleetStoreError::NotFound(format!(
-            "selected fleet `{name}` (folder selection at {})",
-            ws_dir.join(SELECTED_FILE).display()
-        )));
     }
     if let Ok(dir) = personal_fleets_dir()
         && let Some(name) = read_selection_result(&dir)?

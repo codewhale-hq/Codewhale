@@ -3417,11 +3417,14 @@ async fn run_async_main_dispatch(
                         codewhale_runtime::config::explicit_launch_provider_override().is_some()
                             || codewhale_runtime::config::explicit_launch_model_override()
                                 .is_some();
+                    let allow_workspace_fleet = !cli.no_project_config
+                        && codewhale_runtime::config::is_workspace_trusted(&workspace);
                     if let Err(error) = apply_selected_fleet_operator_for_launch(
                         &mut config,
                         &workspace,
                         explicit_route_override,
                         false,
+                        allow_workspace_fleet,
                     ) {
                         tracing::warn!(
                             target: "codewhale_tui::serve",
@@ -3638,11 +3641,12 @@ fn prepare_cli_startup(
 ) -> (Cli, Option<Commands>) {
     initialize_plugins();
     let command = cli.command.clone();
-    let should_load_dotenv = match command.as_ref() {
-        Some(Commands::Doctor(args)) => args.probe_api || args.probe_local,
-        Some(Commands::Plugins { .. }) => false,
-        _ => true,
-    };
+    let should_load_dotenv = !cli.no_project_config
+        && match command.as_ref() {
+            Some(Commands::Doctor(args)) => args.probe_api || args.probe_local,
+            Some(Commands::Plugins { .. }) => false,
+            _ => true,
+        };
     if should_load_dotenv {
         load_dotenv();
     }
@@ -3666,6 +3670,9 @@ struct WorkspaceDotenvReport {
 /// network destinations. Shell-exported values and config/CLI arguments remain
 /// the explicit surfaces for those controls.
 fn warn_on_workspace_dotenv_result(workspace: &Path) {
+    if !codewhale_runtime::config::is_workspace_trusted(workspace) {
+        return;
+    }
     match load_workspace_dotenv_credentials(workspace) {
         Ok(Some(report)) if !report.ignored.is_empty() => {
             eprintln!(
@@ -11977,11 +11984,16 @@ fn apply_selected_fleet_operator_for_launch(
     workspace: &Path,
     explicit_route_override: bool,
     explicit_reasoning_override: bool,
+    allow_workspace_selection: bool,
 ) -> Result<bool> {
     if explicit_route_override {
         return Ok(false);
     }
-    let Some(selected) = codewhale_engine::fleet::store::resolve_selected_fleet(workspace).map_err(|_| {
+    let Some(selected) = codewhale_engine::fleet::store::resolve_selected_fleet_with_workspace(
+        workspace,
+        allow_workspace_selection,
+    )
+    .map_err(|_| {
         anyhow!(
             "Selected Fleet is missing or unreadable; inspect /fleet and repair or clear the selection, or launch with --model to bypass it."
         )
@@ -16183,11 +16195,14 @@ fn prepare_interactive_config(
         let explicit_route_override =
             codewhale_runtime::config::explicit_launch_provider_override().is_some()
                 || codewhale_runtime::config::explicit_launch_model_override().is_some();
+        let allow_workspace_fleet = !cli.no_project_config
+            && codewhale_runtime::config::is_workspace_trusted(&workspace);
         apply_selected_fleet_operator_for_launch(
             &mut merged_config,
             &workspace,
             explicit_route_override,
             false,
+            allow_workspace_fleet,
         )?;
     }
     Ok(PreparedInteractiveConfig {
@@ -16685,11 +16700,14 @@ async fn run_exec_command(
             || explicit_model.is_some()
             || codewhale_runtime::config::explicit_launch_provider_override().is_some()
             || codewhale_runtime::config::explicit_launch_model_override().is_some();
+        let allow_workspace_fleet = !cli.no_project_config
+            && codewhale_runtime::config::is_workspace_trusted(&workspace);
         let fleet_route_applied = apply_selected_fleet_operator_for_launch(
             &mut config,
             &workspace,
             explicit_route_override,
             explicit_reasoning.is_some(),
+            allow_workspace_fleet,
         )?;
         if !explicit_route_override
             && !fleet_route_applied

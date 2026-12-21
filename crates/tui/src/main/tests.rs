@@ -398,6 +398,18 @@ fn explicit_doctor_api_probes_may_load_workspace_dotenv_credentials() {
         );
         assert!(matches!(command, Some(Commands::Doctor(_))));
     }
+
+    let phase = Cell::new(0);
+    let (_cli, _command) = prepare_cli_startup(
+        parse_cli(&["codewhale", "--no-project-config", "exec", "hi"]),
+        || phase.set(1),
+        || phase.set(2),
+    );
+    assert_eq!(
+        phase.get(),
+        1,
+        "--no-project-config must skip workspace dotenv"
+    );
 }
 #[test]
 fn hosted_provider_does_not_probe_without_explicit_opt_in() {

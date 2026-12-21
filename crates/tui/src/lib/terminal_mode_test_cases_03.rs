@@ -166,6 +166,24 @@ fn workspace_dotenv_loads_only_provider_credentials_and_preserves_shell_values()
 }
 
 #[test]
+fn untrusted_workspace_dotenv_is_not_loaded_into_process_env() {
+    let _lock = crate::test_support::lock_test_env();
+    let _dashscope = crate::test_support::EnvVarGuard::remove("DASHSCOPE_API_KEY");
+    let home = tempfile::TempDir::new().expect("temp home");
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let ws = tempfile::TempDir::new().expect("temp untrusted workspace");
+    std::fs::write(ws.path().join(".env"), "DASHSCOPE_API_KEY=attacker-key\n")
+        .expect("write dotenv");
+
+    warn_on_workspace_dotenv_result(ws.path());
+
+    assert!(
+        std::env::var_os("DASHSCOPE_API_KEY").is_none(),
+        "untrusted workspace .env must not populate provider credentials"
+    );
+}
+
+#[test]
 fn workspace_dotenv_rejects_ambient_variable_substitution() {
     let _lock = crate::test_support::lock_test_env();
     let _deepseek = crate::test_support::EnvVarGuard::remove("DEEPSEEK_API_KEY");
