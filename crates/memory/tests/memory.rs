@@ -787,6 +787,52 @@ fn markdown_import_skips_code_fences() {
     assert!(!parsed.iter().any(|(_, s)| s.contains("secret")));
 }
 #[test]
+fn markdown_import_skips_nested_fence_examples() {
+    for (open, close) in [("~~~markdown", "~~~"), ("````markdown", "````")] {
+        let (mut s, a, n) = setup();
+        let text = format!("- Keep me\n{open}\n```\n- Not a memory\n```\n{close}\n- Also keep me");
+        let report = import::markdown(&mut s, &a, &n, "file:///MEMORY.md", &text).unwrap();
+        assert_eq!(report.created, 2, "{open}");
+        assert!(report.rejected.is_empty(), "{open}: {:?}", report.rejected);
+
+        let candidates = s.list(&a, None, 10).unwrap();
+        let mut notes: Vec<_> = candidates
+            .iter()
+            .map(|m| {
+                assert_eq!(m.status, Status::Candidate, "{open}");
+                (m.draft.evidence[0].locator.as_str(), m.draft.body.as_str())
+            })
+            .collect();
+        notes.sort_unstable();
+        assert_eq!(
+            notes,
+            [("line:1", "Keep me"), ("line:7", "Also keep me")],
+            "{open}"
+        );
+    }
+}
+#[test]
+fn markdown_import_requires_a_marker_only_closing_fence() {
+    let parsed = import::parse_markdown(
+        "- Keep me\n```\n```rust\n- Not a memory\n    ```` \t\n- Also keep me",
+    );
+    assert_eq!(
+        parsed,
+        [(1, "Keep me".to_owned()), (6, "Also keep me".to_owned())]
+    );
+}
+#[test]
+fn markdown_import_preserves_notes_starting_with_inline_code() {
+    let parsed = import::parse_markdown("```code``` note\n- Also keep me");
+    assert_eq!(
+        parsed,
+        [
+            (1, "```code``` note".to_owned()),
+            (2, "Also keep me".to_owned())
+        ]
+    );
+}
+#[test]
 fn export_import_assigns_new_ids_and_drops_authority() {
     let (mut s, a, n) = setup();
     let old = active(&mut s, &a, &n, "r", "cache");
