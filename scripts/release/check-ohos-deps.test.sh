@@ -25,8 +25,17 @@ set -euo pipefail
 mode="${FAKE_CARGO_MODE:-ok}"
 pkg=""
 edges=""
+all_features=0
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
+    --no-dedupe)
+      echo "Unexpected expansion of repeated dependency subtrees." >&2
+      exit 2
+      ;;
+    --all-features)
+      all_features=1
+      shift
+      ;;
     --package)
       pkg="${2:-}"
       shift 2
@@ -40,6 +49,11 @@ while [[ "$#" -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "${edges}" != "features" && "${all_features}" != 1 ]]; then
+  echo "Missing all-features graph." >&2
+  exit 2
+fi
 
 case "${mode}" in
   ok)
@@ -55,6 +69,9 @@ case "${mode}" in
     else
       printf 'codewhale-tui v0.10.3\nportable-pty v0.8.1\n'
     fi
+    ;;
+  repeated_disallowed)
+    printf 'codewhale-tui v0.10.3\nnix v0.29.0 (*)\n'
     ;;
   empty)
     exit 0
@@ -123,6 +140,11 @@ run_case fail disallowed \
   FAKE_CARGO_MODE=disallowed "${checker}"
 grep -Fq 'portable-pty v0.8.1' "${fixture}/disallowed.out"
 
+run_case fail repeated_disallowed \
+  env PATH="${fixture}/bin:${PATH}" TMPDIR="${fixture}/tmp" CODEWHALE_OHOS_DEP_RETRIES=1 \
+  FAKE_CARGO_MODE=repeated_disallowed "${checker}"
+grep -Fq 'nix v0.29.0 (*)' "${fixture}/repeated_disallowed.out"
+
 run_case fail empty \
   env PATH="${fixture}/bin:${PATH}" TMPDIR="${fixture}/tmp" CODEWHALE_OHOS_DEP_RETRIES=1 \
   FAKE_CARGO_MODE=empty "${checker}"
@@ -148,4 +170,4 @@ run_case fail missing_bindgen \
   FAKE_CARGO_MODE=missing_bindgen "${checker}"
 grep -Fq 'lost the rquickjs bindgen feature edges' "${fixture}/missing_bindgen.out"
 
-echo "check-ohos-deps tests passed (7/7)"
+echo "check-ohos-deps tests passed (8/8)"

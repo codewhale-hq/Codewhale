@@ -168,7 +168,7 @@ cargo_tree_with_retry() {
   done
 }
 
-tree="$(cargo_tree_with_retry "${package}" --all-features --no-dedupe)"
+tree="$(cargo_tree_with_retry "${package}" --all-features)"
 
 if [[ -z "${tree}" ]]; then
   echo "::error::OHOS dependency graph for ${package} on ${target} was empty." >&2

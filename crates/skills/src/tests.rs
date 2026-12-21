@@ -603,6 +603,8 @@ fn render_available_skills_context_truncates_long_descriptions() {
             rendered.contains(&format!("{cap}-character index limit")),
             "{rendered}"
         );
+        assert!(rendered.contains("by exact name for full text"));
+        assert!(!rendered.contains("name=\"list\""));
         assert_eq!(
             super::shortened_skills_note(&rendered).as_deref(),
             Some("descriptions shortened for 1 of 1 skills")
@@ -612,6 +614,15 @@ fn render_available_skills_context_truncates_long_descriptions() {
             listing.max_description_chars()
         ));
     }
+}
+
+#[test]
+fn shortened_skills_note_accepts_earlier_context() {
+    let earlier = "- ... descriptions shortened for 3 of 5 skills; `load_skill` with `name=\"list\"` returns full text.";
+    assert_eq!(
+        super::shortened_skills_note(earlier).as_deref(),
+        Some("descriptions shortened for 3 of 5 skills")
+    );
 }
 
 #[test]
@@ -1061,6 +1072,8 @@ fn render_skills_block_holds_budget_with_five_digit_omission_counts() {
             .and_then(|count| count.parse::<usize>().ok())
             .expect("warning omission count");
 
+        assert!(rendered.contains("include_external=true"));
+        assert!(!rendered.contains("complete catalogue"));
         assert!(omitted_skills > 9_999, "fixture must exercise five digits");
         assert!(
             omitted_warnings > 9_999,

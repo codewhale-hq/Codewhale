@@ -447,6 +447,25 @@ jobs:
               exit 1
               ;;
           esac
+      - name: Check Android arm64 ELF layout
+        if: matrix.target == 'aarch64-linux-android'
+        shell: bash
+        env:
+          BINARY: target/${{ matrix.target }}/dist/${{ matrix.cli_binary }}
+        run: |
+          set -euo pipefail
+          elf="$(LC_ALL=C readelf -h -l -W "$BINARY")"
+          grep -Eq 'Machine:[[:space:]]+AArch64$' <<< "$elf"
+          grep -Fq '[Requesting program interpreter: /system/bin/linker64]' <<< "$elf"
+          loads=0
+          while read -r offset vaddr align; do
+            if (( align < 16384 || (align & (align - 1)) != 0 || (vaddr - offset) % 16384 != 0 )); then
+              echo "Android LOAD segment fails the 16 KiB alignment check (offset $offset, address $vaddr, alignment $align)" >&2
+              exit 1
+            fi
+            ((loads += 1))
+          done < <(awk '$1 == "LOAD" { print $2, $3, $NF }' <<< "$elf")
+          (( loads > 0 ))
       - name: Materialize codew command alias
         shell: bash
         run: |

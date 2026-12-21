@@ -90,11 +90,11 @@ impl ToolSpec for LoadSkillTool {
     }
 
     fn description(&self) -> &'static str {
-        "Load a named skill's SKILL.md body and companion file list into this turn. There is \
-         no skills index in the prompt: pass query=\"...\" to search names, aliases, and descriptions, \
-         or name=\"list\" for project and Codewhale skills. Use include_external=true to list \
-         global compatible skills too. Load the matching skill by name before \
-         starting that work. Resolves global and plugin skills that `read` cannot reach."
+        "Load a skill by exact name for its full description, SKILL.md body and companion file list. \
+         Use query=\"...\" to search names, aliases and full descriptions, including global compatible skills. \
+         Use name=\"list\" for compact previews of project and Codewhale skills. Add include_external=true \
+         to list global skills too. Load the matching skill before starting that work unless it is \
+         already preloaded. Resolves global and plugin skills that `read` cannot reach."
     }
 
     fn input_schema(&self) -> Value {
@@ -1669,15 +1669,21 @@ mod tests {
             "External Claude skill",
             "Claude external body.",
         );
+        let external_description = format!("{} Lighthouse", "External Agents skill. ".repeat(10));
         write_skill(
             &home.join(".agents").join("skills"),
             "agents-social",
-            "External Agents skill",
+            &external_description,
             "Agents external body.",
         );
 
         let context = ToolContext::new(workspace);
         let tool = LoadSkillTool;
+        let guidance = tool.description();
+        assert!(!guidance.contains("no skills index"));
+        assert!(guidance.contains("exact name"));
+        assert!(guidance.contains("compact previews"));
+        assert!(guidance.contains("include_external=true"));
         assert_eq!(
             tool.input_schema()["properties"]["include_external"]["type"],
             "boolean"
@@ -1726,6 +1732,20 @@ mod tests {
             .expect("list-all");
         assert!(list_all.content.contains("  - claude-figma"));
         assert!(list_all.content.contains("  - agents-social"));
+        assert!(!list_all.content.contains("Lighthouse"));
+
+        let search = tool
+            .execute(json!({"query": "Lighthouse"}), &context)
+            .await
+            .expect("search full descriptions including external skills");
+        assert!(search.content.contains("  - agents-social"));
+        assert!(!search.content.contains("Lighthouse"));
+        let full = tool
+            .execute(json!({"name": "agents-social"}), &context)
+            .await
+            .expect("load full description by exact name");
+        assert!(full.content.contains(&external_description));
+        assert!(full.content.contains("Agents external body."));
 
         let direct = tool
             .execute(json!({"name": "claude-figma"}), &context)

@@ -1824,6 +1824,7 @@ impl FleetLedger {
 
         let limit = limit.clamp(1, 1_000);
         let (events, has_more, history_truncated) = if let Some(after) = after {
+            let after = after.replacen("_tail-", "_tail_", 1);
             let Some(position) = all_events.iter().position(|event| event.cursor == after) else {
                 return Err(FleetEventReplayError::CursorUnavailable {
                     run_id: run_id.0.clone(),
@@ -2257,12 +2258,8 @@ fn runtime_events_from_record(
                 .iter()
                 .enumerate()
                 .map(|(index, event)| {
-                    runtime_worker_event(
-                        &format!("tail-{index}"),
-                        ledger_ordinal,
-                        replay_epoch,
-                        event,
-                    )
+                    let kind = format!("tail-{index}");
+                    runtime_worker_event(&kind, ledger_ordinal, replay_epoch, event)
                 })
                 .collect::<Vec<_>>();
             events.push(runtime_worker_event(
@@ -2531,11 +2528,11 @@ fn fleet_runtime_cursor(
         "fleet-event-v1\0{replay_epoch}\0{}\0{ledger_ordinal}\0{kind}",
         run_id.0
     );
-    format!(
-        "fev1_{}_{}",
-        codewhale_runtime::hashing::sha256_hex(material.as_bytes()),
-        kind
-    )
+    let digest = codewhale_runtime::hashing::sha256_hex(material.as_bytes());
+    match kind.strip_prefix("tail-") {
+        Some(index) => format!("fev1_{digest}_tail_{index}"),
+        None => format!("fev1_{digest}_{kind}"),
+    }
 }
 
 fn task_key(run_id: &str, task_id: &str) -> String {
@@ -3011,6 +3008,8 @@ mod tests {
     use std::thread;
     use std::time::Duration;
     use tempfile::TempDir;
+
+    mod tail_replay;
 
     #[tokio::test]
     async fn ledger_append_wakes_subscribers() {

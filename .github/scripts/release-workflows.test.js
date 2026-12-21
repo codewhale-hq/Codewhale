@@ -525,6 +525,34 @@ const bundleInvocations = [...bundles.matchAll(
 assert.deepEqual(bundleInvocations.sort(), [...BUNDLE_ASSET_NAMES].sort());
 assert.match(artifacts, /aarch64-pc-windows-msvc/);
 assert.match(artifacts, /aarch64-linux-android/);
+const androidLayout = namedStep(artifacts, "Check Android arm64 ELF layout");
+assert.match(androidLayout, /if: matrix\.target == 'aarch64-linux-android'/);
+assert.ok(artifacts.indexOf(androidLayout) < artifacts.indexOf("      - name: Materialize codew command alias"));
+const layoutScript = androidLayout.split("        run: |\n")[1].replace(/^ {10}/gm, "");
+function checkAndroidLayout(report) {
+  execFileSync("bash", ["-c", "readelf() { cat; }\n" + layoutScript], {
+    env: { ...process.env, BINARY: "codewhale" },
+    input: report,
+    stdio: "pipe",
+  });
+}
+const androidElf = [
+  "Machine: AArch64",
+  "[Requesting program interpreter: /system/bin/linker64]",
+  "LOAD 0x000000 0x000000 0x000000 0x0220 0x0220 R 0x4000",
+  "LOAD 0x0245e0 0x0285e0 0x0285e0 0x4200 0x4200 R E 0x4000",
+].join("\n");
+checkAndroidLayout(androidElf);
+for (const invalid of [
+  androidElf.replaceAll("LOAD", "NOTE"),
+  androidElf.replace("AArch64", "X86-64"),
+  androidElf.replace("/system/bin/linker64", "/lib/ld-linux-aarch64.so.1"),
+  androidElf.replace("0x0285e0", "0x0255e0"),
+  androidElf.replace("R E 0x4000", "R E 0x1000"),
+  androidElf.replace("R E 0x4000", "R E 0x6000"),
+]) {
+  assert.throws(() => checkAndroidLayout(invalid), "Android layout check must reject " + invalid);
+}
 // HarmonyOS bytes cannot be shipped unsigned: the device refuses to execute an
 // unsigned ELF, so the leg must self-sign and prove the signature before
 // staging. Assert the order too — signing after staging would publish the

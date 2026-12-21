@@ -12,5 +12,10 @@ fn main() {
     // path as `codewhale-tui`, so it needs the same main-thread stack; without
     // this it ran `fn main` on the Windows 1 MiB linker default.
     codewhale_build_support::configure_windows_main_stack("codewhale");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android")
+        && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64")
+    {
+        println!("cargo:rustc-link-arg-bin=codewhale=-Wl,-z,max-page-size=16384");
+    }
     codewhale_build_support::emit_build_version(&manifest_dir, env!("CARGO_PKG_VERSION"));
 }
