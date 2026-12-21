@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::types::{MarketplaceCatalog, MarketplaceCatalogId};
 use crate::registry::{
     ensure_private_plugin_state_directory, harden_plugin_state_file, open_existing_regular_file,
-    open_state_lock, path_entry_exists, save_state_with_hardener, state_lock_path,
+    open_state_lock, path_entry_exists, save_state_with_size_check, state_lock_path,
     validate_existing_plugin_state_parent,
 };
 
@@ -115,7 +115,6 @@ impl MarketplaceStore {
         Ok(state)
     }
 
-    /// Maximum bytes read from the marketplace state file.
     const MAX_STATE_BYTES: u64 = 1024 * 1024;
 
     fn load_unlocked(&self) -> Result<MarketplaceState, String> {
@@ -238,7 +237,16 @@ impl MarketplaceStore {
         let mut next = self.load_unlocked()?;
         replace_superseded_embedded_catalog(&mut next)?;
         let result = mutate(&mut next)?;
-        save_state_with_hardener(&self.path, &next, harden_plugin_state_file)?;
+        save_state_with_size_check(&self.path, &next, harden_plugin_state_file, |bytes| {
+            if bytes > Self::MAX_STATE_BYTES {
+                return Err(format!(
+                    "marketplace state {} would exceed the 1 MiB limit ({bytes} bytes); \
+                     use a smaller catalog or remove an existing marketplace and try again",
+                    self.path.display()
+                ));
+            }
+            Ok(())
+        })?;
         Ok(result)
     }
 }
@@ -548,6 +556,62 @@ mod tests {
         fs::write(store.path(), "broken").unwrap();
         assert!(store.load().is_err());
         assert_eq!(fs::read_to_string(store.path()).unwrap(), "broken");
+    }
+
+    fn local_catalog(root: &Path, name: &str, description: &str) -> StoredMarketplaceCatalog {
+        let filename = format!("{name}.json");
+        let document = serde_json::json!({
+            "name": name,
+            "plugins": [{
+                "name": "formatter",
+                "source": "github:example/formatter",
+                "description": description,
+            }],
+        });
+        fs::write(root.join(&filename), serde_json::to_vec(&document).unwrap()).unwrap();
+        let loaded = super::super::document::load_catalog_document(name, root, &filename).unwrap();
+        assert_eq!(loaded.candidate_count, 1);
+        let mut entry = loaded.entry;
+        assert_eq!(entry.catalog.error_count(), 0);
+        assert!(entry.catalog.candidates[0].install_plan.is_supported());
+        entry.added_at = "2026-01-01T00:00:00Z".into();
+        entry
+    }
+
+    #[test]
+    fn add_enforces_the_state_byte_limit_without_overwriting_saved_catalogs() {
+        let root = tempfile::tempdir().unwrap();
+        let store = MarketplaceStore::open(Some(&root.path().join("plugins/state.json"))).unwrap();
+        let small = local_catalog(root.path(), "small", "small catalog");
+        let small_id = small.catalog.id.clone();
+        store.add(&small_id, small.clone()).unwrap();
+        let original = fs::read(store.path()).unwrap();
+
+        let prefix = "é\n";
+        let mut combined: MarketplaceState = serde_json::from_slice(&original).unwrap();
+        combined
+            .catalogs
+            .insert("large".into(), local_catalog(root.path(), "large", prefix));
+        let limit = MarketplaceStore::MAX_STATE_BYTES as usize;
+        let base_size = serde_json::to_vec_pretty(&combined).unwrap().len() + 1;
+        let description = format!("{prefix}{}", "x".repeat(limit - base_size));
+        let large_id = MarketplaceCatalogId::new("large");
+        let oversized = local_catalog(root.path(), "large", &format!("{description}x"));
+        let error = store.add(&large_id, oversized).unwrap_err();
+        assert!(error.contains("1 MiB limit"), "{error}");
+        assert_eq!(fs::read(store.path()).unwrap(), original);
+        assert!(store.load().unwrap().get("small").is_some());
+        assert!(store.remove("small").unwrap());
+        assert!(store.load().unwrap().get("small").is_none());
+
+        store.add(&small_id, small).unwrap();
+        let exact = local_catalog(root.path(), "large", &description);
+        store.add(&large_id, exact).unwrap();
+        let saved = fs::read(store.path()).unwrap();
+        assert_eq!(saved.len(), limit);
+        assert_eq!(saved.last(), Some(&b'\n'));
+        assert!(store.load().unwrap().get("large").is_some());
+        assert!(store.remove("large").unwrap());
     }
 
     fn catalog_from_source(source: &Path) -> StoredMarketplaceCatalog {
