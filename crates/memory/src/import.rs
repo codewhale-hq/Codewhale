@@ -18,13 +18,25 @@ pub struct ImportReport {
     pub source_sha256: String,
 }
 
+fn opening_fence(line: &str) -> Option<(u8, usize)> {
+    let marker = *line.as_bytes().first()?;
+    if !matches!(marker, b'`' | b'~') {
+        return None;
+    }
+    let len = line.bytes().take_while(|&byte| byte == marker).count();
+    if len < 3 || (marker == b'`' && line.as_bytes()[len..].contains(&b'`')) {
+        return None;
+    }
+    Some((marker, len))
+}
+
 /// Native MEMORY.md stores bullet notes. Paragraph-form legacy notes also work.
 /// Headings and fenced code are skipped; no conversation/thinking dump is ingested.
 pub fn parse_markdown(text: &str) -> Vec<(usize, String)> {
     let mut notes = Vec::new();
     let mut current = String::new();
     let mut start = 0;
-    let mut fenced = false;
+    let mut fence = None;
     let flush = |current: &mut String, start: usize, notes: &mut Vec<(usize, String)>| {
         if !current.trim().is_empty() {
             notes.push((start, current.trim().to_owned()));
@@ -33,12 +45,15 @@ pub fn parse_markdown(text: &str) -> Vec<(usize, String)> {
     };
     for (i, line) in text.lines().enumerate() {
         let trimmed = line.trim();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            flush(&mut current, start, &mut notes);
-            fenced = !fenced;
+        if let Some((marker, open_len)) = fence {
+            if trimmed.len() >= open_len && trimmed.bytes().all(|byte| byte == marker) {
+                fence = None;
+            }
             continue;
         }
-        if fenced {
+        if let Some(opener) = opening_fence(trimmed) {
+            flush(&mut current, start, &mut notes);
+            fence = Some(opener);
             continue;
         }
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "---" {
