@@ -233,7 +233,7 @@
             "note": "Codewhale does not run plugin runtimes from other agents. Hooks, plugin LSP declarations, build steps and TypeScript agents are outside this importer."
           },
           {
-            "p": "[Read the compatibility limits](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/CLAUDE_PLUGIN_COMPAT.md). Choose credentials and endpoints in [model setup](/models)."
+            "p": "[Read the compatibility limits](https://github.com/codewhale-hq/Codewhale/blob/main/docs/CLAUDE_PLUGIN_COMPAT.md). Choose credentials and endpoints in [model setup](/models)."
           }
         ]
       }
@@ -791,7 +791,7 @@
             "lang": "Terminal"
           },
           {
-            "p": "This uses the published image documented in the [Docker guide](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/DOCKER.md) (pin a release tag for reproducible installs). It runs as a non-root user; keep settings in the named volume, use one volume per project and never bake keys into the image."
+            "p": "This uses the published image documented in the [Docker guide](https://github.com/codewhale-hq/Codewhale/blob/main/docs/DOCKER.md) (pin a release tag for reproducible installs). It runs as a non-root user; keep settings in the named volume, use one volume per project and never bake keys into the image."
           }
         ]
       }
@@ -1709,7 +1709,7 @@
             "p": "Hard denied command prefixes cannot be overridden by a typed allow. An allow never removes later safety checks, repository restrictions or sandbox limits."
           },
           {
-            "p": "[Read the authorization order and matching rules](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/AUTHORIZATION_ORDER.md)"
+            "p": "[Read the authorization order and matching rules](https://github.com/codewhale-hq/Codewhale/blob/main/docs/AUTHORIZATION_ORDER.md)"
           }
         ]
       },
@@ -2241,7 +2241,7 @@
             "note": "Without --prompt, route and body are unavailable. A configured classifier, hooks or pending runtime work can also prevent an exact preview; the manifest states why."
           },
           {
-            "p": "[Read the request preview contract](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/PREVIEW_REQUEST.md)"
+            "p": "[Read the request preview contract](https://github.com/codewhale-hq/Codewhale/blob/main/docs/PREVIEW_REQUEST.md)"
           }
         ]
       },

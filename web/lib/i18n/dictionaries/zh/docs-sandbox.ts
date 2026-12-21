@@ -25,7 +25,7 @@ export const docsSandbox: DocsSandboxDict = {
           "p": "硬性拒绝的命令前缀不能被类型化 allow 覆盖。allow 不会移除后续安全检查、仓库限制或沙箱边界。"
         },
         {
-          "p": "[阅读授权顺序与匹配规则](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/AUTHORIZATION_ORDER.md)"
+          "p": "[阅读授权顺序与匹配规则](https://github.com/codewhale-hq/Codewhale/blob/main/docs/AUTHORIZATION_ORDER.md)"
         }
       ]
     },

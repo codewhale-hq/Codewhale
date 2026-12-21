@@ -62,16 +62,16 @@ function dsEnv(env: WatchEnv): DeepSeekEnv {
 // Targets to probe daily. For registries that block bot HEAD/GET (npm, crates.io)
 // we hit the public JSON API instead — same upstream, doesn't 403.
 const LINK_TARGETS: { url: string; label: string }[] = [
-  { url: "https://github.com/codewhale-hq/CodeWhale", label: "Main repo" },
-  { url: "https://github.com/codewhale-hq/CodeWhale/issues", label: "Issues" },
-  { url: "https://github.com/codewhale-hq/CodeWhale/issues?q=is%3Aissue+is%3Aopen+label%3Acontribution", label: "Contributions" },
-  { url: "https://github.com/codewhale-hq/CodeWhale/discussions", label: "Discussions" },
-  { url: "https://github.com/codewhale-hq/CodeWhale/releases", label: "Releases" },
-  { url: "https://github.com/codewhale-hq/CodeWhale/blob/main/LICENSE", label: "License file" },
-  { url: "https://github.com/codewhale-hq/CodeWhale/blob/main/.github/CODE_OF_CONDUCT.md", label: "Code of Conduct" },
-  { url: "https://github.com/codewhale-hq/CodeWhale/blob/main/.github/SECURITY.md", label: "Security policy" },
-  { url: "https://github.com/codewhale-hq/CodeWhale/blob/main/CONTRIBUTING.md", label: "Contributing guide" },
-  { url: "https://github.com/codewhale-hq/CodeWhale/blob/main/.github/PULL_REQUEST_TEMPLATE.md", label: "PR template" },
+  { url: "https://github.com/codewhale-hq/Codewhale", label: "Main repo" },
+  { url: "https://github.com/codewhale-hq/Codewhale/issues", label: "Issues" },
+  { url: "https://github.com/codewhale-hq/Codewhale/issues?q=is%3Aissue+is%3Aopen+label%3Acontribution", label: "Contributions" },
+  { url: "https://github.com/codewhale-hq/Codewhale/discussions", label: "Discussions" },
+  { url: "https://github.com/codewhale-hq/Codewhale/releases", label: "Releases" },
+  { url: "https://github.com/codewhale-hq/Codewhale/blob/main/LICENSE", label: "License file" },
+  { url: "https://github.com/codewhale-hq/Codewhale/blob/main/.github/CODE_OF_CONDUCT.md", label: "Code of Conduct" },
+  { url: "https://github.com/codewhale-hq/Codewhale/blob/main/.github/SECURITY.md", label: "Security policy" },
+  { url: "https://github.com/codewhale-hq/Codewhale/blob/main/CONTRIBUTING.md", label: "Contributing guide" },
+  { url: "https://github.com/codewhale-hq/Codewhale/blob/main/.github/PULL_REQUEST_TEMPLATE.md", label: "PR template" },
   { url: "https://github.com/Hmbown/homebrew-deepseek-tui", label: "Homebrew tap" },
   { url: "https://github.com/sponsors/Hmbown", label: "Support link (GitHub Sponsors)" },
   { url: "https://buymeacoffee.com/hmbown", label: "Support link (BMC)" },
@@ -286,8 +286,8 @@ export async function runSemanticDrift(env: WatchEnv): Promise<{ ok: boolean; dr
 
   // Fetch CHANGELOG (truncated), recent commits, and live homepage HTML.
   const [changelog, commits, homepageHtml, docsHtml] = await Promise.all([
-    fetchBoundedText("https://raw.githubusercontent.com/codewhale-hq/CodeWhale/main/CHANGELOG.md", { headers: agent }).then((r) => r.text).catch(() => ""),
-    withPublicFallback(env.GITHUB_TOKEN, (auth) => fetchBoundedText("https://api.github.com/repos/codewhale-hq/CodeWhale/commits?per_page=30", { headers: { ...agent, Accept: "application/vnd.github+json", ...auth } })).then((r) => r.ok ? JSON.parse(r.text) as { commit: { message: string }; sha: string }[] : []).catch(() => []),
+    fetchBoundedText("https://raw.githubusercontent.com/codewhale-hq/Codewhale/main/CHANGELOG.md", { headers: agent }).then((r) => r.text).catch(() => ""),
+    withPublicFallback(env.GITHUB_TOKEN, (auth) => fetchBoundedText("https://api.github.com/repos/codewhale-hq/Codewhale/commits?per_page=30", { headers: { ...agent, Accept: "application/vnd.github+json", ...auth } })).then((r) => r.ok ? JSON.parse(r.text) as { commit: { message: string }; sha: string }[] : []).catch(() => []),
     fetchBoundedText("https://codewhale.net/en", { headers: { "User-Agent": "codewhale-watch" } }).then((r) => r.text).catch(() => ""),
     fetchBoundedText("https://codewhale.net/en/docs", { headers: { "User-Agent": "codewhale-watch" } }).then((r) => r.text).catch(() => ""),
   ]);

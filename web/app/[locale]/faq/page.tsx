@@ -55,7 +55,7 @@ export default async function FaqPage({ params }: { params: Promise<{ locale: st
           <div className="empty-state empty-state-compact faq-more">
             <p className="empty-state-title">{t.notCovered}</p>
             <div className="empty-state-actions">
-              <a href="https://github.com/codewhale-hq/CodeWhale/issues/new/choose" className="btn btn-secondary">
+              <a href="https://github.com/codewhale-hq/Codewhale/issues/new/choose" className="btn btn-secondary">
                 {t.openIssue}
               </a>
             </div>

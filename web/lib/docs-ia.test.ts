@@ -241,18 +241,18 @@ describe("navigation parity and accessibility", () => {
       ).toEqual(reference);
       const project = footerProjectLinks(locale, getChrome(locale));
       expect(project.map((l) => l.href), `${locale} footer project routes`).toEqual([
-        "https://github.com/codewhale-hq/CodeWhale",
+        "https://github.com/codewhale-hq/Codewhale",
         `/${locale}/contribute`,
         "https://discord.gg/37gfS3ksug",
         `/${locale}/merch`,
-        "https://github.com/codewhale-hq/CodeWhale/blob/main/LICENSE",
+        "https://github.com/codewhale-hq/Codewhale/blob/main/LICENSE",
       ]);
       const legal = footerLegalLinks(locale, getChrome(locale), "Usage");
       expect(legal.map((l) => l.href), `${locale} footer legal`).toEqual([
         `/${locale}/legal/terms`,
         `/${locale}/legal/privacy`,
         `/${locale}/legal/privacy#usage-counting`,
-        "https://github.com/codewhale-hq/CodeWhale/blob/main/.github/SECURITY.md",
+        "https://github.com/codewhale-hq/Codewhale/blob/main/.github/SECURITY.md",
       ]);
       // Labels come from the dictionary, not hardcoded English, so every
       // routed locale renders the footer legal links in its own language.
@@ -345,7 +345,7 @@ describe("navigation parity and accessibility", () => {
     const license = footerProjectLinks("en", getChrome("en")).at(-1);
     expect(license).toEqual({
       label: "MIT license",
-      href: "https://github.com/codewhale-hq/CodeWhale/blob/main/LICENSE",
+      href: "https://github.com/codewhale-hq/Codewhale/blob/main/LICENSE",
     });
     // zh gets the footer legal labels from its dictionary, not English.
     expect(footerLegalLinks("zh", getChrome("zh"), "使用数据").map((l) => l.label).slice(0, 2)).toEqual([

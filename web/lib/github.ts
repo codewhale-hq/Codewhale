@@ -5,7 +5,7 @@ import type { RepoStats } from "./types";
 
 const SNAPSHOT: unknown = snapshot;
 
-const REPO = process.env.GITHUB_REPO ?? "codewhale-hq/CodeWhale";
+const REPO = process.env.GITHUB_REPO ?? "codewhale-hq/Codewhale";
 const GH = "https://api.github.com";
 
 function isProductionBuild(): boolean {

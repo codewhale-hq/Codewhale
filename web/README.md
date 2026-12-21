@@ -1,6 +1,6 @@
 # codewhale-web
 
-Documentation and community site for [Codewhale](https://github.com/codewhale-hq/CodeWhale) — lives at **codewhale.net**.
+Documentation and community site for [Codewhale](https://github.com/codewhale-hq/Codewhale) — lives at **codewhale.net**.
 
 Next.js 16 (App Router) + Tailwind, deployed to Cloudflare Workers via [`@opennextjs/cloudflare`](https://opennext.js.org/cloudflare). Scheduled upkeep runs as pull requests from `.github/workflows/web-maintainer.yml` (see `maintainer/README.md`).
 
@@ -19,7 +19,7 @@ Env (mirrors `.env.example`):
 | --------------------------- | ---------------------------------------------------------------- | -------------------- |
 | `DEEPSEEK_API_KEY`          | DeepSeek platform key (`sk-...`)                                 | only for the `/api/cron` tasks (summarization + community agent) |
 | `GITHUB_TOKEN`              | Fine-grained PAT, public-repo read scope                         | optional (raises rate limit 60 → 5000 req/h) |
-| `GITHUB_REPO`               | Defaults to `codewhale-hq/CodeWhale`                                   | optional             |
+| `GITHUB_REPO`               | Defaults to `codewhale-hq/Codewhale`                                   | optional             |
 | `CRON_SECRET`               | Shared secret for manual `/api/cron` invocation (32-512 characters, 8+ distinct; a shorter value repeated is refused)| optional (Cloudflare cron triggers don't need it) |
 | `DEEPSEEK_MODEL`            | Defaults to `deepseek-flash`                                     | optional             |
 | `DEEPSEEK_BASE_URL`         | Defaults to `https://api.deepseek.com`                           | optional             |
@@ -40,7 +40,7 @@ At the approved final publication step, record the exact 40-character
 ```bash
 git fetch origin main
 git rev-parse origin/main
-gh workflow run web.yml --repo codewhale-hq/CodeWhale --ref main
+gh workflow run web.yml --repo codewhale-hq/Codewhale --ref main
 ```
 
 Confirm that the dispatched run resolved to the recorded SHA before treating

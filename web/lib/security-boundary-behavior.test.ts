@@ -123,7 +123,7 @@ describe("public security boundaries", () => {
       CURATED_KV: kv,
       MAINTAINER_TOKEN: "local-fixture-token-0123456789-abcdefghij",
       MAINTAINER_GITHUB_PAT: "ghp_test",
-      GITHUB_REPO: "codewhale-hq/CodeWhale",
+      GITHUB_REPO: "codewhale-hq/Codewhale",
     });
 
     const response = await adminPost(new Request("https://codewhale.net/api/admin/post", {

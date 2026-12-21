@@ -39,7 +39,7 @@ function dsEnv(env: AgentEnv): DeepSeekEnv {
 }
 
 async function generateDigest(env: AgentEnv): Promise<Record<string, unknown>> {
-  const repo = env.GITHUB_REPO ?? "codewhale-hq/CodeWhale";
+  const repo = env.GITHUB_REPO ?? "codewhale-hq/Codewhale";
   const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
 
   // Compute week ID

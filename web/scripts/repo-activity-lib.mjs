@@ -2,7 +2,7 @@ export const ACTIVITY_WINDOW_DAYS = 30;
 export const SEARCH_RESULT_CAP = 1000;
 export const READ_DEADLINE_MS = 20_000;
 export const READ_MAX_BYTES = 2_000_000;
-export const DEFAULT_REPO = "codewhale-hq/CodeWhale";
+export const DEFAULT_REPO = "codewhale-hq/Codewhale";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

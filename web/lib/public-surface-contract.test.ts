@@ -571,17 +571,17 @@ done
     // English and Chinese editions — same guarantee, one source.
     expect(footerProjectLinks("en", getChrome("en")).at(-1)).toEqual({
       label: "MIT license",
-      href: "https://github.com/codewhale-hq/CodeWhale/blob/main/LICENSE",
+      href: "https://github.com/codewhale-hq/Codewhale/blob/main/LICENSE",
     });
     expect(footerProjectLinks("zh", getChrome("zh")).at(-1)).toEqual({
       label: "MIT 许可证",
-      href: "https://github.com/codewhale-hq/CodeWhale/blob/main/LICENSE",
+      href: "https://github.com/codewhale-hq/Codewhale/blob/main/LICENSE",
     });
     expect(text("web/lib/i18n/links.ts")).toContain(
       'export const REPO_RELEASES_URL = `${REPO_URL}/releases`',
     );
     expect(text("web/lib/i18n/links.ts")).toContain(
-      'export const REPO_URL = "https://github.com/codewhale-hq/CodeWhale"',
+      'export const REPO_URL = "https://github.com/codewhale-hq/Codewhale"',
     );
     // Mirrors are listed on /install#mirrors, not in the footer.
     expect(footer).not.toMatch(/gitee|cnb\.cool|npmmirror/i);

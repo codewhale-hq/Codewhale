@@ -19,7 +19,7 @@ import { buildPageMetadata, SITE_URL } from "@/lib/page-meta";
 
 export const revalidate = 300;
 
-const REPO_BLOB = "https://github.com/codewhale-hq/CodeWhale/blob";
+const REPO_BLOB = "https://github.com/codewhale-hq/Codewhale/blob";
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
