@@ -53,6 +53,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — kept the saved plugin marketplace list within its 1 MiB read limit ([#7885](https://github.com/codewhale-hq/Codewhale/pull/7885)).
 - **[lisniuse](https://github.com/lisniuse)** — made their first contribution by reporting and fixing a session save that failed on cost rounding ([#7887](https://github.com/codewhale-hq/Codewhale/pull/7887), refs [#7886](https://github.com/codewhale-hq/Codewhale/issues/7886)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — kept workspaces with non-Unicode folder names from sharing snapshots and locks ([#7888](https://github.com/codewhale-hq/Codewhale/pull/7888)).
+- **[NieZhuZhu](https://github.com/NieZhuZhu)** — stopped a late Feishu interrupt from bringing back a finished turn ([#7889](https://github.com/codewhale-hq/Codewhale/pull/7889)).
 
 </details>
 

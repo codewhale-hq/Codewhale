@@ -566,10 +566,7 @@ async function interruptActiveTurn(chatId) {
     )}/interrupt`,
     { method: "POST" }
   );
-  await threadStore.patchChat(chatId, {
-    activeTurnId: turnId,
-    updatedAt: new Date().toISOString()
-  });
+  await patchTurnCursor(threadStore, chatId, state.threadId, turnId, {});
   await sendText(chatId, `Interrupt requested for ${turnId}`);
 }
 
