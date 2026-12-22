@@ -439,6 +439,7 @@ pub enum CommandSearchProvider {
     Serply,
     DeepSeek,
     SearchApi,
+    SpecStream,
 }
 
 /// Operator-notification delivery method.

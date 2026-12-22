@@ -37,6 +37,8 @@ pub enum BackendId {
     DeepSeek,
     #[serde(rename = "searchapi")]
     SearchApi,
+    #[serde(rename = "specstream")]
+    SpecStream,
 }
 
 impl BackendId {
@@ -58,6 +60,7 @@ impl BackendId {
             Self::Serply => "serply",
             Self::DeepSeek => "deepseek",
             Self::SearchApi => "searchapi",
+            Self::SpecStream => "specstream",
         }
     }
 }

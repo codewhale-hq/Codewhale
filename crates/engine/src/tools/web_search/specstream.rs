@@ -1,0 +1,510 @@
+use std::time::Duration;
+
+use serde_json::Value;
+
+use super::{QueryFilters, WebSearchEntry, first_non_empty_string, host_provider, host_request};
+use crate::tools::spec::{ToolContext, ToolError};
+use crate::tools::web::adapter::{AdapterResult, read_bounded_response};
+
+pub const ENDPOINT: &str = "https://api.specstream.ai/v1/web-search";
+pub const NOT_CONFIGURED: &str = "SpecStream search is not configured: it requires an API key. Set `[search] api_key` in config.toml or the SPECSTREAM_API_KEY env var.";
+const MAX_RESPONSE: usize = 1024 * 1024;
+
+pub fn search_key(context: &ToolContext) -> Option<String> {
+    let key = |value: &str| Some(value.trim().to_string()).filter(|key| !key.is_empty());
+    context.search_api_key.as_deref().and_then(key).or_else(|| {
+        std::env::var("SPECSTREAM_API_KEY")
+            .ok()
+            .as_deref()
+            .and_then(key)
+    })
+}
+
+fn endpoint() -> String {
+    #[cfg(test)]
+    if let Some(endpoint) = test_endpoint::current() {
+        return endpoint;
+    }
+    ENDPOINT.to_string()
+}
+
+pub(super) async fn search(
+    query: &str,
+    filters: QueryFilters<'_>,
+    max_results: usize,
+    timeout_ms: u64,
+    context: &ToolContext,
+) -> AdapterResult<Vec<WebSearchEntry>> {
+    let key = search_key(context).ok_or_else(|| ToolError::invalid_input(NOT_CONFIGURED))?;
+    let client = crate::platform_client_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_millis(timeout_ms))
+        .build()
+        .map_err(|error| {
+            ToolError::execution_failed(format!("Failed to build HTTP client: {error}"))
+        })?;
+    let pairs = match host_request(
+        "specstream",
+        query,
+        filters,
+        max_results,
+        context,
+        timeout_ms,
+    )
+    .await?
+    {
+        Some(plan) => plan.pairs,
+        None => query_pairs(query, filters, max_results),
+    };
+    let url = reqwest::Url::parse_with_params(&endpoint(), pairs).map_err(|error| {
+        ToolError::invalid_input(format!("Invalid SpecStream endpoint: {error}"))
+    })?;
+    let response = client
+        .get(url)
+        .bearer_auth(&key)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|error| {
+            ToolError::execution_failed(format!(
+                "SpecStream search request failed: {}",
+                error.without_url()
+            ))
+        })?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(ToolError::execution_failed(format!(
+            "SpecStream search failed: HTTP {}",
+            status.as_u16()
+        ))
+        .into());
+    }
+    let body = read_bounded_response(response, context, MAX_RESPONSE).await?;
+    let parsed: Value = serde_json::from_str(&body).map_err(|error| {
+        ToolError::execution_failed(format!("Failed to parse SpecStream response: {error}"))
+    })?;
+    let hosted = host_provider(
+        "specstream",
+        &parsed,
+        max_results,
+        Some(key.as_str()),
+        context,
+        timeout_ms,
+    )
+    .await?;
+    Ok(hosted.unwrap_or_else(|| parse_results(&parsed, max_results)))
+}
+
+pub(super) fn sends(key: &str, value: &str) -> bool {
+    match key {
+        "q" | "num" | "language" | "country" => true,
+        "speed" => value == "fast",
+        _ => false,
+    }
+}
+
+fn query_pairs(
+    query: &str,
+    filters: QueryFilters<'_>,
+    max_results: usize,
+) -> Vec<(String, String)> {
+    let mut pairs = vec![
+        ("q".to_string(), query.to_string()),
+        ("num".to_string(), max_results.to_string()),
+        ("speed".to_string(), "fast".to_string()),
+    ];
+    if let Some(language) = filters.language().filter(|language| language.len() == 2) {
+        pairs.push(("language".to_string(), language));
+    }
+    if let Some(region) = filters.region() {
+        pairs.push(("country".to_string(), region));
+    }
+    pairs
+}
+
+pub(super) fn parse_results(parsed: &Value, max_results: usize) -> Vec<WebSearchEntry> {
+    parsed
+        .pointer("/data/sources")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let title = first_non_empty_string(item, &["title"])?;
+            let url = first_non_empty_string(item, &["url"])?;
+            let snippet = first_non_empty_string(item, &["snippet"]).or_else(|| {
+                let highlights = item
+                    .get("highlights")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (!highlights.is_empty()).then_some(highlights)
+            });
+            Some(WebSearchEntry {
+                title,
+                url,
+                snippet,
+            })
+        })
+        .take(max_results)
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) mod test_endpoint {
+    use std::sync::{Mutex, PoisonError};
+
+    static CURRENT: Mutex<Option<String>> = Mutex::new(None);
+
+    pub(super) fn current() -> Option<String> {
+        CURRENT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) struct Override;
+
+    impl Override {
+        pub(crate) fn set(endpoint: String) -> Self {
+            *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(endpoint);
+            Self
+        }
+    }
+
+    impl Drop for Override {
+        fn drop(&mut self) {
+            *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{EnvVarGuard, lock_test_env};
+    use crate::tools::spec::ToolSpec;
+    use crate::tools::web::consent::{DECLINED_MESSAGE, ThirdPartySearch, WITHHELD_MESSAGE};
+    use crate::tools::web::contract::{Recency, SearchQuery};
+    use crate::tools::web_search::WebSearchTool;
+    use codewhale_net::network_policy::{DecisionToml, NetworkPolicy, NetworkPolicyDecider};
+    use codewhale_runtime::config::SearchProvider;
+    use serde_json::json;
+    use wiremock::matchers::{header, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const KEY: &str = "synthetic-specstream-key";
+
+    fn context(root: &std::path::Path) -> ToolContext {
+        let mut context = ToolContext::new(root.to_path_buf());
+        context.search_provider = SearchProvider::SpecStream;
+        context.search_api_key = Some(KEY.to_string());
+        context
+    }
+
+    fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn query_carries_count_fast_speed_and_locale_but_no_recency() {
+        assert_eq!(
+            query_pairs("rust tui & ratatui", QueryFilters::default(), 7),
+            pairs(&[("q", "rust tui & ratatui"), ("num", "7"), ("speed", "fast")])
+        );
+        let query = SearchQuery::new(
+            "whale song".to_string(),
+            5,
+            Some(Recency::Day),
+            Vec::new(),
+            Some("ja-JP".to_string()),
+        );
+        assert_eq!(
+            query_pairs(&query.query, QueryFilters::of(&query), 3),
+            pairs(&[
+                ("q", "whale song"),
+                ("num", "3"),
+                ("speed", "fast"),
+                ("language", "ja"),
+                ("country", "JP"),
+            ])
+        );
+        let query = SearchQuery::new(
+            "balita".to_string(),
+            5,
+            None,
+            Vec::new(),
+            Some("fil-PH".to_string()),
+        );
+        assert_eq!(
+            query_pairs(&query.query, QueryFilters::of(&query), 3),
+            pairs(&[
+                ("q", "balita"),
+                ("num", "3"),
+                ("speed", "fast"),
+                ("country", "PH"),
+            ])
+        );
+    }
+
+    #[test]
+    fn reads_data_sources_and_falls_back_to_highlights() {
+        let body = json!({
+            "data": {
+                "request_id": "req_test",
+                "query": "ratatui",
+                "took_ms": 412,
+                "price_usd": 0.001,
+                "sources": [
+                    {
+                        "url": "https://ratatui.rs/",
+                        "title": "Ratatui",
+                        "snippet": " Cook up terminal user interfaces in Rust. ",
+                        "site": "ratatui.rs",
+                        "published": "2026-11-30",
+                        "highlights": ["unused"],
+                        "excerpt": null
+                    },
+                    {
+                        "url": "https://example.com/highlights",
+                        "title": "Highlights only",
+                        "snippet": "",
+                        "highlights": [" first ", "", 7, "second"],
+                        "published": null
+                    },
+                    {
+                        "title": "Missing url",
+                        "snippet": "dropped because there is no url"
+                    },
+                    "not an object",
+                    {
+                        "url": "https://example.com/bare",
+                        "title": "Bare"
+                    },
+                    {
+                        "url": "https://example.com/fourth",
+                        "title": "Fourth",
+                        "snippet": "beyond max_results"
+                    }
+                ]
+            }
+        });
+
+        let results = parse_results(&body, 3);
+
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].title, "Ratatui");
+        assert_eq!(results[0].url, "https://ratatui.rs/");
+        assert_eq!(
+            results[0].snippet.as_deref(),
+            Some("Cook up terminal user interfaces in Rust.")
+        );
+        assert_eq!(results[1].snippet.as_deref(), Some("first second"));
+        assert_eq!(results[2].url, "https://example.com/bare");
+        assert_eq!(results[2].snippet, None);
+
+        assert!(parse_results(&json!({"data": {"sources": []}}), 5).is_empty());
+        assert!(parse_results(&json!({"sources": [{"url": "u", "title": "t"}]}), 5).is_empty());
+        assert!(parse_results(&json!({"data": null}), 5).is_empty());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn missing_key_fails_closed_with_a_named_error() {
+        let _lock = lock_test_env();
+        let _key = EnvVarGuard::remove("SPECSTREAM_API_KEY");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut context = context(dir.path());
+        context.search_api_key = None;
+
+        let error = search("anything", QueryFilters::default(), 5, 1_000, &context)
+            .await
+            .expect_err("a missing key is an error");
+        assert!(matches!(error.error, ToolError::InvalidInput { .. }));
+
+        let error = WebSearchTool
+            .execute(json!({"query": "anything"}), &context)
+            .await
+            .expect_err("a missing key does not fall through to another provider");
+        assert!(error.to_string().contains(NOT_CONFIGURED), "{error}");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn declined_search_sends_nothing_and_an_allowed_one_reaches_the_service() {
+        let _lock = lock_test_env();
+        let server = MockServer::start().await;
+        let _endpoint = test_endpoint::Override::set(format!("{}/v1/web-search", server.uri()));
+        Mock::given(method("GET"))
+            .and(path("/v1/web-search"))
+            .and(header("authorization", format!("Bearer {KEY}").as_str()))
+            .and(query_param("q", "whale song"))
+            .and(query_param("num", "5"))
+            .and(query_param("speed", "fast"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {"sources": [
+                {"title": "Whale song", "url": "https://example.com/whales", "snippet": "Low notes."}
+            ]}})))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let context = context(dir.path());
+        let input = json!({"query": "whale song"});
+
+        for (decision, message) in [
+            (ThirdPartySearch::Declined, DECLINED_MESSAGE),
+            (ThirdPartySearch::Withheld, WITHHELD_MESSAGE),
+        ] {
+            context.third_party_search.set(decision);
+            let refused = WebSearchTool
+                .execute(input.clone(), &context)
+                .await
+                .expect("a refusal is an ordinary result");
+            assert_eq!(refused.content, message);
+        }
+        assert!(
+            server
+                .received_requests()
+                .await
+                .expect("recorded requests")
+                .is_empty()
+        );
+
+        context.third_party_search.set(ThirdPartySearch::Allowed);
+        let found = WebSearchTool
+            .execute(input, &context)
+            .await
+            .expect("an allowed search succeeds");
+        assert!(
+            found.content.contains("https://example.com/whales"),
+            "{}",
+            found.content
+        );
+        assert_eq!(
+            server
+                .received_requests()
+                .await
+                .expect("recorded requests")
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn http_errors_fall_back_whatever_the_body_holds() {
+        let _lock = lock_test_env();
+        let server = MockServer::start().await;
+        for (route, response) in [
+            (
+                "redirect",
+                ResponseTemplate::new(307)
+                    .insert_header("location", format!("{}/elsewhere", server.uri()).as_str()),
+            ),
+            (
+                "oversized",
+                ResponseTemplate::new(502).set_body_string("x".repeat(MAX_RESPONSE + 1)),
+            ),
+            (
+                "binary",
+                ResponseTemplate::new(502).set_body_bytes(vec![0_u8; 16]),
+            ),
+            ("echo", ResponseTemplate::new(401).set_body_string(KEY)),
+        ] {
+            Mock::given(path(format!("/{route}")))
+                .respond_with(response)
+                .mount(&server)
+                .await;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let context = context(dir.path()).with_network_policy(NetworkPolicyDecider::new(
+            NetworkPolicy {
+                default: DecisionToml::Deny,
+                allow: vec!["api.specstream.ai".to_string()],
+                audit: false,
+                ..NetworkPolicy::default()
+            },
+            None,
+        ));
+
+        for (route, status) in [
+            ("redirect", "HTTP 307"),
+            ("oversized", "HTTP 502"),
+            ("binary", "HTTP 502"),
+            ("echo", "HTTP 401"),
+        ] {
+            let _endpoint = test_endpoint::Override::set(format!("{}/{route}", server.uri()));
+            let error = search("anything", QueryFilters::default(), 5, 5_000, &context)
+                .await
+                .expect_err("the response is not a result list");
+            assert!(error.content(), "{route} must allow a fallback");
+            let message = error.error.to_string();
+            assert!(message.ends_with(status), "{message}");
+
+            let next = WebSearchTool
+                .execute(json!({"query": route}), &context)
+                .await
+                .expect_err("the policy stops the fallback provider")
+                .to_string();
+            assert!(next.contains("duckduckgo"), "{route}: {next}");
+        }
+        let requests = server.received_requests().await.expect("recorded requests");
+        assert_eq!(requests.len(), 8, "no redirect was followed");
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.url.path() != "/elsewhere")
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn an_oversized_success_is_refused_without_a_fallback() {
+        let _lock = lock_test_env();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("x".repeat(MAX_RESPONSE + 1)))
+            .mount(&server)
+            .await;
+        let _endpoint = test_endpoint::Override::set(server.uri());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let context = context(dir.path());
+
+        let error = search("anything", QueryFilters::default(), 5, 5_000, &context)
+            .await
+            .expect_err("the body is over the limit");
+        assert!(!error.content());
+        let message = error.error.to_string();
+        assert!(message.contains("exceeds the 1048576 byte"), "{message}");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_failed_connection_names_neither_the_query_nor_the_key() {
+        let _lock = lock_test_env();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        drop(listener);
+        let _endpoint = test_endpoint::Override::set(format!("http://{address}/v1/web-search"));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let context = context(dir.path());
+
+        let message = search("privatequery", QueryFilters::default(), 5, 5_000, &context)
+            .await
+            .expect_err("nothing is listening")
+            .error
+            .to_string();
+        assert!(
+            message.contains("SpecStream search request failed"),
+            "{message}"
+        );
+        assert!(!message.contains("privatequery"), "{message}");
+        assert!(!message.contains(KEY), "{message}");
+    }
+}
