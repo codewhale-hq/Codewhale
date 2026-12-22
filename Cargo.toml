@@ -89,7 +89,7 @@ monty = "1.7.0"
 monty-types = "1.7.0"
 ruff_python_parser = "=0.0.21"
 reqwest = { version = "0.13.1", default-features = false, features = ["json", "rustls-no-provider", "socks"] }
-rquickjs = { version = "0.14", features = ["futures"] }
+rquickjs = { version = "0.15", features = ["futures"] }
 rustls = { version = "0.23.36", default-features = false, features = ["ring", "std", "tls12"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.228", features = ["derive"] }
