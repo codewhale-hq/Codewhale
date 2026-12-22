@@ -22,6 +22,7 @@
 pub mod authority;
 pub mod config;
 mod executor;
+pub mod worktree_setup;
 
 #[allow(unused_imports)]
 pub use config::{PROJECT_HOOKS_TEMPLATE, workspace_allows_project_hooks};

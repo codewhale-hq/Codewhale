@@ -2860,10 +2860,7 @@ async fn apply_command_result_inner(
                 if app.view_stack.top_kind() != Some(ModalKind::WorktreeManager) {
                     // Non-blocking: git_status caches; manager never shells on paint.
                     codewhale_engine::git_status::refresh_if_stale(&app.workspace);
-                    app.view_stack
-                        .push(crate::tui::worktree_manager::WorktreeManagerView::new(
-                            app.workspace.clone(),
-                        ));
+                    crate::tui::worktree_manager::open_from_app(app);
                 }
             }
             AppAction::OpenAgentBoard => crate::tui::agent_board::open_from_app(app),

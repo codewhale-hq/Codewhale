@@ -27,5 +27,5 @@ pub use runtime::{
 };
 pub use worktree::{
     GitCommandFn, ProvisionedWorktree, WorktreeProvision, provision_worktree, reject_linked_below,
-    remove_worktree_if_expired, set_git_command,
+    remove_worktree_if_expired, set_git_command, setup_output_snippet, worktree_setup_commands,
 };

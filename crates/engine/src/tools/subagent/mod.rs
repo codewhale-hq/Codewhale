@@ -108,7 +108,7 @@ mod worktree;
 
 pub use delivery::{DeliverableVerdict, DeliveryEvidence};
 
-use worktree::{SubAgentWorktreeRequest, prepare_child_workspace};
+use worktree::{ChildWorkspaceHost, SubAgentWorktreeRequest, prepare_child_workspace};
 #[cfg(test)]
 use worktree::{create_isolated_worktree, git_repo_root};
 
@@ -19137,14 +19137,14 @@ async fn spawn_subagent_from_input(
     .await
     .map_err(|error| ToolError::execution_failed(error.to_string()))?;
     let (child_workspace, pending_worktree) = {
-        let parent_workspace = runtime.context.workspace.clone();
+        let host = ChildWorkspaceHost::new(&runtime);
         let cwd = spawn_request.cwd.clone();
         let worktree = spawn_request.worktree.clone();
         let session_name = spawn_request.session_name.clone();
         let agent_type = spawn_request.agent_type.clone();
         spawn_prep_blocking(move || {
             let child_workspace = prepare_child_workspace(
-                &parent_workspace,
+                &host,
                 cwd.as_deref(),
                 worktree.as_ref(),
                 session_name.as_deref(),

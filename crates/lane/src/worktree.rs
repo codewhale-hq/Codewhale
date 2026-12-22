@@ -49,6 +49,37 @@ pub struct ProvisionedWorktree {
 
 const MAX_WORKTREE_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_WORKTREE_SETUP_COMMANDS: usize = 64;
+const MAX_SETUP_OUTPUT_SNIPPET_CHARS: usize = 240;
+
+/// The commands a worktree manifest runs on this platform.
+pub fn worktree_setup_commands(raw: &str) -> Result<Vec<String>> {
+    if raw.len() as u64 > MAX_WORKTREE_MANIFEST_BYTES {
+        bail!(
+            ".codewhale/worktrees.toml exceeds maximum size of {MAX_WORKTREE_MANIFEST_BYTES} bytes"
+        );
+    }
+    Ok(parse_worktree_manifest(raw)?.commands_for_platform(cfg!(windows)))
+}
+
+pub fn setup_output_snippet(raw: &str) -> Option<String> {
+    let line = raw
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let mut out = String::new();
+    for ch in line.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if out.chars().count() >= MAX_SETUP_OUTPUT_SNIPPET_CHARS {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct WorktreeSetupManifest {
@@ -84,7 +115,9 @@ impl WorktreeProvision {
             trusted,
             |_| false,
             |_, _, _| {
-                bail!("refusing to run worktree setup without digest approval and a sandboxed runner")
+                bail!(
+                    "refusing to run worktree setup without digest approval and a sandboxed runner"
+                )
             },
         )
     }
@@ -163,7 +196,8 @@ fn run_worktree_setup(
     }
     if !trusted {
         return Ok(Some(
-            "Skipped .codewhale/worktrees.toml setup: repository is untrusted".to_string(),
+            "Skipped .codewhale/worktrees.toml setup: this repository is untrusted. To trust it, open Codewhale there and run /trust on --save."
+                .to_string(),
         ));
     }
     let file = fs::File::open(&manifest_path)
@@ -179,7 +213,7 @@ fn run_worktree_setup(
     }
     if !approved_manifest_check(&bytes) {
         return Ok(Some(
-            "Skipped .codewhale/worktrees.toml setup: manifest digest is unapproved or changed"
+            "Skipped .codewhale/worktrees.toml setup: its commands are unapproved or changed since you approved them. To review them, open /worktree, select the checkout and press s."
                 .to_string(),
         ));
     }

@@ -22,6 +22,21 @@ explicit control-plane settings. `.env` is read from a stable regular-file
 handle, is capped at 1 MiB, and symbolic links, reparse points, and multiply
 linked files are rejected.
 
+### Worktree setup commands
+
+`.codewhale/worktrees.toml` can list commands that prepare each new Git
+worktree. They run only when the repository is trusted and you have approved the
+exact file. Open `/worktree`, select the checkout, press **s**, read the file,
+then press **a** to approve or **r** to revoke. Any change to the file needs a
+new approval. Until then Codewhale creates the worktree, skips the commands and
+says so, including for sub-agents and `codewhale exec`.
+
+The commands run in the OS sandbox. They can write to the new worktree, its Git
+metadata, and temporary folders. They get network access only when the session's
+own commands have it (`sandbox_network_access = true`, or Full Access), and they
+do not receive your provider keys. On a computer without an OS sandbox they run
+only in a Full Access session.
+
 In terminal `/settings`, select a row and press **F2** to read its effective and saved values, source, and storage path. For removable preferences, **Ctrl+R** clears the winning session override first. A second reset can remove the saved field from the active settings file. An explicitly saved default is removable. Settings controlled by policy, the environment, or the terminal identify their owner. Security changes use the dedicated permission and sandbox controls. Resetting a thinking preference restores the active configuration or route default. Fleet operator thinking identifies the selected Fleet as its owner.
 
 ## Reading and checking configuration from the CLI
