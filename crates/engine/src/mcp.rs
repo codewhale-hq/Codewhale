@@ -27,6 +27,7 @@ use sha2::Digest as _;
 pub type SharedRuntimeMcpServers = Arc<RwLock<HashMap<String, McpServerConfig>>>;
 
 pub(crate) mod account_connector;
+mod add_server;
 mod call_lease;
 pub mod external_import;
 mod headers;
@@ -38,6 +39,7 @@ pub mod oauth;
 mod order;
 pub mod plugin_bearer;
 mod pool_refresh;
+pub use add_server::{add_new_server_config, add_server_config};
 pub use pool_refresh::McpReadScope;
 pub mod process_broker;
 pub mod project_authority;
@@ -10508,54 +10510,6 @@ pub fn init_config(path: &Path, force: bool) -> Result<McpWriteStatus> {
             McpWriteStatus::Created
         })
     })
-}
-
-pub fn add_server_config(
-    path: &Path,
-    name: String,
-    command: Option<String>,
-    url: Option<String>,
-    args: Vec<String>,
-    transport: Option<String>,
-) -> Result<()> {
-    if command.is_none() && url.is_none() {
-        anyhow::bail!("Provide either a command or URL for MCP server '{name}'.");
-    }
-    validate_mcp_transport(transport.as_deref())?;
-    mutate_config(path, None, |cfg| {
-        cfg.servers.insert(
-            name,
-            McpServerConfig {
-                command,
-                args,
-                env: HashMap::new(),
-                cwd: None,
-                url,
-                transport,
-                connect_timeout: None,
-                execute_timeout: None,
-                read_timeout: None,
-                disabled: false,
-                enabled: true,
-                required: false,
-                lazy: false,
-                enabled_tools: Vec::new(),
-                disabled_tools: Vec::new(),
-                always_allow_tools: Vec::new(),
-                headers: HashMap::new(),
-                env_headers: HashMap::new(),
-                bearer_token_env_var: None,
-                scopes: Vec::new(),
-                oauth: None,
-                oauth_resource: None,
-                reviewed_plugin: None,
-                runtime_added: false,
-                allow_private_network: false,
-            },
-        );
-        Ok(())
-    })
-    .map(|_| ())
 }
 
 pub fn remove_server_config(path: &Path, name: &str) -> Result<()> {

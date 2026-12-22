@@ -175,6 +175,12 @@ codewhale mcp remove <name>
 codewhale mcp validate
 ```
 
+`codewhale mcp add` refuses a name that already exists in the global MCP config
+and leaves the existing entry unchanged, including its `env`, `headers`, tool
+filters, timeouts and enabled/disabled state. Edit the entry in the config file
+to change it, or choose a different name. Only the global config file is
+checked, so a workspace-scoped server of the same name does not block an add.
+
 Shell commands inspect their own process's MCP pool. In particular,
 `codewhale mcp validate` starts and connects enabled, allowed servers and reports
 connection/discovery failures; it is not a static configuration check and does
@@ -216,6 +222,10 @@ Supported in-TUI actions:
 /mcp validate
 /mcp reload
 ```
+
+`/mcp add` (both `stdio` and `http`) refuses a name that already exists in the
+global MCP config, just like `codewhale mcp add`: the existing entry is left
+unchanged, and you edit it in the config file or choose a different name.
 
 ### Suggested plugins and companion integrations
 

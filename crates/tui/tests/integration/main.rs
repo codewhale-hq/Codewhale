@@ -32,6 +32,7 @@ mod exec_turn_usage;
 mod integration_mock_llm;
 mod issue_report_acceptance;
 mod lifecycle_outbox_exec;
+mod mcp_add_cli;
 mod palette_audit;
 mod plugin_trust_cli;
 mod plugins_dsh_tests;

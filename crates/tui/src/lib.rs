@@ -14494,10 +14494,7 @@ async fn run_mcp_command(
                     .env_headers
                     .keys()
                     .all(|key| !key.trim().eq_ignore_ascii_case("authorization"));
-            codewhale_engine::mcp::mutate_config(&config_path, None, |cfg| {
-                cfg.servers.insert(name.clone(), added_server.clone());
-                Ok(())
-            })?;
+            codewhale_engine::mcp::add_new_server_config(&config_path, &name, &added_server)?;
             println!("Added MCP server '{name}' in {}", config_path.display());
             if can_suggest_oauth
                 && codewhale_engine::mcp::oauth::oauth_login_support(

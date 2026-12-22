@@ -60,13 +60,13 @@ use tempfile::TempDir;
 mod conversation_mode;
 mod conversation_undo;
 mod mcp_account_switch;
+mod mcp_add;
 mod model_picker_actions;
 mod persistence_actor_tests;
 mod plan_handoff;
 mod purge_preview;
 mod runtime_store_binding;
 mod session_role;
-
 #[test]
 fn failed_engine_channel_settles_classifier_batch_once() {
     let _cost_scope = codewhale_engine::cost_status::test_scope();
