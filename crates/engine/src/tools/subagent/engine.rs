@@ -1156,6 +1156,8 @@ pub struct ChildJob {
         std::sync::Mutex<codewhale_agent_contract::worker_profile::ChildActivationStopReason>,
 }
 
+const CHILD_TRANSCRIPT_WAIT: Duration = Duration::from_secs(120);
+
 pub(crate) struct PreparedChildHistory {
     artifact: tokio::sync::OwnedMutexGuard<Option<SubAgentTranscriptArtifactWriter>>,
     checkpoints: Vec<Message>,
@@ -1349,14 +1351,12 @@ impl ChildJob {
     }
 
     pub async fn project(&self, messages: &[Message], steps: u32) -> Result<()> {
-        let artifact_metadata = {
-            let mut artifact = self.artifact.clone().try_lock_owned().map_err(|_| {
-                anyhow!("child transcript writer is still busy; checkpoint not advanced")
-            })?;
+        let artifact_metadata = tokio::time::timeout(CHILD_TRANSCRIPT_WAIT, async {
+            let mut artifact = self.artifact.clone().lock_owned().await;
             if let Some(writer) = artifact.as_mut() {
                 let unsynced = writer.unsynced_messages(messages)?;
                 if unsynced.is_empty() && writer.pending_compaction.is_none() {
-                    Some(writer.metadata(true))
+                    Ok(Some(writer.metadata(true)))
                 } else {
                     let unsynced = unsynced.to_vec();
                     let len = messages.len();
@@ -1366,12 +1366,14 @@ impl ChildJob {
                         writer.synced_live_messages = len;
                         Ok(Some(writer.metadata(true)))
                     })
-                    .await?
+                    .await
                 }
             } else {
-                None
+                Ok(None)
             }
-        };
+        })
+        .await
+        .map_err(|_| anyhow!("child transcript writer is still busy; checkpoint not advanced"))??;
         let checkpoint = checkpoint_subagent_progress(
             &self.authority.runtime,
             &self.authority.owner_agent_id,
@@ -1540,9 +1542,12 @@ impl ChildJob {
         admission: usize,
         streamed_text: String,
     ) -> Result<Option<codewhale_agent_contract::worker_profile::ChildActivationOutput>> {
-        let mut artifact = self.artifact.clone().try_lock_owned().map_err(|_| {
-            anyhow!("child transcript writer is still busy; activation output not captured")
-        })?;
+        let mut artifact =
+            tokio::time::timeout(CHILD_TRANSCRIPT_WAIT, self.artifact.clone().lock_owned())
+                .await
+                .map_err(|_| {
+                    anyhow!("child transcript writer is still busy; activation output not captured")
+                })?;
         let owner_agent_id = self.authority.owner_agent_id.clone();
         tokio::task::spawn_blocking(move || {
             let writer = artifact
@@ -3040,7 +3045,7 @@ mod owner_origin_tests {
     }
 
     #[tokio::test]
-    async fn capture_activation_output_does_not_wait_for_a_busy_transcript_writer() {
+    async fn capture_activation_output_waits_briefly_for_a_busy_transcript_writer() {
         let tmp = tempfile::tempdir().unwrap();
         let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 2);
         let agent_id = {
@@ -3088,23 +3093,35 @@ mod owner_origin_tests {
         }
 
         let artifact_hold = job.artifact.lock().await;
+        tokio::time::pause();
         let error = tokio::time::timeout(
-            Duration::from_secs(2),
+            CHILD_TRANSCRIPT_WAIT + Duration::from_secs(1),
             job.capture_activation_output_off_runtime(0, "streamed reply".into()),
         )
-        .await;
-        drop(artifact_hold);
+        .await
+        .expect("capture must not wait forever for a stranded writer")
+        .unwrap_err();
+        tokio::time::resume();
         assert!(
             error
-                .expect("capture must not wait for a stranded writer")
-                .unwrap_err()
                 .to_string()
                 .contains("child transcript writer is still busy")
         );
 
-        let captured = job
-            .capture_activation_output_off_runtime(0, "streamed reply".into())
+        let capture = tokio::spawn({
+            let job = job.clone();
+            async move {
+                job.capture_activation_output_off_runtime(0, "streamed reply".into())
+                    .await
+            }
+        });
+        tokio::task::yield_now().await;
+        assert!(!capture.is_finished());
+        drop(artifact_hold);
+        let captured = tokio::time::timeout(Duration::from_secs(5), capture)
             .await
+            .unwrap()
+            .unwrap()
             .unwrap()
             .expect("captured streamed output");
         assert_eq!(captured.transcript_message_index, 1);

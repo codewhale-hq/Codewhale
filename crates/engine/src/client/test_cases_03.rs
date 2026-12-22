@@ -1387,6 +1387,35 @@ impl CodewhaleClient {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_queued_request_counts_the_slot_holders_activity_as_progress() {
+    use crate::client::concurrency::ProviderConcurrencyLimiter;
+    use crate::compaction::progress::ProgressClock;
+
+    let limit = Duration::from_secs(60);
+    let limiter = ProviderConcurrencyLimiter::new(1);
+    let holder = limiter.acquire().await.unwrap();
+    let streaming = async move {
+        for _ in 0..5 {
+            tokio::time::sleep(limit - Duration::from_secs(1)).await;
+            holder.note_activity();
+        }
+        holder
+    };
+    let queued = ProgressClock::new(None);
+    let ((), permit) = tokio::join!(
+        async { drop(streaming.await) },
+        queued.run(limit, limiter.acquire()),
+    );
+    let permit = permit.flatten().expect("an active holder is not a stall");
+
+    let silent = ProgressClock::new(None)
+        .run(limit, limiter.acquire())
+        .await;
+    assert!(silent.is_none(), "a silent holder must not queue forever");
+    drop(permit);
+}
+
 #[tokio::test]
 async fn provider_request_scenario() {
     // Scenario consolidation of: provider_request_concurrency_limiter_is_shared_across_client_clones, provider_request_permit_lives_until_stream_is_consumed

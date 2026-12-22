@@ -96,7 +96,6 @@ pub async fn report_stall_async(report: StallReport) {
             tracing::warn!(target: "turn_stall", %error, "stall report writer failed")
         }
         Err(error) => {
-            writer.abort();
             tracing::warn!(target: "turn_stall", %error, "stall report writer did not finish within its wait bound");
         }
     }

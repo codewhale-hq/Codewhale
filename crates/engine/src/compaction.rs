@@ -29,6 +29,7 @@ mod subagent_handles;
 mod survival_contract;
 #[cfg(test)]
 pub(crate) use checkpoint::gate_next_history_write;
+pub(crate) mod progress;
 pub use last_round::last_round_start;
 pub use last_round::{
     CompactionCoverage, CompactionKeep, CompactionPath, LastCompactionSnapshot,
@@ -1477,6 +1478,7 @@ pub(crate) async fn compact_messages_with_todos(
     let checkpoint_id = uuid::Uuid::new_v4().to_string();
     if let Some(session_id) = prepared.session_id.clone() {
         checkpoint::write_history(session_id, checkpoint_id.clone(), messages.to_vec()).await?;
+        progress::mark();
     }
 
     let config = &prepared.config;
@@ -1577,6 +1579,7 @@ pub(crate) async fn compact_messages_with_todos(
     coverage.last_round_tool_results = keep.last_round_tool_results;
     coverage.last_round_assistant = keep.last_round_assistant;
     if let (Some(session_id), Some(summary)) = (prepared.session_id.clone(), prompt.as_ref()) {
+        progress::mark();
         checkpoint::write_summary(session_id, checkpoint_id, summary_prompt_text(summary)).await?;
     }
     Ok(CompactionResult {
@@ -2050,6 +2053,7 @@ async fn create_summary(
     // replace them with text notes — each followed by exactly one retry.
     let mut size_ladder = RequestSizeLadder::Start;
     loop {
+        progress::mark();
         // Codex compaction is a normal model generation over the existing
         // cached prefix. Do the same here: the resolved route decides how
         // much output the model may need instead of imposing a smaller,
@@ -2155,6 +2159,9 @@ async fn create_summary(
             client.create_message(request),
         )
         .await;
+        progress::mark();
+        // Keep the caller's total before any validation or subsequent await.
+        // A rejected summary or canceled retry still consumed these tokens.
         if let Ok(response) = &response {
             crate::core::turn::add_usage_to(invocation_usage, &response.usage);
         }
@@ -2254,6 +2261,9 @@ async fn create_summary(
             sink.tool_projection_warning(warning);
         }
 
+        // Usage above is already billed; a provider-declared incomplete
+        // summary must still fail rather than replace the session history
+        // with a fragment.
         if codewhale_models::is_incomplete_stop_reason(response.stop_reason.as_deref()) {
             anyhow::bail!(
                 "The summary for making room was incomplete: provider stop reason `{}`; the partial summary was not accepted.",

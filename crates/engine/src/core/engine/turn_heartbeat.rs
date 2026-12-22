@@ -15,6 +15,12 @@
 //! send the request again inside one open (HTTP/1.1 fallback, HTTP retries);
 //! it does not track those sends individually.
 //!
+//! A compaction pass stops itself after a stretch without progress and touches
+//! this heartbeat whenever it moves, so the watchdog only steps in when the
+//! pass's own limit failed to. Human waits (tool approvals and
+//! `request_user_input`) pause the active phase timer until answered or
+//! withdrawn.
+//!
 //! The heartbeat is shared with the UI through `EngineHandle`, so the UI's own
 //! watchdog reads the engine's liveness directly instead of inferring it from
 //! the stream-chunk timeout.
@@ -62,6 +68,7 @@ pub enum TurnPhase {
     /// Planning or executing a tool batch (bounded by [`TOOLS_PHASE_BOUND`],
     /// paused while awaiting human approval or input).
     Tools,
+    /// Automatic compaction pass (bounded; progress inside it restarts the timer).
     Compacting,
 }
 
@@ -114,6 +121,9 @@ pub struct HeartbeatSnapshot {
 }
 
 impl HeartbeatSnapshot {
+    /// The engine is inside a wait it bounds itself and has not reported as
+    /// overdue. The UI must not second-guess it. Parked phases (`bound = None`)
+    /// stay under the UI's own watchdogs.
     #[must_use]
     pub fn engine_owns_live_wait(&self) -> bool {
         self.phase != TurnPhase::Idle && self.bound.is_some() && self.stall.is_none()

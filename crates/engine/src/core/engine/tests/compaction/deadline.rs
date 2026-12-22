@@ -1,10 +1,11 @@
 use super::*;
-use crate::client::NON_STREAMING_REQUEST_ENVELOPE;
 use crate::compaction::gate_next_history_write;
 use crate::core::engine::compaction::{
-    AutoCompactionStep, COMPACTION_TOPOLOGY_CAPTURE, gate_next_compaction_audit,
+    AutoCompactionStep, COMPACTION_PROGRESS_LIMIT, COMPACTION_TOPOLOGY_CAPTURE,
+    gate_next_compaction_audit,
 };
 use crate::llm_client::mock::MockLlmClient;
+use codewhale_models::{MessageRequest, MessageResponse};
 use codewhale_runtime::stall_report::set_test_stall_record_dir;
 use std::future::Future;
 use std::pin::{Pin, pin};
@@ -153,14 +154,7 @@ async fn auto_compaction_deadline_stops_turn_waiting_for_provider_permit() {
     let server = MockServer::start().await;
     let base_url = format!("{}/v1", server.uri());
     let config = offline_route(&base_url);
-    let wall_budget = Duration::from_secs(20);
-    let (mut engine, handle) = Engine::new(
-        EngineConfig {
-            turn_wall_clock: wall_budget,
-            ..deterministic_engine_config(workspace.path())
-        },
-        &config,
-    );
+    let (mut engine, handle) = Engine::new(deterministic_engine_config(workspace.path()), &config);
     let provider = engine.codewhale_client.clone().expect("loopback client");
     assert_eq!(provider.base_url().trim_end_matches('/'), base_url);
     assert_eq!(provider.provider_request_concurrency_limit(), Some(1));
@@ -180,9 +174,11 @@ async fn auto_compaction_deadline_stops_turn_waiting_for_provider_permit() {
         assert_eq!(provider.active_provider_requests(), 1);
         let heartbeat = handle.turn_heartbeat.snapshot();
         assert_eq!(heartbeat.phase, TurnPhase::Compacting);
-        let bound = heartbeat.bound.expect("bounded compacting heartbeat");
-        assert!(bound > STALL_BOUND_GRACE && bound <= wall_budget + STALL_BOUND_GRACE);
-        advance_past(wall_budget).await;
+        assert_eq!(
+            heartbeat.bound,
+            Some(COMPACTION_PROGRESS_LIMIT + STALL_BOUND_GRACE)
+        );
+        advance_past(COMPACTION_PROGRESS_LIMIT).await;
         tokio::time::timeout(Duration::from_secs(1), run)
             .await
             .expect("turn must end while the provider permit is still held")
@@ -236,9 +232,9 @@ async fn auto_compaction_deadline_releases_lifecycle_before_stalled_audit() {
         assert_eq!(heartbeat.phase, TurnPhase::Compacting);
         assert_eq!(
             heartbeat.bound,
-            Some(NON_STREAMING_REQUEST_ENVELOPE + STALL_BOUND_GRACE)
+            Some(COMPACTION_PROGRESS_LIMIT + STALL_BOUND_GRACE)
         );
-        advance_past(NON_STREAMING_REQUEST_ENVELOPE).await;
+        advance_past(COMPACTION_PROGRESS_LIMIT).await;
         until_pass_waits(run.as_mut(), audit_entered)
             .await
             .expect("compaction failure audit writer entered");
@@ -315,7 +311,7 @@ async fn auto_compaction_deadline_covers_topology_capture_after_the_summary() {
             handle.turn_heartbeat.snapshot().phase,
             TurnPhase::Compacting
         );
-        advance_past(NON_STREAMING_REQUEST_ENVELOPE).await;
+        advance_past(COMPACTION_PROGRESS_LIMIT).await;
         tokio::time::timeout(Duration::from_secs(1), run)
             .await
             .expect("turn must fail while topology capture is blocked")
@@ -371,7 +367,7 @@ async fn auto_compaction_deadline_restores_preparing_on_success_and_error() {
                 .iter()
                 .position(|event| matches!(event, Event::SessionUpdated { .. }))
                 .expect("compacted history projected");
-            assert!(completed < projected);
+            assert!(projected < completed);
         } else {
             assert!(
                 matches!(
@@ -415,7 +411,7 @@ async fn auto_compaction_cancellation_beats_simultaneous_deadline_without_stall(
             .await
             .expect("checkpoint worker entered");
         cancel.cancel();
-        advance_past(NON_STREAMING_REQUEST_ENVELOPE).await;
+        advance_past(COMPACTION_PROGRESS_LIMIT).await;
         tokio::time::resume();
         tokio::time::timeout(Duration::from_secs(1), run)
             .await
@@ -479,7 +475,7 @@ async fn compaction_cancelled_while_delivering_timeout_usage_does_not_record_a_s
         for _ in 0..tx.capacity() {
             tx.try_send(Event::status("held event capacity")).unwrap();
         }
-        advance_past(NON_STREAMING_REQUEST_ENVELOPE).await;
+        advance_past(COMPACTION_PROGRESS_LIMIT).await;
         assert!(futures_util::poll!(run.as_mut()).is_pending());
         assert_preparing(&handle.turn_heartbeat);
         handle.cancel_compaction(id.clone()).unwrap();
@@ -550,7 +546,7 @@ async fn manual_compaction_settles_while_the_todo_list_is_locked() {
         if cancelled {
             handle.cancel_compaction(id).unwrap();
         } else {
-            advance_past(NON_STREAMING_REQUEST_ENVELOPE).await;
+            advance_past(COMPACTION_PROGRESS_LIMIT).await;
         }
         tokio::time::resume();
         tokio::time::timeout(Duration::from_secs(1), run)
@@ -599,7 +595,7 @@ async fn manual_compaction_deadline_fails_the_operation_without_replacing_histor
         until_pass_waits(run.as_mut(), entered)
             .await
             .expect("checkpoint worker entered");
-        advance_past(NON_STREAMING_REQUEST_ENVELOPE).await;
+        advance_past(COMPACTION_PROGRESS_LIMIT).await;
         tokio::time::resume();
         tokio::time::timeout(Duration::from_secs(1), run)
             .await
@@ -627,4 +623,121 @@ async fn manual_compaction_deadline_fails_the_operation_without_replacing_histor
     worker_exited
         .await
         .expect_err("the worker dropped its exit signal");
+}
+
+#[tokio::test(start_paused = true)]
+async fn auto_compaction_keeps_a_slow_retry_that_outlasts_one_limit() {
+    struct SlowClient(MockLlmClient);
+
+    #[async_trait::async_trait]
+    impl crate::core::model_client::ModelClient for SlowClient {
+        fn provider_name(&self) -> &str {
+            crate::core::model_client::ModelClient::provider_name(&self.0)
+        }
+
+        fn model(&self) -> &str {
+            crate::core::model_client::ModelClient::model(&self.0)
+        }
+
+        async fn create_message(&self, request: MessageRequest) -> anyhow::Result<MessageResponse> {
+            tokio::time::sleep(COMPACTION_PROGRESS_LIMIT - Duration::from_secs(60)).await;
+            crate::core::model_client::ModelClient::create_message(&self.0, request).await
+        }
+
+        async fn create_message_stream(
+            &self,
+            request: MessageRequest,
+        ) -> anyhow::Result<crate::llm_client::StreamEventBox> {
+            crate::core::model_client::ModelClient::create_message_stream(&self.0, request).await
+        }
+
+        async fn health_check(&self) -> anyhow::Result<bool> {
+            Ok(true)
+        }
+    }
+
+    let _env = lock_test_env();
+    let workspace = tempdir().unwrap();
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", workspace.path());
+    let records = StallRecords::in_workspace(workspace.path());
+    let (mut engine, handle) = Engine::new(
+        deterministic_engine_config(workspace.path()),
+        &offline_route("http://127.0.0.1:1/v1"),
+    );
+    seed_compactable_history(&mut engine);
+    let client = SlowClient(MockLlmClient::new(vec![]));
+    client.0.push_message_response(
+        serde_json::from_value(json!({
+            "id": "unusable", "type": "message", "role": "assistant", "model": "test",
+            "content": [{"type": "text", "text": ""}],
+            "usage": {"input_tokens": 32, "output_tokens": 1}
+        }))
+        .unwrap(),
+    );
+    push_usable_summary(&client.0);
+    let mut turn = TurnContext::new(1);
+    let mut suppressed = false;
+    let started = tokio::time::Instant::now();
+    let result = engine
+        .run_auto_compaction(&client, None, &mut turn, &mut suppressed)
+        .await;
+    let events = drain(&handle).await;
+    assert!(matches!(result, AutoCompactionStep::Proceed), "{events:?}");
+    assert!(started.elapsed() > COMPACTION_PROGRESS_LIMIT);
+    assert_eq!(client.0.call_count(), 2);
+    assert!(engine.session.compaction_summary_prompt.is_some());
+    assert!(!records.0.exists());
+}
+
+#[tokio::test(start_paused = true)]
+async fn automatic_compaction_settles_while_the_todo_list_is_locked() {
+    let _env = lock_test_env();
+    let workspace = tempdir().unwrap();
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", workspace.path());
+    let records = StallRecords::in_workspace(workspace.path());
+    let mut config = offline_route("http://127.0.0.1:1/v1");
+    config.runtime_chat_isolated = false;
+    for emergency in [false, true] {
+        let (mut engine, handle) =
+            Engine::new(deterministic_engine_config(workspace.path()), &config);
+        seed_compactable_history(&mut engine);
+        let before = engine.session.messages.clone();
+        let todos = engine.config.todos.clone();
+        let todo_guard = todos.lock().await;
+        let client = MockLlmClient::new(vec![]);
+        let mut turn = TurnContext::new(1);
+        let mut suppressed = false;
+        {
+            let mut run = Box::pin(async {
+                if emergency {
+                    let recovered = engine
+                        .recover_context_overflow(&client, None, "test overflow", &mut turn)
+                        .await;
+                    assert!(!recovered);
+                } else {
+                    let step = engine
+                        .run_auto_compaction(&client, None, &mut turn, &mut suppressed)
+                        .await;
+                    assert!(matches!(
+                        step,
+                        AutoCompactionStep::EndTurn(TurnOutcomeStatus::Failed, Some(_))
+                    ));
+                }
+            });
+            assert!(futures_util::poll!(run.as_mut()).is_pending());
+            advance_past(COMPACTION_PROGRESS_LIMIT).await;
+            tokio::time::resume();
+            tokio::time::timeout(Duration::from_secs(1), run)
+                .await
+                .expect("compaction must settle without the To-do lock");
+            tokio::time::pause();
+        }
+        let events = drain(&handle).await;
+        let (id, _) = failure_receipt(&events, true);
+        records.assert_compaction_timeout(id, Some(&turn.id));
+        fs::remove_dir_all(&records.0).unwrap();
+        assert_eq!(client.call_count(), 0);
+        assert_eq!(engine.session.messages.as_slice(), before.as_slice());
+        drop(todo_guard);
+    }
 }

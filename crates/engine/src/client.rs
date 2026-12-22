@@ -4196,9 +4196,11 @@ impl CodewhaleClient {
         permit: Option<ProviderRequestPermit>,
     ) -> crate::llm_client::StreamEventBox {
         Box::pin(async_stream::stream! {
-            let _permit = permit;
             let mut stream = stream;
             while let Some(event) = stream.next().await {
+                if let Some(permit) = &permit {
+                    permit.note_activity();
+                }
                 yield event;
             }
         })
@@ -5571,6 +5573,7 @@ impl CodewhaleClient {
 
         match request_result {
             Ok(response) => {
+                crate::compaction::progress::mark();
                 codewhale_runtime::retry_status::succeeded();
                 self.mark_request_success().await;
                 Ok(response)
@@ -5928,6 +5931,7 @@ impl CodewhaleClient {
         prepared: &PreparedOutboundRequest,
         cacheable: bool,
     ) -> Result<MessageResponse> {
+        crate::compaction::progress::mark();
         self.observe_prepared_request(prepared).await;
         match prepared.dialect {
             WireDialect::OpenAiResponses => self.handle_responses_message(prepared).await,

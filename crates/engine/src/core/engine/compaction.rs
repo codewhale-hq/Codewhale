@@ -4,39 +4,45 @@
 use super::turn_heartbeat::{PREPARING_PHASE_BOUND, STALL_BOUND_GRACE, TurnHeartbeat, TurnPhase};
 use super::*;
 use crate::compaction::CompactionResult;
+use crate::compaction::progress::{self, ProgressClock};
 use crate::tools::subagent::engine::PreparedChildHistory;
 use anyhow::Context as _;
 use codewhale_runtime::stall_report::{StallReport, report_stall_async};
 
-const COMPACTION_PASS_TIMEOUT: Duration = crate::client::NON_STREAMING_REQUEST_ENVELOPE;
+pub(super) const COMPACTION_PROGRESS_LIMIT: Duration =
+    crate::client::NON_STREAMING_REQUEST_ENVELOPE.saturating_add(STALL_BOUND_GRACE);
 const COMPACTION_AUDIT_WAIT: Duration = Duration::from_millis(250);
 
 #[derive(Debug, thiserror::Error)]
-#[error("compaction deadline expired; the conversation was preserved")]
+#[error(
+    "compaction deadline expired after {}s without progress; the conversation was preserved",
+    COMPACTION_PROGRESS_LIMIT.as_secs()
+)]
 struct CompactionDeadlineExceeded;
 
 struct CompactionDeadline {
-    started: tokio::time::Instant,
-    limit: Duration,
+    clock: Arc<ProgressClock>,
 }
 
 impl CompactionDeadline {
-    fn new(turn_clock: Option<&turn_budget::TurnWallClock>) -> Self {
-        let started = tokio::time::Instant::now();
-        let limit = turn_clock.map_or(COMPACTION_PASS_TIMEOUT, |clock| {
-            COMPACTION_PASS_TIMEOUT.min(clock.budget().saturating_sub(clock.spent()))
-        });
-        Self { started, limit }
+    fn new() -> Self {
+        Self {
+            clock: ProgressClock::new(None),
+        }
     }
 
-    fn enter_compacting(&self, heartbeat: &Arc<TurnHeartbeat>) -> PreparingAfterCompaction {
+    fn enter_compacting(heartbeat: &Arc<TurnHeartbeat>) -> (Self, PreparingAfterCompaction) {
         heartbeat.enter_declared(
             TurnPhase::Compacting,
             None,
-            Some(self.limit),
-            Some(self.limit.saturating_add(STALL_BOUND_GRACE)),
+            Some(COMPACTION_PROGRESS_LIMIT),
+            Some(COMPACTION_PROGRESS_LIMIT.saturating_add(STALL_BOUND_GRACE)),
         );
-        PreparingAfterCompaction(Arc::clone(heartbeat))
+        let touched = Arc::clone(heartbeat);
+        let deadline = Self {
+            clock: ProgressClock::new(Some(Box::new(move || touched.touch()))),
+        };
+        (deadline, PreparingAfterCompaction(Arc::clone(heartbeat)))
     }
 
     async fn run<T>(
@@ -45,7 +51,6 @@ impl CompactionDeadline {
         compaction_cancel: &CancellationToken,
         pass: std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + Send + '_>>,
     ) -> Option<Result<T>> {
-        let deadline = self.started + self.limit;
         let result = tokio::select! {
             biased;
             () = async {
@@ -55,16 +60,14 @@ impl CompactionDeadline {
                 }
             } => return None,
             () = compaction_cancel.cancelled() => return None,
-            () = tokio::time::sleep_until(deadline) => Err(CompactionDeadlineExceeded.into()),
-            result = pass, if tokio::time::Instant::now() < deadline => result,
+            result = self.clock.run(COMPACTION_PROGRESS_LIMIT, pass) => {
+                result.unwrap_or_else(|| Err(CompactionDeadlineExceeded.into()))
+            }
         };
-        let expired = tokio::time::Instant::now() >= deadline;
         if turn_cancel.is_some_and(CancellationToken::is_cancelled)
             || compaction_cancel.is_cancelled()
         {
             None
-        } else if expired {
-            Some(Err(CompactionDeadlineExceeded.into()))
         } else {
             Some(result)
         }
@@ -77,8 +80,8 @@ impl CompactionDeadline {
             detail: Some(codewhale_runtime::safe_label::safe_receipt_field(id)),
             turn_id: turn_id.map(str::to_owned),
             provider_request: None,
-            since_progress: self.started.elapsed(),
-            bound: Some(self.limit),
+            since_progress: self.clock.idle(),
+            bound: Some(COMPACTION_PROGRESS_LIMIT),
         })
         .await;
     }
@@ -171,6 +174,8 @@ pub(super) enum AutoCompactionStep {
     /// The pass was stopped on its own while the turn stays live: start the
     /// next loop iteration without sending a request.
     Restart,
+    /// End the turn with this outcome: it was cancelled during the pass, the
+    /// pass failed, or the pass spent the turn's wall-clock budget.
     EndTurn(TurnOutcomeStatus, Option<String>),
 }
 
@@ -318,7 +323,6 @@ impl Engine {
             Ok(Ok(())) => {}
             Ok(Err(error)) => tracing::warn!(%error, event, "compaction audit writer failed"),
             Err(error) => {
-                writer.abort();
                 tracing::warn!(%error, event, "compaction audit writer did not finish within its wait bound");
             }
         }
@@ -597,24 +601,7 @@ impl Engine {
         let compaction_id = Some(id.clone());
         let Some(cancel_token) = self.claim_compaction(&id) else {
             let message = "Making room stopped before it started".to_string();
-            self.emit_compaction_cancelled(id, false, message, pass())
-                .await;
-            let _ = self
-                .send_event(Event::TurnComplete {
-                    source_accounting: true,
-
-                    turn_id: None,
-                    submission_id: None,
-                    compaction_id,
-                    usage: Usage::default(),
-                    parent_route_usage: Usage::default(),
-                    routed_usage_dropped_records: 0,
-                    status: TurnOutcomeStatus::Interrupted,
-                    error: None,
-                    error_source: None,
-                    tool_catalog: None,
-                    base_url: None,
-                })
+            self.finish_cancelled_manual_compaction(id, message, pass())
                 .await;
             return;
         };
@@ -629,14 +616,40 @@ impl Engine {
             previous_source,
         )
         .await;
-        if let Err(err) = self.install_resolved_runtime_route_async(route).await {
+        let deadline = CompactionDeadline::new();
+        let installed = deadline
+            .run(
+                None,
+                &cancel_token,
+                Box::pin(async { Ok(self.install_resolved_runtime_route_async(route).await) }),
+            )
+            .await;
+        let (err, deadline_exceeded) = match installed {
+            None => {
+                self.finish_cancelled_manual_compaction(
+                    id,
+                    "Making room stopped; the conversation was not changed".to_string(),
+                    pass(),
+                )
+                .await;
+                return;
+            }
+            Some(Ok(Ok(()))) => (None, false),
+            Some(Ok(Err(err))) => (Some(err), false),
+            Some(Err(err)) => (Some(err.to_string()), true),
+        };
+        if let Some(err) = err {
             let message =
                 format!("Cannot compact context because its provider route is not ready: {err}");
-            self.emit_compaction_failed(id, false, message.clone(), pass())
+            self.emit_compaction_failed(id.clone(), false, message.clone(), pass())
                 .await;
-            let _ = self
-                .send_event(Event::error(ErrorEnvelope::fatal_auth(message.clone())))
-                .await;
+            let event = if deadline_exceeded {
+                deadline.record_expiry(&id, None).await;
+                Event::status(message.clone())
+            } else {
+                Event::error(ErrorEnvelope::fatal_auth(message.clone()))
+            };
+            let _ = self.send_event(event).await;
             // Route rejection is still a terminal for the compaction
             // operation: hosts waiting on its lifecycle must be released.
             let _ = self
@@ -663,6 +676,36 @@ impl Engine {
         self.handle_manual_compaction(id, cancel_token).await;
     }
 
+    async fn finish_cancelled_manual_compaction(
+        &mut self,
+        id: String,
+        message: String,
+        pass: CompactionPass,
+    ) {
+        let compaction_id = Some(id.clone());
+        let usage = pass.usage.clone();
+        self.emit_compaction_cancelled(id, false, message, pass)
+            .await;
+        let _ = self
+            .send_event(Event::TurnComplete {
+                source_accounting: true,
+
+                turn_id: None,
+                submission_id: None,
+                compaction_id,
+                usage,
+                parent_route_usage: Usage::default(),
+                routed_usage_dropped_records: 0,
+                status: TurnOutcomeStatus::Interrupted,
+                error: None,
+                error_source: None,
+                tool_catalog: None,
+                base_url: None,
+            })
+            .await;
+    }
+
+    /// Only update if we got valid messages (never corrupt state).
     fn can_replace_compaction_history(&self, result: &CompactionResult) -> bool {
         !result.messages.is_empty() || self.session.messages.is_empty()
     }
@@ -683,6 +726,7 @@ impl Engine {
             todos,
         )
         .await?;
+        progress::mark();
         if self.can_replace_compaction_history(&result) {
             self.append_compaction_agent_topology(&mut result.messages)
                 .await;
@@ -695,11 +739,13 @@ impl Engine {
         messages: &[Message],
     ) -> Result<Option<PreparedChildHistory>> {
         match self.child_job() {
-            Some(job) => job
-                .prepare_history_replacement(self.session.messages.snapshot(), messages)
-                .await
-                .map(Some)
-                .context("child compaction projection failed"),
+            Some(job) => {
+                progress::mark();
+                job.prepare_history_replacement(self.session.messages.snapshot(), messages)
+                    .await
+                    .map(Some)
+                    .context("child compaction projection failed")
+            }
             None => Ok(None),
         }
     }
@@ -850,7 +896,7 @@ impl Engine {
         };
 
         let started = Instant::now();
-        let deadline = CompactionDeadline::new(None);
+        let deadline = CompactionDeadline::new();
         let mut compaction_usage = Usage::default();
         let mut compaction_result = deadline
             .run(
@@ -886,30 +932,12 @@ impl Engine {
         let Some(compaction_result) =
             prefer_compaction_cancellation(compaction_result, None, &cancel_token)
         else {
-            self.emit_compaction_cancelled(
+            self.finish_cancelled_manual_compaction(
                 id,
-                false,
                 "Making room stopped; the conversation was not changed".to_string(),
-                pass(None, compaction_usage.clone()),
+                pass(None, compaction_usage),
             )
             .await;
-            let _ = self
-                .send_event(Event::TurnComplete {
-                    source_accounting: true,
-
-                    turn_id: None,
-                    submission_id: None,
-                    compaction_id,
-                    usage: compaction_usage,
-                    parent_route_usage: Usage::default(),
-                    routed_usage_dropped_records: 0,
-                    status: TurnOutcomeStatus::Interrupted,
-                    error: None,
-                    error_source: None,
-                    tool_catalog: None,
-                    base_url: None,
-                })
-                .await;
             return;
         };
 
@@ -917,6 +945,7 @@ impl Engine {
             Ok((result, _)) => {
                 let path = result.coverage.path;
                 if let Some(messages_after) = installed_count {
+                    self.emit_session_updated().await;
                     let retries_used = result.retries_used;
                     let coverage_clause = result.coverage.receipt_clause();
                     let removed = messages_before.saturating_sub(messages_after);
@@ -934,7 +963,6 @@ impl Engine {
                     pass.messages_after = Some(messages_after);
                     self.emit_compaction_completed(id.clone(), false, message, pass)
                         .await;
-                    self.emit_session_updated().await;
                 } else {
                     let message = "Making room skipped: the summary came back empty".to_string();
                     self.emit_compaction_failed(
@@ -988,6 +1016,8 @@ impl Engine {
                 routed_usage_dropped_records: 0,
                 status: turn_status,
                 error: turn_error,
+                // Compaction terminals mix provider-side summary requests with
+                // local recovery: only the pass's own deadline is classified.
                 error_source: turn_error_source,
                 tool_catalog: None,
                 base_url: None,
@@ -1042,8 +1072,58 @@ impl Engine {
             None
         };
 
-        let todos = if prepared.is_some() {
-            self.compaction_todos().await
+        let todos = if let Some(prepared) = prepared.as_ref() {
+            let started = Instant::now();
+            let turn_cancel = self.cancel_token.clone();
+            let deadline = CompactionDeadline::new();
+            let todos = deadline
+                .run(
+                    None,
+                    &turn_cancel,
+                    Box::pin(async { Ok(self.compaction_todos().await) }),
+                )
+                .await;
+            match todos {
+                None => return AutoCompactionStep::EndTurn(TurnOutcomeStatus::Interrupted, None),
+                Some(Ok(todos)) => todos,
+                Some(Err(err)) => {
+                    let id = format!("compact_{}", &uuid::Uuid::new_v4().to_string()[..8]);
+                    self.emit_compaction_started(
+                        id.clone(),
+                        true,
+                        "Making room…".to_string(),
+                        self.session.snapshot_source.clone(),
+                    )
+                    .await;
+                    turn.latch_terminal_error_source(TurnErrorSource::Runtime);
+                    let message = crate::compaction::report_compaction_failure(
+                        "Making room failed",
+                        &id,
+                        true,
+                        &err,
+                    );
+                    let pass = CompactionPass {
+                        trigger: "auto",
+                        path: None,
+                        messages_before: self.session.messages.len(),
+                        messages_after: None,
+                        tokens_before: self.estimated_input_tokens(),
+                        threshold_tokens: prepared.config.token_threshold,
+                        configured_threshold_tokens: prepared.config.token_threshold,
+                        usage: Usage::default(),
+                        elapsed_ms: elapsed_millis(started),
+                        reported_input_tokens,
+                        gate_input_tokens: billed_input_tokens,
+                        calibration: turn.input_token_ratio,
+                        compaction_window_tokens: prepared.config.effective_context_window,
+                    };
+                    self.emit_compaction_failed(id.clone(), true, message.clone(), pass)
+                        .await;
+                    deadline.record_expiry(&id, Some(&turn.id)).await;
+                    let _ = self.send_event(Event::status(message.clone())).await;
+                    return AutoCompactionStep::EndTurn(TurnOutcomeStatus::Failed, Some(message));
+                }
+            }
         } else {
             String::new()
         };
@@ -1155,8 +1235,7 @@ impl Engine {
                     calibration,
                     compaction_window_tokens,
                 };
-            let deadline = CompactionDeadline::new(Some(&self.turn_wall_clock));
-            let preparing = deadline.enter_compacting(&self.turn_heartbeat);
+            let (deadline, preparing) = CompactionDeadline::enter_compacting(&self.turn_heartbeat);
             let mut compaction_result = deadline
                 .run(
                     Some(&turn_cancel),
@@ -1220,6 +1299,7 @@ impl Engine {
                                 self.session.system_prompt.as_ref(),
                                 &self.config.compaction,
                             );
+                        self.emit_session_updated().await;
                         let removed = auto_messages_before.saturating_sub(auto_messages_after);
                         let auto_tokens_after = self.estimated_input_tokens();
                         let status = if retries_used > 0 {
@@ -1235,7 +1315,6 @@ impl Engine {
                         pass.messages_after = Some(auto_messages_after);
                         self.emit_compaction_completed(compaction_id.clone(), true, status, pass)
                             .await;
-                        self.emit_session_updated().await;
                     } else {
                         *auto_compaction_suppressed = true;
                         let message =
@@ -1277,6 +1356,9 @@ impl Engine {
                     return AutoCompactionStep::EndTurn(TurnOutcomeStatus::Failed, Some(message));
                 }
             }
+            // C02-06: a compaction pass has its own bound, not the
+            // turn's. Recheck the wall clock before it can authorize the
+            // provider request that follows this phase.
             if let Some(error) = self.turn_wall_clock_exhausted_error() {
                 self.post_turn_budget_stop(&error).await;
                 return AutoCompactionStep::EndTurn(TurnOutcomeStatus::Failed, Some(error));
@@ -1422,7 +1504,6 @@ impl Engine {
             .token_threshold
             .min(target_budget.saturating_sub(1))
             .max(1);
-        let todos = self.compaction_todos().await;
         let mut prepared = self.prepare_compaction_envelope(forced_config);
         prepared.input_token_ratio = turn.input_token_ratio;
         prepared.tools = tools.map(<[Tool]>::to_vec);
@@ -1450,13 +1531,13 @@ impl Engine {
             calibration,
             compaction_window_tokens,
         };
-        let deadline = CompactionDeadline::new(Some(&self.turn_wall_clock));
-        let preparing = deadline.enter_compacting(&self.turn_heartbeat);
+        let (deadline, preparing) = CompactionDeadline::enter_compacting(&self.turn_heartbeat);
         let mut compaction_result = deadline
             .run(
                 Some(&turn_cancel),
                 &compaction_cancel,
                 Box::pin(async {
+                    let todos = self.compaction_todos().await;
                     let result = self
                         .prepare_compaction_candidate(
                             client,
@@ -1465,6 +1546,9 @@ impl Engine {
                             &todos,
                         )
                         .await?;
+                    // Validate the complete candidate before the only history swap. Bare
+                    // front-trimming after a failed summary silently lost user state and
+                    // could leave orphan tool results in an apparently recovered session.
                     let after_tokens = turn.calibrated_input_tokens(
                         crate::compaction::estimate_request_input_tokens(
                             &result.messages,
@@ -1574,6 +1658,7 @@ impl Engine {
         let retries_used = result.retries_used;
         let path = result.coverage.path;
         if let Some(after_count) = installed_count {
+            self.emit_session_updated().await;
             let removed = before_count.saturating_sub(after_count);
             let mut details = format!(
                 "Made room: {before_count} → {after_count} messages ({removed} removed), ~{before_tokens} → ~{after_tokens} tokens"
@@ -1585,7 +1670,6 @@ impl Engine {
             pass.messages_after = Some(after_count);
             self.emit_compaction_completed(id.clone(), true, details.clone(), pass)
                 .await;
-            self.emit_session_updated().await;
             let _ = self.send_event(Event::status(details)).await;
             return true;
         }
