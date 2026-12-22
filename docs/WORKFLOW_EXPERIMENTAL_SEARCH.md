@@ -47,15 +47,18 @@ public and one held-out gate must each require a nonzero number of cases.
 Invoke the existing `workflow` tool, or use the CLI `workflow-tool --input-json`
 equivalent. For `source_path`, place the checked-in Workflow file inside the
 active workspace or `~/.codewhale/workflows`; the host hashes the actual loaded
-script bytes and compares them with the checked-in authorized SHA-256 constant.
+script bytes and compares them with the SHA-256 constants compiled in for the
+two checked-in search Workflows, `operate_best_of_n.workflow.py` and
+`operate_evolution_search.workflow.py`. The evaluator spec cannot authorize a
+Workflow: a spec that tries to name one is refused as an unknown field.
 Alternatively, pass that file's exact text as
 `script`, as the native E2E below does.
 
-When the checked-in Workflow changes, calculate
-`sha256sum .codewhale/workflows/operate_best_of_n.workflow.py`, update
-`AUTHORIZED_WORKFLOW_SHA256` in `verified_candidate/mod.rs`, and run the
+When a checked-in search Workflow changes, calculate its `sha256sum`, update
+`AUTHORIZED_WORKFLOW_SHA256` or `AUTHORIZED_EVOLUTION_WORKFLOW_SHA256` in
+`verified_candidate/mod.rs`, and run the
 repository-script identity test plus `cargo package -p codewhale-engine --locked`.
-The repository script path appears only in the test source, which is excluded
+The repository script paths appear only in the test source, which is excluded
 from the published crate.
 
 ```json
@@ -153,6 +156,50 @@ small.
 
 Policy genomes, mutation, selection, strategy transfer, model-turn planning,
 and promotion research remain separate from this evaluator.
+
+## Repairing a candidate over several generations
+
+`.codewhale/workflows/operate_evolution_search.workflow.py` runs the same
+evaluator for two or three generations. Each later candidate starts from the
+sealed files of an earlier one, together with that candidate's public gate
+feedback, and repairs or hardens it. The recipe owns ranking, planning and
+review; the host only checks and copies sealed files.
+
+```json
+{
+  "action": "run",
+  "source_path": ".codewhale/workflows/operate_evolution_search.workflow.py",
+  "args": {
+    "strategy": "search",
+    "brief": "Increment the input integer",
+    "n": 3,
+    "generations": 2,
+    "writeRoots": ["candidate.py"],
+    "evaluator": {"manifestPath": "/trusted/evaluator.json"}
+  }
+}
+```
+
+`n` is 2 to 8 candidates per generation (default 3) and `generations` is 2 or 3
+(default 2). The optional `strategyProfile` accepts `contractDepth`
+(`compact` or `strict`), `planPasses` (0 to 2, default 1), `repairStyle`
+(`surgical` or `broad`) and `devReview`. Every candidate is one writing agent,
+plus one read-only agent per planning pass and one if `devReview` is on, so the
+largest settings can start about a hundred agents.
+
+The recipe calls `verify_candidate(action="stage_parent", candidate_id=...,
+parent_candidate_id=...)` before it starts a child. Only an in-scope `PASS` or
+`FAIL` parent qualifies. When the child's worktree is created, the host checks
+that it is a clean worktree of the frozen repository at `baseline_sha`,
+re-verifies the parent's sealed manifest, scope and file hashes, and copies the
+parent's changes in before the agent starts. A link in the path stops the copy.
+A child whose parent was staged but never copied, or that was evaluated from a
+different worktree, is refused. Evaluation and replay receipts record
+`parent_artifact_ids`.
+
+A candidate is named in `winner_id` only after a public PASS, a clean public
+and held-out replay of the same artifact, and a final read-only review with no
+blocking issue. Otherwise it is `NONE`. Every outcome stays `proposal_only`.
 
 For a repeatable Linux run using a local scripted provider, a synthetic Git
 workspace, both public and held-out cases, and the real CLI entry:

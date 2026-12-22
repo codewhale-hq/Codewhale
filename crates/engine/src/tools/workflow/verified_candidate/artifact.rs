@@ -90,6 +90,30 @@ fn check_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Result<(), Strin
     Ok(())
 }
 
+fn seed_target(worktree: &Path, relative: &str) -> Result<PathBuf, String> {
+    let mut target = worktree.to_path_buf();
+    let mut parts = relative.split('/').peekable();
+    while let Some(part) = parts.next() {
+        target.push(part);
+        let expects_file = parts.peek().is_none();
+        match fs::symlink_metadata(&target) {
+            Ok(metadata)
+                if metadata.file_type().is_symlink()
+                    || (expects_file && !metadata.is_file())
+                    || (!expects_file && !metadata.is_dir()) =>
+            {
+                return Err(format!(
+                    "cannot seed through a link or special path: {relative}"
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(target)
+}
+
 fn mode(path: &Path) -> Result<u32, String> {
     let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
@@ -385,15 +409,7 @@ impl ArtifactStore {
         Ok(artifact)
     }
 
-    pub(super) fn materialize(
-        &self,
-        artifact: &Artifact,
-        destination: &Path,
-    ) -> Result<(), String> {
-        if destination.exists() {
-            return Err("evaluation materialization already exists".to_string());
-        }
-        fs::create_dir(destination).map_err(|error| error.to_string())?;
+    fn verified_tree(&self, artifact: &Artifact) -> Result<Vec<FileEntry>, String> {
         let mut files = self
             .baseline
             .iter()
@@ -440,26 +456,72 @@ impl ArtifactStore {
         if tree.len() > MAX_FILES || total > MAX_TREE_BYTES {
             return Err("materialized tree exceeds limits".to_string());
         }
-        for entry in tree {
-            let bytes = fs::read(self.root.join("blobs").join(&entry.blob_hash))
+        Ok(tree)
+    }
+
+    fn write_blob(&self, entry: &FileEntry, target: &Path) -> Result<(), String> {
+        let bytes = fs::read(self.root.join("blobs").join(&entry.blob_hash))
+            .map_err(|error| error.to_string())?;
+        if bytes.len() as u64 != entry.size_bytes || digest(&bytes) != entry.blob_hash {
+            return Err(format!(
+                "sealed artifact blob verification failed: {}",
+                entry.path
+            ));
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        fs::write(target, bytes).map_err(|error| error.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(target, fs::Permissions::from_mode(entry.mode & 0o777))
                 .map_err(|error| error.to_string())?;
-            if bytes.len() as u64 != entry.size_bytes || digest(&bytes) != entry.blob_hash {
-                return Err(format!(
-                    "sealed artifact blob verification failed: {}",
-                    entry.path
-                ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn materialize(
+        &self,
+        artifact: &Artifact,
+        destination: &Path,
+    ) -> Result<(), String> {
+        if destination.exists() {
+            return Err("evaluation materialization already exists".to_string());
+        }
+        let tree = self.verified_tree(artifact)?;
+        fs::create_dir(destination).map_err(|error| error.to_string())?;
+        for entry in &tree {
+            self.write_blob(entry, &destination.join(&entry.path))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn seed_worktree(&self, artifact: &Artifact, worktree: &Path) -> Result<(), String> {
+        let tree = self.verified_tree(artifact)?;
+        let (deleted, written): (Vec<_>, Vec<_>) = artifact
+            .entries
+            .iter()
+            .partition(|change| change.kind == "deleted");
+        for change in deleted {
+            let target = seed_target(worktree, &change.path)?;
+            if fs::symlink_metadata(&target).is_ok() {
+                fs::remove_file(&target).map_err(|error| error.to_string())?;
+                let mut directory = target.parent();
+                while let Some(parent) = directory.filter(|parent| *parent != worktree) {
+                    if fs::remove_dir(parent).is_err() {
+                        break;
+                    }
+                    directory = parent.parent();
+                }
             }
-            let target = destination.join(&entry.path);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-            }
-            fs::write(&target, bytes).map_err(|error| error.to_string())?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&target, fs::Permissions::from_mode(entry.mode & 0o777))
-                    .map_err(|error| error.to_string())?;
-            }
+        }
+        for change in written {
+            let entry = tree
+                .iter()
+                .find(|entry| entry.path == change.path)
+                .ok_or("sealed artifact entry is missing from its tree")?;
+            self.write_blob(entry, &seed_target(worktree, &change.path)?)?;
         }
         Ok(())
     }

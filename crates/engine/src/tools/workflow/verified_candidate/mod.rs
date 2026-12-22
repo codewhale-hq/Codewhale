@@ -1,4 +1,5 @@
 mod artifact;
+mod lineage;
 #[cfg(test)]
 mod tests;
 
@@ -14,6 +15,7 @@ use artifact::{Artifact, ArtifactStore};
 use codewhale_sandbox::SandboxResourceLimits;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 use codewhale_sandbox::{CommandSpec, SandboxManager, SandboxPolicy, SandboxType};
+use lineage::ParentSeed;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -21,6 +23,8 @@ use tokio_util::sync::CancellationToken;
 
 const AUTHORIZED_WORKFLOW_SHA256: &str =
     "006b720ce2363873a08d4885fef4b5dfec9c4c9f9365efb011f5ee61883cf30f";
+const AUTHORIZED_EVOLUTION_WORKFLOW_SHA256: &str =
+    "9dce8928a91aa6678222c310e784195d8186476898be352a2c43975cd584dd3c";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -55,6 +59,7 @@ pub(super) struct VerifiedCandidateEvaluator {
     spec: Spec,
     spec_path: PathBuf,
     spec_hash: String,
+    workflow_hash: String,
     manifest_hash: String,
     binary_hash: String,
     executable_hashes: HashMap<String, String>,
@@ -68,6 +73,7 @@ pub(super) struct VerifiedCandidateEvaluator {
     started_at_ms: Option<u64>,
     evaluation_elapsed: Duration,
     evaluated: HashMap<String, Value>,
+    parents: HashMap<String, ParentSeed>,
 }
 
 fn candidate_id(value: &str) -> Result<(), String> {
@@ -112,7 +118,10 @@ fn hash(bytes: &[u8]) -> String {
 }
 
 pub(super) fn authorized_workflow_source(source: &str) -> bool {
-    hash(source.as_bytes()) == AUTHORIZED_WORKFLOW_SHA256
+    matches!(
+        hash(source.as_bytes()).as_str(),
+        AUTHORIZED_WORKFLOW_SHA256 | AUTHORIZED_EVOLUTION_WORKFLOW_SHA256
+    )
 }
 
 fn git(cwd: &Path, args: &[&str]) -> Result<std::process::Output, String> {
@@ -452,7 +461,12 @@ impl VerifiedCandidateEvaluator {
         workspace: &Path,
         run_id: &str,
         brief: &str,
+        workflow_source: &str,
     ) -> Result<Self, String> {
+        if !authorized_workflow_source(workflow_source) {
+            return Err("verified evaluator requires a checked-in search Workflow".to_string());
+        }
+        let workflow_hash = hash(workflow_source.as_bytes());
         candidate_id(run_id)?;
         let repo = PathBuf::from(git_text(workspace, &["rev-parse", "--show-toplevel"])?)
             .canonicalize()
@@ -583,6 +597,7 @@ impl VerifiedCandidateEvaluator {
                 "version": 1,
                 "run_id": run_id,
                 "spec_sha256": hash(&spec_bytes),
+                "workflow_sha256": workflow_hash,
                 "baseline_sha": spec.baseline_sha,
                 "baseline_id": store.baseline_id(),
                 "public_fixture_sha256": case_hashes.iter().zip(&spec.hard_gates)
@@ -614,6 +629,7 @@ impl VerifiedCandidateEvaluator {
                 spec,
                 spec_path,
                 spec_hash: hash(&spec_bytes),
+                workflow_hash,
                 manifest_hash: hash(&manifest_bytes),
                 binary_hash,
                 executable_hashes,
@@ -627,6 +643,7 @@ impl VerifiedCandidateEvaluator {
                 started_at_ms: None,
                 evaluation_elapsed: Duration::ZERO,
                 evaluated: HashMap::new(),
+                parents: HashMap::new(),
             })
         })();
         if frozen.is_err() {
@@ -667,6 +684,7 @@ impl VerifiedCandidateEvaluator {
             "baseline_sha": self.spec.baseline_sha,
             "baseline_id": self.store.baseline_id(),
             "spec_sha256": self.spec_hash,
+            "workflow_sha256": self.workflow_hash,
             "sandbox_probe": self.sandbox_probe,
             "capture_policy": artifact::capture_policy(),
             "evaluation_started_at_ms": self.started_at_ms,
@@ -692,32 +710,16 @@ impl VerifiedCandidateEvaluator {
             return Err("candidate already evaluated".to_string());
         }
         self.verify_frozen_inputs()?;
-        let worktree = worktree.canonicalize().map_err(|error| error.to_string())?;
-        if worktree == self.repo
-            || git_text(&worktree, &["rev-parse", "HEAD"])? != self.spec.baseline_sha
-        {
-            return Err(
-                "candidate worktree starting HEAD differs from frozen baseline".to_string(),
-            );
-        }
-        let common_dir = |cwd: &Path| -> Result<PathBuf, String> {
-            let raw = git_text(cwd, &["rev-parse", "--git-common-dir"])?;
-            let path = PathBuf::from(raw);
-            let path = if path.is_absolute() {
-                path
-            } else {
-                cwd.join(path)
-            };
-            path.canonicalize().map_err(|error| error.to_string())
-        };
-        if common_dir(&worktree)? != common_dir(&self.repo)? {
-            return Err("candidate worktree does not belong to frozen repository".to_string());
-        }
+        let worktree = self.verify_candidate_worktree(worktree)?;
+        let parent_artifact_ids = self.parent_artifact_ids(id, &worktree)?;
         self.begin_evaluation()?;
         let result = (|| {
-            let artifact =
-                self.store
-                    .capture(&worktree, id, Vec::new(), &self.spec.protected_paths)?;
+            let artifact = self.store.capture(
+                &worktree,
+                id,
+                parent_artifact_ids,
+                &self.spec.protected_paths,
+            )?;
             self.run_candidate(id, &artifact, false, cancel)
         })();
         self.finish_evaluation();
@@ -740,17 +742,7 @@ impl VerifiedCandidateEvaluator {
         if original.get("status").and_then(Value::as_str) != Some("PASS") {
             return Err("only a verified public candidate can be replayed".to_string());
         }
-        let bytes = fs::read(self.root.join("artifacts").join(format!("{id}.json")))
-            .map_err(|error| error.to_string())?;
-        let digest = hash(&bytes);
-        if original
-            .get("artifact_manifest_sha256")
-            .and_then(Value::as_str)
-            != Some(digest.as_str())
-        {
-            return Err("sealed artifact manifest changed".to_string());
-        }
-        let artifact = self.store.load(id)?;
+        let artifact = self.load_sealed(id, original)?;
         for (key, expected) in [
             ("artifact_id", artifact.artifact_id.as_str()),
             ("candidate_tree_hash", artifact.candidate_tree_hash.as_str()),
@@ -769,6 +761,7 @@ impl VerifiedCandidateEvaluator {
         if original.get("oracle_sha256") != Some(&json!(self.case_hashes))
             || original.get("executable_sha256") != Some(&json!(self.executable_hashes))
             || original.get("sandbox_probe") != Some(&self.sandbox_probe)
+            || original.get("parent_artifact_ids") != Some(&json!(artifact.parent_artifact_ids))
         {
             return Err(
                 "original receipt oracle or execution identity differs from frozen spec"
@@ -869,6 +862,7 @@ impl VerifiedCandidateEvaluator {
             "baseline_sha": self.spec.baseline_sha,
             "baseline_id": self.store.baseline_id(),
             "artifact_id": artifact.artifact_id,
+            "parent_artifact_ids": artifact.parent_artifact_ids,
             "candidate_tree_hash": artifact.candidate_tree_hash,
             "artifact_manifest_sha256": artifact_manifest_sha256,
             "oracle_sha256": self.case_hashes,

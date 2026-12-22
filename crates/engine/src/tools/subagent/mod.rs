@@ -104,10 +104,12 @@ mod governor;
 mod lifecycle;
 pub mod mailbox;
 mod naming;
+mod workflow_identity;
 mod worktree;
 
 pub use delivery::{DeliverableVerdict, DeliveryEvidence};
 
+pub use workflow_identity::{WorkflowTaskSpawnIdentity, WorktreeSeedHook};
 use worktree::{SubAgentWorktreeRequest, prepare_child_workspace};
 #[cfg(test)]
 use worktree::{create_isolated_worktree, git_repo_root};
@@ -2067,28 +2069,6 @@ pub struct SubAgentSpawnOptions {
 pub struct WorkflowTaskSpawnResult {
     pub result: SubAgentResult,
     pub metadata: WorkflowTaskSpawnMetadata,
-}
-
-/// Workflow identity stamped onto children launched via `spawn_workflow_task`
-/// (#4119). Lets panel/history render without parsing the child prompt.
-#[derive(Debug, Clone)]
-pub struct WorkflowTaskSpawnIdentity {
-    pub workflow_run_id: String,
-    pub workflow_phase_id: Option<String>,
-    pub workflow_task_label: Option<String>,
-    pub workflow_child_index: u32,
-    /// Fingerprint of the exact-Fleet permission envelope this task was routed
-    /// under, taken from the durable receipt.
-    ///
-    /// `None` for every non-Fleet task. When it is `Some`,
-    /// [`spawn_workflow_task`] recomputes the fingerprint from the spawn input
-    /// it actually built and refuses the launch on any difference. That check is
-    /// what makes the Fleet's clamped authority a property of the child that
-    /// runs rather than a value recorded next to it.
-    pub fleet_authority_fingerprint: Option<String>,
-    /// Host-only member captured from the exact Fleet snapshot. This value is
-    /// never deserialized from tool input or looked up in the selected Fleet.
-    pub exact_fleet_binding: Option<crate::fleet::exact::ExactMemberBinding>,
 }
 
 #[derive(Debug, Clone)]
@@ -19142,6 +19122,7 @@ async fn spawn_subagent_from_input(
         let worktree = spawn_request.worktree.clone();
         let session_name = spawn_request.session_name.clone();
         let agent_type = spawn_request.agent_type.clone();
+        let worktree_seed = workflow_identity.and_then(|identity| identity.worktree_seed.clone());
         spawn_prep_blocking(move || {
             let child_workspace = prepare_child_workspace(
                 &parent_workspace,
@@ -19156,6 +19137,9 @@ async fn spawn_subagent_from_input(
                     .filter(|_| worktree.is_some())
                     .cloned(),
             );
+            if let Some(seed) = worktree_seed {
+                seed.apply(pending.0.as_deref())?;
+            }
             Ok((child_workspace, pending))
         })
         .await?

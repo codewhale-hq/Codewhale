@@ -408,6 +408,7 @@ fn checked_in_python_workflows_parse_cleanly() {
     for source in [
         include_str!("../../../.codewhale/workflows/issue_audit.workflow.py"),
         include_str!("../../../.codewhale/workflows/operate_best_of_n.workflow.py"),
+        include_str!("../../../.codewhale/workflows/operate_evolution_search.workflow.py"),
         include_str!("../../../.codewhale/workflows/operate_parallel_scout.workflow.py"),
         include_str!("../../../.codewhale/workflows/operate_read_audit.workflow.py"),
         include_str!("../../../.codewhale/workflows/operate_staged_fix.workflow.py"),
