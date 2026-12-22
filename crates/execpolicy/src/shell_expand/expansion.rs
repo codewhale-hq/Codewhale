@@ -6,7 +6,7 @@ pub(super) type ArgumentWords = Vec<(String, bool)>;
 /// The commands a shell line would run, plus what could not be resolved.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Expansion {
-    /// Every command line found, as [`expanded_commands`] returns them.
+    /// Every command line found, as [`super::expanded_commands`] returns them.
     pub commands: Vec<String>,
     pub words: Vec<Vec<String>>,
     pub extra_deny_commands: Vec<String>,
