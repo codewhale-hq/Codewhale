@@ -92,8 +92,10 @@ pub struct SemanticReply {
 pub trait LspTransport: Send + Sync {
     /// Notify the server that a file was opened or its contents updated, then
     /// wait up to `wait` for a `publishDiagnostics` notification for that
-    /// file. Returns the diagnostics list (possibly empty). Implementations
-    /// must NOT block past `wait`.
+    /// file. Returns the diagnostics list (possibly empty). When the server
+    /// stays silent about unchanged text, a previous list may be returned with
+    /// its older diagnostic version. Implementations must NOT block past
+    /// `wait`.
     async fn diagnostics_for(
         &self,
         path: &Path,
@@ -147,7 +149,43 @@ pub trait LspTransport: Send + Sync {
     async fn shutdown(&self);
 }
 
-type DiagnosticMessage = (PathBuf, Option<i64>, Vec<Diagnostic>);
+pub(super) type DiagnosticMessage = (PathBuf, Option<i64>, Vec<Diagnostic>);
+
+struct OpenDocument {
+    version: i64,
+    text_hash: String,
+    text_since: i64,
+    last_publication: Option<(i64, Vec<Diagnostic>)>,
+    rebuild_requested: Option<i64>,
+}
+
+impl OpenDocument {
+    fn record(&mut self, published: Option<i64>, items: &[Diagnostic]) {
+        let Some(published) = published else { return };
+        if !(self.text_since..=self.version).contains(&published) {
+            return;
+        }
+        self.last_publication = Some((published, items.to_vec()));
+        if self
+            .rebuild_requested
+            .is_some_and(|requested| published >= requested)
+        {
+            self.rebuild_requested = None;
+        }
+    }
+}
+
+fn silent_reply(doc: Option<&OpenDocument>) -> Result<DiagnosticPublication> {
+    doc.and_then(|doc| {
+        let (published, items) = doc.last_publication.as_ref()?;
+        Some(DiagnosticPublication {
+            items: items.clone(),
+            document_version: Some(doc.version),
+            diagnostic_version: Some(*published),
+        })
+    })
+    .ok_or_else(|| anyhow!("LSP diagnostics timed out before a current publication"))
+}
 
 /// Stdio-backed transport. Spawns the LSP server as a child process and
 /// pipes JSON-RPC over stdin/stdout. Stderr is drained without retaining or
@@ -160,9 +198,9 @@ pub struct StdioLspTransport {
     tasks: Vec<tokio::task::JoinHandle<()>>,
     /// Outgoing message sender to the writer task.
     tx_outbound: mpsc::Sender<Vec<u8>>,
+    diagnostics_gate: AsyncMutex<HashMap<PathBuf, OpenDocument>>,
     /// Inbound diagnostics queue. We push every `publishDiagnostics`
     /// notification into here and the public API drains the relevant entries.
-    diagnostics_gate: AsyncMutex<()>,
     diagnostics_rx: AsyncMutex<mpsc::Receiver<DiagnosticMessage>>,
     /// Map of in-flight request id -> reply slot for model-facing intelligence
     /// requests (definition, references, symbols).
@@ -171,9 +209,6 @@ pub struct StdioLspTransport {
     next_id: AsyncMutex<i64>,
     /// Language id passed in `textDocument/didOpen` (e.g. "rust").
     language_id: String,
-    /// Track which files we have opened so the second touch sends
-    /// `didChange` instead of `didOpen`.
-    opened: AsyncMutex<HashMap<PathBuf, i64>>,
 }
 
 impl StdioLspTransport {
@@ -278,12 +313,11 @@ impl StdioLspTransport {
             tree: Some(tree),
             tasks: vec![stderr_task, writer_task, reader_task, dispatcher_task],
             tx_outbound,
-            diagnostics_gate: AsyncMutex::new(()),
+            diagnostics_gate: AsyncMutex::new(HashMap::new()),
             diagnostics_rx: AsyncMutex::new(rx_diag),
             pending,
             next_id: AsyncMutex::new(1),
             language_id: language_id.to_string(),
-            opened: AsyncMutex::new(HashMap::new()),
         };
         let result = transport.request("initialize", json!({
             "processId": std::process::id(),
@@ -341,14 +375,16 @@ impl Drop for StdioLspTransport {
 }
 
 impl StdioLspTransport {
-    async fn open_or_change(&self, path: &Path, text: &str) -> Result<(String, i64)> {
-        let path_buf = path.to_path_buf();
-        let uri = uri_from_path(&path_buf);
-        let mut opened = self.opened.lock().await;
-        let is_new = !opened.contains_key(&path_buf);
-        let new_version = opened.get(&path_buf).copied().unwrap_or(0) + 1;
-
-        let payload = if is_new {
+    async fn open_or_change(
+        &self,
+        opened: &mut HashMap<PathBuf, OpenDocument>,
+        path: &Path,
+        text: &str,
+        want_diagnostics: bool,
+    ) -> Result<i64> {
+        let text_hash = codewhale_runtime::hashing::sha256_hex(text.as_bytes());
+        let uri = uri_from_path(path);
+        let Some(doc) = opened.get_mut(path) else {
             let language_id = if self.language_id == "typescript"
                 && path
                     .extension()
@@ -358,34 +394,65 @@ impl StdioLspTransport {
             } else {
                 &self.language_id
             };
-            json!({
+            let payload = json!({
                 "jsonrpc": "2.0",
                 "method": "textDocument/didOpen",
                 "params": {
                     "textDocument": {
-                        "uri": uri.clone(),
+                        "uri": uri,
                         "languageId": language_id,
-                        "version": new_version,
+                        "version": 1,
                         "text": text
                     }
                 }
-            })
-        } else {
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didChange",
-                "params": {
-                    "textDocument": {
-                        "uri": uri.clone(),
-                        "version": new_version
-                    },
-                    "contentChanges": [{ "text": text }]
-                }
-            })
+            });
+            send_message(&self.tx_outbound, &payload).await?;
+            opened.insert(
+                path.to_path_buf(),
+                OpenDocument {
+                    version: 1,
+                    text_hash,
+                    text_since: 1,
+                    last_publication: None,
+                    rebuild_requested: None,
+                },
+            );
+            return Ok(1);
         };
+
+        let version = doc.version + 1;
+        let unchanged = doc.text_hash == text_hash;
+        let force_rebuild = want_diagnostics
+            && unchanged
+            && doc.last_publication.is_some()
+            && doc.rebuild_requested.is_none()
+            && matches!(self.language_id.as_str(), "c" | "cpp");
+        let mut payload = json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {
+                    "uri": uri,
+                    "version": version
+                },
+                "contentChanges": [{ "text": text }]
+            }
+        });
+        if force_rebuild {
+            payload["params"]["forceRebuild"] = json!(true);
+        }
         send_message(&self.tx_outbound, &payload).await?;
-        opened.insert(path_buf, new_version);
-        Ok((uri, new_version))
+        doc.version = version;
+        if !unchanged {
+            doc.text_hash = text_hash;
+            doc.text_since = version;
+            doc.last_publication = None;
+            doc.rebuild_requested = None;
+        }
+        if force_rebuild {
+            doc.rebuild_requested = Some(version);
+        }
+        Ok(version)
     }
 }
 
@@ -406,24 +473,21 @@ impl LspTransport for StdioLspTransport {
         // One receiver cannot serve concurrent polling safely: serialize the
         // open/version/send/wait transaction, including semantic ensure_open.
         let deadline = tokio::time::Instant::now() + wait;
-        let _gate = timeout(wait, self.diagnostics_gate.lock())
+        let mut opened = timeout(wait, self.diagnostics_gate.lock())
             .await
             .map_err(|_| anyhow!("LSP diagnostics timed out waiting for another document"))?;
-        let path_buf = path.to_path_buf();
-        let (_, version) = timeout(
+        let version = timeout(
             deadline.saturating_duration_since(tokio::time::Instant::now()),
-            self.open_or_change(path, text),
+            self.open_or_change(&mut opened, path, text, true),
         )
         .await
         .map_err(|_| anyhow!("LSP diagnostics timed out sending document"))??;
+        let mut rx = self.diagnostics_rx.lock().await;
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                return Err(anyhow!(
-                    "LSP diagnostics timed out before a current publication"
-                ));
+                return silent_reply(opened.get(path));
             }
-            let mut rx = self.diagnostics_rx.lock().await;
             let (file, published_version, items) = match timeout(remaining, rx.recv()).await {
                 Ok(Some(item)) => item,
                 Ok(None) => {
@@ -431,13 +495,14 @@ impl LspTransport for StdioLspTransport {
                         "LSP diagnostics channel closed before publishDiagnostics"
                     ));
                 }
-                Err(_) => {
-                    return Err(anyhow!(
-                        "LSP diagnostics timed out before a current publication"
-                    ));
-                }
+                Err(_) => return silent_reply(opened.get(path)),
             };
-            if file != path_buf || published_version.is_some_and(|published| published != version) {
+            if let Some(doc) = opened.get_mut(&file) {
+                doc.record(published_version, &items);
+            }
+            if file.as_path() != path
+                || published_version.is_some_and(|published| published != version)
+            {
                 continue;
             }
             return Ok(DiagnosticPublication {
@@ -457,12 +522,12 @@ impl LspTransport for StdioLspTransport {
         wait: Duration,
     ) -> Result<SemanticReply> {
         let deadline = tokio::time::Instant::now() + wait;
-        let _gate = timeout(wait, self.diagnostics_gate.lock())
+        let mut opened = timeout(wait, self.diagnostics_gate.lock())
             .await
             .map_err(|_| anyhow!("LSP semantic request timed out waiting for another document"))?;
-        let (_, version) = timeout(
+        let version = timeout(
             deadline.saturating_duration_since(tokio::time::Instant::now()),
-            self.open_or_change(path, text),
+            self.open_or_change(&mut opened, path, text, false),
         )
         .await
         .map_err(|_| anyhow!("LSP semantic request timed out sending document"))??;
@@ -480,8 +545,8 @@ impl LspTransport for StdioLspTransport {
     }
 
     async fn ensure_open(&self, path: &Path, text: &str) -> Result<()> {
-        let _gate = self.diagnostics_gate.lock().await;
-        self.open_or_change(path, text).await?;
+        let mut opened = self.diagnostics_gate.lock().await;
+        self.open_or_change(&mut opened, path, text, false).await?;
         Ok(())
     }
 
@@ -857,12 +922,11 @@ pub(super) mod tests {
             tree: None,
             tasks: Vec::new(),
             tx_outbound,
-            diagnostics_gate: AsyncMutex::new(()),
+            diagnostics_gate: AsyncMutex::new(HashMap::new()),
             diagnostics_rx: AsyncMutex::new(rx_diag),
             pending: Arc::new(AsyncMutex::new(HashMap::new())),
             next_id: AsyncMutex::new(1),
             language_id: "rust".to_string(),
-            opened: AsyncMutex::new(HashMap::new()),
         };
 
         let error = transport
@@ -880,7 +944,7 @@ pub(super) mod tests {
         );
     }
 
-    fn diagnostic_fixture() -> (
+    pub(crate) fn diagnostic_fixture() -> (
         StdioLspTransport,
         mpsc::Receiver<Vec<u8>>,
         mpsc::Sender<DiagnosticMessage>,
@@ -893,31 +957,256 @@ pub(super) mod tests {
                 tree: None,
                 tasks: Vec::new(),
                 tx_outbound,
-                diagnostics_gate: AsyncMutex::new(()),
+                diagnostics_gate: AsyncMutex::new(HashMap::new()),
                 diagnostics_rx: AsyncMutex::new(rx_diag),
                 pending: Arc::new(AsyncMutex::new(HashMap::new())),
                 next_id: AsyncMutex::new(1),
                 language_id: "rust".into(),
-                opened: AsyncMutex::new(HashMap::new()),
             },
             rx_outbound,
             tx_diag,
         )
     }
 
-    async fn next_document(rx: &mut mpsc::Receiver<Vec<u8>>) -> Value {
+    pub(crate) async fn next_document(rx: &mut mpsc::Receiver<Vec<u8>>) -> Value {
         let frame = rx.recv().await.unwrap();
         let (start, _) = parse_header(&frame).unwrap().unwrap();
         serde_json::from_slice::<Value>(&frame[start..]).unwrap()
     }
 
-    fn diagnostic(line: u32) -> Diagnostic {
+    pub(crate) fn diagnostic(line: u32) -> Diagnostic {
         Diagnostic {
             line,
             column: 1,
             severity: Severity::Error,
             message: "fixture".into(),
         }
+    }
+
+    async fn exchange(
+        transport: &StdioLspTransport,
+        outbound: &mut mpsc::Receiver<Vec<u8>>,
+        diag: &mpsc::Sender<DiagnosticMessage>,
+        (path, text): (&Path, &str),
+        replies: Vec<DiagnosticMessage>,
+    ) -> (Result<DiagnosticPublication>, Value) {
+        let wait = if replies.iter().any(|(file, _, _)| file == path) {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(50)
+        };
+        tokio::join!(transport.diagnostics_for(path, text, wait), async {
+            let sent = next_document(outbound).await;
+            for reply in replies {
+                diag.send(reply).await.unwrap();
+            }
+            sent
+        })
+    }
+
+    #[tokio::test]
+    async fn diagnostic_freshness_silent_server_keeps_last_result_for_unchanged_text_only() {
+        let (transport, mut outbound, diag) = diagnostic_fixture();
+        let path = fixture_path("unchanged.rs");
+        let (first, sent) = exchange(
+            &transport,
+            &mut outbound,
+            &diag,
+            (&path, "old text"),
+            vec![(path.clone(), Some(1), vec![diagnostic(1)])],
+        )
+        .await;
+        assert_eq!(sent["method"], "textDocument/didOpen");
+        assert_eq!(first.unwrap().freshness(), "verified");
+
+        let (repeated, sent) = exchange(
+            &transport,
+            &mut outbound,
+            &diag,
+            (&path, "old text"),
+            vec![],
+        )
+        .await;
+        let repeated = repeated.expect("silence about unchanged text is not a failure");
+        assert_eq!(sent["method"], "textDocument/didChange");
+        assert_eq!(sent["params"]["textDocument"]["version"], 2);
+        assert!(sent["params"].get("forceRebuild").is_none());
+        assert_eq!(repeated.items, vec![diagnostic(1)]);
+        assert_eq!(repeated.document_version, Some(2));
+        assert_eq!(repeated.diagnostic_version, Some(1));
+        assert_eq!(repeated.freshness(), "unverified");
+
+        diag.send((path.clone(), Some(2), vec![diagnostic(7)]))
+            .await
+            .unwrap();
+        let (late, _) = exchange(
+            &transport,
+            &mut outbound,
+            &diag,
+            (&path, "old text"),
+            vec![],
+        )
+        .await;
+        let late = late.unwrap();
+        assert_eq!(late.items, vec![diagnostic(7)]);
+        assert_eq!(late.freshness(), "unverified");
+
+        diag.send((path.clone(), Some(3), vec![diagnostic(8)]))
+            .await
+            .unwrap();
+        let (changed, sent) = exchange(
+            &transport,
+            &mut outbound,
+            &diag,
+            (&path, "new text"),
+            vec![],
+        )
+        .await;
+        assert_eq!(sent["params"]["contentChanges"][0]["text"], "new text");
+        assert!(changed.unwrap_err().to_string().contains("timed out"));
+    }
+
+    #[tokio::test]
+    async fn diagnostic_freshness_unversioned_server_is_asked_again_for_unchanged_text() {
+        let (transport, mut outbound, diag) = diagnostic_fixture();
+        let path = fixture_path("retry.rs");
+        for (version, line) in [(1, 1), (2, 2), (3, 3)] {
+            let (reply, sent) = exchange(
+                &transport,
+                &mut outbound,
+                &diag,
+                (&path, "text"),
+                vec![(path.clone(), None, vec![diagnostic(line)])],
+            )
+            .await;
+            let reply = reply.expect("the resend makes the server publish again");
+            assert_eq!(sent["params"]["textDocument"]["version"], version);
+            assert_eq!(reply.items, vec![diagnostic(line)]);
+            assert_eq!(reply.diagnostic_version, None);
+            assert_eq!(reply.freshness(), "unverified");
+        }
+        let (silent, _) = exchange(&transport, &mut outbound, &diag, (&path, "text"), vec![]).await;
+        assert!(silent.unwrap_err().to_string().contains("timed out"));
+        let (recovered, _) = exchange(
+            &transport,
+            &mut outbound,
+            &diag,
+            (&path, "text"),
+            vec![(path.clone(), Some(5), vec![])],
+        )
+        .await;
+        assert_eq!(recovered.unwrap().freshness(), "verified");
+    }
+
+    #[tokio::test]
+    async fn diagnostic_freshness_change_in_another_file_replaces_the_earlier_result() {
+        let (transport, mut outbound, diag) = diagnostic_fixture();
+        let a = fixture_path("a.rs");
+        let b = fixture_path("b.rs");
+        let (clean, _) = exchange(
+            &transport,
+            &mut outbound,
+            &diag,
+            (&a, "a"),
+            vec![(a.clone(), Some(1), vec![])],
+        )
+        .await;
+        assert!(clean.unwrap().items.is_empty());
+        exchange(
+            &transport,
+            &mut outbound,
+            &diag,
+            (&b, "b"),
+            vec![(b.clone(), Some(1), vec![])],
+        )
+        .await
+        .0
+        .unwrap();
+        exchange(
+            &transport,
+            &mut outbound,
+            &diag,
+            (&b, "b breaks a"),
+            vec![(b.clone(), Some(2), vec![])],
+        )
+        .await
+        .0
+        .unwrap();
+        let (broken, sent) = exchange(
+            &transport,
+            &mut outbound,
+            &diag,
+            (&a, "a"),
+            vec![(a.clone(), Some(2), vec![diagnostic(4)])],
+        )
+        .await;
+        let broken = broken.unwrap();
+        assert_eq!(sent["params"]["textDocument"]["version"], 2);
+        assert_eq!(broken.items, vec![diagnostic(4)]);
+        assert_eq!(broken.freshness(), "verified");
+    }
+
+    #[tokio::test]
+    async fn diagnostic_freshness_c_family_rebuild_is_requested_once_until_answered() {
+        let (mut transport, mut outbound, diag) = diagnostic_fixture();
+        transport.language_id = "cpp".into();
+        let path = fixture_path("main.cpp");
+        for (version, published, forced) in [
+            (1, None, false),
+            (2, Some(2), false),
+            (3, None, true),
+            (4, None, false),
+            (5, Some(5), false),
+            (6, Some(6), true),
+        ] {
+            let replies = published
+                .map(|published| (path.clone(), Some(published), vec![]))
+                .into_iter()
+                .collect();
+            let (_, sent) =
+                exchange(&transport, &mut outbound, &diag, (&path, "text"), replies).await;
+            assert_eq!(sent["params"]["textDocument"]["version"], version);
+            assert_eq!(
+                sent["params"]["forceRebuild"] == json!(true),
+                forced,
+                "version {version}"
+            );
+        }
+        transport.ensure_open(&path, "text").await.unwrap();
+        let semantic = next_document(&mut outbound).await;
+        assert!(semantic["params"].get("forceRebuild").is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires clangd on PATH"]
+    async fn clangd_reports_unchanged_text_and_a_header_edited_on_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().canonicalize().unwrap();
+        let path = workspace.join("main.cpp");
+        let header = workspace.join("dep.h");
+        let text = "#include \"dep.h\"\nint main() { return f(); }\n";
+        std::fs::write(&path, text).unwrap();
+        std::fs::write(&header, "#pragma once\nint f();\n").unwrap();
+        let transport = StdioLspTransport::spawn("clangd", &[], "cpp", workspace)
+            .await
+            .unwrap();
+        let wait = Duration::from_secs(20);
+        for _ in 0..3 {
+            let reply = transport.diagnostics_for(&path, text, wait).await.unwrap();
+            assert_eq!(reply.freshness(), "verified");
+            assert!(reply.items.is_empty());
+        }
+        std::fs::write(&header, "#pragma once\nint renamed(int);\n").unwrap();
+        let broken = transport.diagnostics_for(&path, text, wait).await.unwrap();
+        assert_eq!(broken.freshness(), "verified");
+        assert!(
+            broken
+                .items
+                .iter()
+                .any(|item| item.severity == Severity::Error)
+        );
+        transport.shutdown().await;
     }
 
     #[tokio::test]
