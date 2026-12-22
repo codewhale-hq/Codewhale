@@ -37,7 +37,10 @@ can write to the new worktree, its Git metadata, and temporary folders. The
 sandbox can block creating `.env` files and, on Linux, writing to package caches
 in your home folder. The commands get network access only when the session's own
 commands have it (`sandbox_network_access = true`), and they do not receive your
-provider keys. A Full Access session runs approved commands without the sandbox.
+provider keys. On macOS they can also write to package caches. A Full Access
+session runs approved commands without the sandbox, except on hosts that run all
+tools through a tool launcher. An `external-sandbox` session relies on that
+outer sandbox.
 On a computer without an OS sandbox they run only in a Full Access session.
 
 In terminal `/settings`, select a row and press **F2** to read its effective and saved values, source, and storage path. For removable preferences, **Ctrl+R** clears the winning session override first. A second reset can remove the saved field from the active settings file. An explicitly saved default is removable. Settings controlled by policy, the environment, or the terminal identify their owner. Security changes use the dedicated permission and sandbox controls. Resetting a thinking preference restores the active configuration or route default. Fleet operator thinking identifies the selected Fleet as its owner.

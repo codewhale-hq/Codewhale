@@ -5,6 +5,7 @@
 
 use codewhale_execpolicy::canonical_action::canonical_action_alias;
 use codewhale_execpolicy::command_safety::is_parallel_readonly_command;
+use codewhale_sandbox::shell_dispatcher::global_dispatcher;
 use serde_json::Value;
 
 use super::ToolCategory;
@@ -64,6 +65,7 @@ pub fn classify_risk(tool_name: &str, category: ToolCategory, params: &Value) ->
         // can prove the concrete command is read-only.
         ToolCategory::Shell => {
             if let Some(cmd) = params.get("command").and_then(Value::as_str)
+                && global_dispatcher().kind().splits_as_judged(cmd)
                 && is_parallel_readonly_command(cmd)
             {
                 return RiskLevel::Benign;

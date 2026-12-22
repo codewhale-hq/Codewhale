@@ -234,6 +234,18 @@ pub fn extract_board_mentions(body: &str) -> Vec<String> {
     mentions
 }
 
+pub(crate) fn worker_board_section(handle: &str) -> String {
+    format!(
+        "\n\n## Shared Fleet Board\n\
+         You share a board with the coordinator and the other workers. Your handle on it is `@{handle}`. Using it is part of your assignment:\n\
+         - Before you start, call `agent` with `action=\"read_board\"` and `include_status: true` to see the plan, peer findings, and who is working on what. If the last post returned is below `head_seq`, read on with `since` set to its `seq`.\n\
+         - Post with `action=\"post_board\"` and `body` when you learn something a peer needs, make a decision that affects their work, or hit a blocker. Name the peer with `@<name>`, or use `@all`.\n\
+         - Ask a peer on the board when they own the answer. If you cannot continue without it, use `action=\"wait_board\"` with `mentions_only: true` and `since` set to the latest `head_seq` you saw. If it times out, continue with what you can or report the blocker; do not keep waiting.\n\
+         - Before your final answer, post one `[done]` summary mentioning `@coordinator` with the result and its evidence.\n\
+         Keep posts short and factual, and skip routine progress. The board does not replace your final answer or widen your scope or permissions."
+    )
+}
+
 impl FleetBoardState {
     #[must_use]
     pub fn head_seq(&self) -> u64 {
@@ -725,5 +737,28 @@ mod tests {
             evaluate_fleet_stall(&board, false, p3.created_at_ms + STALL_GRACE_MS + 1_000)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn fleet_workers_are_told_when_to_use_the_board_with_actions_they_may_call() {
+        let section = worker_board_section("scout-1");
+        assert!(section.contains("`@scout-1`"));
+        let position = |needle: &str| {
+            section
+                .find(needle)
+                .unwrap_or_else(|| panic!("missing {needle}"))
+        };
+        let start = position("Before you start");
+        let finish = position("Before your final answer");
+        assert!(start < position("read_board") && position("read_board") < finish);
+        assert!(position("post_board") < finish);
+        assert!(finish < position("[done]") && finish < position("`@coordinator`"));
+        for action in section.split("action=\"").skip(1) {
+            let action = action.split('"').next().unwrap();
+            assert!(
+                ["read_board", "post_board", "wait_board"].contains(&action),
+                "{action} is refused for non-spawning workers"
+            );
+        }
     }
 }

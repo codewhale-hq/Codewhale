@@ -3,7 +3,7 @@ use super::authority::{
     ReviewedProjectFile, WORKTREES_FILE, approve_project_file, approved_project_file,
     review_project_file,
 };
-use crate::tools::shell::SharedShellManager;
+use crate::tools::shell::{SharedShellManager, push_shell_args};
 use anyhow::Context as _;
 use codewhale_sandbox::{CommandSpec, SandboxPolicy, SandboxType};
 use sha2::{Digest, Sha256};
@@ -114,6 +114,7 @@ impl WorktreeSetupSession {
             self.policy.clone()
         };
         let network = policy.has_network_access();
+        let full_access = !self.policy.should_sandbox();
         let (shell, flag) = if cfg!(windows) {
             ("cmd", "/C")
         } else {
@@ -161,8 +162,8 @@ impl WorktreeSetupSession {
             &mut command,
             codewhale_runtime::child_env::string_map_env(&env),
         );
+        push_shell_args(&mut command, program, args);
         let output = command
-            .args(args)
             .current_dir(&exec_env.cwd)
             .stdin(Stdio::null())
             .output()
@@ -183,7 +184,7 @@ impl WorktreeSetupSession {
                 } else {
                     ". Network access is off for this session's commands; if the setup downloads packages, set sandbox_network_access = true in config.toml"
                 },
-                if confined {
+                if confined && !full_access {
                     ". Setup runs in the sandbox, which can block creating .env files and writing outside the new worktree; a Full Access session runs it without the sandbox"
                 } else {
                     ""

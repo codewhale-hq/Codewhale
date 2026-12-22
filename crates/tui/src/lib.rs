@@ -11560,7 +11560,7 @@ fn load_structural_config_from_cli(cli: &Cli) -> Result<Config> {
         profile.as_deref(),
     )?;
     if let Ok(settings) = codewhale_runtime::settings::Settings::load_read_only() {
-        apply_saved_reasoning_preference(&mut config, &settings);
+        settings.apply_reasoning_preference(&mut config);
     }
     cli.options.apply_features(&mut config)?;
     install_extension_host_boot_config(&config);
@@ -11618,7 +11618,7 @@ fn load_config_with_cli_preferences(
     // saved preference without migrating or creating state here; interactive
     // startup performs any permitted migration later through `Settings::load`.
     if let Ok(settings) = codewhale_runtime::settings::Settings::load_read_only() {
-        apply_saved_reasoning_preference(&mut config, &settings);
+        settings.apply_reasoning_preference(&mut config);
     }
     options.apply_features(&mut config)?;
     install_extension_host_boot_config(&config);
@@ -11742,30 +11742,6 @@ fn report_unknown_instruction_imports(config: &Config) {
             "Ignoring unknown project_instruction_imports entry; expected one of              claude, cursor, cline, windsurf, gemini, copilot, muse, all"
         );
     }
-}
-
-/// Apply the same reasoning-preference precedence as interactive `App`
-/// construction to non-TUI runtimes.
-///
-/// `/model` and the config editor persist this preference in `settings.toml`.
-/// Exec, review, workflow, ACP, and runtime-thread launches all begin with a
-/// `Config`, so copying the saved value here keeps those entry points from
-/// silently falling back to a route classifier or an older config.toml value.
-fn apply_saved_reasoning_preference(
-    config: &mut Config,
-    settings: &codewhale_runtime::settings::Settings,
-) {
-    let Some(reasoning_effort) = settings.reasoning_effort.as_ref() else {
-        return;
-    };
-    if config.reasoning_before_saved_preference.is_none() {
-        config.reasoning_before_saved_preference = Some((
-            config.reasoning_effort.clone(),
-            config.reasoning_effort_is_explicit(),
-        ));
-    }
-    config.reasoning_effort = Some(reasoning_effort.clone());
-    config.reasoning_effort_inferred_from_legacy_alias = false;
 }
 
 async fn run_xai_device_auth(config_path: Option<&Path>) -> Result<()> {

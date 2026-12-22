@@ -50,9 +50,12 @@ pub(crate) async fn process_app_request(
             // regardless, and dropping the last reference kills the running
             // child runtime along with its thread map. A single typo'd key
             // would orphan every in-flight thread on that bridge.
-            let result = {
-                let (key, value) = (key.clone(), value.clone());
-                persist_config_mutation(state, move |cfg| cfg.set_value(&key, &value)).await
+            let result = match follow_saved_reasoning(&key, &value) {
+                Ok(()) => {
+                    let (key, value) = (key.clone(), value.clone());
+                    persist_config_mutation(state, move |cfg| cfg.set_value(&key, &value)).await
+                }
+                Err(error) => Err(error),
             };
             let ok = result.is_ok();
             let message = result.err().map(|e| e.to_string());
@@ -68,7 +71,9 @@ pub(crate) async fn process_app_request(
             }
         }
         AppRequest::ConfigUnset { key } => {
-            let result = {
+            let result = if let Err(error) = follow_saved_reasoning(&key, "default") {
+                Err(error)
+            } else {
                 let key = key.clone();
                 update_config_store(state, move |store| {
                     let nested = key.starts_with("stream.")
@@ -194,6 +199,15 @@ pub(crate) async fn process_app_request(
     }
 }
 
+/// A thinking level saved in settings.toml outranks config.toml, so a change
+/// made here has to reach it as well.
+fn follow_saved_reasoning(key: &str, value: &str) -> Result<()> {
+    if key == "reasoning_effort" {
+        codewhale_runtime::settings::Settings::replace_saved_reasoning_preference(value)?;
+    }
+    Ok(())
+}
+
 /// Install the saved config in the bookkeeping Runtime, then apply it through
 /// the already captured canonical owner. Unbound production frontends refuse
 /// application while retaining the saved config for explicit recovery.
@@ -286,4 +300,37 @@ pub(crate) async fn update_config_store(
     })
     .await
     .map_err(|err| anyhow!("config update task failed: {err}"))?
+}
+
+#[cfg(test)]
+mod reasoning_tests {
+    use super::*;
+    use codewhale_engine::test_support::{EnvVarGuard, lock_test_env};
+    use codewhale_runtime::settings::Settings;
+
+    #[test]
+    fn a_config_change_reaches_the_saved_thinking_level() {
+        let _env = lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let _config = EnvVarGuard::set("CODEWHALE_CONFIG_PATH", home.path().join("config.toml"));
+        let saved = || Settings::load_read_only().unwrap().reasoning_effort;
+
+        follow_saved_reasoning("reasoning_effort", "high").unwrap();
+        assert_eq!(saved(), None);
+
+        std::fs::write(
+            home.path().join("settings.toml"),
+            "reasoning_effort = \"low\"\n",
+        )
+        .unwrap();
+        follow_saved_reasoning("verbosity", "concise").unwrap();
+        assert_eq!(saved().as_deref(), Some("low"));
+        assert!(follow_saved_reasoning("reasoning_effort", "bogus").is_err());
+        assert_eq!(saved().as_deref(), Some("low"));
+        follow_saved_reasoning("reasoning_effort", "high").unwrap();
+        assert_eq!(saved().as_deref(), Some("high"));
+        follow_saved_reasoning("reasoning_effort", "default").unwrap();
+        assert_eq!(saved(), None);
+    }
 }

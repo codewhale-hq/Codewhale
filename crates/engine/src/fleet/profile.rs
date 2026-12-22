@@ -2576,7 +2576,7 @@ models = ["glm-5.2", "deepseek-v4-pro"]
         }
         let profiles = load_workspace_agent_profiles(tmp.path()).unwrap();
         let worker: codewhale_protocol::fleet::FleetWorkerSpec = serde_json::from_value(
-            serde_json::json!({"id": "w", "name": "W", "host": {"type": "local"}}),
+            serde_json::json!({"id": "w", "name": "W", "host": {"kind": "local"}}),
         )
         .unwrap();
         let build = |id: &str, external: Option<&str>, frozen: bool| {

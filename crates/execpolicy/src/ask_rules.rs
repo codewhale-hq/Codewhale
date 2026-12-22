@@ -146,11 +146,9 @@ impl ExecPolicyEngine {
                     denied_prefix_matches(command, ctx.command)
                         || self.arity_dict.allow_rule_matches(command, ctx.command)
                 }
-                Some(command) => self.allow_pattern_matches(
-                    command,
-                    ctx.command,
-                    !exclude_broad_allows,
-                ),
+                Some(command) => {
+                    self.allow_pattern_matches(command, ctx.command, !exclude_broad_allows)
+                }
                 None => true,
             })
             .filter(|(_, rule)| match (rule.path.as_deref(), &call_path) {

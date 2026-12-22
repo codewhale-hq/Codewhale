@@ -3157,15 +3157,27 @@ pub(super) async fn list_plugin_catalog(
     Ok(Json(build_catalog(&config, creator_reason.as_deref())))
 }
 
+/// The configuration on disk with the saved thinking level applied, as at
+/// startup, keeping credentials that only this process holds.
+pub(super) fn config_from_disk(
+    state: &RuntimeApiState,
+) -> anyhow::Result<codewhale_runtime::config::Config> {
+    let mut config = codewhale_plugins::providers::load_config(
+        state.config_path.clone(),
+        state.config_profile.as_deref(),
+    )?;
+    if let Ok(settings) = codewhale_runtime::settings::Settings::load_read_only() {
+        settings.apply_reasoning_preference(&mut config);
+    }
+    config.preserve_runtime_credentials(&state.config.read());
+    Ok(config)
+}
+
 async fn reload_after_catalog_write(state: RuntimeApiState) -> Result<(), ApiError> {
     tokio::spawn(async move {
         let _credential_change = state.provider_switches.lock().await;
-        let mut reloaded = codewhale_plugins::providers::load_config(
-            state.config_path.clone(),
-            state.config_profile.as_deref(),
-        )
-        .map_err(|e| ApiError::internal(format!("Failed to reload config: {e}")))?;
-        reloaded.preserve_runtime_credentials(&state.config.read());
+        let reloaded = config_from_disk(&state)
+            .map_err(|e| ApiError::internal(format!("Failed to reload config: {e}")))?;
         state
             .runtime_threads
             .reload_config(reloaded.clone())

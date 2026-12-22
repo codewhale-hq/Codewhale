@@ -2041,16 +2041,8 @@ pub(super) async fn run_child_agent(
     }
     let mut system =
         build_subagent_system_prompt_with_memory(&agent_type, &assignment, &runtime.context);
-    if runtime.fleet_coordination_active() {
-        system.push_str(&format!(
-            "\n\n## Shared Fleet Board\n\
-             Your roster handle on the shared Fleet board is `@{owner_agent_name}`.\n\
-             Use `agent` with:\n\
-             - `action=\"read_board\"` (optionally `since`, `channel`, `include_status: true`) to read peer briefs, findings, blockers, and the live roster.\n\
-             - `action=\"post_board\"` (`body`, optional `channel`) to broadcast concise progress, coordinate directly with peers via `@<name>` (or `@all`), raise blockers, or post a final `[done]` summary mentioning `@coordinator`.\n\
-             - `action=\"wait_board\"` (`since`, `mentions_only: true`) to park at zero cost until a matching `@mention` or board post arrives instead of polling.\n\
-             Keep board updates factual, brief, and backed by verification evidence."
-        ));
+    if runtime.fleet_coordination_active() && authority.is_tool_allowed("agent") {
+        system.push_str(&board::worker_board_section(&owner_agent_name));
     }
     if let Some(persona) = runtime
         .activation

@@ -96,8 +96,7 @@ async fn auto_turns_do_not_reread_every_item_in_the_store() -> Result<()> {
     assert_eq!(manager.store.load_turn("trn_new")?.thread_id, thread.id);
     let error = manager
         .reserve_auto_turn_operation(None, &thread, "trn_3", "fp")
-        .err()
-        .expect("a turn id that already owns items is refused");
+        .expect_err("a turn id that already owns items is refused");
     assert!(error.to_string().contains("unrelated work"), "{error}");
     assert_eq!(manager.whole_store_scan_file_reads().1, 0);
     Ok(())

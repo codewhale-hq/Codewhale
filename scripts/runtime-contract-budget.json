@@ -4,6 +4,7 @@
   "_claude_20261108_eager_agents_ask_options": "2026-11-08: 5ba1aa63bc (eager sub-agents and goals by default, clearer tool text) and 080554911c (ask the user with options when a choice is theirs) intentionally grow the base system prompt from 7231 to 9063 bytes and change every representative-stage identity; the shared tool-description edits are recorded in their commit messages. Measured provider-free on macOS aarch64 with the existing runtime-contract metric tests on source e59a119643. Hosted Linux Lint on e59a119643 reported only the base-stage identity change, so the numeric ceilings are unchanged in kind.",
   "_claude_20261216_harness_notice": "2026-12-16: the per-step [harness] meter is gone and the base prompt describes one-time [harness] notices instead, without the prune_context advice. The base system prompt is 105 bytes smaller (system 6030 -> 5925) and every representative stage identity changes. Tool catalogs are unchanged. Measured provider-free on macOS aarch64. bytes/4 is an estimate, not provider usage.",
   "_claude_20261216_prune_cost": "2026-12-16: the deferred prune_context description now states its provider cache cost: +110 bytes on the Plan, Act and Operate full catalogs. Active catalogs, tool names and prompt bytes are unchanged. Measured provider-free on macOS aarch64. bytes/4 is an estimate, not provider usage.",
+  "_claude_20261222_workflow_source_hash": "2026-12-22: the workflow tool's optional source hash lets a run be refused when the script on disk is not the one the user reviewed. +116 bytes / +29 estimated tokens on the Plan, Act and Operate full catalogs. Active catalogs are 35 bytes smaller from shorter read descriptions. Tool names and prompt bytes are unchanged. Measured provider-free on macOS aarch64. bytes/4 is an estimate, not provider usage.",
   "_codex_0101_remeasure": "2026-10-01: lock the composed candidate measurement after the audited composition-required schema repair (46835a2fc, D04-11) and shared finance-timeout documentation (7c36620d4, D03-m3). Their parent-surface causal controls are recorded in 6655b191e. Act/Operate full catalog measured 84151 bytes / 21038 estimated tokens versus stale 83988 / 20997; no tools or surface identities changed. Plan/active surfaces and other budgets use their measured values. Estimate only, not provider usage. Receipt: CW/artifacts/codex-0101-takeover-20260930/root-runtime-contract-receipt.json.",
   "_codex_20261005_main_remeasure": "2026-10-05: pair already-merged tool description disclosures with exact hosted Linux measurement on main 3684e2a776fd6ef4f07e8d75e8429d4bed52858b, CI 37359068458 Lint job 111929025135. Only Act/Operate full catalog ceilings failed: 84865 bytes / 21217 estimated tokens versus 84151 / 21038 (+714 B / +179). Accept only that measured increase; tool identities, active/Plan surfaces, prompt and other ceilings unchanged. Estimate only, not provider usage. Wave composition has its own measurement.",
   "_codex_20261005_wave_remeasure": "2026-10-05: exact provider-free measurement of wave 7903b9645: Act/Operate full 85359 B / 21340 estimated tokens, +644 B / +161 over stale 84715 / 21179. The merged tool-documentation disclosures add 714 B (hosted main measurement); factual description rewrites reduce the common full surface by 70 B (Plan 54336 -> 54266), yielding +644. Only these four numeric ceilings increase. All identity checks and other existing ceilings pass. Receipt CW/artifacts/codex-engine-takeover-20261005/wave-runtime-contract.json. Correction: a53b58b058 incorrectly said this budget check passed; it failed on exactly these four fields. No hosted/native qualification or provider usage implied.",
@@ -109,9 +110,9 @@
     "modes": {
       "act": {
         "active": {
-          "bytes": 31316,
+          "bytes": 31281,
           "identity_sha256": "cde66c25ad4a63e3fb21489a41483598b9ecb8a07ac4e546fa9b4f17f515821e",
-          "tokens_est": 7829,
+          "tokens_est": 7821,
           "tool_names": [
             "agent",
             "bash",
@@ -130,9 +131,9 @@
           "tools": 13
         },
         "full": {
-          "bytes": 84738,
+          "bytes": 84854,
           "identity_sha256": "efd6943c0b77373b873b46ee001801dfe49e2a2a0aa0bc0b2c9b0f4182945972",
-          "tokens_est": 21185,
+          "tokens_est": 21214,
           "tool_names": [
             "Git",
             "Run",
@@ -187,9 +188,9 @@
       },
       "operate": {
         "active": {
-          "bytes": 31316,
+          "bytes": 31281,
           "identity_sha256": "cde66c25ad4a63e3fb21489a41483598b9ecb8a07ac4e546fa9b4f17f515821e",
-          "tokens_est": 7829,
+          "tokens_est": 7821,
           "tool_names": [
             "agent",
             "bash",
@@ -208,9 +209,9 @@
           "tools": 13
         },
         "full": {
-          "bytes": 84738,
+          "bytes": 84854,
           "identity_sha256": "efd6943c0b77373b873b46ee001801dfe49e2a2a0aa0bc0b2c9b0f4182945972",
-          "tokens_est": 21185,
+          "tokens_est": 21214,
           "tool_names": [
             "Git",
             "Run",
@@ -265,9 +266,9 @@
       },
       "plan": {
         "active": {
-          "bytes": 27610,
+          "bytes": 27575,
           "identity_sha256": "49492065e7e3ed0fdf4edf8e0d8965846e25d72c949d86c6509a7357fdc3f5a5",
-          "tokens_est": 6903,
+          "tokens_est": 6894,
           "tool_names": [
             "agent",
             "create_goal",
@@ -285,9 +286,9 @@
           "tools": 12
         },
         "full": {
-          "bytes": 56487,
+          "bytes": 56603,
           "identity_sha256": "cc942bd115589d67b01fe6a7a6fe5a6c3f811d6fcc5b2478a268395f2f53eec9",
-          "tokens_est": 14122,
+          "tokens_est": 14151,
           "tool_names": [
             "Git",
             "Web",

@@ -237,7 +237,7 @@ name = "Purge preview"
 summary = "/purge lists every message it would remove, shorten or archive, and changes nothing until you confirm."
 status = "stable"
 surfaces = { tui = "stable" }
-since = "unreleased"
+since = "0.10.6"
 docs = "docs/GUIDE.md"
 owner = "crates/engine/src/core/engine/purge.rs"
 
@@ -1251,6 +1251,6 @@ name = "Session roles"
 summary = "Gives a conversation a named role as recorded guidance; it never changes permissions."
 status = "experimental"
 surfaces = { tui = "preview", api = "preview" }
-since = "unreleased"
+since = "0.10.6"
 docs = "docs/SESSION_ROLES.md"
 owner = "crates/engine/src/session_roles.rs"

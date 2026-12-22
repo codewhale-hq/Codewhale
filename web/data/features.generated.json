@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "75ff9b3877d1cac6c6f598d1a6c314f1999f87bf2aea8ea2618edbdddd142601"
+    "sha256": "565da2eab775c7f90a021bcd369b34b91a9932fbf239fc366b2ba740c96b030c"
   },
   "features": [
     {
@@ -268,7 +268,7 @@
       "surfaces": {
         "tui": "stable"
       },
-      "since": "unreleased",
+      "since": "0.10.6",
       "flag": null,
       "docs": "docs/GUIDE.md",
       "registryLine": 235
@@ -1702,7 +1702,7 @@
         "tui": "preview",
         "api": "preview"
       },
-      "since": "unreleased",
+      "since": "0.10.6",
       "flag": null,
       "docs": "docs/SESSION_ROLES.md",
       "registryLine": 1249

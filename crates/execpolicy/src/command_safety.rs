@@ -26,7 +26,12 @@
 //! Ported from opencode `packages/opencode/src/permission/arity.ts`.
 
 mod floor;
+mod windows_words;
 pub use floor::{FloorCommand, floor_command, trim_shell_blanks};
+pub use windows_words::{
+    exact_windows_text, is_parallel_readonly_command, platform_command_words,
+    shell_splits_as_judged, windows_words_stay_local,
+};
 
 // ── Arity dictionary ──────────────────────────────────────────────────────────
 
@@ -512,26 +517,6 @@ pub fn normalize_windows_command_paths(command: &str) -> String {
     out
 }
 
-/// Whether a POSIX shell, which runs the text as written, splits it into the
-/// same words as the normalized text the classifiers judge.
-fn readings_agree(command: &str, normalized: &str) -> bool {
-    if cfg!(windows) || command == normalized {
-        return true;
-    }
-    let words = |text: &str| {
-        shlex::split(text).map(|words| {
-            words
-                .into_iter()
-                .map(|word| {
-                    let word = word.replace('\\', "");
-                    word.strip_prefix('?').map(str::to_string).unwrap_or(word)
-                })
-                .collect::<Vec<_>>()
-        })
-    };
-    words(command) == words(normalized)
-}
-
 /// A whitespace-delimited word is treated as a Windows absolute path when it
 /// starts (after optional quotes) with a drive letter plus colon, a verbatim
 /// (`\\?\`/`\\.\`) prefix, or a UNC (`\\`) prefix.
@@ -542,44 +527,6 @@ fn looks_like_windows_absolute_path(word: &str) -> bool {
         || word.starts_with(r"\\?\")
         || word.starts_with(r"\\.\")
         || word.starts_with("\\\\")
-}
-
-/// Return `true` when a shell command is safe to auto-approve and run in a
-/// parallel read-only chunk.
-pub fn is_parallel_readonly_command(command: &str) -> bool {
-    let trimmed = normalize_windows_command_paths(command);
-    let trimmed = trimmed.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if trimmed.chars().any(|ch| {
-        matches!(
-            ch,
-            '\n' | '\r'
-                | ';'
-                | '&'
-                | '|'
-                | '>'
-                | '<'
-                | '`'
-                | '$'
-                | '*'
-                | '?'
-                | '['
-                | ']'
-                | '{'
-                | '}'
-                // Grouping and, depending on the user's shell, glob
-                // qualifiers (`zsh`: `.(e:'cmd':)`) or command substitution
-                // (`fish`: `(cmd)`): never a literal read.
-                | '('
-                | ')'
-        )
-    }) {
-        return false;
-    }
-
-    readonly_tokens_admitted(trimmed)
 }
 
 /// The token-level decision shared by every machine-authority read-only
@@ -949,7 +896,7 @@ pub fn agent_readonly_verdict(command: &str) -> Result<Vec<ReadonlySegment>, Rea
     if trimmed.is_empty() {
         return Err(ReadonlyRejection::new("program", "the command is empty"));
     }
-    if !readings_agree(command, &normalized) {
+    if !windows_words::readings_agree(command, &normalized) {
         return Err(ReadonlyRejection::new(
             "quoting",
             "a backslash before a quote makes the words ambiguous",
@@ -2788,9 +2735,11 @@ pub(crate) fn prefix_grant_is_eligible(
     {
         return false;
     }
-    let Some(mut tokens) = shlex::split(command) else {
-        return false;
-    };
+    windows_words::granted_readings(command)
+        .is_some_and(|readings| readings.into_iter().all(granted_words_are_ordinary))
+}
+
+fn granted_words_are_ordinary(mut tokens: Vec<String>) -> bool {
     let Some(program) = tokens.first_mut() else {
         return false;
     };

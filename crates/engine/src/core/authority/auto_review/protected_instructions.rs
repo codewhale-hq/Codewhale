@@ -87,6 +87,24 @@ fn path_targets_protected_instruction(
     false
 }
 
+/// Whether writing to this full path changes a protected file or folder, or
+/// instructions that the session follows.
+pub(super) fn write_target_is_protected(
+    target: &std::path::Path,
+    workspace: Option<&std::path::Path>,
+    home: Option<&std::path::Path>,
+    loaded_paths: &[std::path::PathBuf],
+) -> bool {
+    let scope = CriticalPathScope {
+        workspace,
+        home,
+        windows_mode: cfg!(windows),
+        dotglob: !cfg!(windows),
+    };
+    crate::core::authority::auto_review_path_is_protected(target, workspace, home)
+        || path_targets_protected_instruction(target, &[], scope, loaded_paths)
+}
+
 fn raw_operand_targets_protected_instruction(
     raw: &str,
     cwd: &ShellCwd,

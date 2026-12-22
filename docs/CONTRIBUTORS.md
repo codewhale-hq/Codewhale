@@ -44,6 +44,8 @@ visible credit in commits, the changelog or release notes, and this contributor 
 **Contributions**
 
 - **[Walternater](https://github.com/Walternater)** — first contribution: made `/purge` show every message it would remove, shorten or archive before it changes anything ([#7865](https://github.com/codewhale-hq/Codewhale/pull/7865)).
+- **[AdityaVG13](https://github.com/AdityaVG13)** — supplied the guarded read continuation adapted from [#6393](https://github.com/codewhale-hq/Codewhale/pull/6393): reading a long file in parts stops when the file changes in between.
+- **[axobase001](https://github.com/axobase001)** — prototyped the evolution search workflow adapted from [#7262](https://github.com/codewhale-hq/Codewhale/pull/7262), which improves a code change over two or three tested rounds.
 - **[Specstreamai](https://github.com/Specstreamai)** — first contribution: added SpecStream as an optional web search provider ([#7676](https://github.com/codewhale-hq/Codewhale/pull/7676)).
 - **[l1lk](https://github.com/l1lk)** — asked to see which messages `/purge` would remove ([#7808](https://github.com/codewhale-hq/Codewhale/issues/7808)) and reported review receipts that recorded an unreadable reply as clean.
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — made a stalled compaction stop and keep the conversation ([#7870](https://github.com/codewhale-hq/Codewhale/pull/7870)).

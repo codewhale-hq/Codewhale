@@ -3,9 +3,10 @@ use std::path::{Component, Path, PathBuf};
 
 use codewhale_dependencies::Git;
 use codewhale_execpolicy::command_safety::{
-    FloorCommand, agent_readonly_verdict, floor_command, trim_shell_blanks,
+    FloorCommand, agent_readonly_verdict, exact_windows_text, floor_command,
+    is_parallel_readonly_command, platform_command_words, trim_shell_blanks,
 };
-use codewhale_sandbox::shell_dispatcher::{ShellKind, global_dispatcher};
+use codewhale_sandbox::shell_dispatcher::global_dispatcher;
 
 use super::{GIT_HARDENING_ENV_MARKER, Result, anyhow, normalize_windows_command_paths};
 use crate::tools::spec::ToolError;
@@ -64,21 +65,53 @@ fn runs_under_read_settings(text: &str) -> bool {
 
 fn platform_words(text: &str) -> Option<Vec<String>> {
     if cfg!(windows) {
-        shell_words::split(&normalize_windows_command_paths(text)).ok()
+        shell_words::split(&exact_windows_text(text, true)?).ok()
     } else {
         shell_words::split(text).ok()
     }
 }
 
-pub(super) fn shell_accepts_assignments() -> bool {
-    match global_dispatcher().kind() {
-        ShellKind::Sh | ShellKind::Bash => true,
-        ShellKind::Custom { binary, .. } => matches!(
-            Path::new(binary).file_name().and_then(|name| name.to_str()),
-            Some("sh" | "bash" | "zsh" | "dash" | "ksh")
-        ),
-        _ => false,
+/// The arguments of a lone Git read that runs without asking. The exact words
+/// were judged a read too, so a relative Windows path keeps its backslashes.
+pub(super) fn admitted_git_argv(command: &str) -> Result<(String, Vec<String>)> {
+    if cfg!(windows)
+        && is_parallel_readonly_command(command)
+        && let Some(words) = platform_command_words(trim_shell_blanks(command))
+    {
+        return hardened_argv(words);
     }
+    hardened_readonly_argv(command)
+}
+
+pub(super) fn hardened_readonly_argv(command: &str) -> Result<(String, Vec<String>)> {
+    let argv = shell_words::split(&normalize_windows_command_paths(command))
+        .map_err(|error| anyhow!("could not parse classifier-approved read command: {error}"))?;
+    hardened_argv(argv)
+}
+
+fn hardened_argv(mut argv: Vec<String>) -> Result<(String, Vec<String>)> {
+    if argv.is_empty() {
+        return Err(anyhow!("classifier-approved read command was empty"));
+    }
+
+    // Even when repository/user configuration names a diff or signature
+    // helper, these flags make Git keep the read inside its own process.
+    if argv.first().is_some_and(|program| program == "git") {
+        // `-C` targets were already workspace-checked by
+        // `enforce_readonly_workspace_operands`.
+        harden_git_argv(&mut argv)?;
+    }
+
+    let program = argv.remove(0);
+    Ok((program, argv))
+}
+
+pub(super) fn shell_accepts_assignments() -> bool {
+    global_dispatcher().kind().is_posix()
+}
+
+pub(super) fn shell_splits_as_judged(command: &str) -> bool {
+    global_dispatcher().kind().splits_as_judged(command)
 }
 
 struct Piece<'a> {
@@ -108,9 +141,11 @@ pub(super) fn hardened_git_read_line(
         .map(str::trim)
         .filter(|segment| !segment.is_empty())
         .collect::<Vec<_>>();
-    let on_floor = review
-        .iter()
-        .all(|segment| is_git_probe(segment) || floor_command(segment).is_some());
+    let as_judged = shell_splits_as_judged(command);
+    let on_floor = as_judged
+        && review
+            .iter()
+            .all(|segment| is_git_probe(segment) || floor_command(segment).is_some());
     let expected = review.iter().filter(|segment| is_git_read(segment)).count();
     let refuse = || {
         if on_floor && expected > 0 {
@@ -128,6 +163,20 @@ pub(super) fn hardened_git_read_line(
         .count();
     if on_floor && reads != expected {
         return Err(unreadable());
+    }
+    let exact = |text: &str| {
+        shell_splits_as_judged(text)
+            && platform_words(text)
+                .is_some_and(|words| !is_git_read(text) || read_was_judged_by(text, &words))
+    };
+    if cfg!(windows)
+        && !parts
+            .iter()
+            .map(|(source, _)| trim_shell_blanks(source))
+            .filter(|text| text.starts_with("cd") || is_git_read(text))
+            .all(exact)
+    {
+        return refuse();
     }
     if reads == 0 {
         return Ok(None);
@@ -391,16 +440,23 @@ fn split_line(command: &str) -> Option<Vec<(&str, &str)>> {
     Some(parts)
 }
 
-fn hardened_git_stage(stage: &str) -> Result<String> {
-    let words = platform_words(stage).ok_or_else(unreadable)?;
-    let judged = shell_words::split(&normalize_windows_command_paths(stage))?;
+fn read_was_judged_by(stage: &str, words: &[String]) -> bool {
+    if cfg!(windows) && floor_command(stage) == Some(FloorCommand::Read) {
+        return true;
+    }
     let bare = |words: &[String]| {
         words
             .iter()
             .map(|word| word.replace('\\', ""))
             .collect::<Vec<_>>()
     };
-    if bare(&words) != bare(&judged) {
+    shell_words::split(&normalize_windows_command_paths(stage))
+        .is_ok_and(|judged| bare(words) == bare(&judged))
+}
+
+fn hardened_git_stage(stage: &str) -> Result<String> {
+    let words = platform_words(stage).ok_or_else(unreadable)?;
+    if !read_was_judged_by(stage, &words) {
         return Err(unreadable());
     }
     let flags = git_read_flags(&words)?;
@@ -504,7 +560,7 @@ fn undoes_read_flags(word: &str) -> bool {
 
 /// Insert the flags that keep a classifier-approved Git read inside Git's own
 /// process into its argument list, `git` included.
-pub(super) fn harden_git_argv(argv: &mut Vec<String>) -> Result<()> {
+fn harden_git_argv(argv: &mut Vec<String>) -> Result<()> {
     let flags = git_read_flags(argv)?;
     argv.splice(
         flags.last_at..flags.last_at,
@@ -614,6 +670,13 @@ mod tests {
             assert!(!line.per_read, "{command}");
             line.render(&[])
         })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_git_read_keeps_the_backslashes_of_a_relative_path() {
+        let (_, args) = admitted_git_argv(r"git diff src\main.rs").expect("diff argv");
+        assert_eq!(args.last().map(String::as_str), Some(r"src\main.rs"));
     }
 
     #[test]
@@ -760,8 +823,12 @@ mod tests {
             directories("git -C sub diff | cat").expect("known"),
             [root.path().join("sub")]
         );
+        if cfg!(windows) {
+            assert_eq!(floor_command("cd $X"), None);
+        } else {
+            assert!(directories("cd $X; git diff").is_err());
+        }
         for command in [
-            "cd $X; git diff",
             "cd .git; git diff",
             "cp -r a sub; cd sub; git diff",
             "git switch topic; cd sub; git diff",

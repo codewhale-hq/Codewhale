@@ -855,15 +855,21 @@ fn note_startup_default_not_saved(app: &mut App, save_as_startup_default: bool) 
 /// Route every Fleet-setup entry point to the storage surface that actually
 /// controls the effective roster. A selected v2 Fleet always opens its exact
 /// named editor; the legacy profile wizard is reachable only with no selected
-/// Fleet. Selection resolution deliberately does not consult project trust.
+/// Fleet. A folder's own selection counts only once that folder is trusted.
 async fn open_fleet_setup_target(app: &mut App, config: &Config, member_id: Option<&str>) {
     use crate::tui::views::fleet_setup::{FleetSetupEditTarget, resolve_fleet_setup_edit_target};
 
     let workspace = app.workspace.clone();
-    let target = tokio::task::spawn_blocking(move || resolve_fleet_setup_edit_target(&workspace))
-        .await
-        .map_err(|err| err.to_string())
-        .and_then(|res| res);
+    #[cfg(test)]
+    let env_ticket = crate::test_support::env_scope_ticket();
+    let target = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _membership = crate::test_support::join_env_scope(env_ticket);
+        resolve_fleet_setup_edit_target(&workspace)
+    })
+    .await
+    .map_err(|err| err.to_string())
+    .and_then(|res| res);
     match target {
         Ok(FleetSetupEditTarget::SelectedFleet { name, scope }) => {
             if app.view_stack.top_kind() == Some(ModalKind::FleetDetail) {

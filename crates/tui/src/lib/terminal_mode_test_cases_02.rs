@@ -1102,7 +1102,7 @@ fn saved_reasoning_preference_overrides_config_for_non_tui_runtimes() {
         __cw_config_init_4_value
     };
 
-    apply_saved_reasoning_preference(&mut config, &settings);
+    settings.apply_reasoning_preference(&mut config);
 
     assert_eq!(config.reasoning_effort(), Some("low"));
     assert!(config.reasoning_effort_is_explicit());

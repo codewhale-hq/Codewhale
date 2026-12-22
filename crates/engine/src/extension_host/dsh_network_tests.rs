@@ -760,7 +760,7 @@ async fn every_send_leaves_an_audit_receipt_without_body_or_credential() {
         json!({
             "plugin": "a",
             "session": session,
-            "site": site,
+            "site": format!("{site}/"),
             "method": "POST",
             "bytes_out": sent.len(),
             "bytes_in": "stored".len(),

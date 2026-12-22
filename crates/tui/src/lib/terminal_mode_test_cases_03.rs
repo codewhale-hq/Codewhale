@@ -109,15 +109,21 @@ fn workspace_dotenv_is_found_from_the_launch_workspace_not_the_process_directory
     std::fs::write(workspace.path().join(".env"), "OPENAI_API_KEY=workspace\n")
         .expect("write .env");
 
+    let root = if cfg!(windows) {
+        workspace.path().to_path_buf()
+    } else {
+        workspace.path().canonicalize().expect("workspace path")
+    };
+
     // `--workspace <dir>` from a process directory in another tree.
     assert_eq!(
         find_workspace_dotenv(workspace.path()).expect("search"),
-        Some(workspace.path().join(".env"))
+        Some(root.join(".env"))
     );
     // Nested launch directory walks up to the repository root.
     assert_eq!(
         find_workspace_dotenv(&nested).expect("search"),
-        Some(workspace.path().join(".env"))
+        Some(root.join(".env"))
     );
 }
 
@@ -221,6 +227,17 @@ fn untrusted_workspace_dotenv_is_not_loaded_into_process_env() {
         std::env::var("DASHSCOPE_API_KEY").as_deref(),
         Ok("my-key"),
         "a subfolder uses the .env of the trusted folder above it"
+    );
+
+    let other = tempfile::TempDir::new_in(ws.path().parent().expect("parent")).expect("sibling");
+    let sideways = ws
+        .path()
+        .join("..")
+        .join(other.path().file_name().expect("name"));
+    assert_eq!(
+        find_workspace_dotenv(&sideways).expect("search"),
+        None,
+        "a folder beside the trusted one does not use its .env"
     );
 }
 
@@ -347,7 +364,12 @@ fn workspace_dotenv_credential_allowlist_excludes_control_plane_names() {
             );
         }
     }
-    for key in ["SPECSTREAM_API_KEY", "TAVILY_API_KEY", "SERPLY_API_KEY"] {
+    for key in [
+        "FIRECRAWL_API_KEY",
+        "SPECSTREAM_API_KEY",
+        "TAVILY_API_KEY",
+        "SERPLY_API_KEY",
+    ] {
         assert!(is_workspace_dotenv_credential_key(key), "{key}");
     }
     for key in [

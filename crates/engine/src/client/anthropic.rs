@@ -3843,7 +3843,7 @@ mod tests {
         );
         assert_eq!(
             body["messages"][0]["content"][1],
-            json!({ "type": "document", "source": { "type": "file", "file_id": "file_doc_1" } })
+            json!({ "type": "document", "source": { "type": "file", "file_id": "file_doc_1" }, "cache_control": { "type": "ephemeral" } })
         );
         assert_eq!(body["messages"][1]["content"][0]["kind"], "search");
         assert_eq!(body["messages"][1]["content"][2]["signature"], "sig_fetch");

@@ -71,8 +71,8 @@ pub(crate) enum FleetSetupEditTarget {
     },
 }
 
-/// Resolve setup independently of project-profile trust. A broken explicit
-/// selection fails closed instead of being mistaken for "no Fleet" and
+/// Resolve which Fleet setup edits. A folder's own selection counts only once
+/// that folder is trusted. A broken explicit selection fails closed instead of being mistaken for "no Fleet" and
 /// silently opening the legacy profile writer.
 pub(crate) fn resolve_fleet_setup_edit_target(
     workspace: &Path,

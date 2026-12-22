@@ -68,8 +68,9 @@ use codewhale_sandbox::{
     CommandSpec, ExecEnv, SandboxManager, SandboxPolicy as ExecutionSandboxPolicy, SandboxType,
 };
 use git_reads::{
-    apply_git_read_env, command_first_program, command_is_admitted_readonly_git, git_read_env,
-    harden_git_argv, hardened_git_read_line, has_git_dir_ancestor, shell_accepts_assignments,
+    admitted_git_argv, apply_git_read_env, command_first_program, command_is_admitted_readonly_git,
+    git_read_env, hardened_git_read_line, hardened_readonly_argv, has_git_dir_ancestor,
+    shell_accepts_assignments,
 };
 #[cfg(any(test, feature = "test-support"))]
 use output::new_shared_raw_output;
@@ -878,7 +879,7 @@ fn watch_process_group_for_parent_death(
 /// `cmd /C` payload through `CommandExt::raw_arg` suppresses std's escaping so
 /// the string reaches `cmd.exe` verbatim, exactly as a terminal would.
 #[cfg(windows)]
-fn push_shell_args(cmd: &mut Command, program: &str, args: &[String]) {
+pub(crate) fn push_shell_args(cmd: &mut Command, program: &str, args: &[String]) {
     use std::os::windows::process::CommandExt;
     // The `cmd /C <payload>` shape is the only place std's per-arg escaping
     // corrupts a quoted command. Pass `/C` and the payload raw so the quotes
@@ -899,7 +900,7 @@ fn push_shell_args(cmd: &mut Command, program: &str, args: &[String]) {
 }
 
 #[cfg(not(windows))]
-fn push_shell_args(cmd: &mut Command, _program: &str, args: &[String]) {
+pub(crate) fn push_shell_args(cmd: &mut Command, _program: &str, args: &[String]) {
     // Unix delegates tokenization entirely to `sh -c <command>`; the command
     // string is passed as a single argv entry and never split by us.
     cmd.args(args);
@@ -3120,7 +3121,7 @@ impl ShellManager {
                             Duration::from_millis(timeout_ms),
                         )
                     } else {
-                        let (program, args) = hardened_readonly_argv(command)?;
+                        let (program, args) = admitted_git_argv(command)?;
                         let program = resolve_readonly_program(&program, workspace)?;
                         CommandSpec::program(
                             program.to_str().ok_or_else(|| {
@@ -5743,7 +5744,7 @@ fn exec_shell_input_is_parallel_readonly(input: &serde_json::Value) -> bool {
         .get("command")
         .and_then(serde_json::Value::as_str)
         .expect("shape check established a command string");
-    is_parallel_readonly_command(command)
+    git_reads::shell_splits_as_judged(command) && is_parallel_readonly_command(command)
 }
 
 fn exec_shell_input_is_parallel_readonly_shape(input: &serde_json::Value) -> bool {
@@ -5851,25 +5852,6 @@ fn hardened_readonly_script(command: &str, workspace: &std::path::Path) -> Resul
     // Filenames cannot expand into options or unvalidated symlinks; every Git
     // stage retains helper guards.
     Ok(script)
-}
-
-fn hardened_readonly_argv(command: &str) -> Result<(String, Vec<String>)> {
-    let mut argv = shell_words::split(&normalize_windows_command_paths(command))
-        .map_err(|error| anyhow!("could not parse classifier-approved read command: {error}"))?;
-    if argv.is_empty() {
-        return Err(anyhow!("classifier-approved read command was empty"));
-    }
-
-    // Even when repository/user configuration names a diff or signature
-    // helper, these flags make Git keep the read inside its own process.
-    if argv.first().is_some_and(|program| program == "git") {
-        // `-C` targets were already workspace-checked by
-        // `enforce_readonly_workspace_operands`.
-        harden_git_argv(&mut argv)?;
-    }
-
-    let program = argv.remove(0);
-    Ok((program, argv))
 }
 
 /// The directory each `git` segment of a read-only command runs in: `cwd`
@@ -6029,7 +6011,7 @@ fn enforce_readonly_segment_operands(
         // spelling. This is the canonical `git -C /absolute/workspace log`
         // case. Requiring canonicalization also keeps nonexistent output-like
         // targets fail-closed, while symlinks are judged by their destination.
-        if candidate.is_absolute() {
+        if candidate.is_absolute() && !(windows_prefixed && value.starts_with(['/', '\\'])) {
             let resolved = candidate.canonicalize().map_err(|error| {
                 ToolError::permission_denied(format!(
                     "[shell.readonly.operand.unresolved] Could not prove absolute read-only operand {value:?} stays inside the workspace because it could not be resolved: {error}"
@@ -7841,7 +7823,7 @@ impl ToolSpec for BashTool {
             let started = std::time::Instant::now();
             let backend_command =
                 if auto_approved_readonly_git && command_is_admitted_readonly_git(command) {
-                    let (program, args) = hardened_readonly_argv(command)
+                    let (program, args) = admitted_git_argv(command)
                         .map_err(|e| ToolError::permission_denied(e.to_string()))?;
                     std::iter::once(program)
                         .chain(args)

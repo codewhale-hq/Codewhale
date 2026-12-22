@@ -1555,6 +1555,40 @@ impl Settings {
         })
     }
 
+    /// Apply the same reasoning-preference precedence as interactive `App`
+    /// construction to non-TUI runtimes.
+    ///
+    /// `/model` and the config editor persist this preference in `settings.toml`.
+    /// Exec, review, workflow, ACP, and runtime-thread launches all begin with a
+    /// `Config`, so copying the saved value here keeps those entry points from
+    /// silently falling back to a route classifier or an older config.toml value.
+    pub fn apply_reasoning_preference(&self, config: &mut crate::config::Config) {
+        let Some(reasoning_effort) = self.reasoning_effort.as_ref() else {
+            return;
+        };
+        if config.reasoning_before_saved_preference.is_none() {
+            config.reasoning_before_saved_preference = Some((
+                config.reasoning_effort.clone(),
+                config.reasoning_effort_is_explicit(),
+            ));
+        }
+        config.reasoning_effort = Some(reasoning_effort.clone());
+        config.reasoning_effort_inferred_from_legacy_alias = false;
+    }
+
+    /// Bring a saved reasoning preference in line with a level chosen in
+    /// config.toml, which it would otherwise outrank. Without one, nothing is
+    /// written.
+    pub fn replace_saved_reasoning_preference(value: &str) -> Result<()> {
+        Self::transact_opt(|settings| {
+            if settings.reasoning_effort.is_none() {
+                return Ok(None);
+            }
+            settings.set("reasoning_effort", value).map(Some)
+        })
+        .map(|_| ())
+    }
+
     /// Save settings to disk as a standalone, fully locked write.
     ///
     /// Prefer [`Self::transact`]: calling this on a `Settings` that was loaded

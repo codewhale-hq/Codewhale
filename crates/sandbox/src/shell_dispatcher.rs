@@ -33,6 +33,7 @@
 //!    crossterm raw-mode so the TUI input pipeline is not broken after a
 //!    child process exits (issue #1690).
 
+use codewhale_execpolicy::command_safety::shell_splits_as_judged;
 use std::fs::OpenOptions;
 use std::io::Write;
 #[cfg(windows)]
@@ -123,6 +124,22 @@ impl ShellKind {
                 }),
             ShellKind::Cmd | ShellKind::Sh | ShellKind::Bash => false,
         }
+    }
+
+    pub fn is_posix(&self) -> bool {
+        match self {
+            ShellKind::Sh | ShellKind::Bash => true,
+            ShellKind::Custom { binary, .. } => matches!(
+                Path::new(binary).file_name().and_then(|name| name.to_str()),
+                Some("sh" | "bash" | "zsh" | "dash" | "ksh")
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether this shell splits the text into the words command safety judged.
+    pub fn splits_as_judged(&self, command: &str) -> bool {
+        shell_splits_as_judged(self.binary(), command, cfg!(windows))
     }
 
     pub fn is_zsh(&self) -> bool {

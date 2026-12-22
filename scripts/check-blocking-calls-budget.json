@@ -122,7 +122,7 @@
     "std_fs": 1
   },
   "crates/engine/src/core/authority/auto_review/routine.rs": {
-    "path_canonicalize": 3,
+    "path_canonicalize": 5,
     "std_fs": 1
   },
   "crates/engine/src/core/engine/tool_execution.rs": {
@@ -295,8 +295,11 @@
     "path_canonicalize": 3,
     "std_fs": 1
   },
+  "crates/engine/src/tools/workflow/verified_candidate/lineage.rs": {
+    "path_canonicalize": 3
+  },
   "crates/engine/src/tools/workflow/verified_candidate/mod.rs": {
-    "path_canonicalize": 5,
+    "path_canonicalize": 3,
     "thread_sleep": 1
   },
   "crates/engine/src/vision/tools.rs": {
@@ -538,7 +541,7 @@
   },
   "crates/tui/src/lib.rs": {
     "path_canonicalize": 3,
-    "std_fs": 32,
+    "std_fs": 26,
     "thread_sleep": 1
   },
   "crates/tui/src/tui/app/init.rs": {
@@ -598,6 +601,10 @@
   },
   "crates/tui/src/tui/worktree_manager.rs": {
     "path_canonicalize": 2
+  },
+  "crates/tui/src/workspace_dotenv.rs": {
+    "path_canonicalize": 1,
+    "std_fs": 6
   },
   "crates/util/src/files.rs": {
     "path_canonicalize": 6,

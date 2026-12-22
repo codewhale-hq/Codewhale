@@ -1116,6 +1116,7 @@ mod tests {
 
     #[test]
     fn subagent_worktree_cleans_up_when_setup_runner_fails() {
+        crate::install_lane_git();
         let harness = tempfile::tempdir().expect("harness");
         let repo = harness.path().join("repo");
         std::fs::create_dir_all(repo.join(".codewhale")).expect("manifest dir");

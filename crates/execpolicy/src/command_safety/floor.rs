@@ -9,7 +9,8 @@
 
 use super::{
     contains_shell_composition, is_agent_readonly_find, is_codewhale_readonly_invocation,
-    lex_readonly_command, normalize_windows_command_paths, safe_command_arguments_are_read_only,
+    lex_readonly_command, safe_command_arguments_are_read_only,
+    windows_words::{exact_windows_text, expands_a_variable, names_a_network_path},
 };
 
 /// What a recognized command does.
@@ -217,7 +218,6 @@ const GIT_LOG: Grammar = Grammar {
                     --no-walk --expand-tabs --notes --format --pretty",
     count: true,
     operands: Operands::Any,
-    ..EMPTY
 };
 
 const NPM_LIST: Grammar = Grammar {
@@ -447,7 +447,7 @@ const FLOOR: &[(&str, Rule)] = &[
 #[must_use]
 pub fn trim_shell_blanks(text: &str) -> &str {
     if cfg!(windows) {
-        text.trim()
+        text.trim_matches([' ', '\t', '\n', '\r'])
     } else {
         text.trim_matches([' ', '\t', '\n'])
     }
@@ -515,7 +515,7 @@ pub fn floor_command(command: &str) -> Option<FloorCommand> {
         return None;
     }
     let normalized = if cfg!(windows) {
-        normalize_windows_command_paths(command)
+        exact_windows_text(command, false)?
     } else {
         command.to_string()
     };
@@ -530,6 +530,12 @@ pub fn floor_command(command: &str) -> Option<FloorCommand> {
             .then_some((*entry, *rule, words.len()))
     })?;
     let args = &tokens[words..];
+    if cfg!(windows)
+        && (args.iter().any(|arg| names_a_network_path(arg))
+            || (entry != "echo" && expands_a_variable(command)))
+    {
+        return None;
+    }
     if !expansions_only_read(command, cfg!(windows))
         || (cfg!(windows) && windows_arguments_have_effects(entry, args))
     {
@@ -1183,6 +1189,7 @@ mod tests {
         }
         assert!(!expansions_only_read("cp a b \u{2013}Recurse", true));
         assert!(!expansions_only_read("cp a b\u{a0}c", true));
+        assert!(!expansions_only_read("cp a b\u{a0}", true));
         assert!(expansions_only_read("echo \u{4f60}\u{3000}\u{597d}", false));
     }
 
@@ -1238,6 +1245,69 @@ mod tests {
             );
         }
         assert!(crate::command_safety::agent_readonly_verdict("printf '%s\\n' a").is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_commands_are_judged_by_the_words_windows_passes() {
+        use crate::command_safety::is_parallel_readonly_command;
+        for command in [
+            r#"rg e:\"x --pre=./x e:\" ."#,
+            r"rg foo\ --pre=./x .",
+            r#"rg "a"--pre=./x ."#,
+            r#"rg 'a b" --pre=./x "c' ."#,
+            "rg a\u{a0}--pre=./x .",
+            r"git log a\ --output=x",
+            r"type \\host\s\x",
+            r"rg x \\host\s",
+            r"cat a,\\host\s\x",
+            r"rg -f\\host\s\x .",
+            r"cat -Path:\\host\s",
+            "git log -L1,5:src/a.rs",
+            r"cat $x\\host\s",
+            r"cat $x\$x\host\s",
+            r"dir $env:LOGONSERVER\sysvol",
+            r#"rg b, "a --pre=./x c" ."#,
+            r"git log --cc a\ --output=x",
+            r"mkdir ..\..\evil",
+            r"cp a ..\out",
+            "touch a\u{a0}",
+        ] {
+            assert_eq!(floor_command(command), None, "{command}");
+            assert!(!is_parallel_readonly_command(command), "{command}");
+        }
+        for command in [
+            r#"rg "a b" src\lib"#,
+            r"cat src\main.rs",
+            "rg foo crates/",
+            r"git diff src\main.rs",
+        ] {
+            assert_eq!(
+                floor_command(command),
+                Some(FloorCommand::Read),
+                "{command}"
+            );
+            assert!(is_parallel_readonly_command(command), "{command}");
+        }
+        for command in [r"rg \--pre=./x .", r"git log \--output=x"] {
+            assert_eq!(
+                floor_command(command),
+                Some(FloorCommand::Read),
+                "{command}"
+            );
+            assert!(!is_parallel_readonly_command(command), "{command}");
+        }
+        assert_eq!(
+            floor_command(r"cp a sub\b"),
+            Some(FloorCommand::WorkspaceWrite(vec![
+                "a".to_string(),
+                r"sub\b".to_string()
+            ]))
+        );
+        assert_eq!(
+            floor_command(r"cd sub\b"),
+            Some(FloorCommand::ChangeDirectory(r"sub\b".to_string()))
+        );
     }
 
     #[test]
@@ -1480,7 +1550,7 @@ mod tests {
             "git log -5 --format='%h %an %ad' --date=short",
             "git log --pretty=format:'%C(yellow)%h%Creset %s'",
             "git log --graph --decorate --all --since=2.weeks",
-            "git log -L1,5:src/a.rs",
+            "git log -L 1,5:src/a.rs",
             "git show HEAD",
             "git show --stat HEAD~1",
             "git branch -a",

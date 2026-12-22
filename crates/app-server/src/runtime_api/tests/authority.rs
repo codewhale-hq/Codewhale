@@ -91,30 +91,28 @@ impl Rig {
                 ("sec-fetch-site", "same-origin".to_string()),
             ]
         };
-        let mut callers = vec![
-            (
-                "web",
-                page(
-                    format!("{}={web_cookie}", web::WEB_SESSION_COOKIE_NAME),
-                    web::WEB_REQUEST_HEADER,
-                    web_proof,
-                ),
+        let mut callers = vec![(
+            "web",
+            page(
+                format!("{}={web_cookie}", web::WEB_SESSION_COOKIE_NAME),
+                web::WEB_REQUEST_HEADER,
+                web_proof,
             ),
-            (
-                "mobile",
-                page(
-                    format!(
-                        "{}={}",
-                        mobile::MOBILE_SESSION_COOKIE_NAME,
-                        phone.session_cookie
-                    ),
-                    mobile::MOBILE_REQUEST_HEADER,
-                    phone.request_proof.clone(),
-                ),
-            ),
-        ];
+        )];
         match token {
             Some(token) => {
+                callers.push((
+                    "mobile",
+                    page(
+                        format!(
+                            "{}={}",
+                            mobile::MOBILE_SESSION_COOKIE_NAME,
+                            phone.session_cookie
+                        ),
+                        mobile::MOBILE_REQUEST_HEADER,
+                        phone.request_proof.clone(),
+                    ),
+                ));
                 let minted: Value = client
                     .post(format!("{origin}/v1/auth/client-tokens"))
                     .bearer_auth(token)

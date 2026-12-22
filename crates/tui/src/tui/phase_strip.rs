@@ -696,9 +696,9 @@ pub struct TidelineFooter<'a> {
     /// `Full Access`, plus the filesystem scope notice when it deviates) in
     /// its ink. Never sheds.
     pub permission_chip: (&'a str, codewhale_palette::ChromeInk),
-    /// What the permission key does, when the binding is live for the
-    /// current focus and not yet learned (`Shift+Tab to change`). Painted
-    /// after the chip in hint ink.
+    /// The permission key, when the binding is live for the current focus:
+    /// `Shift+Tab to change`, or the bare chord once learned. Painted after
+    /// the chip in hint ink.
     pub permission_key: Option<&'a str>,
     /// The turn half of the working clock (`working 1m 15s`): what the
     /// session is doing right now, including a pending decision between timed turns.
@@ -903,8 +903,8 @@ pub fn render_tideline_footer(
 /// to [`TidelineFooter`] for painting.
 pub(crate) struct TidelineFooterFacts {
     pub permission_chip: (String, codewhale_palette::ChromeInk),
-    /// `Shift+Tab to change`, localized, while the binding is live and not
-    /// yet learned.
+    /// `Shift+Tab to change`, localized, while the binding is live; the bare
+    /// chord once learned or during a turn.
     pub permission_key: Option<String>,
     pub turn_clock: ClockReading,
     pub counts: Vec<(String, ChromeInk)>,
@@ -1222,24 +1222,21 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
     let (counts, count_actions) = live_counts(app, tier);
     TidelineFooterFacts {
         permission_chip,
-        permission_key: live_chord(ShellBindingId::PermissionCycle)
-            .filter(|_| {
-                matches!(
-                    app.approval_mode,
-                    codewhale_execpolicy::ApprovalMode::Auto
-                        | codewhale_execpolicy::ApprovalMode::Bypass
-                ) || !crate::tui::footer_hints::retired(
-                    &app.footer_hint_uses,
-                    crate::tui::footer_hints::PERMISSION_CYCLE,
-                )
-            })
-            .map(|chord| {
-                if turn_clock.is_some() {
-                    chord.to_string()
-                } else {
-                    tr(app.ui_locale, MessageId::FooterPermissionKeyHint).replace("{key}", chord)
-                }
-            }),
+        permission_key: live_chord(ShellBindingId::PermissionCycle).map(|chord| {
+            let learned = !matches!(
+                app.approval_mode,
+                codewhale_execpolicy::ApprovalMode::Auto
+                    | codewhale_execpolicy::ApprovalMode::Bypass
+            ) && crate::tui::footer_hints::retired(
+                &app.footer_hint_uses,
+                crate::tui::footer_hints::PERMISSION_CYCLE,
+            );
+            if learned || turn_clock.is_some() {
+                chord.to_string()
+            } else {
+                tr(app.ui_locale, MessageId::FooterPermissionKeyHint).replace("{key}", chord)
+            }
+        }),
         turn_clock,
         counts,
         session_clock,

@@ -16174,7 +16174,7 @@ async fn switch_provider(
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
     let (active_provider, active_model) = tokio::spawn(async move {
         let state = task_state;
-        let _one_switch_at_a_time = state.provider_switches.lock().await;
+        let _one_switch_at_a_time = state.provider_switches.clone().lock_owned().await;
         // Keep the cancellation-safe owned switch, while all filesystem and
         // keyring work runs off the async worker under the same serialization.
         tokio::task::spawn_blocking(move || {
@@ -16193,9 +16193,8 @@ async fn switch_provider(
             // route is invalid under the new provider — surface it so the GUI can
             // tell the user to fix their config.
             let applied =
-                match codewhale_plugins::providers::load_config(state.config_path.clone(), state.config_profile.as_deref()) {
-                    Ok(mut reloaded) => {
-                        reloaded.preserve_runtime_credentials(&state.config.read());
+                match plugins::config_from_disk(&state) {
+                    Ok(reloaded) => {
                         match runtime.block_on(state.runtime_threads.reload_config(reloaded.clone())) {
                             Ok(_) => Ok(reloaded),
                             Err(err) => Err(ApiError::bad_request(format!(
@@ -16758,7 +16757,10 @@ async fn set_config(
                 &value,
             ),
             "reasoning_effort" => {
-                config_persistence::persist_root_string_key(config_path, "reasoning_effort", &value)
+                codewhale_runtime::settings::Settings::replace_saved_reasoning_preference(&value)
+                    .and_then(|()| {
+                        config_persistence::persist_root_string_key(config_path, &key, &value)
+                    })
             }
             "approval_mode" | "approval_policy" => {
                 config_persistence::persist_root_string_key(config_path, "approval_policy", &value)
@@ -17628,12 +17630,8 @@ async fn reload_config(
 ) -> Result<Json<ReloadConfigResponse>, ApiError> {
     tokio::spawn(async move {
         let _credential_change = state.provider_switches.lock().await;
-        let mut reloaded = codewhale_plugins::providers::load_config(
-            state.config_path.clone(),
-            state.config_profile.as_deref(),
-        )
-        .map_err(|e| ApiError::internal(format!("Failed to reload config: {e}")))?;
-        reloaded.preserve_runtime_credentials(&state.config.read());
+        let reloaded = plugins::config_from_disk(&state)
+            .map_err(|e| ApiError::internal(format!("Failed to reload config: {e}")))?;
         state
             .runtime_threads
             .reload_config(reloaded.clone())

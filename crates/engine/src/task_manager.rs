@@ -128,7 +128,6 @@ pub struct TaskCancellation {
 }
 
 impl TaskStatus {
-    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Failed | Self::Canceled)

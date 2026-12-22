@@ -293,7 +293,8 @@ fn posture_bar_degenerate_sizes_do_not_panic() {
 }
 
 // ---------------------------------------------------------------------------
-// Footer-hint retirement: each hint shows at 0 and 1 uses, and is gone at 2.
+// Footer-hint retirement: each hint shows at 0 and 1 uses. At 2 the permission
+// chord goes bare and the others are gone.
 // These drive `tideline_footer_from_app` with a live session `App`, so the
 // gating between the use counts and the facts is covered, not just the
 // predicate in `footer_hints`.
@@ -321,11 +322,11 @@ fn set_uses(app: &mut App, key: &str, uses: u8) {
     }
 }
 
-/// The dial chord prints while its binding is fresh, and the chip goes
-/// bare — never away — once it has been used twice. The Plan stop is the
-/// chip itself: there is no separate mode chip or Tab hint.
+/// The dial chord explains itself while its binding is fresh, then shrinks
+/// to the bare chord instead of retiring once it has been used twice. The Plan
+/// stop is the chip itself: there is no separate mode chip or Tab hint.
 #[test]
-fn cycle_keys_show_at_zero_and_one_use_and_go_bare_at_two() {
+fn cycle_keys_explain_at_zero_and_one_use_and_go_bare_at_two() {
     let mut app = session_app();
     app.approval_mode = codewhale_execpolicy::ApprovalMode::Suggest;
     let facts = tideline_footer_from_app(&mut app, 120);
@@ -337,7 +338,7 @@ fn cycle_keys_show_at_zero_and_one_use_and_go_bare_at_two() {
 
     set_uses(&mut app, PERMISSION_CYCLE, 2);
     let facts = tideline_footer_from_app(&mut app, 120);
-    assert_eq!(facts.permission_key, None);
+    assert_eq!(facts.permission_key.as_deref(), Some("Shift+Tab"));
     assert!(
         !facts.permission_chip.0.is_empty(),
         "the permission chip never retires with its key"

@@ -1,10 +1,12 @@
 use super::option_values::copied_entries;
+use crate::core::authority::resolve_deepest_existing;
 use crate::tools::spec::normalize_path;
 use codewhale_execpolicy::command_safety::{
-    FloorCommand, SafetyLevel, analyze_command, floor_command,
+    FloorCommand, SafetyLevel, analyze_command, floor_command, platform_command_words,
+    windows_words_stay_local,
 };
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Copy)]
 enum Arity {
@@ -543,24 +545,61 @@ impl Places<'_> {
     }
 }
 
+/// The two folders a path with `..` can name when it goes through a link: the
+/// one a shell reaches by dropping names, and the one the system reaches by
+/// following the link first.
+fn readings(path: &Path) -> Vec<PathBuf> {
+    let lexical = normalize_path(path);
+    let mut physical = PathBuf::new();
+    for part in path.components() {
+        if part == Component::ParentDir {
+            if let Ok(real) = physical.canonicalize() {
+                physical = real;
+            }
+            physical.pop();
+        } else {
+            physical.push(part);
+        }
+    }
+    let same = lexical == physical
+        || matches!(
+            (resolve_deepest_existing(&lexical), resolve_deepest_existing(&physical)),
+            (Some(a), Some(b)) if a == b
+        );
+    if same {
+        vec![lexical]
+    } else {
+        vec![lexical, physical]
+    }
+}
+
 fn path_inside_workspace(workspace: &Path, base: &Path, raw: &str) -> bool {
     let path = Path::new(raw);
+    if cfg!(windows)
+        && path.components().any(
+            |part| matches!(part, Component::Normal(name) if name.to_string_lossy().contains(':')),
+        )
+    {
+        return false;
+    }
     let joined = if path.is_absolute() {
         path.to_path_buf()
     } else {
         base.join(path)
     };
-    let lexical = normalize_path(&joined);
-    if !lexical.starts_with(normalize_path(workspace)) {
-        return false;
-    }
     let Ok(root) = workspace.canonicalize() else {
         return false;
     };
-    let mut probe = lexical.as_path();
+    let readings = readings(&joined);
+    (readings[0].starts_with(normalize_path(workspace)) || readings[0].starts_with(&root))
+        && readings.iter().all(|path| resolves_inside(&root, path))
+}
+
+fn resolves_inside(root: &Path, path: &Path) -> bool {
+    let mut probe = path;
     loop {
         if let Ok(real) = probe.canonicalize() {
-            return real.starts_with(&root);
+            return real.starts_with(root);
         }
         match std::fs::symlink_metadata(probe) {
             Ok(metadata) if metadata.file_type().is_symlink() => return false,
@@ -744,6 +783,14 @@ pub(super) fn shell_params_are_routine_runner(params: &Value, workspace: Option<
         return false;
     }
 
+    if cfg!(windows)
+        && !command
+            .split('|')
+            .all(|part| windows_words_stay_local(part, true))
+    {
+        return false;
+    }
+
     let mut parts = command.split('|');
     let runner_text = parts.next().unwrap_or_default();
     if let Some(filter) = parts.next()
@@ -786,7 +833,7 @@ pub(super) fn shell_params_are_routine_runner(params: &Value, workspace: Option<
 }
 
 /// The directory the call starts in: the workspace, or a `cwd` that stays
-/// inside it. `None` when the call names any other directory.
+/// inside it without a link. `None` when the call names any other directory.
 fn initial_directory(
     params: &serde_json::Map<String, Value>,
     workspace: Option<&Path>,
@@ -798,22 +845,88 @@ fn initial_directory(
         return Some(workspace.map(Path::to_path_buf));
     };
     let workspace = workspace?;
-    directory_inside_workspace(workspace, workspace, directory.as_str()?).map(Some)
+    let start = directory_inside_workspace(workspace, workspace, directory.as_str()?)?;
+    let root = workspace.canonicalize().ok()?;
+    let below = start
+        .strip_prefix(normalize_path(workspace))
+        .or_else(|_| start.strip_prefix(&root))
+        .ok()?;
+    let mut folder = root.clone();
+    let through_a_link = below.components().any(|part| {
+        folder.push(part);
+        folder
+            .symlink_metadata()
+            .is_ok_and(|entry| entry.file_type().is_symlink())
+    });
+    (!through_a_link && start.is_dir()).then_some(Some(start))
 }
 
+/// `None` as well when the path goes back up through a link, because shells
+/// and the system then disagree about where it leads.
 fn directory_inside_workspace(workspace: &Path, base: &Path, raw: &str) -> Option<PathBuf> {
     (!raw.is_empty()
         && !raw.contains(['\0', '~', '$', '*', '?', '[', ']', '{', '}'])
         && path_inside_workspace(workspace, base, raw))
-    .then(|| base.join(raw))
+    .then(|| readings(&base.join(raw)))
+    .filter(|folders| folders.len() == 1)
+    .and_then(|mut folders| folders.pop())
+}
+
+pub(super) fn shell_params_are_routine(
+    params: &Value,
+    workspace: Option<&Path>,
+    is_protected: &dyn Fn(&Path) -> bool,
+) -> bool {
+    let Some(command) = super::shell_command_param(params) else {
+        return false;
+    };
+    if !codewhale_sandbox::shell_dispatcher::global_dispatcher()
+        .kind()
+        .splits_as_judged(command)
+        || command_discards_work(command)
+        || super::shell_command_is_non_routine_for_auto_review(command)
+    {
+        return false;
+    }
+    if shell_params_are_routine_runner(params, workspace) {
+        return true;
+    }
+
+    // The command-safety analyzer reasons about one argv-shaped command. Do
+    // not let shell composition hide an unsafe second stage or redirect a
+    // routine command into a sensitive target. `&&`, `||`, and `;` are split
+    // and checked below; pipelines, backgrounding, redirection, and command
+    // substitution remain approval-gated in Auto-Review.
+    let command_without_boolean_operators = command.replace("&&", "").replace("||", "");
+    if command_without_boolean_operators
+        .chars()
+        .any(|ch| matches!(ch, '|' | '&' | '>' | '<' | '`'))
+        || command.contains("$(")
+    {
+        return false;
+    }
+
+    // The segments below are trimmed; the shell keeps unusual spaces as text.
+    let trimmed_differently = command.split(['\n', ';', '&', '|']).any(|segment| {
+        segment.trim() != codewhale_execpolicy::command_safety::trim_shell_blanks(segment)
+    });
+    !trimmed_differently
+        && segments_are_on_the_floor(
+            &super::split_shell_segments_for_review(command),
+            params,
+            workspace,
+            is_protected,
+        )
 }
 
 /// Every segment is recognized from its full argument list, and every write
-/// lands inside the workspace from each directory the line may be in by then.
-pub(super) fn segments_are_on_the_floor(
+/// lands inside the workspace, and on nothing protected, from each directory
+/// the line may be in by then.
+fn segments_are_on_the_floor(
     segments: &[String],
     params: &Value,
     workspace: Option<&Path>,
+    is_protected: &dyn Fn(&Path) -> bool,
 ) -> bool {
     let mut directories = params
         .as_object()
@@ -833,7 +946,7 @@ pub(super) fn segments_are_on_the_floor(
             ) {
                 return false;
             }
-            let Some(words) = shlex::split(segment) else {
+            let Some(words) = platform_command_words(segment) else {
                 return false;
             };
             let verb = words.first().map(String::as_str);
@@ -852,8 +965,11 @@ pub(super) fn segments_are_on_the_floor(
                             .iter()
                             .map(|base| directory_inside_workspace(workspace?, base, &target))
                             .collect::<Option<Vec<_>>>()?;
-                        known.extend(moved);
-                        known.dedup();
+                        for folder in moved {
+                            if !known.contains(&folder) {
+                                known.push(folder);
+                            }
+                        }
                         (known.len() <= 16).then_some(known)
                     });
                     true
@@ -880,9 +996,10 @@ pub(super) fn segments_are_on_the_floor(
                     directories.as_ref().is_some_and(|known| {
                         workspace.is_some_and(|workspace| {
                             known.iter().all(|base| {
-                                paths
-                                    .iter()
-                                    .all(|path| path_inside_workspace(workspace, base, path))
+                                paths.iter().all(|path| {
+                                    path_inside_workspace(workspace, base, path)
+                                        && !is_protected(&base.join(path))
+                                })
                             })
                         })
                     })
@@ -901,6 +1018,10 @@ fn in_a_checkout(directory: &Path) -> bool {
             .find(|ancestor| present(ancestor.join(".git")) || present(ancestor.join("HEAD")))
             .is_none_or(|ancestor| ancestor.join(".git").exists())
     })
+}
+
+fn short_target(arg: &str) -> bool {
+    arg.starts_with('-') && arg.contains('t')
 }
 
 /// Whether a copy can write through a link: a recursive one into a folder that
@@ -932,16 +1053,28 @@ fn copy_may_merge_folders(bases: &[PathBuf], args: &[String], made_folders: bool
     if !recursive {
         return false;
     }
+    let mut options = true;
     let paths = args
         .iter()
-        .filter(|arg| !arg.starts_with('-'))
+        .filter(|arg| {
+            let ends_options = options && *arg == "--";
+            options &= !ends_options;
+            !ends_options && (!options || !arg.starts_with('-'))
+        })
         .collect::<Vec<_>>();
+    let names_target = args
+        .iter()
+        .any(|arg| arg.starts_with("--t") || (!arg.starts_with("--") && short_target(arg)));
+    let sources = match paths.split_last() {
+        Some((_, sources)) if !names_target => sources,
+        _ => &paths[..],
+    };
     let copies_contents = short('T')
         || long("--no-target-directory")
-        || paths
+        || sources
             .iter()
             .any(|path| path.ends_with(['/', '\\']) || path.ends_with('.'));
-    if made_folders && copies_contents && paths.len() > 1 {
+    if made_folders && copies_contents && sources.len() > 1 {
         return true;
     }
     let exists = |base: &PathBuf, path: &str| base.join(path).symlink_metadata().is_ok();
@@ -1115,7 +1248,7 @@ mod tests {
         for base in [
             "python3 -m unittest -v",
             "python -m pytest tests -x -k smoke",
-            "pytest tests/test_a.py::test_one --maxfail=2",
+            "pytest tests/test_a.py --maxfail=2",
             "npm test",
             "pnpm test -- --ci --coverage",
             "yarn test",
@@ -1144,6 +1277,15 @@ mod tests {
             assert!(routine(&format!("{base} | head -n 5"), ws), "{base}");
             assert!(routine(&format!("{base} 2>&1 | grep FAIL"), ws), "{base}");
         }
+        let node = "pytest tests/test_a.py::test_one --maxfail=2";
+        for suffix in ["", " 2>&1", " 2>&1 | tail -n 20", " | head -n 5"] {
+            assert_eq!(
+                routine(&format!("{node}{suffix}"), ws),
+                !cfg!(windows),
+                "a colon can name another stream of a file on Windows"
+            );
+        }
+        assert!(!cfg!(windows) || !routine("pytest tests/test_a.py:x", ws));
     }
 
     #[test]
@@ -1181,6 +1323,23 @@ mod tests {
         ] {
             assert!(!routine(command, ws), "{command}");
             assert!(!auto_allows(json!({ "command": command }), ws), "{command}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_runner_is_judged_by_the_words_powershell_passes() {
+        let tmp = tempfile::tempdir().unwrap();
+        for command in [
+            "go test -run=x../../other",
+            "mvn test -Dtest=a.b",
+            "cargo build --target //host/share/t.json",
+        ] {
+            let params = json!({ "command": command });
+            assert!(
+                !super::shell_params_are_routine_runner(&params, Some(tmp.path())),
+                "{command}"
+            );
         }
     }
 
@@ -1309,6 +1468,9 @@ mod tests {
             "git switch -c feature-x",
             "git checkout -b feature-x",
             "git checkout -B feature-x",
+            "git switch -c feat/new-branch",
+            "git checkout -b feat/new-branch",
+            "git reset --soft HEAD~1",
         ] {
             assert!(auto_allows(json!({ "command": command }), ws), "{command}");
         }
@@ -1529,6 +1691,7 @@ mod tests {
             "cp -r src out",
             "cp -vR src out",
             "cp -a src out/",
+            "cp -a src out/.",
             "cp --recursive src out",
             "cp -rt out src",
             "cp -rtout src",
@@ -1537,10 +1700,17 @@ mod tests {
             "cp -r src/. out/src",
             "cp -r . out",
             "cp -r src lib/src new",
+            "cp -R -- -src/. lib out",
+            "cp -R -- -src/. out/src",
         ] {
             assert!(!auto_allows(json!({ "command": command }), ws), "{command}");
         }
-        for command in ["cp -r src new", "cp -r lib out", "cp -rt out lib"] {
+        for command in [
+            "cp -r src new",
+            "cp -r lib out",
+            "cp -r lib out/",
+            "cp -rt out lib",
+        ] {
             assert!(auto_allows(json!({ "command": command }), ws), "{command}");
         }
     }
@@ -1567,9 +1737,81 @@ mod tests {
             symlink("refs/heads/main", ws.join("dangling/HEAD")).unwrap();
             std::fs::create_dir_all(ws.join("bare/refs")).unwrap();
             symlink("bare/refs", ws.join("docs")).unwrap();
+            std::fs::create_dir_all(ws.join("bare/out/src")).unwrap();
+            symlink("../sub", ws.join("bare/link")).unwrap();
             for command in [
                 "cd dangling && git switch topic",
                 "cd docs && git switch -c topic",
+                "cd bare/link/.. && git switch -c topic",
+                "cd bare/link; cd .. && git switch -c topic",
+                "cd bare/link/.. && cp -R src out",
+                "cd bare/link; cd ..; cp -R src out",
+                "cd bare/link/.. && touch x",
+            ] {
+                assert!(!auto_allows(json!({ "command": command }), ws), "{command}");
+            }
+            symlink("bare/refs", ws.join("start")).unwrap();
+            for command in ["touch x", "cd ../link/.. && touch x"] {
+                assert!(
+                    !auto_allows(json!({ "command": command, "cwd": "start" }), ws),
+                    "{command}"
+                );
+            }
+            assert!(auto_allows(
+                json!({ "command": "touch x", "cwd": "sub" }),
+                ws
+            ));
+        }
+    }
+
+    #[test]
+    fn a_protected_target_is_held_from_every_folder_the_line_may_be_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        for folder in [".git/hooks", ".github/workflows", "real", "docs"] {
+            std::fs::create_dir_all(ws.join(folder)).unwrap();
+        }
+        std::fs::write(ws.join("docs/guide.md"), "x").unwrap();
+        for command in [
+            "cd .github; cd nope; cp evil.yml workflows",
+            "cd .github; cd nope; mv evil.yml workflows",
+            "cd .github; cd nope; touch workflows/evil.yml",
+            "mkdir -p .github/new && cd .github && cd nope; touch workflows/evil.yml",
+        ] {
+            assert!(!auto_allows(json!({ "command": command }), ws), "{command}");
+        }
+        for command in [
+            "cd docs; cd nope; touch x",
+            "cd real/../docs && touch x",
+            "mkdir -p n && cd docs/../n && touch x",
+        ] {
+            assert!(auto_allows(json!({ "command": command }), ws), "{command}");
+        }
+        let params = json!({ "command": "cd docs; cd nope; touch guide.md" });
+        for loaded in [vec![], vec![ws.join("docs/guide.md")]] {
+            let ctx = AutoReviewContext::from_tool_call_with_loaded_instructions(
+                "exec_shell",
+                &params,
+                RunOrigin::Interactive,
+                ApprovalMode::Auto,
+                true,
+                Some(ws),
+                &loaded,
+            );
+            let allowed =
+                AutoReviewPolicy::default().evaluate(&ctx).action == AutoReviewAction::Allow;
+            assert_eq!(allowed, loaded.is_empty());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink("../.git/hooks", ws.join("docs/hk")).unwrap();
+            symlink("../.git/hooks", ws.join("real/hk")).unwrap();
+            symlink("real", ws.join("l")).unwrap();
+            for command in [
+                "cd docs; cd nope; cp post-merge hk",
+                "cd l && cp post-merge hk",
+                "cd l; touch hk/post-merge",
             ] {
                 assert!(!auto_allows(json!({ "command": command }), ws), "{command}");
             }
@@ -1606,6 +1848,7 @@ mod tests {
         }
         for command in [
             "mkdir -p out && cp a out",
+            "mkdir -p out && cp -R a out/",
             "touch a; mv a b",
             "cp a b; ls",
             "touch a && git diff",
@@ -1627,7 +1870,9 @@ mod tests {
         let ws = dir.path();
         symlink(outside.path().join("missing"), ws.join("gone")).unwrap();
         symlink("loop", ws.join("loop")).unwrap();
-        for path in ["gone", "gone/new", "loop", "loop/new"] {
+        std::fs::create_dir(outside.path().join("deep")).unwrap();
+        symlink(outside.path().join("deep"), ws.join("away")).unwrap();
+        for path in ["gone", "gone/new", "loop", "loop/new", "away/../new"] {
             assert!(!super::path_inside_workspace(ws, ws, path), "{path}");
         }
         assert!(super::path_inside_workspace(ws, ws, "new/deep"));

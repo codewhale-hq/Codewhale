@@ -918,7 +918,14 @@ impl<'a> AutoReviewContext<'a> {
             git_remote_push: auto_review_signals.git_remote_push,
             soft_rule: auto_review_signals.soft_rule,
             shell_is_auto_review_routine: matches!(category, ToolCategory::Shell)
-                && shell_params_are_auto_review_routine(params, workspace),
+                && routine::shell_params_are_routine(params, workspace, &|target| {
+                    protected_instructions::write_target_is_protected(
+                        target,
+                        workspace,
+                        home,
+                        loaded_instruction_paths,
+                    )
+                }),
             session_runtime_risk: if cfg!(windows) {
                 windows_tool_runtime_risk(name, params)
             } else {
@@ -1783,48 +1790,6 @@ fn paths_git_cannot_restore(workspace: &std::path::Path, paths: &[String]) -> Ve
     let clean =
         tracked && run(&["diff", "--quiet", "--no-ext-diff", "--no-textconv", "--"]) == Some(true);
     if clean { Vec::new() } else { paths.to_vec() }
-}
-
-fn shell_params_are_auto_review_routine(
-    params: &Value,
-    workspace: Option<&std::path::Path>,
-) -> bool {
-    let Some(command) = shell_command_param(params) else {
-        return false;
-    };
-    if routine::command_discards_work(command)
-        || shell_command_is_non_routine_for_auto_review(command)
-    {
-        return false;
-    }
-    if routine::shell_params_are_routine_runner(params, workspace) {
-        return true;
-    }
-
-    // The command-safety analyzer reasons about one argv-shaped command. Do
-    // not let shell composition hide an unsafe second stage or redirect a
-    // routine command into a sensitive target. `&&`, `||`, and `;` are split
-    // and checked below; pipelines, backgrounding, redirection, and command
-    // substitution remain approval-gated in Auto-Review.
-    let command_without_boolean_operators = command.replace("&&", "").replace("||", "");
-    if command_without_boolean_operators
-        .chars()
-        .any(|ch| matches!(ch, '|' | '&' | '>' | '<' | '`'))
-        || command.contains("$(")
-    {
-        return false;
-    }
-
-    // The segments below are trimmed; the shell keeps unusual spaces as text.
-    let trimmed_differently = command.split(['\n', ';', '&', '|']).any(|segment| {
-        segment.trim() != codewhale_execpolicy::command_safety::trim_shell_blanks(segment)
-    });
-    !trimmed_differently
-        && routine::segments_are_on_the_floor(
-            &split_shell_segments_for_review(command),
-            params,
-            workspace,
-        )
 }
 
 fn shell_segment_is_exact_readonly_git_probe(segment: &str) -> bool {
@@ -12212,9 +12177,6 @@ mod tests {
         let clean_routine_allowed = [
             "git status",
             "git tag --list 'v*'",
-            "git checkout -b feat/new-branch",
-            "git switch -c feat/new-branch",
-            "git reset --soft HEAD~1",
             "cargo test",
             "cargo check",
             "make test",

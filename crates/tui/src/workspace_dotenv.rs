@@ -133,6 +133,12 @@ pub(crate) fn find_workspace_dotenv(workspace: &Path) -> Result<Option<PathBuf>>
             .context("could not resolve the current workspace")?
             .join(workspace)
     };
+    let resolved = if cfg!(windows) {
+        std::path::absolute(&start)
+    } else {
+        start.canonicalize()
+    };
+    let start = resolved.unwrap_or(start);
     let boundary = start
         .ancestors()
         .find(|ancestor| std::fs::symlink_metadata(ancestor.join(".git")).is_ok())
@@ -208,7 +214,10 @@ pub(crate) fn is_workspace_dotenv_credential_key(key: &str) -> bool {
         .into_iter()
         .any(|provider| provider.env_vars().contains(&key))
         || codewhale_runtime::config::is_dedicated_search_key_env(key)
-        || matches!(key, "DEEPSEEK_SEARCH_API_KEY" | "DEEPSEEK_SANDBOX_API_KEY")
+        || matches!(
+            key,
+            "DEEPSEEK_SEARCH_API_KEY" | "DEEPSEEK_SANDBOX_API_KEY" | "FIRECRAWL_API_KEY"
+        )
 }
 
 fn dotenv_has_variable_expansion(contents: &str) -> bool {

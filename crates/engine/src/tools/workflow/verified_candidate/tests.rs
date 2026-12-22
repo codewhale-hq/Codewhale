@@ -354,7 +354,10 @@ fn seeding_replays_every_change_kind_and_refuses_links() {
         .capture(&child, "child", vec![artifact.artifact_id.clone()], &[])
         .unwrap();
     assert_eq!(seeded.candidate_tree_hash, artifact.candidate_tree_hash);
-    assert_eq!(seeded.parent_artifact_ids, [artifact.artifact_id.clone()]);
+    assert_eq!(
+        seeded.parent_artifact_ids,
+        std::slice::from_ref(&artifact.artifact_id)
+    );
 
     #[cfg(unix)]
     {
