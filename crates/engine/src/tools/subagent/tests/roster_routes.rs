@@ -498,6 +498,7 @@ async fn selected_fleet_capability_and_broken_selection_refuse_actual_start() {
         "id":"visual-review", "role":"reviewer", "provider":"deepseek", "model":"deepseek-v4-flash", "requires":["vision"]
     })).unwrap());
     let path = save_fleet(&fleet, FleetScope::Workspace, root.path()).unwrap();
+    crate::test_support::trust_workspace(root.path());
     set_selected(&fleet.name, FleetScope::Workspace, root.path()).unwrap();
     let manager = new_shared_subagent_manager(root.path().to_path_buf(), 1);
     let context =
@@ -552,6 +553,7 @@ async fn selected_models_reach_exact_provider_and_off_list_refuses_before_admiss
         "id":"review-choice", "role":"reviewer", "provider":"openrouter", "model":"qwen/qwen3.7-plus"
     })).unwrap());
     save_fleet(&fleet, FleetScope::Workspace, root.path()).unwrap();
+    crate::test_support::trust_workspace(root.path());
     set_selected(&fleet.name, FleetScope::Workspace, root.path()).unwrap();
     let manager = new_shared_subagent_manager(root.path().to_path_buf(), 2);
     let context = ToolContext::new(root.path()).with_state_namespace("shortlist-consumer");
@@ -688,6 +690,7 @@ async fn shortlisted_model_on_multiple_providers_requires_exact_selector() {
         );
     }
     save_fleet(&fleet, FleetScope::Workspace, root.path()).unwrap();
+    crate::test_support::trust_workspace(root.path());
     set_selected(&fleet.name, FleetScope::Workspace, root.path()).unwrap();
     let manager = new_shared_subagent_manager(root.path().to_path_buf(), 1);
     let context = ToolContext::new(root.path()).with_state_namespace("ambiguous-model-consumer");
@@ -823,6 +826,7 @@ async fn fleet_editor_save_reload_reaches_type_only_admission_without_a_model_re
         .unwrap(),
     );
     save_fleet(&fleet, FleetScope::Workspace, root.path()).unwrap();
+    crate::test_support::trust_workspace(root.path());
     set_selected(&fleet.name, FleetScope::Workspace, root.path()).unwrap();
 
     drop(fixture_client);
@@ -945,6 +949,7 @@ model = "deepseek-v4-pro"
         fleet.members.push(serde_json::from_value(member).unwrap());
     }
     save_fleet(&fleet, FleetScope::Workspace, root.path()).unwrap();
+    crate::test_support::trust_workspace(root.path());
     set_selected(&fleet.name, FleetScope::Workspace, root.path()).unwrap();
     let config = codewhale_plugins::providers::load_config(Some(config_path), None).unwrap();
     let overrides = config.subagent_model_overrides();

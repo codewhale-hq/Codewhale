@@ -30,6 +30,7 @@ impl RouteFixture {
         // refuses another thread's environment guard.
         let fleet = FleetFile::new("Workflow fixture".into(), None).expect("empty saved Fleet");
         save_fleet(&fleet, FleetScope::Workspace, workspace).expect("save fixture Fleet");
+        crate::test_support::trust_workspace(workspace);
         set_selected(&fleet.name, FleetScope::Workspace, workspace).expect("select fixture Fleet");
         let (parent, parent_calls, _, _) = tests::fake_chat_client_capturing("parent route").await;
         let (target, target_calls, target_bodies, _) =
@@ -181,6 +182,7 @@ fn select_role(workspace: &Path, model: &str, provider: &str) {
     ))
     .expect("saved roster");
     save_fleet(&fleet, FleetScope::Workspace, workspace).expect("save selected roster");
+    crate::test_support::trust_workspace(workspace);
     set_selected(&fleet.name, FleetScope::Workspace, workspace).expect("select roster");
 }
 

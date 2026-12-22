@@ -127,6 +127,7 @@ fn config_policy_status_reports_saved_fleet_drift_without_rewriting_pins_or_file
     )
     .unwrap();
     let file = save_fleet(&fleet, FleetScope::Workspace, temp.path()).unwrap();
+    crate::test_support::trust_workspace(temp.path());
     let selected = set_selected(&fleet.name, FleetScope::Workspace, temp.path()).unwrap();
     let selection_before = std::fs::read(&selected).unwrap();
     let config_before = std::fs::read(&config).unwrap();

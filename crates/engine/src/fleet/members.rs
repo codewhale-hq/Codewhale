@@ -700,6 +700,7 @@ mod tests {
         let model = "shared-wire-model";
         let fleet = fleet_with(Some(("TeamA", model)), &[]);
         save_fleet(&fleet, FleetScope::Workspace, &workspace).unwrap();
+        crate::test_support::trust_workspace(&workspace);
         set_selected(&fleet.name, FleetScope::Workspace, &workspace).unwrap();
         assert!(matches!(
             add_fleet_model(&workspace, "teama", model, &[]).unwrap(),
@@ -729,6 +730,7 @@ mod tests {
         let (_temp, _home, workspace) = isolated_workspace();
         let fleet = fleet_with(Some(("meta", "muse-spark-1.3")), &[]);
         save_fleet(&fleet, FleetScope::Workspace, &workspace).unwrap();
+        crate::test_support::trust_workspace(&workspace);
         set_selected(&fleet.name, FleetScope::Workspace, &workspace).unwrap();
         assert!(matches!(
             add_fleet_model(&workspace, "MUSE", "muse-spark-1.3", &[]).unwrap(),
@@ -885,6 +887,7 @@ mod tests {
         let lower = "preview-fixture";
         let fleet = fleet_with(Some(("openrouter", upper)), &[]);
         save_fleet(&fleet, FleetScope::Workspace, &workspace).unwrap();
+        crate::test_support::trust_workspace(&workspace);
         set_selected(&fleet.name, FleetScope::Workspace, &workspace).unwrap();
         assert!(matches!(
             add_fleet_model(&workspace, "openrouter", lower, &[]).unwrap(),

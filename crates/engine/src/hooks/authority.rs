@@ -7,7 +7,7 @@ use std::path::Path;
 pub(crate) struct ProjectFileKind {
     label: &'static str,
     file_name: &'static str,
-    receipt_key: &'static str,
+    pub(crate) receipt_key: &'static str,
     review_hint: &'static str,
 }
 
@@ -23,6 +23,13 @@ pub(crate) const MCP_FILE: ProjectFileKind = ProjectFileKind {
     file_name: "mcp.json",
     receipt_key: codewhale_runtime::config::MCP_RECEIPT_KEY,
     review_hint: "/mcp review, then /mcp approve <digest>",
+};
+
+pub(crate) const WORKTREES_FILE: ProjectFileKind = ProjectFileKind {
+    label: "worktree setup",
+    file_name: "worktrees.toml",
+    receipt_key: codewhale_runtime::config::WORKTREES_RECEIPT_KEY,
+    review_hint: "/worktree, then s to review and approve",
 };
 
 pub struct ReviewedProjectFile {

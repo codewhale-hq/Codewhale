@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::tui::views::{ModalKind, ModalView, ViewAction, ViewEvent};
+use crate::tui::worktree_setup_review::WorktreeSetupReview;
 use codewhale_dependencies::{ExternalTool, Git};
 use codewhale_engine::git_status::{self, GitStatusSnapshot, WorktreeEntry};
-use codewhale_lane::WorktreeProvision;
+use codewhale_engine::hooks::worktree_setup::{WorktreeSetupSession, run_approved_worktree_setup};
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
 use codewhale_tui_kit::menu_style;
@@ -31,6 +32,7 @@ enum Mode {
     List,
     Create,
     Compare,
+    Setup,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -98,6 +100,29 @@ pub struct WorktreeManagerView {
     pending_probe: Option<WorktreeProbeResult>,
     pending_op: Option<Arc<Mutex<Option<WorktreeOpOutcome>>>>,
     locale: Locale,
+    setup_session: WorktreeSetupSession,
+    setup_review: Option<WorktreeSetupReview>,
+}
+
+pub(crate) fn open_from_app(app: &mut crate::tui::app::App) {
+    let mut view = WorktreeManagerView::new(app.workspace.clone());
+    view.setup_session = WorktreeSetupSession {
+        shell: app
+            .runtime_services
+            .shell_manager
+            .clone()
+            .unwrap_or_else(|| view.setup_session.shell.clone()),
+        policy: codewhale_engine::core::authority::sandbox_policy_for_turn(
+            app.mode,
+            app.approval_mode,
+            app.configured_sandbox_mode.as_deref(),
+            &app.workspace,
+            codewhale_engine::core::authority::SandboxNetworkAccess::from_config(
+                app.configured_sandbox_network,
+            ),
+        ),
+    };
+    app.view_stack.push(view);
 }
 
 impl WorktreeManagerView {
@@ -106,6 +131,8 @@ impl WorktreeManagerView {
         let workspace = workspace.into();
         let last_snapshot = git_status::refresh_if_stale(&workspace);
         let mut view = Self {
+            setup_session: WorktreeSetupSession::restricted(&workspace),
+            setup_review: None,
             workspace,
             selected: 0,
             mode: Mode::List,
@@ -489,6 +516,7 @@ impl ModalView for WorktreeManagerView {
             Mode::List => self.handle_list_key(key),
             Mode::Create => self.handle_create_key(key),
             Mode::Compare => self.handle_compare_key(key),
+            Mode::Setup => self.handle_setup_key(key),
         }
     }
 
@@ -555,6 +583,9 @@ impl ModalView for WorktreeManagerView {
                             true,
                         );
                     } else if let Some(notice) = setup_notice {
+                        if notice.starts_with("Skipped") {
+                            self.selected = 0;
+                        }
                         self.set_status(
                             format!("Created worktree at {} · {notice}", path.display()),
                             false,
@@ -639,6 +670,11 @@ impl ModalView for WorktreeManagerView {
             Mode::List => self.render_list(inner, buf),
             Mode::Create => self.render_create(inner, buf),
             Mode::Compare => self.render_compare(inner, buf),
+            Mode::Setup => {
+                if let Some(review) = &self.setup_review {
+                    review.render(self.locale, inner, buf);
+                }
+            }
         }
     }
 }
@@ -681,6 +717,20 @@ impl WorktreeManagerView {
                 self.create_buffer.clear();
                 self.status = None;
                 self.status_is_error = false;
+                ViewAction::None
+            }
+            KeyCode::Char('s') => {
+                let checkout = self
+                    .selected_entry()
+                    .map_or_else(|| self.parent_checkout(), |entry| entry.path.clone());
+                match WorktreeSetupReview::open(self.locale, &checkout) {
+                    Ok(review) => {
+                        self.setup_review = Some(review);
+                        self.mode = Mode::Setup;
+                        self.status = None;
+                    }
+                    Err(message) => self.set_status(message, true),
+                }
                 ViewAction::None
             }
             KeyCode::Char('d') => {
@@ -849,14 +899,14 @@ impl WorktreeManagerView {
                 let branch = name.to_string();
                 let new_branch = self.create_as_new_branch;
                 let workspace = self.workspace.clone();
+                let session = self.setup_session.clone();
                 self.set_status(format!("Creating worktree {branch}..."), false);
                 self.spawn_op(
                     "worktree-create",
                     move || match git_status::create_worktree(&repo, &path, &branch, new_branch) {
                         Ok(()) => {
-                            let trusted = codewhale_runtime::config::is_workspace_trusted(&repo);
                             let (setup_notice, setup_error) =
-                                match WorktreeProvision::run_setup(&repo, &path, trusted) {
+                                match run_approved_worktree_setup(&repo, &path, &session) {
                                     Ok(notice) => (notice, None),
                                     Err(err) => (None, Some(format!("{err:#}"))),
                                 };
@@ -886,6 +936,16 @@ impl WorktreeManagerView {
         }
     }
 
+    fn handle_setup_key(&mut self, key: KeyEvent) -> ViewAction {
+        if key.code == KeyCode::Esc {
+            self.mode = Mode::List;
+            self.setup_review = None;
+        } else if let Some(review) = &mut self.setup_review {
+            review.handle_key(self.locale, key);
+        }
+        ViewAction::None
+    }
+
     fn handle_compare_key(&mut self, key: KeyEvent) -> ViewAction {
         match key.code {
             KeyCode::Esc => {
@@ -912,6 +972,12 @@ impl WorktreeManagerView {
 
     fn render_list(&self, area: Rect, buf: &mut Buffer) {
         let mut lines: Vec<Line<'static>> = Vec::new();
+        let status_rows = self.status.as_deref().map_or_else(Vec::new, |status| {
+            let mut rows =
+                crate::tui::worktree_setup_review::wrap_rows(status, usize::from(area.width));
+            rows.truncate(usize::from(area.height / 3).max(1));
+            rows
+        });
         let branch = self.last_snapshot.branch.as_deref().unwrap_or("detached");
         lines.push(Line::from(vec![
             Span::styled("repo ", Style::default().fg(palette::TEXT_MUTED)),
@@ -929,7 +995,7 @@ impl WorktreeManagerView {
         ]));
         lines.push(Line::from(Span::styled(
             truncate_line_to_width(
-                "c create · d diff · m merge · p pr · x remove · r refresh · Esc close",
+                "c create · d diff · m merge · p pr · x remove · s setup · r refresh · Esc close",
                 usize::from(area.width),
             ),
             Style::default().fg(palette::TEXT_HINT),
@@ -944,8 +1010,8 @@ impl WorktreeManagerView {
         } else {
             let entries = self.entries();
             let header_lines = lines.len();
-            let status_lines = if self.status.is_some() && area.height >= 5 {
-                2
+            let status_lines = if area.height >= 5 && !status_rows.is_empty() {
+                status_rows.len() + 1
             } else {
                 0
             };
@@ -1008,17 +1074,18 @@ impl WorktreeManagerView {
             }
         }
 
-        if let Some(status) = &self.status {
+        if !status_rows.is_empty() {
             lines.push(Line::from(""));
             let status_color = if self.status_is_error {
                 palette::STATUS_WARNING
             } else {
                 palette::TEXT_MUTED
             };
-            lines.push(Line::from(Span::styled(
-                truncate_line_to_width(status, usize::from(area.width)),
-                Style::default().fg(status_color),
-            )));
+            lines.extend(
+                status_rows
+                    .into_iter()
+                    .map(|row| Line::from(Span::styled(row, Style::default().fg(status_color)))),
+            );
         }
 
         Paragraph::new(lines).render(area, buf);

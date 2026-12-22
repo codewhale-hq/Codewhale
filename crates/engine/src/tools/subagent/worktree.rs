@@ -10,6 +10,9 @@ use codewhale_dependencies::{ExternalTool, Git};
 
 use codewhale_agent_contract::role::FleetRole;
 
+use crate::core::events::Event;
+use crate::hooks::worktree_setup::{WorktreeSetupSession, run_approved_worktree_setup};
+
 const SUBAGENT_WORKTREE_ROOT_DIR: &str = ".codewhale-worktrees";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,13 +22,54 @@ pub(super) struct SubAgentWorktreeRequest {
     pub(super) base_ref: Option<String>,
 }
 
+/// What a child workspace takes from the session that spawns it.
+pub(super) struct ChildWorkspaceHost {
+    workspace: PathBuf,
+    setup: WorktreeSetupSession,
+    event_tx: Option<tokio::sync::mpsc::Sender<Event>>,
+}
+
+impl ChildWorkspaceHost {
+    pub(super) fn new(runtime: &super::SubAgentRuntime) -> Self {
+        Self {
+            workspace: runtime.context.workspace.clone(),
+            setup: WorktreeSetupSession {
+                shell: runtime.context.shell_manager.clone(),
+                policy: runtime
+                    .context
+                    .elevated_sandbox_policy
+                    .clone()
+                    .unwrap_or_default(),
+            },
+            event_tx: runtime.event_tx.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    fn restricted(workspace: &Path) -> Self {
+        Self {
+            workspace: workspace.to_path_buf(),
+            setup: WorktreeSetupSession::restricted(workspace),
+            event_tx: None,
+        }
+    }
+
+    fn notify(&self, notice: String) {
+        tracing::info!("{notice}");
+        if let Some(event_tx) = &self.event_tx {
+            let _ = event_tx.try_send(Event::status(notice));
+        }
+    }
+}
+
 pub(super) fn prepare_child_workspace(
-    parent_workspace: &Path,
+    host: &ChildWorkspaceHost,
     requested_cwd: Option<&Path>,
     worktree: Option<&SubAgentWorktreeRequest>,
     session_name: Option<&str>,
     agent_type: &FleetRole,
 ) -> Result<Option<PathBuf>, ToolError> {
+    let parent_workspace = host.workspace.as_path();
     let discovery_anchor = if let Some(requested_cwd) = requested_cwd {
         validate_existing_child_cwd(parent_workspace, requested_cwd)?
     } else {
@@ -33,8 +77,17 @@ pub(super) fn prepare_child_workspace(
     };
 
     if let Some(worktree) = worktree {
-        return create_isolated_worktree(&discovery_anchor, worktree, session_name, agent_type)
-            .map(Some);
+        let (path, notice) = create_isolated_worktree_with_setup(
+            &discovery_anchor,
+            worktree,
+            session_name,
+            agent_type,
+            &host.setup,
+        )?;
+        if let Some(notice) = notice {
+            host.notify(notice);
+        }
+        return Ok(Some(path));
     }
 
     if requested_cwd.is_some() {
@@ -101,24 +154,26 @@ fn is_sibling_worktree_path(parent_workspace: &Path, canonical: &Path) -> bool {
     }
 }
 
+#[cfg(test)]
 pub(super) fn create_isolated_worktree(
     parent_workspace: &Path,
     request: &SubAgentWorktreeRequest,
     session_name: Option<&str>,
     agent_type: &FleetRole,
 ) -> Result<PathBuf, ToolError> {
-    let repo_root = git_repo_root(parent_workspace)?;
-    let trusted = codewhale_runtime::config::is_workspace_trusted(&repo_root);
-    create_isolated_worktree_with_trust(&repo_root, request, session_name, agent_type, trusted)
+    let setup = WorktreeSetupSession::restricted(parent_workspace);
+    create_isolated_worktree_with_setup(parent_workspace, request, session_name, agent_type, &setup)
+        .map(|(path, _)| path)
 }
 
-fn create_isolated_worktree_with_trust(
-    repo_root: &Path,
+fn create_isolated_worktree_with_setup(
+    parent_workspace: &Path,
     request: &SubAgentWorktreeRequest,
     session_name: Option<&str>,
     agent_type: &FleetRole,
-    trusted: bool,
-) -> Result<PathBuf, ToolError> {
+    setup: &WorktreeSetupSession,
+) -> Result<(PathBuf, Option<String>), ToolError> {
+    let repo_root = &git_repo_root(parent_workspace)?;
     let branch = request
         .branch
         .clone()
@@ -153,28 +208,18 @@ fn create_isolated_worktree_with_trust(
         remove_unstarted_worktree(&worktree_path);
         return Err(err);
     }
-    match provisioned.run_setup(repo_root, trusted) {
-        Ok(Some(notice)) => {
-            tracing::info!(
-                worktree = %worktree_path.display(),
-                trusted,
-                "{notice}"
-            );
-        }
-        Ok(None) => {}
-        Err(err) => {
+    let notice =
+        run_approved_worktree_setup(repo_root, &provisioned.path, setup).map_err(|err| {
             remove_unstarted_worktree(&worktree_path);
-            return Err(ToolError::execution_failed(format!(
-                "Failed to run sub-agent worktree setup: {err:#}"
-            )));
-        }
-    }
-    worktree_path.canonicalize().map_err(|err| {
+            ToolError::execution_failed(format!("Failed to run sub-agent worktree setup: {err:#}"))
+        })?;
+    let path = worktree_path.canonicalize().map_err(|err| {
         ToolError::execution_failed(format!(
             "Created worktree path '{}' could not be resolved: {err}",
             worktree_path.display()
         ))
-    })
+    })?;
+    Ok((path, notice))
 }
 
 fn ensure_worktree_path_unlinked(repo_root: &Path, worktree_path: &Path) -> Result<(), ToolError> {
@@ -905,8 +950,14 @@ mod tests {
             worktree
         );
         assert_eq!(
-            prepare_child_workspace(&repo, Some(&worktree), None, None, &FleetRole::Reviewer)
-                .expect("prepare_child_workspace admits sibling worktree"),
+            prepare_child_workspace(
+                &ChildWorkspaceHost::restricted(&repo),
+                Some(&worktree),
+                None,
+                None,
+                &FleetRole::Reviewer
+            )
+            .expect("prepare_child_workspace admits sibling worktree"),
             Some(worktree)
         );
     }
@@ -1006,54 +1057,65 @@ mod tests {
     }
 
     #[test]
-    fn subagent_worktree_setup_defaults_closed_and_runs_only_when_trusted() {
+    fn subagent_worktree_setup_runs_only_when_trusted_and_approved() {
+        use crate::hooks::worktree_setup::{approve_project_worktrees, review_project_worktrees};
+        let _lock = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().expect("home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
         let harness = tempfile::tempdir().expect("harness");
         let repo = harness.path().join("repo");
         std::fs::create_dir_all(repo.join(".codewhale")).expect("manifest dir");
         init_test_git_repo(&repo);
-        std::fs::write(
-            repo.join(".codewhale").join("worktrees.toml"),
-            "setup = [\"echo ok > setup_ran.txt\"]\n",
-        )
-        .expect("write manifest");
-
-        let untrusted_wt = create_isolated_worktree(
-            &repo,
-            &SubAgentWorktreeRequest {
-                branch: Some("codex/agent-untrusted-setup".to_string()),
-                path: Some(PathBuf::from("untrusted-wt")),
-                base_ref: None,
-            },
-            Some("untrusted-wt"),
-            &FleetRole::Worker,
-        )
-        .expect("untrusted worktree creation succeeds with setup skipped");
-        assert!(
-            !untrusted_wt.join("setup_ran.txt").exists(),
-            "untrusted repository must skip setup commands by default"
-        );
-
+        let manifest = repo.join(".codewhale").join("worktrees.toml");
+        std::fs::write(&manifest, "setup = [\"echo ok > setup_ran.txt\"]\n").expect("manifest");
         let repo_root = git_repo_root(&repo).expect("repo root");
-        let trusted_wt = create_isolated_worktree_with_trust(
-            &repo_root,
-            &SubAgentWorktreeRequest {
-                branch: Some("codex/agent-trusted-setup".to_string()),
-                path: Some(PathBuf::from("trusted-wt")),
-                base_ref: None,
-            },
-            Some("trusted-wt"),
-            &FleetRole::Worker,
-            true,
-        )
-        .expect("trusted worktree creation runs setup");
-        assert!(
-            trusted_wt.join("setup_ran.txt").is_file(),
-            "trusted repository must run setup commands"
-        );
+        let mut session = WorktreeSetupSession::restricted(&repo);
+        if session
+            .shell
+            .lock()
+            .expect("shell")
+            .configured_sandbox_type()
+            .is_none()
+        {
+            session.policy = codewhale_sandbox::SandboxPolicy::DangerFullAccess;
+        }
+        let create = |name: &str| {
+            create_isolated_worktree_with_setup(
+                &repo,
+                &SubAgentWorktreeRequest {
+                    branch: Some(format!("codex/agent-{name}")),
+                    path: Some(PathBuf::from(name)),
+                    base_ref: None,
+                },
+                Some(name),
+                &FleetRole::Worker,
+                &session,
+            )
+            .expect("worktree")
+        };
+
+        let (untrusted, notice) = create("untrusted");
+        assert!(!untrusted.join("setup_ran.txt").exists());
+        assert!(notice.expect("notice").contains("/trust on --save"));
+
+        crate::test_support::trust_workspace(&repo_root);
+        let (unapproved, notice) = create("unapproved");
+        assert!(!unapproved.join("setup_ran.txt").exists());
+        assert!(notice.expect("notice").contains("/worktree"));
+
+        let digest = review_project_worktrees(&repo_root).expect("review").digest;
+        approve_project_worktrees(&repo_root, &digest).expect("approve");
+        let (approved, _) = create("approved");
+        assert!(approved.join("setup_ran.txt").exists());
+
+        std::fs::write(&manifest, "setup = [\"echo new > setup_ran.txt\"]\n").expect("edit");
+        let (changed, notice) = create("changed");
+        assert!(!changed.join("setup_ran.txt").exists());
+        assert!(notice.expect("notice").contains("changed"));
     }
 
     #[test]
-    fn subagent_worktree_cleans_up_when_trusted_setup_fails() {
+    fn subagent_worktree_cleans_up_when_setup_runner_fails() {
         let harness = tempfile::tempdir().expect("harness");
         let repo = harness.path().join("repo");
         std::fs::create_dir_all(repo.join(".codewhale")).expect("manifest dir");
@@ -1065,23 +1127,26 @@ mod tests {
         .expect("write failing manifest");
 
         let repo_root = git_repo_root(&repo).expect("repo root");
-        let err = create_isolated_worktree_with_trust(
-            &repo_root,
-            &SubAgentWorktreeRequest {
-                branch: Some("codex/agent-failing-setup".to_string()),
-                path: Some(PathBuf::from("failing-wt")),
-                base_ref: None,
-            },
-            Some("failing-wt"),
-            &FleetRole::Worker,
-            true,
-        )
-        .expect_err("failing setup must fail worktree creation");
+        let wt_path = default_worktree_root(&repo_root).join("failing-wt");
+        let provisioned = codewhale_lane::provision_worktree(&codewhale_lane::WorktreeProvision {
+            repo_root: repo_root.clone(),
+            branch: "codex/agent-failing-setup".to_string(),
+            path: wt_path.clone(),
+            base_ref: Some("HEAD".to_string()),
+        })
+        .expect("provision worktree");
+        let err = provisioned
+            .run_setup_with(
+                &repo_root,
+                true,
+                |_| true,
+                |_, _, _| anyhow::bail!("worktree setup command failed"),
+            )
+            .expect_err("failing setup runner must fail setup");
         assert!(err.to_string().contains("worktree setup"), "{err}");
+        remove_unstarted_worktree(&wt_path);
         assert!(
-            !default_worktree_root(&repo_root)
-                .join("failing-wt")
-                .exists(),
+            !wt_path.exists(),
             "failed worktree setup must clean up unstarted worktree"
         );
     }

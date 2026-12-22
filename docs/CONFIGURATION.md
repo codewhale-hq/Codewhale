@@ -5,6 +5,14 @@ At process startup it may also load literal built-in-provider credentials from
 a workspace-local `.env` file. Use the tracked `.env.example` as the template;
 copy it to `.env`, then add only credential values.
 
+Codewhale reads a folder's `.env`, and uses the Fleet that folder selects, only
+when you trust the folder. In a folder you have not trusted, it names what it
+ignored at startup. To trust the folder, open Codewhale there, run
+`/trust on --save`, then start Codewhale again. Trusting the folder that holds
+the `.env` also covers work started in its subfolders. Your own Fleet selection, saved
+keys, and exported variables work in every folder. `--no-project-config` ignores
+the folder's `.env` and Fleet selection, including for sub-agents.
+
 A workspace is not configuration authority. Codewhale therefore ignores
 config/profile/home paths, provider/model/base-URL routing, MCP/plugin state,
 approval/sandbox/shell posture, executable paths, runtime settings, and every
@@ -14,6 +22,23 @@ repository cannot substitute an ambient secret into a credential value. Use
 explicit control-plane settings. `.env` is read from a stable regular-file
 handle, is capped at 1 MiB, and symbolic links, reparse points, and multiply
 linked files are rejected.
+
+### Worktree setup commands
+
+`.codewhale/worktrees.toml` can list commands that prepare each new Git
+worktree. They run only when the repository is trusted and you have approved the
+exact file. Open `/worktree`, select the checkout, press **s**, read the file,
+then press **a** to approve or **r** to revoke. Any change to the file needs a
+new approval. Until then Codewhale creates the worktree, skips the commands and
+says so, including for sub-agents and `codewhale exec`.
+
+The commands run with `sh -c`, or `cmd /C` on Windows, in the OS sandbox. They
+can write to the new worktree, its Git metadata, and temporary folders. The
+sandbox can block creating `.env` files and, on Linux, writing to package caches
+in your home folder. The commands get network access only when the session's own
+commands have it (`sandbox_network_access = true`), and they do not receive your
+provider keys. A Full Access session runs approved commands without the sandbox.
+On a computer without an OS sandbox they run only in a Full Access session.
 
 In terminal `/settings`, select a row and press **F2** to read its effective and saved values, source, and storage path. For removable preferences, **Ctrl+R** clears the winning session override first. A second reset can remove the saved field from the active settings file. An explicitly saved default is removable. Settings controlled by policy, the environment, or the terminal identify their owner. Security changes use the dedicated permission and sandbox controls. Resetting a thinking preference restores the active configuration or route default. Fleet operator thinking identifies the selected Fleet as its owner.
 

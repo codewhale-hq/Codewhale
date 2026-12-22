@@ -889,6 +889,7 @@ mod tests {
 
         save_in(ws.path(), FleetScope::Personal, "DeepSeek Flash");
         save_in(ws.path(), FleetScope::Workspace, "OpenAI Codex");
+        crate::test_support::trust_workspace(ws.path());
         set_selected("OpenAI Codex", FleetScope::Workspace, ws.path()).unwrap();
 
         let mut app = app_in(ws.path().to_path_buf());
@@ -950,6 +951,7 @@ mod tests {
             assert!(render(&FleetListView::new(&app, &config)).contains(empty));
         }
         save_in(ws.path(), FleetScope::Workspace, "Alpha");
+        crate::test_support::trust_workspace(ws.path());
         set_selected("Alpha", FleetScope::Workspace, ws.path()).unwrap();
         for (locale, labels, prompt) in [
             (
@@ -1089,6 +1091,7 @@ mod tests {
         let ws = tempfile::TempDir::new().unwrap();
 
         save_in(ws.path(), FleetScope::Workspace, "Folder Fleet");
+        crate::test_support::trust_workspace(ws.path());
         let mut view = FleetListView::new(&app_in(ws.path().to_path_buf()), &Config::default());
         let idx = view
             .entries

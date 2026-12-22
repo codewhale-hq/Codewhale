@@ -125,6 +125,7 @@ pub mod window_control;
 pub mod work_surface;
 pub mod workspace_context;
 pub mod worktree_manager;
+mod worktree_setup_review;
 
 // === Re-exports ===
 

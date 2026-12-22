@@ -3100,10 +3100,10 @@ pub(crate) fn trust_change_note(trusted: bool, save: bool) -> String {
     let saved = match (save, trusted) {
         (false, _) => return session.to_string(),
         (true, true) => {
-            "Saved for this folder: its project skills, commands, hooks, MCP servers and context are trusted in later sessions too."
+            "Saved for this folder: its .env keys, Fleet, project skills, commands, hooks, MCP servers and context are trusted in later sessions too."
         }
         (true, false) => {
-            "Saved for this folder: its project skills, commands, hooks, MCP servers and context are no longer trusted."
+            "Saved for this folder: its .env keys, Fleet, project skills, commands, hooks, MCP servers and context are no longer trusted."
         }
     };
     format!("{session}\n{saved}")

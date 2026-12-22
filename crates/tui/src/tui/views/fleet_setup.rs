@@ -3364,26 +3364,18 @@ approval_required = true
             FleetSetupEditTarget::LegacyProfiles
         );
 
-        let fleet = codewhale_engine::fleet::store::FleetFile::new("Launch".to_string(), None)
-            .expect("valid Fleet");
-        let fleet_path = codewhale_engine::fleet::store::save_fleet(
-            &fleet,
-            codewhale_engine::fleet::store::FleetScope::Workspace,
-            workspace.path(),
-        )
-        .expect("save Fleet");
-        codewhale_engine::fleet::store::set_selected(
-            "Launch",
-            codewhale_engine::fleet::store::FleetScope::Workspace,
-            workspace.path(),
-        )
-        .expect("select Fleet");
+        use codewhale_engine::fleet::store::{FleetFile, FleetScope, save_fleet, set_selected};
+        let fleet = FleetFile::new("Launch".to_string(), None).expect("valid Fleet");
+        let fleet_path =
+            save_fleet(&fleet, FleetScope::Workspace, workspace.path()).expect("save Fleet");
+        crate::test_support::trust_workspace(workspace.path());
+        set_selected("Launch", FleetScope::Workspace, workspace.path()).expect("select Fleet");
 
         assert_eq!(
             resolve_fleet_setup_edit_target(workspace.path()).expect("selected Fleet"),
             FleetSetupEditTarget::SelectedFleet {
                 name: "Launch".to_string(),
-                scope: codewhale_engine::fleet::store::FleetScope::Workspace,
+                scope: FleetScope::Workspace,
             }
         );
 

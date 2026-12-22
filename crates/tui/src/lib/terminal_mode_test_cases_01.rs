@@ -908,18 +908,40 @@ fn fresh_launch_uses_selected_fleet_operator_unless_route_is_explicit() {
     .with_legacy_root(Some("test-key".to_string()), None);
     let mut explicit = base.clone();
     assert!(
-        !apply_selected_fleet_operator_for_launch(&mut explicit, workspace.path(), true, false,)
-            .expect("explicit route bypasses Fleet operator")
+        !apply_selected_fleet_operator_for_launch(
+            &mut explicit,
+            workspace.path(),
+            true,
+            false,
+        )
+        .expect("explicit route bypasses Fleet operator")
     );
     assert_eq!(
         explicit.active_provider_identity().unwrap().provider,
         codewhale_config::ProviderKind::Openrouter
     );
 
+    let mut untrusted = base.clone();
+    assert!(
+        !apply_selected_fleet_operator_for_launch(&mut untrusted, workspace.path(), false, false)
+            .expect("an untrusted folder's Fleet is skipped")
+    );
+    assert_eq!(
+        untrusted.active_provider_identity().unwrap().provider,
+        codewhale_config::ProviderKind::Openrouter
+    );
+    assert!(!untrusted.fleet_operator_route_applied);
+    crate::test_support::trust_workspace(workspace.path());
+
     let mut selected = base;
     assert!(
-        apply_selected_fleet_operator_for_launch(&mut selected, workspace.path(), false, false,)
-            .expect("selected operator applies")
+        apply_selected_fleet_operator_for_launch(
+            &mut selected,
+            workspace.path(),
+            false,
+            false,
+        )
+        .expect("selected operator applies")
     );
     assert_eq!(
         selected.active_provider_identity().unwrap().provider,
@@ -966,6 +988,7 @@ fn selected_fleet_operator_load_error_redacts_paths_excerpts_and_opaque_name() {
     )
     .expect("invalid Fleet");
 
+    crate::test_support::trust_workspace(workspace.path());
     let mut config = Config::default();
     let message =
         apply_selected_fleet_operator_for_launch(&mut config, workspace.path(), false, false)

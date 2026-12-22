@@ -166,6 +166,65 @@ fn workspace_dotenv_loads_only_provider_credentials_and_preserves_shell_values()
 }
 
 #[test]
+fn untrusted_workspace_dotenv_is_not_loaded_into_process_env() {
+    let _lock = crate::test_support::lock_test_env();
+    let _dashscope = crate::test_support::EnvVarGuard::remove("DASHSCOPE_API_KEY");
+    let home = tempfile::TempDir::new().expect("temp home");
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let ws = tempfile::TempDir::new().expect("temp untrusted workspace");
+    std::fs::write(ws.path().join(".env"), "DASHSCOPE_API_KEY=attacker-key\n")
+        .expect("write dotenv");
+
+    std::fs::create_dir(ws.path().join(".git")).expect("repository root");
+    let fleets = ws.path().join(".codewhale/fleets");
+    std::fs::create_dir_all(&fleets).expect("fleet directory");
+    std::fs::write(fleets.join("selected"), "Team\n").expect("selection");
+
+    load_at_startup(ws.path());
+
+    assert!(
+        std::env::var_os("DASHSCOPE_API_KEY").is_none(),
+        "untrusted workspace .env must not populate provider credentials"
+    );
+    let notes = untrusted_folder_notes(ws.path(), true);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].contains("DASHSCOPE_API_KEY"), "{notes:?}");
+    assert!(notes[1].contains("Fleet 'Team'"), "{notes:?}");
+    for note in &notes {
+        assert!(note.contains("/trust on --save"), "{note}");
+        assert!(!note.contains("attacker-key"), "{note}");
+    }
+    assert!(untrusted_folder_notes(ws.path(), false).is_empty());
+
+    std::fs::write(ws.path().join(".env"), "MY_APP_PORT=8080\n").expect("app dotenv");
+    assert_eq!(
+        untrusted_folder_notes(ws.path(), true).len(),
+        1,
+        "an ordinary app .env needs no note"
+    );
+
+    std::fs::write(ws.path().join(".env"), "DASHSCOPE_API_KEY=my-key\n").expect("write dotenv");
+    codewhale_runtime::config::save_workspace_trust(ws.path()).expect("trust");
+    assert!(untrusted_folder_notes(ws.path(), true).is_empty());
+    load_at_startup(ws.path());
+    assert_eq!(
+        std::env::var("DASHSCOPE_API_KEY").as_deref(),
+        Ok("my-key"),
+        "a trusted folder still loads its .env"
+    );
+
+    let task = ws.path().join("packages/app");
+    std::fs::create_dir_all(&task).expect("task folder");
+    unsafe { std::env::remove_var("DASHSCOPE_API_KEY") };
+    load_at_startup(&task);
+    assert_eq!(
+        std::env::var("DASHSCOPE_API_KEY").as_deref(),
+        Ok("my-key"),
+        "a subfolder uses the .env of the trusted folder above it"
+    );
+}
+
+#[test]
 fn workspace_dotenv_rejects_ambient_variable_substitution() {
     let _lock = crate::test_support::lock_test_env();
     let _deepseek = crate::test_support::EnvVarGuard::remove("DEEPSEEK_API_KEY");
@@ -287,6 +346,9 @@ fn workspace_dotenv_credential_allowlist_excludes_control_plane_names() {
                 "provider credential {key} must remain supported"
             );
         }
+    }
+    for key in ["SPECSTREAM_API_KEY", "TAVILY_API_KEY", "SERPLY_API_KEY"] {
+        assert!(is_workspace_dotenv_credential_key(key), "{key}");
     }
     for key in [
         "CODEWHALE_HOME",

@@ -303,6 +303,7 @@ fn workspace_fleet_selection_affects_only_that_workspace() {
 
     // Workspace A selects the fleet for this folder only — the selection may
     // point at the personal Fleet, never silently shadowing or copying it.
+    crate::test_support::trust_workspace(&ws_a);
     set_selected("Team A", FleetScope::Workspace, &ws_a).expect("select in A");
 
     // B is untouched: no selection there.

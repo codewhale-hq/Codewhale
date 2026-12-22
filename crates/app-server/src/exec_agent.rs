@@ -1904,7 +1904,8 @@ pub async fn run_exec_agent(
             Event::Status { message }
                 if output_format == ExecOutputFormat::Text
                     && !json_output
-                    && message.contains("Maximum model steps") =>
+                    && (message.contains("Maximum model steps")
+                        || message.starts_with("Skipped .codewhale/worktrees.toml")) =>
             {
                 eprintln!("{message}");
             }
