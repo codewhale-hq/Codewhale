@@ -13,7 +13,7 @@ use super::color_scale::scale_color;
 ///
 /// Slice G central registry: every clickable primitive family has a kind so
 /// per-screen renderers register one rect and the shared
-/// [`hover_layer`] paints the feedback. Selection (keyboard)
+/// [`crate::hover_layer`] paints the feedback. Selection (keyboard)
 /// styling stays in [`codewhale_tui_kit::menu_style`]; these kinds only drive the
 /// pointer layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

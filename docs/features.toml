@@ -572,7 +572,7 @@ summary = "Attaches an image from the clipboard and previews it as a truecolor c
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/READ_MEDIA.md"
-owner = "crates/tui/src/tui/image_preview.rs"
+owner = "crates/tui-support/src/image_preview.rs"
 
 [[feature]]
 id = "clipboard-image-prune"

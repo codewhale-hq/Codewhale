@@ -14,7 +14,7 @@ from its own session (founder decision 290).
 | `src/core/pet-telemetry.ts`, `signal.ts`, `model.ts`, `pet-sim.ts` | What the reducer imports: 400 ms activity buckets, the event model, and the TypeScript particle simulation. |
 | `scripts/build-pet.mjs` | Type-checks the sources and writes the bundle the terminal embeds. |
 | `scripts/build-dot-bodies.py` | Regenerates the two authored bodies from `public/whale.png` and `assets/pixel-whale.svg`. |
-| `tape.tsv`, `tapes/`, `rs/`, `tui/`, `run-tape.ts`, `verify.sh` | Conformance between `pet-sim.ts` and the Rust simulation in `crates/tui/src/tui/ambient_life/pet_sim.rs`. |
+| `tape.tsv`, `tapes/`, `rs/`, `tui/`, `run-tape.ts`, `verify.sh` | Conformance between `pet-sim.ts` and the Rust simulation in `crates/tui-support/src/pet_sim.rs`. |
 
 The terminal loads the bundle in an embedded QuickJS runtime
 (`crates/tui/src/tui/pet_watch/dots.rs`) and reads two exports from it:

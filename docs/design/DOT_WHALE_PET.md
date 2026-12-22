@@ -25,7 +25,7 @@ decoration and is described at the end.
   the status mark and word, and the reply and agents inspector.
 - `vendor/codewhale-ratatui` owns `DotWhale`, which paints a prepared frame in
   Braille cells, and the half-block whale `PetMode` draws when no frame exists.
-- `crates/tui/src/tui/ambient_life/pet_sim.rs` owns the Rust particle
+- `crates/tui-support/src/pet_sim.rs` owns the Rust particle
   simulation used by the completion cameo, with `whale-points.tsv` as its
   authored body, `pet_widget.rs` for particle-to-Braille rendering and
   `pet_cameo.rs` for the completion presentation.

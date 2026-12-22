@@ -293,8 +293,11 @@ drives turns through Chat Completions.
   - `app.rs` - Application state and message handling
   - `ui.rs` - Event handling, streaming state, and rendering logic
   - `approval.rs` - Tool approval dialog
-  - `clipboard.rs` - Clipboard handling
   - `underwater.rs` - Main shell chrome: status chips, mode labels, phase rail
+- **`crates/tui-clipboard/`** - Clipboard text, rich paste and images
+- **`crates/tui-support/`** - Shared helpers for motion, hover, approval previews, pickers and display refresh
+- **`crates/tui-integrations/`** - DeepSeek Harness integration
+- **`crates/tui-persistence/`** - Background session saves and checkpoints
 
 ### LSP Integration
 

@@ -47,7 +47,7 @@ jobs:
                 per_page: 100,
               });
               const pathRules = [
-                [/^crates\/(tui|tui-kit|palette)\//, 'area:tui'],
+                [/^crates\/(tui|tui-[a-z-]+|palette)\//, 'area:tui'],
                 [/^crates\/(tools\/|engine\/src\/tools\/)/, 'area:tools'],
                 [/^crates\/(engine|core|runtime|agent|agent-contract|protocol)\/(?!src\/tools\/)/, 'area:core'],
                 [/^crates\/mcp\//, 'area:mcp'],

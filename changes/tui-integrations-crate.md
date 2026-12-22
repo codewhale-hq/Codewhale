@@ -1,4 +1,6 @@
 ---
 section: Changed
+prs: #7866
+credit: @SparkofSpike
 ---
-The DeepSeek Harness (`codewhale integrations dsh`) integration moved out of the `codewhale-tui` crate into the new `codewhale-tui-integrations` crate, so edits to it rebuild only that small crate instead of the full terminal UI.
+The DeepSeek Harness code behind `codewhale integrations dsh` now lives in its own package, `codewhale-tui-integrations`. The commands work as before; changes to them build and test faster.
