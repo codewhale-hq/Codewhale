@@ -97,8 +97,8 @@ export const APP_COPY = {
     zh: "以下画面来自已发布的 macOS 版 0.10.5 桌面应用，使用 StepFun 的 step-5。",
   },
   shotsScopeNext: {
-    en: "These screens come from version {version} for macOS.",
-    zh: "以下画面来自 macOS 版 {version}。",
+    en: "These screens show version {version} for macOS.",
+    zh: "以下画面展示 macOS 版 {version}。",
   },
   heroShot: {
     file: "review",

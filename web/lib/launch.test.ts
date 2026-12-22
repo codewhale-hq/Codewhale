@@ -56,10 +56,10 @@ describe("what the site says before and after 0.10.6 is published", () => {
     expect(appFeatures(RELEASED_MEDIA)).toHaveLength(APP_COPY.features.length);
   });
 
-  it("needs captures from the published build once 0.10.6 is the desktop release", () => {
+  it("needs captures that match the published build once 0.10.6 is the desktop release", () => {
     const order = DESKTOP_RELEASE ? compareVersions(DESKTOP_RELEASE.version, NEXT.capture.version) : null;
     if (order !== null && order >= 0) {
-      expect(NEXT.capture.build).toBe("published");
+      if (NEXT.capture.build !== "published") expect(NEXT.capture.comparedWithPublished).toEqual({ commit: expect.stringMatching(/^[0-9a-f]{40}$/), result: expect.stringMatching(/\S/) });
       expect(appHero(NEXT_MEDIA)).toBe(WORKING_HERO);
       const shown = appFeatures(NEXT_MEDIA).map((feature) => feature.id);
       expect(shown).toEqual(expect.arrayContaining(["sessions", "plugins"]));

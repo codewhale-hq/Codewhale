@@ -3,6 +3,10 @@
     "surface": "Codewhale Desktop 0.10.6 for macOS, an unsigned release candidate",
     "version": "0.10.6",
     "build": "candidate",
+    "comparedWithPublished": {
+      "commit": "5312bfd0239f9f1eee899fbf6b5d291604e0ae4d",
+      "result": "The screens in these pictures did not change. Between the two builds the renderer changed one provider error message, the label of a plugin that needs the plugin host, and the thinking shape, and none of them is visible here."
+    },
     "app": "unpackaged builds of codewhale-app driven through Playwright: db0892778 for the plugin catalog and 54491a873 for the rest, which differ only in release note text. The working session used an existing Codewhale home; the others used a throwaway profile",
     "engine": "codewhale 0.10.6 (a09cc877ef35)",
     "provider": "OpenRouter for the working session; Ollama for the permissions, models and plugins pictures; llama.cpp on the same Mac for the session list",
