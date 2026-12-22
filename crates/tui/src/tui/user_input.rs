@@ -10,7 +10,8 @@ use ratatui::widgets::{Block, Borders, Padding, Paragraph, Widget};
 use crate::tui::pager::PagerRows;
 use crate::tui::views::{ModalKind, ModalView, ViewAction, ViewEvent, render_modal_surface};
 use codewhale_engine::tools::user_input::{
-    UserInputAnswer, UserInputAnswerKind, UserInputQuestion, UserInputRequest, UserInputResponse,
+    UserInputAnswer, UserInputAnswerKind, UserInputIntent, UserInputQuestion, UserInputRequest,
+    UserInputResponse,
 };
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
@@ -104,61 +105,41 @@ pub(crate) fn answer_transcript_text(
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-pub(crate) fn localize_for_presentation(
-    id: &str,
-    request: UserInputRequest,
-    locale: Locale,
-) -> UserInputRequest {
-    let mut request = request;
-    if locale == Locale::En || !codewhale_engine::purge::is_purge_preview_request_id(id) {
-        return request;
+fn localized_request(request: &UserInputRequest, locale: Locale) -> Option<UserInputRequest> {
+    match request.questions.first()?.intent.as_ref()? {
+        UserInputIntent::PurgePreview { preview } => Some(
+            codewhale_engine::purge::localized_preview_request(preview, locale),
+        ),
+        UserInputIntent::PlanReview { .. } => None,
     }
-    let Some(question) = request.questions.first_mut() else {
-        return request;
-    };
-    if question.id != codewhale_engine::purge::PREVIEW_QUESTION_ID {
-        return request;
-    }
-    question.header = tr(locale, MessageId::PurgePreviewHeader).into_owned();
-    question.question = tr(locale, MessageId::PurgePreviewQuestion).into_owned();
-    if let [apply, cancel] = question.options.as_mut_slice() {
-        apply.label = tr(locale, MessageId::PurgePreviewApplyLabel).into_owned();
-        apply.description = tr(locale, MessageId::PurgePreviewApplyDescription).into_owned();
-        cancel.label = tr(locale, MessageId::PurgePreviewCancelLabel).into_owned();
-        cancel.description = tr(locale, MessageId::PurgePreviewCancelDescription).into_owned();
-    }
-    if let Some(detail) = question.detail.as_mut() {
-        *detail = codewhale_engine::purge::localize_purge_preview(detail, locale);
-    }
-    request
 }
 
-pub(crate) fn canonical_submission_labels(request: &UserInputRequest) -> Option<Vec<String>> {
-    let question = request.questions.first()?;
-    if question.id != codewhale_engine::purge::PREVIEW_QUESTION_ID {
-        return None;
-    }
-    Some(
-        question
-            .options
+pub(crate) fn delivered_answer_text(
+    request: Option<&UserInputRequest>,
+    response: &UserInputResponse,
+    locale: Locale,
+) -> Option<String> {
+    let Some((sent, shown)) =
+        request.and_then(|sent| Some((sent, localized_request(sent, locale)?)))
+    else {
+        return answer_transcript_text(request, response);
+    };
+    let mut response = response.clone();
+    for answer in &mut response.answers {
+        let shown_label = sent
+            .questions
             .iter()
-            .map(|option| option.label.clone())
-            .collect(),
-    )
-}
-
-pub(crate) fn build_localized_view(
-    id: &str,
-    request: UserInputRequest,
-    locale: Locale,
-) -> UserInputView {
-    let canonical_option_labels = if codewhale_engine::purge::is_purge_preview_request_id(id) {
-        canonical_submission_labels(&request)
-    } else {
-        None
-    };
-    let display_request = localize_for_presentation(id, request, locale);
-    UserInputView::new_with_canonical_labels(id, display_request, locale, canonical_option_labels)
+            .zip(&shown.questions)
+            .filter(|(sent, _)| sent.id == answer.id)
+            .flat_map(|(sent, shown)| sent.options.iter().zip(&shown.options))
+            .find(|(sent, _)| sent.label == answer.value)
+            .map(|(_, shown)| shown.label.clone());
+        if let Some(label) = shown_label {
+            answer.label.clone_from(&label);
+            answer.value = label;
+        }
+    }
+    answer_transcript_text(Some(&shown), &response)
 }
 
 pub(crate) fn recorded_answer(
@@ -244,7 +225,7 @@ pub struct UserInputView {
     page_rows: Cell<usize>,
     tool_id: String,
     request: UserInputRequest,
-    canonical_option_labels: Option<Vec<String>>,
+    sent_request: Option<UserInputRequest>,
     locale: Locale,
     question_index: usize,
     selected: usize,
@@ -273,6 +254,10 @@ impl UserInputView {
 
 impl UserInputView {
     pub fn new(tool_id: impl Into<String>, request: UserInputRequest, locale: Locale) -> Self {
+        let (request, sent_request) = match localized_request(&request, locale) {
+            Some(shown) => (shown, Some(request)),
+            None => (request, None),
+        };
         let mode = if request
             .questions
             .first()
@@ -287,42 +272,7 @@ impl UserInputView {
             page_rows: Cell::new(1),
             tool_id: tool_id.into(),
             request,
-            canonical_option_labels: None,
-            locale,
-            question_index: 0,
-            selected: 0,
-            mode,
-            other_input: String::new(),
-            answered: Vec::new(),
-            multi_pending: Vec::new(),
-            manual_scroll: false,
-            scroll_offset: Cell::new(0),
-            max_scroll: Cell::new(0),
-            option_hitboxes: RefCell::new(Vec::new()),
-        }
-    }
-
-    fn new_with_canonical_labels(
-        tool_id: impl Into<String>,
-        request: UserInputRequest,
-        locale: Locale,
-        canonical_option_labels: Option<Vec<String>>,
-    ) -> Self {
-        let mode = if request
-            .questions
-            .first()
-            .is_some_and(|question| question.options.is_empty())
-        {
-            InputMode::OtherInput
-        } else {
-            InputMode::Selecting
-        };
-        Self {
-            drafts: vec![None; request.questions.len()],
-            page_rows: Cell::new(1),
-            tool_id: tool_id.into(),
-            request,
-            canonical_option_labels,
+            sent_request,
             locale,
             question_index: 0,
             selected: 0,
@@ -343,7 +293,10 @@ impl UserInputView {
 
     /// Whether the "Other" free-text row is offered for the current question.
     fn offers_other(&self) -> bool {
-        !self.request.require_typed_answers || self.current_question().allow_free_text
+        let question = self.current_question();
+        question.allow_free_text
+            || !(self.request.require_typed_answers
+                || matches!(question.intent, Some(UserInputIntent::PurgePreview { .. })))
     }
 
     fn option_count(&self) -> usize {
@@ -421,12 +374,9 @@ impl UserInputView {
     /// option index (single-select and the confirm step of multi-select).
     pub(crate) fn answers_for_selection(&self, index: usize) -> Vec<UserInputAnswer> {
         let question = self.current_question();
-        let option = &question.options[index];
-        let label = self
-            .canonical_option_labels
-            .as_ref()
-            .and_then(|labels| labels.get(index).cloned())
-            .unwrap_or_else(|| option.label.clone());
+        let label = self.sent_request().questions[self.question_index].options[index]
+            .label
+            .clone();
         vec![UserInputAnswer {
             id: question.id.clone(),
             label: label.clone(),
@@ -439,17 +389,8 @@ impl UserInputView {
         self.answered.iter().flatten().cloned().collect()
     }
 
-    fn canonical_validation_request(&self) -> UserInputRequest {
-        let mut request = self.request.clone();
-        if let (Some(question), Some(labels)) = (
-            request.questions.first_mut(),
-            self.canonical_option_labels.as_ref(),
-        ) {
-            for (option, label) in question.options.iter_mut().zip(labels) {
-                option.label.clone_from(label);
-            }
-        }
-        request
+    fn sent_request(&self) -> &UserInputRequest {
+        self.sent_request.as_ref().unwrap_or(&self.request)
     }
 
     fn advance_question(&mut self, mut new_answers: Vec<UserInputAnswer>) -> ViewAction {
@@ -466,8 +407,7 @@ impl UserInputView {
             let response = UserInputResponse {
                 answers: self.committed_answers(),
             };
-            let validation_request = self.canonical_validation_request();
-            if let Err(error) = validation_request.validate_response(&response) {
+            if let Err(error) = self.sent_request().validate_response(&response) {
                 self.answered.pop();
                 return ViewAction::Emit(ViewEvent::StatusToast {
                     level: crate::tui::app::StatusToastLevel::Warning,

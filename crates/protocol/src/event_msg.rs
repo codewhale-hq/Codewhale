@@ -598,6 +598,11 @@ pub enum EventMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tokens_after: Option<u64>,
     },
+    PurgeCancelled {
+        thread_id: ThreadId,
+        session_id: SessionId,
+        message: String,
+    },
     PurgeFailed {
         thread_id: ThreadId,
         session_id: SessionId,
@@ -923,6 +928,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "compaction_failed",
     "purge_started",
     "purge_completed",
+    "purge_cancelled",
     "purge_failed",
     "agent_spawned",
     "agent_progress",
@@ -989,6 +995,7 @@ impl EventMsg {
             Self::CompactionFailed { .. } => "compaction_failed",
             Self::PurgeStarted { .. } => "purge_started",
             Self::PurgeCompleted { .. } => "purge_completed",
+            Self::PurgeCancelled { .. } => "purge_cancelled",
             Self::PurgeFailed { .. } => "purge_failed",
             Self::AgentSpawned { .. } => "agent_spawned",
             Self::AgentProgress { .. } => "agent_progress",
@@ -1055,6 +1062,7 @@ impl EventMsg {
             | Self::CompactionFailed { thread_id, .. }
             | Self::PurgeStarted { thread_id, .. }
             | Self::PurgeCompleted { thread_id, .. }
+            | Self::PurgeCancelled { thread_id, .. }
             | Self::PurgeFailed { thread_id, .. }
             | Self::AgentSpawned { thread_id, .. }
             | Self::AgentProgress { thread_id, .. }
@@ -1121,6 +1129,7 @@ impl EventMsg {
             | Self::CompactionFailed { session_id, .. }
             | Self::PurgeStarted { session_id, .. }
             | Self::PurgeCompleted { session_id, .. }
+            | Self::PurgeCancelled { session_id, .. }
             | Self::PurgeFailed { session_id, .. }
             | Self::AgentSpawned { session_id, .. }
             | Self::AgentProgress { session_id, .. }
@@ -1394,6 +1403,11 @@ mod tests {
                 message: "m".into(),
                 tokens_before: Some(12_000),
                 tokens_after: Some(6_000),
+            },
+            EventMsg::PurgeCancelled {
+                thread_id: t.clone(),
+                session_id: s.clone(),
+                message: "m".into(),
             },
             EventMsg::PurgeFailed {
                 thread_id: t.clone(),

@@ -4446,6 +4446,10 @@ pub(crate) async fn run_event_loop(
                         }
                         app.show_event_notice(message, StatusToastLevel::Success);
                     }
+                    EngineEvent::PurgeCancelled { message } => {
+                        app.is_purging = false;
+                        app.show_event_notice(message, StatusToastLevel::Info);
+                    }
                     EngineEvent::PurgeFailed { message } => {
                         app.is_purging = false;
                         app.show_event_notice(message, StatusToastLevel::Error);
@@ -7433,6 +7437,10 @@ pub(crate) async fn run_event_loop(
                             clear_transcript_selection(app);
                         }
                         CtrlCDisposition::CancelTurn => {
+                            if try_cancel_purge(app, &engine_handle) {
+                                app.disarm_quit();
+                                continue;
+                            }
                             let compacting = app.is_compacting || app.manual_compaction_queued;
                             if compacting {
                                 try_cancel_compaction(app, &engine_handle);

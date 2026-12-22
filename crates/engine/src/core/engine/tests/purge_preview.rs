@@ -51,47 +51,35 @@ fn choice(label: &str) -> UserInputResponse {
     }
 }
 
-#[test]
-fn canonical_purge_preview_answers_pass_engine_validation() {
-    let request = crate::purge::preview_request("preview");
-    let canonical = crate::core::engine::purge::canonical_purge_response(
-        &request,
-        &choice(PREVIEW_APPLY_LABEL),
-    );
-    request
-        .validate_response(&canonical)
-        .expect("canonical apply answers remain valid");
-    assert_eq!(canonical.answers[0].label, PREVIEW_APPLY_LABEL);
-    assert_eq!(canonical.answers[0].value, PREVIEW_APPLY_LABEL);
-    assert!(crate::purge::preview_confirmed(&canonical));
+struct StalledPlanner;
 
-    let cancelled = crate::core::engine::purge::canonical_purge_response(
-        &request,
-        &choice(PREVIEW_CANCEL_LABEL),
-    );
-    request
-        .validate_response(&cancelled)
-        .expect("canonical cancel answers remain valid");
-    assert_eq!(cancelled.answers[0].value, PREVIEW_CANCEL_LABEL);
-    assert!(!crate::purge::preview_confirmed(&cancelled));
-}
+#[async_trait::async_trait]
+impl crate::core::model_client::ModelClient for StalledPlanner {
+    fn provider_name(&self) -> &str {
+        "deepseek"
+    }
 
-#[test]
-fn canonical_purge_response_leaves_unrecognized_choices_unchanged() {
-    let request = crate::purge::preview_request("preview");
-    let unchanged =
-        crate::core::engine::purge::canonical_purge_response(&request, &choice("应用清理"));
-    assert_eq!(unchanged.answers[0].value, "应用清理");
-    assert!(!crate::purge::preview_confirmed(&unchanged));
-}
+    fn model(&self) -> &str {
+        "mock-model"
+    }
 
-#[test]
-fn canonical_purge_response_requires_two_options() {
-    let mut request = crate::purge::preview_request("preview");
-    request.questions[0].options.truncate(1);
-    let unchanged =
-        crate::core::engine::purge::canonical_purge_response(&request, &choice("Cancel"));
-    assert_eq!(unchanged.answers[0].value, "Cancel");
+    async fn create_message(
+        &self,
+        _request: codewhale_models::MessageRequest,
+    ) -> anyhow::Result<MessageResponse> {
+        std::future::pending().await
+    }
+
+    async fn create_message_stream(
+        &self,
+        _request: codewhale_models::MessageRequest,
+    ) -> anyhow::Result<crate::llm_client::StreamEventBox> {
+        unreachable!()
+    }
+
+    async fn health_check(&self) -> anyhow::Result<bool> {
+        Ok(true)
+    }
 }
 
 fn purge_engine_config(workspace: &Path) -> EngineConfig {
@@ -277,7 +265,7 @@ async fn purge_cancel_leaves_history_offload_storage_and_prefix_state_untouched(
         assert!(
             seen.iter().any(|event| matches!(
                 event,
-                Event::PurgeFailed { message } if message == "Purge cancelled; conversation unchanged."
+                Event::PurgeCancelled { message } if message == "Purge cancelled; conversation unchanged."
             )),
             "cancel must keep its purge receipt: {seen:?}"
         );
@@ -359,7 +347,7 @@ async fn purge_preview_wait_remains_cancellable_by_engine_handle() {
     assert!(
         seen.iter().any(|event| matches!(
             event,
-            Event::PurgeFailed { message } if message == "Purge cancelled; conversation unchanged."
+            Event::PurgeCancelled { message } if message == "Purge cancelled; conversation unchanged."
         )),
         "engine cancel during preview must keep its purge receipt: {seen:?}"
     );
@@ -382,4 +370,179 @@ async fn purge_preview_wait_remains_cancellable_by_engine_handle() {
             .active
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn cancelling_while_the_model_plans_ends_the_purge() {
+    let _env = lock_test_env();
+    let home = tempdir().unwrap();
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let _cost = crate::cost_status::test_scope();
+    let workspace = tempdir().unwrap();
+    let (mut engine, handle) = Engine::new_with_model_client(
+        purge_engine_config(workspace.path()),
+        &Config::default(),
+        Arc::new(StalledPlanner),
+    );
+    let before = vec![text_message(Role::User, "keep this")];
+    engine.session.messages = before.clone().into();
+    let task = tokio::spawn(async move {
+        engine.handle_purge().await;
+        engine
+    });
+
+    recv_until(&handle, |event| matches!(event, Event::PurgeStarted { .. })).await;
+    handle.cancel_with_reason(CancelReason::User);
+    let engine = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("cancel must interrupt planning")
+        .unwrap();
+
+    let (seen, terminal) =
+        recv_until(&handle, |event| matches!(event, Event::TurnComplete { .. })).await;
+    assert!(
+        matches!(seen.as_slice(), [Event::PurgeCancelled { .. }]),
+        "{seen:?}"
+    );
+    assert!(matches!(
+        terminal,
+        Event::TurnComplete {
+            status: TurnOutcomeStatus::Interrupted,
+            error: None,
+            ..
+        }
+    ));
+    assert_eq!(engine.session.messages.to_vec(), before);
+}
+
+#[tokio::test]
+async fn an_unanswered_purge_preview_expires_without_changing_anything() {
+    let _env = lock_test_env();
+    let home = tempdir().unwrap();
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let _cost = crate::cost_status::test_scope();
+    let workspace = tempdir().unwrap();
+    let mock = Arc::new(MockLlmClient::new(Vec::new()));
+    mock.push_message_response(purge_response(json!([{"op": "remove", "msg": 1}])));
+    let (mut engine, handle) = Engine::new_with_model_client(
+        EngineConfig {
+            user_input_timeout: Some(Duration::from_secs(1)),
+            ..purge_engine_config(workspace.path())
+        },
+        &Config::default(),
+        mock,
+    );
+    let before = vec![text_message(Role::User, "keep this")];
+    engine.session.messages = before.clone().into();
+    engine.handle_purge().await;
+
+    let (seen, terminal) =
+        recv_until(&handle, |event| matches!(event, Event::TurnComplete { .. })).await;
+    assert!(
+        seen.iter().any(|event| matches!(
+            event,
+            Event::PurgeCancelled { message } if message.contains("expired after 1s")
+        )),
+        "{seen:?}"
+    );
+    assert!(matches!(
+        terminal,
+        Event::TurnComplete {
+            status: TurnOutcomeStatus::Completed,
+            error: None,
+            ..
+        }
+    ));
+    assert_eq!(engine.session.messages.to_vec(), before);
+}
+
+#[tokio::test]
+async fn a_purge_plan_for_an_older_conversation_is_not_applied() {
+    let workspace = tempdir().unwrap();
+    let (mut engine, handle) = Engine::new_with_model_client(
+        purge_engine_config(workspace.path()),
+        &Config::default(),
+        Arc::new(MockLlmClient::new(Vec::new())),
+    );
+    let previewed = vec![text_message(Role::User, "old")];
+    let ops = vec![crate::purge::PurgeOp::Remove { msg_id: 1 }];
+    let plan = crate::purge::PurgePlan {
+        preview: crate::purge::PurgePreview::new(&previewed, &ops),
+        ops,
+    };
+    let current = vec![text_message(Role::User, "new")];
+    engine.session.messages = current.clone().into();
+    engine.apply_purge_plan(&previewed, &plan).await;
+
+    let (seen, _) = recv_until(&handle, |event| matches!(event, Event::TurnComplete { .. })).await;
+    assert!(
+        matches!(seen.as_slice(), [Event::PurgeFailed { message }] if message.contains("expired")),
+        "{seen:?}"
+    );
+    assert_eq!(engine.session.messages.to_vec(), current);
+}
+
+#[tokio::test]
+async fn a_host_that_cannot_ask_purges_only_with_full_access() {
+    for (responder, profile, approval, applied) in [
+        (
+            false,
+            EngineHostProfile::Normal,
+            ApprovalMode::Suggest,
+            false,
+        ),
+        (false, EngineHostProfile::Normal, ApprovalMode::Auto, false),
+        (
+            true,
+            EngineHostProfile::Headless,
+            ApprovalMode::Suggest,
+            false,
+        ),
+        (true, EngineHostProfile::Acp, ApprovalMode::Suggest, false),
+        (false, EngineHostProfile::Normal, ApprovalMode::Bypass, true),
+    ] {
+        let _env = lock_test_env();
+        let home = tempdir().unwrap();
+        let _home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let _cost = crate::cost_status::test_scope();
+        let workspace = tempdir().unwrap();
+        let mock = Arc::new(MockLlmClient::new(Vec::new()));
+        mock.push_message_response(purge_response(json!([{"op": "remove", "msg": 2}])));
+        let (mut engine, handle) = Engine::new_with_model_client(
+            EngineConfig {
+                user_input_responder: responder,
+                ..purge_engine_config(workspace.path())
+            },
+            &Config::default(),
+            mock.clone(),
+        );
+        engine.host_profile = profile;
+        engine.session.approval_mode = approval;
+        engine.session.messages = vec![
+            text_message(Role::User, "keep this"),
+            text_message(Role::Assistant, "remove me"),
+        ]
+        .into();
+        engine.handle_purge().await;
+
+        let (seen, _) =
+            recv_until(&handle, |event| matches!(event, Event::TurnComplete { .. })).await;
+        assert!(
+            !seen
+                .iter()
+                .any(|event| matches!(event, Event::UserInputRequired { .. })),
+            "{seen:?}"
+        );
+        assert_eq!(mock.call_count(), usize::from(applied));
+        assert_eq!(engine.session.messages.len(), if applied { 1 } else { 2 });
+        assert_eq!(
+            seen.iter().any(|event| matches!(
+                event,
+                Event::PurgeFailed { message }
+                    if message.contains("cannot show the preview") && message.contains("Full Access")
+            )),
+            !applied,
+            "{seen:?}"
+        );
+    }
 }

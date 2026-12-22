@@ -13,15 +13,14 @@ use tokio::sync::mpsc::Sender;
 
 use crate::core::events::Event;
 use crate::core::model_client::ModelClient;
-use crate::tools::user_input::{
-    UserInputOption, UserInputQuestion, UserInputRequest, UserInputResponse,
-};
 use codewhale_config::ProviderKind;
-use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_models::Role;
 use codewhale_models::{ContentBlock, Message, MessageRequest, Tool};
 use codewhale_runtime::fast_hash::{FastHashMap, FastHashSet};
 use codewhale_runtime::regex_cache::compile_user_regex;
+
+mod preview;
+pub use preview::*;
 
 // ── Prompt‑building constants ──────────────────────────────────────────────
 
@@ -112,50 +111,7 @@ pub struct PurgeResult {
 #[derive(Debug, Clone)]
 pub struct PurgePlan {
     pub ops: Vec<PurgeOp>,
-    pub preview: String,
-}
-
-pub const PREVIEW_QUESTION_ID: &str = "purge_preview";
-pub const PREVIEW_REQUEST_ID_PREFIX: &str = "codewhale:purge-preview:";
-pub const PREVIEW_APPLY_LABEL: &str = "Apply purge";
-pub const PREVIEW_CANCEL_LABEL: &str = "Cancel";
-
-pub fn is_purge_preview_request_id(id: &str) -> bool {
-    id.strip_prefix(PREVIEW_REQUEST_ID_PREFIX)
-        .is_some_and(|suffix| !suffix.is_empty())
-}
-
-pub fn preview_request(preview: &str) -> UserInputRequest {
-    UserInputRequest {
-        require_typed_answers: false,
-        questions: vec![UserInputQuestion {
-            header: "Purge preview".to_string(),
-            id: PREVIEW_QUESTION_ID.to_string(),
-            question: "Apply these context purge operations?".to_string(),
-            detail: Some(preview.to_string()),
-            intent: None,
-            options: vec![
-                UserInputOption {
-                    label: PREVIEW_APPLY_LABEL.to_string(),
-                    description: "Apply the previewed operations to the conversation history"
-                        .to_string(),
-                },
-                UserInputOption {
-                    label: PREVIEW_CANCEL_LABEL.to_string(),
-                    description: "Keep the conversation history unchanged".to_string(),
-                },
-            ],
-            allow_free_text: false,
-            multi_select: false,
-        }],
-    }
-}
-
-pub fn preview_confirmed(response: &UserInputResponse) -> bool {
-    response
-        .answers
-        .iter()
-        .any(|answer| answer.id == PREVIEW_QUESTION_ID && answer.label == PREVIEW_APPLY_LABEL)
+    pub preview: PurgePreview,
 }
 
 // ── Event emission helpers ──────────────────────────────────────────────────
@@ -215,6 +171,10 @@ pub async fn emit_purge_completed_with_tokens(
 /// Emit a `PurgeFailed` event to the UI.
 pub async fn emit_purge_failed(tx: &Sender<Event>, message: String) {
     let _ = tx.send(Event::PurgeFailed { message }).await;
+}
+
+pub async fn emit_purge_cancelled(tx: &Sender<Event>, message: String) {
+    let _ = tx.send(Event::PurgeCancelled { message }).await;
 }
 
 // ── Prompt builder ──────────────────────────────────────────────────────────
@@ -1127,7 +1087,7 @@ pub async fn plan_purge(
         Some(input) => {
             let ops = parse_purge_operations(&input, messages.len())
                 .map_err(|e| format!("Purge parse error: {e}"))?;
-            let preview = format_purge_preview(messages, &ops);
+            let preview = PurgePreview::new(messages, &ops);
             Ok(PurgePlan { ops, preview })
         }
         None => Err("Purge: model did not call purge_context tool".to_string()),
@@ -1142,571 +1102,18 @@ pub fn apply_purge(
     execute_purge_operations(messages, &plan.ops, session_id)
 }
 
-fn format_purge_preview(messages: &[Message], ops: &[PurgeOp]) -> String {
-    let expansion = expand_purge_targets(messages, ops);
-    let mut buf = String::new();
-    let ops_count = ops.len().to_string();
-    let messages_count = messages.len().to_string();
-    let _ = writeln!(
-        buf,
-        "{}",
-        fill_template(
-            &tr(Locale::En, MessageId::PurgePreviewSummary),
-            &[
-                ("ops", ops_count.as_str()),
-                ("messages", messages_count.as_str()),
-            ]
-        )
-    );
-    for op in ops {
-        match op {
-            PurgeOp::Remove { msg_id } => {
-                let _ = writeln!(
-                    buf,
-                    "{}",
-                    purge_target_line(MessageId::PurgePreviewRemove, *msg_id, messages)
-                );
-            }
-            PurgeOp::Offload { msg_id } => {
-                let _ = writeln!(
-                    buf,
-                    "{}",
-                    purge_target_line(MessageId::PurgePreviewOffload, *msg_id, messages)
-                );
-            }
-            PurgeOp::Replace {
-                msg_id,
-                block_idx,
-                pattern,
-                with,
-            } => {
-                let _ = writeln!(
-                    buf,
-                    "{}",
-                    replace_preview_line(*msg_id, *block_idx, pattern, with, messages)
-                );
-            }
-        }
-    }
-    let mut implicit: Vec<(usize, MessageId, usize)> = expansion
-        .implicit_removals
-        .iter()
-        .map(|&(idx, paired)| (idx, MessageId::PurgePreviewPairedRemove, paired))
-        .chain(
-            expansion
-                .implicit_offloads
-                .iter()
-                .map(|&(idx, paired)| (idx, MessageId::PurgePreviewPairedOffload, paired)),
-        )
-        .collect();
-    implicit.sort_unstable_by_key(|(idx, ..)| *idx);
-    if !implicit.is_empty() {
-        let _ = writeln!(
-            buf,
-            "{}",
-            tr(Locale::En, MessageId::PurgePreviewPairedHeader)
-        );
-        for (idx, id, paired) in implicit {
-            let _ = writeln!(
-                buf,
-                "{}",
-                paired_target_line(id, idx + 1, paired + 1, messages)
-            );
-        }
-    }
-    buf
-}
-
-fn describe_purge_target(messages: &[Message], msg_id: usize) -> (String, String) {
-    let Some(message) = msg_id.checked_sub(1).and_then(|idx| messages.get(idx)) else {
-        return (String::new(), String::new());
-    };
-    let snippet = message
-        .content
-        .first()
-        .map(block_content_text)
-        .unwrap_or_default();
-    let role = escape_preview_text(&message.role.to_string());
-    let snippet = escape_preview_text(&truncate_str(snippet, TEXT_SNIPPET_CHARS));
-    (role, snippet)
-}
-
-fn purge_target_line(id: MessageId, msg_id: usize, messages: &[Message]) -> String {
-    let msg_id_text = msg_id.to_string();
-    let (role, snippet) = describe_purge_target(messages, msg_id);
-    fill_template(
-        &tr(Locale::En, id),
-        &[
-            ("id", msg_id_text.as_str()),
-            ("role", role.as_str()),
-            ("snippet", snippet.as_str()),
-        ],
-    )
-}
-
-fn paired_target_line(id: MessageId, msg_id: usize, paired: usize, messages: &[Message]) -> String {
-    let msg_id_text = msg_id.to_string();
-    let paired_text = paired.to_string();
-    let (role, snippet) = describe_purge_target(messages, msg_id);
-    fill_template(
-        &tr(Locale::En, id),
-        &[
-            ("id", msg_id_text.as_str()),
-            ("paired", paired_text.as_str()),
-            ("role", role.as_str()),
-            ("snippet", snippet.as_str()),
-        ],
-    )
-}
-
-fn replace_preview_line(
-    msg_id: usize,
-    block_idx: usize,
-    pattern: &Regex,
-    with: &str,
-    messages: &[Message],
-) -> String {
-    let msg_id_text = msg_id.to_string();
-    let block_text = block_idx.to_string();
-    let pattern_text = escape_preview_text(&truncate_str(pattern.as_str(), 80));
-    let with_text = escape_preview_text(&truncate_str(with, 80));
-    let line = fill_template(
-        &tr(Locale::En, MessageId::PurgePreviewReplace),
-        &[
-            ("id", msg_id_text.as_str()),
-            ("block", block_text.as_str()),
-            ("pattern", pattern_text.as_str()),
-            ("with", with_text.as_str()),
-        ],
-    );
-    match matched_preview(msg_id, block_idx, pattern, messages) {
-        Some(MatchedPreview { text, occurrences }) => {
-            let count_text = occurrences.to_string();
-            let segment = fill_template(
-                &tr(Locale::En, MessageId::PurgePreviewReplaceMatched),
-                &[("matched", text.as_str()), ("count", count_text.as_str())],
-            );
-            format!("{line} {segment}")
-        }
-        None => {
-            let segment = tr(Locale::En, MessageId::PurgePreviewReplaceNoMatch);
-            format!("{line} {segment}")
-        }
-    }
-}
-
-struct MatchedPreview {
-    text: String,
-    occurrences: usize,
-}
-
-fn matched_preview(
-    msg_id: usize,
-    block_idx: usize,
-    pattern: &Regex,
-    messages: &[Message],
-) -> Option<MatchedPreview> {
-    let text = messages
-        .get(msg_id.saturating_sub(1))
-        .and_then(|message| message.content.get(block_idx))
-        .map(block_content_text)?;
-    let mut matches = pattern.find_iter(text);
-    let first = matches.next()?;
-    Some(MatchedPreview {
-        text: escape_preview_text(&truncate_str(first.as_str(), TEXT_SNIPPET_CHARS)),
-        occurrences: 1 + matches.count(),
-    })
-}
-
-fn escape_preview_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '"' => out.push_str("\\\""),
-            c if c.is_control() => {
-                let _ = write!(out, "\\u{{{:x}}}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn fill_template(template: &str, args: &[(&str, &str)]) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut cursor = 0usize;
-    while let Some(rel) = template[cursor..].find('{') {
-        let start = cursor + rel;
-        out.push_str(&template[cursor..start]);
-        let Some(rel_end) = template[start..].find('}') else {
-            out.push_str(&template[start..]);
-            return out;
-        };
-        let end = start + rel_end;
-        let name = &template[start + 1..end];
-        match args.iter().find(|(key, _)| *key == name) {
-            Some((_, value)) => out.push_str(value),
-            None => out.push_str(&template[start..=end]),
-        }
-        cursor = end + 1;
-    }
-    out.push_str(&template[cursor..]);
-    out
-}
-
-pub fn localize_purge_preview(preview: &str, locale: Locale) -> String {
-    if locale == Locale::En {
-        return preview.to_string();
-    }
-    localize_purge_preview_with(preview, locale, &PurgePreviewTemplates::english())
-}
-
-fn localize_purge_preview_with(
-    preview: &str,
-    locale: Locale,
-    templates: &PurgePreviewTemplates,
-) -> String {
-    let body = preview.strip_suffix('\n').unwrap_or(preview);
-    let trailing_newline = body.len() != preview.len();
-    let mut out = String::with_capacity(preview.len());
-    for (idx, line) in body.split('\n').enumerate() {
-        let Some(localized) = localize_purge_preview_line(line, locale, templates) else {
-            return preview.to_string();
-        };
-        if idx > 0 {
-            out.push('\n');
-        }
-        out.push_str(&localized);
-    }
-    if trailing_newline {
-        out.push('\n');
-    }
-    out
-}
-
-fn localize_purge_preview_line(
-    line: &str,
-    locale: Locale,
-    templates: &PurgePreviewTemplates,
-) -> Option<String> {
-    if line.is_empty() {
-        return Some(String::new());
-    }
-    parse_purge_preview_line(line, templates).map(|parsed| parsed.render(locale))
-}
-
-struct PurgePreviewTemplates {
-    summary: String,
-    remove: String,
-    offload: String,
-    replace: String,
-    replace_matched: String,
-    replace_no_match: String,
-    paired_header: String,
-    paired_remove: String,
-    paired_offload: String,
-}
-
-impl PurgePreviewTemplates {
-    fn english() -> Self {
-        Self {
-            summary: tr(Locale::En, MessageId::PurgePreviewSummary).into_owned(),
-            remove: tr(Locale::En, MessageId::PurgePreviewRemove).into_owned(),
-            offload: tr(Locale::En, MessageId::PurgePreviewOffload).into_owned(),
-            replace: tr(Locale::En, MessageId::PurgePreviewReplace).into_owned(),
-            replace_matched: tr(Locale::En, MessageId::PurgePreviewReplaceMatched).into_owned(),
-            replace_no_match: tr(Locale::En, MessageId::PurgePreviewReplaceNoMatch).into_owned(),
-            paired_header: tr(Locale::En, MessageId::PurgePreviewPairedHeader).into_owned(),
-            paired_remove: tr(Locale::En, MessageId::PurgePreviewPairedRemove).into_owned(),
-            paired_offload: tr(Locale::En, MessageId::PurgePreviewPairedOffload).into_owned(),
-        }
-    }
-}
-
-enum PurgePreviewLine {
-    Summary {
-        ops: String,
-        messages: String,
-    },
-    Target {
-        id: MessageId,
-        msg_id: String,
-        role: String,
-        snippet: String,
-    },
-    Paired {
-        id: MessageId,
-        msg_id: String,
-        paired: String,
-        role: String,
-        snippet: String,
-    },
-    PairedHeader,
-    Replace {
-        msg_id: String,
-        block: String,
-        pattern: String,
-        with: String,
-        outcome: ReplaceOutcome,
-    },
-}
-
-enum ReplaceOutcome {
-    Matched { matched: String, count: String },
-    NoMatch,
-    Absent,
-}
-
-impl PurgePreviewLine {
-    fn render(&self, locale: Locale) -> String {
-        match self {
-            Self::Summary { ops, messages } => fill_template(
-                &tr(locale, MessageId::PurgePreviewSummary),
-                &[("ops", ops.as_str()), ("messages", messages.as_str())],
-            ),
-            Self::Target {
-                id,
-                msg_id,
-                role,
-                snippet,
-            } => fill_template(
-                &tr(locale, *id),
-                &[
-                    ("id", msg_id.as_str()),
-                    ("role", role.as_str()),
-                    ("snippet", snippet.as_str()),
-                ],
-            ),
-            Self::Paired {
-                id,
-                msg_id,
-                paired,
-                role,
-                snippet,
-            } => fill_template(
-                &tr(locale, *id),
-                &[
-                    ("id", msg_id.as_str()),
-                    ("paired", paired.as_str()),
-                    ("role", role.as_str()),
-                    ("snippet", snippet.as_str()),
-                ],
-            ),
-            Self::PairedHeader => tr(locale, MessageId::PurgePreviewPairedHeader).into_owned(),
-            Self::Replace {
-                msg_id,
-                block,
-                pattern,
-                with,
-                outcome,
-            } => {
-                let line = fill_template(
-                    &tr(locale, MessageId::PurgePreviewReplace),
-                    &[
-                        ("id", msg_id.as_str()),
-                        ("block", block.as_str()),
-                        ("pattern", pattern.as_str()),
-                        ("with", with.as_str()),
-                    ],
-                );
-                match outcome {
-                    ReplaceOutcome::Matched { matched, count } => {
-                        let segment = fill_template(
-                            &tr(locale, MessageId::PurgePreviewReplaceMatched),
-                            &[("matched", matched.as_str()), ("count", count.as_str())],
-                        );
-                        format!("{line} {segment}")
-                    }
-                    ReplaceOutcome::NoMatch => {
-                        format!(
-                            "{line} {}",
-                            tr(locale, MessageId::PurgePreviewReplaceNoMatch)
-                        )
-                    }
-                    ReplaceOutcome::Absent => line,
-                }
-            }
-        }
-    }
-}
-
-fn parse_purge_preview_line(
-    line: &str,
-    templates: &PurgePreviewTemplates,
-) -> Option<PurgePreviewLine> {
-    if let Some(captures) = match_template(&templates.summary, line) {
-        return Some(PurgePreviewLine::Summary {
-            ops: captures.get("ops")?.to_string(),
-            messages: captures.get("messages")?.to_string(),
-        });
-    }
-    if line == templates.paired_header {
-        return Some(PurgePreviewLine::PairedHeader);
-    }
-    if let Some(captures) = match_template(&templates.remove, line) {
-        return Some(PurgePreviewLine::Target {
-            id: MessageId::PurgePreviewRemove,
-            msg_id: captures.get("id")?.to_string(),
-            role: captures.get("role")?.to_string(),
-            snippet: captures.get("snippet")?.to_string(),
-        });
-    }
-    if let Some(captures) = match_template(&templates.offload, line) {
-        return Some(PurgePreviewLine::Target {
-            id: MessageId::PurgePreviewOffload,
-            msg_id: captures.get("id")?.to_string(),
-            role: captures.get("role")?.to_string(),
-            snippet: captures.get("snippet")?.to_string(),
-        });
-    }
-    if let Some(captures) = match_template(&templates.paired_remove, line) {
-        return Some(PurgePreviewLine::Paired {
-            id: MessageId::PurgePreviewPairedRemove,
-            msg_id: captures.get("id")?.to_string(),
-            paired: captures.get("paired")?.to_string(),
-            role: captures.get("role")?.to_string(),
-            snippet: captures.get("snippet")?.to_string(),
-        });
-    }
-    if let Some(captures) = match_template(&templates.paired_offload, line) {
-        return Some(PurgePreviewLine::Paired {
-            id: MessageId::PurgePreviewPairedOffload,
-            msg_id: captures.get("id")?.to_string(),
-            paired: captures.get("paired")?.to_string(),
-            role: captures.get("role")?.to_string(),
-            snippet: captures.get("snippet")?.to_string(),
-        });
-    }
-    let matched_template = format!("{} {}", templates.replace, templates.replace_matched);
-    if let Some(captures) = match_template(&matched_template, line) {
-        return Some(PurgePreviewLine::Replace {
-            msg_id: captures.get("id")?.to_string(),
-            block: captures.get("block")?.to_string(),
-            pattern: captures.get("pattern")?.to_string(),
-            with: captures.get("with")?.to_string(),
-            outcome: ReplaceOutcome::Matched {
-                matched: captures.get("matched")?.to_string(),
-                count: captures.get("count")?.to_string(),
-            },
-        });
-    }
-    let no_match_template = format!("{} {}", templates.replace, templates.replace_no_match);
-    if let Some(captures) = match_template(&no_match_template, line) {
-        return Some(PurgePreviewLine::Replace {
-            msg_id: captures.get("id")?.to_string(),
-            block: captures.get("block")?.to_string(),
-            pattern: captures.get("pattern")?.to_string(),
-            with: captures.get("with")?.to_string(),
-            outcome: ReplaceOutcome::NoMatch,
-        });
-    }
-    if let Some(captures) = match_template(&templates.replace, line) {
-        return Some(PurgePreviewLine::Replace {
-            msg_id: captures.get("id")?.to_string(),
-            block: captures.get("block")?.to_string(),
-            pattern: captures.get("pattern")?.to_string(),
-            with: captures.get("with")?.to_string(),
-            outcome: ReplaceOutcome::Absent,
-        });
-    }
-    None
-}
-
-enum TemplateSegment<'a> {
-    Literal(&'a str),
-    Placeholder(&'a str),
-}
-
-struct TemplateCaptures(Vec<(String, String)>);
-
-impl TemplateCaptures {
-    fn get(&self, name: &str) -> Option<&str> {
-        self.0
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
-    }
-}
-
-fn template_segments(template: &str) -> Vec<TemplateSegment<'_>> {
-    let mut segments = Vec::new();
-    let mut cursor = 0usize;
-    while let Some(rel) = template[cursor..].find('{') {
-        let start = cursor + rel;
-        if start > cursor {
-            segments.push(TemplateSegment::Literal(&template[cursor..start]));
-        }
-        let Some(rel_end) = template[start..].find('}') else {
-            segments.push(TemplateSegment::Literal(&template[start..]));
-            return segments;
-        };
-        let end = start + rel_end;
-        segments.push(TemplateSegment::Placeholder(&template[start + 1..end]));
-        cursor = end + 1;
-    }
-    if cursor < template.len() {
-        segments.push(TemplateSegment::Literal(&template[cursor..]));
-    }
-    segments
-}
-
-fn match_template(template: &str, text: &str) -> Option<TemplateCaptures> {
-    let segments = template_segments(template);
-    let mut captures = Vec::new();
-    match_template_segments(&segments, text, &mut captures).map(|()| TemplateCaptures(captures))
-}
-
-fn match_template_segments(
-    segments: &[TemplateSegment<'_>],
-    text: &str,
-    captures: &mut Vec<(String, String)>,
-) -> Option<()> {
-    let Some((first, rest)) = segments.split_first() else {
-        return text.is_empty().then_some(());
-    };
-    match first {
-        TemplateSegment::Literal(literal) => {
-            let rest_text = text.strip_prefix(literal)?;
-            match_template_segments(rest, rest_text, captures)
-        }
-        TemplateSegment::Placeholder(name) => {
-            let Some(TemplateSegment::Literal(next_literal)) = rest.first() else {
-                if !rest.is_empty() {
-                    return None;
-                }
-                captures.push(((*name).to_string(), text.to_string()));
-                return Some(());
-            };
-            let next_literal = *next_literal;
-            let mut offset = 0usize;
-            while let Some(found) = text[offset..].find(next_literal) {
-                let position = offset + found;
-                let mut trial = captures.clone();
-                trial.push(((*name).to_string(), text[..position].to_string()));
-                if match_template_segments(rest, &text[position..], &mut trial).is_some() {
-                    *captures = trial;
-                    return Some(());
-                }
-                offset = position + 1;
-                while offset < text.len() && !text.is_char_boundary(offset) {
-                    offset += 1;
-                }
-            }
-            None
-        }
-    }
-}
-
 // ── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::user_input::{UserInputAnswer, UserInputAnswerKind};
+    use crate::tools::user_input::{UserInputAnswer, UserInputAnswerKind, UserInputResponse};
+    use codewhale_localization::{Locale, MessageId, tr};
     use serde_json::json;
+
+    fn format_purge_preview(messages: &[Message], ops: &[PurgeOp]) -> String {
+        PurgePreview::new(messages, ops).render(Locale::En)
+    }
 
     async fn run_purge(
         client: &dyn ModelClient,
@@ -2405,16 +1812,9 @@ mod tests {
 
         assert_eq!(mock.call_count(), 1);
         assert_eq!(messages, before);
-        assert!(
-            plan.preview.contains("offload message 2"),
-            "{}",
-            plan.preview
-        );
-        assert!(
-            plan.preview.contains("archive this later"),
-            "{}",
-            plan.preview
-        );
+        let preview = plan.preview.render(Locale::En);
+        assert!(preview.contains("offload message 2"), "{preview}");
+        assert!(preview.contains("archive this later"), "{preview}");
         assert!(
             !home.path().join("sessions").exists(),
             "planning must not publish an offload pointer"
@@ -2568,7 +1968,7 @@ mod tests {
         assert_eq!(
             implicit,
             vec![
-                "- also remove message 2 (paired with 4): (assistant, \"\")",
+                "- also remove message 2 (paired with 4): (assistant, \"read\")",
                 "- also remove message 3 (paired with 2): (user, \"result a\")",
             ],
             "{preview}"
@@ -2713,9 +2113,8 @@ mod tests {
         ];
         let ops = vec![PurgeOp::Remove { msg_id: 2 }];
         let preview = format_purge_preview(&messages, &ops);
-        assert_eq!(localize_purge_preview(&preview, Locale::En), preview);
         for locale in Locale::shipped_complete() {
-            let localized = localize_purge_preview(&preview, *locale);
+            let localized = PurgePreview::new(&messages, &ops).render(*locale);
             if *locale == Locale::En {
                 assert_eq!(localized, preview);
                 continue;
@@ -2736,33 +2135,6 @@ mod tests {
                 localized.contains(remove.as_str()),
                 "{}: {localized}",
                 locale.tag()
-            );
-        }
-    }
-
-    #[test]
-    fn purge_preview_localized_copy_round_trips_the_english_canonical_lines() {
-        let messages = vec![
-            msg_text("user", "keep prompt"),
-            msg_text("assistant", "read 12 files"),
-        ];
-        let ops = vec![
-            PurgeOp::Remove { msg_id: 1 },
-            PurgeOp::Offload { msg_id: 2 },
-            PurgeOp::Replace {
-                msg_id: 2,
-                block_idx: 0,
-                pattern: compile_user_regex("read \\d+ files").unwrap(),
-                with: "read files".to_string(),
-            },
-        ];
-        let preview = format_purge_preview(&messages, &ops);
-        let templates = PurgePreviewTemplates::english();
-        for line in preview.lines() {
-            assert_eq!(
-                localize_purge_preview_line(line, Locale::En, &templates),
-                Some(line.to_string()),
-                "{preview}"
             );
         }
     }
@@ -2840,8 +2212,8 @@ mod tests {
         );
         assert!(preview.contains("\\n- remove message 99"), "{preview}");
 
-        let escaped_role = escape_preview_text(forged_role);
-        let localized = localize_purge_preview(&preview, Locale::ZhHans);
+        let escaped_role = forged_role.replace('\n', "\\n").replace('"', "\\\"");
+        let localized = PurgePreview::new(&messages, &ops).render(Locale::ZhHans);
         assert_eq!(
             localized.lines().count(),
             preview.lines().count(),
@@ -2905,9 +2277,8 @@ mod tests {
     #[test]
     fn purge_preview_localized_copy_covers_every_line_kind() {
         let (messages, ops) = preview_fixture();
-        let preview = format_purge_preview(&messages, &ops);
         for locale in Locale::shipped_complete() {
-            let localized = localize_purge_preview(&preview, *locale);
+            let localized = PurgePreview::new(&messages, &ops).render(*locale);
             let mut expected = vec![
                 localized_copy(
                     *locale,
@@ -2989,33 +2360,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn purge_preview_localization_passes_the_whole_preview_through_when_a_line_does_not_match() {
-        let messages = vec![
-            msg_text("user", "keep prompt"),
-            msg_text("assistant", "read 12 files"),
-        ];
-        let ops = vec![PurgeOp::Remove { msg_id: 1 }, PurgeOp::Remove { msg_id: 2 }];
-        let preview = format_purge_preview(&messages, &ops);
-        let localized = localize_purge_preview(&preview, Locale::ZhHans);
-        assert_ne!(localized, preview);
-        assert!(
-            localized.contains(
-                tr(Locale::ZhHans, MessageId::PurgePreviewRemove)
-                    .replace("{id}", "1")
-                    .replace("{role}", "user")
-                    .replace("{snippet}", "keep prompt")
-                    .as_str()
-            ),
-            "{localized}"
-        );
-
-        let mut drifted = PurgePreviewTemplates::english();
-        drifted.summary = "Purge preview: {ops} operation(s) on {messages} message(s).".to_string();
-        let untouched = localize_purge_preview_with(&preview, Locale::ZhHans, &drifted);
-        assert_eq!(untouched, preview);
     }
 
     #[test]

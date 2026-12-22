@@ -458,8 +458,8 @@ pub fn reopen_pending_question(app: &mut App) -> bool {
         .raise_matching(|view| view.user_input_request_id() == Some(tool_id.as_str()));
     if !raised {
         app.view_stack
-            .push(crate::tui::user_input::build_localized_view(
-                &tool_id,
+            .push(crate::tui::user_input::UserInputView::new(
+                tool_id,
                 request,
                 app.ui_locale,
             ));

@@ -2608,6 +2608,7 @@ pub(crate) fn ctrl_c_disposition(app: &App) -> CtrlCDisposition {
     } else if app.is_loading
         || app.is_compacting
         || app.manual_compaction_queued
+        || app.is_purging
         || app.goal_continuation_waiting
     {
         CtrlCDisposition::CancelTurn

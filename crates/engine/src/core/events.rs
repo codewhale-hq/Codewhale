@@ -752,6 +752,10 @@ pub enum Event {
         tokens_after: Option<u64>,
     },
 
+    PurgeCancelled {
+        message: String,
+    },
+
     /// Context purge failed.
     PurgeFailed {
         message: String,

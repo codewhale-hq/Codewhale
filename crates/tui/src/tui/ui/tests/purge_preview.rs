@@ -1,22 +1,59 @@
 use super::*;
 
-use crate::tui::ui::apply::{
-    apply_user_input_cancelled, apply_user_input_submitted, present_user_input_request,
-};
 use crate::tui::ui::approval_routing::resolve_stale_parent_request;
 use codewhale_engine::purge::{
-    PREVIEW_APPLY_LABEL, PREVIEW_CANCEL_LABEL, PREVIEW_REQUEST_ID_PREFIX, preview_confirmed,
-    preview_request,
+    PREVIEW_APPLY_LABEL, PREVIEW_CANCEL_LABEL, PREVIEW_REQUEST_ID_PREFIX, PairedPurgeChange,
+    PurgeChange, PurgeMatch, PurgePreview, PurgeTarget, preview_confirmed, preview_request,
 };
 use codewhale_localization::{Locale, MessageId, tr};
 use ratatui::{buffer::Buffer, layout::Rect};
 
 fn preview() -> codewhale_engine::tools::user_input::UserInputRequest {
-    preview_request(preview_detail())
+    let target = |message, role: &str, snippet: &str| PurgeTarget {
+        message,
+        role: role.to_string(),
+        snippet: snippet.to_string(),
+    };
+    preview_request(PurgePreview {
+        message_count: 8,
+        changes: vec![
+            PurgeChange::Remove(target(1, "user", "keep prompt")),
+            PurgeChange::Offload(target(4, "assistant", "archive me")),
+            PurgeChange::Replace {
+                message: 2,
+                block: 0,
+                pattern: "read \\d+ files".to_string(),
+                with: "read files".to_string(),
+                matched: Some(PurgeMatch {
+                    text: "read 12 files".to_string(),
+                    occurrences: 1,
+                }),
+            },
+            PurgeChange::Replace {
+                message: 3,
+                block: 0,
+                pattern: "missing pattern".to_string(),
+                with: "x".to_string(),
+                matched: None,
+            },
+        ],
+        paired: vec![
+            PairedPurgeChange {
+                target: target(6, "user", "paired removal result"),
+                paired_with: 5,
+                offloaded: false,
+            },
+            PairedPurgeChange {
+                target: target(8, "user", "paired offload result"),
+                paired_with: 7,
+                offloaded: true,
+            },
+        ],
+    })
 }
 
 fn preview_detail() -> &'static str {
-    "Purge preview: 6 operation(s) on 8 message(s). Nothing changes until you confirm.\n\
+    "Purge preview: 4 operation(s) on 8 message(s). Nothing changes until you confirm.\n\
      - remove message 1 (user, \"keep prompt\")\n\
      - offload message 4 (assistant, \"archive me\")\n\
      - replace message 2 block 0: /read \\d+ files/ → \"read files\" (matched: \"read 12 files\", 1 occurrence(s))\n\
@@ -65,7 +102,7 @@ fn without_cjk_spacing(text: &str) -> String {
 }
 
 const ENGLISH_FIXED_COPY: &[&str] = &[
-    "Purge preview: 6 operation(s) on 8 message(s). Nothing changes until you confirm.",
+    "Purge preview: 4 operation(s) on 8 message(s). Nothing changes until you confirm.",
     "operation(s)",
     "Nothing changes until you confirm.",
     "- remove message",
@@ -278,7 +315,7 @@ fn purge_preview_modal_localizes_fixed_copy_for_non_english_locale() {
         localized(
             Locale::ZhHans,
             MessageId::PurgePreviewSummary,
-            &[("ops", "6"), ("messages", "8")],
+            &[("ops", "4"), ("messages", "8")],
         ),
         localized(
             Locale::ZhHans,
@@ -463,7 +500,7 @@ fn every_shipped_locale_localizes_the_preview_detail() {
             localized(
                 *locale,
                 MessageId::PurgePreviewSummary,
-                &[("ops", "6"), ("messages", "8")],
+                &[("ops", "4"), ("messages", "8")],
             ),
             localized(
                 *locale,
@@ -677,4 +714,81 @@ async fn purge_preview_localized_submission_reaches_engine_as_canonical_response
         PREVIEW_APPLY_LABEL
     );
     assert!(app.pending_user_input_prompt.is_none());
+}
+
+#[tokio::test]
+async fn purge_choice_joins_the_transcript_in_the_language_it_was_shown() {
+    for (locale, cancel, label) in [
+        (Locale::ZhHans, false, MessageId::PurgePreviewApplyLabel),
+        (Locale::Fr, true, MessageId::PurgePreviewCancelLabel),
+        (Locale::En, false, MessageId::PurgePreviewApplyLabel),
+    ] {
+        let mut app = create_test_app();
+        app.ui_locale = locale;
+        let mut mock = mock_engine_handle();
+        let id = format!("{PREVIEW_REQUEST_ID_PREFIX}transcript");
+        present_user_input_request(&mut app, id, preview());
+        if cancel {
+            app.view_stack.handle_key(KeyEvent::from(KeyCode::Down));
+        }
+        let events = app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter));
+        let [ViewEvent::UserInputSubmitted { tool_id, response }] = events.as_slice() else {
+            panic!("expected submission, got {events:?}");
+        };
+        let handle = mock.handle.clone();
+        let (_, received) = tokio::join!(
+            apply_user_input_submitted(&mut app, &handle, tool_id.clone(), response.clone()),
+            mock.recv_user_input_submission(),
+        );
+        assert_eq!(
+            preview_confirmed(&received.expect("engine received the choice").1),
+            !cancel
+        );
+        let answers: Vec<&str> = app
+            .history
+            .iter()
+            .filter_map(|cell| match cell {
+                HistoryCell::Answer { content } => Some(content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            answers,
+            vec![tr(locale, label).as_ref()],
+            "{}",
+            locale.tag()
+        );
+    }
+}
+
+#[test]
+fn purge_preview_offers_only_apply_and_cancel() {
+    let mut app = create_test_app();
+    let id = format!("{PREVIEW_REQUEST_ID_PREFIX}two-choices");
+    present_user_input_request(&mut app, id, preview());
+    assert!(
+        !render_modal(&app).contains(tr(Locale::En, MessageId::UserInputOtherDescription).as_ref())
+    );
+}
+
+#[test]
+fn escape_and_ctrl_c_stop_a_purge_that_is_still_planning() {
+    let mut app = create_test_app();
+    app.is_purging = true;
+    assert_eq!(next_escape_action(&app, false), EscapeAction::CancelRequest);
+    assert_eq!(ctrl_c_disposition(&app), CtrlCDisposition::CancelTurn);
+
+    let mock = mock_engine_handle();
+    let mut streaming_text = String::new();
+    let mut clock =
+        codewhale_tui_kit::streaming::StreamDisplayClock::new(std::time::Duration::from_millis(33));
+    assert!(escape_cancel_request(
+        &mut app,
+        &mock.handle,
+        &mut streaming_text,
+        &mut clock
+    ));
+    assert!(mock.handle.is_cancelled());
+    assert!(app.is_purging, "the engine's own event settles the purge");
+    assert!(!app.suppress_stream_events_until_turn_complete);
 }
