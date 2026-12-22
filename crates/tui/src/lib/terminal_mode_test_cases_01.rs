@@ -913,7 +913,6 @@ fn fresh_launch_uses_selected_fleet_operator_unless_route_is_explicit() {
             workspace.path(),
             true,
             false,
-            true,
         )
         .expect("explicit route bypasses Fleet operator")
     );
@@ -924,20 +923,15 @@ fn fresh_launch_uses_selected_fleet_operator_unless_route_is_explicit() {
 
     let mut untrusted = base.clone();
     assert!(
-        !apply_selected_fleet_operator_for_launch(
-            &mut untrusted,
-            workspace.path(),
-            false,
-            false,
-            false,
-        )
-        .expect("untrusted or --no-project-config skips workspace Fleet operator")
+        !apply_selected_fleet_operator_for_launch(&mut untrusted, workspace.path(), false, false)
+            .expect("an untrusted folder's Fleet is skipped")
     );
     assert_eq!(
         untrusted.active_provider_identity().unwrap().provider,
         codewhale_config::ProviderKind::Openrouter
     );
     assert!(!untrusted.fleet_operator_route_applied);
+    crate::test_support::trust_workspace(workspace.path());
 
     let mut selected = base;
     assert!(
@@ -946,7 +940,6 @@ fn fresh_launch_uses_selected_fleet_operator_unless_route_is_explicit() {
             workspace.path(),
             false,
             false,
-            true,
         )
         .expect("selected operator applies")
     );
@@ -970,7 +963,6 @@ fn fresh_launch_uses_selected_fleet_operator_unless_route_is_explicit() {
         &mut reasoning_override,
         workspace.path(),
         false,
-        true,
         true,
     )
     .expect("explicit reasoning coexists with Fleet route");
@@ -996,9 +988,10 @@ fn selected_fleet_operator_load_error_redacts_paths_excerpts_and_opaque_name() {
     )
     .expect("invalid Fleet");
 
+    crate::test_support::trust_workspace(workspace.path());
     let mut config = Config::default();
     let message =
-        apply_selected_fleet_operator_for_launch(&mut config, workspace.path(), false, false, true)
+        apply_selected_fleet_operator_for_launch(&mut config, workspace.path(), false, false)
             .expect_err("invalid selected Fleet must fail")
             .to_string();
 

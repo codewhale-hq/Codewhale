@@ -1827,6 +1827,7 @@
   "FleetStoreErrorIo": "failed to read {path}: {message}",
   "FleetStoreErrorParse": "failed to parse {path}: {message}",
   "FleetStoreErrorNameTaken": "a fleet named `{name}` already exists at {path}; rename it or choose another name",
+  "FleetStoreErrorFolderNotTrusted": "This folder cannot choose a Fleet because it is not trusted, or --no-project-config is on. Run /trust on --save first, or select the Fleet for yourself.",
   "FleetModelsEmpty": "Your team is the session model only. Add one: /fleet add <provider> <model> [role…] (or ⇧F on a row in /model).",
   "FleetResultFinished": "Finished",
   "FleetResultPassed": "Passed",

@@ -279,6 +279,10 @@ pub enum FleetStoreError {
     Parse { path: String, message: String },
     #[error("a fleet named `{name}` already exists at {path}; rename it or choose another name")]
     NameTaken { name: String, path: String },
+    #[error(
+        "this folder cannot choose a Fleet because it is not trusted, or --no-project-config is on; run /trust on --save first, or select the Fleet for yourself"
+    )]
+    FolderNotTrusted,
 }
 
 impl FleetStoreError {
@@ -305,6 +309,9 @@ impl FleetStoreError {
             Self::NameTaken { name, path } => tr(locale, MessageId::FleetStoreErrorNameTaken)
                 .replace("{name}", name)
                 .replace("{path}", path),
+            Self::FolderNotTrusted => {
+                tr(locale, MessageId::FleetStoreErrorFolderNotTrusted).into_owned()
+            }
         }
     }
 }
@@ -995,16 +1002,34 @@ pub fn delete_fleet(
 /// The active selection: workspace selection wins, then the personal
 /// user-global default. Each file is scope-explicit; a workspace selection
 /// can never hide the personal Fleet — the personal default is only overridden
-/// for this folder, visibly.
+/// for this folder, visibly. A folder that is not trusted, or a session started
+/// with `--no-project-config`, uses only the personal selection.
 pub fn resolve_selected_fleet(workspace: &Path) -> Result<Option<SelectedFleet>, FleetStoreError> {
-    resolve_selected_fleet_with_workspace(workspace, true)
+    resolve_selected_fleet_with_workspace(workspace, workspace_selection_allowed(workspace))
+}
+
+fn workspace_selection_allowed(workspace: &Path) -> bool {
+    super::roster::project_agent_profiles_enabled()
+        && codewhale_runtime::config::is_workspace_trusted(workspace)
+}
+
+/// The Fleet this folder selects but an untrusted session does not use.
+#[must_use]
+pub fn ignored_workspace_selection(workspace: &Path) -> Option<String> {
+    let dir = workspace_fleets_dir(workspace);
+    if workspace_selection_allowed(workspace)
+        || personal_fleets_dir().is_ok_and(|personal| personal == dir)
+    {
+        return None;
+    }
+    read_selection(&dir)
 }
 
 /// Resolve the active Fleet selection, ignoring workspace-local
 /// `.codewhale/fleets/selected` when `allow_workspace_selection` is `false`
 /// (untrusted workspace or `--no-project-config`). Personal user-global
 /// selection still applies.
-pub fn resolve_selected_fleet_with_workspace(
+fn resolve_selected_fleet_with_workspace(
     workspace: &Path,
     allow_workspace_selection: bool,
 ) -> Result<Option<SelectedFleet>, FleetStoreError> {
@@ -1101,6 +1126,9 @@ pub fn set_selected(
     scope: FleetScope,
     workspace: &Path,
 ) -> Result<PathBuf, FleetStoreError> {
+    if scope == FleetScope::Workspace && !workspace_selection_allowed(workspace) {
+        return Err(FleetStoreError::FolderNotTrusted);
+    }
     let (root, dir) = ensure_fleets_dir(scope, workspace)?;
     let name = name.trim();
     let exists_in_scope = |target: FleetScope| {
@@ -1352,6 +1380,7 @@ mod tests {
         .unwrap();
         let fleet = sample_fleet();
         assert!(save_fleet(&fleet, FleetScope::Workspace, linked.path()).is_err());
+        crate::test_support::trust_workspace(linked.path());
         assert!(set_selected("DeepSeek Flash", FleetScope::Workspace, linked.path()).is_err());
         assert!(delete_fleet("DeepSeek Flash", FleetScope::Workspace, linked.path()).is_err());
         assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
@@ -1909,6 +1938,26 @@ role = "scout"
 
         // Workspace selection overrides for this folder only.
         save_fleet(&fleet, FleetScope::Workspace, ws.path()).unwrap();
+        assert!(matches!(
+            set_selected("DeepSeek Flash", FleetScope::Workspace, ws.path()),
+            Err(FleetStoreError::FolderNotTrusted)
+        ));
+        std::fs::write(
+            workspace_fleets_dir(ws.path()).join(SELECTED_FILE),
+            "DeepSeek Flash\n",
+        )
+        .unwrap();
+        assert_eq!(
+            selected_fleet(ws.path()).map(|selected| selected.scope),
+            Some(FleetScope::Personal),
+            "an untrusted folder's selection is not used"
+        );
+        assert_eq!(
+            ignored_workspace_selection(ws.path()).as_deref(),
+            Some("DeepSeek Flash")
+        );
+        crate::test_support::trust_workspace(ws.path());
+        assert_eq!(ignored_workspace_selection(ws.path()), None);
         set_selected("DeepSeek Flash", FleetScope::Workspace, ws.path()).unwrap();
         let sel = selected_fleet(ws.path()).expect("selected");
         assert_eq!(sel.scope, FleetScope::Workspace);
@@ -1927,6 +1976,7 @@ role = "scout"
         let dir = workspace_fleets_dir(ws.path());
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(SELECTED_FILE), "Missing Fleet\n").unwrap();
+        crate::test_support::trust_workspace(ws.path());
 
         let error = resolve_selected_fleet(ws.path()).expect_err("stale selection must fail");
         assert!(

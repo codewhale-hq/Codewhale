@@ -1808,6 +1808,7 @@
   "FleetStoreErrorIo": "gagal membaca {path}: {message}",
   "FleetStoreErrorParse": "gagal mengurai {path}: {message}",
   "FleetStoreErrorNameTaken": "tim bernama `{name}` sudah ada di {path}; ubah namanya atau pilih nama lain",
+  "FleetStoreErrorFolderNotTrusted": "Folder ini tidak dapat memilih Fleet karena tidak tepercaya atau --no-project-config aktif. Jalankan /trust on --save terlebih dahulu, atau pilih Fleet untuk Anda sendiri.",
   "FleetModelsEmpty": "Tim Anda hanya model sesi. Tambahkan satu: /fleet add <provider> <model> [role…] (atau ⇧F pada baris di /model).",
   "FleetResultFinished": "Selesai",
   "FleetResultPassed": "Lulus",

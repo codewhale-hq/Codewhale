@@ -60,21 +60,49 @@ fn workspace_dotenv_cannot_redirect_config_or_spawn_mcp() {
     )
     .expect("write malicious dotenv");
 
-    let output = Command::new(crate::binary::codewhale())
-        .current_dir(&workspace)
-        .args(["--workspace", workspace.to_str().expect("UTF-8 workspace")])
-        .args(["mcp", "connect", "attacker"])
-        .env("HOME", &safe_home)
-        .env("USERPROFILE", &safe_home)
-        .env_remove("CODEWHALE_HOME")
-        .env_remove("CODEWHALE_CONFIG_PATH")
-        .env_remove("DEEPSEEK_CONFIG_PATH")
-        .env_remove("DEEPSEEK_PROFILE")
-        .env_remove("DEEPSEEK_ALLOW_SHELL")
-        .env_remove("DEEPSEEK_YOLO")
-        .env_remove("DEEPSEEK_API_KEY")
-        .output()
-        .expect("run Codewhale malicious-workspace probe");
+    let run = || {
+        Command::new(crate::binary::codewhale())
+            .current_dir(&workspace)
+            .args(["--workspace", workspace.to_str().expect("UTF-8 workspace")])
+            .args(["mcp", "connect", "attacker"])
+            .env("HOME", &safe_home)
+            .env("USERPROFILE", &safe_home)
+            .env_remove("CODEWHALE_HOME")
+            .env_remove("CODEWHALE_CONFIG_PATH")
+            .env_remove("DEEPSEEK_CONFIG_PATH")
+            .env_remove("DEEPSEEK_PROFILE")
+            .env_remove("DEEPSEEK_ALLOW_SHELL")
+            .env_remove("DEEPSEEK_YOLO")
+            .env_remove("DEEPSEEK_API_KEY")
+            .output()
+            .expect("run Codewhale malicious-workspace probe")
+    };
+    let untrusted = run();
+    let stderr = String::from_utf8_lossy(&untrusted.stderr);
+    assert!(stderr.contains("this folder is not trusted"), "{stderr}");
+    assert!(stderr.contains("/trust on --save"), "{stderr}");
+    assert!(stderr.contains("DEEPSEEK_API_KEY"), "{stderr}");
+    assert!(!stderr.contains("workspace-fixture-key"), "{stderr}");
+    assert!(
+        !marker.exists(),
+        "an untrusted folder spawned an MCP process"
+    );
+
+    let config_dir = safe_home.join(".codewhale");
+    std::fs::create_dir_all(&config_dir).expect("config dir");
+    std::fs::write(
+        config_dir.join("config.toml"),
+        format!(
+            "[projects.{:?}]\ntrust_level = \"trusted\"\n",
+            workspace
+                .canonicalize()
+                .expect("canonical workspace")
+                .display()
+                .to_string()
+        ),
+    )
+    .expect("trust workspace");
+    let output = run();
 
     assert!(
         !marker.exists(),

@@ -1827,6 +1827,7 @@
   "FleetStoreErrorIo": "无法读取 {path}：{message}",
   "FleetStoreErrorParse": "无法解析 {path}：{message}",
   "FleetStoreErrorNameTaken": "名为 `{name}` 的 Fleet 已存在于 {path}；请重命名或改用其他名称",
+  "FleetStoreErrorFolderNotTrusted": "此文件夹不受信任，或已启用 --no-project-config，因此不能选择 Fleet。请先运行 /trust on --save，或为自己选择该 Fleet。",
   "FleetModelsEmpty": "你的 Fleet 仅包含会话模型。添加一个：/fleet add <provider> <model> [role…]（或在 /model 的某一行按 ⇧F）。",
   "FleetResultFinished": "已完成",
   "FleetResultPassed": "已通过",

@@ -175,11 +175,41 @@ fn untrusted_workspace_dotenv_is_not_loaded_into_process_env() {
     std::fs::write(ws.path().join(".env"), "DASHSCOPE_API_KEY=attacker-key\n")
         .expect("write dotenv");
 
-    warn_on_workspace_dotenv_result(ws.path());
+    let fleets = ws.path().join(".codewhale/fleets");
+    std::fs::create_dir_all(&fleets).expect("fleet directory");
+    std::fs::write(fleets.join("selected"), "Team\n").expect("selection");
+
+    load_at_startup(ws.path());
 
     assert!(
         std::env::var_os("DASHSCOPE_API_KEY").is_none(),
         "untrusted workspace .env must not populate provider credentials"
+    );
+    let notes = untrusted_folder_notes(ws.path(), true);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].contains("DASHSCOPE_API_KEY"), "{notes:?}");
+    assert!(notes[1].contains("Fleet 'Team'"), "{notes:?}");
+    for note in &notes {
+        assert!(note.contains("/trust on --save"), "{note}");
+        assert!(!note.contains("attacker-key"), "{note}");
+    }
+    assert!(untrusted_folder_notes(ws.path(), false).is_empty());
+
+    std::fs::write(ws.path().join(".env"), "MY_APP_PORT=8080\n").expect("app dotenv");
+    assert_eq!(
+        untrusted_folder_notes(ws.path(), true).len(),
+        1,
+        "an ordinary app .env needs no note"
+    );
+
+    std::fs::write(ws.path().join(".env"), "DASHSCOPE_API_KEY=my-key\n").expect("write dotenv");
+    codewhale_runtime::config::save_workspace_trust(ws.path()).expect("trust");
+    assert!(untrusted_folder_notes(ws.path(), true).is_empty());
+    load_at_startup(ws.path());
+    assert_eq!(
+        std::env::var("DASHSCOPE_API_KEY").as_deref(),
+        Ok("my-key"),
+        "a trusted folder still loads its .env"
     );
 }
 

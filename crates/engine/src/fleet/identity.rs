@@ -591,6 +591,7 @@ model = "qwen/qwen3.7-plus"
         )
         .unwrap();
         save_fleet(&fleet, FleetScope::Workspace, workspace.path()).unwrap();
+        crate::test_support::trust_workspace(workspace.path());
         set_selected(&fleet.name, FleetScope::Workspace, workspace.path()).unwrap();
         let roster = load_effective_roster(&Default::default(), workspace.path(), None);
         assert!(
@@ -886,6 +887,7 @@ model = "qwen/qwen3.7-plus"
         let workspace = tempfile::TempDir::new().expect("workspace");
         let fleets = workspace.path().join(".codewhale/fleets");
         std::fs::create_dir_all(&fleets).unwrap();
+        crate::test_support::trust_workspace(workspace.path());
         std::fs::write(fleets.join("selected"), "Broken\n").unwrap();
         std::fs::write(
             fleets.join("broken.toml"),

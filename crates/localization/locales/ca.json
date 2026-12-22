@@ -1808,6 +1808,7 @@
   "FleetStoreErrorIo": "no s'ha pogut llegir {path}: {message}",
   "FleetStoreErrorParse": "no s'ha pogut analitzar {path}: {message}",
   "FleetStoreErrorNameTaken": "ja existeix un equip anomenat `{name}` a {path}; canvia-li el nom o tria'n un altre",
+  "FleetStoreErrorFolderNotTrusted": "Aquesta carpeta no pot triar un Fleet perquè no és de confiança o perquè --no-project-config està activat. Executeu primer /trust on --save o seleccioneu el Fleet per a vós.",
   "FleetModelsEmpty": "El teu equip és només el model de la sessió. Afegeix-ne un: /fleet add <provider> <model> [role…] (o ⇧F en una fila de /model).",
   "FleetResultFinished": "Finalitzada",
   "FleetResultPassed": "Superada",

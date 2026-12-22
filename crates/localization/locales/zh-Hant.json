@@ -1825,6 +1825,7 @@
   "FleetStoreErrorIo": "無法讀取 {path}：{message}",
   "FleetStoreErrorParse": "無法解析 {path}：{message}",
   "FleetStoreErrorNameTaken": "名為 `{name}` 的 Fleet 已存在於 {path}；請重新命名或改用其他名稱",
+  "FleetStoreErrorFolderNotTrusted": "此資料夾不受信任，或已啟用 --no-project-config，因此無法選擇 Fleet。請先執行 /trust on --save，或為自己選擇該 Fleet。",
   "FleetModelsEmpty": "你的 Fleet 僅包含工作階段模型。新增一個：/fleet add <provider> <model> [role…]（或在 /model 的某一列按 ⇧F）。",
   "FleetResultFinished": "已完成",
   "FleetResultPassed": "已通過",

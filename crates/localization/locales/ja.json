@@ -1827,6 +1827,7 @@
   "FleetStoreErrorIo": "{path} の読み込みに失敗しました: {message}",
   "FleetStoreErrorParse": "{path} の解析に失敗しました: {message}",
   "FleetStoreErrorNameTaken": "`{name}` という名前のチームは既に {path} に存在します。名前を変更するか別の名前を選んでください",
+  "FleetStoreErrorFolderNotTrusted": "このフォルダは信頼されていないか、--no-project-config が有効なため、Fleet を選択できません。先に /trust on --save を実行するか、自分用に Fleet を選択してください。",
   "FleetModelsEmpty": "あなたの チーム はセッションのモデルのみです。追加: /fleet add <provider> <model> [role…]（または /model の行で ⇧F）。",
   "FleetResultFinished": "完了",
   "FleetResultPassed": "合格",

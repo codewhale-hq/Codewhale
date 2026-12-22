@@ -5,6 +5,13 @@ At process startup it may also load literal built-in-provider credentials from
 a workspace-local `.env` file. Use the tracked `.env.example` as the template;
 copy it to `.env`, then add only credential values.
 
+Codewhale reads a folder's `.env`, and uses the Fleet that folder selects, only
+when you trust the folder. In a folder you have not trusted, it names what it
+ignored at startup. To trust the folder, open Codewhale there, run
+`/trust on --save`, then start Codewhale again. Your own Fleet selection, saved
+keys, and exported variables work in every folder. `--no-project-config` ignores
+the folder's `.env` and Fleet selection, including for sub-agents.
+
 A workspace is not configuration authority. Codewhale therefore ignores
 config/profile/home paths, provider/model/base-URL routing, MCP/plugin state,
 approval/sandbox/shell posture, executable paths, runtime settings, and every

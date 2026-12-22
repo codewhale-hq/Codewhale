@@ -1827,6 +1827,7 @@
   "FleetStoreErrorIo": "không thể đọc {path}: {message}",
   "FleetStoreErrorParse": "không thể phân tích {path}: {message}",
   "FleetStoreErrorNameTaken": "đã có nhóm tên `{name}` tại {path}; hãy đổi tên hoặc chọn tên khác",
+  "FleetStoreErrorFolderNotTrusted": "Thư mục này không thể chọn Fleet vì chưa được tin cậy hoặc --no-project-config đang bật. Hãy chạy /trust on --save trước hoặc chọn Fleet cho riêng bạn.",
   "FleetModelsEmpty": "Nhóm của bạn chỉ gồm mô hình của phiên. Thêm một mô hình: /fleet add <provider> <model> [role…] (hoặc ⇧F trên một hàng trong /model).",
   "FleetResultFinished": "Đã hoàn thành",
   "FleetResultPassed": "Đạt",

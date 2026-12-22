@@ -3753,7 +3753,6 @@ mod tests {
         provider: Option<&str>,
     ) {
         use crate::fleet::store::{FleetFile, FleetMember, FleetScope, save_fleet, set_selected};
-
         let mut fleet = FleetFile::new("Manager Test Fleet".to_string(), None).unwrap();
         fleet.members = members
             .iter()
@@ -3770,6 +3769,7 @@ mod tests {
             })
             .collect();
         save_fleet(&fleet, FleetScope::Workspace, workspace).unwrap();
+        crate::test_support::trust_workspace(workspace);
         set_selected(&fleet.name, FleetScope::Workspace, workspace).unwrap();
     }
 
@@ -6937,6 +6937,7 @@ esac
         let tmp = TempDir::new().unwrap();
         let fleets = tmp.path().join(".codewhale/fleets");
         std::fs::create_dir_all(&fleets).unwrap();
+        crate::test_support::trust_workspace(tmp.path());
         std::fs::write(fleets.join("selected"), "Broken\n").unwrap();
         std::fs::write(
             fleets.join("broken.toml"),
@@ -6958,11 +6959,10 @@ esac
             )
             .expect_err("a broken explicit Fleet must block dispatch");
 
+        let message = format!("{error:#}");
         assert!(
-            error
-                .to_string()
-                .contains("Selected folder Fleet `Broken` is invalid or unreadable"),
-            "{error:#}"
+            message.contains("Selected folder Fleet `Broken` is invalid or unreadable"),
+            "{message}"
         );
         assert!(manager.rebuild_state().unwrap().runs.is_empty());
     }

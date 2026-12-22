@@ -1827,6 +1827,7 @@
   "FleetStoreErrorIo": "falha ao ler {path}: {message}",
   "FleetStoreErrorParse": "falha ao analisar {path}: {message}",
   "FleetStoreErrorNameTaken": "já existe uma equipe chamada `{name}` em {path}; renomeie-a ou escolha outro nome",
+  "FleetStoreErrorFolderNotTrusted": "Esta pasta não pode escolher um Fleet porque não é confiável ou porque --no-project-config está ativo. Execute /trust on --save primeiro ou selecione o Fleet para você.",
   "FleetModelsEmpty": "Sua equipe é apenas o modelo da sessão. Adicione um: /fleet add <provider> <model> [role…] (ou ⇧F em uma linha de /model).",
   "FleetResultFinished": "Concluída",
   "FleetResultPassed": "Aprovada",

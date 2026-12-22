@@ -1808,6 +1808,7 @@
   "FleetStoreErrorIo": "не удалось прочитать {path}: {message}",
   "FleetStoreErrorParse": "не удалось разобрать {path}: {message}",
   "FleetStoreErrorNameTaken": "команда с именем `{name}` уже существует в {path}; переименуйте её или выберите другое имя",
+  "FleetStoreErrorFolderNotTrusted": "Эта папка не может выбрать Fleet: она не доверенная или включён --no-project-config. Сначала выполните /trust on --save или выберите Fleet для себя.",
   "FleetModelsEmpty": "Ваша команда — только модель сессии. Добавьте модель: /fleet add <provider> <model> [role…] (или ⇧F на строке в /model).",
   "FleetResultFinished": "Завершено",
   "FleetResultPassed": "Проверено",
