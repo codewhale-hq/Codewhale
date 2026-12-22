@@ -744,4 +744,15 @@ mod tests {
         );
         assert!(!options[0].keyless);
     }
+
+    #[test]
+    fn a_specstream_key_alone_does_not_select_specstream() {
+        with_search_consent_env(&[], || {
+            let _key = EnvVarGuard::set("SPECSTREAM_API_KEY", "synthetic-specstream-key");
+            assert_eq!(
+                Config::default().search_provider_resolution().provider,
+                SearchProvider::Firecrawl
+            );
+        });
+    }
 }

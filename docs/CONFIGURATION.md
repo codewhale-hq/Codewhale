@@ -4033,7 +4033,7 @@ ignored:
 | SearXNG | `time_range` | `language`, as given |
 | Serply | not sent (undocumented) | `hl` language, `gl` country |
 | SearchApi | `time_period=last_day/last_week/last_month/last_year` | `hl` language, `gl` country |
-| SpecStream | not sent (no time window parameter) | `language`, `country` |
+| SpecStream | not sent (no time window parameter) | two-letter `language`, `country` |
 | DeepSeek | not sent | not sent (`localization` takes an IP address) |
 | Provider-native | declined; the search falls through to the configured provider | not sent |
 
@@ -4138,6 +4138,14 @@ from `data.sources`; a source with an empty snippet uses its joined
 search falls back to DuckDuckGo, then Bing, and the search receipt records that
 SpecStream was unavailable. This is a search-tool backend only; it does not add
 a SpecStream model provider.
+
+SpecStream is off until you choose it, and setting `SPECSTREAM_API_KEY` alone
+does not select it. Codewhale sends the search text (`q`), the result count
+(`num`), `speed=fast` and, when a locale is given, `language` and `country`.
+SpecStream keeps every charged call in your SpecStream account's history, and
+[its API documentation](https://specstream.ai/docs/search-api.md) states no
+retention period. An account API key with `finds:read` can read that history
+back. Do not send searches that should not be stored there.
 
 **DeepSeek** ([docs](https://api-docs.deepseek.com/guides/search)) uses
 `POST https://api.deepseek.com/v1/tools/search`. Set `provider = "deepseek"`

@@ -283,7 +283,7 @@ Schema: {"results":[{"title":"...","url":"https://...","snippet":"..."}]}
       pairs = [["q", query], ["num", String(max)], ...language === void 0 ? [] : [["hl", language]], ...region === void 0 ? [] : [["gl", region.toLowerCase()]]];
       break;
     case "specstream":
-      pairs = [["q", query], ["num", String(max)], ["speed", "fast"], ...language === void 0 ? [] : [["language", language]], ...region === void 0 ? [] : [["country", region.toLowerCase()]]];
+      pairs = [["q", query], ["num", String(max)], ["speed", "fast"], ...language === void 0 || language.length !== 2 ? [] : [["language", language]], ...region === void 0 ? [] : [["country", region]]];
       break;
     case "searchapi":
       pairs = [["q", query], ["engine", "google"], ["num", String(max)], ...window === void 0 ? [] : [["time_period", `last_${window}`]], ...language === void 0 ? [] : [["hl", language]], ...region === void 0 ? [] : [["gl", region.toLowerCase()]]];

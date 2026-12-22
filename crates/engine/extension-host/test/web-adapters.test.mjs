@@ -58,7 +58,8 @@ test('all thirteen providers use keyless plans without endpoint, model or creden
  assert.deepEqual(transform('web_request',{backend:'serply',query:'q',max_results:5,filters:transform('web_filters',{locale:'zh-CN',recency_days:null})}),{kind:'web_request',payload:null,pairs:[['q','q'],['num','5'],['hl','zh'],['gl','cn']]})
  assert.deepEqual(transform('web_request',{backend:'searchapi',query:'q',max_results:5,filters:transform('web_filters',{locale:'zh-CN',recency_days:3})}),{kind:'web_request',payload:null,pairs:[['q','q'],['engine','google'],['num','5'],['time_period','last_week'],['hl','zh'],['gl','cn']]})
  assert.deepEqual(transform('web_request',{backend:'searchapi',query:'q',max_results:10,filters:transform('web_filters',{locale:null,recency_days:null})}).pairs,[['q','q'],['engine','google'],['num','10']])
- assert.deepEqual(transform('web_request',{backend:'specstream',query:'q',max_results:5,filters:transform('web_filters',{locale:'zh-CN',recency_days:3})}),{kind:'web_request',payload:null,pairs:[['q','q'],['num','5'],['speed','fast'],['language','zh'],['country','cn']]})
+ assert.deepEqual(transform('web_request',{backend:'specstream',query:'q',max_results:5,filters:transform('web_filters',{locale:'zh-CN',recency_days:3})}),{kind:'web_request',payload:null,pairs:[['q','q'],['num','5'],['speed','fast'],['language','zh'],['country','CN']]})
+ assert.deepEqual(transform('web_request',{backend:'specstream',query:'q',max_results:5,filters:transform('web_filters',{locale:'fil-PH',recency_days:null})}).pairs,[['q','q'],['num','5'],['speed','fast'],['country','PH']])
  assert.deepEqual(transform('web_request',{backend:'specstream',query:'q',max_results:10,filters:transform('web_filters',{locale:null,recency_days:null})}).pairs,[['q','q'],['num','10'],['speed','fast']])
 })
 test('SpecStream reads the data envelope, falls back to highlights and ignores rows without a url',()=>{

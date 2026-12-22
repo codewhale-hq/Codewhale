@@ -1092,7 +1092,9 @@ base_url = "https://api.deepseek.com/beta"
 #                            #             also falls back to the SEARCHAPI_API_KEY env var
 #                            # specstream: https://specstream.ai/docs — ranked web sources
 #                            #             with snippets (speed=fast), needs api_key;
-#                            #             also falls back to the SPECSTREAM_API_KEY env var
+#                            #             also falls back to the SPECSTREAM_API_KEY env var.
+#                            #             Every charged call stays in your SpecStream account
+#                            #             history; SpecStream states no retention period
 # base_url = "https://search.example/" # optional DuckDuckGo-compatible HTML endpoint;
 #                                      # required SearXNG root or /search endpoint
 # api_key = "YOUR_SEARCH_KEY" # required for tavily, bocha, metaso, baidu, volcengine, sofya, serply, deepseek, searchapi and specstream; optional for firecrawl (raises the keyless quota); unused by searxng

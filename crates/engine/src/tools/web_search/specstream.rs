@@ -66,7 +66,10 @@ pub(super) async fn search(
         .send()
         .await
         .map_err(|error| {
-            ToolError::execution_failed(format!("SpecStream search request failed: {error}"))
+            ToolError::execution_failed(format!(
+                "SpecStream search request failed: {}",
+                error.without_url()
+            ))
         })?;
     let status = response.status();
     if !status.is_success() {
@@ -92,6 +95,14 @@ pub(super) async fn search(
     Ok(hosted.unwrap_or_else(|| parse_results(&parsed, max_results)))
 }
 
+pub(super) fn sends(key: &str, value: &str) -> bool {
+    match key {
+        "q" | "num" | "language" | "country" => true,
+        "speed" => value == "fast",
+        _ => false,
+    }
+}
+
 fn query_pairs(
     query: &str,
     filters: QueryFilters<'_>,
@@ -102,11 +113,11 @@ fn query_pairs(
         ("num".to_string(), max_results.to_string()),
         ("speed".to_string(), "fast".to_string()),
     ];
-    if let Some(language) = filters.language() {
+    if let Some(language) = filters.language().filter(|language| language.len() == 2) {
         pairs.push(("language".to_string(), language));
     }
     if let Some(region) = filters.region() {
-        pairs.push(("country".to_string(), region.to_ascii_lowercase()));
+        pairs.push(("country".to_string(), region));
     }
     pairs
 }
@@ -222,7 +233,23 @@ mod tests {
                 ("num", "3"),
                 ("speed", "fast"),
                 ("language", "ja"),
-                ("country", "jp"),
+                ("country", "JP"),
+            ])
+        );
+        let query = SearchQuery::new(
+            "balita".to_string(),
+            5,
+            None,
+            Vec::new(),
+            Some("fil-PH".to_string()),
+        );
+        assert_eq!(
+            query_pairs(&query.query, QueryFilters::of(&query), 3),
+            pairs(&[
+                ("q", "balita"),
+                ("num", "3"),
+                ("speed", "fast"),
+                ("country", "PH"),
             ])
         );
     }
@@ -429,5 +456,55 @@ mod tests {
         }
         let requests = server.received_requests().await.expect("recorded requests");
         assert_eq!(requests.len(), 8, "no redirect was followed");
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.url.path() != "/elsewhere")
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn an_oversized_success_is_refused_without_a_fallback() {
+        let _lock = lock_test_env();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("x".repeat(MAX_RESPONSE + 1)))
+            .mount(&server)
+            .await;
+        let _endpoint = test_endpoint::Override::set(server.uri());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let context = context(dir.path());
+
+        let error = search("anything", QueryFilters::default(), 5, 5_000, &context)
+            .await
+            .expect_err("the body is over the limit");
+        assert!(!error.content());
+        let message = error.error.to_string();
+        assert!(message.contains("exceeds the 1048576 byte"), "{message}");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_failed_connection_names_neither_the_query_nor_the_key() {
+        let _lock = lock_test_env();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        drop(listener);
+        let _endpoint = test_endpoint::Override::set(format!("http://{address}/v1/web-search"));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let context = context(dir.path());
+
+        let message = search("privatequery", QueryFilters::default(), 5, 5_000, &context)
+            .await
+            .expect_err("nothing is listening")
+            .error
+            .to_string();
+        assert!(
+            message.contains("SpecStream search request failed"),
+            "{message}"
+        );
+        assert!(!message.contains("privatequery"), "{message}");
+        assert!(!message.contains(KEY), "{message}");
     }
 }

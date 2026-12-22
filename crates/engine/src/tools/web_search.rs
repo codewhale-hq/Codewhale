@@ -111,13 +111,14 @@ async fn host_request(
                                 && (key != "num" || value == &max_results.to_string())
                         })
                     && proposal.pairs.iter().all(|(key, value)| {
+                        if backend == "specstream" {
+                            return specstream::sends(key, value);
+                        }
                         matches!(
                             key.as_str(),
                             "q" | "num" | "hl" | "gl" | "format" | "time_range" | "language"
                         ) || (backend == "searchapi"
                             && ((key == "engine" && value == "google") || key == "time_period"))
-                            || (backend == "specstream"
-                                && ((key == "speed" && value == "fast") || key == "country"))
                     })
             }
             "volcengine" => {

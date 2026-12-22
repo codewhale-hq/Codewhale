@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "54ed9b7223bce5bdad5f5b1062f063d62ac574eba8958b97c2312a6a4f6415d1"
+    "sha256": "f75bb6dd2f61a846bb929f1d3fab668c9d8d1beaada4d33e346dff4a48fa9279"
   },
   "features": [
     {
@@ -113,7 +113,7 @@
     {
       "id": "web-search",
       "name": "Web search",
-      "summary": "Searches and fetches the web for the agent, including DeepSeek Search (web.run, with the web_search alias).",
+      "summary": "Searches and fetches the web, including DeepSeek Search and optional SpecStream (web.run, with the web_search alias).",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
