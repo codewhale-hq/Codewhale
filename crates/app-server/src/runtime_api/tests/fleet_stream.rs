@@ -54,7 +54,7 @@ async fn an_event_saved_while_frames_are_sent_does_not_wait_for_the_fallback() -
         appends,
         wake,
     ));
-    stream.next().await.context("no truncation frame")??;
+    let _ = stream.next().await.context("no truncation frame")??;
     ledger.append_event(serde_json::from_value(json!({
         "seq": 1,
         "run_id": "fleet-stream",
@@ -63,7 +63,7 @@ async fn an_event_saved_while_frames_are_sent_does_not_wait_for_the_fallback() -
         "timestamp": "2026-01-01T00:00:01Z",
         "state": "starting",
     }))?)?;
-    tokio::time::timeout(FLEET_SSE_FALLBACK_POLL.mul_f32(0.8), stream.next())
+    let _ = tokio::time::timeout(FLEET_SSE_FALLBACK_POLL.mul_f32(0.8), stream.next())
         .await
         .context("the event waited for the fallback poll")?
         .context("the Fleet stream ended")??;

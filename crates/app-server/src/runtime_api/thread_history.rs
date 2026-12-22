@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use axum::{Json, extract::State};
+use axum::{Extension, Json, extract::State};
 use chrono::{DateTime, Utc};
 use codewhale_models::{ContentBlock, Message, Role};
 use codewhale_protocol::{
@@ -14,7 +14,9 @@ use codewhale_protocol::{
     LegacyThreadHistory, MAX_CANONICAL_HISTORY_BYTES, MAX_CANONICAL_HISTORY_ENTRIES,
 };
 
-use super::{ApiError, RuntimeApiState};
+use super::authority::{CallerAuthority, caller_authority};
+use super::{ApiError, RuntimeApiState, auth::RuntimeAuthCaller, map_thread_err};
+use codewhale_engine::automation_manager::AutomationManager;
 use codewhale_engine::runtime_threads::manager::history::{
     HistorySizeBound, history_owner_work, saved_document_digest,
 };
@@ -842,18 +844,76 @@ const CANONICAL_REQUEST_ENVELOPE_BYTES: usize = 64 * 1024;
 
 pub(super) async fn mutate_thread_history(
     State(state): State<RuntimeApiState>,
+    Extension(caller): Extension<RuntimeAuthCaller>,
     Json(request): Json<CanonicalThreadMutationRequest>,
 ) -> Result<Json<CanonicalThreadReceipt>, ApiError> {
-    mutate_thread_history_in_runtime(
-        &state.runtime_threads,
-        &state.sessions_dir,
-        state.config_path.as_deref(),
-        state.config_profile.as_deref(),
-        request,
-    )
+    let authority = caller_authority(&state, caller);
+    mutate_thread_history_as(state, authority, request).await
+}
+
+pub(super) async fn mutate_thread_history_as(
+    state: RuntimeApiState,
+    authority: CallerAuthority,
+    request: CanonicalThreadMutationRequest,
+) -> Result<Json<CanonicalThreadReceipt>, ApiError> {
+    let automations = admit_history_resume(&state, &authority, &request).await?;
+    tokio::spawn(async move {
+        let _automations = automations;
+        mutate_thread_history_in_runtime(
+            &state.runtime_threads,
+            &state.sessions_dir,
+            state.config_path.as_deref(),
+            state.config_profile.as_deref(),
+            request,
+        )
+        .await
+    })
     .await
+    .map_err(|error| ApiError::internal(format!("canonical history task failed: {error}")))?
     .map(Json)
     .map_err(|error| ApiError::conflict(error.to_string()))
+}
+
+async fn admit_history_resume(
+    state: &RuntimeApiState,
+    authority: &CallerAuthority,
+    request: &CanonicalThreadMutationRequest,
+) -> Result<Option<tokio::sync::OwnedMutexGuard<AutomationManager>>, ApiError> {
+    let CanonicalThreadMutation::Resume { source, options } = &request.mutation else {
+        return Ok(None);
+    };
+    if authority.is_owner() {
+        return Ok(None);
+    }
+    let config = state.runtime_threads.read_config().clone();
+    let Some(update) = decode_history_overrides(&options.overrides, &config, &request.workspace)
+        .await
+        .map_err(|error| ApiError::conflict(error.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let threads = match source {
+        CanonicalHistorySource::Thread {
+            runtime_thread_id, ..
+        } => vec![runtime_thread_id.clone()],
+        CanonicalHistorySource::SavedSession { session, .. } => {
+            let id = session
+                .pointer("/metadata/id")
+                .and_then(serde_json::Value::as_str);
+            state
+                .runtime_threads
+                .list_threads(ThreadListFilter::IncludeArchived, None)
+                .await
+                .map_err(map_thread_err)?
+                .into_iter()
+                .filter(|thread| id.is_some() && thread.session_id.as_deref() == id)
+                .map(|thread| thread.id)
+                .collect()
+        }
+    };
+    authority
+        .admit_thread_update(state, &threads, &update)
+        .await
 }
 
 /// The HTTP frontend and the inactive local mounted handoff invoke this same

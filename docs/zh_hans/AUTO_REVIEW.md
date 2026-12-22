@@ -1,7 +1,7 @@
 # Auto-Review
 
 > 英文原文：[AUTO_REVIEW.md](../AUTO_REVIEW.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-11-24。
+> 最后与英文同步日期（last synced with English revision）：2026-12-21。
 
 Auto-Review 是一种权限设置：Codewhale 自己审查每一次工具调用，而不是来问你。安全的调用直接运行，危险的调用被阻断并给出原因，拿不准的调用交给第二个模型单独判断这一次调用。只有少数确实需要人来决定的事才会问你。
 
@@ -24,6 +24,19 @@ Auto-Review 是一种权限设置：Codewhale 自己审查每一次工具调用�
 底线由你配置的阻断规则加上内置安全底线组成。它从不经过模型审查，在无人值守的工作中也不会等待审批卡片。它对一次调用做三件事之一。
 
 **放行**它能够证明安全的调用。这包括明确属于例行范围的工作区测试与构建命令，也包括带末尾 `2>&1` 或 `>/dev/null` 以及单个 `head`、`tail` 或字面 `grep` 过滤的同类命令。不包括 `cargo run`、非例行的 `make` 目标、`git add`、`git commit`、丢弃改动的标志，以及你自己的阻断规则点名的任何东西。
+
+只有整条参数都被识别时，命令才会放行：程序以不带路径的名称书写，每个选项都是底线认识的，写入的每个路径从运行目录算起都留在工作区内。底线按真实工具的方式解读选项，包括目标目录的各种写法。以下情况交给审查者：
+
+- 软件包安装与项目构建工具：`pip install`、`npm install`、`npm ci`、`npm update`、`npm outdated`、`cmake` 和 `ninja`。
+- 会运行程序或写入文件的选项。
+- 改变 shell 变量或设置的命令，包括带参数的 `set`。
+- 底线不认识的选项，或缩写的长选项。
+- 在 macOS 和 Linux 上，写在 `cp`、`mv`、`mkdir`、`touch` 或 `uniq` 第一个路径之后的选项，例如 `cp a b -v`。请把选项写在前面。
+- 以路径指定的程序，或带环境变量赋值、包装命令运行的程序。
+- 对隐藏文件或文件夹的 `cp` 和 `mv`，以及递归复制到当前文件夹或已有同名内容的文件夹。
+- 同一行中跟在 `cp`、`mv` 或 Git 写入之后的写入、`cd` 或其他 Git 命令，例如 `git switch topic && git status`；以及跟在 `mkdir` 之后的 Git 命令。
+
+底线接受的 Git 读取，无论单独运行还是与其他已接受的命令同在一行，都不会启动仓库自身设置中指定的程序，也会忽略你的全局与系统 Git 设置。如果 Codewhale 无法对某次读取做到这一点，例如 `cd` 到无法确定的目录之后，它会拒绝整行，并要求单独运行该读取。在 `sh`、`bash`、`zsh`、`dash`、`ksh` 以外的 shell 中，这也包括把 Git 读取与 Git 写入混在一起的行。底线接受的 Git 写入（`git switch`、`git checkout -b`、`git merge`、`git rebase`、`git cherry-pick` 和 `git reset --soft`）保留你自己的 Git 设置，并像在终端中一样运行仓库自己的钩子和已配置的程序。
 
 **直接阻断**：
 

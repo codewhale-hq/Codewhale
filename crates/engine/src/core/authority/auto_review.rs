@@ -1815,7 +1815,16 @@ fn shell_params_are_auto_review_routine(
         return false;
     }
 
-    routine::segments_are_on_the_floor(&split_shell_segments_for_review(command), params, workspace)
+    // The segments below are trimmed; the shell keeps unusual spaces as text.
+    let trimmed_differently = command.split(['\n', ';', '&', '|']).any(|segment| {
+        segment.trim() != codewhale_execpolicy::command_safety::trim_shell_blanks(segment)
+    });
+    !trimmed_differently
+        && routine::segments_are_on_the_floor(
+            &split_shell_segments_for_review(command),
+            params,
+            workspace,
+        )
 }
 
 fn shell_segment_is_exact_readonly_git_probe(segment: &str) -> bool {

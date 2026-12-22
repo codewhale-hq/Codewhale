@@ -1300,6 +1300,7 @@ fn sanitize_filename(input: &str) -> String {
 mod tests {
     use super::*;
     use crate::tools::spec::ToolSpec;
+    #[cfg(unix)]
     use codewhale_dependencies::ExternalTool as _;
 
     /// Recording an attempt reads the working-tree patch; repository diff

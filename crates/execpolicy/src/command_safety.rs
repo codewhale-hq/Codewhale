@@ -26,7 +26,7 @@
 //! Ported from opencode `packages/opencode/src/permission/arity.ts`.
 
 mod floor;
-pub use floor::{FloorCommand, floor_command};
+pub use floor::{FloorCommand, floor_command, trim_shell_blanks};
 
 // ── Arity dictionary ──────────────────────────────────────────────────────────
 
@@ -512,6 +512,26 @@ pub fn normalize_windows_command_paths(command: &str) -> String {
     out
 }
 
+/// Whether a POSIX shell, which runs the text as written, splits it into the
+/// same words as the normalized text the classifiers judge.
+fn readings_agree(command: &str, normalized: &str) -> bool {
+    if cfg!(windows) || command == normalized {
+        return true;
+    }
+    let words = |text: &str| {
+        shlex::split(text).map(|words| {
+            words
+                .into_iter()
+                .map(|word| {
+                    let word = word.replace('\\', "");
+                    word.strip_prefix('?').map(str::to_string).unwrap_or(word)
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    words(command) == words(normalized)
+}
+
 /// A whitespace-delimited word is treated as a Windows absolute path when it
 /// starts (after optional quotes) with a drive letter plus colon, a verbatim
 /// (`\\?\`/`\\.\`) prefix, or a UNC (`\\`) prefix.
@@ -929,6 +949,12 @@ pub fn agent_readonly_verdict(command: &str) -> Result<Vec<ReadonlySegment>, Rea
     if trimmed.is_empty() {
         return Err(ReadonlyRejection::new("program", "the command is empty"));
     }
+    if !readings_agree(command, &normalized) {
+        return Err(ReadonlyRejection::new(
+            "quoting",
+            "a backslash before a quote makes the words ambiguous",
+        ));
+    }
     let segments = lex_readonly_command(trimmed)?;
     for segment in &segments {
         agent_segment_verdict(&segment.command)?;
@@ -1201,34 +1227,6 @@ fn is_agent_readonly_sort(tokens: &[String]) -> bool {
     )
 }
 
-fn is_agent_readonly_uniq(tokens: &[String]) -> bool {
-    agent_text_filter_options_match(
-        tokens,
-        &[
-            "-c",
-            "-d",
-            "-D",
-            "-i",
-            "-u",
-            "-z",
-            "--count",
-            "--ignore-case",
-            "--repeated",
-            "--unique",
-            "--zero-terminated",
-        ],
-        &[
-            "-f",
-            "--skip-fields",
-            "-s",
-            "--skip-chars",
-            "-w",
-            "--check-chars",
-        ],
-        1,
-    )
-}
-
 fn is_agent_readonly_segment(segment: &str) -> bool {
     let segment = segment.trim();
     if segment.is_empty() {
@@ -1251,7 +1249,7 @@ fn is_agent_readonly_segment(segment: &str) -> bool {
         "npm" => false,
         "echo" | "printf" => is_agent_readonly_literal_print(&tokens),
         "sort" => is_agent_readonly_sort(&tokens),
-        "uniq" => is_agent_readonly_uniq(&tokens),
+        "uniq" => floor::is_agent_readonly_uniq(&tokens),
         "cut" => agent_text_filter_options_match(
             &tokens,
             &[
@@ -1443,8 +1441,10 @@ fn is_agent_readonly_literal_print(tokens: &[String]) -> bool {
     match tokens[0].as_str() {
         "echo" => tokens[1..].iter().all(literal),
         _ => {
-            tokens.get(1).is_some_and(|format| !format.starts_with('-'))
-                && tokens[1..].iter().all(literal)
+            tokens.get(1).is_some_and(|format| {
+                !format.starts_with('-') && !format.contains(r"\u") && !format.contains(r"\U")
+            }) && tokens[1..].iter().all(literal)
+                && floor::printf_only_prints(&tokens[1..])
         }
     }
 }
@@ -2683,7 +2683,7 @@ fn safe_command_arguments_are_read_only(
         "sed" => is_agent_readonly_sed(tokens),
         "sort" => is_agent_readonly_sort(tokens),
         // A second operand is the output file.
-        "uniq" => is_agent_readonly_uniq(tokens),
+        "uniq" => floor::is_agent_readonly_uniq(tokens),
         // `hostname NAME` sets the host name.
         "hostname" => args.iter().all(|arg| {
             arg.starts_with('-') && !arg.contains('F') && !floor::is_long_option(arg, "--file", 4)

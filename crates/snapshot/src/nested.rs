@@ -69,11 +69,11 @@ pub(super) fn add_work_tree(
     mode: &str,
 ) -> io::Result<()> {
     let nested = checked_out_repositories(&git, work_tree)?;
-    for batch in nested.chunks(UPDATE_INDEX_BATCH) {
+    let record = |paths: &[Vec<u8>]| -> io::Result<bool> {
         let mut command = git()?;
         command
             .args(["update-index", "--"])
-            .args(batch.iter().map(|path| path_from_git(path)))
+            .args(paths.iter().map(|path| path_from_git(path)))
             .current_dir(work_tree);
         let output = run_bounded_git(&mut command, "update-index")?;
         if !output.status.success() {
@@ -81,6 +81,14 @@ pub(super) fn add_work_tree(
                 error = %String::from_utf8_lossy(&output.stderr).trim(),
                 "snapshot kept the recorded commit of a nested repository"
             );
+        }
+        Ok(output.status.success())
+    };
+    for batch in nested.chunks(UPDATE_INDEX_BATCH) {
+        if !record(batch)? && batch.len() > 1 {
+            for path in batch.chunks(1) {
+                record(path)?;
+            }
         }
     }
     let mut command = git()?;

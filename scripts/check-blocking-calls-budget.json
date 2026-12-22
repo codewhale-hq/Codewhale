@@ -94,7 +94,7 @@
   },
   "crates/config/src/state_dirs.rs": {
     "path_canonicalize": 1,
-    "std_fs": 8
+    "std_fs": 7
   },
   "crates/config/src/user_constitution.rs": {
     "std_fs": 2
@@ -122,7 +122,8 @@
     "std_fs": 1
   },
   "crates/engine/src/core/authority/auto_review/routine.rs": {
-    "path_canonicalize": 2
+    "path_canonicalize": 3,
+    "std_fs": 1
   },
   "crates/engine/src/core/engine/tool_execution.rs": {
     "std_fs": 1
@@ -288,7 +289,10 @@
     "path_canonicalize": 2
   },
   "crates/engine/src/tools/workflow/mod.rs": {
-    "path_canonicalize": 4,
+    "path_canonicalize": 1
+  },
+  "crates/engine/src/tools/workflow/source.rs": {
+    "path_canonicalize": 3,
     "std_fs": 1
   },
   "crates/engine/src/tools/workflow/verified_candidate/mod.rs": {
@@ -299,13 +303,14 @@
     "path_canonicalize": 2
   },
   "crates/engine/src/voice.rs": {
-    "std_fs": 3
+    "std_fs": 2
   },
   "crates/engine/src/whale_soul.rs": {
     "std_fs": 1
   },
   "crates/execpolicy/src/path_target.rs": {
-    "path_canonicalize": 3
+    "path_canonicalize": 3,
+    "std_fs": 3
   },
   "crates/execpolicy/src/toml_rules.rs": {
     "std_fs": 1

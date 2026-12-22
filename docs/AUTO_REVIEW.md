@@ -48,9 +48,25 @@ target directory. These go to the reviewer:
 - Commands that change shell variables or settings, including `set` with
   arguments.
 - An option the floor does not know, or a shortened long option.
+- On macOS and Linux, an option after the first path of `cp`, `mv`, `mkdir`,
+  `touch` or `uniq`, such as `cp a b -v`. Put options first.
 - A program named by path or run with an environment assignment or wrapper.
 - `cp` and `mv` of hidden files or folders, and a recursive copy into the
-  current folder.
+  current folder or a folder that already holds the same name.
+- A write, a `cd` or another Git command that follows `cp`, `mv` or a Git write
+  in one line, such as `git switch topic && git status`, and a Git command that
+  follows `mkdir`.
+
+Git reads the floor accepts, alone or in a line with other accepted commands,
+start no program named in the repository's own settings and ignore your global
+and system Git settings. If Codewhale cannot apply this to a read, for example
+after a `cd` to a directory it cannot determine, it refuses the line and asks
+for the read to run on its own. In a shell other than `sh`, `bash`, `zsh`,
+`dash` or `ksh`, that includes a line that mixes a Git read with a Git write.
+The Git writes the floor accepts (`git switch`, `git checkout -b`,
+`git merge`, `git rebase`, `git cherry-pick` and `git reset --soft`) keep your
+own Git settings and run the repository's own hooks and configured programs,
+as they do in your terminal.
 
 **Blocks** outright:
 

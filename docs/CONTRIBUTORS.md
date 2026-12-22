@@ -43,6 +43,16 @@ visible credit in commits, the changelog or release notes, and this contributor 
 
 **Contributions**
 
+- **[Walternater](https://github.com/Walternater)** — first contribution: made `/purge` show every message it would remove, shorten or archive before it changes anything ([#7865](https://github.com/codewhale-hq/Codewhale/pull/7865)).
+- **[Specstreamai](https://github.com/Specstreamai)** — first contribution: added SpecStream as an optional web search provider ([#7676](https://github.com/codewhale-hq/Codewhale/pull/7676)).
+- **[l1lk](https://github.com/l1lk)** — asked to see which messages `/purge` would remove ([#7808](https://github.com/codewhale-hq/Codewhale/issues/7808)) and reported review receipts that recorded an unreadable reply as clean.
+- **[NieZhuZhu](https://github.com/NieZhuZhu)** — made a stalled compaction stop and keep the conversation ([#7870](https://github.com/codewhale-hq/Codewhale/pull/7870)).
+- **[manus-pi](https://github.com/manus-pi)** — reported shell commands and scheduled work that could run with more access than intended.
+- **[zachary-satterly](https://github.com/zachary-satterly)** — reported shell commands that Auto-Review should have sent to the reviewer.
+- **[yjhannis](https://github.com/yjhannis)** — reported copy commands whose target folder Auto-Review misread.
+- **[zt2misay2](https://github.com/zt2misay2)** — reported Git reads that could start programs named by a repository, and limits on scheduled work.
+- **[NarenAdithya14](https://github.com/NarenAdithya14)** — reported Git reads that could start programs named by a repository.
+- **[Root-Shashank](https://github.com/Root-Shashank)** — reported that other web pages could reach a Runtime started without authentication.
 - **[Zechariah-0703](https://github.com/Zechariah-0703)** — reported and fixed two approval issues in settings imports and delegated file edits.
 - **[gaord](https://github.com/gaord)** — proposed and built session roles, which tell a conversation what it is for ([#7764](https://github.com/codewhale-hq/Codewhale/pull/7764)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — found that repeated checks of an unchanged file waited for a timeout and supplied the first fix ([#7882](https://github.com/codewhale-hq/Codewhale/pull/7882)).

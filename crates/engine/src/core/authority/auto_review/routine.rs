@@ -821,6 +821,7 @@ pub(super) fn segments_are_on_the_floor(
         .flatten()
         .map(|directory| vec![directory]);
     let mut entries_may_have_moved = false;
+    let mut repository_may_have_changed = false;
     !segments.is_empty()
         && segments.iter().all(|segment| {
             if super::shell_segment_is_exact_readonly_git_probe(segment) {
@@ -832,7 +833,17 @@ pub(super) fn segments_are_on_the_floor(
             ) {
                 return false;
             }
-            match floor_command(segment) {
+            let Some(words) = shlex::split(segment) else {
+                return false;
+            };
+            let verb = words.first().map(String::as_str);
+            let command = floor_command(segment);
+            if (repository_may_have_changed && verb == Some("git"))
+                || (entries_may_have_moved && !matches!(command, Some(FloorCommand::Read)))
+            {
+                return false;
+            }
+            match command {
                 None => false,
                 Some(FloorCommand::Read) => true,
                 Some(FloorCommand::ChangeDirectory(target)) => {
@@ -848,17 +859,20 @@ pub(super) fn segments_are_on_the_floor(
                     true
                 }
                 Some(FloorCommand::WorkspaceWrite(mut paths)) => {
-                    let Some(words) = shlex::split(segment) else {
-                        return false;
-                    };
-                    if !paths.is_empty() && entries_may_have_moved {
+                    let made_folders = repository_may_have_changed;
+                    entries_may_have_moved |= !matches!(verb, Some("mkdir" | "touch"));
+                    repository_may_have_changed |= verb != Some("touch");
+                    if verb == Some("git")
+                        && !directories
+                            .as_ref()
+                            .is_some_and(|known| known.iter().all(|base| in_a_checkout(base)))
+                    {
                         return false;
                     }
-                    let verb = words.first().map(String::as_str);
-                    entries_may_have_moved |= matches!(verb, Some("cp" | "mv" | "git"));
                     if let Some(verb @ ("cp" | "mv")) = verb {
                         let bases = directories.as_deref().unwrap_or_default();
-                        if verb == "cp" && copy_may_merge_folders(bases, &words[1..]) {
+                        if verb == "cp" && copy_may_merge_folders(bases, &words[1..], made_folders)
+                        {
                             return false;
                         }
                         paths.extend(copied_entries(verb, &words[1..]));
@@ -877,9 +891,22 @@ pub(super) fn segments_are_on_the_floor(
         })
 }
 
-/// Whether a recursive copy can write into a folder that is already there,
-/// where a link deeper down would carry the write somewhere else.
-fn copy_may_merge_folders(bases: &[PathBuf], args: &[String]) -> bool {
+/// Whether Git finds the repository through a `.git` entry, not through files
+/// of the project that are laid out as a repository.
+fn in_a_checkout(directory: &Path) -> bool {
+    let present = |path: PathBuf| path.symlink_metadata().is_ok();
+    directory.canonicalize().is_ok_and(|directory| {
+        directory
+            .ancestors()
+            .find(|ancestor| present(ancestor.join(".git")) || present(ancestor.join("HEAD")))
+            .is_none_or(|ancestor| ancestor.join(".git").exists())
+    })
+}
+
+/// Whether a copy can write through a link: a recursive one into a folder that
+/// is already there, or any copy that writes the same destination twice.
+/// `made_folders` says that an earlier command in the line made folders.
+fn copy_may_merge_folders(bases: &[PathBuf], args: &[String], made_folders: bool) -> bool {
     let short = |flag: char| {
         args.iter().any(|arg| {
             arg.strip_prefix('-')
@@ -890,9 +917,6 @@ fn copy_may_merge_folders(bases: &[PathBuf], args: &[String]) -> bool {
     let long = |name: &str| args.iter().any(|arg| arg == name);
     let recursive =
         ['r', 'R', 'a'].into_iter().any(short) || long("--recursive") || long("--archive");
-    if !recursive {
-        return false;
-    }
     let entries = copied_entries("cp", args);
     let mut names = entries
         .iter()
@@ -900,6 +924,14 @@ fn copy_may_merge_folders(bases: &[PathBuf], args: &[String]) -> bool {
         .collect::<Vec<_>>();
     names.sort_unstable();
     names.dedup();
+    if names.len() != entries.len()
+        || (entries.len() > 1 && entries.iter().any(|entry| !entry.is_ascii()))
+    {
+        return true;
+    }
+    if !recursive {
+        return false;
+    }
     let paths = args
         .iter()
         .filter(|arg| !arg.starts_with('-'))
@@ -909,18 +941,20 @@ fn copy_may_merge_folders(bases: &[PathBuf], args: &[String]) -> bool {
         || paths
             .iter()
             .any(|path| path.ends_with(['/', '\\']) || path.ends_with('.'));
+    if made_folders && copies_contents && paths.len() > 1 {
+        return true;
+    }
     let exists = |base: &PathBuf, path: &str| base.join(path).symlink_metadata().is_ok();
-    names.len() != entries.len()
-        || bases.iter().any(|base| {
-            entries.iter().any(|entry| exists(base, entry))
-                || (copies_contents
-                    && entries.iter().any(|entry| {
-                        entry
-                            .rsplit_once('/')
-                            .is_some_and(|(directory, _)| exists(base, directory))
-                    }))
-                || (entries.is_empty() && !paths.is_empty())
-        })
+    bases.iter().any(|base| {
+        entries.iter().any(|entry| exists(base, entry))
+            || (copies_contents
+                && entries.iter().any(|entry| {
+                    entry
+                        .rsplit_once('/')
+                        .is_some_and(|(directory, _)| exists(base, directory))
+                }))
+            || (entries.is_empty() && !paths.is_empty())
+    })
 }
 
 fn git_discards(argv: &[&str]) -> bool {
@@ -1512,19 +1546,71 @@ mod tests {
     }
 
     #[test]
+    fn a_git_write_in_a_folder_laid_out_as_a_repository_goes_to_the_reviewer() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        std::fs::create_dir_all(ws.join(".git")).unwrap();
+        std::fs::create_dir_all(ws.join("sub")).unwrap();
+        std::fs::create_dir_all(ws.join("bare")).unwrap();
+        std::fs::write(ws.join("bare/HEAD"), "ref: refs/heads/main").unwrap();
+        for command in ["git switch topic", "cd sub && git switch topic"] {
+            assert!(auto_allows(json!({ "command": command }), ws), "{command}");
+        }
+        assert!(!auto_allows(
+            json!({ "command": "cd bare && git switch topic" }),
+            ws
+        ));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            std::fs::create_dir_all(ws.join("dangling")).unwrap();
+            symlink("refs/heads/main", ws.join("dangling/HEAD")).unwrap();
+            std::fs::create_dir_all(ws.join("bare/refs")).unwrap();
+            symlink("bare/refs", ws.join("docs")).unwrap();
+            for command in [
+                "cd dangling && git switch topic",
+                "cd docs && git switch -c topic",
+            ] {
+                assert!(!auto_allows(json!({ "command": command }), ws), "{command}");
+            }
+        }
+    }
+
+    #[test]
     fn a_write_after_a_move_in_the_same_line_goes_to_the_reviewer() {
         let dir = tempfile::tempdir().unwrap();
         for command in [
             "mv a/l l; cp f l",
             "cp a b && touch c",
             "git switch topic; cp a out",
+            "cp a b && git diff",
+            "mv a b; ls; git status -sb",
+            "git switch topic && git log -1",
+            "cp a/l b/l out",
+            "cp a/\u{e9} b/e\u{301} out",
+            "cp a/s b/\u{17f} out",
+            "mv a/l l && cd l && git switch -c x",
+            "mv a/l l && cd l && ls",
+            "git switch topic && cd sub && git merge x",
+            "cp a b && git merge topic",
+            "mkdir a/objects a/refs && cd a && git status",
+            "mkdir objects refs && git status",
+            "mkdir -p out && cp -R a/ c/ out",
+            "cp a out\u{a0} && ls",
+            "touch a\u{3000}; ls",
         ] {
             assert!(
                 !auto_allows(json!({ "command": command }), dir.path()),
                 "{command}"
             );
         }
-        for command in ["mkdir -p out && cp a out", "touch a; mv a b", "cp a b; ls"] {
+        for command in [
+            "mkdir -p out && cp a out",
+            "touch a; mv a b",
+            "cp a b; ls",
+            "touch a && git diff",
+            "mkdir -p a && cd a && touch b",
+        ] {
             assert!(
                 auto_allows(json!({ "command": command }), dir.path()),
                 "{command}"

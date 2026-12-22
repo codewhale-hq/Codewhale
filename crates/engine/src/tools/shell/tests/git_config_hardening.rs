@@ -504,3 +504,32 @@ async fn compositions_of_git_reads_block_repo_config_exec_vectors() {
     driver.assert_inert(&output.stdout, "background git diff");
     assert!(output.stdout.contains("+world"), "{}", output.stdout);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_reads_in_mixed_lines_block_repo_config_exec_vectors() {
+    let driver = RepoFixture::new(
+        "[diff \"x\"]\n\tcommand = sh -c 'echo RAN > {{CANARY}}; cat {{SECRET}}'",
+        Some("* diff=x\n"),
+        false,
+    );
+    let ctx = full_interactive_context(&driver.repo);
+    for cmd in [
+        "git diff --minimal",
+        "cd .; git diff",
+        "git diff && touch z",
+        "git diff && git branch",
+        "git reset --soft HEAD; git diff",
+    ] {
+        let result = LowercaseBashTool
+            .execute(json!({"command": cmd}), &ctx)
+            .await
+            .expect("accepted git read succeeds");
+        driver.assert_inert(&result.content, cmd);
+        assert!(
+            result.content.contains("+world"),
+            "{cmd}: {}",
+            result.content
+        );
+    }
+}

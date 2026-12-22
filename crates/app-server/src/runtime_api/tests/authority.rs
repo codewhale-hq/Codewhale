@@ -1,8 +1,32 @@
 use super::*;
 use axum::http::header;
 use codewhale_engine::automation_manager::SharedAutomationManager;
+use codewhale_engine::task_manager::{
+    ExecutionTask, TaskExecutionEvent, TaskExecutionResult, TaskExecutor, TaskStatus,
+    TaskTerminalReason,
+};
 
 const OWNER: &str = "owner-token";
+
+struct HeldExecutor;
+
+#[async_trait::async_trait]
+impl TaskExecutor for HeldExecutor {
+    async fn execute(
+        &self,
+        _task: ExecutionTask,
+        _events: mpsc::Sender<TaskExecutionEvent>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> TaskExecutionResult {
+        cancel.cancelled().await;
+        TaskExecutionResult {
+            status: TaskStatus::Canceled,
+            result_text: None,
+            error: None,
+            terminal_reason: TaskTerminalReason::Canceled,
+        }
+    }
+}
 
 struct Rig {
     origin: String,
@@ -22,6 +46,13 @@ impl Drop for Rig {
 
 impl Rig {
     async fn new(token: Option<&str>) -> Result<Option<Self>> {
+        Self::with_executor(token, None).await
+    }
+
+    async fn with_executor(
+        token: Option<&str>,
+        task_executor: Option<Arc<dyn TaskExecutor>>,
+    ) -> Result<Option<Self>> {
         let root = tempfile::tempdir()?;
         let (automation_tx, automation_rx) = oneshot::channel();
         let (web, web_nonce) = web::RuntimeWebState::new();
@@ -41,6 +72,7 @@ impl Rig {
                     automation_handles: Some(automation_tx),
                     web: Some(web),
                     mobile: Some(mobile),
+                    task_executor,
                     ..Default::default()
                 },
             )
@@ -517,6 +549,152 @@ async fn a_destination_raised_after_the_save_is_refused_on_the_next_request() ->
             let path = format!("{saved}/{action}");
             rig.refused_for_destination(label, headers, "POST", &path, json!({}))
                 .await?;
+        }
+    }
+    Ok(())
+}
+
+const RAISES: [(&str, &str); 5] = [
+    ("permission_posture", "\"full_access\""),
+    ("permission_posture", "\"auto_review\""),
+    ("auto_approve", "true"),
+    ("trust_mode", "true"),
+    ("mode", "\"yolo\""),
+];
+
+async fn assert_only_the_owner_raises(rig: &Rig, thread: &str) -> Result<()> {
+    let path = format!("/v1/threads/{thread}");
+    for (label, headers) in &rig.callers {
+        for (name, value) in RAISES {
+            let body = json!({name: serde_json::from_str::<Value>(value)?});
+            let message = rig.refused(label, headers, "PATCH", &path, body).await?;
+            assert!(message.contains(thread), "{message}");
+        }
+        let whale = json!({"whale_id": "helper"});
+        rig.refused(label, headers, "PATCH", &path, whale).await?;
+        let resume = codewhale_protocol::CanonicalThreadMutationRequest {
+            version: 1,
+            operation_key: "raise".into(),
+            expected_data_dir: "unused".into(),
+            expected_execution_scope: "unused".into(),
+            workspace: "unused".into(),
+            mutation: codewhale_protocol::CanonicalThreadMutation::Resume {
+                source: codewhale_protocol::CanonicalHistorySource::Thread {
+                    runtime_thread_id: thread.to_string(),
+                    expected_document_digest: "unused".into(),
+                },
+                options: codewhale_protocol::CanonicalHistoryOptions {
+                    overrides: json!({"approval_policy": "never"}),
+                    ..Default::default()
+                },
+            },
+        };
+        rig.refused(
+            label,
+            headers,
+            "POST",
+            "/v1/thread-history/mutate",
+            serde_json::to_value(&resume)?,
+        )
+        .await?;
+    }
+    let (_, stored) = rig.call(&rig.host, "GET", &path, Value::Null).await?;
+    assert_eq!(stored["thread"]["permission_posture"], "accept_edits");
+    assert_eq!(stored["thread"]["trust_mode"], false);
+    if !rig.host.is_empty() {
+        let body = json!({"permission_posture": "full_access", "trust_mode": true});
+        let (status, answer) = rig.call(&rig.host, "PATCH", &path, body).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["permission_posture"], "full_access");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sessions_cannot_raise_a_thread_that_scheduled_work_runs_in() -> Result<()> {
+    for token in [Some(OWNER), None] {
+        let Some(rig) = Rig::new(token).await? else {
+            return Ok(());
+        };
+        let (_, creator) = &rig.callers[0];
+        for (path, extra) in [
+            ("/v1/automations", json!({"status": "active"})),
+            ("/v1/automations", json!({"status": "paused"})),
+            ("/v1/triggers", Value::Null),
+        ] {
+            let thread = rig.thread(ordinary_thread()).await?;
+            let body = if path == "/v1/triggers" {
+                reminder(&thread)
+            } else {
+                let mut body = automation(extra);
+                body["destination_thread_id"] = json!(thread);
+                body
+            };
+            let (status, answer) = rig.call(creator, "POST", path, body).await?;
+            assert_eq!(status, StatusCode::CREATED, "{path}: {answer}");
+            assert_only_the_owner_raises(&rig, &thread).await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sessions_cannot_raise_a_thread_that_an_unfinished_task_runs_in() -> Result<()> {
+    for token in [Some(OWNER), None] {
+        let held = Some(Arc::new(HeldExecutor) as Arc<dyn TaskExecutor>);
+        let Some(rig) = Rig::with_executor(token, held).await? else {
+            return Ok(());
+        };
+        let (_, creator) = &rig.callers[0];
+        for _ in ["running", "queued"] {
+            let thread = rig.thread(ordinary_thread()).await?;
+            let body = json!({"prompt": "hello", "destination_thread_id": thread});
+            let (status, task) = rig.call(creator, "POST", "/v1/tasks", body).await?;
+            assert_eq!(status, StatusCode::CREATED, "{task}");
+            assert_only_the_owner_raises(&rig, &thread).await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sessions_may_lower_rename_and_archive_a_thread_with_scheduled_work() -> Result<()> {
+    for token in [Some(OWNER), None] {
+        let Some(rig) = Rig::new(token).await? else {
+            return Ok(());
+        };
+        for (label, headers) in &rig.callers {
+            let mut settings = full_access_thread();
+            settings["trust_mode"] = json!(true);
+            let thread = rig.thread(settings).await?;
+            rig.saved_to(&thread).await?;
+            let path = format!("/v1/threads/{thread}");
+            for body in [
+                json!({"title": "renamed"}),
+                json!({"mode": "plan"}),
+                json!({"permission_posture": "full_access"}),
+                json!({"trust_mode": false}),
+                json!({"permission_posture": "auto_review"}),
+                json!({"permission_posture": "ask", "allow_shell": false}),
+                json!({"permission_posture": "accept_edits"}),
+                json!({"archived": true}),
+            ] {
+                let (status, answer) = rig.call(headers, "PATCH", &path, body.clone()).await?;
+                assert_eq!(status, StatusCode::OK, "{label} {body}: {answer}");
+            }
+            let body = json!({"permission_posture": "full_access"});
+            rig.refused(label, headers, "PATCH", &path, body).await?;
+
+            let free = rig.thread(ordinary_thread()).await?;
+            let (status, answer) = rig
+                .call(
+                    headers,
+                    "PATCH",
+                    &format!("/v1/threads/{free}"),
+                    json!({"permission_posture": "full_access", "trust_mode": true}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{label}: {answer}");
         }
     }
     Ok(())

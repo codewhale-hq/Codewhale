@@ -145,8 +145,9 @@ async fn execute_ordinary(state: RuntimeApiState, request: RuntimeOwnerRequest) 
             serde_json::to_value(value)?
         }
         RuntimeOwnerRequest::UpdateThread { thread_id, body } => {
+            let authority = authority::CallerAuthority::owner(&state);
             let Json(value) =
-                api(update_thread(State(state), Path(thread_id), Json(decode(body)?)).await)?;
+                api(authority::update_thread(state, authority, thread_id, decode(body)?).await)?;
             serde_json::to_value(value)?
         }
         RuntimeOwnerRequest::GetGoal { thread_id } => {
@@ -168,8 +169,9 @@ async fn execute_ordinary(state: RuntimeApiState, request: RuntimeOwnerRequest) 
             serde_json::to_value(value)?
         }
         RuntimeOwnerRequest::HistoryMutate(body) => {
+            let authority = authority::CallerAuthority::owner(&state);
             let Json(value) =
-                api(thread_history::mutate_thread_history(State(state), Json(body)).await)?;
+                api(thread_history::mutate_thread_history_as(state, authority, body).await)?;
             serde_json::to_value(value)?
         }
         RuntimeOwnerRequest::HistoryLookup(body) => {
@@ -547,8 +549,10 @@ async fn execute_native(
             let headers = native_headers(&params.operation_key)?;
             let mut body = serde_json::to_value(params.body)?;
             body["cwds"] = json!([selected]);
+            let authority = authority::CallerAuthority::owner(&state);
             return native_response(api(create_automation_in_workspace(
                 state,
+                authority,
                 headers,
                 decode(body)?,
                 Some(selected.clone()),

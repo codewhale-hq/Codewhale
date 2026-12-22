@@ -1253,6 +1253,7 @@ struct TestServerOverrides {
     /// Stops the server through the product's own graceful-shutdown path.
     shutdown: Option<RuntimeServerShutdown>,
     stopped: Option<oneshot::Sender<()>>,
+    task_executor: Option<Arc<dyn codewhale_engine::task_manager::TaskExecutor>>,
 }
 
 async fn spawn_test_server_with_root_token_mobile_workspace_and_subagents(
@@ -1514,7 +1515,10 @@ async fn build_test_server(
             execution_limits: codewhale_engine::task_manager::TaskExecutionLimits::default(),
             human_waits_answerable: false,
         },
-        Arc::new(MockExecutor),
+        overrides
+            .task_executor
+            .clone()
+            .unwrap_or_else(|| Arc::new(MockExecutor)),
     )
     .await?;
     // A neighboring libtest may temporarily set CODEWHALE_RUNTIME_DIR.

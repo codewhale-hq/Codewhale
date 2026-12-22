@@ -442,15 +442,83 @@ const FLOOR: &[(&str, Rule)] = &[
     ("git reset --soft", Rule::GitWrite(&GIT_RESET_SOFT)),
 ];
 
+/// Trim only the blanks the shell drops; it keeps other Unicode spaces as part
+/// of a word.
+#[must_use]
+pub fn trim_shell_blanks(text: &str) -> &str {
+    if cfg!(windows) {
+        text.trim()
+    } else {
+        text.trim_matches([' ', '\t', '\n'])
+    }
+}
+
+/// Whether a dash word follows an operand. BSD tools stop reading options at
+/// the first operand and take such a word as a path.
+fn option_follows_operand(args: &[String], takes_value: impl Fn(&str) -> bool) -> bool {
+    let mut operand = false;
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        if word == "--" {
+            return operand;
+        }
+        if word.starts_with('-') && word != "-" {
+            if operand {
+                return true;
+            }
+            if takes_value(word) {
+                words.next();
+            }
+        } else {
+            operand = true;
+        }
+    }
+    false
+}
+
+pub(super) fn is_agent_readonly_uniq(tokens: &[String]) -> bool {
+    const VALUES: [&str; 6] = [
+        "-f",
+        "--skip-fields",
+        "-s",
+        "--skip-chars",
+        "-w",
+        "--check-chars",
+    ];
+    !option_follows_operand(&tokens[1..], |word| VALUES.contains(&word))
+        && super::agent_text_filter_options_match(
+            tokens,
+            &[
+                "-c",
+                "-d",
+                "-D",
+                "-i",
+                "-u",
+                "-z",
+                "--count",
+                "--ignore-case",
+                "--repeated",
+                "--unique",
+                "--zero-terminated",
+            ],
+            &VALUES,
+            1,
+        )
+}
+
 /// Recognize one command from its full argument list, or return `None` when
 /// any part of it needs a reviewer.
 #[must_use]
 pub fn floor_command(command: &str) -> Option<FloorCommand> {
-    let command = command.trim();
+    let command = trim_shell_blanks(command);
     if contains_shell_composition(command) {
         return None;
     }
-    let normalized = normalize_windows_command_paths(command);
+    let normalized = if cfg!(windows) {
+        normalize_windows_command_paths(command)
+    } else {
+        command.to_string()
+    };
     let tokens = shlex::split(&normalized)?;
     let refs = tokens.iter().map(String::as_str).collect::<Vec<_>>();
     if is_codewhale_readonly_invocation(&refs) {
@@ -472,6 +540,7 @@ pub fn floor_command(command: &str) -> Option<FloorCommand> {
         Rule::ChangeDirectory => {
             return match args {
                 [] => Some(FloorCommand::ChangeDirectory("~".to_string())),
+                [dir] if !cfg!(windows) && dir.contains('\\') => None,
                 [dir] if !dir.is_empty() && !dir.starts_with('-') => {
                     Some(FloorCommand::ChangeDirectory(dir.clone()))
                 }
@@ -480,7 +549,7 @@ pub fn floor_command(command: &str) -> Option<FloorCommand> {
         }
         _ => {}
     }
-    let literal = lex_readonly_command(normalized.trim())
+    let literal = lex_readonly_command(&normalized)
         .is_ok_and(|segments| segments.len() == 1 && segments[0].redirects.is_empty());
     if !literal || !globs_keep_the_reading(entry, rule, command, args) {
         return None;
@@ -562,7 +631,7 @@ fn globs_keep_the_reading(entry: &str, rule: Rule, command: &str, args: &[String
     let mut globbed_option = false;
     let mut chars = command.chars();
     while let Some(ch) = chars.next() {
-        if quote.is_none() && ch.is_whitespace() {
+        if quote.is_none() && matches!(ch, ' ' | '\t' | '\n') {
             at_start = true;
             option = false;
             continue;
@@ -604,6 +673,13 @@ fn expansions_only_read(command: &str, windows: bool) -> bool {
         || command.contains(['\u{201C}', '\u{201D}', '\u{201E}', '\u{201F}'])
         || command.contains("\\\n")
         || command.contains("\\\r")
+        || command
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\t' | '\n' | '\r'))
+        || (windows
+            && command.chars().any(|ch| {
+                matches!(ch, '\u{2013}'..='\u{2015}') || (!ch.is_ascii() && ch.is_whitespace())
+            }))
     {
         return false;
     }
@@ -685,7 +761,7 @@ fn printf_escapes_are_plain(format: &str) -> bool {
     true
 }
 
-fn printf_only_prints(args: &[String]) -> bool {
+pub(super) fn printf_only_prints(args: &[String]) -> bool {
     let Some((format, operands)) = args.split_first() else {
         return true;
     };
@@ -761,7 +837,18 @@ pub(super) fn workspace_write_paths(verb: &str, args: &[String]) -> Option<Vec<S
         _ => None,
     })?;
     let parsed = parse(grammar, args)?;
-    if parsed.operands.is_empty() {
+    let takes_value = |word: &str| match word.strip_prefix("--") {
+        Some(_) => grammar
+            .long_values
+            .split_whitespace()
+            .any(|name| name == word),
+        None => word
+            .chars()
+            .skip(1)
+            .find(|ch| grammar.values.contains(*ch) || grammar.attached.contains(*ch))
+            .is_some_and(|ch| grammar.values.contains(ch) && word.ends_with(ch)),
+    };
+    if parsed.operands.is_empty() || (!cfg!(windows) && option_follows_operand(args, takes_value)) {
         return None;
     }
     let target = parsed
@@ -799,7 +886,7 @@ pub(super) fn workspace_write_paths(verb: &str, args: &[String]) -> Option<Vec<S
     paths.extend(parsed.operands);
     paths
         .iter()
-        .all(|path| path_is_workspace_relative(path))
+        .all(|path| path_is_workspace_relative(path) && (cfg!(windows) || !path.contains('\\')))
         .then_some(paths)
 }
 
@@ -939,6 +1026,9 @@ fn git_format_is_known(value: &str) -> bool {
         }
         if matches!(chars.peek(), Some('+' | '-' | ' ')) {
             chars.next();
+            if chars.peek() == Some(&'%') {
+                return false;
+            }
         }
         if chars.next() == Some('G') {
             return false;
@@ -1080,6 +1170,74 @@ mod tests {
                 "{command}"
             );
         }
+    }
+
+    #[test]
+    fn text_the_shell_splits_differently_is_not_recognized() {
+        for command in [
+            "git log --format='%+%G?'",
+            "git log --format=%h\u{c}x*",
+            "rg a\u{b}b",
+        ] {
+            assert_eq!(floor_command(command), None, "{command:?}");
+        }
+        assert!(!expansions_only_read("cp a b \u{2013}Recurse", true));
+        assert!(!expansions_only_read("cp a b\u{a0}c", true));
+        assert!(expansions_only_read("echo \u{4f60}\u{3000}\u{597d}", false));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_backslash_cannot_hide_a_word_or_a_destination() {
+        for command in [
+            r#"rg e:\"x --pre=./x e:\" ."#,
+            r#"git diff e:\"x --output=a e:\""#,
+            r"cp 'a\b' out",
+            r"cp -r 's\d' out",
+            r"mv 'a\b' out",
+            r"cd 'e:\l'",
+            "uniq names.txt -c",
+            "uniq names.txt -d",
+            "cp a b -v",
+            "mv a b -v",
+            "cp a -f out",
+            "cp a b -- c",
+            "touch a -c",
+            "touch a -m",
+            "mkdir a -p",
+            r"cd '\\?\l'",
+            r"printf 'e:\u0025n' PATH",
+            r"printf 'e:\u0025d' PATH=7",
+            r"printf '\\?\u0025n' PATH",
+        ] {
+            assert_eq!(floor_command(command), None, "{command}");
+        }
+        assert!(
+            crate::command_safety::agent_readonly_verdict(r#"rg e:\"x --pre=./x e:\" ."#).is_err()
+        );
+        assert!(floor_command(r"rg 'e:\s+x' src").is_some());
+        for command in [
+            "uniq -c names.txt",
+            "uniq -f 1 names.txt",
+            "cp -v a b",
+            "cp -- a b",
+            "touch -d 2020-01-01 a",
+            "mkdir -m 755 -p a",
+        ] {
+            assert!(floor_command(command).is_some(), "{command}");
+        }
+        assert_eq!(
+            floor_command("touch a\u{a0}"),
+            Some(FloorCommand::WorkspaceWrite(vec!["a\u{a0}".to_string()]))
+        );
+        assert!(crate::command_safety::agent_readonly_verdict("uniq names.txt -c").is_err());
+        for command in ["printf 'x%n' PATH", r"printf 'e:\u0025n' PATH; uptime"] {
+            assert!(
+                crate::command_safety::agent_readonly_verdict(command).is_err(),
+                "{command}"
+            );
+        }
+        assert!(crate::command_safety::agent_readonly_verdict("printf '%s\\n' a").is_ok());
     }
 
     #[test]

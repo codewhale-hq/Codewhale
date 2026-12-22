@@ -4383,6 +4383,8 @@ async fn create_task(
     if req.model.is_none() && req.model_provider.is_none() && req.model_provider_id.is_none() {
         req.model = Some(runtime_request_model(&state.config.read(), None)?);
     }
+    let _automations = state.automations.lock().await;
+    authority::caller_authority(&state, caller).admit_task(&req)?;
     let task = state
         .task_manager
         .add_task(req)
@@ -10709,7 +10711,10 @@ async fn create_trigger(
         .filter(|id| !id.is_empty())
         .map(str::to_string);
     require_destination_thread(&state, destination.as_deref()).await?;
-    authority::caller_authority(&state, caller).admit_trigger(destination.as_deref())?;
+    let authority = authority::caller_authority(&state, caller);
+    authority
+        .admit_trigger(destination.as_deref())
+        .map_err(authority::refusal)?;
     let owner_session_id = req
         .owner_session_id
         .clone()
@@ -10737,8 +10742,18 @@ async fn create_trigger(
         "POST /v1/triggers",
         &req,
         StatusCode::CREATED,
-        |e| ApiError::bad_request(e.to_string()),
-        async { state.automations.lock().await.create_trigger(create) },
+        |e| {
+            if e.is::<authority::OwnerRequired>() {
+                authority::refusal(e)
+            } else {
+                ApiError::bad_request(e.to_string())
+            }
+        },
+        async {
+            let manager = state.automations.lock().await;
+            authority.admit_trigger(create.destination_thread_id.as_deref())?;
+            manager.create_trigger(create)
+        },
     )
     .await
 }
@@ -10788,12 +10803,14 @@ async fn create_automation(
     headers: HeaderMap,
     Json(req): Json<CreateAutomationRequest>,
 ) -> Result<Response, ApiError> {
-    authority::caller_authority(&state, caller).admit_create(&req)?;
-    create_automation_in_workspace(state, headers, req, None).await
+    let authority = authority::caller_authority(&state, caller);
+    authority.admit_create(&req).map_err(authority::refusal)?;
+    create_automation_in_workspace(state, authority, headers, req, None).await
 }
 
 async fn create_automation_in_workspace(
     state: RuntimeApiState,
+    authority: authority::CallerAuthority,
     headers: HeaderMap,
     req: CreateAutomationRequest,
     expected_workspace: Option<PathBuf>,
@@ -10810,8 +10827,10 @@ async fn create_automation_in_workspace(
         &req,
         StatusCode::CREATED,
         |e| {
-            if e.is::<codewhale_engine::runtime_threads::manager::ThreadWorkspaceMismatch>() {
-                map_thread_err(e)
+            if e.is::<codewhale_engine::runtime_threads::manager::ThreadWorkspaceMismatch>()
+                || e.is::<authority::OwnerRequired>()
+            {
+                authority::refusal(e)
             } else {
                 ApiError::bad_request(e.to_string())
             }
@@ -10832,7 +10851,10 @@ async fn create_automation_in_workspace(
                         manager.create_automation(req.clone())
                     },
                 ),
-                None => manager.create_automation(req.clone()),
+                None => {
+                    authority.admit_create(&req)?;
+                    manager.create_automation(req.clone())
+                }
             })
             .await
             .context("automation create admission worker failed")?
@@ -11461,25 +11483,12 @@ async fn thread_receipt(
 
 async fn update_thread(
     State(state): State<RuntimeApiState>,
+    axum::Extension(caller): axum::Extension<auth::RuntimeAuthCaller>,
     Path(id): Path<String>,
     Json(req): Json<UpdateThreadRequest>,
 ) -> Result<Json<ThreadRecord>, ApiError> {
-    let thread = state
-        .runtime_threads
-        .update_thread_with_shell_policy(
-            &id,
-            req,
-            state.config_path.as_deref(),
-            state.config_profile.as_deref(),
-        )
-        .await
-        .map_err(map_thread_err)?;
-    if thread.archived
-        && let Some(mobile) = state.mobile.as_ref()
-    {
-        mobile.revoke_remote_session(&id);
-    }
-    Ok(Json(thread))
+    let authority = authority::caller_authority(&state, caller);
+    authority::update_thread(state, authority, id, req).await
 }
 
 #[derive(Debug, Deserialize)]

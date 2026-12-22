@@ -68,8 +68,8 @@ use codewhale_sandbox::{
     CommandSpec, ExecEnv, SandboxManager, SandboxPolicy as ExecutionSandboxPolicy, SandboxType,
 };
 use git_reads::{
-    command_first_program, command_is_admitted_readonly_git, hardened_git_read_script,
-    has_git_dir_ancestor,
+    apply_git_read_env, command_first_program, command_is_admitted_readonly_git, git_read_env,
+    harden_git_argv, hardened_git_read_line, has_git_dir_ancestor, shell_accepts_assignments,
 };
 #[cfg(any(test, feature = "test-support"))]
 use output::new_shared_raw_output;
@@ -5863,58 +5863,9 @@ fn hardened_readonly_argv(command: &str) -> Result<(String, Vec<String>)> {
     // Even when repository/user configuration names a diff or signature
     // helper, these flags make Git keep the read inside its own process.
     if argv.first().is_some_and(|program| program == "git") {
-        // The agent read-only classifier admits `git -C <dir>` and
-        // `git --no-pager` before the subcommand; keep the preamble but
-        // locate the subcommand after it so the hardening flags splice in
-        // the right place. `-C` targets were already workspace-checked by
+        // `-C` targets were already workspace-checked by
         // `enforce_readonly_workspace_operands`.
-        let mut subcommand_index = 1;
-        while let Some(flag) = argv.get(subcommand_index) {
-            match flag.as_str() {
-                "--no-pager" => subcommand_index += 1,
-                "-C" => subcommand_index += 2,
-                _ => break,
-            }
-        }
-        let subcommand = argv
-            .get(subcommand_index)
-            .map(String::as_str)
-            .ok_or_else(|| {
-                anyhow!("classifier-approved Git read was missing its literal subcommand")
-            })?;
-        match subcommand {
-            "diff" => {
-                let at = subcommand_index + 1;
-                argv.splice(
-                    at..at,
-                    codewhale_dependencies::Git::REVIEW_DIFF_ARGS.map(String::from),
-                );
-            }
-            "log" | "show" => {
-                let at = subcommand_index + 1;
-                argv.splice(
-                    at..at,
-                    codewhale_dependencies::Git::REVIEW_DIFF_ARGS
-                        .into_iter()
-                        .chain(["--no-show-signature"])
-                        .map(String::from),
-                );
-            }
-            "blame" => {
-                let at = subcommand_index + 1;
-                argv.insert(at, "--no-textconv".to_string());
-            }
-            "status" => {
-                let at = subcommand_index + 1;
-                argv.insert(at, "--ignore-submodules=dirty".to_string());
-            }
-            "ls-files" | "grep" => {}
-            _ => {
-                return Err(anyhow!(
-                    "classifier-approved Git read did not keep its subcommand in argv[1]"
-                ));
-            }
-        }
+        harden_git_argv(&mut argv)?;
     }
 
     let program = argv.remove(0);
@@ -7735,16 +7686,14 @@ impl ToolSpec for BashTool {
         let auto_approved_readonly_git = auto_approved_readonly
             && command_first_program(command)
                 .is_some_and(|program| matches!(program.as_str(), "git" | "gh"));
-        let git_read_script =
+        let git_read_line =
             if read_only_shell || auto_approved_readonly_git || input.get("skill_script").is_some()
             {
                 None
             } else {
-                hardened_git_read_script(command)
+                hardened_git_read_line(command, shell_accepts_assignments())
                     .map_err(|e| ToolError::permission_denied(e.to_string()))?
             };
-        let harden_git_env =
-            read_only_shell || auto_approved_readonly_git || git_read_script.is_some();
         let mut extra_env = if read_only_shell {
             // shell_env hooks are arbitrary operator-configured processes.
             // They cannot run inside the evidence-only execution boundary.
@@ -7789,79 +7738,25 @@ impl ToolSpec for BashTool {
             }
             extra_env.insert(READONLY_ENV_MARKER.to_string(), "1".to_string());
         }
-        if harden_git_env {
-            let null_device = if cfg!(windows) { "NUL" } else { "/dev/null" };
-            let inert_git_helper = codewhale_dependencies::Git::INERT_HELPER;
-            extra_env.retain(|key, _| {
-                let upper = key.to_ascii_uppercase();
-                !upper.starts_with("GIT_CONFIG_KEY_") && !upper.starts_with("GIT_CONFIG_VALUE_")
-            });
-            extra_env.insert("GIT_OPTIONAL_LOCKS".to_string(), "0".to_string());
-            extra_env.insert("GIT_NO_LAZY_FETCH".to_string(), "1".to_string());
-            extra_env.insert("GIT_NO_REPLACE_OBJECTS".to_string(), "1".to_string());
-            extra_env.insert("GIT_PAGER".to_string(), String::new());
-            extra_env.insert("PAGER".to_string(), String::new());
-            // Ignore user/system Git configuration and replace any repository
-            // external diff/gpg/ssh/editor/askpass helper with a fixed inert
-            // executable. Repository config and attributes are attacker-controlled
-            // evidence inputs; a nominal `git diff/log/show/status/blame` must not
-            // turn them into programs.
-            extra_env.insert("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string());
-            extra_env.insert("GIT_CONFIG_GLOBAL".to_string(), null_device.to_string());
-            extra_env.insert("GIT_CONFIG_PARAMETERS".to_string(), String::new());
-            extra_env.insert(
-                "GIT_EXTERNAL_DIFF".to_string(),
-                inert_git_helper.to_string(),
-            );
-            extra_env.insert("GIT_ATTR_NOSYSTEM".to_string(), "1".to_string());
-            extra_env.insert("GIT_SSH_COMMAND".to_string(), inert_git_helper.to_string());
-            extra_env.insert("GIT_EDITOR".to_string(), inert_git_helper.to_string());
-            extra_env.insert("GIT_ASKPASS".to_string(), inert_git_helper.to_string());
-            let mut count = 0usize;
-            for (key, value) in codewhale_dependencies::Git::REVIEW_BASE_CONFIG
-                .into_iter()
-                .chain(codewhale_dependencies::Git::READ_ONLY_CONFIG)
-            {
-                extra_env.insert(format!("GIT_CONFIG_KEY_{count}"), key.to_string());
-                extra_env.insert(format!("GIT_CONFIG_VALUE_{count}"), value.to_string());
-                count += 1;
+        let git_start = working_dir
+            .as_deref()
+            .map_or(context.workspace.as_path(), std::path::Path::new);
+        let git_read_script = if let Some(line) = git_read_line {
+            line.prepare(git_start, &mut extra_env).await?
+        } else {
+            if read_only_shell || auto_approved_readonly_git {
+                // A working-tree read (diff, status, blame) runs the repository's
+                // clean filters and diff drivers; discover and neutralize every
+                // dynamic repository driver key.
+                let git_dirs = readonly_git_dirs_with_cwd_repo(
+                    command,
+                    git_start,
+                    enforced_readonly || !policy_readonly,
+                );
+                apply_git_read_env(&mut extra_env, git_read_env(git_dirs).await?);
             }
-            // A working-tree read (diff, status, blame) runs the repository's
-            // clean filters and diff drivers; discover and neutralize every
-            // dynamic repository driver key.
-            let git_dirs = readonly_git_dirs_with_cwd_repo(
-                command,
-                working_dir
-                    .as_deref()
-                    .map_or(context.workspace.as_path(), std::path::Path::new),
-                enforced_readonly || !policy_readonly,
-            );
-            let overrides = tokio::task::spawn_blocking(move || {
-                let mut overrides = std::collections::BTreeMap::new();
-                for dir in git_dirs {
-                    for (key, value) in
-                        codewhale_dependencies::Git::review_shell_config_overrides(&dir)?
-                    {
-                        overrides.insert(key, value);
-                    }
-                }
-                anyhow::Ok(overrides)
-            })
-            .await
-            .map_err(|e| ToolError::execution_failed(format!("git task panicked: {e}")))?
-            .map_err(|e| {
-                ToolError::permission_denied(format!(
-                    "Read-only shell could not inspect the repository's Git configuration: {e:#}"
-                ))
-            })?;
-            for (key, value) in overrides {
-                extra_env.insert(format!("GIT_CONFIG_KEY_{count}"), key);
-                extra_env.insert(format!("GIT_CONFIG_VALUE_{count}"), value.to_string());
-                count += 1;
-            }
-            extra_env.insert("GIT_CONFIG_COUNT".to_string(), count.to_string());
-            extra_env.insert(GIT_HARDENING_ENV_MARKER.to_string(), "1".to_string());
-        }
+            None
+        };
         insert_agent_mark_env(&mut extra_env, context);
 
         let command_expense = infer_command_expense(command);

@@ -2513,18 +2513,33 @@ Runtime started with `--insecure-no-auth`:
   `POST /v1/triggers` answers the same for its `thread_id`. The message names
   `destination_thread_id` when the thread is the reason. `allow_shell: true` on
   the request is accepted only when the host's own `allow_shell` setting is on.
+  When the host leaves `allow_shell` unset, conversations have shell on, because
+  a person is there to answer its approval prompts, but new background tasks do
+  not, because they run with nobody watching.
 - Editing, running, resuming or adopting an automation that was saved with one
   of them or with such a destination, running its missed occurrence, or
   changing its missed-run policy, answers the same `403`. An edit that turns the
   settings off, clears the destination or names an ordinary thread is accepted.
+- `PATCH /v1/threads/{id}`, and a history resume with permission overrides,
+  answer the same `403` when they would raise a thread above these limits while
+  an active or paused automation, a `pending` or `dispatching` trigger, or a
+  queued or running task runs in it. A paused automation counts because it can
+  still be resumed or run by hand. Assigning a `whale_id` to such a thread needs
+  a `permission_posture` within the limits in the same request. Lowering,
+  renaming and archiving the thread always work, and so does raising a thread
+  that has no such work.
 - Pausing, deleting and skipping a missed occurrence always work, and so does
   canceling a trigger.
 
+Apart from these limits, web sessions, mobile sessions and device client tokens
+with `drive` intent act as the operator for conversations and turns: they can
+create a conversation or send a turn with any access the host allows.
+
 The destination is read when one of these requests arrives, not when a scheduled
-run starts. Saved automations and triggers do not record who made them, so if a
-thread's access is raised later, work already saved for it runs with the raised
-access. Before you raise a thread, review the automations and triggers that name
-it: `GET /v1/automations` and `GET /v1/triggers?thread_id=`.
+run starts. Saved automations and triggers do not record who made them, so if
+the owner raises a thread's access later, work already saved for it runs with
+the raised access. Before you raise a thread, review the automations and
+triggers that name it: `GET /v1/automations` and `GET /v1/triggers?thread_id=`.
 
 **Delayed triggers** (one-shot messages; the HTTP face of `send_later`)
 - `GET /v1/triggers?thread_id=&status=&limit=50` — newest first; `thread_id`
