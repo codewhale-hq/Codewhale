@@ -110,11 +110,13 @@ export interface CapabilityView {
   summary: string;
 }
 
+const CORRECTED_SUMMARIES: ReadonlySet<string> = new Set(["telemetry"]);
+
 export function capabilityView(feature: Feature, context: CapabilityContext): CapabilityView | null {
   const availability = capabilityAvailability(feature, context);
   if (availability === "hidden") return null;
   const tagged = availability === "released" ? baselineFor(context)?.features.find((row) => row.id === feature.id) : undefined;
-  return { feature, availability, name: tagged?.name ?? feature.name, summary: tagged?.summary ?? feature.summary };
+  return { feature, availability, name: tagged?.name ?? feature.name, summary: CORRECTED_SUMMARIES.has(feature.id) ? feature.summary : tagged?.summary ?? feature.summary };
 }
 
 export function capabilityViews(context: CapabilityContext, features: readonly Feature[] = FEATURE_CATALOGUE.features): CapabilityView[] {

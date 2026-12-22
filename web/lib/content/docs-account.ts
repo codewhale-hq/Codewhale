@@ -126,10 +126,10 @@ const EN: DocsPageDict = {
       title: "Export your data or delete your account",
       blocks: [
         {
-          p: "Today you do this in one of two places. In the desktop app, open Settings, Account, Data & privacy. Press Export my data to save a copy, or Schedule account deletion to start deletion. After 30 days Codewhale can permanently delete the account, and you can cancel before deletion starts. Files on your computer stay there.",
+          p: "To save a copy of your account records, open Settings, Account, Data & privacy in the desktop app and press Export my data. If you cannot sign in, email help@codewhale.net and ask for an export.",
         },
         {
-          p: "From any surface, you can also email help@codewhale.net and ask for an export or a deletion.",
+          p: "You cannot delete your account in the app yet. To ask us to delete your account and its data, email help@codewhale.net from the address on your account. A person will confirm your request and delete your cloud computers. We cannot erase all remaining account data yet, and we will tell you when it is erased and what we must keep. Files on your computer stay there.",
         },
       ],
     },
@@ -309,10 +309,10 @@ const ZH: DocsPageDict = {
       title: "导出数据或删除账户",
       blocks: [
         {
-          p: "目前有两个途径。在桌面应用中打开设置、账户、数据与隐私：点击导出我的数据可保存一份副本，点击安排账户删除即可开始删除。30 天后 Codewhale 可以永久删除账户，在删除开始前你可以取消。你电脑上的文件会保留。",
+          p: "要保存一份账户记录，请在桌面应用中打开设置、账户、数据与隐私，点击导出我的数据。如果无法登录，请发邮件到 help@codewhale.net 请求导出。",
         },
         {
-          p: "你也可以在任何入口发邮件到 help@codewhale.net，请求导出或删除。",
+          p: "目前还不能在应用中删除账户。如需请求删除账户及其数据，请用账户所用的邮箱地址发邮件到 help@codewhale.net。我们会由专人确认你的请求并删除你的云端计算机。目前我们还无法清除其余全部账户数据；清除完成后，我们会告知你，并说明必须保留哪些内容。你电脑上的文件会保留。",
         },
       ],
     },

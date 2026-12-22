@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "565da2eab775c7f90a021bcd369b34b91a9932fbf239fc366b2ba740c96b030c"
+    "sha256": "5ad0076039c9022225924d0c8325cc30a65a30354a663589f5aa881a662a4df9"
   },
   "features": [
     {
@@ -1371,7 +1371,7 @@
     {
       "id": "telemetry",
       "name": "Telemetry",
-      "summary": "Anonymous aggregate usage counts, disclosed at first launch, with a saved off switch.",
+      "summary": "Usage counts tied to a random install id that changes every 90 days. Disclosed at first launch, with a saved off switch.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

@@ -1014,7 +1014,7 @@ owner = "crates/tui/src/tui/work_surface/terminal.rs"
 [[feature]]
 id = "telemetry"
 name = "Telemetry"
-summary = "Anonymous aggregate usage counts, disclosed at first launch, with a saved off switch."
+summary = "Usage counts tied to a random install id that changes every 90 days. Disclosed at first launch, with a saved off switch."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/TELEMETRY.md"

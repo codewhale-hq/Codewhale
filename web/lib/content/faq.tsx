@@ -205,7 +205,9 @@ base_url = "https://your-gateway.example/v1"`}
     a: (
       <>
         The Codewhale runtime, workspace state, and audit log stay on your machine.
-        Codewhale counts anonymous usage by default and says so at first launch.
+        Codewhale counts usage by default and says so at first launch. Each report
+        carries a random install id that is replaced every 90 days, so reports are
+        not anonymous.
         Turning it off is a saved choice that later versions keep; showing the notice
         never records any acceptance on your behalf. While on, a
         session posts aggregate session, feature, and error counts
@@ -516,7 +518,7 @@ base_url = "https://your-gateway.example/v1"`}
     q: "我的代码安全吗？Codewhale 使用什么沙箱机制？",
     a: (
       <>
-        Codewhale 运行时、工作区状态与审计日志保留在你的机器上。Codewhale 默认统计匿名使用量，并在首次启动时告知你。
+        Codewhale 运行时、工作区状态与审计日志保留在你的机器上。Codewhale 默认统计使用量，并在首次启动时告知你。每份报告都带有一个每 90 天更换一次的随机安装 id，因此报告并不是匿名的。
         关闭是会被后续版本保留的选择；显示告知绝不会代你记录任何同意。开启时，会话只会把聚合的会话、功能与错误计数以及封闭枚举 POST 到 telemetry.codewhale.net 上的第一方端点，
         那是一个 Cloudflare Worker，完整源码就在仓库里。
         它的存储中没有 IP、国家或地理位置列，不记录请求日志，保留期固定为三个月。

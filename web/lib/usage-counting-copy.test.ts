@@ -1,8 +1,16 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { capabilityView, runtimeCapabilityContext } from "./capabilities";
+import { getDocsAccount } from "./content/docs-account";
+import { faqEn, faqZh } from "./content/faq";
 import { USAGE_COUNTING_COPY } from "./content/usage-counting";
+import { FACTS } from "./facts.generated";
+import { FEATURE_CATALOGUE } from "./features";
+import { getDocsTrust } from "./i18n/dictionaries";
 import { WEBSITE_USAGE_DISCLOSURE } from "./legal-copy";
 import { PRODUCT_COUNTER_FIELDS, type ProductCounter } from "./telemetry/product-usage";
 
@@ -76,6 +84,30 @@ describe("usage-counting copy", () => {
       expect(text).not.toMatch(/plain totals|纯总数|Anonymous usage|匿名使用统计/);
     }
     expect(WEBSITE_USAGE_DISCLOSURE.title).not.toMatch(/anonymous/i);
+  });
+
+  it("never calls the program's reports anonymous on the pages that describe them", () => {
+    for (const locale of ["en", "zh"]) {
+      const trust = JSON.stringify(getDocsTrust(locale));
+      const faq = renderToStaticMarkup(createElement("div", null, ...(locale === "zh" ? faqZh : faqEn)((path) => `/${locale}${path}`).map((item) => item.a)));
+      for (const text of [trust, faq]) {
+        expect(text).not.toMatch(/anonymous usage|匿名用量|匿名使用/i);
+        expect(text).toMatch(/not anonymous|并不是匿名的/);
+      }
+    }
+    const telemetry = capabilityView(FEATURE_CATALOGUE.features.find((feature) => feature.id === "telemetry")!, runtimeCapabilityContext(FACTS));
+    expect(telemetry?.summary).toContain("random install id");
+    expect(telemetry?.summary).not.toMatch(/anonymous/i);
+  });
+
+  it("sends account deletion requests to the help address instead of an in-app control", () => {
+    for (const [locale, refusal] of [["en", "You cannot delete your account in the app yet."], ["zh", "目前还不能在应用中删除账户。"]] as const) {
+      const data = JSON.stringify(getDocsAccount(locale).sections.find((section) => section.id === "data"));
+      expect(data).toContain(refusal);
+      expect(data).toContain("help@codewhale.net");
+      expect(data).toMatch(/We cannot erase all remaining account data yet|目前我们还无法清除其余全部账户数据/);
+      expect(data).not.toMatch(/Schedule account deletion|安排账户删除/);
+    }
   });
 
   it("names the program's off switches exactly", () => {
