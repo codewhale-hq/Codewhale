@@ -232,6 +232,16 @@ docs = "docs/CONFIGURATION.md#turn-off-prune_context"
 owner = "crates/engine/src/purge.rs"
 
 [[feature]]
+id = "purge-preview"
+name = "Purge preview"
+summary = "/purge lists every message it would remove, shorten or archive, and changes nothing until you confirm."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "unreleased"
+docs = "docs/GUIDE.md"
+owner = "crates/engine/src/core/engine/purge.rs"
+
+[[feature]]
 id = "extension-host"
 name = "Plugin host"
 summary = "Runs reviewed TypeScript/JavaScript tools, commands and bounded Git review scopes through Engine approvals in a sidecar."
@@ -873,7 +883,7 @@ status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.6"
 docs = "docs/GUIDE.md"
-owner = "crates/tui/src/tui/ui/apply.rs"
+owner = "crates/tui/src/tui/ui/human_requests.rs"
 
 [[feature]]
 id = "account-login"

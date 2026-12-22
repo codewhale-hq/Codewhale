@@ -170,6 +170,9 @@ pub enum UserInputIntent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call_id: Option<String>,
     },
+    #[serde(skip_deserializing)]
+    #[cfg_attr(test, schemars(skip))]
+    PurgePreview { preview: crate::purge::PurgePreview },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

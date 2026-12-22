@@ -1690,6 +1690,16 @@ pub struct ViewStack {
     composer_top: Option<u16>,
 }
 
+#[cfg(test)]
+impl ViewStack {
+    pub(crate) fn user_input_view(&self) -> Option<&crate::tui::user_input::UserInputView> {
+        self.views.last().and_then(|view| {
+            (view.as_ref() as &dyn std::any::Any)
+                .downcast_ref::<crate::tui::user_input::UserInputView>()
+        })
+    }
+}
+
 /// What one [`ViewStack::tick`] produced: events to handle, and whether the
 /// frame must be repainted.
 #[derive(Debug, Default)]

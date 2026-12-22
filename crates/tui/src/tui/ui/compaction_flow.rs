@@ -418,6 +418,14 @@ pub(crate) fn try_cancel_compaction(app: &mut App, engine_handle: &EngineHandle)
     true
 }
 
+pub(crate) fn try_cancel_purge(app: &mut App, engine_handle: &EngineHandle) -> bool {
+    if !app.is_purging {
+        return false;
+    }
+    engine_handle.cancel();
+    true
+}
+
 pub(crate) fn maybe_warn_context_pressure(app: &mut App) {
     let config = app.compaction_config();
     maybe_warn_context_pressure_for_config(app, &config);

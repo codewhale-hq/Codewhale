@@ -965,12 +965,14 @@ pub(crate) mod feedback_host;
 use approval_routing::*;
 mod event_loop;
 mod handlers;
+mod human_requests;
 pub(crate) mod mcp_account;
 mod preference_reset;
 
 pub(crate) use apply::*;
 pub(crate) use event_loop::*;
 pub(crate) use handlers::*;
+pub(crate) use human_requests::*;
 pub(crate) use mcp_account::{
     handle_mcp_login_key, poll_mcp_login, report_mcp_login, start_mcp_account_switch,
     start_mcp_login,
@@ -1179,8 +1181,8 @@ fn mark_active_turn_cancelled_locally(app: &mut App) {
 /// The Esc-shaped "cancel the active turn" body, extracted verbatim from the
 /// event loop's `EscapeAction::CancelRequest` arm so the session control
 /// socket's `interrupt` verb and the Esc key cannot drift apart. Returns
-/// `true` when the caller should stop handling the event (compaction cancel
-/// or goal-continuation stop consumed it), `false` otherwise. The caller
+/// `true` when the caller should stop handling the event (a purge or compaction
+/// cancel, or a goal-continuation stop, consumed it), `false` otherwise. The caller
 /// keeps its own Esc-specific state (backtrack reset) outside this body.
 pub(crate) fn escape_cancel_request(
     app: &mut App,
@@ -1188,6 +1190,9 @@ pub(crate) fn escape_cancel_request(
     current_streaming_text: &mut String,
     stream_display_clock: &mut StreamDisplayClock,
 ) -> bool {
+    if try_cancel_purge(app, engine_handle) {
+        return true;
+    }
     let compacting = app.is_compacting || app.manual_compaction_queued;
     if compacting {
         try_cancel_compaction(app, engine_handle);

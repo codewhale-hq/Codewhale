@@ -87,6 +87,7 @@ include!("tests/test_cases_18.rs");
 include!("tests/test_cases_19.rs");
 
 mod admission_gates;
+mod purge_preview;
 mod redacted_thinking;
 mod runtime_state;
 mod session_role;

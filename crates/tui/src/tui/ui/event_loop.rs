@@ -4448,6 +4448,10 @@ pub(crate) async fn run_event_loop(
                         }
                         app.show_event_notice(message, StatusToastLevel::Success);
                     }
+                    EngineEvent::PurgeCancelled { message } => {
+                        app.is_purging = false;
+                        app.show_event_notice(message, StatusToastLevel::Info);
+                    }
                     EngineEvent::PurgeFailed { message } => {
                         app.is_purging = false;
                         app.show_event_notice(message, StatusToastLevel::Error);
@@ -5094,9 +5098,7 @@ pub(crate) async fn run_event_loop(
                     EngineEvent::ApprovalWithdrawn { .. } => {}
                     EngineEvent::UserInputClosed { .. } => {}
                     EngineEvent::UserInputRequired { id, request } => {
-                        app.pending_user_input_prompt = Some((id.clone(), request.clone()));
-                        app.view_stack
-                            .push(UserInputView::new(id.clone(), request, app.ui_locale));
+                        present_user_input_request(app, id.clone(), request);
                         let payload = notifications::input_needed_payload(app.ui_locale);
                         if let Some((method, _, _)) = crate::tui::notifications::settings(config) {
                             let in_tmux = std::env::var("TMUX").is_ok_and(|v| !v.is_empty());
@@ -7424,6 +7426,10 @@ pub(crate) async fn run_event_loop(
                             clear_transcript_selection(app);
                         }
                         CtrlCDisposition::CancelTurn => {
+                            if try_cancel_purge(app, &engine_handle) {
+                                app.disarm_quit();
+                                continue;
+                            }
                             let compacting = app.is_compacting || app.manual_compaction_queued;
                             if compacting {
                                 try_cancel_compaction(app, &engine_handle);

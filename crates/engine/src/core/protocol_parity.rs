@@ -351,13 +351,14 @@ pub(crate) fn user_input_to_wire(request: &UserInputRequest) -> wire::UserInputR
                 id: question.id.clone(),
                 question: question.question.clone(),
                 detail: question.detail.clone(),
-                intent: question.intent.as_ref().map(|intent| match intent {
+                intent: question.intent.as_ref().and_then(|intent| match intent {
                     crate::tools::user_input::UserInputIntent::PlanReview { approve, call_id } => {
-                        codewhale_protocol::UserInputIntentEvent::PlanReview {
+                        Some(codewhale_protocol::UserInputIntentEvent::PlanReview {
                             approve: approve.clone(),
                             call_id: call_id.clone(),
-                        }
+                        })
                     }
+                    crate::tools::user_input::UserInputIntent::PurgePreview { .. } => None,
                 }),
                 options: question
                     .options
@@ -758,6 +759,11 @@ pub fn event_to_protocol(event: &Event, ids: &ProtocolIds) -> wire::EventMsg {
             message: message.clone(),
             tokens_before: *tokens_before,
             tokens_after: *tokens_after,
+        },
+        Event::PurgeCancelled { message } => wire::EventMsg::PurgeCancelled {
+            thread_id,
+            session_id,
+            message: message.clone(),
         },
         Event::PurgeFailed { message } => wire::EventMsg::PurgeFailed {
             thread_id,

@@ -469,6 +469,7 @@ Common commands for first-time users:
 | `/color` | Give this chat's composer box its own color: bare `/color` cycles red, orange, amber, green, cyan, blue, purple and pink, `/color blue` picks one, `/color off` returns to the theme |
 | `/receipts` | List what this session did: files changed, commands run, web and MCP calls, agents, approvals and who gave them, failures |
 | `/compact` | Summarize long context to recover token budget |
+| `/purge` | Let the agent propose messages to remove, shorten or archive; nothing changes until you confirm the preview |
 | `/copy` | Copy the last completed assistant response to the clipboard |
 | `/export` | Copy the conversation, or save it as Markdown, HTML or JSON; see [Exporting a conversation](#exporting-a-conversation) |
 | `/review` | Ask for a structured review workflow |
@@ -522,6 +523,13 @@ or no classification request.
 
 Use `/compact` when a session gets long and the model starts carrying too much
 history. Compaction trades raw transcript detail for a concise working summary.
+
+Use `/purge` to drop specific messages instead. The model proposes the changes,
+and a preview lists every message that would be removed, shortened or archived,
+with a short excerpt. Choose **Apply purge** to make exactly those changes, or
+**Cancel** to keep the conversation as it is. `Esc` or `Ctrl+C` also stops a purge while
+the model is still working out what to propose. A session that cannot show the
+preview refuses to purge unless it runs with Full Access.
 
 ### Viewing the live transcript
 

@@ -597,7 +597,7 @@ fn codewhale_triggers_context_purge(world: &mut SessionCommandWorld) {
     ));
     assert_eq!(
         world.last_message.as_deref(),
-        Some("Agent context purge triggered...")
+        Some("Agent preparing context purge preview...")
     );
 }
 

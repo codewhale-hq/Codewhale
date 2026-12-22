@@ -276,7 +276,8 @@ pub(super) async fn resolve_stale_parent_request(
             true
         }
         Event::UserInputRequired { id, .. }
-            if !codewhale_engine::tools::subagent::SubAgentManager::is_child_approval_id(id) =>
+            if !codewhale_engine::tools::subagent::SubAgentManager::is_child_approval_id(id)
+                && !codewhale_engine::purge::is_purge_preview_request_id(id) =>
         {
             let outcome = engine_handle.cancel_user_input(id.clone()).await;
             report_stale_resolution(

@@ -10,7 +10,8 @@ use ratatui::widgets::{Block, Borders, Padding, Paragraph, Widget};
 use crate::tui::pager::PagerRows;
 use crate::tui::views::{ModalKind, ModalView, ViewAction, ViewEvent, render_modal_surface};
 use codewhale_engine::tools::user_input::{
-    UserInputAnswer, UserInputAnswerKind, UserInputQuestion, UserInputRequest, UserInputResponse,
+    UserInputAnswer, UserInputAnswerKind, UserInputIntent, UserInputQuestion, UserInputRequest,
+    UserInputResponse,
 };
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
@@ -104,6 +105,43 @@ pub(crate) fn answer_transcript_text(
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+fn localized_request(request: &UserInputRequest, locale: Locale) -> Option<UserInputRequest> {
+    match request.questions.first()?.intent.as_ref()? {
+        UserInputIntent::PurgePreview { preview } => Some(
+            codewhale_engine::purge::localized_preview_request(preview, locale),
+        ),
+        UserInputIntent::PlanReview { .. } => None,
+    }
+}
+
+pub(crate) fn delivered_answer_text(
+    request: Option<&UserInputRequest>,
+    response: &UserInputResponse,
+    locale: Locale,
+) -> Option<String> {
+    let Some((sent, shown)) =
+        request.and_then(|sent| Some((sent, localized_request(sent, locale)?)))
+    else {
+        return answer_transcript_text(request, response);
+    };
+    let mut response = response.clone();
+    for answer in &mut response.answers {
+        let shown_label = sent
+            .questions
+            .iter()
+            .zip(&shown.questions)
+            .filter(|(sent, _)| sent.id == answer.id)
+            .flat_map(|(sent, shown)| sent.options.iter().zip(&shown.options))
+            .find(|(sent, _)| sent.label == answer.value)
+            .map(|(_, shown)| shown.label.clone());
+        if let Some(label) = shown_label {
+            answer.label.clone_from(&label);
+            answer.value = label;
+        }
+    }
+    answer_transcript_text(Some(&shown), &response)
+}
+
 pub(crate) fn recorded_answer(
     input: serde_json::Value,
     answers: &[codewhale_protocol::UserInputAnswerEvent],
@@ -187,6 +225,7 @@ pub struct UserInputView {
     page_rows: Cell<usize>,
     tool_id: String,
     request: UserInputRequest,
+    sent_request: Option<UserInputRequest>,
     locale: Locale,
     question_index: usize,
     selected: usize,
@@ -206,8 +245,19 @@ pub struct UserInputView {
     option_hitboxes: RefCell<Vec<Rect>>,
 }
 
+#[cfg(test)]
+impl UserInputView {
+    pub(crate) fn request(&self) -> &UserInputRequest {
+        &self.request
+    }
+}
+
 impl UserInputView {
     pub fn new(tool_id: impl Into<String>, request: UserInputRequest, locale: Locale) -> Self {
+        let (request, sent_request) = match localized_request(&request, locale) {
+            Some(shown) => (shown, Some(request)),
+            None => (request, None),
+        };
         let mode = if request
             .questions
             .first()
@@ -222,6 +272,7 @@ impl UserInputView {
             page_rows: Cell::new(1),
             tool_id: tool_id.into(),
             request,
+            sent_request,
             locale,
             question_index: 0,
             selected: 0,
@@ -242,7 +293,10 @@ impl UserInputView {
 
     /// Whether the "Other" free-text row is offered for the current question.
     fn offers_other(&self) -> bool {
-        !self.request.require_typed_answers || self.current_question().allow_free_text
+        let question = self.current_question();
+        question.allow_free_text
+            || !(self.request.require_typed_answers
+                || matches!(question.intent, Some(UserInputIntent::PurgePreview { .. })))
     }
 
     fn option_count(&self) -> usize {
@@ -318,19 +372,25 @@ impl UserInputView {
 
     /// Build the answer(s) for the current question from a single selected
     /// option index (single-select and the confirm step of multi-select).
-    fn answers_for_selection(&self, index: usize) -> Vec<UserInputAnswer> {
+    pub(crate) fn answers_for_selection(&self, index: usize) -> Vec<UserInputAnswer> {
         let question = self.current_question();
-        let option = &question.options[index];
+        let label = self.sent_request().questions[self.question_index].options[index]
+            .label
+            .clone();
         vec![UserInputAnswer {
             id: question.id.clone(),
-            label: option.label.clone(),
-            value: option.label.clone(),
+            label: label.clone(),
+            value: label,
             kind: Some(UserInputAnswerKind::Choice),
         }]
     }
 
     fn committed_answers(&self) -> Vec<UserInputAnswer> {
         self.answered.iter().flatten().cloned().collect()
+    }
+
+    fn sent_request(&self) -> &UserInputRequest {
+        self.sent_request.as_ref().unwrap_or(&self.request)
     }
 
     fn advance_question(&mut self, mut new_answers: Vec<UserInputAnswer>) -> ViewAction {
@@ -347,7 +407,7 @@ impl UserInputView {
             let response = UserInputResponse {
                 answers: self.committed_answers(),
             };
-            if let Err(error) = self.request.validate_response(&response) {
+            if let Err(error) = self.sent_request().validate_response(&response) {
                 self.answered.pop();
                 return ViewAction::Emit(ViewEvent::StatusToast {
                     level: crate::tui::app::StatusToastLevel::Warning,
