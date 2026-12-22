@@ -1155,6 +1155,23 @@ pub struct ChildJob {
     activation_terminal_stop:
         std::sync::Mutex<codewhale_agent_contract::worker_profile::ChildActivationStopReason>,
 }
+
+const CHILD_TRANSCRIPT_WAIT: Duration = Duration::from_secs(120);
+
+pub(crate) struct PreparedChildHistory {
+    artifact: tokio::sync::OwnedMutexGuard<Option<SubAgentTranscriptArtifactWriter>>,
+    checkpoints: Vec<Message>,
+    new_len: usize,
+}
+
+impl PreparedChildHistory {
+    pub(crate) fn commit(mut self) {
+        if let Some(writer) = self.artifact.as_mut() {
+            writer.pending_compaction = Some((self.new_len, self.checkpoints));
+        }
+    }
+}
+
 impl ChildJob {
     pub async fn admitted(
         authority: Arc<ChildAuthority>,
@@ -1334,12 +1351,29 @@ impl ChildJob {
     }
 
     pub async fn project(&self, messages: &[Message], steps: u32) -> Result<()> {
-        let mut artifact = self.artifact.try_lock().map_err(|_| {
-            anyhow!("child transcript writer is still busy; checkpoint not advanced")
-        })?;
-        if let Some(writer) = artifact.as_mut() {
-            writer.sync_messages(messages, true)?;
-        }
+        let artifact_metadata = tokio::time::timeout(CHILD_TRANSCRIPT_WAIT, async {
+            let mut artifact = self.artifact.clone().lock_owned().await;
+            if let Some(writer) = artifact.as_mut() {
+                let unsynced = writer.unsynced_messages(messages)?;
+                if unsynced.is_empty() && writer.pending_compaction.is_none() {
+                    Ok(Some(writer.metadata(true)))
+                } else {
+                    let unsynced = unsynced.to_vec();
+                    let len = messages.len();
+                    codewhale_runtime::runtime_control::owner_work(move || {
+                        let writer = artifact.as_mut().expect("child transcript writer");
+                        writer.append_messages(&unsynced, true)?;
+                        writer.synced_live_messages = len;
+                        Ok(Some(writer.metadata(true)))
+                    })
+                    .await
+                }
+            } else {
+                Ok(None)
+            }
+        })
+        .await
+        .map_err(|_| anyhow!("child transcript writer is still busy; checkpoint not advanced"))??;
         let checkpoint = checkpoint_subagent_progress(
             &self.authority.runtime,
             &self.authority.owner_agent_id,
@@ -1349,22 +1383,52 @@ impl ChildJob {
             true,
         )
         .await;
-        publish_live_subagent_transcript(
+        let duration_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        insert_subagent_full_transcript_handle_with_metadata(
             &self.authority.runtime,
             &self.authority.owner_agent_id,
             &self.authority.agent_type,
             &self.assignment,
+            &SubAgentStatus::Running,
             None,
             Some(&checkpoint),
-            artifact.as_mut(),
+            artifact_metadata,
             messages,
             steps,
-            self.started_at,
+            duration_ms,
             self.fork_context,
         )
         .await;
         Ok(())
     }
+
+    pub(crate) async fn prepare_history_replacement(
+        &self,
+        old: Arc<Vec<Message>>,
+        new: &[Message],
+    ) -> Result<PreparedChildHistory> {
+        let mut artifact = self.artifact.clone().lock_owned().await;
+        let new_len = new.len();
+        let checkpoints = new
+            .iter()
+            .filter(|message| {
+                codewhale_models::turn_classify::is_wire_compaction_checkpoint_message(message)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        codewhale_runtime::runtime_control::owner_work(move || {
+            if let Some(writer) = artifact.as_mut() {
+                writer.sync_messages(&old, true)?;
+            }
+            Ok(PreparedChildHistory {
+                artifact,
+                checkpoints,
+                new_len,
+            })
+        })
+        .await
+    }
+
     pub async fn before_replace(&self, old: &[Message], new: &[Message]) -> Result<()> {
         let mut artifact = self.artifact.lock().await;
         if let Some(writer) = artifact.as_mut() {
@@ -1478,10 +1542,14 @@ impl ChildJob {
         admission: usize,
         streamed_text: String,
     ) -> Result<Option<codewhale_agent_contract::worker_profile::ChildActivationOutput>> {
-        let artifact = self.artifact.clone();
+        let mut artifact =
+            tokio::time::timeout(CHILD_TRANSCRIPT_WAIT, self.artifact.clone().lock_owned())
+                .await
+                .map_err(|_| {
+                    anyhow!("child transcript writer is still busy; activation output not captured")
+                })?;
         let owner_agent_id = self.authority.owner_agent_id.clone();
         tokio::task::spawn_blocking(move || {
-            let mut artifact = artifact.blocking_lock();
             let writer = artifact
                 .as_mut()
                 .ok_or_else(|| anyhow!("child transcript writer is unavailable"))?;
@@ -2977,7 +3045,7 @@ mod owner_origin_tests {
     }
 
     #[tokio::test]
-    async fn capture_activation_output_runs_transcript_io_off_tokio_worker() {
+    async fn capture_activation_output_waits_briefly_for_a_busy_transcript_writer() {
         let tmp = tempfile::tempdir().unwrap();
         let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 2);
         let agent_id = {
@@ -3025,7 +3093,22 @@ mod owner_origin_tests {
         }
 
         let artifact_hold = job.artifact.lock().await;
-        let capture_task = tokio::spawn({
+        tokio::time::pause();
+        let error = tokio::time::timeout(
+            CHILD_TRANSCRIPT_WAIT + Duration::from_secs(1),
+            job.capture_activation_output_off_runtime(0, "streamed reply".into()),
+        )
+        .await
+        .expect("capture must not wait forever for a stranded writer")
+        .unwrap_err();
+        tokio::time::resume();
+        assert!(
+            error
+                .to_string()
+                .contains("child transcript writer is still busy")
+        );
+
+        let capture = tokio::spawn({
             let job = job.clone();
             async move {
                 job.capture_activation_output_off_runtime(0, "streamed reply".into())
@@ -3033,14 +3116,9 @@ mod owner_origin_tests {
             }
         });
         tokio::task::yield_now().await;
-        let probe = tokio::time::timeout(Duration::from_secs(2), tokio::spawn(async { 42usize }))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(probe, 42);
+        assert!(!capture.is_finished());
         drop(artifact_hold);
-
-        let captured = tokio::time::timeout(Duration::from_secs(5), capture_task)
+        let captured = tokio::time::timeout(Duration::from_secs(5), capture)
             .await
             .unwrap()
             .unwrap()
@@ -3053,6 +3131,67 @@ mod owner_origin_tests {
         let loaded =
             super::super::load_subagent_transcript_artifact(tmp.path(), &agent_id).unwrap();
         assert_eq!(loaded.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn child_transcript_only_appends_an_accepted_compaction_checkpoint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 2);
+        let agent_id = manager
+            .write()
+            .await
+            .insert_test_running_agent("compacting-worker", tmp.path());
+        let mut runtime = super::super::tests::stub_runtime();
+        runtime.manager = manager;
+        runtime.context = ToolContext::new(tmp.path().to_path_buf());
+        let authority = ChildAuthority::capture(
+            runtime,
+            FleetRole::Worker,
+            agent_id.clone(),
+            "compacting-worker".into(),
+            None,
+        );
+        let job = ChildJob::admitted(
+            authority,
+            SubAgentAssignment::new("compact history".into(), None),
+            Instant::now(),
+            4,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+        let old = Arc::new(vec![Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "original request".into(),
+                cache_control: None,
+            }],
+        }]);
+        let replacement = vec![crate::compaction::compaction_checkpoint_message(
+            &codewhale_models::SystemPrompt::Text(
+                "Codewhale handoff note: original request".into(),
+            ),
+        )];
+        let load =
+            || super::super::load_subagent_transcript_artifact(tmp.path(), &agent_id).unwrap();
+
+        let abandoned = job
+            .prepare_history_replacement(old.clone(), &replacement)
+            .await
+            .unwrap();
+        drop(abandoned);
+        assert_eq!(load(), old.as_slice());
+        job.project(&old, 1).await.unwrap();
+        assert_eq!(load(), old.as_slice());
+
+        job.prepare_history_replacement(old.clone(), &replacement)
+            .await
+            .unwrap()
+            .commit();
+        job.project(&replacement, 1).await.unwrap();
+        job.project(&replacement, 1).await.unwrap();
+        assert_eq!(load(), [old.as_slice(), replacement.as_slice()].concat());
     }
 
     #[tokio::test]

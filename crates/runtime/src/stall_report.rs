@@ -84,7 +84,25 @@ pub fn stall_record_dir() -> Option<PathBuf> {
 /// write runs on its own short-lived thread so no caller (engine task or UI
 /// event loop) blocks a runtime worker on unbounded disk I/O (#6149).
 pub fn report_stall(report: &StallReport) -> Option<PathBuf> {
-    let candidate = stall_record_dir().map(|dir| {
+    report_stall_in(report, stall_record_dir())
+}
+
+pub async fn report_stall_async(report: StallReport) {
+    let dir = stall_record_dir();
+    let mut writer = tokio::task::spawn_blocking(move || report_stall_in(&report, dir));
+    match tokio::time::timeout(Duration::from_millis(250), &mut writer).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(target: "turn_stall", %error, "stall report writer failed")
+        }
+        Err(error) => {
+            tracing::warn!(target: "turn_stall", %error, "stall report writer did not finish within its wait bound");
+        }
+    }
+}
+
+fn report_stall_in(report: &StallReport, dir: Option<PathBuf>) -> Option<PathBuf> {
+    let candidate = dir.map(|dir| {
         let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
         dir.join(format!("{stamp}-turn-stall-{}.log", report.source))
     });
@@ -116,7 +134,13 @@ pub fn report_stall(report: &StallReport) -> Option<PathBuf> {
         #[cfg(not(any(test, all(feature = "test-thread-scoped-state", debug_assertions))))]
         let wrote = {
             drop(writer);
-            matches!(rx.recv_timeout(Duration::from_millis(50)), Ok(Ok(())))
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(result) => result.is_ok(),
+                Err(error) => {
+                    tracing::warn!(target: "turn_stall", %error, "stall record not confirmed within its wait bound");
+                    false
+                }
+            }
         };
         wrote.then_some(candidate)
     });

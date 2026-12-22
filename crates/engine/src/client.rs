@@ -10,6 +10,7 @@ use std::collections::HashMap;
     all(feature = "test-thread-scoped-state", debug_assertions)
 ))]
 use std::sync::Mutex as StdMutex;
+#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -20,10 +21,10 @@ use futures_util::StreamExt;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{
-    Mutex as AsyncMutex, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, OwnedSemaphorePermit, RwLock,
-    Semaphore,
-};
+use tokio::sync::{Mutex as AsyncMutex, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
+
+mod concurrency;
+use concurrency::{ProviderConcurrencyLimiter, ProviderRequestPermit};
 
 use codewhale_config::catalog::{
     CatalogOffering, CatalogRefreshError, CatalogSource, ProviderCatalogDelta,
@@ -435,52 +436,6 @@ struct TokenBucket {
     tokens: f64,
     refill_per_sec: f64,
     last_refill: Instant,
-}
-
-#[derive(Debug, Clone)]
-struct ProviderConcurrencyLimiter {
-    semaphore: Arc<Semaphore>,
-    active: Arc<AtomicUsize>,
-    limit: usize,
-}
-
-struct ProviderRequestPermit {
-    _permit: OwnedSemaphorePermit,
-    active: Arc<AtomicUsize>,
-}
-
-impl ProviderConcurrencyLimiter {
-    fn new(limit: usize) -> Self {
-        let limit = limit.max(1);
-        Self {
-            semaphore: Arc::new(Semaphore::new(limit)),
-            active: Arc::new(AtomicUsize::new(0)),
-            limit,
-        }
-    }
-
-    async fn acquire(&self) -> Option<ProviderRequestPermit> {
-        let permit = Arc::clone(&self.semaphore).acquire_owned().await.ok()?;
-        self.active.fetch_add(1, Ordering::AcqRel);
-        Some(ProviderRequestPermit {
-            _permit: permit,
-            active: Arc::clone(&self.active),
-        })
-    }
-
-    fn active(&self) -> usize {
-        self.active.load(Ordering::Acquire)
-    }
-
-    fn limit(&self) -> usize {
-        self.limit
-    }
-}
-
-impl Drop for ProviderRequestPermit {
-    fn drop(&mut self) {
-        self.active.fetch_sub(1, Ordering::AcqRel);
-    }
 }
 
 impl TokenBucket {
@@ -4241,9 +4196,11 @@ impl CodewhaleClient {
         permit: Option<ProviderRequestPermit>,
     ) -> crate::llm_client::StreamEventBox {
         Box::pin(async_stream::stream! {
-            let _permit = permit;
             let mut stream = stream;
             while let Some(event) = stream.next().await {
+                if let Some(permit) = &permit {
+                    permit.note_activity();
+                }
                 yield event;
             }
         })
@@ -5616,6 +5573,7 @@ impl CodewhaleClient {
 
         match request_result {
             Ok(response) => {
+                crate::compaction::progress::mark();
                 codewhale_runtime::retry_status::succeeded();
                 self.mark_request_success().await;
                 Ok(response)
@@ -5973,6 +5931,7 @@ impl CodewhaleClient {
         prepared: &PreparedOutboundRequest,
         cacheable: bool,
     ) -> Result<MessageResponse> {
+        crate::compaction::progress::mark();
         self.observe_prepared_request(prepared).await;
         match prepared.dialect {
             WireDialect::OpenAiResponses => self.handle_responses_message(prepared).await,

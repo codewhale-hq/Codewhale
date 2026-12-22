@@ -19,6 +19,7 @@ use codewhale_models::{
 };
 use codewhale_runtime::logging;
 
+mod checkpoint;
 #[path = "compaction/last_round.rs"]
 mod last_round;
 #[path = "compaction/subagent_handles.rs"]
@@ -26,6 +27,9 @@ mod subagent_handles;
 #[cfg(test)]
 #[path = "compaction/survival_contract.rs"]
 mod survival_contract;
+#[cfg(test)]
+pub(crate) use checkpoint::gate_next_history_write;
+pub(crate) mod progress;
 pub use last_round::last_round_start;
 pub use last_round::{
     CompactionCoverage, CompactionKeep, CompactionPath, LastCompactionSnapshot,
@@ -1473,21 +1477,8 @@ pub(crate) async fn compact_messages_with_todos(
     // handoff is saved separately before replacement is returned to the engine.
     let checkpoint_id = uuid::Uuid::new_v4().to_string();
     if let Some(session_id) = prepared.session_id.clone() {
-        let messages = messages.to_vec();
-        let checkpoint_id = checkpoint_id.clone();
-        codewhale_runtime::runtime_control::owner_work(move || {
-            let bytes = serde_json::to_vec(&codewhale_config::persistence::redact_json_secrets(
-                &serde_json::to_value(&messages)?,
-            ))?;
-            codewhale_runtime::artifacts::write_session_relative_immutable(
-                &session_id,
-                &std::path::PathBuf::from("artifacts")
-                    .join(format!("context-transfer-{checkpoint_id}.json")),
-                &bytes,
-            )?;
-            Ok(())
-        })
-        .await?;
+        checkpoint::write_history(session_id, checkpoint_id.clone(), messages.to_vec()).await?;
+        progress::mark();
     }
 
     let config = &prepared.config;
@@ -1588,21 +1579,8 @@ pub(crate) async fn compact_messages_with_todos(
     coverage.last_round_tool_results = keep.last_round_tool_results;
     coverage.last_round_assistant = keep.last_round_assistant;
     if let (Some(session_id), Some(summary)) = (prepared.session_id.clone(), prompt.as_ref()) {
-        let text = summary_prompt_text(summary);
-        let checkpoint_id = checkpoint_id.clone();
-        codewhale_runtime::runtime_control::owner_work(move || {
-            let redacted = codewhale_config::persistence::redact_json_secrets(
-                &serde_json::Value::String(text),
-            );
-            codewhale_runtime::artifacts::write_session_relative_immutable(
-                &session_id,
-                &std::path::PathBuf::from("artifacts")
-                    .join(format!("context-transfer-{checkpoint_id}.md")),
-                redacted.as_str().unwrap_or_default().as_bytes(),
-            )?;
-            Ok(())
-        })
-        .await?;
+        progress::mark();
+        checkpoint::write_summary(session_id, checkpoint_id, summary_prompt_text(summary)).await?;
     }
     Ok(CompactionResult {
         messages: kept,
@@ -2075,6 +2053,7 @@ async fn create_summary(
     // replace them with text notes — each followed by exactly one retry.
     let mut size_ladder = RequestSizeLadder::Start;
     loop {
+        progress::mark();
         // Codex compaction is a normal model generation over the existing
         // cached prefix. Do the same here: the resolved route decides how
         // much output the model may need instead of imposing a smaller,
@@ -2180,6 +2159,12 @@ async fn create_summary(
             client.create_message(request),
         )
         .await;
+        progress::mark();
+        // Keep the caller's total before any validation or subsequent await.
+        // A rejected summary or canceled retry still consumed these tokens.
+        if let Ok(response) = &response {
+            crate::core::turn::add_usage_to(invocation_usage, &response.usage);
+        }
         let wire = wire.drain();
         let record = source.response_record(&cost_route, &response, &wire);
         if let Some(origin) = source.origin() {
@@ -2271,10 +2256,6 @@ async fn create_summary(
             },
             Err(err) => return Err(err),
         };
-
-        // Keep the caller's total before any validation or subsequent await.
-        // A rejected summary or canceled retry still consumed these tokens.
-        crate::core::turn::add_usage_to(invocation_usage, &response.usage);
 
         if let (Some(sink), Some(warning)) = (notice_sink, response.tool_projection_warning) {
             sink.tool_projection_warning(warning);

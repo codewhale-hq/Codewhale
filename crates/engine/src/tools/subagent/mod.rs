@@ -14193,6 +14193,7 @@ struct SubAgentTranscriptArtifactWriter {
     /// Message records in the artifact.
     persisted_messages: usize,
     persisted_request_receipts: usize,
+    pending_compaction: Option<(usize, Vec<Message>)>,
     /// Prefix of the current live history already in the artifact.
     synced_live_messages: usize,
 }
@@ -14219,15 +14220,20 @@ impl SubAgentTranscriptArtifactWriter {
             relative_path,
             persisted_messages: 0,
             persisted_request_receipts: 0,
+            pending_compaction: None,
             synced_live_messages: 0,
         })
     }
 
     fn unsynced_messages<'a>(&self, messages: &'a [Message]) -> Result<&'a [Message]> {
-        messages.get(self.synced_live_messages..).ok_or_else(|| {
+        let synced = self
+            .pending_compaction
+            .as_ref()
+            .map_or(self.synced_live_messages, |(len, _)| *len);
+        messages.get(synced..).ok_or_else(|| {
             anyhow!(
                 "sub-agent transcript history shrank from {} to {} messages",
-                self.synced_live_messages,
+                synced,
                 messages.len()
             )
         })
@@ -14268,7 +14274,11 @@ impl SubAgentTranscriptArtifactWriter {
 
     fn append_messages(&mut self, messages: &[Message], durable: bool) -> Result<()> {
         let mut encoded = Vec::new();
-        for (offset, message) in messages.iter().enumerate() {
+        let checkpoints = self
+            .pending_compaction
+            .as_ref()
+            .map_or(&[][..], |(_, checkpoints)| checkpoints.as_slice());
+        for (offset, message) in checkpoints.iter().chain(messages).enumerate() {
             encoded.extend(json_line(&json!({
                 "kind": "message",
                 "index": self.persisted_messages + offset,
@@ -14278,7 +14288,10 @@ impl SubAgentTranscriptArtifactWriter {
         if !encoded.is_empty() || durable {
             append_private_subagent_transcript(&self.state_root, &self.path, &encoded, durable)?;
         }
-        self.persisted_messages += messages.len();
+        self.persisted_messages += checkpoints.len() + messages.len();
+        if let Some((len, _)) = self.pending_compaction.take() {
+            self.synced_live_messages = len;
+        }
         Ok(())
     }
 
@@ -21809,6 +21822,7 @@ fn sync_transcript_artifact_metadata(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 async fn insert_subagent_full_transcript_handle(
     runtime: &SubAgentRuntime,
     agent_id: &str,
@@ -21890,45 +21904,6 @@ async fn insert_subagent_full_transcript_handle_with_metadata(
     });
     let mut store = runtime.context.runtime.handle_store.lock().await;
     store.insert_json(format!("agent:{agent_id}"), "full_transcript", payload)
-}
-
-/// Publish the inspectable worker transcript while a child is still running.
-///
-/// The sidebar's Open action is intentionally backed by the same
-/// `full_transcript` handle before and after completion. Keeping a separate
-/// live-only snapshot name meant Open could only show a compact status card
-/// until the worker stopped, which is exactly when observing it is least
-/// useful.
-#[allow(clippy::too_many_arguments)]
-async fn publish_live_subagent_transcript(
-    runtime: &SubAgentRuntime,
-    agent_id: &str,
-    agent_type: &FleetRole,
-    assignment: &SubAgentAssignment,
-    result: Option<&String>,
-    checkpoint: Option<&SubAgentCheckpoint>,
-    transcript_artifact: Option<&mut SubAgentTranscriptArtifactWriter>,
-    messages: &[Message],
-    steps_taken: u32,
-    started_at: Instant,
-    fork_context: bool,
-) {
-    let duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-    insert_subagent_full_transcript_handle(
-        runtime,
-        agent_id,
-        agent_type,
-        assignment,
-        &SubAgentStatus::Running,
-        result,
-        checkpoint,
-        transcript_artifact,
-        messages,
-        steps_taken,
-        duration_ms,
-        fork_context,
-    )
-    .await;
 }
 
 /// Bound a sub-agent tool result before it enters `messages` (#3882).

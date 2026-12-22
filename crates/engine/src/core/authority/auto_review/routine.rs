@@ -820,6 +820,7 @@ pub(super) fn segments_are_on_the_floor(
         .and_then(|object| initial_directory(object, workspace))
         .flatten()
         .map(|directory| vec![directory]);
+    let mut entries_may_have_moved = false;
     !segments.is_empty()
         && segments.iter().all(|segment| {
             if super::shell_segment_is_exact_readonly_git_probe(segment) {
@@ -850,7 +851,16 @@ pub(super) fn segments_are_on_the_floor(
                     let Some(words) = shlex::split(segment) else {
                         return false;
                     };
-                    if let Some(verb @ ("cp" | "mv")) = words.first().map(String::as_str) {
+                    if !paths.is_empty() && entries_may_have_moved {
+                        return false;
+                    }
+                    let verb = words.first().map(String::as_str);
+                    entries_may_have_moved |= matches!(verb, Some("cp" | "mv" | "git"));
+                    if let Some(verb @ ("cp" | "mv")) = verb {
+                        let bases = directories.as_deref().unwrap_or_default();
+                        if verb == "cp" && copy_may_merge_folders(bases, &words[1..]) {
+                            return false;
+                        }
                         paths.extend(copied_entries(verb, &words[1..]));
                     }
                     directories.as_ref().is_some_and(|known| {
@@ -864,6 +874,52 @@ pub(super) fn segments_are_on_the_floor(
                     })
                 }
             }
+        })
+}
+
+/// Whether a recursive copy can write into a folder that is already there,
+/// where a link deeper down would carry the write somewhere else.
+fn copy_may_merge_folders(bases: &[PathBuf], args: &[String]) -> bool {
+    let short = |flag: char| {
+        args.iter().any(|arg| {
+            arg.strip_prefix('-')
+                .filter(|rest| !rest.starts_with('-'))
+                .is_some_and(|rest| rest.split('t').next().unwrap_or_default().contains(flag))
+        })
+    };
+    let long = |name: &str| args.iter().any(|arg| arg == name);
+    let recursive =
+        ['r', 'R', 'a'].into_iter().any(short) || long("--recursive") || long("--archive");
+    if !recursive {
+        return false;
+    }
+    let entries = copied_entries("cp", args);
+    let mut names = entries
+        .iter()
+        .map(|entry| entry.to_lowercase())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    names.dedup();
+    let paths = args
+        .iter()
+        .filter(|arg| !arg.starts_with('-'))
+        .collect::<Vec<_>>();
+    let copies_contents = short('T')
+        || long("--no-target-directory")
+        || paths
+            .iter()
+            .any(|path| path.ends_with(['/', '\\']) || path.ends_with('.'));
+    let exists = |base: &PathBuf, path: &str| base.join(path).symlink_metadata().is_ok();
+    names.len() != entries.len()
+        || bases.iter().any(|base| {
+            entries.iter().any(|entry| exists(base, entry))
+                || (copies_contents
+                    && entries.iter().any(|entry| {
+                        entry
+                            .rsplit_once('/')
+                            .is_some_and(|(directory, _)| exists(base, directory))
+                    }))
+                || (entries.is_empty() && !paths.is_empty())
         })
 }
 
@@ -1420,6 +1476,59 @@ mod tests {
         }
         for command in ["cp src/plain out", "cp -t out src/plain", "cp src/a src/c"] {
             assert!(auto_allows(json!({ "command": command }), ws), "{command}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recursive_copy_onto_an_existing_folder_goes_to_the_reviewer() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        std::fs::create_dir_all(ws.join("out/src")).unwrap();
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::create_dir_all(ws.join("lib/src")).unwrap();
+        std::fs::write(outside.path().join("real"), "x").unwrap();
+        symlink(outside.path().join("real"), ws.join("out/src/f")).unwrap();
+        for command in [
+            "cp -r src out",
+            "cp -vR src out",
+            "cp -a src out/",
+            "cp --recursive src out",
+            "cp -rt out src",
+            "cp -rtout src",
+            "cp -rT src out/src",
+            "cp -r src/ out/src",
+            "cp -r src/. out/src",
+            "cp -r . out",
+            "cp -r src lib/src new",
+        ] {
+            assert!(!auto_allows(json!({ "command": command }), ws), "{command}");
+        }
+        for command in ["cp -r src new", "cp -r lib out", "cp -rt out lib"] {
+            assert!(auto_allows(json!({ "command": command }), ws), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_write_after_a_move_in_the_same_line_goes_to_the_reviewer() {
+        let dir = tempfile::tempdir().unwrap();
+        for command in [
+            "mv a/l l; cp f l",
+            "cp a b && touch c",
+            "git switch topic; cp a out",
+        ] {
+            assert!(
+                !auto_allows(json!({ "command": command }), dir.path()),
+                "{command}"
+            );
+        }
+        for command in ["mkdir -p out && cp a out", "touch a; mv a b", "cp a b; ls"] {
+            assert!(
+                auto_allows(json!({ "command": command }), dir.path()),
+                "{command}"
+            );
         }
     }
 

@@ -229,7 +229,7 @@ fn parse_workflow_control_action<A: From<WorkflowInstruction>>(
                     None => workflow_display("Workflow confirmed: ", draft.objective.as_deref()),
                 };
                 CommandResult::with_message_and_action(
-                    "Workflow confirmed. Starting the reviewed plan...",
+                    "Workflow confirmed. Starting the first proposal. To change it, run /workflow <new objective>.",
                     WorkflowInstruction {
                         display,
                         instruction: workflow_confirm_instruction(&draft),
@@ -310,7 +310,7 @@ const WORKFLOW_USAGE: &str =
     "/workflow <objective> — draft a Workflow for review (does not execute)
 /workflow — draft a Workflow for the current work
 /workflow run <path> — review a saved Workflow before it can run
-/workflow confirm — explicitly start the latest reviewed draft
+/workflow confirm — start the first proposal of the latest reviewed draft
 /workflow status [run_id] — runs known to this workspace (no model turn)
 /workflow cancel [run_id] — stop a running workflow (no model turn)
 /workflow settings — the effective [workflow] configuration

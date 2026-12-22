@@ -333,6 +333,7 @@ enum Rule {
     AnyArguments,
     StrictFlags,
     Names,
+    ManualPage,
     Printf,
     /// The shared read-only check is already an exact list for this entry.
     ReadOnlyList,
@@ -403,7 +404,7 @@ const FLOOR: &[(&str, Rule)] = &[
     ("sed", Rule::ReadOnlyList),
     ("sort", Rule::ReadOnlyList),
     ("uniq", Rule::ReadOnlyList),
-    ("man", Rule::ReadOnlyList),
+    ("man", Rule::ManualPage),
     ("git branch", Rule::ReadOnlyList),
     ("git tag", Rule::ReadOnlyList),
     ("git remote", Rule::ReadOnlyList),
@@ -461,7 +462,7 @@ pub fn floor_command(command: &str) -> Option<FloorCommand> {
             .then_some((*entry, *rule, words.len()))
     })?;
     let args = &tokens[words..];
-    if !expansions_only_read(command)
+    if !expansions_only_read(command, cfg!(windows))
         || (cfg!(windows) && windows_arguments_have_effects(entry, args))
     {
         return None;
@@ -481,7 +482,7 @@ pub fn floor_command(command: &str) -> Option<FloorCommand> {
     }
     let literal = lex_readonly_command(normalized.trim())
         .is_ok_and(|segments| segments.len() == 1 && segments[0].redirects.is_empty());
-    if !literal {
+    if !literal || !globs_keep_the_reading(entry, rule, command, args) {
         return None;
     }
     match rule {
@@ -496,6 +497,15 @@ pub fn floor_command(command: &str) -> Option<FloorCommand> {
                         .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
             })
             .then_some(FloorCommand::Read),
+        Rule::ManualPage => {
+            (args.iter().all(|arg| {
+                arg.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '-')
+                    && arg
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || "-_.+".contains(ch))
+            }) && safe_command_arguments_are_read_only(entry, &tokens, args, true))
+            .then_some(FloorCommand::Read)
+        }
         Rule::Printf => printf_only_prints(args).then_some(FloorCommand::Read),
         Rule::ReadOnlyList => safe_command_arguments_are_read_only(entry, &tokens, args, true)
             .then_some(FloorCommand::Read),
@@ -541,7 +551,62 @@ pub fn floor_command(command: &str) -> Option<FloorCommand> {
     }
 }
 
-fn expansions_only_read(command: &str) -> bool {
+fn globs_keep_the_reading(entry: &str, rule: Rule, command: &str, args: &[String]) -> bool {
+    if matches!(rule, Rule::Write(_)) {
+        return !args.iter().any(|arg| arg.contains(['*', '?', '[', ']']));
+    }
+    let mut quote = None;
+    let mut option = false;
+    let mut at_start = true;
+    let mut globbed = false;
+    let mut globbed_option = false;
+    let mut chars = command.chars();
+    while let Some(ch) = chars.next() {
+        if quote.is_none() && ch.is_whitespace() {
+            at_start = true;
+            option = false;
+            continue;
+        }
+        match ch {
+            '\'' | '"' if quote == Some(ch) => {
+                quote = None;
+                continue;
+            }
+            '\'' | '"' if quote.is_none() => {
+                quote = Some(ch);
+                continue;
+            }
+            '*' if quote.is_none() => {
+                globbed = true;
+                globbed_option |= option;
+            }
+            _ => {}
+        }
+        let shown = if ch == '\\' && quote != Some('\'') && !cfg!(windows) {
+            chars.next().unwrap_or(ch)
+        } else {
+            ch
+        };
+        if at_start {
+            option = shown == '-';
+            at_start = false;
+        }
+    }
+    match rule {
+        Rule::Read(_) | Rule::Find | Rule::Date | Rule::Pager => !globbed_option,
+        Rule::ReadOnlyList if entry == "sort" => !globbed_option,
+        _ => !globbed,
+    }
+}
+
+fn expansions_only_read(command: &str, windows: bool) -> bool {
+    if command.contains(['\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'])
+        || command.contains(['\u{201C}', '\u{201D}', '\u{201E}', '\u{201F}'])
+        || command.contains("\\\n")
+        || command.contains("\\\r")
+    {
+        return false;
+    }
     let chars = command.chars().collect::<Vec<_>>();
     let name_end = |from: usize| {
         chars[from..]
@@ -554,18 +619,23 @@ fn expansions_only_read(command: &str) -> bool {
     while let Some(&ch) = chars.get(index) {
         index += 1;
         match ch {
-            '\\' if !cfg!(windows) => index += 1,
+            '\\' if !windows => index += 1,
             '"' => double_quoted = !double_quoted,
             '\'' if !double_quoted => {
                 let Some(length) = chars[index..].iter().position(|ch| *ch == '\'') else {
                     return false;
                 };
+                if !windows && length > 0 && chars[index + length - 1] == '\\' {
+                    return false;
+                }
                 index += length + 1;
             }
             '(' | ')' if !double_quoted => return false,
+            '{' | '}' | '@' if windows && !double_quoted => return false,
             '`' => return false,
             '$' => {
                 match chars.get(index) {
+                    Some(next) if !next.is_ascii() => return false,
                     Some('{') => {
                         let end = name_end(index + 1);
                         if end == index + 1 || chars.get(end) != Some(&'}') {
@@ -581,7 +651,10 @@ fn expansions_only_read(command: &str) -> bool {
                     Some('\'') if !double_quoted => return false,
                     _ => continue,
                 }
-                if chars.get(index) == Some(&'[') {
+                if chars
+                    .get(index)
+                    .is_some_and(|next| *next == '[' || !next.is_ascii())
+                {
                     return false;
                 }
             }
@@ -591,11 +664,32 @@ fn expansions_only_read(command: &str) -> bool {
     true
 }
 
+fn printf_escapes_are_plain(format: &str) -> bool {
+    let mut rest = format;
+    while let Some(at) = rest.find('\\') {
+        let escape = &rest[at + 1..];
+        let Some(kind) = escape.chars().next() else {
+            return false;
+        };
+        let plain = match kind {
+            'n' | 'r' | 't' | 'a' | 'b' | 'f' | 'v' | 'e' | '\\' | '"' | '\'' => true,
+            '0' => !escape.trim_start_matches('0').starts_with("45"),
+            'x' => !escape.starts_with("x25"),
+            _ => false,
+        };
+        if !plain {
+            return false;
+        }
+        rest = &escape[kind.len_utf8()..];
+    }
+    true
+}
+
 fn printf_only_prints(args: &[String]) -> bool {
     let Some((format, operands)) = args.split_first() else {
         return true;
     };
-    if format.starts_with('-') {
+    if format.starts_with('-') || !printf_escapes_are_plain(format) {
         return false;
     }
     let mut numeric = false;
@@ -646,7 +740,7 @@ fn windows_arguments_have_effects(entry: &str, args: &[String]) -> bool {
         };
         let name = name.split(':').next().unwrap_or_default();
         matches!(name, "ov" | "pv" | "ev" | "wv" | "iv")
-            || ["outv", "pipelinev", "errorv", "warningv", "informationv"]
+            || ["outv", "pi", "errorv", "warningv", "informationv"]
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
     };
@@ -678,6 +772,9 @@ pub(super) fn workspace_write_paths(verb: &str, args: &[String]) -> Option<Vec<S
             matches!(verb, "cp" | "mv") && matches!(name.as_str(), "-t" | "--target-directory")
         })
         .and_then(|(_, value)| value.clone());
+    if matches!(verb, "cp" | "mv") && target.is_none() && parsed.operands.len() < 2 {
+        return None;
+    }
     let recursive = verb == "cp"
         && parsed.options.iter().any(|(name, _)| {
             matches!(
@@ -854,7 +951,7 @@ pub(super) fn path_is_workspace_relative(path: &str) -> bool {
     if path.is_empty()
         || path.starts_with('~')
         || path.contains(['$', '\0'])
-        || (cfg!(windows) && path.contains(':'))
+        || (cfg!(windows) && path.contains([':', ',']))
     {
         return false;
     }
@@ -881,7 +978,9 @@ pub(super) fn is_long_option(arg: &str, option: &str, shortest: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::{SafetyLevel, analyze_command};
-    use super::{FloorCommand, floor_command, windows_arguments_have_effects};
+    use super::{
+        FloorCommand, expansions_only_read, floor_command, windows_arguments_have_effects,
+    };
 
     #[test]
     fn commands_that_change_the_shell_are_not_on_the_floor() {
@@ -899,6 +998,13 @@ mod tests {
             "printf '%1$n' PATH",
             "printf %d PATH=7",
             "printf '%*s' PATH++ x",
+            "printf 'x\\u0025n' PATH",
+            "printf 'x\\U00000025n' PATH",
+            "printf 'x\\x25n' PATH",
+            "printf 'x\\045n' PATH",
+            "printf 'x\\0045n' PATH",
+            "printf x* PATH",
+            "printf %d P*",
             "set -a",
             "set -euao pipefail",
             "set -o allexport",
@@ -920,6 +1026,25 @@ mod tests {
             "echo $x[PATH=1]",
             "echo ${x[PATH=1]}",
             "ls *(e:x:)",
+            "echo $\u{e9}[PATH=1]",
+            "echo \"$\u{e9}[PATH=1]\"",
+            "echo $a\u{e9}[PATH=1]",
+            "echo \"$a\u{e9}[PATH=1]\"",
+            "echo \"$\\\n(touch x)\"",
+            "echo '\\' '(touch x) ''\\'",
+            "echo '\u{2018} (ni x) \u{2018}'",
+            "man ./m\\$\\(touch\\ x\\).1",
+            "man ./page.1",
+            "man 'a b'",
+            "man -P ./x ls",
+            "cp a ou*",
+            "cp src/*.rs out",
+            "cp -t*/etc2 a",
+            "touch 'a?'",
+            "uniq a*",
+            "git log --format=%h*",
+            "rg --pre* foo",
+            "rg '-'-pre* foo",
             "cd ${PATH::=x}",
         ] {
             assert_eq!(floor_command(command), None, "{command}");
@@ -936,7 +1061,15 @@ mod tests {
             "help",
             "help cd",
             "echo $HOME",
-            "echo \"${HOME}\" $?",
+            "echo \"$HOME\" $?",
+            "printf '\\033[31m%s\\033[0m\\n' hi",
+            "man ls",
+            "man 3 printf",
+            "man git-log",
+            "ls src/*",
+            "wc -l a*",
+            "rg -g '*.rs' foo a*",
+            "find . -name '*.rs'",
             "echo 'cost $5 (net)'",
             "grep -n \"foo$\" a",
             "grep -E '(a|b)$' a",
@@ -950,6 +1083,23 @@ mod tests {
     }
 
     #[test]
+    fn powershell_forms_that_run_code_are_recognized() {
+        for command in [
+            "echo @{a=./x.ps1}",
+            "echo @{a=ni x}",
+            "cd @{a=./x.ps1}",
+            "echo {ni x}",
+            "echo @x",
+            "echo \u{201c}$(ni x)\u{201d}",
+        ] {
+            assert!(!expansions_only_read(command, true), "{command}");
+        }
+        for command in ["echo hi", "echo 'a@b {c}'", "echo \"$x @ {y}\"", "ls src\\"] {
+            assert!(expansions_only_read(command, true), "{command}");
+        }
+    }
+
+    #[test]
     fn windows_parameters_that_store_or_write_are_recognized() {
         let has_effects = |entry: &str, args: &[&str]| {
             let args = args.iter().map(ToString::to_string).collect::<Vec<_>>();
@@ -957,6 +1107,7 @@ mod tests {
         };
         assert!(has_effects("ls", &["-OutVariable", "x"]));
         assert!(has_effects("echo", &["a", "-ov:x"]));
+        assert!(has_effects("echo", &["a", "-pipe", "x"]));
         assert!(has_effects("cp", &["-pv", "x", "a", "b"]));
         assert!(has_effects("sort", &["a", "/O", "b"]));
         assert!(!has_effects("ls", &["-la", "src"]));

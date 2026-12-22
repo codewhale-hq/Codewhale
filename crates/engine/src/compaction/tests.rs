@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Duration;
 
 fn report(error: &anyhow::Error) -> String {
     report_compaction_failure("Auto-compaction failed", "compact_fixture", true, error)
@@ -640,4 +641,56 @@ fn estimate_tokens_is_available_for_future_budgeting() {
         }],
     }];
     assert!(estimate_tokens(&messages) > 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn decoded_summary_usage_survives_a_stalled_settlement() {
+    #[derive(Debug, Default)]
+    struct StalledSettlement(tokio::sync::Notify);
+
+    impl CompactionNoticeSink for StalledSettlement {
+        fn notice(&self, _: String) {}
+
+        fn settled_usage<'a>(
+            &'a self,
+            _: &'a crate::cost_status::RuntimeUsageRecord,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send + 'a>>
+        {
+            Box::pin(async {
+                self.0.notify_one();
+                std::future::pending().await
+            })
+        }
+    }
+
+    let sink = std::sync::Arc::new(StalledSettlement::default());
+    let mut prepared = PreparedCompactionEnvelope::new(CompactionConfig::default());
+    prepared.notice_sink = Some(sink.clone());
+    let client = crate::llm_client::mock::MockLlmClient::new(vec![]);
+    client.push_message_response(
+        serde_json::from_value(serde_json::json!({
+            "id": "summary", "type": "message", "role": "assistant", "model": "test",
+            "content": [{"type": "text", "text": "The provider already returned this summary."}],
+            "usage": {"input_tokens": 32, "output_tokens": 20}
+        }))
+        .unwrap(),
+    );
+    let mut usage = Usage::default();
+    let mut retries = 0;
+    {
+        let pass = create_summary(&client, &[], None, &prepared, &mut retries, &mut usage);
+        tokio::pin!(pass);
+        tokio::select! {
+            biased;
+            result = &mut pass => panic!("the summary settled before its usage projection gate: {result:?}"),
+            () = sink.0.notified() => {}
+            () = tokio::time::sleep(Duration::from_secs(1)) => panic!("the usage projection gate was not reached"),
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), pass)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!((usage.input_tokens, usage.output_tokens), (32, 20));
 }

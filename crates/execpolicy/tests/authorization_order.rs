@@ -356,7 +356,7 @@ fn an_option_that_may_take_a_value_does_not_hide_a_run_time_subcommand() {
         "git --no-pager log $FLAGS",
         "git -c color.ui=never log $FLAGS",
         "docker compose -f compose.yml up $s",
-        "docker run -it $IMAGE",
+        "docker ps -a $FILTER",
         "kubectl --as=admin get $s",
         "kubectl -n $NS get pods",
     ] {
@@ -372,5 +372,10 @@ fn an_ask_rule_prompts_when_its_subcommand_is_only_known_at_run_time() {
             command_rule("git push", PermissionAction::Ask),
         ])]);
     assert_eq!(decide(&engine, "git $s origin", false), (true, true));
-    assert_eq!(decide(&engine, "git status \"$x\"", false).1, false);
+    let ask_only = ExecPolicyEngine::with_rulesets(vec![
+        Ruleset::user(vec![], vec![])
+            .with_ask_rules(vec![command_rule("git push", PermissionAction::Ask)]),
+    ]);
+    assert_eq!(decide(&ask_only, "git $s origin", false), (true, true));
+    assert_eq!(decide(&ask_only, "git status \"$x\"", false), (true, false));
 }

@@ -73,6 +73,7 @@ pub fn new_attempt() {
 }
 
 pub async fn without_active_time<F: std::future::Future>(future: F) -> F::Output {
+    let _declared = crate::compaction::progress::declared_wait();
     let _pause = RECOVERY_CLOCK
         .try_with(|clock| {
             clock
