@@ -21,16 +21,23 @@ function findRelease(version: string) {
   return RELEASE_NOTES.find((release) => release.version === version);
 }
 
+async function releaseStatus(release: (typeof RELEASE_NOTES)[number]) {
+  const facts = await getFacts();
+  const updates = await getReleaseUpdates(facts.latestPublishedRelease);
+  return changelogStatus(release, updates.terminal.release, facts.version);
+}
+
 export async function generateMetadata({ params }: { params: PageParams }) {
   const { locale, version } = await params;
   const release = findRelease(version);
   if (!release) notFound();
   const t = getChangelog(locale);
+  const { candidate } = await releaseStatus(release);
   return buildPageMetadata({
     path: `/changelog/${release.version}`,
     locale,
-    title: fill(t.versionMetaTitle, { version: release.version }),
-    description: fill(t.versionMetaDescription, { version: release.version }),
+    title: candidate ? fill(t.candidateValue, { version: `Codewhale ${release.version}` }) : fill(t.versionMetaTitle, { version: release.version }),
+    description: candidate ? t.unreleasedNote : fill(t.versionMetaDescription, { version: release.version }),
   });
 }
 
@@ -43,9 +50,7 @@ export default async function ReleaseNotesPage({ params }: { params: PageParams 
     notFound();
   }
   const t = getChangelog(locale);
-  const facts = await getFacts();
-  const updates = await getReleaseUpdates(facts.latestPublishedRelease);
-  const { candidate, date: publishedDate } = changelogStatus(release, updates.terminal.release, facts.version);
+  const { candidate, date: publishedDate } = await releaseStatus(release);
   const date = publishedDate
     ? new Date(publishedDate).toLocaleDateString(bodyDateLocale("/changelog", locale), {
         year: "numeric",

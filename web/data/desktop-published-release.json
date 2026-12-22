@@ -1,27 +1,27 @@
 {
-  "tag": "v0.10.6",
-  "version": "0.10.6",
-  "publishedAt": "2026-12-22T20:18:17Z",
+  "tag": "v0.10.5",
+  "version": "0.10.5",
+  "publishedAt": "2026-12-13T22:47:16Z",
   "url": "https://downloads.codewhale.net/desktop/latest-mac.yml",
-  "readAt": "2026-12-22T20:23:10Z",
+  "readAt": "2026-12-13T22:54:36Z",
   "assets": [
     {
-      "name": "Codewhale-0.10.6-arm64.dmg",
+      "name": "Codewhale-0.10.5-arm64.dmg",
       "platform": "macos",
-      "size": 235113076,
-      "sha256": "3ec6c88cfc321f9a94dcb2b1bfbf1b352b8e538b2ed26997fa8efb22274bd24a",
+      "size": 193200776,
+      "sha256": "1a440cbd4d6630889ffd7ecb404e089d5eadb3e556b86b329a0202067d3326bb",
       "signed": true,
       "notarized": true,
-      "url": "https://downloads.codewhale.net/desktop/Codewhale-0.10.6-arm64.dmg"
+      "url": "https://downloads.codewhale.net/desktop/Codewhale-0.10.5-arm64.dmg"
     },
     {
-      "name": "Codewhale-0.10.6-x64.dmg",
+      "name": "Codewhale-0.10.5-x64.dmg",
       "platform": "macos",
-      "size": 251163294,
-      "sha256": "c0fb49da82646e1692227affb46b9e06e8926cec6a99ac665735fc9142dc6c79",
+      "size": 206907708,
+      "sha256": "5446d0b8cc7f1766af50a4cb3c8d7b661b0a9b81bc9d871f5b7a813097e7ff45",
       "signed": true,
       "notarized": true,
-      "url": "https://downloads.codewhale.net/desktop/Codewhale-0.10.6-x64.dmg"
+      "url": "https://downloads.codewhale.net/desktop/Codewhale-0.10.5-x64.dmg"
     },
     {
       "name": "codewhale-desktop_0.10.5_amd64.deb",
