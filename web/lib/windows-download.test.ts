@@ -76,11 +76,11 @@ describe("Windows desktop download", () => {
     expect(html).toContain(`href="${asset.url}" class="btn btn-primary btn-lg"`);
   });
 
-  it("replaces the pending-signing note once the installer is listed", () => {
+  it("replaces the not-ready note once the installer is listed", () => {
     const row = AVAILABILITY_ROWS.find(({ id }) => id === "desktop")!;
     expect(describeRow(row, "en", withWindows()).detail).toContain("Also available for Windows 11");
-    expect(describeRow(row, "en", withWindows()).detail).not.toContain("pending");
-    expect(describeRow(row, "en", parseDesktopRelease({ ...published, assets: others })).detail).toContain("pending code signing");
+    expect(describeRow(row, "en", withWindows()).detail).not.toContain("is not ready yet");
+    expect(describeRow(row, "en", parseDesktopRelease({ ...published, assets: others })).detail).toContain("is not ready yet");
   });
 
   it.each(["en", "zh"] as const)("names Windows in the first-time guide, setup path and app page in %s only once it is listed", (locale) => {
