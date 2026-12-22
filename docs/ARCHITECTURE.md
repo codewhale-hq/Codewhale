@@ -18,8 +18,9 @@ Current boundary note (read the workspace version from `Cargo.toml`):
 
 <img src="assets/architecture.webp" alt="Codewhale architecture: clients reach the one turn loop, Engine::run_turn, through the CLI or the Runtime API; the engine uses crates/core to build requests, runs tools under approval and sandbox policy, routes to any provider through crates/config, and logs everything model-visible to the session store." width="1000">
 
-The diagram draws the Runtime API and the task manager as their own boxes; today
-both are hosted inside `crates/tui`, as the note above says. The desktop
+The diagram draws the Runtime API and the task manager as their own boxes. The
+Runtime API lives in `crates/app-server` and the task manager in
+`crates/engine`. The desktop
 app and the VS Code extension live outside this repository. The arrow from the
 engine to the session log follows the "model-visible means logged" contract
 rather than a traced write path.
@@ -132,8 +133,8 @@ The complete list, generated from the manifests, is in
 - **`crates/agent-contract`** - Fleet role, child authority (`ChildAuthority`, `ChildGrant`) and worker runtime profile types the agent tool resolves before it spawns a child.
 - **`crates/app-server`** - HTTP/SSE + JSON-RPC app server transport for
   headless agent workflows. The canonical executable dispatches
-  `app-server --http`/`--mobile` in process to the runtime API hosted by the
-  `codewhale_tui` library.
+  `app-server --http`/`--mobile` in process through the `codewhale_tui`
+  library, which starts the runtime API in this crate.
 - **`crates/config`** - Config loading, profiles, environment variable precedence, CLI runtime overrides.
 - **`crates/cloud-facts`** - Fetches the signed Codewhale cloud facts channel
   (`facts/v1`), verifies its Ed25519 envelope, and keeps a verified disk cache;
@@ -454,7 +455,7 @@ command = "echo 'Running tool: $TOOL_NAME'"
    no advertised OS command sandbox. The Windows helper contract is not
    wired into command execution.
 5. **Minimal dependencies**: Careful dependency selection for build speed
-6. **Local-first runtime API**: HTTP/SSE endpoints are intended for trusted localhost access and are served by the `crates/tui` runtime today
+6. **Local-first runtime API**: HTTP/SSE endpoints are intended for trusted localhost access and are served by `crates/app-server`
 7. **Lock poison**: fail-stop by default. A poisoned lock means a holder
    panicked mid-mutation, so `.expect()` with a message naming the lock is
    the standard posture — never serve half-updated state. Recover with
