@@ -2017,6 +2017,7 @@ dependencies = [
  "codewhale-util",
  "htmd",
  "image",
+ "portable-pty",
  "tempfile",
  "tracing",
  "wait-timeout",

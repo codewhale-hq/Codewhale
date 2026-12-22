@@ -4,7 +4,9 @@
 //! clamp to sane bounds, and never panic into the render loop. SSH / missing
 //! FFI paths fall back to the fixed [`crate::frame_rate_limiter`] defaults.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(test, not(feature = "test-support")))]
+use std::time::Instant;
 
 /// Inclusive lower bound for accepted refresh rates.
 pub const MIN_HZ: u32 = 30;
@@ -62,7 +64,7 @@ const _: fn(DisplayRefreshProbeResult) -> &'static str = DisplayRefreshProbeResu
 
 /// Once per process. Infallible.
 ///
-/// Under `cfg(test)` the host panel is not consulted. The probe is
+/// Under test or `test-support` the host panel is not consulted. The probe is
 /// `OnceLock`-cached and reads real hardware, so a cadence test on a 60 Hz
 /// developer machine computed a different interval than the same test on CI,
 /// with no way to pin the input the way `low_motion` and `fancy_animations`
@@ -142,6 +144,7 @@ impl Drop for DisplayRefreshPin {
     }
 }
 
+#[cfg(any(test, not(feature = "test-support")))]
 fn probe_uncached() -> DisplayRefreshProbeResult {
     let start = Instant::now();
     let (hz, source, skip_reason) = probe_inner();
@@ -153,6 +156,7 @@ fn probe_uncached() -> DisplayRefreshProbeResult {
     }
 }
 
+#[cfg(any(test, not(feature = "test-support")))]
 fn probe_inner() -> (Option<u32>, DisplayRefreshSource, &'static str) {
     if let Some(hz) = env_override_hz() {
         return match accept_hz(hz) {
@@ -183,11 +187,13 @@ fn probe_inner() -> (Option<u32>, DisplayRefreshSource, &'static str) {
     }
 }
 
+#[cfg(any(test, not(feature = "test-support")))]
 fn env_override_hz() -> Option<u32> {
     let raw = std::env::var("CODEWHALE_DISPLAY_HZ").ok()?;
     raw.trim().parse().ok()
 }
 
+#[cfg(any(test, not(feature = "test-support")))]
 fn is_remote_session() -> bool {
     std::env::var_os("SSH_CONNECTION").is_some()
         || std::env::var_os("SSH_CLIENT").is_some()
@@ -245,6 +251,7 @@ fn accept_hz(hz: u32) -> Option<u32> {
     }
 }
 
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(target_os = "macos")]
 fn probe_macos() -> Result<u32, &'static str> {
     // CoreGraphics is available on macOS; use a minimal safe FFI for the main
@@ -373,7 +380,7 @@ pub fn cadence_tier_from_signals(
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::frame_rate_limiter::{LOW_MOTION_MIN_FRAME_INTERVAL, MIN_FRAME_INTERVAL};

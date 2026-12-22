@@ -19,19 +19,14 @@
 mod primary;
 
 use std::ffi::OsStr;
-#[cfg(any(
-    not(any(test, feature = "test-support")),
-    all(any(test, feature = "test-support"), unix)
-))]
+#[cfg(any(not(any(test, feature = "test-support")), all(test, unix)))]
 use std::io::Write;
 #[cfg(not(any(test, feature = "test-support")))]
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
-#[cfg(any(
-    not(any(test, feature = "test-support")),
-    all(any(test, feature = "test-support"), unix)
-))]
+#[cfg(any(not(any(test, feature = "test-support")), all(test, unix)))]
 use std::process::{Command, Stdio};
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(any(
     target_os = "macos",
     target_os = "windows",
@@ -49,13 +44,16 @@ use anyhow::{Context, Result, bail};
     )
 ))]
 use arboard::Clipboard;
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(any(
     target_os = "macos",
     target_os = "windows",
     all(target_os = "linux", not(target_env = "ohos"))
 ))]
 use arboard::ImageData;
+#[cfg(any(test, not(feature = "test-support")))]
 use base64::Engine as _;
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(any(
     target_os = "macos",
     target_os = "windows",
@@ -63,49 +61,49 @@ use base64::Engine as _;
 ))]
 use image::{ImageBuffer, Rgba};
 
+#[cfg(any(test, not(feature = "test-support")))]
 const OSC52_MAX_BYTES: usize = 100 * 1024;
 const PRIMARY_MAX_BYTES: usize = 1024 * 1024;
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(any(
-    any(test, feature = "test-support"),
+    test,
     target_os = "macos",
     target_os = "windows",
     all(target_os = "linux", not(target_env = "ohos"))
 ))]
 const MAX_CLIPBOARD_HTML_BYTES: usize = 1024 * 1024;
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(any(
-    any(test, feature = "test-support"),
+    test,
     target_os = "macos",
     target_os = "windows",
     all(target_os = "linux", not(target_env = "ohos"))
 ))]
 const MAX_CLIPBOARD_TEXT_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(any(
-    all(any(test, feature = "test-support"), unix),
+    all(test, unix),
     target_os = "macos",
     all(target_os = "linux", not(target_env = "ohos"))
 ))]
 const WAYLAND_CLIPBOARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(any(
-    all(any(test, feature = "test-support"), unix),
+    all(test, unix),
     target_os = "macos",
     all(target_os = "linux", not(target_env = "ohos"))
 ))]
 const WL_PASTE_MAX_BYTES: u64 = MAX_CLIPBOARD_TEXT_BYTES as u64;
-#[cfg(any(
-    not(any(test, feature = "test-support")),
-    all(any(test, feature = "test-support"), unix)
-))]
+#[cfg(any(not(any(test, feature = "test-support")), all(test, unix)))]
 const TMUX_CLIPBOARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
-#[cfg(any(
-    not(any(test, feature = "test-support")),
-    all(any(test, feature = "test-support"), unix)
-))]
+#[cfg(any(not(any(test, feature = "test-support")), all(test, unix)))]
 const TMUX_STDERR_MAX_BYTES: u64 = 64 * 1024;
 
 /// Convert rich clipboard content without loading its linked resources. Keep
 /// the plain representation as a lossless fallback for empty/oversized HTML.
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(any(
-    any(test, feature = "test-support"),
+    test,
     target_os = "macos",
     target_os = "windows",
     all(target_os = "linux", not(target_env = "ohos"))
@@ -133,8 +131,9 @@ fn clipboard_markdown(html: &str) -> Option<String> {
     (!markdown.trim().is_empty() && markdown.len() <= MAX_CLIPBOARD_HTML_BYTES).then_some(markdown)
 }
 
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(any(
-    any(test, feature = "test-support"),
+    test,
     target_os = "macos",
     target_os = "windows",
     all(target_os = "linux", not(target_env = "ohos"))
@@ -149,6 +148,7 @@ fn admit_clipboard_text(text: String) -> Result<String> {
     Ok(text)
 }
 
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(any(
     target_os = "macos",
     target_os = "windows",
@@ -160,6 +160,7 @@ enum NativeClipboardOutcome {
     NoImage,
 }
 
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(any(
     target_os = "macos",
     target_os = "windows",
@@ -224,6 +225,7 @@ enum ClipboardEndpoint {
     TerminalClient,
 }
 
+#[cfg(any(test, not(feature = "test-support")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClipboardWriteOrder {
     /// An SSH TUI without an exported graphical display must target the
@@ -302,6 +304,7 @@ impl TerminalClipboardContext {
         }
     }
 
+    #[cfg(any(test, not(feature = "test-support")))]
     fn write_order(self) -> ClipboardWriteOrder {
         if self.endpoint == ClipboardEndpoint::TerminalClient {
             ClipboardWriteOrder::TerminalClientOnly
@@ -593,8 +596,15 @@ impl ClipboardHandler {
     #[cfg(any(test, feature = "test-support"))]
     pub fn terminal_only_for_test() -> Self {
         let mut handler = Self::for_test(true, false);
-        handler.terminal_writer =
-            Some(TerminalClipboardWriter::spawn_with(|_| Ok(())).expect("terminal writer"));
+        handler.terminal_writer = Some(
+            TerminalClipboardWriter::spawn_with(
+                |TerminalClipboardWriteRequest { text, in_tmux }| {
+                    drop((text, in_tmux));
+                    Ok(())
+                },
+            )
+            .expect("terminal writer"),
+        );
         handler
     }
 
@@ -1104,10 +1114,7 @@ fn read_text_with_wlpaste() -> Result<String> {
     read_text_with_wlpaste_using_argv("wl-paste")
 }
 
-#[cfg(any(
-    not(any(test, feature = "test-support")),
-    all(any(test, feature = "test-support"), unix)
-))]
+#[cfg(any(not(any(test, feature = "test-support")), all(test, unix)))]
 fn wait_bounded_clipboard_child(
     mut child: std::process::Child,
     program: &str,
@@ -1145,8 +1152,9 @@ fn wait_wayland_clipboard_child(
     wait_bounded_clipboard_child(child, program, WAYLAND_CLIPBOARD_TIMEOUT)
 }
 
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(any(
-    all(any(test, feature = "test-support"), unix),
+    all(test, unix),
     target_os = "macos",
     all(target_os = "linux", not(target_env = "ohos"))
 ))]
@@ -1195,10 +1203,8 @@ fn read_text_from_bounded_command(
     String::from_utf8(bytes).with_context(|| format!("{program} returned non-UTF-8 text"))
 }
 
-#[cfg(any(
-    all(any(test, feature = "test-support"), unix),
-    all(target_os = "linux", not(target_env = "ohos"))
-))]
+#[cfg(any(test, not(feature = "test-support")))]
+#[cfg(any(all(test, unix), all(target_os = "linux", not(target_env = "ohos"))))]
 fn read_text_with_wlpaste_using_argv(program: &str) -> Result<String> {
     read_text_from_bounded_command(
         program,
@@ -1264,18 +1270,12 @@ fn write_text_with_tmux(text: &str) -> Result<()> {
 /// Unlike DCS passthrough, `load-buffer -w` works with tmux's default
 /// `allow-passthrough off` policy and returns a non-zero status when tmux
 /// cannot honor the command.
-#[cfg(any(
-    not(any(test, feature = "test-support")),
-    all(any(test, feature = "test-support"), unix)
-))]
+#[cfg(any(not(any(test, feature = "test-support")), all(test, unix)))]
 fn write_text_with_tmux_using_argv(program: &str, prefix_args: &[&str], text: &str) -> Result<()> {
     write_text_with_tmux_using_argv_with_timeout(program, prefix_args, text, TMUX_CLIPBOARD_TIMEOUT)
 }
 
-#[cfg(any(
-    not(any(test, feature = "test-support")),
-    all(any(test, feature = "test-support"), unix)
-))]
+#[cfg(any(not(any(test, feature = "test-support")), all(test, unix)))]
 fn write_text_with_tmux_using_argv_with_timeout(
     program: &str,
     prefix_args: &[&str],
@@ -1364,6 +1364,7 @@ fn write_text_with_osc52(text: &str) -> Result<()> {
     stdout.flush().context("flush OSC 52 clipboard sequence")
 }
 
+#[cfg(any(test, not(feature = "test-support")))]
 fn osc52_sequence(text: &str) -> Result<String> {
     if text.len() > OSC52_MAX_BYTES {
         bail!("selection is too large for OSC 52 clipboard fallback");
@@ -1375,6 +1376,7 @@ fn osc52_sequence(text: &str) -> Result<String> {
 
 /// Pinned, no-follow writer for `dir`, which is `<root>/<name>`: `root` may be a
 /// user-selected link (a relocated `~/.codewhale`), but nothing below it may be.
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(any(
     target_os = "macos",
     target_os = "windows",
@@ -1421,6 +1423,7 @@ fn save_image_as_png(workspace: &Path, image: &ImageData) -> Result<PastedImage>
     )
 }
 
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(any(
     target_os = "macos",
     target_os = "windows",
@@ -1428,6 +1431,7 @@ fn save_image_as_png(workspace: &Path, image: &ImageData) -> Result<PastedImage>
 ))]
 const MAX_CLIPBOARD_PIXELS: u64 = codewhale_engine::image_attach::MAX_IMAGE_PIXELS;
 
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(any(
     target_os = "macos",
     target_os = "windows",
@@ -1437,6 +1441,7 @@ const MAX_CLIPBOARD_RGBA_BYTES: usize = (MAX_CLIPBOARD_PIXELS as usize) * 4;
 
 /// Lower-level variant that writes into an explicit directory. Exposed so the
 /// unit tests don't have to scribble inside the user's real home directory.
+#[cfg(any(test, not(feature = "test-support")))]
 #[cfg(any(
     target_os = "macos",
     target_os = "windows",

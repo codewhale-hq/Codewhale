@@ -31,3 +31,6 @@ arboard = { version = "3.4", features = ["wayland-data-control"] }
 [dev-dependencies]
 codewhale-runtime = { path = "../runtime", version = "0.10.6", features = ["test-support"] }
 tempfile.workspace = true
+
+[target.'cfg(all(unix, not(target_env = "ohos")))'.dev-dependencies]
+portable-pty = "0.9"
