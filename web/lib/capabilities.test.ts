@@ -9,6 +9,7 @@ import {
   capabilityViews,
   claimAvailability,
   claimedItems,
+  hiddenFeatureIds,
   isFounderHeld,
   parseReleaseBaseline,
   releaseView,
@@ -118,6 +119,16 @@ describe("founder holds stay hidden after a tag", () => {
       expect(capabilityViews(far, [feature])).toEqual([]);
     }
     expect(capabilityAvailability(row("acp-client", "0.1.0", { summary: "ACP stdio connects compatible editors." }), far)).toBe("released");
+  });
+
+  it("keeps docs search to the rows the features page shows", async () => {
+    const hidden = hiddenFeatureIds(runtimeCapabilityContext(FACTS));
+    const shown = ((await getFeaturesJson().json()) as { features: { id: string }[] }).features.map((feature) => feature.id);
+    expect(hidden).toEqual(expect.arrayContaining(["cloud-computer-dispatch", "account-computer-files", "account-workspace-handoff"]));
+    expect([...hidden, ...shown].sort()).toEqual(FEATURE_CATALOGUE.features.map((feature) => feature.id).sort());
+    for (const file of ["layout.tsx", "page.tsx"]) {
+      expect(readFileSync(join(WEB, "app/[locale]/docs", file), "utf8")).toContain("hiddenFeatures={hiddenFeatureIds(");
+    }
   });
 
   it("hides rows about Codewhale plans or pricing until plans are published", () => {

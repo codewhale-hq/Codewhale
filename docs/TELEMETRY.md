@@ -559,7 +559,7 @@ PostHog's [batch capture API](https://posthog.com/docs/api/capture). The only
 permitted origins are `https://us.i.posthog.com` and `https://eu.i.posthog.com`.
 Schema-v1, schema-v4, schema-v5, and schema-v6 batches cannot reach that path in this source. PostHog receives the same bounded
 envelope and event fields, the batch timestamp as its event timestamp, and
-`codewhale:<install_id>` as its anonymous `distinct_id`. Events are named
+`codewhale:<install_id>` as its `distinct_id`. Events are named
 `codewhale_install_or_upgrade`, `codewhale_session_start`,
 `codewhale_session_end`, `codewhale_panic`, `codewhale_product_usage`, or
 `codewhale_operations_summary`.
@@ -594,7 +594,7 @@ is established by this source change.
 
 ### What the owner reads back — observed active installs
 
-The headline product metric derived from this data is **observed active installs**: the number of distinct rotating anonymous install ids that produced a `session_start` event on a UTC day. That is the whole definition of that metric. It is not a count of people, not a count of accounts, and not a count of total installs — the id is per installation, rotates every 90 days, and is deleted on opt-out, so no number derived from it can be any of those things. The private stats page also charts active installs and sessions by version, surface and OS, aggregate turns and tool calls, tool calls and errors by tool, model turns and tokens by provider and catalog model, and the native and website funnels; see [`telemetry-stats/README.md`](../telemetry-stats/README.md).
+The headline product metric derived from this data is **observed active installs**: the number of distinct rotating random install ids that produced a `session_start` event on a UTC day. That is the whole definition of that metric. It is not a count of people, not a count of accounts, and not a count of total installs — the id is per installation, rotates every 90 days, and is deleted on opt-out, so no number derived from it can be any of those things. The private stats page also charts active installs and sessions by version, surface and OS, aggregate turns and tool calls, tool calls and errors by tool, model turns and tokens by provider and catalog model, and the native and website funnels; see [`telemetry-stats/README.md`](../telemetry-stats/README.md).
 
 The exact owner command is checked into the repository, so the routine query is reviewable code rather than SQL pasted from a chat:
 

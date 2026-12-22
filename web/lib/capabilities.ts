@@ -126,6 +126,10 @@ export function capabilityViews(context: CapabilityContext, features: readonly F
   });
 }
 
+export function hiddenFeatureIds(context: CapabilityContext, features: readonly Feature[] = FEATURE_CATALOGUE.features): string[] {
+  return features.filter((feature) => capabilityAvailability(feature, context) === "hidden").map((feature) => feature.id);
+}
+
 export interface CapabilityClaim {
   feature: string;
   describesCurrentRow?: boolean;

@@ -1,4 +1,6 @@
 import { DocsSearch } from "@/components/docs-search";
+import { hiddenFeatureIds, runtimeCapabilityContext } from "@/lib/capabilities";
+import { BUILD_FACTS } from "@/lib/facts";
 import { getDocsShell } from "@/lib/i18n/dictionaries";
 import { buildPageMetadata } from "@/lib/page-meta";
 
@@ -20,7 +22,7 @@ export default async function DocsHubPage({ params }: { params: Promise<{ locale
     <>
       <h1>{t.heroTitle}</h1>
       <p className="docs-hub-lede">{t.heroLead}</p>
-      <DocsSearch locale={locale} />
+      <DocsSearch locale={locale} hiddenFeatures={hiddenFeatureIds(runtimeCapabilityContext(BUILD_FACTS))} />
     </>
   );
 }

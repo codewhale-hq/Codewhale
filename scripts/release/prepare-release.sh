@@ -386,11 +386,11 @@ if facts_hits != 1:
     sys.exit("error: failed to update sourceCandidate.version exactly once")
 # The trust matrix states the telemetry posture in prose that names the source
 # candidate, and web/lib/public-surface-contract.test.ts asserts the two agree
-# (`Codewhale ${matrix.sourceCandidate.version} counts anonymous usage by
+# (`Codewhale ${matrix.sourceCandidate.version} counts usage by
 # default`). Bumping the field without the sentence reddens Web Frontend on the
 # next push, which is how it broke at 0.9.14.
 facts_out, telemetry_hits = re.subn(
-    rf"(Codewhale ){old_re}( counts anonymous usage by default)",
+    rf"(Codewhale ){old_re}( counts usage by default)",
     rf"\g<1>{new}\g<2>",
     facts_out,
 )

@@ -45,8 +45,9 @@ computers there, create a new one. The older `--eu-compute-opt-in` option of
 `create` means `--region eu`. A `--computer-trial` needs the same agreement.
 
 Creation saves the computer, and starting it uses computer time. Your account
-determines eligibility and usage charges, and the service's capacity limits still
-apply. `codewhale account computers list` and `show` print where each computer runs.
+determines whether you can use cloud computers and for how long, and the service's
+capacity limits still apply. `codewhale account computers list` and `show` print
+where each computer runs.
 If an answer is lost, the command says so and does not send the request again:
 check the list before you retry. You can also manage cloud computers in Desktop.
 
@@ -118,13 +119,7 @@ Do not start another conversation to recover an uncertain send.
 ## Related commands and limits
 
 `codewhale account session` exposes the same computer conversation commands.
-The earlier `dispatch` Agent Work flow, including its repository and file
-context options, remains available when an Agent Work option such as `--agent`
-or `--context-file` is supplied.
-Work-only flags cannot be mixed with computer conversations. Agent Work runs
-only in the EU or the UK. When your account's computers run in the United States,
-its dispatch, quote and launch commands stop before sending anything. This preview
-does not move local folders or repository checkouts into a VM.
+This preview does not move local folders or repository checkouts into a VM.
 
 Conversations on one computer share that computer's files. Select a separate
 computer when you need filesystem isolation.

@@ -339,7 +339,7 @@ max_subagents = 64 # optional (default 64, clamped to 1-128)
 # ─────────────────────────────────────────────────────────────────────────────────
 # Product telemetry — optional, enabled by default with a startup disclosure
 # ─────────────────────────────────────────────────────────────────────────────────
-# Anonymous usage analytics are enabled when this key is omitted, unless an
+# Usage analytics are enabled when this key is omitted, unless an
 # existing opt-out or a run-scoped kill switch disables them. No first-run
 # affirmative opt-in is required. See docs/TELEMETRY.md for the complete schema.
 # Local session history and usage diagnostics work with telemetry disabled;

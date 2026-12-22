@@ -934,10 +934,9 @@ owner = "crates/account-cli/src/lib.rs"
 [[feature]]
 id = "account-workspace-handoff"
 name = "Account workspace handoff"
-summary = "Send an approved Git task to a cloud computer in the EU or the UK, follow the result, export a patch, or stop it."
+summary = "Send an approved Git task to a cloud computer in the EU or UK. Unavailable while Codewhale's computers run in the US."
 status = "experimental"
 surfaces = { tui = "preview" }
-docs = "docs/ACCOUNT.md"
 owner = "crates/account-cli/src/handoff.rs"
 
 [[feature]]

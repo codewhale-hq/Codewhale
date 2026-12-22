@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Anonymous, user-disableable product usage counting for Codewhale"
+description = "User-disableable product usage counting for Codewhale"
 
 [lints]
 workspace = true

@@ -1,4 +1,5 @@
 import { DocsArticleSearch } from "@/components/docs-search";
+import { hiddenFeatureIds, runtimeCapabilityContext } from "@/lib/capabilities";
 import { DocsCopyMarkdown } from "@/components/docs-copy-markdown";
 import { EnglishRegion } from "@/components/fallback-region";
 import { DocsBreadcrumb } from "@/components/docs-breadcrumb";
@@ -48,7 +49,7 @@ export default async function DocsLayout({
           <EnglishRegion when={chromeEnglish}>
             <DocsBreadcrumb locale={locale} />
             <ReleaseTruth locale={locale} facts={facts} />
-            <DocsArticleSearch locale={locale} />
+            <DocsArticleSearch locale={locale} hiddenFeatures={hiddenFeatureIds(runtimeCapabilityContext(BUILD_FACTS))} />
             <DocsCopyMarkdown locale={locale} availableSlugs={markdownSlugs} copiedLabel={getHome(locale).copied} />
           </EnglishRegion>
           <DocsLanguageRegion locale={locale} englishTopics={docsEnglishTopics(locale)}>
