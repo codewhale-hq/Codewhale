@@ -468,6 +468,78 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_workspace_agent_profile_is_refused_instead_of_followed() {
+        let outside = tempfile::tempdir().expect("outside");
+        let secret = outside.path().join("secret.toml");
+        std::fs::write(&secret, "persona = \"TOKEN\"\n").expect("secret");
+        let workspace = tempfile::tempdir().expect("workspace");
+        let agents = workspace.path().join(WORKSPACE_AGENT_PROFILE_DIR);
+        std::fs::create_dir_all(&agents).expect("agents dir");
+        std::os::unix::fs::symlink(&secret, agents.join("secret.toml")).expect("link");
+        assert!(matches!(
+            resolve("secret", workspace.path()).unwrap_err(),
+            RoleRefusal::Unreadable { .. }
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_is_refused_without_waiting_for_a_writer() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (relative, agent_profile, workspace) in [
+            (".codewhale/roles/pipe.md", false, true),
+            (".codewhale/agents/pipe.toml", true, true),
+            ("home/roles/pipe.md", false, false),
+            ("home/agents/pipe.toml", true, false),
+        ] {
+            let path = dir.path().join(relative);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("parent dir");
+            let raw = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("path");
+            assert_eq!(unsafe { libc::mkfifo(raw.as_ptr(), 0o600) }, 0);
+            let source = RoleSource {
+                path,
+                agent_profile,
+                workspace,
+            };
+            let root = dir.path().to_path_buf();
+            let (sent, received) = std::sync::mpsc::channel();
+            std::thread::spawn(move || sent.send(read_role_source(&source, &root, "pipe")));
+            let result = received
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("reading {relative} waited on the pipe"));
+            assert!(
+                matches!(result, Err(RoleRefusal::Unreadable { .. })),
+                "{relative}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_untrusted_workspace_supplies_roles_exactly_as_it_supplies_agents_md() {
+        let _env = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().expect("home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let roles = dir.path().join(WORKSPACE_ROLE_DIR);
+        std::fs::create_dir_all(&roles).expect("roles dir");
+        std::fs::write(roles.join("reviewer.md"), "Read diffs only.").expect("role");
+        std::fs::write(dir.path().join("AGENTS.md"), "WORKSPACE_RULES").expect("instructions");
+        assert!(!codewhale_runtime::config::is_workspace_trusted(dir.path()));
+
+        let instructions = crate::project_context::load_project_context(dir.path())
+            .instructions
+            .expect("workspace instructions load without trust");
+        assert!(instructions.contains("WORKSPACE_RULES"));
+        assert!(!instructions.contains("Read diffs only."));
+        let role = resolve("reviewer", dir.path()).expect("a named role loads without trust");
+        assert!(role.guidance().contains("does not override system"));
+        assert!(!codewhale_runtime::config::is_workspace_trusted(dir.path()));
+    }
+
     #[test]
     fn workspace_agent_profiles_follow_the_project_config_decision() {
         let workspace = Path::new("workspace");

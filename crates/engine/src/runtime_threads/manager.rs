@@ -11,6 +11,7 @@ mod refused_turn;
 mod session_cost;
 #[cfg(test)]
 mod session_key_admission;
+mod session_role;
 mod thread_create;
 mod tool_receipts;
 mod workspace_mcp;
@@ -10967,15 +10968,7 @@ impl RuntimeThreadManager {
                 "A session with another agent keeps its agent, provider and folder for its whole life; start a new session instead.",
             ));
         }
-        let requested_role = if req.role.is_some() || req.role_text.is_some() {
-            let saved = initial_thread.as_ref().map(|thread| &thread.workspace);
-            let workspace = req.workspace.as_ref().or(saved);
-            let workspace = workspace.with_context(|| format!("Thread not found: {id}"))?;
-            let (role, text) = (req.role.as_deref(), req.role_text.as_deref());
-            Some(crate::session_roles::resolve_request(role, text, workspace).await?)
-        } else {
-            None
-        };
+        let requested_role = session_role::for_update(id, &req, initial_thread.as_ref()).await?;
         if req.thought_level.is_some()
             && let Some(ref thread) = initial_thread
             && thread.executor.is_none()
@@ -11656,16 +11649,7 @@ impl RuntimeThreadManager {
                 }
             }
             if let Some(requested) = requested_role {
-                if thread.latest_turn_id.is_some() {
-                    bail!(
-                        "The session role is fixed once the thread has its first turn; start a new thread to choose a different role"
-                    );
-                }
-                if thread.session_role != requested {
-                    let id = requested.as_ref().map(|role| role.id.clone());
-                    thread.session_role = requested;
-                    changes.insert("session_role".to_string(), json!(id));
-                }
+                session_role::apply(&mut thread, requested, &mut changes)?;
             }
             if let Some(workspace) = req.workspace
                 && thread.workspace != workspace

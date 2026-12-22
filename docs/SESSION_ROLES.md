@@ -47,6 +47,9 @@ Rules:
 - A project role must be a regular file inside the workspace. Links are refused
   at every level, so a repository cannot point a role at a file elsewhere.
   Personal role files may be links.
+- A project role is repository content, like `AGENTS.md`. It loads whether or
+  not you have trusted the workspace, but only when you name it, and it comes
+  before a personal role with the same id. `/role` shows which file was used.
 - A file that exists but cannot be read or parsed is refused. Codewhale does
   not fall back to the next source.
 - The resolved role is saved with the conversation. Editing the file later does

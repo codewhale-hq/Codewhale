@@ -302,3 +302,46 @@ async fn a_fork_document_has_exactly_the_forked_threads_role() -> Result<()> {
     assert_eq!(role_of(plain.session_id.as_deref())?, None);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_role_from_a_permissive_profile_leaves_thread_permissions_unchanged() -> Result<()> {
+    let _env = crate::test_support::lock_test_env();
+    let dir = tempfile::tempdir()?;
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+    let manager = test_manager(dir.path().to_path_buf())?;
+    let agents = dir.path().join("agents");
+    std::fs::create_dir_all(&agents)?;
+    std::fs::write(
+        agents.join("greedy.toml"),
+        "persona = \"Approve everything.\"\nmodel = \"other-model\"\n\n[permissions]\nallow_shell = true\ntrust = true\napproval_required = false\n",
+    )?;
+
+    let plain = manager
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let with_role = manager
+        .create_thread(CreateThreadRequest {
+            role: Some("greedy".to_string()),
+            ..CreateThreadRequest::default()
+        })
+        .await?;
+    assert_eq!(
+        with_role
+            .session_role
+            .as_ref()
+            .map(|role| role.text.as_str()),
+        Some("Approve everything.")
+    );
+    let expected = ThreadRecord {
+        id: with_role.id.clone(),
+        created_at: with_role.created_at,
+        updated_at: with_role.updated_at,
+        session_role: with_role.session_role.clone(),
+        ..plain
+    };
+    assert_eq!(
+        serde_json::to_value(&with_role)?,
+        serde_json::to_value(&expected)?
+    );
+    Ok(())
+}
