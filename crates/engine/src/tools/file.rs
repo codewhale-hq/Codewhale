@@ -6,6 +6,11 @@
 //! These tools provide safe file system operations within the workspace,
 //! with path validation to prevent escaping the workspace boundary.
 
+mod continuation;
+
+pub(super) use continuation::READ_EXPECTED_HASH_DESCRIPTION;
+use continuation::{READ_FIELDS, ReadContinuation, expected_read_hash, verify_read_snapshot};
+
 use super::diff_format::make_unified_diff;
 use super::rust_format::{NORMALIZED_NOTE, normalize_edit};
 use super::spec::{
@@ -2385,7 +2390,8 @@ pub struct ReadFileTool;
 
 impl ReadFileTool {
     /// Execute the lowercase `read` primitive. The whole-file `content_hash`
-    /// rides in result metadata, outside the small-contract-shaped text.
+    /// rides in result metadata, and in the text only when a continuation
+    /// footer offers it as the guard for the next window.
     pub(super) async fn execute_contract_read(
         input: Value,
         context: &ToolContext,
@@ -2403,12 +2409,9 @@ impl ReadFileTool {
         context: &ToolContext,
         pdf_command: super::pdf::PdfTextCommand<'_>,
     ) -> Result<RichToolResult, ToolError> {
-        reject_primitive_unknown(
-            &input,
-            "read",
-            &["path", "offset", "limit", "pages", "max_bytes", "column"],
-        )?;
+        reject_primitive_unknown(&input, "read", READ_FIELDS)?;
         let path_str = required_str(&input, "path")?;
+        let expected_hash = expected_read_hash(&input)?;
         let offset = contract_nonnegative_int(&input, "offset")?;
         let limit = contract_nonnegative_int(&input, "limit")?;
         let skip_chars = contract_nonnegative_int(&input, "column")?
@@ -2441,6 +2444,7 @@ impl ReadFileTool {
                     planned_path.display()
                 ))
             })?;
+        verify_read_snapshot(expected_hash, &hash, path_str)?;
         // #6283: every read response carries the file's byte size, line
         // count, and truncation flag so the caller can page deliberately
         // instead of discovering a huge file one window at a time.
@@ -2590,29 +2594,17 @@ impl ReadFileTool {
             format!("{header}\n{}", window.content)
         };
 
-        let column_hint = window.continue_at.map_or(String::new(), |(line, column)| {
-            format!(" Line {line} continues at offset={line} limit=1 column={column}.")
-        });
-        if window.truncated_by_bytes {
-            let last_display = first_display + window.shown_lines.saturating_sub(1);
-            output.push_str(&format!(
-                "\n\n[Showing lines {first_display}-{last_display} of {line_count}; output cap reached.{column_hint} Continue with offset={}.]",
-                last_display + 1
-            ));
-        } else if start + selected_lines < line_count && selected_lines > 0 {
-            let last_display = start + selected_lines;
-            output.push_str(&format!(
-                "\n\n[Showing lines {first_display}-{last_display} of {line_count}.{column_hint} Continue with offset={}.]",
-                last_display + 1
-            ));
-        } else if let Some((line, column)) = window.continue_at {
-            output.push_str(&format!(
-                "\n\n[Line {line} is truncated. Continue with offset={line} limit=1 column={column}.]"
-            ));
-        }
+        let continuation = ReadContinuation {
+            window: &window,
+            first_line: first_display,
+            selected_lines,
+            line_count,
+            explicit_limit: limit.is_some(),
+            hash: &hash,
+        };
+        output.push_str(&continuation.footer().unwrap_or_default());
 
-        // This internal observation keeps hidden legacy edit replay working;
-        // the snapshot hash stays in metadata, not the lowercase text.
+        // This internal observation keeps hidden legacy edit replay working.
         context.note_file_read(&file_path);
         let mut metadata = json!({
                 "evidence_routing": "inline",

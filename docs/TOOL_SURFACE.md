@@ -59,7 +59,7 @@ The direct schemas deliberately stay small:
 
 | Tool | Input | Purpose |
 |---|---|---|
-| `read` | `path`, optional `offset`, `limit`, `max_bytes`, `pages` | Read a bounded file window with explicit continuation or truncation notices. |
+| `read` | `path`, optional `offset`, `limit`, `column`, `max_bytes`, `pages`, `expected_hash` | Read a bounded file window with explicit continuation or truncation notices. |
 | `write` | `path`, `content` | Create or replace a file. |
 | `edit` | `path`, `edits` | Apply one or more unambiguous text replacements against one original snapshot. |
 | `file_search` | `query`, optional `path`, `limit`, `extensions`, `exclude` | Find files by name, path fragment or glob and return bounded, ranked matches. Respects ignore files; `exclude` replaces default exclusions. |
@@ -89,6 +89,14 @@ the first line of a window cannot fit, `read` displays a marked UTF-8 prefix
 of that line and continues at the following line. Increase `max_bytes`
 within the operator's cap to see more of the same line. The existing
 2,000-character limit still applies to each line.
+
+A footer that offers a continuation also gives the file's `expected_hash`.
+Pass it with the next `offset` and `read` refuses the window if any byte of
+the file has changed since, even when the size is the same, instead of
+returning lines from two versions. Omit it for an ordinary read, for example
+to follow a log that is still being written. `write` and `edit` accept the
+same value. When the byte cap stops a window that had a `limit`, the footer
+gives the remaining `limit`, so following it stays inside the requested range.
 
 If `apply_patch` cannot locate a hunk or finds several matches, use `read`
 to inspect the reported lines and regenerate the patch with unique context.

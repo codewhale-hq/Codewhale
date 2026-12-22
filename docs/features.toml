@@ -557,6 +557,16 @@ docs = "docs/TOOL_SURFACE.md"
 owner = "crates/engine/src/tools/file_tool.rs"
 
 [[feature]]
+id = "read-continuation-guard"
+name = "Changed-file check for read continuations"
+summary = "A read footer gives an expected_hash; pass it with the next offset and read refuses the window if the file changed."
+status = "stable"
+surfaces = { tui = "stable", api = "stable" }
+since = "0.10.6"
+docs = "docs/TOOL_SURFACE.md"
+owner = "crates/engine/src/tools/file/continuation.rs"
+
+[[feature]]
 id = "read-media"
 name = "read_media"
 summary = "Reads and preprocesses images for vision-capable models with size and privacy guards."

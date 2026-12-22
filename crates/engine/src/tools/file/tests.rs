@@ -2,6 +2,13 @@ use super::*;
 use serde_json::json;
 use std::time::Duration;
 
+fn snapshot_guard(content: &str) -> String {
+    format!(
+        "Add expected_hash={} to refuse a changed file.",
+        content_hash(content.as_bytes())
+    )
+}
+
 #[tokio::test]
 async fn missing_pdf_path_precedes_unavailable_helper() {
     let temporary = tempfile::tempdir().expect("tempdir");
@@ -78,9 +85,10 @@ async fn contract_read_defaults_to_the_line_limit() {
     assert_eq!(
         result.content,
         format!(
-            "[lines 1-2000 of 5000 | {} bytes | truncated=true]\n{}\n\n[Showing lines 1-2000 of 5000. Continue with offset=2001.]",
+            "[lines 1-2000 of 5000 | {} bytes | truncated=true]\n{}\n\n[Showing lines 1-2000 of 5000. Continue with offset=2001. {}]",
             content.len(),
-            expected_numbered
+            expected_numbered,
+            snapshot_guard(&content)
         )
     );
     let metadata = result.metadata.clone().expect("paging metadata");
@@ -182,9 +190,10 @@ async fn contract_read_byte_budget_can_narrow_but_not_raise_the_operator_cap() {
         capped.content
     );
     assert!(
-        capped.content.contains(
-            "[Showing lines 1-250 of 1500; output cap reached. Continue with offset=251.]"
-        ),
+        capped.content.contains(&format!(
+            "[Showing lines 1-250 of 1500; output cap reached. Continue with offset=251. {}]",
+            snapshot_guard(&content)
+        )),
         "{}",
         capped.content
     );
@@ -221,7 +230,10 @@ async fn contract_read_byte_budget_can_narrow_but_not_raise_the_operator_cap() {
     assert_eq!(body.len(), 405);
     assert_eq!(
         footer,
-        "[Showing lines 1-2 of 1500; output cap reached. Continue with offset=3.]"
+        format!(
+            "[Showing lines 1-2 of 1500; output cap reached. Continue with offset=3. {}]",
+            snapshot_guard(&content)
+        )
     );
     assert_eq!(
         smaller.metadata.as_ref().unwrap()["read_budget_bytes"],
@@ -252,7 +264,10 @@ async fn contract_read_paginates_an_oversized_file_with_an_honest_budget_footer(
         .to_string();
     assert_eq!(
         footer,
-        "[Showing lines 1-51 of 2000; output cap reached. Continue with offset=52.]"
+        format!(
+            "[Showing lines 1-51 of 2000; output cap reached. Continue with offset=52. {}]",
+            snapshot_guard(&content)
+        )
     );
     let body_with_header = first.content.rsplit_once("\n\n").expect("body").0;
     let (header, shown) = body_with_header.split_once('\n').expect("header line");
@@ -559,8 +574,9 @@ async fn contract_read_truncates_a_huge_first_line_with_a_marker() {
     assert_eq!(
         result.content,
         format!(
-            "[lines 1-1 of 1 | {size} bytes | truncated=true]\n1: {}... [line truncated at 2000 chars]\n\n[Line 1 is truncated. Continue with offset=1 limit=1 column=2001.]",
-            "x".repeat(READ_MAX_LINE_CHARS)
+            "[lines 1-1 of 1 | {size} bytes | truncated=true]\n1: {}... [line truncated at 2000 chars]\n\n[Line 1 is truncated. Continue with offset=1 limit=1 column=2001. {}]",
+            "x".repeat(READ_MAX_LINE_CHARS),
+            snapshot_guard(&"x".repeat(size))
         )
     );
 }
@@ -584,7 +600,7 @@ async fn contract_read_column_windows_walk_an_overlong_line_to_its_end() {
     assert!(
         first
             .content
-            .ends_with("[Line 2 is truncated. Continue with offset=2 limit=1 column=2001.]"),
+            .contains("[Line 2 is truncated. Continue with offset=2 limit=1 column=2001. Add expected_hash=sha256:"),
         "{}",
         first.content
     );
@@ -629,7 +645,7 @@ async fn contract_read_column_windows_walk_an_overlong_line_to_its_end() {
         shifted.content
     );
     assert!(
-        shifted.content.ends_with("column=2010.]"),
+        shifted.content.contains("column=2010. Add expected_hash="),
         "{}",
         shifted.content
     );
@@ -649,7 +665,10 @@ async fn contract_read_offset_oob_and_limit_continuation_match_contract() {
     .expect("limited read");
     assert_eq!(
         limited.content,
-        "[lines 2-2 of 3 | 13 bytes | truncated=true]\n2: two\n\n[Showing lines 2-2 of 3. Continue with offset=3.]"
+        format!(
+            "[lines 2-2 of 3 | 13 bytes | truncated=true]\n2: two\n\n[Showing lines 2-2 of 3. Continue with offset=3. {}]",
+            snapshot_guard("one\ntwo\nthree")
+        )
     );
 
     let error =
@@ -679,7 +698,10 @@ async fn contract_read_accepts_whole_number_floats_and_still_refuses_fractions()
     .expect("float-typed ranged read");
     assert_eq!(
         ranged.content,
-        "[lines 2-2 of 3 | 13 bytes | truncated=true]\n2: two\n\n[Showing lines 2-2 of 3. Continue with offset=3.]"
+        format!(
+            "[lines 2-2 of 3 | 13 bytes | truncated=true]\n2: two\n\n[Showing lines 2-2 of 3. Continue with offset=3. {}]",
+            snapshot_guard("one\ntwo\nthree")
+        )
     );
 
     for (key, bad) in [
@@ -1706,7 +1728,7 @@ async fn contract_read_handles_empty_file_and_pdf_pages() {
         assert!(body.starts_with("1: args:-layout -f 2 -l 4 "));
         assert!(body.ends_with("... [line truncated by byte budget]"));
         assert!(body.len() <= 64);
-        assert!(footer.ends_with("Continue with offset=2.]"));
+        assert!(footer.contains("Continue with offset=2. Add expected_hash="));
     }
 }
 
