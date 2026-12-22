@@ -1601,7 +1601,9 @@ mod tests {
     #[test]
     fn writes_follow_the_directory_they_run_in() {
         let dir = tempfile::tempdir().unwrap();
-        let ws = dir.path();
+        let real = dir.path().canonicalize().unwrap();
+        let full_name = real.to_string_lossy();
+        let ws = std::path::Path::new(full_name.trim_start_matches(r"\\?\"));
         std::fs::create_dir(ws.join("sub")).unwrap();
         let inside = ws.join("sub").to_string_lossy().into_owned();
         for command in [
