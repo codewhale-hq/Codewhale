@@ -2959,7 +2959,7 @@ mod tests {
                     tool: "read_file".into(),
                     command: None,
                     command_exact: false,
-                    path: Some("/root/.ssh/config".into()),
+                    path: Some("/no-such-folder/.ssh/config".into()),
                     workspace: None,
                     action: PermissionAction::Deny,
                 }],
@@ -2972,7 +2972,7 @@ mod tests {
                 command: "",
                 cwd: "/workspace",
                 tool: Some("read_file"),
-                path: Some("/root/.ssh/config"),
+                path: Some("/no-such-folder/.ssh/config"),
                 ask_for_approval: AskForApproval::OnFailure,
                 sandbox_mode: Some("workspace-write"),
             })
@@ -2985,7 +2985,7 @@ mod tests {
                 command: "",
                 cwd: "/workspace",
                 tool: Some("read_file"),
-                path: Some("/root/.ssh/known_hosts"),
+                path: Some("/no-such-folder/.ssh/known_hosts"),
                 ask_for_approval: AskForApproval::OnFailure,
                 sandbox_mode: Some("workspace-write"),
             })
@@ -2999,7 +2999,7 @@ mod tests {
                 command: "",
                 cwd: "/workspace",
                 tool: Some("read_file"),
-                path: Some("/root/../root/.ssh/config"),
+                path: Some("/no-such-folder/../no-such-folder/.ssh/config"),
                 ask_for_approval: AskForApproval::OnFailure,
                 sandbox_mode: Some("workspace-write"),
             })

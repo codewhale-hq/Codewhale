@@ -540,6 +540,31 @@ mod tests {
     }
 
     #[test]
+    fn a_path_in_a_folder_that_cannot_be_opened_is_denied_and_never_allowed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (_root, workspace) = fixture();
+        let private = workspace.join("private");
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o000)).unwrap();
+        let locked = fs::symlink_metadata(private.join("token.txt")).is_err();
+        let denied = matched(
+            &workspace,
+            "read_file",
+            PermissionAction::Deny,
+            "docs/open.txt",
+            "private/token.txt",
+        );
+        let allowed = matched(
+            &workspace,
+            "read_file",
+            PermissionAction::Allow,
+            "private/token.txt",
+            "private/token.txt",
+        );
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!((denied, allowed), (locked, !locked));
+    }
+
+    #[test]
     fn narrow_allow_is_kept_for_a_plain_path_only() {
         let (_root, workspace) = fixture();
         let cwd = workspace.to_string_lossy();
