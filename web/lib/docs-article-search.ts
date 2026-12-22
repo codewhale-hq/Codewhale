@@ -10,7 +10,8 @@ import {
 import type { DocsBlock, DocsPageDict } from "./i18n/dictionaries/types";
 import { GETTING_STARTED_STEPS } from "./content/getting-started";
 import { DESKTOP_FIRST_STEPS, INSTALL_COPY, INSTALL_COMMANDS, INSTALL_PAGE_COMMANDS } from "./content/install";
-import { DESKTOP_RELEASE, desktopDownloads } from "./desktop-release";
+import { DESKTOP_RELEASE, desktopDownloads, windowsDownload } from "./desktop-release";
+import { windowsDesktopCopy } from "./content/windows-desktop";
 import { FACTS } from "./facts.generated";
 import { MODELS_COPY, formatModelTokens, formatModelDate } from "./content/models";
 import { PLUGINS_COPY, PLUGINS_COMING, pluginsComingApplies, PLUGIN_KINDS, CATALOG_FEATURED, PLUGIN_SOURCES, PLUGIN_COMMANDS, PLUGIN_COMPATIBILITY } from "./content/plugins";
@@ -96,11 +97,12 @@ function getCustomDocSearchSections(locale: string): DocSearchSection[] {
   const modelTitle = t(MODELS_COPY.modelsTitle);
   const pluginTitle = t(PLUGINS_COPY.title);
   const constitution = getConstitution(locale);
+  const windows = windowsDownload(DESKTOP_RELEASE);
   const sections = [
     ...(desktopDownloads(DESKTOP_RELEASE).length > 0
       ? [
           section("/install", "desktop", installTitle, home.heroDesktopLink, [
-            home.sectionStartBody, t(INSTALL_COPY.desktopNeed), t(INSTALL_COPY.desktopWindows), ...DESKTOP_FIRST_STEPS.map(t),
+            home.sectionStartBody, ...(windows ? [t(INSTALL_COPY.desktopNeedWindows), ...windowsDesktopCopy(locale, windows).limits] : [t(INSTALL_COPY.desktopNeed), t(INSTALL_COPY.desktopWindows)]), ...DESKTOP_FIRST_STEPS.map(t),
           ]),
           section("/install", "terminal", installTitle, home.installTerminalTitle, terminalInstall),
         ]

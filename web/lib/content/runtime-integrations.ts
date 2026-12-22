@@ -91,8 +91,8 @@ export const TRUST = [
   {
     title: { en: "Runs on your machine", zh: "本机运行" },
     body: {
-      en: "The Runtime API binds 127.0.0.1 by default. The local runtime does not require a Codewhale account or hosted relay.",
-      zh: "Runtime API 默认仅监听 127.0.0.1。本地运行时不需要 Codewhale 账户或托管中继。",
+      en: "The Runtime API binds 127.0.0.1 by default. The local runtime does not need a hosted relay.",
+      zh: "Runtime API 默认仅监听 127.0.0.1。本地运行时不需要托管中继。",
     },
   },
   {

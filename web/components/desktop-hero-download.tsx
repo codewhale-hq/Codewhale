@@ -8,7 +8,7 @@ export interface DesktopHeroDownloadProps {
   mac: readonly { url: string; label: string }[];
   macNote: string;
   linux: { aptHref: string | null; aptLabel: string; appImageUrl: string | null; appImageLabel: string; note: string } | null;
-  windows: { href: string; label: string; note: string };
+  windows: { href: string; label: string; note: string; file?: boolean; lang?: string };
   all: { href: string; label: string; more: string; note: string };
 }
 
@@ -55,7 +55,11 @@ export function DesktopHeroDownloadView({ mac, macNote, linux, windows, all, pla
     note = linux.note;
     more = true;
   } else if (platform === "windows") {
-    actions = (
+    actions = windows.file ? (
+      <a href={windows.href} className="btn btn-primary btn-lg" rel="noopener" lang={windows.lang}>
+        {windows.label}
+      </a>
+    ) : (
       <Link href={windows.href} className="btn btn-primary btn-lg">
         {windows.label}
       </Link>

@@ -25,6 +25,16 @@ export const computerUse: ComputerUseDict = {
   unavailableBody: "Hãy tải lại trang để thử lại, hoặc xem các bản phát hành bên dưới.",
   releases: "Bản phát hành đã công bố",
   receipt: "Thông tin xác minh bản tải",
+  whatsNewTitle: "Có gì mới trong {version}",
+  whatsNewScope: "Những thay đổi này dành cho ứng dụng Mac.",
+  whatsNewItems: [
+    { title: "Đọc trang web và ứng dụng Electron", body: "Tác nhân của bạn thấy nội dung trang trong Chrome và VS Code ngay lần xem đầu tiên." },
+    { title: "Kéo trong nhiều ứng dụng hơn", body: "Ví dụ, giờ đây tác nhân của bạn có thể kéo một quân cờ trong ứng dụng Cờ vua." },
+    { title: "Mở các mục ở xa hơn trong danh sách dài", body: "Tác nhân của bạn mở theo tên các hàng nằm dưới phần đang hiển thị của danh sách, kể cả trong Cài đặt hệ thống." },
+    { title: "Xem cửa sổ đã thu nhỏ", body: "Tác nhân của bạn có thể xem một cửa sổ đã thu nhỏ mà không cần mở lại." },
+    { title: "Hỏi trước nhiều thao tác mua hơn", body: "Tác nhân của bạn cũng hỏi trước khi nhấn nút mua mà tên chỉ thể hiện qua phần chữ bên trong." },
+  ],
+  whatsNewLimits: "Thao tác kéo vẫn chưa hoạt động trong LibreOffice, còn Chrome, VS Code và các ứng dụng tương tự cần có cổng gỡ lỗi đã mở sẵn để kéo. Nút mua chỉ được nhận diện khi nhãn của nút là tiếng Anh.",
   setup: "Thiết lập Computer Use",
   steps: [
     { title: "Cài đặt ứng dụng", body: "Mở ảnh đĩa và kéo Codewhale Computer Use vào thư mục “Ứng dụng”. Mở ứng dụng từ “Ứng dụng”, rồi chọn Computer Use từ biểu tượng cá voi trên thanh menu. Trên Windows, giải nén tệp ZIP rồi mở Codewhale Computer Use.exe." },

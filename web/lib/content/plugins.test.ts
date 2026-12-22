@@ -5,6 +5,7 @@ import {
   PLUGINS_COMING,
   PLUGINS_COMING_VERSION,
   pluginsComingApplies,
+  pluginsDesktopCaption,
 } from "./plugins";
 import { CATALOG_PLUGINS, CONNECTORS } from "./connectors.generated";
 
@@ -24,6 +25,16 @@ describe("plugins page, what 0.10.3 adds", () => {
         expect(text.zh.trim().length).toBeGreaterThan(0);
         expect(text.zh).not.toBe(text.en);
       }
+    }
+  });
+});
+
+describe("plugins page, the desktop picture", () => {
+  it("names the version the picture was taken from", () => {
+    expect(pluginsDesktopCaption("en", null)).toContain("0.10.5");
+    for (const locale of ["en", "zh"]) {
+      expect(pluginsDesktopCaption(locale, "0.10.6")).toContain("0.10.6");
+      expect(pluginsDesktopCaption(locale, "0.10.6")).not.toContain("0.10.5");
     }
   });
 });

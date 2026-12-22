@@ -17,7 +17,7 @@ export const docsFirstTime: DocsFirstTimeDict = {
           p: "The desktop app needs a Mac with macOS 13 or later, or a Linux x64 computer. The terminal app runs on a Mac, a Windows x64 PC or a Linux computer. Either way you need a project folder, and to get answers you need a model: an API key from a model provider, or Ollama running on your computer.",
         },
         {
-          p: "Neither the desktop app nor the terminal app needs an account. A hosted provider bills you directly for what you use, and a model you run yourself needs no key.",
+          p: "A hosted provider bills you directly for what you use, and a model you run yourself needs no key.",
         },
         {
           note: "Codewhale Desktop has no Windows download. On Windows, install the terminal app.",
@@ -255,7 +255,7 @@ export const docsFirstTimeTerminal: DocsFirstTimeDict = {
           p: "You need a Mac, a Windows x64 PC or a Linux computer, and an internet connection for the install. To get answers you also need a model: an API key from a hosted provider such as DeepSeek, or a model running on your own computer with Ollama.",
         },
         {
-          p: "Codewhale is free and needs no account. A hosted provider bills you directly for what you use, and a model you run yourself needs no key.",
+          p: "The terminal app is free and open source. A hosted provider bills you directly for what you use, and a model you run yourself needs no key.",
         },
       ],
     },

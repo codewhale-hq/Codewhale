@@ -1,6 +1,6 @@
 {
  "generated_by": "scripts/release/contributor-wall.py refresh",
- "github_contributor_list": 230,
+ "github_contributor_list": 254,
  "people": [
   {
    "login": "0gl20shk0sbt36",
@@ -40,6 +40,7 @@
     "co-author",
     "commit",
     "contributor record",
+    "integrated contribution",
     "merged pull request"
    ]
   },
@@ -92,6 +93,7 @@
     "commit",
     "contributor record",
     "harvested pull request",
+    "integrated contribution",
     "merged pull request"
    ]
   },
@@ -133,6 +135,13 @@
     "co-author",
     "commit",
     "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
+   "login": "al-global-tech",
+   "credited_for": [
+    "commit",
     "merged pull request"
    ]
   },
@@ -182,6 +191,15 @@
     "commit",
     "contributor record",
     "merged pull request"
+   ]
+  },
+  {
+   "login": "Android-Login-Analysis",
+   "credited_for": [
+    "changelog credit",
+    "co-author",
+    "contributor record",
+    "integrated contribution"
    ]
   },
   {
@@ -292,6 +310,14 @@
     "commit",
     "contributor record",
     "harvested pull request",
+    "integrated contribution",
+    "merged pull request"
+   ]
+  },
+  {
+   "login": "atmorouterdev",
+   "credited_for": [
+    "commit",
     "merged pull request"
    ]
   },
@@ -312,6 +338,16 @@
     "commit",
     "contributor record",
     "harvested pull request",
+    "integrated contribution",
+    "merged pull request"
+   ]
+  },
+  {
+   "login": "azharpratama",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
     "merged pull request"
    ]
   },
@@ -348,6 +384,15 @@
    ]
   },
   {
+   "login": "BaoBaoGitHub",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
    "login": "Beltran12138",
    "credited_for": [
     "commit",
@@ -358,7 +403,9 @@
    "login": "bevis-wong",
    "credited_for": [
     "changelog credit",
-    "contributor record"
+    "co-author",
+    "contributor record",
+    "integrated contribution"
    ]
   },
   {
@@ -475,6 +522,13 @@
    ]
   },
   {
+   "login": "catompiler",
+   "credited_for": [
+    "changelog credit",
+    "contributor record"
+   ]
+  },
+  {
    "login": "CCChisato",
    "credited_for": [
     "changelog credit",
@@ -534,6 +588,15 @@
    ]
   },
   {
+   "login": "chuenchen309",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
    "login": "chuntseevolving",
    "credited_for": [
     "commit",
@@ -548,15 +611,6 @@
     "commit",
     "contributor record",
     "harvested pull request",
-    "merged pull request"
-   ]
-  },
-  {
-   "login": "cian-lien",
-   "credited_for": [
-    "changelog credit",
-    "commit",
-    "contributor record",
     "merged pull request"
    ]
   },
@@ -729,6 +783,15 @@
    ]
   },
   {
+   "login": "divya0795",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
    "login": "djairjr",
    "credited_for": [
     "changelog credit",
@@ -854,7 +917,22 @@
    ]
   },
   {
+   "login": "EddieMurphy89",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "integrated contribution"
+   ]
+  },
+  {
    "login": "Edouard-Legoupil",
+   "credited_for": [
+    "contributor record"
+   ]
+  },
+  {
+   "login": "elijah7x",
    "credited_for": [
     "contributor record"
    ]
@@ -974,6 +1052,15 @@
    ]
   },
   {
+   "login": "founden-bot",
+   "credited_for": [
+    "changelog credit",
+    "co-author",
+    "contributor record",
+    "integrated contribution"
+   ]
+  },
+  {
    "login": "freedomlovesfrank",
    "credited_for": [
     "contributor record"
@@ -983,6 +1070,13 @@
    "login": "fuleinist",
    "credited_for": [
     "changelog credit",
+    "commit",
+    "merged pull request"
+   ]
+  },
+  {
+   "login": "furkanerday",
+   "credited_for": [
     "commit",
     "merged pull request"
    ]
@@ -1023,6 +1117,7 @@
     "commit",
     "contributor record",
     "harvested pull request",
+    "integrated contribution",
     "merged pull request"
    ]
   },
@@ -1071,6 +1166,15 @@
   {
    "login": "GK012",
    "credited_for": [
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
+   "login": "Goldloli",
+   "credited_for": [
+    "changelog credit",
     "commit",
     "contributor record",
     "merged pull request"
@@ -1242,6 +1346,15 @@
    "credited_for": [
     "changelog credit",
     "contributor record"
+   ]
+  },
+  {
+   "login": "hoclaptrinh33",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
    ]
   },
   {
@@ -1439,6 +1552,13 @@
    ]
   },
   {
+   "login": "jdstark4",
+   "credited_for": [
+    "changelog credit",
+    "contributor record"
+   ]
+  },
+  {
    "login": "Jefsky",
    "credited_for": [
     "commit",
@@ -1452,6 +1572,15 @@
     "changelog credit",
     "co-author",
     "contributor record"
+   ]
+  },
+  {
+   "login": "jepharaujo",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
    ]
   },
   {
@@ -1512,6 +1641,15 @@
    ]
   },
   {
+   "login": "jperla",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
    "login": "jrcjrcc",
    "credited_for": [
     "changelog credit",
@@ -1541,6 +1679,15 @@
    ]
   },
   {
+   "login": "kevinWangSheng",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "integrated contribution"
+   ]
+  },
+  {
    "login": "khalid-hungerstation",
    "credited_for": [
     "commit",
@@ -1551,6 +1698,15 @@
    "login": "KhalidAlnujaidi",
    "credited_for": [
     "changelog credit",
+    "merged pull request"
+   ]
+  },
+  {
+   "login": "kieranlien",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
     "merged pull request"
    ]
   },
@@ -1606,9 +1762,34 @@
    ]
   },
   {
+   "login": "kwy404",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
+   "login": "l1lk",
+   "credited_for": [
+    "changelog credit",
+    "contributor record"
+   ]
+  },
+  {
    "login": "lalala-233",
    "credited_for": [
     "changelog credit"
+   ]
+  },
+  {
+   "login": "Lanqiao-Luca",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
    ]
   },
   {
@@ -1623,8 +1804,10 @@
    "login": "laozidabo",
    "credited_for": [
     "changelog credit",
+    "co-author",
     "commit",
     "contributor record",
+    "integrated contribution",
     "merged pull request"
    ]
   },
@@ -1772,6 +1955,16 @@
    ]
   },
   {
+   "login": "lisniuse",
+   "credited_for": [
+    "changelog credit",
+    "co-author",
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
    "login": "LittleBlacky",
    "credited_for": [
     "changelog credit"
@@ -1822,7 +2015,8 @@
    "credited_for": [
     "changelog credit",
     "co-author",
-    "contributor record"
+    "contributor record",
+    "integrated contribution"
    ]
   },
   {
@@ -1943,6 +2137,13 @@
    ]
   },
   {
+   "login": "manus-pi",
+   "credited_for": [
+    "changelog credit",
+    "contributor record"
+   ]
+  },
+  {
    "login": "mars-base",
    "credited_for": [
     "co-author",
@@ -1997,13 +2198,6 @@
     "commit",
     "contributor record",
     "merged pull request"
-   ]
-  },
-  {
-   "login": "mickey1204",
-   "credited_for": [
-    "changelog credit",
-    "contributor record"
    ]
   },
   {
@@ -2119,6 +2313,13 @@
    ]
   },
   {
+   "login": "NarenAdithya14",
+   "credited_for": [
+    "changelog credit",
+    "contributor record"
+   ]
+  },
+  {
    "login": "NASLXTO",
    "credited_for": [
     "changelog credit",
@@ -2163,11 +2364,21 @@
    ]
   },
   {
+   "login": "NginxL",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
    "login": "NieZhuZhu",
    "credited_for": [
     "changelog credit",
     "commit",
     "contributor record",
+    "integrated contribution",
     "merged pull request"
    ]
   },
@@ -2217,11 +2428,21 @@
    ]
   },
   {
+   "login": "nurlanmnn",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
    "login": "octo-patch",
    "credited_for": [
     "changelog credit",
     "commit",
     "contributor record",
+    "integrated contribution",
     "merged pull request"
    ]
   },
@@ -2242,6 +2463,13 @@
     "contributor record",
     "harvested pull request",
     "merged pull request"
+   ]
+  },
+  {
+   "login": "onicli",
+   "credited_for": [
+    "changelog credit",
+    "contributor record"
    ]
   },
   {
@@ -2267,6 +2495,13 @@
     "commit",
     "contributor record",
     "harvested pull request",
+    "merged pull request"
+   ]
+  },
+  {
+   "login": "Owaid0723666",
+   "credited_for": [
+    "commit",
     "merged pull request"
    ]
   },
@@ -2300,6 +2535,13 @@
     "contributor record",
     "harvested pull request",
     "merged pull request"
+   ]
+  },
+  {
+   "login": "plasticmemories-0823",
+   "credited_for": [
+    "changelog credit",
+    "contributor record"
    ]
   },
   {
@@ -2405,6 +2647,15 @@
   },
   {
    "login": "raphamorim",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
+   "login": "raullenchai",
    "credited_for": [
     "changelog credit",
     "commit",
@@ -2520,11 +2771,19 @@
    ]
   },
   {
+   "login": "Root-Shashank",
+   "credited_for": [
+    "changelog credit",
+    "contributor record"
+   ]
+  },
+  {
    "login": "ruanchaves",
    "credited_for": [
     "changelog credit",
     "commit",
     "contributor record",
+    "integrated contribution",
     "merged pull request"
    ]
   },
@@ -2613,7 +2872,9 @@
    "login": "SergiuSSoluS",
    "credited_for": [
     "changelog credit",
-    "contributor record"
+    "co-author",
+    "contributor record",
+    "integrated contribution"
    ]
   },
   {
@@ -2728,6 +2989,18 @@
     "commit",
     "contributor record",
     "harvested pull request",
+    "integrated contribution",
+    "merged pull request"
+   ]
+  },
+  {
+   "login": "Specstreamai",
+   "credited_for": [
+    "changelog credit",
+    "co-author",
+    "commit",
+    "contributor record",
+    "integrated contribution",
     "merged pull request"
    ]
   },
@@ -2836,7 +3109,9 @@
    "login": "thejayjetson",
    "credited_for": [
     "changelog credit",
-    "contributor record"
+    "co-author",
+    "contributor record",
+    "integrated contribution"
    ]
   },
   {
@@ -2851,6 +3126,15 @@
   {
    "login": "THINKER-ONLY",
    "credited_for": [
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
+   "login": "ThomShark",
+   "credited_for": [
+    "changelog credit",
     "commit",
     "contributor record",
     "merged pull request"
@@ -2902,6 +3186,15 @@
    "credited_for": [
     "changelog credit",
     "contributor record"
+   ]
+  },
+  {
+   "login": "vanderberghenry-oss",
+   "credited_for": [
+    "changelog credit",
+    "co-author",
+    "contributor record",
+    "integrated contribution"
    ]
   },
   {
@@ -2972,6 +3265,15 @@
    ]
   },
   {
+   "login": "Walternater",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
    "login": "Watcher24",
    "credited_for": [
     "changelog credit",
@@ -3039,12 +3341,16 @@
   {
    "login": "wjq2026",
    "credited_for": [
-    "changelog credit"
+    "changelog credit",
+    "co-author",
+    "contributor record",
+    "integrated contribution"
    ]
   },
   {
    "login": "wlon",
    "credited_for": [
+    "changelog credit",
     "co-author",
     "contributor record"
    ]
@@ -3066,7 +3372,9 @@
   {
    "login": "WTFitsmemyself",
    "credited_for": [
+    "changelog credit",
     "commit",
+    "contributor record",
     "merged pull request"
    ]
   },
@@ -3143,15 +3451,6 @@
     "contributor record",
     "harvested pull request",
     "merged pull request"
-   ]
-  },
-  {
-   "login": "XiaoHuo888-hue",
-   "credited_for": [
-    "changelog credit",
-    "commit",
-    "contributor record",
-    "harvested pull request"
    ]
   },
   {
@@ -3303,6 +3602,13 @@
    ]
   },
   {
+   "login": "yjhannis",
+   "credited_for": [
+    "changelog credit",
+    "contributor record"
+   ]
+  },
+  {
    "login": "yrk111222",
    "credited_for": [
     "changelog credit",
@@ -3339,6 +3645,30 @@
    "login": "yyyCode",
    "credited_for": [
     "changelog credit",
+    "contributor record"
+   ]
+  },
+  {
+   "login": "zachary-satterly",
+   "credited_for": [
+    "changelog credit",
+    "contributor record"
+   ]
+  },
+  {
+   "login": "ZainnQureshii",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
+   "login": "Zechariah-0703",
+   "credited_for": [
+    "changelog credit",
+    "commit",
     "contributor record"
    ]
   },
@@ -3384,6 +3714,7 @@
     "co-author",
     "commit",
     "contributor record",
+    "integrated contribution",
     "merged pull request"
    ]
   },
@@ -3409,6 +3740,13 @@
     "commit",
     "contributor record",
     "merged pull request"
+   ]
+  },
+  {
+   "login": "zt2misay2",
+   "credited_for": [
+    "changelog credit",
+    "contributor record"
    ]
   },
   {
@@ -3440,6 +3778,7 @@
   "liuhq",
   "liushiao",
   "liuyang",
+  "ljm3790865",
   "lucaszhu-hue",
   "markchang",
   "ningjingkun",
@@ -3447,6 +3786,7 @@
   "pinvou3-dev",
   "sanbo",
   "ts25504",
+  "XiaoHuo888-hue",
   "yekern",
   "zero",
   "Zhiping",

@@ -26,6 +26,8 @@
 
 /* /computer-use: the download row. */
 .cu-download { display: grid; gap: var(--space-3); }
+.plugin-kinds.cu-whats-new { display: flex; flex-wrap: wrap; }
+.cu-whats-new > li { flex: 1 1 11rem; }
 
 /* /roadmap: one group per status. */
 .roadmap-tracks { display: grid; gap: var(--space-6); }

@@ -8,7 +8,7 @@ export const docsWeb: DocsWebDict = {
   bodyClassName: "text-ink-soft leading-[1.9] tracking-wide",
   title: "打开浏览器客户端",
   lede:
-    "比起终端，更喜欢浏览器窗口？Codewhale 可以在你的机器上提供自己的客户端。它只是同一个本地会话的另一种视图——审批相同、沙箱相同，也不需要账号。",
+    "比起终端，更喜欢浏览器窗口？Codewhale 可以在你的机器上提供自己的客户端。它显示的是同一个本地会话，审批和沙箱都相同。",
   sections: [
     {
       id: "start",

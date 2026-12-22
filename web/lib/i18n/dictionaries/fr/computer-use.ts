@@ -25,6 +25,16 @@ export const computerUse: ComputerUseDict = {
   unavailableBody: "Actualisez cette page pour réessayer, ou consultez les versions publiées ci-dessous.",
   releases: "Versions publiées",
   receipt: "Détails de vérification du téléchargement",
+  whatsNewTitle: "Nouveautés de la version {version}",
+  whatsNewScope: "Ces changements concernent l’app Mac.",
+  whatsNewItems: [
+    { title: "Lire les pages web et les apps Electron", body: "Votre agent voit la page dans Chrome et VS Code dès le premier coup d’œil." },
+    { title: "Faire glisser des éléments dans davantage d’apps", body: "Votre agent peut désormais faire glisser une pièce dans Échecs, par exemple." },
+    { title: "Aller plus loin dans les longues listes", body: "Votre agent ouvre par leur nom les lignes situées sous la partie visible d’une liste, y compris dans Réglages Système." },
+    { title: "Voir les fenêtres réduites", body: "Votre agent peut consulter une fenêtre réduite sans la rouvrir." },
+    { title: "Demander avant davantage d’achats", body: "Votre agent demande aussi confirmation avant d’appuyer sur un bouton d’achat dont le nom vient uniquement du texte qu’il contient." },
+  ],
+  whatsNewLimits: "Le glisser-déposer ne fonctionne toujours pas dans LibreOffice, et nécessite un port de débogage déjà ouvert dans Chrome, VS Code et les apps similaires. Les boutons d’achat ne sont reconnus que si leur libellé est en anglais.",
   setup: "Configurer Computer Use",
   steps: [
     { title: "Installer l’app", body: "Ouvrez l’image disque et faites glisser Codewhale Computer Use dans « Applications ». Lancez-la depuis « Applications », puis choisissez Computer Use dans l’icône de baleine de votre barre des menus. Sous Windows, décompressez le ZIP et ouvrez Codewhale Computer Use.exe." },

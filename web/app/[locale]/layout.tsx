@@ -7,6 +7,7 @@ import { getRepoSnapshot } from "@/lib/repo-snapshot";
 import { Footer } from "@/components/footer";
 import { UsageCounting } from "@/components/usage-counting";
 import { desktopDownloads } from "@/lib/desktop-release";
+import { LAUNCH_PREVIEW } from "@/lib/launch-preview";
 import { BUILD_FACTS } from "@/lib/facts";
 import { isValidLocale, localeDirection, locales } from "@/lib/i18n/config";
 import { getChrome, getHome } from "@/lib/i18n/dictionaries";
@@ -86,6 +87,7 @@ export default async function LocaleLayout({
         <a href="#main-content" className="skip-link">
           {chrome.skipToContent}
         </a>
+        {LAUNCH_PREVIEW ? <p className="launch-preview" lang="en">Launch preview on this computer. Desktop 0.10.6 is not published.</p> : null}
         <Nav locale={locale} stats={readRepoStatsSnapshot(await getRepoSnapshot())} />
         <main id="main-content">{children}</main>
         <Footer locale={locale} />

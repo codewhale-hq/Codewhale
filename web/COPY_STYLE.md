@@ -10,7 +10,7 @@ Sources: UT Dallas JSOM Business Communication Center guides
 3. **One idea per unit.** One heading, one claim, one CTA per block.
 4. **Concrete over adjectives.** Name the command, the file, the mode. `codewhale exec` beats "scriptable".
 5. **Never overclaim.** Every claim must be true in the released build today. Check `docs/features.toml` and `docs/*.md`; if unsure, write the narrower claim. Preview and development surfaces say so.
-6. **Short.** Headlines ≤ 8 words, sentence case, no period unless it is two sentences. A headline may be two sentences when the second answers the first; it may then run to ten words and ends with a full stop. The six home section headings are whole sentences held in `MESSAGING.md`. Body ≤ 2 short sentences, except the belief paragraph, which is exempt from the two-sentence limit.
+6. **Short.** Headlines ≤ 8 words, sentence case, no period unless it is two sentences. A headline may be two sentences when the second answers the first; it may then run to ten words and ends with a full stop. The home section headings are held in `MESSAGING.md`. Body ≤ 2 short sentences, except the belief paragraph, which is exempt from the two-sentence limit.
 7. **Parallel structure.** List items share a grammatical form (all verbs, or all nouns).
 8. **"You", not "we" or "users".** Address the reader directly. "We" is allowed in the belief and in sentences about direction. "We are building" is the honest form for what is not released; "you will get" reads as availability and is not used.
 9. **Plain English.** Read it aloud; rewrite anything that doesn't parse on the first pass.
@@ -22,6 +22,8 @@ Sources: UT Dallas JSOM Business Communication Center guides
 13. **Four state labels.** Released, In development, no download, Invite-only, and Being built. "Being built" is for direction that has no surface yet. A state comes from the typed surface states in the facts layer, never from the page.
 
 14. **Say it once.** A page states a fact, a state or a command in one place and links to it from anywhere else. Leave out repository file names, issue numbers, project history and planned features unless the reader needs them to act. (Founder, 2026-12-13.)
+
+15. **Do not advertise what people can skip.** Never tell a visitor that they need no account or no sign-in. Say what the account gives them. The account and privacy reference pages may state it once as a fact. (Founder, 2026-12-21.)
 
 ## Slop blacklist
 Words: seamless, powerful, unlock, leverage, empower, effortless, robust,

@@ -25,6 +25,16 @@ export const computerUse: ComputerUseDict = {
   unavailableBody: "Actualitza la pàgina per tornar-ho a provar o consulta les versions publicades a sota.",
   releases: "Versions publicades",
   receipt: "Detalls de verificació de la baixada",
+  whatsNewTitle: "Novetats de la versió {version}",
+  whatsNewScope: "Aquests canvis són per a l’app de Mac.",
+  whatsNewItems: [
+    { title: "Llegir pàgines web i apps d’Electron", body: "El teu agent veu la pàgina a Chrome i VS Code des de la primera ullada." },
+    { title: "Arrossegar elements en més apps", body: "El teu agent ja pot arrossegar una peça a Escacs, per exemple." },
+    { title: "Arribar més avall en llistes llargues", body: "El teu agent obre pel nom les files que queden per sota de la part visible d’una llista, també a Configuració del Sistema." },
+    { title: "Veure finestres minimitzades", body: "El teu agent pot mirar una finestra minimitzada i deixar-la minimitzada." },
+    { title: "Preguntar abans de més compres", body: "El teu agent també pregunta abans de prémer un botó de compra que només s’identifica pel text que conté." },
+  ],
+  whatsNewLimits: "Arrossegar encara no funciona a LibreOffice, i per fer-ho a Chrome, VS Code i apps similars cal que ja hi hagi un port de depuració obert. Els botons de compra només es reconeixen si l’etiqueta és en anglès.",
   setup: "Configura Computer Use",
   steps: [
     { title: "Instal·la l’aplicació", body: "Obre la imatge de disc i arrossega Codewhale Computer Use a «Aplicacions». Obre-la des d’«Aplicacions» i tria Computer Use a la icona de la balena de la barra de menús. A Windows, descomprimeix el ZIP i obre Codewhale Computer Use.exe." },

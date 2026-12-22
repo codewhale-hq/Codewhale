@@ -3,15 +3,19 @@ import { DesktopDownloads } from "@/components/desktop-download";
 import { DesktopFirstRun } from "@/components/desktop-first-run";
 import { DesktopHeroDownload } from "@/components/desktop-hero-download";
 import { DesktopShot, desktopShotPointWidth } from "@/components/desktop-shot";
+import { LivingWhale } from "@/components/living-whale";
+import { WhaleSteps } from "@/components/whale-steps";
 import { FallbackRegion } from "@/components/fallback-region";
 import { Icon } from "@/components/icon";
 import { Status } from "@/components/status-badge";
 import { AVAILABILITY_ROWS, describeRow } from "@/lib/content/availability";
-import { APP_COPY, appHeaderCopy } from "@/lib/content/app-page";
+import { APP_COPY, appFeatures, appHeaderCopy, appHero, appShotsScope } from "@/lib/content/app-page";
 import { DESKTOP_ARCH_NAME } from "@/lib/desktop-release";
-import { getChrome, getHome, pickText, pickTextLocale } from "@/lib/i18n/dictionaries";
+import { windowsDesktopCopy } from "@/lib/content/windows-desktop";
+import { fill, getChrome, getHome, pickText, pickTextLocale } from "@/lib/i18n/dictionaries";
 import { buildPageMetadata } from "@/lib/page-meta";
 import { stateLabel, STATE_TONE, surfaceState } from "@/lib/surface-states";
+import { APP_WHALE_SINCE, appWhaleVersion, whaleStepsText } from "@/lib/app-whale";
 
 export const revalidate = 300;
 
@@ -39,11 +43,15 @@ export default async function AppPage({ params }: { params: Promise<{ locale: st
   const chrome = getChrome(copyLocale);
   const home = getHome(copyLocale);
   const header = appHeaderCopy(locale);
+  const hero = appHero();
   const desktopRow = AVAILABILITY_ROWS.find((row) => row.id === "desktop");
   const desktop = desktopRow ? describeRow(desktopRow, copyLocale) : null;
   const downloads = desktop?.downloads ?? [];
   const linux = desktop?.linux ?? null;
+  const windows = desktop?.windows ?? null;
+  const windowsCopy = windows ? windowsDesktopCopy(copyLocale, windows) : null;
   const released = downloads.length > 0;
+  const appWhale = released ? appWhaleVersion() : null;
   const desktopState = surfaceState("desktop");
   const hostedState = surfaceState("hosted-web");
   const named = downloads.length > 1;
@@ -74,7 +82,11 @@ export default async function AppPage({ params }: { params: Promise<{ locale: st
                       }
                     : null
                 }
-                windows={{ href: terminalHref, label: home.installTerminalTitle, note: home.heroWindowsNote }}
+                windows={
+                  windows && windowsCopy
+                    ? { href: windows.url, label: windowsCopy.download, note: windowsCopy.note, file: true, lang: copyLocale }
+                    : { href: terminalHref, label: home.installTerminalTitle, note: home.heroWindowsNote }
+                }
                 all={{ href: "#download", label: t(APP_COPY.actions.downloads), more: t(APP_COPY.actions.allDownloads), note: header.notes.other }}
               />
             ) : (
@@ -101,30 +113,48 @@ export default async function AppPage({ params }: { params: Promise<{ locale: st
               </>
             )}
           </div>
-          <figure className="dapp-hero-shot">
-            <div className="dapp-frame">
-              <DesktopShot
-                id={APP_COPY.heroShot.file}
-                narrow={APP_COPY.heroShot.narrow}
-                alt={t(APP_COPY.heroShot.alt)}
-                sizes="(max-width: 80rem) 100vw, 1216px"
-                eager
-              />
-            </div>
-            <figcaption className="dapp-caption">
-              {t(APP_COPY.heroCaption)} {t(APP_COPY.shotsScope)}
-            </figcaption>
-          </figure>
+          {hero ? (
+            <figure className="dapp-hero-shot">
+              <div className="dapp-frame">
+                <DesktopShot
+                  id={hero.shot.file}
+                  narrow={hero.shot.narrow}
+                  alt={t(hero.shot.alt)}
+                  sizes="(max-width: 80rem) 100vw, 1216px"
+                  eager
+                />
+              </div>
+              <figcaption className="dapp-caption">
+                {t(hero.caption)} {appShotsScope(locale)}
+              </figcaption>
+            </figure>
+          ) : null}
         </header>
 
         <div className="dapp-features">
-          {APP_COPY.features.map((feature, index) => {
-            const link = "link" in feature ? feature.link : null;
-            const narrow = "narrow" in feature.shot ? feature.shot.narrow : undefined;
+          {appWhale ? (
+            <section className="dapp-feature dapp-whale dapp-feature-wide dapp-feature-flip" aria-labelledby="app-whale">
+              <div className="dapp-feature-text">
+                <h2 className="dapp-h2" id="app-whale">{home.appWhaleHeading}</h2>
+                <p className="dapp-body">{home.appWhaleBody}</p>
+                <Link href={`/${locale}/changelog`} className="section-link">
+                  {fill(home.appWhaleLink, { version: APP_WHALE_SINCE })}
+                  <Icon name="arrow-right" className="icon icon-flip" />
+                </Link>
+              </div>
+              <div className="dapp-stage">
+                <LivingWhale />
+                <WhaleSteps text={whaleStepsText(home)} />
+              </div>
+            </section>
+          ) : null}
+          {appFeatures().map((feature, index) => {
+            const link = feature.link ?? null;
+            const narrow = feature.shot.narrow;
             const width = desktopShotPointWidth(feature.shot.file);
             return (
               <section
-                className={`dapp-feature${index % 2 ? " dapp-feature-flip" : ""}${"wide" in feature ? " dapp-feature-wide" : ""}`}
+                className={`dapp-feature${index % 2 ? " dapp-feature-flip" : ""}${feature.wide ? " dapp-feature-wide" : ""}`}
                 aria-labelledby={`app-${feature.id}`}
                 key={feature.id}
               >
@@ -161,11 +191,13 @@ export default async function AppPage({ params }: { params: Promise<{ locale: st
               <DesktopDownloads
                 downloads={downloads}
                 linux={linux}
+                windows={windows}
+                windowsId="download-windows"
                 locale={copyLocale}
                 linuxId="download-linux"
                 footer={
                   <>
-                    <p>{home.heroWindowsNote} {desktopRow?.releaseNote ? t(desktopRow.releaseNote) : null}</p>
+                    {windows ? null : <p>{home.heroWindowsNote} {desktopRow?.releaseNote ? t(desktopRow.releaseNote) : null}</p>}
                     <Link href={terminalHref} className="section-link">
                       {home.installTerminalTitle}
                       <Icon name="arrow-right" className="icon icon-flip" />
@@ -176,7 +208,7 @@ export default async function AppPage({ params }: { params: Promise<{ locale: st
             </section>
 
             <section className="dapp-section" aria-labelledby="first-task">
-              <DesktopFirstRun locale={locale} linux={linux !== null} id="first-task" />
+              <DesktopFirstRun locale={locale} linux={linux !== null} windows={windows !== null} id="first-task" />
             </section>
           </>
         ) : null}
@@ -186,28 +218,15 @@ export default async function AppPage({ params }: { params: Promise<{ locale: st
             <h2 className="dapp-h2" id="app-account">
               {t(APP_COPY.accountHeading)}
             </h2>
-            <p className="dapp-body">{t(APP_COPY.accountScope)}</p>
           </div>
-          <div className="dapp-ledgers">
-            {(
-              [
-                [APP_COPY.withoutTitle, APP_COPY.without],
-                [APP_COPY.withTitle, APP_COPY.with],
-              ] as const
-            ).map(([title, items]) => (
-              <div key={title.en}>
-                <h3 className="dapp-h3">{t(title)}</h3>
-                <dl className="dapp-ledger">
-                  {items.map((row) => (
-                    <div key={row.title.en}>
-                      <dt>{t(row.title)}</dt>
-                      <dd>{t(row.body)}</dd>
-                    </div>
-                  ))}
-                </dl>
+          <dl className="dapp-ledger dapp-ledger-wide">
+            {APP_COPY.with.map((row) => (
+              <div key={row.title.en}>
+                <dt>{t(row.title)}</dt>
+                <dd>{t(row.body)}</dd>
               </div>
             ))}
-          </div>
+          </dl>
           <p className="dapp-note">
             <Link href={`/${locale}/docs/account`} className="link">
               {t(APP_COPY.actions.signIn)}
@@ -216,7 +235,7 @@ export default async function AppPage({ params }: { params: Promise<{ locale: st
         </section>
 
         {released ? null : (
-          <section className="dapp-section dapp-close" aria-labelledby="app-start">
+          <section className="dapp-section" aria-labelledby="app-start">
             <h2 className="dapp-h2" id="app-start">
               {t(APP_COPY.closingTitle)}
             </h2>

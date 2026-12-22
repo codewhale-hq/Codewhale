@@ -4,10 +4,11 @@
  * /app takes its desktop downloads and Windows note from the desktop row.
  */
 
-import { DESKTOP_RELEASE, desktopDownloads, linuxDownloads, type DesktopDownload, type DesktopReleaseFact, type LinuxDownloads } from "../desktop-release";
+import { DESKTOP_RELEASE, desktopDownloads, linuxDownloads, windowsDownload, type DesktopDownload, type DesktopReleaseFact, type LinuxDownloads, type WindowsDownload } from "../desktop-release";
 import { stateLabel, STATE_TONE, surfaceCapabilities, surfaceState, type SurfaceId, type SurfaceState, type SurfaceTone } from "../surface-states";
 import { pickText } from "../i18n/dictionaries";
 import type { LocalizedText } from "./vocabulary";
+import { WINDOWS_DESKTOP_COPY } from "./windows-desktop";
 
 export type AvailabilityTone = SurfaceTone;
 
@@ -38,8 +39,8 @@ export const AVAILABILITY_ROWS: ProductAvailabilityRow[] = [
     id: "local-browser",
     surface: { en: "Local browser", zh: "本地浏览器" },
     detail: {
-      en: "Run codewhale web to open Codewhale in your browser. Read the conversation, send a task, and answer approvals on your machine. It comes with the terminal and needs no account.",
-      zh: "运行 codewhale web，在浏览器中打开 Codewhale。在本机上查看对话、发送任务并回应审批。它随终端提供，无需账号。",
+      en: "Run codewhale web to open Codewhale in your browser. Read the conversation, send a task, and answer approvals on your machine. It comes with the terminal app.",
+      zh: "运行 codewhale web，在浏览器中打开 Codewhale。在本机上查看对话、发送任务并回应审批。它随终端应用提供。",
     },
     href: "/docs/web",
     linkLabel: { en: "Local browser guide", zh: "本地浏览器指南" },
@@ -103,6 +104,7 @@ export interface AvailabilityView {
   link: boolean;
   downloads: DesktopDownload[];
   linux: LinuxDownloads | null;
+  windows: WindowsDownload | null;
 }
 
 export function describeRow(
@@ -114,15 +116,18 @@ export function describeRow(
   const state = surfaceState(row.id, context);
   const capabilities = surfaceCapabilities(row.id, context);
   const linux = capabilities.download ? linuxDownloads(desktopRelease) : null;
+  const windows = capabilities.download ? windowsDownload(desktopRelease) : null;
+  const releaseNote = row.id === "desktop" && windows ? WINDOWS_DESKTOP_COPY.release : row.releaseNote;
   const released = linux && row.detailReleasedLinux ? row.detailReleasedLinux : row.detailReleased;
   const detail = pickText(capabilities.download && released ? released : row.detail, locale);
   return {
     state,
     status: stateLabel(state, locale),
     tone: STATE_TONE[state],
-    detail: row.releaseNote ? `${detail} ${pickText(row.releaseNote, locale)}` : detail,
+    detail: releaseNote ? `${detail} ${pickText(releaseNote, locale)}` : detail,
     link: capabilities.link && row.href !== null && row.linkLabel !== null,
     downloads: capabilities.download ? desktopDownloads(desktopRelease) : [],
     linux,
+    windows,
   };
 }

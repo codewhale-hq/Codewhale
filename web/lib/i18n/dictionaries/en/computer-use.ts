@@ -24,6 +24,16 @@ export const computerUse: ComputerUseDict = {
   unavailableBody: "Refresh this page to try again, or check the published releases below.",
   releases: "Published releases",
   receipt: "Download verification details",
+  whatsNewTitle: "What's new in {version}",
+  whatsNewScope: "These changes are for the Mac app.",
+  whatsNewItems: [
+    { title: "Read web pages and Electron apps", body: "Your agent sees the page in Chrome and VS Code on its first look." },
+    { title: "Move things by dragging in more apps", body: "Your agent can now drag a piece in Chess, for example." },
+    { title: "Reach further into long lists", body: "Your agent opens rows below the visible part of a list by name, including in System Settings." },
+    { title: "See minimized windows", body: "Your agent can look at a minimized window and leave it minimized." },
+    { title: "Ask before more purchases", body: "Your agent also asks before pressing a purchase button named only by the text inside it." },
+  ],
+  whatsNewLimits: "Dragging still doesn't work in LibreOffice, and Chrome, VS Code and similar apps need a debugging port already open for it. Purchase buttons are recognized only when their label is in English.",
   setup: "Set up Computer Use",
   steps: [
     { title: "Install the helper", body: "On macOS, open the disk image, drag Codewhale Computer Use into Applications, and launch it from Applications. On Windows, extract the x64 preview ZIP and launch Codewhale Computer Use.exe." },

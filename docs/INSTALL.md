@@ -32,12 +32,10 @@ version. A prebuilt candidate is available through the official installer only
 after its tag, checksums and release assets exist. Contributors can build `main`
 now.
 
-## No account needed
+## Where your keys are kept
 
-Codewhale needs no account. Keys you save with `/provider` or
-`codewhale auth set` stay on your machine; see
-[API keys and providers](#8-api-keys-and-providers). New Codewhale accounts
-are not open, so this guide does not cover account key storage.
+Keys you save with `/provider` or `codewhale auth set` stay on your machine.
+See [API keys and providers](#8-api-keys-and-providers).
 
 ## Desktop app
 

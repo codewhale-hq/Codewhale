@@ -102,6 +102,8 @@ const CHROME_PROSE_KEYS = [
  */
 const CHROME_LOANWORDS: Record<string, readonly string[]> = {};
 
+const HOME_LOANWORDS: Record<string, readonly string[]> = { de: ["installNote"], fr: ["installNote"] };
+
 /** Home keys that are real sentences and must be translated. */
 const HOME_PROSE_KEYS = [
   "metaTitle",
@@ -124,8 +126,16 @@ const HOME_PROSE_KEYS = [
   "captureFrameNoPosture",
   "sectionModelHeading",
   "sectionModelBody",
+  "sectionComputerHeading",
+  "sectionComputerBody",
+  "computerLink",
   "sectionControlHeading",
   "sectionControlBody",
+  "controlCommandsLabel",
+  "controlUndo",
+  "controlReceipts",
+  "controlUndoSelect",
+  "controlLink",
   "sectionAgentsHeading",
   "sectionAgentsBody",
   "agentsRolesLabel",
@@ -135,13 +145,15 @@ const HOME_PROSE_KEYS = [
   "agentsLink",
   "directionShotAlt",
   "directionShotCaption",
+  "whaleShotAlt",
+  "whaleShotCaption",
   "directionShotLink",
-  "factRust",
-  "factLicense",
-  "sectionDirectionHeading",
   "sectionDirectionBody",
   "sectionOpenHeading",
   "sectionOpenBody",
+  "openFacesAlt",
+  "openContribute",
+  "openEveryone",
   "sectionStartHeading",
   "sectionStartBody",
   "terminalStartBody",
@@ -162,15 +174,10 @@ const HOME_PROSE_KEYS = [
   "mapCloudSentence",
   "mapOneSession",
   "mapOneSessionSentence",
-  "getCodewhale",
   "heroInstallAria",
   "shotPreview",
   "frameSummaryPrompt",
-  "frameSummaryEdit",
-  "frameSummaryApproval",
   "frameSummaryResult",
-  "frameSummaryProvider",
-  "frameSummaryReceipt",
 ] as const satisfies readonly (keyof HomeDict)[];
 
 function templateTokens(value: string): string[] {
@@ -498,6 +505,10 @@ describe("website dictionaries", () => {
         );
       }
       for (const key of HOME_PROSE_KEYS) {
+        if (HOME_LOANWORDS[locale]?.includes(key)) {
+          expect(home[key], `${locale} home ${key} loanword`).toBe(EN_HOME[key]);
+          continue;
+        }
         expect(home[key], `${locale} home ${key} is English pass-through`).not.toBe(
           EN_HOME[key],
         );

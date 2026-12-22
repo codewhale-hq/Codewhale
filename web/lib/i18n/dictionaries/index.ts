@@ -621,13 +621,7 @@ export const EN_FAQ = enFaq;
 export const EN_CONTRIBUTE = enContribute;
 export const EN_CONSTITUTION = enConstitution;
 
-/** Interpolate `{name}` tokens in a dictionary template. Unknown tokens are
- * left intact so a template/variable drift is visible in review, not silent. */
-export function fill(template: string, vars: Record<string, string | number>): string {
-  return template.replace(/\{(\w+)\}/g, (match, name: string) =>
-    name in vars ? String(vars[name]) : match,
-  );
-}
+export { fill } from "../template";
 
 /**
  * Split a template on a single `{token}` so a call site can typeset the

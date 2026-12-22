@@ -10,7 +10,8 @@ about half of the people who built Codewhale.
            docs/CONTRIBUTORS.md and GitHub (needs `gh`)
   render   draw docs/assets/contributors.png and the "Everyone" list in
            docs/CONTRIBUTORS.md from docs/contributors.json (offline except
-           for avatar downloads, which are cached)
+           for avatar downloads, which are cached), then run
+           `npm run media:whale` in web/ to redraw the website's whale of faces
 
 Usage: scripts/release/contributor-wall.py refresh|render
 """
@@ -33,10 +34,11 @@ DATA = ROOT / "docs" / "contributors.json"
 WALL = ROOT / "docs" / "assets" / "contributors.png"
 CACHE = Path(os.environ.get("CODEWHALE_AVATAR_CACHE") or ROOT / "target" / "contributor-avatars")
 NOREPLY = re.compile(r"^(?:(\d+)\+)?([A-Za-z0-9-]+)@users\.noreply\.github\.com$", re.I)
+GONE_ACCOUNTS = {"ljm3790865"}
 NOT_PEOPLE = re.compile(
     r"\[bot\]|^bot$|copilot|^gemini|dependabot|github-actions|^claude|anthropic|codex|cursor|devin|jules|grok|deepseek-v4|"
     r"^codewhale|openclaw|autoghclaw|nanookclaw|agentmail\.to|happy\.engineering|codalume|g1 agent|^bot_|"
-    r"^hmbown$|^hunter b(own)?$|^username$|^handle$|^host$", re.I)
+    r"^river$|^hmbown$|^hunter b(own)?$|^username$|^handle$|^host$", re.I)
 
 
 def sh(*args: str) -> str:
@@ -146,6 +148,7 @@ def refresh() -> None:
                     for u in known.values() if u.get("name") and u["login"] in people})
     aliases = json.loads(DATA.read_text()).get("unlinked_aliases", {}) if DATA.exists() else {}
     unlinked = {login for login, why in sources.items() if login.lower() not in known and why & {"commit", "co-author", "merged pull request"}}
+    unlinked |= GONE_ACCOUNTS
     for n in names:
         key = re.sub(r"[^a-z0-9]", "", n.lower())
         if key and key in display:
@@ -200,7 +203,9 @@ def render() -> None:
     draw.text((pad, 22), f"{total} people built Codewhale", font=font, fill=(244, 247, 250))
     for i, path in enumerate(paths):
         r, c = divmod(i, cols)
-        face = Image.open(io.BytesIO(path.read_bytes())).convert("RGB").resize((44, 44), Image.LANCZOS)
+        source = Image.open(io.BytesIO(path.read_bytes())).convert("RGBA").resize((44, 44), Image.LANCZOS)
+        face = Image.new("RGB", source.size, (244, 247, 250))
+        face.paste(source, mask=source.getchannel("A"))
         img.paste(face, (pad + c * cell + 4, head + r * cell + 4), mask)
     for k, name in enumerate(extra, start=len(paths)):
         r, c = divmod(k, cols)

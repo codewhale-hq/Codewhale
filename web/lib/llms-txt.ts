@@ -5,7 +5,8 @@ import { DESKTOP_FIRST_STEPS, INSTALL_COMMANDS, INSTALL_COPY as I, INSTALL_PAGE_
 import { PRODUCT_MAP_STATE_KEY, PRODUCT_MAP_TEXT_KEYS, productMap } from "./content/product-map";
 import { DOC_TOPICS, REPO_DOCS_BASE, docTopicHref, getTopic, type DocTopic } from "./docs-map";
 import { BUILD_FACTS, type RepoFacts } from "./facts";
-import { DESKTOP_ARCH_NAME, DESKTOP_RELEASE, aptInstallLines, desktopDownloads, groupFingerprint, linuxDownloads, type DesktopReleaseFact } from "./desktop-release";
+import { windowsDesktopCopy } from "./content/windows-desktop";
+import { DESKTOP_ARCH_NAME, DESKTOP_RELEASE, aptInstallLines, desktopDownloads, groupFingerprint, linuxDownloads, windowsDownload, type DesktopReleaseFact } from "./desktop-release";
 import { EN_CHROME as chrome, EN_HOME as home, fill } from "./i18n/dictionaries";
 import { computerUse } from "./i18n/dictionaries/en/computer-use";
 import { DISCORD_URL, REPO_RELEASES_URL, REPO_URL } from "./i18n/links";
@@ -204,6 +205,8 @@ function desktopLines(release: DesktopReleaseFact | null): string[] {
   const downloads = desktopDownloads(release);
   if (downloads.length === 0) return [];
   const linux = linuxDownloads(release);
+  const windows = windowsDownload(release);
+  const windowsCopy = windows ? windowsDesktopCopy("en", windows) : null;
   const named = downloads.length > 1;
   const checksum = (sha: string) => `  ${chrome.downloadChecksum}: \`${sha}\``;
   return [
@@ -234,9 +237,19 @@ function desktopLines(release: DesktopReleaseFact | null): string[] {
             : []),
         ]
       : []),
+    ...(windows && windowsCopy
+      ? [
+          `### ${windowsCopy.name}`, "",
+          `- [${windowsCopy.download}](${windows.url}): ${fill(chrome.downloadVersion, { version: windows.version })} · ${windowsCopy.signed}`,
+          checksum(windows.sha256),
+          "",
+          ...windowsCopy.limits.map((limit) => `- ${limit}`),
+          "",
+        ]
+      : []),
     `### ${I.desktopNeedTitle.en}`, "",
-    I.desktopNeed.en, "",
-    I.desktopWindows.en, "",
+    windows ? I.desktopNeedWindows.en : I.desktopNeed.en, "",
+    ...(windows ? [] : [I.desktopWindows.en, ""]),
     `### ${I.desktopFirstTitle.en}`, "",
     ...DESKTOP_FIRST_STEPS.map((row, index) => `${index + 1}. ${row.en}`),
     "",

@@ -369,7 +369,7 @@ describe("the Linux desktop download", () => {
 
   it.each(["en", "zh"])("leads /app in %s with the download when the record has one, and with the terminal when it has none", async (locale) => {
     const { default: AppPage } = await import("../app/[locale]/app/page");
-    const { APP_COPY } = await import("./content/app-page");
+    const { APP_COPY, appHero } = await import("./content/app-page");
     const copy = locale === "zh" ? "zh" : "en";
 
     holder.release = withLinux;
@@ -380,7 +380,7 @@ describe("the Linux desktop download", () => {
     expect(hero).toContain(APP_COPY.title[copy]);
     expect(hero).toContain(APP_COPY.lede[copy]);
     expect(hero).not.toContain(APP_COPY.actions.install[copy]);
-    expect(hero.match(/<img /g)).toHaveLength(2);
+    expect(hero.match(/<img /g) ?? []).toHaveLength(appHero() ? 2 : 0);
     expect(released).toContain('id="download"');
     expect(released).toContain('id="download-linux"');
     expect(released).toContain('id="first-task"');

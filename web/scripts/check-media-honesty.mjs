@@ -23,6 +23,7 @@ const ROOTS = [
   "web/lib/content",
   "web/gt-catalog",
   "web/data/desktop-media.json",
+  "web/data/desktop-media-0.10.6.json",
   "README.md",
   "docs/i18n",
 ];

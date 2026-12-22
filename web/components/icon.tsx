@@ -83,6 +83,7 @@ const GLYPHS = {
     </>
   ),
   check: <path d="M20 6 9 17l-5-5" />,
+  plus: <path d="M12 5v14M5 12h14" />,
   terminal: (
     <>
       <path d="m4 17 6-6-6-6" />
@@ -198,6 +199,13 @@ const GLYPHS = {
       <path d="M9 20v1.5h6V20" />
     </>
   ),
+  pause: (
+    <>
+      <path d="M8 5v14" />
+      <path d="M16 5v14" />
+    </>
+  ),
+  play: <path d="M7 4.5v15l12-7.5z" />,
   kelp: (
     <>
       <path d="M12 22c0-4 3-5.5 3-9.5S12 7 12 3" />

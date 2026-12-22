@@ -26,6 +26,16 @@ export const computerUse: ComputerUseDict = {
   unavailableBody: "Recarga esta página para volver a intentarlo o consulta los lanzamientos publicados más abajo.",
   releases: "Lanzamientos publicados",
   receipt: "Datos de verificación de la descarga",
+  whatsNewTitle: "Novedades de {version}",
+  whatsNewScope: "Estos cambios son para la app de Mac.",
+  whatsNewItems: [
+    { title: "Leer páginas web y apps de Electron", body: "Tu agente ve la página en Chrome y VS Code desde el primer vistazo." },
+    { title: "Arrastrar elementos en más apps", body: "Tu agente ya puede arrastrar una pieza en Ajedrez, por ejemplo." },
+    { title: "Llegar más abajo en listas largas", body: "Tu agente abre por su nombre las filas que quedan por debajo de la parte visible de una lista, también en Ajustes del Sistema." },
+    { title: "Ver ventanas minimizadas", body: "Tu agente puede mirar una ventana minimizada y dejarla minimizada." },
+    { title: "Preguntar antes de más compras", body: "Tu agente también pregunta antes de pulsar un botón de compra cuyo nombre solo aparece en el texto que contiene." },
+  ],
+  whatsNewLimits: "Arrastrar sigue sin funcionar en LibreOffice, y para hacerlo en Chrome, VS Code y apps similares hace falta un puerto de depuración ya abierto. Los botones de compra solo se reconocen si su etiqueta está en inglés.",
   setup: "Configura Computer Use",
   steps: [
     { title: "Instala la aplicación", body: "Abre la imagen de disco y arrastra Codewhale Computer Use a «Aplicaciones». Ábrela desde «Aplicaciones» y luego elige Computer Use en el icono de la ballena de la barra de menús. En Windows, descomprime el ZIP y abre Codewhale Computer Use.exe." },

@@ -24,6 +24,16 @@ export const computerUse: ComputerUseDict = {
   unavailableBody: "Muat ulang halaman ini untuk mencoba lagi, atau lihat rilis yang sudah diterbitkan di bawah.",
   releases: "Rilis yang diterbitkan",
   receipt: "Detail verifikasi unduhan",
+  whatsNewTitle: "Yang baru di {version}",
+  whatsNewScope: "Perubahan ini untuk aplikasi Mac.",
+  whatsNewItems: [
+    { title: "Membaca halaman web dan aplikasi Electron", body: "Agen Anda langsung melihat isi halaman di Chrome dan VS Code pada pengamatan pertama." },
+    { title: "Menyeret di lebih banyak aplikasi", body: "Misalnya, agen Anda kini dapat menyeret bidak di aplikasi Catur." },
+    { title: "Menjangkau bagian bawah daftar panjang", body: "Agen Anda membuka baris di bawah bagian daftar yang terlihat berdasarkan namanya, termasuk di Pengaturan Sistem." },
+    { title: "Melihat jendela yang diminikan", body: "Agen Anda dapat melihat jendela yang diminikan tanpa memulihkannya." },
+    { title: "Bertanya sebelum lebih banyak pembelian", body: "Agen Anda juga bertanya sebelum menekan tombol pembelian yang namanya hanya berasal dari teks di dalamnya." },
+  ],
+  whatsNewLimits: "Menyeret masih belum berfungsi di LibreOffice, sedangkan di Chrome, VS Code, dan aplikasi serupa diperlukan port debugging yang sudah terbuka. Tombol pembelian hanya dikenali jika labelnya berbahasa Inggris.",
   setup: "Siapkan Computer Use",
   steps: [
     { title: "Instal aplikasi", body: "Buka disk image, lalu seret Codewhale Computer Use ke folder “Aplikasi”. Buka aplikasinya dari “Aplikasi”, kemudian pilih Computer Use dari ikon paus di bar menu Anda. Di Windows, ekstrak berkas ZIP lalu buka Codewhale Computer Use.exe." },

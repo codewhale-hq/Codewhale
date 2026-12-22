@@ -101,14 +101,13 @@ body:has(.dapp) .site-nav { border-bottom-color: transparent; }
 
 .dapp-section { padding-top: var(--dapp-gap); scroll-margin-top: 2rem; }
 .dapp-section-head { max-width: 46rem; margin-bottom: 2.5rem; }
-.dapp-h3 { margin: 0; font-size: 1.25rem; font-weight: 650; line-height: 1.3; letter-spacing: -0.01em; }
-.dapp-ledgers { display: grid; gap: 2.5rem; }
 .dapp-ledger { margin: var(--space-4) 0 0; border-top: 1px solid var(--line-strong); }
 .dapp-ledger > div { display: grid; gap: var(--space-1); padding-block: var(--space-4); border-bottom: 1px solid var(--line); }
 .dapp-ledger dt { color: var(--text); font-size: 1rem; font-weight: 600; line-height: 1.4; }
 .dapp-ledger dd { margin: 0; color: var(--muted); font-size: 1rem; line-height: 1.55; }
 .dapp-note { max-width: 52rem; margin: var(--space-5) 0 0; color: var(--muted); font-size: var(--text-ui); line-height: 1.6; }
-.dapp-close { padding-bottom: var(--dapp-gap); }
+.dapp-section:last-child { padding-bottom: var(--dapp-gap); }
+.dapp-section > .actions { margin-top: 1.75rem; }
 
 .dapp .first-run-title {
   font-size: clamp(1.75rem, 3vw, 2.625rem);
@@ -120,7 +119,7 @@ body:has(.dapp) .site-nav { border-bottom-color: transparent; }
 .dapp .first-run-need { font-size: 1.125rem; line-height: 1.667; color: var(--text); }
 
 @media (min-width: 56rem) {
-  .dapp-ledgers { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: clamp(2.5rem, 6vw, 5rem); }
+  .dapp-ledger-wide > div { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); column-gap: 2rem; }
 }
 
 @media (min-width: 44rem) {

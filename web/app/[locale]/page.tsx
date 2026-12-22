@@ -1,25 +1,29 @@
-import { Fragment } from "react";
+import { Fragment, type ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { DesktopShot } from "@/components/desktop-shot";
+import { DotWhale } from "@/components/dot-whale";
+import { GuideStage, type GuideTopic } from "@/components/guide-stage";
+import { HoldStill } from "@/components/hold-still";
+import { LivingWhale } from "@/components/living-whale";
 import { HeroGetStarted, HeroTerminalBox } from "@/components/hero-get-started";
 import { HeroSurfacePreview } from "@/components/hero-surface-preview";
 import { Icon } from "@/components/icon";
 import { readAsOf } from "@/components/project-pulse";
 import { InlineCode } from "@/components/route/inline-code";
-import { RouteMap, type RoutePart } from "@/components/route/product-route";
 import { SessionFrames, type SessionFrame } from "@/components/route/session-frames";
-import { Status } from "@/components/status-badge";
 import { TerminalCapture } from "@/components/terminal-capture";
-import { releaseView, runtimeCapabilityContext } from "@/lib/capabilities";
+import { Status } from "@/components/status-badge";
+import { releaseView } from "@/lib/capabilities";
 import { STATE_TONE, stateLabel, surfaceState } from "@/lib/surface-states";
 import { captureCaption, frameNote } from "@/lib/capture-caption";
 import { PARTNER_PROMO } from "@/lib/content/partner-promo";
 import { PROJECT_COPY } from "@/lib/content/project";
-import { PRODUCT_MAP_STATE_KEY, PRODUCT_MAP_TEXT_KEYS, productMap, type ProductMapId } from "@/lib/content/product-map";
-import { DESKTOP_ARCH_NAME, DESKTOP_RELEASE, desktopDownloads, linuxDownloads } from "@/lib/desktop-release";
+import { DESKTOP_ARCH_NAME, DESKTOP_RELEASE, desktopDownloads, linuxDownloads, windowsDownload } from "@/lib/desktop-release";
+import { windowsDesktopCopy } from "@/lib/content/windows-desktop";
+import { hasDesktopShot } from "@/lib/desktop-media";
 import { getFacts } from "@/lib/facts";
-import { fill, getChrome, getContribute, getHome, pickText, splitToken } from "@/lib/i18n/dictionaries";
+import { fill, getChrome, getContribute, getHome, pickText, pickTextLocale, splitToken } from "@/lib/i18n/dictionaries";
 import type { HomeDict } from "@/lib/i18n/dictionaries/types";
 import { REPO_URL } from "@/lib/i18n/links";
 import { pluralText } from "@/lib/i18n/plural";
@@ -28,32 +32,26 @@ import { RELEASED_CAPTURE_FRAMES, type ReleasedCaptureFrameId } from "@/lib/rele
 import { parseExclusions, repoActivityView, type ActivityPull } from "@/lib/repo-activity";
 import { freshRepoActivity, getRepoSnapshot } from "@/lib/repo-snapshot";
 import { buildSoftwareApplicationJsonLd } from "@/lib/software-application-schema";
+import { appWhaleVersion, whaleStepsText } from "@/lib/app-whale";
 
 export const revalidate = 300;
 
-const PART_DOC: Partial<Record<ProductMapId, string>> = {
-  terminal: "/install",
-  localBrowser: "/docs/web",
-  manyAgents: "/docs/fleet",
-  desktop: "/app",
-};
-
 const SESSION_STEPS = [
   { key: "02-task-prompt", name: "frameLabelPrompt", summary: "frameSummaryPrompt" },
-  { key: "03-task-diff", name: "frameLabelEdit", summary: "frameSummaryEdit" },
-  { key: "04-task-approval", name: "frameLabelApproval", summary: "frameSummaryApproval" },
   { key: "05-task-result", name: "frameLabelResult", summary: "frameSummaryResult" },
 ] as const satisfies readonly { key: string; name: keyof HomeDict; summary: keyof HomeDict }[];
-const SESSION_OPENS_ON = 3;
-const PROVIDER_ROWS = [7, 17] as const;
-const RECEIPT_ROWS_WIDE = [17, 37] as const;
-const RECEIPT_ROWS_NARROW = [11, 34] as const;
+const SESSION_OPENS_ON = 1;
 const MERGED_ROWS = 4;
-const AGENT_ROLES = [
-  { name: "explore", text: "agentRoleExplore" },
-  { name: "implement", text: "agentRoleImplement" },
-  { name: "reviewer", text: "agentRoleReviewer" },
+const CONTROL_COMMANDS = [
+  { name: "/undo", text: "controlUndo" },
+  { name: "/undo select", text: "controlUndoSelect" },
+  { name: "/receipts", text: "controlReceipts" },
 ] as const satisfies readonly { name: string; text: keyof HomeDict }[];
+const AGENT_ROLES = [
+  { name: "explore", icon: "search", text: "agentRoleExplore" },
+  { name: "implement", icon: "plus", text: "agentRoleImplement" },
+  { name: "reviewer", icon: "check", text: "agentRoleReviewer" },
+] as const satisfies readonly { name: string; icon: string; text: keyof HomeDict }[];
 
 const avatar = (url: string, size: number) => `${url}${url.includes("?") ? "&" : "?"}s=${size}`;
 
@@ -74,12 +72,16 @@ function splitCount(text: string, count: string): [string, string] {
   return at < 0 ? [text, ""] : [text.slice(0, at), text.slice(at + count.length)];
 }
 
-interface Fact {
-  key: string;
-  before: string;
-  number: string | null;
-  after: string;
-  href: string;
+function GuideStep({ id, topic, heading, children }: { id: string; topic: GuideTopic; heading: ReactNode; children: ReactNode }) {
+  return (
+    <section className="guide-step" data-guide={topic} aria-labelledby={id}>
+      <div className="guide-slot" data-perch={topic === "mode" ? "reading" : topic} aria-hidden="true" />
+      <div className="guide-text">
+        <h2 id={id} className="home-h2">{heading}</h2>
+        {children}
+      </div>
+    </section>
+  );
 }
 
 export default async function HomePage({ params }: { params: Promise<{ locale: string }> }) {
@@ -95,18 +97,6 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
   const promoDays = Math.max(1, Math.ceil(promoLeft / 86_400_000));
   const showPromo = promoLeft > 0 && PARTNER_PROMO.locales.includes(locale);
 
-  const parts: RoutePart[] = productMap({ capabilities: runtimeCapabilityContext(facts) }).map((row) => {
-    const keys = PRODUCT_MAP_TEXT_KEYS[row.id];
-    return {
-      id: row.id,
-      state: row.state,
-      name: d[keys.name],
-      stateWord: d[PRODUCT_MAP_STATE_KEY[row.state]],
-      sentence: row.sentenceHolds ? d[keys.sentence] : null,
-      href: row.state === "released" ? (PART_DOC[row.id] ?? null) : null,
-    };
-  });
-
   const frame = (id: ReleasedCaptureFrameId, summary: string, rows?: readonly [number, number]) => (
     <TerminalCapture data={RELEASED_CAPTURE_FRAMES[id]} label={summary} regionLabel={d.shotPreview} rows={rows} />
   );
@@ -121,26 +111,11 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
   }));
 
   const desktopState = surfaceState("desktop");
-  const desktopStateLabel = stateLabel(desktopState, locale);
-  const released = releaseView(facts);
-  const counted = (key: string, forms: HomeDict["factModels"], n: number, href: string): Fact => {
-    const number = numbers.format(n);
-    const [before, after] = splitCount(pluralText(forms, n, locale, chrome.dateLocale), number);
-    return { key, before, number, after, href };
-  };
-  const plain = (key: string, text: string, href: string): Fact => ({ key, before: text, number: null, after: "", href });
-  const manyAgents = parts.find((part) => part.id === "manyAgents");
-  const factList: Fact[] = [
-    plain("rust", d.factRust, REPO_URL),
-    ...(facts.license ? [plain("license", fill(d.factLicense, { license: facts.license }), `${REPO_URL}/blob/main/LICENSE`)] : []),
-    ...(released.counts
-      ? [
-          counted("providers", d.factProviders, released.counts.providerRoutes, `/${locale}/models`),
-          counted("models", d.factModels, released.counts.models, `/${locale}/models`),
-        ]
-      : []),
-    ...(manyAgents?.state === "released" ? [plain("agents", manyAgents.name, `/${locale}${PART_DOC.manyAgents}`)] : []),
-  ];
+  const computerState = surfaceState("computer-use");
+  const { counts } = releaseView(facts);
+  const catalog = counts
+    ? [pluralText(d.factProviders, counts.providerRoutes, locale, chrome.dateLocale), pluralText(d.factModels, counts.models, locale, chrome.dateLocale)]
+    : [];
 
   const activity = repoActivityView(freshRepoActivity(await getRepoSnapshot()));
   const merged = latestPerAccount(activity?.pulls ?? [], MERGED_ROWS);
@@ -161,7 +136,10 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
 
   const macDownloads = desktopDownloads(DESKTOP_RELEASE);
   const linux = linuxDownloads(DESKTOP_RELEASE);
+  const windows = windowsDownload(DESKTOP_RELEASE);
+  const windowsCopy = windows ? windowsDesktopCopy(locale, windows) : null;
   const desktopFirst = macDownloads.length > 0;
+  const appWhale = appWhaleVersion();
   const terminalBox = {
     installAria: d.heroInstallAria,
     copy: d.copy,
@@ -177,6 +155,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
     macNote: desktopFirst ? fill(d.desktopNoteMac, { version: macDownloads[0].version }) : "",
     linuxNote: linux ? fill(d.desktopNoteLinux, { version: linux.version }) : null,
     windowsNote: d.heroWindowsNote,
+    windowsDownload: windows && windowsCopy ? { href: windows.url, label: windowsCopy.download, note: windowsCopy.note, lang: pickTextLocale(locale) } : null,
     desktopLink: d.heroDesktopLink,
     preferTerminal: d.heroPreferTerminal,
     archName: DESKTOP_ARCH_NAME,
@@ -187,44 +166,28 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
     ) : (
       <HeroTerminalBox locale={locale} {...terminalBox} />
     );
-  const factRow =
-    factList.length > 0 ? (
-      <ul className="home-facts" role="list" aria-label={d.factsLabel}>
-        {factList.map((fact) => {
-          const content = (
-            <>
-              {fact.before}
-              {fact.number ? <strong className="tabular">{fact.number}</strong> : null}
-              {fact.after}
-            </>
-          );
-          return (
-            <li key={fact.key}>
-              {fact.href.startsWith("/") ? <Link href={fact.href}>{content}</Link> : <a href={fact.href}>{content}</a>}
-            </li>
-          );
-        })}
-      </ul>
-    ) : null;
   const sessionShot = (
     <SessionFrames frames={session} initial={SESSION_OPENS_ON} label={d.shotPreview} caption={sessionCaption ? d[sessionCaption] : null} note={d.captureFrameNoPosture} />
   );
+  const workingShot = hasDesktopShot("working");
   const desktopPreview = (
     <figure className="home-desktop">
       <div className="figure-frame home-desktop-frame">
-        <DesktopShot id="approval" narrow="approval-steps" alt={d.directionShotAlt} sizes="(max-width: 64rem) 100vw, 60rem" />
+        <DesktopShot
+          id={workingShot ? "working" : "review"}
+          narrow={workingShot ? "working-close" : "review-panel"}
+          alt={workingShot ? d.whaleShotAlt : d.directionShotAlt}
+          sizes="(max-width: 76rem) 100vw, 72rem"
+        />
       </div>
       <figcaption className="home-desktop-caption">
-        <Status tone={STATE_TONE[desktopState]}>
-          {d.mapDesktop}: {desktopStateLabel}
-        </Status>
-        <span className="home-caption">{d.directionShotCaption}</span>
+        <span className="home-caption">{workingShot ? d.whaleShotCaption : d.directionShotCaption}</span>
         <Link href={`/${locale}/app`} className="link">{d.directionShotLink}</Link>
       </figcaption>
     </figure>
   );
   const heroShot =
-    desktopState === "released" ? (
+    desktopState === "released" && (workingShot || hasDesktopShot("review")) ? (
       <HeroSurfacePreview
         label={desktopFirst ? d.heroSurfacesAria : d.shotPreview}
         first={desktopFirst ? "desktop" : "terminal"}
@@ -237,11 +200,20 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
       sessionShot
     );
 
+  const steps = whaleStepsText(d).steps;
+
   return (
     <div className="home">
+      <LivingWhale />
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: serializeJsonLd(jsonLd) }} />
 
       <section className="home-hero" data-hero="center" aria-labelledby="home-title">
+        <div className="home-hero-whale">
+          <div className="home-hero-perch" data-perch="whale" data-perch-breach="">
+            <DotWhale />
+          </div>
+          <HoldStill label={d.holdStill} />
+        </div>
         <div className="home-hero-text">
           <h1 id="home-title" className="home-title">
             <span className="home-title-lead">{d.heroTitleLead}</span> <span className="home-title-answer">{titleAnswer}</span>
@@ -249,23 +221,130 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
           <p className="home-subhead">{brand(desktopFirst ? d.heroIntro : d.heroIntroTerminal)}</p>
           {install}
         </div>
-        <div className="home-hero-shot">{heroShot}</div>
-        {factRow}
+        <div className="home-hero-shot">
+          <div className="home-tide" data-perch="surface" aria-hidden="true" />
+          {heroShot}
+        </div>
       </section>
 
-      <div className="home-sections">
-        <section className="home-section home-split" aria-labelledby="home-model">
-          <div className="home-text">
-            <h2 id="home-model" className="home-h2">{d.sectionModelHeading}</h2>
-            <p className="home-body"><InlineCode text={d.sectionModelBody} /></p>
-          </div>
-          <figure className="home-figure">
-            <div className="home-frame home-only-wide">{frame("cols56/01-model-picker", d.frameSummaryProvider, PROVIDER_ROWS)}</div>
-            <div className="home-frame home-only-narrow">{frame("cols48/01-model-picker", d.frameSummaryProvider, PROVIDER_ROWS)}</div>
-          </figure>
-        </section>
+      <div className="guide">
+        <GuideStage first="model" text={{ hold: d.holdStill, steps }} />
 
-        {showPromo && (
+        <GuideStep id="home-model" topic="model" heading={d.sectionModelHeading}>
+          <p className="home-body"><InlineCode text={d.sectionModelBody} /></p>
+          {catalog.length > 0 ? (
+            <ul className="guide-links" role="list">
+              {catalog.map((line) => (
+                <li key={line}><Link href={`/${locale}/models`} className="link tabular">{line}</Link></li>
+              ))}
+            </ul>
+          ) : null}
+        </GuideStep>
+
+        <GuideStep id="home-computer" topic="computer" heading={d.sectionComputerHeading}>
+          <p className="home-body">{d.sectionComputerBody}</p>
+          <p className="home-more home-computer-link">
+            <Link href={`/${locale}/computer-use`} className="link">{d.computerLink}</Link>
+            <Status tone={STATE_TONE[computerState]}>{stateLabel(computerState, locale)}</Status>
+          </p>
+        </GuideStep>
+
+        <GuideStep id="home-control" topic="undo" heading={d.sectionControlHeading}>
+          <p className="home-body"><InlineCode text={d.sectionControlBody} /></p>
+          <dl className="home-roles" aria-label={d.controlCommandsLabel}>
+            {CONTROL_COMMANDS.map((command) => (
+              <div key={command.name}>
+                <dt><code>{command.name}</code></dt>
+                <dd>{d[command.text]}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="home-more">
+            <Link href={`/${locale}/docs/modes#approvals`} className="link">{d.controlLink}</Link>
+          </p>
+        </GuideStep>
+
+        <GuideStep id="home-agents" topic="roles" heading={d.sectionAgentsHeading}>
+          <p className="home-body"><InlineCode text={d.sectionAgentsBody} /></p>
+          <dl className="home-roles" aria-label={d.agentsRolesLabel}>
+            {AGENT_ROLES.map((role) => (
+              <div key={role.name}>
+                <dt>
+                  <Icon name={role.icon} className="icon" />
+                  <code>{role.name}</code>
+                </dt>
+                <dd>{d[role.text]}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="home-more">
+            <Link href={`/${locale}/docs/subagents`} className="link">{d.agentsLink}</Link>
+          </p>
+        </GuideStep>
+
+        {appWhale ? (
+          <GuideStep id="home-app-whale" topic="mode" heading={d.appWhaleHeading}>
+            <p className="home-body">{d.appWhaleBody}</p>
+            <p className="home-more">
+              <Link href={`/${locale}/app`} className="link">{d.directionShotLink}</Link>
+            </p>
+          </GuideStep>
+        ) : null}
+      </div>
+
+      <section className="home-people" aria-labelledby="home-open">
+        <div className="home-people-text">
+          <h2 id="home-open" className="home-h2">{d.sectionOpenHeading}</h2>
+          <p className="home-count">
+            {contributorsBefore.trim() ? <span className="home-count-label">{contributorsBefore.trim()} </span> : null}
+            <span className="home-count-number tabular">{contributors}</span>
+            {contributorsAfter.trim() ? <span className="home-count-label"> {contributorsAfter.trim()}</span> : null}
+          </p>
+          <p className="home-body"><InlineCode text={d.sectionOpenBody} /></p>
+          <Link href={`/${locale}/contribute`} className="btn btn-primary btn-lg home-people-join">{d.openContribute}</Link>
+        </div>
+        <div className="home-people-perch" data-perch="people">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/brand/contributors-1536.webp"
+            srcSet="/brand/contributors-768.webp 768w, /brand/contributors-1536.webp 1536w"
+            sizes="(max-width: 60rem) 92vw, 58rem"
+            alt={d.openFacesAlt}
+            width={1536}
+            height={1536}
+            className="home-people-faces"
+            loading="lazy"
+            decoding="async"
+          />
+        </div>
+        <ul className="guide-links home-people-links" role="list">
+          <li><a href={`${REPO_URL}/blob/main/docs/CONTRIBUTORS.md`} className="link">{d.openEveryone}</a></li>
+        </ul>
+        {merged.length > 0 ? (
+          <div className="home-people-merged">
+            <h3 className="home-people-latest">{pickText(PROJECT_COPY.mergedHeading, locale)}</h3>
+            {accounts ? (
+              <p className="home-accounts tabular" title={accountsAsOf}>
+                {accounts}
+                {accountsAsOf ? <span className="sr-only"> {accountsAsOf}</span> : null}
+              </p>
+            ) : null}
+            <ol className="home-merged" role="list">
+              {merged.map((pull) => (
+                <li key={pull.number}>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={avatar(pull.avatar, 48)} alt="" width={24} height={24} loading="lazy" decoding="async" />
+                  <span className="home-merged-login" dir="ltr">{pull.login}</span>
+                  <a className="home-merged-title" href={pull.url} dir="ltr" lang="en">{pull.title}</a>
+                </li>
+              ))}
+            </ol>
+          </div>
+        ) : null}
+      </section>
+
+      {showPromo && (
+        <div className="home-sections">
           <aside className="home-promo-bar home-promo-inline" aria-label={PARTNER_PROMO.title}>
             <div className="home-promo-bar-inner">
               <Image src={PARTNER_PROMO.thumb.src} alt="" width={64} height={36} className="home-promo-bar-art" unoptimized />
@@ -282,91 +361,16 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
               </a>
             </div>
           </aside>
-        )}
-
-        <section className="home-section home-split home-split-flip" aria-labelledby="home-control">
-          <div className="home-text">
-            <h2 id="home-control" className="home-h2">{d.sectionControlHeading}</h2>
-            <p className="home-body"><InlineCode text={d.sectionControlBody} /></p>
-          </div>
-          <figure className="home-figure">
-            <div className="home-frame home-only-wide">{frame("cols56/06b-receipt-tall", d.frameSummaryReceipt, RECEIPT_ROWS_WIDE)}</div>
-            <div className="home-frame home-only-narrow">{frame("cols48/06b-receipt-tall", d.frameSummaryReceipt, RECEIPT_ROWS_NARROW)}</div>
-          </figure>
-        </section>
-
-        <section className="home-section home-split" aria-labelledby="home-agents">
-          <div className="home-text">
-            <h2 id="home-agents" className="home-h2">{d.sectionAgentsHeading}</h2>
-            <p className="home-body"><InlineCode text={d.sectionAgentsBody} /></p>
-            <p className="home-more">
-              <Link href={`/${locale}/docs/subagents`} className="link">{d.agentsLink}</Link>
-            </p>
-          </div>
-          <dl className="home-figure home-roles" aria-label={d.agentsRolesLabel}>
-            {AGENT_ROLES.map((role) => (
-              <div key={role.name}>
-                <dt><code>{role.name}</code></dt>
-                <dd>{d[role.text]}</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-      </div>
-
-      <section className="home-direction" aria-labelledby="home-direction">
-        <div className="home-direction-head">
-          <h2 id="home-direction" className="home-h3">{d.sectionDirectionHeading}</h2>
-          <p className="home-body"><InlineCode text={d.sectionDirectionBody} /></p>
         </div>
-        <RouteMap parts={parts} engine={d.mapHeading} label={d.sectionDirectionHeading} locale={locale} />
-        {desktopState === "released" ? null : desktopPreview}
-      </section>
-
-      <div className="home-sections">
-        <section className="home-section home-split" aria-labelledby="home-open">
-          <div className="home-text">
-            <h2 id="home-open" className="home-h2">{d.sectionOpenHeading}</h2>
-            <p className="home-body"><InlineCode text={d.sectionOpenBody} /></p>
-          </div>
-          <div className="home-people">
-            <p className="home-count">
-              {contributorsBefore.trim() ? <span className="home-count-label">{contributorsBefore.trim()}</span> : null}
-              <a className="home-count-number tabular" href={`${REPO_URL}/blob/main/docs/CONTRIBUTORS.md`}>{contributors}</a>
-              {contributorsAfter.trim() ? <span className="home-count-label">{contributorsAfter.trim()}</span> : null}
-            </p>
-            {accounts ? (
-              <p className="home-accounts tabular" title={accountsAsOf}>
-                {accounts}
-                {accountsAsOf ? <span className="sr-only"> {accountsAsOf}</span> : null}
-              </p>
-            ) : null}
-            {merged.length > 0 ? (
-              <ol className="home-merged" role="list" aria-label={pickText(PROJECT_COPY.mergedHeading, locale)}>
-                {merged.map((pull) => (
-                  <li key={pull.number}>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={avatar(pull.avatar, 48)} alt="" width={24} height={24} loading="lazy" decoding="async" />
-                    <span className="home-merged-login" dir="ltr">{pull.login}</span>
-                    <a className="home-merged-title" href={pull.url} dir="ltr" lang="en">{pull.title}</a>
-                  </li>
-                ))}
-              </ol>
-            ) : null}
-          </div>
-        </section>
-      </div>
+      )}
 
       <section className="home-start" aria-labelledby="home-start">
-        <div className="home-start-inner">
-          <div className="home-text">
-            <h2 id="home-start" className="home-h2">{d.sectionStartHeading}</h2>
-            <p className="home-body"><InlineCode text={desktopFirst ? d.sectionStartBody : d.terminalStartBody} /></p>
-          </div>
-          <div className="actions home-start-actions">
-            {desktopFirst ? <Link href={`/${locale}/app#download`} className="btn btn-primary btn-lg">{d.heroDesktopLink}</Link> : null}
-            <Link href={`/${locale}/install${desktopFirst ? "#terminal" : ""}`} className={`btn btn-lg ${desktopFirst ? "btn-secondary" : "btn-primary"}`}>{d.installTerminalTitle}</Link>
-          </div>
+        <div className="home-start-perch" data-perch="whale" aria-hidden="true" />
+        <h2 id="home-start" className="home-h2">{d.sectionStartHeading}</h2>
+        <p className="home-body">{desktopFirst ? d.sectionStartBody : d.terminalStartBody}</p>
+        <div className="actions home-start-actions">
+          {desktopFirst ? <Link href={`/${locale}/app#download`} className="btn btn-primary btn-lg">{d.heroDesktopLink}</Link> : null}
+          <Link href={`/${locale}/install${desktopFirst ? "#terminal" : ""}`} className={`btn btn-lg ${desktopFirst ? "btn-secondary" : "btn-primary"}`}>{d.installTerminalTitle}</Link>
         </div>
       </section>
     </div>

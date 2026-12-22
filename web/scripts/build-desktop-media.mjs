@@ -5,11 +5,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const manifestPath = path.join(webRoot, "data", "desktop-media.json");
 const THEMES = ["light", "dark"];
 const FAKE = /scripted|website-demo|simulator|fixture|loopback/i;
 
 const args = process.argv.slice(2);
+const named = args.indexOf("--manifest");
+const manifestName = named === -1 ? "desktop-media.json" : args.splice(named, 2)[1];
+const manifestPath = path.join(webRoot, "data", manifestName);
 const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
 const outDir = path.join(webRoot, manifest.outDir);
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -47,7 +49,7 @@ function check() {
     console.error(`desktop media check failed:\n- ${errors.join("\n- ")}`);
     process.exit(1);
   }
-  console.log(`desktop media is current (${wanted.size} files)`);
+  console.log(`${manifestName} is current (${wanted.size} files)`);
 }
 
 async function build(source) {
@@ -80,6 +82,6 @@ async function build(source) {
 if (args.includes("--source")) await build(path.resolve(args[args.indexOf("--source") + 1]));
 else if (args.includes("--check") || args.length === 0) check();
 else {
-  console.error("usage: build-desktop-media.mjs --source <dir> | --check");
+  console.error("usage: build-desktop-media.mjs [--manifest <file in data/>] --source <dir> | --check");
   process.exit(2);
 }

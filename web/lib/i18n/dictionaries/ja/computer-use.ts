@@ -25,6 +25,16 @@ export const computerUse: ComputerUseDict = {
   unavailableBody: "ページを再読み込みして再試行するか、下の公開済みリリースをご確認ください。",
   releases: "公開済みリリース",
   receipt: "ダウンロードの検証情報",
+  whatsNewTitle: "{version} の新機能",
+  whatsNewScope: "これらの変更は Mac アプリが対象です。",
+  whatsNewItems: [
+    { title: "Web ページと Electron アプリを読み取る", body: "エージェントは最初の確認で、Chrome と VS Code のページ内容を読み取れます。" },
+    { title: "より多くのアプリでドラッグする", body: "たとえば、エージェントが「チェス」の駒をドラッグできるようになりました。" },
+    { title: "長いリストの先まで開く", body: "エージェントは、リストの表示範囲より下にある行を名前で開けます。「システム設定」でも使えます。" },
+    { title: "最小化したウインドウを見る", body: "エージェントは、最小化されたウインドウを最小化したまま確認できます。" },
+    { title: "より多くの購入操作の前に確認を求める", body: "名前がボタン内のテキストだけで示された購入ボタンでも、エージェントは押す前に確認を求めます。" },
+  ],
+  whatsNewLimits: "LibreOffice では引き続きドラッグできず、Chrome や VS Code などのアプリでドラッグするには、デバッグポートがすでに開いている必要があります。購入ボタンは、ラベルが英語の場合にのみ認識されます。",
   setup: "Computer Use をセットアップする",
   steps: [
     { title: "アプリをインストールする", body: "ディスクイメージを開き、Codewhale Computer Use を「アプリケーション」フォルダにドラッグします。「アプリケーション」から起動し、メニューバーのクジラのアイコンから Computer Use を選択してください。Windows では ZIP を展開し、Codewhale Computer Use.exe を起動します。" },

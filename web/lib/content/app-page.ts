@@ -3,16 +3,17 @@
  *
  * TRUTH CONTRACT: the desktop app is released, and its platforms and downloads
  * are rendered from data/desktop-published-release.json, never typed here. The
- * terminal and the local browser
- * client (codewhale web) are released and need no account. Nothing here names
- * prices, plans, hours, dates or an auth vendor, and the page never links to
- * the hosted app itself.
+ * terminal and the local browser client (codewhale web) are released. Captures
+ * come from lib/desktop-media.ts, and a feature without a capture in the
+ * current set is left out. Nothing here names prices, plans, hours, dates or an
+ * auth vendor, and the page never links to the hosted app.
  */
 
-import type { DesktopShotId } from "@/components/desktop-shot";
+import { capturedVersion, desktopMedia, hasDesktopShot, type DesktopMedia, type DesktopShotId } from "../desktop-media";
 import { DESKTOP_RELEASE, desktopDownloads, linuxDownloads, type DesktopReleaseFact } from "../desktop-release";
 import { fill, pickText } from "../i18n/dictionaries";
 import { surfaceCapabilities } from "../surface-states";
+import { PLUGINS_COPY } from "./plugins";
 import type { LocalizedText } from "./vocabulary";
 
 export interface AppShot {
@@ -39,45 +40,45 @@ export const APP_COPY = {
   metadata: {
     title: { en: "Desktop app · Codewhale", zh: "桌面应用 · Codewhale" },
     description: {
-      en: "The Codewhale desktop app is built on the same agent you can read, and it is available for macOS. The terminal and the local browser client are released too.",
-      zh: "Codewhale 桌面应用基于同一个可读智能体构建，现已提供 macOS 版。终端与本地浏览器客户端也已发布。",
+      en: "The Codewhale desktop app for macOS runs several sessions at once and works with the model you already have.",
+      zh: "Codewhale macOS 桌面应用可以同时运行多个会话，并使用你已有的模型。",
     },
   },
   metadataWithLinux: {
     description: {
-      en: "The Codewhale desktop app is built on the same agent you can read, and it is available for macOS and Linux. The terminal and the local browser client are released too.",
-      zh: "Codewhale 桌面应用基于同一个可读智能体构建，现已提供 macOS 和 Linux 版。终端与本地浏览器客户端也已发布。",
+      en: "The Codewhale desktop app for macOS and Linux runs several sessions at once and works with the model you already have.",
+      zh: "Codewhale macOS 和 Linux 桌面应用可以同时运行多个会话，并使用你已有的模型。",
     },
   },
   title: {
-    en: "Run several sessions and review each change.",
-    zh: "并排运行多个会话，逐一审阅每处修改。",
+    en: "Work on several things at once",
+    zh: "同时处理多件事",
   },
   lede: {
-    en: "Each session keeps its own conversation. When a task finishes, the review panel shows each file it changed, and you stage, discard or commit from there.",
-    zh: "每个会话都有自己的对话。任务完成后，审阅面板会显示它修改的每个文件，你可以在那里暂存、丢弃或提交。",
+    en: "Give each task its own session and switch between them.",
+    zh: "为每项任务单独开一个会话，并在会话之间切换。",
   },
   titleNoDownload: {
-    en: "The desktop app is built on the same agent you can read.",
-    zh: "桌面应用基于同一个可读智能体构建。",
+    en: "The desktop app runs the same agent as the terminal",
+    zh: "桌面应用与终端运行同一个智能体",
   },
   ledeNoDownload: {
-    en: "It runs the same engine as the terminal, so the app and the terminal share one agent.",
-    zh: "它与终端运行同一个引擎，因此应用与终端共用同一个智能体。",
+    en: "You can install the terminal app today and use the same agent.",
+    zh: "你现在就可以安装终端应用，使用同一个智能体。",
   },
   notes: {
-    mac: { en: "Version {version} for macOS 13 or later. No account needed.", zh: "{version} 版，适用于 macOS 13 或更高版本。无需账号。" },
-    linux: { en: "Version {version} for Linux x64. No account needed.", zh: "{version} 版，适用于 Linux x64。无需账号。" },
-    other: { en: "For macOS 13 or later. No account needed.", zh: "适用于 macOS 13 或更高版本。无需账号。" },
-    otherWithLinux: { en: "For macOS 13 or later and Linux x64. No account needed.", zh: "适用于 macOS 13 或更高版本和 Linux x64。无需账号。" },
+    mac: { en: "Version {version} for macOS 13 or later.", zh: "{version} 版，适用于 macOS 13 或更高版本。" },
+    linux: { en: "Version {version} for Linux x64.", zh: "{version} 版，适用于 Linux x64。" },
+    other: { en: "For macOS 13 or later.", zh: "适用于 macOS 13 或更高版本。" },
+    otherWithLinux: { en: "For macOS 13 or later and Linux x64.", zh: "适用于 macOS 13 或更高版本和 Linux x64。" },
   },
   surfaces: {
     desktop: { en: "Desktop", zh: "桌面端" },
     browser: { en: "Browser app", zh: "浏览器应用" },
   },
   actions: {
-    install: { en: "Install the terminal", zh: "安装终端版" },
-    guide: { en: "Use codewhale web today", zh: "现在就用 codewhale web" },
+    install: { en: "Install the terminal app", zh: "安装终端应用" },
+    guide: { en: "Use codewhale web", zh: "使用 codewhale web" },
     signIn: { en: "How sign-in works", zh: "登录方式" },
     downloads: { en: "See the downloads", zh: "查看下载" },
     allDownloads: { en: "All downloads and checksums", zh: "全部下载与校验和" },
@@ -85,60 +86,76 @@ export const APP_COPY = {
   guidePath: "/docs/web",
 
   shotsScope: {
-    en: "These screens come from the released 0.10.5 desktop app for macOS, running its bundled engine and a real model, step-5 through StepFun.",
-    zh: "以下画面来自已发布的 macOS 版 0.10.5 桌面应用，运行其内置引擎和真实模型：通过 StepFun 使用 step-5。",
+    en: "These screens come from the released 0.10.5 desktop app for macOS, with step-5 from StepFun.",
+    zh: "以下画面来自已发布的 macOS 版 0.10.5 桌面应用，使用 StepFun 的 step-5。",
+  },
+  shotsScopeNext: {
+    en: "These screens come from version {version} for macOS.",
+    zh: "以下画面来自 macOS 版 {version}。",
   },
   heroShot: {
     file: "review",
     narrow: "review-panel",
     alt: {
-      en: "The desktop app's review panel after a task finished: one changed file, core.py, with a diff that removes one line and adds one, under the Stage, Discard and Viewed controls.",
-      zh: "任务完成后桌面应用的审阅面板：一个被修改的文件 core.py，差异中删除一行、新增一行，上方是 Stage、Discard 和 Viewed 控件。",
+      en: "The desktop app with its review panel open. It lists the changed files and shows the lines added and removed, with Stage, Discard and Viewed controls.",
+      zh: "打开审阅面板的桌面应用：列出有改动的文件，显示新增和删除的行，并提供 Stage、Discard 和 Viewed 控件。",
     },
   } satisfies AppShot,
   heroCaption: {
-    en: "The review panel with the change from a finished task.",
-    zh: "审阅面板中显示一项已完成任务的修改。",
+    en: "The review panel with a change ready to check.",
+    zh: "审阅面板中有一处等待检查的修改。",
   },
   features: [
     {
       id: "sessions",
-      title: { en: "Several sessions work in one folder.", zh: "多个会话在同一个文件夹中工作。" },
+      title: { en: "Run more than one session in a folder", zh: "在同一个文件夹中运行多个会话" },
       body: {
-        en: "The session list groups them into the ones that need you, the ones that are ready and the ones that are idle, and it marks each session that is waiting for your answer.",
-        zh: "会话列表会把它们分成需要你处理的、已就绪的和空闲的，并标出每个正在等你回答的会话。",
+        en: "Sessions waiting for you are at the top of the list, above the ones that are ready or idle.",
+        zh: "等你处理的会话排在列表最上方，已就绪和空闲的会话排在下面。",
       },
       shot: {
         file: "session-list",
         alt: {
-          en: "The session list of the desktop app with five sessions in one folder, grouped as Needs you, Ready and Idle; two of them are marked Needs you.",
-          zh: "桌面应用的会话列表：同一个文件夹下有五个会话，按 Needs you、Ready 和 Idle 分组，其中两个标记为 Needs you。",
+          en: "The session list of the desktop app with five sessions in one folder: two waiting for you at the top, two under Ready and one under Idle.",
+          zh: "桌面应用的会话列表：同一个文件夹下有五个会话，最上方两个在等你处理，两个在 Ready 下，一个在 Idle 下。",
         },
       },
     },
     {
-      id: "approval",
+      id: "plugins",
       wide: true,
-      title: { en: "A command waits for your answer.", zh: "命令会等你回答。" },
+      title: { en: "Add plugins from a catalog", zh: "从目录中添加插件" },
       body: {
-        en: "In Accept Edits, file edits go through and a command stops for you with the exact command in view. You choose Allow or Deny.",
-        zh: "在 Accept Edits 模式下，文件修改会直接放行，命令则停下来等你，并显示完整命令。由你选择 Allow 或 Deny。",
+        en: "A plugin can add skills, commands and connections to other apps. You can see what it asks for before you turn it on.",
+        zh: "插件可以添加技能、命令以及与其他应用的连接。启用之前，你可以看到它请求哪些能力。",
       },
+      link: { href: "/plugins", label: { en: "See the plugins", zh: "查看插件" } },
+      shot: { file: "plugins", alt: PLUGINS_COPY.desktopAlt },
+    },
+    {
+      id: "models",
+      wide: true,
+      title: { en: "Use the model you already have", zh: "使用你已有的模型" },
+      body: {
+        en: "Connect a provider with its API key, or connect a model running on your own computer.",
+        zh: "用 API 密钥连接提供商，或连接在你自己电脑上运行的模型。",
+      },
+      link: { href: "/models", label: { en: "See the models and providers", zh: "查看模型与提供商" } },
       shot: {
-        file: "approval-bar",
-        narrow: "approval-start",
+        file: "models-default",
+        narrow: "models-start",
         alt: {
-          en: "The desktop app asking to run python3 -m unittest -v tests/test_core.py, with the note that it needs you to approve a command.",
-          zh: "桌面应用请求运行 python3 -m unittest -v tests/test_core.py，并提示需要你批准这条命令。",
+          en: "The Models settings in the desktop app, with the model for new sessions, the thinking level and one connected provider marked ready.",
+          zh: "桌面应用的 Models 设置：新会话使用的模型、思考级别，以及一个标记为就绪的已连接提供商。",
         },
       },
     },
     {
       id: "permissions",
-      title: { en: "Set how much it may do without asking.", zh: "设定它无需询问可以做多少。" },
+      title: { en: "Choose what it can do without asking", zh: "选择它无需询问就能做什么" },
       body: {
-        en: "Permissions has five settings. They run from Ask, which asks before every edit and command, to Full Access, which runs tools without asking.",
-        zh: "Permissions 共有五个设置：从每次修改和每条命令都先询问的 Ask，到无需询问就运行工具的 Full Access。",
+        en: "There are five settings. Ask checks with you before every edit and command, and Full Access runs tools without asking.",
+        zh: "共有五个设置。Ask 会在每次修改和每条命令前询问你，Full Access 则无需询问就运行工具。",
       },
       shot: {
         file: "permissions-menu",
@@ -148,49 +165,11 @@ export const APP_COPY = {
         },
       },
     },
-    {
-      id: "models",
-      wide: true,
-      title: { en: "Use the model you already have.", zh: "使用你已有的模型。" },
-      body: {
-        en: "Connect a model provider with its API key, or a model running on your own computer. Settings shows each connected provider and the model a new session starts with.",
-        zh: "用 API 密钥连接模型提供商，或连接在你自己电脑上运行的模型。设置中会显示每个已连接的提供商，以及新会话使用的模型。",
-      },
-      link: { href: "/models", label: { en: "See the models and providers", zh: "查看模型与提供商" } },
-      shot: {
-        file: "models-default",
-        narrow: "models-start",
-        alt: {
-          en: "The desktop app's Models settings: the model for new sessions, the thinking level, and StepFun connected by API key and ready with step-5.",
-          zh: "桌面应用的 Models 设置：新会话使用的模型、思考级别，以及已通过 API 密钥连接并以 step-5 就绪的 StepFun。",
-        },
-      },
-    },
   ] satisfies AppFeature[],
 
   downloadHeading: { en: "Download the desktop app", zh: "下载桌面应用" },
 
-  accountHeading: { en: "With and without an account", zh: "有账号与没有账号" },
-  accountScope: {
-    en: "The app does not ask you to sign in up front. Where a control needs an account, it says so beside that control.",
-    zh: "应用不会一开始就要求你登录。需要账号的控件会在旁边说明。",
-  },
-  withoutTitle: { en: "Works without an account", zh: "无需账号" },
-  without: [
-    {
-      title: { en: "Your folders and conversations", zh: "你的文件夹与对话" },
-      body: { en: "They stay on this computer.", zh: "它们保存在这台电脑上。" },
-    },
-    {
-      title: { en: "Your own models", zh: "你自己的模型" },
-      body: { en: "Use your own model keys or a local model.", zh: "使用你自己的模型密钥或本地模型。" },
-    },
-    {
-      title: { en: "Plugins", zh: "插件" },
-      body: { en: "Skills, connectors, hooks and the plugin bundles that carry them run on this computer with no sign-in.", zh: "技能、连接器、钩子以及携带它们的插件包都在这台电脑上运行，无需登录。" },
-    },
-  ] satisfies AppRow[],
-  withTitle: { en: "What an account adds", zh: "账号能带来什么" },
+  accountHeading: { en: "What an account adds", zh: "账号能带来什么" },
   with: [
     {
       title: { en: "Shared conversations", zh: "共享对话" },
@@ -210,14 +189,39 @@ export const APP_COPY = {
     },
   ] satisfies AppRow[],
 
-  closingTitle: { en: "Start with the terminal today.", zh: "今天就从终端开始。" },
+  closingTitle: { en: "Start with the terminal app", zh: "从终端应用开始" },
   closingBody: {
-    en: "The terminal and codewhale web run the same agent the desktop app is built on. The sign-in guide explains how accounts work.",
-    zh: "终端和 codewhale web 运行的，正是桌面应用所基于的智能体。登录指南会说明账户如何使用。",
+    en: "The terminal app and codewhale web run the same agent as the desktop app. The sign-in guide explains how accounts work.",
+    zh: "终端应用和 codewhale web 与桌面应用运行同一个智能体。登录指南会说明账号的使用方式。",
   },
 } as const;
 
+export const WORKING_HERO = {
+  shot: {
+    file: "working",
+    narrow: "working-close",
+    alt: {
+      en: "The desktop app with a session at work. The request is at the top, and below it the whale sits beside what the agent is doing.",
+      zh: "桌面应用中一个正在进行的会话。请求在上方，下方是鲸鱼，旁边写着智能体正在做的事。",
+    },
+  },
+  caption: { en: "A session at work in the desktop app.", zh: "桌面应用中正在进行的会话。" },
+} as const satisfies { shot: AppShot; caption: LocalizedText };
+
+export function appHero(media: DesktopMedia = desktopMedia()): { shot: AppShot; caption: LocalizedText } | null {
+  if (hasDesktopShot(WORKING_HERO.shot.file, media)) return WORKING_HERO;
+  return hasDesktopShot(APP_COPY.heroShot.file, media) ? { shot: APP_COPY.heroShot, caption: APP_COPY.heroCaption } : null;
+}
+
 export const APP_SHOTS: readonly AppShot[] = [APP_COPY.heroShot, ...APP_COPY.features.map((feature) => feature.shot)];
+
+export function appShotsScope(locale: string, version: string | null = capturedVersion()): string {
+  return version ? fill(pickText(APP_COPY.shotsScopeNext, locale), { version }) : pickText(APP_COPY.shotsScope, locale);
+}
+
+export function appFeatures(media: DesktopMedia = desktopMedia()): readonly AppFeature[] {
+  return APP_COPY.features.filter((feature) => hasDesktopShot(feature.shot.file, media));
+}
 
 export function appHeaderCopy(locale: string, release: DesktopReleaseFact | null = DESKTOP_RELEASE) {
   const download = surfaceCapabilities("desktop", { desktopRelease: release }).download;
