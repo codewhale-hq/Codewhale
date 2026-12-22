@@ -85,7 +85,9 @@ Inside a conversation:
 
 A saved conversation keeps its role when you resume it, fork it, switch
 workspace or provider, clear its history, or open it through the Runtime API.
-An imported conversation starts without one. `--role` and
+An imported conversation starts without one,
+although role text already in its history stays there and the model can still
+read it. `--role` and
 `--conversation-mode` are independent: the mode selects tools and skills, and
 the role describes the work.
 
