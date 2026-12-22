@@ -465,6 +465,16 @@ docs = "docs/WORKFLOW_AUTHORING.md"
 owner = "crates/workflow-py"
 
 [[feature]]
+id = "evolution-search-workflow"
+name = "Evolution search workflow"
+summary = "Repairs a tested candidate over two or three isolated rounds and returns a proposal; needs Linux with bubblewrap."
+status = "experimental"
+surfaces = { tui = "preview" }
+since = "0.10.6"
+docs = "docs/WORKFLOW_EXPERIMENTAL_SEARCH.md"
+owner = "crates/engine/src/tools/workflow/verified_candidate"
+
+[[feature]]
 id = "automatic-workflows"
 name = "Automatic workflows"
 summary = "Turns a broad request into a sandboxed Python Workflow script."
@@ -565,6 +575,16 @@ surfaces = { tui = "stable", api = "stable" }
 since = "0.10.6"
 docs = "docs/TOOL_SURFACE.md"
 owner = "crates/engine/src/tools/file_tool.rs"
+
+[[feature]]
+id = "read-continuation-guard"
+name = "Changed-file check for read continuations"
+summary = "A read footer gives an expected_hash; pass it with the next offset and read refuses the window if the file changed."
+status = "stable"
+surfaces = { tui = "stable", api = "stable" }
+since = "0.10.6"
+docs = "docs/TOOL_SURFACE.md"
+owner = "crates/engine/src/tools/file/continuation.rs"
 
 [[feature]]
 id = "read-media"

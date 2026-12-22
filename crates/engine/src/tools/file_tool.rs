@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 
 use super::file::{
     DRY_RUN_DESCRIPTION, EXPECTED_HASH_DESCRIPTION, EditFileTool, READ_COLUMN_DESCRIPTION,
-    READ_MIN_REQUEST_BYTES, READ_RESULT_ABSOLUTE_MAX_BYTES, ReadFileTool, WriteFileTool,
+    READ_EXPECTED_HASH_DESCRIPTION, READ_MIN_REQUEST_BYTES, READ_RESULT_ABSOLUTE_MAX_BYTES,
+    ReadFileTool, WriteFileTool,
 };
 use super::spec::{
     ApprovalRequirement, RichToolResult, ToolCapability, ToolContext, ToolError, ToolResult,
@@ -25,7 +26,7 @@ impl ToolSpec for ReadTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read text as 1-based numbered lines (`N: <line>`). The header gives the range, total lines, file bytes and truncation. Continue at the footer's offset, the first omitted line. Lines over 2000 chars or an oversized first line show a marked prefix. PDF text requires pdftotext. PNG/JPEG/GIF/WebP return as images on vision routes and may be downscaled. Use `read_media` for crops or detail."
+        "Read text as 1-based numbered lines (`N: <line>`). The header gives the range, total lines, file bytes and truncation. Continue at the footer's offset. Lines over 2000 chars or an oversized first line show a marked prefix. PDF text requires pdftotext. PNG/JPEG/GIF/WebP return as images on vision routes and may be downscaled. Use `read_media` for crops or detail."
     }
 
     fn input_schema(&self) -> Value {
@@ -34,7 +35,7 @@ impl ToolSpec for ReadTool {
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Relative or absolute file path."
+                    "description": "Relative or absolute path."
                 },
                 "offset": {
                     "type": "number",
@@ -52,11 +53,15 @@ impl ToolSpec for ReadTool {
                     "type": "integer",
                     "minimum": READ_MIN_REQUEST_BYTES,
                     "maximum": READ_RESULT_ABSOLUTE_MAX_BYTES,
-                    "description": "Narrow the workshop cap for numbered text (default 51200 bytes). Counts line breaks and markers, excluding header, footer and images."
+                    "description": "Narrow the text cap (default 51200 bytes), excluding header, footer and images."
                 },
                 "pages": {
                     "type": "string",
-                    "description": "PDF-only page range, e.g. \"1-5\" or \"10\"."
+                    "description": "PDF-only page range, e.g. \"1-5\"."
+                },
+                "expected_hash": {
+                    "type": "string",
+                    "description": READ_EXPECTED_HASH_DESCRIPTION
                 }
             },
             "required": ["path"],

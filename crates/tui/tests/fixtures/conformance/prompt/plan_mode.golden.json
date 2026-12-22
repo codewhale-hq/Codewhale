@@ -2,7 +2,7 @@
   "system_sha256": "45996bbcd71d52b8a8b8a4a8ae4616f41aab80f6fff92b89b9bd323a69fa7db4",
   "system_bytes": 6150,
   "system_blocks": 4,
-  "tools_sha256": "b66d55f5761a0b9cddfd0d3f2beb3927488a6c8a8beb870f9f158d3df85a1e89",
+  "tools_sha256": "d19a4cd77d6633671b3d92e75559b0bc96a54d905aa1976b67a393942b8b8778",
   "tools_bytes": 12042,
   "tool_count": 11,
   "tool_names": [
@@ -18,7 +18,7 @@
     "write",
     "execute_tools"
   ],
-  "prefix_sha256": "50a5af5d545d3fd2ca2e3799f960f42197217a88a0e5439637f361d6aedab063",
+  "prefix_sha256": "60c5d9c666a7ddf9ad19d4ac4ee6aa6d2df5bc3db2bdb9f24af40b7deb84782f",
   "masks": [
     "<WORKSPACE>",
     "<HOME>",

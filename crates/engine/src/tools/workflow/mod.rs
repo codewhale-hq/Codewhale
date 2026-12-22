@@ -3,6 +3,7 @@
 //! The Python VM stays in `codewhale-workflow-py`; this module supplies the TUI
 //! driver that turns each `task(...)` call into a real `SubAgentManager` spawn.
 
+mod candidate_host;
 #[cfg(test)]
 mod shortlist_tests;
 mod verified_candidate;
@@ -1358,9 +1359,10 @@ async fn start_workflow(
         let workspace = context.workspace.clone();
         let id = run_id.clone();
         let brief = brief.to_owned();
+        let script = source.source.clone();
         Some(
             tokio::task::spawn_blocking(move || {
-                VerifiedCandidateEvaluator::freeze(&path, &workspace, &id, &brief)
+                VerifiedCandidateEvaluator::freeze(&path, &workspace, &id, &brief, &script)
             })
             .await
             .map_err(|error| ToolError::execution_failed(error.to_string()))?
@@ -3332,6 +3334,7 @@ impl SubAgentWorkflowDriver {
                 Err(current) => count = current,
             }
         };
+        let worktree_seed = self.parent_seed(&request).await?;
         let fleet_receipt = match (self.fleet.exact(), exact_binding.as_ref()) {
             (Some(operation), Some(binding)) => {
                 match route_admitted_exact_task(operation, binding, &mut request).await {
@@ -3385,6 +3388,7 @@ impl SubAgentWorkflowDriver {
             fleet_authority_fingerprint: fleet_receipt
                 .as_ref()
                 .and_then(|receipt| receipt.authority_fingerprint.clone()),
+            worktree_seed,
         };
         let result =
             match spawn_workflow_task(request, self.manager.clone(), runtime, identity).await {
@@ -3483,80 +3487,7 @@ impl WorkflowDriver for SubAgentWorkflowDriver {
     }
 
     async fn verify_candidate(&self, request: Value) -> Result<Value, DriverError> {
-        let evaluator = self
-            .evaluator
-            .lock()
-            .map_err(|_| DriverError::Unavailable("evaluator lock poisoned".to_string()))?
-            .clone()
-            .ok_or_else(|| {
-                DriverError::Rejected("evaluator was not frozen before Workflow start".to_string())
-            })?;
-        let action = request
-            .get("action")
-            .and_then(Value::as_str)
-            .ok_or_else(|| DriverError::Rejected("evaluator action is required".to_string()))?;
-        if action == "summary" {
-            return evaluator
-                .lock()
-                .map_err(|_| DriverError::Unavailable("evaluator lock poisoned".to_string()))
-                .map(|evaluator| evaluator.summary());
-        }
-        if action != "evaluate" && action != "replay" {
-            return Err(DriverError::Rejected(
-                "unsupported evaluator action".to_string(),
-            ));
-        }
-        let id = request
-            .get("candidate_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| DriverError::Rejected("candidate_id is required".to_string()))?
-            .to_owned();
-        let record = if action == "evaluate" {
-            let records = self
-                .task_records
-                .lock()
-                .map_err(|_| DriverError::Unavailable("task ledger lock poisoned".to_string()))?;
-            let matches = records
-                .values()
-                .filter(|record| record.label.as_deref() == Some(id.as_str()))
-                .collect::<Vec<_>>();
-            if matches.len() != 1 || matches[0].status != IrWorkflowRunStatus::Succeeded {
-                return Err(DriverError::Rejected(
-                    "candidate task did not complete uniquely".to_string(),
-                ));
-            }
-            Some(matches[0].clone())
-        } else {
-            None
-        };
-        let manager = self.manager.clone();
-        let cancel = self.runtime.cancel_token.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut evaluator = evaluator
-                .lock()
-                .map_err(|_| "evaluator lock poisoned".to_string())?;
-            if let Some(record) = record {
-                let result = manager
-                    .blocking_read()
-                    .get_result(&record.agent_id)
-                    .map_err(|error| error.to_string())?;
-                let workspace = result
-                    .workspace
-                    .as_ref()
-                    .ok_or("completed worker has no worktree receipt")?;
-                evaluator.evaluate(
-                    &id,
-                    workspace,
-                    matches!(result.status, SubAgentStatus::Completed),
-                    &cancel,
-                )
-            } else {
-                evaluator.replay(&id, &cancel)
-            }
-        })
-        .await
-        .map_err(|error| DriverError::Unavailable(error.to_string()))?
-        .map_err(DriverError::Rejected)
+        self.run_candidate_action(request).await
     }
 
     fn cancel_all(&self) {

@@ -339,7 +339,7 @@
   },
   {
     "name": "read",
-    "description": "Read text as 1-based numbered lines (`N: <line>`). The header gives the range, total lines, file bytes and truncation. Continue at the footer's offset, the first omitted line. Lines over 2000 chars or an oversized first line show a marked prefix. PDF text requires pdftotext. PNG/JPEG/GIF/WebP return as images on vision routes and may be downscaled. Use `read_media` for crops or detail.",
+    "description": "Read text as 1-based numbered lines (`N: <line>`). The header gives the range, total lines, file bytes and truncation. Continue at the footer's offset. Lines over 2000 chars or an oversized first line show a marked prefix. PDF text requires pdftotext. PNG/JPEG/GIF/WebP return as images on vision routes and may be downscaled. Use `read_media` for crops or detail.",
     "input_schema": {
       "additionalProperties": false,
       "properties": {
@@ -347,12 +347,16 @@
           "description": "Start character (1-based) within each line, for continuing a truncated long line.",
           "type": "number"
         },
+        "expected_hash": {
+          "description": "From a read footer: refuse a changed file.",
+          "type": "string"
+        },
         "limit": {
           "description": "Maximum lines, default 2000.",
           "type": "number"
         },
         "max_bytes": {
-          "description": "Narrow the workshop cap for numbered text (default 51200 bytes). Counts line breaks and markers, excluding header, footer and images.",
+          "description": "Narrow the text cap (default 51200 bytes), excluding header, footer and images.",
           "maximum": 2097152,
           "minimum": 64,
           "type": "integer"
@@ -362,11 +366,11 @@
           "type": "number"
         },
         "pages": {
-          "description": "PDF-only page range, e.g. \"1-5\" or \"10\".",
+          "description": "PDF-only page range, e.g. \"1-5\".",
           "type": "string"
         },
         "path": {
-          "description": "Relative or absolute file path.",
+          "description": "Relative or absolute path.",
           "type": "string"
         }
       },

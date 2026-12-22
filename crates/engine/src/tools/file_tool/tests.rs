@@ -46,7 +46,11 @@ async fn lowercase_read_byte_budget_retries_omitted_lines_with_utf8_safe_progres
         .await
         .expect("first window");
     assert!(first.content.contains("\n1: head\n\n[Showing"));
-    assert!(first.content.ends_with("Continue with offset=2.]"));
+    assert!(
+        first
+            .content
+            .contains("Continue with offset=2. Add expected_hash=sha256:")
+    );
     context
         .require_fresh_file_read(&path, "lines.txt")
         .expect("observe a successful budgeted read");
@@ -65,7 +69,7 @@ async fn lowercase_read_byte_budget_retries_omitted_lines_with_utf8_safe_progres
         format!("2: {}... [line truncated by byte budget]", "🙂".repeat(6))
     );
     assert!(body.len() <= 64);
-    assert!(footer.ends_with("Continue with offset=3.]"));
+    assert!(footer.contains("Continue with offset=3. Add expected_hash=sha256:"));
 
     let last = ReadTool
         .execute(
@@ -513,10 +517,18 @@ fn primitive_schemas_are_separate_and_small_contract_shaped() {
             .keys()
             .cloned()
             .collect::<std::collections::BTreeSet<_>>(),
-        ["column", "limit", "max_bytes", "offset", "pages", "path"]
-            .into_iter()
-            .map(str::to_string)
-            .collect()
+        [
+            "column",
+            "expected_hash",
+            "limit",
+            "max_bytes",
+            "offset",
+            "pages",
+            "path"
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
     );
     assert_eq!(
         WriteTool.input_schema()["properties"]
@@ -673,4 +685,188 @@ async fn primitive_edit_does_not_require_a_prior_read() {
         std::fs::read_to_string(tmp.path().join("doc.txt")).expect("updated"),
         "beta\n"
     );
+}
+
+fn continuation_request(path: &str, content: &str) -> Value {
+    let hint = content
+        .rsplit_once("Continue with ")
+        .expect("actionable continuation")
+        .1;
+    let mut next = json!({"path": path});
+    for parameter in hint.split_whitespace() {
+        let Some((key, value)) = parameter.split_once('=') else {
+            continue;
+        };
+        let value = value.trim_end_matches('.');
+        next[key] = value
+            .parse::<u64>()
+            .map_or_else(|_| json!(value), |number| json!(number));
+    }
+    next
+}
+
+#[tokio::test]
+async fn read_continuations_carry_the_snapshot_and_refuse_a_same_size_edit() {
+    let _workshop_guard = codewhale_runtime::active_workshop::active_workshop_test_guard();
+    codewhale_runtime::active_workshop::install_active_workshop(None);
+    let tmp = tempdir().expect("tempdir");
+    let source = format!(
+        "fn paged() {{\n{}}}\nfn sibling() {{}}\n",
+        format!("    let _ = \"{}\";\n", "x".repeat(199)).repeat(400)
+    );
+    std::fs::write(tmp.path().join("paged.rs"), &source).expect("fixture");
+    let context = ToolContext::new(tmp.path());
+    let hash = crate::tools::file::content_hash(source.as_bytes());
+    let mut continuations = Vec::new();
+
+    for (offset, limit, guarded) in [
+        (1_u64, 402_u64, false),
+        (1, 1, false),
+        (2, 400, false),
+        (1, 402, true),
+        (1, 1, true),
+        (2, 400, true),
+    ] {
+        let mut request = json!({"path": "paged.rs", "offset": offset, "limit": limit});
+        if guarded {
+            request["expected_hash"] = json!(hash);
+        }
+        let page = ReadTool.execute(request, &context).await.expect("page");
+        assert_eq!(page.content.matches("Continue with offset=").count(), 1);
+        let next = continuation_request("paged.rs", &page.content);
+        assert_eq!(next["expected_hash"], json!(hash));
+        let next_offset = next["offset"].as_u64().expect("next offset");
+        assert!(next_offset > offset && next_offset <= 402);
+        if limit == 1 {
+            assert_eq!(next_offset, 2);
+        } else {
+            assert_eq!(
+                next_offset + next["limit"].as_u64().expect("remaining limit"),
+                offset + limit,
+                "a capped window keeps the caller's range"
+            );
+        }
+        let followed = ReadTool
+            .execute(next.clone(), &context)
+            .await
+            .expect("an unchanged file continues");
+        assert!(
+            followed
+                .content
+                .contains(&format!("\n{next_offset}:     let _ = \"xxx"))
+        );
+        assert!(
+            !followed.content.contains("fn sibling"),
+            "a continuation stays inside the requested range"
+        );
+        continuations.push(next);
+    }
+
+    std::fs::write(tmp.path().join("paged.rs"), source.replacen('x', "y", 1)).expect("edit");
+    for next in continuations {
+        let error = ReadTool
+            .execute(next.clone(), &context)
+            .await
+            .expect_err("an old continuation must refuse a same-size edit")
+            .to_string();
+        assert!(error.contains("paged.rs changed since"), "{error}");
+        assert!(!error.contains("let _"), "{error}");
+        let mut fresh = next;
+        fresh
+            .as_object_mut()
+            .expect("object")
+            .remove("expected_hash");
+        ReadTool
+            .execute(fresh, &context)
+            .await
+            .expect("the guard stays optional");
+    }
+}
+
+#[tokio::test]
+async fn a_truncated_line_continuation_is_guarded_and_always_advances() {
+    let tmp = tempdir().expect("tempdir");
+    let source = format!("{}\nfn following() {{}}\n", "x".repeat(4_500));
+    std::fs::write(tmp.path().join("wide.rs"), &source).expect("fixture");
+    let context = ToolContext::new(tmp.path());
+
+    let hash = crate::tools::file::content_hash(source.as_bytes());
+    let mut request = json!({"path": "wide.rs"});
+    let mut columns = Vec::new();
+    loop {
+        let page = ReadTool
+            .execute(request.clone(), &context)
+            .await
+            .expect("window");
+        assert!(page.content.contains(&format!("expected_hash={hash}")));
+        let Some((_, rest)) = page.content.split_once("limit=1 column=") else {
+            break;
+        };
+        let column = rest
+            .split('.')
+            .next()
+            .expect("column")
+            .parse::<u64>()
+            .expect("numeric column");
+        columns.push(column);
+        assert!(columns.len() < 5, "columns must advance: {columns:?}");
+        request = json!({
+            "path": "wide.rs", "offset": 1, "limit": 1, "column": column, "expected_hash": hash
+        });
+    }
+    assert_eq!(columns, [2_001, 4_001]);
+
+    std::fs::write(tmp.path().join("wide.rs"), source.replacen('x', "y", 1)).expect("edit");
+    ReadTool
+        .execute(request, &context)
+        .await
+        .expect_err("a stale column continuation is refused");
+}
+
+#[tokio::test]
+async fn read_guard_rejects_malformed_hashes_and_covers_images_and_empty_files() {
+    let tmp = tempdir().expect("tempdir");
+    std::fs::write(tmp.path().join("doc.txt"), "one\ntwo").expect("fixture");
+    std::fs::write(tmp.path().join("empty.txt"), "").expect("fixture");
+    std::fs::write(
+        tmp.path().join("shot.png"),
+        crate::image_attach::test_support::PNG_1X1,
+    )
+    .expect("fixture");
+    let context = ToolContext::new(tmp.path());
+    let other = crate::tools::file::content_hash(b"another snapshot");
+
+    for malformed in [
+        "",
+        "sha256:",
+        &other["sha256:".len()..],
+        &other.to_uppercase(),
+    ] {
+        let error = ReadTool
+            .execute(
+                json!({"path": "doc.txt", "expected_hash": malformed}),
+                &context,
+            )
+            .await
+            .expect_err("malformed guard");
+        assert!(matches!(error, ToolError::InvalidInput { .. }), "{error}");
+    }
+    for path in ["doc.txt", "empty.txt", "shot.png"] {
+        let error = ReadTool
+            .execute(json!({"path": path, "expected_hash": other}), &context)
+            .await
+            .expect_err("stale guard");
+        assert!(error.to_string().contains("changed since"), "{error}");
+    }
+    let whole = ReadTool
+        .execute(
+            json!({
+                "path": "doc.txt",
+                "expected_hash": crate::tools::file::content_hash(b"one\ntwo")
+            }),
+            &context,
+        )
+        .await
+        .expect("matching guard");
+    assert!(whole.content.ends_with("1: one\n2: two"));
 }

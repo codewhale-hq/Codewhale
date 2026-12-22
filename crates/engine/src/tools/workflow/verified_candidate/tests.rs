@@ -7,6 +7,11 @@ use tempfile::TempDir;
 #[cfg(target_os = "linux")]
 use tokio_util::sync::CancellationToken;
 
+const BEST_OF_N: &str =
+    include_str!("../../../../../../.codewhale/workflows/operate_best_of_n.workflow.py");
+const EVOLUTION: &str =
+    include_str!("../../../../../../.codewhale/workflows/operate_evolution_search.workflow.py");
+
 fn git(cwd: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .current_dir(cwd)
@@ -116,8 +121,14 @@ impl Fixture {
 
     #[cfg(target_os = "linux")]
     fn freeze(&self, id: &str) -> VerifiedCandidateEvaluator {
-        VerifiedCandidateEvaluator::freeze(&self.manifest, &self.repo, id, "increment an integer")
-            .unwrap()
+        VerifiedCandidateEvaluator::freeze(
+            &self.manifest,
+            &self.repo,
+            id,
+            "increment an integer",
+            BEST_OF_N,
+        )
+        .unwrap()
     }
 }
 
@@ -136,11 +147,223 @@ fn bwrap_available() -> bool {
 
 #[test]
 fn checked_in_workflow_identity_is_exact() {
-    let source =
-        include_str!("../../../../../../.codewhale/workflows/operate_best_of_n.workflow.py");
-    assert_eq!(hash(source.as_bytes()), AUTHORIZED_WORKFLOW_SHA256);
-    assert!(authorized_workflow_source(source));
-    assert!(!authorized_workflow_source(&format!("{source}\n")));
+    assert_eq!(hash(BEST_OF_N.as_bytes()), AUTHORIZED_WORKFLOW_SHA256);
+    assert_eq!(
+        hash(EVOLUTION.as_bytes()),
+        AUTHORIZED_EVOLUTION_WORKFLOW_SHA256
+    );
+    for source in [BEST_OF_N, EVOLUTION] {
+        assert!(authorized_workflow_source(source));
+        assert!(!authorized_workflow_source(&format!("{source}\n")));
+    }
+}
+
+#[test]
+fn an_external_spec_cannot_authorize_a_workflow() {
+    let fixture = Fixture::new();
+    let custom = "async def main(args):\n    return {'winner_id': 'mine'}\n";
+    let freeze = |source: &str| {
+        VerifiedCandidateEvaluator::freeze(
+            &fixture.manifest,
+            &fixture.repo,
+            "self_authorized",
+            "increment an integer",
+            source,
+        )
+        .err()
+        .expect("freeze must refuse")
+    };
+    fixture.edit_spec(|spec| spec["authorized_workflow_sha256"] = json!(hash(custom.as_bytes())));
+    assert!(freeze(custom).contains("checked-in search Workflow"));
+    assert!(freeze(BEST_OF_N).contains("unknown field"));
+}
+
+fn unsandboxed_evaluator(fixture: &Fixture) -> VerifiedCandidateEvaluator {
+    let root = fixture.temp.path().join("evaluator-root");
+    let store = ArtifactStore::freeze(&fixture.repo, &root).unwrap();
+    fs::write(root.join("manifest.json"), b"{}").unwrap();
+    let spec_bytes = fs::read(&fixture.manifest).unwrap();
+    let mut spec: Spec = serde_json::from_slice(&spec_bytes).unwrap();
+    spec.hard_gates.clear();
+    VerifiedCandidateEvaluator {
+        spec,
+        spec_path: fixture.manifest.clone(),
+        spec_hash: hash(&spec_bytes),
+        workflow_hash: hash(EVOLUTION.as_bytes()),
+        manifest_hash: hash(b"{}"),
+        binary_hash: hash(&fs::read(std::env::current_exe().unwrap()).unwrap()),
+        executable_hashes: HashMap::new(),
+        gate_cases: Vec::new(),
+        case_hashes: Vec::new(),
+        store,
+        sandbox_probe: json!({}),
+        root,
+        repo: fixture.repo.canonicalize().unwrap(),
+        started: None,
+        started_at_ms: None,
+        evaluation_elapsed: Duration::ZERO,
+        evaluated: HashMap::new(),
+        parents: HashMap::new(),
+    }
+}
+
+fn record_evaluation(
+    evaluator: &mut VerifiedCandidateEvaluator,
+    id: &str,
+    worktree: &Path,
+    status: &str,
+) -> Artifact {
+    let artifact = evaluator
+        .store
+        .capture(worktree, id, Vec::new(), &[])
+        .unwrap();
+    let manifest = fs::read(evaluator.root.join("artifacts").join(format!("{id}.json"))).unwrap();
+    evaluator.evaluated.insert(
+        id.to_string(),
+        json!({"status": status, "artifact_manifest_sha256": hash(&manifest)}),
+    );
+    artifact
+}
+
+#[test]
+fn a_staged_parent_seeds_one_clean_child_worktree_and_binds_its_lineage() {
+    let fixture = Fixture::new();
+    let mut evaluator = unsandboxed_evaluator(&fixture);
+    let child = fixture.temp.path().join("child");
+    let other = fixture.temp.path().join("other");
+    for worktree in [&child, &other] {
+        git(
+            &fixture.repo,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                worktree.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+    }
+    let (child, other) = (child.canonicalize().unwrap(), other.canonicalize().unwrap());
+
+    fs::write(fixture.worktree.join("helper.py"), "OFFSET = 2\n").unwrap();
+    let parent = record_evaluation(&mut evaluator, "parent", &fixture.worktree, "FAIL");
+    let staged = evaluator.stage_parent("child", "parent").unwrap();
+    assert_eq!(staged["parent_artifact_id"], parent.artifact_id);
+    assert!(evaluator.has_staged_parent("child"));
+    assert!(evaluator.stage_parent("child", "parent").is_err());
+    assert!(evaluator.parent_artifact_ids("child", &child).is_err());
+
+    fs::write(child.join("stray.py"), "x = 1\n").unwrap();
+    assert!(
+        evaluator
+            .seed_worktree("child", &child)
+            .unwrap_err()
+            .contains("not clean")
+    );
+    assert!(evaluator.has_staged_parent("child"));
+    fs::remove_file(child.join("stray.py")).unwrap();
+
+    evaluator.seed_worktree("child", &child).unwrap();
+    assert_eq!(
+        fs::read_to_string(child.join("helper.py")).unwrap(),
+        "OFFSET = 2\n"
+    );
+    assert!(!evaluator.has_staged_parent("child"));
+    assert!(evaluator.seed_worktree("child", &other).is_err());
+    assert_eq!(
+        evaluator.parent_artifact_ids("child", &child).unwrap(),
+        [parent.artifact_id]
+    );
+    assert!(evaluator.parent_artifact_ids("child", &other).is_err());
+    assert!(
+        evaluator
+            .parent_artifact_ids("unrelated", &other)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn unverified_out_of_scope_and_tampered_parents_cannot_seed_a_child() {
+    let fixture = Fixture::new();
+    let mut evaluator = unsandboxed_evaluator(&fixture);
+    fs::write(fixture.worktree.join("helper.py"), "OFFSET = 2\n").unwrap();
+    for status in ["REJECTED", "UNKNOWN"] {
+        record_evaluation(&mut evaluator, status, &fixture.worktree, status);
+        assert!(evaluator.stage_parent("child", status).is_err(), "{status}");
+    }
+    assert!(evaluator.stage_parent("child", "never_evaluated").is_err());
+    assert!(evaluator.stage_parent("child", "child").is_err());
+
+    record_evaluation(&mut evaluator, "tampered", &fixture.worktree, "PASS");
+    let manifest = evaluator.root.join("artifacts/tampered.json");
+    let mut bytes = fs::read(&manifest).unwrap();
+    bytes.push(b'\n');
+    fs::write(manifest, bytes).unwrap();
+    assert!(evaluator.stage_parent("child", "tampered").is_err());
+
+    fs::write(fixture.worktree.join("outside.py"), "x = 1\n").unwrap();
+    record_evaluation(&mut evaluator, "outside", &fixture.worktree, "PASS");
+    assert!(evaluator.stage_parent("child", "outside").is_err());
+    assert!(!evaluator.has_staged_parent("child"));
+}
+
+#[test]
+fn seeding_replays_every_change_kind_and_refuses_links() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.repo.join("shape")).unwrap();
+    fs::write(fixture.repo.join("shape/old.py"), "x = 1\n").unwrap();
+    git(&fixture.repo, &["add", "shape"]);
+    git(
+        &fixture.repo,
+        &[
+            "-c",
+            "user.name=Evaluator Test",
+            "-c",
+            "user.email=evaluator@example.invalid",
+            "commit",
+            "-qm",
+            "add a directory",
+        ],
+    );
+    let parent = fixture.temp.path().join("parent");
+    let child = fixture.temp.path().join("child");
+    let linked = fixture.temp.path().join("linked");
+    for worktree in [&parent, &child, &linked] {
+        git(
+            &fixture.repo,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                worktree.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+    }
+    let store = ArtifactStore::freeze(&fixture.repo, &fixture.temp.path().join("store")).unwrap();
+    fs::remove_dir_all(parent.join("shape")).unwrap();
+    fs::write(parent.join("shape"), "now a file\n").unwrap();
+    fs::create_dir(parent.join("pkg")).unwrap();
+    fs::write(parent.join("pkg/new.py"), "y = 2\n").unwrap();
+    fs::write(parent.join("candidate.py"), "print(2)\n").unwrap();
+    let artifact = store.capture(&parent, "parent", Vec::new(), &[]).unwrap();
+
+    store.seed_worktree(&artifact, &child).unwrap();
+    let seeded = store
+        .capture(&child, "child", vec![artifact.artifact_id.clone()], &[])
+        .unwrap();
+    assert_eq!(seeded.candidate_tree_hash, artifact.candidate_tree_hash);
+    assert_eq!(seeded.parent_artifact_ids, [artifact.artifact_id.clone()]);
+
+    #[cfg(unix)]
+    {
+        let outside = fixture.temp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, linked.join("pkg")).unwrap();
+        assert!(store.seed_worktree(&artifact, &linked).is_err());
+        assert!(!outside.join("new.py").exists());
+    }
 }
 
 #[test]
@@ -152,7 +375,8 @@ fn declared_baseline_and_case_identity_fail_closed() {
             &fixture.manifest,
             &fixture.repo,
             "baseline_mismatch",
-            "increment an integer"
+            "increment an integer",
+            BEST_OF_N,
         )
         .is_err()
     );
@@ -165,7 +389,8 @@ fn declared_baseline_and_case_identity_fail_closed() {
             &fixture.manifest,
             &fixture.repo,
             "zero_tests",
-            "increment an integer"
+            "increment an integer",
+            BEST_OF_N,
         )
         .is_err()
     );
@@ -175,7 +400,8 @@ fn declared_baseline_and_case_identity_fail_closed() {
             &fixture.manifest,
             &fixture.repo,
             "unsupported",
-            "increment an integer"
+            "increment an integer",
+            BEST_OF_N,
         )
         .is_err()
     );
@@ -438,6 +664,61 @@ fn trusted_oracle_beats_candidate_claim_and_replay_uses_seal() {
     assert_eq!(replay["test_count"], 2);
     assert_eq!(replay["artifact_id"], passed["artifact_id"]);
     assert_eq!(replay["candidate_tree_hash"], passed["candidate_tree_hash"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn child_evaluation_and_replay_record_the_seeded_parent() {
+    if !bwrap_available() {
+        return;
+    }
+    let fixture = Fixture::new();
+    let mut evaluator = fixture.freeze("lineage");
+    fs::write(fixture.worktree.join("helper.py"), "OFFSET = 2\n").unwrap();
+    fs::write(
+        fixture.worktree.join("candidate.py"),
+        "import helper,json,sys\nprint(json.dumps(json.load(sys.stdin)+helper.OFFSET))\n",
+    )
+    .unwrap();
+    let cancel = CancellationToken::new();
+    let parent = evaluator
+        .evaluate("cand_g0_1", &fixture.worktree, true, &cancel)
+        .unwrap();
+    assert_eq!(parent["status"], "FAIL");
+    assert_eq!(parent["parent_artifact_ids"], json!([]));
+    evaluator.stage_parent("cand_g1_1", "cand_g0_1").unwrap();
+    assert!(
+        evaluator
+            .evaluate("cand_g1_1", &fixture.worktree, true, &cancel)
+            .is_err()
+    );
+    let child = fixture.temp.path().join("child");
+    git(
+        &fixture.repo,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            child.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    evaluator.seed_worktree("cand_g1_1", &child).unwrap();
+    fs::write(child.join("helper.py"), "OFFSET = 1\n").unwrap();
+    let passed = evaluator
+        .evaluate("cand_g1_1", &child, true, &cancel)
+        .unwrap();
+    assert_eq!(passed["status"], "PASS");
+    assert_eq!(
+        passed["parent_artifact_ids"],
+        json!([parent["artifact_id"]])
+    );
+    let replay = evaluator.replay("cand_g1_1", &cancel).unwrap();
+    assert_eq!(replay["status"], "PASS");
+    assert_eq!(
+        replay["parent_artifact_ids"],
+        json!([parent["artifact_id"]])
+    );
 }
 
 #[cfg(target_os = "linux")]
