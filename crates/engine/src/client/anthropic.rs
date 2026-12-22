@@ -39,6 +39,11 @@ use codewhale_models::{
 };
 use codewhale_runtime::logging;
 
+mod breakpoints;
+#[cfg(test)]
+use breakpoints::MAX_CACHE_BREAKPOINTS;
+use breakpoints::apply_anthropic_cache_breakpoints;
+
 use super::CodewhaleClient;
 use super::prepared::WireDialect;
 use super::role_placement::{RolePlacement, role_placement};
@@ -47,9 +52,6 @@ use super::wire::{
     from_api_tool_name, next_sse_line, over_limit_tool_name_message, push_sse_event_data,
     to_api_tool_name, tool_name_exceeds_limit, tool_name_limit,
 };
-
-/// Maximum `cache_control` breakpoints Anthropic accepts per request.
-const MAX_CACHE_BREAKPOINTS: usize = 4;
 
 impl CodewhaleClient {
     #[cfg(test)]
@@ -1214,87 +1216,6 @@ fn content_block_to_anthropic(block: &ContentBlock) -> Option<Value> {
         | ContentBlock::CodeExecutionToolResult { .. }
         | ContentBlock::WebSearchCall { .. }
         | ContentBlock::ServerToolCalls { .. } => None,
-    }
-}
-
-/// Enforce the prefix-zone breakpoint policy (#3014):
-/// 1. the last tool in the catalog (or, with no tools, the last system
-///    block) — caches the immutable prefix;
-/// 2. the last content block of the most recent user turn — caches the
-///    append-only history.
-///
-/// Caller-provided breakpoints are preserved, but the total is capped at
-/// [`MAX_CACHE_BREAKPOINTS`] by dropping the earliest markers first (the
-/// latest markers cover the longest prefixes).
-fn apply_anthropic_cache_breakpoints(body: &mut Value) {
-    // Place breakpoint 1: prefer the last tool; otherwise last system block.
-    let mut placed_prefix = false;
-    if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut)
-        && let Some(last) = tools.last_mut()
-    {
-        last["cache_control"] = json!({ "type": "ephemeral" });
-        placed_prefix = true;
-    }
-    if !placed_prefix
-        && let Some(system) = body.get_mut("system").and_then(Value::as_array_mut)
-        && let Some(last) = system.last_mut()
-    {
-        last["cache_control"] = json!({ "type": "ephemeral" });
-    }
-
-    // Place breakpoint 2: last content block of the latest user message.
-    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut)
-        && let Some(last_user) = messages
-            .iter_mut()
-            .rev()
-            .find(|message| message.get("role").and_then(Value::as_str) == Some("user"))
-        && let Some(last_block) = last_user
-            .get_mut("content")
-            .and_then(Value::as_array_mut)
-            .and_then(|blocks| blocks.last_mut())
-    {
-        last_block["cache_control"] = json!({ "type": "ephemeral" });
-    }
-
-    // Cap at MAX_CACHE_BREAKPOINTS in render order (tools → system →
-    // messages), dropping the earliest extras.
-    let mut marked: Vec<*mut Value> = Vec::new();
-    let collect = |value: Option<&mut Value>| {
-        let Some(array) = value.and_then(Value::as_array_mut) else {
-            return Vec::new();
-        };
-        array
-            .iter_mut()
-            .filter(|item| item.get("cache_control").is_some())
-            .map(|item| item as *mut Value)
-            .collect::<Vec<_>>()
-    };
-    marked.extend(collect(body.get_mut("tools")));
-    marked.extend(collect(body.get_mut("system")));
-    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
-        for message in messages.iter_mut() {
-            if let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) {
-                marked.extend(
-                    blocks
-                        .iter_mut()
-                        .filter(|block| block.get("cache_control").is_some())
-                        .map(|block| block as *mut Value),
-                );
-            }
-        }
-    }
-    if marked.len() > MAX_CACHE_BREAKPOINTS {
-        let excess = marked.len() - MAX_CACHE_BREAKPOINTS;
-        for pointer in marked.into_iter().take(excess) {
-            // SAFETY: the pointers were collected from `body`, which is
-            // exclusively borrowed for the duration of this function, and
-            // each pointer targets a distinct JSON node.
-            unsafe {
-                if let Some(map) = (*pointer).as_object_mut() {
-                    map.remove("cache_control");
-                }
-            }
-        }
     }
 }
 

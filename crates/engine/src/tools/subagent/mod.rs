@@ -14005,11 +14005,7 @@ fn persistable_checkpoint(
         || checked_subagent_transcript_artifact_path(state_root, agent_id)
             .is_ok_and(|path| path.is_file())
     {
-        SubAgentCheckpoint {
-            messages: Vec::new(),
-            omitted_messages: checkpoint.message_count.max(checkpoint.messages.len()),
-            ..checkpoint.clone()
-        }
+        checkpoint.without_messages(checkpoint.message_count.max(checkpoint.messages.len()))
     } else {
         checkpoint.clone()
     }
@@ -21870,11 +21866,8 @@ async fn insert_subagent_full_transcript_handle_with_metadata(
     // record how much of the true history the bounded tail omits.
     let (bounded_messages, omitted_messages) =
         bounded_tail_messages(messages, SUBAGENT_TRANSCRIPT_MESSAGE_BUDGET_BYTES);
-    let checkpoint_meta = checkpoint.map(|checkpoint| SubAgentCheckpoint {
-        omitted_messages: checkpoint.message_count,
-        messages: Vec::new(),
-        ..checkpoint.clone()
-    });
+    let checkpoint_meta =
+        checkpoint.map(|checkpoint| checkpoint.without_messages(checkpoint.message_count));
     let payload = json!({
         "kind": "subagent_full_transcript",
         "agent_id": agent_id,

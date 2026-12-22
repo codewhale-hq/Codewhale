@@ -6013,10 +6013,12 @@ async fn stream_fleet_events(
     // Subscribe before the initial load so no append between the load and the
     // first wait is missed for longer than the fallback poll (#6211 R7b).
     let appends = subscribe_fleet_ledger_appends(&fleet_ledger_path(&state.workspace));
+    let wake = Box::pin(appends.clone().notified_owned());
     let initial = load_fleet_event_replay(state.clone(), run_id.clone(), after.clone(), limit)
         .await
         .map_err(map_fleet_replay_error)?;
-    let event_stream = replay_live_fleet_events(state, run_id, after, limit, initial, appends);
+    let event_stream =
+        replay_live_fleet_events(state, run_id, after, limit, initial, appends, wake);
     Ok(Sse::new(event_stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
@@ -6036,6 +6038,7 @@ fn replay_live_fleet_events(
     limit: usize,
     initial: FleetEventReplay,
     appends: std::sync::Arc<tokio::sync::Notify>,
+    mut wake: std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>>,
 ) -> impl futures_util::Stream<Item = Result<SseEvent, Infallible>> {
     stream! {
         let mut page = initial;
@@ -6054,15 +6057,14 @@ fn replay_live_fleet_events(
                 yield Ok(fleet_sse_event(&event));
             }
             if !page.has_more {
-                // Register interest before yielding to the runtime so an
-                // append racing this wait still wakes us (#6211 R7b).
-                let notified = appends.notified();
-                tokio::pin!(notified);
                 tokio::select! {
-                    _ = &mut notified => {}
+                    _ = &mut wake => {}
                     _ = tokio::time::sleep(FLEET_SSE_FALLBACK_POLL) => {}
                 }
             }
+            // Register interest before each read so an append racing it
+            // still wakes the next wait (#6211 R7b).
+            wake = Box::pin(appends.clone().notified_owned());
             match load_fleet_event_replay(
                 state.clone(),
                 run_id.clone(),

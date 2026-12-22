@@ -13,6 +13,10 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+thread_local! {
+    pub(super) static CATALOG_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn test_http_client() -> reqwest::Client {
     let _ = rustls::crypto::ring::default_provider().install_default();
     codewhale_release::tls::reqwest_client()
@@ -2104,9 +2108,20 @@ async fn revoked_plugin_mcp_denies_catalog_tool_resource_and_prompt_operations()
     assert_eq!(pool.all_resources().len(), 1);
     assert_eq!(pool.all_resource_templates().len(), 1);
     assert_eq!(pool.all_prompts().len(), 1);
+    CATALOG_CHECKS.set(0);
+    let names: Vec<String> = pool
+        .to_api_tools()
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
+    assert_eq!(CATALOG_CHECKS.get(), 1);
+    for name in ["mcp_guarded_echo", "list_mcp_resources", "mcp_get_prompt"] {
+        assert!(names.iter().any(|seen| seen == name), "{name}: {names:?}");
+    }
 
     let mut external = codewhale_plugins::discovery::discover_with_config(&discovery);
     external.revoke_trust("catalog-guard").unwrap();
+    assert!(pool.to_api_tools().is_empty());
     assert!(pool.all_tools().is_empty());
     assert!(pool.all_resources().is_empty());
     assert!(pool.all_resource_templates().is_empty());

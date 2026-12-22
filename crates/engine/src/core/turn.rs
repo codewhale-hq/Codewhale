@@ -784,12 +784,13 @@ fn snapshot_with_label_since(
             // Undo that silently stops working is the failure this guards
             // (B2): a repaired history and a failing snapshot both reach the
             // user through the same notice as the gates, never only a log.
-            let taken = repo.repair_broken_head().and_then(|repaired| {
-                repo.take_snapshot(label, session_id)
-                    .map(|taken| (taken, repaired))
-            });
-            let (id, repaired) = match taken {
-                Ok((taken, repaired)) => (Some(taken), repaired),
+            let recorded = match repo.record_snapshot(
+                label,
+                session_id,
+                since,
+                max_snapshots_for(workspace),
+            ) {
+                Ok(recorded) => recorded,
                 Err(e) => {
                     tracing::warn!(target: "snapshot", "snapshot '{label}' failed: {e}");
                     record_snapshot_notice(
@@ -802,7 +803,7 @@ fn snapshot_with_label_since(
                 }
             };
             clear_snapshots_disabled_status(workspace, session_id);
-            if repaired {
+            if recorded.history_restarted {
                 record_snapshot_notice(
                     workspace,
                     session_id,
@@ -810,31 +811,20 @@ fn snapshot_with_label_since(
                     String::new(),
                 );
             }
-            // What changed since the turn's previous snapshot, compared
-            // before the prune below can drop that snapshot.
-            let changed = match (&id, since) {
-                (Some(taken), Some(since)) if since.as_str() == taken.tree.as_str() => {
-                    Some(Vec::new())
-                }
-                (Some(taken), Some(since)) => {
-                    match repo.changed_paths_between(since, &taken.tree) {
-                        Ok(paths) => Some(paths),
-                        Err(e) => {
-                            tracing::warn!(
-                                target: "snapshot",
-                                "comparing snapshot '{label}' with the turn's previous one failed: {e}"
-                            );
-                            None
-                        }
-                    }
-                }
-                _ => None,
-            };
-            // Prune oldest snapshots to cap disk usage (#1112).
-            if let Err(e) = repo.prune_keep_last_n_batched(max_snapshots_for(workspace)) {
+            let changed = recorded.changed.and_then(|changed| {
+                changed
+                    .inspect_err(|e| {
+                        tracing::warn!(
+                            target: "snapshot",
+                            "comparing snapshot '{label}' with the turn's previous one failed: {e}"
+                        );
+                    })
+                    .ok()
+            });
+            if let Err(e) = recorded.pruned {
                 tracing::warn!(target: "snapshot", "snapshot prune failed: {e}");
             }
-            id.map(|taken| (taken, changed))
+            Some((recorded.taken, changed))
         }
         Err(e) => {
             // The first gated failure belongs to this session, even when other

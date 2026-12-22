@@ -25,6 +25,7 @@ mod creator_screen;
 mod external_agent_options;
 #[cfg(unix)]
 mod external_agent_quota;
+mod fleet_stream;
 mod headless_catalog;
 #[cfg(any(unix, windows))]
 mod mcp_account_switch;

@@ -15056,7 +15056,7 @@ impl RuntimeThreadManager {
         Ok(Some(turn))
     }
 
-    fn reserve_auto_turn_operation(
+    pub(super) fn reserve_auto_turn_operation(
         &self,
         mut operation: Option<PreparedRuntimeTurnOperation>,
         thread: &ThreadRecord,
@@ -15071,6 +15071,7 @@ impl RuntimeThreadManager {
             source_fingerprint: source_fingerprint.to_string(),
             admitted: false,
         };
+        let item_index = self.store.ensure_item_index();
         let replay = self
             .store
             .with_turn_operation_claim(fingerprint.as_deref(), || {
@@ -15079,6 +15080,7 @@ impl RuntimeThreadManager {
                 {
                     return Ok(Some(turn));
                 }
+                item_index?;
                 let _thread_mutation = self.store.thread_mutation.lock();
                 let current = self.store.load_thread(&thread.id)?;
                 anyhow::ensure!(
@@ -15088,7 +15090,7 @@ impl RuntimeThreadManager {
                 let _turn_mutation = self.store.turn_mutation.lock();
                 anyhow::ensure!(
                     !self.store.turn_path(turn_id)?.exists()
-                        && self.store.list_items_for_turn(turn_id)?.is_empty(),
+                        && self.store.indexed_items_for_turn(turn_id)?.is_empty(),
                     "classifier target already contains unrelated work"
                 );
                 if let Some(operation) = operation.as_mut() {
@@ -15481,7 +15483,7 @@ impl RuntimeThreadManager {
         let now = Utc::now();
         self.turn_accounting_origins.lock().remove(turn_id);
         let mut terminal_items = Vec::new();
-        match self.store.list_items_for_turn(turn_id) {
+        match self.store.indexed_items_for_turn(turn_id) {
             Ok(items) => {
                 for mut item in items {
                     if matches!(

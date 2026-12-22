@@ -849,6 +849,10 @@ fn visit_files_recursive(
                 return Ok(WalkControl::Stop);
             }
         } else if effective_type.is_file() {
+            // Check inclusions (if any specified)
+            if !include_patterns.is_empty() && !should_include(&relative_str, include_patterns) {
+                continue;
+            }
             if let Err(denial) = codewhale_sandbox::read_guard::active().check(&path) {
                 tracing::debug!(
                     target: "codewhale::sandbox::read_guard",
@@ -860,10 +864,7 @@ fn visit_files_recursive(
             if crate::tools::file::is_codewhale_credential_path(&path) {
                 continue;
             }
-            // Check inclusions (if any specified)
-            if (include_patterns.is_empty() || should_include(&relative_str, include_patterns))
-                && let WalkControl::Stop = visit(&path)?
-            {
+            if let WalkControl::Stop = visit(&path)? {
                 return Ok(WalkControl::Stop);
             }
         }

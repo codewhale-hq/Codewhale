@@ -32,6 +32,7 @@ pub mod external_import;
 mod headers;
 mod http;
 pub mod http_client;
+mod listing;
 mod names;
 pub mod oauth;
 mod order;
@@ -789,6 +790,8 @@ impl ReviewedPluginMcpSource {
     }
 
     fn catalog_is_current(&self) -> bool {
+        #[cfg(test)]
+        tests::CATALOG_CHECKS.set(tests::CATALOG_CHECKS.get() + 1);
         if self
             .native_mcp
             .as_ref()
@@ -7241,14 +7244,25 @@ impl McpPool {
             .collect()
     }
 
+    fn authorized_connections(&self) -> Vec<(&String, &McpConnection)> {
+        self.connections
+            .iter()
+            .filter(|(server, conn)| self.server_allowed(server) && conn.catalog_authorized())
+            .collect()
+    }
+
     /// Get all discovered tools with server-prefixed names
     pub fn all_tools(&self) -> Vec<(String, &McpTool)> {
+        self.tools_from(&self.authorized_connections())
+    }
+
+    fn tools_from<'a>(
+        &self,
+        connections: &[(&'a String, &'a McpConnection)],
+    ) -> Vec<(String, &'a McpTool)> {
         let mut by_name: std::collections::BTreeMap<String, Option<&McpTool>> =
             std::collections::BTreeMap::new();
-        for (server, conn) in &self.connections {
-            if !self.server_allowed(server) || !conn.catalog_authorized() {
-                continue;
-            }
+        for &(server, conn) in connections {
             for tool in conn.tools() {
                 if !is_safe_mcp_name(&tool.name)
                     || !conn.config().is_tool_enabled(&tool.name)
@@ -7279,40 +7293,6 @@ impl McpPool {
             .into_iter()
             .filter_map(|(name, tool)| tool.map(|tool| (name, tool)))
             .collect()
-    }
-
-    /// Get all discovered resources with server-prefixed names
-    pub fn all_resources(&self) -> Vec<(String, &McpResource)> {
-        let mut resources = Vec::new();
-        for (server, conn) in &self.connections {
-            if !self.server_allowed(server) || !conn.catalog_authorized() {
-                continue;
-            }
-            for resource in conn.resources() {
-                // Format: mcp_{server}_{resource_name}
-                // Note: resource names might contain spaces, we should probably slugify them
-                let safe_name = resource.name.replace(' ', "_").to_lowercase();
-                resources.push((format!("mcp_{server}_{safe_name}"), resource));
-            }
-        }
-        resources.sort_by(|left, right| left.0.cmp(&right.0));
-        resources
-    }
-
-    /// Get all discovered resource templates with server-prefixed names
-    pub fn all_resource_templates(&self) -> Vec<(String, &McpResourceTemplate)> {
-        let mut templates = Vec::new();
-        for (server, conn) in &self.connections {
-            if !self.server_allowed(server) || !conn.catalog_authorized() {
-                continue;
-            }
-            for template in conn.resource_templates() {
-                let safe_name = template.name.replace(' ', "_").to_lowercase();
-                templates.push((format!("mcp_{server}_{safe_name}"), template));
-            }
-        }
-        templates.sort_by(|left, right| left.0.cmp(&right.0));
-        templates
     }
 
     async fn list_resources(&mut self, server: Option<String>) -> Result<Vec<serde_json::Value>> {
@@ -7462,22 +7442,6 @@ impl McpPool {
             item["authenticate_tool"] = serde_json::Value::String(tool_name);
         }
         item
-    }
-
-    /// Get all discovered prompts with server-prefixed names
-    pub fn all_prompts(&self) -> Vec<(String, &McpPrompt)> {
-        let mut prompts = Vec::new();
-        for (server, conn) in &self.connections {
-            if !self.server_allowed(server) || !conn.catalog_authorized() {
-                continue;
-            }
-            for prompt in conn.prompts() {
-                // Format: mcp_{server}_{prompt}
-                prompts.push((format!("mcp_{}_{}", server, prompt.name), prompt));
-            }
-        }
-        prompts.sort_by(|left, right| left.0.cmp(&right.0));
-        prompts
     }
 
     /// Read a resource from a specific server
@@ -7865,10 +7829,10 @@ impl McpPool {
     /// Record the approval hints for this catalog's tools (CW-11). Every
     /// server this pool lists is rewritten, so a tool whose server lost its
     /// plugin review, or dropped a hint, loses the relaxation with it.
-    fn record_tool_approval_hints(&self) {
+    fn record_tool_approval_hints(&self, authorized: &[(&String, &McpConnection)]) {
         let mut active_hints: HashMap<String, Option<McpToolApprovalHint>> = HashMap::new();
         for (server, conn) in &self.connections {
-            let authorized = self.server_allowed(server) && conn.catalog_authorized();
+            let authorized = authorized.iter().any(|(name, _)| *name == server);
             let reviewed_plugin = conn.config().reviewed_plugin.is_some();
             for tool in conn.tools() {
                 if !conn.config().is_tool_enabled(&tool.name) || !tool.is_model_visible() {
@@ -7894,10 +7858,11 @@ impl McpPool {
 
     /// Convert discovered tools to API Tool format
     pub fn to_api_tools(&self) -> Vec<codewhale_models::Tool> {
-        self.record_tool_approval_hints();
+        let authorized = self.authorized_connections();
+        self.record_tool_approval_hints(&authorized);
         let mut api_tools = Vec::new();
         // Add regular tools
-        for (name, tool) in self.all_tools() {
+        for (name, tool) in self.tools_from(&authorized) {
             let mut input_schema = tool.input_schema.clone();
             codewhale_models::schema_sanitize::sanitize(&mut input_schema);
             codewhale_models::schema_canonicalize::canonicalize_schema(&mut input_schema);
@@ -7972,7 +7937,8 @@ impl McpPool {
         // meta-tools that can only ever return empty results — a wasted tool slot
         // and prompt tokens. Gate each on its own non-empty collection, mirroring
         // the `mcp_read_resource` guard below (`!resources.is_empty()`).
-        if !self.all_resources().is_empty() {
+        let resources = Self::resources_from(&authorized);
+        if !resources.is_empty() {
             api_tools.push(codewhale_models::Tool {
                 tool_type: None,
                 name: "list_mcp_resources".to_string(),
@@ -7990,7 +7956,7 @@ impl McpPool {
                 cache_control: None,
             });
         }
-        if !self.all_resource_templates().is_empty() {
+        if !Self::resource_templates_from(&authorized).is_empty() {
             api_tools.push(codewhale_models::Tool {
                 tool_type: None,
                 name: "list_mcp_resource_templates".to_string(),
@@ -8010,7 +7976,6 @@ impl McpPool {
         }
 
         // Add resource reading tools if resources exist
-        let resources = self.all_resources();
         if !resources.is_empty() {
             api_tools.push(codewhale_models::Tool {
                 tool_type: None,
@@ -8051,7 +8016,7 @@ impl McpPool {
         }
 
         // Add prompt getting tools if prompts exist
-        let prompts = self.all_prompts();
+        let prompts = Self::prompts_from(&authorized);
         if !prompts.is_empty() {
             api_tools.push(codewhale_models::Tool {
                 tool_type: None,

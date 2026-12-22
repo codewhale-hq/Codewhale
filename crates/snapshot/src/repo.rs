@@ -23,6 +23,9 @@ use codewhale_dependencies::{ExternalTool, run_bounded_git_with_timeout};
 
 use super::paths::{ensure_snapshot_dir, snapshot_git_dir};
 
+mod record;
+pub use record::RecordedSnapshot;
+
 /// Identifier for a snapshot — the underlying git commit id.
 ///
 /// The field is private: [`SnapshotId::parse`] is the only way to build one,
@@ -557,36 +560,34 @@ impl SnapshotRepo {
         label: &str,
         session_id: Option<&str>,
     ) -> io::Result<TakenSnapshot> {
-        self.with_write_lock(|| self.take_snapshot_locked(label, session_id))
+        self.with_write_lock(|| {
+            self.take_snapshot_locked(label, session_id)
+                .map(|(taken, _)| taken)
+        })
     }
 
     fn take_snapshot_locked(
         &self,
         label: &str,
         session_id: Option<&str>,
-    ) -> io::Result<TakenSnapshot> {
+    ) -> io::Result<(TakenSnapshot, bool)> {
+        // A HEAD that names a missing commit would make every `commit-tree
+        // -p` below fail ("is not a valid object"), silently ending undo.
+        let (mut parent, repaired) = self.repaired_head()?;
         // Guard against disk blowup (#1112): if the snapshot directory has
         // grown beyond the limit, prune aggressively before adding more.
-        if let Ok(removed) = self.prune_size_pressure(
+        let pressure = self.prune_size_pressure(
             MAX_SNAPSHOT_SIZE_MB * BYTES_PER_MB,
             PRUNE_TARGET_MB * BYTES_PER_MB,
-        ) && removed > 0
+        );
+        if let Ok(removed) = pressure
+            && removed > 0
         {
             notify_snapshot_history_pruned_once(&self.work_tree, removed);
         }
-        // A HEAD that names a missing commit would make every `commit-tree
-        // -p` below fail ("is not a valid object"), silently ending undo.
-        self.repair_broken_head()?;
-        let parent = run_git(
-            &self.git_dir,
-            &self.work_tree,
-            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-        )?;
-        let parent = parent
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&parent.stdout).trim().to_string())
-            .filter(|s| !s.is_empty());
+        if !matches!(pressure, Ok(0)) {
+            parent = self.repaired_head()?.0;
+        }
 
         self.stage_work_tree()?;
         let (tree, sha) = match self.commit_staged_tree(parent.as_deref(), label, session_id) {
@@ -619,7 +620,7 @@ impl SnapshotRepo {
                 "git write-tree returned a malformed tree id: {tree:?}"
             ))
         })?;
-        Ok(TakenSnapshot { id, tree })
+        Ok((TakenSnapshot { id, tree }, repaired))
     }
 
     /// `write-tree` the staged index and `commit-tree` it onto `parent`,
@@ -659,79 +660,6 @@ impl SnapshotRepo {
         }
         let sha = String::from_utf8_lossy(&commit.stdout).trim().to_string();
         Ok((tree, sha))
-    }
-
-    /// Repair a side repo whose HEAD names a commit that no longer exists
-    /// (an interrupted gc or prune, a copied or partially deleted
-    /// `~/.codewhale/snapshots` directory). Left alone, every later snapshot
-    /// fails on `commit-tree -p <missing>` and /undo is dead without a word.
-    ///
-    /// The broken ref is deleted so the next snapshot starts a fresh history.
-    /// Restore points before the break cannot be recovered; the caller tells
-    /// the user. Returns `true` when a repair happened.
-    pub fn repair_broken_head(&self) -> io::Result<bool> {
-        self.with_write_lock(|| self.repair_broken_head_locked())
-    }
-
-    fn repair_broken_head_locked(&self) -> io::Result<bool> {
-        let commit = run_git(
-            &self.git_dir,
-            &self.work_tree,
-            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-        )?;
-        if commit.status.success() {
-            return Ok(false);
-        }
-        // An unborn branch (fresh repo) names nothing: nothing to repair.
-        let named = run_git(
-            &self.git_dir,
-            &self.work_tree,
-            &["rev-parse", "--verify", "--quiet", "HEAD"],
-        )?;
-        if !named.status.success() {
-            return Ok(false);
-        }
-        let missing = String::from_utf8_lossy(&named.stdout).trim().to_string();
-        // A lookup can fail for a moment while another session sharing this
-        // repo runs gc or repack. Only a commit that is really absent
-        // justifies touching HEAD: deleting it discards every restore point.
-        if self.is_commit(&missing)? {
-            return Ok(false);
-        }
-        self.reset_missing_head(&missing)
-    }
-
-    /// Move HEAD off `missing`, a commit id it named when this repair looked.
-    /// Both moves are compare-and-swap against `missing`: a writer that does
-    /// not take the snapshot lock (an older build) may have published a valid
-    /// snapshot since, and neither the reflog reset nor the delete may then
-    /// overwrite it. A refused reset is reported, never followed by a delete.
-    fn reset_missing_head(&self, missing: &str) -> io::Result<bool> {
-        // The newest reflog entry that still names a commit keeps the
-        // restore points before the break.
-        if let Some(recovered) = self.newest_reflog_commit(missing)? {
-            self.move_head(Some(&recovered), Some(missing))
-                .map_err(|error| {
-                    io_other(format!(
-                        "snapshot history HEAD pointed at missing commit {missing} and was not reset to {recovered}: {error}"
-                    ))
-                })?;
-            tracing::warn!(
-                target: "snapshot",
-                "snapshot history HEAD pointed at missing commit {missing}; reset to {recovered} from the reflog"
-            );
-            return Ok(false);
-        }
-        self.move_head(None, Some(missing)).map_err(|error| {
-            io_other(format!(
-                "snapshot history HEAD points at missing commit {missing} and could not be reset: {error}"
-            ))
-        })?;
-        tracing::warn!(
-            target: "snapshot",
-            "snapshot history HEAD pointed at missing commit {missing}; started a fresh history"
-        );
-        Ok(true)
     }
 
     fn is_commit(&self, oid: &str) -> io::Result<bool> {
@@ -1998,6 +1926,8 @@ impl SnapshotRepo {
                 Err(_) => std::thread::sleep(SNAPSHOT_LOCK_POLL),
             }
         };
+        #[cfg(test)]
+        record::WRITE_LOCKS_TAKEN.set(record::WRITE_LOCKS_TAKEN.get() + 1);
         // Declared after the guard, so it is dropped (and the thread's claim
         // released) before the file lock is.
         let _held = HeldSnapshotLock::claim(&self.git_dir);
@@ -3268,6 +3198,45 @@ mod tests {
             started.elapsed() < Duration::from_secs(10),
             "the wait ends near its bound"
         );
+    }
+
+    #[test]
+    fn recording_a_snapshot_repairs_compares_and_prunes_under_one_lock() {
+        let tmp = tempdir().unwrap();
+        let (repo, _home) = make_repo(tmp.path());
+        let file = repo.work_tree().join("a.txt");
+        std::fs::write(&file, b"1").unwrap();
+        let first = repo.record_snapshot("tool:1", None, None, 2).unwrap();
+        assert!(!first.history_restarted && first.changed.is_none());
+
+        let locks = record::WRITE_LOCKS_TAKEN.get();
+        let same = repo
+            .record_snapshot("tool:2", None, Some(&first.taken.tree), 2)
+            .unwrap();
+        assert_eq!(record::WRITE_LOCKS_TAKEN.get() - locks, 1);
+        assert_eq!(same.changed.unwrap().unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(same.pruned.unwrap(), 0);
+
+        std::fs::write(&file, b"3").unwrap();
+        let third = repo
+            .record_snapshot("tool:3", None, Some(&first.taken.tree), 2)
+            .unwrap();
+        assert_eq!(
+            third.changed.unwrap().unwrap(),
+            vec![PathBuf::from("a.txt")]
+        );
+        assert_eq!(third.pruned.unwrap(), 1);
+        assert_eq!(repo.list(10).unwrap().len(), 2);
+
+        repo.point_head_at_missing_commit_for_test();
+        std::fs::remove_dir_all(repo.git_dir.join("logs")).unwrap();
+        let since = SnapshotId::parse(&"1".repeat(40)).unwrap();
+        let restarted = repo
+            .record_snapshot("tool:4", None, Some(&since), 2)
+            .unwrap();
+        assert!(restarted.history_restarted);
+        assert!(restarted.changed.unwrap().is_err());
+        assert_eq!(repo.list(10).unwrap()[0].id, restarted.taken.id);
     }
 
     #[test]

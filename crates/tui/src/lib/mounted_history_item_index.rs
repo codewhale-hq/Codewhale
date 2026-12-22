@@ -116,6 +116,11 @@ async fn mounted_resume_needs_no_item_records_to_admit_a_settled_thread() -> Res
     std::fs::write(store.join("items").join("item_damaged.json"), "{")?;
 
     resume(&cli, &workspace, &saved.metadata.id).await?;
-    assert!(!store.join(ITEM_INDEX).exists());
+    let index: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(store.join(ITEM_INDEX)).context("the resume saved no item index")?,
+    )?;
+    let indexed = index["by_item"].as_object().context("no item map")?;
+    assert_eq!(indexed.len(), stored_items(&store)? - 1);
+    assert!(!indexed.contains_key("item_damaged"));
     Ok(())
 }

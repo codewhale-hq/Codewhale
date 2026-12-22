@@ -4001,6 +4001,11 @@ impl RuntimeThreadStore {
         }
     }
 
+    fn indexed_items_for_turn(&self, turn_id: &str) -> Result<Vec<TurnItemRecord>> {
+        let mut items = self.list_items_for_turns_map(&[turn_id.to_string()])?;
+        Ok(items.remove(turn_id).unwrap_or_default())
+    }
+
     pub fn list_items_for_turns_map(
         &self,
         turn_ids: &[String],
@@ -4081,6 +4086,10 @@ impl RuntimeThreadStore {
     /// running records nothing: its file is already on disk, so the next read
     /// finds it in the directory itself.
     fn ensure_item_index(&self) -> Result<()> {
+        self.build_item_index(false)
+    }
+
+    fn build_item_index(&self, save_partial: bool) -> Result<()> {
         if self.item_index.read().by_turn.is_some() {
             return Ok(());
         }
@@ -4121,6 +4130,7 @@ impl RuntimeThreadStore {
 
         let mut by_turn: HashMap<String, Vec<String>> = HashMap::new();
         let mut by_item: HashMap<String, String> = HashMap::with_capacity(item_ids.len());
+        let mut unreadable = None;
         for item_id in item_ids {
             // An entry for an id that is no longer in the directory is simply
             // not consulted: the listing decides membership, so deleting an
@@ -4131,7 +4141,14 @@ impl RuntimeThreadStore {
                     #[cfg(any(test, feature = "test-support"))]
                     self.item_dir_files_read
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    self.load_item_turn_id(&item_id)?
+                    match self.load_item_turn_id(&item_id) {
+                        Ok(turn_id) => turn_id,
+                        Err(error) if save_partial => {
+                            unreadable.get_or_insert(error);
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
             };
             by_item.insert(item_id.clone(), turn_id.clone());
@@ -4139,6 +4156,15 @@ impl RuntimeThreadStore {
         }
 
         let differs_from_cache = by_item != known;
+        if let Some(error) = unreadable {
+            if self.persist_caches
+                && differs_from_cache
+                && let Err(error) = self.write_persisted_item_index(&by_item)
+            {
+                tracing::debug!(%error, "runtime item index could not be cached");
+            }
+            return Err(error);
+        }
         {
             let mut index = self.item_index.write();
             for (turn_id, item_id) in std::mem::take(&mut index.pending) {
@@ -4170,7 +4196,7 @@ impl RuntimeThreadStore {
     /// checked against the directory listing before it is used, so a stale entry
     /// costs a record read and nothing else.
     pub fn cache_item_index(&self) -> Result<()> {
-        self.ensure_item_index()?;
+        self.build_item_index(true)?;
         if !self.persist_caches {
             return Ok(());
         }

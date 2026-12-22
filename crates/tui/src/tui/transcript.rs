@@ -51,7 +51,12 @@ struct CachedCell {
     kind: TranscriptBlockKind,
     is_tool_groupable: bool,
     keep_paths_intact: bool,
+    fold: Option<TranscriptFold>,
     fold_action: Option<CellFoldAction>,
+    workspace_links: Vec<(
+        String,
+        Option<codewhale_tui_kit::markdown_render::ResolvedLink>,
+    )>,
     /// Only the changing Assistant cell carries incremental parser state;
     /// stable lines stay above its replaceable-tail index.
     incremental_markdown:
@@ -358,12 +363,12 @@ impl TranscriptViewCache {
         let folded_changed = self.cell_folds != *cell_folds;
         let revisions_match = cell_revisions.len() == total_cells;
         // Cells `0..unchanged` were rendered at exactly these revisions, so
-        // their cached output (and what they are: kind, supersession) is
-        // current. Layout, fold, or a mismatched revision vector (never
-        // trusted) leaves no such prefix. In steady state this is all of
-        // them, and the frame ends below without rendering, moving, or even
+        // their content and kind are current. Layout or a mismatched revision
+        // vector (never trusted) leaves no such prefix; folds, supersession,
+        // and changed file links shorten it below. In steady state this is all
+        // of them, and the frame ends below without rendering, moving, or even
         // looking at a cell (#6652).
-        let mut unchanged = if layout_changed || folded_changed || !revisions_match {
+        let mut unchanged = if layout_changed || !revisions_match {
             0
         } else {
             self.seen_revisions
@@ -383,8 +388,8 @@ impl TranscriptViewCache {
             &cell_at,
             |cell| matches!(cell, HistoryCell::Tool(tool) if tool.is_durable_work_receipt()),
         );
-        let work_receipt_changed = self.newest_work_receipt != newest_work_receipt;
-        self.newest_work_receipt = newest_work_receipt;
+        let previous_work_receipt =
+            std::mem::replace(&mut self.newest_work_receipt, newest_work_receipt);
         // Same supersession shape as the work receipt: the highlight lives on
         // the newest user turn only, so a newly sent prompt must un-highlight
         // its predecessor even though that cell's own revision never moved.
@@ -395,45 +400,7 @@ impl TranscriptViewCache {
             &cell_at,
             |cell| matches!(cell, HistoryCell::User { .. }),
         );
-        let user_turn_changed = self.newest_user_turn != newest_user_turn;
-        self.newest_user_turn = newest_user_turn;
-        if layout_changed || folded_changed || work_receipt_changed || user_turn_changed {
-            self.per_cell.clear();
-            self.seen_revisions.clear();
-            unchanged = 0;
-        }
-        self.width = width;
-        self.options = options;
-        // Cloning the map every frame is wasted work for the usual unchanged
-        // case (#6652); `folded_changed` already compared the two.
-        if folded_changed {
-            self.cell_folds.clone_from(cell_folds);
-        }
-        let previous_rendered_target = self.fold_action_rendered_cell;
-
-        // Same-index revision reuse is intentional: insert/remove shifts must
-        // cold-render rather than attach cached lines to another cell. The
-        // destructive identity epoch also prevents revision reuse after an
-        // index is removed and later filled by a different cell.
-        let old_len = self.per_cell.len();
-        let mut any_dirty = layout_changed
-            || folded_changed
-            || work_receipt_changed
-            || user_turn_changed
-            || old_len != total_cells;
-        let mut first_dirty: Option<usize> = if old_len != total_cells {
-            Some(old_len.min(total_cells))
-        } else {
-            None
-        };
-
-        // Update the cache where it stands: a frame that changes only the tail
-        // renders only the tail instead of moving every cached cell out and
-        // back (#6652).
-        self.per_cell.truncate(total_cells);
-        self.seen_revisions.truncate(total_cells);
-        let mut dirty_cells = 0usize;
-        let mut streaming_tail_update = None;
+        let previous_user_turn = std::mem::replace(&mut self.newest_user_turn, newest_user_turn);
         let workspace = self.workspace.clone();
         let mut link_memo: HashMap<
             String,
@@ -454,7 +421,79 @@ impl TranscriptViewCache {
                 resolved
             }
         });
+        if layout_changed {
+            self.per_cell.clear();
+            self.seen_revisions.clear();
+        } else if revisions_match {
+            let mut invalidate = |index: usize| {
+                if let (Some(seen), Some(current)) = (
+                    self.seen_revisions.get_mut(index),
+                    cell_revisions.get(index),
+                ) {
+                    *seen = current.wrapping_add(1);
+                    unchanged = unchanged.min(index);
+                }
+            };
+            let mut recheck_links = folded_changed;
+            for (previous, newest) in [
+                (previous_work_receipt, newest_work_receipt),
+                (previous_user_turn, newest_user_turn),
+            ] {
+                if previous != newest {
+                    recheck_links = true;
+                    previous.into_iter().chain(newest).for_each(&mut invalidate);
+                }
+            }
+            if folded_changed {
+                for (index, cached) in self.per_cell.iter().enumerate().take(total_cells) {
+                    let original = original_index_map
+                        .and_then(|map| map.get(index).copied())
+                        .unwrap_or(index);
+                    if cached.fold != cell_folds.get(&original).copied() {
+                        invalidate(index);
+                    }
+                }
+            }
+            if recheck_links && let Some(resolve) = workspace_resolver.as_mut() {
+                for (index, cached) in self.per_cell.iter().enumerate().take(total_cells) {
+                    if cached
+                        .workspace_links
+                        .iter()
+                        .any(|(candidate, seen)| resolve(candidate) != *seen)
+                    {
+                        invalidate(index);
+                    }
+                }
+            }
+        }
+        self.width = width;
+        self.options = options;
+        // Cloning the map every frame is wasted work for the usual unchanged
+        // case (#6652); `folded_changed` already compared the two.
+        if folded_changed {
+            self.cell_folds.clone_from(cell_folds);
+        }
+        let previous_rendered_target = self.fold_action_rendered_cell;
 
+        // Same-index revision reuse is intentional: insert/remove shifts must
+        // cold-render rather than attach cached lines to another cell. The
+        // destructive identity epoch also prevents revision reuse after an
+        // index is removed and later filled by a different cell.
+        let old_len = self.per_cell.len();
+        let mut any_dirty = layout_changed || old_len != total_cells;
+        let mut first_dirty: Option<usize> = if old_len != total_cells {
+            Some(old_len.min(total_cells))
+        } else {
+            None
+        };
+
+        // Update the cache where it stands: a frame that changes only the tail
+        // renders only the tail instead of moving every cached cell out and
+        // back (#6652).
+        self.per_cell.truncate(total_cells);
+        self.seen_revisions.truncate(total_cells);
+        let mut dirty_cells = 0usize;
+        let mut streaming_tail_update = None;
         for idx in unchanged..total_cells {
             // A mismatched revision vector is never trusted.
             let current_rev = cell_revisions
@@ -506,7 +545,9 @@ impl TranscriptViewCache {
                         kind: TranscriptBlockKind::Answer,
                         is_tool_groupable: false,
                         keep_paths_intact: false,
+                        fold,
                         fold_action: None,
+                        workspace_links: Vec::new(),
                         incremental_markdown: Some(Box::default()),
                         hot_tail_original: None,
                     });
@@ -557,7 +598,9 @@ impl TranscriptViewCache {
                 cached.kind = TranscriptBlockKind::Answer;
                 cached.is_tool_groupable = false;
                 cached.keep_paths_intact = false;
+                cached.fold = fold;
                 cached.fold_action = None;
+                cached.workspace_links.clear();
                 // The spacer and group rail between this cell and its
                 // predecessor depend on what this cell is. A tool, hidden, or
                 // other cell becoming a streaming answer in place (a filter
@@ -1144,8 +1187,23 @@ fn render_cached_cell(
     } else {
         width
     };
-    let (rendered, fold_action) =
-        cell.lines_with_copy_metadata_folded_and_links(render_width, options, fold, link_resolver);
+    let mut workspace_links = Vec::new();
+    let recorded = &mut workspace_links;
+    let mut recording = link_resolver.map(move |resolver| {
+        move |candidate: &str| -> Option<codewhale_tui_kit::markdown_render::ResolvedLink> {
+            let resolved = resolver(candidate);
+            recorded.push((candidate.to_string(), resolved.clone()));
+            resolved
+        }
+    });
+    let (rendered, fold_action) = cell.lines_with_copy_metadata_folded_and_links(
+        render_width,
+        options,
+        fold,
+        recording.as_mut().map(|resolver| {
+            resolver as &mut codewhale_tui_kit::markdown_render::WorkspaceLinkResolver<'_>
+        }),
+    );
     let mut lines = Vec::with_capacity(rendered.len());
     let mut links = Vec::with_capacity(rendered.len());
     let mut copy_separators = Vec::with_capacity(rendered.len());
@@ -1182,7 +1240,9 @@ fn render_cached_cell(
         kind: TranscriptBlockKind::for_cell(cell),
         is_tool_groupable,
         keep_paths_intact,
+        fold,
         fold_action,
+        workspace_links,
         incremental_markdown: None,
         hot_tail_original: None,
     }

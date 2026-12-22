@@ -2482,6 +2482,35 @@ fn a_tail_only_change_renders_only_the_tail_in_place() {
     assert_same_flat_output(&cache, &cold);
 }
 
+#[test]
+fn a_new_prompt_or_fold_renders_only_the_cells_it_changes() {
+    let (mut cells, mut revisions) = settled_transcript(400);
+    let options = TranscriptRenderOptions::default();
+    let ensure = |cache: &mut TranscriptViewCache,
+                  cells: &[HistoryCell],
+                  revisions: &[u64],
+                  folds: &HashMap<usize, TranscriptFold>| {
+        let before = cache.cells_rendered;
+        cache.ensure_split(&[cells], revisions, 80, options, folds, None, None);
+        let mut cold = TranscriptViewCache::new();
+        cold.ensure_split(&[cells], revisions, 80, options, folds, None, None);
+        assert_same_flat_output(cache, &cold);
+        cache.cells_rendered - before
+    };
+    let mut folds = HashMap::new();
+    let mut cache = TranscriptViewCache::new();
+    ensure(&mut cache, &cells, &revisions, &folds);
+
+    cells.push(user_cell("one more thing"));
+    revisions.push(9_000);
+    assert!(ensure(&mut cache, &cells, &revisions, &folds) <= 2);
+
+    folds.insert(3, TranscriptFold::Collapsed);
+    assert_eq!(ensure(&mut cache, &cells, &revisions, &folds), 1);
+    folds.clear();
+    assert_eq!(ensure(&mut cache, &cells, &revisions, &folds), 1);
+}
+
 /// A filter can shift rows so that a tool cell's slot is taken by a streaming
 /// answer at an unchanged cell count. The answer takes the tail-only update,
 /// but the group rail and spacer between it and its neighbour belong to the
@@ -2946,6 +2975,37 @@ fn transcript_cache_resolves_workspace_inline_code_links_only_when_settled() {
     assert_eq!(links[0].line, Some(12));
     assert!(links[1].target.ends_with("/dynamis/build/support-final"));
     assert_eq!(links[1].line, None);
+}
+
+#[test]
+fn a_new_prompt_refreshes_only_answers_whose_file_links_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("old.rs"), "").unwrap();
+    let mut cells = vec![
+        user_cell("make a file"),
+        assistant_cell("I will create `new.rs`", false),
+        assistant_cell("and keep `old.rs`", false),
+    ];
+    let mut revisions = vec![1, 2, 3];
+    let options = TranscriptRenderOptions::default();
+    let mut cache = TranscriptViewCache::new();
+    cache.set_workspace(Some(&workspace));
+    cache.ensure(&cells, &revisions, 120, options);
+    assert_eq!(cache.line_links().iter().flatten().count(), 1);
+
+    std::fs::write(workspace.join("new.rs"), "").unwrap();
+    cells.push(user_cell("thanks"));
+    revisions.push(4);
+    let before = cache.cells_rendered;
+    cache.ensure(&cells, &revisions, 120, options);
+    assert_eq!(cache.line_links().iter().flatten().count(), 2);
+    assert_eq!(cache.cells_rendered - before, 3);
+    let mut cold = TranscriptViewCache::new();
+    cold.set_workspace(Some(&workspace));
+    cold.ensure(&cells, &revisions, 120, options);
+    assert_same_flat_output(&cache, &cold);
 }
 
 fn failed_tool_cell(name: &str, output: &str) -> HistoryCell {

@@ -59,8 +59,8 @@ pub use delta::{DeltaChange, SnapshotDelta};
 #[allow(unused_imports)]
 pub use repo::{
     GATE_TOO_LARGE_MARKER, GATE_TOO_MANY_ENTRIES_MARKER, GATE_UNSAFE_LOCATION_MARKER,
-    PathRestoreAction, PathRestoreOutcome, SIZE_WALK_MAX_ENTRIES, Snapshot, SnapshotId,
-    SnapshotPathChange, SnapshotRepo, TakenSnapshot, WorkspaceGate,
+    PathRestoreAction, PathRestoreOutcome, RecordedSnapshot, SIZE_WALK_MAX_ENTRIES, Snapshot,
+    SnapshotId, SnapshotPathChange, SnapshotRepo, TakenSnapshot, WorkspaceGate,
     estimate_workspace_size_bounded, workspace_relative_path,
 };
 

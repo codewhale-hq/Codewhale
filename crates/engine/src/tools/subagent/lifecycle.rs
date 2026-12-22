@@ -1069,3 +1069,22 @@ pub(super) fn bounded_detail(value: Value, compact: Value, offset: usize, limit:
     }
     out
 }
+
+impl super::SubAgentCheckpoint {
+    pub(super) fn without_messages(&self, omitted_messages: usize) -> Self {
+        Self {
+            limit_kind: self.limit_kind,
+            checkpoint_id: self.checkpoint_id.clone(),
+            agent_id: self.agent_id.clone(),
+            continuation_handle: self.continuation_handle.clone(),
+            reason: self.reason.clone(),
+            continuable: self.continuable,
+            steps_taken: self.steps_taken,
+            message_count: self.message_count,
+            created_at_ms: self.created_at_ms,
+            messages: Vec::new(),
+            omitted_messages,
+            parked_at_turn_end: self.parked_at_turn_end,
+        }
+    }
+}

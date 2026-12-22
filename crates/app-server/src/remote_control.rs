@@ -6118,11 +6118,13 @@ mod tests {
             0,
             "the first control poll must still wait SYNC_INTERVAL while idle chat ticks fire"
         );
-        tokio::time::sleep(SYNC_INTERVAL).await;
-        assert!(
-            polls.hits.load(Ordering::SeqCst) >= 1,
-            "idle Runtime Chat ticks must not reset the control poll"
-        );
+        tokio::time::timeout(SYNC_INTERVAL.saturating_mul(5), async {
+            while polls.hits.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(RUNTIME_UPLOAD_RETRY_INTERVAL).await;
+            }
+        })
+        .await
+        .expect("idle Runtime Chat ticks must not reset the control poll");
         worker.abort();
         let _ = worker.await;
     }

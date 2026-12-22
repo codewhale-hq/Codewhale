@@ -528,13 +528,16 @@ pub(super) fn automation_scan_is_due(
 /// on a contended startup.
 pub(super) async fn refresh_automation_panel_blocking(app: &mut App) -> bool {
     let scan = 'retry: {
-        for _ in 0..STARTUP_SCAN_LOCK_RETRIES {
+        let deadline = std::time::Instant::now() + STARTUP_SCAN_LOCK_BUDGET;
+        loop {
             if let Some(scan) = start_automation_scan(app, true) {
                 break 'retry Some(scan);
             }
+            if std::time::Instant::now() >= deadline {
+                break 'retry None;
+            }
             tokio::time::sleep(STARTUP_SCAN_LOCK_RETRY_DELAY).await;
         }
-        None
     };
     let Some(scan) = scan else {
         return false;
@@ -548,10 +551,10 @@ pub(super) async fn refresh_automation_panel_blocking(app: &mut App) -> bool {
     }
 }
 
-/// Startup lock-retry budget: the scheduler's persist phase is short; ten
-/// 50 ms attempts covers it without parking startup on a stuck lock.
-const STARTUP_SCAN_LOCK_RETRIES: usize = 10;
-const STARTUP_SCAN_LOCK_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+/// Startup lock-retry budget: the scheduler's persist phase is short; half a
+/// second covers it without parking startup on a stuck lock.
+const STARTUP_SCAN_LOCK_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
+const STARTUP_SCAN_LOCK_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(5);
 
 /// Start one store scan on a blocking thread. The manager is cloned out
 /// from under its tokio Mutex (`try_lock`, same rule as the shell snapshot:
