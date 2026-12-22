@@ -41,6 +41,7 @@ mod remote_pairing;
 #[cfg(any(unix, windows))]
 mod runtime_store_convergence;
 mod session_key_revisions;
+mod session_roles;
 mod workspace_instructions;
 
 /// Scale a wait budget for shared CI runners.
@@ -493,6 +494,7 @@ fn saved_session_with_blocks(blocks: Vec<codewhale_models::ContentBlock>) -> Sav
         turn_outcomes: Vec::new(),
         delegated_writes: std::collections::BTreeMap::new(),
         agent_preset: None,
+        session_role: None,
     }
 }
 
@@ -641,6 +643,7 @@ fn messages_from_thread_detail_batches_tool_results() {
         environment: None,
         agent_preset: None,
         pull_request: None,
+        session_role: None,
         disallowed_tools: Vec::new(),
     };
     let turn = TurnRecord {
@@ -885,6 +888,7 @@ fn legacy_exact_thread_export_normalizes_provider_kind_and_id() {
             environment: None,
             agent_preset: None,
             pull_request: None,
+            session_role: None,
             disallowed_tools: Vec::new(),
         },
         turns: Vec::new(),

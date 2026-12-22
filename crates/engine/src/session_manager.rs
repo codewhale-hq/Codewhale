@@ -2178,6 +2178,8 @@ pub struct SavedSession {
         deserialize_with = "read_saved_agent_preset"
     )]
     pub agent_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_role: Option<crate::session_roles::SessionRole>,
 }
 
 fn read_saved_agent_preset<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -2390,24 +2392,10 @@ impl SavedSession {
         let mut journal = journal;
         journal.spawn_depth = spawn_depth;
         Ok(Self {
-            write_receipt: None,
-            schema_version: CURRENT_SESSION_SCHEMA_VERSION,
-            metadata,
             messages,
             journal: Some(journal),
             leaf_id,
-            system_prompt: None,
-            context_references: Vec::new(),
-            artifacts: Vec::new(),
-            approval_receipts: Vec::new(),
-            work_state: None,
-            window_title: None,
-            composer_color: None,
-            fleet_coordination_mode: false,
-            last_auto_route: None,
-            turn_outcomes: Vec::new(),
-            delegated_writes: std::collections::BTreeMap::new(),
-            agent_preset: None,
+            ..blank_saved_session(metadata)
         })
     }
 }
@@ -9552,6 +9540,30 @@ pub fn create_saved_session_journal_only(
     )
 }
 
+fn blank_saved_session(metadata: SessionMetadata) -> SavedSession {
+    SavedSession {
+        write_receipt: None,
+        schema_version: CURRENT_SESSION_SCHEMA_VERSION,
+        metadata,
+        messages: Vec::new(),
+        journal: None,
+        leaf_id: None,
+        system_prompt: None,
+        context_references: Vec::new(),
+        artifacts: Vec::new(),
+        approval_receipts: Vec::new(),
+        work_state: None,
+        window_title: None,
+        composer_color: None,
+        fleet_coordination_mode: false,
+        last_auto_route: None,
+        turn_outcomes: Vec::new(),
+        delegated_writes: std::collections::BTreeMap::new(),
+        agent_preset: None,
+        session_role: None,
+    }
+}
+
 fn create_saved_session_inner(
     id: String,
     messages: &[Message],
@@ -9571,15 +9583,19 @@ fn create_saved_session_inner(
     let title =
         conversation_derived_title(messages).unwrap_or_else(|| DEFAULT_SESSION_TITLE.to_string());
 
-    let leaf_id = journal.leaf_id.clone();
+    let (leaf_id, spawn_depth) = (journal.leaf_id.clone(), journal.spawn_depth);
     SavedSession {
-        write_receipt: None,
-
-        schema_version: CURRENT_SESSION_SCHEMA_VERSION,
-        metadata: SessionMetadata {
+        messages: if fill_messages {
+            messages.to_vec()
+        } else {
+            Vec::new()
+        },
+        leaf_id,
+        journal: Some(journal),
+        system_prompt: system_prompt_to_string(system_prompt),
+        ..blank_saved_session(SessionMetadata {
             publication_id: None,
             native_mutation_observation: None,
-
             id,
             title,
             title_is_custom: false,
@@ -9599,27 +9615,8 @@ fn create_saved_session_inner(
             runtime_store: None,
             cumulative_turn_secs: 0,
             archived: false,
-            spawn_depth: journal.spawn_depth,
-        },
-        messages: if fill_messages {
-            messages.to_vec()
-        } else {
-            Vec::new()
-        },
-        journal: Some(journal),
-        leaf_id,
-        system_prompt: system_prompt_to_string(system_prompt),
-        context_references: Vec::new(),
-        artifacts: Vec::new(),
-        approval_receipts: Vec::new(),
-        work_state: None,
-        window_title: None,
-        composer_color: None,
-        fleet_coordination_mode: false,
-        last_auto_route: None,
-        turn_outcomes: Vec::new(),
-        delegated_writes: std::collections::BTreeMap::new(),
-        agent_preset: None,
+            spawn_depth,
+        })
     }
 }
 

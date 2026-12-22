@@ -89,6 +89,7 @@ include!("tests/test_cases_19.rs");
 mod admission_gates;
 mod redacted_thinking;
 mod runtime_state;
+mod session_role;
 mod sse_turn_recovery;
 mod third_party_search;
 mod tool_cancellation;

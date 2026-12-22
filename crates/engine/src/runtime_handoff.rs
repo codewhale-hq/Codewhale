@@ -829,6 +829,27 @@ pub fn project_instructions_display(message: &Message) -> Option<&str> {
     )
 }
 
+const SESSION_ROLE_EVENT_PREFIX: &str =
+    "<codewhale:runtime_event kind=\"session_role\" visibility=\"internal\">\n";
+
+pub fn session_role_runtime_message(role: &crate::session_roles::SessionRole) -> Message {
+    runtime_handoff_message_with_meta(
+        format!(
+            "{SESSION_ROLE_EVENT_PREFIX}<system-reminder>\n{}\n</system-reminder>{EXTENSION_PROMPT_EVENT_SUFFIX}",
+            role.guidance()
+        ),
+        RUNTIME_TURN_META,
+    )
+}
+
+pub fn session_role_display(message: &Message) -> Option<&str> {
+    runtime_event_display(
+        message,
+        SESSION_ROLE_EVENT_PREFIX,
+        EXTENSION_PROMPT_EVENT_SUFFIX,
+    )
+}
+
 const SKILL_MENTION_PREFIX: &str =
     "<codewhale:runtime_event kind=\"skill_mention\" visibility=\"internal\">\n";
 
@@ -1614,6 +1635,7 @@ pub fn is_internal_runtime_handoff(message: &Message) -> bool {
         || extension_prompt_contributions_display(message).is_some()
         || constitution_display(message).is_some()
         || project_instructions_display(message).is_some()
+        || session_role_display(message).is_some()
         || is_skill_prompt_fragment(message)
         || skills_context_display(message).is_some()
     {

@@ -231,20 +231,7 @@ pub(crate) async fn set_in_place(
             let previous = app.conversation_mode.clone();
             let previous_unavailable = app.conversation_mode_unavailable.clone();
             app.install_conversation_mode(stored, None);
-            let synced = engine
-                .send(codewhale_engine::core::ops::Op::SyncSession {
-                    expected: None,
-                    control: app.session_sync_control(),
-                    session_id: app.current_session_id.clone(),
-                    messages: app.api_messages.as_ref().clone(),
-                    system_prompt: app.system_prompt.clone(),
-                    system_prompt_override: false,
-                    model: app.model.clone(),
-                    workspace: app.workspace.clone(),
-                    mode: app.mode,
-                    agent_preset: app.agent_preset(),
-                })
-                .await;
+            let synced = engine.send(app.session_sync_op()).await;
             if let Err(error) = synced {
                 tracing::warn!(%error, "conversation mode session sync failed");
                 app.install_conversation_mode(previous, previous_unavailable);
@@ -302,6 +289,27 @@ pub(crate) fn load_saved_for_resume(
             }
         })
         .ok_or_else(|| tr(locale, MessageId::ConversationModeResumeUnreadable).into_owned())
+}
+
+impl crate::tui::app::App {
+    pub(crate) fn install_conversation_mode(
+        &mut self,
+        stored: Option<String>,
+        unavailable: Option<String>,
+    ) {
+        self.conversation_mode = stored;
+        self.conversation_mode_unavailable = unavailable;
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn conversation_mode_label(&self) -> Option<String> {
+        label(
+            self.ui_locale,
+            self.conversation_mode.as_deref(),
+            self.conversation_mode_unavailable.as_deref(),
+            None,
+        )
+    }
 }
 
 #[cfg(test)]

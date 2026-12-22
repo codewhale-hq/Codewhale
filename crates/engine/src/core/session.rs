@@ -483,6 +483,7 @@ pub struct Session {
     pub last_request_tools: Option<Vec<codewhale_models::Tool>>,
 
     pub agent_preset: Option<String>,
+    pub session_role: Option<crate::session_roles::SessionRole>,
 }
 
 /// Cumulative usage statistics for a session.
@@ -558,6 +559,7 @@ impl Session {
             latest_parent_input_tokens: None,
             last_request_tools: None,
             agent_preset: None,
+            session_role: None,
         }
     }
 

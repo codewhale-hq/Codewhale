@@ -20,6 +20,7 @@ pub(in crate::commands) mod remote_control;
 pub(in crate::commands) mod remote_env;
 pub(in crate::commands) mod rename;
 pub(in crate::commands) mod resume;
+pub(in crate::commands) mod role;
 pub(in crate::commands) mod save;
 pub(in crate::commands) mod sessions;
 pub(in crate::commands) mod structcopy;
@@ -78,7 +79,7 @@ impl RegisterCommand<CommandResult> for StructcopyRegistration {
 }
 
 /// Complete group inventory, used by the host and independent compilation proof.
-pub fn portable_handlers() -> [(&'static CommandInfo, CommandHandler<CommandResult>); 18] {
+pub fn portable_handlers() -> [(&'static CommandInfo, CommandHandler<CommandResult>); 19] {
     [
         (rename::RenameCmd::info(), rename::RenameCmd::handler()),
         (title::TitleCmd::info(), title::TitleCmd::handler()),
@@ -105,6 +106,7 @@ pub fn portable_handlers() -> [(&'static CommandInfo, CommandHandler<CommandResu
             remote_env::RemoteEnvCmd::info(),
             remote_env::RemoteEnvCmd::handler(),
         ),
+        (role::RoleCmd::info(), role::RoleCmd::handler()),
         (export::ExportCmd::info(), export::ExportCmd::handler()),
         (
             StructcopyRegistration::info(),

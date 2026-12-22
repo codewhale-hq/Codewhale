@@ -256,6 +256,7 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_rename_description" => MessageId::CmdRenameDescription,
         "cmd_restore_description" => MessageId::CmdRestoreDescription,
         "cmd_resume_description" => MessageId::CmdResumeDescription,
+        "cmd_role_description" => MessageId::CmdRoleDescription,
         "cmd_receipts_description" => MessageId::CmdReceiptsDescription,
         "cmd_retry_description" => MessageId::CmdRetryDescription,
         "cmd_review_description" => MessageId::CmdReviewDescription,
@@ -771,19 +772,10 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         let parent_label =
             codewhale_engine::session_manager::truncate_id(&parent.metadata.id).to_string();
         let fork_label = codewhale_engine::session_manager::truncate_id(&fork_id).to_string();
-        let mode = to_command_mode(app.mode);
         Ok(SessionForkReceipt {
             parent_label,
             fork_label,
-            sync: SessionSyncPayload {
-                session_id: Some(fork_id),
-                messages: app.api_messages.as_ref().clone(),
-                system_prompt: app.system_prompt.clone(),
-                model: app.model.clone(),
-                workspace: app.workspace.clone(),
-                mode,
-                agent_preset: app.agent_preset(),
-            },
+            sync: app.session_sync_payload(),
         })
     }
 
@@ -846,6 +838,7 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         forked.leaf_id = forked.journal.as_ref().and_then(|j| j.leaf_id.clone());
         forked.messages = messages;
         forked.agent_preset = source_session.agent_preset.clone();
+        forked.session_role = source_session.session_role.clone();
         forked.metadata.spawn_depth = forked.journal.as_ref().map(|j| j.spawn_depth).unwrap_or(0);
         forked.metadata.parent_session_id = Some(source_session.metadata.id.clone());
         forked.metadata.forked_from_message_count = Some(source_session.metadata.message_count);
@@ -873,20 +866,11 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
             codewhale_engine::session_manager::truncate_id(&forked.metadata.id).to_string();
         let spawn_depth = forked.metadata.spawn_depth;
         crate::tui::ui::apply_loaded_session_with_goal(&mut app, &mut config, forked, None)?;
-        let mode = to_command_mode(app.mode);
         Ok(SessionForkFromReceipt {
             parent_label,
             fork_label,
             spawn_depth: spawn_depth.into(),
-            sync: SessionSyncPayload {
-                session_id: app.current_session_id.clone(),
-                messages: app.api_messages.as_ref().clone(),
-                system_prompt: app.system_prompt.clone(),
-                model: app.model.clone(),
-                workspace: app.workspace.clone(),
-                mode,
-                agent_preset: app.agent_preset(),
-            },
+            sync: app.session_sync_payload(),
         })
     }
 
@@ -1756,7 +1740,7 @@ fn probe_resume_source(raw: &str, workspace: &Path) -> Result<ResumeProbe, Strin
 
 /// Apply a parsed foreign container: persist, mutate the active session,
 /// select it in a fresh picker, and return the portable receipt.
-fn import_session_container(
+pub(crate) fn import_session_container(
     app: &mut App,
     container: codewhale_runtime::session_tree::SessionImportContainer,
 ) -> Result<ResumeImportReceipt, String> {
@@ -1805,6 +1789,7 @@ fn import_session_container(
     app.window_title.clone_from(&imported.window_title);
     app.composer_color.clone_from(&imported.composer_color);
     app.fleet_coordination_mode = imported.fleet_coordination_mode && app.external_agent.is_none();
+    app.install_session_role(imported.session_role.clone());
     app.restore_api_messages(imported.messages.clone(), &imported);
     let picker = crate::tui::session_picker::SessionPickerView::new_selecting(
         &app.workspace,
@@ -1821,15 +1806,7 @@ fn import_session_container(
             .map(|journal| journal.entries.len())
             .unwrap_or(0),
         leaf_display: imported.leaf_id.as_deref().unwrap_or("(none)").to_string(),
-        sync: SessionSyncPayload {
-            session_id: Some(new_id.clone()),
-            messages: app.api_messages.as_ref().clone(),
-            system_prompt: app.system_prompt.clone(),
-            model: app.model.clone(),
-            workspace: app.workspace.clone(),
-            mode: to_command_mode(app.mode),
-            agent_preset: app.agent_preset(),
-        },
+        sync: app.session_sync_payload(),
     })
 }
 

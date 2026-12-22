@@ -71,6 +71,7 @@ fn sync_snapshot(
         workspace: snapshot.workspace.clone(),
         mode: AppMode::parse(&snapshot.mode).unwrap(),
         agent_preset: snapshot.agent_preset.clone(),
+        session_role: None,
     }
 }
 
@@ -993,6 +994,7 @@ fn range_undo_refuses_in_flight_child_and_restores_settled_delegated_writes_acro
                 workspace: app.workspace.clone(),
                 mode: app.mode,
                 agent_preset: saved.agent_preset.clone(),
+                session_role: None,
             })
             .await
             .unwrap();

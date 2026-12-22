@@ -149,8 +149,13 @@ pub enum SessionAction {
         sync: SessionSyncPayload,
         force: bool,
         draft: Option<String>,
+        role_id: Option<String>,
     },
     SendMessage(String),
+    /// `None` reports the current role instead of changing it.
+    SetSessionRole {
+        role_id: Option<String>,
+    },
     RemoteControl(SessionRemoteControlAction),
     OpenExternalUrl {
         url: String,

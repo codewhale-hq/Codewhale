@@ -1048,6 +1048,7 @@ async fn unchanged_compaction_config_is_acknowledged_silently() {
             workspace: tmp.path().to_path_buf(),
             mode: AppMode::Agent,
             agent_preset: None,
+            session_role: None,
         })
         .await
         .expect("sync restored session");
@@ -1244,6 +1245,7 @@ async fn sync_session_restores_current_mode() {
             workspace: tmp.path().to_path_buf(),
             mode: AppMode::Plan,
             agent_preset: None,
+            session_role: None,
         })
         .await
         .expect("sync session");
@@ -1327,6 +1329,7 @@ async fn sync_session_without_prompt_repins_full_system_prompt_on_next_turn() {
             workspace: workspace.path().to_path_buf(),
             mode: AppMode::Agent,
             agent_preset: None,
+            session_role: None,
         })
         .await
         .expect("sync fresh session without a persisted prompt");
@@ -1429,6 +1432,7 @@ async fn sync_session_same_id_does_not_finalize_live_worker() {
             workspace: workspace.clone(),
             mode: AppMode::Agent,
             agent_preset: None,
+            session_role: None,
         })
         .await
         .expect("install session");
@@ -1452,6 +1456,7 @@ async fn sync_session_same_id_does_not_finalize_live_worker() {
             workspace: workspace.clone(),
             mode: AppMode::Agent,
             agent_preset: None,
+            session_role: None,
         })
         .await
         .expect("re-sync same session");
@@ -1496,6 +1501,7 @@ async fn sync_session_different_id_finalizes_live_worker() {
             workspace: workspace.clone(),
             mode: AppMode::Agent,
             agent_preset: None,
+            session_role: None,
         })
         .await
         .expect("install session-a");
@@ -1522,6 +1528,7 @@ async fn sync_session_different_id_finalizes_live_worker() {
             workspace: workspace.clone(),
             mode: AppMode::Agent,
             agent_preset: None,
+            session_role: None,
         })
         .await
         .expect("switch to session-b");
@@ -1581,6 +1588,7 @@ async fn sync_session_migrates_one_checkpoint_and_strips_its_system_carrier() {
                 workspace: tmp.path().to_path_buf(),
                 mode: AppMode::Agent,
                 agent_preset: None,
+                session_role: None,
             })
             .await
             .expect("sync compacted session");

@@ -579,6 +579,10 @@ impl Engine {
             },
         );
         messages.push(hypothetical_user_message);
+        messages.extend(Self::planned_session_role_message(
+            self.session.session_role.as_ref(),
+            &messages,
+        ));
         if let Some(instructions) = Self::planned_project_instructions_message(
             preview_assembly
                 .as_ref()

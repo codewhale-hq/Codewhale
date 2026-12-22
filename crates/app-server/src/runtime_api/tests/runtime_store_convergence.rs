@@ -2989,3 +2989,237 @@ async fn attached_listener_forwards_isolated_desktop_browser_owner_and_preserves
     assert_eq!(cli_resp.status(), StatusCode::BAD_REQUEST);
     Ok(())
 }
+
+const REVIEWER_TEXT: &str = "Read diffs only.";
+
+impl HistoryOperationFixture {
+    async fn create_with_role(
+        &self,
+        key: &str,
+    ) -> Result<codewhale_protocol::CanonicalThreadReceipt> {
+        self.submit(&self.mutation(
+            key,
+            codewhale_protocol::CanonicalThreadMutation::Create {
+                config: json!({
+                    "model": "deepseek-v4-pro",
+                    "role": "reviewer",
+                    "role_text": REVIEWER_TEXT
+                }),
+            },
+        ))
+        .await
+    }
+    fn saved(&self, id: &str) -> Result<codewhale_engine::session_manager::SavedSession> {
+        let manager =
+            codewhale_engine::session_manager::SessionManager::new(self.sessions_dir.clone())?;
+        Ok(manager
+            .load_session_snapshot_bounded(id, codewhale_protocol::MAX_CANONICAL_HISTORY_BYTES)?)
+    }
+    async fn roles(
+        &self,
+        receipt: &codewhale_protocol::CanonicalThreadReceipt,
+    ) -> Result<(Option<String>, Option<String>)> {
+        let thread = self.runtime.get_thread(&receipt.runtime_thread_id).await?;
+        let saved = self.saved(&receipt.session_id)?;
+        Ok((
+            thread.session_role.map(|role| role.text),
+            saved.session_role.map(|role| role.text),
+        ))
+    }
+    async fn run_turn(&self, thread_id: &str) -> Result<()> {
+        let started: Value = self
+            .client
+            .post(self.url(&format!("/v1/threads/{thread_id}/turns")))
+            .json(&json!({ "prompt": "continue" }))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let turn_id = started["turn"]["id"].as_str().context("turn id")?;
+        let status = wait_for_terminal_turn_status(
+            &self.client,
+            self.addr,
+            thread_id,
+            turn_id,
+            Duration::from_secs(30),
+        )
+        .await?;
+        assert_eq!(status, "completed");
+        Ok(())
+    }
+    async fn put_session(&self, body: Value) -> Result<Value> {
+        Ok(self
+            .client
+            .put(self.url("/v1/sessions"))
+            .json(&body)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+}
+
+fn reviewer() -> (Option<String>, Option<String>) {
+    (Some(REVIEWER_TEXT.into()), Some(REVIEWER_TEXT.into()))
+}
+
+#[tokio::test]
+async fn a_cleared_role_stays_cleared_when_its_document_is_saved_again() -> Result<()> {
+    let _env = lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", root.join("home"));
+    let fixture = HistoryOperationFixture::new(&root).await?;
+    let receipt = fixture.create_with_role("create-then-clear").await?;
+    assert_eq!(fixture.roles(&receipt).await?, reviewer());
+
+    let thread_id = receipt.runtime_thread_id.as_str();
+    fixture
+        .client
+        .patch(fixture.url(&format!("/v1/threads/{thread_id}")))
+        .json(&json!({ "role": "" }))
+        .send()
+        .await?
+        .error_for_status()?;
+    fixture.run_turn(thread_id).await?;
+    for _ in 0..2 {
+        fixture
+            .put_session(json!({ "thread_id": thread_id }))
+            .await?;
+        assert_eq!(fixture.roles(&receipt).await?, (None, None));
+    }
+    let requests = serde_json::to_string(&fixture.model.captured_requests())?;
+    assert!(!requests.contains(REVIEWER_TEXT));
+    Ok(())
+}
+
+#[tokio::test]
+async fn saving_over_another_document_never_moves_its_role_into_the_thread() -> Result<()> {
+    let _env = lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", root.join("home"));
+    let fixture = HistoryOperationFixture::new(&root).await?;
+    let plain = fixture
+        .runtime
+        .create_thread(
+            codewhale_engine::runtime_threads::manager::CreateThreadRequest {
+                workspace: Some(fixture.workspace.clone()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    fixture.run_turn(&plain.id).await?;
+    let manager =
+        codewhale_engine::session_manager::SessionManager::new(fixture.sessions_dir.clone())?;
+    let mut other = codewhale_engine::session_manager::create_saved_session_with_id_and_mode(
+        "other-conversation".into(),
+        &[],
+        "deepseek-v4-pro",
+        &fixture.workspace,
+        0,
+        None,
+        Some("agent"),
+    );
+    other.session_role = Some(codewhale_engine::session_roles::from_inline(
+        "reviewer",
+        REVIEWER_TEXT,
+    )?);
+    manager.save_session(&other)?;
+
+    fixture
+        .put_session(json!({ "thread_id": plain.id, "session_id": "other-conversation" }))
+        .await?;
+    assert_eq!(
+        fixture.runtime.get_thread(&plain.id).await?.session_role,
+        None
+    );
+    assert_eq!(fixture.saved("other-conversation")?.session_role, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_role_reaches_saves_acp_documents_and_both_history_sources() -> Result<()> {
+    use codewhale_protocol::{
+        CanonicalHistoryOptions, CanonicalHistorySource, CanonicalThreadMutation,
+    };
+    let _env = lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", root.join("home"));
+    let fixture = HistoryOperationFixture::new(&root).await?;
+
+    let acp = fixture
+        .runtime
+        .create_thread(
+            codewhale_engine::runtime_threads::manager::CreateThreadRequest {
+                workspace: Some(fixture.workspace.clone()),
+                role_text: Some(REVIEWER_TEXT.into()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    crate::runtime_api::sessions::initialize_empty_session(
+        &fixture.runtime,
+        &fixture.sessions_dir,
+        &acp.id,
+        "acp-session",
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!(error.message))?;
+    let text = |id: &str| -> Result<Option<String>> {
+        Ok(fixture.saved(id)?.session_role.map(|role| role.text))
+    };
+    assert_eq!(text("acp-session")?.as_deref(), Some(REVIEWER_TEXT));
+
+    let created = fixture.create_with_role("create-for-sources").await?;
+    fixture.run_turn(&created.runtime_thread_id).await?;
+    fixture
+        .put_session(json!({ "thread_id": created.runtime_thread_id }))
+        .await?;
+    assert_eq!(fixture.roles(&created).await?, reviewer());
+
+    let snapshot = fixture.snapshot(&created.runtime_thread_id).await?;
+    let from_thread = fixture
+        .submit(&fixture.mutation(
+            "fork-from-thread",
+            CanonicalThreadMutation::Fork {
+                source: CanonicalHistorySource::Thread {
+                    runtime_thread_id: created.runtime_thread_id.clone(),
+                    expected_document_digest: snapshot.document_digest,
+                },
+                options: CanonicalHistoryOptions::default(),
+                selected_entry_id: None,
+            },
+        ))
+        .await?;
+    assert_eq!(fixture.roles(&from_thread).await?, reviewer());
+
+    let mut document = fixture.saved(&created.session_id)?;
+    document.metadata.id = "saved-source".into();
+    document.metadata.runtime_store = None;
+    document.metadata.publication_id = None;
+    document.write_receipt = None;
+    codewhale_engine::session_manager::SessionManager::new(fixture.sessions_dir.clone())?
+        .save_session(&document)?;
+    let document = fixture.saved("saved-source")?;
+    let digest =
+        codewhale_engine::runtime_threads::manager::history::saved_document_digest(&document)?;
+    let from_document = fixture
+        .submit(&fixture.mutation(
+            "fork-from-document",
+            CanonicalThreadMutation::Fork {
+                source: CanonicalHistorySource::SavedSession {
+                    session: serde_json::to_value(&document)?,
+                    expected_document_digest: digest,
+                },
+                options: CanonicalHistoryOptions::default(),
+                selected_entry_id: None,
+            },
+        ))
+        .await?;
+    assert_eq!(fixture.roles(&from_document).await?, reviewer());
+    Ok(())
+}

@@ -270,6 +270,7 @@ fn create_plugin(
             sync: receipt.sync,
             force: false,
             draft,
+            role_id: None,
         }),
         Err(error) => CommandResult::error(error),
     }

@@ -2496,20 +2496,7 @@ pub(crate) async fn handle_view_events(
                                 })
                                 .await;
                         }
-                        let _ = engine_handle
-                            .send(Op::SyncSession {
-                                expected: None,
-                                control: app.session_sync_control(),
-                                session_id: app.current_session_id.clone(),
-                                messages: app.api_messages.as_ref().clone(),
-                                system_prompt: app.system_prompt.clone(),
-                                system_prompt_override: false,
-                                model: app.model.clone(),
-                                workspace: app.workspace.clone(),
-                                mode: app.mode,
-                                agent_preset: app.agent_preset(),
-                            })
-                            .await;
+                        let _ = engine_handle.send(app.session_sync_op()).await;
                         let _ = engine_handle
                             .send(Op::SetCompaction {
                                 config: app.compaction_config(),

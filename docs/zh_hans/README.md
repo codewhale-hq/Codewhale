@@ -60,6 +60,7 @@
 22. [ACCOUNT.md](./ACCOUNT.md) —— 登录 Codewhale 账号：本地与云端边界、账号内保存提供商密钥与 CI 机器令牌
 23. [MEDIA_MODELS.md](./MEDIA_MODELS.md) —— 语音、翻译与视频模型：当前支持与候选能力、限制与验证要求
 24. [PLUGIN_PROVIDERS.md](./PLUGIN_PROVIDERS.md) —— 插件定义的 AI 提供商与 OAuth：声明、授权与令牌托管
+25. [SESSION_ROLES.md](./SESSION_ROLES.md) —— 会话角色：告诉对话它负责什么工作，可在终端和 Runtime API 中设置
 
 ## 四、开发者（阅读源码或为 Codewhale 贡献）
 

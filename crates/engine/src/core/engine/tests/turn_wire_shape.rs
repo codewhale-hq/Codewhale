@@ -361,6 +361,7 @@ async fn notice_turns(options: NoticeTurns) -> NoticeRun {
                     workspace: workspace.path().to_path_buf(),
                     mode: options.mode,
                     agent_preset: None,
+                    session_role: None,
                 })
                 .await
                 .unwrap();

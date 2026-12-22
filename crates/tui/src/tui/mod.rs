@@ -94,6 +94,7 @@ pub mod selection;
 pub mod session_boot;
 pub mod session_metrics;
 pub mod session_picker;
+pub(crate) mod session_role;
 pub mod settings_picker;
 pub mod setup;
 mod shell_job_routing;

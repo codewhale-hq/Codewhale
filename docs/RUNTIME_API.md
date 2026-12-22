@@ -1814,10 +1814,19 @@ accept an empty string to clear a previously-set value (#562):
   "mode": "agent",
   "title": "User-set thread title",
   "system_prompt": "You are a useful assistant.",
+  "role": "reviewer",
   "model_provider": "custom",
   "model_provider_id": "lm-studio"
 }
 ```
+
+`role` sets the thread's [session role](SESSION_ROLES.md): guidance about the
+work this conversation owns, recorded as one user-role message and fixed once
+the thread has a turn. The id resolves from the workspace or
+`$CODEWHALE_HOME`; `role_text` supplies the text instead and wins when both are
+present, and an empty `role` clears it. `POST /v1/threads` accepts the same two
+fields. A role does not replace the system prompt and cannot widen permissions,
+tools, paths, network access or approval policy.
 
 A `system_prompt` change applies from the next turn: a loaded engine is
 unloaded and rebuilt from the thread's history with the new prompt. Like a

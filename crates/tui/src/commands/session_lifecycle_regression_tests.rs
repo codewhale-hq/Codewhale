@@ -41,7 +41,10 @@ fn new_session(app: &mut App, arg: Option<&str>) -> CommandResult {
 pub(crate) async fn acknowledge_new_session(app: &mut App, result: &CommandResult) {
     use codewhale_engine::core::engine::{Engine, EngineConfig};
     use codewhale_engine::core::ops::Op;
-    let Some(AppAction::NewSession { sync, force, draft }) = result.action.as_ref() else {
+    let Some(AppAction::NewSession {
+        sync, force, draft, ..
+    }) = result.action.as_ref()
+    else {
         panic!("expected new-session request");
     };
     let config = Config::default();
@@ -78,6 +81,7 @@ pub(crate) async fn acknowledge_new_session(app: &mut App, result: &CommandResul
             workspace: app.workspace.clone(),
             mode: app.mode,
             agent_preset: app.agent_preset(),
+            session_role: None,
         })
         .await
         .expect("install current fixture session");
@@ -85,7 +89,7 @@ pub(crate) async fn acknowledge_new_session(app: &mut App, result: &CommandResul
         .get_session_snapshot()
         .await
         .expect("current fixture acknowledgement");
-    crate::tui::ui::begin_fresh_session(app, &handle, sync.clone(), *force, draft.clone())
+    crate::tui::ui::begin_fresh_session(app, &handle, sync.clone(), *force, draft.clone(), None)
         .expect("prepare fresh transition");
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while app.pending_fresh_session.is_some() {
@@ -407,6 +411,7 @@ async fn new_session_from_resumed_state_creates_distinct_empty_session() {
                 },
             force: false,
             draft: None,
+            ..
         }) => {
             assert_eq!(session_id.as_deref(), Some(new_id.as_str()));
             assert!(messages.is_empty());
