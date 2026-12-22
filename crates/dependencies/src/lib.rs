@@ -3516,6 +3516,7 @@ mod tests {
     #[test]
     fn the_users_lfs_filter_never_starts_a_program_named_by_the_repository() {
         let sealed = codewhale_runtime::test_support::SealedHome::new();
+        let _system = codewhale_runtime::test_support::EnvVarGuard::set("GIT_CONFIG_NOSYSTEM", "1");
         let home = sealed.home();
         let global = home.join(".gitconfig");
         let marker = home.join("ran");
