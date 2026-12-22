@@ -15,7 +15,7 @@ import {
   ROUTE_IDENTITY,
 } from "./vocabulary";
 import { GETTING_STARTED_STEPS, GUIDE_NEXT_LINKS, GUIDE_TRACK_LABELS, desktopStepText } from "./getting-started";
-import { DESKTOP_RELEASE, desktopDownloads } from "../desktop-release";
+import { DESKTOP_RELEASE, desktopDownloads, windowsDownload } from "../desktop-release";
 import { docsFirstTime as enFirstTime, docsFirstTimeTerminal as enFirstTimeTerminal } from "../i18n/dictionaries/en/docs-first-time";
 import { docsFirstTime as zhFirstTime, docsFirstTimeTerminal as zhFirstTimeTerminal } from "../i18n/dictionaries/zh/docs-first-time";
 import * as arGuide from "../i18n/dictionaries/ar/docs-guide";
@@ -178,11 +178,11 @@ describe("shared getting-started path", () => {
       expect(desktopStepText(step, null), step.id).toBeNull();
     }
     if (desktopDownloads(DESKTOP_RELEASE).length > 0) {
-      for (const step of withDesktop) expect(desktopStepText(step, DESKTOP_RELEASE), step.id).toBe(step.desktop);
+      for (const step of withDesktop) expect(desktopStepText(step, DESKTOP_RELEASE), step.id).toBe((windowsDownload(DESKTOP_RELEASE) && step.desktopWindows) || step.desktop);
     }
-    for (const step of withDesktop) {
-      const text = `${step.desktop!.en}\n${step.desktop!.zh}`;
-      expect(step.desktop!.zh.trim().length, step.id).toBeGreaterThan(0);
+    for (const [step, copy] of withDesktop.flatMap((step) => [step.desktop!, step.desktopWindows].flatMap((copy) => (copy ? [[step, copy] as const] : [])))) {
+      const text = `${copy.en}\n${copy.zh}`;
+      expect(copy.zh.trim().length, step.id).toBeGreaterThan(0);
       expect(text, step.id).not.toMatch(BANNED_COPY);
       expect(text, step.id).not.toMatch(/codewhale\s+-|codewhale\s+[a-z]|(^|\s)\/[a-z]/m);
       expect(text, step.id).not.toMatch(/\d+\.\d+\.\d+/);

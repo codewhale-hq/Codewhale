@@ -8,10 +8,10 @@ import { GET } from "../app/llms.txt/route";
 import robots from "../app/robots";
 import { RELEASE_DOCS } from "./release-docs";
 import { claimAvailability, runtimeCapabilityContext } from "./capabilities";
-import { INSTALL_COMMANDS, INSTALL_COPY, INSTALL_PAGE_COMMANDS } from "./content/install";
+import { INSTALL_COMMANDS, INSTALL_COPY, INSTALL_PAGE_COMMANDS, installMeta } from "./content/install";
 import { PRODUCT_MAP_STATE_KEY, PRODUCT_MAP_TEXT_KEYS, productMap } from "./content/product-map";
 import { REFERENCE_GUIDE_COPY } from "./content/reference-guides";
-import { DESKTOP_RELEASE, aptInstallLines, linuxDownloads, type DesktopReleaseFact } from "./desktop-release";
+import { DESKTOP_RELEASE, aptInstallLines, linuxDownloads, windowsDownload, type DesktopReleaseFact } from "./desktop-release";
 import { DOC_TOPICS, docTopicHref } from "./docs-map";
 import type { RepoFacts } from "./facts";
 import { FACTS } from "./facts.generated";
@@ -65,7 +65,7 @@ describe("llms.txt", () => {
     for (const topic of DOC_TOPICS) {
       if (topic.hasPage) {
         expect(body, topic.id).toContain(`${SITE_URL}${docTopicHref(topic, "en")}`);
-        expect(body, topic.id).toContain(topic.id === "install" ? INSTALL_COPY.metaDescription.en : topic.description.en);
+        expect(body, topic.id).toContain(topic.id === "install" ? installMeta(true, windowsDownload() !== null).description.en : topic.description.en);
       } else {
         expect(body, topic.id).toContain(topic.label.en);
       }
@@ -84,7 +84,7 @@ describe("llms.txt", () => {
     expect(body).toContain(`The latest release is v${release.version}.`);
     expect(body).toContain(`codewhale ${release.version}`);
     if (FACTS.version && FACTS.version !== release.version) expect(body).not.toContain(FACTS.version);
-    if (FACTS.version && FACTS.version !== release.version && FACTS.version !== DESKTOP_RELEASE?.version) expect(buildLlmsTxt()).not.toContain(FACTS.version);
+    if (FACTS.version && FACTS.version !== release.version && FACTS.version !== DESKTOP_RELEASE?.version && FACTS.version !== windowsDownload()?.version) expect(buildLlmsTxt()).not.toContain(FACTS.version);
 
     const other = buildLlmsTxt({ facts: withRelease("9.8.7"), surface: { desktopRelease: null } });
     expect(other).toContain("The latest release is v9.8.7.");

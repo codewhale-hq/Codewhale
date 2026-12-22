@@ -53,7 +53,7 @@ describe("the home page and /contribute with every GitHub call failing", () => {
 
   it("states the published release, not the source version, on the home page", async () => {
     const html = await render(HomePage as Page);
-    expect(html).toContain(`<span>Version ${published.version}</span>`);
+    expect(html).toContain(`<span>Version ${published.version} is released.</span>`);
     if (FACTS.version !== published.version) expect(html).not.toContain(`Version ${FACTS.version}`);
   });
 });

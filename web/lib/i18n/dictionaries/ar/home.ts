@@ -33,7 +33,7 @@ export const home: HomeDict = {
   sectionModelHeading: "استخدم أي نموذج",
   sectionModelBody: "صِل مزوّدًا، أو أي نقطة نهاية متوافقة مع OpenAI، أو نموذجًا على حاسوبك. يمكنك تغيير النموذج في منتصف الجلسة.",
   sectionComputerHeading: "يمكنه استخدام تطبيقاتك أيضًا",
-  sectionComputerBody: "يمكن لـ Codewhale النقر والكتابة في تطبيقات Mac وWindows. على Mac، يمكنك مواصلة استخدام الكمبيوتر أثناء عمل الوكيل.",
+  sectionComputerBody: "يمكن لـ Codewhale النقر والكتابة في تطبيقات Mac وWindows. على Mac، يمكنك مواصلة استخدام الكمبيوتر أثناء عمل الوكيل. دعم Windows نسخة تجريبية أولية.",
   computerLink: "احصل على Computer Use",
   sectionControlHeading: "دعه يعمل. وتراجع عمّا لا يعجبك.",
   sectionControlBody: "فعّل Auto-Review لتعمل الخطوات الآمنة تلقائيًا، بينما يفحص نموذجٌ الخطوات الأخطر أو تُحظر. وفي الطرفية يمكنك أيضًا رؤية ما فعله والتراجع عن تغييراته في الملفات.",

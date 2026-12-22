@@ -33,7 +33,7 @@ export const home: HomeDict = {
   sectionModelHeading: "İstediğiniz modeli kullanın",
   sectionModelBody: "Bir sağlayıcıyı, OpenAI uyumlu herhangi bir uç noktayı ya da kendi bilgisayarınızdaki bir modeli bağlayın. Modeli oturumun ortasında değiştirebilirsiniz.",
   sectionComputerHeading: "Uygulamalarınızı da kullanabilir",
-  sectionComputerBody: "Codewhale, Mac ve Windows uygulamalarında tıklayabilir ve yazabilir. Mac'te o çalışırken bilgisayarınızı kullanmaya devam edebilirsiniz.",
+  sectionComputerBody: "Codewhale, Mac ve Windows uygulamalarında tıklayabilir ve yazabilir. Mac'te o çalışırken bilgisayarınızı kullanmaya devam edebilirsiniz. Windows desteği önizleme aşamasındadır.",
   computerLink: "Computer Use'u edinin",
   sectionControlHeading: "Bırakın çalışsın. Beğenmediğinizi geri alın.",
   sectionControlBody: "Auto-Review'u açın: güvenli adımlar kendiliğinden çalışır, daha riskli olanları bir model denetler ya da engellenir. Terminalde, ne yaptığını görüp dosya değişikliklerini geri de alabilirsiniz.",

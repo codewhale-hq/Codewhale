@@ -23,7 +23,7 @@ const REPO_BLOB = "https://github.com/codewhale-hq/Codewhale/blob";
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
-  const copy = installMeta(desktopDownloads(DESKTOP_RELEASE).length > 0);
+  const copy = installMeta(desktopDownloads(DESKTOP_RELEASE).length > 0, windowsDownload(DESKTOP_RELEASE) !== null);
   const meta = buildPageMetadata({
     path: "/install",
     locale,

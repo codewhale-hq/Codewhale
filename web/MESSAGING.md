@@ -31,7 +31,7 @@ Linux, with the version from the desktop release record. On Windows the note
 reads "Codewhale Desktop has no Windows download. On Windows, install the
 terminal app." Once the desktop release record names a signed Windows installer,
 its download is the first action there instead. The terminal install box follows, under "Or install the terminal
-app:", with "Version {version}" from the published terminal release. Before the
+app:", with "Version {version} is released." from the published terminal release. Before the
 browser reports the platform, the page shows the macOS layout with a link to
 the Linux downloads. The get-started copy names Linux x64 wherever it names
 macOS, so the record carries both; a test holds the record to that. Without a

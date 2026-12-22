@@ -33,7 +33,7 @@ export const home: HomeDict = {
   sectionModelHeading: "Usa qualsiasi modello",
   sectionModelBody: "Collega un fornitore, un endpoint compatibile con OpenAI o un modello sul tuo computer. Puoi cambiare modello nel mezzo di una sessione.",
   sectionComputerHeading: "Può usare anche le tue app",
-  sectionComputerBody: "Codewhale può fare clic e scrivere nelle app Mac e Windows. Su Mac puoi continuare a usare il computer mentre lavora.",
+  sectionComputerBody: "Codewhale può fare clic e scrivere nelle app Mac e Windows. Su Mac puoi continuare a usare il computer mentre lavora. Il supporto per Windows è in anteprima.",
   computerLink: "Ottieni Computer Use",
   sectionControlHeading: "Lascialo lavorare. Annulla ciò che non ti piace.",
   sectionControlBody: "Attiva Auto-Review: i passaggi sicuri vengono eseguiti da soli, quelli più rischiosi vengono controllati da un modello o bloccati. Nel terminale puoi anche vedere che cosa ha fatto e annullare le sue modifiche ai file.",

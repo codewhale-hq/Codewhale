@@ -269,8 +269,8 @@ function sitePage(id: string): string {
   return `- [${topic.label.en}](${SITE_URL}${docTopicHref(topic, "en")})`;
 }
 
-function topicDescription(topic: DocTopic, hasDesktop: boolean): string {
-  return topic.id === "install" ? installMeta(hasDesktop).description.en : topic.description.en;
+function topicDescription(topic: DocTopic, hasDesktop: boolean, hasWindows: boolean): string {
+  return topic.id === "install" ? installMeta(hasDesktop, hasWindows).description.en : topic.description.en;
 }
 
 function provenance(facts: RepoFacts): string {
@@ -313,6 +313,7 @@ export function buildLlmsTxt(input: AgentTextInput = {}): string {
   const release = facts.latestPublishedRelease;
   const desktop = desktopLines(desktopRelease(surface));
   const hasDesktop = desktop.length > 0;
+  const hasWindows = hasDesktop && windowsDownload(desktopRelease(input.surface ?? {})) !== null;
   const lines = [
     `# ${SITE_NAME}`, "", `> ${home.heroTitle}`, "",
     fill(hasDesktop ? home.heroIntro : home.heroIntroTerminal, { brand: SITE_NAME }), "",
@@ -345,11 +346,11 @@ export function buildLlmsTxt(input: AgentTextInput = {}): string {
     "", "## Documentation", "",
   ];
   for (const topic of DOC_TOPICS.filter((entry) => releasedIndex.slugs.includes(entry.slug))) {
-    lines.push(`- [${topic.label.en}](${SITE_URL}/docs-markdown/${topic.slug}.md): ${topicDescription(topic, hasDesktop)}`);
+    lines.push(`- [${topic.label.en}](${SITE_URL}/docs-markdown/${topic.slug}.md): ${topicDescription(topic, hasDesktop, hasWindows)}`);
   }
   lines.push("", "## Optional", "");
   for (const topic of DOC_TOPICS) {
-    lines.push(`- [${topic.label.en} on the site](${topic.hasPage ? `${SITE_URL}${docTopicHref(topic, "en")}` : `${REPO_DOCS_BASE}/${Array.isArray(topic.repoSource) ? topic.repoSource[0] : topic.repoSource}`}): ${topicDescription(topic, hasDesktop)}`);
+    lines.push(`- [${topic.label.en} on the site](${topic.hasPage ? `${SITE_URL}${docTopicHref(topic, "en")}` : `${REPO_DOCS_BASE}/${Array.isArray(topic.repoSource) ? topic.repoSource[0] : topic.repoSource}`}): ${topicDescription(topic, hasDesktop, hasWindows)}`);
   }
   lines.push(appPage(surface));
   for (const page of EXTRA_PAGES) {

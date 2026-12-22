@@ -49,7 +49,8 @@ import type {
   LegalTermsDict,
   StatesDict,
 } from "./types";
-import { DESKTOP_RELEASE, desktopDownloads, type DesktopReleaseFact } from "../../desktop-release";
+import { DESKTOP_RELEASE, desktopDownloads, windowsDownload, type DesktopReleaseFact } from "../../desktop-release";
+import { firstTimeWithWindows } from "../../content/windows-first-time";
 import { features as features0 } from "./en/features";
 import { features as features1 } from "./zh/features";
 import { features as features2 } from "./ja/features";
@@ -523,7 +524,10 @@ export function getDocsTrust(locale: string): DocsTrustDict {
 }
 
 export function getDocsFirstTime(locale: string, desktopRelease: DesktopReleaseFact | null = DESKTOP_RELEASE): DocsFirstTimeDict {
-  if (desktopDownloads(desktopRelease).length > 0) return DOCS_FIRST_TIME[locale] ?? enDocsFirstTime;
+  if (desktopDownloads(desktopRelease).length > 0) {
+    const page = DOCS_FIRST_TIME[locale] ?? enDocsFirstTime;
+    return windowsDownload(desktopRelease) ? firstTimeWithWindows(page, locale) : page;
+  }
   return DOCS_FIRST_TIME_TERMINAL[locale] ?? enDocsFirstTimeTerminal;
 }
 

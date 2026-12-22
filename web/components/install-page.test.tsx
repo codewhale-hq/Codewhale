@@ -4,7 +4,7 @@ import InstallPage, { generateMetadata } from "@/app/[locale]/install/page";
 import { getFacts } from "@/lib/facts";
 import { claimAvailability, runtimeCapabilityContext } from "@/lib/capabilities";
 import { INSTALL_COPY } from "@/lib/content/install";
-import { DESKTOP_RELEASE, desktopDownloads, linuxDownloads } from "@/lib/desktop-release";
+import { DESKTOP_RELEASE, desktopDownloads, linuxDownloads, windowsDownload } from "@/lib/desktop-release";
 import { getHome } from "@/lib/i18n/dictionaries";
 
 const record = vi.hoisted(() => ({ hidden: false }));
@@ -77,7 +77,11 @@ describe("install page", () => {
       if (linux?.appImage) expect(desktopPart).toContain(`href="${linux.appImage.url}"`);
       expect(desktopPart).toContain('href="#terminal"');
       expect(desktopPart).toContain('id="desktop-first-task"');
-      expect(desktopPart).toContain(locale === "zh" ? INSTALL_COPY.desktopWindows.zh : INSTALL_COPY.desktopWindows.en);
+      const windows = windowsDownload(DESKTOP_RELEASE);
+      const noWindows = locale === "zh" ? INSTALL_COPY.desktopWindows.zh : INSTALL_COPY.desktopWindows.en;
+      expect(desktopPart.includes(noWindows), locale).toBe(windows === null);
+      expect(desktopPart.includes('id="desktop-windows"'), locale).toBe(windows !== null);
+      if (windows) for (const fact of [`href="${windows.url}"`, windows.sha256, windows.publisher]) expect(desktopPart).toContain(fact);
       expect(desktopPart).toContain(locale === "zh" ? INSTALL_COPY.desktopFirstTitle.zh : INSTALL_COPY.desktopFirstTitle.en);
       expect(html).toContain(getHome(locale).sectionStartBody.split("`")[0]);
 

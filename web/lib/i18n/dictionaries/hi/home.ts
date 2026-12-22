@@ -33,7 +33,7 @@ export const home: HomeDict = {
   sectionModelHeading: "कोई भी मॉडल इस्तेमाल करें",
   sectionModelBody: "कोई प्रदाता, OpenAI के अनुकूल कोई भी एंडपॉइंट, या अपने कंप्यूटर पर चलने वाला मॉडल जोड़ें। आप सत्र के बीच में मॉडल बदल सकते हैं।",
   sectionComputerHeading: "यह आपके ऐप्स भी चला सकता है",
-  sectionComputerBody: "Codewhale Mac और Windows ऐप्स में क्लिक और टाइप कर सकता है। Mac पर इसके काम करते समय भी आप कंप्यूटर इस्तेमाल कर सकते हैं।",
+  sectionComputerBody: "Codewhale Mac और Windows ऐप्स में क्लिक और टाइप कर सकता है। Mac पर इसके काम करते समय भी आप कंप्यूटर इस्तेमाल कर सकते हैं। Windows समर्थन अभी प्रीव्यू में है।",
   computerLink: "Computer Use पाएँ",
   sectionControlHeading: "इसे काम करने दें। जो पसंद न आए, उसे वापस लें।",
   sectionControlBody: "Auto-Review चालू करें, तो सुरक्षित चरण अपने आप चलते हैं और ज़्यादा जोखिम वाले चरण मॉडल जाँचता है या वे रोक दिए जाते हैं। टर्मिनल में आप यह भी देख सकते हैं कि इसने क्या किया और इसके फ़ाइल बदलाव वापस ले सकते हैं।",

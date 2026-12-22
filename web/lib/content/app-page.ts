@@ -10,7 +10,7 @@
  */
 
 import { capturedVersion, desktopMedia, hasDesktopShot, type DesktopMedia, type DesktopShotId } from "../desktop-media";
-import { DESKTOP_RELEASE, desktopDownloads, linuxDownloads, type DesktopReleaseFact } from "../desktop-release";
+import { DESKTOP_RELEASE, desktopDownloads, linuxDownloads, windowsDownload, type DesktopReleaseFact } from "../desktop-release";
 import { fill, pickText } from "../i18n/dictionaries";
 import { surfaceCapabilities } from "../surface-states";
 import { PLUGINS_COPY } from "./plugins";
@@ -44,6 +44,12 @@ export const APP_COPY = {
       zh: "Codewhale macOS 桌面应用可以同时运行多个会话，并使用你已有的模型。",
     },
   },
+  metadataWithWindows: {
+    description: {
+      en: "The Codewhale desktop app for macOS, Windows and Linux runs several sessions at once and works with the model you already have.",
+      zh: "Codewhale macOS、Windows 和 Linux 桌面应用可以同时运行多个会话，并使用你已有的模型。",
+    },
+  },
   metadataWithLinux: {
     description: {
       en: "The Codewhale desktop app for macOS and Linux runs several sessions at once and works with the model you already have.",
@@ -71,6 +77,7 @@ export const APP_COPY = {
     linux: { en: "Version {version} for Linux x64.", zh: "{version} 版，适用于 Linux x64。" },
     other: { en: "For macOS 13 or later.", zh: "适用于 macOS 13 或更高版本。" },
     otherWithLinux: { en: "For macOS 13 or later and Linux x64.", zh: "适用于 macOS 13 或更高版本和 Linux x64。" },
+    otherWithWindows: { en: "For macOS 13 or later, Windows 11 on x64 and Linux x64.", zh: "适用于 macOS 13 或更高版本、x64 的 Windows 11 和 Linux x64。" },
   },
   surfaces: {
     desktop: { en: "Desktop", zh: "桌面端" },
@@ -226,15 +233,16 @@ export function appFeatures(media: DesktopMedia = desktopMedia()): readonly AppF
 export function appHeaderCopy(locale: string, release: DesktopReleaseFact | null = DESKTOP_RELEASE) {
   const download = surfaceCapabilities("desktop", { desktopRelease: release }).download;
   const linux = download ? linuxDownloads(release) : null;
+  const windows = download && linux ? windowsDownload(release) : null;
   const mac = download ? desktopDownloads(release)[0] : undefined;
   return {
-    description: pickText(linux ? APP_COPY.metadataWithLinux.description : APP_COPY.metadata.description, locale),
+    description: pickText(windows ? APP_COPY.metadataWithWindows.description : linux ? APP_COPY.metadataWithLinux.description : APP_COPY.metadata.description, locale),
     title: pickText(download ? APP_COPY.title : APP_COPY.titleNoDownload, locale),
     lede: pickText(download ? APP_COPY.lede : APP_COPY.ledeNoDownload, locale),
     notes: {
       mac: mac ? fill(pickText(APP_COPY.notes.mac, locale), { version: mac.version }) : "",
       linux: linux ? fill(pickText(APP_COPY.notes.linux, locale), { version: linux.version }) : "",
-      other: pickText(linux ? APP_COPY.notes.otherWithLinux : APP_COPY.notes.other, locale),
+      other: pickText(windows ? APP_COPY.notes.otherWithWindows : linux ? APP_COPY.notes.otherWithLinux : APP_COPY.notes.other, locale),
     },
   };
 }

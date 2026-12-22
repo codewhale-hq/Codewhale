@@ -5,7 +5,12 @@ import { DesktopDownloads } from "../components/desktop-download";
 import { DesktopHeroDownloadView } from "../components/desktop-hero-download";
 import published from "../data/desktop-published-release.json";
 import { AVAILABILITY_ROWS, describeRow } from "./content/availability";
+import { APP_COPY, appHeaderCopy } from "./content/app-page";
+import { GETTING_STARTED_STEPS, desktopStepText } from "./content/getting-started";
+import { INSTALL_COPY } from "./content/install";
 import { windowsDesktopCopy } from "./content/windows-desktop";
+import { getDocsFirstTime } from "./i18n/dictionaries";
+import { buildInstallMarkdown, buildLlmsTxt } from "./llms-txt";
 import { desktopDownloads, linuxDownloads, parseDesktopRelease, windowsDownload } from "./desktop-release";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/en/app", useRouter: () => ({}) }));
@@ -76,5 +81,32 @@ describe("Windows desktop download", () => {
     expect(describeRow(row, "en", withWindows()).detail).toContain("Also available for Windows 11");
     expect(describeRow(row, "en", withWindows()).detail).not.toContain("pending");
     expect(describeRow(row, "en", parseDesktopRelease({ ...published, assets: others })).detail).toContain("pending code signing");
+  });
+
+  it.each(["en", "zh"] as const)("names Windows in the first-time guide, setup path and app page in %s only once it is listed", (locale) => {
+    const listed = withWindows();
+    const unlisted = parseDesktopRelease({ ...published, assets: others });
+    const none = INSTALL_COPY.desktopWindows[locale];
+    const install = GETTING_STARTED_STEPS.find(({ id }) => id === "install")!;
+    const guide = (release: typeof listed) => JSON.stringify(getDocsFirstTime(locale, release));
+
+    expect(guide(listed)).toContain("Windows 11 x64");
+    expect(guide(listed)).not.toContain(none);
+    expect(guide(unlisted)).toContain(none);
+    expect(getDocsFirstTime(locale, listed).sections.map(({ id, blocks }) => [id, blocks.length])).toEqual(
+      getDocsFirstTime(locale, unlisted).sections.map(({ id, blocks }) => [id, id === "what-you-need" ? blocks.length - 1 : blocks.length]),
+    );
+    expect(desktopStepText(install, listed)![locale]).not.toContain(none);
+    expect(desktopStepText(install, unlisted)![locale]).toContain(none);
+    expect(appHeaderCopy(locale, listed).description).toBe(APP_COPY.metadataWithWindows.description[locale]);
+    expect(appHeaderCopy(locale, listed).notes.other).toBe(APP_COPY.notes.otherWithWindows[locale]);
+    expect(appHeaderCopy(locale, unlisted).description).toBe(APP_COPY.metadataWithLinux.description[locale]);
+  });
+
+  it("offers the installer in the text files agents read", () => {
+    const listed = { surface: { desktopRelease: withWindows() } };
+    expect(buildInstallMarkdown(listed)).toContain(asset.url);
+    expect(buildInstallMarkdown(listed)).not.toContain(INSTALL_COPY.desktopWindows.en);
+    expect(buildLlmsTxt(listed)).toContain(INSTALL_COPY.metaDescriptionWindows.en);
   });
 });

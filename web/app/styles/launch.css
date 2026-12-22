@@ -188,6 +188,5 @@
   .guide-perch { width: min(100%, 66svh, 36rem); aspect-ratio: 1; }
 }
 
-/* ---------- headings that break between words ---------- */
 :lang(ko) :is(.home-title, .home-h2, .dapp-title, .dapp-h2) { word-break: keep-all; }
 :lang(ja) :is(.home-title, .home-h2, .dapp-title, .dapp-h2) { word-break: auto-phrase; }

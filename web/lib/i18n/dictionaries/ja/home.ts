@@ -33,7 +33,7 @@ export const home: HomeDict = {
   sectionModelHeading: "どのモデルでも使えます",
   sectionModelBody: "プロバイダー、OpenAI 互換のエンドポイント、または自分のコンピューターで動くモデルを接続できます。セッションの途中でモデルを変えることもできます。",
   sectionComputerHeading: "あなたのアプリも操作できます",
-  sectionComputerBody: "Codewhale は Mac と Windows のアプリでクリックや入力ができます。Mac では、エージェントの作業中もコンピューターを使い続けられます。",
+  sectionComputerBody: "Codewhale は Mac と Windows のアプリでクリックや入力ができます。Mac では、エージェントの作業中もコンピューターを使い続けられます。Windows 対応はプレビュー版です。",
   computerLink: "Computer Use を入手",
   sectionControlHeading: "任せて、気に入らなければ取り消す。",
   sectionControlBody: "Auto-Review をオンにすると、安全な手順はそのまま実行され、リスクの高い手順はモデルが確認するか、止められます。ターミナルでは、実行した内容を確認し、ファイルの変更を取り消すこともできます。",

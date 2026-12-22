@@ -44,6 +44,10 @@ export const INSTALL_COPY = {
     en: "Download the Codewhale desktop app for macOS or Linux, or install the terminal app on macOS, Linux or Windows.",
     zh: "下载适用于 macOS 或 Linux 的 Codewhale 桌面应用，或在 macOS、Linux 或 Windows 上安装终端应用。",
   },
+  metaDescriptionWindows: {
+    en: "Download the Codewhale desktop app or install the terminal app on macOS, Windows or Linux.",
+    zh: "在 macOS、Windows 或 Linux 上下载 Codewhale 桌面应用或安装终端应用。",
+  },
   metaTitleTerminal: { en: "Install Codewhale", zh: "安装 Codewhale" },
   metaDescriptionTerminal: {
     en: "Install Codewhale on macOS, Linux or Windows.",
@@ -311,8 +315,8 @@ export const DESKTOP_FIRST_STEPS = [
   INSTALL_COPY.desktopStep5,
 ] as const;
 
-export function installMeta(hasDesktop: boolean) {
+export function installMeta(hasDesktop: boolean, hasWindows = false) {
   return hasDesktop
-    ? { title: INSTALL_COPY.metaTitle, description: INSTALL_COPY.metaDescription }
+    ? { title: INSTALL_COPY.metaTitle, description: hasWindows ? INSTALL_COPY.metaDescriptionWindows : INSTALL_COPY.metaDescription }
     : { title: INSTALL_COPY.metaTitleTerminal, description: INSTALL_COPY.metaDescriptionTerminal };
 }

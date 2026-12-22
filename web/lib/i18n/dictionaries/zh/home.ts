@@ -33,7 +33,7 @@ export const home: HomeDict = {
   sectionModelHeading: "使用任何模型",
   sectionModelBody: "连接提供商、任何兼容 OpenAI 的端点，或你自己电脑上的模型。你可以在会话中途更换模型。",
   sectionComputerHeading: "它也能使用你的应用",
-  sectionComputerBody: "Codewhale 可以在 Mac 和 Windows 应用中点击和输入。在 Mac 上，它工作时你可以继续使用电脑。",
+  sectionComputerBody: "Codewhale 可以在 Mac 和 Windows 应用中点击和输入。在 Mac 上，它工作时你可以继续使用电脑。Windows 支持目前为预览版。",
   computerLink: "获取 Computer Use",
   sectionControlHeading: "先让它放手做，不满意就撤销。",
   sectionControlBody: "开启 Auto-Review 后，安全的步骤会自行运行，风险较高的步骤由模型检查或被拦下。在终端里，你还可以查看它做过的事，并撤销它的文件改动。",

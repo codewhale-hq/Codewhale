@@ -162,6 +162,13 @@ export function HeroGetStartedView({
               </Link>
             </p>
           ) : null}
+          {variant === null && text.windowsDownload ? (
+            <p className="home-version" lang={text.windowsDownload.lang}>
+              <a href={text.windowsDownload.href} className="home-version-link" rel="noopener">
+                {text.windowsDownload.label}
+              </a>
+            </p>
+          ) : null}
         </div>
         {preferTerminal()}
       </>

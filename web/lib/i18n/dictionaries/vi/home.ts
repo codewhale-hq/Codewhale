@@ -33,7 +33,7 @@ export const home: HomeDict = {
   sectionModelHeading: "Dùng mô hình bất kỳ",
   sectionModelBody: "Kết nối một nhà cung cấp, một endpoint bất kỳ tương thích OpenAI, hoặc một mô hình trên máy tính của bạn. Bạn có thể đổi mô hình giữa phiên.",
   sectionComputerHeading: "Nó cũng dùng được các ứng dụng của bạn",
-  sectionComputerBody: "Codewhale có thể nhấp chuột và gõ chữ trong các ứng dụng Mac và Windows. Trên máy Mac, bạn vẫn có thể dùng máy tính trong lúc nó làm việc.",
+  sectionComputerBody: "Codewhale có thể nhấp chuột và gõ chữ trong các ứng dụng Mac và Windows. Trên máy Mac, bạn vẫn có thể dùng máy tính trong lúc nó làm việc. Hỗ trợ Windows đang ở bản xem trước.",
   computerLink: "Tải Computer Use",
   sectionControlHeading: "Cứ để nó chạy. Hoàn tác điều bạn không thích.",
   sectionControlBody: "Bật Auto-Review để các bước an toàn tự chạy, còn các bước rủi ro hơn được một mô hình kiểm tra hoặc bị chặn. Trong terminal, bạn còn có thể xem nó đã làm gì và hoàn tác các thay đổi tệp của nó.",

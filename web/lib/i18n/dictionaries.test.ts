@@ -1,3 +1,4 @@
+import { DESKTOP_RELEASE } from "../desktop-release";
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
@@ -101,8 +102,6 @@ const CHROME_PROSE_KEYS = [
  * (crates/tui/locales/de.json: "Community & Mitwirken").
  */
 const CHROME_LOANWORDS: Record<string, readonly string[]> = {};
-
-const HOME_LOANWORDS: Record<string, readonly string[]> = { de: ["installNote"], fr: ["installNote"] };
 
 /** Home keys that are real sentences and must be translated. */
 const HOME_PROSE_KEYS = [
@@ -300,6 +299,7 @@ describe("website dictionaries", () => {
   });
 
   it("holds the docs page-body dictionaries to the same contract (#5337)", () => {
+    const withoutWindows = DESKTOP_RELEASE && { ...DESKTOP_RELEASE, assets: DESKTOP_RELEASE.assets.filter(({ platform }) => platform !== "windows") };
     for (const [label, get, reference] of [
       ["docs-hooks", getDocsHooks, EN_DOCS_HOOKS],
       ["docs-troubleshooting", getDocsTroubleshooting, EN_DOCS_TROUBLESHOOTING],
@@ -312,7 +312,7 @@ describe("website dictionaries", () => {
       ["docs-pet", getDocsPet, EN_DOCS_PET],
       ["docs-auth", getDocsAuth, EN_DOCS_AUTH],
       ["docs-trust", getDocsTrust, EN_DOCS_TRUST],
-      ["docs-first-time", getDocsFirstTime, EN_DOCS_FIRST_TIME],
+      ["docs-first-time", (locale: string) => getDocsFirstTime(locale, withoutWindows), EN_DOCS_FIRST_TIME],
       ["docs-review", getDocsReview, EN_DOCS_REVIEW],
       ["docs-vocabulary", getDocsVocabulary, EN_DOCS_VOCABULARY],
       ["changelog", getChangelog, EN_CHANGELOG],
@@ -505,10 +505,6 @@ describe("website dictionaries", () => {
         );
       }
       for (const key of HOME_PROSE_KEYS) {
-        if (HOME_LOANWORDS[locale]?.includes(key)) {
-          expect(home[key], `${locale} home ${key} loanword`).toBe(EN_HOME[key]);
-          continue;
-        }
         expect(home[key], `${locale} home ${key} is English pass-through`).not.toBe(
           EN_HOME[key],
         );
