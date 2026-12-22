@@ -28,6 +28,7 @@ mod tests {
                 "relay",
                 "rc",
                 "remote-env",
+                "role",
                 "export",
                 "structcopy",
             ]
