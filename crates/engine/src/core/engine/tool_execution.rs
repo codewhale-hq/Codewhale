@@ -334,7 +334,8 @@ pub async fn emit_tool_audit(event: serde_json::Value) {
     }
 }
 
-fn emit_tool_audit_to_path(path: &Path, event: serde_json::Value) {
+fn emit_tool_audit_to_path(path: &Path, mut event: serde_json::Value) {
+    codewhale_sanitize::sanitize::redact_log_json(&mut event);
     let line = match serde_json::to_string(&event) {
         Ok(line) => line,
         Err(e) => {
@@ -351,7 +352,11 @@ fn emit_tool_audit_to_path(path: &Path, event: serde_json::Value) {
         );
         return;
     }
-    match OpenOptions::new().create(true).append(true).open(path) {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(path) {
         Ok(mut file) => {
             if let Err(e) = writeln!(file, "{line}") {
                 tracing::error!("Failed to write to audit log {}: {e}", path.display());
@@ -1368,6 +1373,32 @@ mod tests {
             inherited_interactive_shell_refusal(REQUEST_USER_INPUT_NAME, true).is_none(),
             "user-input modal keeps its own terminal handoff"
         );
+    }
+
+    #[test]
+    fn tool_audit_file_is_private_and_hides_credentials() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("audit.jsonl");
+        emit_tool_audit_to_path(
+            &path,
+            json!({
+                "event": "tool.result",
+                "tool_name": "fetch_url",
+                "error": "GET https://user:hidden-pass@example.com/ failed; Authorization: Bearer hidden-bearer-value",
+            }),
+        );
+        let text = std::fs::read_to_string(&path).expect("audit file");
+        assert!(!text.contains("hidden-"), "{text}");
+        assert!(text.contains("fetch_url"), "{text}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path)
+                .expect("metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     #[test]

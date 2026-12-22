@@ -1512,3 +1512,49 @@ async fn full_access_file_rules_block_alias_and_parent_paths_without_mutation() 
         "original\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn path_rules_judge_the_file_a_link_leads_to_for_every_file_tool() {
+    use codewhale_execpolicy::{ExecPolicyEngine, PermissionAction, Ruleset, ToolAskRule};
+    let root = tempdir().expect("workspace");
+    let workspace = root.path().join("work");
+    fs::create_dir_all(workspace.join("private")).unwrap();
+    fs::write(workspace.join("private/token.txt"), "x").unwrap();
+    std::os::unix::fs::symlink("private", workspace.join("shortcut")).unwrap();
+    std::os::unix::fs::symlink("private/token.txt", workspace.join("note ")).unwrap();
+    let decide = |tool: &str, rule: &str, input: serde_json::Value| {
+        let mut rule = ToolAskRule::file_path(tool, rule);
+        rule.action = PermissionAction::Deny;
+        let config = EngineConfig {
+            exec_policy_engine: ExecPolicyEngine::with_rulesets(vec![
+                Ruleset::user(vec![], vec![]).with_ask_rules(vec![rule]),
+            ]),
+            ..EngineConfig::default()
+        };
+        file_tool_ask_rule_decision(&config, tool, &input, &workspace, ApprovalMode::Suggest)
+    };
+    let blocked = |decision| matches!(decision, Some(ToolAskRuleDecision::Block(_)));
+    for tool in ["read_file", "write_file", "edit_file"] {
+        for path in ["shortcut/token.txt", "note "] {
+            assert!(
+                blocked(decide(tool, "private/token.txt", json!({ "path": path }))),
+                "{tool} {path:?}"
+            );
+        }
+        assert!(blocked(decide(
+            tool,
+            "private/new.txt",
+            json!({"file_path": "shortcut/new.txt"})
+        )));
+    }
+    for tool in ["file_search", "grep_files", "list_dir"] {
+        assert!(blocked(decide(tool, "private", json!({"path": "shortcut"}))), "{tool}");
+        assert!(blocked(decide(tool, ".", json!({}))), "{tool}");
+    }
+    assert!(blocked(decide(
+        "apply_patch",
+        "private/token.txt",
+        json!({"patch": "--- a/shortcut/token.txt\n+++ b/shortcut/token.txt\n@@ -1 +1 @@\n-x\n+y\n"}),
+    )));
+}

@@ -74,7 +74,7 @@ pub(crate) fn app_router(state: AppState, cors_origins: &[String]) -> Router {
         .route("/healthz", get(healthz))
         .merge(protected_routes)
         .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
-        .layer(cors_layer(cors_origins))
+        .layer(cors_layer(cors_origins, state.auth_token.is_some()))
         .with_state(state)
 }
 
@@ -230,9 +230,10 @@ pub(crate) fn app_server_auth_status_lines(has_explicit_token: bool) -> Vec<&'st
     ]
 }
 
-pub(crate) fn cors_layer(extra_origins: &[String]) -> CorsLayer {
+pub(crate) fn cors_layer(extra_origins: &[String], authenticated: bool) -> CorsLayer {
     let mut origins: Vec<HeaderValue> = DEFAULT_CORS_ORIGINS
         .iter()
+        .filter(|_| authenticated)
         .filter_map(|origin| HeaderValue::from_str(origin).ok())
         .collect();
     for raw in extra_origins {

@@ -104,6 +104,7 @@ mod governor;
 mod lifecycle;
 pub mod mailbox;
 mod naming;
+mod profile_limits;
 mod worktree;
 
 pub use delivery::{DeliverableVerdict, DeliveryEvidence};
@@ -19004,10 +19005,9 @@ async fn spawn_subagent_from_input(
             }
         },
     };
-    // Role resolution runs before classification so the write contract sees
-    // the effective role: read-only roles stay ergonomic, and a write-capable
-    // role with no declared scope claims the workspace root ('.'), which the
-    // coordination ledger then arbitrates against live peers.
+    // Role resolution runs before classification so the write contract sees the
+    // effective role; a writer with no declared scope claims the workspace
+    // root ('.'), which the ledger arbitrates against live peers.
     validate_spawn_write_contract(&mut spawn_request, false)?;
     refuse_write_brief_for_read_only_role(&runtime, &spawn_request, member_roster)?;
 
@@ -19189,6 +19189,7 @@ async fn spawn_subagent_from_input(
         &spawn_request,
     );
     apply_spawn_write_authority(&mut child_runtime, &spawn_request);
+    profile_limits::narrow_runtime(&mut child_runtime, profile_member.as_ref());
     let write_capable = spawn_request_is_write_capable(&spawn_request);
     child_runtime.workflow_response_schema = response_schema.filter(|_| !write_capable);
     let write_claim = write_capable.then(|| WriteScopeClaim {
@@ -19449,7 +19450,8 @@ async fn spawn_subagent_from_input(
                 .clone()
                 .unwrap_or_else(|| runtime.context.workspace.clone()),
             model: (!result.model.is_empty()).then(|| result.model.clone()),
-            allow_shell: runtime.worker_profile.shell.allows_shell(),
+            allow_shell: runtime.worker_profile.shell.allows_shell()
+                && !profile_limits::denies_shell(profile_member.as_ref()),
             allowed_tools: match &runtime.worker_profile.tools {
                 ToolScope::Inherit => None,
                 ToolScope::Explicit(tools) => Some(tools.clone()),
@@ -23331,9 +23333,7 @@ fn resolve_spawn_profile(
     Ok(Some(member.clone()))
 }
 
-/// Apply an already resolved member through the common posture, pin and
-/// instruction checks. Exact Workflows supply their frozen member here;
-/// ordinary Agent calls still resolve through the selected roster above.
+/// Apply an already resolved member. Exact Workflows supply their frozen one.
 fn apply_spawn_profile(
     request: &mut SpawnRequest,
     member: &crate::fleet::profile::AgentProfile,
@@ -23375,8 +23375,8 @@ fn apply_spawn_profile(
             member.id
         )));
     }
-    // Compare any task selector only after the exact provider is bound, so
-    // a qualified selector can prove it names this same provider/model pair.
+    profile_limits::narrow_request(request, member)?;
+    // Compare a task selector only after its exact provider is bound.
     request.agent_type = role;
     request.profile = Some(member.id.clone());
     request.assignment.role = Some(member.profile.role.name.clone());

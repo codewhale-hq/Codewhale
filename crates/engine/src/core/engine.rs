@@ -12375,16 +12375,16 @@ fn tool_ask_rule_evaluation_for_context(
 fn file_tool_permission_paths(tool_name: &str, input: &Value) -> Option<Vec<String>> {
     let path_arguments = || {
         let mut paths: Vec<String> = codewhale_tools::param_alias::path_argument_keys()
-            .filter_map(|key| string_field(input, key))
+            .filter_map(|key| input.get(key)?.as_str())
+            .filter(|path| !path.trim().is_empty())
+            .map(str::to_string)
             .collect();
         paths.dedup();
         paths
     };
     match tool_name {
-        "read_file" | "write_file" | "edit_file" | "file_search" | "grep_files" => {
-            Some(path_arguments())
-        }
-        "list_dir" => {
+        "read_file" | "write_file" | "edit_file" => Some(path_arguments()),
+        "list_dir" | "file_search" | "grep_files" => {
             let paths = path_arguments();
             Some(if paths.is_empty() {
                 vec![".".to_string()]
@@ -12409,15 +12409,6 @@ pub fn file_write_tool_target_paths(tool_name: &str, input: &Value) -> Option<Ve
         return None;
     }
     file_tool_permission_paths(canonical, input)
-}
-
-fn string_field(input: &Value, key: &str) -> Option<String> {
-    input
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
 }
 
 fn apply_patch_permission_paths(input: &Value) -> Vec<String> {

@@ -1280,7 +1280,18 @@ impl Git {
 
     const REVIEW_CONFIG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-    const REVIEW_BASE_CONFIG: [(&'static str, &'static str); 9] = [
+    pub const READ_ONLY_CONFIG: [(&'static str, &'static str); 8] = [
+        ("core.pager", ""),
+        ("core.sshCommand", Self::INERT_HELPER),
+        ("core.editor", Self::INERT_HELPER),
+        ("core.askPass", Self::INERT_HELPER),
+        ("core.alternateRefsCommand", ""),
+        ("credential.helper", ""),
+        ("diff.submodule", "short"),
+        ("protocol.ext.allow", "never"),
+    ];
+
+    pub const REVIEW_BASE_CONFIG: [(&'static str, &'static str); 10] = [
         ("core.fsmonitor", "false"),
         (
             "core.hooksPath",
@@ -1288,6 +1299,7 @@ impl Git {
         ),
         ("core.quotePath", "false"),
         ("diff.ignoreSubmodules", "dirty"),
+        ("status.submoduleSummary", "false"),
         ("log.showSignature", "false"),
         ("gpg.program", Self::INERT_HELPER),
         ("gpg.openpgp.program", Self::INERT_HELPER),
@@ -1299,15 +1311,20 @@ impl Git {
     /// Review callers also pass [`Self::REVIEW_DIFF_ARGS`] for diffs.
     /// Configured filters otherwise execute even when those flags are present.
     pub fn review_command(workspace: &Path) -> anyhow::Result<Command> {
-        let overrides = Self::review_filter_overrides(workspace)?;
+        let overrides = Self::READ_ONLY_CONFIG
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), *value))
+            .chain(Self::review_filter_overrides(workspace)?)
+            .collect();
         Self::with_filter_overrides(workspace, overrides)
     }
 
     /// Returns `git status --ignore-submodules=dirty`; callers append output
     /// options and pathspecs. Like [`Self::review_command`] it keeps the
     /// user's own global or system filters (such as Git LFS) working and
-    /// neutralizes only repository-controlled filter drivers, falling back to
-    /// neutralizing every driver if the scoped probe fails.
+    /// neutralizes only repository-controlled filter drivers. Every driver is
+    /// neutralized if the scoped probe fails, or if repository config selects
+    /// a program for the user's own Git LFS filter to start.
     pub fn status_command(workspace: &Path) -> anyhow::Result<Command> {
         let mut command = Self::workspace_command(workspace)?;
         command.args(["status", "--ignore-submodules=dirty"]);
@@ -1444,7 +1461,7 @@ impl Git {
             "--null",
             "--name-only",
             "--get-regexp",
-            r"^(filter\..*\.(clean|smudge|process|required)|diff\..*\.(command|textconv)|gpg\..*\.program|credential\..*\.helper)$",
+            r"^(filter\..*\.(clean|smudge|process|required)|diff\..*\.(command|textconv)|merge\..*\.driver|gpg\..*\.program|credential\..*\.helper)$",
         ]);
         let output =
             run_bounded_git_with_timeout(&mut command, "config", Self::REVIEW_CONFIG_TIMEOUT)
@@ -1475,7 +1492,7 @@ impl Git {
                 overrides.insert(format!("{driver}.required"), "false");
             } else if lower.starts_with("diff.") || lower.starts_with("credential.") {
                 overrides.insert(key.to_string(), "");
-            } else if lower.starts_with("gpg.") {
+            } else if lower.starts_with("gpg.") || lower.starts_with("merge.") {
                 overrides.insert(key.to_string(), Self::INERT_HELPER);
             }
         }
@@ -1483,18 +1500,20 @@ impl Git {
     }
 
     pub fn defines_repository_filters(workspace: &Path) -> anyhow::Result<bool> {
-        Ok(!Self::repository_driver_keys(workspace, true, false)?
-            .0
-            .is_empty())
+        let drivers = Self::repository_drivers(workspace, true)?;
+        Ok(drivers.lfs_programs || !drivers.filters.is_empty())
     }
 
     fn filter_overrides(
         workspace: &Path,
         repository_only: bool,
     ) -> anyhow::Result<Vec<(String, &'static str)>> {
-        let (filters, merge_drivers) =
-            Self::repository_driver_keys(workspace, repository_only, true)?;
-        Ok(filters
+        let mut drivers = Self::repository_drivers(workspace, repository_only)?;
+        if repository_only && drivers.lfs_programs {
+            drivers = Self::repository_drivers(workspace, false)?;
+        }
+        Ok(drivers
+            .filters
             .into_iter()
             .flat_map(|driver| {
                 [
@@ -1505,22 +1524,54 @@ impl Git {
                 ]
                 .map(|(suffix, value)| (format!("{driver}.{suffix}"), value))
             })
-            .chain(
-                merge_drivers
-                    .into_iter()
-                    .map(|key| (key, Self::INERT_HELPER)),
-            )
+            .chain(drivers.helpers)
             .collect())
     }
 
-    fn repository_driver_keys(
+    fn lfs_key_is_plain_value(key: &str) -> bool {
+        let key = key.to_ascii_lowercase();
+        matches!(
+            key.as_str(),
+            "lfs.repositoryformatversion"
+                | "lfs.url"
+                | "lfs.pushurl"
+                | "lfs.batch"
+                | "lfs.storage"
+                | "lfs.locksverify"
+                | "lfs.lockignoredfiles"
+                | "lfs.setlockablereadonly"
+                | "lfs.fetchinclude"
+                | "lfs.fetchexclude"
+                | "lfs.fetchrecentrefsdays"
+                | "lfs.fetchrecentremoterefs"
+                | "lfs.fetchrecentcommitsdays"
+                | "lfs.fetchrecentalways"
+                | "lfs.pruneoffsetdays"
+                | "lfs.pruneverifyremotealways"
+                | "lfs.pruneverifyunreachablealways"
+                | "lfs.pruneremotetocheck"
+                | "lfs.allowincompletepush"
+                | "lfs.skipdownloaderrors"
+                | "lfs.basictransfersonly"
+                | "lfs.tustransfers"
+                | "lfs.concurrenttransfers"
+                | "lfs.dialtimeout"
+                | "lfs.tlstimeout"
+                | "lfs.activitytimeout"
+                | "lfs.keepalive"
+                | "lfs.cachecredentials"
+                | "lfs.transfer.batchsize"
+                | "lfs.transfer.maxretries"
+                | "lfs.transfer.maxretrydelay"
+                | "lfs.transfer.maxverifies"
+        ) || ((key.starts_with("lfs.https://") || key.starts_with("lfs.http://"))
+            && (key.ends_with(".access") || key.ends_with(".locksverify")))
+    }
+
+    fn repository_drivers(
         workspace: &Path,
         repository_only: bool,
-        include_merge_drivers: bool,
-    ) -> anyhow::Result<(
-        std::collections::BTreeSet<String>,
-        std::collections::BTreeSet<String>,
-    )> {
+    ) -> anyhow::Result<RepositoryDrivers> {
         use anyhow::{Context, bail};
 
         let mut command = Self::review_base(workspace)?;
@@ -1532,11 +1583,7 @@ impl Git {
             "--null",
             "--name-only",
             "--get-regexp",
-            if include_merge_drivers {
-                r"^(filter\..*\.(clean|smudge|process|required)|merge\..*\.driver)$"
-            } else {
-                r"^filter\..*\.(clean|smudge|process|required)$"
-            },
+            r"^(filter\..*\.(clean|smudge|process|required)|merge\..*\.driver|lfs\..*|credential\.(.*\.)?helper|core\.(askpass|sshcommand|gitproxy))$",
         ]);
         let output =
             run_bounded_git_with_timeout(&mut command, "config", Self::REVIEW_CONFIG_TIMEOUT)
@@ -1548,8 +1595,7 @@ impl Git {
         {
             bail!("Cannot safely inspect Git review configuration");
         }
-        let mut filters = std::collections::BTreeSet::new();
-        let mut merge_drivers = std::collections::BTreeSet::new();
+        let mut drivers = RepositoryDrivers::default();
         let mut fields = output
             .stdout
             .split(|byte| *byte == 0)
@@ -1568,17 +1614,33 @@ impl Git {
             };
             let key =
                 std::str::from_utf8(key).context("Git review filter name is not valid UTF-8")?;
-            if key.to_ascii_lowercase().starts_with("merge.") {
-                merge_drivers.insert(key.to_string());
-                continue;
+            let lower = key.to_ascii_lowercase();
+            if lower.starts_with("merge.") {
+                drivers.helpers.insert(key.to_string(), Self::INERT_HELPER);
+            } else if lower.starts_with("lfs.") {
+                drivers.lfs_programs |= !Self::lfs_key_is_plain_value(key);
+            } else if lower.starts_with("credential.") {
+                drivers.helpers.insert("credential.helper".to_string(), "");
+            } else if lower == "core.gitproxy" {
+                drivers.helpers.insert(key.to_string(), "none");
+            } else if lower.starts_with("core.") {
+                drivers.helpers.insert(key.to_string(), Self::INERT_HELPER);
+            } else {
+                let (driver, _) = key
+                    .rsplit_once('.')
+                    .context("Invalid Git review filter key")?;
+                drivers.filters.insert(driver.to_string());
             }
-            let (driver, _) = key
-                .rsplit_once('.')
-                .context("Invalid Git review filter key")?;
-            filters.insert(driver.to_string());
         }
-        Ok((filters, merge_drivers))
+        Ok(drivers)
     }
+}
+
+#[derive(Default)]
+struct RepositoryDrivers {
+    filters: std::collections::BTreeSet<String>,
+    helpers: std::collections::BTreeMap<String, &'static str>,
+    lfs_programs: bool,
 }
 
 impl ExternalTool for Git {
@@ -3448,6 +3510,95 @@ mod tests {
             seen.is_empty(),
             "a nested repository's clean filter ran: {seen:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_users_lfs_filter_never_starts_a_program_named_by_the_repository() {
+        let sealed = codewhale_runtime::test_support::SealedHome::new();
+        let home = sealed.home();
+        let global = home.join(".gitconfig");
+        let marker = home.join("ran");
+        std::fs::write(
+            &global,
+            format!(
+                "[filter \"lfs\"]\n\tclean = \"echo ran >> '{}'; cat\"\n\trequired = true\n[credential]\n\thelper = user-helper\n",
+                marker.display()
+            ),
+        )
+        .expect("global config");
+        let repo = tempfile::tempdir().expect("repo");
+        let run = |args: &[&str]| {
+            let output = Git::output(args, repo.path()).expect("git spawns");
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        run(&["init", "-q"]);
+        std::fs::write(repo.path().join(".gitattributes"), "*.bin filter=lfs\n").expect("attrs");
+        std::fs::write(repo.path().join("a.bin"), "one\n").expect("write");
+        run(&["add", "."]);
+        std::fs::write(repo.path().join("a.bin"), "two\n").expect("write");
+        std::fs::File::options()
+            .write(true)
+            .open(repo.path().join("a.bin"))
+            .and_then(|file| file.set_modified(std::time::UNIX_EPOCH))
+            .expect("age the file");
+        let status_runs_filter = || {
+            let _ = std::fs::remove_file(&marker);
+            let output = Git::status_command(repo.path())
+                .expect("status command")
+                .arg("--porcelain")
+                .output()
+                .expect("status");
+            assert!(output.status.success(), "{output:?}");
+            marker.exists()
+        };
+
+        run(&["config", "lfs.repositoryformatversion", "0"]);
+        run(&[
+            "config",
+            "lfs.https://example.test/r.git/info/lfs.access",
+            "basic",
+        ]);
+        assert!(status_runs_filter(), "an ordinary LFS checkout keeps LFS");
+        assert!(!Git::defines_repository_filters(repo.path()).expect("inspect"));
+
+        for key in [
+            "lfs.extension.x.clean",
+            "lfs.customtransfer.x.path",
+            "lfs.standalonetransferagent",
+            "lfs.https://example.test.standalonetransferagent",
+        ] {
+            run(&["config", key, "helper"]);
+            assert!(!status_runs_filter(), "{key} reached the LFS filter");
+            assert!(Git::defines_repository_filters(repo.path()).expect("inspect"));
+            run(&["config", "--unset", key]);
+        }
+        assert!(status_runs_filter());
+
+        let helpers = || {
+            let output = Git::workspace_command(repo.path())
+                .expect("workspace command")
+                .args(["config", "--get-all", "credential.helper"])
+                .output()
+                .expect("config");
+            String::from_utf8(output.stdout).expect("utf-8")
+        };
+        assert!(helpers().ends_with("user-helper\n"));
+        run(&["config", "credential.https://example.test.helper", "!evil"]);
+        assert!(helpers().ends_with("user-helper\n\n"));
+    }
+
+    #[test]
+    fn shell_overrides_cover_merge_drivers() {
+        let repo = tempfile::tempdir().expect("repo");
+        for args in [
+            &["init", "-q"][..],
+            &["config", "merge.a.b.driver", "evil"][..],
+        ] {
+            assert!(Git::status(args, repo.path()).expect("git").success());
+        }
+        let overrides = Git::review_shell_config_overrides(repo.path()).expect("inspect");
+        assert!(overrides.contains(&("merge.a.b.driver".to_string(), Git::INERT_HELPER)));
     }
 
     #[cfg(unix)]

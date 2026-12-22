@@ -101,6 +101,45 @@ fn without_cjk_spacing(text: &str) -> String {
     out
 }
 
+fn settle_key_guard(app: &App) {
+    app.view_stack
+        .user_input_view()
+        .expect("purge preview modal")
+        .settle_key_guard();
+}
+
+fn choose_apply(app: &mut App) -> Vec<ViewEvent> {
+    settle_key_guard(app);
+    assert!(
+        app.view_stack
+            .handle_key(KeyEvent::from(KeyCode::Up))
+            .is_empty()
+    );
+    app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter))
+}
+
+fn submitted_choice(events: &[ViewEvent]) -> Option<&str> {
+    match events {
+        [ViewEvent::UserInputSubmitted { response, .. }] => {
+            Some(response.answers[0].value.as_str())
+        }
+        _ => None,
+    }
+}
+
+fn click_apply_row(app: &mut App) -> Vec<ViewEvent> {
+    let row = render_modal(app)
+        .lines()
+        .position(|line| line.contains(&format!("1) {PREVIEW_APPLY_LABEL}")))
+        .expect("apply row painted");
+    app.view_stack.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 20,
+        row: u16::try_from(row).unwrap(),
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
 const ENGLISH_FIXED_COPY: &[&str] = &[
     "Purge preview: 4 operation(s) on 8 message(s). Nothing changes until you confirm.",
     "operation(s)",
@@ -133,7 +172,7 @@ fn purge_preview_opens_in_the_shared_user_input_modal() {
     assert!(detail.contains("- remove message 1"), "{detail}");
     assert_eq!(pending.questions[0].options[0].label, PREVIEW_APPLY_LABEL);
 
-    let events = app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter));
+    let events = choose_apply(&mut app);
     assert!(
         matches!(
             events.as_slice(),
@@ -169,7 +208,7 @@ async fn purge_preview_confirm_reaches_the_engine_as_user_input() {
     let id = "codewhale:purge-preview:confirm".to_string();
     present_user_input_request(&mut app, id.clone(), preview());
 
-    let events = app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter));
+    let events = choose_apply(&mut app);
     let [ViewEvent::UserInputSubmitted { tool_id, response }] = events.as_slice() else {
         panic!("expected confirmation submission, got {events:?}");
     };
@@ -648,10 +687,11 @@ fn every_shipped_locale_renders_localized_copy_and_submits_canonical_answers() {
                 locale.tag()
             );
 
-            if cancel {
-                app.view_stack.handle_key(KeyEvent::from(KeyCode::Down));
-            }
-            let events = app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter));
+            let events = if cancel {
+                app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter))
+            } else {
+                choose_apply(&mut app)
+            };
             let [ViewEvent::UserInputSubmitted { tool_id, response }] = events.as_slice() else {
                 panic!("{} expected submission, got {events:?}", locale.tag());
             };
@@ -688,7 +728,7 @@ async fn purge_preview_localized_submission_reaches_engine_as_canonical_response
         .user_input_view()
         .expect("purge preview modal");
     let answers = view.answers_for_selection(0);
-    let events = app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter));
+    let events = choose_apply(&mut app);
     let [ViewEvent::UserInputSubmitted { tool_id, response }] = events.as_slice() else {
         panic!("expected localized confirmation, got {events:?}");
     };
@@ -728,10 +768,11 @@ async fn purge_choice_joins_the_transcript_in_the_language_it_was_shown() {
         let mut mock = mock_engine_handle();
         let id = format!("{PREVIEW_REQUEST_ID_PREFIX}transcript");
         present_user_input_request(&mut app, id, preview());
-        if cancel {
-            app.view_stack.handle_key(KeyEvent::from(KeyCode::Down));
-        }
-        let events = app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter));
+        let events = if cancel {
+            app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter))
+        } else {
+            choose_apply(&mut app)
+        };
         let [ViewEvent::UserInputSubmitted { tool_id, response }] = events.as_slice() else {
             panic!("expected submission, got {events:?}");
         };
@@ -791,4 +832,172 @@ fn escape_and_ctrl_c_stop_a_purge_that_is_still_planning() {
     assert!(mock.handle.is_cancelled());
     assert!(app.is_purging, "the engine's own event settles the purge");
     assert!(!app.suppress_stream_events_until_turn_complete);
+}
+
+#[test]
+fn purge_preview_starts_on_cancel() {
+    let mut app = create_test_app();
+    let id = format!("{PREVIEW_REQUEST_ID_PREFIX}default-choice");
+    present_user_input_request(&mut app, id, preview());
+
+    let events = app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter));
+    assert_eq!(submitted_choice(&events), Some(PREVIEW_CANCEL_LABEL));
+}
+
+#[test]
+fn keys_typed_as_the_purge_preview_appears_never_apply_it() {
+    let mut app = create_test_app();
+    let id = format!("{PREVIEW_REQUEST_ID_PREFIX}typed-ahead");
+    present_user_input_request(&mut app, id, preview());
+
+    for code in [KeyCode::Char('k'), KeyCode::Char('1'), KeyCode::Char('n')] {
+        let events = app.view_stack.handle_key(KeyEvent::from(code));
+        assert!(events.is_empty(), "{code:?}: {events:?}");
+    }
+    assert!(click_apply_row(&mut app).is_empty());
+    app.view_stack.handle_key(KeyEvent::from(KeyCode::Up));
+    let events = app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter));
+    assert!(
+        matches!(events.as_slice(), [ViewEvent::StatusToast { .. }]),
+        "{events:?}"
+    );
+    assert_eq!(app.view_stack.top_kind(), Some(ModalKind::UserInput));
+
+    let events = choose_apply(&mut app);
+    assert_eq!(submitted_choice(&events), Some(PREVIEW_APPLY_LABEL));
+}
+
+#[test]
+fn typing_over_a_settled_purge_preview_does_not_apply_it() {
+    let mut app = create_test_app();
+    let id = format!("{PREVIEW_REQUEST_ID_PREFIX}typing");
+    present_user_input_request(&mut app, id, preview());
+    settle_key_guard(&app);
+
+    for ch in "ok1".chars() {
+        let events = app.view_stack.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+        assert!(events.is_empty(), "{ch}: {events:?}");
+    }
+    let events = app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter));
+    assert_eq!(submitted_choice(&events), Some(PREVIEW_CANCEL_LABEL));
+}
+
+#[test]
+fn a_deliberate_digit_or_click_applies_the_purge_preview() {
+    for click in [false, true] {
+        let mut app = create_test_app();
+        let id = format!("{PREVIEW_REQUEST_ID_PREFIX}deliberate-{click}");
+        present_user_input_request(&mut app, id, preview());
+        settle_key_guard(&app);
+        let events = if click {
+            click_apply_row(&mut app)
+        } else {
+            app.view_stack
+                .handle_key(KeyEvent::from(KeyCode::Char('1')))
+        };
+        assert_eq!(submitted_choice(&events), Some(PREVIEW_APPLY_LABEL));
+    }
+}
+
+#[test]
+fn ctrl_c_cancels_an_open_purge_preview() {
+    let mut app = create_test_app();
+    let id = format!("{PREVIEW_REQUEST_ID_PREFIX}ctrl-c");
+    present_user_input_request(&mut app, id.clone(), preview());
+
+    let events = app
+        .view_stack
+        .handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(
+        matches!(
+            events.as_slice(),
+            [ViewEvent::UserInputCancelled { tool_id }] if tool_id == &id
+        ),
+        "{events:?}"
+    );
+    assert!(app.view_stack.is_empty());
+}
+
+#[test]
+fn other_questions_still_answer_at_once_and_ignore_ctrl_c() {
+    let mut request = preview();
+    request.questions[0].intent = None;
+    let mut app = create_test_app();
+    present_user_input_request(&mut app, "ordinary-question".to_string(), request);
+
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert!(app.view_stack.handle_key(ctrl_c).is_empty());
+    let events = app.view_stack.handle_key(KeyEvent::from(KeyCode::Enter));
+    assert_eq!(submitted_choice(&events), Some(PREVIEW_APPLY_LABEL));
+}
+
+#[test]
+fn ctrl_c_while_planning_stops_only_the_purge() {
+    let mut app = create_test_app();
+    app.is_purging = true;
+    app.last_submitted_prompt = Some("earlier prompt".to_string());
+    app.arm_quit();
+    let mock = mock_engine_handle();
+    let mut streaming_text = String::new();
+    let mut clock =
+        codewhale_tui_kit::streaming::StreamDisplayClock::new(std::time::Duration::from_millis(33));
+
+    assert!(ctrl_c_cancel_turn(
+        &mut app,
+        &mock.handle,
+        &mut streaming_text,
+        &mut clock
+    ));
+    assert!(mock.handle.is_cancelled());
+    assert!(app.is_purging, "the engine's own event settles the purge");
+    assert!(!app.suppress_stream_events_until_turn_complete);
+    assert!(app.input.is_empty());
+    assert!(app.quit_armed_until.is_none());
+
+    apply_purge_cancelled(&mut app, "Purge cancelled".to_string());
+    assert!(!app.is_purging);
+}
+
+#[test]
+fn only_the_completion_of_a_cancelled_purge_skips_the_turn_receipts() {
+    use codewhale_engine::core::events::TurnOutcomeStatus;
+
+    let completion = |turn_id: Option<&str>| EngineEvent::TurnComplete {
+        error_source: None,
+        source_accounting: true,
+        turn_id: turn_id.map(str::to_string),
+        submission_id: None,
+        compaction_id: None,
+        usage: codewhale_models::Usage::default(),
+        parent_route_usage: codewhale_models::Usage::default(),
+        routed_usage_dropped_records: 0,
+        status: TurnOutcomeStatus::Completed,
+        error: None,
+        tool_catalog: None,
+        base_url: None,
+    };
+    let cancelled = EngineEvent::PurgeCancelled {
+        message: "Purge cancelled".to_string(),
+    };
+    let started = EngineEvent::PurgeStarted {
+        message: "Preparing".to_string(),
+    };
+    let mut pending = false;
+
+    assert!(!observe_cancelled_purge(&mut pending, &completion(None)));
+
+    assert!(!observe_cancelled_purge(&mut pending, &cancelled));
+    assert!(observe_cancelled_purge(&mut pending, &completion(None)));
+    assert!(!observe_cancelled_purge(&mut pending, &completion(None)));
+
+    observe_cancelled_purge(&mut pending, &cancelled);
+    assert!(!observe_cancelled_purge(
+        &mut pending,
+        &completion(Some("turn-1"))
+    ));
+    assert!(!observe_cancelled_purge(&mut pending, &completion(None)));
+
+    observe_cancelled_purge(&mut pending, &cancelled);
+    observe_cancelled_purge(&mut pending, &started);
+    assert!(!observe_cancelled_purge(&mut pending, &completion(None)));
 }

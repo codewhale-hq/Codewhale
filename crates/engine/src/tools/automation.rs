@@ -543,23 +543,9 @@ fn require_within_session_authority(
             automation.id,
         )));
     }
-    let stored = [
-        ("allow_shell", automation.allow_shell),
-        ("trust_mode", automation.trust_mode),
-        ("auto_approve", automation.auto_approve),
-    ];
-    let (shell, trust, auto) = context.cap_delegated_authority(
-        automation.allow_shell,
-        automation.trust_mode,
-        automation.auto_approve,
-    );
-    let capped = [shell, trust, auto];
-    let above: Vec<&str> = stored
-        .iter()
-        .zip(capped)
-        .filter(|((_, value), capped)| *value == Some(true) && *capped != Some(true))
-        .map(|((name, _), _)| *name)
-        .collect();
+    let above = context
+        .delegated_authority()
+        .exceeded_by_automation(automation);
     if above.is_empty() {
         return Ok(());
     }

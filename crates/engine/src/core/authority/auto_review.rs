@@ -6,6 +6,7 @@
 
 pub use crate::core::authority::RunOrigin;
 
+mod option_values;
 mod routine;
 
 use crate::core::authority::{RiskLevel, ToolCategory, classify_risk, get_tool_category_for_call};
@@ -1814,17 +1815,7 @@ fn shell_params_are_auto_review_routine(
         return false;
     }
 
-    let segments = split_shell_segments_for_review(command);
-    !segments.is_empty()
-        && segments.iter().all(|segment| {
-            !routine::segment_is_runner_class(segment)
-                && matches!(
-                    codewhale_execpolicy::command_safety::analyze_command(segment).level,
-                    codewhale_execpolicy::command_safety::SafetyLevel::Safe
-                        | codewhale_execpolicy::command_safety::SafetyLevel::WorkspaceSafe
-                )
-                || shell_segment_is_exact_readonly_git_probe(segment)
-        })
+    routine::segments_are_on_the_floor(&split_shell_segments_for_review(command), params, workspace)
 }
 
 fn shell_segment_is_exact_readonly_git_probe(segment: &str) -> bool {

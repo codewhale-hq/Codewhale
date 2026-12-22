@@ -1007,7 +1007,7 @@ mod tests {
         assert_eq!(web_state.dist_dir(), Some(root.as_path()));
         let app = axum::Router::new()
             .fallback(move |req: Request| serve_web_dist_request(Arc::clone(&root), req))
-            .layer(super::super::cors_layer(&[]));
+            .layer(super::super::cors_layer(&[], true));
 
         async fn send(
             app: &axum::Router,

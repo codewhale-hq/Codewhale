@@ -71,11 +71,16 @@ impl ExecPolicyConfig {
         let expansion = crate::shell_expand::expand_command(command);
         let prefix_eligible = prefix_grant_is_eligible(command, &expansion);
         let deny_targets: Vec<String> = expansion.deny_commands().map(ToOwned::to_owned).collect();
-        // A command word only known at run time cannot be checked against a
+        // A command or subcommand word only known at run time cannot be checked against a
         // deny pattern: fail closed while any deny pattern is configured, and
         // never let an allow pattern written for the outer command approve
         // nested or unresolved code.
-        if expansion.dynamic && self.rules.values().any(|rules| !rules.deny.is_empty()) {
+        if self
+            .rules
+            .values()
+            .flat_map(|rules| &rules.deny)
+            .any(|rule| expansion.dynamic || expansion.may_complete_rule(rule))
+        {
             return RuleDecision::Deny(
                 "execpolicy: command word cannot be resolved statically while deny rules are in force"
                     .to_string(),

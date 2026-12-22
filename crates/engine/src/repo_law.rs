@@ -25,6 +25,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use codewhale_execpolicy::path_target::{PathTarget, resolve_path_target, same_file};
+
 use crate::project_context::{RepoLawAction, RepoLawRule, load_repo_law_rules};
 use codewhale_tools::patch_preflight::{NormalizedApplyPatchInput, normalize_apply_patch_input};
 
@@ -72,17 +74,18 @@ pub fn repo_law_plan_decision(
     }
 
     // Strongest action wins across all (rule, target) matches.
-    let mut hold: Option<(&RepoLawRule, &str)> = None;
+    let mut hold: Option<(&RepoLawRule, String)> = None;
     for rule in &rules {
         for target in &targets {
-            if rule.globs.is_match(target) {
-                let stronger = matches!(rule.action, RepoLawAction::Block) || hold.is_none();
-                let already_blocking = hold
-                    .as_ref()
-                    .is_some_and(|(held, _)| matches!(held.action, RepoLawAction::Block));
-                if stronger && !already_blocking {
-                    hold = Some((rule, target.as_str()));
-                }
+            let already_blocking = hold
+                .as_ref()
+                .is_some_and(|(held, _)| matches!(held.action, RepoLawAction::Block));
+            let stronger = matches!(rule.action, RepoLawAction::Block) || hold.is_none();
+            if stronger
+                && !already_blocking
+                && let Some(matched) = target.held_by(rule, workspace)
+            {
+                hold = Some((rule, matched));
             }
         }
     }
@@ -107,18 +110,18 @@ pub fn repo_law_plan_decision(
 /// tab-timestamp suffixes stripped, and `/dev/null` (deletion) falling back
 /// to the counterpart path. Missing any shape the tool honors is a hold
 /// bypass, so this deliberately over-collects candidate paths.
-fn write_target_paths(workspace: &Path, input: &Value) -> Vec<String> {
+fn write_target_paths(workspace: &Path, input: &Value) -> Vec<WriteTarget> {
     let mut targets = Vec::new();
     for key in codewhale_tools::param_alias::path_argument_keys().chain(["target", "destination"]) {
         if let Some(path) = input.get(key).and_then(Value::as_str) {
-            push_normalized(&mut targets, workspace, path);
+            push_target(&mut targets, path);
         }
     }
     match normalize_apply_patch_input(input) {
         Ok(NormalizedApplyPatchInput::Replacement { entries, .. }) => {
             for change in entries {
                 if let Some(path) = change.get("path").and_then(Value::as_str) {
-                    push_normalized(&mut targets, workspace, path);
+                    push_target(&mut targets, path);
                 }
             }
         }
@@ -126,25 +129,25 @@ fn write_target_paths(workspace: &Path, input: &Value) -> Vec<String> {
             let mut pending_old: Option<String> = None;
             for line in patch.lines() {
                 if let Some(rest) = line.strip_prefix("*** Update File: ") {
-                    push_normalized(&mut targets, workspace, rest.trim());
+                    push_target(&mut targets, rest.trim());
                 } else if let Some(rest) = line.strip_prefix("*** Add File: ") {
-                    push_normalized(&mut targets, workspace, rest.trim());
+                    push_target(&mut targets, rest.trim());
                 } else if let Some(rest) = line.strip_prefix("*** Delete File: ") {
-                    push_normalized(&mut targets, workspace, rest.trim());
+                    push_target(&mut targets, rest.trim());
                 } else if let Some(rest) = line.strip_prefix("--- ") {
                     // Old path: remember it so a `+++ /dev/null` deletion still
                     // holds the file being removed.
                     pending_old = diff_header_path(rest);
                     if let Some(ref p) = pending_old {
-                        push_normalized(&mut targets, workspace, p);
+                        push_target(&mut targets, p);
                     }
                 } else if let Some(rest) = line.strip_prefix("+++ ") {
                     match diff_header_path(rest) {
-                        Some(new_path) => push_normalized(&mut targets, workspace, &new_path),
+                        Some(new_path) => push_target(&mut targets, &new_path),
                         // `+++ /dev/null` → deletion; the target is the old path.
                         None => {
                             if let Some(old) = pending_old.take() {
-                                push_normalized(&mut targets, workspace, &old);
+                                push_target(&mut targets, &old);
                             }
                         }
                     }
@@ -156,6 +159,66 @@ fn write_target_paths(workspace: &Path, input: &Value) -> Vec<String> {
     targets.sort();
     targets.dedup();
     targets
+        .into_iter()
+        .map(|raw| WriteTarget::new(&raw, workspace))
+        .collect()
+}
+
+struct WriteTarget {
+    spelled: String,
+    landing: Option<PathTarget>,
+}
+
+impl WriteTarget {
+    fn new(raw: &str, workspace: &Path) -> Self {
+        Self {
+            spelled: normalize(raw, workspace),
+            landing: resolve_path_target(raw, workspace),
+        }
+    }
+
+    fn held_by(&self, rule: &RepoLawRule, workspace: &Path) -> Option<String> {
+        if !self.spelled.is_empty() && rule.globs.is_match(&self.spelled) {
+            return Some(self.spelled.clone());
+        }
+        let landing = match self.landing.as_ref()? {
+            PathTarget::Unresolvable => {
+                return Some(format!("{}, which cannot be resolved", self.spelled));
+            }
+            PathTarget::Location { path, .. } => path,
+        };
+        let through_link = |place: &str| format!("{}, which leads to {place}", self.spelled);
+        if let Some(PathTarget::Location { path: root, .. }) = resolve_path_target(".", workspace) {
+            let relative = normalize(&landing.to_string_lossy(), &root);
+            if !relative.is_empty() && rule.globs.is_match(&relative) {
+                return Some(through_link(&relative));
+            }
+        }
+        rule.patterns.iter().find_map(|pattern| {
+            let fixed = fixed_prefix(pattern);
+            let Some(PathTarget::Location { path, redirected }) =
+                resolve_path_target(&fixed, workspace)
+            else {
+                return None;
+            };
+            if fixed == *pattern && same_file(&path, landing) {
+                return Some(through_link(pattern));
+            }
+            let tail = landing.strip_prefix(&path).ok().filter(|_| redirected)?;
+            let protected = normalize(&Path::new(&fixed).join(tail).to_string_lossy(), workspace);
+            rule.globs
+                .is_match(&protected)
+                .then(|| through_link(&protected))
+        })
+    }
+}
+
+fn fixed_prefix(pattern: &str) -> String {
+    pattern
+        .split('/')
+        .take_while(|part| !part.contains(['*', '?', '[', '{', '\\']))
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Parse a unified-diff header path: strip an optional `a/`/`b/` prefix and a
@@ -179,11 +242,8 @@ fn diff_header_path(rest: &str) -> Option<String> {
 /// `resolve_path` does, so an interior `crates/./protocol/x` or
 /// `x/../crates/protocol/x` cannot spell its way past a glob (a confirmed
 /// bypass before this).
-fn push_normalized(targets: &mut Vec<String>, workspace: &Path, raw: &str) {
+fn normalize(raw: &str, workspace: &Path) -> String {
     let trimmed = raw.trim().replace('\\', "/");
-    if trimmed.is_empty() {
-        return;
-    }
     // Make workspace-relative when the tool gave an absolute path inside it.
     let path = Path::new(&trimmed);
     let relative = path.strip_prefix(workspace).unwrap_or(path);
@@ -207,9 +267,12 @@ fn push_normalized(targets: &mut Vec<String>, workspace: &Path, raw: &str) {
             other => parts.push(other.to_string()),
         }
     }
-    let normalized = parts.join("/");
-    if !normalized.is_empty() {
-        targets.push(normalized);
+    parts.join("/")
+}
+
+fn push_target(targets: &mut Vec<String>, raw: &str) {
+    if !raw.trim().is_empty() {
+        targets.push(raw.to_string());
     }
 }
 
@@ -556,5 +619,81 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_and_other_spellings_do_not_hide_a_protected_path() {
+        use std::os::unix::fs::symlink;
+        let root = TempDir::new().unwrap();
+        let workspace = root.path().join("work");
+        let alias = root.path().join("alias");
+        std::fs::create_dir_all(workspace.join("crates/protocol/src")).unwrap();
+        std::fs::create_dir_all(workspace.join("generated")).unwrap();
+        std::fs::write(workspace.join("crates/protocol/wire.rs"), "x").unwrap();
+        std::fs::write(workspace.join("LOCKED.md"), "x").unwrap();
+        write_law(
+            &workspace,
+            r#"{"protected_invariants": [
+                { "text": "frozen", "paths": ["crates/protocol/**", "LOCKED.md", "schema/**"], "action": "block" }
+            ]}"#,
+        );
+        symlink(&workspace, &alias).unwrap();
+        symlink("crates/protocol", workspace.join("shortcut")).unwrap();
+        symlink("crates/protocol/wire.rs", workspace.join("note.rs")).unwrap();
+        symlink("crates/protocol/later.rs", workspace.join("pending.rs")).unwrap();
+        symlink("generated", workspace.join("schema")).unwrap();
+        symlink("crates/protocol", workspace.join("n:")).unwrap();
+        symlink("loop", workspace.join("loop")).unwrap();
+        std::fs::hard_link(workspace.join("LOCKED.md"), workspace.join("twin.md")).unwrap();
+        let real = workspace
+            .canonicalize()
+            .unwrap()
+            .join("crates/protocol/wire.rs");
+        let held = |workspace: &Path, tool: &str, input: Value| {
+            matches!(
+                repo_law_plan_decision(workspace, tool, &input),
+                Some(RepoLawPlanDecision::Block(_))
+            )
+        };
+        for path in [
+            "shortcut/wire.rs",
+            "shortcut/src/new/deep.rs",
+            "n:/wire.rs",
+            "n:/src/new/deep.rs",
+            "note.rs",
+            "pending.rs",
+            "generated/new.json",
+            "twin.md",
+            "loop/file.rs",
+        ] {
+            for tool in ["write_file", "edit_file", "fim_edit"] {
+                assert!(
+                    held(&workspace, tool, json!({ "path": path })),
+                    "{tool} {path}"
+                );
+            }
+            for input in [
+                json!({"replace": [{"path": path}]}),
+                json!({"patch": format!("--- a/{path}\n+++ b/{path}\n@@\n")}),
+                json!({"patch": format!("*** Begin Patch\n*** Update File: {path}\n*** End Patch\n")}),
+            ] {
+                assert!(held(&workspace, "apply_patch", input), "apply_patch {path}");
+            }
+        }
+        assert!(held(&alias, "write_file", json!({ "path": real })));
+        assert!(!held(
+            &workspace,
+            "write_file",
+            json!({"path": "src/free.rs"})
+        ));
+        if workspace.join("CRATES").exists() {
+            for path in ["CRATES/PROTOCOL/new.rs", "SCHEMA/new.json"] {
+                assert!(
+                    held(&workspace, "write_file", json!({ "path": path })),
+                    "{path}"
+                );
+            }
+        }
     }
 }

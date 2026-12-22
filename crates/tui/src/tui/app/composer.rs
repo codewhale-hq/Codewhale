@@ -1212,6 +1212,12 @@ impl App {
         true
     }
 
+    pub fn extend_selection(&mut self, move_cursor: impl FnOnce(&mut Self)) {
+        let anchor = self.selection_anchor.unwrap_or(self.cursor_position);
+        move_cursor(self);
+        self.selection_anchor = (anchor != self.cursor_position).then_some(anchor);
+    }
+
     pub fn move_cursor_left(&mut self) {
         let cursor = self.cursor_position.min(char_count(&self.input));
         self.cursor_position = prev_grapheme_boundary(&self.input, cursor);
@@ -1348,6 +1354,7 @@ impl App {
     /// destruction is recoverable with `Ctrl+Z` / the draft history.
     pub fn delete_selection(&mut self) -> bool {
         let Some((start, end)) = self.selection_range() else {
+            self.selection_anchor = None;
             return false;
         };
         if start == 0 && end == char_count(&self.input) {
@@ -1784,7 +1791,7 @@ impl App {
             // model as prose (#5925). Put the text back and say so.
             tracing::warn!(
                 target: "startup_input",
-                submitted = %input,
+                submitted_chars = input.chars().count(),
                 "a command line stopped looking like a command before dispatch; holding it in the composer"
             );
             self.input = input;
@@ -2114,3 +2121,6 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod collapsed_selection_tests;

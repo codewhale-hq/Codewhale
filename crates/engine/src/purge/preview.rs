@@ -2,10 +2,14 @@ use std::fmt::Write;
 
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_models::{ContentBlock, Message};
+use codewhale_runtime::fast_hash::FastHashSet;
 use regex::Regex;
 use serde::Serialize;
 
-use super::{PurgeOp, TEXT_SNIPPET_CHARS, block_content_text, expand_purge_targets, truncate_str};
+use super::{
+    PurgeExpansion, PurgeOp, TEXT_SNIPPET_CHARS, block_content_text, block_text_mut,
+    expand_purge_targets, truncate_str,
+};
 use crate::tools::user_input::{
     UserInputIntent, UserInputOption, UserInputQuestion, UserInputRequest, UserInputResponse,
 };
@@ -58,23 +62,47 @@ pub struct PurgeMatch {
     pub occurrences: usize,
 }
 
-impl PurgePreview {
-    pub fn new(messages: &[Message], ops: &[PurgeOp]) -> Self {
-        let changes = ops
-            .iter()
-            .map(|op| match op {
-                PurgeOp::Remove { msg_id } => {
-                    PurgeChange::Remove(PurgeTarget::new(messages, *msg_id))
+pub(super) struct ResolvedPurge {
+    pub(super) expansion: PurgeExpansion,
+    pub(super) changes: Vec<PurgeChange>,
+    pub(super) edited: Vec<Message>,
+}
+
+pub(super) fn resolve_purge(messages: &[Message], ops: &[PurgeOp]) -> ResolvedPurge {
+    let expansion = expand_purge_targets(messages, ops);
+    let mut edited = messages.to_vec();
+    let mut listed = FastHashSet::default();
+    let mut changes = Vec::with_capacity(ops.len());
+    for op in ops {
+        match op {
+            PurgeOp::Remove { msg_id } => {
+                let idx = msg_id.saturating_sub(1);
+                if expansion.removed.contains(&idx) && listed.insert(idx) {
+                    changes.push(PurgeChange::Remove(PurgeTarget::new(messages, *msg_id)));
                 }
-                PurgeOp::Offload { msg_id } => {
-                    PurgeChange::Offload(PurgeTarget::new(messages, *msg_id))
+            }
+            PurgeOp::Offload { msg_id } => {
+                let idx = msg_id.saturating_sub(1);
+                if expansion.offloaded.contains(&idx) && listed.insert(idx) {
+                    changes.push(PurgeChange::Offload(PurgeTarget::new(messages, *msg_id)));
                 }
-                PurgeOp::Replace {
-                    msg_id,
-                    block_idx,
-                    pattern,
-                    with,
-                } => PurgeChange::Replace {
+            }
+            PurgeOp::Replace {
+                msg_id,
+                block_idx,
+                pattern,
+                with,
+            } => {
+                let idx = msg_id.saturating_sub(1);
+                if expansion.removed.contains(&idx) || expansion.offloaded.contains(&idx) {
+                    continue;
+                }
+                let matched = edited
+                    .get_mut(idx)
+                    .and_then(|message| message.content.get_mut(*block_idx))
+                    .and_then(block_text_mut)
+                    .and_then(|text| PurgeMatch::replace_all(text, pattern, with));
+                changes.push(PurgeChange::Replace {
                     message: *msg_id,
                     block: *block_idx,
                     pattern: escape_preview_text(&truncate_str(
@@ -82,12 +110,23 @@ impl PurgePreview {
                         REPLACE_SNIPPET_CHARS,
                     )),
                     with: escape_preview_text(&truncate_str(with, REPLACE_SNIPPET_CHARS)),
-                    matched: PurgeMatch::find(messages, *msg_id, *block_idx, pattern),
-                },
-            })
-            .collect();
+                    matched,
+                });
+            }
+        }
+    }
+    ResolvedPurge {
+        expansion,
+        changes,
+        edited,
+    }
+}
 
-        let expansion = expand_purge_targets(messages, ops);
+impl PurgePreview {
+    pub fn new(messages: &[Message], ops: &[PurgeOp]) -> Self {
+        let ResolvedPurge {
+            expansion, changes, ..
+        } = resolve_purge(messages, ops);
         let paired_change = |&(idx, paired): &(usize, usize), offloaded| PairedPurgeChange {
             target: PurgeTarget::new(messages, idx + 1),
             paired_with: paired + 1,
@@ -213,22 +252,16 @@ impl PurgeTarget {
 }
 
 impl PurgeMatch {
-    fn find(
-        messages: &[Message],
-        msg_id: usize,
-        block_idx: usize,
-        pattern: &Regex,
-    ) -> Option<Self> {
-        let text = messages
-            .get(msg_id.checked_sub(1)?)
-            .and_then(|message| message.content.get(block_idx))
-            .map(block_content_text)?;
+    fn replace_all(text: &mut String, pattern: &Regex, with: &str) -> Option<Self> {
         let mut matches = pattern.find_iter(text);
         let first = matches.next()?;
-        Some(Self {
+        let matched = Self {
             text: escape_preview_text(&truncate_str(first.as_str(), TEXT_SNIPPET_CHARS)),
             occurrences: 1 + matches.count(),
-        })
+        };
+        let replaced = pattern.replace_all(text, with).into_owned();
+        *text = replaced;
+        Some(matched)
     }
 }
 

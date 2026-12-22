@@ -120,6 +120,7 @@ fn workflow_draft_instruction(id: &str, objective: Option<&str>) -> String {
         id: id.to_string(),
         objective: objective.map(ToOwned::to_owned),
         source_path: None,
+        source_sha256: None,
     };
     let encoded =
         serde_json::to_string(&envelope).expect("workflow draft envelope is serializable");
@@ -131,11 +132,12 @@ fn workflow_draft_instruction(id: &str, objective: Option<&str>) -> String {
     )
 }
 
-fn workflow_source_draft_instruction(id: &str, source_path: &str) -> String {
+fn workflow_source_draft_instruction(id: &str, source_path: &str, sha256: String) -> String {
     let envelope = WorkflowDraftEnvelope {
         id: id.to_string(),
         objective: None,
         source_path: Some(source_path.to_string()),
+        source_sha256: Some(sha256),
     };
     let encoded = serde_json::to_string(&envelope).expect("workflow source draft is serializable");
     format!(
@@ -149,21 +151,39 @@ fn workflow_source_draft_instruction(id: &str, source_path: &str) -> String {
 fn workflow_confirm_instruction(draft: &WorkflowDraftEnvelope) -> String {
     let encoded = serde_json::to_string(draft).expect("workflow confirmation is serializable");
     if let Some(source_path) = draft.source_path.as_deref() {
+        let sha256 = draft.source_sha256.as_deref().unwrap_or_default();
         return format!(
             "{WORKFLOW_CONFIRM_INSTRUCTION_PREFIX}{encoded}\n\
              The user explicitly confirmed the saved Workflow source at {source_path:?}. Call the \
-             canonical `workflow` tool with `source_path` set to that exact relative path. Run the \
+             canonical `workflow` tool with `source_path` set to that exact relative path and \
+             `source_sha256` set to {sha256:?}. If the tool reports that the file changed, stop and \
+             tell the user to draft it again. Run the \
              saved definition as-is; do not rewrite or replace it. Keep the existing approval, \
              budget, cancellation, and receipt behavior."
         );
     }
     format!(
         "{WORKFLOW_CONFIRM_INSTRUCTION_PREFIX}{encoded}\n\
-         The user explicitly confirmed the Workflow proposal from the preceding review turn. \
-         Execute that reviewed plan through the canonical `workflow` tool now. Keep the existing \
+         The user explicitly confirmed the Workflow proposal in your first reply to draft {id}. \
+         Later messages do not change it. Execute that reviewed plan through the canonical `workflow` tool now. Keep the existing \
          approval, budget, scheduling, cancellation, and receipt behavior; do not teach or restate \
-         the tool schema."
+         the tool schema.",
+        id = draft.id
     )
+}
+
+fn source_changed_since_review(
+    host: &dyn CommandWorkflowContext,
+    draft: &WorkflowDraftEnvelope,
+) -> Option<String> {
+    let path = draft.source_path.as_deref()?;
+    match host.source_sha256(path) {
+        Ok(current) if draft.source_sha256.as_deref() == Some(current.as_str()) => None,
+        Ok(_) => Some(format!(
+            "{path} is not the file that was reviewed. Run /workflow run {path} to review it again."
+        )),
+        Err(reason) => Some(format!("{path} cannot be confirmed: {reason}")),
+    }
 }
 
 fn workflow<A: From<WorkflowInstruction>>(
@@ -201,6 +221,9 @@ fn parse_workflow_control_action<A: From<WorkflowInstruction>>(
     match verb {
         "confirm" if rest.is_empty() => Some(match review.pending_draft() {
             PendingWorkflowDraft::Ready(draft) => {
+                if let Some(reason) = source_changed_since_review(host, &draft) {
+                    return Some(CommandResult::error(reason));
+                }
                 let display = match draft.source_path.as_deref() {
                     Some(path) => workflow_display("Workflow file confirmed: ", Some(path)),
                     None => workflow_display("Workflow confirmed: ", draft.objective.as_deref()),
@@ -240,13 +263,17 @@ fn parse_workflow_control_action<A: From<WorkflowInstruction>>(
                     "Workflow source must be a bounded relative path inside this workspace.",
                 ));
             }
+            let sha256 = match host.source_sha256(rest) {
+                Ok(sha256) => sha256,
+                Err(reason) => return Some(CommandResult::error(reason)),
+            };
             let id = uuid::Uuid::new_v4().to_string();
             let display = workflow_display("Workflow file draft: ", Some(rest));
             Some(CommandResult::with_message_and_action(
                 "Reviewing the saved workflow. Nothing will run until /workflow confirm.",
                 WorkflowInstruction {
                     display,
-                    instruction: workflow_source_draft_instruction(&id, rest),
+                    instruction: workflow_source_draft_instruction(&id, rest, sha256),
                 }
                 .into(),
             ))
@@ -468,6 +495,9 @@ mod tests {
             fn settings(&self) -> codewhale_command_contract::config::CommandWorkflowSummary {
                 panic!("unexpected settings read")
             }
+            fn source_sha256(&self, _: &str) -> Result<String, String> {
+                panic!("unexpected source read")
+            }
         }
 
         let CommandHandler::Contextual { handler, .. } =
@@ -508,6 +538,9 @@ mod tests {
                     goal_max_continuations: 10,
                     goal_enforce_token_budget: true,
                 }
+            }
+            fn source_sha256(&self, _: &str) -> Result<String, String> {
+                panic!("unexpected source read")
             }
         }
 

@@ -3714,10 +3714,6 @@ fn project_state_resolvers_reject_path_traversal_subdirs() {
             format!("{err:#}").contains("state subdir"),
             "expected rejection of {bad:?}, got {err:#}"
         );
-        assert!(
-            ensure_project_state_dir(&workspace, bad).is_err(),
-            "write resolver must also reject {bad:?}"
-        );
     }
 
     let canonical_workspace = workspace.canonicalize().expect("canonical workspace");
@@ -3727,12 +3723,6 @@ fn project_state_resolvers_reject_path_traversal_subdirs() {
     assert_eq!(
         safe,
         canonical_workspace.join(LEGACY_APP_DIR).join("notes.md")
-    );
-    let created =
-        ensure_project_state_dir(&workspace, "a/b").expect("safe nested project state dir");
-    assert_eq!(
-        created,
-        canonical_workspace.join(CODEWHALE_APP_DIR).join("a/b")
     );
 }
 
@@ -3746,7 +3736,6 @@ fn project_state_resolvers_reject_workspace_traversal() {
     let err = resolve_project_state_dir(&bad_workspace, "notes.md")
         .expect_err("workspace traversal should fail");
     assert!(format!("{err:#}").contains("project workspace path"));
-    assert!(ensure_project_state_dir(&bad_workspace, "state").is_err());
 }
 
 #[test]

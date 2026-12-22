@@ -66,6 +66,8 @@ struct FrozenFleetMember {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     external_agent_transport: Option<String>,
     max_spawn_depth: Option<u32>,
+    #[serde(default)]
+    permissions: FleetProfilePermissions,
     origin: ProfileOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     native_preset: Option<codewhale_plugins::composition_scope::NativePresetRef>,
@@ -90,6 +92,7 @@ impl FrozenFleetMember {
             external_agent: profile.profile.external_agent.clone(),
             external_agent_transport: profile.profile.external_agent_transport.clone(),
             max_spawn_depth: profile.profile.delegation.max_spawn_depth,
+            permissions: profile.profile.permissions.clone(),
             origin: profile.origin,
             native_preset: profile.native_preset.clone(),
         }
@@ -118,9 +121,7 @@ impl FrozenFleetMember {
                 reasoning_effort: self.reasoning_effort,
                 external_agent: self.external_agent,
                 external_agent_transport: self.external_agent_transport,
-                // Authority is always derived from live Runtime policy. A
-                // Fleet identity snapshot cannot persist or grant it.
-                permissions: FleetProfilePermissions::default(),
+                permissions: self.permissions,
                 delegation: FleetDelegationHints {
                     max_spawn_depth: self.max_spawn_depth,
                     max_concurrency: None,
@@ -679,12 +680,6 @@ fn validate_fleet_reasoning_effort(
     );
 }
 
-/// Build a sub-agent worker spec after resolving workspace Fleet profile input.
-///
-/// This keeps Fleet and sub-agents on the same runtime substrate: profile files
-/// and task-level role/loadout intent are composed into the existing
-/// `AgentWorkerSpec` / `WorkerRuntimeProfile` pair, then optionally intersected
-/// with a parent profile when the caller has one.
 /// A worker workspace is isolated when it is a linked git worktree that sits
 /// outside the coordinating manager's workspace (and does not contain it):
 /// its mutations cannot overlap the shared checkout, so its launch manifest
@@ -703,6 +698,7 @@ fn worker_workspace_is_isolated(
     worker.join(".git").is_file()
 }
 
+/// Build a sub-agent worker spec after resolving workspace Fleet profile input.
 #[allow(clippy::too_many_arguments)]
 pub fn fleet_task_to_worker_spec_with_profiles(
     worker_id: &str,
@@ -755,10 +751,13 @@ pub fn fleet_task_to_worker_spec_with_profiles(
     if let Some(reasoning_effort) = effective_fleet_reasoning_effort(agent_profile) {
         requested_runtime.reasoning_effort = Some(reasoning_effort);
     }
-    if let Some(agent_profile) = agent_profile
-        && let Some(profile_depth) = agent_profile.profile.delegation.max_spawn_depth
-    {
-        requested_runtime.max_spawn_depth = requested_runtime.max_spawn_depth.min(profile_depth);
+    if let Some(agent_profile) = agent_profile {
+        let external =
+            resolve_external_agent_from_parts(worker_profile, Some(agent_profile)) != (None, None);
+        agent_profile.narrow_worker(&agent_type, external, &mut requested_runtime)?;
+        if let Some(depth) = agent_profile.profile.delegation.max_spawn_depth {
+            requested_runtime.max_spawn_depth = requested_runtime.max_spawn_depth.min(depth);
+        }
     }
     let runtime_profile = parent_runtime_profile
         .map(|parent| parent.derive_child(&requested_runtime))

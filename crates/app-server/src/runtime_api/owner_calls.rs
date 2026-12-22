@@ -580,8 +580,10 @@ async fn execute_native(
                     codewhale_engine::automation_manager::AutomationStatus::Paused,
                 )
             };
+            let authority = authority::CallerAuthority::owner(&state);
             return native_response(api(set_automation_status_in_workspace(
                 state,
+                authority,
                 params.automation_id,
                 query,
                 headers,

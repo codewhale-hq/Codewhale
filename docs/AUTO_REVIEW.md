@@ -36,6 +36,22 @@ single `head`, `tail` or literal `grep` filter. It does not include
 `cargo run`, non-routine `make` targets, `git add`, `git commit`, discard
 flags, or anything your own block rules name.
 
+A command is allowed only when its whole argument list is recognized. The
+program is written as a bare name, each option is one the floor knows, and
+each path a write takes stays inside the workspace from the directory it runs
+in. Options are read as the real tool reads them, in every spelling of the
+target directory. These go to the reviewer:
+
+- Package installers and project build tools: `pip install`, `npm install`,
+  `npm ci`, `npm update`, `npm outdated`, `cmake` and `ninja`.
+- Options that run a program or write a file.
+- Commands that change shell variables or settings, including `set` with
+  arguments.
+- An option the floor does not know, or a shortened long option.
+- A program named by path or run with an environment assignment or wrapper.
+- `cp` and `mv` of hidden files or folders, and a recursive copy into the
+  current folder.
+
 **Blocks** outright:
 
 - Package and release publishing: `npm publish`, `cargo publish`,

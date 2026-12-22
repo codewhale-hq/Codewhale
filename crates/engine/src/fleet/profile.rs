@@ -7,6 +7,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::reasoning_preference::ReasoningEffort;
+use codewhale_agent_contract::role::FleetRole as FleetRuntimeRole;
+use codewhale_agent_contract::worker_profile::{ShellPolicy, WorkerRuntimeProfile};
 
 pub use codewhale_config::{
     FleetDelegationHints, FleetLoadout, FleetProfile, FleetProfilePermissions, FleetRole, FleetSlot,
@@ -1200,7 +1202,8 @@ pub fn parse_agent_profile_document(path: &Path, raw: &str) -> Result<(AgentProf
 }
 
 fn agent_profile_from_toml(path: &Path, parsed: AgentProfileToml) -> Result<AgentProfile> {
-    reject_permission_expansion(path, parsed.tools.as_ref(), parsed.permissions.as_ref())?;
+    let permissions =
+        profile_restrictions(path, parsed.tools.as_ref(), parsed.permissions.as_ref())?;
 
     let whale = parsed.whale.unwrap_or_default();
     whale.validate()?;
@@ -1269,7 +1272,7 @@ fn agent_profile_from_toml(path: &Path, parsed: AgentProfileToml) -> Result<Agen
         reasoning_effort,
         external_agent: whale.external_agent_id,
         external_agent_transport: whale.external_agent_transport,
-        permissions: FleetProfilePermissions::default(),
+        permissions,
         delegation: FleetDelegationHints::default(),
     };
 
@@ -1295,17 +1298,64 @@ pub fn canonical_public_role_name(role: &str) -> String {
     codewhale_agent_contract::role::public_role_label(role)
 }
 
-fn reject_permission_expansion(
+impl AgentProfile {
+    pub fn narrow_runtime(&self, role: &FleetRuntimeRole, runtime: &mut WorkerRuntimeProfile) {
+        let restrictions = &self.profile.permissions;
+        if restrictions.read_only {
+            runtime.permissions.write = false;
+            if matches!(
+                role,
+                FleetRuntimeRole::Worker | FleetRuntimeRole::Builder | FleetRuntimeRole::Custom
+            ) {
+                runtime.shell = runtime.shell.min_with(ShellPolicy::ReadOnly);
+            }
+        }
+        if restrictions.deny_shell {
+            runtime.shell = ShellPolicy::None;
+        }
+    }
+
+    pub fn restriction_label(&self) -> Option<&'static str> {
+        let restrictions = &self.profile.permissions;
+        match (restrictions.read_only, restrictions.deny_shell) {
+            (true, true) => {
+                Some("tools.posture = \"read-only\" and permissions.allow_shell = false")
+            }
+            (true, false) => Some("tools.posture = \"read-only\""),
+            (false, true) => Some("permissions.allow_shell = false"),
+            (false, false) => None,
+        }
+    }
+
+    pub fn narrow_worker(
+        &self,
+        role: &FleetRuntimeRole,
+        external_agent: bool,
+        runtime: &mut WorkerRuntimeProfile,
+    ) -> Result<()> {
+        if external_agent && let Some(restriction) = self.restriction_label() {
+            bail!(
+                "agent profile '{}' sets {restriction}, which Codewhale cannot enforce on an external agent; use a native model or remove the restriction",
+                self.id
+            );
+        }
+        self.narrow_runtime(role, runtime);
+        Ok(())
+    }
+}
+
+fn profile_restrictions(
     path: &Path,
     tools: Option<&AgentProfileTools>,
     permissions: Option<&AgentProfilePermissionsToml>,
-) -> Result<()> {
+) -> Result<FleetProfilePermissions> {
+    let mut restrictions = FleetProfilePermissions::default();
     if let Some(posture) = tools
         .and_then(|tools| tools.posture.as_deref())
         .and_then(trimmed_non_empty)
     {
         match posture {
-            "read-only" | "readonly" | "read_only" => {}
+            "read-only" | "readonly" | "read_only" => restrictions.read_only = true,
             other => bail!(
                 "agent profile {} tools.posture={other:?} would widen permissions; use FleetProfile policy for grants",
                 path.display()
@@ -1332,8 +1382,9 @@ fn reject_permission_expansion(
                 path.display()
             );
         }
+        restrictions.deny_shell = permissions.allow_shell == Some(false);
     }
-    Ok(())
+    Ok(restrictions)
 }
 
 fn validate_agent_profile_token(path: &Path, field: &str, value: &str) -> Result<()> {
@@ -2505,6 +2556,74 @@ models = ["glm-5.2", "deepseek-v4-pro"]
     }
 
     #[test]
+    fn profile_restrictions_reach_the_fleet_worker_and_survive_freezing() {
+        use crate::fleet::worker_runtime::{
+            fleet_task_to_worker_spec_with_profiles, freeze_fleet_task_members,
+        };
+        let tmp = TempDir::new().unwrap();
+        let agents_dir = tmp.path().join(WORKSPACE_AGENT_PROFILE_DIR);
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        for (id, body) in [
+            ("plain", ""),
+            ("quiet", "[permissions]\nallow_shell = false\n"),
+            ("reader", "[tools]\nposture = \"read-only\"\n"),
+        ] {
+            write_profile(
+                &agents_dir,
+                &format!("{id}.toml"),
+                &format!("id = \"{id}\"\nbase_role = \"worker\"\n{body}"),
+            );
+        }
+        let profiles = load_workspace_agent_profiles(tmp.path()).unwrap();
+        let worker: codewhale_protocol::fleet::FleetWorkerSpec = serde_json::from_value(
+            serde_json::json!({"id": "w", "name": "W", "host": {"type": "local"}}),
+        )
+        .unwrap();
+        let build = |id: &str, external: Option<&str>, frozen: bool| {
+            let mut tasks: Vec<codewhale_protocol::fleet::FleetTaskSpec> =
+                serde_json::from_value(serde_json::json!([{
+                    "id": "t", "name": "T", "instructions": "Do it.",
+                    "worker": {"agent_profile": id, "external_agent": external},
+                    "workspace": {"writable_paths": ["src"]}
+                }]))
+                .unwrap();
+            let available: &[AgentProfile] = if frozen {
+                freeze_fleet_task_members(&mut tasks, &profiles, false).unwrap();
+                &[]
+            } else {
+                &profiles
+            };
+            fleet_task_to_worker_spec_with_profiles(
+                "w",
+                "run",
+                &tasks[0],
+                &worker,
+                "auto",
+                tmp.path(),
+                tmp.path(),
+                available,
+                None,
+            )
+        };
+        for frozen in [false, true] {
+            for (id, write, shell) in [
+                ("plain", true, ShellPolicy::Full),
+                ("quiet", true, ShellPolicy::None),
+                ("reader", false, ShellPolicy::ReadOnly),
+            ] {
+                let spec = build(id, None, frozen).unwrap();
+                assert_eq!(spec.runtime_profile.permissions.write, write, "{id}");
+                assert_eq!(spec.runtime_profile.shell, shell, "{id}");
+            }
+            for id in ["quiet", "reader"] {
+                let error = build(id, Some("claude"), frozen).unwrap_err().to_string();
+                assert!(error.contains("external agent"), "{error}");
+            }
+            build("plain", Some("claude"), frozen).unwrap();
+        }
+    }
+
+    #[test]
     fn agent_profile_loader_normalizes_project_agent_toml() {
         let tmp = TempDir::new().unwrap();
         let agents_dir = tmp.path().join(WORKSPACE_AGENT_PROFILE_DIR);
@@ -2554,7 +2673,10 @@ posture = "read-only"
         assert_eq!(profile.profile.model.as_deref(), Some("deepseek-v4-pro"));
         assert_eq!(
             profile.profile.permissions,
-            FleetProfilePermissions::default()
+            FleetProfilePermissions {
+                read_only: true,
+                ..Default::default()
+            }
         );
         assert_eq!(profile.source, source);
     }

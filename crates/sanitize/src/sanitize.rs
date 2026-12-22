@@ -256,20 +256,30 @@ pub fn redact_url_for_display(url: &str) -> String {
     parsed.to_string()
 }
 
+fn malformed_url_userinfo_end(after_scheme: &str) -> Option<usize> {
+    let end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    after_scheme[..end]
+        .contains(['@', ':'])
+        .then(|| after_scheme.rfind('@'))
+        .flatten()
+}
+
 fn redact_malformed_url_for_display(url: &str) -> String {
     let Some(scheme_end) = url.find("://") else {
         return url.to_string();
     };
     let scheme = &url[..scheme_end + 3];
     let after_scheme = &url[scheme_end + 3..];
-    let authority_end = after_scheme
-        .find(['/', '?', '#'])
-        .unwrap_or(after_scheme.len());
-    let (authority, suffix) = after_scheme.split_at(authority_end);
-    let masked_authority = match authority.rfind('@') {
-        Some(at_pos) => format!("***:***@{}", &authority[at_pos + 1..]),
-        None => authority.to_string(),
+    let (mask, after_userinfo) = match malformed_url_userinfo_end(after_scheme) {
+        Some(at) => ("***:***@", &after_scheme[at + 1..]),
+        None => ("", after_scheme),
     };
+    let authority_end = after_userinfo
+        .find(['/', '?', '#'])
+        .unwrap_or(after_userinfo.len());
+    let (authority, suffix) = after_userinfo.split_at(authority_end);
     let (before_fragment, fragment) = match suffix.find('#') {
         Some(pos) => (&suffix[..pos], Some(&suffix[pos..])),
         None => (suffix, None),
@@ -280,7 +290,8 @@ fn redact_malformed_url_for_display(url: &str) -> String {
     };
     let mut out = String::with_capacity(url.len());
     out.push_str(scheme);
-    out.push_str(&masked_authority);
+    out.push_str(mask);
+    out.push_str(authority);
     out.push_str(path);
     if let Some(raw_query) = query {
         out.push('?');
@@ -309,14 +320,10 @@ fn malformed_url_has_credentials(url: &str) -> bool {
         return false;
     };
     let after_scheme = &url[scheme_end + 3..];
-    let authority_end = after_scheme
-        .find(['/', '?', '#'])
-        .unwrap_or(after_scheme.len());
-    let (authority, suffix) = after_scheme.split_at(authority_end);
-    if authority.contains('@') {
+    if malformed_url_userinfo_end(after_scheme).is_some() {
         return true;
     }
-    let before_fragment = suffix.split('#').next().unwrap_or("");
+    let before_fragment = after_scheme.split('#').next().unwrap_or("");
     let Some((_, raw_query)) = before_fragment.split_once('?') else {
         return false;
     };
@@ -502,6 +509,30 @@ pub fn redact_json(value: &mut Value, key: Option<&str>) {
     }
 }
 
+/// Sanitize every string in a log record. Unlike [`redact_json`], only exact
+/// credential names hide a whole value, so counters and grouping keys such as
+/// `approval_key` stay readable.
+pub fn redact_log_json(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = sanitize_text(text),
+        Value::Array(items) => items.iter_mut().for_each(redact_log_json),
+        Value::Object(map) => {
+            for (key, value) in map {
+                if value.is_string()
+                    && key_spellings(key)
+                        .iter()
+                        .any(|name| SENSITIVE_KEY_NAMES.contains(&name.as_str()))
+                {
+                    *value = Value::String("[redacted]".to_string());
+                } else {
+                    redact_log_json(value);
+                }
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
 /// Collapse whitespace and neutralize inline backticks for a single-line
 /// export field.
 pub fn inline_text(input: &str) -> String {
@@ -665,6 +696,28 @@ mod tests {
         assert!(!sanitized.contains("very-secret"), "{sanitized}");
         assert!(sanitized.contains("ok=1"), "{sanitized}");
         assert!(contains_secret(malformed));
+    }
+
+    #[test]
+    fn url_redaction_masks_passwords_with_unescaped_delimiters() {
+        for delimiter in ['/', '?', '#'] {
+            let url = format!("https://alice:pa{delimiter}ss@example.com/x");
+            assert!(url::Url::parse(&url).is_err(), "{url}");
+            assert_eq!(
+                redact_url_for_display(&url),
+                "https://***:***@example.com/x"
+            );
+            assert!(contains_secret(&url), "{url}");
+            assert!(!sanitize_text(&format!("see {url}")).contains("alice"));
+        }
+        assert_eq!(
+            redact_url_for_display("https://alice:p@s%zz/word@example.com:bad/x"),
+            "https://***:***@example.com:bad/x"
+        );
+        assert_eq!(
+            redact_url_for_display("https://exa mple.com/a@b"),
+            "https://exa mple.com/a@b"
+        );
     }
 
     #[test]

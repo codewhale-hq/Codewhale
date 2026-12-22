@@ -417,6 +417,7 @@ fn create_session(
             // nonce makes PID reuse irrelevant and deliberately forbids reattach.
             record.state = DurableTerminalState::StaleLost;
             record.updated_at = chrono::Utc::now().to_rfc3339();
+            record.previous = None;
             Box::new(record)
         });
     let pty = portable_pty::native_pty_system();
@@ -2606,6 +2607,33 @@ mod tests {
         assert_eq!(previous.state, DurableTerminalState::StaleLost);
         assert_eq!(previous.last_known_cwd, canonical_workspace);
         assert_ne!(replacement.durable.runtime_nonce, "");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn durable_record_keeps_only_the_immediately_preceding_shell() {
+        let workspace = tempfile::tempdir().unwrap();
+        let name = format!("restart-depth-{}", Uuid::new_v4());
+        let start = || {
+            let session = create_session(
+                OWNER,
+                &name,
+                workspace.path(),
+                codewhale_sandbox::SandboxPolicy::DangerFullAccess,
+                &test_shell_manager(),
+            )
+            .unwrap();
+            let session = session.lock().unwrap();
+            (session.durable.clone(), session.durable_path.clone())
+        };
+        start();
+        let (second, _) = start();
+        let (_, path) = start();
+
+        let stored = load_durable(&path).unwrap().unwrap();
+        let previous = stored.previous.as_deref().unwrap();
+        assert_eq!(previous.session_id, second.session_id);
+        assert!(previous.previous.is_none());
     }
 
     #[test]

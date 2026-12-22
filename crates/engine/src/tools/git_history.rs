@@ -885,12 +885,22 @@ async fn run_git_command_bounded(
     args: &[String],
     timeout: std::time::Duration,
 ) -> Result<Option<Output>, ToolError> {
-    let Some(mut cmd) = codewhale_dependencies::Git::tokio_command() else {
+    if !codewhale_dependencies::Git::available() {
         return Err(ToolError::not_available(
             "git is not installed or not in PATH",
         ));
-    };
-    cmd.args(args).current_dir(working_dir);
+    }
+    let mut cmd = tokio::process::Command::from(
+        codewhale_dependencies::Git::review_base(working_dir)
+            .map_err(|e| ToolError::execution_failed(format!("Failed to prepare git: {e:#}")))?,
+    );
+    cmd.args([
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "core.alternateRefsCommand=",
+    ])
+    .args(args);
     match tokio::time::timeout(
         timeout,
         codewhale_runtime::process_tree::contained_output(&mut cmd),

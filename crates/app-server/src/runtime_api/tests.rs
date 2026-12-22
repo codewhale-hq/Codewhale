@@ -15,6 +15,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::time::sleep;
 use uuid::Uuid;
 
+mod authority;
 mod catalog_parity;
 mod command_catalog;
 #[cfg(unix)]
@@ -26,6 +27,7 @@ mod external_agent_options;
 #[cfg(unix)]
 mod external_agent_quota;
 mod fleet_stream;
+mod goal_token_budget;
 mod headless_catalog;
 #[cfg(any(unix, windows))]
 mod mcp_account_switch;
@@ -3125,7 +3127,7 @@ async fn automation_endpoints_accept_the_permissions_the_owner_chose() -> Result
         spawn_test_server_with_root_token_mobile_workspace_and_overrides(
             root.path().to_path_buf(),
             root.path().join("sessions"),
-            None,
+            Some("owner-token".to_string()),
             false,
             root.path().join("workspace"),
             TestServerOverrides {
@@ -3164,6 +3166,7 @@ async fn automation_endpoints_accept_the_permissions_the_owner_chose() -> Result
         let response = client
             .post(format!("http://{addr}/v1/automations"))
             .json(&body)
+            .bearer_auth("owner-token")
             .send()
             .await?;
         assert_eq!(
@@ -3188,6 +3191,7 @@ async fn automation_endpoints_accept_the_permissions_the_owner_chose() -> Result
             "trust_mode": true,
             "auto_approve": true
         }))
+        .bearer_auth("owner-token")
         .send()
         .await?
         .error_for_status()?
@@ -3218,6 +3222,7 @@ async fn automation_endpoints_accept_the_permissions_the_owner_chose() -> Result
         let response = client
             .patch(format!("http://{addr}/v1/automations/{automation_id}"))
             .json(&patch)
+            .bearer_auth("owner-token")
             .send()
             .await?;
         assert_eq!(response.status(), StatusCode::OK, "patch {label}");
@@ -3228,6 +3233,7 @@ async fn automation_endpoints_accept_the_permissions_the_owner_chose() -> Result
     let run_response = client
         .post(format!("http://{addr}/v1/automations/{automation_id}/run"))
         .json(&json!({}))
+        .bearer_auth("owner-token")
         .send()
         .await?;
     assert_eq!(run_response.status(), StatusCode::OK, "run");
@@ -3249,7 +3255,7 @@ async fn saved_automation_with_elevated_settings_stays_active_and_runnable() -> 
         spawn_test_server_with_root_token_mobile_workspace_and_overrides(
             root.path().to_path_buf(),
             root.path().join("sessions"),
-            None,
+            Some("owner-token".to_string()),
             false,
             root.path().join("workspace"),
             TestServerOverrides {
@@ -3273,6 +3279,7 @@ async fn saved_automation_with_elevated_settings_stays_active_and_runnable() -> 
             "prompt": "summarize",
             "rrule": "FREQ=HOURLY;INTERVAL=1"
         }))
+        .bearer_auth("owner-token")
         .send()
         .await?
         .error_for_status()?
@@ -3290,6 +3297,7 @@ async fn saved_automation_with_elevated_settings_stays_active_and_runnable() -> 
 
     let listed: serde_json::Value = client
         .get(format!("http://{addr}/v1/automations"))
+        .bearer_auth("owner-token")
         .send()
         .await?
         .error_for_status()?
@@ -3306,6 +3314,7 @@ async fn saved_automation_with_elevated_settings_stays_active_and_runnable() -> 
 
     let single: serde_json::Value = client
         .get(format!("http://{addr}/v1/automations/{automation_id}"))
+        .bearer_auth("owner-token")
         .send()
         .await?
         .error_for_status()?
@@ -3323,6 +3332,7 @@ async fn saved_automation_with_elevated_settings_stays_active_and_runnable() -> 
             "trust_mode": true,
             "auto_approve": true
         }))
+        .bearer_auth("owner-token")
         .send()
         .await?
         .error_for_status()?
@@ -10416,7 +10426,7 @@ async fn cors_layer_appends_extra_origins_and_keeps_defaults() -> Result<()> {
     // Router with a single trivial route so we can issue OPTIONS preflights
     // and observe the response headers.
     let extra = vec!["http://localhost:5173".to_string()];
-    let layer = cors_layer(&extra);
+    let layer = cors_layer(&extra, true);
     let router: Router = Router::new()
         .route("/probe", get(|| async { "ok" }))
         .layer(layer);
@@ -10489,7 +10499,7 @@ fn cors_layer_skips_invalid_origins() {
         "  ".to_string(), // whitespace-only is dropped
     ];
     // Should not panic.
-    let _ = cors_layer(&extras);
+    let _ = cors_layer(&extras, true);
 }
 
 #[tokio::test]
@@ -10505,7 +10515,7 @@ async fn cors_layer_exposes_stream_capabilities_for_allowed_origins() -> Result<
             "event: stream.end\n\n",
         )
     })
-    .layer(cors_layer(&["http://localhost:5173".to_string()]));
+    .layer(cors_layer(&["http://localhost:5173".to_string()], true));
     for origin in ["http://localhost:1420", "http://localhost:5173"] {
         let request = Request::builder()
             .uri("/events")
@@ -18717,7 +18727,7 @@ async fn set_config_response_contains_all_expected_fields() -> Result<()> {
 
 #[tokio::test]
 async fn cors_layer_advertises_exact_supported_headers_and_never_an_extra() -> Result<()> {
-    let layer = cors_layer(&[]);
+    let layer = cors_layer(&[], true);
     let router: Router = Router::new()
         .route("/probe", get(|| async { "ok" }))
         .layer(layer);

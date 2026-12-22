@@ -247,6 +247,9 @@ impl ReviewOutput {
 
     #[must_use]
     pub fn parse(raw: &str) -> Self {
+        if let Some(structured) = Self::from_structured_str(raw) {
+            return structured;
+        }
         if let Some(parsed) = parse_review_output_json(raw) {
             return parsed.normalize();
         }
@@ -262,17 +265,15 @@ impl ReviewOutput {
     /// top-level fields present), unlike [`Self::parse`], which falls
     /// back to wrapping prose.
     pub fn from_structured_str(raw: &str) -> Option<Self> {
-        let candidate = serde_json::from_str::<Value>(raw)
-            .ok()
-            .or_else(|| extract_json_block(raw).and_then(|json| serde_json::from_str(json).ok()))?;
-        let object = candidate.as_object()?;
-        (object.get("summary")?.is_string()
-            && object.get("issues")?.is_array()
-            && object.get("suggestions")?.is_array()
-            && object.get("overall_assessment")?.is_string())
-        .then(|| serde_json::from_value::<ReviewOutput>(candidate).ok())
-        .flatten()
-        .map(Self::normalize)
+        let candidate = match serde_json::from_str::<Value>(raw) {
+            Ok(Value::String(inner)) => return Self::from_structured_str(&inner),
+            Ok(value) => value,
+            Err(_) => final_review_object(raw)?,
+        };
+        is_review_contract(&candidate)
+            .then(|| serde_json::from_value::<ReviewOutput>(candidate).ok())
+            .flatten()
+            .map(Self::normalize)
     }
 
     fn fallback(raw: &str) -> Self {
@@ -1023,6 +1024,10 @@ pub struct ReviewReceipt {
     pub checks_run: Vec<ReviewReceiptCheck>,
     pub findings: ReviewReceiptFindings,
     pub unresolved_risk: ReviewReceiptRisk,
+    /// Whether the reply was read as a structured review. Receipts written
+    /// before this field existed decode as `false`.
+    #[serde(default)]
+    pub review_readable: bool,
     pub review_content_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<ReviewReceiptCoverage>,
@@ -1133,24 +1138,35 @@ pub fn suggestion_provenance(output: &ReviewOutput, diff: &str) -> ReviewReceipt
     suggestions
 }
 
+/// Build a receipt for one review. `review` is `None` when the reply was not a
+/// structured review; its findings are then unknown and stay unresolved.
 #[must_use]
 pub fn build_review_receipt(
     target: impl Into<String>,
     diff: &str,
     provider: impl Into<String>,
     model: impl Into<String>,
-    output: &ReviewOutput,
+    review: Option<&ReviewOutput>,
     review_content: &str,
     checks_run: Vec<ReviewReceiptCheck>,
 ) -> ReviewReceipt {
-    let highest_severity = highest_review_severity(output);
-    let unresolved = !output.issues.is_empty();
+    let review_readable = review.is_some();
+    let unread = ReviewOutput::fallback(review_content);
+    let output = review.unwrap_or(&unread);
+    let highest_severity = if review_readable {
+        highest_review_severity(output)
+    } else {
+        "unknown".to_string()
+    };
+    let unresolved = !review_readable || !output.issues.is_empty();
     let risk_level = if unresolved {
         highest_severity.clone()
     } else {
         "none".to_string()
     };
-    let risk_summary = if unresolved {
+    let risk_summary = if !review_readable {
+        UNREADABLE_REVIEW_RISK.to_string()
+    } else if unresolved {
         format!(
             "{} unresolved review issue(s); highest severity: {highest_severity}",
             output.issues.len()
@@ -1192,6 +1208,7 @@ pub fn build_review_receipt(
             level: risk_level,
             summary: risk_summary,
         },
+        review_readable,
         review_content_sha256: sha256_hex(review_content.as_bytes()),
         coverage: None,
     }
@@ -1243,6 +1260,7 @@ pub fn write_review_receipt(
     Ok(path)
 }
 
+const UNREADABLE_REVIEW_RISK: &str = "The review reply could not be read as a structured review, so its findings are unknown. Read the review text, then run the review again.";
 const MAX_REVIEW_RECEIPT_BYTES: u64 = 4 * 1024 * 1024;
 
 pub fn read_review_receipt(path: &Path) -> anyhow::Result<ReviewReceipt> {
@@ -1368,6 +1386,10 @@ pub fn validate_review_receipt_for_diff(
     }
     if receipt.unresolved_risk.unresolved {
         validation.reason = receipt.unresolved_risk.summary.clone();
+        return validation;
+    }
+    if !receipt.review_readable && receipt.coverage.is_none() {
+        validation.reason = "review receipt does not record that the review reply was readable; run `codewhale review --write-receipt` again".to_string();
         return validation;
     }
     if let Some(check) = receipt
@@ -2307,6 +2329,38 @@ fn normalize_severity(value: &str) -> String {
     super::review_core::normalize_review_severity(value)
 }
 
+fn is_review_contract(value: &Value) -> bool {
+    value["summary"].is_string()
+        && value["issues"].is_array()
+        && value["suggestions"].is_array()
+        && value["overall_assessment"].is_string()
+}
+
+/// Find the one review object in a reply that also carries other text or JSON.
+/// A brace after it, or a second review object that differs, means the reply
+/// may hold findings this parser did not read, so neither is accepted.
+fn final_review_object(raw: &str) -> Option<Value> {
+    let mut found: Option<Value> = None;
+    let mut rest = raw;
+    while let Some(start) = rest.find('{') {
+        let mut values = serde_json::Deserializer::from_str(&rest[start..]).into_iter::<Value>();
+        match values.next() {
+            Some(Ok(value)) if is_review_contract(&value) => {
+                if found.as_ref().is_some_and(|earlier| *earlier != value) {
+                    return None;
+                }
+                rest = &rest[start + values.byte_offset()..];
+                found = Some(value);
+            }
+            _ if found.is_some() => return None,
+            Some(Err(error)) if error.is_eof() => return None,
+            Some(Ok(_)) => rest = &rest[start + values.byte_offset()..],
+            _ => rest = &rest[start + 1..],
+        }
+    }
+    found
+}
+
 fn extract_json_block(raw: &str) -> Option<&str> {
     let start = raw.find('{')?;
     let end = raw.rfind('}')?;
@@ -2894,7 +2948,7 @@ mod tests {
             &diff,
             "fixture",
             "fixture-model",
-            &output,
+            Some(&output),
             &content,
             Vec::new(),
         );
@@ -2919,7 +2973,7 @@ mod tests {
             &diff,
             "fixture",
             "fixture-model",
-            &clean_output,
+            Some(&clean_output),
             &clean_content,
             Vec::new(),
         );
@@ -3000,7 +3054,7 @@ mod tests {
             &diff,
             "fixture",
             "fixture-model",
-            &output,
+            Some(&output),
             &content,
             Vec::new(),
         );
@@ -3356,6 +3410,82 @@ mod tests {
         assert_eq!(structured.summary, "One risk");
     }
 
+    const CLEAN_REVIEW: &str =
+        r#"{"summary":"Looks good","issues":[],"suggestions":[],"overall_assessment":"ok"}"#;
+    const RISKY_REVIEW: &str = r#"{"summary":"unsafe","issues":[{"severity":"blocker","title":"Injection","path":"app.py","line":10}],"suggestions":[],"overall_assessment":"block"}"#;
+
+    fn receipt_verdict(raw: &str) -> (ReviewReceipt, bool) {
+        let diff = "diff --git a/a b/a\n+risk\n";
+        let review = ReviewOutput::from_structured_str(raw);
+        let receipt = build_review_receipt(
+            "working-tree",
+            diff,
+            "fixture",
+            "fixture-model",
+            review.as_ref(),
+            raw,
+            Vec::new(),
+        );
+        let passed = validate_review_receipt_for_diff(diff, &receipt, None).passed;
+        (receipt, passed)
+    }
+
+    #[test]
+    fn review_receipt_never_passes_an_unreadable_review() {
+        let truncated = &RISKY_REVIEW[..RISKY_REVIEW.len() - 20];
+        for raw in [
+            String::new(),
+            "Looks good".to_string(),
+            "{}".to_string(),
+            r#"{"tool_calls":[]}"#.to_string(),
+            r#"{"summary":"unsafe","findings":[{"title":"Injection"}]}"#.to_string(),
+            truncated.to_string(),
+            format!("{CLEAN_REVIEW}\n{truncated}"),
+            format!("{CLEAN_REVIEW}\n{RISKY_REVIEW}"),
+            format!("{RISKY_REVIEW}\n{CLEAN_REVIEW}"),
+            format!(r#"{{"passes":[{CLEAN_REVIEW},{truncated}"#),
+            format!(r#"{{"review":{CLEAN_REVIEW},"blockers":["Injection"#),
+            format!(r#"{{"passes":[{CLEAN_REVIEW},{RISKY_REVIEW}]}}"#),
+        ] {
+            let (receipt, passed) = receipt_verdict(&raw);
+            assert!(!passed, "{raw}");
+            assert!(!receipt.review_readable, "{raw}");
+            assert!(receipt.unresolved_risk.unresolved, "{raw}");
+            assert_eq!(receipt.unresolved_risk.level, "unknown", "{raw}");
+        }
+    }
+
+    #[test]
+    fn review_reply_with_an_aside_keeps_its_findings() {
+        let aside =
+            "Checking.\n```json\n{\"tool_calls\":[{\"name\":\"read_file\"}]}\n```\nfn a() { b }\n";
+        for raw in [
+            format!("{aside}{RISKY_REVIEW}"),
+            format!("{aside}```json\n{RISKY_REVIEW}\n```\nDone."),
+            serde_json::to_string(RISKY_REVIEW).unwrap(),
+        ] {
+            let (receipt, passed) = receipt_verdict(&raw);
+            assert!(!passed, "{raw}");
+            assert!(receipt.review_readable, "{raw}");
+            assert_eq!(receipt.findings.issue_count, 1, "{raw}");
+            assert_eq!(ReviewOutput::parse(&raw).issues.len(), 1, "{raw}");
+        }
+        assert!(receipt_verdict(&format!("{aside}{CLEAN_REVIEW}")).1);
+    }
+
+    #[test]
+    fn review_receipt_from_before_readability_was_recorded_must_be_redone() {
+        let diff = "diff --git a/a b/a\n+risk\n";
+        let (receipt, passed) = receipt_verdict(CLEAN_REVIEW);
+        assert!(passed);
+        let mut value = serde_json::to_value(&receipt).unwrap();
+        value.as_object_mut().unwrap().remove("review_readable");
+        let legacy: ReviewReceipt = serde_json::from_value(value).unwrap();
+        let validation = validate_review_receipt_for_diff(diff, &legacy, None);
+        assert!(!validation.passed);
+        assert!(validation.reason.contains("--write-receipt"));
+    }
+
     #[test]
     fn review_output_fallback_keeps_summary() {
         let output = ReviewOutput::parse("Not JSON");
@@ -3425,7 +3555,7 @@ mod tests {
             diff,
             "deepseek",
             "deepseek-v4-pro",
-            &output,
+            Some(&output),
             "review body",
             vec![ReviewReceiptCheck {
                 name: "cargo test -p codewhale-tui".to_string(),
@@ -3518,7 +3648,7 @@ mod tests {
             &diff,
             "deepseek",
             "deepseek-v4-pro",
-            &output,
+            Some(&output),
             "review body",
             Vec::new(),
         );
@@ -3549,14 +3679,14 @@ mod tests {
         // Receipts written before the provenance field existed are schema v1;
         // the field is additive and serde-defaulted, so they must keep
         // decoding and the schema version must not move.
-        let output = ReviewOutput::parse("Looks good");
+        let output = ReviewOutput::parse(CLEAN_REVIEW);
         let receipt = build_review_receipt(
             "working-tree",
             "diff --git a/a b/a\n",
             "deepseek",
             "deepseek-v4-flash",
-            &output,
-            "Looks good",
+            Some(&output),
+            CLEAN_REVIEW,
             Vec::new(),
         );
         let mut value = serde_json::to_value(&receipt).expect("serialize");
@@ -3578,14 +3708,14 @@ mod tests {
     fn write_review_receipt_accepts_override_path() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("nested").join("receipt.json");
-        let output = ReviewOutput::parse("Looks good");
+        let output = ReviewOutput::parse(CLEAN_REVIEW);
         let receipt = build_review_receipt(
             "staged",
             "diff --git a/a b/a\n",
             "deepseek",
             "deepseek-v4-flash",
-            &output,
-            "Looks good",
+            Some(&output),
+            CLEAN_REVIEW,
             Vec::new(),
         );
 
@@ -3601,14 +3731,14 @@ mod tests {
     #[test]
     fn review_receipt_validation_passes_matching_clean_receipt() {
         let diff = "diff --git a/a b/a\n+ok\n";
-        let output = ReviewOutput::parse("Looks good");
+        let output = ReviewOutput::parse(CLEAN_REVIEW);
         let receipt = build_review_receipt(
             "working-tree",
             diff,
             "deepseek",
             "deepseek-v4-flash",
-            &output,
-            "Looks good",
+            Some(&output),
+            CLEAN_REVIEW,
             vec![ReviewReceiptCheck {
                 name: "cargo test".to_string(),
                 status: "passed".to_string(),
@@ -3627,14 +3757,14 @@ mod tests {
 
     #[test]
     fn review_receipt_validation_rejects_changed_diff() {
-        let output = ReviewOutput::parse("Looks good");
+        let output = ReviewOutput::parse(CLEAN_REVIEW);
         let receipt = build_review_receipt(
             "working-tree",
             "diff --git a/a b/a\n+old\n",
             "deepseek",
             "deepseek-v4-flash",
-            &output,
-            "Looks good",
+            Some(&output),
+            CLEAN_REVIEW,
             Vec::new(),
         );
 
@@ -3670,7 +3800,7 @@ mod tests {
             diff,
             "deepseek",
             "deepseek-v4-flash",
-            &output,
+            Some(&output),
             "Risk found",
             Vec::new(),
         );
@@ -3688,14 +3818,14 @@ mod tests {
     #[test]
     fn review_receipt_validation_rejects_failed_check() {
         let diff = "diff --git a/a b/a\n+ok\n";
-        let output = ReviewOutput::parse("Looks good");
+        let output = ReviewOutput::parse(CLEAN_REVIEW);
         let receipt = build_review_receipt(
             "working-tree",
             diff,
             "deepseek",
             "deepseek-v4-flash",
-            &output,
-            "Looks good",
+            Some(&output),
+            CLEAN_REVIEW,
             vec![ReviewReceiptCheck {
                 name: "cargo test".to_string(),
                 status: "failed".to_string(),
@@ -3715,14 +3845,14 @@ mod tests {
     #[test]
     fn review_receipt_validation_rejects_attached_not_run_check() {
         let diff = "diff --git a/a b/a\n+ok\n";
-        let output = ReviewOutput::parse("Looks good");
+        let output = ReviewOutput::parse(CLEAN_REVIEW);
         let receipt = build_review_receipt(
             "working-tree",
             diff,
             "deepseek",
             "deepseek-v4-flash",
-            &output,
-            "Looks good",
+            Some(&output),
+            CLEAN_REVIEW,
             vec![ReviewReceiptCheck {
                 name: "cargo test".to_string(),
                 status: "not_run".to_string(),

@@ -59,7 +59,8 @@ fn rotate_if_oversized(path: &std::path::Path) {
     let _ = fs::rename(path, std::path::Path::new(&rolled));
 }
 
-fn append_event(path: &Path, event: &str, details: Value) -> anyhow::Result<()> {
+fn append_event(path: &Path, event: &str, mut details: Value) -> anyhow::Result<()> {
+    codewhale_sanitize::sanitize::redact_log_json(&mut details);
     let path = path.to_path_buf();
     let parent = path.parent().map(|p| p.to_path_buf());
     if let Some(ref parent) = parent {
@@ -130,6 +131,25 @@ mod tests {
         super::log_sensitive_event_in(dir.path(), "test.event", serde_json::json!({"k": 1}));
         let log = std::fs::read_to_string(dir.path().join("audit.log")).expect("audit.log");
         assert!(log.contains("\"event\":\"test.event\""), "{log}");
+    }
+
+    #[test]
+    fn events_do_not_record_credentials() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        super::log_sensitive_event_in(
+            dir.path(),
+            "tool.approval.prompted",
+            serde_json::json!({
+                "tool_name": "exec_shell",
+                "description": "curl -H 'Authorization: Bearer hidden-bearer-value' https://user:hidden-pass@example.com/x",
+                "approval_key": "shell:exec_shell:0123abcd",
+                "nested": [{"password": "hidden-field"}],
+            }),
+        );
+        let log = std::fs::read_to_string(dir.path().join("audit.log")).expect("audit.log");
+        assert!(!log.contains("hidden-"), "{log}");
+        assert!(log.contains("curl"), "{log}");
+        assert!(log.contains("shell:exec_shell:0123abcd"), "{log}");
     }
 
     #[test]

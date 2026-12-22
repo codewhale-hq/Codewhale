@@ -520,6 +520,7 @@ async fn execute_command(
         ControlCommand::Interrupt => {
             let had_active_work = app.is_loading
                 || app.is_compacting
+                || app.is_purging
                 || app.manual_compaction_queued
                 || app.goal_continuation_waiting
                 || app.paused
@@ -1104,6 +1105,32 @@ mod tests {
         // told it timed out, so it must not run (a retry would duplicate it).
         let pending = rx.try_recv().expect("verb stayed queued");
         assert!(!pending.claim(), "a withdrawn verb must not execute");
+    }
+
+    #[tokio::test]
+    async fn interrupt_verb_stops_a_purge_in_an_idle_session() {
+        for purging in [false, true] {
+            let temp = tempfile::TempDir::new().expect("temp dir");
+            let mut app = crate::tui::test_support::test_app_with_options(
+                crate::tui::test_support::test_tui_options(temp.path()),
+            );
+            app.is_purging = purging;
+            let mock = codewhale_engine::core::engine::mock_engine_handle();
+            let response = execute_command(
+                &mut app,
+                &codewhale_runtime::config::Config::default(),
+                &mock.handle,
+                &mut String::new(),
+                &mut StreamDisplayClock::default(),
+                "1".into(),
+                ControlCommand::Interrupt,
+            )
+            .await;
+            let value: serde_json::Value =
+                serde_json::from_str(&response).expect("response is json");
+            assert_eq!(value["result"]["cancelled"], purging);
+            assert_eq!(mock.handle.is_cancelled(), purging);
+        }
     }
 
     #[cfg(unix)]

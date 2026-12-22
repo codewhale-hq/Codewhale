@@ -22,7 +22,6 @@ use crate::work_graph::{
     CancelOutcome, OperationIntent, OperationObservation, OperationOwnerSnapshot, OwnerState,
     task_owner_snapshot,
 };
-use codewhale_dependencies::ExternalTool;
 use codewhale_execpolicy::command_safety::{SafetyAnalysis, SafetyLevel, analyze_command};
 
 const MAX_SUMMARY_CHARS: usize = 900;
@@ -810,11 +809,10 @@ impl TasksTool {
         let patch_path = manager.artifact_absolute_path(patch_ref);
         let workspace = context.workspace.clone();
         let out = tokio::task::spawn_blocking(move || {
-            codewhale_dependencies::Git::command()
-                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "git not found"))?
+            codewhale_dependencies::Git::workspace_command(&workspace)
+                .map_err(std::io::Error::other)?
                 .args(["apply", "--check"])
                 .arg(&patch_path)
-                .current_dir(&workspace)
                 .output()
         })
         .await
@@ -1302,6 +1300,7 @@ fn sanitize_filename(input: &str) -> String {
 mod tests {
     use super::*;
     use crate::tools::spec::ToolSpec;
+    use codewhale_dependencies::ExternalTool as _;
 
     /// Recording an attempt reads the working-tree patch; repository diff
     /// drivers and clean filters must not run, and the patch stays a patch.

@@ -2191,6 +2191,7 @@ pub(crate) async fn run_event_loop(
     let mut signal_checkpoint = persistence_actor::register_signal_checkpoint();
     let mut current_streaming_text = String::new();
     let mut stream_display_clock = StreamDisplayClock::default();
+    let mut purge_cancelled = false;
     let (translation_tx, mut translation_rx) =
         tokio::sync::mpsc::unbounded_channel::<TranslationEvent>();
     let fallback_translation_client = translation_client;
@@ -2910,6 +2911,7 @@ pub(crate) async fn run_event_loop(
                     continue;
                 }
                 observe_human_request_settlement(app, &event);
+                let ends_cancelled_purge = observe_cancelled_purge(&mut purge_cancelled, &event);
                 // Child approval bookkeeping runs before every filter: it is
                 // keyed by approval id and agent, not by the active session,
                 // so a withdrawal always retires its card (approvals M1).
@@ -3719,6 +3721,7 @@ pub(crate) async fn run_event_loop(
                         }
                         if status == codewhale_engine::core::events::TurnOutcomeStatus::Interrupted
                             && !newer_dispatch_owns_turn_state
+                            && !ends_cancelled_purge
                         {
                             let worked = if turn_elapsed.is_zero() {
                                 completed_user_index
@@ -4076,7 +4079,9 @@ pub(crate) async fn run_event_loop(
                         // see the outcome in the footer (not just the 8-second
                         // composer receipt), regardless of notification method
                         // or platform.
-                        if status == codewhale_engine::core::events::TurnOutcomeStatus::Completed {
+                        if status == codewhale_engine::core::events::TurnOutcomeStatus::Completed
+                            && !ends_cancelled_purge
+                        {
                             let tool_count = app.tool_evidence.len();
                             let mut receipt = "✓ turn completed".to_string();
                             if tool_count > 0 {
@@ -4449,8 +4454,7 @@ pub(crate) async fn run_event_loop(
                         app.show_event_notice(message, StatusToastLevel::Success);
                     }
                     EngineEvent::PurgeCancelled { message } => {
-                        app.is_purging = false;
-                        app.show_event_notice(message, StatusToastLevel::Info);
+                        apply_purge_cancelled(app, message);
                     }
                     EngineEvent::PurgeFailed { message } => {
                         app.is_purging = false;
@@ -7426,46 +7430,14 @@ pub(crate) async fn run_event_loop(
                             clear_transcript_selection(app);
                         }
                         CtrlCDisposition::CancelTurn => {
-                            if try_cancel_purge(app, &engine_handle) {
-                                app.disarm_quit();
+                            if ctrl_c_cancel_turn(
+                                app,
+                                &engine_handle,
+                                &mut current_streaming_text,
+                                &mut stream_display_clock,
+                            ) {
                                 continue;
                             }
-                            let compacting = app.is_compacting || app.manual_compaction_queued;
-                            if compacting {
-                                try_cancel_compaction(app, &engine_handle);
-                                if !compact_interrupt_should_stop_turn(app) {
-                                    app.disarm_quit();
-                                    continue;
-                                }
-                            }
-                            let was_waiting = app.goal_continuation_waiting;
-                            if !crate::tui::external_agent::interrupt_external_turn(app) {
-                                engine_handle.cancel();
-                            }
-                            if was_waiting {
-                                app.goal_continuation_waiting = false;
-                                app.show_event_notice(
-                                    app.tr(MessageId::GoalContinuationStopped).to_string(),
-                                    StatusToastLevel::Info,
-                                );
-                                app.disarm_quit();
-                                continue;
-                            }
-                            bank_live_turn_time(app);
-                            mark_active_turn_cancelled_locally(app);
-                            current_streaming_text.clear();
-                            stream_display_clock.reset();
-                            let prompt_restored = app.restore_last_submitted_prompt_if_empty();
-                            let base = if prompt_restored {
-                                "Request cancelled; prompt restored to composer"
-                            } else {
-                                "Request cancelled"
-                            };
-                            app.show_event_notice(
-                                parent_stop_status(app, base),
-                                StatusToastLevel::Warning,
-                            );
-                            app.disarm_quit();
                         }
                         CtrlCDisposition::ClearInput => {
                             app.clear_composer_draft();
@@ -7913,16 +7885,10 @@ pub(crate) async fn run_event_loop(
                     if key.modifiers.contains(KeyModifiers::SHIFT)
                         && is_word_cursor_modifier(key.modifiers) =>
                 {
-                    if app.selection_anchor.is_none() {
-                        app.selection_anchor = Some(app.cursor_position);
-                    }
-                    app.move_cursor_word_backward();
+                    app.extend_selection(App::move_cursor_word_backward);
                 }
                 KeyCode::Left if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                    if app.selection_anchor.is_none() {
-                        app.selection_anchor = Some(app.cursor_position);
-                    }
-                    app.move_cursor_left();
+                    app.extend_selection(App::move_cursor_left);
                 }
                 KeyCode::Left if is_word_cursor_modifier(key.modifiers) => {
                     app.clear_selection();
@@ -7936,16 +7902,10 @@ pub(crate) async fn run_event_loop(
                     if key.modifiers.contains(KeyModifiers::SHIFT)
                         && is_word_cursor_modifier(key.modifiers) =>
                 {
-                    if app.selection_anchor.is_none() {
-                        app.selection_anchor = Some(app.cursor_position);
-                    }
-                    app.move_cursor_word_forward();
+                    app.extend_selection(App::move_cursor_word_forward);
                 }
                 KeyCode::Right if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                    if app.selection_anchor.is_none() {
-                        app.selection_anchor = Some(app.cursor_position);
-                    }
-                    app.move_cursor_right();
+                    app.extend_selection(App::move_cursor_right);
                 }
                 KeyCode::Right if is_word_cursor_modifier(key.modifiers) => {
                     app.clear_selection();
@@ -7964,31 +7924,19 @@ pub(crate) async fn run_event_loop(
                     if key.modifiers.contains(KeyModifiers::SHIFT)
                         && key.modifiers.contains(KeyModifiers::CONTROL) =>
                 {
-                    if app.selection_anchor.is_none() {
-                        app.selection_anchor = Some(app.cursor_position);
-                    }
-                    app.move_cursor_start();
+                    app.extend_selection(App::move_cursor_start);
                 }
                 KeyCode::End
                     if key.modifiers.contains(KeyModifiers::SHIFT)
                         && key.modifiers.contains(KeyModifiers::CONTROL) =>
                 {
-                    if app.selection_anchor.is_none() {
-                        app.selection_anchor = Some(app.cursor_position);
-                    }
-                    app.move_cursor_end();
+                    app.extend_selection(App::move_cursor_end);
                 }
                 KeyCode::Home if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                    if app.selection_anchor.is_none() {
-                        app.selection_anchor = Some(app.cursor_position);
-                    }
-                    app.move_cursor_line_start();
+                    app.extend_selection(App::move_cursor_line_start);
                 }
                 KeyCode::End if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                    if app.selection_anchor.is_none() {
-                        app.selection_anchor = Some(app.cursor_position);
-                    }
-                    app.move_cursor_line_end();
+                    app.extend_selection(App::move_cursor_line_end);
                 }
                 KeyCode::Home if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     if let Some(anchor) =
@@ -9392,6 +9340,50 @@ pub(crate) fn bank_live_turn_time(app: &mut App) {
         app.turn_work_durations.insert(user_index, elapsed);
         app.turn_durations_revision = app.turn_durations_revision.wrapping_add(1);
     }
+}
+
+pub(crate) fn ctrl_c_cancel_turn(
+    app: &mut App,
+    engine_handle: &EngineHandle,
+    current_streaming_text: &mut String,
+    stream_display_clock: &mut StreamDisplayClock,
+) -> bool {
+    if try_cancel_purge(app, engine_handle) {
+        app.disarm_quit();
+        return true;
+    }
+    if app.is_compacting || app.manual_compaction_queued {
+        try_cancel_compaction(app, engine_handle);
+        if !compact_interrupt_should_stop_turn(app) {
+            app.disarm_quit();
+            return true;
+        }
+    }
+    let was_waiting = app.goal_continuation_waiting;
+    if !crate::tui::external_agent::interrupt_external_turn(app) {
+        engine_handle.cancel();
+    }
+    if was_waiting {
+        app.goal_continuation_waiting = false;
+        app.show_event_notice(
+            app.tr(MessageId::GoalContinuationStopped).to_string(),
+            StatusToastLevel::Info,
+        );
+        app.disarm_quit();
+        return true;
+    }
+    bank_live_turn_time(app);
+    mark_active_turn_cancelled_locally(app);
+    current_streaming_text.clear();
+    stream_display_clock.reset();
+    let base = if app.restore_last_submitted_prompt_if_empty() {
+        "Request cancelled; prompt restored to composer"
+    } else {
+        "Request cancelled"
+    };
+    app.show_event_notice(parent_stop_status(app, base), StatusToastLevel::Warning);
+    app.disarm_quit();
+    false
 }
 
 fn push_turn_interrupted_record(app: &mut App, worked: Duration) {

@@ -3,6 +3,7 @@ use std::path::Path;
 use codewhale_execpolicy::ToolAskRule;
 use codewhale_execpolicy::canonical_action::canonical_action_alias;
 use codewhale_execpolicy::command_safety::{SafetyLevel, analyze_command};
+use codewhale_execpolicy::path_target::{PathTarget, resolve_path_target};
 use serde_json::Value;
 
 use super::auto_review::{ToolActionKind, credential_upload_texts};
@@ -107,6 +108,22 @@ fn exact_workspace_allow_rules(
             return Vec::new();
         }
     }
+    let reached_through_link = |path: &String| {
+        !matches!(
+            resolve_path_target(path, workspace),
+            None | Some(PathTarget::Location {
+                redirected: false,
+                ..
+            })
+        )
+    };
+    if exact_rules
+        .iter()
+        .filter_map(|rule| rule.path.as_ref())
+        .any(reached_through_link)
+    {
+        return Vec::new();
+    }
     let workspace = workspace.to_string_lossy();
     let Some(workspace) = codewhale_execpolicy::normalize_workspace_scope(workspace.as_ref())
     else {
@@ -169,4 +186,27 @@ fn apply_patch_ask_rules(params: &Value, workspace: &Path) -> Vec<ToolAskRule> {
         }
     }
     rules
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_path_reached_through_a_link_cannot_become_a_standing_allow() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("real.txt"), "x").unwrap();
+        std::os::unix::fs::symlink("real.txt", root.path().join("note.txt")).unwrap();
+        for (path, allowed) in [("real.txt", 1), ("note.txt", 0)] {
+            let rules = persistent_rule_candidates(
+                "write_file",
+                &json!({"path": path, "content": "y"}),
+                "Write a file",
+                root.path(),
+            );
+            assert_eq!(rules.ask.len(), 1, "{path}");
+            assert_eq!(rules.allow.len(), allowed, "{path}");
+        }
+    }
 }

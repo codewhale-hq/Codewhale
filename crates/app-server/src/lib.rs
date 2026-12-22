@@ -47,6 +47,7 @@ mod chat_completions;
 mod connection;
 pub mod native_runtime;
 mod thread_control;
+mod unauthenticated_guard;
 mod websocket;
 pub use codewhale_protocol::{
     ThreadListParams, ThreadReadParams, ThreadRequest, ThreadResponse, ThreadSetNameParams,
@@ -630,7 +631,12 @@ pub async fn run(options: AppServerOptions) -> Result<()> {
     let state =
         build_state_off_runtime(options.config_path.clone(), auth_token, AppTransport::Http)
             .await?;
-    let app = app_router(state, &options.cors_origins);
+    let unauthenticated = state.auth_token.is_none();
+    let app = unauthenticated_guard::guard(
+        app_router(state, &options.cors_origins),
+        unauthenticated,
+        &options.cors_origins,
+    );
 
     let listener = tokio::net::TcpListener::bind(options.listen).await?;
     axum::serve(listener, app)

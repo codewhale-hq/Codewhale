@@ -1,8 +1,10 @@
 pub mod approval_mode;
+mod ask_rules;
 pub mod bash_arity;
 pub mod canonical_action;
 pub mod command_safety;
 pub mod matcher;
+pub mod path_target;
 pub mod shell_expand;
 pub mod toml_rules;
 pub mod tool_rules;
@@ -119,6 +121,7 @@ pub struct ToolAskRule {
     /// separator and case folding, so it can pin locations outside the
     /// workspace. Traversal never matches Allow; a call with a parent
     /// component conservatively meets applicable Deny/Ask rules instead.
+    /// Links are followed on both sides, see [`path_target`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// Optional absolute workspace root that limits this rule to one repo.
@@ -417,78 +420,6 @@ impl ExecPolicyEngine {
         (trusted, denied)
     }
 
-    fn matching_ask_rule_internal(
-        &self,
-        rulesets: &[Ruleset],
-        ctx: &ExecPolicyContext<'_>,
-        exclude_broad_allows: bool,
-    ) -> Option<ToolAskRule> {
-        let tool = ctx.tool.unwrap_or("exec_shell");
-        let normalized_path = ctx
-            .path
-            .and_then(|path| normalize_workspace_relative_path(path, ctx.cwd));
-
-        rulesets
-            .iter()
-            .flat_map(|ruleset| {
-                ruleset
-                    .ask_rules
-                    .iter()
-                    .map(move |rule| (ruleset.layer, rule))
-            })
-            .filter(|(_, rule)| {
-                !(exclude_broad_allows
-                    && rule.action == PermissionAction::Allow
-                    && is_broad_allow_rule(rule))
-            })
-            .filter(|(_, rule)| {
-                rule_tool_matches(
-                    &rule.tool,
-                    tool,
-                    !exclude_broad_allows && rule.action != PermissionAction::Deny,
-                )
-            })
-            .filter(|(_, rule)| {
-                rule.workspace
-                    .as_deref()
-                    .is_none_or(|workspace| workspace_scope_matches(workspace, ctx.cwd))
-            })
-            .filter(|(_, rule)| match rule.command.as_deref() {
-                Some(command) if rule.command_exact => command.trim() == ctx.command.trim(),
-                Some(command) if rule.action == PermissionAction::Deny => {
-                    denied_prefix_matches(command, ctx.command)
-                        || self.arity_dict.allow_rule_matches(command, ctx.command)
-                }
-                Some(command) => self.allow_pattern_matches(
-                    command,
-                    ctx.command,
-                    !exclude_broad_allows && rule.action == PermissionAction::Allow,
-                ),
-                None => true,
-            })
-            .filter(|(_, rule)| match (rule.path.as_deref(), ctx.path) {
-                (Some(pattern), Some(call_path)) => {
-                    if rule.action != PermissionAction::Allow
-                        && call_path.replace('\\', "/").split('/').any(|part| part == "..")
-                    {
-                        return true;
-                    }
-                    if pattern.trim().replace('\\', "/").starts_with("~/") {
-                        absolute_path_rule_matches(pattern, call_path)
-                    } else {
-                        matches!(
-                            (normalize_workspace_relative_path(pattern, ctx.cwd), normalized_path.as_deref()),
-                            (Some(rule), Some(path)) if rule == path
-                        ) || absolute_path_rule_matches(pattern, call_path)
-                    }
-                }
-                (Some(_), None) => false,
-                (None, _) => true,
-            })
-            .max_by_key(|(layer, rule)| (*layer, rule.action, ask_rule_specificity(rule)))
-            .map(|(_, rule)| rule.clone())
-    }
-
     /// Records an approval key for the current session so subsequent checks skip approval.
     pub fn remember_session_approval(&mut self, approval_key: String) {
         self.approved_for_session.insert(approval_key);
@@ -556,14 +487,7 @@ impl ExecPolicyEngine {
         }
 
         let tool = ctx.tool.unwrap_or("exec_shell");
-        let deny_rules_configured = !denied_prefixes.is_empty()
-            || rulesets.iter().any(|ruleset| {
-                ruleset.ask_rules.iter().any(|rule| {
-                    rule.action == PermissionAction::Deny
-                        && rule_tool_matches(&rule.tool, tool, false)
-                })
-            });
-        if expansion.dynamic && deny_rules_configured {
+        if self.deny_rules_cannot_be_checked(&rulesets, &denied_prefixes, &ctx, &expansion) {
             let reason = "Deny rules are in force and this command's words are only known when it \
                           runs (a variable, substitution, glob or brace list, escaped quoting, \
                           a script read from a pipe, or text that does not parse cleanly), so \
@@ -631,7 +555,13 @@ impl ExecPolicyEngine {
             }
         }
 
-        let mut ask_rule = self.matching_ask_rule_internal(&rulesets, &ctx, suspend_broad_allows);
+        let mut ask_rule = self.matching_rule_in_any_spelling(
+            &rulesets,
+            &ctx,
+            suspend_broad_allows,
+            deny_targets.iter().chain(&folded_targets),
+            &expansion,
+        );
         if suspend_broad_allows {
             if let Some(rule) = &ask_rule
                 && rule.action == PermissionAction::Deny

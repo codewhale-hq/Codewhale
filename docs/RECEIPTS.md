@@ -372,7 +372,9 @@ The current receipt includes:
   means no checks were attached; attached checks must report a passing status.
 - `findings`: structured issue/suggestion counts and issue locations when the
   review output is structured.
-- `unresolved_risk`: a conservative summary derived from unresolved findings.
+- `unresolved_risk`: a conservative summary derived from unresolved findings. A
+  reply that could not be read as a structured review is always unresolved.
+- `review_readable`: whether the reply was read as a structured review.
 - `review_content_sha256`: SHA-256 of the review text.
 - `coverage` (PR receipts): the exact base/head and complete-diff
   fingerprint, ordered per-pass diff fingerprints/file counts, and one
@@ -387,7 +389,9 @@ compare the `diff_fingerprint` before reusing a receipt in a PR handoff.
 a model; it compares the current diff fingerprint with a supplied receipt
 (`--receipt-path <path>`) or the latest matching local receipt. The check exits
 nonzero when the diff no longer matches, the receipt schema is unsupported, the
-receipt has unresolved risk, or an attached check did not pass.
+receipt has unresolved risk, or an attached check did not pass. A receipt for a
+plain diff that does not say its reply was readable, such as one written before
+0.10.6, also fails: run `--write-receipt` again.
 
 By default receipt generation rejects a PR that needs more than one
 `--max-chars` pass before calling a model. An explicit `--max-passes N` admits

@@ -1,4 +1,8 @@
+use super::option_values::copied_entries;
 use crate::tools::spec::normalize_path;
+use codewhale_execpolicy::command_safety::{
+    FloorCommand, SafetyLevel, analyze_command, floor_command,
+};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -134,6 +138,64 @@ const CARGO_CLIPPY: Spec = Spec {
     flags: CARGO_FLAGS,
     pos: Pos::None,
     harness: Some(&CLIPPY_LINTS),
+    lints: false,
+};
+
+const CARGO_DOC: Spec = Spec {
+    flags: &[
+        ("--no-deps", Arity::Bool),
+        ("--document-private-items", Arity::Bool),
+        ("--release", Arity::Bool),
+        ("--workspace", Arity::Bool),
+        ("--all", Arity::Bool),
+        ("--all-features", Arity::Bool),
+        ("--no-default-features", Arity::Bool),
+        ("--lib", Arity::Bool),
+        ("--bins", Arity::Bool),
+        ("--examples", Arity::Bool),
+        ("--locked", Arity::Bool),
+        ("--frozen", Arity::Bool),
+        ("--offline", Arity::Bool),
+        ("--quiet", Arity::Bool),
+        ("-q", Arity::Bool),
+        ("--verbose", Arity::Bool),
+        ("-v", Arity::Bool),
+        ("--keep-going", Arity::Bool),
+        ("-p", Arity::Word),
+        ("--package", Arity::Word),
+        ("--exclude", Arity::Word),
+        ("--features", Arity::Word),
+        ("-F", Arity::Word),
+        ("--jobs", Arity::Num),
+        ("-j", Arity::Num),
+        ("--manifest-path", Arity::Path),
+    ],
+    pos: Pos::None,
+    harness: None,
+    lints: false,
+};
+
+const RUSTFMT: Spec = Spec {
+    flags: &[("--check", Arity::Bool)],
+    pos: Pos::None,
+    harness: None,
+    lints: false,
+};
+
+const CARGO_FMT: Spec = Spec {
+    flags: &[
+        ("--all", Arity::Bool),
+        ("--check", Arity::Bool),
+        ("--quiet", Arity::Bool),
+        ("-q", Arity::Bool),
+        ("--verbose", Arity::Bool),
+        ("-v", Arity::Bool),
+        ("-p", Arity::Word),
+        ("--package", Arity::Word),
+        ("--manifest-path", Arity::Path),
+    ],
+    pos: Pos::None,
+    harness: Some(&RUSTFMT),
     lints: false,
 };
 
@@ -432,6 +494,8 @@ fn runner_for<'a>(tokens: &'a [&'a str]) -> Option<(&'static Spec, &'a [&'a str]
         ["cargo", "test", ..] => (&CARGO_TEST, 2),
         ["cargo", "check" | "build", ..] => (&CARGO_BUILD, 2),
         ["cargo", "clippy", ..] => (&CARGO_CLIPPY, 2),
+        ["cargo", "doc", ..] => (&CARGO_DOC, 2),
+        ["cargo", "fmt", ..] => (&CARGO_FMT, 2),
         ["cargo", "nextest", "run", ..] => (&NEXTEST, 3),
         ["make", ..] => (&MAKE, 1),
         ["mvn", ..] => (&MVN, 1),
@@ -497,6 +561,16 @@ fn path_inside_workspace(workspace: &Path, base: &Path, raw: &str) -> bool {
     loop {
         if let Ok(real) = probe.canonicalize() {
             return real.starts_with(&root);
+        }
+        match std::fs::symlink_metadata(probe) {
+            Ok(metadata) if metadata.file_type().is_symlink() => return false,
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(_) => return false,
         }
         match probe.parent() {
             Some(parent) => probe = parent,
@@ -705,35 +779,92 @@ pub(super) fn shell_params_are_routine_runner(params: &Value, workspace: Option<
         return false;
     }
 
-    let mut places = Places {
-        workspace,
-        base: workspace.map(Path::to_path_buf),
+    let Some(base) = initial_directory(object, workspace) else {
+        return false;
     };
-    let directory = ["cwd", "working_dir"]
-        .into_iter()
-        .find_map(|key| object.get(key).filter(|value| !value.is_null()));
-    if let Some(directory) = directory {
-        let Some(raw) = directory.as_str() else {
-            return false;
-        };
-        let Some(workspace) = workspace else {
-            return false;
-        };
-        if raw.is_empty()
-            || raw.contains(['\0', '~', '$', '*', '?', '[', ']', '{', '}'])
-            || !path_inside_workspace(workspace, workspace, raw)
-        {
-            return false;
-        }
-        let path = Path::new(raw);
-        places.base = Some(if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            workspace.join(path)
-        });
-    }
+    args_ok(spec, args, &Places { workspace, base })
+}
 
-    args_ok(spec, args, &places)
+/// The directory the call starts in: the workspace, or a `cwd` that stays
+/// inside it. `None` when the call names any other directory.
+fn initial_directory(
+    params: &serde_json::Map<String, Value>,
+    workspace: Option<&Path>,
+) -> Option<Option<PathBuf>> {
+    let Some(directory) = ["cwd", "working_dir"]
+        .into_iter()
+        .find_map(|key| params.get(key).filter(|value| !value.is_null()))
+    else {
+        return Some(workspace.map(Path::to_path_buf));
+    };
+    let workspace = workspace?;
+    directory_inside_workspace(workspace, workspace, directory.as_str()?).map(Some)
+}
+
+fn directory_inside_workspace(workspace: &Path, base: &Path, raw: &str) -> Option<PathBuf> {
+    (!raw.is_empty()
+        && !raw.contains(['\0', '~', '$', '*', '?', '[', ']', '{', '}'])
+        && path_inside_workspace(workspace, base, raw))
+    .then(|| base.join(raw))
+}
+
+/// Every segment is recognized from its full argument list, and every write
+/// lands inside the workspace from each directory the line may be in by then.
+pub(super) fn segments_are_on_the_floor(
+    segments: &[String],
+    params: &Value,
+    workspace: Option<&Path>,
+) -> bool {
+    let mut directories = params
+        .as_object()
+        .and_then(|object| initial_directory(object, workspace))
+        .flatten()
+        .map(|directory| vec![directory]);
+    !segments.is_empty()
+        && segments.iter().all(|segment| {
+            if super::shell_segment_is_exact_readonly_git_probe(segment) {
+                return true;
+            }
+            if !matches!(
+                analyze_command(segment).level,
+                SafetyLevel::Safe | SafetyLevel::WorkspaceSafe
+            ) {
+                return false;
+            }
+            match floor_command(segment) {
+                None => false,
+                Some(FloorCommand::Read) => true,
+                Some(FloorCommand::ChangeDirectory(target)) => {
+                    directories = directories.take().and_then(|mut known| {
+                        let moved = known
+                            .iter()
+                            .map(|base| directory_inside_workspace(workspace?, base, &target))
+                            .collect::<Option<Vec<_>>>()?;
+                        known.extend(moved);
+                        known.dedup();
+                        (known.len() <= 16).then_some(known)
+                    });
+                    true
+                }
+                Some(FloorCommand::WorkspaceWrite(mut paths)) => {
+                    let Some(words) = shlex::split(segment) else {
+                        return false;
+                    };
+                    if let Some(verb @ ("cp" | "mv")) = words.first().map(String::as_str) {
+                        paths.extend(copied_entries(verb, &words[1..]));
+                    }
+                    directories.as_ref().is_some_and(|known| {
+                        workspace.is_some_and(|workspace| {
+                            known.iter().all(|base| {
+                                paths
+                                    .iter()
+                                    .all(|path| path_inside_workspace(workspace, base, path))
+                            })
+                        })
+                    })
+                }
+            }
+        })
 }
 
 fn git_discards(argv: &[&str]) -> bool {
@@ -858,25 +989,6 @@ pub(super) fn command_discards_work(command: &str) -> bool {
                     && git_discards(&refs)
             })
         })
-    })
-}
-
-pub(super) fn segment_is_runner_class(segment: &str) -> bool {
-    argv_readings(segment).into_iter().any(|words| {
-        let slice = strip_env_prefix(&words);
-        let Some(head) = slice.first() else {
-            return false;
-        };
-        match normalized_command_word(head).as_str() {
-            "cargo" => slice.get(1).is_some_and(|sub| {
-                matches!(
-                    sub.trim_matches(['"', '\'']),
-                    "test" | "check" | "build" | "clippy" | "nextest"
-                )
-            }),
-            "make" => true,
-            _ => false,
-        }
     })
 }
 
@@ -1180,6 +1292,220 @@ mod tests {
             "env git checkout -- .",
         ] {
             assert!(!auto_allows(json!({ "command": command }), ws), "{command}");
+        }
+    }
+
+    #[test]
+    fn commands_that_run_repository_code_or_programs_go_to_the_reviewer() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        for command in [
+            "git rebase --exec 'touch x' HEAD~1",
+            "git rebase -qx 'touch x' HEAD~1",
+            "git rebase --exe 'touch x' HEAD~1",
+            "git status && git rebase -x 'touch x' HEAD~1",
+            "pip install ./x",
+            "pip install x",
+            "npm install",
+            "npm ci",
+            "npm update",
+            "cmake -P x.cmake",
+            "cmake -B build -S .",
+            "ninja",
+            "git diff --ext-diff HEAD",
+            "git show --ext-diff HEAD",
+            "git log -p --ext-diff -1",
+            "git diff --textconv HEAD",
+            "git log --show-signature -1",
+            "file --compile magic",
+            "file -bC magic",
+            "cargo doc --config x.toml",
+            "cargo fmt -- --config-path /tmp",
+            "./cp a b",
+            "LD_PRELOAD=./x.so cp a b",
+        ] {
+            assert!(!auto_allows(json!({ "command": command }), ws), "{command}");
+        }
+        for command in [
+            "ls",
+            "git status",
+            "git diff HEAD",
+            "git diff --stat HEAD",
+            "git log -1",
+            "git show HEAD",
+            "git merge --no-ff topic",
+            "git rebase main",
+            "cargo doc --no-deps",
+            "cargo fmt --all",
+            "cargo fmt --all -- --check",
+            "mkdir -p src/a",
+            "cp a.txt b.txt",
+            "cd src && git status && rg -n foo",
+        ] {
+            assert!(auto_allows(json!({ "command": command }), ws), "{command}");
+        }
+    }
+
+    #[test]
+    fn writes_follow_the_directory_they_run_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        std::fs::create_dir(ws.join("sub")).unwrap();
+        let inside = ws.join("sub").to_string_lossy().into_owned();
+        for command in [
+            "cd sub && touch a".to_string(),
+            "cd sub; cp a b".to_string(),
+        ] {
+            assert!(auto_allows(json!({ "command": command }), ws), "{command}");
+        }
+        assert!(auto_allows(
+            json!({ "command": "touch a", "cwd": inside }),
+            ws
+        ));
+        for command in [
+            "cd /tmp && touch a",
+            "cd .. && cp a b",
+            "cd && touch a",
+            "cd ~ && touch a",
+            "cd $X && touch a",
+            "cd /tmp; cd sub; git merge topic",
+        ] {
+            assert!(!auto_allows(json!({ "command": command }), ws), "{command}");
+        }
+        assert!(!auto_allows(
+            json!({ "command": "touch a", "cwd": "/tmp" }),
+            ws
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_through_a_symlink_out_of_the_workspace_goes_to_the_reviewer() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
+        for command in ["cp a link", "cp -vtlink a", "touch link/a"] {
+            assert!(
+                !auto_allows(json!({ "command": command }), dir.path()),
+                "{command}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_onto_a_link_inside_the_destination_goes_to_the_reviewer() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        std::fs::create_dir_all(ws.join("out")).unwrap();
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::write(outside.path().join("real"), "x").unwrap();
+        for name in ["a", "b", "plain"] {
+            std::fs::write(ws.join("src").join(name), "x").unwrap();
+        }
+        symlink(outside.path().join("real"), ws.join("out/a")).unwrap();
+        symlink(outside.path().join("missing"), ws.join("out/b")).unwrap();
+        for command in [
+            "cp src/a out",
+            "cp src/plain src/a out/",
+            "cp -t out src/a",
+            "cp -vtout src/a",
+            "mv src/a out",
+            "mv --target-directory=out src/a",
+            "cp src/b out",
+        ] {
+            assert!(!auto_allows(json!({ "command": command }), ws), "{command}");
+        }
+        for command in ["cp src/plain out", "cp -t out src/plain", "cp src/a src/c"] {
+            assert!(auto_allows(json!({ "command": command }), ws), "{command}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_cannot_be_resolved_is_not_inside_the_workspace() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        symlink(outside.path().join("missing"), ws.join("gone")).unwrap();
+        symlink("loop", ws.join("loop")).unwrap();
+        for path in ["gone", "gone/new", "loop", "loop/new"] {
+            assert!(!super::path_inside_workspace(ws, ws, path), "{path}");
+        }
+        assert!(super::path_inside_workspace(ws, ws, "new/deep"));
+        assert!(!auto_allows(json!({ "command": "touch gone" }), ws));
+    }
+
+    #[test]
+    fn commands_that_change_the_shell_for_later_ones_go_to_the_reviewer() {
+        let dir = tempfile::tempdir().unwrap();
+        for command in [
+            "printf -v PATH %s ./x; ls",
+            "printf -v GIT_EXTERNAL_DIFF %s x; git diff",
+            "printf 'x%n' PATH; ls",
+            "set -a; git diff",
+            "set PATH=x&& ls",
+            "echo ${PATH::=x}; ls",
+            "echo $[PATH=1]; ls",
+            "cd ${PATH::=x}; ls",
+        ] {
+            assert!(
+                !auto_allows(json!({ "command": command }), dir.path()),
+                "{command}"
+            );
+        }
+        for command in ["printf '%s\\n' hi", "printf hi; git diff"] {
+            assert!(
+                auto_allows(json!({ "command": command }), dir.path()),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn protected_targets_are_held_in_every_option_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        std::fs::create_dir_all(ws.join(".github/workflows")).unwrap();
+        for command in [
+            "cp -t .github/workflows a.yml",
+            "cp -t.github/workflows a.yml",
+            "cp -vt.github/workflows a.yml",
+            "cp -vt .github/workflows a.yml",
+            "cp -ft.github/workflows a.yml",
+            "cp a.yml -vt.github/workflows",
+            "cp --target-dir=.github/workflows a.yml",
+            "cp --t .github/workflows a.yml",
+            "mv -vt.github/workflows a.yml",
+            "ln -st.github/workflows a.yml",
+            "install -Dt.github/workflows a.yml",
+            "cp -vt.cargo x/config.toml",
+            "cp x/config.toml .cargo",
+            "cp -r x/workflows .github",
+            "cp -vtdocs x/AGENTS.md",
+            "mv -vtdocs x/AGENTS.md",
+            "install -Dtdocs x/AGENTS.md",
+            "cp --target-dir=docs x/AGENTS.md",
+        ] {
+            let params = json!({ "command": command });
+            let ctx = AutoReviewContext::from_tool_call(
+                "exec_shell",
+                &params,
+                RunOrigin::Interactive,
+                ApprovalMode::Auto,
+                true,
+                Some(ws),
+            );
+            let decision = AutoReviewPolicy::default().evaluate(&ctx);
+            assert_eq!(decision.action, AutoReviewAction::AskUser, "{command}");
+            assert!(
+                ctx.protected_path_write || ctx.protected_instruction_write,
+                "{command}: {}",
+                decision.reason
+            );
         }
     }
 }

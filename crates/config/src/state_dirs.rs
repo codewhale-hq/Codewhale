@@ -326,17 +326,6 @@ pub fn resolve_project_state_dir(workspace: &Path, subdir: &str) -> Result<(bool
     Ok((false, legacy))
 }
 
-/// Ensure a project-local state subdirectory exists under `.codewhale/`,
-/// creating it if necessary. Returns the directory path.
-pub fn ensure_project_state_dir(workspace: &Path, subdir: &str) -> Result<PathBuf> {
-    ensure_safe_state_subdir(subdir)?;
-    let workspace = normalize_project_workspace(workspace)?;
-    let dir = workspace.join(CODEWHALE_APP_DIR).join(subdir);
-    std::fs::create_dir_all(&dir)
-        .with_context(|| format!("failed to create {}/", dir.display()))?;
-    Ok(dir)
-}
-
 pub fn resolve_config_path(explicit: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(path) = explicit {
         return normalize_config_file_path(path);

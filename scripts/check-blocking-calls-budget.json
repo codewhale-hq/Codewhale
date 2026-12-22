@@ -304,6 +304,9 @@
   "crates/engine/src/whale_soul.rs": {
     "std_fs": 1
   },
+  "crates/execpolicy/src/path_target.rs": {
+    "path_canonicalize": 3
+  },
   "crates/execpolicy/src/toml_rules.rs": {
     "std_fs": 1
   },

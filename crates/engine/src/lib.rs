@@ -20,6 +20,7 @@ pub mod conversation_modes;
 pub mod core;
 pub mod cost_status;
 pub mod deepseek_media;
+pub mod delegated_authority;
 pub mod diagnostics_messages;
 pub mod exec_events;
 pub mod extension_host;

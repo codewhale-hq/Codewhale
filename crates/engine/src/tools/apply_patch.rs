@@ -41,26 +41,42 @@ const DEFAULT_FUZZ: usize = 3;
 /// — appear in too many places to relocate safely.
 const MIN_ANCHOR_LINES: usize = 4;
 
-/// Reassemble hunk-processed logical lines back into file content, preserving
-/// the base file's line-ending style (CRLF vs LF) and its trailing-newline
-/// state. Processing round-trips through `str::lines()`, which strips both the
-/// trailing `\n` and any `\r`; naively `join("\n")`-ing would silently delete
-/// the file's final newline and flip a CRLF file to LF on every patch.
-fn reassemble_preserving_newlines(lines: &[String], base_content: &str) -> String {
-    if lines.is_empty() {
-        return String::new();
-    }
-    let terminator = if base_content.contains("\r\n") {
+fn split_keeping_endings(content: &str) -> Vec<String> {
+    content.split_inclusive('\n').map(String::from).collect()
+}
+
+fn line_ending(line: &str) -> &'static str {
+    if line.ends_with("\r\n") {
         "\r\n"
-    } else {
+    } else if line.ends_with('\n') {
         "\n"
-    };
+    } else {
+        ""
+    }
+}
+
+/// Reassemble hunk-processed lines back into file content, preserving each
+/// line's own terminator and the base file's trailing-newline state. A line
+/// that carries no terminator (an added line with no terminated neighbour, or
+/// a formerly last line) takes the one the base file uses most.
+fn reassemble_preserving_newlines(lines: &[String], base_content: &str) -> String {
+    let crlf = base_content.matches("\r\n").count();
+    let bare_lf = base_content.matches('\n').count() - crlf;
+    let prevailing = if crlf > bare_lf { "\r\n" } else { "\n" };
     // A newly created file (empty base) gets a conventional trailing newline;
     // an existing file preserves whether it had one.
     let trailing = base_content.is_empty() || base_content.ends_with('\n');
-    let mut out = lines.join(terminator);
-    if trailing {
-        out.push_str(terminator);
+    let mut out = String::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let ending = line_ending(line);
+        out.push_str(&line[..line.len() - ending.len()]);
+        if trailing || idx + 1 < lines.len() {
+            out.push_str(if ending.is_empty() {
+                prevailing
+            } else {
+                ending
+            });
+        }
     }
     out
 }
@@ -667,7 +683,7 @@ fn build_pending_writes_from_patches(
             if file_patch.creates_new_file && !current.is_empty() {
                 return Err(file_already_exists_error(&file_patch.path, &resolved));
             }
-            let mut lines: Vec<String> = current.lines().map(String::from).collect();
+            let mut lines = split_keeping_endings(&current);
             let apply_stats =
                 apply_hunks_to_lines(&mut lines, &file_patch.hunks, fuzz, &file_patch.path)?;
             if file_patch.delete_after {
@@ -724,11 +740,7 @@ fn build_pending_writes_from_patches(
         }
 
         let base_content = original.clone().unwrap_or_default();
-        let mut lines: Vec<String> = if base_content.is_empty() {
-            Vec::new()
-        } else {
-            base_content.lines().map(String::from).collect()
-        };
+        let mut lines = split_keeping_endings(&base_content);
 
         let apply_stats =
             apply_hunks_to_lines(&mut lines, &file_patch.hunks, fuzz, &file_patch.path)?;
@@ -981,7 +993,7 @@ fn snippet_around(lines: &[String], line_1_based: usize, radius: usize) -> Vec<S
         .enumerate()
         .map(|(idx, line)| {
             let line_no = start + idx + 1;
-            format!("  {line_no:>4}: {line}")
+            format!("  {line_no:>4}: {}", line.trim_end_matches(['\r', '\n']))
         })
         .collect()
 }
@@ -1074,16 +1086,6 @@ fn apply_hunk(
         })
         .collect();
 
-    // Build new lines from hunk
-    let new_lines: Vec<String> = hunk
-        .lines
-        .iter()
-        .filter_map(|line| match line {
-            HunkLine::Context(s) | HunkLine::Add(s) => Some(s.clone()),
-            HunkLine::Remove(_) => None,
-        })
-        .collect();
-
     // Try to find the location with fuzzy matching
     // Apply cumulative offset from previous hunks, clamping to valid range.
     // A pure insertion (`@@ -N,0 +M,K @@`, as `git diff -U0` emits) names
@@ -1124,10 +1126,11 @@ fn apply_hunk(
             if matches_at_position(lines, &old_lines, pos) {
                 // Apply the hunk
                 let end_pos = pos + old_lines.len();
-                lines.splice(pos..end_pos, new_lines.clone());
+                let new_lines = replacement_lines(lines, hunk, pos);
 
                 // Update cumulative offset: new lines added minus old lines removed
                 let delta = new_lines.len() as isize - old_lines.len() as isize;
+                lines.splice(pos..end_pos, new_lines);
                 *cumulative_offset += delta;
 
                 return Ok(HunkApplyOutcome {
@@ -1140,6 +1143,7 @@ fn apply_hunk(
 
     // Special case: adding to empty file or new hunk at end
     if old_lines.is_empty() && (lines.is_empty() || start_idx >= lines.len()) {
+        let new_lines = replacement_lines(lines, hunk, lines.len());
         let delta = new_lines.len() as isize;
         lines.extend(new_lines);
         *cumulative_offset += delta;
@@ -1167,8 +1171,9 @@ fn apply_hunk(
     match anchor_matches.as_slice() {
         [pos] => {
             let end_pos = pos + old_lines.len();
-            lines.splice(*pos..end_pos, new_lines.clone());
+            let new_lines = replacement_lines(lines, hunk, *pos);
             let delta = new_lines.len() as isize - old_lines.len() as isize;
+            lines.splice(*pos..end_pos, new_lines);
             *cumulative_offset += delta;
             Ok(HunkApplyOutcome {
                 fuzz_used: 0,
@@ -1185,6 +1190,36 @@ fn apply_hunk(
             candidate_lines: multiple.iter().map(|&p| p + 1).collect(),
         }),
     }
+}
+
+fn replacement_lines(lines: &[String], hunk: &Hunk, pos: usize) -> Vec<String> {
+    let mut next_old = pos;
+    let mut replaced = pos..pos;
+    let mut out = Vec::new();
+    for line in &hunk.lines {
+        match line {
+            HunkLine::Context(_) => {
+                out.push(lines[next_old].clone());
+                next_old += 1;
+                replaced = next_old..next_old;
+            }
+            HunkLine::Remove(_) => {
+                next_old += 1;
+                replaced.end = next_old;
+            }
+            HunkLine::Add(text) => {
+                let ending = [replaced.next(), next_old.checked_sub(1), Some(next_old)]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|idx| lines.get(idx))
+                    .map(|neighbour| line_ending(neighbour))
+                    .find(|ending| !ending.is_empty())
+                    .unwrap_or_default();
+                out.push(format!("{text}{ending}"));
+            }
+        }
+    }
+    out
 }
 
 /// Check if `old_lines` match at the given position
@@ -1707,6 +1742,76 @@ diff --git a/same.txt b/same.txt
         );
         assert!(!content.contains("\n\n"), "spurious bare LF introduced");
         assert!(content.ends_with("\r\n"), "trailing CRLF dropped");
+    }
+
+    async fn patched(before: &str, patch: &str) -> String {
+        let tmp = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(tmp.path().to_path_buf());
+        let file = tmp.path().join("mixed.txt");
+        fs::write(&file, before).expect("write");
+        let result = ApplyPatchTool
+            .execute(json!({ "patch": patch }), &ctx)
+            .await
+            .expect("execute");
+        assert!(result.success, "{}", result.content);
+        fs::read_to_string(&file).expect("read")
+    }
+
+    #[tokio::test]
+    async fn apply_patch_keeps_each_line_ending_in_a_mixed_file() {
+        let after = patched(
+            "one\r\ntwo\nthree\r\nfour\nfive\rsix\n",
+            "--- a/mixed.txt\n+++ b/mixed.txt\n@@ -1,4 +1,5 @@\n one\n-two\n-three\n+TWO\n+THREE\n+extra\n four\n",
+        )
+        .await;
+        assert_eq!(after, "one\r\nTWO\nTHREE\r\nextra\r\nfour\nfive\rsix\n");
+    }
+
+    #[tokio::test]
+    async fn apply_patch_keeps_mixed_endings_across_sections_for_one_file() {
+        let after = patched(
+            "one\r\ntwo\nthree\nfour\n",
+            "--- a/mixed.txt\n+++ b/mixed.txt\n@@ -1 +1 @@\n-one\n+ONE\n--- a/mixed.txt\n+++ b/mixed.txt\n@@ -4 +4 @@\n-four\n+FOUR\n",
+        )
+        .await;
+        assert_eq!(after, "ONE\r\ntwo\nthree\nFOUR\n");
+    }
+
+    #[tokio::test]
+    async fn apply_patch_mixed_endings_without_a_final_newline() {
+        let append = "--- a/mixed.txt\n+++ b/mixed.txt\n@@ -3 +3,2 @@\n three\n+four\n";
+        assert_eq!(
+            patched("one\r\ntwo\nthree", append).await,
+            "one\r\ntwo\nthree\nfour"
+        );
+        assert_eq!(
+            patched("one\r\ntwo\r\nthree", append).await,
+            "one\r\ntwo\r\nthree\r\nfour"
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_patch_keeps_trailing_whitespace_on_context_lines() {
+        let after = patched(
+            "one  \ntwo\nthree\t\n",
+            "--- a/mixed.txt\n+++ b/mixed.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n",
+        )
+        .await;
+        assert_eq!(after, "one  \nTWO\nthree\t\n");
+    }
+
+    #[tokio::test]
+    async fn apply_patch_relocated_hunk_keeps_context_text_and_endings() {
+        let filler = "filler\n".repeat(20);
+        let after = patched(
+            &format!("{filler}one  \r\ntwo\nthree\r\nfour\nfive\n"),
+            "--- a/mixed.txt\n+++ b/mixed.txt\n@@ -1,4 +1,4 @@\n one\n two\n-three\n+THREE\n four\n",
+        )
+        .await;
+        assert_eq!(
+            after,
+            format!("{filler}one  \r\ntwo\nTHREE\r\nfour\nfive\n")
+        );
     }
 
     #[tokio::test]

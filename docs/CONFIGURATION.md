@@ -324,6 +324,9 @@ Semantics:
 - **Fails safe.** A missing file, parse error, or invalid glob degrades to
   fewer or zero rules — never a hold on unprotected paths and never a poisoned
   gate. Across matches the strongest action wins, so `block` outranks `ask`.
+- **Follows links.** A write is judged by the path the call spells and by the
+  file it reaches, so a link to a protected file or folder is held too. Letter
+  case is ignored on a case-insensitive disk.
 - **Leaves a receipt.** Every hold emits a `tool.repo_law_decision` tool-audit
   event naming the invariant, the matched path, and the source file; the
   approval/denial reason names the invariant too.
@@ -2753,7 +2756,11 @@ deferred follow-up.
   interpreter payloads (`python -c`, `perl -e`), renamed binaries, alternative
   commands with the same effect, or execution inside remote hosts or container
   images beyond what is spelled on the local command line. Use the execution
-  sandbox as the real containment control.
+  sandbox as the real containment control. Command `ask` rules match the same
+  parsed command lines, so a full path, quoting, a wrapper or a chain does not
+  skip the prompt, and a command word that cannot be resolved until run time
+  asks while an `ask` command rule applies. `allow` rules still match only the
+  command as written.
 
   In a supported approval card, press `S` to allow the request once and append
   exact `action = "ask"` rules to this file. For eligible safe requests, choose
@@ -2779,7 +2786,18 @@ deferred follow-up.
   matches either (including a `tool = "bash"` rule that sets `path`), and a
   `deny` rule with `tool = "*"` never matches. To block an MCP tool, use a
   `deny` rule on its exact tool name with no `path`, or list it in
-  `disabled_tools` on the server. Commands classified as requiring approval or
+  `disabled_tools` on the server.
+
+  A `path` rule looks at the path as the call spells it and at the file that
+  path leads to. `deny` and `ask` rules match either one, so a link or another
+  letter case on a case-insensitive disk does not avoid them; a path that cannot
+  be resolved, such as a link loop, matches them too. On macOS and Linux, a rule
+  that names one exact file also matches a hard link to that file. An `allow`
+  rule holds only when the file reached is the one the rule names. A call
+  through a link inside the workspace needs an `allow` rule for the real file,
+  and approval cards do not offer to remember such a call.
+
+  Commands classified as requiring approval or
   dangerous, critical approval cards, and repo-law prompts cannot save allow
   grants and continue to require review.
 
@@ -3620,10 +3638,10 @@ offset. An enabled automation can run after **Save** (`Ctrl+S`); a paused one
 has no scheduled next run. **Cancel** (`Esc`) discards the draft. Editing keeps
 existing permission settings, custom schedules, and additional workspace
 entries unless the corresponding supported field is explicitly changed.
-Scheduled automations do not run with Full Access, the trust setting or shell:
-one saved earlier with any of them is listed as paused with the reason, and
-resumes only after those settings are removed (for example with `PATCH
-/v1/automations/{id}` on the Runtime API).
+A scheduled automation runs with the Full Access, trust and shell settings
+saved on it; each is off unless it was turned on. Over the Runtime API only a
+client that presents the Runtime token can turn them on, or edit, resume or run
+an automation that has them.
 
 Schedules are evaluated in the machine's local time zone against the wall
 clock. A wall time that does not exist on a spring-forward day is skipped and

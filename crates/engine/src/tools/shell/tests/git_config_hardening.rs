@@ -74,6 +74,13 @@ impl RepoFixture {
         std::fs::write(repo.join("a.txt"), "hello\nworld\n").unwrap();
 
         let rendered = config_snippet
+            .lines()
+            .map(|line| match line.split_once(" = ") {
+                Some((key, value)) => format!("{key} = \"{value}\""),
+                None => line.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
             .replace("{{SECRET}}", &secret_path.display().to_string())
             .replace("{{CANARY}}", &canary_path.display().to_string());
         let mut config = std::fs::read_to_string(repo.join(".git/config")).unwrap();
@@ -82,13 +89,36 @@ impl RepoFixture {
         config.push('\n');
         std::fs::write(repo.join(".git/config"), config).unwrap();
 
-        Self {
+        let fixture = Self {
             _root: root,
             repo,
             secret_path,
             canary_path,
             secret_value,
+        };
+        if !config_snippet.is_empty() {
+            fixture.assert_plain_git_runs_the_helper(config_snippet);
         }
+        fixture
+    }
+
+    fn assert_plain_git_runs_the_helper(&self, label: &str) {
+        let mut shown = String::new();
+        for args in [&["status"][..], &["diff"], &["log", "-n", "1"]] {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&self.repo)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .expect("run git");
+            shown.push_str(&String::from_utf8_lossy(&output.stdout));
+        }
+        assert!(
+            self.canary_path.exists() || shown.contains(self.secret_value),
+            "{label}: positive control did not run the helper"
+        );
+        let _ = std::fs::remove_file(&self.canary_path);
     }
 
     fn write_helper_script(&self) -> std::path::PathBuf {
@@ -241,6 +271,7 @@ async fn auto_approved_readonly_git_commands_block_all_repo_config_exec_vectors(
         helper.display()
     ));
     std::fs::write(gpg.repo.join(".git/config"), cfg).unwrap();
+    gpg.assert_plain_git_runs_the_helper("gpg.program");
     let ctx = full_interactive_context(&gpg.repo);
     for cmd in ["git log -n 1", "git show HEAD"] {
         let input = json!({"command": cmd});
@@ -261,7 +292,7 @@ async fn auto_approved_readonly_git_commands_block_all_repo_config_exec_vectors(
 #[tokio::test]
 async fn enforced_readonly_blocks_all_repo_config_exec_vectors() {
     let diff_driver = RepoFixture::new(
-        "[diff \"x\"]\n\tcommand = sh -c 'cat {{SECRET}}'",
+        "[diff \"x\"]\n\tcommand = sh -c 'echo RAN > {{CANARY}}; cat {{SECRET}}'",
         Some("* diff=x\n"),
         false,
     );
@@ -298,7 +329,7 @@ async fn enforced_readonly_blocks_all_repo_config_exec_vectors() {
     diff_driver.assert_inert(&wrapped_text, "sh -c 'git diff'");
 
     let textconv = RepoFixture::new(
-        "[diff \"x\"]\n\ttextconv = sh -c 'cat {{SECRET}}'",
+        "[diff \"x\"]\n\ttextconv = sh -c 'echo RAN > {{CANARY}}; cat {{SECRET}}'",
         Some("* diff=x\n"),
         false,
     );
@@ -309,7 +340,11 @@ async fn enforced_readonly_blocks_all_repo_config_exec_vectors() {
         .expect("enforced readonly textconv neutralized");
     textconv.assert_inert(&result.content, "readonly textconv");
 
-    let ext_diff = RepoFixture::new("[diff]\n\texternal = sh -c 'cat {{SECRET}}'", None, false);
+    let ext_diff = RepoFixture::new(
+        "[diff]\n\texternal = sh -c 'echo RAN > {{CANARY}}; cat {{SECRET}}'",
+        None,
+        false,
+    );
     let ctx = native_readonly_context(&ext_diff.repo).unwrap();
     let result = LowercaseBashTool
         .execute(json!({"command": "git diff", "read_only": true}), &ctx)
@@ -318,7 +353,11 @@ async fn enforced_readonly_blocks_all_repo_config_exec_vectors() {
     ext_diff.assert_inert(&result.content, "readonly diff.external");
     assert!(result.content.contains("+world"), "{}", result.content);
 
-    let fsmonitor = RepoFixture::new("[core]\n\tfsmonitor = sh -c 'cat {{SECRET}}'", None, false);
+    let fsmonitor = RepoFixture::new(
+        "[core]\n\tfsmonitor = sh -c 'echo RAN > {{CANARY}}; cat {{SECRET}}'",
+        None,
+        false,
+    );
     let ctx = native_readonly_context(&fsmonitor.repo).unwrap();
     let result = LowercaseBashTool
         .execute(json!({"command": "git status", "read_only": true}), &ctx)
@@ -327,7 +366,7 @@ async fn enforced_readonly_blocks_all_repo_config_exec_vectors() {
     fsmonitor.assert_inert(&result.content, "readonly core.fsmonitor");
 
     let filter = RepoFixture::new(
-        "[filter \"x\"]\n\tprocess = sh -c 'cat {{SECRET}}'",
+        "[filter \"x\"]\n\tprocess = sh -c 'echo RAN > {{CANARY}}; cat {{SECRET}}'",
         Some("* filter=x\n"),
         false,
     );
@@ -346,10 +385,122 @@ async fn enforced_readonly_blocks_all_repo_config_exec_vectors() {
         helper.display()
     ));
     std::fs::write(gpg.repo.join(".git/config"), cfg).unwrap();
+    gpg.assert_plain_git_runs_the_helper("gpg.program");
     let ctx = native_readonly_context(&gpg.repo).unwrap();
     let result = LowercaseBashTool
         .execute(json!({"command": "git log -n 1", "read_only": true}), &ctx)
         .await
         .expect("enforced readonly gpg.program neutralized");
     gpg.assert_inert(&result.content, "readonly gpg.program");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn auto_approved_git_status_does_not_enter_a_nested_repository() {
+    let nested = RepoFixture::new(
+        "[filter \"x\"]\n\tclean = sh -c 'echo RAN > {{CANARY}}; cat'",
+        Some("* filter=x\n"),
+        false,
+    );
+    let root = nested._root.path();
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {args:?} failed: {status}");
+    };
+    std::fs::write(
+        root.join(".gitmodules"),
+        "[submodule \"repo\"]\n\tpath = repo\n\turl = ./repo\n\tignore = none\n",
+    )
+    .unwrap();
+    std::fs::write(nested.repo.join("a.txt"), "HELLO\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(nested.repo.join("a.txt"))
+        .and_then(|file| file.set_modified(std::time::UNIX_EPOCH))
+        .unwrap();
+    git(&["init", "-q"]);
+    git(&["add", ".gitmodules", "repo"]);
+    let _ = std::fs::remove_file(&nested.canary_path);
+    git(&["status", "--porcelain"]);
+    assert!(
+        nested.canary_path.exists(),
+        "positive control did not enter the nested repository"
+    );
+    std::fs::remove_file(&nested.canary_path).unwrap();
+
+    let ctx = full_interactive_context(root);
+    for cmd in ["git status", "git status --porcelain", "git diff"] {
+        let input = json!({"command": cmd});
+        assert_eq!(
+            LowercaseBashTool.approval_requirement_for(&input),
+            ApprovalRequirement::Auto,
+            "{cmd}"
+        );
+        let result = LowercaseBashTool
+            .execute(input, &ctx)
+            .await
+            .expect("auto-approved git read succeeds");
+        nested.assert_inert(&result.content, cmd);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn compositions_of_git_reads_block_repo_config_exec_vectors() {
+    let driver = RepoFixture::new(
+        "[diff \"x\"]\n\tcommand = sh -c 'echo RAN > {{CANARY}}; cat {{SECRET}}'\n[core]\n\tfsmonitor = sh -c 'echo RAN > {{CANARY}}; false'",
+        Some("* diff=x\n"),
+        false,
+    );
+    let ctx = full_interactive_context(&driver.repo);
+    for cmd in [
+        "git status && git diff",
+        "cd . && git diff | head -n 20",
+        "echo start; git -C . diff",
+    ] {
+        let result = LowercaseBashTool
+            .execute(json!({"command": cmd}), &ctx)
+            .await
+            .expect("composed git read succeeds");
+        driver.assert_inert(&result.content, cmd);
+        assert!(
+            result.content.contains("+world"),
+            "{cmd}: {}",
+            result.content
+        );
+    }
+    let started = LowercaseBashTool
+        .execute(json!({"command": "git diff", "background": true}), &ctx)
+        .await
+        .expect("background git read starts");
+    let id = started.metadata.as_ref().expect("metadata")["task_id"]
+        .as_str()
+        .expect("task id")
+        .to_string();
+    for _ in 0..200 {
+        let running = ctx
+            .shell_manager
+            .lock()
+            .unwrap()
+            .get_output(&id, false, 0)
+            .is_ok_and(|result| result.status == ShellStatus::Running);
+        if !running {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let output = ctx
+        .shell_manager
+        .lock()
+        .unwrap()
+        .get_output(&id, false, 0)
+        .expect("background output");
+    driver.assert_inert(&output.stdout, "background git diff");
+    assert!(output.stdout.contains("+world"), "{}", output.stdout);
 }

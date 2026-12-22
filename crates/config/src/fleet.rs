@@ -339,8 +339,10 @@ impl<'de> Deserialize<'de> for FleetLoadout {
     }
 }
 
-/// Legacy Fleet-profile permission payload retained only for source and input
-/// compatibility. Runtime ignores it; Fleet identity cannot grant authority.
+/// Fleet-profile permission payload. The legacy grant fields are retained only
+/// for source and input compatibility and Runtime ignores them; Fleet identity
+/// cannot grant authority. `deny_shell` and `read_only` can only narrow a
+/// child, and Runtime enforces both.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FleetProfilePermissions {
     #[doc(hidden)]
@@ -352,6 +354,10 @@ pub struct FleetProfilePermissions {
     #[doc(hidden)]
     #[serde(default = "default_fleet_profile_approval_required", skip_serializing)]
     pub approval_required: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deny_shell: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 pub(crate) fn default_fleet_profile_approval_required() -> bool {
@@ -364,6 +370,8 @@ impl Default for FleetProfilePermissions {
             allow_shell: false,
             trust: false,
             approval_required: true,
+            deny_shell: false,
+            read_only: false,
         }
     }
 }

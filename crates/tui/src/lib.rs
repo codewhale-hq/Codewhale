@@ -47,6 +47,8 @@ use launch_resume::{refuse_resume_mode_mismatch, resolve_auto_resume};
 mod mcp_cli;
 #[cfg(test)]
 mod sandbox_stay_tests;
+#[path = "lib/session_choice.rs"]
+mod session_choice;
 // Acceptance matrix for #2934 / #4397. Test-only: the table documents the
 // contract for reviewers and is enforced by the tests beside it, so it does
 // not need to exist in a shipped binary.
@@ -61,6 +63,7 @@ mod tui;
 /// Portable, dependency-free dot-whale core and conformance helpers.
 /// The terminal and external renderers share this implementation.
 pub use tui::ambient_life::pet_sim as pet;
+pub use tui::external_editor::editor_command;
 pub mod whats_new;
 
 #[cfg(test)]
@@ -2477,6 +2480,7 @@ fn run_with_args(options: RuntimeOptions, args: Vec<String>) -> Result<()> {
         } else {
             format!("{:?}", panic_info.payload())
         };
+        let msg = codewhale_sanitize::sanitize::sanitize_text(&msg);
         let location = panic_info
             .location()
             .map(|loc| loc.to_string())
@@ -12719,17 +12723,8 @@ fn pick_session_id() -> Result<String> {
 
     let mut input = String::new();
     io::stdin().read_line(&mut input)?;
-    let input = input.trim();
-    if input.is_empty() {
-        bail!("No session selected.");
-    }
-    let idx: usize = input
-        .parse()
-        .map_err(|_| anyhow::anyhow!("Invalid input"))?;
-    let session = sessions
-        .get(idx.saturating_sub(1))
-        .ok_or_else(|| anyhow::anyhow!("Selection out of range"))?;
-    Ok(session.id.clone())
+    let index = session_choice::chosen_index(&input, sessions.len())?;
+    Ok(sessions[index].id.clone())
 }
 
 async fn run_review(config: &Config, args: ReviewArgs) -> Result<()> {
@@ -13222,15 +13217,12 @@ async fn run_review(config: &Config, args: ReviewArgs) -> Result<()> {
     };
     let finalized = published.and_then(|()| -> Result<_> {
         let receipt = if args.write_receipt {
-            let parsed_output = structured
-                .clone()
-                .unwrap_or_else(|| codewhale_engine::tools::review::ReviewOutput::parse(&output));
             let mut receipt = codewhale_engine::tools::review::build_review_receipt(
                 review_target_label(&args),
                 &diff,
                 &route_provider,
                 &model,
-                &parsed_output,
+                structured.as_ref(),
                 &output,
                 Vec::new(),
             );
@@ -13243,6 +13235,9 @@ async fn run_review(config: &Config, args: ReviewArgs) -> Result<()> {
                 args.receipt_path.as_deref(),
             )
             .context("Failed to write review receipt")?;
+            if !receipt.review_readable {
+                eprintln!("{}", receipt.unresolved_risk.summary);
+            }
             Some((path, receipt))
         } else {
             None
@@ -14590,6 +14585,7 @@ async fn run_mcp_command(
                             );
                         }
                     }
+                    bail!("one or more MCP servers failed to connect");
                 }
             }
             Ok(())

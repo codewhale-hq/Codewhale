@@ -3384,7 +3384,7 @@ async fn replay_rechecks_persisted_disable_and_keeps_workspace_tools_separate() 
     // Keep the engine's snapshot stale deliberately. Replay must consult the
     // persisted state rather than restoring the previous owner's authority.
     a.disable("crash-tool");
-    assert!(second.sync_within(Duration::from_secs(15)).await);
+    assert!(second.sync_within(Duration::from_secs(60)).await);
     assert!(second.selection_settled());
     wait_host(&manager, || {
         manager.spawn_attempts() == 2

@@ -99,6 +99,36 @@ pub(crate) fn observe_human_request_settlement(app: &mut App, event: &EngineEven
     }
 }
 
+pub(crate) fn observe_cancelled_purge(cancelled: &mut bool, event: &EngineEvent) -> bool {
+    match event {
+        EngineEvent::PurgeCancelled { .. } => {
+            *cancelled = true;
+            false
+        }
+        EngineEvent::PurgeStarted { .. } => {
+            *cancelled = false;
+            false
+        }
+        EngineEvent::TurnComplete {
+            turn_id,
+            submission_id,
+            compaction_id,
+            ..
+        } => {
+            std::mem::take(cancelled)
+                && turn_id.is_none()
+                && submission_id.is_none()
+                && compaction_id.is_none()
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn apply_purge_cancelled(app: &mut App, message: String) {
+    app.is_purging = false;
+    app.show_event_notice(message, StatusToastLevel::Info);
+}
+
 pub(crate) fn note_human_decision_delivered(app: &mut App, tool_id: &str) {
     crate::tui::tool_routing::clear_exec_card_approval_hold(app, tool_id);
     if (app.is_loading || matches!(app.runtime_turn_status.as_deref(), Some("in_progress")))

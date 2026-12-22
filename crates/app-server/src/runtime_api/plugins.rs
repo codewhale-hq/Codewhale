@@ -1587,7 +1587,7 @@ fn plugin_ui_base(
     let authority: Authority = raw
         .parse()
         .map_err(|_| ApiError::bad_request("plugin UI Host is not a valid loopback authority"))?;
-    if !super::host_header_is_loopback(raw) {
+    if !crate::unauthenticated_guard::host_is_loopback(raw) {
         return Err(ApiError::bad_request(format!(
             "plugin UI Host '{raw}' is not a loopback host; expected 127.0.0.1, [::1] or localhost"
         )));

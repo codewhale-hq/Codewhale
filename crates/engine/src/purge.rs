@@ -21,6 +21,7 @@ use codewhale_runtime::regex_cache::compile_user_regex;
 
 mod preview;
 pub use preview::*;
+use preview::{ResolvedPurge, resolve_purge};
 
 // ── Prompt‑building constants ──────────────────────────────────────────────
 
@@ -636,47 +637,38 @@ pub fn execute_purge_operations(
     ops: &[PurgeOp],
     session_id: &str,
 ) -> Result<PurgeResult, String> {
-    let PurgeExpansion {
-        offloaded, removed, ..
-    } = expand_purge_targets(messages, ops);
-    // Publish original, full-fidelity messages before any destructive operation.
+    let ResolvedPurge {
+        expansion: PurgeExpansion {
+            offloaded, removed, ..
+        },
+        changes,
+        edited,
+    } = resolve_purge(messages, ops);
+    let replaced_count = changes
+        .iter()
+        .filter(|change| {
+            matches!(
+                change,
+                PurgeChange::Replace {
+                    matched: Some(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    // Publish the original, full-fidelity messages before returning any edit.
     // Failure leaves the caller's conversation intact, including mixed operations.
     let mut pointer = if offloaded.is_empty() {
         None
     } else {
         Some(publish_offloaded_context(session_id, messages, &offloaded)?)
     };
-    let mut msgs = messages.to_vec();
-    let mut replaced_count = 0usize;
-
-    for op in ops {
-        match op {
-            PurgeOp::Remove { .. } | PurgeOp::Offload { .. } => {}
-            PurgeOp::Replace {
-                msg_id,
-                block_idx,
-                pattern,
-                with,
-            } => {
-                let idx = msg_id.saturating_sub(1);
-                if idx >= msgs.len() || offloaded.contains(&idx) {
-                    continue;
-                }
-                if let Some(block) = msgs[idx].content.get_mut(*block_idx) {
-                    let old_text = block_content_text(block).to_string();
-                    let new_text = pattern.replace_all(&old_text, with.as_str()).to_string();
-                    apply_block_replacement(block, &new_text);
-                    replaced_count = replaced_count.saturating_add(1);
-                }
-            }
-        }
-    }
 
     // Archival takes precedence over remove/replace when a paired group overlaps.
     let removed_count = removed.len();
     let first_offloaded = offloaded.iter().min().copied();
-    let mut retained = Vec::with_capacity(msgs.len());
-    for (idx, msg) in msgs.into_iter().enumerate() {
+    let mut retained = Vec::with_capacity(edited.len());
+    for (idx, msg) in edited.into_iter().enumerate() {
         if Some(idx) == first_offloaded
             && let Some(text) = pointer.take()
         {
@@ -926,15 +918,11 @@ fn block_content_text(block: &ContentBlock) -> &str {
     }
 }
 
-fn apply_block_replacement(block: &mut ContentBlock, new_text: &str) {
+fn block_text_mut(block: &mut ContentBlock) -> Option<&mut String> {
     match block {
-        ContentBlock::Text { text, .. } => {
-            *text = new_text.to_string();
-        }
-        ContentBlock::ToolResult { content, .. } => {
-            *content = new_text.to_string();
-        }
-        _ => {}
+        ContentBlock::Text { text, .. } => Some(text),
+        ContentBlock::ToolResult { content, .. } => Some(content),
+        _ => None,
     }
 }
 
@@ -2000,6 +1988,103 @@ mod tests {
             result.messages,
             vec![messages[0].clone(), messages[4].clone()]
         );
+    }
+
+    fn replace_op(msg_id: usize, pattern: &str, with: &str) -> PurgeOp {
+        PurgeOp::Replace {
+            msg_id,
+            block_idx: 0,
+            pattern: compile_user_regex(pattern).unwrap(),
+            with: with.to_string(),
+        }
+    }
+
+    #[test]
+    fn preview_matches_chained_replacements_the_way_apply_makes_them() {
+        let messages = vec![msg_text("assistant", "read 12 files; keep the API note")];
+        let ops = vec![
+            replace_op(1, "read \\d+ files", "SUMMARY"),
+            replace_op(1, "SUMMARY.*", ""),
+            replace_op(1, "API note", "x"),
+        ];
+        let matches: Vec<Option<(String, usize)>> = PurgePreview::new(&messages, &ops)
+            .changes
+            .into_iter()
+            .map(|change| match change {
+                PurgeChange::Replace { matched, .. } => {
+                    matched.map(|matched| (matched.text, matched.occurrences))
+                }
+                other => panic!("expected a replacement, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            matches,
+            vec![
+                Some(("read 12 files".to_string(), 1)),
+                Some(("SUMMARY; keep the API note".to_string(), 1)),
+                None,
+            ]
+        );
+
+        let result = execute_purge_operations(&messages, &ops, "purge-chained").unwrap();
+        assert_eq!(block_content_text(&result.messages[0].content[0]), "");
+        assert_eq!(result.replaced_count, 2);
+    }
+
+    #[test]
+    fn preview_reports_no_match_in_a_block_apply_cannot_rewrite() {
+        let messages = vec![msg_tool_use(
+            "call_01",
+            "read_file",
+            json!({"path": "x.rs"}),
+        )];
+        let ops = vec![replace_op(1, "x*", "Z")];
+        let preview = format_purge_preview(&messages, &ops);
+        assert!(preview.contains("(no match)"), "{preview}");
+
+        let result = execute_purge_operations(&messages, &ops, "purge-tool-use").unwrap();
+        assert_eq!(result.messages, messages);
+        assert_eq!(result.replaced_count, 0);
+    }
+
+    #[test]
+    fn preview_lists_only_the_outcome_apply_gives_each_overlapping_message() {
+        use crate::test_support::{EnvVarGuard, lock_test_env};
+        let _env = lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _state = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let messages = vec![
+            msg_text("user", "keep prompt"),
+            msg_tool_use("call_offload", "read_file", json!({"path": "offload.rs"})),
+            msg_tool_result("call_offload", "paired result"),
+            msg_text("assistant", "drop me"),
+        ];
+        let ops = vec![
+            PurgeOp::Remove { msg_id: 3 },
+            replace_op(3, "paired", "lost"),
+            PurgeOp::Offload { msg_id: 2 },
+            replace_op(4, "drop", "lost"),
+            PurgeOp::Remove { msg_id: 4 },
+            PurgeOp::Remove { msg_id: 4 },
+        ];
+        let preview = format_purge_preview(&messages, &ops);
+        assert_eq!(
+            preview.lines().collect::<Vec<_>>(),
+            vec![
+                "Purge preview: 2 operation(s) on 4 message(s). Nothing changes until you confirm.",
+                "- offload message 2 (assistant, \"read_file\")",
+                "- remove message 4 (assistant, \"drop me\")",
+                "Also changed by tool-call pairing:",
+                "- also offload message 3 (paired with 2): (user, \"paired result\")",
+            ]
+        );
+
+        let result = execute_purge_operations(&messages, &ops, "purge-overlap").unwrap();
+        assert_eq!(result.offloaded_count, 2);
+        assert_eq!(result.removed_count, 1);
+        assert_eq!(result.replaced_count, 0);
+        assert_eq!(result.messages.len(), 2);
+        assert_eq!(result.messages[0], messages[0]);
     }
 
     #[test]

@@ -103,6 +103,7 @@ pub fn load_repo_law_rules(workspace: &Path) -> Result<Vec<RepoLawRule>, String>
     let Some((path, constitution)) = discover_repo_constitution(workspace)? else {
         return Ok(Vec::new());
     };
+    let case_insensitive = codewhale_execpolicy::path_target::directory_folds_case(workspace);
     let mut rules = Vec::new();
     for invariant in constitution.protected_invariants.into_iter().flatten() {
         let ProtectedInvariant::Enforced(enforced) = invariant else {
@@ -119,12 +120,15 @@ pub fn load_repo_law_rules(workspace: &Path) -> Result<Vec<RepoLawRule>, String>
             if trimmed.is_empty() {
                 continue;
             }
-            let glob = globset::Glob::new(trimmed).map_err(|error| {
-                format!(
-                    "{}: invariant \"{text}\" has an invalid path glob `{trimmed}`: {error}",
-                    path.display()
-                )
-            })?;
+            let glob = globset::GlobBuilder::new(trimmed)
+                .case_insensitive(case_insensitive)
+                .build()
+                .map_err(|error| {
+                    format!(
+                        "{}: invariant \"{text}\" has an invalid path glob `{trimmed}`: {error}",
+                        path.display()
+                    )
+                })?;
             builder.add(glob);
             patterns.push(trimmed.to_string());
         }

@@ -4,6 +4,7 @@ use codewhale_command_contract::config::CommandWorkflowSummary;
 use codewhale_command_contract::workflow::*;
 use codewhale_config::AppMode;
 use codewhale_models::ContentBlock;
+use codewhale_models::turn_classify::{UserTurnPromptKind, classify_user_turn_prompt};
 
 pub(super) struct WorkflowAdapter<'a> {
     pub(super) host: SharedCommandHost<'a>,
@@ -51,6 +52,12 @@ impl CommandWorkflowContext for WorkflowAdapter<'_> {
     fn settings(&self) -> CommandWorkflowSummary {
         crate::commands::config_main_host::workflow_summary(&self.host.app.borrow())
     }
+    fn source_sha256(&self, path: &str) -> Result<String, String> {
+        codewhale_engine::tools::workflow::workflow_source_sha256(
+            path,
+            &self.host.app.borrow().workspace,
+        )
+    }
 }
 
 impl CommandAutoReviewContext for WorkflowAdapter<'_> {
@@ -81,10 +88,11 @@ fn user_instruction(message: &codewhale_models::Message) -> Option<&str> {
 /// could never succeed):
 ///
 /// 1. An explicit confirm always picks the *latest* unconfirmed draft.
-/// 2. Ordinary user/assistant messages in between are ignored — only a newer
-///    draft instruction supersedes an older one (the scan is latest-first).
-/// 3. The draft must have at least one assistant text reply after it; a draft
-///    whose review turn is still in flight cannot be confirmed yet.
+/// 2. Ordinary user/assistant messages in between do not cancel the draft —
+///    only a newer draft instruction supersedes an older one (the scan is
+///    latest-first).
+/// 3. The draft must have an assistant text reply before the next user
+///    message; a reply to a later message is not the review.
 /// 4. A draft that was already confirmed (a confirm instruction exists for its
 ///    id) is never picked again.
 fn pending_workflow_draft(app: &App) -> PendingWorkflowDraft {
@@ -101,6 +109,7 @@ fn pending_workflow_draft(app: &App) -> PendingWorkflowDraft {
 
     let mut reviewed = false;
     for message in app.api_messages.iter().rev() {
+        let next_user_turn = classify_user_turn_prompt(message) != UserTurnPromptKind::NotPrompt;
         let Some(instruction) = user_instruction(message) else {
             // Assistant text after the draft is the review reply. Tool-call
             // turns and other assistant messages do not count as review.
@@ -111,12 +120,14 @@ fn pending_workflow_draft(app: &App) -> PendingWorkflowDraft {
             {
                 reviewed = true;
             }
+            reviewed &= !next_user_turn;
             continue;
         };
         if let Some(envelope) =
             envelope_from_instruction(WORKFLOW_CONFIRM_INSTRUCTION_PREFIX, instruction)
         {
             resolved.insert(envelope.id);
+            reviewed &= !next_user_turn;
             continue;
         }
         if let Some(envelope) =
@@ -129,8 +140,7 @@ fn pending_workflow_draft(app: &App) -> PendingWorkflowDraft {
                 PendingWorkflowDraft::NotReviewed
             };
         }
-        // Ordinary user requests between draft and confirm are ignored: the
-        // explicit `/workflow confirm` means the current draft, not a new one.
+        reviewed &= !next_user_turn;
     }
     PendingWorkflowDraft::NoDraft
 }

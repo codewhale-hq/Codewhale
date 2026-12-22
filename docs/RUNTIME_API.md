@@ -2494,14 +2494,37 @@ receipt naming the thread; it is never rerouted to a new thread. An empty
 string on `PATCH` clears the destination. Create and update return `404` for
 an unknown thread and `409` for an archived one.
 
-Scheduled automations never run with `auto_approve`, `trust_mode` or
-`allow_shell`. An automation saved earlier with any of them is paused the first
-time the scheduler reads it; its stored settings are left as saved. `GET
-/v1/automations` and `GET /v1/automations/{id}` report such a record with
-`status: "paused"` and a `paused_reason` sentence, and
-`POST /v1/automations/{id}/resume` answers `400` with that sentence until a
-`PATCH` has set all three settings to `false`. Resuming is then a separate
-call.
+A scheduled run uses the `auto_approve`, `trust_mode` and `allow_shell` settings
+saved on the automation; each one is off when it was not set.
+
+**Who may grant more.** Tasks and automations run after the request that made
+them is gone, so only the owner, a client that presents the Runtime token, may
+give them `auto_approve`, `trust_mode`, `allow_shell`, a `permission_posture`
+above `accept-edits`, or a legacy `mode` that means full access. A run with a
+`destination_thread_id` uses that thread's settings instead, so only the owner
+may send work to a thread whose posture is above `accept-edits`, or that has
+`trust_mode` on, or that has `allow_shell` on when the host's settings turn it
+off. For web and mobile sessions, device client tokens, and every caller of a
+Runtime started with `--insecure-no-auth`:
+
+- `POST /v1/tasks`, `POST /v1/automations` and `PATCH /v1/automations/{id}`
+  answer `403` with `error.code: "owner_required"` when the task or the
+  resulting automation would have one of them, or would run in such a thread.
+  `POST /v1/triggers` answers the same for its `thread_id`. The message names
+  `destination_thread_id` when the thread is the reason. `allow_shell: true` on
+  the request is accepted only when the host's own `allow_shell` setting is on.
+- Editing, running, resuming or adopting an automation that was saved with one
+  of them or with such a destination, running its missed occurrence, or
+  changing its missed-run policy, answers the same `403`. An edit that turns the
+  settings off, clears the destination or names an ordinary thread is accepted.
+- Pausing, deleting and skipping a missed occurrence always work, and so does
+  canceling a trigger.
+
+The destination is read when one of these requests arrives, not when a scheduled
+run starts. Saved automations and triggers do not record who made them, so if a
+thread's access is raised later, work already saved for it runs with the raised
+access. Before you raise a thread, review the automations and triggers that name
+it: `GET /v1/automations` and `GET /v1/triggers?thread_id=`.
 
 **Delayed triggers** (one-shot messages; the HTTP face of `send_later`)
 - `GET /v1/triggers?thread_id=&status=&limit=50` — newest first; `thread_id`
@@ -4437,7 +4460,11 @@ refusal.
 
 The runtime API ships with a built-in dev-origin allow-list:
 `http://localhost:3000`, `http://127.0.0.1:3000`, `http://localhost:1420`,
-`http://127.0.0.1:1420`. To add additional origins (e.g.
+`http://127.0.0.1:1420`. That list applies only when the Runtime authenticates
+its callers. With `--insecure-no-auth` no other origin is allowed unless you
+list it, and a request that a browser sends from any other page gets `403`;
+programs that send no `Origin` or `Sec-Fetch-Site` header are unaffected. To add
+additional origins (e.g.
 when developing a UI on Vite's default `:5173`), use any of:
 
 - CLI flag (repeatable): `codewhale app-server --http --cors-origin http://localhost:5173`
@@ -4448,8 +4475,8 @@ when developing a UI on Vite's default `:5173`), use any of:
   cors_origins = ["http://localhost:5173"]
   ```
 
-User-supplied origins **stack on top of** the built-in defaults; they do not
-replace them. Wildcard origins are not supported — the explicit allow-list
+With authentication on, user-supplied origins **stack on top of** the built-in
+defaults; they do not replace them. Wildcard origins are not supported — the explicit allow-list
 model is preserved. Cross-origin preflights advertise only `Authorization`,
 `Content-Type`, `Accept`, `X-Codewhale-Runtime-Token`, and the compatibility
 `X-DeepSeek-Runtime-Token` request header; custom request headers are not

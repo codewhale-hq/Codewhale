@@ -12,6 +12,8 @@ pub struct WorkflowDraftEnvelope {
     pub objective: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sha256: Option<String>,
 }
 
 pub fn envelope_from_instruction(prefix: &str, instruction: &str) -> Option<WorkflowDraftEnvelope> {
@@ -56,6 +58,8 @@ pub trait CommandWorkflowContext {
     fn runs(&self) -> Vec<HostWorkflowRunLine>;
     fn cancel(&mut self, run_id: &str) -> Result<HostWorkflowRunLine, String>;
     fn settings(&self) -> CommandWorkflowSummary;
+    /// SHA-256 of the saved Workflow at `path`, read as a run would read it.
+    fn source_sha256(&self, path: &str) -> Result<String, String>;
 }
 
 pub struct AutoReviewReceipt {

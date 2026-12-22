@@ -50,6 +50,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+mod expansion;
+use expansion::ArgumentWords;
+pub use expansion::Expansion;
+
 /// Maximum nesting depth followed through substitutions and `-c` payloads.
 const MAX_DEPTH: usize = 8;
 
@@ -1246,41 +1250,6 @@ const SHELL_NAMES: &[&str] = &[
     "ion", "ngs",
 ];
 
-/// The commands a shell line would run, plus what could not be resolved.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Expansion {
-    /// Every command line found, as [`expanded_commands`] returns them.
-    pub commands: Vec<String>,
-    pub words: Vec<Vec<String>>,
-    pub extra_deny_commands: Vec<String>,
-    /// A command word (or a shell's script) is only known at run time, so no
-    /// deny rule can be matched against it reliably.
-    pub dynamic: bool,
-    /// Some code runs nested inside another command: a command or process
-    /// substitution, `eval`, a shell `-c` payload or stdin script, or a
-    /// `find -exec` payload.
-    pub nested: bool,
-    /// An argument's value is resolved only at execution time. A prefix grant
-    /// cannot check whether that value introduces a write/execute option.
-    /// Unlike `dynamic`, this does not make the command head unknowable.
-    pub arguments_dynamic: bool,
-    /// Unquoted control operators or grouping. Recorded before command
-    /// deduplication: `echo x; echo x` still contains a command list.
-    pub control: bool,
-    /// Unquoted redirection syntax, including descriptor duplication and
-    /// heredocs. Quoted operator characters and heredoc body data are excluded.
-    pub redirects: bool,
-}
-
-impl Expansion {
-    pub fn deny_commands(&self) -> impl Iterator<Item = &str> {
-        self.commands
-            .iter()
-            .chain(&self.extra_deny_commands)
-            .map(String::as_str)
-    }
-}
-
 /// Returns every command line the shell would execute for `command`.
 ///
 /// Results contain word-split commands, substitutions and wrapper payloads.
@@ -1315,6 +1284,7 @@ fn expand_for_platform(command: &str, windows: bool) -> Expansion {
         dynamic: false,
         nested: false,
         arguments_dynamic: false,
+        argument_words: Vec::new(),
         control: false,
         redirects: false,
         deny_only: false,
@@ -1336,6 +1306,7 @@ fn expand_for_platform(command: &str, windows: bool) -> Expansion {
         dynamic: expander.dynamic || expander.extra_deny_dropped,
         nested: expander.nested,
         arguments_dynamic: expander.arguments_dynamic,
+        argument_words: expander.argument_words,
         control: expander.control,
         redirects: expander.redirects,
     }
@@ -1355,6 +1326,7 @@ struct Expander {
     dynamic: bool,
     nested: bool,
     arguments_dynamic: bool,
+    argument_words: Vec<ArgumentWords>,
     control: bool,
     redirects: bool,
     deny_only: bool,
@@ -2106,6 +2078,16 @@ impl Expander {
             let name = command_name(&tokens[head]);
             let args_dynamic = dynamic[head + 1..].iter().any(|dynamic| *dynamic);
             self.arguments_dynamic |= args_dynamic;
+            if args_dynamic {
+                self.dynamic |= self.argument_words.len() >= MAX_COMMANDS;
+                self.argument_words.push(
+                    tokens[head..]
+                        .iter()
+                        .cloned()
+                        .zip(dynamic[head..].iter().copied())
+                        .collect(),
+                );
+            }
             match name.as_str() {
                 // `eval …` takes a *command line* as data. Parse it.
                 "eval" | "iex" | "invoke-expression" => {
@@ -2345,6 +2327,7 @@ impl Expander {
             dynamic: false,
             nested: false,
             arguments_dynamic: false,
+            argument_words: Vec::new(),
             control: false,
             redirects: false,
             deny_only: true,

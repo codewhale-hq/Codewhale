@@ -41,6 +41,7 @@
 //! not yet a first-class config; the practical opt-in today is the cap override.
 
 pub mod delta;
+mod nested;
 pub mod paths;
 pub mod prune;
 pub mod repo;

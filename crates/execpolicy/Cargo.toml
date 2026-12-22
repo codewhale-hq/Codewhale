@@ -12,9 +12,13 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+codewhale-paths = { path = "../paths", version = "0.10.6" }
 codewhale-protocol = { path = "../protocol", version = "0.10.6" }
 regex = "1.11"
 serde.workspace = true
 serde_json.workspace = true
 shlex = "2.0.1"
 toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

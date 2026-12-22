@@ -409,7 +409,7 @@ async fn missed_occurrences_wait_for_an_answer_across_reopen() -> Result<()> {
     );
 
     let refused =
-        resolve_missed_run_shared(&shared, "asked", MissedRunDecision::RunNow, &tasks).await;
+        resolve_missed_run_shared(&shared, "asked", MissedRunDecision::RunNow, None, &tasks).await;
     assert!(
         refused
             .unwrap_err()
@@ -420,8 +420,20 @@ async fn missed_occurrences_wait_for_an_answer_across_reopen() -> Result<()> {
     overlapping.status = AutomationRunStatus::Completed;
     shared.lock().await.save_run(&overlapping)?;
 
-    let ran =
-        resolve_missed_run_shared(&shared, "asked", MissedRunDecision::RunNow, &tasks).await?;
+    let stale = resolve_missed_run_shared(
+        &shared,
+        "asked",
+        MissedRunDecision::RunNow,
+        Some(u64::MAX),
+        &tasks,
+    )
+    .await;
+    assert!(
+        stale.unwrap_err().is::<RevisionConflict>(),
+        "an answer checked against another revision runs nothing"
+    );
+    let ran = resolve_missed_run_shared(&shared, "asked", MissedRunDecision::RunNow, None, &tasks)
+        .await?;
     let run = ran.run.context("run now admits the owed occurrence")?;
     assert_eq!(run.scheduled_for, asked_due);
     assert_eq!(ran.status.owed, None);
@@ -439,14 +451,15 @@ async fn missed_occurrences_wait_for_an_answer_across_reopen() -> Result<()> {
     assert_eq!(task.status, TaskStatus::Completed);
 
     let declined =
-        resolve_missed_run_shared(&shared, "declined", MissedRunDecision::Skip, &tasks).await?;
+        resolve_missed_run_shared(&shared, "declined", MissedRunDecision::Skip, None, &tasks)
+            .await?;
     assert!(declined.run.is_none());
     let outcome = declined.status.outcomes.last().context("skip outcome")?;
     assert_eq!(outcome.due_at, declined_due);
     assert_eq!(outcome.outcome, MissedRunOutcomeKind::Skipped);
     assert_eq!(outcome.decided_by, MissedRunDecider::Person);
     assert!(
-        resolve_missed_run_shared(&shared, "declined", MissedRunDecision::Skip, &tasks)
+        resolve_missed_run_shared(&shared, "declined", MissedRunDecision::Skip, None, &tasks)
             .await
             .is_err(),
         "an answered occurrence cannot be answered twice"
@@ -580,9 +593,14 @@ async fn foreign_scope_reports_unscheduled_until_adopted_and_owned_past_slots_st
         );
     }
 
-    let resolved =
-        resolve_missed_run_shared(&shared, "foreign-weekly", MissedRunDecision::Skip, &tasks)
-            .await?;
+    let resolved = resolve_missed_run_shared(
+        &shared,
+        "foreign-weekly",
+        MissedRunDecision::Skip,
+        None,
+        &tasks,
+    )
+    .await?;
     assert!(resolved.status.owed.is_none());
     {
         let guard = shared.lock().await;

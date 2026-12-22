@@ -64,6 +64,28 @@ fn split_command(raw: &str) -> Option<Vec<String>> {
     }
 }
 
+pub fn editor_command(path: &std::path::Path) -> io::Result<Command> {
+    let raw = resolve_editor();
+    let parts = if std::path::Path::new(&raw).is_file() {
+        Some(vec![raw.clone()])
+    } else {
+        split_command(&raw)
+    };
+    let (program, args) = parts
+        .as_deref()
+        .and_then(<[String]>::split_first)
+        .filter(|(program, _)| !program.trim().is_empty())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("VISUAL or EDITOR is set to {raw:?}, which does not name an editor to run"),
+            )
+        })?;
+    let mut command = Command::new(program);
+    command.args(args).arg(path);
+    Ok(command)
+}
+
 /// Run the external editor without touching terminal state. Exposed for tests.
 ///
 /// Returns:

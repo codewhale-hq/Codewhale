@@ -4,6 +4,7 @@ use serde_json::Value;
 
 use crate::tools::spec::normalize_path;
 
+use super::option_values::{attached_option_values, copied_entries};
 use super::protected_instructions::{dequote_shell_word, extract_shell_output_redirects};
 use super::{
     CriticalPathScope, ResolvedTarget, ShellCwd, StmtSep, ToolCategory, VirtualLinkTarget,
@@ -814,6 +815,14 @@ fn check_mutating_words_protected(
         return false;
     }
 
+    if matches!(cmd.as_str(), "cp" | "mv" | "ln" | "install")
+        && copied_entries(&cmd, args)
+            .iter()
+            .any(|entry| check_tok(entry))
+    {
+        return true;
+    }
+
     let mut after_double_dash = false;
     let mut skipped_inline_program = false;
     let saw_script_flag = args.iter().any(|a| {
@@ -857,15 +866,7 @@ fn check_mutating_words_protected(
                 i += 1;
                 continue;
             }
-            if let Some(p) = a
-                .strip_prefix("--target-directory=")
-                .or_else(|| a.strip_prefix("--directory="))
-                .or_else(|| a.strip_prefix("--output="))
-                .or_else(|| a.strip_prefix("--file="))
-                .or_else(|| a.strip_prefix("-t"))
-                .filter(|p| !p.is_empty())
-                && check_tok(p)
-            {
+            if attached_option_values(a).any(check_tok) {
                 return true;
             }
             i += 1;

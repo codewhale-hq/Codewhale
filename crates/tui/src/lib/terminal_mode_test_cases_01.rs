@@ -1568,7 +1568,7 @@ async fn configured_review_default_keeps_named_custom_route_and_exact_receipt() 
         "diff --git a/a b/a",
         provider,
         &route.model,
-        &output,
+        Some(&output),
         "{}",
         Vec::new(),
     );

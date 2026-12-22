@@ -331,7 +331,14 @@ fn compute_worktree_diff_summary(
     })
     .unwrap_or((0, 0));
 
-    let diff_out = Git::output(&["diff", "--stat", &range], &entry.path)
+    let diff_out = Git::workspace_command(&entry.path)
+        .and_then(|mut command| {
+            Ok(command
+                .arg("diff")
+                .args(Git::REVIEW_DIFF_ARGS)
+                .args(["--stat", &range])
+                .output()?)
+        })
         .map_err(|err| format!("git diff --stat failed: {err}"))?;
     if !diff_out.status.success() {
         return Err(format!(
@@ -368,7 +375,8 @@ fn working_tree_is_clean(path: &Path, include_untracked_all: bool) -> Result<boo
     } else {
         "--untracked-files=normal"
     };
-    let output = Git::output(&["status", "--porcelain", untracked], path)
+    let output = Git::status_command(path)
+        .and_then(|mut command| Ok(command.args(["--porcelain", untracked]).output()?))
         .map_err(|err| format!("git status failed: {err}"))?;
     if !output.status.success() {
         return Err(format!(
@@ -1174,6 +1182,32 @@ mod tests {
         std::fs::write(dir.join("base.txt"), "base\n").unwrap();
         run_git(dir, &["add", "base.txt"]);
         run_git(dir, &["commit", "-m", "init"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_reads_start_no_program_named_by_repository_config() {
+        let dir = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let marker = outside.path().join("ran");
+        init_repo(dir.path());
+        run_git(
+            dir.path(),
+            &[
+                "config",
+                "core.fsmonitor",
+                &format!("echo ran >> '{}'; false", marker.display()),
+            ],
+        );
+        run_git(dir.path(), &["status", "--porcelain"]);
+        assert!(marker.exists(), "positive control did not run");
+        std::fs::remove_file(&marker).unwrap();
+
+        assert_eq!(working_tree_is_clean(dir.path(), true), Ok(true));
+        assert!(!marker.exists());
+        std::fs::write(dir.path().join("new.txt"), "x").unwrap();
+        assert_eq!(working_tree_is_clean(dir.path(), true), Ok(false));
+        assert!(!marker.exists());
     }
 
     #[test]

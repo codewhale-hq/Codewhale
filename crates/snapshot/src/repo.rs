@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use codewhale_dependencies::{ExternalTool, run_bounded_git_with_timeout};
 
+use super::nested::{add_work_tree, git_command};
 use super::paths::{ensure_snapshot_dir, snapshot_git_dir};
 
 mod record;
@@ -1090,6 +1091,7 @@ impl SnapshotRepo {
                         "--literal-pathspecs",
                         "diff",
                         "--quiet",
+                        "--ignore-submodules=dirty",
                         "--end-of-options",
                         id.as_str(),
                         "--",
@@ -1388,6 +1390,7 @@ impl SnapshotRepo {
             &[
                 "diff",
                 "--quiet",
+                "--ignore-submodules=dirty",
                 "--end-of-options",
                 id.as_str(),
                 "--",
@@ -1418,18 +1421,15 @@ impl SnapshotRepo {
     ) -> io::Result<WorkTreeChanges> {
         let scratch = tempfile::tempdir()?;
         let index = scratch.path().join("index");
+        let command = || {
+            let mut cmd = git_command(&self.git_dir, &self.work_tree)?;
+            cmd.env("GIT_INDEX_FILE", &index)
+                .args(["-c", "core.quotePath=false"]);
+            io::Result::Ok(cmd)
+        };
         let run = |args: &[&str]| -> io::Result<String> {
             let subcommand = args.first().copied().unwrap_or("git");
-            let mut cmd = codewhale_dependencies::Git::command()
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "git not found on PATH"))?;
-            cmd.env("GIT_INDEX_FILE", &index)
-                .arg("--git-dir")
-                .arg(&self.git_dir)
-                .arg("--work-tree")
-                .arg(&self.work_tree)
-                .args(["-c", "core.quotePath=false"])
-                .args(args);
-            let output = run_bounded_git(&mut cmd, subcommand)?;
+            let output = run_bounded_git(command()?.args(args), subcommand)?;
             if !output.status.success() {
                 return Err(io_other(format!(
                     "git {subcommand} failed: {}",
@@ -1442,7 +1442,7 @@ impl SnapshotRepo {
         // but a later `.gitignore` covers would be skipped by `add` and read
         // as deleted while it is still on disk.
         run(&["read-tree", from.as_str()])?;
-        run(&["add", "--intent-to-add", "--", ":/"])?;
+        add_work_tree(command, &self.work_tree, "--intent-to-add")?;
         let diff = |format: &str| {
             run(&[
                 "diff",
@@ -1450,6 +1450,7 @@ impl SnapshotRepo {
                 "--no-color",
                 "--no-ext-diff",
                 "--no-textconv",
+                "--ignore-submodules=dirty",
                 format,
                 "--end-of-options",
                 from.as_str(),
@@ -1943,14 +1944,11 @@ impl SnapshotRepo {
     /// Stage every tracked and untracked path the workspace exposes.
     /// `--all` means `add` + `update` + `remove`, the set `git status` shows.
     fn stage_work_tree(&self) -> io::Result<()> {
-        let add = run_git(&self.git_dir, &self.work_tree, &["add", "-A"])?;
-        if !add.status.success() {
-            return Err(io_other(format!(
-                "git add -A failed: {}",
-                String::from_utf8_lossy(&add.stderr).trim()
-            )));
-        }
-        Ok(())
+        add_work_tree(
+            || git_command(&self.git_dir, &self.work_tree),
+            &self.work_tree,
+            "-A",
+        )
     }
 
     /// Rebuild `survivors` (newest-first) as a fresh orphan commit chain and
@@ -2399,19 +2397,16 @@ pub(crate) const GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 /// exactly like the wedged git would. Killing without git's own cleanup can
 /// leave a fresh `index.lock` behind; later snapshots then fail fast on the
 /// lock with an error naming it.
-fn run_bounded_git(cmd: &mut std::process::Command, subcommand: &str) -> io::Result<Output> {
+pub(super) fn run_bounded_git(
+    cmd: &mut std::process::Command,
+    subcommand: &str,
+) -> io::Result<Output> {
     run_bounded_git_with_timeout(cmd, subcommand, GIT_COMMAND_TIMEOUT)
 }
 
 fn run_git(git_dir: &Path, work_tree: &Path, args: &[&str]) -> io::Result<Output> {
-    let mut cmd = codewhale_dependencies::Git::command()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "git not found on PATH"))?;
-    cmd.arg("--git-dir")
-        .arg(git_dir)
-        .arg("--work-tree")
-        .arg(work_tree)
-        .args(args);
-    run_bounded_git(&mut cmd, args.first().copied().unwrap_or("git"))
+    let mut cmd = git_command(git_dir, work_tree)?;
+    run_bounded_git(cmd.args(args), args.first().copied().unwrap_or("git"))
 }
 
 fn git_diff_matches(output: Output) -> io::Result<bool> {
@@ -2425,7 +2420,7 @@ fn git_diff_matches(output: Output) -> io::Result<bool> {
     }
 }
 
-fn io_other(msg: impl Into<String>) -> io::Error {
+pub(super) fn io_other(msg: impl Into<String>) -> io::Error {
     io::Error::other(msg.into())
 }
 
@@ -2647,7 +2642,7 @@ fn ancestor_is_not_a_directory(root: &Path, rel: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use codewhale_runtime::test_support::lock_test_env;
     use std::fs::{File, FileTimes};
@@ -2724,11 +2719,11 @@ mod tests {
     /// Holds the home directory pinned to a tempdir for the lifetime of a test. Also
     /// owns the process-wide env-var mutex so tests across modules
     /// don't trample each other's home env vars.
-    pub(super) struct ScopedHome {
+    pub(crate) struct ScopedHome {
         _vars: Vec<codewhale_runtime::test_support::EnvVarGuard>,
         _guard: codewhale_runtime::test_support::TestEnvLock,
     }
-    pub(super) fn scoped_home(home: &Path) -> ScopedHome {
+    pub(crate) fn scoped_home(home: &Path) -> ScopedHome {
         use codewhale_runtime::test_support::EnvVarGuard;
         let guard = lock_test_env();
         ScopedHome {
@@ -2745,7 +2740,7 @@ mod tests {
 
     /// Build a side-repo inside the test's selected profile. Return its
     /// environment guard so reads and writes stay isolated for the whole test.
-    fn make_repo(tmp: &Path) -> (SnapshotRepo, ScopedHome) {
+    pub(crate) fn make_repo(tmp: &Path) -> (SnapshotRepo, ScopedHome) {
         let workspace = tmp.join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
         let guard = scoped_home(tmp);

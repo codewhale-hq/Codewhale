@@ -1242,6 +1242,18 @@ Use the appropriate `base_role` for the task; the parent session's live policy
 remains the authority ceiling. These profile fields are not a way to grant
 additional access.
 
+Two profile fields narrow the agent, and Codewhale enforces both for `agent`
+calls and Fleet workers:
+
+- `allow_shell = false` under `[permissions]` gives the agent no shell, whatever
+  its `base_role`.
+- `posture = "read-only"` under `[tools]` gives the agent no file writes and at
+  most the read-only inspection shell. A call that asks such a profile for
+  write authority is refused.
+
+Codewhale cannot apply either limit to an external agent, so a Fleet task that
+combines one with a restricted profile is refused.
+
 A malformed, unreadable or duplicate profile now causes an explicit selection
 error, including when its name matches a built-in role. It never silently
 substitutes a lower roster layer. Repair the file and retry; profiles are reloaded

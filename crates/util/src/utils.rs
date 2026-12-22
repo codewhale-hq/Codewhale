@@ -922,6 +922,7 @@ fn write_panic_dump_to(
     let timestamp = Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
     let filename = format!("{timestamp}-{name}.log");
     let path = crash_dir.join(&filename);
+    let message = codewhale_sanitize::sanitize::sanitize_text(message);
     let contents =
         format!("Task: {name}\nLocation: {location}\nTimestamp: {timestamp}\nPanic: {message}\n");
     std::fs::write(&path, contents)?;
@@ -1913,6 +1914,25 @@ mod spawn_supervised_tests {
                 .any(|line| line == format!("Location: {location}"))
         );
         assert!(dump.lines().any(|line| line == "Panic: boom"));
+        write_panic_dump(
+            "secret-fixture",
+            location,
+            "bad header Authorization: Bearer hidden-bearer-value",
+        )
+        .expect("write dump");
+        let secret_dump = std::fs::read_dir(&crash_dir)
+            .expect("crashes dir exists")
+            .filter_map(Result::ok)
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("secret-fixture")
+            })
+            .map(|entry| std::fs::read_to_string(entry.path()).expect("read dump"))
+            .expect("secret-fixture dump");
+        assert!(secret_dump.contains("bad header"), "{secret_dump}");
+        assert!(!secret_dump.contains("hidden-"), "{secret_dump}");
         assert_eq!(
             std::fs::read(other_path).expect("other dump remains"),
             other_dump,

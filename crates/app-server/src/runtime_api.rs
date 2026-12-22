@@ -117,6 +117,7 @@ use codewhale_runtime::skill_state::SkillStateStore;
 
 mod account;
 mod auth;
+mod authority;
 mod automations;
 mod avatars;
 mod builtin_commands;
@@ -1151,7 +1152,7 @@ impl crate::RuntimeOwnerFrontend for CapturedRuntimeFrontend {
             // the global signal registration or stop shared schedulers/managers.
             let shutdown = RuntimeServerShutdown::default();
             state.shutdown = shutdown.clone();
-            let app = with_loopback_host_guard(
+            let app = crate::unauthenticated_guard::guard(
                 build_router(state).merge(crate::http::runtime_compatibility_router(
                     compatibility,
                     &options.cors_origins,
@@ -1159,6 +1160,7 @@ impl crate::RuntimeOwnerFrontend for CapturedRuntimeFrontend {
                     Some(workspace),
                 )),
                 resolved.token.is_none(),
+                &options.cors_origins,
             );
             let ready = RuntimeFrontendReady {
                 endpoint,
@@ -2756,7 +2758,8 @@ pub async fn run_http_server(
         runtime_token.clone(),
         Some(listener_workspace),
     ));
-    let app = with_loopback_host_guard(app, runtime_token.is_none());
+    let app =
+        crate::unauthenticated_guard::guard(app, runtime_token.is_none(), &options.cors_origins);
     let owned_stdio = matches!(
         options.control_frontend.as_ref(),
         Some(
@@ -3193,41 +3196,6 @@ fn validate_runtime_listener_security(options: &RuntimeApiOptions) -> Result<()>
         );
     }
     Ok(())
-}
-
-fn with_loopback_host_guard(app: Router, unauthenticated: bool) -> Router {
-    if unauthenticated {
-        app.layer(middleware::from_fn(require_loopback_host_header))
-    } else {
-        app
-    }
-}
-
-async fn require_loopback_host_header(request: Request, next: middleware::Next) -> Response {
-    let loopback = request
-        .headers()
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .is_none_or(host_header_is_loopback);
-    if loopback {
-        return next.run(request).await;
-    }
-    (
-        StatusCode::MISDIRECTED_REQUEST,
-        "This unauthenticated Runtime only answers requests addressed to 127.0.0.1, ::1 or localhost.",
-    )
-        .into_response()
-}
-
-fn host_header_is_loopback(value: &str) -> bool {
-    let host = match value.strip_prefix('[') {
-        Some(rest) => rest.split_once(']').map_or(rest, |(host, _)| host),
-        None => value.rsplit_once(':').map_or(value, |(host, _)| host),
-    };
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
 }
 
 fn is_loopback_bind_host(host: &str) -> bool {
@@ -3879,7 +3847,7 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route("/v1/automations/{id}/run", post(run_automation))
         .route("/v1/automations/{id}/pause", post(pause_automation))
         .route("/v1/automations/{id}/resume", post(resume_automation))
-        .route("/v1/automations/{id}/adopt", post(adopt_automation))
+        .route("/v1/automations/{id}/adopt", post(automations::adopt))
         .route("/v1/automations/{id}/runs", get(list_automation_runs))
         .route("/v1/automations/missed", get(automations::list_missed))
         .route("/v1/automations/{id}/missed", get(automations::get_missed))
@@ -4093,7 +4061,10 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .merge(api_routes)
         .merge(account::routes(&state))
         .fallback(web::web_fallback)
-        .layer(cors_layer(&state.cors_origins))
+        .layer(cors_layer(
+            &state.cors_origins,
+            state.runtime_token.is_some(),
+        ))
         .with_state(state)
 }
 
@@ -4392,11 +4363,13 @@ fn runtime_request_model(config: &Config, requested: Option<&str>) -> Result<Str
 
 async fn create_task(
     State(state): State<RuntimeApiState>,
+    axum::Extension(caller): axum::Extension<auth::RuntimeAuthCaller>,
     Json(mut req): Json<NewTaskRequest>,
 ) -> Result<(StatusCode, Json<TaskRecord>), ApiError> {
     if req.prompt.trim().is_empty() {
         return Err(ApiError::bad_request("prompt is required"));
     }
+    authority::caller_authority(&state, caller).admit_task(&req)?;
     if req.workspace.is_none() {
         req.workspace = Some(state.workspace.clone());
     }
@@ -10713,6 +10686,7 @@ async fn get_trigger(
 
 async fn create_trigger(
     State(state): State<RuntimeApiState>,
+    axum::Extension(caller): axum::Extension<auth::RuntimeAuthCaller>,
     headers: HeaderMap,
     Json(req): Json<CreateTriggerApiRequest>,
 ) -> Result<Response, ApiError> {
@@ -10735,6 +10709,7 @@ async fn create_trigger(
         .filter(|id| !id.is_empty())
         .map(str::to_string);
     require_destination_thread(&state, destination.as_deref()).await?;
+    authority::caller_authority(&state, caller).admit_trigger(destination.as_deref())?;
     let owner_session_id = req
         .owner_session_id
         .clone()
@@ -10809,9 +10784,11 @@ async fn automation_admission_test_point(state: &RuntimeApiState) {
 
 async fn create_automation(
     State(state): State<RuntimeApiState>,
+    axum::Extension(caller): axum::Extension<auth::RuntimeAuthCaller>,
     headers: HeaderMap,
     Json(req): Json<CreateAutomationRequest>,
 ) -> Result<Response, ApiError> {
+    authority::caller_authority(&state, caller).admit_create(&req)?;
     create_automation_in_workspace(state, headers, req, None).await
 }
 
@@ -10877,6 +10854,7 @@ async fn get_automation(
 
 async fn update_automation(
     State(state): State<RuntimeApiState>,
+    axum::Extension(caller): axum::Extension<auth::RuntimeAuthCaller>,
     Path(id): Path<String>,
     Query(query): Query<AutomationPreconditionQuery>,
     headers: HeaderMap,
@@ -10892,11 +10870,16 @@ async fn update_automation(
         StatusCode::OK,
         map_automation_err,
         async {
-            state
-                .automations
-                .lock()
-                .await
-                .update_automation(&id, req.clone())
+            let manager = state.automations.lock().await;
+            let authority = authority::caller_authority(&state, caller);
+            let expected_revision = authority::admit_update(&manager, &id, &authority, &req)?;
+            manager.update_automation(
+                &id,
+                UpdateAutomationRequest {
+                    expected_revision,
+                    ..req.clone()
+                },
+            )
         },
     )
     .await
@@ -10913,6 +10896,7 @@ async fn delete_automation(
 
 async fn run_automation(
     State(state): State<RuntimeApiState>,
+    axum::Extension(caller): axum::Extension<auth::RuntimeAuthCaller>,
     Path(id): Path<String>,
     Query(query): Query<AutomationPreconditionQuery>,
     headers: HeaderMap,
@@ -10924,29 +10908,42 @@ async fn run_automation(
         &query.expected_revision,
         StatusCode::OK,
         map_automation_err,
-        codewhale_engine::automation_manager::run_now_shared_if(
-            &state.automations,
-            &id,
-            query.expected_revision,
-            &state.task_manager,
-        ),
+        async {
+            let expected_revision = authority::admit_saved(
+                &*state.automations.lock().await,
+                &id,
+                &authority::caller_authority(&state, caller),
+                "run an automation",
+                query.expected_revision,
+            )?;
+            codewhale_engine::automation_manager::run_now_shared_if(
+                &state.automations,
+                &id,
+                expected_revision,
+                &state.task_manager,
+            )
+            .await
+        },
     )
     .await
 }
 
 async fn set_automation_status(
     state: RuntimeApiState,
+    authority: authority::CallerAuthority,
     id: String,
     query: AutomationPreconditionQuery,
     headers: HeaderMap,
     action: &str,
     status: codewhale_engine::automation_manager::AutomationStatus,
 ) -> Result<Response, ApiError> {
-    set_automation_status_in_workspace(state, id, query, headers, action, status, None).await
+    set_automation_status_in_workspace(state, authority, id, query, headers, action, status, None)
+        .await
 }
 
 async fn set_automation_status_in_workspace(
     state: RuntimeApiState,
+    authority: authority::CallerAuthority,
     id: String,
     query: AutomationPreconditionQuery,
     headers: HeaderMap,
@@ -10954,6 +10951,7 @@ async fn set_automation_status_in_workspace(
     status: codewhale_engine::automation_manager::AutomationStatus,
     expected_workspace: Option<PathBuf>,
 ) -> Result<Response, ApiError> {
+    let resuming = status == codewhale_engine::automation_manager::AutomationStatus::Active;
     let req = UpdateAutomationRequest {
         status: Some(status),
         expected_revision: query.expected_revision,
@@ -10997,6 +10995,17 @@ async fn set_automation_status_in_workspace(
                         |_| manager.update_automation(&id, req),
                     )
                 }
+                None if resuming => {
+                    let expected_revision =
+                        authority::admit_update(&manager, &id, &authority, &req)?;
+                    manager.update_automation(
+                        &id,
+                        UpdateAutomationRequest {
+                            expected_revision,
+                            ..req
+                        },
+                    )
+                }
                 None => manager.update_automation(&id, req),
             })
             .await
@@ -11008,12 +11017,15 @@ async fn set_automation_status_in_workspace(
 
 async fn pause_automation(
     State(state): State<RuntimeApiState>,
+    axum::Extension(caller): axum::Extension<auth::RuntimeAuthCaller>,
     Path(id): Path<String>,
     Query(query): Query<AutomationPreconditionQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let authority = authority::caller_authority(&state, caller);
     set_automation_status(
         state,
+        authority,
         id,
         query,
         headers,
@@ -11025,52 +11037,20 @@ async fn pause_automation(
 
 async fn resume_automation(
     State(state): State<RuntimeApiState>,
+    axum::Extension(caller): axum::Extension<auth::RuntimeAuthCaller>,
     Path(id): Path<String>,
     Query(query): Query<AutomationPreconditionQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let authority = authority::caller_authority(&state, caller);
     set_automation_status(
         state,
+        authority,
         id,
         query,
         headers,
         "resume",
         codewhale_engine::automation_manager::AutomationStatus::Active,
-    )
-    .await
-}
-
-async fn adopt_automation(
-    State(state): State<RuntimeApiState>,
-    Path(id): Path<String>,
-    Query(query): Query<AutomationPreconditionQuery>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    let existing = state
-        .automations
-        .lock()
-        .await
-        .get_automation(&id)
-        .map_err(map_automation_err)?;
-    require_destination_thread(&state, existing.destination_thread_id.as_deref()).await?;
-    automation_mutation(
-        &state,
-        &headers,
-        &format!("POST /v1/automations/{id}/adopt"),
-        &query.expected_revision,
-        StatusCode::OK,
-        map_automation_err,
-        async {
-            let manager = state.automations.clone().lock_owned().await;
-            let id = id.clone();
-            let expected = query.expected_revision;
-            tokio::task::spawn_blocking(move || {
-                let adopted = manager.adopt_automation_if(&id, expected)?;
-                Ok(manager.record_view(adopted))
-            })
-            .await
-            .context("automation adopt worker failed")?
-        },
     )
     .await
 }
@@ -13303,6 +13283,15 @@ async fn upsert_thread_goal(
 ) -> Result<(StatusCode, Json<codewhale_protocol::ThreadGoal>), ApiError> {
     if req.objective.trim().is_empty() {
         return Err(ApiError::bad_request("objective must not be blank"));
+    }
+    if req
+        .token_budget
+        .is_some_and(|budget| u32::try_from(budget).is_err())
+    {
+        return Err(ApiError::bad_request(format!(
+            "token_budget must be between 0 and {}",
+            u32::MAX
+        )));
     }
     // Verify the thread exists.
     state
@@ -18012,7 +18001,8 @@ fn mobile_html(locale: codewhale_localization::Locale) -> String {
     )
 }
 
-/// Built-in dev origins always allowed by the runtime API (whalescale#255).
+/// Dev origins the runtime API allows when it authenticates its callers
+/// (whalescale#255).
 const DEFAULT_CORS_ORIGINS: &[&str] = &[
     "http://localhost:3000",
     "http://127.0.0.1:3000",
@@ -18020,9 +18010,10 @@ const DEFAULT_CORS_ORIGINS: &[&str] = &[
     "http://127.0.0.1:1420",
 ];
 
-fn cors_layer(extra_origins: &[String]) -> CorsLayer {
+fn cors_layer(extra_origins: &[String], authenticated: bool) -> CorsLayer {
     let mut origins: Vec<HeaderValue> = DEFAULT_CORS_ORIGINS
         .iter()
+        .filter(|_| authenticated)
         .filter_map(|o| HeaderValue::from_str(o).ok())
         .collect();
     for raw in extra_origins {
@@ -18072,6 +18063,10 @@ fn map_task_err(err: anyhow::Error) -> ApiError {
 }
 
 fn map_automation_err(err: anyhow::Error) -> ApiError {
+    let err = match err.downcast::<authority::OwnerRequired>() {
+        Ok(refused) => return refused.into_api_error(),
+        Err(err) => err,
+    };
     let message = err.to_string();
     if message.contains("Failed to read automation")
         || message.contains("No such file or directory")

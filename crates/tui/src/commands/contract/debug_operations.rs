@@ -154,8 +154,15 @@ fn session_diff(app: &App) -> std::io::Result<Option<DebugDiffObservation>> {
 /// The workspace repository's own uncommitted changes: what `/diff` shows
 /// before the session has a restore point to compare against.
 fn workspace_git_diff(workspace: &std::path::Path) -> DebugDiffObservation {
-    let git =
-        |args: &[&str]| Git::output(&[&["-c", "core.quotePath=false"], args].concat(), workspace);
+    let git = |args: &[&str]| {
+        let (subcommand, rest) = args.split_first().unwrap_or((&"", &[]));
+        let mut command = Git::workspace_command(workspace).map_err(std::io::Error::other)?;
+        command.arg(subcommand);
+        if *subcommand == "diff" {
+            command.args(Git::REVIEW_DIFF_ARGS);
+        }
+        command.args(rest).output()
+    };
     // Outside a repository `git diff` prints nothing on stdout, which would
     // read as "no changes".
     match git(&["rev-parse", "--is-inside-work-tree"]) {
@@ -167,7 +174,7 @@ fn workspace_git_diff(workspace: &std::path::Path) -> DebugDiffObservation {
     }
     let names = git(&["diff", "--name-only"]);
     let stat = git(&["diff", "--stat"]);
-    let patch = git(&["diff", "--no-color", "--no-ext-diff", "--no-textconv"]);
+    let patch = git(&["diff", "--no-color"]);
     match (names, stat, patch) {
         (Ok(names), Ok(stat), Ok(patch)) => {
             let (patch, patch_truncated) = codewhale_snapshot::repo::truncate_at_char_boundary(
@@ -695,4 +702,48 @@ pub(in crate::commands) fn active_turn_restore_refusal(app: &App) -> Option<Stri
         "A turn is still running in this workspace, so files were not restored and nothing was changed. Wait for it to finish, or press Esc to stop it, then run the command again."
             .to_string()
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_diff_starts_no_program_named_by_repository_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let marker = outside.path().join("ran");
+        let helper = format!("echo ran >> '{}'; false", marker.display());
+        let git = |args: &[&str]| {
+            let output = Git::output(args, dir.path()).unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.path().join(".gitattributes"), "*.txt filter=x diff=x\n").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        git(&["add", "."]);
+        for key in [
+            "core.fsmonitor",
+            "filter.x.clean",
+            "diff.x.command",
+            "diff.x.textconv",
+        ] {
+            git(&["config", key, &helper]);
+        }
+        std::fs::write(dir.path().join("a.txt"), "changed\n").unwrap();
+        git(&["diff", "--name-only"]);
+        assert!(marker.exists(), "positive control did not run");
+        std::fs::remove_file(&marker).unwrap();
+
+        let DebugDiffObservation::Output {
+            names, stat, patch, ..
+        } = workspace_git_diff(dir.path())
+        else {
+            panic!("expected a diff");
+        };
+        assert_eq!(names, "a.txt\n");
+        assert!(stat.contains("1 file changed"), "{stat}");
+        assert!(patch.contains("+changed"), "{patch}");
+        assert!(!marker.exists(), "/diff ran a repository program");
+    }
 }

@@ -255,6 +255,37 @@ fn confirm_survives_ordinary_messages_between_draft_and_confirm() {
 }
 
 #[test]
+fn a_reply_to_a_later_message_does_not_review_the_draft() {
+    let mut app = test_app();
+    let drafted = workflow(&mut app, Some("audit provider error handling"));
+    let Some(AppAction::WorkflowInstruction { instruction, .. }) = drafted.action else {
+        panic!("expected WorkflowInstruction action");
+    };
+    for (role, text) in [
+        (Role::User, instruction.as_str()),
+        (Role::User, "what is the weather like?"),
+        (Role::Assistant, "Sunny."),
+    ] {
+        app.api_messages_mut().push(codewhale_models::Message {
+            role,
+            content: vec![ContentBlock::Text {
+                text: text.to_string(),
+                cache_control: None,
+            }],
+        });
+    }
+    let confirmed = workflow(&mut app, Some("confirm"));
+    assert!(confirmed.is_error && confirmed.action.is_none());
+    assert!(
+        confirmed
+            .message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("not been reviewed")
+    );
+}
+
+#[test]
 fn workflow_confirmation_is_a_separate_tool_enabled_turn() {
     let mut app = test_app();
     let drafted = workflow(&mut app, Some("audit provider error handling"));
@@ -384,6 +415,10 @@ fn workflow_status_and_cancel_answer_from_the_host_without_a_model_turn() {
 
     // `/workflow run <path>` now drafts a tool-less review. Only a later
     // explicit confirmation may launch the exact saved source.
+    assert!(workflow(&mut app, Some("run workflows/tiny.workflow.py")).is_error);
+    let source = dir.path().join("workflows/tiny.workflow.py");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, "return 1\n").unwrap();
     let result = workflow(&mut app, Some("run workflows/tiny.workflow.py"));
     let Some(AppAction::WorkflowInstruction {
         display,
@@ -419,10 +454,20 @@ fn workflow_status_and_cancel_answer_from_the_host_without_a_model_turn() {
             cache_control: None,
         }],
     });
+    std::fs::write(&source, "return 2\n").unwrap();
+    let changed = workflow(&mut app, Some("confirm"));
+    assert!(changed.is_error && changed.action.is_none());
+    std::fs::remove_file(&source).unwrap();
+    assert!(workflow(&mut app, Some("confirm")).is_error);
+    std::fs::write(&source, "return 1\n").unwrap();
     let confirmed = workflow(&mut app, Some("confirm"));
     let Some(AppAction::WorkflowInstruction { instruction, .. }) = confirmed.action else {
         panic!("expected confirmed saved Workflow action");
     };
+    assert!(
+        instruction.contains(draft.source_sha256.as_deref().unwrap()),
+        "{instruction}"
+    );
     assert!(instruction.contains("`source_path`"), "{instruction}");
     assert!(
         instruction.contains("workflows/tiny.workflow.py"),

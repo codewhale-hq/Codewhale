@@ -1376,11 +1376,13 @@ name = "codewhale-execpolicy"
 version = "0.10.6"
 dependencies = [
  "anyhow",
+ "codewhale-paths",
  "codewhale-protocol",
  "regex",
  "serde",
  "serde_json",
  "shlex 2.0.1",
+ "tempfile",
  "toml 1.2.1+spec-1.1.0",
 ]
 
@@ -2041,6 +2043,7 @@ dependencies = [
  "codewhale-models",
  "codewhale-paths",
  "codewhale-protocol",
+ "codewhale-sanitize",
  "codewhale-telemetry",
  "futures-util",
  "gix",

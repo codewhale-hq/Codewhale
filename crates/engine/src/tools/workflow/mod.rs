@@ -8,7 +8,6 @@ mod shortlist_tests;
 mod verified_candidate;
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -78,7 +77,6 @@ const WORKFLOW_RESULT_VALUE_MAX_CHARS: usize = 4_000;
 /// the journal.
 const WORKFLOW_RESULT_LEAF_OUTPUT_MAX_CHARS: usize = 500;
 const WORKFLOW_COMPLETION_MAX_BYTES: usize = 8 * 1024;
-const WORKFLOW_SOURCE_MAX_BYTES: usize = 1024 * 1024;
 /// Stated upper bound for a bounded model-facing run-record payload; the
 /// payload tests assert every `start`/`run`/`status` result stays below it.
 const WORKFLOW_RESULT_MAX_CHARS: usize = 24_000;
@@ -1130,6 +1128,10 @@ impl ToolSpec for WorkflowTool {
                 "source_path": {
                     "type": "string",
                     "description": "Path to a .workflow.py script inside the workspace or ~/.codewhale/workflows. Use instead of script for checked-in workflows."
+                },
+                "source_sha256": {
+                    "type": "string",
+                    "description": "With source_path: the SHA-256 of the file the user reviewed. The run is refused if the file differs."
                 },
                 "fleet": {
                     "type": "string",
@@ -2244,10 +2246,13 @@ async fn run_workflow_vm(
 }
 
 mod report;
+mod source;
 
 use report::{
     bounded_raw_preview, write_run_report_artifact, write_schema_raw_artifact, written_run_report,
 };
+use source::workflow_source;
+pub use source::workflow_source_sha256;
 
 fn session_workflow_config_store()
 -> &'static Mutex<HashMap<PathBuf, codewhale_config::WorkflowConfigToml>> {
@@ -2596,123 +2601,6 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     } else {
         text.to_string()
     }
-}
-
-#[derive(Debug)]
-struct WorkflowSource {
-    source: String,
-    path: Option<PathBuf>,
-}
-
-fn workflow_source(input: &Value, context: &ToolContext) -> Result<WorkflowSource, ToolError> {
-    let script = match optional_str(input, "script")? {
-        Some(script) => Some(script),
-        None => optional_str(input, "source")?,
-    };
-    let source_path = match optional_str(input, "source_path")? {
-        Some(path) => Some(path),
-        None => optional_str(input, "path")?,
-    };
-
-    let provided = [
-        script.as_ref().is_some_and(|s| !s.trim().is_empty()),
-        source_path.is_some(),
-    ]
-    .into_iter()
-    .filter(|present| *present)
-    .count();
-    if provided > 1 {
-        return Err(ToolError::invalid_input(
-            "Use exactly one of script or source_path",
-        ));
-    }
-    if script.is_some_and(|source| source.len() > WORKFLOW_SOURCE_MAX_BYTES) {
-        return Err(ToolError::invalid_input(format!(
-            "workflow source exceeds {WORKFLOW_SOURCE_MAX_BYTES} bytes"
-        )));
-    }
-    let script = script.map(str::to_string);
-
-    match (script, source_path) {
-        (Some(source), None) if !source.trim().is_empty() => workflow_source_from_raw(source, None),
-        (None, Some(path)) => read_workflow_source_path(path, context),
-        _ => Err(ToolError::missing_field("script")),
-    }
-}
-
-fn read_workflow_source_path(
-    path: &str,
-    context: &ToolContext,
-) -> Result<WorkflowSource, ToolError> {
-    let raw = Path::new(path);
-    let joined = if raw.is_absolute() {
-        raw.to_path_buf()
-    } else {
-        context.workspace.join(raw)
-    };
-    let canonical = joined.canonicalize().map_err(|err| {
-        ToolError::invalid_input(format!(
-            "Failed to resolve workflow source_path '{path}': {err}"
-        ))
-    })?;
-    if !context.trust_mode {
-        let workspace = context
-            .workspace
-            .canonicalize()
-            .unwrap_or_else(|_| context.workspace.clone());
-        let home_store = codewhale_paths::user_home()
-            .map(|home| home.join(".codewhale").join("workflows"))
-            .and_then(|dir| dir.canonicalize().ok());
-        let inside_home_store = home_store
-            .as_deref()
-            .is_some_and(|dir| canonical.starts_with(dir));
-        if !canonical.starts_with(&workspace) && !inside_home_store {
-            return Err(ToolError::permission_denied(format!(
-                "workflow source_path must stay inside the workspace or ~/.codewhale/workflows: {}",
-                canonical.display()
-            )));
-        }
-    }
-    let file = std::fs::File::open(&canonical).map_err(|err| {
-        ToolError::execution_failed(format!(
-            "Failed to read workflow source_path '{}': {err}",
-            canonical.display()
-        ))
-    })?;
-    if file
-        .metadata()
-        .is_ok_and(|metadata| metadata.len() > WORKFLOW_SOURCE_MAX_BYTES as u64)
-    {
-        return Err(ToolError::invalid_input(format!(
-            "workflow source_path '{}' exceeds {WORKFLOW_SOURCE_MAX_BYTES} bytes",
-            canonical.display()
-        )));
-    }
-    let mut source = String::new();
-    let mut reader = file.take(WORKFLOW_SOURCE_MAX_BYTES as u64 + 1);
-    reader.read_to_string(&mut source).map_err(|err| {
-        ToolError::execution_failed(format!(
-            "Failed to read workflow source_path '{}': {err}",
-            canonical.display()
-        ))
-    })?;
-    if source.len() > WORKFLOW_SOURCE_MAX_BYTES {
-        return Err(ToolError::invalid_input(format!(
-            "workflow source_path '{}' exceeds {WORKFLOW_SOURCE_MAX_BYTES} bytes",
-            canonical.display()
-        )));
-    }
-    workflow_source_from_raw(source, Some(canonical))
-}
-
-fn workflow_source_from_raw(
-    source: String,
-    path: Option<PathBuf>,
-) -> Result<WorkflowSource, ToolError> {
-    codewhale_workflow_py::validate_workflow_source(&source).map_err(|err| {
-        ToolError::invalid_input(format!("Invalid Python workflow source: {err}"))
-    })?;
-    Ok(WorkflowSource { source, path })
 }
 
 #[derive(Debug, Clone)]
@@ -4644,6 +4532,7 @@ mod tests {
         let props = schema["properties"].as_object().unwrap();
         assert!(props.contains_key("script"));
         assert!(props.contains_key("source_path"));
+        assert!(props.contains_key("source_sha256"));
         assert!(!props.contains_key("plan"));
     }
 
@@ -4675,6 +4564,19 @@ mod tests {
         std::fs::write(&inside, "async def main(args):\n    return {'ok': True}\n").unwrap();
         let loaded = workflow_source(&json!({"source_path": "ok.workflow.py"}), &ctx).unwrap();
         assert!(loaded.source.contains("async def main"));
+
+        let reviewed = workflow_source_sha256("ok.workflow.py", tmp.path()).unwrap();
+        let pinned = json!({"source_path": "ok.workflow.py", "source_sha256": reviewed});
+        assert!(workflow_source(&pinned, &ctx).is_ok());
+        std::fs::write(&inside, "async def main(args):\n    return {'ok': False}\n").unwrap();
+        let refused = workflow_source(&pinned, &ctx).unwrap_err().to_string();
+        assert!(
+            refused.contains("changed after it was reviewed"),
+            "{refused}"
+        );
+        assert!(
+            workflow_source(&json!({"script": "return 1", "source_sha256": "00"}), &ctx).is_err()
+        );
     }
 
     #[tokio::test]

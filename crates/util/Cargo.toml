@@ -20,6 +20,7 @@ codewhale-config = { path = "../config", version = "0.10.6" }
 codewhale-models = { path = "../models", version = "0.10.6" }
 codewhale-paths = { path = "../paths", version = "0.10.6" }
 codewhale-protocol = { path = "../protocol", version = "0.10.6" }
+codewhale-sanitize = { path = "../sanitize", version = "0.10.6" }
 codewhale-telemetry = { path = "../telemetry", version = "0.10.6" }
 futures-util = "0.3.31"
 gix.workspace = true

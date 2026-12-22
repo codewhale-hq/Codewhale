@@ -2674,11 +2674,13 @@ impl AutomationManager {
         &self,
         automation_id: &str,
         decision: MissedRunDecision,
+        expected_revision: Option<u64>,
         task_data_dir: &Path,
         now: DateTime<Utc>,
     ) -> Result<(AutomationMissedStatus, Option<AutomationRunRecord>)> {
         self.with_transaction(|| {
             let mut current = self.get_automation(automation_id)?;
+            check_expected_revision(&current, expected_revision)?;
             if !self.eligible_scope(current.execution_scope.as_deref()) {
                 bail!("Automation belongs to another Runtime execution scope");
             }
@@ -3037,6 +3039,7 @@ pub async fn resolve_missed_run_shared(
     automations: &SharedAutomationManager,
     automation_id: &str,
     decision: MissedRunDecision,
+    expected_revision: Option<u64>,
     task_manager: &SharedTaskManager,
 ) -> Result<MissedRunResolution> {
     automations.lock().await.bind_task_manager(task_manager)?;
@@ -3046,6 +3049,7 @@ pub async fn resolve_missed_run_shared(
         automations,
         automation_id,
         decision,
+        expected_revision,
         &task_data_dir,
         Utc::now(),
         move |mut run| async move {
@@ -3060,6 +3064,7 @@ async fn resolve_missed_run_inner<F, Fut>(
     automations: &SharedAutomationManager,
     automation_id: &str,
     decision: MissedRunDecision,
+    expected_revision: Option<u64>,
     task_data_dir: &Path,
     now: DateTime<Utc>,
     enqueue: F,
@@ -3075,7 +3080,15 @@ where
     let (status, admitted) = with_manager_blocking(automations, {
         let automation_id = automation_id.to_string();
         let task_data_dir = task_data_dir.to_path_buf();
-        move |manager| manager.admit_missed_decision(&automation_id, decision, &task_data_dir, now)
+        move |manager| {
+            manager.admit_missed_decision(
+                &automation_id,
+                decision,
+                expected_revision,
+                &task_data_dir,
+                now,
+            )
+        }
     })
     .await?;
     let run = match admitted {
@@ -4031,6 +4044,24 @@ impl Default for AutomationSchedulerConfig {
     }
 }
 
+const DUE_TRIGGER_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+
+async fn scheduler_wait_duration(
+    automations: &SharedAutomationManager,
+    max_wait: std::time::Duration,
+) -> std::time::Duration {
+    let wait = with_manager_blocking(automations, move |manager| {
+        manager.trigger_wait_duration(Utc::now(), max_wait)
+    })
+    .await
+    .unwrap_or(max_wait);
+    if wait.is_zero() {
+        DUE_TRIGGER_RETRY_DELAY
+    } else {
+        wait
+    }
+}
+
 pub fn spawn_scheduler(
     automations: SharedAutomationManager,
     task_manager: SharedTaskManager,
@@ -4080,11 +4111,7 @@ pub fn spawn_scheduler(
                     tracing::warn!("delayed trigger tick failed: {err}");
                 }
 
-                let wait_duration = with_manager_blocking(&automations, move |manager| {
-                    manager.trigger_wait_duration(Utc::now(), max_wait)
-                })
-                .await
-                .unwrap_or(max_wait);
+                let wait_duration = scheduler_wait_duration(&automations, max_wait).await;
 
                 tokio::select! {
                     _ = cancel.cancelled() => break,
@@ -6770,6 +6797,7 @@ model = "private-model"
     }
     mod ownership;
     mod recovery;
+    mod scheduler_wait;
 
     /// #6162: the projection's Canceled branch must record why. A cooperative
     /// cancel arrives with no error of its own and takes the derived text; a
@@ -6952,66 +6980,6 @@ model = "private-model"
         manager.save_trigger(&foreign)?;
         manager.execution_scope = far.execution_scope.clone();
         assert_eq!(manager.trigger_wait_duration(now, max_wait)?, max_wait);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn scheduler_wakes_for_subminute_trigger_before_its_tick() -> Result<()> {
-        let tempdir = tempfile::tempdir()?;
-        let task_manager = TaskManager::start_with_executor(
-            automation_task_config(tempdir.path().join("tasks")),
-            std::sync::Arc::new(AutomationNoopExecutor),
-        )
-        .await?;
-        let mut manager = AutomationManager::open(tempdir.path().join("automations"))?;
-        manager.bind_task_manager(&task_manager)?;
-        let shared = Arc::new(Mutex::new(manager));
-        let cancel = CancellationToken::new();
-        let handle = spawn_scheduler(
-            Arc::clone(&shared),
-            Arc::clone(&task_manager),
-            cancel.clone(),
-            AutomationSchedulerConfig {
-                tick_interval_secs: 60,
-            },
-        );
-
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let start = std::time::Instant::now();
-        let trigger = {
-            let guard = shared.lock().await;
-            guard.create_trigger(CreateDelayedTriggerRequest {
-                destination_thread_id: None,
-                fire_at: Utc::now() + Duration::milliseconds(60),
-                message: "sub-second notify wakeup".to_string(),
-                workspace: None,
-                owner_session_id: Some("session-notify".to_string()),
-                parent_trigger_id: None,
-                disallowed_tools: Vec::new(),
-            })?
-        };
-
-        let mut fired = None;
-        while start.elapsed() < std::time::Duration::from_secs(10) {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            let current = shared.lock().await.get_trigger(&trigger.trigger_id)?;
-            if current.status == DelayedTriggerStatus::Fired {
-                fired = Some(current);
-                break;
-            }
-        }
-        let elapsed = start.elapsed();
-
-        cancel.cancel();
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
-        task_manager.shutdown();
-
-        let fired = fired.expect("sub-minute trigger must fire via Notify before the 60s tick");
-        assert!(
-            elapsed < std::time::Duration::from_secs(10),
-            "expected wakeup and fire well before the 60s tick, took {elapsed:?}"
-        );
-        assert!(fired.task_id.is_some());
         Ok(())
     }
 }

@@ -1,3 +1,4 @@
+use super::option_values::target_directory;
 use super::*;
 
 fn is_protected_instruction_basename(name: &str) -> bool {
@@ -369,15 +370,12 @@ fn protected_instruction_in_invocations(
                         i += 1;
                         continue;
                     }
-                    if !after_dd && (arg == "-t" || arg == "--target-directory") {
-                        if let Some(dir) = args.get(i + 1) {
-                            target_dir = Some(dir.as_str());
-                            i += 2;
-                            continue;
-                        }
-                    } else if !after_dd && let Some(dir) = arg.strip_prefix("--target-directory=") {
+                    if !after_dd
+                        && cmd == "mv"
+                        && let Some((dir, width)) = target_directory(&cmd, args, i)
+                    {
                         target_dir = Some(dir);
-                        i += 1;
+                        i += width;
                         continue;
                     } else if !after_dd && arg.starts_with('-') && arg.len() > 1 {
                         i += 1;
@@ -424,15 +422,9 @@ fn protected_instruction_in_invocations(
                         i += 1;
                         continue;
                     }
-                    if !after_dd && (arg == "-t" || arg == "--target-directory") {
-                        if let Some(dir) = args.get(i + 1) {
-                            target_dir = Some(dir.as_str());
-                            i += 2;
-                            continue;
-                        }
-                    } else if !after_dd && let Some(dir) = arg.strip_prefix("--target-directory=") {
+                    if !after_dd && let Some((dir, width)) = target_directory(&cmd, args, i) {
                         target_dir = Some(dir);
-                        i += 1;
+                        i += width;
                         continue;
                     } else if !after_dd && arg.starts_with('-') && arg.len() > 1 {
                         i += 1;

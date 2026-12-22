@@ -11,6 +11,7 @@ use crate::fleet::host::{
     FleetHostAdapter, FleetWorkerCommand, FleetWorkerStartRequest, FleetWorkerTransport,
     LocalProcessFleetHostAdapter,
 };
+use codewhale_execpolicy::path_target::{PathTarget, resolve_path_target};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
@@ -1248,22 +1249,24 @@ async fn posture_answer(
     None
 }
 
-async fn canonical_or_parent(path: &Path) -> Option<PathBuf> {
-    if let Ok(resolved) = tokio::fs::canonicalize(path).await {
-        return Some(resolved);
-    }
-    let parent = path.parent()?;
-    let name = path.file_name()?;
-    tokio::fs::canonicalize(parent)
-        .await
-        .ok()
-        .map(|parent| parent.join(name))
+async fn resolved_location(path: &Path) -> Option<PathBuf> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let root = path.ancestors().last()?;
+        match resolve_path_target(path.to_str()?, root)? {
+            PathTarget::Location { path, .. } => Some(path),
+            PathTarget::Unresolvable => None,
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 async fn inside_roots(thread: &ThreadRecord, paths: &[String]) -> bool {
     let mut roots = Vec::new();
     for root in std::iter::once(&thread.workspace).chain(thread.add_dirs.iter()) {
-        if let Ok(root) = tokio::fs::canonicalize(root).await {
+        if let Some(root) = resolved_location(root).await {
             roots.push(root);
         }
     }
@@ -1279,7 +1282,7 @@ async fn inside_roots(thread: &ThreadRecord, paths: &[String]) -> bool {
         {
             return false;
         }
-        let Some(resolved) = canonical_or_parent(path).await else {
+        let Some(resolved) = resolved_location(path).await else {
             return false;
         };
         if !roots.iter().any(|root| resolved.starts_with(root)) {
@@ -2888,6 +2891,25 @@ mod tests {
         )
         .control("mode")
         .cloned()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_path_is_judged_where_its_link_leads() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().canonicalize().unwrap();
+        std::fs::create_dir(real.join("work")).unwrap();
+        std::os::unix::fs::symlink(real.join("outside.txt"), real.join("work/note")).unwrap();
+        std::os::unix::fs::symlink("loop", real.join("work/loop")).unwrap();
+        assert_eq!(
+            resolved_location(&real.join("work/note")).await,
+            Some(real.join("outside.txt"))
+        );
+        assert_eq!(
+            resolved_location(&real.join("work/new.txt")).await,
+            Some(real.join("work/new.txt"))
+        );
+        assert_eq!(resolved_location(&real.join("work/loop")).await, None);
     }
 
     #[test]

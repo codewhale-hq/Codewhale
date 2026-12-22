@@ -47,6 +47,7 @@ use windows::core::PCWSTR;
 #[cfg(not(target_env = "ohos"))]
 use portable_pty::{PtySize, native_pty_system};
 
+mod git_reads;
 mod guidance;
 mod output;
 
@@ -65,6 +66,10 @@ use codewhale_agent_contract::worker_profile::ShellPolicy;
 use codewhale_runtime::child_env;
 use codewhale_sandbox::{
     CommandSpec, ExecEnv, SandboxManager, SandboxPolicy as ExecutionSandboxPolicy, SandboxType,
+};
+use git_reads::{
+    command_first_program, command_is_admitted_readonly_git, hardened_git_read_script,
+    has_git_dir_ancestor,
 };
 #[cfg(any(test, feature = "test-support"))]
 use output::new_shared_raw_output;
@@ -86,6 +91,7 @@ pub(super) enum ReadonlyCommandHardening<'a> {
         workspace: &'a std::path::Path,
         require_native_sandbox: bool,
     },
+    GitReadScript(&'a str),
 }
 pub const AGENT_PROJECT_ENV: &str = "CODEWHALE_AGENT_PROJECT";
 pub const AGENT_POSTURE_ENV: &str = "CODEWHALE_AGENT_POSTURE";
@@ -3126,6 +3132,9 @@ impl ShellManager {
                         )
                     }
                 }
+                ReadonlyCommandHardening::GitReadScript(script) => {
+                    CommandSpec::shell(script, work_dir.clone(), Duration::from_millis(timeout_ms))
+                }
                 ReadonlyCommandHardening::GitReadOnlyIfAdmitted { .. }
                 | ReadonlyCommandHardening::None => {
                     CommandSpec::shell(command, work_dir.clone(), Duration::from_millis(timeout_ms))
@@ -3145,7 +3154,7 @@ impl ShellManager {
         })?;
         let needs_native_readonly = match readonly_hardening {
             ReadonlyCommandHardening::StrictReadOnly(_) => false,
-            ReadonlyCommandHardening::None => true,
+            ReadonlyCommandHardening::None | ReadonlyCommandHardening::GitReadScript(_) => true,
             ReadonlyCommandHardening::GitReadOnlyIfAdmitted {
                 require_native_sandbox,
                 ..
@@ -5895,7 +5904,11 @@ fn hardened_readonly_argv(command: &str) -> Result<(String, Vec<String>)> {
                 let at = subcommand_index + 1;
                 argv.insert(at, "--no-textconv".to_string());
             }
-            "status" | "ls-files" | "grep" => {}
+            "status" => {
+                let at = subcommand_index + 1;
+                argv.insert(at, "--ignore-submodules=dirty".to_string());
+            }
+            "ls-files" | "grep" => {}
             _ => {
                 return Err(anyhow!(
                     "classifier-approved Git read did not keep its subcommand in argv[1]"
@@ -5906,24 +5919,6 @@ fn hardened_readonly_argv(command: &str) -> Result<(String, Vec<String>)> {
 
     let program = argv.remove(0);
     Ok((program, argv))
-}
-
-fn command_first_program(command: &str) -> Option<String> {
-    shell_words::split(&normalize_windows_command_paths(command))
-        .ok()
-        .and_then(|argv| argv.into_iter().next())
-}
-
-fn command_is_admitted_readonly_git(command: &str) -> bool {
-    agent_readonly_verdict(command).is_ok_and(|segments| {
-        segments.iter().any(|segment| {
-            command_first_program(&segment.command).is_some_and(|program| program == "git")
-        })
-    })
-}
-
-fn has_git_dir_ancestor(start: &std::path::Path) -> bool {
-    start.ancestors().any(|dir| dir.join(".git").exists())
 }
 
 /// The directory each `git` segment of a read-only command runs in: `cwd`
@@ -6318,7 +6313,7 @@ async fn execute_foreground_via_background(
     let working_dir = receipt_cwd.clone().or(working_dir);
     let rewritten_argv = matches!(
         readonly_hardening,
-        ReadonlyCommandHardening::StrictReadOnly(_)
+        ReadonlyCommandHardening::StrictReadOnly(_) | ReadonlyCommandHardening::GitReadScript(_)
     ) || (matches!(
         readonly_hardening,
         ReadonlyCommandHardening::GitReadOnlyIfAdmitted { .. }
@@ -7740,7 +7735,16 @@ impl ToolSpec for BashTool {
         let auto_approved_readonly_git = auto_approved_readonly
             && command_first_program(command)
                 .is_some_and(|program| matches!(program.as_str(), "git" | "gh"));
-        let harden_git_env = read_only_shell || auto_approved_readonly_git;
+        let git_read_script =
+            if read_only_shell || auto_approved_readonly_git || input.get("skill_script").is_some()
+            {
+                None
+            } else {
+                hardened_git_read_script(command)
+                    .map_err(|e| ToolError::permission_denied(e.to_string()))?
+            };
+        let harden_git_env =
+            read_only_shell || auto_approved_readonly_git || git_read_script.is_some();
         let mut extra_env = if read_only_shell {
             // shell_env hooks are arbitrary operator-configured processes.
             // They cannot run inside the evidence-only execution boundary.
@@ -7813,26 +7817,11 @@ impl ToolSpec for BashTool {
             extra_env.insert("GIT_SSH_COMMAND".to_string(), inert_git_helper.to_string());
             extra_env.insert("GIT_EDITOR".to_string(), inert_git_helper.to_string());
             extra_env.insert("GIT_ASKPASS".to_string(), inert_git_helper.to_string());
-            let static_git_config = [
-                ("core.fsmonitor", "false"),
-                ("core.hooksPath", null_device),
-                ("core.pager", ""),
-                ("core.sshCommand", inert_git_helper),
-                ("core.editor", inert_git_helper),
-                ("core.askPass", inert_git_helper),
-                ("core.alternateRefsCommand", ""),
-                ("credential.helper", ""),
-                ("log.showSignature", "false"),
-                ("diff.submodule", "short"),
-                ("diff.ignoreSubmodules", "dirty"),
-                ("protocol.ext.allow", "never"),
-                ("gpg.program", inert_git_helper),
-                ("gpg.openpgp.program", inert_git_helper),
-                ("gpg.x509.program", inert_git_helper),
-                ("gpg.ssh.program", inert_git_helper),
-            ];
             let mut count = 0usize;
-            for (key, value) in static_git_config {
+            for (key, value) in codewhale_dependencies::Git::REVIEW_BASE_CONFIG
+                .into_iter()
+                .chain(codewhale_dependencies::Git::READ_ONLY_CONFIG)
+            {
                 extra_env.insert(format!("GIT_CONFIG_KEY_{count}"), key.to_string());
                 extra_env.insert(format!("GIT_CONFIG_VALUE_{count}"), value.to_string());
                 count += 1;
@@ -7845,7 +7834,7 @@ impl ToolSpec for BashTool {
                 working_dir
                     .as_deref()
                     .map_or(context.workspace.as_path(), std::path::Path::new),
-                enforced_readonly || auto_approved_readonly_git,
+                enforced_readonly || !policy_readonly,
             );
             let overrides = tokio::task::spawn_blocking(move || {
                 let mut overrides = std::collections::BTreeMap::new();
@@ -7965,7 +7954,9 @@ impl ToolSpec for BashTool {
                         .collect::<Vec<_>>()
                         .join(" ")
                 } else {
-                    command.to_string()
+                    git_read_script
+                        .clone()
+                        .unwrap_or_else(|| command.to_string())
                 };
             let backend_result = backend.exec(&backend_command, &extra_env).await;
 
@@ -8126,7 +8117,7 @@ impl ToolSpec for BashTool {
             // Only a registered operation is observed (#6435).
             let work_lifecycle = spawn_guard.lifecycle.clone();
             let result = manager.execute_interactive_with_policy_env(
-                command,
+                git_read_script.as_deref().unwrap_or(command),
                 working_dir.as_deref(),
                 timeout_value_ms,
                 policy_override,
@@ -8155,8 +8146,9 @@ impl ToolSpec for BashTool {
                 .shell_manager
                 .lock()
                 .map_err(|_| ToolError::execution_failed("shell manager lock poisoned"))?;
-            let result = manager.execute_with_options_env_for_owner_and_work(
+            let result = manager.execute_with_options_env_for_owner_and_work_hardened(
                 command,
+                None,
                 None,
                 working_dir.as_deref(),
                 timeout_value_ms,
@@ -8170,7 +8162,10 @@ impl ToolSpec for BashTool {
                 context.origin_tool_call_id.clone(),
                 context.origin_turn_id.clone(),
                 shell_work_lifecycle_from_context(context),
-                None,
+                git_read_script.as_deref().map_or(
+                    ReadonlyCommandHardening::None,
+                    ReadonlyCommandHardening::GitReadScript,
+                ),
                 persist,
                 timeout_bounds_ms,
             );
@@ -8201,7 +8196,10 @@ impl ToolSpec for BashTool {
                     require_native_sandbox: false,
                 }
             } else {
-                ReadonlyCommandHardening::None
+                git_read_script.as_deref().map_or(
+                    ReadonlyCommandHardening::None,
+                    ReadonlyCommandHardening::GitReadScript,
+                )
             };
             execute_foreground_via_background(
                 context,

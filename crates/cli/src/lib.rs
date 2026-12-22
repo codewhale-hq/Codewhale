@@ -6057,11 +6057,9 @@ fn run_config_command(
         ConfigCommand::Edit => {
             let path = store.path().to_path_buf();
             println!("{}", path.display());
-            let editor = std::env::var("VISUAL")
-                .or_else(|_| std::env::var("EDITOR"))
-                .unwrap_or_else(|_| "vi".to_string());
-            let status = Command::new(&editor)
-                .arg(&path)
+            let mut command = codewhale_tui::editor_command(&path)?;
+            let editor = command.get_program().to_owned();
+            let status = command
                 .status()
                 .with_context(|| format!("failed to launch editor {editor:?}"))?;
             if !status.success() {

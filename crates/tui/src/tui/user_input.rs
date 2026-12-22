@@ -1,14 +1,17 @@
 //! Modal for request_user_input tool prompts.
 
 use std::cell::{Cell, RefCell};
+use std::time::Instant;
 
-use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, Padding, Paragraph, Widget};
 
+use crate::tui::approval::{ENTER_ARMING_DELAY, ENTER_QUIET_GAP};
 use crate::tui::pager::PagerRows;
 use crate::tui::views::{ModalKind, ModalView, ViewAction, ViewEvent, render_modal_surface};
+use codewhale_engine::purge::PREVIEW_APPLY_LABEL;
 use codewhale_engine::tools::user_input::{
     UserInputAnswer, UserInputAnswerKind, UserInputIntent, UserInputQuestion, UserInputRequest,
     UserInputResponse,
@@ -243,6 +246,8 @@ pub struct UserInputView {
     scroll_offset: Cell<usize>,
     max_scroll: Cell<usize>,
     option_hitboxes: RefCell<Vec<Rect>>,
+    answerable_since: Cell<Option<Instant>>,
+    last_key_at: Cell<Option<Instant>>,
 }
 
 #[cfg(test)]
@@ -250,6 +255,16 @@ impl UserInputView {
     pub(crate) fn request(&self) -> &UserInputRequest {
         &self.request
     }
+
+    pub(crate) fn settle_key_guard(&self) {
+        self.answerable_since
+            .set(Instant::now().checked_sub(ENTER_ARMING_DELAY));
+        self.last_key_at.set(None);
+    }
+}
+
+fn is_purge_preview(question: &UserInputQuestion) -> bool {
+    matches!(question.intent, Some(UserInputIntent::PurgePreview { .. }))
 }
 
 impl UserInputView {
@@ -267,6 +282,11 @@ impl UserInputView {
         } else {
             InputMode::Selecting
         };
+        let selected = request
+            .questions
+            .first()
+            .filter(|question| is_purge_preview(question))
+            .map_or(0, |question| question.options.len().saturating_sub(1));
         Self {
             drafts: vec![None; request.questions.len()],
             page_rows: Cell::new(1),
@@ -275,7 +295,7 @@ impl UserInputView {
             sent_request,
             locale,
             question_index: 0,
-            selected: 0,
+            selected,
             mode,
             other_input: String::new(),
             answered: Vec::new(),
@@ -284,6 +304,8 @@ impl UserInputView {
             scroll_offset: Cell::new(0),
             max_scroll: Cell::new(0),
             option_hitboxes: RefCell::new(Vec::new()),
+            answerable_since: Cell::new(None),
+            last_key_at: Cell::new(None),
         }
     }
 
@@ -295,8 +317,7 @@ impl UserInputView {
     fn offers_other(&self) -> bool {
         let question = self.current_question();
         question.allow_free_text
-            || !(self.request.require_typed_answers
-                || matches!(question.intent, Some(UserInputIntent::PurgePreview { .. })))
+            || !(self.request.require_typed_answers || is_purge_preview(question))
     }
 
     fn option_count(&self) -> usize {
@@ -526,10 +547,58 @@ impl UserInputView {
                 ViewAction::None
             }
             KeyCode::Enter => self.activate_or_confirm_selection(),
-            KeyCode::Esc => ViewAction::EmitAndClose(ViewEvent::UserInputCancelled {
-                tool_id: self.tool_id.clone(),
-            }),
+            KeyCode::Esc => self.cancel_request(),
             _ => ViewAction::None,
+        }
+    }
+
+    fn cancel_request(&self) -> ViewAction {
+        ViewAction::EmitAndClose(ViewEvent::UserInputCancelled {
+            tool_id: self.tool_id.clone(),
+        })
+    }
+
+    fn applies_purge(&self, index: usize) -> bool {
+        is_purge_preview(self.current_question())
+            && self.sent_request().questions[self.question_index]
+                .options
+                .get(index)
+                .is_some_and(|option| option.label == PREVIEW_APPLY_LABEL)
+    }
+
+    fn purge_answer_armed(&self, now: Instant, previous_key: Option<Instant>) -> bool {
+        let since = self.answerable_since.get().unwrap_or(now);
+        self.answerable_since.set(Some(since));
+        now.saturating_duration_since(since) >= ENTER_ARMING_DELAY
+            && previous_key.is_none_or(|at| now.saturating_duration_since(at) >= ENTER_QUIET_GAP)
+    }
+
+    fn guard_purge_key(&self, key: KeyEvent) -> Option<ViewAction> {
+        if matches!(key.code, KeyCode::Char('c' | 'C'))
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+            && !crate::tui::key_shortcuts::is_copy_shortcut(&key)
+        {
+            return Some(self.cancel_request());
+        }
+        if !matches!(key.code, KeyCode::Enter | KeyCode::Char(_)) {
+            return None;
+        }
+        let now = Instant::now();
+        let armed = self.purge_answer_armed(now, self.last_key_at.replace(Some(now)));
+        if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
+            return Some(ViewAction::None);
+        }
+        match key.code {
+            KeyCode::Enter if !armed && self.applies_purge(self.selected) => {
+                Some(ViewAction::Emit(ViewEvent::StatusToast {
+                    message: tr(self.locale, MessageId::ApprovalEnterIgnored).into_owned(),
+                    level: crate::tui::app::StatusToastLevel::Info,
+                }))
+            }
+            KeyCode::Char(_) if !armed => Some(ViewAction::None),
+            KeyCode::Char('k' | 'K') => Some(ViewAction::None),
+            KeyCode::Char('n' | 'N') => Some(self.cancel_request()),
+            _ => None,
         }
     }
 
@@ -654,7 +723,16 @@ impl ModalView for UserInputView {
         self
     }
 
+    fn on_became_top(&mut self, at: Instant) {
+        self.answerable_since.set(Some(at));
+    }
+
     fn handle_key(&mut self, key: KeyEvent) -> ViewAction {
+        if is_purge_preview(self.current_question())
+            && let Some(action) = self.guard_purge_key(key)
+        {
+            return action;
+        }
         if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
             let stride = self.page_rows.get().saturating_sub(1).max(1);
             let offset = self.scroll_offset.get();
@@ -713,8 +791,14 @@ impl ModalView for UserInputView {
                 let Some(index) = clicked else {
                     return ViewAction::None;
                 };
+                if self.applies_purge(index)
+                    && !self.purge_answer_armed(Instant::now(), self.last_key_at.get())
+                {
+                    return ViewAction::None;
+                }
                 self.selected = index;
-                return self.handle_key(KeyEvent::new(KeyCode::Enter, mouse.modifiers));
+                self.manual_scroll = false;
+                return self.activate_or_confirm_selection();
             }
             _ => return ViewAction::None,
         };

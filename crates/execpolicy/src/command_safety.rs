@@ -25,6 +25,9 @@
 //!
 //! Ported from opencode `packages/opencode/src/permission/arity.ts`.
 
+mod floor;
+pub use floor::{FloorCommand, floor_command};
+
 // ── Arity dictionary ──────────────────────────────────────────────────────────
 
 /// Arity dictionary: maps a command prefix (space-separated, lowercase) to the
@@ -2682,11 +2685,20 @@ fn safe_command_arguments_are_read_only(
         // A second operand is the output file.
         "uniq" => is_agent_readonly_uniq(tokens),
         // `hostname NAME` sets the host name.
-        "hostname" => args.iter().all(|arg| arg.starts_with('-')),
+        "hostname" => args.iter().all(|arg| {
+            arg.starts_with('-') && !arg.contains('F') && !floor::is_long_option(arg, "--file", 4)
+        }),
+        // `-C` / `--compile` writes a compiled magic file.
+        "file" => !args.iter().any(|arg| {
+            floor::is_long_option(arg, "--compile", 5)
+                || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('C'))
+        }),
         "rg" => !args
             .iter()
             .any(|arg| arg.starts_with("--pre") || arg.starts_with("--hostname-bin")),
-        "ag" => !args.iter().any(|arg| arg.starts_with("--pager")),
+        "ag" => !args
+            .iter()
+            .any(|arg| floor::is_long_option(arg, "--pager", 5)),
         "info" => !args.iter().any(|arg| {
             arg == "--output"
                 || arg.starts_with("--output=")
@@ -2719,10 +2731,15 @@ fn safe_command_arguments_are_read_only(
             ],
             true,
         ),
-        // `--output` writes the diff or log to a file.
-        "git diff" | "git log" | "git show" | "git stash list" => {
-            !args.iter().any(|arg| arg.starts_with("--output"))
-        }
+        // `--output` writes the diff or log to a file; the others run the
+        // configured diff, conversion or signature program.
+        "git diff" | "git log" | "git show" | "git stash list" => !args.iter().any(|arg| {
+            arg.starts_with("--output")
+                || floor::is_long_option(arg, "--output", 4)
+                || floor::is_long_option(arg, "--ext-diff", 5)
+                || floor::is_long_option(arg, "--textconv", 7)
+                || floor::is_long_option(arg, "--show-signature", 8)
+        }),
         // Listing forms only: other forms delete, rename or create refs.
         "git branch" => only_options(
             &[
@@ -2858,7 +2875,7 @@ fn is_workspace_safe_command(command: &str) -> bool {
     };
     let verb = command_word(&tokens[start]);
     if matches!(verb.as_str(), "cp" | "mv") {
-        return copy_or_move_operands_are_workspace_relative(&tokens[start + 1..]);
+        return floor::workspace_write_paths(&verb, &tokens[start + 1..]).is_some();
     }
 
     let raw_tokens = shell_words(command);
@@ -2866,54 +2883,9 @@ fn is_workspace_safe_command(command: &str) -> bool {
         leading_words_match(&raw_tokens, entry).is_some_and(|words| {
             // `touch ~/.zshrc` and `mkdir /etc/x` write outside the workspace.
             !matches!(*entry, "touch" | "mkdir")
-                || copy_or_move_operands_are_workspace_relative(&raw_tokens[words..])
+                || floor::workspace_write_paths(entry, &raw_tokens[words..]).is_some()
         })
     })
-}
-
-/// `cp`/`mv` are workspace-safe only when every path operand stays inside the
-/// workspace. Auto-Review treats `WorkspaceSafe` as an auto-allow, so a leading
-/// `cp`/`mv` token must not bless `/etc/passwd` or `$HOME`.
-fn copy_or_move_operands_are_workspace_relative(args: &[String]) -> bool {
-    let mut saw_operand = false;
-    for arg in args {
-        if arg == "--" {
-            continue;
-        }
-        if arg.starts_with('-') && arg != "-" {
-            continue;
-        }
-        if !operand_is_workspace_relative(arg) {
-            return false;
-        }
-        saw_operand = true;
-    }
-    saw_operand
-}
-
-fn operand_is_workspace_relative(token: &str) -> bool {
-    let trimmed = token.trim_matches(['"', '\'']);
-    if trimmed.is_empty() || trimmed == "-" {
-        return true;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower == "~"
-        || lower.starts_with("~/")
-        || lower == "$home"
-        || lower.starts_with("$home/")
-        || lower == "${home}"
-        || lower.starts_with("${home}/")
-    {
-        return false;
-    }
-    if trimmed.contains('$') {
-        return false;
-    }
-    let normalized = trimmed.replace('\\', "/");
-    if normalized.starts_with('/') || std::path::Path::new(trimmed).is_absolute() {
-        return false;
-    }
-    !normalized.split('/').any(|part| part == "..")
 }
 
 /// Parse a command and extract the primary command name

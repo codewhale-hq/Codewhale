@@ -832,14 +832,12 @@ fn operator_detail_lines(operator: &OperatorInfo) -> Vec<Line<'static>> {
     lines
 }
 
-/// The resolved worker posture for a roster member: what the runtime would
-/// actually grant when this member is dispatched (role posture, not the
-/// profile's requested permissions).
 /// Plain-Access summary for a roster member: what it may do, derived from the
 /// same runtime profile dispatch would grant. No internal role/posture words.
 fn member_access_summary(member: &AgentProfile) -> String {
     let agent_type = roster_member_agent_type(member);
-    let runtime = WorkerRuntimeProfile::for_role(agent_type.clone());
+    let mut runtime = WorkerRuntimeProfile::for_role(agent_type.clone());
+    member.narrow_runtime(&agent_type, &mut runtime);
     let write = if runtime.permissions.write {
         "can edit files"
     } else {

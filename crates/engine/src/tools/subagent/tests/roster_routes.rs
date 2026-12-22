@@ -1376,3 +1376,80 @@ fn stale_snapshot_publish_keeps_a_worker_registered_after_it_was_built() {
         Some("deepseek-v4-flash")
     );
 }
+
+#[tokio::test]
+async fn profile_restrictions_bind_the_started_child() {
+    let _env = crate::test_support::lock_test_env();
+    let root = tempdir().unwrap();
+    let home = root.path().join("state");
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &home);
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    for (name, role, body) in [
+        ("plain", "worker", ""),
+        ("quiet", "worker", "[permissions]\nallow_shell = false\n"),
+        ("reader", "worker", "[tools]\nposture = \"read-only\"\n"),
+        ("maker", "builder", "[tools]\nposture = \"read-only\"\n"),
+        (
+            "sealed",
+            "verifier",
+            "[tools]\nposture = \"read-only\"\n[permissions]\nallow_shell = false\n",
+        ),
+    ] {
+        std::fs::write(
+            home.join(format!("agents/{name}.toml")),
+            format!("base_role = \"{role}\"\nmodel = \"deepseek-v4-flash\"\n{body}"),
+        )
+        .unwrap();
+    }
+    let (client, _, _, _) = delayed_chat_client(Duration::ZERO, "done").await;
+    let config = <codewhale_runtime::config::Config as Default>::default()
+        .with_legacy_root(Some("test-key".into()), Some(client.base_url().into()));
+    let manager = new_shared_subagent_manager(root.path().to_path_buf(), 8);
+    let context = ToolContext::new(root.path()).with_state_namespace("profile-limits");
+    let runtime = SubAgentRuntime::new(
+        client,
+        "deepseek-v4-flash".into(),
+        context.clone(),
+        true,
+        None,
+        manager.clone(),
+    )
+    .with_api_config(config);
+    let tool = AgentTool::new(manager.clone(), runtime);
+    for (profile, write, shell) in [
+        ("plain", true, ShellPolicy::Full),
+        ("quiet", true, ShellPolicy::None),
+        ("reader", false, ShellPolicy::ReadOnly),
+        ("maker", false, ShellPolicy::ReadOnly),
+        ("sealed", false, ShellPolicy::None),
+    ] {
+        let mut input = json!({"action":"start", "profile":profile, "prompt":"Look around."});
+        if write {
+            input["write_roots"] = json!([profile]);
+        }
+        let started = tool.execute(input, &context).await.unwrap();
+        let id = started.metadata.as_ref().unwrap()["agent_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut guard = manager.write().await;
+        let actual = &guard.worker_records[&id].spec.runtime_profile;
+        assert_eq!(actual.permissions.write, write, "{profile}");
+        assert_eq!(actual.shell, shell, "{profile}");
+        if guard.agents[&id].status == SubAgentStatus::Running {
+            guard.cancel_agent(&id).unwrap();
+        }
+    }
+    for extra in [
+        json!({"write_authority":"workspace_write"}),
+        json!({"write_roots":["src"]}),
+    ] {
+        let mut input = json!({"action":"start", "profile":"reader", "prompt":"Edit it."});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let error = tool.execute(input, &context).await.unwrap_err();
+        assert!(error.to_string().contains("read"), "{error}");
+    }
+}

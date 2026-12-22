@@ -1,5 +1,5 @@
 use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -372,13 +372,48 @@ struct Inner {
     grants: Vec<Grant>,
     degraded: Option<String>,
     persist_failed: bool,
-    stamp: Option<(std::time::SystemTime, u64)>,
+    stamp: Option<(std::time::SystemTime, u64, u64)>,
+}
+
+fn reconcile_logged_revocations(dir: &Path, grants: &mut [Grant]) -> std::io::Result<()> {
+    let log = match fs::File::open(dir.join(GRANT_LOG_FILE)) {
+        Ok(log) => log,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for line in BufReader::new(log).split(b'\n') {
+        let Ok(event) = serde_json::from_slice::<serde_json::Value>(&line?) else {
+            continue;
+        };
+        let text = |key: &str| event.get(key).and_then(serde_json::Value::as_str);
+        if text("event") != Some("revoked") {
+            continue;
+        }
+        let Some(grant) = grants.iter_mut().find(|grant| {
+            grant.effect == GrantEffect::Allow
+                && matches!(grant.state, GrantState::Active | GrantState::Suspended)
+                && Some(grant.grant_id.as_str()) == text("grant_id")
+        }) else {
+            continue;
+        };
+        grant.state = GrantState::Revoked;
+        grant.revoked = Some(GrantRevoked {
+            at: text("at")
+                .and_then(|at| at.parse().ok())
+                .unwrap_or_else(Utc::now),
+            by: text("by").unwrap_or_default().to_string(),
+            reason: text("reason").unwrap_or_default().to_string(),
+        });
+    }
+    Ok(())
 }
 
 impl Inner {
-    fn file_stamp(&self) -> Option<(std::time::SystemTime, u64)> {
-        let meta = fs::metadata(self.dir.as_ref()?.join(GRANTS_FILE)).ok()?;
-        Some((meta.modified().ok()?, meta.len()))
+    fn file_stamp(&self) -> Option<(std::time::SystemTime, u64, u64)> {
+        let dir = self.dir.as_ref()?;
+        let meta = fs::metadata(dir.join(GRANTS_FILE)).ok()?;
+        let log_len = fs::metadata(dir.join(GRANT_LOG_FILE)).map_or(0, |log| log.len());
+        Some((meta.modified().ok()?, meta.len(), log_len))
     }
 
     fn refresh(&mut self) {
@@ -399,11 +434,14 @@ impl Inner {
             && file.schema_v <= GRANT_SCHEMA_VERSION
         {
             self.grants = file.grants;
+            if let Err(error) = reconcile_logged_revocations(dir, &mut self.grants) {
+                self.degraded = Some(format!("grant log could not be read: {error}"));
+            }
             self.stamp = stamp;
         }
     }
 
-    fn persist(&self, grants: &[Grant], events: &[GrantEvent]) -> std::io::Result<()> {
+    fn append_events(&self, events: &[GrantEvent]) -> std::io::Result<()> {
         let Some(dir) = &self.dir else {
             return Ok(());
         };
@@ -420,6 +458,13 @@ impl Inner {
             log.write_all(&buf)?;
             log.sync_data()?;
         }
+        Ok(())
+    }
+
+    fn write_grants(&self, grants: &[Grant]) -> std::io::Result<()> {
+        let Some(dir) = &self.dir else {
+            return Ok(());
+        };
         let file = GrantFile {
             schema_v: GRANT_SCHEMA_VERSION,
             grants: grants.to_vec(),
@@ -429,7 +474,8 @@ impl Inner {
     }
 
     fn commit(&mut self, grants: Vec<Grant>, events: Vec<GrantEvent>) -> std::io::Result<()> {
-        self.persist(&grants, &events)?;
+        self.append_events(&events)?;
+        self.write_grants(&grants)?;
         self.grants = grants;
         self.stamp = self.file_stamp();
         Ok(())
@@ -441,7 +487,9 @@ impl Inner {
         events: Vec<GrantEvent>,
     ) -> std::io::Result<()> {
         self.grants = grants;
-        match self.persist(&self.grants, &events) {
+        let logged = self.append_events(&events);
+        let saved = self.write_grants(&self.grants);
+        match logged.and(saved) {
             Ok(()) => {
                 self.stamp = self.file_stamp();
                 Ok(())
@@ -562,6 +610,9 @@ impl GrantStore {
             Ok(bytes) => match serde_json::from_slice::<GrantFile>(&bytes) {
                 Ok(file) if file.schema_v <= GRANT_SCHEMA_VERSION => {
                     inner.grants = file.grants;
+                    if let Err(error) = reconcile_logged_revocations(dir, &mut inner.grants) {
+                        inner.degraded = Some(format!("grant log could not be read: {error}"));
+                    }
                     inner.stamp = inner.file_stamp();
                 }
                 Ok(file) => {
@@ -1010,5 +1061,79 @@ mod tests {
         ));
 
         fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+
+        let reopened = GrantStore::open(tmp.path());
+        assert_eq!(reopened.degraded_reason(), None);
+        assert_eq!(
+            reopened.evaluate(&query_for("cargo test")),
+            GrantVerdict::NoMatch,
+            "a revoked allow must not return after a restart"
+        );
+        assert!(matches!(
+            reopened.evaluate(&query_for("rm -rf")),
+            GrantVerdict::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn revocation_is_saved_when_only_the_log_cannot_be_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = GrantStore::open(tmp.path());
+        let allow = store
+            .create(sample_workspace_grant(GrantEffect::Allow, "cargo test"))
+            .unwrap();
+        fs::remove_file(tmp.path().join(GRANT_LOG_FILE)).unwrap();
+        fs::create_dir(tmp.path().join(GRANT_LOG_FILE)).unwrap();
+        assert!(store.revoke(&allow.grant_id, None, "user", "test").is_err());
+        fs::remove_dir(tmp.path().join(GRANT_LOG_FILE)).unwrap();
+        assert_eq!(
+            GrantStore::open(tmp.path()).evaluate(&query_for("cargo test")),
+            GrantVerdict::NoMatch
+        );
+    }
+
+    #[test]
+    fn revocation_logged_by_one_process_reaches_another_open_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = GrantStore::open(tmp.path());
+        let allow = store
+            .create(sample_workspace_grant(GrantEffect::Allow, "cargo test"))
+            .unwrap();
+        let other = GrantStore::open(tmp.path());
+        assert!(matches!(
+            other.evaluate(&query_for("cargo test")),
+            GrantVerdict::Allow(_)
+        ));
+        let saved = fs::read(tmp.path().join(GRANTS_FILE)).unwrap();
+        store.revoke(&allow.grant_id, None, "user", "test").unwrap();
+        fs::write(tmp.path().join(GRANTS_FILE), saved).unwrap();
+        assert_eq!(
+            other.evaluate(&query_for("cargo test")),
+            GrantVerdict::NoMatch
+        );
+    }
+
+    #[test]
+    fn unreadable_grant_log_keeps_denies_and_pauses_allows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = GrantStore::open(tmp.path());
+        store
+            .create(sample_workspace_grant(GrantEffect::Allow, "cargo test"))
+            .unwrap();
+        store
+            .create(sample_workspace_grant(GrantEffect::Deny, "rm -rf"))
+            .unwrap();
+        fs::remove_file(tmp.path().join(GRANT_LOG_FILE)).unwrap();
+        fs::create_dir(tmp.path().join(GRANT_LOG_FILE)).unwrap();
+        let reopened = GrantStore::open(tmp.path());
+        assert!(reopened.degraded_reason().is_some());
+        assert_eq!(
+            reopened.evaluate(&query_for("cargo test")),
+            GrantVerdict::NoMatch
+        );
+        assert!(matches!(
+            reopened.evaluate(&query_for("rm -rf")),
+            GrantVerdict::Deny(_)
+        ));
     }
 }

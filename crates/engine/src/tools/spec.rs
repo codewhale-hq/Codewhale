@@ -1162,6 +1162,14 @@ impl ToolContext {
         Ok(())
     }
 
+    pub fn delegated_authority(&self) -> crate::delegated_authority::DelegatedAuthority {
+        crate::delegated_authority::DelegatedAuthority {
+            allow_shell: self.shell_policy == ShellPolicy::Full,
+            trust_mode: self.trust_mode,
+            approval: self.approval_mode,
+        }
+    }
+
     /// Cap the authority a tool call asks for on work it hands off (a durable
     /// task or a scheduled automation) at what this session holds. Requested
     /// `allow_shell`, `trust_mode` and `auto_approve` bits are declarations
@@ -1173,19 +1181,8 @@ impl ToolContext {
         trust_mode: Option<bool>,
         auto_approve: Option<bool>,
     ) -> (Option<bool>, Option<bool>, Option<bool>) {
-        let holds_shell = self.shell_policy == ShellPolicy::Full;
-        (
-            // An omitted flag falls back to the host's configured default, so
-            // a session without full shell must say "no" for it rather than
-            // leave it unset.
-            match allow_shell {
-                Some(requested) => Some(requested && holds_shell),
-                None if holds_shell => None,
-                None => Some(false),
-            },
-            trust_mode.map(|requested| requested && self.trust_mode),
-            auto_approve.map(|requested| requested && self.approval_mode == ApprovalMode::Bypass),
-        )
+        self.delegated_authority()
+            .cap(allow_shell, trust_mode, auto_approve)
     }
 
     /// Resolve a path relative to workspace, validating it doesn't escape.
