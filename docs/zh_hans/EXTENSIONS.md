@@ -1,404 +1,616 @@
-# 编写插件工具、命令与 Native mod
+# 编写插件工具或命令
 
-> 英文契约：[EXTENSIONS.md](../EXTENSIONS.md)。本指南描述当前已实现的宿主接口。
+> 英文原文：[EXTENSIONS.md](../EXTENSIONS.md)。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
-实验性的 TypeScript 插件宿主在共享 Node 进程中运行已审查的插件代码，Bun 可显式
-选择。Rust Engine 仍负责会话、工具准入、审批、权限和执行。插件可以贡献工具、用户
-命令、执行前提议、提示词片段及插件本地 JSON 状态；不能提供审批服务、替换核心
-工具或命令，也不能运行另一套 agent loop。
+实验性的 TypeScript 插件宿主在共享的 Node 进程中运行已审查的插件代码，也可显式选择 Bun。
+Rust 仍掌管会话、工具准入、审批和执行。插件目前贡献工具和斜杠命令；不能提供审批服务，
+不能运行第二套 agent loop，也不能替换内置工具或命令。
 
-## 从可运行示例开始
+## 快速开始
 
-[hello-extension](../examples/plugins/hello-extension/hello.mts) 演示工具、命令和插件详情面板。
-安装、审查并启用后，在共享浏览器客户端打开 **Customize → Plugins → Hello Extension**，
-即可看到可在终端试用的问候命令。[包清单](../examples/plugins/hello-extension/package.json)
-导出 [client.js](../examples/plugins/hello-extension/client.js)。它使用宿主提供的 React
-注册 `customize.plugins.detail`，无需额外授权。
-[mod-extension](../examples/plugins/mod-extension/README.md) 进一步演示 scoped hook、
-提示词片段、保存计数、结构化结果和清理。后者是普通 ESM，不需要编译器或安装依赖。
+先看 [hello-extension](../examples/plugins/hello-extension/hello.mts) 及其
+[plugin.json](../examples/plugins/hello-extension/plugin.json)。宿主测试原样执行这个示例。
+它返回一句问候，不读文件，也不使用网络。
 
-1. 在配置中显式设置 `[features] extension_host = true`，或使用
-   `codewhale --enable extension_host` 启动。功能开关放在子命令前。
-2. 在 Codewhale 会话中运行 `/plugin install ./docs/examples/plugins/mod-extension`。
-3. 运行 `/plugin validate mod-extension` 和 `/plugin show mod-extension`，审查 Native
-   能力、源代码和权限。
-4. `/plugin enable mod-extension` 会在缺少信任时显示审查流程。由本人执行审查给出的
-   精确信任命令，然后再次启用。安装后默认未启用、未信任；信任本身不执行代码。
-5. 明确要求模型调用 `mod_counter`，参数为 `{"label":"first"}`。工具走普通审批流程。
-   `{"increment":false}` 只读计数，`{"label":"blocked"}` 演示监听器拒绝。
-6. 本人输入 `/mod-count` 可显示保存的计数；`/plugin disable mod-extension` 会移除工具、
-   命令、监听器和提示词片段，保留计数。
+1. 在配置中显式设置 `[features] extension_host = true`，或用
+   `codewhale --enable extension_host` 启动（开关放在任何子命令之前）。
+2. 用 `/plugin install <本地目录>` 安装示例目录。
+3. 运行 `/plugin validate hello-extension`，再运行 `/plugin show hello-extension`。
+4. 运行 `/plugin enable hello-extension` 打开它的内容与能力审查。读完审查后，由你本人执行它给出的
+   精确命令 `/plugin trust <token>`，然后启用插件。只信任不会执行代码。
+5. 让 Codewhale 使用 `hello_greet`。该工具走普通的审批门禁。
+6. 输入 `/hello-greet Codewhale`。命令在你输入时运行，答案带着来源 `extension:hello-extension`
+   出现在对话记录里。
+7. 在共享浏览器客户端打开 **Customize → Plugins → Hello Extension**。详情面板显示问候命令。
+   它的[包清单](../examples/plugins/hello-extension/package.json)导出
+   [client.js](../examples/plugins/hello-extension/client.js)；该文件用宿主提供的 React 注册
+   `customize.plugins.detail`，不需要额外授权。
 
-协助编写插件的 agent 应在安装和验证后把审查交给本人，不应自动信任或启用插件。
-运行 `codewhale plugins trust` 或 `codewhale plugins enable` 的 shell 命令和其他
-shell 命令一样经过会话审批：Ask 询问本人，Auto-Review 由审查模型判断，Full Access
-直接运行，因此 Full Access 下的 agent 可以信任并启用它自己编写的插件。每次信任都记录
-批准者。agent 运行的每条命令（shell 命令、持久终端、验证与测试运行、Python 内核里运行的代码、它用
-`start_mcp_server` 启动的 MCP 服务器）都带有 agent 标记 `CODEWHALE_AGENT_PROJECT`，值为会话
-所在项目，与沙箱和权限模式无关；在 Auto-Review 下，shell 与验证器运行还会附带
-`CODEWHALE_AGENT_POSTURE=auto_review` 以及 `CODEWHALE_AGENT_THREAD_ID`、
-`CODEWHALE_AGENT_TURN_ID` 和 `CODEWHALE_AGENT_TOOL_CALL_ID`，使 `plugins trust` 与
-`plugins enable` 记录为 Auto-Review 下的 agent（而不是命令行）；钩子、配置文件中的 MCP 服务器和终端应用里的 `/plugin trust`
-不带标记。带有标记时，信任和启用都记为该 agent，仅限该项目，即使
-提示是通过终端回答的也一样，绝不记为本人；而且只能信任从该项目内的文件夹用
-`codewhale install` 安装的插件（依据插件包的 `.installed-from` 记录），否则拒绝并交给本人。
-没有标记时，`--yes` 记为命令行，不授予任何宿主服务；在本人终端里回答提示记为本人。这个
-标记只是标签而不是锁：在 Full Access 下 agent 可以把它去掉，此时记录显示为命令行。`--review-token` 是插件包审查令牌
-（`<content-hash>.<capability-hash>`），不是宿主服务审查令牌。
-agent 批准的插件仅在其记录命名的项目内活跃，并在该项目独立的 agent 宿主进程中运行，与本人审查的插件隔离。当本人完成审查后，该插件将迁移至本人审查的宿主进程，其存储数据也会一并迁移；若目标位置已存在同名数据目录，则迁移将被拒绝且插件保持关闭。本人审查会取代 agent 的记录。
+[mod-extension](../examples/plugins/mod-extension/README.md) 演示作用域 hook、提示词片段、保存计数、
+结构化结果和清理。它是普通 ESM，不需要编译器，也不需要安装依赖。
 
-## 入口、审查与生命周期
+编写插件的智能体应在安装和验证后就停下，把审查交给你本人。它有例外：只有当它运行在 Full Access 下、
+插件是它自己写的、并且是从它项目内的文件夹安装的，它才可以用 `codewhale plugins trust` 和
+`enable` 为该项目信任并启用插件。这些 shell 命令和其他命令一样经过会话审批：Ask 询问你本人，
+Auto-Review 由审核者判断，Full Access 直接运行。
 
-新插件包使用 Agent Plugins v1.0.0 的 `plugin.json`。在
-`extensions["net.codewhale"].native.path` 指定包内的普通 `.mjs`、`.js` 或 `.mts`
-ES 模块文件；功能开启时目录及其他后缀会被拒绝。功能关闭时，Native 入口只列入
-清单，不执行。用户目录是 `~/.codewhale/plugins/`，工作区目录是
-`<workspace>/.codewhale/plugins/`。
+## 位置、安装与信任
 
-`native.paths` 可声明多个入口，最多 64 个。它们按声明顺序激活，共用一个所有者；
-某个入口激活失败时，只撤销该入口：已激活的入口保持注册，后续入口仍会激活；只有
-没有任何入口激活成功时，整个插件才会失败。相同文件重复列出只算一个入口。源文件、权限或已审查内容变更需要重新审查。`/plugin reload` 是显式刷新，
-不提供自动监视或热重载。停用、撤销信任、所有者故障及宿主退出会撤销对应注册。
+用户插件包位于 `~/.codewhale/plugins/`，工作区插件包位于 `<workspace>/.codewhale/plugins/`。
+新插件包使用 Agent Plugins v1.0.0 的 `plugin.json`。在 `extensions["net.codewhale"].native.path`
+声明插件包内的一个普通 `.mjs`、`.js` 或 `.mts` 文件。宿主启用时，目录和其他后缀都通不过校验。
+开关关闭时，Native 入口只列入清单，不执行。
 
-注册返回可重复调用的 disposer，并归属于调用它的 Cordis fiber。可用 `ctx.effect`
-登记其他清理工作；异步清理会等待，但有两秒上限。不要在清理时继续使用 storage：
-所有者开始清理后该接口即不可用。详见示例的队列结束与注册撤销代码。
+插件可以用 `native.paths` 把代码拆成多个入口（最多 64 个，可单独使用，也可与 `path` 并列）。
+入口按声明顺序激活，视为同一插件的多个 fiber：它们共用一个所有者，因此一次停用、一次审查变更
+或一次崩溃会把它们一起撤下。每个入口都是独立模块，各有自己的 `apply`，工具和命令的名称必须在
+所有入口之间唯一。某个入口激活失败（抛错、需要宿主未提供的服务，或注册被拒绝）时，只撤销该入口：
+已激活的入口保持注册，后续入口仍会激活；只有没有任何入口激活成功时，整个插件才算失败。
+同一个文件列出两次只算一个入口。
 
-## 运行时与依赖
+## 运行时
 
-Node 是默认运行时，要求 `^22.19 || >=24`。Bun 要求至少 1.4.0，目前只在 macOS
-完成资格验证，默认切换需要另行记录。用户可通过 `[extension_host] runtime`
-选择 `node`、`bun` 或 `auto`；显式配置的运行时路径失败时，不会默默搜索替代路径。
-`auto` 的回退原因会显示在 `/plugin` 和 doctor 诊断中。
+`[extension_host] runtime` 决定用什么运行宿主。默认是 Node。Bun 需要显式选择：它只在 macOS
+完成了资格验证，并且只有在明确记录的一次切换之后才会成为默认。
 
-默认的 `mcp_backend = "host"` 使用固定版本的 MCP SDK，不必启用 Native 插件。
-`[features] extension_host` 只控制可选 Native 插件。已有 stdio 和 HTTP 服务器在支持时
-使用现代发现协议；显式配置的旧版 SSE 服务器仍使用旧版握手。进程与网络权限、凭据解析、
-目录接纳、工具批准和取消仍由 Rust 掌握。SDK 只收到不含真实地址或凭据的会话标识和
-精确的逐次操作授权。现代请求携带 Rust 批准的协议元数据和请求头，不使用会话 ID。
-
-只有明确、类型化的发现拒绝才能允许旧版握手；只有握手期间明确的 HTTP 传输拒绝才能
-通过新的精确 Rust 授权切换到旧版 SSE。旧版 HTTP 保留 GET 预检和有界 OAuth 刷新；
-现代 HTTP 不继承这些会话和重发行为。不完整的结果流程会报告错误，不会自动重放操作。
-凭据、配置中的 URL、OAuth 浏览器登录和 Computer Use 决策密钥始终保留在 Rust。
-
-两个后端共享 MCP 语义基准，并分别保留包含发现、认证和会话证据的传输基准。
-Host 默认切换须通过这些基准、实际代理验收，以及 Ops CURRENT_DECISIONS §26 的平台
-隔离与实测门槛。资格验证完成后的一个版本内，仍可显式设置 `mcp_backend = "rust"`，
-之后删除原生协议适配器。缺少受支持的 Node 时沿用 doctor 的运行时诊断；Host 失败
-不会自动选择 Rust。
-
-`.mts` 只支持 Node 能直接擦除的类型语法。enum、decorator、JSX 等需要转换的语法，
-应由作者先构建为 JavaScript。不要依赖 Bun 特有的 tsconfig 路径解析：Node 不读取
-此配置。Bun 使用 `--no-install`，缺少依赖时会失败，不会下载。把运行时依赖和本地
-导入打包在已审查包内；激活时不应安装包或获取代码。
-
-已审查的 DSH 组合在导入前会核对本地模块的路径和 SHA-256。Node 检查运行时解析；
-Bun 解析已审查的 JavaScript 语法，并在执行计算式导入前核对对应凭据。未审查的文件
-和环境中的包会被拒绝。Bun 目前无法保留查询参数或片段所区分的模块身份，动态
-CommonJS 解析也需要 Node；这些情况会明确提示使用
-`[extension_host] runtime = "node"`。普通 UTF-8 源码和已审查的计算式文件/JSON
-导入可在两种运行时中使用。
-
-宿主提供同一个 Cordis、schemastery、cosmokit 及有限的 DSH 兼容导出。支持的服务名为
-`tools`、`commands`、`prompt`、`storage`、`skills`、`shellHooks`、`avatars`、`mcp`、`logger`、`events`、`reflect`、`registry`。`ctx.avatars.registerPack({path})` 注册已审查包内的头像包，
-参见 [whale-avatar 示例](../examples/plugins/whale-avatar/README.md)。自 0.10.5 起，终端的鲸鱼视图不再绘制已注册的头像包；注册方式和列出头像包的 Runtime API 保持不变。
-需要未提供服务的插件会激活失败，并显示原因。目前没有已发布的插件编写 SDK；
-普通 ESM 示例使用这些文档规定的适配服务。
-
-本人审查的 Native 插件共享同一个进程和数据目录，而 agent 批准的插件按项目在各自独立的宿主进程和隔离目录（`data-agent/<digest>`）中运行。同一个宿主进程内的插件并不相互隔离；所有者标签及 `dataDir` 不能构成同进程插件彼此之间的安全边界。
-宿主禁止进程内原生代码入口，包括 native addon、Worker 和相关 FFI/SQLite 入口。
-macOS Seatbelt 与 Linux bubblewrap 限制宿主进程，但不等于对每次插件文件访问执行
-工具审批。不要在描述、日志、配置或结果中保存凭据。
-
-Native 在 macOS 和 Linux 使用文件读取允许列表，只开放运行时及必需系统文件、宿主
-包、Core 管理的已审查快照目录、Native 数据和私有临时目录。普通项目文件（包括
-`.env`）不在授权范围内，子进程继承相同限制。共享 shell 配置中的 Cargo、npm 和
-Darwin 缓存写权限不适用于 Native。快照目录及数据仍属于共享 Native 信任组，
-并不提供插件之间的隔离；直接访问项目的 git 插件需要另行通过受限操作桥接。
-
-Native 插件启动必须通过操作系统隔离验证。Linux 缺少 bubblewrap 或命名空间探测失败
-时会拒绝激活并显示具体原因；Windows 使用已有 LPAC 包装器，无法建立文件与网络
-隔离时拒绝 Native。源码支持不等于已完成对应平台及发布产物验证。
-固定摘要的 Builtin 宿主可使用明确标示的未隔离例外，但其所有效果仍须兑换 Rust
-签发的操作凭据。这不能证明 Native 隔离或默认运行时切换已完成。
-
-数据与语音工具的实验性适配器分别使用 `[features] data_host = true` 和
-`speech_host = true`；两者默认使用 Rust。CLI `speech`/`tts`
-与模型工具共享语音准备逻辑，克隆样本、提供商请求和输出文件写入仍归 Rust。
-选中 Host 后通过现有固定 Builtin harness 与
-操作 broker 执行，即使 Native 插件关闭也可独立运行。网络、文件、解析诊断、权限及凭据仍归
-Rust；选中的 Host 失败会明确报告，不会自动切回 Rust 适配器。
-
-## 工具和结构化结果
-
-用 `ctx.tools.register({name, description, parameters, execute})` 注册工具。名称最多
-64 个字符，以字母开头，只使用字母、数字、`_`、`-`。使用插件专属前缀；核心名称、
-审批名称族及 `mcp_`/`ext_` 前缀保留。核心及其他插件的工具不能被覆盖。
-
-Rust 在审批前以及发送给宿主前检查 JSON Schema，包括类型、必填字段、大小限制和
-`additionalProperties: false`。外部 `$ref` 不会被获取，无法编译的 schema 会拒绝注册。
-插件自行声明的只读属性不能取消审批：插件工具始终是 `Required`。Full Access、Bypass
-或针对该已审查构建的精确会话授权可以满足外层要求。注册本身不授权执行。
-
-`execute(input, exec)` 返回文本或 JSON。普通 JSON 会保留为工具结果的结构化数据，
-同时生成模型可读的文本输出。`mod_counter` 返回计数及标签。结构化结果不会执行 UI
-代码；自定义工具卡片和 Ratatui/GPUI 控件尚未提供。
-
-DSH 定义若声明 `output`，必须同时提供 `output.schema` 和 `output.render`。
-宿主先验证返回的 JSON，再执行渲染。目前只支持普通文本块；富媒体及额外字段会明确
-报错，不会被静默丢弃。非空注册选项、`projectContent`、`finalizeContent`、
-`timeoutMs` 和 `when` 仍不支持。布尔值 `deferLoading` 仅作为展示提示接受，
-不会改变 Engine 的工具加载策略；非布尔值会被拒绝。共享
-[`compatibility.json`](../../crates/engine/extension-host/src/dsh/compatibility.json)
-记录 DSH 0.2.2-rc.1 定义 API 与服务、模块映射，其内容参与 Native 内容和能力摘要；
-契约改变后必须重新审查。成功及软失败结果中的 `extension` 元数据由 Rust 写入，
-记录插件、已审查内容、入口、代际、调用方选择、句柄与进程启动身份。
-
-工具调用有 120 秒截止时间，取消通过 `exec.signal` 传递。插件应检查并向自己发起的
-异步工作传递 signal；忽略取消的 JavaScript 仍可能在共享进程中继续运行，直到宿主
-被终止。不要在共享进程中使用 `process.chdir`。
-
-## 用户命令与调用身份
-
-`ctx.commands.register({name, description, argumentHint?, handler})` 注册用户输入的
-斜杠命令。名称用小写字母、数字、`_`、`-`，以字母开头，最多 64 字符。命令不能覆盖
-内置命令、别名或其他插件命令；同名 Markdown 用户/工作区/插件命令优先。
-
-handler 只在用户调用时运行，可返回文本、`{kind:'success', text?}`、
-`{kind:'error', text}` 或 `{kind:'submit', prompt, text?}`。`submit` 会明显地把 prompt
-以 Runtime 来源和插件归属进入原有回合，后续模型工具仍经普通权限和审批流程。命令不能直接调用模型、
-工具或审批，截止时间为 30 秒。输出去除终端转义序列并限制为 64 KiB，超过 128 KiB
-的提交 prompt 会被拒绝。
-
-工具上下文包含 `signal`、`callId`、`args`；命令包含 `signal`、`commandId`、
-`args`、`rawInput` 和空的 `attachments`。两者都可能获得本次调用的 `workspace`、
-插件自己的 `dataDir` 及只读 `sessionId`、`agentId`、`originTurnId` 字符串。
-Rust 未提供的字段省略；激活时不缓存会话身份。这些字符串只用于关联，不授予操作
-会话或 agent 的权利。用户命令通常只有已知的 session 标签。
-当 Rust 提供会话和工作区时，工具调用还包含冻结的 `exec.agent.id` 和
-`exec.agent.session.header.cwd`；根身份使用会话 id，子智能体使用 Core 提供的 id。
-投影本身没有方法；保留该对象不会获得调用结束后的操作权限。
-
-注入 `sessions` 的插件可在直接调用的根工具持有 Engine checkpoint ticket 时调用
-`ctx.sessions.flush(exec.agent.session)`，参数必须是本次调用的原始 session 对象。
-Engine 捕获已提交的前缀，由所属 Runtime、终端或 exec 存储实际写入并确认。
-Runtime 保留现有的回执秘密脱敏规则；成功确认的是持久化投影，不包含当前工具
-未来的结果或插件自己的日志。恢复时保留后续工具结果，不重新执行工具。
-含 checkpoint 的 Runtime turn 使用 schema 5，旧读取器会拒绝，避免静默丢失历史。
-
-只有明确选择无持久化后端的临时宿主返回 `false`。缺少权限、外来或过期对象、
-子智能体checkpoint、被后续请求替代的写入、存储失败、取消及不可用的消费者均拒绝。
-取消可能与磁盘写入竞争，因此拒绝不能证明磁盘完全未写入。其他 `sessions` 方法
-仍未支持。
-
-注入 `subagents` 的插件可在直接调用的根工具中启动一个独立子智能体。
-`ctx.subagents.getProvider('spawn')` 描述唯一的提供商：不继承对话的全新子智能体。
-`ctx.subagents.startActivation({ provider: 'spawn', childId, request: { parent:
-exec.agent, prompt, agentOptions: { model } }, signal, delivery })` 先运行该插件自己的
-`agent/created` 监听器：其中子智能体的 `ctx.systemPrompt.section({ name:
-PERSONA_PREFIX_SECTION, ... })` 设置最多 32 KiB 的角色设定，追加到该子智能体自己的系统提示并记入其启动清单；
-`ctx.tools.restrict({ deny })` 只会增加禁用工具。随后 Engine 通过本轮的审批流程以普通 `agent` 启动该子智能体：
-插件的调用需要单独审批，不会复用模型的授权。子智能体运行在 Codewhale 现有的子智能体管理器中，
-受父级权限和预算限制。返回的对象在子智能体接收首条消息后才完成；`result` 等待子智能体结束并返回文本输出与停止原因；
-`dispose()` 停止该子智能体及其后代。`delivery: 'caller'` 只把结果交给插件，不交给父模型。
-插件未释放的子智能体会在调用结束时停止。`ctx.tools.get(name, exec.agent)` 报告调用方是否拥有某个工具。
-提示词仅支持文本，agent 选项仅接受 `model`；子智能体自己的工具调用中不可使用该服务；非文本输出及其他 DSH agent API 尚未支持，
-`agents` 与根级 `systemPrompt` 不提供方法。
-
-当 Rust 提供调用者会话时，`invocation.agent` 另外提供只读 id 和
-`followup(message)`。一次调用只接收一条 JSON user 消息，包含有界 id、仅有 kind
-的 source 和一个纯文本块；成功返回时转为相同的 Submit 结果。错误、异常或取消
-不会提交。多条消息、与显式 Submit 混用、附件、空文本及超过 128 KiB 的文本均被
-拒绝，调用结束后句柄失效。Core 决定实际回合标识及来源；这不是通用 agent 服务，
-也不持久化传入的 DSH 消息标识。缺少调用者上下文时拒绝访问。
-
-原生 App 通过 `GET /v1/commands?thread_id=<id>` 获取当前会话的插件命令及不透明
-`registration_id`。调用 `POST /v1/threads/<id>/commands` 时发送 `name`、`args`、
-`registration_id`、`operation_key` 和 `expected_workspace`。重试只能复用相同
-请求的操作键；已完成操作返回已有结果，结果不明的操作不会再次执行。
-`GET /v1/threads/<id>/commands/<operation_key>` 查询结果；已记录的调用失去执行任务后，
-查询会记录明确的结果不确定状态并找回已接纳的回合，不会重新执行回调。`DELETE`
-请求取消，包括准入前取消及中断关联的活动回合。
-过期注册或工作区变化要求重新选择。命令返回的 prompt 由 Engine 按 Runtime 来源
-通过原有回合流程接纳，客户端不能自行再次提交。TUI 和 App 显示插件来源，
-并排除普通用户输入的回忆、编辑及重试入口。准入、完成及取消回执保存在已有事件
-存储中。插件变更及重连会刷新 App 命令目录，并保留用户修改后的草稿。
-会话快照的 `command_receipts` 从原有事件日志投影最近 100 条未提交回合的终态命令，
-包含稳定身份、完成时间、状态、结果和插件来源。重新打开会话时显示已有结果，不会
-重新执行命令，也不会把这些显示回执加入模型历史。
-
-## 执行前提议
-
-```js
-ctx.on('tools/pre-execute', async (exec, next) => {
-  if (exec.name !== 'my_plugin_tool') return next()
-  if (exec.arguments.label === 'blocked') {
-    return { kind: 'deny', reason: 'This label is reserved.' }
-  }
-  return { kind: 'abstain' }
-})
+```toml
+[extension_host]
+runtime = "node"   # 默认：只用 Node
+# runtime = "bun"  # 只用 Bun；失败时不会回退到 Node
+# runtime = "auto" # 找到并成功启动 Bun >= 1.4.0 就用它，否则用 Node
+# bun = "~/.bun/bin/bun"          # 设置后只尝试这一个 Bun
+# node = "/opt/homebrew/bin/node" # 设置后只尝试这一个 Node
+# mcp_backend = "rust" # 临时退出选项；默认是 "host"
 ```
 
-监听器接收冻结的 `name`、`callId`、`arguments`、`signal`、`workspace`、`mode`、
-`model` 视图，没有 session、agent、tool 或 approval 句柄。`next()` 只表示不干预，
-并不执行工具。可返回：
+默认的 `mcp_backend = "host"` 使用固定版本的 MCP SDK，与 `[features] extension_host` 无关，
+后者只控制可选的 Native 插件。已有 stdio 和 HTTP 服务器在支持时使用现代发现协议；
+显式配置的旧版 SSE 服务器使用旧版握手。进程与网络权限、凭据解析、目录接纳、工具批准和取消
+仍归 Rust。SDK 只收到不透明的会话标识和精确的操作授权。现代请求携带 Rust 批准的协议元数据和
+请求头，不带会话 id。
 
-- `{kind:'abstain'}`、`undefined` 或 `null`：不干预。
-- `{kind:'deny', reason}`：拒绝调用。
-- `{kind:'ask', reason?}`：提出审批要求，由 Rust 的现有模式及权限规则处理。
-- `{kind:'revise', input}`：修订为 JSON 对象输入。
-- `{kind:'annotate', text}`：补充有边界的上下文。
+带类型的发现拒绝可以接纳旧版握手。只有该握手期间出现明确的 HTTP 传输拒绝时，才能凭一份新的
+精确 Rust 授权接纳旧版 SSE。旧版 HTTP 保留 GET 预检和有界 OAuth 刷新；现代 HTTP 不继承这些
+会话或重发行为。结果流程不完整时会报告，不会自动重试该操作。凭据、配置中的 URL、OAuth 浏览器
+登录和 Computer Use 决策密钥始终留在 Rust 中。
 
-DSH 的 `allow` 被视为不干预，每个所有者提示一次；不能预先批准。格式错误、异常、
-超时及已撤销所有者使调用被拒绝。整个监听器批次有五秒截止时间。Native hooks 先执行，
-随后按核心注册顺序执行 mod 监听器；后续监听器会看到已接受的输入修订。拒绝优先，
-最后的有效修订决定输入。修订受现有 32 KiB 限制，Rust 重新准备调用并重复准入、策略
-和审批检查。理由及上下文沿用现有清理与大小限制。
+两个后端共用已记录的 MCP 语义基准，并各自保留传输基准，其中包含发现、认证和会话证据。
+Host 成为默认需要这些固定样例、实际的 broker 验收检查，以及 Ops CURRENT_DECISIONS §26 的平台隔离与实测门禁。
+资格验证后的默认切换之后，仍可在一个发行版内显式设置 `mcp_backend = "rust"`，此后原生协议
+适配器退役。缺少 Node 或 Node 不受支持时，沿用现有的 doctor 运行时诊断。Host 失败绝不会自动
+改用 Rust。
 
-该桥接作用于 Engine 会话的模型工具、受 gate 管理的 code-mode 调用及 `exec.core`
-调用。编辑器通过 ACP（`codewhale serve --acp`）驱动的会话获得同一个插件宿主，并受相同的
-`[features]` 开关（`extension_host`、`mcp`）约束：已审查的插件工具（TypeScript 与 DSH）和
-Codewhale 中配置的 MCP 服务器会作为 ACP 工具调用出现，并通过会话的权限设置询问；Plan 保持只读。
-插件工具通过 `exec.core` 请求核心执行需要审批的工具时，审批请求显示在该插件
-工具的调用上，并写明嵌套工具及其输入。
-ACP 服务器的能力声明会说明这一点（`agentCapabilities._meta.codewhale`）。ACP 客户端在
-`mcpServers` 中传入的服务器和已配置的 shell hooks 不会挂载。`prepend`/`global` 顺序
-覆盖、包裹实际执行的中间件、DSH 运行时句柄和执行后结果改写均不支持。Native
-`tool_call_after` 仍是只观察的契约。
+数据与语音的现成适配器有各自独立的实验开关：`[features] data_host = true` 和
+`speech_host = true`。两者默认使用 Rust。语音准备逻辑由 CLI `speech`/`tts` 和模型工具共用；
+克隆样本、提供商请求和输出文件写入仍留在 Rust。选中任一项后，使用固定版本的 Builtin harness
+及其现有操作 broker，即使 Native 插件已关闭。网络与文件访问、解析诊断和权限仍归 Rust。
+选中的 Host 失败时会报告，绝不会悄悄切回 Rust 适配器。
 
-## 提示词片段
+Node 必须满足 `^22.19 || >=24`；Bun 必须为 1.4.0 或更新版本。不设置 `runtime` 时等于 `node`；
+但如果表里只设置了 `bun`，则等于 `bun`。配置了 `node` 或 `bun` 路径时，该路径就是该运行时唯一的
+候选：它跑不起来或低于版本下限时，宿主带着这个原因失败，不会去搜 `PATH`。没有配置路径时，
+按顺序尝试 `PATH` 上的每个 `node`（或 `bun`，然后是 `$BUN_INSTALL/bin`、默认 `~/.bun/bin`）；
+位于 `node_modules` 目录内或工作目录内的那个会被跳过且不运行，要用它请显式设置路径。
+当 Codewhale 在包含你主目录的目录中启动时（例如 `~` 或 `/`），工作目录检查不适用。
 
-`ctx.prompt.registerSection({id, text})` 返回 disposer，贡献带来源的纯文本片段。
-Rust 只选择当前 Engine 所需、仍有效并具有已审查 Native 权限的所有者，按所有者/id
-稳定排序。完整当前快照通过 user-role 运行时消息交付，替换先前快照；没有片段时明确
-撤回先前指令。它不替换系统提示词，也不能指定其他会话的片段。
+在 `auto` 下，如果找到的 Bun 启动宿主失败，`/plugin` 会报告一次原因，本会话余下时间由 Node
+运行宿主。宿主完成握手后运行时即固定，重启继续使用它。会话中途原地替换该路径上的运行时二进制
+会被拒绝；要使用它需重启 Codewhale。`codewhale doctor --full` 和 `/plugin` 会显示哪个运行时在跑
+宿主、它的版本与路径、内存上限如何执行，以及 `auto` 用了 Node 而没用 Bun 的原因。
 
-单个片段最多 4 KiB UTF-8 文本；每个所有者最多 32 KiB、128 个片段；宿主总计最多
-128 KiB、1,024 个片段。带来源的最终块也限制为 128 KiB。id 必须以小写字母开头，
-只含 `a-z`、`0-9`、`_`、`-`，最多 64 字符。同一所有者重复使用 id 前，必须先撤销
-旧注册。停用、撤销、注销或宿主退出都会移除相应片段。
+宿主接不住调用时，`/plugin` 和失败的那个插件工具调用给出同一个原因：未启动、正在启动、无响应、
+崩溃后正在重启（并给出退出方式）、启动失败或超出崩溃预算（并给出原因；改动或重新加载插件可重试），
+或者被配置停用。每次进入宿主的调用都有截止时间，工具调用为 120 秒；超时后 Codewhale 取消该调用、
+报告超时，宿主继续服务其他调用。忽略取消的插件仍会在宿主体内继续运行，直到宿主被拆除。
 
-需要当前回合的模型及工作区时，可登记 `{id, text, interpolate: 'model-cwd'}`。
-仅支持 `{{model}}` 和 `{{cwd}}`；Rust 在捕获回合提示词时展开一次，普通文本的
-花括号保持不变。原始及展开文本均受片段与快照上限约束，捕获和撤回保留精确选定
-入口。DSH persona 桥接只贡献 prefix/suffix；替换完整提示词及屏蔽运行时上下文
-会被明确拒绝。
+插件要同时支持两个运行时。请使用 Node 的 API（Bun 已实现它们），并只在 `.mts` 中使用可擦除的
+TypeScript。enum、decorator 以及需要转换的语法，必须由作者单独构建成 JavaScript。Bun 接受更多
+语法，但 Node 不接受。Node 从不为宿主读取 `tsconfig.json`。Bun 会读：插件文件旁或上层的
+`tsconfig.json` 会把它的 `paths`、`baseUrl` 和 JSX 设置套用到该插件的导入上，于是在 Bun 下能解析
+的导入，在 Node 下可能失败。不要依赖它。已知限制：上层目录里的 `tsconfig.json` 也算在内，而那并
+不在你审查的范围内。参见
+[Node 的 TypeScript 规则](https://nodejs.org/docs/latest-v22.x/api/typescript.html)。
+在 Bun 下宿主以 `--no-install` 运行：缺少的包会让导入失败，绝不会被下载。
 
-已审查的 DSH 组合可以通过 `shellHooks` 注册兼容的命令钩子。启用宿主特性后，
-Codewhale 的十六个触发点使用同一个固定 Builtin 运行器和 Rust 管理的进程驱动器。
-Rust 保留钩子审批、进程环境和最终判定；`ShellEnv` 值留在 Rust 中。强制延续、
-observer 引导、非命令钩子和异步方言命令不受支持，且会明确报告。Native 钩子的
-`allow` 不能批准工具。
+已审查的 DSH 组合在导入前，按记录的路径和 SHA-256 逐个接纳本地模块。Node 检查运行时解析；
+Bun 先准备已审查的 JavaScript 语法，再在执行计算式导入前核对。未审查的文件和环境中的包导入
+会被拒绝。Bun 目前无法保留由 query/fragment 区分的模块身份，计算式 CommonJS 解析也需要 Node。
+这些情况会带诊断停下：请为该组合选择 `[extension_host] runtime = "node"`。普通 UTF-8 源码和
+已审查的计算式文件/JSON 导入在两种运行时上都能用。
 
-## 插件本地状态
+插件不能在宿主体内运行原生代码。两种运行时上 `process.dlopen`、`process.execve` 和 Worker 线程
+都不可用（Worker 是一个新的 JavaScript realm，会在没有这些限制的情况下启动）。Bun 下 `bun:ffi`、
+`Bun.FFI`、`bun:sqlite`、`node:sqlite` 和 `ShadowRealm` 也不可用；Node 下 `node:sqlite` 和
+`node:ffi` 被关闭（SQLite 扩展和 FFI 会加载原生库）。已安装的运行时上只要有一条限制不成立，
+宿主就拒绝启动。已知限制：以上是目前找到的原生代码入口（Bun 1.4、Node 22 和 26）；更新版本新增的
+入口在补入清单前不受覆盖。插件自己启动的进程不在此策略之内；在 macOS 和 Linux 上，它运行在与宿主
+相同的沙箱中。把本地导入放进插件包；信任会暂存已审查的内容，入口在导入前会重新计算哈希。
+已审查的字节或能力变更需要重新审查。见[插件包规则](./PLUGIN_BUNDLES.md)。
 
-`ctx.storage.get(key)`、`set(key, json)`、`delete(key)` 操作 Rust 已指定的 `dataDir`
-（本人审查的插件位于 `~/.codewhale/extension-host/data/plugins/<name>-<id>`，agent 批准的插件位于 `~/.codewhale/extension-host/data-agent/<digest>/plugins/<name>-<id>`，其中 `<digest>` 为归一化项目路径的 128 位十六进制摘要）
-内的普通 JSON。状态跨重启和代际保留；停用和卸载不会删除该目录。该服务不暴露
-会话历史或凭据。所有者开始清理后拒绝访问，也拒绝链接文件、损坏记录和超限写入。
+## 导入与服务
 
-key 最多 128 UTF-8 字节，单个值最多 128 KiB；所有者当前可见记录上限为 4 MiB、
-1,024 个 key。每个 key 原子替换；同一宿主内的目录队列串行处理操作。跨进程的同键
-写入是最后写入生效，不是事务或跨进程原子增量计数。`mod_counter` 另外串行化自身的
-读/改/写队列。损坏状态不会被自动覆盖，应明确选择恢复或删除。
+导出一个 Cordis 插件函数，或一个带 `apply` 的对象。宿主只提供一份共享的 Cordis 以及受支持的
+DSH 兼容服务。示例的 `inject = ['tools', 'commands']` 请求工具与命令注册表。提供的服务名为
+`tools`、`commands`、`prompt`、`storage`、`skills`、`shellHooks`、`avatars`、`mcp`、`logger`、
+`events`、`reflect` 和 `registry`。`ctx.avatars.registerPack({path})` 注册插件包内已审查的头像包，
+参见 [whale-avatar 示例](../examples/plugins/whale-avatar/README.md)。自 0.10.5 起，终端的鲸鱼视图
+不再绘制已注册的头像包；注册方式和列出头像包的 Runtime API 保持不变。工具可以通过 `exec.core`
+请核心运行核心工具（见[请求核心执行工具](#请求核心执行工具)）；已审查的 Native 入口可以按下文
+通过 `ctx.mcp` 提出 MCP 定义。可编程的执行前监听器按下文使用 `ctx.on`。必需的服务不可用时，
+激活失败并给出诊断。
 
-## 注册技能目录
+把运行时依赖和本地导入打包进已审查的插件包。激活时不要安装包，也不要获取代码。通过 `ctx.effect`
+登记清理工作；异步 disposer 会被等待，但有截止时间。
 
-`ctx.mcp.registerServer({serverName, server})` 提议字面量 MCP 定义并返回可重复调用的释放函数。
-入口须声明 `inject = ['mcp']`。Rust 的现有目录仍拥有连接、工具准入、权限和认证；
-服务不向插件暴露凭据，也不授予直接进程或网络访问。定义绑定精确的已审查、已选择 Native 入口。
-每个 owner 最多 64 个服务器，宿主最多 256 个，每条定义最多 64 KiB。
-桥接支持字面量 stdio、streamable HTTP 和 SSE；凭据值、URL 查询数据及不支持的启动/重连控制会被拒绝。
-释放入口、变更调用方选择、停用插件或变更已审查字节会撤回定义并取消受影响的调用；不确定的写操作不会重放。
+`ctx.prompt.registerSection({ id, text })` 贡献一个带来源的纯文本片段，并返回它的 disposer。
+Rust 把完整的当前快照作为 user-role 运行时消息交付；变更会替换先前快照，空快照会明确撤回先前片段。
+Rust 只为调用方仍然有效且已审查的所有者接纳片段，按所有者/id 排序，并在注销、停用、撤销信任或
+宿主退出时撤回。每个片段最多 4 KiB UTF-8 文本，每个所有者最多 32 KiB 和 128 个片段，
+宿主最多 128 KiB 和 1,024 个片段。带来源的最终提示词同样受 128 KiB 限制。id 使用小写字母、数字、
+`_` 和 `-`，以字母开头，最多 64 个字符。同一所有者内重复使用 id 时，必须先释放先前的片段。
+作者不能替换核心系统提示词，也不能选择其他会话的片段。
 
-原始 DSH skill-filesystem 桥接复用下述已审查技能根服务。配置必须明确设置
-`includeDefaultRoots: false`、`watch: false`，并列出包内相对路径 `customSkillDirs`；
-环境中的默认目录及独立 watcher 不受支持。
+要插入核心已接纳的回合事实，注册 `{id, text, interpolate: 'model-cwd'}`。只支持 `{{model}}` 和
+`{{cwd}}`；Rust 在捕获该回合提示词时展开一次。普通片段的花括号保持原样。源文本和展开后的文本
+都必须满足片段与快照上限。作用域内的贡献在捕获和撤回时保持精确选定的入口身份。固定的 DSH persona
+桥接走这条路径，只做追加式的前缀/后缀文本；替换完整提示词和屏蔽运行时上下文会被拒绝。
 
-`ctx.skills.registerRoot({path: 'profiles/review-skills'})` 把已审查包内的技能
-交给 Rust 现有的 skill catalog，并返回可重复调用的 disposer。入口的 `inject`
-列表需包含 `skills`：
+已审查的 DSH 组合可以通过 `shellHooks` 注册 Claude Code 与 Codex 命令钩子。启用宿主特性后，
+Codewhale 的十六个触发点使用同一个固定 Builtin 运行器和 Rust 掌管的进程驱动器。Rust 保留钩子审批、
+进程环境和最终判定；`ShellEnv` 值留在 Rust 中。强制延续、observer 引导、非命令钩子和异步方言命令
+不受支持，并且会明确报告。Native 钩子的 `allow` 不能批准工具。
+
+`ctx.storage` 暴露 `get`、`set` 和 `delete` 三个方法，在 Rust 分配的 `dataDir` 下持久保存
+所有者本地的 JSON。所有者开始清理后该 API 拒绝访问，也拒绝链接的存储、损坏的数据以及超出
+key/value/所有者上限的写入。它不暴露会话历史或凭据。当 Rust 为某次调用提供了这些值时，工具调用和
+命令调用还会暴露冻结的 `sessionId`、`agentId` 和 `originTurnId` 字符串。工具调用如果带有权威的
+会话和工作区，还会暴露冻结的 `exec.agent.id` 和 `exec.agent.session.header.cwd`；根身份使用会话 id，
+子智能体使用传入的 agent id。这个投影没有方法，保留它也不会在调用结束后授予任何操作。
+
+注入 `sessions` 的入口，可以在其直接调用的根工具持有 Engine checkpoint 票据时调用
+`ctx.sessions.flush(exec.agent.session)`。参数必须是该次调用的原始会话对象。Engine 捕获它已提交的
+前缀，并等待所属的 Runtime、终端或 exec 存储确认持久化。Runtime 保留现有的回执秘密脱敏规则；
+成功确认的是已持久化的那份投影。它不含正在运行的工具未来的结果，也不含插件自己的日志。
+Runtime 恢复时会保留后续工具结果，不重放该工具。含 checkpoint 的 Runtime 回合要求 schema 版本 5；
+旧读取器会拒绝，而不是静默重建不完整的历史。
+
+`false` 只为刻意不持久化、没有持久化后端的宿主保留。以下情形一律拒绝：缺少权威、句柄外来或已过期、子智能体
+checkpoint、写入已被后续写入取代、存储失败、取消，以及消费者不可用。取消可能与磁盘
+写入竞争，所以被拒绝的调用不能证明什么都没写。其他 `sessions` 方法仍不受支持。
+
+注入 `subagents` 的入口，可以从它直接调用的根工具启动一个独立子智能体。
+`ctx.subagents.getProvider('spawn')` 描述唯一的提供商：一个不继承对话的全新子智能体。
+`ctx.subagents.startActivation({ provider: 'spawn', childId, request: { parent: exec.agent, prompt, agentOptions: { model } }, signal, delivery })`
+先运行该入口自己的 `agent/created` 监听器。在那里，子智能体的
+`ctx.systemPrompt.section({ name: PERSONA_PREFIX_SECTION, ... })` 设置最多 32 KiB 的角色设定，
+追加到该子智能体自己的系统提示词，并记入它的启动清单。`ctx.tools.restrict({ deny })` 增加该子智能体
+不得使用的工具。随后 Engine 通过本回合的审批门禁，按普通 `agent` 启动方式启动该子智能体。
+插件的这次调用需要单独的审批，绝不复用模型获得的授权。子智能体运行在 Codewhale 现有的子智能体
+管理器中，处于父级的权限和预算限制之内。子智能体接受首条消息后，返回的 activation 才完成。
+`result` 等待子智能体结束，返回它的文本输出和停止原因。`dispose()` 停止那个子智能体及其后代。
+`delivery: 'caller'` 只把结果交给插件，不交给父模型。插件从未释放的子智能体在调用结束时被停止。
+`ctx.tools.get(name, exec.agent)` 报告调用方是否拥有某个工具。提示词只支持文本，agent 选项只接受
+`model`。该服务在子智能体自己的工具调用中不可用。非文本输出和其他 DSH agent API 不受支持，
+`agents` 和根级 `systemPrompt` 不提供方法。
+
+## MCP 定义
+
+`ctx.mcp.registerServer({ serverName, server })` 返回可重复调用的 disposer，并向现有的 Rust 目录
+提议一份字面量 MCP 定义。入口的 `inject` 列表需包含 `mcp`。Rust 掌管传输连接、工具准入、权限和
+认证；该服务不暴露凭据，也不授予插件直接的进程或网络访问。
+
+定义保留精确的已审查、已选定 Native 入口凭据。上限是每个所有者 64 个服务器、宿主 256 个、
+每份定义 64 KiB。桥接支持字面量 stdio、streamable HTTP 和 SSE 定义；凭据值、端点查询数据以及
+不受支持的启动/重连控制会被拒绝。释放入口、改变调用方选择、停用其插件或改变已审查字节，都会撤回
+其定义并取消受影响的调用。不确定的写入绝不重放。
+
+原始 DSH skill-filesystem 桥接复用下文的已审查技能根目录服务。它的配置必须显式设置
+`includeDefaultRoots: false` 和 `watch: false`，并列出插件包相对的 `customSkillDirs`。
+环境中的文件系统根目录和独立 watcher 仍不受支持。
+
+## 技能根目录
+
+`ctx.skills.registerRoot({ path: 'profiles/review-skills' })` 返回可重复调用的 disposer，并把已审查的
+指令贡献给 Rust 现有的技能目录。入口的 `inject` 列表需包含 `skills`。例如：
 
 ```js
 export const inject = ['skills']
 export function apply(ctx) {
-  ctx.skills.registerRoot({path: 'profiles/review-skills'})
+  ctx.skills.registerRoot({ path: 'profiles/review-skills' })
 }
 ```
 
-每个技能放在根目录下的独立子目录中，例如
-`profiles/review-skills/quick-check/SKILL.md`。路径相对于插件包，最多 512 个
-UTF-8 字节，只能使用正常的 `/` 分隔路径段；绝对路径、链接、空路径段、`.` 和 `..`
-会被拒绝。Rust 仅解析已审查字节清单覆盖的文件，复用现有的
-[frontmatter 与调用契约](./SKILLS.md#调用与别名元数据)。隐藏子目录会跳过，
-含 `SKILL.md` 的技能包会占有其嵌套示例；无效技能或空目录会导致注册被拒绝。
-该接口归于已审查 Native 入口，无需额外声明 Skills 组件。
+每个技能放在一个子包目录中，例如 `profiles/review-skills/quick-check/SKILL.md`。路径相对插件包，
+最多 512 UTF-8 字节，使用以斜杠分隔的普通路径段。绝对路径、链接、空路径段、`.` 和 `..` 都会被拒绝。
+Rust 只解析已审查插件包清单覆盖的文件，并复用现有的
+[frontmatter 与调用契约](./SKILLS.md#调用与别名元数据)。现有的嵌套规则同样适用：隐藏子目录会被跳过，
+含 `SKILL.md` 的包会占用它的嵌套示例。无效技能或空根目录会导致接纳被拒绝。Native 审查已覆盖这次
+注册；入口不需要另外声明 Skills 组件。
 
-等待注册及已注册目录均占用宿主配额：每个所有者最多 8 个目录，宿主最多 64 个。
-Rust 解析每次目录提议时最多读取 128 个候选 `SKILL.md`、4 MiB 原始输入；保留的
-指令字段总量每个所有者最多 128 个技能、4 MiB，宿主最多 1,024 个技能、32 MiB。
-这些是 catalog 的逻辑配额。相同所有者要重新注册同一路径，需先调用旧 disposer。
+等待中的和已接纳的根目录都占用宿主适配层的配额：每个所有者 8 个根目录，宿主 64 个。
+Rust 对每次根目录提议最多处理 128 个候选 `SKILL.md` 或 4 MiB 原始输入。保留的指令字段也有上限：
+每个所有者 128 个技能 / 4 MiB，宿主 1,024 个技能 / 32 MiB。这些是目录的逻辑上限。
+同一所有者内重复的根目录路径，必须先释放先前的根目录。
 
-清理、停用、撤销信任及宿主退出会从后续发现结果中移除目录。加载时会重新检查
-Native 审查凭据和当前注册；排队中的用户选择也会重新检查。进程或宿主重启后，
-先前保存的 Native 技能选择需重新选择。已完成的会话历史继续记录当时用过的指令。
-该接口不监视文件，不提供配套文件访问，也不授予工具权限；核心审批及沙箱策略
-继续生效。
+释放、停用、撤销信任和宿主退出都会把该根目录从后续发现中移除。加载选中的技能时会重新核对已审查
+的 Native 凭据和当前注册。排队的选中项也会重新核对；进程或宿主重启之前保存的选中项需要重新选择
+技能。已完成的会话历史仍是已用指令的记录。根目录没有 watcher、不提供配套文件访问，也不授予工具
+权限；核心审批和沙箱策略继续生效。
+
+## 工具规则
+
+用 `ctx.tools.register` 注册：唯一的名字、一段描述、一个 JSON 对象输入 schema，以及
+`execute(input, exec)` 函数。名字以字母开头，只含字母、数字、`_` 和 `-`，最多 64 个字符。
+请使用插件专属前缀，例如 `hello_greet`。核心名称、核心审批名称族以及 `mcp_`/`ext_` 前缀都保留。
+拒绝时会说明违反了哪条规则。
+
+每个插件工具都是 `Required`，绝不会因为插件自称只读就被当作只读。Full Access、Bypass，或针对
+该已审查插件凭据的精确会话授权，可以满足这项要求而不再弹卡片。工具默认延迟加载；
+`[tools].always_load` 可以通过普通工具配置固定加载某个工具。注册本身不授予执行权限。
+
+核心在请求审批之前、以及向宿主发送任何内容之前，都会按该 schema 校验每次调用的输入
+（JSON Schema，未指明版本时用 draft 2020-12），因此即使 `execute` 自己不检查，
+`additionalProperties: false`、`required`、类型和边界照样成立。校验失败的调用会作为无效输入错误
+返回给模型，并说明需要改什么，宿主根本看不到它。无法编译的 schema（关键字取值无效，或 `$ref`
+指向 schema 自身之外的任何东西；不会去获取）在注册时被拒绝，导致激活失败并给出原因。
+请声明尽可能窄的 schema：模型看到的就是它，实际执行的也是它。
+
+返回一个 JSON 值或文本；宿主会把它渲染成普通工具输出。不要在描述、日志和结果里放秘密。
+审批卡片的措辞和身份来自 Rust，绝不来插件提供的标签。
+
+对于带 `output` 的 DSH 定义，必须同时声明 `output.schema` 和 `output.render`。宿主在渲染前校验
+规范化的 JSON 结果。这个适配器目前只接受纯文本块；不受支持的富内容或额外的块字段会产生明确错误，
+而不是悄悄消失。布尔值 `deferLoading` 作为展示提示被接受；Engine 保持现有的工具加载策略。
+非布尔值会被拒绝。非空的注册选项、`when`、`projectContent`、`finalizeContent` 和 `timeoutMs`
+仍不受支持，会被拒绝。共享的
+[`compatibility.json`](../../crates/engine/extension-host/src/dsh/compatibility.json) 把定义 API
+固定在 DSH 0.2.2-rc.1，并记录服务、行桥接和模块映射。它的字节参与 Native 内容与能力审查，
+所以改变兼容契约会让先前的信任失效。
+
+成功和软失败的工具结果都带有 Rust 铸入的 `extension` 元数据，标明插件、已审查内容、入口、代际、
+调用方选择、句柄和进程启动。插件提供的输出无法选择这个身份。
+
+## 命令规则
+
+用 `ctx.commands.register` 注册斜杠命令，它返回可重复调用的 disposer（插件卸载时注册也会被移除）：
+
+```ts
+ctx.commands.register({
+  name: 'hello-greet',            // /hello-greet
+  description: 'Greet someone.',  // 一行，显示在面板和 /help 中
+  argumentHint: '[name]',         // 可选；带提示的命令会在输入区
+                                  // 等待参数
+  handler({ args, signal }) {
+    return { kind: 'success', text: `Hello, ${args || 'world'}!` }
+  },
+})
+```
+
+名字为小写，以字母开头，只使用 `a-z`、`0-9`、`_` 和 `-`（最多 64 个字符）。命令绝不能占用内置命令
+（或其别名）的名字，也不能占用其他插件命令的名字：注册会被拒绝，激活失败，原因见 `/plugin`。
+同名的一行 Markdown 命令（用户、工作区或插件清单）会赢得这个写法，插件命令则不进入注册表。
+描述（1 KiB）和提示（256 字节）都是单行文本。
+
+handler 只在**你本人**输入命令时运行；调用它是你自己的动作，不需要审批。它只能返回一个答案：
+
+- 一个字符串，或 `{ kind: 'success', text? }`：显示在对话记录中；
+- `{ kind: 'error', text }` 或抛出的错误：显示为失败；
+- `{ kind: 'submit', prompt, text? }`：`prompt` 带着 Runtime 来源和可见的插件归属进入普通回合。
+  之后每次模型工具调用照常受门禁约束。`text` 显示在 prompt 旁边。
+
+handler 不能调用模型、工具或审批。输出会去掉终端转义序列，并在 64 KiB 处截断；超过 128 KiB 的
+prompt 会被拒绝，而不是截断。命令有 30 秒：超过后 Codewhale 取消该调用（`signal` 中止）并报告超时。
+宿主已停时，命令立刻失败并给出原因。
+
+`args` 是命令名之后的内容，已去掉首尾空白。调用还会带上 `signal`、`commandId` 和一个空的 `attachments`。
+使用 `ctx.commands.register({ name, description, input: { hint }, handler })` 并返回
+`{ kind: 'success' | 'error', text }` 的 DSH 插件原样运行，包括
+`import { CommandDefinitionId } from '@deepseek-ai/dsh-commands/brand'`（宿主唯一能解析的
+`dsh-commands` 导入；`definitionId` 被接受并忽略）。DSH 的 `rawInput` 会提供（它保留前导分隔符，
+即 `' name'`）。当 Rust 提供了调用者会话时，`invocation.agent` 暴露它只读的 id 和
+`followup(message)`。handler 可以恰好捕获一条 JSON user 消息：带边界 id、只含 `kind` 的 source，
+以及一个纯文本内容块。成功完成会把它转成相同的 Submit 结果；错误结果、取消或异常绝不会提交它。
+显式 Submit 加 followup、多条消息、附件、空文本和超过 128 KiB 的文本都会被拒绝。句柄在调用结束时
+关闭。Core 掌管结果回合的身份和来源；这不是通用 agent 服务，也不持久化传入的 DSH 消息身份。
+缺少调用者上下文时拒绝访问。
+
+不提供：附件（`input.attachments: true` 会让激活失败）、`list`/`find`/`execute` 接口，以及 DSH
+命令生命周期事件。Runtime API 会把 Codewhale 命令的准入、完成和取消记录在现有事件存储中。
+
+线程快照还包含有边界的 `command_receipts`，覆盖最近 100 条未提交回合的终态命令。每份回执都有稳定
+身份、完成时间、状态、文本和插件归属。这是现有事件日志的投影；重开原生 App 会话时可以显示结果，
+而不重跑命令，也不把它加入模型历史。
+
+### Runtime API 与原生 App
+
+读 `GET /v1/commands?thread_id=<id>` 可以发现该线程工作区和插件选择下的命令。插件条目的 `kind`
+和 `binding` 设为 `extension`，并带有 `origin` 和不透明的 `registration_id`。不带线程的列表没有
+可调用的注册身份。
+
+把 `name`、`args`、`registration_id`、`operation_key` 和 `expected_workspace` 提交到
+`POST /v1/threads/<id>/commands`。只有完全相同的请求才能复用同一个操作键。已完成的请求重试返回
+存储的结果；未决或结果不明的调用绝不会再执行一次。
+`GET /v1/threads/<id>/commands/<operation_key>` 读取结果。如果已记录的调用失去了 worker，
+查询会给出明确的不确定结果，并找回任何已接纳的回合，而不重跑回调。`DELETE` 请求取消，
+包括准入前的取消和对关联活动回合的中断。注册过期或工作区变化时，需要重新发现并选择。
+
+Engine 按普通回合生命周期接纳返回的 prompt，并带上 Runtime 来源。TUI 和 App 把它作为带归属的
+插件输入展示，并把它排除在普通的人工回忆、编辑和重试之外。客户端绝不能重新提交该 prompt。
+结果包含已接纳的回合（如有）以及精确的插件回执。原生 App 用这些路由支撑命令面板和斜杠输入，
+保留已编辑的草稿，并在插件变更和重连后刷新目录。
+
+## 执行上下文
+
+工具的 `execute(input, exec)` 在 `exec` 中得到：
+
+- `signal`，本次调用的取消信号；请检查它，并把它传给自己的异步操作；
+- `callId`，标识本次调用，以及 `args`，即它的输入（也是第一个参数）；
+- `workspace`，发起该调用的会话的工作区根路径，不带其他内容（只有该路径不是合法 UTF-8 时才缺失）；
+- `dataDir`，插件自己的目录；
+- `core`，仅当调用在回合的权限门禁下运行：[`exec.core.call`](#请求核心执行工具)。
+
+命令的 handler 在 `invocation` 中得到 `workspace`（用户运行它的位置）和 `dataDir`，以及 `args`、
+`signal` 和 `commandId`。这些都是只读字符串（`exec` 和 `invocation` 都是冻结的）。机器的其他信息
+一概不传：没有主目录，没有其他工作区，没有凭据路径。调用 id 或插件信任不授予任何新权限。
+
+工作区是**调用**来自的地方，所以要按调用读取：一个宿主进程为 Codewhale 进程里的所有会话服务，
+从另一个工作区调用的工具看到的就是那个工作区。宿主进程的工作目录是它的数据目录，不是调用方的
+工作区；不要在这个共享进程里使用 `process.chdir`，相对路径请自己基于 `exec.workspace` 解析。
+读工作区文件是你自己代码的文件系统访问，受宿主沙箱约束，核心不会逐文件检查。
+
+你审查的插件，`dataDir` 是 `~/.codewhale/extension-host/data/plugins/<name>-<id>`；智能体批准的插件
+则是 `~/.codewhale/extension-host/data-agent/<digest>/plugins/<name>-<id>`（`<digest>` 是归一化项目
+路径的 128 位十六进制摘要）。该目录在插件激活前由 Codewhale 创建（Unix 上模式 0700），同一插件的
+每一代和每个入口都用这个目录，因此它的文件可以跨重启和更新保留。它位于宿主唯一的可写根目录内，
+沙箱允许写入的正是那里。它不是同一宿主内插件之间的边界：它们共享一个进程，一个插件可以写进
+另一个插件的目录。Codewhale 从不删除它，包括卸载时。
+
+## 配置
+
+用户在各自的 `config.toml` 中配置插件，以插件的清单名为键：
+
+```toml
+[plugins."hello-extension".config]
+greeting = "Howdy"
+```
+
+这张表作为 `apply(ctx, config)` 的第二个参数交付（没有时是 `{}`）。如果入口模块导出了 `Config`
+schema（`import Schema from '@deepseek-ai/schemastery'`；`export const Config = Schema.object({ ... })`），
+宿主会在运行 `apply` 之前按它校验这张表并套用默认值；不匹配时激活失败并给出原因，因此插件只能
+看到自己 schema 接受的配置。多入口插件的每个入口都拿到同一张表，并各按自己的 `Config` 校验。
+[hello.mts](../examples/plugins/hello-extension/hello.mts) 读取了这样一个设置。
+
+- 这是用户的数据，不属于已审查的内容：用户改它不需要重新审查，因此只有用户自己的配置能设置它
+  （项目的 `.codewhale/config.toml` 不能）。
+- 只接受普通 TOML 值（日期时间会被拒绝），序列化后最多 16 KiB，最多 16 层。超出限制的表会让该插件
+  激活失败，原因见 `/plugin show`；绝不会截短后交付。
+- `/plugin show <name>` 列出已配置的键（不含值），并在配置被拒绝时说明。不要往里放秘密：
+  插件的代码会读取每个值，共享进程里的其他插件也会。
+- Codewhale 在启动时读取 `[plugins]`，在 `/plugin reload`（或任何改动插件的插件命令）时再读一次。
+  表发生变化的插件会被撤销，并作为新一代带着新值重新激活；表没变的保持原状。读不了的文件会保留
+  先前的设置。
+
+## 可编程工具准入
+
+已审查的原生 mod 可以注册 `ctx.on('tools/pre-execute', async (exec, next) => ...)`。冻结的调用视图
+带有 `name`、`callId`、`arguments`、`signal`、`workspace`、`mode` 和 `model`。它没有会话、智能体、
+工具或审批句柄。`next()` 表示弃权；Rust 会继续评估其余监听器和门禁。
+
+可以返回 `{kind:'deny', reason}`、`{kind:'ask', reason?}`、`{kind:'revise', input}`（一个 JSON 对象）、
+`{kind:'annotate', text}` 或 `{kind:'abstain'}`。`undefined` 同样表示弃权。DSH 形状的 `allow` 也是
+弃权，每个所有者只记一次警告。格式错误的回答、抛出的错误、超时或所有者被撤回，都会让调用按拒绝
+处理。监听器批次有五秒截止时间，并通过 `exec.signal` 感知取消。
+
+Native 钩子先运行，随后按核心注册顺序运行 mod 监听器。拒绝总是优先；最后一个被接受的输入修订生效。
+Rust 会重新准备修订后的参数，并重跑现有的权限、策略和审批检查。输入修订使用现有的 32 KiB 钩子上限；
+上下文和原因使用现有的清理规则。卸载一个 fiber 会移除它的监听器；停用或撤销所有者时，会在宿主拆除
+之前让其已接纳的句柄退役。其他工作区不会收到该调用。
+
+这个桥接作用于 Engine 会话，包括模型工具、受门禁管理的 code-mode 调用和 `exec.core` 调用。
+编辑器通过 ACP（`codewhale serve --acp`）驱动的会话得到同一个插件宿主，并受相同的 `[features]`
+开关（`extension_host`、`mcp`）约束：已审查的插件工具（TypeScript 与 DSH）和 Codewhale 中配置的
+MCP 服务器会作为 ACP 工具调用出现，并通过会话的权限姿态询问；Plan 保持只读。当插件工具请核心
+运行一个需要审批的工具（`exec.core`）时，编辑器的权限请求显示在该插件工具的调用上，并写明嵌套的
+工具及其输入。ACP 服务器的能力声明会说明这一点（`agentCapabilities._meta.codewhale`）。
+ACP 客户端通过 `mcpServers` 传入的服务器和已配置的 shell 钩子不会被挂载。prepend/global 监听器
+排序、DSH 运行时/智能体句柄、执行包裹层和结果后改写都不提供。Native `tool_call_after` 仍是只观察
+的契约。
 
 ## 请求核心执行工具
 
-工具在直接模型调用、由共享 turn gate 管理本次执行时，可能获得 `exec.core`：
+工具可以请核心替它运行某个核心工具：
 
-```js
+```ts
 async execute({ path }, exec) {
-  if (!exec.core) return { error: 'core handle unavailable' }
-  const result = await exec.core.call('read', { path })
-  return { content: result.content, isError: result.isError }
+  if (!exec.core) return { error: 'not run under the turn gate' }
+  try {
+    const { content, isError, structured } = await exec.core.call('read', { path })
+    return { content, isError }
+  } catch (error) {
+    // error.name === 'CoreCallError'; error.code 为 'refused' | 'denied' |
+    // 'cancelled' | 'unavailable' | 'failed'
+    return { error: error.code, message: error.message }
+  }
 }
 ```
 
-核心调用沿用 allow/deny、hooks、Auto-Review、仓库保护规则、worker 权限和审批检查。
-审批卡片及来源由 Rust 生成，插件不能批准或指定票据。该句柄不出现在激活、timer、
-用户命令或 `execute_tools` 中的嵌套插件工具执行里；调用结束、取消、
-插件停用或宿主退出后失效，等待中的审批以取消结果撤回。
+这次调用和模型发起的调用一样被规划和审批：允许与拒绝列表、钩子、Auto-Review、仓库规则、worker 权限
+信封和审批卡片全都适用。**这些判断永远不由插件做。** 没有任何途径可以批准、提供卡片文本、argv、
+URL 或票据。Rust 组装卡片（“Requested by `extension:<plugin>` from inside its tool `<tool>`”），
+并决定是否显示。
 
-嵌套 shell 和网络调用在 Ask 和 Full Access 下都会逐次询问用户（已记住的授权不满足它们，
-明确的会话拒绝仍然生效）；在 Never 下不会打开卡片，直接拒绝。在 Auto-Review 下，
-需要审批的插件调用（包括嵌套 `core/call`、宿主服务写/外联操作与插件宿主工具调用）会带着宿主铸造的
-插件身份交由 Auto-Review 审查模型结合上下文审查，且无法通过例行放行分级、
-`auto_review.allow` 规则或带类型的 `allow` 规则绕过；独立的带类型 `deny`/`ask` 规则、
-钩子拦截及安全底线阻断依然生效。少数只读、工作区本地工具可免去新的卡片。外层插件工具的批准并不
-批准它进一步发起的核心调用，授权按插件构建来源隔离。
+**`exec.core` 何时存在。** 只有当模型直接调用了你的工具，并且回合循环正在为那次调用提供权限门禁时
+才存在。命令、定时器、激活代码，以及从 `execute_tools` 内部运行的工具都没有它（code mode 不给嵌套
+工具门禁）；核心会拒绝来自这些途径的 `core/call`。它也随着调用结束而结束：你的 `execute` 返回、
+失败、超时或被取消，或者插件被停用、宿主退出时，未决的核心调用被取消，等待中的审批卡片被撤回
+（记为已取消；之后给出的回答不改变任何结果）。取消 `exec.signal` 也会取消它们，
+`call(name, input, {signal})` 可以单独取消一个。
 
-不允许递归调用插件工具、MCP/Computer Use、解释器、agent/workflow/rlm、
-`request_user_input`、交互 shell、沙箱提权、会话权限/调度修改工具及其他明确拒绝的
-目标。每次插件工具调用最多发起 50 次核心调用，最多四个并发，一张等待审批卡片；
-宿主最多 256 个请求在途。审批等待期间，外层工具截止时钟暂停。完整的拒绝列表和
-`CoreCallError` 错误分类见[英文核心调用契约](../EXTENSIONS.md#asking-the-core-to-run-a-tool)。
+**直接拒绝**（`error.code === 'refused'`，什么都不运行，不弹卡片）：code mode 拒绝的每个工具
+（`execute_tools`、解释器、`agent`、`workflow`、`rlm`、`request_user_input`、交互式 shell、
+沙箱提权、Computer Use 授权与脚本、MCP 登录）；任何插件工具，包括你自己的（不允许递归）；
+工具搜索与工具结果读取；记忆写入器（`remember`）以及改变会话权限或安排工作的工具
+（`request_plugin_install`、目标、自动化、`send_later`、启动 MCP 服务器）；以及**每个 MCP 工具，
+包括 Computer Use**（v1 不支持）。名称匹配不区分大小写，并在核心解析别名之后、以及任何钩子改写
+调用之后进行。
 
-宿主服务的授予只表示插件可以提出请求；每次实际操作都由会话的权限模式决定，与 agent
-的其他操作一样：会改动内容或连到会话之外的操作，在 Ask 和 Accept Edits 下通过普通审批卡片
-询问本人，在 Auto-Review 下由审查模型判断，在 Full Access 下直接执行，在 Never 下拒绝，在
-Plan 下拒绝。在子智能体中，这类操作不会随子智能体的文件写入一并放行：它需要同样的决定，
-还需要子智能体的 shell 权限，改动内容另需写入权限，连到外部另需网络权限。只读操作不弹卡片。
-服务经由核心工具完成的操作（读文件、终端命令）走该工具自己的门禁。工具调用结束时，每次
-操作，无论是否获准，都记录在结果的 `core_calls` 元数据的 `broker_acts` 中（前 50 条及总数）。
-工具在发起操作后失败时，返回的失败结果带有错误文本和这份记录。操作计入每次工具调用的 50 次
-嵌套调用上限，与其 `core/call` 共用；同时最多四个在门禁上等待，更多的操作排队等待空位。
-`plugins` 服务从不经审查授予：只有 Codewhale 自带的内置 creator 模块持有它，而且仅限会话
-自身的 agent，不含子智能体。
+**哪些会询问。** 每次调用都需要审批，除非它是短名单上的只读、工作区本地工具
+（`read`、`read_file`、`list_dir`、`file_search`、`grep_files`）并且没有其他原因需要询问。
+插件自己的审批是分开的：用户批准了你的工具，不等于批准了它请核心去做的事。审批键按你的插件
+构建隔离：用户给模型的某个工具授权，绝不覆盖你对该工具的调用；给你的调用的授权，也绝不覆盖
+模型的。**shell 与网络调用强制询问**：不查询会话授权。Ask 和 Full Access 每次都问用户；
+明确的会话拒绝仍然拒绝该调用。在 Auto-Review 下，被挂起的插件调用（无论来自 `core/call`、
+broker 操作，还是插件宿主工具）会带着宿主铸入的插件身份交给 Auto-Review 审核者，并且无法通过
+例行分级、`auto_review.allow` 规则或带类型的 `allow` 规则绕过审核；独立的带类型 `deny`/`ask`
+规则、钩子拦截和安全底线阻断依然生效。Never 直接拒绝，不打开卡片。在 Full Access 下，插件发起的
+其他每次调用都自动批准，和模型一样。`error.code === 'denied'` 是用户的“不”：不要重试。
 
-## 兼容边界
+**限制**，按每次调用计：总共 50 次核心调用，同时 4 次，一次只有一张审批卡片；每个宿主最多 256 个
+在途请求。在瞬间提交大量无效票据的宿主会作为协议违规被结束。核心调用在等待审批卡片期间，
+你的 `tool/call` 截止时间（120 秒）暂停。结果是该工具的文本（`content`），如果结果是 JSON，
+还有解析后的值（`structured`）；过长会被截断并附注，图片会被丢弃。你的工具请核心做了什么，
+会（有边界地）记录在工具结果的 `core_calls` 元数据中，包括每次调用的判定和结果。
 
-原生 mod 入口、静态导入器及其他客户端的插件格式是不同入口。
-兼容的 Claude 插件包仍通过[原生组件适配器](./PLUGINS.md)读取声明组件；这不加载
-Claude 的执行循环。Pi 扩展 API 并未被自动适配，需按当前契约手工移植。
-DSH 导入器在不执行插件的审查阶段读取 `dsh.bundle.patch`，封存入口、模块及资源的
-路径与哈希。已审查的 Native 入口通过同一 Loader 加载选定的组合；`!!js` 表达式
-仅在已审查 Native 激活时求值。Bun 不保留带 query/fragment 的模块身份，这类组合
-会明确提示选择 Node。缺少 default 的预设目录保持未选中，不会自动选择第一个条目。
-损坏或不支持的预设仍显示原因；这不加载 DSH 的 agent 执行循环或浏览器 UI。
+## 宿主服务
 
-目前还没有作者可用的自定义 Ratatui/GPUI 控件及 UI slots。插件不能替换核心的 tools、commands、systemPrompt、审批、会话或凭据服务。
+宿主服务是核心为插件做的、超出运行核心工具范围的事：工作区文件与命令、模型提供商、网络请求、
+设置、插件目录、终端会话和远程配对。每项都由核心提供，绝不由宿主进程提供，而且在审查授予之前
+都是关闭的。本版 Codewhale 提供除附件之外的每项服务。核心只在已获授予的插件的活动工具调用期间
+提供某项服务，所以在插件激活期间没有任何服务可用。
+
+**申请。** 在清单中列出服务名。名字不在这个列表内会导致校验失败。
+
+```toml
+[capabilities]
+host_services = ["network"]
+```
+
+（在 `plugin.json` 插件包中：`extensions["net.codewhale"].capabilities.host_services`。）
+对于导入的 DeepSeek Harness 包，导入器会根据包自己的 `inject` 声明写出这个列表。插件包申请什么
+属于它的能力哈希，所以改动列表需要重新审查。
+
+**授予。** 只有审查能授予服务，而且只有审查展示了它才行：审查用平实的语言列出每项服务、
+已持有该服务的已审查插件，以及任何在没有该服务的情况下被启用的插件。批准精确绑定到那份列表。
+如果列表在展示和批准之间发生变化，批准会被拒绝，且不记录任何东西。没有展示服务的审查
+（今天的 `/plugin trust`）只记录信任，不授予任何服务。在此功能之前记录的审查不持有任何授予。
+
+**谁批准的。** 每次审查都记录它的批准者，每个展示插件信任的地方都会展示它：
+
+| 批准者 | 如何发生 | 生效范围 |
+| --- | --- | --- |
+| 你 | Plugins 页面、`/plugin trust`、审批卡片，或你在终端里对 `codewhale plugins trust` 提示作答 | 每个项目 |
+| 智能体，在 Full Access 或 Auto-Review 下 | 智能体的插件工具，绑定该次调用所组装的审查令牌，以及发起它的线程、回合和工具调用 | 仅记录中写明的项目 |
+| 智能体，通过 shell 命令 | 由携带智能体标记的进程运行 `codewhale plugins trust … --yes` | 仅记录中写明的项目 |
+| 命令行 | 不带标记运行 `codewhale plugins trust … --yes`：那里没有展示审查，因此不授予任何服务 | 每个项目 |
+
+智能体标记是 `CODEWHALE_AGENT_PROJECT`。无论沙箱和权限姿态如何，Codewhale 都会把它设为会话所在的
+项目，加在智能体运行的每条命令上（shell、持久终端、验证器与测试运行、Python 内核、它启动的
+MCP 服务器）。在 Auto-Review 下，shell 与验证器运行还会设置 `CODEWHALE_AGENT_POSTURE=auto_review`
+以及 `CODEWHALE_AGENT_THREAD_ID`、`CODEWHALE_AGENT_TURN_ID` 和 `CODEWHALE_AGENT_TOOL_CALL_ID`，
+使 `plugins trust` 和 `plugins enable` 在 Auto-Review 下记为智能体，而不是 `CommandLine`。
+钩子、来自你配置的 MCP 服务器，以及终端应用里的 `/plugin trust` 都不带标记。带标记时，命令记录
+的是智能体，即使提示是通过终端回答的也一样，而且只信任从该项目内的文件夹安装的插件（插件包的
+`.installed-from` 记录）。它是标签，不是锁：在 Full Access 下智能体可以把它去掉，记录随后会显示
+“命令行”。命令接受的 `--review-token` 是**插件包**审查令牌（`<content-hash>.<capability-hash>`），
+不是宿主服务审查令牌：不带标记的信任不传宿主服务令牌，带标记的传该次为智能体组装的审查令牌。
+智能体批准的插件只在其记录写明的项目内活跃，并在该项目独立的智能体宿主进程中运行，与你审查的插件
+分开。当你审查它时，它会迁入已审查的宿主进程，它的数据文件夹随之迁移；如果那里已存在它的数据
+文件夹，迁移会被拒绝，插件保持关闭，直到你处理。你自己的审查会取代智能体的记录。谁启用了插件
+也以同样方式记录，并与谁批准了它分开。智能体绝不批准内置插件，绝不取代适用于每个项目的审查
+（你的、命令行的，或早期版本的），绝不取代另一个项目的智能体所做的审查，也绝不批准文件夹解析到
+项目之外的项目插件。它只启用自己为该项目做了记录的插件。其他一切都交给你。
+
+**一个进程，一条规则。** 同一宿主进程内的插件在进程内无法相互隔离。你审查的插件共享一个宿主进程；
+智能体批准的插件按项目各自共享一个独立的宿主进程。因此，只有当该批次进程内已加载的每个插件都持有
+同一份授予时，某次工具调用才会得到某项服务。这条规则、以及审查所说明的“服务与哪些插件共享”，
+只覆盖同一批次内的插件：你审查的插件算在一起，智能体批次的插件只在其项目的宿主内计算。只要有一个
+插件没有该授予，这项服务对所有插件都关闭，宿主诊断会指出缺少它的插件。已加载的代码无法卸载，
+所以插件被停用、变更或失败之后，所有服务都保持关闭，直到宿主进程重启；Codewhale 会在宿主空闲后
+自行完成这次重启。
+
+**使用服务。** 授予表示插件可以提出请求；每次实际操作由会话的权限姿态决定，和智能体的其他动作一样。
+会改动内容或触及会话之外的动作，在 Ask 和 Accept Edits 下通过普通审批卡片询问，在 Auto-Review 下由
+审核模型判断，在 Full Access 下直接运行，在 Never 下拒绝，在 Plan 下拒绝。在子智能体中，这类动作
+绝不随子智能体的文件写入一并委派：它需要同样的决定，还需要子智能体的 shell 权限，改动内容另需写入
+权限，触及外部另需网络权限。读取不弹卡片。服务通过核心工具完成的动作（读文件、终端命令）走该工具
+自己的门禁。工具调用结束时，每个动作无论是否获准，都记录在结果的 `core_calls` 元数据的
+`broker_acts` 中（前 50 条及总数）。发起过动作之后失败的工具调用，返回的失败结果带有错误文本和
+这份记录。动作计入每次工具调用的那一个 50 次嵌套调用上限，与其 `core/call` 共用；同时最多四个在
+门禁上等待，更多的动作排队等空位。`plugins` 服务从不经审查授予：只有 Codewhale 自带的内置 creator
+模块持有它，而且仅限会话自身的智能体，不含子智能体。
+
+**被拒绝的调用收到什么。** `REFUSED` 加 `data.dsh_refusal`：`not_granted`（你自己的审查缺少该服务，
+或别人的审查缺少它，回答都一样）、`limit`（这次工具调用已用尽对该服务的调用次数）、`ticket_refused`、
+`cancelled`，或该服务自己的带类型拒绝。停用插件、撤销它或重新审查它，会立即撤回其授予：
+已在运行的调用被丢弃，其回答被扣下。
+
+已知限制：授予是“审查展示的全部”或“一项都没有”，一次审查内没有逐项选择。审查记录靠其私有目录
+保护，而不是签名：沙箱之外、以你的身份运行的另一个程序可以写它，就像它可以写信任本身一样。
+另一个 Codewhale 进程所做的改动会在大约 50 ms 内到达运行中的调用；服务在这个窗口内完成的副作用
+不会被撤销。
+
+## 生命周期、诊断与重启
+
+用 `/plugin show <name>` 查看该插件的所有者状态、正在使用的工具，以及最多 20 条最近保留的诊断消息。
+宿主保留一个有界的 64 条共享诊断环；这个视图不是持久的逐插件日志。警告、错误、激活/拒绝/故障消息
+以及拆除结果，在已知时都归属到插件。显示文本会做转义。`/plugin list` 包含整体宿主健康状况和
+有边界的诊断。
+
+不要阻塞事件循环。心跳把 3 秒内没有回应的宿主标为无响应，并在 10 秒后杀掉它。意外退出会以短暂
+退避重启；5 分钟内第三次崩溃会停止自动恢复。打开另一个 engine 不会重置这个预算。显式的插件变更或
+重载会有意重试。启动失败在 60 秒冷却后也允许新接入的 engine 重试。
+
+恢复时会重新核对当前附件和已持久化的信任，然后创建新的所有者令牌和工具句柄。未完成的调用失败，
+绝不重放；失败/故障的回执保持屏蔽，直到显式重试或权限变更。10 分钟内两次脏拆除会在活动调用结束后
+请求维护。这次重启会保留意外崩溃预算。请在 2 秒内完成释放，并避免留下后台工作。
+
+## 沙箱
+
+信任不是完整的安全边界。由人审查的 Native 插件共享一个进程和数据访问批次，而智能体批准的插件按
+项目在自己的宿主进程中运行，数据隔离在 `data-agent/<digest>` 下。同一宿主进程内的插件可以相互干扰；
+所有者标签和 JavaScript 方法锁不能隔离同一进程内互不信任的插件。
+
+Native 宿主在 macOS Seatbelt 和 Linux bubblewrap（`/usr/bin/bwrap`）上使用文件读取允许列表。
+授权覆盖选中的运行时和必需的系统文件、宿主包、Core 管理的已审查快照存储，以及 Native 数据和私有
+临时目录。普通工作区文件（包括项目的 `.env` 文件）不在授权之内。子进程继承同样的边界。直接网络
+访问被拒绝；写入只留在 Native 数据和私有临时目录中。通用 shell 配置里的 Cargo、npm 和 Darwin 缓存
+写授权不适用于这个 Native 配置。
+
+快照存储的授权包括共享 Native 批次中其他已审查的快照，而不只是当前选中的入口。它们不授予仓库访问
+权限。因此，直接对用户的项目运行 `git` 的插件，在此配置下需要另行建立作用域内的操作桥接才能工作。
+
+Native 插件每次启动都需要经过验证的操作系统包装器。在 Linux 上，缺少 bwrap 或命名空间探测失败会
+拒绝 Native 激活并报告具体错误。Windows 使用现有的 LPAC 文件系统/网络包装器，无法建立该包装器时
+拒绝 Native 激活。源码支持不等于平台或打包产物的资格验证。固定版本的 Builtin 档位保留了明确诊断的
+未沙箱例外；每个效果仍然需要 Rust 操作票据。该例外不能证明 Native 插件已合格，也不能证明
+强制宿主/默认运行时切换已完成。规划阶段会先创建同级的 Builtin 数据目录，然后在 Native 启动时将其
+屏蔽。启用第三方代码前，请阅读[当前设计限制](../design/TS_EXTENSION_HOST.md)。
+
+## 限制
+
+宿主进程有 1 GiB 内存上限。在 Linux 上它是 `RLIMIT_DATA`（或 Codewhale 本身继承到的更低硬限制），
+在 Windows 上是 Job Object 的每进程限制，因此超出的分配会失败；两者也适用于插件启动的每个进程。
+这两项只用 Node 宿主测过。在 macOS 上，Bun 宿主会在任何插件加载前给自己设 jetsam 限制，
+内核会在超限时杀掉它；它启动的进程不在覆盖范围内。macOS 上的 Node 宿主没有内核限制：
+Codewhale 在每次 3 秒心跳时检查其常驻大小，超限就杀掉它。Node 下 JavaScript 堆另外限制为 256 MiB。
+宿主有 32 MiB 帧限制、256 个在途请求上限（另有一个保留的心跳）、每个所有者 128 个工具和宿主 1,024
+个、每个所有者 64 个命令和宿主 256 个。一次工具调用总共可以发起 50 次核心工具调用（含宿主服务为它
+发起的调用），以及对每项宿主服务 50 次调用。一分钟内八个无效票据会结束宿主进程，影响其中所有插件；
+工具调用已在最近 10 秒内结束的票据会被直接拒绝且不计入。工具描述最多 4 KiB，schema 最多 64 KiB。
+工具调用有 120 秒截止时间，命令有 30 秒。该特性仍是实验性的，默认关闭；本地固定样例测试不能证明
+沙箱等价性、提供商行为或发布就绪。
+
+## 兼容入口
+
+原生 mod 入口、静态导入器以及其他客户端的插件格式是不同入口。
+兼容的 Claude 插件包仍通过[原生组件适配器](./PLUGINS.md)读取声明的组件；这不加载 Claude 的执行循环。
+Pi 扩展 API 没有自动适配，需按当前契约手工移植。
+DSH 导入器在不执行插件的审查阶段读取 `dsh.bundle.patch`，封存入口、模块及资源的路径与哈希。
+已审查的 Native 入口通过同一个 Loader 加载选定的组合；`!!js` 表达式仅在已审查 Native 激活时求值。
+Bun 不保留带 query/fragment 的模块身份，这类组合会明确提示选择 Node。
+缺少 default 的预设目录保持未选中，不会自动选择第一个条目；损坏或不支持的预设仍显示原因。
+这不会加载 DSH 的智能体执行循环或浏览器 UI。
+
+目前还没有作者可用的自定义 Ratatui/GPUI 控件和 UI slots。插件不能替换核心的 tools、commands、systemPrompt、审批、会话或凭据服务。
 当前功能边界和安装流程见[插件编写指南](./PLUGIN_AUTHORING.md)及[插件包契约](./PLUGIN_BUNDLES.md)。

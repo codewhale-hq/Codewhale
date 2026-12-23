@@ -1,7 +1,7 @@
 # 提供商注册表
 
 > 英文原文：[PROVIDERS.md](../PROVIDERS.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-29。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 > ChatGPT 登录相关内容于 2026-10-02 按当前实现更新。
 > 2026-10-06 补齐已捕获身份、账号切换/限额及 OrcaRouter PKCE；媒体能力见 [MEDIA_MODELS.md](MEDIA_MODELS.md)。
 
@@ -9,7 +9,9 @@
 
 DeepSeek 仍是默认提供商，但 `ProviderKind::ALL` 中的每个条目都是一等公民、可选的提供商路由。`ALL` 是目录/选择器所用的清单——每个厂商一个身份。双线协议方言种类（`*Anthropic`，例如 `deepseek-anthropic`）和 Model Studio 套餐变体保留在枚举中用于 serde 和 `provider_for_kind`，但刻意**不**作为目录行：套餐是主提供商配置（`crates/config/src/provider_kind.rs:221-226`）上的 `mode`/`base_url`，方言则是 `wire = openai|anthropic`。托管路由、通用 OpenAI 兼容端点、OpenAI Codex/ChatGPT 路由、原生 Anthropic 以及本地运行时，都在所选提供商/模型/base URL 上运行同一个终端 harness。
 
-经普通 Chat Completions 访问的主机是普通的具名提供商，而不是 `ProviderKind`：枚举变体只留给不同的*线协议*（Anthropic Messages、Codex Responses、Google 思维签名）。这类主机都是一张 `[providers.<name>]` 表，包含 base URL、模型和密钥环境变量（见 `docs/CONFIGURATION.md`）；`/provider` 与 `/setup` 为此保留了“粘贴 Base URL 和密钥”的路径。可选模型来自配置、Codewhale 目录，以及受支持时的实时 `GET /v1/models`（#5350、#6289）。
+经普通 Chat Completions 访问的主机都是已命名的普通提供商，不是 `ProviderKind`。枚举变体只留给不同的*线协议*：Anthropic Messages、Codex Responses、Google 思维签名。
+这类主机都写成一张 `[providers.<name>]` 表，包含 base URL、模型和密钥环境变量，见 `docs/CONFIGURATION.md`。`/provider` 与 `/setup` 为此保留了“粘贴 Base URL 和密钥”的路径。
+可选模型来自三处：配置、Codewhale 目录，以及受支持时的实时 `GET /v1/models`（#5350、#6289）。
 
 内置兼容主机描述符保存在 `crates/config/assets/provider_descriptors.json`（由 `crates/config/src/descriptors.rs` 编译进程序）：每一行说明线协议、base URL、密钥环境变量和别名。模型 ID 来自配置、Codewhale 目录，以及受支持时的实时 `GET /v1/models`；示例模型只是引导提示。请对照厂商文档核实：
 
@@ -40,6 +42,16 @@ DeepSeek 仍是默认提供商，但 `ProviderKind::ALL` 中的每个条目都�
 
 Tinker 的 OpenAI 兼容 API 和无服务器推理均为测试版。在 `/provider` 中选择 Tinker，或按英文文档配置 `[providers.tinker]`。其他公开的无服务器模型 ID 包括 `thinkingmachines/Inkling-Small:peft:262144:sampling-nvfp4` 和 `thinkingmachines/Inkling:peft:262144:sampling-nvfp4`；请手动输入所需 ID，也可以使用自己的 sampler checkpoint 路径。Codewhale 不会通过模型列表发现此路由或验证密钥；已配置模型会出现在选择器中，费用显示为未知。此通用路由目前不发送思考强度，Tinker 文档所述默认值为 0.9。实际对话、工具调用和图像输入尚未在 Codewhale 中验证。参见 [API 文档](https://tinker-docs.thinkingmachines.ai/tinker/compatible-apis/openai/)和[模型列表](https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/)。
 
+```toml
+provider = "tinker"
+
+[providers.tinker]
+kind = "openai-compatible"
+base_url = "https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1"
+api_key_env = "TINKER_API_KEY"
+model = "thinkingmachines/Inkling-2-Small:peft:262144:sampling-nvfp4"
+```
+
 AICraft 的 OpenAI 兼容端点提供 DeepSeek、Anthropic Claude、Google Gemini、Qwen、GLM、MiniMax 和 Doubao 的模型 ID。同一套 API 有两个主机：中国大陆用 `https://aicraftapi.com/v1`，其他地区用 `https://aicraftapi.net/v1`，把 base URL 指向网络能到达的那个即可。权威来源是带上你的密钥向该主机请求 `GET /v1/models` 的结果：请从该列表中选择模型，而不是从上表中选。
 Tsubasa 只实现了 `GET /v1/models` 和 Chat Completions。它的两个公开模型 ID 共用 32,768 token 的上下文，小于 Codewhale 对未知模型假定的 128,000 token，因此保存后请在该路由上设置：
 `codewhale config set providers.tsubasa.context_window 32768`。
@@ -47,12 +59,24 @@ Cheaper Inference 是 OpenAI 兼容网关，模型 ID 不带前缀（例如 `gpt
 Standard Compute 提供按月固定套餐和算力预算。默认情况下，预算用尽后请求返回 HTTP 402；符合条件的套餐可启用按量付费，通过额外预付费用继续请求，详见其[预算政策](https://docs.standardcompute.com/budgets-and-limits)。模型 ID `standardcompute` 会在多个模型和提供商之间路由每个请求；带厂商前缀的 ID（例如 `deepseek/deepseek-v4-pro`）则固定使用单个模型，以 `GET https://api.stdcmpt.com/v1/models` 的结果为准。
 Wafer 是 OpenAI 兼容的无服务器目录。Chat Completions 发往 `https://pass.wafer.ai/v1/chat/completions`。模型 ID 区分大小写，默认是 `GLM-5.3`。模型列表以公开的 `GET https://pass.wafer.ai/v1/models` 为准。每次请求默认零数据保留，不需要额外请求头。推理需要 `WAFER_API_KEY`；公开列表不能验证密钥。在 [app.wafer.ai](https://app.wafer.ai) 创建密钥。文档见 <https://docs.wafer.ai/serverless>。
 
+```toml
+provider = "wafer"
+
+[providers.wafer]
+kind = "openai-compatible"
+base_url = "https://pass.wafer.ai/v1"
+api_key_env = "WAFER_API_KEY"
+model = "GLM-5.3"
+```
+
 Runcrate 是 OpenAI 兼容网关，一个密钥即可使用来自多家实验室的模型。模型 ID 区分大小写，形如 `deepseek-ai/DeepSeek-V4.1-Flash`。模型列表以 `GET https://api.runcrate.ai/v1/models` 的结果为准。配置好 Runcrate 后，运行 `codewhale models --update --provider runcrate` 即可匿名刷新。推理仍需要 `RUNCRATE_API_KEY`，公开列表无法验证密钥。文档见 <https://www.runcrate.ai/docs/getting-started/quickstart>。
 Opper 是托管在欧盟的 OpenAI 兼容网关，一个密钥即可使用来自 50 多家提供商的 700 多个模型。`claude-sonnet-4-6` 这类不带前缀的池名称由 Opper 按请求选择路由；`anthropic/claude-sonnet-4-6` 这类 `provider/model` ID 则固定使用单条路由。Token 价格即模型提供商的价格，不加价。以带密钥请求 `GET https://api.opper.ai/v3/compat/models` 的结果为准，文档见 <https://docs.opper.ai/build/gateway/drop-in-sdks>。
 
 TrustedRouter 是 OpenAI 兼容网关，一个密钥即可使用来自多家实验室的模型。模型 ID 带厂商前缀，例如 `deepseek/deepseek-v4-flash`（默认）或 `anthropic/claude-sonnet-4.5`；`trustedrouter/auto` 会在多个模型之间路由每个请求。模型列表以公开的 `GET https://api.trustedrouter.com/v1/models` 为准。推理需要 `TRUSTEDROUTER_API_KEY`；公开列表请求成功并不代表密钥有效。
 
-Prime Intellect（`prime`，别名 `prime-intellect`、`pinference`）是 OpenAI 兼容的无服务器推理与网关端点，提供 Prime 托管模型（如默认模型 `thinkingmachines/inkling-2-small`、`z-ai/glm-5.4`、`deepseek/deepseek-v4.1-flash-1017`）及多厂商网关模型。模型列表以公开的 `GET https://api.pinference.ai/api/v1/models` 为准，Codewhale 会自动过滤向量、重排、语音转写与决策类非对话条目，并解析目录中的百万 token 价格、上下文上限、模态与推理能力。推理需要带 Inference 权限范围的 `PRIME_API_KEY`（公开列表不能验证密钥）；团队计费账号可在 `[providers.prime.http_headers]` 中配置 `X-Prime-Team-ID`。文档见 <https://docs.primeintellect.ai/inference/overview>。
+Prime Intellect（`prime`，别名 `prime-intellect`、`pinference`）是 OpenAI 兼容的无服务器推理与网关端点。它既提供 Prime 托管的模型，也提供多厂商网关模型；前者包括默认的 `thinkingmachines/inkling-2-small`、`z-ai/glm-5.4`、`deepseek/deepseek-v4.1-flash-1017`。
+模型列表以公开的 `GET https://api.pinference.ai/api/v1/models` 为准。Codewhale 会自动过滤向量、重排、语音转写与决策类非对话条目，并从列表中解析每百万 token 价格、上下文上限、模态与推理能力。
+推理需要带 Inference 权限范围的 `PRIME_API_KEY`，公开列表不能验证密钥。团队计费账号可在 `[providers.prime.http_headers]` 中配置 `X-Prime-Team-ID`。文档见 <https://docs.primeintellect.ai/inference/overview>。
 
 WorldRouter 是 OpenAI 兼容网关，一个密钥即可使用 Claude、GPT、Gemini、DeepSeek、Kimi 和 GLM 等模型。模型 ID 不带前缀，例如 `claude-sonnet-5-5`、`deepseek-v4-flash`，模型列表和价格见 <https://www.worldrouter.ai/models>。以带密钥请求 `GET https://inference-api.worldrouter.ai/v1/models` 的结果为准，文档见 <https://www.worldrouter.ai/docs/quickstart>。
 
@@ -66,7 +90,7 @@ WorldRouter 是 OpenAI 兼容网关，一个密钥即可使用 Claude、GPT、Ge
 使用 `/provider tencent` 选择腾讯 TokenHub 国际端点，模型 ID 为 `hy4`，密钥环境变量为 `TENCENT_API_KEY`。腾讯文档给出的上下文为 1M，最大输入为 960K，最大输出为 64K，并支持图像、工具和推理。可用模型以认证后的 `/v1/models` 为准；若列表未提供限制信息，仍使用兼容路由的保守默认值，可将 `providers.tencent.model_context_windows.hy4` 显式设为 `1000000`，不影响同一网关上的其他模型。直连价格未经核验，不会套用 OpenRouter 的价格。OpenRouter 上的正式版 ID 是 `tencent/hy4`，支持 1,048,576 上下文、65,536 最大输出及 `none`、`low`、`high` 推理级别。预览版和现有 HY3 选择保持不变。文档见 <https://www.tencentcloud.com/document/product/1300/80695>。
 Go 内置描述符保留 `https://opencode.ai/zen/go/v1` 以兼容现有配置。该内置连接通过 `https://opencode.ai/inference/go/v1/models` 获取经过身份验证的模型清单。
 
-OpenCode Zen 和 OpenCode Go 是一等提供商路由，配置方式与下文其他提供商相同；它们不在上表之列。在 `/provider` 中，直接输入即可筛选列表（未绑定行操作的字母）；`Ctrl+T` 探测所选行的 `/models`，只记录可达性（2xx 并不代表模型可用）。
+OpenCode Zen 和 OpenCode Go 是一等提供商路由，配置方式与下文其他提供商相同；它们不在上表之列。在 `/provider` 中，直接输入未绑定行操作的字母即可筛选列表；`Ctrl+T` 探测所选行的 `/models`，只记录可达性（2xx 并不代表模型可用）。
 
 需要保持同步的来源（完整架构与规则见 [MODELS_AND_PROVIDERS.md](../MODELS_AND_PROVIDERS.md)）：
 
@@ -98,8 +122,8 @@ ID `deepseek-cn`、配置叶子 `deepseek_cn`。固有 kind 与默认官方 API 
 
 旧自定义路由缺少新增的 provider ID 时，只能凭经过验证的根 `base_url` 迁移回执
 恢复到活动 `providers.custom` 表。私有回执绑定解析后的表版本；仅表、仅 profile、
-冲突或后来替换的表不足以建立缺失身份，显式空 ID 会被拒绝。写入复用现有锁内配置
-变更与撤销比较，在同一锁内获得新迁移回执，核对捕获表后才改叶子。
+冲突或后来替换的表不足以建立缺失身份，显式空 ID 会被拒绝。写入会复用现有的受锁保护的配置变更与撤销比较机制，
+在同一把锁下取得新的迁移回执，并在改动叶子配置之前核对捕获的表。
 
 在途请求保留捕获身份、端点及凭据版本。健康查询不能仅因旧请求使用过同类认证，
 就把不透明凭据引用当作已就绪。
@@ -126,7 +150,7 @@ codewhale models --update --provider openai
 codewhale models --provider openai --json
 ```
 
-`models --update`（也可写作 `--refresh`）会更新共享的 Models.dev 元数据，并调用各已配置提供商的 `/models` 端点。需要认证的端点使用该提供商自己的凭据，内置的公开模型列表可以匿名刷新。`--provider ID` 把刷新限定在该提供商，包括具名的自定义端点。它不发起任何推理请求，也不会更改已保存的提供商或模型。命令行传入的 API 密钥只限于当前提供商；本次调用中其他路由会被报告为已跳过。
+`models --update`（也可写作 `--refresh`）会更新共享的 Models.dev 元数据，并调用各已配置提供商的 `/models` 端点。需要认证的端点使用该提供商自己的凭据，内置的公开模型列表可以匿名刷新。`--provider ID` 把刷新限定在该提供商，包括已命名的自定义端点。它不发起任何推理请求，也不会更改已保存的提供商或模型。命令行传入的 API 密钥只限于当前提供商；本次调用中其他路由会被报告为已跳过。
 
 不带 `--update` 的 `models` 会列出当前提供商已保存的目录，不发起提供商请求。ChatGPT 路由会先在本地验证所选注册，再读取该账号的缓存目录。刷新成功后，结果保存在 Codewhale 的目录文件夹下，供模型/提供商选择器使用；账号目录（Codewhale 账号、Baseten 和插件账号目录）除外，它们只保留在读取它们的进程内存中，因此 `exec`、`review` 和工作流工具会在第一次请求前读取一次账号模型列表，读取失败时使用内置限制继续运行。缓存文件按提供商身份和端点划分；刷新失败时会保留原有行。文本输出报告来源、最近一次成功获取的时间（Unix 秒）和新鲜度。`--update --json` 会额外给出每个来源的回执和汇总计数；部分失败时，会在写完这些回执后返回非零退出码。普通的 `models --json` 仍保持模型数组格式。随附的或已配置的回退项并不能证明账号可以使用列出的每个模型。
 
@@ -266,7 +290,7 @@ Antigravity 不是 Codewhale 的提供商，无法被选择或运行。已有的
 
 - DeepSeek 兼容托管 API：保持 `provider = "deepseek"` 并设置 `[providers.deepseek].base_url` 加上 `[providers.deepseek].model`，或者使用 `DEEPSEEK_BASE_URL` 和 `DEEPSEEK_MODEL` 启动。
 - 通用 OpenAI 兼容网关：使用 `provider = "openai"`，设置 `[providers.openai].base_url` 加上 `[providers.openai].model`，或者使用 `OPENAI_BASE_URL` 和 `OPENAI_MODEL` 启动。
-- 多个具名 OpenAI 兼容网关，或者你想从 AgentProfile 固定的本地路由，可以使用自定义表，例如 `[providers.lm-studio] kind = "openai-compatible"`，并用 `provider = "lm-studio"` 或配置文件 `provider = "lm-studio"` 选择它。
+- 多个已命名的 OpenAI 兼容网关，或者你想用 AgentProfile 来固定这些本地路由，可以使用自定义表，例如 `[providers.lm-studio] kind = "openai-compatible"`，并用 `provider = "lm-studio"` 或配置文件 `provider = "lm-studio"` 选择它。
 - 本地 OpenAI 兼容运行时：使用 `provider = "vllm"`、`"sglang"` 或 `"ollama"`，并配上匹配的提供商特定 base URL/模型值。
 
 DeepSeek 兼容主机的用户配置示例：
@@ -503,7 +527,7 @@ model = "qwen3:8b"        # 默认：本地守护进程列出的标签
 | `sglang`, `vllm` | 本地 OpenAI 兼容端点默认无密钥；仅当服务器需要时才配置密钥。 |
 | `ollama` | 本地 Ollama 默认无密钥；仅当本地服务器需要时才配置密钥。 |
 | `ollama-cloud` | 创建[Ollama API 密钥](https://ollama.com/settings/keys)，用 `codewhale auth set --provider ollama-cloud` 保存，或按该优先级顺序设置 `OLLAMA_CLOUD_API_KEY` / `OLLAMA_API_KEY`。 |
-| `sakana` | [Sakana AI API 密钥](https://console.sakana.ai/api-keys)（[入门](https://console.sakana.ai/get-started)） |
+| `sakana` | [Sakana AI API 密钥](https://console.sakana.ai/api-keys)（[开始使用](https://console.sakana.ai/get-started)） |
 | `longcat` | [美团 LongCat 平台](https://longcat.chat/platform) |
 | `opencode-go` | [OpenCode Go](https://opencode.ai/docs/go/) |
 | `opencode-zen` | [OpenCode Zen](https://opencode.ai/docs/zen/) |
@@ -518,9 +542,9 @@ model = "qwen3:8b"        # 默认：本地守护进程列出的标签
 | `concentrate` | [Concentrate 控制台](https://concentrate.ai/) → API Keys → Create API Key（一个 Universal API 密钥）；文档：[API 简介](https://concentrate.ai/docs/api-reference/introduction)。仅支持自带密钥（BYOK）——密钥保存在本地的密钥存储中。 |
 | `modelstudio-token-plan`, `modelstudio-token-plan-anthropic`, `modelstudio-coding-plan`, `modelstudio-coding-plan-anthropic` | [阿里云百炼 Model Studio（百炼控制台）](https://bailian.console.aliyun.com/) —— 创建或复制 Model Studio API 密钥。 |
 | `codewhale` | Codewhale 账号 API 密钥（`models:infer` 权限范围）——在已登录的终端运行 `codewhale account api-keys create --name <name> --use`。 |
-| `custom` | 设置该具名提供商的 `base_url` 和 `api_key_env` 或 `api_key`；不存在规范的厂商凭据页面。 |
+| `custom` | 设置该已命名提供商的 `base_url` 和 `api_key_env` 或 `api_key`；不存在规范的厂商凭据页面。 |
 
-对于 Kimi，官方[快速入门](https://platform.kimi.ai/docs/overview)引导用户登录、打开 **API 密钥**、创建并复制密钥，并保守秘密。Codewhale 直接链接到该控制台并接受复制的密钥。它从不探测或冒充 `kimi_cli`/`kimi_code_cli`；一等 Kimi OAuth 仍然受阻于厂商注册的 Codewhale 身份。
+对于 Kimi，官方[快速开始](https://platform.kimi.ai/docs/overview)引导用户登录、打开 **API 密钥**、创建并复制密钥，并保守秘密。Codewhale 直接链接到该控制台并接受复制的密钥。它从不探测或冒充 `kimi_cli`/`kimi_code_cli`；一等 Kimi OAuth 仍然受阻于厂商注册的 Codewhale 身份。
 
 ### 订阅账号与使用上限
 
@@ -569,7 +593,8 @@ codewhale auth external-revoke --provider openai-codex
 `managed` 保留给未来的提供商特定保留适配器。v0.9.1 在文件或网络 I/O 之前拒绝它，因为还没有经过审查的适配器能够安全地保留每一个未知的外部模式字段。Codewhale 启动的 xAI 设备登录改为原子地激活一个 Codewhale 自有的、名为 `$CODEWHALE_HOME/credentials/xai-auth-<generation>.json` 的 generation，只把该已验证的基本名存入配置，并撤销任何 Grok 文件授权。被取代的 generation 只在新配置指针提交之后清理。
 Kimi 仍然仅支持 API 密钥；对 Kimi 的外部授权被拒绝。
 
-官方 DeepSeek Harness（`dsh`）是第三个只读凭据所有者：`codewhale auth external-consent --provider deepseek --mode read-only` 授予对 `$DSH_HOME/.credentials.yaml`（或 `~/.dsh/.credentials.yaml`）中 `DEEPSEEK_API_KEY` 的精确路径读取访问，Codewhale 从不写入、刷新或将其加载到进程环境中。这与 DSH *harness* 集成（`codewhale integrations dsh …`，参见 [INTEGRATIONS_DSH.md](../INTEGRATIONS_DSH.md)）是分开的，后者在两个方向上都不接触凭据：它把 Codewhale 的路由身份固定进一个 `--patch` 覆盖层，并让 DSH 解析自己的密钥。
+官方 DeepSeek Harness（`dsh`）是第三个只读凭据所有者。`codewhale auth external-consent --provider deepseek --mode read-only` 授予对 `DEEPSEEK_API_KEY` 的精确路径读取访问，该密钥位于 `$DSH_HOME/.credentials.yaml`，或位于 `~/.dsh/.credentials.yaml`。Codewhale 从不写入、刷新或将其加载到进程环境中。
+这与 DSH *harness* 集成是分开的，后者用 `codewhale integrations dsh …` 调用，参见 [INTEGRATIONS_DSH.md](../INTEGRATIONS_DSH.md)。harness 集成在两个方向上都不接触凭据：它把 Codewhale 的路由身份固定进一个 `--patch` 覆盖层，并让 DSH 解析自己的密钥。
 
 ## 随附的提供商
 
@@ -590,7 +615,7 @@ Kimi 仍然仅支持 API 密钥；对 Kimi 的外部授权被拒绝。
 | `siliconflow` | `[providers.siliconflow]` | `SILICONFLOW_API_KEY` | `SILICONFLOW_BASE_URL`；默认 `https://api.siliconflow.com/v1` | `deepseek-ai/DeepSeek-V4-Pro`, `deepseek-ai/DeepSeek-V4-Flash` | OpenAI 兼容托管路由。官方文档使用 `.com` 端点。接受 `SILICONFLOW_MODEL`。推理别名 `deepseek-reasoner` 和 `deepseek-r1` 映射到 Pro；`deepseek-chat` 和 `deepseek-v3` 映射到 Flash。 |
 | `siliconflow-CN` | `[providers.siliconflow_cn]` | `SILICONFLOW_API_KEY` | `SILICONFLOW_BASE_URL`；默认 `https://api.siliconflow.cn/v1` | 使用 SiliconFlow 模型集 | 中国区 SiliconFlow 路由。未设置时回退到 `[providers.siliconflow]` 的 api_key / base_url / model。用 `provider = "siliconflow-CN"` 或 `CODEWHALE_PROVIDER=siliconflow-CN` 选择它。 |
 | `arcee` | `[providers.arcee]` | `ARCEE_API_KEY` | `ARCEE_BASE_URL`；默认 `https://api.arcee.ai/api/v1` | `trinity-large-thinking`, `trinity-large-preview` | Arcee AI 直连 OpenAI 兼容路由，按 256K 上下文 BF16 服务跟踪。接受 `ARCEE_MODEL`。OpenRouter 的 `arcee-ai/trinity-large-thinking` 仍是 OpenRouter 命名空间的模型 ID；直连 Arcee 使用裸 `trinity-large-thinking` ID。 |
-| `moonshot` | `[providers.moonshot]` | `MOONSHOT_API_KEY`, `KIMI_API_KEY` | `MOONSHOT_BASE_URL`, `KIMI_BASE_URL`；默认 `https://api.moonshot.ai/v1` | 直连 Moonshot：`kimi-k3`, `kimi-k2.7-code`, `kimi-k2.7-code-highspeed`, `kimi-k2.6`；Kimi Code 会员：`k3`, `kimi-for-coding`, `kimi-for-coding-highspeed`（在 `https://api.kimi.com/coding/v1`） | Moonshot/Kimi 路由。精确的直连 `kimi-k3` 路由使用文档中记载的 Formula 网页搜索工具/fiber 循环；直连的 `kimi-k2.6` 保留内置的 `$web_search` 约定，精确的 Kimi Code 会员路由使用其结构化的 `/search` 服务。相邻路径、K2.7 直连模型以及跨产品的模型 ID 不会继承原生搜索。`kimi` 和 `kimi-k2` 别名选择 `kimi-k2.7-code`；接受 `MOONSHOT_MODEL`, `KIMI_MODEL_NAME` 和 `KIMI_MODEL`。Kimi 思考通过 `reasoning_content` 流式返回；Codewhale 把它保留在 Thinking 单元格中，并为思考/工具调用连续性重放它。Codewhale 会丢弃目标 Moonshot 路由约定拒绝的 `required`/命名 `tool_choice`（K2 系列路由拒绝 `required`；命名选择与生效中的思考不兼容），并把 Anthropic 风格的 `any` 映射为 K3 系列路由上文档记载的 `required` 拼写。直连 K3 请使用精确的 `base_url = "https://api.moonshot.ai/v1"` 和 `model = "kimi-k3"`；它始终思考，接收顶层 `reasoning_effort = "low" \| "high" \| "max"`（`off` 规范化为 `low`），只使用 `max_completion_tokens`，并按 [K3 快速入门](https://platform.kimi.ai/docs/guide/kimi-k3-quickstart)省略 `temperature`/`top_p`。Kimi Code K3 请使用来自 [Kimi Code 控制台](https://www.kimi.com/code/console)的密钥、精确的 `base_url = "https://api.kimi.com/coding/v1"` 和裸 `model = "k3"`；`off` 变成启用的 `low`，而正常分派的 `auto` 选择并发送具体的 Codewhale 层级。只有省略推理设置时才由提供商默认值控制。该会员路由默认安全地使用 262,144 上下文 token；[Kimi Code 模型层级表](https://www.kimi.com/code/docs/en/kimi-code/models.html)授予 Allegretto 及以上套餐最高 1M，这些套餐可将其表示为 `context_window = 1048576`。`k3[1m]` 仅限 Claude Code，Codewhale 拒绝它。`kimi-for-coding` 仍是有效的 K2.7 会员路由，`kimi-for-coding-highspeed` 是它自己的高速名册条目（262,144 上下文）；会员 id 在直连平台端点上被拒绝，`kimi-k3` 在会员端点上仍被拒绝。计费由路由解析到的端点决定，对照两个精确的产品端点各判断一次：直连 Moonshot（`https://api.moonshot.ai/v1` 或默认值）按用量计费并显示美元估算，精确的 Kimi Code 会员端点按 Kimi Code 额度计费且从不显示美元估算，其他任何情况——网关主机、邻近的 Kimi 托管路径——报告 `cost: unknown` 而不是借用任一产品。导入的没有 `base_url` 的 Kimi Code token 仍解析到会员端点，因此按 Kimi Code 额度计费，绝不累积美元。完成的回合（父智能体或子智能体）从构建其客户端时不可变的端点回执计费，绝不从之后重新读取的配置计费：`MOONSHOT_BASE_URL`/`KIMI_BASE_URL` 只合并到*活动*提供商的表中，回合内的提供商切换可以把常驻配置移离实际运行的路由。遗留的 `auth_mode = "kimi_oauth"` 在不探测 Kimi CLI 文件的情况下失败于 API 密钥指引。Codewhale 不冒充 `kimi_cli` 或 `kimi_code_cli`。**中国区密钥：** 贡献者现场证据（@vFONGv，PR #5229，Windows 10 上验证）报告中国区 Moonshot 密钥必须搭配 `base_url = "https://api.moonshot.cn/v1"`；留在默认国际主机（`https://api.moonshot.ai/v1`）上会认证失败。我们自己没有中国区密钥来验证这一点，因此记录为用户报告而非测试过的路由。另请注意，仅编辑 `base_url` 不会生效，直到为该提供商重新运行 `codewhale auth set`。 |
+| `moonshot` | `[providers.moonshot]` | `MOONSHOT_API_KEY`, `KIMI_API_KEY` | `MOONSHOT_BASE_URL`, `KIMI_BASE_URL`；默认 `https://api.moonshot.ai/v1` | 直连 Moonshot：`kimi-k3`, `kimi-k2.7-code`, `kimi-k2.7-code-highspeed`, `kimi-k2.6`；Kimi Code 会员：`k3`, `kimi-for-coding`, `kimi-for-coding-highspeed`（在 `https://api.kimi.com/coding/v1`） | Moonshot/Kimi 路由。精确的直连 `kimi-k3` 路由使用文档中记载的 Formula 网页搜索工具/fiber 循环；直连的 `kimi-k2.6` 保留内置的 `$web_search` 约定，精确的 Kimi Code 会员路由使用其结构化的 `/search` 服务。相邻路径、K2.7 直连模型以及跨产品的模型 ID 不会继承原生搜索。`kimi` 和 `kimi-k2` 别名选择 `kimi-k2.7-code`；接受 `MOONSHOT_MODEL`, `KIMI_MODEL_NAME` 和 `KIMI_MODEL`。Kimi 思考通过 `reasoning_content` 流式返回；Codewhale 把它保留在 Thinking 单元格中，并为思考/工具调用连续性重放它。Codewhale 会丢弃目标 Moonshot 路由约定拒绝的 `required`/命名 `tool_choice`（K2 系列路由拒绝 `required`；命名选择与生效中的思考不兼容），并把 Anthropic 风格的 `any` 映射为 K3 系列路由上文档记载的 `required` 拼写。直连 K3 请使用精确的 `base_url = "https://api.moonshot.ai/v1"` 和 `model = "kimi-k3"`；它始终思考，接收顶层 `reasoning_effort = "low" \| "high" \| "max"`（`off` 规范化为 `low`），只使用 `max_completion_tokens`，并按 [K3 快速开始](https://platform.kimi.ai/docs/guide/kimi-k3-quickstart)省略 `temperature`/`top_p`。Kimi Code K3 请使用来自 [Kimi Code 控制台](https://www.kimi.com/code/console)的密钥、精确的 `base_url = "https://api.kimi.com/coding/v1"` 和裸 `model = "k3"`；`off` 变成启用的 `low`，而正常分派的 `auto` 选择并发送具体的 Codewhale 档位。只有省略推理设置时才由提供商默认值控制。该会员路由默认安全地使用 262,144 上下文 token；[Kimi Code 模型档位表](https://www.kimi.com/code/docs/en/kimi-code/models.html)授予 Allegretto 及以上套餐最高 1M，这些套餐可将其表示为 `context_window = 1048576`。`k3[1m]` 仅限 Claude Code，Codewhale 拒绝它。`kimi-for-coding` 仍是有效的 K2.7 会员路由，`kimi-for-coding-highspeed` 是它自己的高速名册条目（262,144 上下文）；会员 id 在直连平台端点上被拒绝，`kimi-k3` 在会员端点上仍被拒绝。计费由路由解析到的端点决定，对照两个精确的产品端点各判断一次：直连 Moonshot（`https://api.moonshot.ai/v1` 或默认值）按用量计费并显示美元估算，精确的 Kimi Code 会员端点按 Kimi Code 额度计费且从不显示美元估算，其他任何情况——网关主机、邻近的 Kimi 托管路径——报告 `cost: unknown` 而不是借用任一产品。导入的没有 `base_url` 的 Kimi Code token 仍解析到会员端点，因此按 Kimi Code 额度计费，绝不累积美元。完成的回合（父智能体或子智能体）从构建其客户端时不可变的端点回执计费，绝不从之后重新读取的配置计费：`MOONSHOT_BASE_URL`/`KIMI_BASE_URL` 只合并到*活动*提供商的表中，回合内的提供商切换可以把常驻配置移离实际运行的路由。遗留的 `auth_mode = "kimi_oauth"` 在不探测 Kimi CLI 文件的情况下失败于 API 密钥指引。Codewhale 不冒充 `kimi_cli` 或 `kimi_code_cli`。**中国区密钥：** 贡献者现场证据（@vFONGv，PR #5229，Windows 10 上验证）报告中国区 Moonshot 密钥必须搭配 `base_url = "https://api.moonshot.cn/v1"`；留在默认国际主机（`https://api.moonshot.ai/v1`）上会认证失败。我们自己没有中国区密钥来验证这一点，因此记录为用户报告而非测试过的路由。另请注意，仅编辑 `base_url` 不会生效，直到为该提供商重新运行 `codewhale auth set`。 |
 | `google` | `[providers.google]` | `GOOGLE_API_KEY`, `GEMINI_API_KEY` | `GOOGLE_BASE_URL`, `GEMINI_BASE_URL`；默认 `https://generativelanguage.googleapis.com/v1beta/openai/` | `gemini-3.1-pro-preview`（默认）；`/model` 还列出 `gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-4-argon`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-2.5-pro`, `gemini-2.5-flash` | Google Gemini 作为官方 OpenAI 兼容 Chat Completions 路由上的自有后端。Google `models/` 前缀（如 `models/gemini-4-hydrogen`）的剥离以及已弃用别名（`gemini-3.7-flash` → `gemini-3.8-flash`、`gemini-3.5-flash` → `gemini-3.6-flash`）均由 `google` 的 `models` 规则统一解析（见 [MODELS_AND_PROVIDERS.md](../MODELS_AND_PROVIDERS.md)）。思考模型在工具调用时捕获 `extra_content.google.thought_signature` 并在助手工具调用消息中重放它；对目录事实要求思维签名的模型（`gemini-3*`、`gemini-2.5-pro` 和 `gemini-2.5-flash`），重放一个未捕获签名的工具调用会失败关闭并给出可操作的错误，而不是让工具循环中断。对 `gemini-4-hydrogen`、`gemini-4-carbon`、`gemini-4-argon` 和 `gemini-2.5-flash-lite`，Engine 只记录警告并照常发送未签名的请求；Google 的 Gemini 4 模型页没有说明该路由是否要求签名，因此这一点尚未确定。`gemini-2.5-flash-lite` 默认关闭思考，并以警告降级。思考强度作为兼容端点的 `reasoning_effort` 字段发送：`off` 和 `minimal` 发送 `minimal`（仅目录事实允许关闭思考的 Gemini 2.5 模型发送 `none`），`low` 和 `medium` 原样传递，`high`、`xhigh` 和 `max` 发送 `high`。Gemini 4 Carbon 和 Argon 文档化的思考级别为 low、medium、high，Gemini 4 Hydrogen 还记录了 `xhigh`（在该路由上按 `high` 发送），且均无法关闭思考。该方言绑定精确的官方 base URL：指向其他网关的 `google` 行获得普通 OpenAI 语义且无签名要求。Codewhale 从不读取 Google OAuth 文件；只使用 AI Studio API 密钥。本环境未对真实端点做实时测试。 |
 | `zai` | `[providers.zai]` | `ZAI_API_KEY`, `Z_AI_API_KEY`, `ZHIPU_API_KEY`, `GLM_API_KEY` | `ZAI_BASE_URL`, `Z_AI_BASE_URL`。默认 `https://api.z.ai/api/coding/paas/v4`。中国区 Coding Plan `https://open.bigmodel.cn/api/coding/paas/v4`。通用 API `https://api.z.ai/api/paas/v4` 和 `https://open.bigmodel.cn/api/paas/v4` | `GLM-5.3` 为默认型号。`/model` 还列出 `GLM-5.4`、`GLM-5.3-Flash`、`GLM-5.2`、`GLM-5.1` 和 `GLM-5-Turbo` | Z.AI GLM Coding Plan 路由。四条第一方 Chat 路由（api.z.ai 和 BigModel 各自的 Coding Plan 与通用平台）共用同一种请求格式。GLM-5.2 和 GLM-5.4 的思考开关与分档思考强度在 BigModel 上同样生效。GLM-5.3 需要开启思考，其 `off` 会改写为 `enabled` + `reasoning_effort: "low"`。`/preview` 等相邻路径仍保持失败关闭。两个通用 API 产品提供结构化的提供商原生网页搜索（全球为 `search-prime`，中国区为 `search_std`）。Coding Plan 和兼容的自定义端点不会继承它。`GLM-5.3` 仍是默认型号，也可在模型选择器中选择（`model = "GLM-5.3"` 或 `ZAI_MODEL=GLM-5.3`）。在 Z.ai 和 BigModel 的 Coding Plan 上可显式选择 `GLM-5.4`（`model = "GLM-5.4"`）。它支持 1M 上下文、128K 输出和视觉输入，按量付费模型 API 开放前暂无美元定价。`GLM-5.3-Flash` 是 1M 多模态的快速同系模型（`model = "GLM-5.3-Flash"`）。默认的 Coding Plan 端点未提供 `GLM-5.3-FlashX`，因此 Codewhale 未列出该型号。显式选择的型号保留各自的 ID。在 Z.ai 发布独立的 5.3 元数据前，其限制和推理选项继承自 `GLM-5.2`。5.3 和 5.4 暂无美元定价。Flash 采用已公布的 $0.15/$0.50 价目。未开通 5.3 的账号在实际调用时仍可能收到带权限代码 1311 的 429 响应。 |
 | `stepfun` | `[providers.stepfun]` | `STEPFUN_API_KEY`, `STEP_API_KEY` | `STEPFUN_BASE_URL`, `STEP_BASE_URL`；默认 `https://api.stepfun.ai/v1`；Coding Plan 端点 `https://api.stepfun.ai/step_plan/v1` | `step-3.7-flash` | StepFun / StepFlash 直连 OpenAI 兼容路由。`/provider` 设置询问密钥属于哪种计费路由——按量付费还是 Step Plan——对照所选端点验证密钥，并把答案只写入 `[providers.stepfun].base_url`。既非两条已识别路由的 base URL 会被保留，问题被跳过。你也可以手动把 `[providers.stepfun].base_url` 或 `STEP_BASE_URL` 设为 Coding Plan URL。离线核算把已识别路由标记为 `stepfun-payg` 或 `stepfun-plan`，不持久化原始端点，只有标准 PAYG 路由接收 token 定价。接受 `STEPFUN_MODEL` 和 `STEP_MODEL`。 |
@@ -618,9 +643,9 @@ Kimi 仍然仅支持 API 密钥；对 Kimi 的外部授权被拒绝。
 | `edenai` | `[providers.edenai]` | `EDENAI_API_KEY` | `EDENAI_BASE_URL`；默认 `https://api.edenai.run/v3`；欧盟 `https://api.eu.edenai.run/v3` | `deepseek/deepseek-v4-pro`（默认）；`provider/model` id 的实时 `/models` 目录 | Eden AI OpenAI 兼容聚合网关。目录行保持提供商范围；通用推理控制被省略，因为受支持的字段取决于所选上游家族。接受 `EDENAI_MODEL`。默认的 `deepseek/deepseek-v4-pro` 只列在全球目录上；在欧盟端点上把 `EDENAI_MODEL`（或 `model`）设为欧盟 `/models` 列表中的一行，例如 `qwen/deepseek-v4-pro`。提供商别名：`eden-ai`, `eden_ai`。 |
 | `zenmux` | `[providers.zenmux]` | `ZENMUX_API_KEY` | `ZENMUX_BASE_URL`；默认 `https://zenmux.ai/api/v1` | `deepseek/deepseek-v4.1-flash`（默认）；`provider/model` id 的实时 `/models` 目录（免密钥可读） | ZenMux OpenAI 兼容聚合网关（约 190 个模型）。目录行保持提供商范围；通用推理控制被省略，因为受支持的字段取决于所选上游家族。接受 `ZENMUX_MODEL`。提供商别名：`zen-mux`, `zen_mux`。 |
 | `csdn` | `[providers.csdn]` | `CSDN_API_KEY` | `CSDN_BASE_URL`；默认 `https://ai.csdn.net/api/model/v1` | `glm_for_coding`（默认；Coding Plan 专用模型 id）；其他市场模型 id 直通 | CSDN 星图（Starmap）OpenAI 兼容托管平台。Coding Plan 密钥与通用市场密钥共用一个端点，因此计费取决于凭据产品而非 URL 本身：路由 `glm_for_coding`（出厂默认）或设置 `mode = "coding_plan"`/`"plan"`/`"subscription"` 按 CSDN Coding Plan 配额计费，不显示美元估算；任何其他模型或显式 `pay-as-you-go`/`metered` 模式按量计费；无法识别的模式或 `ai.csdn.net/api/model/v1` 之外的端点报告 `cost: unknown`。接受 `CSDN_MODEL`。提供商别名：`csdn-ai`, `csdn_ai`, `csdn-coding-plan`, `csdn_coding_plan`, `starmap`。 |
-| `concentrate` | `[providers.concentrate]` | `CONCENTRATE_API_KEY` | `CONCENTRATE_BASE_URL`；默认 `https://api.concentrate.ai/v1` | `deepseek-v4-pro`（默认；使用普通目录 ID 时由网关选择上游提供商）；形如 `openai/gpt-5.6-sol` 的 `provider/model` ID 会固定一个上游；`concentrate/auto` 是网关自己的路由器；无需认证即可读取的实时 `/v1/models` 目录 | Concentrate OpenAI Responses 兼容网关（`POST /v1/responses`，Bearer 认证，使用 Universal API 密钥）。需主动启用，且仅支持自带密钥（BYOK）：用你自己的密钥、走你自己的 Concentrate 账单，Codewhale 不收任何费用，也没有托管的默认路由。请求只携带文档中记载的字段（系统提示词作为 `system` 输入项传递）。约定见：[API 简介](https://concentrate.ai/docs/api-reference/introduction)、[请求参数](https://concentrate.ai/docs/api-reference/endpoint/request-parameters)、[流式](https://concentrate.ai/docs/api-reference/endpoint/streaming)、[错误](https://concentrate.ai/docs/api-reference/endpoint/errors)。参见 [Concentrate 说明](#concentrate-说明)。 |
+| `concentrate` | `[providers.concentrate]` | `CONCENTRATE_API_KEY` | `CONCENTRATE_BASE_URL`；默认 `https://api.concentrate.ai/v1` | `deepseek-v4-pro`（默认；使用普通目录 ID 时由网关选择上游提供商）；形如 `openai/gpt-5.6-sol` 的 `provider/model` ID 会固定一个上游；`concentrate/auto` 是网关自己的路由器；无需认证即可读取的实时 `/v1/models` 目录 | Concentrate OpenAI Responses 兼容网关（`POST /v1/responses`，Bearer 认证，使用 Universal API 密钥）。需主动启用，且仅支持自带密钥（BYOK）：用你自己的密钥、走你自己的 Concentrate 计费，Codewhale 不收任何费用，也没有托管的默认路由。请求只携带文档中记载的字段（系统提示词作为 `system` 输入项传递）。约定见：[API 简介](https://concentrate.ai/docs/api-reference/introduction)、[请求参数](https://concentrate.ai/docs/api-reference/endpoint/request-parameters)、[流式](https://concentrate.ai/docs/api-reference/endpoint/streaming)、[错误](https://concentrate.ai/docs/api-reference/endpoint/errors)。参见 [Concentrate 说明](#concentrate-说明)。 |
 | `codewhale` | `[providers.codewhale]` | `CODEWHALE_API_KEY` | `CODEWHALE_API_BASE`；默认 `https://api.codewhale.net/v1` | `deepseek/deepseek-v4-pro`（默认）、`anthropic/claude-sonnet-5`、`openai/gpt-5.6` 仅是离线引导行；目录以已认证的 `GET /v1/models` 返回的、账号已连接的提供商列表为准 | Codewhale API：基于客户已连接到其 Codewhale 账号的提供商密钥，提供账号级的模型访问。一个带 `models:infer` 权限范围的 `cwc_key_…` 账号 API 密钥即可认证所有模型。模型 ID 就是账号目录返回的 `provider/model` 原样字符串，每一行都会声明自己的协议（`chat-completions` → `/v1/chat/completions`，`anthropic-messages` → `/v1/messages`，`responses` → `/v1/responses`）；所有协议都使用 `Authorization: Bearer`，绝不使用 `x-api-key`。`CODEWHALE_API_BASE` 必须是 HTTPS，回环地址除外。用 `codewhale account keys set <provider>` 连接提供商密钥。提供商别名：`codewhale-api`, `cw-api`, `codewhale-cloud`。 |
-| `xai` | `[providers.xai]` | `XAI_API_KEY`、Codewhale 自有的设备 OAuth，或显式的只读 Grok CLI 授权 | `XAI_BASE_URL`；默认 `https://api.x.ai/v1` | `grok-4.7`（默认）, `grok-4.6`, `grok-4.5`, `grok-4.3`, `grok-build`, `grok-composer-2.5-fast`, `grok-4.20-0309-reasoning`, `grok-4.20-0309-non-reasoning` | xAI/Grok OpenAI 兼容 Chat Completions 路由。Grok 4.6 有 500K 上下文窗口、文本/图像输入、函数调用、结构化输出、服务器 web 搜索和 `low`/`medium`/`high`/`xhigh` 推理（默认 `high`）。[Grok 4.7](https://docs.x.ai/docs/models/grok-4.7) 有相同的 500K 窗口、文本/图像输入、函数调用、结构化输出、推理阶梯和 $2.00 / $0.50 缓存 / $6.00 费率；xAI 尚未记录其 web 搜索支持，因此 Codewhale 不声明。Grok 推理无法关闭（[推理指南](https://docs.x.ai/docs/guides/reasoning)）。提示达到 200K token 时其标准费率翻倍；同样的 2 倍长上下文规则适用于 `grok-4.5`（500K 上下文，$2.00 / $0.30 缓存 / $6.00）和 `grok-4.3`（1M 上下文，$1.25 / $0.20 缓存 / $2.50），按其[模型页](https://docs.x.ai/docs/models/grok-4.5)。没有文档化的 `latest`/`fast` 别名，也没有公布的数字输出上限。**API 密钥**（默认）：来自 console.x.ai 的 Bearer token，通过 `XAI_API_KEY` / keyring / `api_key`。**OAuth**：`codewhale auth xai-device` 使用 SSH 友好的设备登录和 Codewhale 自有的存储，它可能自行刷新。现有的 Grok CLI 凭据需要 `codewhale auth external-consent --provider xai --mode read-only`；被授予的外部文件从不刷新或重写。OAuth 在某些 SuperGrok 层级上可能返回 HTTP 403——把 API 密钥作为可靠回退。接受 `XAI_MODEL`。提供商别名：`x-ai`, `x_ai`, `grok`。 |
+| `xai` | `[providers.xai]` | `XAI_API_KEY`、Codewhale 自有的设备 OAuth，或显式的只读 Grok CLI 授权 | `XAI_BASE_URL`；默认 `https://api.x.ai/v1` | `grok-4.7`（默认）, `grok-4.6`, `grok-4.5`, `grok-4.3`, `grok-build`, `grok-composer-2.5-fast`, `grok-4.20-0309-reasoning`, `grok-4.20-0309-non-reasoning` | xAI/Grok OpenAI 兼容 Chat Completions 路由。Grok 4.6 有 500K 上下文窗口、文本/图像输入、函数调用、结构化输出、服务器 web 搜索和 `low`/`medium`/`high`/`xhigh` 推理（默认 `high`）。[Grok 4.7](https://docs.x.ai/docs/models/grok-4.7) 有相同的 500K 窗口、文本/图像输入、函数调用、结构化输出、推理阶梯和 $2.00 / $0.50 缓存 / $6.00 费率；xAI 尚未记录其 web 搜索支持，因此 Codewhale 不声明。Grok 推理无法关闭（[推理指南](https://docs.x.ai/docs/guides/reasoning)）。提示达到 200K token 时其标准费率翻倍；同样的 2 倍长上下文规则适用于 `grok-4.5`（500K 上下文，$2.00 / $0.30 缓存 / $6.00）和 `grok-4.3`（1M 上下文，$1.25 / $0.20 缓存 / $2.50），按其[模型页](https://docs.x.ai/docs/models/grok-4.5)。没有文档化的 `latest`/`fast` 别名，也没有公布的数字输出上限。**API 密钥**（默认）：来自 console.x.ai 的 Bearer token，通过 `XAI_API_KEY` / keyring / `api_key`。**OAuth**：`codewhale auth xai-device` 使用 SSH 友好的设备登录和 Codewhale 自有的存储，它可能自行刷新。现有的 Grok CLI 凭据需要 `codewhale auth external-consent --provider xai --mode read-only`；被授予的外部文件从不刷新或重写。OAuth 在某些 SuperGrok 档位上可能返回 HTTP 403——把 API 密钥作为可靠回退。接受 `XAI_MODEL`。提供商别名：`x-ai`, `x_ai`, `grok`。 |
 | `modelstudio-token-plan` | `[providers.modelstudio_token_plan]` | `MODELSTUDIO_API_KEY`, `DASHSCOPE_API_KEY` | `MODELSTUDIO_TOKEN_PLAN_BASE_URL`；默认 `https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1` | `qwen3.8-max`（默认）, `qwen4-max-preview`, `qwen3.7-plus`, `qwen3.7-max`, `qwen3.6-flash`, `deepseek-v4-pro`, `deepseek-v4-flash-0731`, `glm-5.2` | 阿里云 Model Studio Token Plan OpenAI 兼容 Chat Completions 路由。Token Plan 个人版和团队版共享该端点。`qwen3.8-max`、`qwen3.7-plus` 和 `qwen3.7-max` 可以通过 Token Plan Responses Harness 使用提供商原生网页搜索；预览版、Coding Plan 和 Anthropic 路由不会继承该能力。除 `qwen4-max-preview` 外，列出的所有模型都是可推理的文本/编码模型。阿里云的表格称 `qwen4-max-preview` 为推理模型并支持视觉理解，但未公布上下文窗口、输出上限、工具调用或思考控制，因此 Codewhale 只记录图像输入，并且在两种协议上都不向它发送思考开关。DeepSeek 和 GLM 条目是提供商范围的，不与第一方路由冲突。接受 `MODELSTUDIO_TOKEN_PLAN_MODEL`。提供商别名：`modelstudio-token-plan`, `alibaba-token-plan`, `dashscope-token-plan`。 |
 | `modelstudio-token-plan-anthropic` | `[providers.modelstudio_token_plan_anthropic]` | `MODELSTUDIO_API_KEY`, `DASHSCOPE_API_KEY` | 默认 `https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic` | 与 `modelstudio-token-plan` 相同的模型目录 | Token Plan Anthropic 兼容 Messages 路由（`/apps/anthropic`）。与 OpenAI 方言相同的 API 密钥。提供商别名：`modelstudio-token-plan-anthropic`, `alibaba-token-plan-anthropic`。 |
 | `modelstudio-coding-plan` | `[providers.modelstudio_coding_plan]` | `MODELSTUDIO_API_KEY`, `DASHSCOPE_API_KEY` | `MODELSTUDIO_CODING_PLAN_BASE_URL`；默认 `https://coding-intl.dashscope.aliyuncs.com/v1` | `qwen3.8-max`（默认）；与 Token Plan 相同，但不含 `qwen4-max-preview`（仅限 Token Plan） | 阿里云 Model Studio Coding Plan OpenAI 兼容 Chat Completions 路由。接受 `MODELSTUDIO_CODING_PLAN_MODEL`。提供商别名：`modelstudio-coding-plan`, `alibaba-coding-plan`, `dashscope-coding-plan`。 |
@@ -706,7 +731,7 @@ model = "deepseek/deepseek-v4-pro"
 
 Codewhale 在 OpenRouter 提供商范围内保留 `deepseek/` 线协议模型前缀；它不会从该模型字符串推断切换到直接 DeepSeek 提供商。当上游网关发送 `prompt_cache_hit_tokens`、`prompt_cache_miss_tokens` 和 `prompt_tokens_details.cached_tokens` 等缓存字段时，会解析它们。如果某个密钥/账号类型省略了这些字段，Codewhale 将该响应视为这些字段不存在，而不是不同的提供商路由。
 
-OrcaRouter（`https://api.orcarouter.ai/v1`）是专用的具名路由（[OrcaRouter](https://www.orcarouter.ai)），它说同样的 OpenAI Chat Completions 线协议，并提供同样的命名空间化 `vendor/model` 目录。它不需要 OpenRouter 兼容的 `base_url` 覆盖：选择 `provider = "orcarouter"`，它的命名空间化线协议模型（例如 `deepseek/deepseek-v4-pro` 或它自己的 `orcarouter/auto` 路由器）会原样通过，就像它们在 OpenRouter 提供商范围上一样。
+OrcaRouter（`https://api.orcarouter.ai/v1`）是专用的已命名路由（[OrcaRouter](https://www.orcarouter.ai)），它说同样的 OpenAI Chat Completions 线协议，并提供同样的命名空间化 `vendor/model` 目录。它不需要 OpenRouter 兼容的 `base_url` 覆盖：选择 `provider = "orcarouter"`，它的命名空间化线协议模型（例如 `deepseek/deepseek-v4-pro` 或它自己的 `orcarouter/auto` 路由器）会原样通过，就像它们在 OpenRouter 提供商范围上一样。
 
 #### OrcaRouter：API key 或 OAuth 2.0 + PKCE
 
@@ -834,7 +859,7 @@ AtlasCloud 与配置层保持相同的默认模型，并为 Pro 和 Flash 行添
 | Wanjie Ark `reasoner` / `r1` 模型 ID | 128,000 | 未知（无文档化上限） | 是 | 否 | 代码中未记录 |
 | 直接 Arcee API `trinity-large-thinking` | 262,144 | 262,144 | 是 | 否 | 代码中未记录 |
 | 直接 Arcee API `trinity-large-preview` | 262,144 | 未知（无文档化上限） | doctor 能力元数据中否 | 否 | 代码中未记录 |
-| 直接 Moonshot `kimi-k3` | 1,048,576 | 文档化上限 1,048,576；提供商默认 131,072 | 是 | 否 | 精确路由使用 `max_completion_tokens` 并省略固定采样字段（[K3 快速入门](https://platform.kimi.ai/docs/guide/kimi-k3-quickstart)） |
+| 直接 Moonshot `kimi-k3` | 1,048,576 | 文档化上限 1,048,576；提供商默认 131,072 | 是 | 否 | 精确路由使用 `max_completion_tokens` 并省略固定采样字段（[K3 快速开始](https://platform.kimi.ai/docs/guide/kimi-k3-quickstart)） |
 | Kimi Code 会员 `k3` | 安全基线 262,144；显式设置已获授权套餐的覆盖后为 1,048,576 | 保守默认上限 131,072；会员上限未发布 | 是 | 否 | 精确 `https://api.kimi.com/coding/v1` 路由 |
 | Kimi Code 会员 `k3-256k` | 262,144 固定 | 保守默认上限 131,072；会员上限未发布 | 是 | 否 | 精确 `https://api.kimi.com/coding/v1` 路由 |
 | 直接 Moonshot/Kimi K2.7/K2.6（`kimi-k2.7-code`, `kimi-k2.7-code-highspeed`, `kimi-k2.6`） | 262,144 | 32,768 | 是 | 否 | 提供商报告的捆绑目录 |
@@ -853,9 +878,9 @@ AtlasCloud 与配置层保持相同的默认模型，并为 Pro 和 Flash 行添
 | Hugging Face Inference Providers V4 模型 ID | 131,072 | 未知（无文档化上限） | 是 | 否 | 代码中未记录 |
 | 其他已识别的 DeepSeek 模型 ID | 128,000，除非模型名带显式 `Nk` 提示 | 未知（无文档化上限） | 除非 V4/reasoner 逻辑匹配，否则否 | 仅 DeepSeek/NIM | 仅 DeepSeek beta |
 
-MiniMax M3 使用输入长度和服务层级。Codewhale 省略 `service_tier`，因此请求使用标准层级，成本估算从总输入用量中选择正确的标准费率。优先费率被列出以保持官方层级结构可见。价格为每百万 token 的美元。
+MiniMax M3 的价格按输入长度与服务档位两个维度分档。Codewhale 省略 `service_tier`，因此请求使用标准档位，成本估算从总输入用量中选择正确的标准费率。优先费率被列出以保持官方档位结构可见。价格为每百万 token 的美元。
 
-| 模型 / 服务层级 | 输入长度 | 输入 | 输出 | 缓存读取 | 缓存写入 |
+| 模型 / 服务档位 | 输入长度 | 输入 | 输出 | 缓存读取 | 缓存写入 |
 | --- | --- | ---: | ---: | ---: | ---: |
 | `MiniMax-M3` 标准 | 最多 512,000 个输入 token | $0.30 | $1.20 | $0.06 | 未发布 |
 | `MiniMax-M3` 标准 | 超过 512,000 个输入 token | $0.60 | $2.40 | $0.12 | 未发布 |
@@ -887,16 +912,16 @@ MiniMax M3 使用输入长度和服务层级。Codewhale 省略 `service_tier`�
 
 更改 `provider`、`base_url` 或 `model` 可以选择支持 OpenAI 兼容负载形态的路由，但 Codewhale 无法在模型已将其作为散文发出之后，把任意的 JSON 文本转换成受信的工具调用。
 
-DeepSeek 已于 2026-07-24 15:59 UTC 退役 `deepseek-chat` 和 `deepseek-reasoner`。在请求到达 DeepSeek 第一方 OpenAI 或 Anthropic 端点之前，Codewhale 会把任一名称迁移到 `deepseek-flash`。如果未配置推理层级，`deepseek-chat` 也会迁移到 `off`，`deepseek-reasoner` 迁移到 `high`，保留它们原先的非思考/思考意图；显式的 `reasoning_effort` 仍然权威。该映射刻意不是全局的：Wanjie Ark、聚合器、自托管运行时和自定义端点继续拥有它们自己的模型 id。
+DeepSeek 已于 2026-07-24 15:59 UTC 退役 `deepseek-chat` 和 `deepseek-reasoner`。在请求到达 DeepSeek 第一方 OpenAI 或 Anthropic 端点之前，Codewhale 会把任一名称迁移到 `deepseek-flash`。如果未配置推理档位，`deepseek-chat` 也会迁移到 `off`，`deepseek-reasoner` 迁移到 `high`，保留它们原先的非思考/思考意图；显式的 `reasoning_effort` 仍然权威。该映射刻意不是全局的：Wanjie Ark、聚合器、自托管运行时和自定义端点继续拥有它们自己的模型 id。
 
 ## 思考强度
 
-`/reasoning <effort>`（以及 `reasoning_effort` 配置键）会在请求发送前由客户端翻译成每个提供商的线协议方言。`off` 在路由支持的地方禁用思考。两个精确的 K3 路由都把 `off` 映射到它们支持的最低层级 `low`，而且模型绝不会为了满足 `off` 而切换——但它们这样做的原因不同：
+`/reasoning <effort>`（以及 `reasoning_effort` 配置键）会在请求发送前由客户端翻译成每个提供商的线协议方言。`off` 在路由支持的地方禁用思考。两个精确的 K3 路由都把 `off` 映射到它们支持的最低档位 `low`，而且模型绝不会为了满足 `off` 而切换——但它们这样做的原因不同：
 
 - **Kimi Code 会员 K3**（精确 `https://api.kimi.com/coding/v1`，`model = "k3"` 或 `model = "k3-256k"`）——会员名册声明 K3 始终思考，所以在不改变模型本身的前提下无法满足 `off`。这一钳制保留了固定的 K3 身份。
-- **直接 Moonshot K3**（精确 `https://api.moonshot.ai/v1`，`model = "kimi-k3"`）——这个钳制是*防御性的*，并非文档记载的约定。直连平台没有为 K3 公布 `off` 状态，而 Codewhale 也不会声称一个它无法针对某个密钥的授权情况去验证的固定思考保证，因此请求的 `off` 会被规范化为最低层级，实际的授权情况保持未知。
+- **直接 Moonshot K3**（精确 `https://api.moonshot.ai/v1`，`model = "kimi-k3"`）——这个钳制是*防御性的*，并非文档记载的约定。直连平台没有为 K3 公布 `off` 状态，而 Codewhale 也不会声称一个它无法针对某个密钥的授权情况去验证的固定思考保证，因此请求的 `off` 会被规范化为最低档位，实际的授权情况保持未知。
 
-正常分派的 `auto` 使用 Codewhale 的自动推理选择器并发送具体的层级；只有省略推理设置才会让提供商默认值控制。标记为 "omitted" 的提供商在该层级根本不会收到推理字段。
+正常分派的 `auto` 使用 Codewhale 的自动推理选择器并发送具体的档位；只有省略推理设置才会让提供商默认值控制。标记为 "omitted" 的提供商在该档位根本不会收到推理字段。
 
 | 提供商 | `off` | `low`/`medium`/`high` | `max`/`xhigh` |
 | --- | --- | --- | --- |
@@ -909,7 +934,7 @@ DeepSeek 已于 2026-07-24 15:59 UTC 退役 `deepseek-chat` 和 `deepseek-reason
 | `ollama` | `think: false` | `think: true` | `think: true` |
 | `ollama-cloud` | `reasoning_effort: "none"` | 精确的 `low`/`medium`/`high` `reasoning_effort` | `reasoning_effort: "max"` |
 | `xiaomi-mimo` | `thinking: {type: disabled}` | `thinking: {type: enabled}` | `thinking: {type: enabled}` |
-| 第一方 `minimax` `MiniMax-M3` | `reasoning_split: true` + `thinking: {type: disabled}` | `reasoning_split: true` + `thinking: {type: adaptive}`；生效的层级粒度不可用 | `reasoning_split: true` + `thinking: {type: adaptive}`；生效的层级粒度不可用 |
+| 第一方 `minimax` `MiniMax-M3` | `reasoning_split: true` + `thinking: {type: disabled}` | `reasoning_split: true` + `thinking: {type: adaptive}`；生效的档位粒度不可用 | `reasoning_split: true` + `thinking: {type: adaptive}`；生效的档位粒度不可用 |
 | 第一方 Z.ai `GLM-5.4` | `thinking: {type: disabled}`，无 `reasoning_effort` | 启用思考。只有实际使用 `high` 时才添加 `reasoning_effort: "high"` | 启用思考 + `reasoning_effort: "max"` |
 | 第一方 Z.ai `GLM-5.2` | `thinking: {type: disabled}`；无 `reasoning_effort` | 启用思考；只有生效的 `high` 才添加 `reasoning_effort: "high"` | 启用思考 + `reasoning_effort: "max"` |
 | 第一方 Z.ai `GLM-5.3` | `thinking: {type: disabled}`；无 `reasoning_effort` | 启用思考；只有生效的 `high` 才添加 `reasoning_effort: "high"` | 启用思考 + `reasoning_effort: "max"` |
@@ -917,14 +942,14 @@ DeepSeek 已于 2026-07-24 15:59 UTC 退役 `deepseek-chat` 和 `deepseek-reason
 | 第一方 Z.ai `GLM-5-Turbo` | `thinking: {type: disabled}` | 启用思考；effort 粒度不可用 | 启用思考；effort 粒度不可用 |
 | 配置为 `zai` 的兼容网关 | omitted；生效值不可用 | omitted；生效值不可用 | omitted；生效值不可用 |
 | `nvidia-nim` | `chat_template_kwargs.thinking: false` | `chat_template_kwargs`：`thinking: true` + `reasoning_effort: "high"` | `chat_template_kwargs`：`thinking: true` + `reasoning_effort: "max"` |
-| `vllm` | `chat_template_kwargs.enable_thinking: false` | `chat_template_kwargs.enable_thinking: true` + `reasoning_effort` low/medium/high | `chat_template_kwargs.enable_thinking: true` + `reasoning_effort: "high"`（vLLM 没有 max 层级） |
+| `vllm` | `chat_template_kwargs.enable_thinking: false` | `chat_template_kwargs.enable_thinking: true` + `reasoning_effort` low/medium/high | `chat_template_kwargs.enable_thinking: true` + `reasoning_effort: "high"`（vLLM 没有 max 档位） |
 | `arcee`, `huggingface` | omitted | `reasoning_effort` 直通 | `reasoning_effort: "high"` |
 | `fireworks` | omitted | `reasoning_effort: "high"` | `reasoning_effort: "max"` |
 | `openai`, `wanjie-ark`, `telecomjs` | omitted | omitted | omitted |
 | `openmodel` | Anthropic Messages 适配器处理思考/输出配置 | Anthropic Messages 适配器处理思考/输出配置 | Anthropic Messages 适配器处理思考/输出配置 |
 | `openai-codex` | Responses API `reasoning` 字段（由 Responses 桥处理） | Responses API `reasoning` 字段 | Responses API `reasoning` 字段 |
 
-AtlasCloud 提供 DeepSeek 模型，因此它说 DeepSeek 推理方言，包括 `max` 层级（#3024）。
+AtlasCloud 提供 DeepSeek 模型，因此它说 DeepSeek 推理方言，包括 `max` 档位（#3024）。
 
 在精确的 MiniMax OpenAI 兼容 Chat 端点上，`MiniMax-M3` 使用 `max_completion_tokens`。其他 MiniMax 模型和兼容网关保留 `max_tokens`；MiniMax Anthropic 端点使用单独的 Messages 适配器。
 
@@ -958,3 +983,38 @@ python3 scripts/check-provider-registry.py
 
 - 一个统一的 `Provider` trait，拥有环境变量优先级、密钥解析、base URL 规范化、认证头构造和提供商元数据。这些职责目前仍然分散在 `crates/config`、`crates/secrets` 和 `crates/engine/src/client.rs` 中。
 - 选择器中的 Hugging Face 模型护照元数据，包括许可证、基础模型、上下文长度、聊天模板、工具调用支持、推理支持以及 gated/private 状态。
+
+## Claude 订阅登录（已移除）
+
+Claude Pro/Max 登录已移除，包括 `codewhale auth claude`、`/auth claude` 以及 `/provider setup anthropic` 中的 Claude 选项。
+它原先使用 Claude Code 的登录，而 Anthropic 不允许其他应用使用该登录。请改用 Anthropic API 密钥，入口有三个：`codewhale auth set --provider anthropic`、`/provider setup anthropic` 或 `ANTHROPIC_API_KEY`。
+
+若配置仍在 `[providers.anthropic]` 下选择 `auth_mode = "oauth"`，会带着上面这段指引报错。它绝不会自行回退到 API 密钥，因此只有保存 Anthropic 密钥才会改变计费。
+Codewhale 不会删除已保存的 Claude 登录：它的 `claude-*.json` 文件会留在你 Codewhale 主目录的 `credentials` 文件夹里，直到你删除它们，或运行 `codewhale logout`（该命令移除每一份已保存的凭据）。请在 Claude 账号设置中结束远程访问。
+
+## Claude 组织计费（`auth_mode = "claude-org"`）
+
+这一模式不是上面已移除的订阅登录。它把 Claude Platform（API）组织关联到你的 Codewhale 账号，随后 Anthropic 针对 Codewhale 用它发出的请求，直接向该组织计费。
+
+1. 登录 Codewhale：`codewhale login`。
+2. 关联组织：`codewhale account claude-org link`。Codewhale 会打印一个链接，其源站就是 Codewhale 账号 API 自己的源站（`/api/claude-billing/start`，该路径先确认再转交 Claude）。随后它尝试在浏览器中打开该链接，并最多等待 10 分钟直至关联完成。任何其他 URL 都会被拒绝。若已有组织被关联，命令会告知这一点，并且不打开任何页面。`codewhale account claude-org status` 与 `codewhale account claude-org unlink` 分别查看和移除关联。
+3. 选择该模式：
+
+```toml
+[providers.anthropic]
+auth_mode = "claude-org"
+```
+
+桌面端通过 app server 的浏览器连接路由完成同样的流程，OrcaRouter 用的也是这些路由。`POST /v1/providers/anthropic/connect` 检查关联状态，向控制平面请求起始 URL（校验方式与 CLI 完全一致），并返回 `{attemptId, authorizeUrl, expiresIn: 600}`；若账号已关联，`authorizeUrl` 为 `null`。app server 从不打开浏览器。
+一个智能体每 3 秒轮询一次关联状态；一旦关联完成，它就把 `auth_mode = "claude-org"` 写入保存 API 密钥标记的那同一个文件中的 `[providers.anthropic]` 下（当 app server 运行在工作区级配置上时，该文件是用户全局配置），并更新运行中的配置。
+`GET /v1/providers/anthropic/connect/{attemptId}` 报告 `waiting`、`connected`、`expired`（已过 10 分钟）、`cancelled` 或 `failed`，并附带一个 `reason`：`not_signed_in`、`claude_billing_disabled`、`already_linked_elsewhere`、`unavailable`、`invalid_response`、`not_writable`、`config_not_saved`、`custom_endpoint` 或 `link_failed`。当控制平面报告浏览器链接被拒绝（`lastLinkFailure`）时，状态以 `declined` 结束；对其他失败码则以 `already_linked_elsewhere` 或 `link_failed` 结束。
+起始请求失败时返回的 reason 与 `error.code` 相同。只有当账号最近一次 `GET /api/claude-billing` 返回 `available: true` 时，提供商行才会为 anthropic 提供 `browserConnect`。当 `GET /v1/providers` 发现该状态已过期时，app server 会在后台刷新它，最多每 10 分钟一次；若某次连接尝试发现计费已禁用，则将其关闭。
+已知限制：刚启动后，或没有 Codewhale 会话时，首次列出的提供商不带该选项，直到上述探测返回。清除 Anthropic 密钥会取消等待中的尝试。通过 `PUT /v1/providers/anthropic/key` 保存 Anthropic API 密钥会把 `claude-org` 替换为 `api_key`，因此实际使用的是粘贴的那把密钥。
+
+在该模式下，每个请求都会向 Codewhale 控制平面获取一个短期连接令牌（`POST /api/claude-billing/token`，用你的 Codewhale 会话认证），并以 `Authorization: Bearer` 发给 `https://api.anthropic.com`。请求不发 `x-api-key`，并且使用控制平面返回的 `anthropic-version`，而不是 `2023-06-01`。
+当令牌响应带有 `userProfileId` 时，每个请求还会发送 `anthropic-user-profile-id`，并把 `user-profiles-billing-2026-10-01` 追加到既有的 `anthropic-beta` 值中，同时 `/v1/messages` 请求体会携带 `"billing_policy": {"type": "billing_policy", "bill_to": "user_profile"}`（`/v1/models` 与 token 计数不带该字段）。令牌会一直复用，直到距过期不足两分钟；Anthropic 返回 401 时重新获取令牌并重试该请求一次。
+令牌只发往控制平面为它绑定的源站，且只在官方 Anthropic 端点上发送：该模式下使用自定义 `base_url` 会在加载时失败。来自 app server 的会话级提供商密钥仍然优先于已关联的组织，而仅用会话密钥的策略会拒绝该模式。
+
+错误信息会说明该做什么。未登录 Codewhale：运行 `codewhale login`。未关联组织，或关联已结束：运行 `codewhale account claude-org link`。402 `linked_organization_spend_limit_reached` 或 `linked_organization_billing_unavailable` 表示你组织的支出上限或额度拦截了该请求：请到 Claude Console 的 Linked platforms 与 Billing 页检查。403 `user_profile_not_billable` 表示关联已结束，或该组织无法计费：请运行 `codewhale account claude-org link`，并到 Claude Console 的 Linked platforms 页检查。这些错误从不重试。Codewhale 控制平面临时不可用时，请求不会发出，而是按连接失败重试。
+
+已知限制：就绪检查只报告该模式已配置，不核实关联是否存在；首个请求才会核实。令牌缓存只存在于单个客户端内，因此新建客户端会重新获取令牌。使用 API 密钥的用户不受影响，且该模式绝不会被默认选中。
