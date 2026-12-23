@@ -1053,14 +1053,14 @@ base_url = "https://api.deepseek.com/beta"
 # Choose which backend the Web tool's search uses. Default is keyless Firecrawl
 # (bounded per-IP quota; `[search] api_key` or FIRECRAWL_API_KEY raises it).
 # Bing, DuckDuckGo, and opt-in Baidu HTML scraping need no API key. Tavily, Bocha, Metaso,
-# Baidu, Volcengine, Sofya, Serply, DeepSeek, SearchApi and SpecStream need an
-# api_key; SearXNG needs base_url.
+# Baidu, Volcengine, Sofya, Serply, DeepSeek, SearchApi, SpecStream and TinyFish
+# need an api_key; SearXNG needs base_url.
 # API runtime failures and empty responses visibly degrade through DuckDuckGo
 # then Bing. Baidu HTML is opt-in only via provider = "baidu_html".
 # Missing configuration and network-policy denials fail closed.
 #
 # [search]
-# provider = "firecrawl"   # firecrawl | bing | duckduckgo | tavily | bocha | metaso | searxng | baidu | baidu_html | volcengine | sofya | serply | deepseek | searchapi | specstream
+# provider = "firecrawl"   # firecrawl | bing | duckduckgo | tavily | bocha | metaso | searxng | baidu | baidu_html | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish
 #                            # firecrawl:  Firecrawl Cloud search, keyless with a bounded per-IP quota
 #                            # duckduckgo: HTML scrape with Bing fallback
 #                            # bing:       HTML scrape, no API key
@@ -1095,9 +1095,12 @@ base_url = "https://api.deepseek.com/beta"
 #                            #             also falls back to the SPECSTREAM_API_KEY env var.
 #                            #             Every charged call stays in your SpecStream account
 #                            #             history; SpecStream states no retention period
+#                            # tinyfish:   https://docs.tinyfish.ai — TinySearch ranked web
+#                            #             results with snippets, needs api_key;
+#                            #             also falls back to the TINYFISH_API_KEY env var
 # base_url = "https://search.example/" # optional DuckDuckGo-compatible HTML endpoint;
 #                                      # required SearXNG root or /search endpoint
-# api_key = "YOUR_SEARCH_KEY" # required for tavily, bocha, metaso, baidu, volcengine, sofya, serply, deepseek, searchapi and specstream; optional for firecrawl (raises the keyless quota); unused by searxng
+# api_key = "YOUR_SEARCH_KEY" # required for tavily, bocha, metaso, baidu, volcengine, sofya, serply, deepseek, searchapi, specstream and tinyfish; optional for firecrawl (raises the keyless quota); unused by searxng
 #                             # WARNING: treat config.toml like a secret file when
 #                             # storing API keys. Prefer env vars for local smoke tests.
 #
@@ -1116,6 +1119,7 @@ base_url = "https://api.deepseek.com/beta"
 #   SERPLY_API_KEY           → serply key fallback
 #   SEARCHAPI_API_KEY        → searchapi key fallback
 #   SPECSTREAM_API_KEY       → specstream key fallback
+#   TINYFISH_API_KEY         → tinyfish key fallback
 #   TAVILY_API_KEY           → tavily autodetect when provider is unset (explicit
 #                              provider = "..." or CODEWHALE_SEARCH_PROVIDER still
 #                              wins; the autodetect is never persisted)

@@ -440,6 +440,7 @@ pub enum CommandSearchProvider {
     DeepSeek,
     SearchApi,
     SpecStream,
+    TinyFish,
 }
 
 /// Operator-notification delivery method.
