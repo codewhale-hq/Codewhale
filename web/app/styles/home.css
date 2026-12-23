@@ -226,32 +226,11 @@ body:has(.home) .site-nav { border-bottom-color: transparent; }
   font-variant-numeric: tabular-nums;
 }
 .home-count-label { color: var(--muted); font-size: 1.125rem; font-weight: 500; }
-.home-accounts { max-width: 30em; margin: var(--space-4) 0 0; color: var(--text); font-size: 1rem; line-height: 1.5; }
-.home-merged { margin: var(--space-5) 0 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
-.home-merged li {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: 0 var(--space-3);
-  padding-block: var(--space-2);
-  border-bottom: 1px solid var(--line);
-  font-family: var(--font-mono);
-  font-size: var(--text-mono);
-  line-height: 1.5;
-}
-.home-merged img {
-  grid-row: 1 / span 2;
-  width: 1.5rem;
-  height: 1.5rem;
-  background: var(--panel);
-  border-radius: var(--radius-pill);
-  box-shadow: 0 0 0 1px var(--line-strong);
-}
-.home-merged-login { min-width: 0; color: var(--muted); }
-.home-merged-title { grid-column: 2; color: var(--text); overflow-wrap: anywhere; }
-[dir="rtl"] .home-merged-login,
-[dir="rtl"] .home-merged-title { text-align: right; }
-.home-merged-title:hover { text-decoration: underline; text-underline-offset: 0.2em; }
+.home-week { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2) var(--space-5); margin: var(--space-5) 0 0; padding: 0; list-style: none; }
+.home-week li { min-width: 0; max-width: 100%; }
+.home-week a { display: flex; align-items: center; gap: var(--space-2); min-height: 2.75rem; color: var(--text); font-size: 0.9375rem; overflow-wrap: anywhere; }
+.home-week a:hover { text-decoration: underline; text-underline-offset: 0.2em; }
+.home-week img { flex: none; width: 2rem; height: 2rem; background: var(--panel); border-radius: var(--radius-pill); box-shadow: 0 0 0 1px var(--line-strong); }
 
 /* ---------- the close ---------- */
 .home-start-actions { margin-top: 2rem; }
@@ -292,10 +271,6 @@ body:has(.home) .site-nav { border-bottom-color: transparent; }
   .home-get-terminal .home-install > .home-version { grid-column: 1 / -1; }
   .home .home-get-terminal .hero-install .code { position: relative; }
 
-  .home-merged li { grid-template-columns: auto minmax(0, 9rem) minmax(0, 1fr); }
-  .home-merged img { grid-row: auto; }
-  .home-merged-login { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .home-merged-title { grid-column: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 }
 

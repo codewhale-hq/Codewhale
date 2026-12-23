@@ -177,13 +177,12 @@ export interface HomeDict {
   installTerminalTitle: string;
   heroPreferTerminal: string;
   heroSurfacesAria: string;
-  captionReleased: string;
-  captureFrameNoPosture: string;
-  frameLabelPrompt: string;
-  frameLabelResult: string;
+  frameLabelLaunch: string;
+  frameLabelModel: string;
   /** One accessible summary for each terminal frame the home shows. */
-  frameSummaryPrompt: string;
-  frameSummaryResult: string;
+  frameSummaryLaunch: string;
+  frameSummaryModel: string;
+  terminalShotCaption: string;
   /** Accessible name for the hero install command and its platform choice. */
   heroInstallAria: string;
   /** Accessible name for a terminal capture's region and for the frame tabs. */
@@ -218,8 +217,8 @@ export interface HomeDict {
   agentRoleImplement: string;
   agentRoleReviewer: string;
   agentsLink: string;
-  directionShotAlt: string;
-  directionShotCaption: string;
+  pluginsShotAlt: string;
+  pluginsShotCaption: string;
   whaleShotAlt: string;
   whaleShotCaption: string;
   directionShotLink: string;
@@ -238,6 +237,8 @@ export interface HomeDict {
   sectionOpenHeading: string;
   sectionOpenBody: string;
   openFacesAlt: string;
+  weekHeading: string;
+  weekBody: string;
   openContribute: string;
   openEveryone: string;
   sectionStartHeading: string;

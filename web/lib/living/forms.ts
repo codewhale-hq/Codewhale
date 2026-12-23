@@ -20,18 +20,18 @@ export interface Dot {
 }
 
 export const SPRINGS: Record<Form, Spring> = {
-  whale: { pull: 7.5, damping: 0.62 },
-  surface: { pull: 13, damping: 0.86 },
-  reading: { pull: 11, damping: 0.76 },
-  searching: { pull: 10, damping: 0.72 },
-  editing: { pull: 11, damping: 0.76 },
-  running: { pull: 11, damping: 0.8 },
-  delegating: { pull: 9, damping: 0.7 },
-  model: { pull: 9, damping: 0.72 },
-  computer: { pull: 11, damping: 0.8 },
-  undo: { pull: 11, damping: 0.8 },
-  roles: { pull: 9, damping: 0.74 },
-  people: { pull: 8, damping: 0.72 },
+  whale: { pull: 4, damping: 0.86 },
+  surface: { pull: 4.4, damping: 0.92 },
+  reading: { pull: 5, damping: 0.88 },
+  searching: { pull: 5, damping: 0.88 },
+  editing: { pull: 5, damping: 0.88 },
+  running: { pull: 5, damping: 0.88 },
+  delegating: { pull: 4.6, damping: 0.88 },
+  model: { pull: 4.6, damping: 0.88 },
+  computer: { pull: 5, damping: 0.9 },
+  undo: { pull: 5, damping: 0.9 },
+  roles: { pull: 4.6, damping: 0.88 },
+  people: { pull: 4.4, damping: 0.88 },
 };
 
 const TURN = Math.PI * 2;
@@ -265,7 +265,7 @@ export function place(form: Form, index: number, time: number, live: number, out
       const lane = index % 5;
       const swell = bell(x * 1.5);
       out.x = x;
-      out.y = 0.011 * lane + 0.055 * swell * Math.sin(Math.abs(x) * 15 - time * 9 + lane * 0.5);
+      out.y = 0.011 * lane + 0.055 * swell * Math.sin(Math.abs(x) * 15 - time * 2.6 + lane * 0.5);
       out.size = 0.0062 + 0.004 * swell;
       out.tone = lane === 0 ? TONE.foam : 2.4 - lane * 0.5;
       out.alpha = 0.95 - 0.6 * Math.abs(x);

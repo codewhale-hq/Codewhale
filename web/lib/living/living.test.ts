@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { FACTS } from "../facts.generated";
+import { Body, type Scene } from "./body";
 import { GUIDE, personAt, place, SPRINGS, STEPS, type Dot, type Form } from "./forms";
 import { BODY, BODY_PITCH, CROWD, CROWD_PITCH, DOTS, POD, POD_PITCH } from "./lattice";
 import { springStep } from "./spring";
@@ -57,6 +58,30 @@ describe("the dotted whale", () => {
         expect(end.speed).toBeCloseTo(ends[0].speed, 9);
       }
     }
+  });
+
+  it("moves with the block it belongs to and settles there after a long jump", () => {
+    const scene = (x: number, y: number): Scene => ({
+      form: "undo",
+      spot: { x, y, dx: 0, dy: 0 },
+      box: { x: 0, y: 0, half: 200, lift: 1, grain: 200 },
+      palette: Array.from({ length: 7 }, () => [0, 0, 1] as const),
+      glow: 0,
+    });
+    const from = scene(300, 400);
+    const body = new Body(from);
+    body.snap(from, 0, 0);
+    const middle = () => (body.top + body.bottom) / 2;
+    const start = middle();
+    Object.assign(from.spot, { y: 900, dy: 500 });
+    body.carry();
+    expect(middle()).toBeCloseTo(start + 500, 2);
+    body.advance(0.016, 0, 0.016, 0, { yaw: 0, pitch: 0 }, null);
+    expect(middle()).toBeCloseTo(start + 500, 0);
+
+    body.go([{ scene: scene(300, 4400), after: 0 }], 1);
+    for (let frame = 0; frame < 210; frame++) body.advance(1 + frame / 60, 0, 1 / 60, 0, { yaw: 0, pitch: 0 }, null);
+    expect(Math.abs(middle() - (start + 4000))).toBeLessThan(2);
   });
 
   it("is generated from the brand mark and the contributor record", () => {

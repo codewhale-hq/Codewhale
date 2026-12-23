@@ -9,27 +9,25 @@ import { LivingWhale } from "@/components/living-whale";
 import { HeroGetStarted, HeroTerminalBox } from "@/components/hero-get-started";
 import { HeroSurfacePreview } from "@/components/hero-surface-preview";
 import { Icon } from "@/components/icon";
-import { readAsOf } from "@/components/project-pulse";
 import { InlineCode } from "@/components/route/inline-code";
 import { SessionFrames, type SessionFrame } from "@/components/route/session-frames";
 import { TerminalCapture } from "@/components/terminal-capture";
 import { Status } from "@/components/status-badge";
 import { releaseView } from "@/lib/capabilities";
 import { STATE_TONE, stateLabel, surfaceState } from "@/lib/surface-states";
-import { captureCaption, frameNote } from "@/lib/capture-caption";
 import { PARTNER_PROMO } from "@/lib/content/partner-promo";
-import { PROJECT_COPY } from "@/lib/content/project";
 import { DESKTOP_ARCH_NAME, DESKTOP_RELEASE, desktopDownloads, linuxDownloads, windowsDownload } from "@/lib/desktop-release";
 import { windowsDesktopCopy } from "@/lib/content/windows-desktop";
 import { hasDesktopShot } from "@/lib/desktop-media";
 import { getFacts } from "@/lib/facts";
-import { fill, getChrome, getContribute, getHome, pickText, pickTextLocale, splitToken } from "@/lib/i18n/dictionaries";
+import { fill, getChrome, getHome, pickText, pickTextLocale, splitToken } from "@/lib/i18n/dictionaries";
 import type { HomeDict } from "@/lib/i18n/dictionaries/types";
 import { REPO_URL } from "@/lib/i18n/links";
 import { pluralText } from "@/lib/i18n/plural";
 import { serializeJsonLd } from "@/lib/json-ld";
 import { RELEASED_CAPTURE_FRAMES, type ReleasedCaptureFrameId } from "@/lib/released-capture.generated";
-import { parseExclusions, repoActivityView, type ActivityPull } from "@/lib/repo-activity";
+import { readAsOf } from "@/components/project-pulse";
+import { weekContributors } from "@/lib/repo-activity";
 import { freshRepoActivity, getRepoSnapshot } from "@/lib/repo-snapshot";
 import { buildSoftwareApplicationJsonLd } from "@/lib/software-application-schema";
 import { appWhaleVersion, whaleStepsText } from "@/lib/app-whale";
@@ -37,11 +35,9 @@ import { appWhaleVersion, whaleStepsText } from "@/lib/app-whale";
 export const revalidate = 300;
 
 const SESSION_STEPS = [
-  { key: "02-task-prompt", name: "frameLabelPrompt", summary: "frameSummaryPrompt" },
-  { key: "05-task-result", name: "frameLabelResult", summary: "frameSummaryResult" },
+  { key: "00-launch", name: "frameLabelLaunch", summary: "frameSummaryLaunch" },
+  { key: "01-model-picker", name: "frameLabelModel", summary: "frameSummaryModel" },
 ] as const satisfies readonly { key: string; name: keyof HomeDict; summary: keyof HomeDict }[];
-const SESSION_OPENS_ON = 1;
-const MERGED_ROWS = 4;
 const CONTROL_COMMANDS = [
   { name: "/undo", text: "controlUndo" },
   { name: "/undo select", text: "controlUndoSelect" },
@@ -54,18 +50,6 @@ const AGENT_ROLES = [
 ] as const satisfies readonly { name: string; icon: string; text: keyof HomeDict }[];
 
 const avatar = (url: string, size: number) => `${url}${url.includes("?") ? "&" : "?"}s=${size}`;
-
-function latestPerAccount(pulls: readonly ActivityPull[], limit: number): ActivityPull[] {
-  const seen = new Set<string>();
-  const rows: ActivityPull[] = [];
-  for (const pull of pulls) {
-    if (seen.has(pull.login)) continue;
-    seen.add(pull.login);
-    rows.push(pull);
-    if (rows.length === limit) break;
-  }
-  return rows;
-}
 
 function splitCount(text: string, count: string): [string, string] {
   const at = text.indexOf(count);
@@ -88,7 +72,6 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
   const { locale } = await params;
   const d = getHome(locale);
   const chrome = getChrome(locale);
-  const contribute = getContribute(locale);
   const facts = await getFacts();
   const release = facts.latestPublishedRelease;
   const jsonLd = buildSoftwareApplicationJsonLd(release, locale);
@@ -98,16 +81,15 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
   const showPromo = promoLeft > 0 && PARTNER_PROMO.locales.includes(locale);
 
   const frame = (id: ReleasedCaptureFrameId, summary: string, rows?: readonly [number, number]) => (
-    <TerminalCapture data={RELEASED_CAPTURE_FRAMES[id]} label={summary} regionLabel={d.shotPreview} rows={rows} />
+    <TerminalCapture data={RELEASED_CAPTURE_FRAMES[id]} label={summary} regionLabel={d.mapTerminal} rows={rows} />
   );
-  const sessionWide = SESSION_STEPS.map((step) => RELEASED_CAPTURE_FRAMES[`cols100/${step.key}`]);
-  const sessionCaption = captureCaption(sessionWide).caption;
-  const session: SessionFrame[] = SESSION_STEPS.map((step, index) => ({
+  const terminalVersion = RELEASED_CAPTURE_FRAMES["cols100/00-launch"].versionLine.split(" ")[1];
+  const session: SessionFrame[] = SESSION_STEPS.map((step) => ({
     key: step.key,
     name: d[step.name],
     wide: frame(`cols100/${step.key}`, d[step.summary]),
     narrow: frame(`cols48/${step.key}`, d[step.summary]),
-    note: frameNote(sessionWide[index]).needsPostureNote,
+    note: false,
   }));
 
   const desktopState = surfaceState("desktop");
@@ -117,11 +99,9 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
     ? [pluralText(d.factProviders, counts.providerRoutes, locale, chrome.dateLocale), pluralText(d.factModels, counts.models, locale, chrome.dateLocale)]
     : [];
 
-  const activity = repoActivityView(freshRepoActivity(await getRepoSnapshot()));
-  const merged = latestPerAccount(activity?.pulls ?? [], MERGED_ROWS);
-  const accountForms = parseExclusions().confirmed ? contribute.mergedPeopleCount : contribute.mergedAccountsCount;
-  const accounts = activity?.count != null ? pluralText(accountForms, activity.count, locale, chrome.dateLocale) : null;
-  const accountsAsOf = readAsOf(activity?.readAt, locale);
+  const activity = freshRepoActivity(await getRepoSnapshot());
+  const week = weekContributors(activity);
+  const weekAsOf = readAsOf(activity?.readAt, locale);
   const contributors = numbers.format(facts.contributorCount);
   const [contributorsBefore, contributorsAfter] = splitCount(pluralText(d.contributorsCount, facts.contributorCount, locale, chrome.dateLocale), contributors);
 
@@ -167,29 +147,29 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
       <HeroTerminalBox locale={locale} {...terminalBox} />
     );
   const sessionShot = (
-    <SessionFrames frames={session} initial={SESSION_OPENS_ON} label={d.shotPreview} caption={sessionCaption ? d[sessionCaption] : null} note={d.captureFrameNoPosture} />
+    <SessionFrames frames={session} initial={0} label={d.mapTerminal} caption={fill(d.terminalShotCaption, { version: terminalVersion })} note="" />
   );
   const workingShot = hasDesktopShot("working");
   const desktopPreview = (
     <figure className="home-desktop">
       <div className="figure-frame home-desktop-frame">
         <DesktopShot
-          id={workingShot ? "working" : "review"}
-          narrow={workingShot ? "working-close" : "review-panel"}
-          alt={workingShot ? d.whaleShotAlt : d.directionShotAlt}
+          id={workingShot ? "working" : "plugins"}
+          narrow={workingShot ? "working-close" : "plugins-start"}
+          alt={workingShot ? d.whaleShotAlt : d.pluginsShotAlt}
           sizes="(max-width: 76rem) 100vw, 72rem"
         />
       </div>
       <figcaption className="home-desktop-caption">
-        <span className="home-caption">{workingShot ? d.whaleShotCaption : d.directionShotCaption}</span>
+        <span className="home-caption">{workingShot ? d.whaleShotCaption : d.pluginsShotCaption}</span>
         <Link href={`/${locale}/app`} className="link">{d.directionShotLink}</Link>
       </figcaption>
     </figure>
   );
   const heroShot =
-    desktopState === "released" && (workingShot || hasDesktopShot("review")) ? (
+    desktopState === "released" && (workingShot || hasDesktopShot("plugins")) ? (
       <HeroSurfacePreview
-        label={desktopFirst ? d.heroSurfacesAria : d.shotPreview}
+        label={desktopFirst ? d.heroSurfacesAria : d.mapTerminal}
         first={desktopFirst ? "desktop" : "terminal"}
         terminalLabel={d.mapTerminal}
         desktopLabel={d.mapDesktop}
@@ -320,25 +300,24 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
         <ul className="guide-links home-people-links" role="list">
           <li><a href={`${REPO_URL}/blob/main/docs/CONTRIBUTORS.md`} className="link">{d.openEveryone}</a></li>
         </ul>
-        {merged.length > 0 ? (
-          <div className="home-people-merged">
-            <h3 className="home-people-latest">{pickText(PROJECT_COPY.mergedHeading, locale)}</h3>
-            {accounts ? (
-              <p className="home-accounts tabular" title={accountsAsOf}>
-                {accounts}
-                {accountsAsOf ? <span className="sr-only"> {accountsAsOf}</span> : null}
-              </p>
-            ) : null}
-            <ol className="home-merged" role="list">
-              {merged.map((pull) => (
-                <li key={pull.number}>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={avatar(pull.avatar, 48)} alt="" width={24} height={24} loading="lazy" decoding="async" />
-                  <span className="home-merged-login" dir="ltr">{pull.login}</span>
-                  <a className="home-merged-title" href={pull.url} dir="ltr" lang="en">{pull.title}</a>
+        {week.length > 0 ? (
+          <div className="home-people-week">
+            <h3 className="home-people-latest">{d.weekHeading}</h3>
+            <p className="home-body" title={weekAsOf}>
+              {d.weekBody}
+              {weekAsOf ? <span className="sr-only"> {weekAsOf}</span> : null}
+            </p>
+            <ul className="home-week" role="list">
+              {week.map((person) => (
+                <li key={person.login}>
+                  <a href={`https://github.com/${person.login}`} dir="ltr">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={avatar(person.avatar, 64)} alt="" width={32} height={32} loading="lazy" decoding="async" />
+                    {person.login}
+                  </a>
                 </li>
               ))}
-            </ol>
+            </ul>
           </div>
         ) : null}
       </section>

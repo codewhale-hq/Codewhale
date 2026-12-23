@@ -121,8 +121,6 @@ const HOME_PROSE_KEYS = [
   "installTerminalTitle",
   "heroPreferTerminal",
   "heroSurfacesAria",
-  "captionReleased",
-  "captureFrameNoPosture",
   "sectionModelHeading",
   "sectionModelBody",
   "sectionComputerHeading",
@@ -142,8 +140,10 @@ const HOME_PROSE_KEYS = [
   "agentRoleImplement",
   "agentRoleReviewer",
   "agentsLink",
-  "directionShotAlt",
-  "directionShotCaption",
+  "pluginsShotAlt",
+  "pluginsShotCaption",
+  "weekHeading",
+  "weekBody",
   "whaleShotAlt",
   "whaleShotCaption",
   "directionShotLink",
@@ -175,8 +175,8 @@ const HOME_PROSE_KEYS = [
   "mapOneSessionSentence",
   "heroInstallAria",
   "shotPreview",
-  "frameSummaryPrompt",
-  "frameSummaryResult",
+  "frameSummaryLaunch",
+  "frameSummaryModel",
 ] as const satisfies readonly (keyof HomeDict)[];
 
 function templateTokens(value: string): string[] {

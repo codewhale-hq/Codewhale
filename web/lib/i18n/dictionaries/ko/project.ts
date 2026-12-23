@@ -43,7 +43,6 @@ export const project = {
   meetThePeopleBuildingCodewhale: "Codewhale을 만드는 사람들",
   codewhaleImprovesThroughThePeopleWhoUse: "Codewhale은 사용하고 결과를 알려주는 사람들과 함께 개선됩니다. 이들이 최근에 만든 변경 사항입니다.",
   allActivity: "모든 활동",
-  justMerged: "최근 병합",
   mergedAge: "{age}에 병합됨",
   firstContribution: "첫 기여",
   stars: "스타",

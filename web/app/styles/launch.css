@@ -59,11 +59,11 @@
 .home-hero-whale { position: relative; display: grid; justify-items: center; }
 .home-hero-perch { width: clamp(12rem, min(42svh, 62vw), 28rem); margin-block: -1.25rem 0.75rem; }
 .home-hero-whale > .hold-still { position: absolute; bottom: 0.75rem; inset-inline-start: calc(50% + clamp(5rem, min(19svh, 28vw), 13rem)); }
-.home-tide { width: min(100%, 76rem); height: 1.75rem; margin: 0 auto clamp(2rem, 3.2vw, 2.75rem); }
+.home-tide { width: min(100%, 76rem); height: 3rem; margin: 0 auto clamp(2rem, 3.2vw, 2.75rem); }
 
 .guide { width: var(--container); margin-inline: auto; padding-top: clamp(2rem, 6vw, 5rem); }
 .guide-stage { display: none; }
-.guide-slot { width: min(80%, 21rem); aspect-ratio: 1; margin: 0 auto 2rem; }
+.guide-slot { width: min(80%, 21rem, 66svh); aspect-ratio: 1; margin: 0 auto 2rem; }
 .guide-step { padding-block: 3rem; }
 .guide-links { display: flex; flex-wrap: wrap; gap: 0 1.75rem; margin: 1rem 0 0; padding: 0; list-style: none; }
 .guide-links a { display: inline-flex; align-items: center; min-height: 2.75rem; }
@@ -75,23 +75,23 @@
 .guide .home-roles .icon { width: 1rem; height: 1rem; color: var(--living-mid); }
 .guide .home-roles > div:last-child .icon { color: var(--living-mint); }
 
-.home-people { --faces: min(100%, 58rem, 104svh); display: grid; justify-items: center; width: var(--container); margin-inline: auto; padding-top: clamp(3rem, 7vw, 6rem); text-align: center; }
+.home-people { --faces: min(100%, 58rem, max(20rem, 86svh)); display: grid; justify-items: center; width: var(--container); margin-inline: auto; padding-top: clamp(3rem, 7vw, 6rem); text-align: center; }
 .home-people-text .home-count { justify-content: center; margin-top: var(--space-4); }
 .home-people-join { margin-top: var(--space-5); }
 .home-people-text .home-body { max-width: 34rem; margin-inline: auto; text-wrap: balance; }
 .home-people-perch { width: var(--faces); aspect-ratio: 1; margin-block: 0 calc(var(--faces) * -0.03); }
 .home-people-faces { display: block; width: 100%; height: auto; }
 .home-people-links { justify-content: center; margin-top: 0; }
-.home-people-merged { width: min(100%, 46rem); margin-block: 2.5rem 2rem; text-align: start; }
+.home-people-week { width: min(100%, 58rem); margin-block: 2.5rem 2rem; }
 .home-people-latest { margin: 0; font-size: 1.125rem; font-weight: 650; line-height: 1.3; }
-.home-people-merged .home-accounts { max-width: none; margin-top: var(--space-1); color: var(--muted); }
+.home-people-week .home-body { max-width: 34rem; margin: var(--space-1) auto 0; color: var(--muted); text-wrap: balance; }
 @media screen and (prefers-reduced-motion: no-preference) {
-  [data-living="on"] .home-people-faces { opacity: 0; transition: opacity 900ms var(--ease-out) 1300ms; }
+  [data-living="on"] .home-people-faces { opacity: 0; transition: opacity 1200ms var(--ease-out) 2200ms; }
   [data-living="on"] [data-met] .home-people-faces { opacity: 1; }
 }
 
 .home-start { display: grid; justify-items: center; padding-block: clamp(2rem, 6vw, 5rem) var(--home-gap); text-align: center; }
-.home-start-perch { width: min(56vw, 17rem); aspect-ratio: 1; margin-bottom: 0.5rem; }
+.home-start-perch { width: min(56vw, 17rem, 56svh); aspect-ratio: 1; margin-bottom: 0.5rem; }
 .home-start .home-start-actions { justify-content: center; }
 [data-living-off] :is(.guide-slot, .home-start-perch) { display: none; }
 @media (scripting: none) {
@@ -170,22 +170,24 @@
 
 @media (min-width: 64rem) {
   .guide { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); column-gap: clamp(3rem, 7vw, 7rem); }
-  .guide-step { grid-column: 1; display: grid; align-content: center; min-height: min(86svh, 54rem); }
+  .guide { --step: min(86svh, 54rem); --picture: min(66svh, 36rem); }
+  .guide-step { grid-column: 1; display: grid; align-content: center; min-height: var(--step); }
   .guide .guide-slot { display: none; }
   .guide-stage {
     grid-column: 2;
     grid-row: 1 / span 12;
     position: sticky;
-    top: 4rem;
+    top: max(4rem, calc(50svh - var(--step) / 2));
     align-self: start;
     display: grid;
     align-content: center;
     justify-items: center;
     gap: 0.75rem;
-    height: calc(100svh - 4rem);
-    max-height: 60rem;
+    box-sizing: border-box;
+    height: var(--step);
+    padding-top: clamp(0rem, calc(var(--step) - var(--picture) - 5.75rem), 5.75rem);
   }
-  .guide-perch { width: min(100%, 66svh, 36rem); aspect-ratio: 1; }
+  .guide-perch { width: min(100%, var(--picture)); aspect-ratio: 1; }
 }
 
 :lang(ko) :is(.home-title, .home-h2, .dapp-title, .dapp-h2) { word-break: keep-all; }

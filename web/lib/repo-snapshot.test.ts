@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { collectRepoSnapshot } from "../scripts/repo-activity-lib.mjs";
+import { collectRepoSnapshot, contributorsFromCommit, latestContributors } from "../scripts/repo-activity-lib.mjs";
 import buildSnapshot from "../data/repo-stats-snapshot.json";
 import { withPublicFallback } from "./github-auth";
 import { LIVE_RECORD_MAX_AGE_MS } from "./repo-activity";
@@ -15,7 +15,7 @@ const snapshotAt = (readAt: string, stars = 10) => ({
   activity: { windowDays: 30, merged: [], milestones: [] },
 });
 
-function github(options: { rejectToken?: 401 | 403; empty?: boolean } = {}) {
+function github(options: { rejectToken?: 401 | 403; empty?: boolean; noCommits?: boolean } = {}) {
   const calls: { path: string; authorized: boolean }[] = [];
   const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -23,8 +23,12 @@ function github(options: { rejectToken?: 401 | 403; empty?: boolean } = {}) {
     calls.push({ path: url.pathname, authorized });
     if (authorized && options.rejectToken) return new Response("{}", { status: options.rejectToken });
     if (url.pathname === "/search/issues") {
-      const open = url.searchParams.get("q")?.includes("is:open");
-      const items = open || options.empty ? [] : [{
+      const query = url.searchParams.get("q") ?? "";
+      if (query.includes("is:issue")) {
+        const issue = { user: { login: "ines", avatar_url: "https://avatars.githubusercontent.com/ines" }, created_at: "2026-12-12T00:00:00Z" };
+        return Response.json({ total_count: 1, incomplete_results: false, items: [issue] });
+      }
+      const items = query.includes("is:open") || options.empty ? [] : [{
         number: 7,
         title: "fix: one thing",
         html_url: "https://github.com/codewhale-hq/Codewhale/pull/7",
@@ -35,6 +39,16 @@ function github(options: { rejectToken?: 401 | 403; empty?: boolean } = {}) {
       return Response.json({ total_count: items.length, incomplete_results: false, items });
     }
     if (url.pathname.endsWith("/milestones")) return Response.json([]);
+    if (url.pathname.endsWith("/commits")) {
+      if (options.noCommits) return new Response("{}", { status: 502 });
+      return Response.json([{
+        author: { login: "carol", avatar_url: "https://avatars.githubusercontent.com/carol" },
+        commit: {
+          committer: { date: "2026-12-11T00:00:00Z" },
+          message: "fix: another thing\n\nCo-authored-by: Dan <12+dan-dev@users.noreply.github.com>",
+        },
+      }]);
+    }
     return Response.json({ stargazers_count: 42, forks_count: 3, open_issues_count: 5 });
   });
   return { calls, fetchImpl: fetchImpl as unknown as typeof fetch };
@@ -73,6 +87,34 @@ describe("the GitHub snapshot the site refreshes itself", () => {
     expect(put).toHaveBeenCalledTimes(1);
     expect(put.mock.calls[0][0]).toBe(REPO_SNAPSHOT_KV_KEY);
     expect(isRepoSnapshot(JSON.parse(put.mock.calls[0][1]))).toBe(true);
+  });
+
+  it("credits everyone from the last week: merged work, issues, commits and co-authors", async () => {
+    const snapshot = await collectWith(github().fetchImpl)();
+    expect(snapshot.activity.contributors?.map(({ login }: { login: string }) => login)).toEqual(["alice", "ines", "carol", "dan-dev"]);
+  });
+
+  it("still refreshes the rest when the week's contributors cannot be read", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const snapshot = await collectWith(github({ noCommits: true }).fetchImpl)();
+    expect(snapshot).toMatchObject({ stars: 42, activity: { merged: [{ login: "alice" }] } });
+    expect(snapshot.activity.contributors).toBeUndefined();
+    expect(warn).toHaveBeenCalledOnce();
+    expect(isRepoSnapshot(snapshot)).toBe(true);
+  });
+
+  it("credits a co-author only through a GitHub address and lists each account once", () => {
+    const row = {
+      author: null,
+      commit: {
+        committer: { date: "2026-12-11T00:00:00Z" },
+        message: "x\n\nCo-authored-by: Dan <12+dan@users.noreply.github.com>\nCo-Authored-By: Someone <someone@example.com>",
+      },
+    };
+    const credited = contributorsFromCommit(row);
+    expect(credited).toEqual([{ login: "dan", avatar: "https://avatars.githubusercontent.com/u/12?v=4", at: "2026-12-11T00:00:00Z" }]);
+    const newer = { login: "Dan", avatar: "https://avatars.githubusercontent.com/u/12?v=4", at: "2026-12-12T00:00:00Z" };
+    expect(latestContributors([...credited, newer])).toEqual([newer]);
   });
 
   it("keeps the stored snapshot when GitHub cannot be read", async () => {

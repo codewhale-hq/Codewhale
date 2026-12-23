@@ -1,4 +1,4 @@
-import { Body, type Box, type Look, type Move, type Palette, type Scene, type Stir } from "./body";
+import { Body, GATHERED, type Box, type Look, type Move, type Palette, type Scene, type Spot, type Stir } from "./body";
 import type { Form } from "./forms";
 import { isHeld, onHold } from "./hold";
 import { Stage } from "./stage";
@@ -10,10 +10,13 @@ const INKS = ["deep", "mid", "light", "foam", "mint", "lilac", "rose"] as const;
 const MARGIN = 220;
 const REST_FRAME = 30;
 const RESTLESS = 30;
-const FOLD = 0.27;
-const RISE = 0.6;
-const HUSH = 0.55;
+const RISE = 3;
+const HUSH = 2;
 const WATERLINE = 0.54;
+const BREADTH = 1.5;
+const GUTTER = 16;
+const CREST = 0.1;
+const LINE_GRAIN = 260;
 const STILL_AT = 2.2;
 const CENTRING = 0.6;
 const LINE_WEIGHT = 0.6;
@@ -23,6 +26,7 @@ const FLAT: ReadonlySet<Form> = new Set<Form>(["surface", "undo", "people"]);
 interface Perch {
   element: HTMLElement;
   home: Form;
+  spot: Spot;
   breach: boolean;
 }
 
@@ -45,6 +49,7 @@ function findPerches(root: HTMLElement): Perch[] {
   return Array.from(root.querySelectorAll<HTMLElement>("[data-perch]"), (element) => ({
     element,
     home: element.dataset.perch as Form,
+    spot: { x: 0, y: 0, dx: 0, dy: 0 },
     breach: element.hasAttribute("data-perch-breach"),
   }));
 }
@@ -83,25 +88,41 @@ export function bringToLife(root: HTMLElement, canvas: HTMLCanvasElement): () =>
   const still = () => reduced.matches || isHeld();
   const formOf = (perch: Perch) => (perch.element.dataset.form as Form | undefined) ?? perch.home;
 
-  const boxOf = (perch: Perch, form: Form): Box => {
+  const locate = () => {
     const origin = root.getBoundingClientRect();
+    for (const { element, spot } of perches) {
+      const rect = element.getBoundingClientRect();
+      if (rect.width === 0) continue;
+      const x = rect.left - origin.left + rect.width / 2;
+      const y = rect.top - origin.top + rect.height / 2;
+      spot.dx = x - spot.x;
+      spot.dy = y - spot.y;
+      spot.x = x;
+      spot.y = y;
+    }
+    body?.carry();
+  };
+
+  const boxOf = (perch: Perch, form: Form): Box => {
     const rect = perch.element.getBoundingClientRect();
-    return {
-      x: rect.left - origin.left + rect.width / 2,
-      y: rect.top - origin.top + rect.height / 2,
-      half: (form === "surface" ? rect.width : Math.min(rect.width, rect.height)) / 2,
-    };
+    if (form === "surface") {
+      const half = rect.width / 2;
+      return { x: 0, y: 0, half, lift: Math.min(1, rect.height / 2 / (half * CREST)), grain: Math.min(half, LINE_GRAIN) };
+    }
+    const half = Math.min(rect.width, rect.height) / 2;
+    return { x: 0, y: 0, half, lift: 1, grain: half };
   };
 
   const sceneOf = (perch: Perch, form = formOf(perch)): Scene => {
     const style = getComputedStyle(perch.element);
     const palette: Palette = INKS.map((name) => ink(style.getPropertyValue(`--living-${name}`)));
-    return { form, box: boxOf(perch, form), palette, glow: Number(style.getPropertyValue("--living-glow")) || 0 };
+    return { form, spot: perch.spot, box: boxOf(perch, form), palette, glow: Number(style.getPropertyValue("--living-glow")) || 0 };
   };
 
-  const lineOf = (scene: Scene, rise: number, reach: number): Scene => {
-    const { box } = scene;
-    return { ...scene, form: "surface", box: { x: box.x, y: box.y + box.half * rise, half: box.half * reach } };
+  const lineOf = (scene: Scene): Scene => {
+    const { box, spot } = scene;
+    const room = Math.min(spot.x, root.clientWidth - spot.x) - GUTTER;
+    return { ...scene, form: "surface", box: { ...box, y: box.half * WATERLINE, half: Math.min(box.half * BREADTH, room) } };
   };
 
   const seen = (perch: Perch) => {
@@ -134,10 +155,10 @@ export function bringToLife(root: HTMLElement, canvas: HTMLCanvasElement): () =>
     if (request === 0 && !document.hidden) request = requestAnimationFrame(frame);
   };
 
-  const travel = (perch: Perch, moves: (scene: Scene) => Move[]) => {
+  const travel = (perch: Perch, moves: (scene: Scene) => Move[], since = now()) => {
     const scene = sceneOf(perch);
     glowing = scene.glow > 0;
-    if (body) body.go(moves(scene), now());
+    if (body) body.go(moves(scene), since);
     wake();
   };
 
@@ -153,12 +174,19 @@ export function bringToLife(root: HTMLElement, canvas: HTMLCanvasElement): () =>
     greeted = null;
     active = perch;
     window.clearTimeout(opening);
+    place();
+    locate();
+    let since = now();
     if (body) {
-      const bottom = viewTop + window.innerHeight;
-      if (body.bottom < viewTop - 140) body.shift(0, viewTop - 140 - body.bottom);
-      else if (body.top > bottom + 140) body.shift(0, bottom + 140 - body.top);
+      const above = viewTop - 140 - body.bottom;
+      const below = viewTop + window.innerHeight + 140 - body.top;
+      const gap = above > 0 ? above : Math.min(0, below);
+      if (gap !== 0) {
+        body.shift(0, gap);
+        since -= GATHERED;
+      }
     }
-    travel(perch, (scene) => [{ scene, after: 0 }]);
+    travel(perch, (scene) => [{ scene, after: 0 }], since);
     greet(perch);
   };
 
@@ -181,6 +209,7 @@ export function bringToLife(root: HTMLElement, canvas: HTMLCanvasElement): () =>
 
   const drawStill = () => {
     place();
+    locate();
     const best = rank()[0];
     if (!best || best.share === 0) {
       stage.clear();
@@ -201,18 +230,19 @@ export function bringToLife(root: HTMLElement, canvas: HTMLCanvasElement): () =>
       request = requestAnimationFrame(frame);
       return;
     }
-    const dt = clamp((ms - last) / 1000, 0.001, 0.05);
+    const dt = clamp((ms - last) / 1000, 0.001, 0.25);
     last = ms;
 
     const before = viewTop;
     place();
     const drift = viewTop - before;
-    if (Math.abs(drift) > 0.5 && Math.abs(drift) < window.innerHeight) body.push(clamp(drift * 1.1, -90, 90));
+    locate();
+    if (Math.abs(drift) > 0.5 && Math.abs(drift) < window.innerHeight) body.push(clamp(drift * 0.4, -30, 30));
 
     const free = active && !FLAT.has(formOf(active)) && pointer && at - pointer.at < 6;
-    const box = free && active ? boxOf(active, formOf(active)) : null;
-    const goalYaw = box && pointer ? clamp((pointer.x - box.x) / (window.innerWidth * 0.5), -1, 1) * 0.42 : 0;
-    const goalPitch = box && pointer ? -clamp((pointer.y - box.y) / (window.innerHeight * 0.5), -1, 1) * 0.26 : 0;
+    const spot = free && active ? active.spot : null;
+    const goalYaw = spot && pointer ? clamp((pointer.x - spot.x) / (window.innerWidth * 0.5), -1, 1) * 0.42 : 0;
+    const goalPitch = spot && pointer ? -clamp((pointer.y - spot.y) / (window.innerHeight * 0.5), -1, 1) * 0.26 : 0;
     const follow = 1 - Math.exp(-dt * 3.2);
     look.yaw += (goalYaw - look.yaw) * follow;
     look.pitch += (goalPitch - look.pitch) * follow;
@@ -226,7 +256,8 @@ export function bringToLife(root: HTMLElement, canvas: HTMLCanvasElement): () =>
     stage!.draw(body.drawn, canvasTop, glowing);
 
     const inView = body.bottom > viewTop - 40 && body.top < viewTop + window.innerHeight + 40;
-    if (busy || (inView && live > 0.02)) request = requestAnimationFrame(frame);
+    const awaited = !inView && active !== null && seen(active) > 0;
+    if (busy || ((inView || awaited) && live > 0.02)) request = requestAnimationFrame(frame);
   }
 
   const start = () => {
@@ -243,6 +274,7 @@ export function bringToLife(root: HTMLElement, canvas: HTMLCanvasElement): () =>
       return;
     }
     place();
+    locate();
     const first = rank()[0]?.perch;
     if (!first) return;
     const scene = sceneOf(first);
@@ -257,7 +289,7 @@ export function bringToLife(root: HTMLElement, canvas: HTMLCanvasElement): () =>
     root.dataset.living = "on";
     if (first.breach && viewTop < window.innerHeight / 3) {
       opening = window.setTimeout(() => {
-        if (active === first) travel(first, (whale) => [{ scene: lineOf(whale, WATERLINE, 2.4), after: 0 }, { scene: whale, after: RISE }]);
+        if (active === first) travel(first, (whale) => [{ scene: lineOf(whale), after: 0 }, { scene: whale, after: RISE }]);
       }, HUSH * 1000);
     }
     greet(first);
@@ -323,7 +355,7 @@ export function bringToLife(root: HTMLElement, canvas: HTMLCanvasElement): () =>
     if (still()) drawStill();
     else if (changed && active) {
       stirred = now();
-      travel(active, (scene) => [{ scene: lineOf(scene, 0, 0.95), after: 0 }, { scene, after: FOLD }]);
+      travel(active, (scene) => [{ scene, after: 0 }]);
     }
   });
   shapes.observe(root, { subtree: true, attributes: true, attributeFilter: ["data-form"] });

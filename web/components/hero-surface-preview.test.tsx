@@ -87,11 +87,11 @@ describe("HeroSurfacePreview and homepage surface presentation", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 
     const html = renderToStaticMarkup(await HomePage({ params: Promise.resolve({ locale: "en" }) }));
-    const [wide, narrow] = hasDesktopShot("working") ? ["/app/shots-0.10.6/working-", "working-close-"] : ["/app/shots/review-", "review-panel-"];
+    const [wide, narrow] = hasDesktopShot("working") ? ["/app/shots-0.10.6/working-", "working-close-"] : ["/app/shots/plugins-", "plugins-start-"];
     const pictures = [...html.matchAll(/<picture[\s\S]*?<\/picture>/g)].map((match) => match[0]).filter((picture) => picture.includes(wide));
     expect(pictures).toHaveLength(desktopDownloads(DESKTOP_RELEASE).length > 0 ? 2 : 0);
     for (const picture of pictures) expect(picture).toMatch(new RegExp(`<source media="\\(max-width: 40rem\\)"[^>]*${narrow}`));
-    for (const locale of locales) expect(getHome(locale).directionShotAlt, locale).not.toMatch(/Allow|Deny/);
+    for (const locale of locales) expect(getHome(locale).pluginsShotAlt, locale).not.toBe("");
   });
 
   it("never shows the review panel from 0.10.6", async () => {

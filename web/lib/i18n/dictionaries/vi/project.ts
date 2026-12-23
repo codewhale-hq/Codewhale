@@ -43,7 +43,6 @@ export const project = {
   meetThePeopleBuildingCodewhale: "Gặp những người xây dựng Codewhale",
   codewhaleImprovesThroughThePeopleWhoUse: "Codewhale tiến bộ nhờ những người sử dụng và kể lại điều đã xảy ra. Đây là những thay đổi mới nhất của họ.",
   allActivity: "Mọi hoạt động",
-  justMerged: "Vừa được hợp nhất",
   mergedAge: "đã hợp nhất {age}",
   firstContribution: "Đóng góp đầu tiên",
   stars: "Sao",

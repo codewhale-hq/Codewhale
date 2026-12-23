@@ -2,16 +2,26 @@ import { BODY, DOTS } from "./lattice";
 import { type Dot, type Form, GRAIN, place, SPRINGS } from "./forms";
 import { type Motion, springStep } from "./spring";
 
+export interface Spot {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+}
+
 export interface Box {
   x: number;
   y: number;
   half: number;
+  lift: number;
+  grain: number;
 }
 
 export type Palette = readonly (readonly [number, number, number])[];
 
 export interface Scene {
   form: Form;
+  spot: Spot;
   box: Box;
   palette: Palette;
   glow: number;
@@ -35,8 +45,10 @@ export interface Look {
   pitch: number;
 }
 
-const WAVE = 0.34;
-const SCATTER = 0.12;
+const WAVE = 0.7;
+const SCATTER = 0.2;
+export const GATHERED = WAVE + SCATTER;
+const SETTLE = 2.6;
 const REACH = 96;
 const FIELDS = 8;
 const JUMP = 0.2;
@@ -69,7 +81,21 @@ export class Body {
 
   settled(now: number): boolean {
     const last = this.moves.at(-1);
-    return !last || now > this.started + last.after + WAVE + SCATTER + 1.4;
+    return !last || now > this.started + last.after + GATHERED + SETTLE;
+  }
+
+  carry(): void {
+    this.top = Infinity;
+    this.bottom = -Infinity;
+    for (let index = 0; index < DOTS; index++) {
+      const { dx, dy } = this.scenes[index].spot;
+      this.motion[index * 6] += dx;
+      this.motion[index * 6 + 1] += dy;
+      this.goal[index * 2] += dx;
+      this.goal[index * 2 + 1] += dy;
+      this.top = Math.min(this.top, this.motion[index * 6 + 1]);
+      this.bottom = Math.max(this.bottom, this.motion[index * 6 + 1]);
+    }
   }
 
   shift(dx: number, dy: number): void {
@@ -95,6 +121,7 @@ export class Body {
     const sinYaw = Math.sin(look.yaw);
     const cosPitch = Math.cos(look.pitch);
     const sinPitch = Math.sin(look.pitch);
+    const stroke = Math.min(dt, 0.05);
     const ease = snap ? 1 : 1 - Math.exp(-dt * 7);
     this.left = this.top = Infinity;
     this.right = this.bottom = -Infinity;
@@ -109,14 +136,14 @@ export class Body {
       }
       const scene = scenes[index];
       place(scene.form, index, time, live, dot);
-      const { box } = scene;
+      const { box, spot } = scene;
       const x = dot.x * cosYaw + dot.z * sinYaw;
       const depth = dot.z * cosYaw - dot.x * sinYaw;
       const y = dot.y * cosPitch - depth * sinPitch;
       const z = dot.y * sinPitch + depth * cosPitch;
       const near = 1 / (1 - 0.16 * z);
-      const tx = box.x + x * box.half * near;
-      const ty = box.y + y * box.half * near;
+      const tx = spot.x + box.x + x * box.half * near;
+      const ty = spot.y + box.y + y * box.half * box.lift * near;
       const tz = z * box.half;
 
       if (snap) {
@@ -129,7 +156,7 @@ export class Body {
           const dx = tx - motion[at];
           const dy = ty - motion[at + 1];
           const far = Math.hypot(dx, dy) || 1;
-          const kick = Math.min(far, 260) * (1.1 + 1.5 * GRAIN[index]);
+          const kick = Math.min(far, 260) * (0.3 + 0.4 * GRAIN[index]);
           motion[at + 3] += (-dy / far) * kick;
           motion[at + 4] += (dx / far) * kick;
         } else if (Math.hypot(tx - goal[index * 2], ty - goal[index * 2 + 1]) > box.half * JUMP) {
@@ -143,8 +170,8 @@ export class Body {
           if (far < REACH) {
             const fall = (1 - far / REACH) ** 2 * stir.strength;
             const away = far > 1 ? 1 / far : 0;
-            motion[at + 3] += (dx * away * 3600 + stir.vx * 7) * fall * dt;
-            motion[at + 4] += (dy * away * 3600 + stir.vy * 7) * fall * dt;
+            motion[at + 3] += (dx * away * 3600 + stir.vx * 7) * fall * stroke;
+            motion[at + 4] += (dy * away * 3600 + stir.vy * 7) * fall * stroke;
           }
         }
         const spring = SPRINGS[scene.form];
@@ -170,7 +197,7 @@ export class Body {
       const from = palette[low];
       const to = palette[Math.min(low + 1, 3)];
       const foam = palette[3];
-      const size = dot.size * box.half * near;
+      const size = dot.size * box.grain * near;
       const bright = scene.glow * Math.min(1, Math.max(0, (tone - 1.2) / 1.8, dot.shine));
       for (let channel = 0; channel < 3; channel++) {
         const plain = blend ? from[channel] + (to[channel] - from[channel]) * blend : from[channel];

@@ -545,7 +545,7 @@ describe("numbers from the build-time snapshot carry the date they were read", (
     const date = new Intl.DateTimeFormat(getChrome(locale).dateLocale, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(snapshot.readAt));
     const label = getChrome(locale).numbersAsOf.replace("{date}", date);
     const html = await render(HomePage as Page, locale);
-    const counts = [...html.matchAll(/<p class="home-accounts tabular"[^>]*>/g)].map((match) => match[0]);
+    const counts = [...html.matchAll(/<div class="home-people-week"><h3[^>]*>[^<]*<\/h3><p class="home-body"[^>]*>/g)].map((match) => match[0]);
     expect(counts).toHaveLength(1);
     expect(counts[0]).toContain(`title="${label}"`);
     expect(html).toContain(`<span class="sr-only"> ${label}</span>`);
