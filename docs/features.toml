@@ -700,7 +700,7 @@ owner = "crates/hooks"
 [[feature]]
 id = "lsp"
 name = "LSP diagnostics"
-summary = "Feeds language-server diagnostics to the agent once you approve each server for a folder; custom servers can be added."
+summary = "Feeds diagnostics for a tool call's edits to the agent once you approve each server for a folder; you can add servers."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/LSP_PHP_CUSTOM.md"

@@ -747,7 +747,9 @@ async fn post_edit_hook_injects_diagnostics_message_before_next_request() {
 
     // Simulate the success path of an edit_file tool call.
     let input = json!({ "path": "src/main.rs", "search": "0", "replace": "\"not a number\"" });
-    engine.run_post_edit_lsp_hook("edit_file", &input).await;
+    engine
+        .run_post_edit_lsp_hook(&[("edit_file", &input)])
+        .await;
     assert_eq!(engine.pending_lsp_blocks.len(), 1);
 
     // Flush prepares the synthetic message.
@@ -798,7 +800,9 @@ async fn post_edit_hook_is_silent_when_lsp_disabled() {
     let (mut engine, _handle) = Engine::new(engine_config, &Config::default());
 
     let input = json!({ "path": "src/main.rs", "search": "x", "replace": "y" });
-    engine.run_post_edit_lsp_hook("edit_file", &input).await;
+    engine
+        .run_post_edit_lsp_hook(&[("edit_file", &input)])
+        .await;
     assert!(engine.pending_lsp_blocks.is_empty());
 
     let messages_before = engine.session.messages.len();
@@ -830,9 +834,74 @@ async fn post_edit_hook_skips_unknown_tool_names() {
         .await;
 
     let input = json!({ "path": "src/main.rs" });
-    engine.run_post_edit_lsp_hook("read_file", &input).await;
+    engine
+        .run_post_edit_lsp_hook(&[("read_file", &input)])
+        .await;
     assert!(engine.pending_lsp_blocks.is_empty());
     assert_eq!(fake.call_count(), 0);
+}
+
+#[tokio::test]
+async fn post_edit_hook_shares_one_deadline_across_the_tool_call_and_its_nested_edits() {
+    use codewhale_lsp::{Language, LspTransport, client::DiagnosticPublication};
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    #[derive(Default)]
+    struct SilentTransport(Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl LspTransport for SilentTransport {
+        async fn diagnostics_for(
+            &self,
+            _path: &Path,
+            text: &str,
+            wait: Duration,
+        ) -> anyhow::Result<DiagnosticPublication> {
+            self.0.lock().unwrap().push(text.to_string());
+            tokio::time::sleep(wait).await;
+            anyhow::bail!("LSP diagnostics timed out")
+        }
+
+        async fn shutdown(&self) {}
+    }
+
+    let tmp = tempdir().expect("tempdir");
+    for name in ["a", "b", "c", "d", "e"] {
+        fs::write(tmp.path().join(format!("{name}.rs")), name).unwrap();
+    }
+    let engine_config = EngineConfig {
+        workspace: tmp.path().to_path_buf(),
+        lsp_config: Some(codewhale_lsp::LspConfig {
+            poll_after_edit_ms: 1_000,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let (mut engine, _handle) = Engine::new(engine_config, &Config::default());
+    let silent = Arc::new(SilentTransport::default());
+    engine
+        .lsp_manager
+        .install_test_transport(Language::Rust, silent.clone())
+        .await;
+
+    let patch = ["a", "b", "c"]
+        .map(|name| format!("--- a/{name}.rs\n+++ b/{name}.rs\n@@ -1 +1 @@\n-old\n+{name}\n"))
+        .concat();
+    let started = Instant::now();
+    engine
+        .run_post_edit_lsp_hook(&[
+            ("apply_patch", &json!({ "patch": patch })),
+            ("edit_file", &json!({ "path": "d.rs" })),
+            ("write_file", &json!({ "path": "e.rs" })),
+        ])
+        .await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(*silent.0.lock().unwrap(), ["a", "b", "c", "d", "e"]);
+    assert!(elapsed < Duration::from_millis(1_900), "{elapsed:?}");
+    assert!(engine.pending_lsp_blocks.is_empty());
 }
 
 #[test]
