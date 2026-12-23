@@ -92,7 +92,7 @@ describe("usage-counting copy", () => {
       const faq = renderToStaticMarkup(createElement("div", null, ...(locale === "zh" ? faqZh : faqEn)((path) => `/${locale}${path}`).map((item) => item.a)));
       for (const text of [trust, faq]) {
         expect(text).not.toMatch(/anonymous usage|匿名用量|匿名使用/i);
-        expect(text).toMatch(/not anonymous|并不是匿名的/);
+        expect(text).toMatch(/not anonymous|并不是匿名的|并不匿名/);
       }
     }
     const telemetry = capabilityView(FEATURE_CATALOGUE.features.find((feature) => feature.id === "telemetry")!, runtimeCapabilityContext(FACTS));
@@ -101,11 +101,11 @@ describe("usage-counting copy", () => {
   });
 
   it("sends account deletion requests to the help address instead of an in-app control", () => {
-    for (const [locale, refusal] of [["en", "You cannot delete your account in the app yet."], ["zh", "目前还不能在应用中删除账户。"]] as const) {
+    for (const [locale, refusal] of [["en", "You cannot delete your account in the app yet."], ["zh", "目前还不能在应用中删除账号。"]] as const) {
       const data = JSON.stringify(getDocsAccount(locale).sections.find((section) => section.id === "data"));
       expect(data).toContain(refusal);
       expect(data).toContain("help@codewhale.net");
-      expect(data).toMatch(/We cannot erase all remaining account data yet|目前我们还无法清除其余全部账户数据/);
+      expect(data).toMatch(/We cannot erase all remaining account data yet|目前我们还无法清除其余全部账号数据/);
       expect(data).not.toMatch(/Schedule account deletion|安排账户删除/);
     }
   });
