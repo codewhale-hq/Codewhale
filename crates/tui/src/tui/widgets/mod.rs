@@ -3,6 +3,8 @@ pub mod attachment_preview;
 pub mod key_hint;
 pub mod pending_input_preview;
 mod permission_changes;
+#[cfg(test)]
+mod perf_cache_tests;
 mod renderable;
 mod revisions;
 pub mod tool_card;
@@ -331,7 +333,7 @@ impl ChatWidget {
         let open_tail = app.turn_fold_open_tail();
         let open_turn_user_index = app.active_turn_user_index;
         let echoed_queued_users = app.echoed_queued_user_count();
-        let cache_key_matches = app.tool_run_cache.history_version == app.history_version
+        let cache_key_matches = app.tool_run_cache.history_version == app.projection_history_version()
             && app.tool_run_cache.history_len == history_len
             && app.tool_run_cache.active_cell_revision == app.active_cell_revision
             && app.tool_run_cache.active_len == active_entries.len()
@@ -477,7 +479,7 @@ impl ChatWidget {
                     .extend(run.start + 1..run.start + run.count);
             }
             cache.superseded_todos = superseded_todos;
-            cache.history_version = app.history_version;
+            cache.history_version = app.projection_history_version();
             cache.history_len = history_len;
             cache.active_cell_revision = app.active_cell_revision;
             cache.active_len = active_entries.len();

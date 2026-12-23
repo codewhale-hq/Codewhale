@@ -1714,6 +1714,7 @@ pub struct App {
     pub paused_goal_objective: Option<String>,
     pub history: Vec<HistoryCell>,
     pub history_version: u64,
+    pub(crate) streaming_text_history_bumps: u64,
     /// Bumped when destructive reindexing could make a cached Space owner name
     /// a different cell before redraw; ordinary streaming revisions preserve it.
     pub(crate) transcript_identity_epoch: u64,
