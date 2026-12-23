@@ -41,6 +41,7 @@ struct Scenario<'a> {
     calls: &'a [(&'a str, &'a str, &'a str)],
     unwritable_config: bool,
     specstream: Option<(&'a str, &'a str)>,
+    olostep: Option<(&'a str, &'a str)>,
     allowed_host: Option<&'a str>,
 }
 
@@ -57,6 +58,7 @@ impl Default for Scenario<'_> {
             calls: &SEARCH,
             unwritable_config: false,
             specstream: None,
+            olostep: None,
             allowed_host: None,
         }
     }
@@ -147,6 +149,13 @@ async fn run_search(scenario: Scenario<'_>) -> Run {
     };
     let _specstream_endpoint = scenario.specstream.map(|(_, endpoint)| {
         crate::tools::web_search::specstream::test_endpoint::Override::set(endpoint.to_string())
+    });
+    let _olostep_key = match scenario.olostep {
+        Some((key, _)) => EnvVarGuard::set("OLOSTEP_API_KEY", key),
+        None => EnvVarGuard::remove("OLOSTEP_API_KEY"),
+    };
+    let _olostep_endpoint = scenario.olostep.map(|(_, endpoint)| {
+        crate::tools::web_search::olostep::test_endpoint::Override::set(endpoint.to_string())
     });
     let workspace = dir.path().join("workspace");
     fs::create_dir_all(&workspace).expect("workspace");
@@ -1137,5 +1146,58 @@ async fn specstream_is_offered_on_the_card_and_contacted_only_after_allow() {
         output.content
     );
     assert_eq!(allowed.persisted.provider, Some(SearchProvider::SpecStream));
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn olostep_is_offered_on_the_card_and_contacted_only_after_allow() {
+    use wiremock::matchers::{body_json, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/searches"))
+        .and(header("authorization", "Bearer synthetic-olostep-key"))
+        .and(body_json(
+            json!({"query": "rust let chains", "limit": 5, "zero_data_retention": true}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"result": {"links": [
+                {"title": "Let chains", "url": "https://example.com/let", "description": "Stable."}
+            ]}})),
+        )
+        .mount(&server)
+        .await;
+    let endpoint = format!("{}/v1/searches", server.uri());
+    let scenario = |answer| Scenario {
+        answer,
+        pin_before_answer: Some(SearchProvider::Olostep),
+        olostep: Some(("synthetic-olostep-key", endpoint.as_str())),
+        allowed_host: Some("api.olostep.com"),
+        ..Scenario::default()
+    };
+
+    let denied = run_search(scenario(Answer::Deny)).await;
+    let last = denied.cards[0].input["third_party_search"]["providers"]
+        .as_array()
+        .and_then(|providers| providers.last().cloned())
+        .expect("provider choices");
+    assert_eq!(
+        last,
+        json!({"id": "olostep", "label": "Olostep", "keyless": false})
+    );
+    declined(&denied.result);
+    assert_eq!(denied.persisted.third_party, Some(SearchThirdParty::Off));
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+
+    let allowed = run_search(scenario(Answer::Allow)).await;
+    assert_eq!(allowed.consent_cards(), 1);
+    let output = allowed.result.expect("the approved search returns results");
+    assert!(
+        output.content.contains("https://example.com/let"),
+        "{}",
+        output.content
+    );
+    assert_eq!(allowed.persisted.provider, Some(SearchProvider::Olostep));
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }

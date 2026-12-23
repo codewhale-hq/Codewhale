@@ -1946,6 +1946,7 @@ code_mode = true # 默认启用：由 execute_tools 组合 MCP/插件/原生调�
 | Serply | 不发送（文档未说明） | `hl` 语言，`gl` 国家 |
 | SearchApi | `time_period=last_day/last_week/last_month/last_year` | `hl` 语言，`gl` 国家 |
 | SpecStream | 不发送（没有时间窗口参数） | 两个字母的 `language`、`country` |
+| Olostep | 不发送（没有时间窗口参数） | 不发送（没有地区参数） |
 | DeepSeek | 不发送 | 不发送（`localization` 需要 IP 地址） |
 | 提供商原生 | 拒绝；搜索回落到已配置的提供商 | 不发送 |
 
@@ -1990,13 +1991,17 @@ Codewhale 按 `score` 从高到低排序返回行，再对排序结果应用 `ma
 
 在你选择 SpecStream 之前，它不会启用；仅设置 `SPECSTREAM_API_KEY` 不会选中它。Codewhale 会发送搜索文本（`q`）、结果数量（`num`）、`speed=fast`，并在指定地区时发送 `language` 和 `country`。SpecStream 会把每次计费调用保留在你的 SpecStream 账户历史记录中，[其 API 文档](https://specstream.ai/docs/search-api.md)没有说明保留期限。具有 `finds:read` 权限的账户 API 密钥可以读取这些历史记录。不要发送不应保存在那里的搜索内容。
 
+**Olostep**([docs](https://docs.olostep.com/features/search))通过 `POST https://api.olostep.com/v1/searches` 返回排序后的链接，包含标题、URL 和描述。设置 `provider = "olostep"`，并提供 `[search] api_key` 或 `OLOSTEP_API_KEY` 环境变量。结果从 `result.links` 读取；超过 1,000 个字符的描述会被截断到这个长度，没有 URL 或标题的链接会被跳过。遇到 HTTP 错误时，搜索会回落到 DuckDuckGo，然后是 Bing，搜索回执会记录 Olostep 不可用。这只是搜索工具后端；它不添加 Olostep 模型提供商。
+
+在你选择 Olostep 之前，它不会启用；仅设置 `OLOSTEP_API_KEY` 不会选中它。Codewhale 会发送搜索文本（`query`）、结果数量（`limit`）和 `zero_data_retention: true`，不发送时间窗口和地区。启用零数据保留后，Olostep [不会存储搜索结果](https://docs.olostep.com/features/search#zero-data-retention)：它只保留这次搜索的 id 和创建时间，并把存储的查询替换为 `[redacted]`。查询仍会发送给 Olostep 用来回答它的搜索提供商。
+
 **DeepSeek**([docs](https://api-docs.deepseek.com/guides/search))使用 `POST https://api.deepseek.com/v1/tools/search`。设置 `provider = "deepseek"`（也接受 `deep-seek` 和 `deepseek-search`），并依次从 `[search] api_key` 或 `DEEPSEEK_API_KEY` 环境变量读取 key。此搜索后端不复用已保存的 DeepSeek 模型提供商 key。查询截断为 128 个 Unicode 字符。后端把数量限制在 1–50；共享搜索工具目前每次最多请求 10 条结果。`site:`、`lang:`、`after:`、`before:` 等查询运算符原样传递；`recency` 和 `locale` 两项被忽略。结果包含标题、URL 和摘要片段；摘要片段为空时回退到 summary。
 
 **Tavily**([tavily.com](https://tavily.com))在存在 Tavily key 且没有固定提供商时自动选中：设置了 `TAVILY_API_KEY`，或 `[search] api_key` / `CODEWHALE_SEARCH_API_KEY` 属于 `tvly-` 家族。doctor 会把这种情况报告为 `source: tavily key`。自动检测只在运行时生效——Codewhale 不会为它写入 `[search] provider`，也不会把 `TAVILY_API_KEY` 合并进 `[search] api_key`。显式的 `[search] provider` 或 `CODEWHALE_SEARCH_PROVIDER` 始终优先，所以即使环境里有 Tavily key，`provider = "firecrawl"` 仍然是 Firecrawl。固定为 `tavily` 时接受任何非空的 `[search] api_key`，由该 key 或 `TAVILY_API_KEY` 提供配置；两者都为空时直接失败关闭。
 
 ```toml
 [search]
-provider = "firecrawl" # 也 duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream
+provider = "firecrawl" # 也 duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream | olostep
 # base_url = "https://search.example/" # provider = "duckduckgo" 时可选;"searxng" 时必填
 # api_key = "YOUR_KEY" # firecrawl 可选;其他 API 提供商必填
 # native = false # provider 原生搜索:不设置 = 仅在未配置 provider 时使用

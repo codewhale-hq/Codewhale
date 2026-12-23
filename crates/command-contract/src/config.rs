@@ -440,6 +440,7 @@ pub enum CommandSearchProvider {
     DeepSeek,
     SearchApi,
     SpecStream,
+    Olostep,
 }
 
 /// Operator-notification delivery method.

@@ -345,6 +345,13 @@ function provider(input) {
       snippetKeys = ["snippet"];
       break;
     }
+    case "olostep": {
+      const result3 = parsed.result && typeof parsed.result === "object" && !Array.isArray(parsed.result) ? row(parsed.result) : {};
+      items = array(result3.links);
+      snippetKeys = ["description"];
+      capSnippet = true;
+      break;
+    }
     case "volcengine": {
       if (own(parsed, "error")) {
         const value = parsed.error && typeof parsed.error === "object" && !Array.isArray(parsed.error) ? row(parsed.error) : {};
@@ -448,6 +455,9 @@ function request(input) {
       break;
     case "sofya":
       payload = { query, max_results: max };
+      break;
+    case "olostep":
+      payload = { query, limit: max, zero_data_retention: true };
       break;
     case "baidu":
       payload = { messages: [{ role: "user", content: query }], search_source: "baidu_search_v2", resource_type_filter: [{ type: "web", top_k: max }] };
