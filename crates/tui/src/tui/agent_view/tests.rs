@@ -784,3 +784,56 @@ fn f6_leaves_an_unanswered_approval_on_screen() {
     app.view_stack.handle_key(f6);
     assert_eq!(app.view_stack.top_kind(), Some(ModalKind::Approval));
 }
+
+#[test]
+fn an_imported_theme_colors_every_cell() {
+    use crate::tui::color_compat::adapt_cell_colors;
+    use codewhale_palette::{ColorDepth, UiTheme, parse_theme_import};
+
+    let source = r##"scheme: "Warm"
+base00: "#1f1a24"
+base01: "#2a2431"
+base02: "#3a3244"
+base03: "#6b5f78"
+base04: "#a89bb5"
+base05: "#eadff2"
+base06: "#f3ebf8"
+base07: "#fbf7fd"
+base08: "#e0605e"
+base09: "#e08a4f"
+base0A: "#e3c06b"
+base0B: "#9fc27a"
+base0C: "#7dbdb0"
+base0D: "#e39a6b"
+base0E: "#c48ad0"
+base0F: "#a8744f"
+"##;
+    let imported = parse_theme_import("warm.yaml", source).unwrap();
+    let area = Rect::new(0, 0, 120, 30);
+    let mut buf = Buffer::empty(area);
+    {
+        let _scope = crate::tui::views::ModalThemeScope::enter(Some(imported.theme));
+        view_with(sample_rows()).render(area, &mut buf);
+    }
+    let theme_colors = format!("{:?}", imported.theme);
+    let stock = format!("{:?}", UiTheme::for_mode(imported.theme.mode));
+    let mut strays = std::collections::BTreeSet::new();
+    for cell in &buf.content {
+        let mut cell = cell.clone();
+        adapt_cell_colors(
+            &mut cell,
+            ColorDepth::TrueColor,
+            imported.theme.mode,
+            imported.base,
+            &imported.theme,
+            None,
+        );
+        for color in [cell.fg, cell.bg] {
+            let name = format!("{color:?}");
+            if stock.contains(&name) && !theme_colors.contains(&name) {
+                strays.insert(name);
+            }
+        }
+    }
+    assert!(strays.is_empty(), "default palette colors: {strays:?}");
+}
