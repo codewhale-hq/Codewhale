@@ -222,6 +222,28 @@ pub const fn theme_remap_active(theme: ThemeId) -> bool {
     )
 }
 
+fn remap_customized_slot(
+    color: Color,
+    theme: ThemeId,
+    ui: &UiTheme,
+    slot: fn(Color, ThemeId, &UiTheme) -> Color,
+) -> Color {
+    let mapped = slot(color, theme, ui);
+    if theme_remap_active(theme) {
+        return mapped;
+    }
+    let stock = match theme {
+        ThemeId::Underwater => return color,
+        ThemeId::System => UiTheme::for_mode(ui.mode),
+        _ => theme.ui_theme(),
+    };
+    if mapped == slot(color, theme, &stock) {
+        color
+    } else {
+        mapped
+    }
+}
+
 /// Remap a foreground color for a community theme preset. Mirrors the
 /// structure of [`adapt_fg_for_palette_mode`] — same source set, different
 /// destinations sourced from the preset's [`UiTheme`].
@@ -235,10 +257,10 @@ pub const fn theme_remap_active(theme: ThemeId) -> bool {
 /// surface_bg on every cell remap.
 #[must_use]
 pub fn adapt_fg_for_theme(color: Color, theme: ThemeId, ui: &UiTheme) -> Color {
-    if !theme_remap_active(theme) {
-        return color;
-    }
+    remap_customized_slot(color, theme, ui, theme_fg_slot)
+}
 
+fn theme_fg_slot(color: Color, theme: ThemeId, ui: &UiTheme) -> Color {
     if color == TEXT_BODY || color == SELECTION_TEXT || color == Color::White {
         ui.text_body
     } else if color == TEXT_SECONDARY || color == TEXT_MUTED {
@@ -295,10 +317,10 @@ pub fn adapt_bg_for_theme(color: Color, theme: ThemeId, ui: &UiTheme) -> Color {
     if color == WHALE_BG || color == BACKGROUND_DARK {
         return ui.surface_bg;
     }
-    if !theme_remap_active(theme) {
-        return color;
-    }
+    remap_customized_slot(color, theme, ui, theme_bg_slot)
+}
 
+fn theme_bg_slot(color: Color, _theme: ThemeId, ui: &UiTheme) -> Color {
     if color == WHALE_PANEL
         || color == COMPOSER_BG
         || color == SURFACE_PANEL
