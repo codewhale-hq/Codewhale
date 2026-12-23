@@ -39,7 +39,7 @@
 //! loop. Process owners call [`LifecycleOutbox::flush`] before runtime teardown
 //! to give queued terminal events a bounded opportunity to finish delivery.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -91,6 +91,7 @@ const OUTBOX_MAX_BATCH: usize = 64;
 /// delays only its own event (plus the flush barrier, which the caller's
 /// timeout bounds) — never the audit-log appends of later events.
 const WEBHOOK_MAX_INFLIGHT: usize = 8;
+const WEBHOOK_MAX_BACKLOG: usize = OUTBOX_QUEUE_CAPACITY;
 
 /// One lifecycle event destined for the outbox.
 ///
@@ -331,7 +332,22 @@ impl WriterState {
     async fn run(&mut self) {
         let mut batch: Vec<OutboxCommand> = Vec::with_capacity(OUTBOX_MAX_BATCH);
         let mut webhooks = tokio::task::JoinSet::new();
-        while self.receiver.recv_many(&mut batch, OUTBOX_MAX_BATCH).await > 0 {
+        let mut webhook_backlog: VecDeque<(String, Value)> = VecDeque::new();
+        loop {
+            let received = tokio::select! {
+                biased;
+                count = self.receiver.recv_many(&mut batch, OUTBOX_MAX_BATCH) => count,
+                Some(_) = webhooks.join_next(), if !webhooks.is_empty() => {
+                    if let Some(webhook) = &self.webhook {
+                        spawn_pending_webhooks(webhook, &mut webhooks, &mut webhook_backlog);
+                    }
+                    continue;
+                }
+            };
+            if received == 0 {
+                drain_webhooks(self.webhook.as_ref(), &mut webhooks, &mut webhook_backlog).await;
+                break;
+            }
             let mut events = Vec::new();
             let mut replies = Vec::new();
             for command in batch.drain(..) {
@@ -340,7 +356,10 @@ impl WriterState {
                     OutboxCommand::Flush(reply) => replies.push(reply),
                 }
             }
-            if let Err(error) = self.deliver_batch(&events, &mut webhooks).await {
+            if let Err(error) = self
+                .deliver_batch(&events, &mut webhooks, &mut webhook_backlog)
+                .await
+            {
                 tracing::warn!(
                     target: "lifecycle_outbox",
                     %error,
@@ -354,7 +373,7 @@ impl WriterState {
                 // before it — appends above plus webhook attempts already
                 // spawned (mirroring the pre-batching serial writer, where
                 // a Flush was only reached after prior webhooks finished).
-                while webhooks.join_next().await.is_some() {}
+                drain_webhooks(self.webhook.as_ref(), &mut webhooks, &mut webhook_backlog).await;
                 let outcome = match self.pending_write_error.take() {
                     Some(error) => Err(error),
                     None => Ok(()),
@@ -373,6 +392,7 @@ impl WriterState {
         &mut self,
         events: &[LifecycleEvent],
         webhooks: &mut tokio::task::JoinSet<()>,
+        webhook_backlog: &mut VecDeque<(String, Value)>,
     ) -> Result<()> {
         if events.is_empty() {
             return Ok(());
@@ -384,7 +404,7 @@ impl WriterState {
         let fallback_nonce = self.fallback_nonce.clone();
         let include_webhooks = self.webhook.is_some();
 
-        let outcome = tokio::task::spawn_blocking(move || {
+        let mut append = tokio::task::spawn_blocking(move || {
             append_batch_locked_sync(
                 &path,
                 &events_owned,
@@ -392,31 +412,87 @@ impl WriterState {
                 &fallback_nonce,
                 include_webhooks,
             )
-        })
-        .await
-        .context("lifecycle outbox writer task panicked")?;
+        });
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                result = &mut append => {
+                    break result.context("lifecycle outbox writer task panicked")?;
+                }
+                Some(_) = webhooks.join_next(), if !webhooks.is_empty() => {
+                    if let Some(webhook) = &self.webhook {
+                        spawn_pending_webhooks(webhook, webhooks, webhook_backlog);
+                    }
+                }
+            }
+        };
 
         self.next_seq = outcome.next_seq;
 
         if let Some(webhook) = &self.webhook {
+            spawn_pending_webhooks(webhook, webhooks, webhook_backlog);
             for (idempotency_key, payload) in outcome.webhook_posts {
-                while webhooks.len() >= WEBHOOK_MAX_INFLIGHT {
-                    let _ = webhooks.join_next().await;
+                if webhooks.len() < WEBHOOK_MAX_INFLIGHT {
+                    spawn_webhook_post(webhook.clone(), webhooks, idempotency_key, payload);
+                } else if webhook_backlog.len() < WEBHOOK_MAX_BACKLOG {
+                    webhook_backlog.push_back((idempotency_key, payload));
+                } else {
+                    tracing::warn!(
+                        target: "lifecycle_outbox",
+                        backlog = WEBHOOK_MAX_BACKLOG,
+                        "lifecycle webhook backlog full (dropped)"
+                    );
                 }
-                let sink = webhook.clone();
-                webhooks.spawn(async move {
-                    if let Err(error) = sink.post_payload(payload, &idempotency_key).await {
-                        tracing::warn!(
-                            target: "lifecycle_outbox",
-                            %error,
-                            "lifecycle webhook delivery failed (dropped)"
-                        );
-                    }
-                });
             }
         }
 
         outcome.append_result
+    }
+}
+
+fn spawn_webhook_post(
+    sink: WebhookHookSink,
+    webhooks: &mut tokio::task::JoinSet<()>,
+    idempotency_key: String,
+    payload: Value,
+) {
+    webhooks.spawn(async move {
+        if let Err(error) = sink.post_payload(payload, &idempotency_key).await {
+            tracing::warn!(
+                target: "lifecycle_outbox",
+                %error,
+                "lifecycle webhook delivery failed (dropped)"
+            );
+        }
+    });
+}
+
+fn spawn_pending_webhooks(
+    webhook: &WebhookHookSink,
+    webhooks: &mut tokio::task::JoinSet<()>,
+    webhook_backlog: &mut VecDeque<(String, Value)>,
+) {
+    while webhooks.try_join_next().is_some() {}
+    while webhooks.len() < WEBHOOK_MAX_INFLIGHT {
+        let Some((idempotency_key, payload)) = webhook_backlog.pop_front() else {
+            break;
+        };
+        spawn_webhook_post(webhook.clone(), webhooks, idempotency_key, payload);
+    }
+}
+
+async fn drain_webhooks(
+    webhook: Option<&WebhookHookSink>,
+    webhooks: &mut tokio::task::JoinSet<()>,
+    webhook_backlog: &mut VecDeque<(String, Value)>,
+) {
+    while !webhooks.is_empty() || !webhook_backlog.is_empty() {
+        if let Some(webhook) = webhook {
+            spawn_pending_webhooks(webhook, webhooks, webhook_backlog);
+        }
+        if webhooks.join_next().await.is_none() {
+            break;
+        }
     }
 }
 
@@ -748,11 +824,19 @@ mod tests {
 
     async fn deliver_all(state: &mut WriterState, events: Vec<LifecycleEvent>) {
         let mut webhooks = tokio::task::JoinSet::new();
+        let mut webhook_backlog = VecDeque::new();
         state
-            .deliver_batch(&events, &mut webhooks)
+            .deliver_batch(&events, &mut webhooks, &mut webhook_backlog)
             .await
             .expect("deliver");
-        while webhooks.join_next().await.is_some() {}
+        while !webhooks.is_empty() || !webhook_backlog.is_empty() {
+            if let Some(webhook) = &state.webhook {
+                spawn_pending_webhooks(webhook, &mut webhooks, &mut webhook_backlog);
+            }
+            if webhooks.join_next().await.is_none() {
+                break;
+            }
+        }
     }
 
     async fn read_lines(path: &Path) -> Vec<Value> {
@@ -1481,5 +1565,134 @@ mod tests {
             key(2),
             "file rotation must generate a fresh nonce so seq=1 gets a new Idempotency-Key"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn saturated_webhooks_do_not_block_next_local_batch() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio::sync::Notify;
+
+        let (_dir, path) = temp_outbox_path("saturated-webhooks.jsonl");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let release = Arc::new(Notify::new());
+        let released = Arc::new(AtomicBool::new(false));
+        let completed = Arc::new(AtomicUsize::new(0));
+
+        let release_srv = Arc::clone(&release);
+        let released_srv = Arc::clone(&released);
+        let completed_srv = Arc::clone(&completed);
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let release_conn = Arc::clone(&release_srv);
+                let released_conn = Arc::clone(&released_srv);
+                let completed_conn = Arc::clone(&completed_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    if !released_conn.load(Ordering::Acquire) {
+                        release_conn.notified().await;
+                    }
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let _ = stream.shutdown().await;
+                    completed_conn.fetch_add(1, Ordering::AcqRel);
+                });
+            }
+        });
+
+        let total = OUTBOX_MAX_BATCH + 1;
+        let outbox = LifecycleOutbox::new(
+            Some(path.clone()),
+            Some(format!("http://{addr}/hook")),
+            None,
+        );
+        for _ in 0..total {
+            outbox.emit(event("turn_start", "turn.started"));
+        }
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(text) = tokio::fs::read_to_string(&path).await
+                && text.lines().count() == total
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "local outbox appends stalled behind in-flight webhooks"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        assert_eq!(completed.load(Ordering::Acquire), 0);
+        let lines = read_lines(&path).await;
+        assert_eq!(lines.len(), total);
+        assert_eq!(lines[0]["seq"], 1);
+        assert_eq!(lines[total - 1]["seq"], total as u64);
+
+        released.store(true, Ordering::Release);
+        release.notify_waiters();
+        outbox.flush(Duration::from_secs(10)).await.expect("flush");
+        assert_eq!(completed.load(Ordering::Acquire), total);
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dropping_outbox_drains_queued_webhook_backlog() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let (_dir, path) = temp_outbox_path("drop-drains-webhooks.jsonl");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let completed = Arc::new(AtomicUsize::new(0));
+        let completed_srv = Arc::clone(&completed);
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let completed_conn = Arc::clone(&completed_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let _ = stream.shutdown().await;
+                    completed_conn.fetch_add(1, Ordering::AcqRel);
+                });
+            }
+        });
+
+        let total = WEBHOOK_MAX_INFLIGHT * 3;
+        let outbox = LifecycleOutbox::new(
+            Some(path.clone()),
+            Some(format!("http://{addr}/hook")),
+            None,
+        );
+        for _ in 0..total {
+            outbox.emit(event("turn_start", "turn.started"));
+        }
+        drop(outbox);
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while completed.load(Ordering::Acquire) < total {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "dropping outbox left queued webhook posts undelivered: {}/{}",
+                completed.load(Ordering::Acquire),
+                total
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(completed.load(Ordering::Acquire), total);
+        server_task.abort();
     }
 }
