@@ -50,8 +50,10 @@ use tower_http::cors::CorsLayer;
 mod constitution;
 mod notification_delivery;
 mod owner_calls;
+mod thread_reports;
 mod whale_soul;
 mod whales;
+use thread_reports::{close_child_outcome, list_child_outcomes, put_thread_pull_request};
 
 #[cfg(test)]
 use codewhale_dependencies::ExternalTool;
@@ -1777,6 +1779,7 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         threads: true,
         thread_graph: true,
         thread_child_outcomes: true,
+        thread_child_outcome_close: true,
         thread_pull_request_refs: true,
         thread_create_idempotency: true,
         exact_route_thread_create: true,
@@ -3310,6 +3313,11 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route(
             "/v1/threads/{id}/pull-request",
             axum::routing::put(put_thread_pull_request),
+        )
+        .route("/v1/child-outcomes", get(list_child_outcomes))
+        .route(
+            "/v1/threads/{id}/outcomes/{item_id}/close",
+            post(close_child_outcome),
         )
         .route(
             "/v1/fleet/runs/{run_id}/workers",
@@ -11416,42 +11424,6 @@ async fn update_thread(
     authority::update_thread(state, authority, id, req).await
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ThreadPullRequestBody {
-    url: String,
-    #[serde(default)]
-    repository: Option<String>,
-    #[serde(default)]
-    number: Option<u64>,
-    #[serde(default)]
-    state: Option<codewhale_engine::runtime_threads::ThreadPullRequestState>,
-    #[serde(default)]
-    head_sha: Option<String>,
-}
-
-async fn put_thread_pull_request(
-    State(state): State<RuntimeApiState>,
-    Path(id): Path<String>,
-    Json(body): Json<ThreadPullRequestBody>,
-) -> Result<Json<ThreadRecord>, ApiError> {
-    let pull_request = codewhale_engine::runtime_threads::ThreadPullRequestRef::from_github_url(
-        &body.url,
-        body.repository.as_deref(),
-        body.number,
-        body.state
-            .unwrap_or(codewhale_engine::runtime_threads::ThreadPullRequestState::Open),
-        body.head_sha.as_deref(),
-    )
-    .map_err(|error| ApiError::bad_request(error.to_string()))?;
-    let thread = state
-        .runtime_threads
-        .set_thread_pull_request(&id, pull_request)
-        .await
-        .map_err(map_thread_err)?;
-    Ok(Json(thread))
-}
-
 async fn resume_thread(
     State(state): State<RuntimeApiState>,
     Path(id): Path<String>,
@@ -18082,6 +18054,7 @@ fn map_thread_err(err: anyhow::Error) -> ApiError {
     let lower = message.to_ascii_lowercase();
     if (lower.starts_with("thread '") && lower.ends_with("' not found"))
         || lower.starts_with("thread not found:")
+        || lower.starts_with("outcome not found:")
     {
         ApiError::not_found(message)
     } else if message.starts_with("shell commands are restricted by ") {

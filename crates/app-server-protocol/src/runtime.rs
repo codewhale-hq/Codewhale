@@ -109,6 +109,8 @@ pub struct RuntimeCapabilities {
     #[serde(default)]
     pub thread_child_outcomes: bool,
     #[serde(default)]
+    pub thread_child_outcome_close: bool,
+    #[serde(default)]
     pub thread_pull_request_refs: bool,
     #[serde(default)]
     pub thread_create_idempotency: bool,
@@ -584,6 +586,7 @@ mod tests {
             threads: true,
             thread_graph: true,
             thread_child_outcomes: true,
+            thread_child_outcome_close: true,
             thread_pull_request_refs: true,
             thread_create_idempotency: true,
             exact_route_thread_create: true,

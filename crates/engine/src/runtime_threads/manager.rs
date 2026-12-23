@@ -1,7 +1,7 @@
 use super::*;
 use codewhale_app_server_protocol::runtime::watch_event::WatchEventReceipt;
 
-pub(crate) mod child_outcome;
+pub mod child_outcome;
 mod delegated_worker;
 pub(super) mod external_agent;
 pub mod history;
@@ -9693,6 +9693,7 @@ impl RuntimeThreadManager {
             }
             remove_file_if_exists(&self.store.events_path(thread_id)?)?;
             remove_file_if_exists(&self.store.goal_path(thread_id)?)?;
+            self.store.remove_open_outcomes(thread_id)?;
             self.store.remove_seed_journal(thread_id)?;
             self.store.remove_thread(thread_id)?;
             transaction.remove_thread_members(thread_id)?;

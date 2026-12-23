@@ -1689,9 +1689,22 @@ reads `Session "<title>" finished` (or `failed`, `stopped`, `interrupted`) and
   "pull_request_lookup": "skipped",
   "origin_turn_id": "turn_…",
   "terminal_seq": 17,
-  "finished_at": "2026-12-13T10:00:00Z"
+  "finished_at": "2026-12-13T10:00:00Z",
+  "workspace": "/repo/.codewhale-worktrees/widgets/codex-agent-parser-1a2b",
+  "branch": "codex/agent-parser-1a2b",
+  "base_revision": "0123456789abcdef0123456789abcdef01234567",
+  "head_revision": "89abcdef0123456789abcdef0123456789abcdef"
 }
 ```
+
+`workspace`, `branch`, `base_revision` and `head_revision` are present only when
+the child worked in a folder of its own. `base_revision` is the commit the
+folder started from, or the later commit it now shares with the parent after a
+rebase, so a diff against it shows the child's committed and uncommitted
+changes; it is `null` when neither is known.
+`head_revision` is the commit that folder was on when the outcome was saved; it
+does not cover uncommitted changes. The folder can be removed later, so a client
+checks it before offering it.
 
 `state` is `completed`, `failed`, `cancelled`, `interrupted` or
 `budget_exhausted`. `child_thread_id`, `pull_request` and `origin_turn_id` may
@@ -1712,6 +1725,21 @@ lookup. When `thread_pull_request_refs` is `true`, `PUT
 pull request that agrees with `repository` and `number`. `state` is `open`
 (default), `draft`, `merged` or `closed`. Summary rows and the thread record
 carry it as `pull_request`. Forks do not inherit it.
+
+When `thread_child_outcome_close` is `true`, an outcome stays open until a
+person closes it. Finishing, approving, merging a pull request or reconnecting
+never closes one.
+
+- `GET /v1/child-outcomes` returns `{"outcomes": [{"thread_id", "item"}],
+  "closed_agent_ids": []}`: each child's latest open outcome, newest first and
+  at most 200, and the children whose outcome was closed, the most recent 1024.
+  Open outcomes of archived or deleted homes are left out, as are open outcomes
+  posted before this capability existed; those can still be closed.
+- `POST /v1/threads/{id}/outcomes/{item_id}/close` sets
+  `metadata.child_outcome.closed_at`, emits `item.completed` with the updated
+  item and returns `{"item": …}`. Repeating it returns the same item. An
+  `item_id` that is not an outcome of that thread is `404`. A child that runs
+  again and settles posts a new, open outcome.
 
 ### Conversation modes
 
