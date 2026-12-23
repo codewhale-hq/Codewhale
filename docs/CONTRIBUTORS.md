@@ -45,6 +45,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 
 - **[1RB](https://github.com/1RB)** — corrected the Fleet role guide and the stale crate paths and script names in the contributor docs ([#7928](https://github.com/codewhale-hq/Codewhale/pull/7928), refs [#7926](https://github.com/codewhale-hq/Codewhale/issues/7926)).
 - **[abdelrahmanwesamgad](https://github.com/abdelrahmanwesamgad)** — made imported themes color every view ([#7933](https://github.com/codewhale-hq/Codewhale/pull/7933), fixes [#7930](https://github.com/codewhale-hq/Codewhale/issues/7930)).
+- **[NieZhuZhu](https://github.com/NieZhuZhu)** — fixed WeChat QR login retries, a full DingTalk reply queue, failed chat bridge message claims, slow lifecycle webhooks and inline comments in skill headers ([#7937](https://github.com/codewhale-hq/Codewhale/pull/7937), [#7938](https://github.com/codewhale-hq/Codewhale/pull/7938), [#7939](https://github.com/codewhale-hq/Codewhale/pull/7939), [#7940](https://github.com/codewhale-hq/Codewhale/pull/7940), [#7941](https://github.com/codewhale-hq/Codewhale/pull/7941)).
 - **[yunshu0909](https://github.com/yunshu0909)** — made the persistent terminal tools report a shell exit at once instead of waiting for the timeout ([#7934](https://github.com/codewhale-hq/Codewhale/pull/7934), refs [#7914](https://github.com/codewhale-hq/Codewhale/issues/7914)).
 
 </details>

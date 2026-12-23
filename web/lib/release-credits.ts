@@ -49,6 +49,7 @@ export const RELEASE_CONTRIBUTORS: string[] = [
 export const UNRELEASED_CONTRIBUTORS: string[] = [
   "@1RB",
   "@abdelrahmanwesamgad",
+  "@NieZhuZhu",
   "@yunshu0909",
 ];
 
