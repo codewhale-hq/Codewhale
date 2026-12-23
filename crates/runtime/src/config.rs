@@ -3,10 +3,7 @@
 use codewhale_config::extension_host::{ExtensionHostConfig, PluginSettings};
 use codewhale_config::opencode_go_models;
 use codewhale_config::provider_preserves_custom_base_url_model;
-use codewhale_config::{
-    base_url_host, default_snapshots_enabled, resolve_xiaomi_mimo_base_url,
-    xiaomi_mimo_base_url_for_mode, xiaomi_mimo_mode_uses_standard_endpoint,
-};
+use codewhale_config::{base_url_host, default_snapshots_enabled, resolve_xiaomi_mimo_base_url};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -37,6 +34,11 @@ use codewhale_config::hooks::HooksConfig;
 // visibility; `has_api_key_for` is a thin wrapper over it (#pi-auth-port).
 mod credential_resolve;
 pub use credential_resolve::resolve_credential_source;
+mod xiaomi_mimo_env;
+use xiaomi_mimo_env::provider_env_api_key_named_for_route;
+pub use xiaomi_mimo_env::{
+    provider_env_api_key_var_for_route, xiaomi_mimo_env_api_key_named, xiaomi_mimo_env_api_key_vars,
+};
 mod session_provider_keys;
 pub use session_provider_keys::{SessionProviderKeyAdmission, SessionProviderKeys};
 mod subagent_limits;
@@ -5637,8 +5639,8 @@ impl Config {
                 .filter(|name| !name.is_empty())
                 .and_then(|name| std::env::var(name).ok())
                 .filter(|value| !value.trim().is_empty());
-            let env_api_key =
-                xiaomi_mimo_env_api_key_for_runtime(mode, configured_base_url.as_deref());
+            let env_api_key = xiaomi_mimo_env_api_key_named(mode, configured_base_url.as_deref())
+                .map(|(_, value)| value);
             let api_key = config_api_key
                 .or(bound_api_key.as_deref())
                 .or(env_api_key.as_deref());
@@ -6554,23 +6556,12 @@ impl Config {
         // 3. Ambient provider environment variables are scoped to official
         // endpoints. Never send an official-provider export to a custom host.
         if !self.should_skip_secret_store_for_provider(&identity)
-            && provider == ProviderKind::XiaomiMimo
-        {
-            let mode = self
-                .provider_config_for(&identity)
-                .and_then(|provider| provider.mode.as_deref());
-            if let Some(value) =
-                xiaomi_mimo_env_api_key_for_runtime(mode, Some(&self.active_route_base_url()))
-                && !value.trim().is_empty()
-            {
-                return Ok((
-                    value,
-                    format!("env var ({})", provider.provider().env_vars().join(" / ")),
-                ));
-            }
-        }
-        if !self.should_skip_secret_store_for_provider(&identity)
-            && let Some((name, value)) = provider_env_api_key_named(provider)
+            && let Some((name, value)) = provider_env_api_key_named_for_route(
+                provider,
+                self.provider_config_for(&identity)
+                    .and_then(|entry| entry.mode.as_deref()),
+                Some(&self.active_route_base_url()),
+            )
         {
             return Ok((value, format!("env var {name}")));
         }
@@ -9312,51 +9303,6 @@ fn provider_entry_uses_custom_base_url(provider: ProviderKind, entry: &ProviderC
         .is_some_and(|base_url| provider_preserves_custom_base_url_model(provider, base_url))
 }
 
-fn xiaomi_mimo_base_url_uses_token_plan(base_url: &str) -> bool {
-    let normalized = normalize_base_url(base_url).to_ascii_lowercase();
-    normalized == XIAOMI_MIMO_TOKEN_PLAN_CN_BASE_URL
-        || normalized == XIAOMI_MIMO_TOKEN_PLAN_SGP_BASE_URL
-        || normalized == XIAOMI_MIMO_TOKEN_PLAN_AMS_BASE_URL
-}
-
-fn xiaomi_mimo_env_var(candidates: &[&str]) -> Option<String> {
-    candidates.iter().find_map(|name| {
-        std::env::var(name)
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-    })
-}
-
-fn xiaomi_mimo_env_api_key_for_runtime(
-    mode: Option<&str>,
-    base_url: Option<&str>,
-) -> Option<String> {
-    const TOKEN_PLAN_ENV_VARS: &[&str] =
-        &["XIAOMI_MIMO_TOKEN_PLAN_API_KEY", "MIMO_TOKEN_PLAN_API_KEY"];
-    const STANDARD_ENV_VARS: &[&str] = &["XIAOMI_MIMO_API_KEY", "XIAOMI_API_KEY", "MIMO_API_KEY"];
-
-    let normalized_mode =
-        mode.map(|value| value.trim().to_ascii_lowercase().replace(['_', ' '], "-"));
-    let standard_selected = normalized_mode
-        .as_deref()
-        .is_some_and(xiaomi_mimo_mode_uses_standard_endpoint)
-        || base_url.is_some_and(xiaomi_mimo_base_url_is_pay_as_you_go);
-    if standard_selected {
-        return xiaomi_mimo_env_var(STANDARD_ENV_VARS);
-    }
-
-    let token_plan_selected = normalized_mode
-        .as_deref()
-        .and_then(xiaomi_mimo_base_url_for_mode)
-        .is_some()
-        || base_url.is_some_and(xiaomi_mimo_base_url_uses_token_plan);
-    if token_plan_selected {
-        return xiaomi_mimo_env_var(TOKEN_PLAN_ENV_VARS);
-    }
-
-    xiaomi_mimo_env_var(TOKEN_PLAN_ENV_VARS).or_else(|| xiaomi_mimo_env_var(STANDARD_ENV_VARS))
-}
-
 fn wire_config_prefers_anthropic(wire: Option<&str>) -> bool {
     codewhale_config::provider::wire_dialect_prefers_anthropic(wire)
 }
@@ -9428,13 +9374,6 @@ fn resolve_deepseek_base_url_for_tui(
     } else {
         DEFAULT_DEEPSEEK_BASE_URL.to_string()
     }
-}
-
-fn xiaomi_mimo_base_url_is_pay_as_you_go(base_url: &str) -> bool {
-    matches!(
-        normalize_base_url(base_url).to_ascii_lowercase().as_str(),
-        "https://api.xiaomimimo.com" | "https://api.xiaomimimo.com/v1"
-    )
 }
 
 fn base_url_is_custom_for_provider(provider: ProviderKind, base_url: &str) -> bool {
@@ -11953,7 +11892,14 @@ pub fn active_provider_env_api_key_source(config: &Config) -> Option<String> {
     if config.should_skip_secret_store_for_provider(&identity) {
         return None;
     }
-    provider_env_api_key_named(provider).map(|(name, _)| name.to_string())
+    provider_env_api_key_var_for_route(
+        provider,
+        config
+            .provider_config_for(&identity)
+            .and_then(|entry| entry.mode.as_deref()),
+        Some(&config.active_route_base_url()),
+    )
+    .map(str::to_string)
 }
 
 #[must_use]
