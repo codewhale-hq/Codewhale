@@ -3223,3 +3223,76 @@ async fn a_role_reaches_saves_acp_documents_and_both_history_sources() -> Result
     assert_eq!(fixture.roles(&from_document).await?, reviewer());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_saved_history_fork_of_a_worker_chat_keeps_the_parents_limit() -> Result<()> {
+    use codewhale_engine::runtime_threads::manager::CreateThreadRequest;
+    use codewhale_protocol::{CanonicalHistorySource, CanonicalThreadMutation};
+    let _env = lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", root.join("home"));
+    let fixture = HistoryOperationFixture::new(&root).await?;
+    let asks = fixture
+        .runtime
+        .create_thread(CreateThreadRequest {
+            workspace: Some(fixture.workspace.clone()),
+            permission_posture: Some("ask".into()),
+            ..Default::default()
+        })
+        .await?;
+    for (session, origin, expected) in [
+        (
+            "worker-session",
+            Some(codewhale_engine::runtime_threads::ThreadOrigin::Subagent),
+            "ask",
+        ),
+        ("own-session", None, "full_access"),
+    ] {
+        let source = fixture
+            .runtime
+            .create_thread(CreateThreadRequest {
+                workspace: Some(fixture.workspace.clone()),
+                permission_posture: Some("full_access".into()),
+                child_posture: Some("full_access".into()),
+                trust_mode: Some(true),
+                parent_thread_id: Some(asks.id.clone()),
+                parent_edge_kind: Some(codewhale_engine::runtime_threads::ThreadEdgeKind::Spawned),
+                origin,
+                ..Default::default()
+            })
+            .await?;
+        crate::runtime_api::sessions::initialize_empty_session(
+            &fixture.runtime,
+            &fixture.sessions_dir,
+            &source.id,
+            session,
+        )
+        .await
+        .map_err(|error| anyhow::anyhow!(error.message))?;
+        let snapshot = fixture.snapshot(&source.id).await?;
+        let receipt = fixture
+            .submit(&fixture.mutation(
+                &format!("fork-{session}"),
+                CanonicalThreadMutation::Fork {
+                    source: CanonicalHistorySource::Thread {
+                        runtime_thread_id: source.id.clone(),
+                        expected_document_digest: snapshot.document_digest,
+                    },
+                    options: Default::default(),
+                    selected_entry_id: None,
+                },
+            ))
+            .await?;
+        let forked = fixture
+            .runtime
+            .get_thread(&receipt.runtime_thread_id)
+            .await?;
+        assert_eq!(forked.origin, None);
+        assert_eq!(forked.permission_posture.as_deref(), Some(expected));
+        assert_eq!(forked.child_posture.as_deref(), Some(expected));
+        assert_eq!(forked.auto_approve, origin.is_none());
+        assert_eq!(forked.trust_mode, origin.is_none());
+    }
+    Ok(())
+}

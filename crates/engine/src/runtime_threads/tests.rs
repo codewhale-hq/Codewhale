@@ -21181,7 +21181,7 @@ fn mode_only_override_preserves_legacy_full_access_posture() -> Result<()> {
 /// one UserMessage item carrying `user_text` in `detail` plus one
 /// AgentMessage item. Turn `created_at` is monotonically increasing
 /// so the chronological sort in `list_turns_for_thread` is stable.
-fn seed_turns_with_user_messages(
+pub(super) fn seed_turns_with_user_messages(
     manager: &RuntimeThreadManager,
     thread_id: &str,
     user_texts: &[&str],

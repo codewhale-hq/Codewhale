@@ -749,7 +749,8 @@ pub(super) async fn create_thread_job(
             ));
         }
     }
-    if !thread.allow_shell {
+    let trusted = state.runtime_threads.thread_trusts_workspace(&thread);
+    if !state.runtime_threads.thread_allows_shell(&thread) {
         return Err(ApiError::forbidden(
             "this thread does not allow shell commands",
         ));
@@ -845,7 +846,7 @@ pub(super) async fn create_thread_job(
                         .with_code("job_operation_workspace_changed"));
                 }
                 let raw_cwd = request.cwd.as_deref().unwrap_or(".");
-                let cwd = resolve_job_cwd(&workspace, raw_cwd, thread.trust_mode)?;
+                let cwd = resolve_job_cwd(&workspace, raw_cwd, trusted)?;
                 let cwd_path = std::path::PathBuf::from(&cwd);
                 for mut record in transaction.list().map_err(operation_error)? {
                     let (operation, _) =

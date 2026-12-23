@@ -11427,6 +11427,7 @@ impl RuntimeThreadManager {
                 thread.permission_posture.as_deref(),
                 thread.auto_approve,
             );
+            let policy_patch = policy_patch.map(|policy| self.capped_turn(&thread, true, policy).0);
             if changes.contains_key("whale_id")
                 && let Some(saved) = whale_child_posture.as_deref()
             {
@@ -11688,6 +11689,7 @@ impl RuntimeThreadManager {
                 || changes.contains_key("allow_shell")
                 || changes.contains_key("mode");
 
+            self.cap_delegated_update(&mut thread, &mut changes);
             let evicted_engine = if changes.is_empty() {
                 None
             } else {
@@ -13160,7 +13162,7 @@ impl RuntimeThreadManager {
         forked.archived = false;
         forked.last_read = None;
         forked.parent_thread_id = Some(source.id.clone());
-        forked.origin = None;
+        self.detach_fork(&mut forked, &source);
         forked.parent_edge_kind = Some(super::ThreadEdgeKind::Fork);
         forked.pull_request = None;
 
@@ -13831,7 +13833,7 @@ impl RuntimeThreadManager {
         forked.archived = false;
         forked.last_read = None;
         forked.parent_thread_id = Some(source.id.clone());
-        forked.origin = None;
+        self.detach_fork(&mut forked, &source);
         forked.parent_edge_kind = Some(super::ThreadEdgeKind::Fork);
         forked.pull_request = None;
 
@@ -16780,7 +16782,6 @@ impl RuntimeThreadManager {
         // start_turn_accepts_dynamic_tools_and_environment_id on windows-latest,
         // STATUS_STACK_OVERFLOW). Box::pin moves the whole frame to the heap so
         // no caller's stack carries it; behavior is unchanged.
-        let direct_message = launch.is_none();
         Box::pin(async move {
         // Keep config publication and turn admission in one ordering domain.
         // This read lease spans route/classifier resolution and the durable
@@ -16794,6 +16795,7 @@ impl RuntimeThreadManager {
         };
         let allow_completed_lease = derived_launch.as_ref().is_some_and(|(_, allow)| *allow);
         let binding_to_install = launch.or_else(|| derived_launch.map(|(binding, _)| binding));
+        let direct_message = binding_to_install.is_none();
         let _config_admission = if let Some(assignment) = binding_to_install {
             let guard = self.config_admission.write().await;
             self.bind_native_worker(thread_id, assignment, allow_completed_lease)
@@ -16895,6 +16897,7 @@ impl RuntimeThreadManager {
                     thread.auto_approve,
                 )
             };
+        let (policy, may_shell, may_trust) = self.capped_turn(&thread, direct_message, policy);
         let mode = policy.mode;
         let mut cfg_snapshot = self.config.read().clone();
         for path in &thread.add_dirs {
@@ -16970,8 +16973,9 @@ impl RuntimeThreadManager {
             .or(thread_reasoning_preference)
             .or(configured_reasoning_preference);
         let allow_shell = req.allow_shell.unwrap_or(thread.allow_shell)
+            && may_shell
             && assignment.as_ref().is_none_or(|binding| binding.runtime.authority.shell != crate::tools::spec::ToolShellAuthority::None);
-        let trust_mode = req.trust_mode.unwrap_or(thread.trust_mode);
+        let trust_mode = req.trust_mode.unwrap_or(thread.trust_mode) && may_trust;
         let auto_approve = policy.auto_approve();
         let mut allowed_tools = req
             .allowed_tools
@@ -19183,12 +19187,11 @@ source_usage_records: Default::default(),
                 self.active.lock().await.engines.is_empty(),
                 "Runtime engines started before worker authority admission"
             );
-            manager
-                .write()
-                .await
-                .set_thread_host(Arc::new(RuntimeThreadSubagentHost {
+            manager.write().await.set_thread_host(Arc::new(
+                delegated_worker::RuntimeThreadSubagentHost {
                     manager: Arc::downgrade(self),
-                }));
+                },
+            ));
             *selected = Some(manager);
         }
         Ok(())
@@ -19350,10 +19353,11 @@ source_usage_records: Default::default(),
             thread.permission_posture.as_deref(),
             thread.auto_approve,
         );
+        let (policy, may_shell, may_trust) = self.capped_turn(thread, true, policy);
         let authority = crate::core::authority::TurnAuthority::from_effective_fields(
             policy.mode,
-            thread.allow_shell,
-            thread.trust_mode,
+            thread.allow_shell && may_shell,
+            thread.trust_mode && may_trust,
             policy.auto_approve(),
             policy.permission,
         );
@@ -23428,67 +23432,6 @@ pub(super) fn runtime_policy_with_overrides(
         None => Some(inherited.permission_wire()),
     };
     RuntimePolicyProjection::from_request(requested_mode, requested_permission, auto_approve)
-}
-
-struct RuntimeThreadSubagentHost {
-    manager: std::sync::Weak<RuntimeThreadManager>,
-}
-
-impl crate::tools::subagent::SubAgentThreadHost for RuntimeThreadSubagentHost {
-    fn ensure_subagent_thread(
-        &self,
-        reg: crate::tools::subagent::SubAgentThreadRegistration,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>> {
-        let manager = self.manager.upgrade();
-        Box::pin(async move {
-            let manager = manager.context("RuntimeThreadManager was dropped")?;
-            let thread_id = crate::fleet::manager::FleetManager::reserved_subagent_thread_id(
-                &reg.workspace,
-                &reg.agent_id,
-            );
-            if let Ok(existing) = manager.load_thread_record(&thread_id)
-                && !existing.archived
-            {
-                return Ok(existing.id);
-            }
-            let parent_thread_id = reg
-                .parent_thread_id
-                .filter(|parent| manager.load_thread_record(parent).is_ok());
-            let model = reg
-                .model
-                .filter(|model| !model.trim().is_empty() && !model.eq_ignore_ascii_case("auto"));
-            let thread = manager
-                .create_thread_with_reserved_id(
-                    CreateThreadRequest {
-                        operation_key: Some(format!("subagent-{thread_id}")),
-                        workspace: Some(reg.workspace),
-                        mode: Some("agent".to_string()),
-                        allow_shell: Some(reg.allow_shell),
-                        auto_approve: Some(true),
-                        parent_thread_id,
-                        parent_edge_kind: Some(super::ThreadEdgeKind::Spawned),
-                        origin: Some(ThreadOrigin::Subagent),
-                        task_id: Some(reg.agent_id),
-                        model,
-                        allowed_tools: reg.allowed_tools,
-                        disallowed_tools: reg.disallowed_tools,
-                        ..Default::default()
-                    },
-                    None,
-                    None,
-                    Some(thread_id),
-                )
-                .await?;
-            Ok(thread.id)
-        })
-    }
-
-    fn reports_child_outcomes(&self, parent_thread_id: &str) -> Result<bool> {
-        self.manager
-            .upgrade()
-            .context("RuntimeThreadManager was dropped")?
-            .thread_reports_child_outcomes(parent_thread_id)
-    }
 }
 
 /// Compatibility parser retained for focused Runtime tests.
