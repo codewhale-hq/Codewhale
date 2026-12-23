@@ -251,14 +251,19 @@ pub(super) fn animate_pending_translation(app: &mut App, translation_pending: bo
     let next = translation_placeholder_frame(app);
 
     let target_idx = app.active_cell.as_ref().and_then(|active| {
-        active.entries().iter().enumerate().rev().find_map(|(idx, cell)| {
-            matches!(
-                cell,
-                HistoryCell::Thinking { content, .. }
-                    if content.starts_with(base) && *content != next
-            )
-            .then_some(idx)
-        })
+        active
+            .entries()
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(idx, cell)| {
+                matches!(
+                    cell,
+                    HistoryCell::Thinking { content, .. }
+                        if content.starts_with(base) && *content != next
+                )
+                .then_some(idx)
+            })
     });
     if let Some(idx) = target_idx
         && let Some(active) = app.active_cell.as_mut()

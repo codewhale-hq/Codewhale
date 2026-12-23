@@ -53,8 +53,12 @@ impl HighlightBlockCache {
         Some(Arc::clone(&entry.spans))
     }
 
-    fn insert(&mut self, key: HighlightCacheKey, spans: Arc<Vec<Vec<Span<'static>>>>) {
-        let entry_bytes = estimate_entry_bytes(&key, &spans);
+    fn insert_sized(
+        &mut self,
+        key: HighlightCacheKey,
+        spans: Arc<Vec<Vec<Span<'static>>>>,
+        entry_bytes: usize,
+    ) {
         if entry_bytes > MAX_ENTRY_BYTES {
             return;
         }
@@ -115,10 +119,21 @@ fn color_depth_tag(depth: palette::ColorDepth) -> u8 {
     }
 }
 
+fn estimate_source_key_bytes(language: &str, lines: &[&str]) -> usize {
+    language
+        .len()
+        .saturating_add(
+            lines
+                .iter()
+                .map(|line| line.len().saturating_add(24))
+                .sum::<usize>(),
+        )
+        .saturating_add(64)
+}
+
 fn estimate_entry_bytes(key: &HighlightCacheKey, spans: &[Vec<Span<'static>>]) -> usize {
-    let key_bytes = key.language.len()
-        + key.lines.iter().map(|line| line.len() + 24).sum::<usize>()
-        + 64;
+    let key_bytes =
+        key.language.len() + key.lines.iter().map(|line| line.len() + 24).sum::<usize>() + 64;
     let span_bytes = spans
         .iter()
         .map(|line| {
@@ -137,7 +152,13 @@ pub(crate) fn highlight_code_block(
     base_style: Style,
     palette_mode: palette::PaletteMode,
 ) -> Vec<Vec<Span<'static>>> {
-    highlight_code_block_with_depth(language, lines, base_style, palette_mode, syntax_color_depth())
+    highlight_code_block_with_depth(
+        language,
+        lines,
+        base_style,
+        palette_mode,
+        syntax_color_depth(),
+    )
 }
 
 pub(crate) fn highlight_code_block_with_depth(
@@ -161,6 +182,21 @@ pub(crate) fn highlight_code_block_with_depth(
             .collect();
     };
 
+    if estimate_source_key_bytes(&syntax.name, lines) > MAX_ENTRY_BYTES {
+        #[cfg(any(test, feature = "test-support"))]
+        HIGHLIGHT_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            cache.misses = cache.misses.saturating_add(1);
+        });
+        return highlight_code_block_uncached_with_syntax(
+            syntax,
+            lines,
+            base_style,
+            palette_mode,
+            color_depth,
+        );
+    }
+
     let key = HighlightCacheKey {
         language: syntax.name.clone(),
         lines: lines.iter().map(|line| (*line).to_owned()).collect(),
@@ -173,21 +209,23 @@ pub(crate) fn highlight_code_block_with_depth(
         return (*hit).clone();
     }
 
-    let computed = Arc::new(highlight_code_block_uncached_with_syntax(
+    let output = highlight_code_block_uncached_with_syntax(
         syntax,
         lines,
         base_style,
         palette_mode,
         color_depth,
-    ));
-    let output = (*computed).clone();
+    );
+    let entry_bytes = estimate_entry_bytes(&key, &output);
     HIGHLIGHT_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         #[cfg(any(test, feature = "test-support"))]
         {
             cache.misses = cache.misses.saturating_add(1);
         }
-        cache.insert(key, computed);
+        if entry_bytes <= MAX_ENTRY_BYTES {
+            cache.insert_sized(key, Arc::new(output.clone()), entry_bytes);
+        }
     });
     output
 }
@@ -254,7 +292,10 @@ mod tests {
             "    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }",
             "}",
         ];
-        let base_styles = [Style::default(), Style::default().bg(Color::Rgb(16, 20, 24))];
+        let base_styles = [
+            Style::default(),
+            Style::default().bg(Color::Rgb(16, 20, 24)),
+        ];
         let palettes = [
             palette::PaletteMode::Dark,
             palette::PaletteMode::Light,

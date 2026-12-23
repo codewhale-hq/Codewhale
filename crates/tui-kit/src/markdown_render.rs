@@ -1497,7 +1497,9 @@ fn highlight_code_block(
     crate::highlight_cache::highlight_code_block(language, lines, base_style, palette_mode)
 }
 
-pub(crate) fn find_code_syntax(language: &str) -> Option<&'static syntect::parsing::SyntaxReference> {
+pub(crate) fn find_code_syntax(
+    language: &str,
+) -> Option<&'static syntect::parsing::SyntaxReference> {
     let syntaxes = syntax_set();
     syntaxes
         .find_syntax_by_token(language)

@@ -2,9 +2,9 @@ pub mod agent_card;
 pub mod attachment_preview;
 pub mod key_hint;
 pub mod pending_input_preview;
-mod permission_changes;
 #[cfg(test)]
 mod perf_cache_tests;
+mod permission_changes;
 mod renderable;
 mod revisions;
 pub mod tool_card;
@@ -323,17 +323,18 @@ impl ChatWidget {
             }),
         );
         let provisional_action_owner = app.transcript_action_owner();
-        let (active_entries, active_revisions): (&[HistoryCell], &[u64]) = app
-            .active_cell
-            .as_ref()
-            .map_or((&[], &[]), |active| (active.entries(), active.entry_revisions()));
+        let (active_entries, active_revisions): (&[HistoryCell], &[u64]) =
+            app.active_cell.as_ref().map_or((&[], &[]), |active| {
+                (active.entries(), active.entry_revisions())
+            });
         let history_len = app.history.len();
         // Cache the group projection, not the whole frame: filtered refs and
         // transcript bookkeeping below still walk the retained history.
         let open_tail = app.turn_fold_open_tail();
         let open_turn_user_index = app.active_turn_user_index;
         let echoed_queued_users = app.echoed_queued_user_count();
-        let cache_key_matches = app.tool_run_cache.history_version == app.projection_history_version()
+        let cache_key_matches = app.tool_run_cache.history_version
+            == app.projection_history_version()
             && app.tool_run_cache.history_len == history_len
             && app.tool_run_cache.active_cell_revision == app.active_cell_revision
             && app.tool_run_cache.active_len == active_entries.len()
@@ -440,6 +441,7 @@ impl ChatWidget {
                     fold_hidden.extend(members.skip(1));
                 }
             }
+            let projection_history_version = app.projection_history_version();
             let cache = &mut app.tool_run_cache;
             #[cfg(test)]
             {
@@ -479,7 +481,7 @@ impl ChatWidget {
                     .extend(run.start + 1..run.start + run.count);
             }
             cache.superseded_todos = superseded_todos;
-            cache.history_version = app.projection_history_version();
+            cache.history_version = projection_history_version;
             cache.history_len = history_len;
             cache.active_cell_revision = app.active_cell_revision;
             cache.active_len = active_entries.len();
@@ -516,7 +518,10 @@ impl ChatWidget {
                     .map(history_entry_revision),
             );
             for i in 0..active_entries.len() {
-                let entry_rev = active_revisions.get(i).copied().unwrap_or(app.active_cell_revision);
+                let entry_rev = active_revisions
+                    .get(i)
+                    .copied()
+                    .unwrap_or(app.active_cell_revision);
                 cell_revisions.push(active_entry_revision(entry_rev, (i as u64).wrapping_add(1)));
             }
             // Build identity mapping: filtered index == original index.
@@ -559,8 +564,14 @@ impl ChatWidget {
                 } else {
                     let active_index = original - history_len;
                     filtered_cells.push(&active_entries[active_index]);
-                    let entry_rev = active_revisions.get(active_index).copied().unwrap_or(active_rev);
-                    filtered_revs.push(active_entry_revision(entry_rev, (active_index as u64).wrapping_add(1)));
+                    let entry_rev = active_revisions
+                        .get(active_index)
+                        .copied()
+                        .unwrap_or(active_rev);
+                    filtered_revs.push(active_entry_revision(
+                        entry_rev,
+                        (active_index as u64).wrapping_add(1),
+                    ));
                 }
             }
             for &slot in &filtered.summary_slots {

@@ -5777,6 +5777,7 @@ impl App {
     /// Invalidate only committed live rows. The translation placeholder path
     /// already bumps the whole active-cell cache when it changes, so the UI
     /// uses this narrower path to avoid bumping that revision twice.
+    #[cfg(test)]
     pub(crate) fn mark_live_history_motion_updated(&mut self) {
         self.mark_live_motion_updated_inner(false);
     }

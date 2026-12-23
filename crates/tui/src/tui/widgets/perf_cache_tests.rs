@@ -2,22 +2,18 @@ use std::time::Instant;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::widgets::Widget;
 
 use crate::tui::active_cell::ActiveCell;
 use crate::tui::app::{App, ToolCollapseMode};
-use crate::tui::history::{ExecCell, ExecSource, GenericToolCell, HistoryCell, ToolCell, ToolStatus};
+use crate::tui::history::{
+    ExecCell, ExecSource, GenericToolCell, HistoryCell, ToolCell, ToolStatus,
+};
+use crate::tui::test_support::{test_app_with_options, test_tui_options};
 use crate::tui::widgets::ChatWidget;
+use crate::tui::widgets::renderable::Renderable;
 
 fn test_app() -> App {
-    let mut app = App::new(
-        std::env::temp_dir(),
-        codewhale_config::ProviderKind::Anthropic,
-        "test-model".to_string(),
-        None,
-        None,
-        codewhale_config::AgentMode::Agent,
-    );
+    let mut app = test_app_with_options(test_tui_options(std::env::temp_dir()));
     app.low_motion = true;
     app.tool_collapse_mode = ToolCollapseMode::Compact;
     app.tool_collapse_threshold = 3;
@@ -119,7 +115,7 @@ fn streaming_text_appends_skip_collapse_projection_rebuild_while_tool_and_active
     assert_eq!(app.tool_run_cache.projection_builds, 3);
 
     if let Some(HistoryCell::Tool(ToolCell::Generic(generic))) = app.history.get_mut(0) {
-        generic.status = ToolStatus::Error;
+        generic.status = ToolStatus::Failed;
     }
     app.bump_history_cell(0);
     let _ = render(&mut app);

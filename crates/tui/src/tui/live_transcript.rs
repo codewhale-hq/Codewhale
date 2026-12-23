@@ -320,62 +320,117 @@ impl LiveTranscriptOverlay {
         }
     }
 
+    fn options_match_without_checkpoints(
+        a: TranscriptRenderOptions,
+        mut b: TranscriptRenderOptions,
+    ) -> bool {
+        b.thinking_checkpoints = a.thinking_checkpoints;
+        a == b
+    }
+
+    fn cell_wrap_revision(snap: &CellSnapshot, options: TranscriptRenderOptions) -> u64 {
+        if !matches!(
+            snap.cell,
+            HistoryCell::Thinking {
+                streaming: true,
+                ..
+            }
+        ) {
+            return snap.revision;
+        }
+        let cp = options.thinking_checkpoints;
+        let mut h = snap.revision ^ 0xcbf2_9ce4_8422_2325u64;
+        for slot in cp.excerpts {
+            let (tag, start, end) = match slot {
+                Some((s, e)) => (1u64, s as u64, e as u64),
+                None => (0u64, 0u64, 0u64),
+            };
+            for v in [tag, start, end] {
+                h = (h ^ v).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        for v in [cp.tail as u64, u64::from(cp.emphasis)] {
+            h = (h ^ v).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    }
+
     fn flatten_incremental(&self, previous: Option<FlatCache>, key: FlatKey) -> FlatCache {
         let width = key.width.max(1);
         let highlighted_cell_idx = self.resolve_highlighted_cell_idx();
 
-        let (mut cell_keys, mut cell_line_offsets, mut out, mut out_links, mut highlighted_range, prefix_len) =
-            match previous {
-                Some(mut prev)
-                    if prev.key.width == width && prev.key.options == key.options =>
-                {
-                    let common = prev
-                        .cell_keys
-                        .iter()
-                        .zip(self.snapshots.iter())
-                        .take_while(|(&(id, rev), snap)| id == snap.id && rev == snap.revision)
-                        .count();
-                    let mut prefix = common;
-                    if prev.highlighted_cell_idx != highlighted_cell_idx {
-                        if let Some(old_h) = prev.highlighted_cell_idx {
-                            prefix = prefix.min(old_h);
-                        }
-                        if let Some(new_h) = highlighted_cell_idx {
-                            prefix = prefix.min(new_h);
-                        }
+        let (
+            mut cell_keys,
+            mut cell_line_offsets,
+            mut out,
+            mut out_links,
+            mut highlighted_range,
+            prefix_len,
+        ) = match previous {
+            Some(mut prev)
+                if prev.key.width == width
+                    && Self::options_match_without_checkpoints(prev.key.options, key.options) =>
+            {
+                let checkpoints_changed =
+                    prev.key.options.thinking_checkpoints != key.options.thinking_checkpoints;
+                let common = prev
+                    .cell_keys
+                    .iter()
+                    .zip(self.snapshots.iter())
+                    .take_while(|&(&(id, rev), snap)| {
+                        id == snap.id
+                            && rev == snap.revision
+                            && !(checkpoints_changed
+                                && matches!(
+                                    snap.cell,
+                                    HistoryCell::Thinking {
+                                        streaming: true,
+                                        ..
+                                    }
+                                ))
+                    })
+                    .count();
+                let mut prefix = common;
+                if prev.highlighted_cell_idx != highlighted_cell_idx {
+                    if let Some(old_h) = prev.highlighted_cell_idx {
+                        prefix = prefix.min(old_h);
                     }
-                    let keep_lines = if prefix == prev.cell_line_offsets.len() {
-                        prev.flat.lines.len()
-                    } else {
-                        prev.cell_line_offsets[prefix]
-                    };
-                    prev.flat.lines.truncate(keep_lines);
-                    prev.flat.line_links.truncate(keep_lines);
-                    prev.cell_keys.truncate(prefix);
-                    prev.cell_line_offsets.truncate(prefix);
-                    let kept_highlight = if highlighted_cell_idx.is_some_and(|h| h < prefix) {
-                        prev.flat.highlighted_range
-                    } else {
-                        None
-                    };
-                    (
-                        prev.cell_keys,
-                        prev.cell_line_offsets,
-                        prev.flat.lines,
-                        prev.flat.line_links,
-                        kept_highlight,
-                        prefix,
-                    )
+                    if let Some(new_h) = highlighted_cell_idx {
+                        prefix = prefix.min(new_h);
+                    }
                 }
-                _ => (
-                    Vec::with_capacity(self.snapshots.len()),
-                    Vec::with_capacity(self.snapshots.len()),
-                    Vec::new(),
-                    Vec::new(),
-                    None,
-                    0,
-                ),
-            };
+                let keep_lines = if prefix == prev.cell_line_offsets.len() {
+                    prev.flat.lines.len()
+                } else {
+                    prev.cell_line_offsets[prefix]
+                };
+                prev.flat.lines.truncate(keep_lines);
+                prev.flat.line_links.truncate(keep_lines);
+                prev.cell_keys.truncate(prefix);
+                prev.cell_line_offsets.truncate(prefix);
+                let kept_highlight = if highlighted_cell_idx.is_some_and(|h| h < prefix) {
+                    prev.flat.highlighted_range
+                } else {
+                    None
+                };
+                (
+                    prev.cell_keys,
+                    prev.cell_line_offsets,
+                    prev.flat.lines,
+                    prev.flat.line_links,
+                    kept_highlight,
+                    prefix,
+                )
+            }
+            _ => (
+                Vec::with_capacity(self.snapshots.len()),
+                Vec::with_capacity(self.snapshots.len()),
+                Vec::new(),
+                Vec::new(),
+                None,
+                0,
+            ),
+        };
 
         let mut cache = self.cache.borrow_mut();
         cache.ensure_capacity(self.snapshots.len().saturating_mul(2));
@@ -390,7 +445,8 @@ impl LiveTranscriptOverlay {
                     .map(|rendered| (rendered.line.clone(), rendered.links.clone()))
                     .unzip()
             };
-            let (lines, mut line_links) = match cache.get(snap.id, width, snap.revision) {
+            let wrap_rev = Self::cell_wrap_revision(snap, self.options);
+            let (lines, mut line_links) = match cache.get(snap.id, width, wrap_rev) {
                 Some(cached) => split(cached),
                 None => {
                     let rendered = snap
@@ -403,7 +459,7 @@ impl LiveTranscriptOverlay {
                         })
                         .collect::<Vec<_>>();
                     let split_lines = split(&rendered);
-                    cache.insert(snap.id, width, snap.revision, rendered);
+                    cache.insert(snap.id, width, wrap_rev, rendered);
                     split_lines
                 }
             };
@@ -1346,6 +1402,8 @@ mod tests {
     #[test]
     fn flatten_rebuilds_only_from_first_changed_entry_and_matches_cold_output() {
         let mut incremental = LiveTranscriptOverlay::new();
+        incremental.options.low_motion = true;
+        incremental.options.motion_mode = crate::tui::motion::MotionMode::Still;
         let initial = vec![
             user("turn 0"),
             assistant("answer 0", false),
@@ -1369,6 +1427,8 @@ mod tests {
         assert_eq!(incremental.flatten_rebuilt_cells.get(), 7);
 
         let mut cold = LiveTranscriptOverlay::new();
+        cold.options.low_motion = true;
+        cold.options.motion_mode = crate::tui::motion::MotionMode::Still;
         let mut expected_cells = initial;
         expected_cells[5] = assistant("streaming more", true);
         install_snapshots(&mut cold, expected_cells.clone());
@@ -1385,7 +1445,10 @@ mod tests {
         cold.set_backtrack_preview(0);
         let cold_preview = cold.flattened(width);
         assert_eq!(inc_preview.lines, cold_preview.lines);
-        assert_eq!(inc_preview.highlighted_range, cold_preview.highlighted_range);
+        assert_eq!(
+            inc_preview.highlighted_range,
+            cold_preview.highlighted_range
+        );
         drop(inc_preview);
         drop(cold_preview);
 
@@ -1396,6 +1459,8 @@ mod tests {
         let inc_trunc = incremental.flattened(width);
         assert_eq!(incremental.flatten_rebuilt_cells.get(), 11);
         let mut cold_trunc_view = LiveTranscriptOverlay::new();
+        cold_trunc_view.options.low_motion = true;
+        cold_trunc_view.options.motion_mode = crate::tui::motion::MotionMode::Still;
         install_snapshots(&mut cold_trunc_view, expected_cells[..4].to_vec());
         cold_trunc_view.set_backtrack_preview(0);
         let cold_trunc = cold_trunc_view.flattened(width);
@@ -1413,5 +1478,39 @@ mod tests {
             .set(incremental.snapshots_generation.get() + 1);
         let _ = incremental.flattened(width);
         assert_eq!(incremental.flatten_rebuilt_cells.get(), before_tail_trunc);
+
+        incremental.snapshots.push(CellSnapshot {
+            id: CellId::Active(0),
+            revision: 1,
+            cell: HistoryCell::Thinking {
+                content: "first settled passage\n\nsecond settled passage\n\ntrailing thought\n"
+                    .to_string(),
+                streaming: true,
+                duration_secs: None,
+            },
+        });
+        incremental
+            .snapshots_generation
+            .set(incremental.snapshots_generation.get() + 1);
+        let _ = incremental.flattened(width);
+        let before_checkpoint = incremental.flatten_rebuilt_cells.get();
+        incremental.options.thinking_checkpoints.excerpts[0] = Some((0, 21));
+        incremental.options.thinking_checkpoints.excerpts[1] = Some((23, 45));
+        incremental.options.thinking_checkpoints.tail = 47;
+        incremental.options.thinking_checkpoints.emphasis = 2;
+        let warm_cp = incremental.flattened(width);
+        assert_eq!(
+            incremental.flatten_rebuilt_cells.get(),
+            before_checkpoint + 1
+        );
+        let mut cold_cp_view = LiveTranscriptOverlay::new();
+        cold_cp_view.options = incremental.options;
+        cold_cp_view.snapshots = incremental.snapshots.clone();
+        cold_cp_view
+            .snapshots_generation
+            .set(incremental.snapshots_generation.get());
+        let cold_cp = cold_cp_view.flattened(width);
+        assert_eq!(warm_cp.lines, cold_cp.lines);
+        assert_eq!(warm_cp.line_links, cold_cp.line_links);
     }
 }

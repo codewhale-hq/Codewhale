@@ -102,6 +102,7 @@ impl ActiveCell {
         &self.entry_revisions
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn entry_revision(&self, index: usize) -> Option<u64> {
         self.entry_revisions.get(index).copied()
@@ -229,10 +230,10 @@ impl ActiveCell {
     /// completed are left alone.
     pub fn mark_in_progress_as_interrupted(&mut self) {
         for (idx, cell) in self.entries.iter_mut().enumerate() {
-            if mark_running_as_interrupted(cell) {
-                if let Some(rev) = self.entry_revisions.get_mut(idx) {
-                    *rev = fresh_active_entry_revision();
-                }
+            if mark_running_as_interrupted(cell)
+                && let Some(rev) = self.entry_revisions.get_mut(idx)
+            {
+                *rev = fresh_active_entry_revision();
             }
         }
         self.bump_revision();
@@ -512,7 +513,7 @@ mod tests {
         assert!(cell.bump_live_motion_entries());
         assert_eq!(cell.entry_revision(finished_idx), Some(r_done_initial));
         assert_ne!(cell.entry_revision(running_idx), Some(r_run_initial));
-        assert_ne!(cell.entry_revision(third_idx), Some(r_think_initial));
+        assert_eq!(cell.entry_revision(third_idx), Some(r_think_initial));
 
         let r_run_after_tick = cell.entry_revision(running_idx).unwrap();
         let r_think_after_tick = cell.entry_revision(third_idx).unwrap();
