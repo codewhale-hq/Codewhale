@@ -31,7 +31,7 @@ use crate::compaction::{
     CompactionConfig, PreparedCompactionEnvelope, compact_messages_with_todos,
 };
 use crate::core::model_client::SharedModelClient;
-use crate::mcp::{McpPool, McpSupervisorUpdate};
+use crate::mcp::{McpPool, McpSupervisorUpdate, format_mcp_error_for_display};
 use crate::prompts;
 #[cfg(test)]
 use crate::route_runtime::resolve_runtime_route;
@@ -951,10 +951,7 @@ enum McpBootUpdate {
 type ExplicitConnectJoin =
     Result<(String, Result<crate::mcp::McpConnection, anyhow::Error>), tokio::task::JoinError>;
 
-/// In-flight connects a turn started because its explicit tool selection
-/// named them (#6033). `names` tracks the still-unresolved servers so an
-/// abort can clear their `connecting` marks in the pool; the catalog
-/// generation pins the authority the batch was spawned under.
+/// In-flight connects a turn started because its explicit tool selection named them (#6033). `names` tracks the still-unresolved servers so an abort can clear their `connecting` marks in the pool; the catalog generation pins the authority the batch was spawned under.
 struct ExplicitMcpConnects {
     connects: tokio::task::JoinSet<(String, Result<crate::mcp::McpConnection, anyhow::Error>)>,
     names: HashSet<String>,
@@ -1156,10 +1153,9 @@ pub struct Engine {
     mcp_boot_in_flight: bool,
     mcp_pending_event: Option<Event>,
     mcp_boot_rx: Option<mpsc::Receiver<McpBootUpdate>>,
-    /// Supervisor sweep updates. `Some` while the supervisor task is armed;
-    /// the channel closing (task exited with the pool) disarms it and the
-    /// next pool ensure respawns.
+    /// Supervisor sweep updates. `Some` while the supervisor task is armed; the channel closing (task exited with the pool) disarms it and the next pool ensure respawns.
     mcp_supervisor_rx: Option<mpsc::Receiver<McpSupervisorUpdate>>,
+    mcp_supervisor_tx: Option<mpsc::Sender<McpSupervisorUpdate>>,
     /// Abort the supervisor's reconnect handshakes when its pool is retired.
     mcp_supervisor_task: Option<tokio::task::AbortHandle>,
     mcp_boot_done: Option<tokio::sync::watch::Receiver<bool>>,
@@ -3026,6 +3022,7 @@ impl Engine {
             mcp_pending_event: None,
             mcp_boot_rx: None,
             mcp_supervisor_rx: None,
+            mcp_supervisor_tx: None,
             mcp_supervisor_task: None,
             mcp_boot_done: None,
             mcp_pool_slot: Arc::default(),
@@ -9709,6 +9706,7 @@ impl Engine {
         };
         let (tx, rx) = mpsc::channel(16);
         self.mcp_supervisor_rx = Some(rx);
+        self.mcp_supervisor_tx = Some(tx.clone());
         let weak = Arc::downgrade(pool);
         let task = spawn_supervised(
             "mcp-supervisor",
@@ -10042,10 +10040,7 @@ impl Engine {
             .collect()
     }
 
-    /// Explicit MCP tool selections need their schemas on the first request.
-    /// Under lazy boot a selected server may never have been started, so this
-    /// begins those connects itself — off the mailbox — and then waits on the
-    /// boot pass and the explicit connects together under the one deadline.
+    /// Explicit MCP tool selections need their schemas on the first request. Under lazy boot a selected server may never have been started, so this begins those connects itself — off the mailbox — and then waits on the boot pass and the explicit connects together under the one deadline.
     async fn wait_for_explicit_mcp_boot(
         &mut self,
         allowed_tools: Option<&[String]>,
@@ -10086,19 +10081,12 @@ impl Engine {
         if names.is_empty() {
             return;
         }
-        // A turn must start even when a selected server never answers. An
-        // unreachable or un-authenticated MCP server is an ordinary state, not
-        // an exceptional one, so waiting without a deadline here turned one bad
-        // row in the config into an unresponsive session. Past the deadline the
-        // turn proceeds with the tools that are ready; the connects keep
-        // running, and the missing server's tools become available on a later
-        // turn.
+        // A turn must start even when a selected server never answers. An unreachable or un-authenticated MCP server is an ordinary state, not an exceptional one, so waiting without a deadline here turned one bad row in the config into an unresponsive session. Past the deadline the turn proceeds with the tools that are ready; the connects keep running, and the missing server's tools become available on a later turn.
         let deadline = tokio::time::Instant::now() + wait;
         let mut explicit = self.start_named_mcp_connects(names).await;
         let started_explicit = !explicit.names.is_empty();
         if started_explicit {
-            // The connects are in flight now — surfaces should show the
-            // selected servers as connecting, not configured.
+            // The connects are in flight now — surfaces should show the selected servers as connecting, not configured.
             let generation = self.next_mcp_event_generation();
             self.emit_mcp_session_boot(generation, false).await;
         }
@@ -10121,61 +10109,74 @@ impl Engine {
             if !needs_schema {
                 break;
             }
-            // The deadline has to cover this await too: a server that accepts
-            // the connection and then goes quiet sends no progress update at
-            // all, so checking only at the top of the loop would still park the
-            // turn here indefinitely.
-            enum WaitOutcome {
-                Cancel,
-                Deadline,
-                Boot(Option<McpBootUpdate>),
-                Connect(Option<Box<ExplicitConnectJoin>>),
-            }
-            let outcome = tokio::select! {
-                _ = self.cancel_token.cancelled() => WaitOutcome::Cancel,
-                () = async {
-                    match withdraw {
-                        Some(token) => token.cancelled().await,
-                        None => std::future::pending().await,
+            // The deadline has to cover this await too: a server that accepts the connection and then goes quiet sends no progress update at all, so checking only at the top of the loop would still park the turn here indefinitely.
+            let joined = tokio::select! {
+                _ = self.cancel_token.cancelled() => break,
+                () = async { match withdraw { Some(t) => t.cancelled().await, None => std::future::pending().await } } => break,
+                () = tokio::time::sleep_until(deadline) => break,
+                update = async { match self.mcp_boot_rx.as_mut() { Some(rx) => rx.recv().await, None => std::future::pending().await } } => {
+                    match update {
+                        Some(update) => self.apply_mcp_boot_update(update).await,
+                        None => if let Some(g) = self.mcp_boot_generation { self.finish_mcp_boot_generation(g); },
                     }
-                } => WaitOutcome::Cancel,
-                () = tokio::time::sleep_until(deadline) => WaitOutcome::Deadline,
-                update = async {
-                    match self.mcp_boot_rx.as_mut() {
-                        Some(rx) => rx.recv().await,
-                        None => std::future::pending().await,
-                    }
-                } => WaitOutcome::Boot(update),
-                joined = explicit.connects.join_next(), if !explicit.connects.is_empty() => {
-                    WaitOutcome::Connect(joined.map(Box::new))
-                }
+                    continue;
+                },
+                joined = explicit.connects.join_next(), if !explicit.connects.is_empty() => joined,
             };
-            match outcome {
-                WaitOutcome::Cancel | WaitOutcome::Deadline => break,
-                WaitOutcome::Boot(Some(update)) => self.apply_mcp_boot_update(update).await,
-                // The boot channel closing means the pass ended without a
-                // Finished update; explicit connects may still be running.
-                WaitOutcome::Boot(None) => {
-                    if let Some(generation) = self.mcp_boot_generation {
-                        self.finish_mcp_boot_generation(generation);
-                    }
-                }
-                WaitOutcome::Connect(Some(joined)) => {
-                    self.store_explicit_connect_result(&mut explicit, *joined)
-                        .await;
-                }
-                WaitOutcome::Connect(None) => {}
+            if let Some(j) = joined {
+                self.store_explicit_connect_result(&mut explicit, j).await;
             }
         }
-        if !explicit.connects.is_empty() {
+        if tokio::time::Instant::now() >= deadline
+            && !self.cancel_token.is_cancelled()
+            && !withdraw.is_some_and(CancellationToken::is_cancelled)
+            && !explicit.connects.is_empty()
+            && let Some(pool) = self.mcp_pool.as_ref()
+        {
+            let (weak, cancel) = (Arc::downgrade(pool), self.cancel_token.clone());
+            let withdraw = withdraw.cloned().unwrap_or_default();
+            let supervisor_tx = self.mcp_supervisor_tx.clone();
+            let mut pool = pool.lock().await;
+            while pool.background_connects.try_join_next().is_some() {}
+            pool.background_connects.spawn(async move {
+                while let Some(Some(Ok((name, result)))) = tokio::select! {
+                    _ = cancel.cancelled() => None,
+                    _ = withdraw.cancelled() => None,
+                    joined = explicit.connects.join_next() => Some(joined),
+                } {
+                    let Some(pool) = weak.upgrade() else {
+                        break;
+                    };
+                    let mut pool = pool.lock().await;
+                    let reload = pool.reload_if_config_changed().await;
+                    let stale = reload.is_err()
+                        || pool.current_catalog_generation() != explicit.catalog_generation;
+                    if cancel.is_cancelled() || withdraw.is_cancelled() || stale {
+                        break;
+                    }
+                    let mut update = McpSupervisorUpdate::default();
+                    let stored = result.and_then(|c| pool.store_ready_connection(name.clone(), c));
+                    if let Err(error) = stored {
+                        pool.note_connect_failure(&name, &error);
+                        let failed = (name.clone(), format_mcp_error_for_display(&error));
+                        update.failed.push(failed);
+                    } else {
+                        update.recovered.push(name.clone());
+                    }
+                    let _ = supervisor_tx.as_ref().map(|tx| tx.try_send(update));
+                }
+                explicit.connects.abort_all();
+                if let Some(pool) = weak.upgrade() {
+                    pool.lock().await.cancel_connecting(&explicit.names);
+                }
+            });
+        } else if !explicit.connects.is_empty() {
             explicit.connects.abort_all();
             if let Some(pool) = self.mcp_pool.as_ref() {
                 pool.lock().await.cancel_connecting(&explicit.names);
             }
         }
         if started_explicit {
-            // Close out the in-flight marks: a deadline-aborted server must
-            // stop reading "connecting" on the next paint.
             let generation = self.next_mcp_event_generation();
             self.emit_mcp_session_boot(generation, !self.mcp_boot_in_flight)
                 .await;
@@ -10273,8 +10274,7 @@ impl Engine {
             }
         }
         self.session.pending_prefix_change_reason = Some("mcp-session-boot".to_string());
-        // A resolved selection connect refreshes the server surfaces the
-        // same way a `/mcp` retry does, without waiting for the boot pass.
+        // A resolved selection connect refreshes the server surfaces the same way a `/mcp` retry does, without waiting for the boot pass.
         let generation = self.next_mcp_event_generation();
         self.emit_mcp_session_boot(
             generation,

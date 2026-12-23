@@ -4601,14 +4601,12 @@ pub struct McpPool {
     /// [`SUPERVISOR_PARK_AFTER_CONSECUTIVE_FAILURES`] consecutive failures.
     /// A stored-ready connection or an explicit `/mcp retry` clears the park.
     supervised_parked: HashSet<String>,
-    /// Servers with a spawned connect in flight right now. `connect_all`,
-    /// the session boot pass, explicit tool-selection connects, engine
-    /// `/mcp` retries, and supervisor redials all mark names here and clear
-    /// them on resolution, so status surfaces never have to infer
-    /// "connecting" from "enabled but not connected yet" (#6033): an
-    /// unconnected on-demand server (`lazy = true`) is one nobody has asked
-    /// for, not one mid-handshake.
+    /// Servers with a spawned connect in flight right now. `connect_all`, the session boot pass, explicit tool-selection connects,
+    /// engine `/mcp` retries, and supervisor redials all mark names here and clear them on resolution, so status surfaces never
+    /// have to infer "connecting" from "enabled but not connected yet" (#6033): an unconnected on-demand server (`lazy = true`)
+    /// is one nobody has asked for, not one mid-handshake.
     connecting: HashSet<String>,
+    pub(crate) background_connects: tokio::task::JoinSet<()>,
     retired: bool,
 }
 
@@ -4799,6 +4797,7 @@ impl McpPool {
             supervised_dead: HashSet::new(),
             supervised_parked: HashSet::new(),
             connecting: HashSet::new(),
+            background_connects: tokio::task::JoinSet::new(),
             last_mtimes: Vec::new(),
             native_mcp_epoch: crate::extension_host::native_mcp::epoch(),
             dynamic_servers: Arc::new(RwLock::new(HashMap::new())),
@@ -5071,6 +5070,7 @@ impl McpPool {
         // cooldown lifts with it.
         self.connect_backoff.clear();
         self.connecting.clear();
+        self.background_connects.abort_all();
         self.needs_auth_servers.clear();
         self.needs_auth_generation = self.needs_auth_generation.wrapping_add(1);
         if self.connections.is_empty() {
@@ -6199,8 +6199,7 @@ impl McpPool {
         (pending, errors)
     }
 
-    /// Forget in-flight marks for connects whose spawns were aborted before
-    /// resolution (boot-pass abort on config change, deadline expiry).
+    /// Forget in-flight marks for connects whose spawns were aborted.
     pub fn cancel_connecting(&mut self, names: &HashSet<String>) {
         self.connecting.retain(|name| !names.contains(name));
     }
@@ -9109,6 +9108,7 @@ impl McpPool {
     /// `StdioTransport` still sends SIGTERM if this never runs, so even
     /// abnormal exits avoid leaking PIDs without a signal.
     pub async fn shutdown_all(&mut self) {
+        self.background_connects.abort_all();
         let names: Vec<String> = self.connections.keys().cloned().collect();
         for name in names {
             if let Some(conn) = self.connections.get_mut(&name) {
