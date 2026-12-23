@@ -131,7 +131,7 @@ static THEME_SET: OnceLock<ThemeSet> = OnceLock::new();
 static COLOR_DEPTH: OnceLock<palette::ColorDepth> = OnceLock::new();
 static PALETTE_MODE: OnceLock<palette::PaletteMode> = OnceLock::new();
 
-fn syntax_set() -> &'static SyntaxSet {
+pub(crate) fn syntax_set() -> &'static SyntaxSet {
     SYNTAX_SET.get_or_init(SyntaxSet::load_defaults_newlines)
 }
 
@@ -147,7 +147,7 @@ pub fn prewarm_syntax_highlighting() {
     let _ = theme_set();
 }
 
-fn syntax_color_depth() -> palette::ColorDepth {
+pub(crate) fn syntax_color_depth() -> palette::ColorDepth {
     *COLOR_DEPTH.get_or_init(palette::ColorDepth::detect)
 }
 
@@ -1379,7 +1379,7 @@ fn normalized_fence_language(info: &str) -> Option<String> {
     Some(normalized.to_string())
 }
 
-fn selected_syntax_theme(mode: palette::PaletteMode) -> &'static Theme {
+pub(crate) fn selected_syntax_theme(mode: palette::PaletteMode) -> &'static Theme {
     let themes = theme_set();
     let preferred = match mode {
         palette::PaletteMode::Dark | palette::PaletteMode::Grayscale => "base16-ocean.dark",
@@ -1393,17 +1393,18 @@ fn selected_syntax_theme(mode: palette::PaletteMode) -> &'static Theme {
         .expect("syntect ships at least one default theme")
 }
 
-fn syntax_style_to_ratatui(
+pub(crate) fn syntax_style_to_ratatui_with_depth(
     style: syntect::highlighting::Style,
     base_style: Style,
     palette_mode: palette::PaletteMode,
+    color_depth: palette::ColorDepth,
 ) -> Style {
     let fg = syntax_rgb_to_terminal_color(
         style.foreground.r,
         style.foreground.g,
         style.foreground.b,
         palette_mode,
-        syntax_color_depth(),
+        color_depth,
     );
     let mut modifiers = Modifier::empty();
     if style.font_style.contains(FontStyle::BOLD) {
@@ -1416,6 +1417,14 @@ fn syntax_style_to_ratatui(
         modifiers |= Modifier::UNDERLINED;
     }
     base_style.fg(fg).add_modifier(modifiers)
+}
+
+fn syntax_style_to_ratatui(
+    style: syntect::highlighting::Style,
+    base_style: Style,
+    palette_mode: palette::PaletteMode,
+) -> Style {
+    syntax_style_to_ratatui_with_depth(style, base_style, palette_mode, syntax_color_depth())
 }
 
 fn syntax_rgb_to_terminal_color(
@@ -1485,40 +1494,10 @@ fn highlight_code_block(
     base_style: Style,
     palette_mode: palette::PaletteMode,
 ) -> Vec<Vec<Span<'static>>> {
-    let plain_style = base_style.fg(palette::TEXT_TOOL_OUTPUT);
-    let Some(language) = language else {
-        return lines
-            .iter()
-            .map(|line| vec![Span::styled((*line).to_string(), plain_style)])
-            .collect();
-    };
-    let syntaxes = syntax_set();
-    let Some(syntax) = find_code_syntax(language) else {
-        return lines
-            .iter()
-            .map(|line| vec![Span::styled((*line).to_string(), plain_style)])
-            .collect();
-    };
-
-    let mut highlighter = HighlightLines::new(syntax, selected_syntax_theme(palette_mode));
-    lines
-        .iter()
-        .map(|line| match highlighter.highlight_line(line, syntaxes) {
-            Ok(ranges) if !ranges.is_empty() => ranges
-                .into_iter()
-                .map(|(style, text)| {
-                    Span::styled(
-                        text.to_string(),
-                        syntax_style_to_ratatui(style, base_style, palette_mode),
-                    )
-                })
-                .collect(),
-            _ => vec![Span::styled((*line).to_string(), plain_style)],
-        })
-        .collect()
+    crate::highlight_cache::highlight_code_block(language, lines, base_style, palette_mode)
 }
 
-fn find_code_syntax(language: &str) -> Option<&'static syntect::parsing::SyntaxReference> {
+pub(crate) fn find_code_syntax(language: &str) -> Option<&'static syntect::parsing::SyntaxReference> {
     let syntaxes = syntax_set();
     syntaxes
         .find_syntax_by_token(language)
