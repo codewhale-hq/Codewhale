@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import argparse
 import collections
-import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -87,10 +87,10 @@ def main() -> int:
     tracked = tracked_files()
     dirs: set[str] = set()
     for name in tracked:
-        parent = os.path.dirname(name)
+        parent = posixpath.dirname(name)
         while parent:
             dirs.add(parent)
-            parent = os.path.dirname(parent)
+            parent = posixpath.dirname(parent)
     pages = sorted(
         name
         for name in tracked
@@ -133,10 +133,13 @@ def main() -> int:
             path = path.split("?")[0]
             if not path:
                 continue
+            # Tracked paths are git paths: always forward slashes. Building the
+            # target with os.path would join with a backslash on Windows and
+            # then miss every entry in `tracked`, reporting live links as broken.
             resolved = (
                 path.lstrip("/")
                 if path.startswith("/")
-                else os.path.normpath(os.path.join(os.path.dirname(page), path))
+                else posixpath.normpath(posixpath.join(posixpath.dirname(page), path))
             )
             if resolved in tracked:
                 inbound[resolved].add(page)
