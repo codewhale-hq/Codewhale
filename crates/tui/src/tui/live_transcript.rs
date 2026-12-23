@@ -197,12 +197,14 @@ impl LiveTranscriptOverlay {
             slot += 1;
         }
         if let Some(active) = app.active_cell.as_ref() {
-            let active_rev = app.active_cell_revision;
-            for (idx, cell) in active.entries().iter().enumerate() {
+            for (idx, (cell, &entry_rev)) in active
+                .entries()
+                .iter()
+                .zip(active.entry_revisions())
+                .enumerate()
+            {
                 let salt = (idx as u64).wrapping_add(1);
-                // Share the main transcript's revision derivation instead of
-                // keeping an inline copy of the same mixing constant (#3904).
-                let revision = crate::tui::widgets::active_entry_revision(active_rev, salt);
+                let revision = crate::tui::widgets::active_entry_revision(entry_rev, salt);
                 changed |= self.store_snapshot(slot, CellId::Active(idx), revision, cell);
                 slot += 1;
             }

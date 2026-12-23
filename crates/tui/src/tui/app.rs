@@ -5822,15 +5822,11 @@ impl App {
             }
         }
 
-        let active_has_live_motion = self
-            .active_cell
-            .as_ref()
-            .is_some_and(|active| active.entries().iter().any(HistoryCell::has_live_motion));
-        if invalidate_active_cell && active_has_live_motion {
+        if invalidate_active_cell
+            && let Some(active) = self.active_cell.as_mut()
+            && active.bump_live_motion_entries()
+        {
             self.active_cell_revision = self.active_cell_revision.wrapping_add(1);
-            if let Some(active) = self.active_cell.as_mut() {
-                active.bump_revision();
-            }
         }
 
         self.history_version = self.history_version.wrapping_add(1);

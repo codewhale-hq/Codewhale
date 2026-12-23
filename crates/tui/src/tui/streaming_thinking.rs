@@ -47,6 +47,12 @@ fn bump_thinking_revision_throttled(app: &mut App, now: Instant) -> bool {
         .is_none_or(|last| now.saturating_duration_since(last) >= THINKING_REVISION_THROTTLE);
     if due {
         app.thinking_revision_last_bump_at = Some(now);
+        if let (Some(entry_idx), Some(active)) = (
+            app.streaming_thinking_active_entry,
+            app.active_cell.as_mut(),
+        ) {
+            active.bump_entry_revision(entry_idx);
+        }
         app.bump_active_cell_revision();
     }
     app.thinking_revision_owed = !due;
@@ -150,7 +156,7 @@ pub(super) fn append_at(app: &mut App, entry_idx: usize, text: &str, now: Instan
     let following = app.viewport.transcript_scroll.is_at_tail();
     let animate = following && !app.effective_low_motion_for_status();
     let mutated = if let Some(active) = app.active_cell.as_mut()
-        && let Some(HistoryCell::Thinking { content, .. }) = active.entry_mut(entry_idx)
+        && let Some(HistoryCell::Thinking { content, .. }) = active.entry_mut_unbumped(entry_idx)
     {
         let start = content.len();
         content.push_str(text);
@@ -214,20 +220,18 @@ pub(super) fn set_placeholder(app: &mut App, entry_idx: usize) {
     app.thinking_read_window = Default::default();
     let base = codewhale_localization::thinking_translation_placeholder(app.ui_locale);
     let next = translation_placeholder_frame(app);
-    let mutated = if let Some(active) = app.active_cell.as_mut()
+    let needs_update = app.active_cell.as_ref().is_some_and(|active| {
+        matches!(
+            active.entries().get(entry_idx),
+            Some(HistoryCell::Thinking { content, .. })
+                if (content.is_empty() || content.starts_with(base)) && *content != next
+        )
+    });
+    if needs_update
+        && let Some(active) = app.active_cell.as_mut()
         && let Some(HistoryCell::Thinking { content, .. }) = active.entry_mut(entry_idx)
-        && (content.is_empty() || content.starts_with(base))
     {
-        if *content != next {
-            *content = next;
-            true
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-    if mutated {
+        *content = next;
         app.bump_active_cell_revision();
     }
 }
@@ -246,17 +250,23 @@ pub(super) fn animate_pending_translation(app: &mut App, translation_pending: bo
     let base = codewhale_localization::thinking_translation_placeholder(app.ui_locale);
     let next = translation_placeholder_frame(app);
 
-    if let Some(active) = app.active_cell.as_mut() {
-        for idx in (0..active.entry_count()).rev() {
-            if let Some(HistoryCell::Thinking { content, .. }) = active.entry_mut(idx)
-                && content.starts_with(base)
-                && *content != next
-            {
-                *content = next.clone();
-                app.bump_active_cell_revision();
-                return true;
-            }
-        }
+    let target_idx = app.active_cell.as_ref().and_then(|active| {
+        active.entries().iter().enumerate().rev().find_map(|(idx, cell)| {
+            matches!(
+                cell,
+                HistoryCell::Thinking { content, .. }
+                    if content.starts_with(base) && *content != next
+            )
+            .then_some(idx)
+        })
+    });
+    if let Some(idx) = target_idx
+        && let Some(active) = app.active_cell.as_mut()
+        && let Some(HistoryCell::Thinking { content, .. }) = active.entry_mut(idx)
+    {
+        *content = next;
+        app.bump_active_cell_revision();
+        return true;
     }
     false
 }
