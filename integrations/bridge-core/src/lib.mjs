@@ -30,12 +30,13 @@ async function chmodBestEffort(filePath, mode) {
  * same temp file), fsync before the rename, and a best-effort directory fsync
  * after it so the rename itself survives power loss where the OS allows.
  */
-export async function writeFileDurable(filePath, contents, { mode = 0o600 } = {}) {
+export async function writeFileDurable(filePath, contents, { mode = 0o600, privateMode = false } = {}) {
   const dir = path.dirname(filePath);
   const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
   let handle = null;
   try {
     handle = await open(tmp, "wx", mode);
+    if (privateMode && process.platform !== "win32") await handle.chmod(mode);
     await handle.writeFile(contents);
     await handle.sync();
     await handle.close();
@@ -86,8 +87,9 @@ export class ThreadStore {
       legacyOwnerScope: typeof options.legacyOwnerScope === "function" ? options.legacyOwnerScope : () => ""
     };
     this.data = { chats: {} };
-    this.saveDirty = false;
-    this.savePending = null;
+    this.saveGeneration = 0;
+    this.saveWaiters = [];
+    this.saveRunning = false;
     this.handlingMessages = new Map();
     this.ensureShape();
   }
@@ -139,8 +141,16 @@ export class ThreadStore {
     if (Object.keys(inflight).length >= this.options.messageLimit) {
       throw new Error("Too many unfinished bridge messages. Reconcile their outcomes before accepting more.");
     }
-    this.data.inflight = { ...inflight, [messageKey]: new Date().toISOString() };
-    await this.save();
+    const claimTimestamp = new Date().toISOString();
+    this.data.inflight = { ...inflight, [messageKey]: claimTimestamp };
+    try {
+      await this.save();
+    } catch (error) {
+      if (this.data.inflight?.[messageKey] === claimTimestamp) {
+        delete this.data.inflight[messageKey];
+      }
+      throw error;
+    }
     return "new";
   }
 
@@ -413,34 +423,51 @@ export class ThreadStore {
     this.data.actions = Object.fromEntries(fresh.slice(-this.options.actionLimit));
   }
 
-  async save() {
+  save() {
     // Batch bursts of small updates: saves issued while a write is in flight
     // coalesce into a single follow-up write. The returned promise resolves
     // only after this mutation is durable on disk (temp file + rename).
-    this.saveDirty = true;
-    if (!this.savePending) {
-      this.savePending = this.flushSaves();
-    }
-    return this.savePending;
+    const targetGeneration = ++this.saveGeneration;
+    return new Promise((resolve, reject) => {
+      this.saveWaiters.push({ targetGeneration, resolve, reject });
+      if (!this.saveRunning) {
+        this.saveRunning = true;
+        void this.flushSaves();
+      }
+    });
   }
 
   async flushSaves() {
     try {
-      while (this.saveDirty) {
-        this.saveDirty = false;
-        await this.writeSnapshot();
+      while (this.saveWaiters.length > 0) {
+        const batchGeneration = this.saveGeneration;
+        const batch = this.saveWaiters.filter((waiter) => waiter.targetGeneration <= batchGeneration);
+        try {
+          const serialized = `${JSON.stringify(this.data, null, 2)}\n`;
+          await this.writeSnapshot(serialized);
+        } catch (error) {
+          this.saveWaiters = this.saveWaiters.filter((waiter) => waiter.targetGeneration > batchGeneration);
+          await Promise.resolve();
+          for (const waiter of batch) waiter.reject(error);
+          await Promise.resolve();
+          continue;
+        }
+        this.saveWaiters = this.saveWaiters.filter((waiter) => waiter.targetGeneration > batchGeneration);
+        for (const waiter of batch) waiter.resolve();
       }
     } finally {
-      this.savePending = null;
+      this.saveRunning = false;
     }
   }
 
-  async writeSnapshot() {
+  async writeSnapshot(serialized = `${JSON.stringify(this.data, null, 2)}\n`) {
     const dir = path.dirname(this.filePath);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     if (this.options.privateMode) await chmodBestEffort(dir, 0o700);
-    await writeFileDurable(this.filePath, `${JSON.stringify(this.data, null, 2)}\n`, { mode: 0o600 });
-    if (this.options.privateMode) await chmodBestEffort(this.filePath, 0o600);
+    await writeFileDurable(this.filePath, serialized, {
+      mode: 0o600,
+      privateMode: this.options.privateMode
+    });
   }
 }
 
