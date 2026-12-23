@@ -79,7 +79,7 @@ describe("public website copy contracts", () => {
     // reaches it.
     expect(homepage).toContain("fill(d.installNote, { version: release.version })");
     expect(homepage).not.toContain("facts.version");
-    expect(EN_HOME.installNote).toBe("Version {version} is released, and it needs no account.");
+    expect(EN_HOME.installNote).toBe("Version {version} is released.");
     expect(readFileSync(new URL("../components/release-updates.tsx", import.meta.url), "utf8")).toContain("href={release.url}");
     // A development-source route count is not a released-provider total.
     expect(homepage).not.toContain("<span>{providerRoutes}</span>");

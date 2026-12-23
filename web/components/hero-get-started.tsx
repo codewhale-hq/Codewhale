@@ -39,6 +39,7 @@ export interface HeroGetStartedText {
   macNote: string;
   linuxNote: string | null;
   windowsNote: string;
+  windowsDownload?: { href: string; label: string; note: string; lang: string } | null;
   desktopLink: string;
   preferTerminal: string;
   archName: Record<DesktopArch, string>;
@@ -75,10 +76,31 @@ export function HeroGetStartedView({
   const variant = platform === "linux-x64" && !linuxReady ? "other" : platform === "linux-arm64" ? "other" : platform;
 
   const terminalBox = (tab: HeroInstallTab = "shell") => <HeroTerminalBox key={tab} locale={locale} initialTab={tab} {...terminal} />;
-  const prefer = <p className="home-version">{text.preferTerminal}</p>;
+  const archLabel = (download: DesktopDownload) => `${text.downloadMacos}${named && download.arch ? ` · ${text.archName[download.arch]}` : ""}`;
+  const preferTerminal = (tab?: HeroInstallTab) => (
+    <div className="home-get-terminal">
+      <p className="home-get-prefer">{text.preferTerminal}</p>
+      {terminalBox(tab)}
+    </div>
+  );
 
   let body: ReactNode;
-  if (variant === "windows") {
+  if (variant === "windows" && text.windowsDownload) {
+    const { href, label, note, lang } = text.windowsDownload;
+    body = (
+      <>
+        <div className="home-get-desktop" lang={lang}>
+          <p className="home-get-actions">
+            <a href={href} className="btn btn-lg btn-primary" rel="noopener">
+              {label}
+            </a>
+          </p>
+          <p className="home-version">{note}</p>
+        </div>
+        {preferTerminal("windows")}
+      </>
+    );
+  } else if (variant === "windows") {
     body = (
       <>
         {terminalBox("windows")}
@@ -110,10 +132,13 @@ export function HeroGetStartedView({
               </a>
             ) : null}
           </p>
-          {linuxReady.apt && text.linuxNote ? <p className="home-version">{text.linuxNote}</p> : null}
+          {linuxReady.apt && text.linuxNote ? (
+            <p className="home-version">
+              <span>{text.linuxNote}</span>
+            </p>
+          ) : null}
         </div>
-        {prefer}
-        {terminalBox()}
+        {preferTerminal()}
       </>
     );
   } else {
@@ -123,12 +148,13 @@ export function HeroGetStartedView({
           <p className="home-get-actions">
             {downloads.map((download, index) => (
               <a key={download.url} href={download.url} className={`btn btn-lg ${index === 0 ? "btn-primary" : "btn-secondary"}`} rel="noopener">
-                {text.downloadMacos}
-                {named && download.arch ? ` · ${text.archName[download.arch]}` : null}
+                {archLabel(download)}
               </a>
             ))}
           </p>
-          <p className="home-version">{text.macNote}</p>
+          <p className="home-version">
+            <span>{text.macNote}</span>
+          </p>
           {variant === null && linuxReady ? (
             <p className="home-version">
               <Link href={aptHref} className="home-version-link">
@@ -136,9 +162,15 @@ export function HeroGetStartedView({
               </Link>
             </p>
           ) : null}
+          {variant === null && text.windowsDownload ? (
+            <p className="home-version" lang={text.windowsDownload.lang}>
+              <a href={text.windowsDownload.href} className="home-version-link" rel="noopener">
+                {text.windowsDownload.label}
+              </a>
+            </p>
+          ) : null}
         </div>
-        {prefer}
-        {terminalBox()}
+        {preferTerminal()}
       </>
     );
   }

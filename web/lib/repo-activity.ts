@@ -6,6 +6,7 @@ const EXCLUSIONS_RAW: unknown = exclusionsJson;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+export const CONTRIBUTOR_WINDOW_DAYS = 7;
 export const LIVE_RECORD_MAX_AGE_MS = 7 * DAY_MS;
 export const LIVE_RECORD_SOURCE = "github-public-snapshot";
 
@@ -24,6 +25,10 @@ export interface ActivityPerson {
   avatar: string;
 }
 
+export interface ActivityContributor extends ActivityPerson {
+  at: string;
+}
+
 export interface ActivityMilestone {
   title: string;
   url: string;
@@ -35,6 +40,7 @@ export interface RepoActivity {
   readAt: string;
   windowDays: number;
   merged: ActivityPull[];
+  contributors: ActivityContributor[];
   milestones: ActivityMilestone[];
 }
 
@@ -81,6 +87,11 @@ function parsePerson(raw: unknown): ActivityPerson | null {
   return { login: raw.login, avatar: raw.avatar };
 }
 
+function parseContributor(raw: unknown): ActivityContributor | null {
+  const person = parsePerson(raw);
+  return person && isRecord(raw) && isDate(raw.at) ? { ...person, at: raw.at } : null;
+}
+
 function parsePull(raw: unknown): ActivityPull | null {
   if (!isRecord(raw)) return null;
   const person = parsePerson(raw);
@@ -115,6 +126,11 @@ export function readRepoActivity(raw: unknown = SNAPSHOT): RepoActivity | null {
   const merged = activity.merged.map(parsePull);
   if (merged.some((pull) => pull === null)) return null;
 
+  const contributors = Array.isArray(activity.contributors)
+    ? activity.contributors.map(parseContributor)
+    : (merged as ActivityPull[]).map(({ login, avatar, mergedAt }) => ({ login, avatar, at: mergedAt }));
+  if (contributors.some((person) => person === null)) return null;
+
   if (!Array.isArray(activity.milestones)) return null;
   const milestones: ActivityMilestone[] = [];
   for (const row of activity.milestones) {
@@ -122,7 +138,7 @@ export function readRepoActivity(raw: unknown = SNAPSHOT): RepoActivity | null {
     milestones.push({ title: row.title, url: row.url, open: row.open, closed: row.closed });
   }
 
-  return { readAt: raw.readAt, windowDays, merged: merged as ActivityPull[], milestones };
+  return { readAt: raw.readAt, windowDays, merged: merged as ActivityPull[], contributors: contributors as ActivityContributor[], milestones };
 }
 
 export function repoActivityView(
@@ -150,6 +166,20 @@ export function repoActivityView(
     milestone: activity.milestones[0] ?? null,
     milestones: activity.milestones,
   };
+}
+
+export function weekContributors(
+  activity: RepoActivity | null = readRepoActivity(),
+  exclusions: ContributorExclusions = parseExclusions(),
+): ActivityPerson[] {
+  if (!activity) return [];
+  const since = Date.parse(activity.readAt) - CONTRIBUTOR_WINDOW_DAYS * DAY_MS;
+  const people = new Map<string, ActivityPerson>();
+  for (const { login, avatar, at } of [...activity.contributors].sort((a, b) => Date.parse(b.at) - Date.parse(a.at))) {
+    const key = login.toLowerCase();
+    if (Date.parse(at) >= since && !people.has(key) && !isExcluded(login, exclusions)) people.set(key, { login, avatar });
+  }
+  return [...people.values()];
 }
 
 export function liveRecord(raw: unknown = SNAPSHOT, now: number = Date.now()): LiveRecord {

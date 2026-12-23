@@ -26,6 +26,7 @@ import { EmptyState } from "./surface-state";
 /* ------------------------------------------------------------------ */
 
 const FEATURED_TASKS = 8;
+const NO_HIDDEN_FEATURES: readonly string[] = [];
 
 function highlight(text: string, query: string): React.ReactNode {
   // Index arithmetic lives in search-utils: lowercasing can change a
@@ -122,7 +123,7 @@ function isSearchSection(value: unknown): value is DocSearchSection {
     && (row.lang === undefined || (typeof row.lang === "string" && row.lang.length <= 35));
 }
 
-export function DocsSearch({ locale, compact = false }: { locale: string; compact?: boolean }) {
+export function DocsSearch({ locale, compact = false, hiddenFeatures = NO_HIDDEN_FEATURES }: { locale: string; compact?: boolean; hiddenFeatures?: readonly string[] }) {
   const t = getDocsShell(locale);
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
@@ -178,9 +179,10 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
     () => (q ? DOC_TOPICS.filter((_, i) => topicHaystacks[i].includes(q)) : DOC_TOPICS),
     [q, topicHaystacks],
   );
-  const filteredFeatures = useMemo(() => q ? FEATURE_CATALOGUE.features.filter((feature) =>
+  const features = useMemo(() => FEATURE_CATALOGUE.features.filter((feature) => !hiddenFeatures.includes(feature.id)), [hiddenFeatures]);
+  const filteredFeatures = useMemo(() => q ? features.filter((feature) =>
     normalizeDocSearchText([feature.id, feature.name, feature.summary, feature.flag, feature.docs, ...Object.entries(feature.surfaces).flat()].filter(Boolean).join(" ")).includes(q)
-  ) : [], [q]);
+  ) : [], [features, q]);
 
   // Group filtered topics by category (preserve DOC_TOPICS order).
   const grouped = useMemo(() => {
@@ -206,7 +208,7 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [handleKeyDown]);
 
-  const total = DOC_TOPICS.length + DOC_TASKS.length + FEATURE_CATALOGUE.features.length + sections.length;
+  const total = DOC_TOPICS.length + DOC_TASKS.length + features.length + sections.length;
   const matched = filteredTopics.length + filteredTasks.length + filteredFeatures.length + sectionMatches.length;
   const hasQuery = q.length > 0;
   const measuredQuery = useRef<string | null>(null);
@@ -387,8 +389,8 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
   );
 }
 
-export function DocsArticleSearch({ locale }: { locale: string }) {
+export function DocsArticleSearch({ locale, hiddenFeatures }: { locale: string; hiddenFeatures?: readonly string[] }) {
   const pathname = usePathname();
   if (pathname.replace(/\/+$/, "") === `/${locale}/docs`) return null;
-  return <div className="mb-8"><DocsSearch locale={locale} compact /></div>;
+  return <div className="mb-8"><DocsSearch locale={locale} compact hiddenFeatures={hiddenFeatures} /></div>;
 }

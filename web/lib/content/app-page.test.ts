@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { APP_COPY, APP_SHOTS } from "./app-page";
+import { APP_COPY, APP_SHOTS, WORKING_HERO } from "./app-page";
 import { AVAILABILITY_ROWS } from "./availability";
 import desktopMedia from "../../data/desktop-media.json";
+import nextMedia from "../../data/desktop-media-0.10.6.json";
 
 function strings(value: unknown): string[] {
   if (typeof value === "string") return [value];
@@ -39,6 +40,10 @@ describe("/app copy", () => {
         expect(shot.alt[locale].length, `${shot.file} alt`).toBeGreaterThan(locale === "en" ? 40 : 20);
       }
     }
+    const next: string[] = nextMedia.shots.map((shot) => shot.id);
+    expect(next.includes(WORKING_HERO.shot.narrow)).toBe(next.includes(WORKING_HERO.shot.file));
+    expect(WORKING_HERO.shot.alt.en.length).toBeGreaterThan(40);
+    expect(WORKING_HERO.shot.alt.zh.length).toBeGreaterThan(20);
     for (const locale of ["en", "zh"] as const) expect(APP_COPY.heroCaption[locale].length).toBeGreaterThan(10);
   });
 });

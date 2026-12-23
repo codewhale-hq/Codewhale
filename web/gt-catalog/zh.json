@@ -44,7 +44,6 @@
     "meetThePeopleBuildingCodewhale": "认识构建 Codewhale 的人",
     "codewhaleImprovesThroughThePeopleWhoUse": "Codewhale 靠使用它并说出实际情况的人而不断变好。这些是他们最近的改动。",
     "allActivity": "全部动态",
-    "justMerged": "刚刚合并",
     "mergedAge": "{age}合并",
     "firstContribution": "首次贡献",
     "stars": "Star",
@@ -327,58 +326,72 @@
     "heroIntroTerminal": "{brand} 是一个运行在终端里的开源编程智能体，用 Rust 编写。它支持任意模型，可以把一项任务分给多个智能体，而且它的每一行代码都任你阅读。",
     "metaDescriptionTerminal": "Codewhale 是一个运行在终端里的开源编程智能体，用 Rust 编写。它支持任意模型，可以把一项任务分给多个智能体，而且它的每一行代码都任你阅读。",
     "readTheCode": "阅读代码",
-    "installNote": "版本 {version} 已发布，无需账号。",
-    "desktopNoteMac": "桌面应用 {version} 已签名并经过公证，无需账号。",
-    "desktopNoteLinux": "Linux 版桌面应用 {version} 无需账号，apt 软件包会随你的其他软件包一起更新。",
+    "installNote": "版本 {version}",
+    "desktopNoteMac": "版本 {version}，已签名并通过公证。",
+    "desktopNoteLinux": "Linux 版 {version}。apt 软件包会随你的其他软件包一起更新。",
     "heroWindowsNote": "Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。",
     "heroDesktopLink": "下载桌面应用",
     "installTerminalTitle": "安装终端应用",
-    "heroPreferTerminal": "更喜欢终端？用一条命令就能安装。",
+    "heroPreferTerminal": "或者安装终端应用：",
     "heroSurfacesAria": "桌面应用和终端中的 Codewhale",
-    "captionReleased": "与实时模型的真实会话：通过 StepFun API 调用 step-5。修改由模型写出，修改和测试运行都如画面所示真实发生。录制于已发布的 0.10.5 版本。",
-    "captureFrameNoPosture": "“提示”和“结果”两帧显示了模型名称和审批模式。",
-    "frameLabelPrompt": "提示",
-    "frameLabelEdit": "编辑",
-    "frameLabelApproval": "审批",
-    "frameLabelResult": "结果",
-    "frameSummaryPrompt": "终端中的 Codewhale。请求“Add a --json flag to ls.py so the tests pass, then run python3 -m unittest -v test_ls.py.”已发送，状态栏显示 Accept Edits 和模型 step-5。",
-    "frameSummaryEdit": "终端中的 Codewhale，模型仍在工作。它读取了 ls.py 和 test_ls.py，然后更新了 ls.py：差异为脚本添加了 --json 标志。",
-    "frameSummaryApproval": "终端中的 Codewhale。画面显示了对 ls.py 的修改，命令 python3 -m unittest -v test_ls.py 正在等待批准。卡片显示正在等待批准，并提供 Allow 和 Deny 两个选项。",
-    "frameSummaryResult": "终端中的 Codewhale。批准后命令运行了 2 个测试并输出 OK。模型 step-5 表示它为 ls.py 添加了 --json，两个测试都通过了。",
-    "frameSummaryProvider": "终端中的 Codewhale。模型选择器搜索“step-5”后，把来自 StepFun 的 step-5 列为当前模型，其下是其他提供商提供的 step-5。",
-    "frameSummaryReceipt": "终端中的 Codewhale。本次会话的回执：它修改的文件和运行的命令（由你批准）、token 总量和一条说明：该路由按订阅计费；随后是这次修改和获批的命令。",
-    "getCodewhale": "安装 Codewhale",
+    "frameLabelLaunch": "开始",
+    "frameLabelModel": "模型",
+    "frameSummaryLaunch": "终端中的 Codewhale 开始界面：海洋场景中有一头大鲸鱼，下方是输入任务的输入框。",
+    "frameSummaryModel": "终端中的模型选择器，列出多个提供商提供的 step-5 模型。",
+    "terminalShotCaption": "终端应用，版本 {version}。",
     "heroInstallAria": "安装命令",
     "shotPreview": "终端会话录像",
     "copy": "复制",
     "copied": "已复制 ✓",
-    "sectionModelHeading": "任何模型都可以通过你的智能体工作。",
-    "sectionModelBody": "使用内置提供商、任意 OpenAI 兼容端点，或你自己机器上的模型，并且可以在两轮对话之间更换模型。Codewhale 在你的仓库中运行，无需账号，而 `codewhale web` 让你在自己机器上的浏览器里使用它。",
-    "sectionControlHeading": "你的智能体对你负责。",
-    "sectionControlBody": "由你决定 Codewhale 可以在不询问的情况下做什么，它的命令可以在 macOS 和 Linux 上的沙箱中运行。每次会话都会留下一份回执，记录它修改的文件、运行的命令，以及每一步由谁批准。",
-    "sectionAgentsHeading": "多个智能体可以与你共同完成一项任务。",
-    "sectionAgentsBody": "Codewhale 把一项工作分给多个智能体，各有探索者、实施者和审查者等角色，你可以查看、检查并停止其中每一个。Fleet 会保存一份账本，所以重启之后，运行可以接着继续。",
+    "sectionModelHeading": "使用任何模型",
+    "sectionModelBody": "连接提供商、任何兼容 OpenAI 的端点，或你自己电脑上的模型。你可以在会话中途更换模型。",
+    "sectionComputerHeading": "它也能使用你的应用",
+    "sectionComputerBody": "Codewhale 可以在 Mac 和 Windows 应用中点击和输入。在 Mac 上，它工作时你可以继续使用电脑。Windows 支持目前为预览版。",
+    "computerLink": "获取 Computer Use",
+    "sectionControlHeading": "先让它放手做，不满意就撤销。",
+    "sectionControlBody": "开启 Auto-Review 后，安全的步骤会自行运行，风险较高的步骤由模型检查或被拦下。在终端里，你还可以查看它做过的事，并撤销它的文件改动。",
+    "controlCommandsLabel": "终端应用中的三个命令",
+    "controlUndo": "撤回你的上一次请求及其记录的文件改动。",
+    "controlReceipts": "列出一次会话中的文件、命令和失败记录。",
+    "controlUndoSelect": "让你选择较早的一次请求，并撤销从那时起的所有改动。",
+    "controlLink": "Auto-Review 如何工作",
+    "sectionAgentsHeading": "把大任务分给多个智能体",
+    "sectionAgentsBody": "Codewhale 可以把任务的一部分交给其他智能体。你可以看到每个智能体在做什么，也可以停止其中任何一个。",
     "agentsRolesLabel": "子智能体可以承担的三种角色",
-    "agentRoleExplore": "阅读代码并梳理关键部分，不修改文件。",
-    "agentRoleImplement": "用最小的改动完成一项具体修改。",
-    "agentRoleReviewer": "阅读一处修改，并按严重程度评定发现的问题，不修改文件。",
-    "agentsLink": "了解子智能体如何工作",
-    "directionShotAlt": "Codewhale 桌面应用正在等待运行 python3 -m unittest 的许可，并提示需要你批准这条命令。",
-    "directionShotCaption": "桌面应用运行在同一个引擎上。这里它在 Accept Edits 模式下使用 step-5，并在运行测试命令前先询问你的意见。",
+    "agentRoleExplore": "阅读代码，不做任何修改。",
+    "agentRoleImplement": "完成一处指定的修改。",
+    "agentRoleReviewer": "阅读一处修改，并按严重程度列出发现的问题。",
+    "agentsLink": "子智能体如何工作",
+    "pluginsShotAlt": "桌面应用的插件目录，每个插件一张卡片，并带有安装按钮。",
+    "pluginsShotCaption": "可在桌面应用中添加的部分插件。",
+    "whaleShotAlt": "Codewhale 桌面应用中一个正在进行的会话。请求在上方，下方是鲸鱼，旁边写着智能体正在做的事。",
+    "whaleShotCaption": "桌面应用中正在进行的会话。",
     "directionShotLink": "查看桌面应用",
-    "sectionDirectionHeading": "这是你的智能体将要去的地方。",
-    "sectionDirectionBody": "Codewhale 正在成为横跨你的终端、桌面应用、浏览器和云端计算机的统一环境，全部由同一个引擎驱动，所以你的工作可以在它们之间转移，并始终属于你。下面每个部分都说明了它今天所处的状态。",
-    "sectionOpenHeading": "Codewhale 由使用它的人公开构建。",
-    "sectionOpenBody": "它起初是一个只支持一种模型的开源终端工具，后来成为数以百计、使用多种语言的人共同构建的项目。你可以阅读它的代码、修改它，或让它自己解释自己。",
-    "sectionStartHeading": "今天就让你的智能体属于你。",
-    "sectionStartBody": "下载桌面应用或安装终端应用，然后用你已有的模型密钥，或你自己电脑上的模型，打开一个项目。两者都无需账号。",
-    "terminalStartBody": "安装 Codewhale，并在一个仓库中使用你已有的模型密钥，或你自己电脑上的模型来运行它。你无需账号，`codewhale update` 会让它保持最新。",
+    "appWhaleHeading": "这头鲸鱼也在应用里",
+    "appWhaleBody": "在你电脑上运行的会话中，智能体工作时，桌面应用会在对话末尾显示鲸鱼。它的形状会显示智能体是在阅读、搜索、编辑还是运行命令。",
+    "appWhaleLink": "查看 {version} 的新内容",
+    "whaleStepsLabel": "选择智能体正在做的事",
+    "whaleStepRest": "休息",
+    "whaleStepRead": "阅读",
+    "whaleStepSearch": "搜索",
+    "whaleStepEdit": "编辑",
+    "whaleStepRun": "运行命令",
+    "whaleStepAgents": "分派智能体",
+    "holdStill": "保持静止",
+    "sectionDirectionBody": "同一个引擎在终端、桌面应用、浏览器和云端运行 Codewhale。下面每个部分都会注明是否已发布。",
+    "sectionOpenHeading": "加入鲸鱼兄弟",
+    "sectionOpenBody": "这里的每个人都为 Codewhale 写过代码，或报告过它的问题。Codewhale 是开源的，你也可以加入他们。",
+    "openFacesAlt": "参与构建 Codewhale 的人们的头像，排列成一头鲸鱼的形状。",
+    "weekHeading": "本周贡献者",
+    "weekBody": "感谢过去 7 天里编写代码或报告问题的每一位。",
+    "openContribute": "为 Codewhale 做贡献",
+    "openEveryone": "查看每个人的名字",
+    "sectionStartHeading": "获取 Codewhale",
+    "sectionStartBody": "下载应用，打开一个项目，然后连接你的模型。",
+    "terminalStartBody": "安装 Codewhale，打开一个项目，然后连接你的模型。",
     "contributorsCount": {
       "other": "{n} 位贡献者"
     },
-    "factsLabel": "Codewhale 一览",
-    "factRust": "用 Rust 编写",
-    "factLicense": "开源，{license} 许可证",
     "factProviders": {
       "other": "{n} 条提供商路由"
     },
@@ -393,15 +406,15 @@
     "mapTerminal": "终端应用",
     "mapTerminalSentence": "在 macOS、Linux 或 Windows 上安装，然后在任意仓库中运行 `codewhale`。",
     "mapLocalBrowser": "本地浏览器客户端",
-    "mapLocalBrowserSentence": "运行 `codewhale web`，即可在浏览器中阅读对话、发送任务并回应审批；它随终端一起提供，无需账号。",
+    "mapLocalBrowserSentence": "运行 `codewhale web`，即可在浏览器中阅读对话、发送任务并回应审批。它随终端应用一起提供。",
     "mapManyAgents": "多个智能体共同完成一项任务",
-    "mapManyAgentsSentence": "子智能体、Fleet 和工作流让多个智能体各司其职，共同完成一项任务。",
+    "mapManyAgentsSentence": "子智能体、Fleet 和工作流会把一项任务分给多个智能体。",
     "mapDesktop": "桌面应用",
     "mapDesktopSentence": "下载桌面应用，在与终端相同的引擎上并排运行多个会话。",
     "mapCloud": "云端计算机",
     "mapCloudSentence": "云端计算机仅限邀请，我们正在构建它们，让会话可以在云端的一台机器上持续工作。",
     "mapOneSession": "跨越它们的同一个会话",
-    "mapOneSessionSentence": "我们正在构建同一个会话，它会随你从终端到桌面、浏览器和云端，并且自始至终都属于你。"
+    "mapOneSessionSentence": "我们正在构建一个会话，它可以随你在终端、桌面、浏览器和云端之间切换。"
   },
   "docs-guide": {
     "metaTitle": "开始第一个任务 · Codewhale 文档",
@@ -1983,7 +1996,7 @@
     "metaDescription": "在你自己机器上的浏览器标签页里使用 Codewhale，或者用 /rc 在 Codewhale 网页应用中接着使用正在终端里运行的会话。",
     "bodyClassName": "text-ink-soft leading-[1.9] tracking-wide",
     "title": "打开浏览器客户端",
-    "lede": "比起终端，更喜欢浏览器窗口？Codewhale 可以在你的机器上提供自己的客户端。它只是同一个本地会话的另一种视图——审批相同、沙箱相同，也不需要账号。",
+    "lede": "比起终端，更喜欢浏览器窗口？Codewhale 可以在你的机器上提供自己的客户端。它显示的是同一个本地会话，审批和沙箱都相同。",
     "sections": [
       {
         "id": "start",
@@ -2087,10 +2100,10 @@
   },
   "docs-auth": {
     "metaTitle": "连接模型提供商 · Codewhale 文档",
-    "metaDescription": "为 Codewhale 接上模型：保存提供商密钥、查看当前使用的是哪把密钥，或者不用密钥直接运行本地模型。Codewhale 账号是可选的。",
+    "metaDescription": "为 Codewhale 接上模型：保存提供商密钥、查看当前使用的是哪把密钥，或者不用密钥直接运行本地模型。",
     "bodyClassName": "text-ink-soft leading-[1.9] tracking-wide",
     "title": "连接模型提供商",
-    "lede": "Codewhale 需要一个模型来回答问题。你可以为云端提供商保存一把密钥，也可以让它连接你本机运行的模型。费用由你直接付给提供商，不经过 Codewhale 账号。",
+    "lede": "Codewhale 需要一个模型来回答问题。你可以为云端提供商保存一把密钥，也可以让它连接你本机运行的模型。费用由你直接付给提供商。",
     "sections": [
       {
         "id": "save-key",
@@ -2172,7 +2185,7 @@
         "title": "Codewhale 账号",
         "blocks": [
           {
-            "p": "提供商密钥和 Codewhale 账号是两回事。本地使用从不需要账号。0.10.6 支持使用已有账号登录。云端计算机仅限受邀使用。提供商密钥通过 `codewhale auth set` 保存在你的机器上。"
+            "p": "提供商密钥和 Codewhale 账号是两回事。云端计算机仅限受邀使用。提供商密钥通过 `codewhale auth set` 保存在你的机器上。"
           },
           {
             "rows": [
@@ -2221,7 +2234,7 @@
     "metaDescription": "哪些内容留在本地、模型提供商会收到什么、用量统计发送什么以及如何关闭、审计日志在哪里，以及如何报告安全漏洞。",
     "bodyClassName": "text-ink-soft leading-[1.9] tracking-wide",
     "title": "了解哪些数据会离开本机",
-    "lede": "Codewhale 在你的电脑上运行，只与你选择的模型提供商通信。这一页按目前的实际实现，列出数据分别去了哪里、匿名用量统计包含什么，以及如何关闭它。",
+    "lede": "Codewhale 在你的电脑上运行，只与你选择的模型提供商通信。这一页按目前的实际实现，列出数据分别去了哪里、用量报告包含什么，以及如何关闭它。",
     "sections": [
       {
         "id": "preview-request",
@@ -2280,7 +2293,7 @@
         "title": "了解用量统计会发送什么",
         "blocks": [
           {
-            "p": "Codewhale 默认开启匿名用量统计，并在你第一次启动时明确告知，写明处理方是 Codewhale。它具体包含："
+            "p": "Codewhale 默认开启用量统计，并在你第一次启动时明确告知，写明处理方是 Codewhale。每份报告都带有一个每 90 天更换一次的随机安装 id，因此报告并不是匿名的。它具体包含："
           },
           {
             "rows": [
@@ -2373,7 +2386,7 @@
             "p": "桌面应用需要一台装有 macOS 13 或更高版本的 Mac，或一台 Linux x64 电脑。终端应用可以在 Mac、Windows x64 电脑或 Linux 电脑上运行。无论用哪一个，你都需要一个项目文件夹；要得到回答，还需要一个模型：模型提供商的 API 密钥，或在你电脑上运行的 Ollama。"
           },
           {
-            "p": "桌面应用和终端应用都不需要账号。托管提供商会按你的用量直接向你收费；你自己运行的模型不需要密钥。"
+            "p": "托管提供商会按你的用量直接向你收费；你自己运行的模型不需要密钥。"
           },
           {
             "note": "Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。"
@@ -2744,6 +2757,31 @@
     "unavailableBody": "请刷新页面重试，或通过下方链接查看已发布版本。",
     "releases": "已发布版本",
     "receipt": "下载校验信息",
+    "whatsNewTitle": "{version} 的新变化",
+    "whatsNewScope": "以下变化适用于 Mac 应用。",
+    "whatsNewItems": [
+      {
+        "title": "读取网页和 Electron 应用",
+        "body": "智能体第一次查看时就能看到 Chrome 和 VS Code 中的页面内容。"
+      },
+      {
+        "title": "在更多应用中拖动",
+        "body": "例如，智能体现在可以在“国际象棋”中拖动棋子。"
+      },
+      {
+        "title": "打开长列表中更靠下的项目",
+        "body": "智能体可以按名称打开列表可见区域以下的行，包括“系统设置”中的行。"
+      },
+      {
+        "title": "查看最小化的窗口",
+        "body": "智能体可以查看最小化的窗口，并让它保持最小化。"
+      },
+      {
+        "title": "在更多购买操作前询问",
+        "body": "如果购买按钮的名称只来自按钮内的文字，智能体在按下前也会先询问你。"
+      }
+    ],
+    "whatsNewLimits": "在 LibreOffice 中仍无法拖动；在 Chrome、VS Code 和类似应用中拖动需要已打开的调试端口。只有英文标签的购买按钮才能被识别。",
     "setup": "设置 Computer Use",
     "steps": [
       {

@@ -44,8 +44,19 @@ export interface LinuxAppImageAssetFact {
   url: string;
 }
 
+export interface WindowsAssetFact {
+  name: string;
+  platform: "windows";
+  arch: "x64";
+  size: number;
+  sha256: string;
+  signed: true;
+  publisher: string;
+  url: string;
+}
+
 export type LinuxAssetFact = LinuxDebAssetFact | LinuxAppImageAssetFact;
-export type DesktopAssetFact = MacosAssetFact | LinuxAssetFact;
+export type DesktopAssetFact = MacosAssetFact | LinuxAssetFact | WindowsAssetFact;
 
 export interface DesktopReleaseFact {
   tag: string;
@@ -62,6 +73,15 @@ export interface LinuxDownloads {
   version: string;
   apt: AptSource | null;
   appImage: { name: string; size: number; sha256: string; url: string } | null;
+}
+
+export interface WindowsDownload {
+  version: string;
+  name: string;
+  size: number;
+  sha256: string;
+  publisher: string;
+  url: string;
 }
 
 export interface DesktopDownload {
@@ -151,8 +171,20 @@ function isLinuxAsset(value: Record<string, unknown>): boolean {
   return false;
 }
 
+function isWindowsAsset(value: Record<string, unknown>): boolean {
+  return (
+    value.platform === "windows" &&
+    value.arch === "x64" &&
+    hasFileFacts(value) &&
+    hasExactKeys(value, ["name", "platform", "arch", "size", "sha256", "signed", "publisher", "url"]) &&
+    value.signed === true &&
+    typeof value.publisher === "string" &&
+    value.publisher.trim().length > 0
+  );
+}
+
 function isDesktopAsset(value: unknown): value is DesktopAssetFact {
-  return isRecord(value) && (isMacosAsset(value) || isLinuxAsset(value));
+  return isRecord(value) && (isMacosAsset(value) || isLinuxAsset(value) || isWindowsAsset(value));
 }
 
 export function parseDesktopRelease(value: unknown): DesktopReleaseFact | null {
@@ -213,6 +245,14 @@ export function linuxDownloads(release: DesktopReleaseFact | null = DESKTOP_RELE
     else appImage ??= { name: asset.name, size: asset.size, sha256: asset.sha256, url: asset.url };
   }
   return version ? { version, apt, appImage } : null;
+}
+
+export function windowsDownload(release: DesktopReleaseFact | null = DESKTOP_RELEASE): WindowsDownload | null {
+  const assets = release?.assets.filter((asset): asset is WindowsAssetFact => asset.platform === "windows") ?? [];
+  if (assets.length !== 1) return null;
+  const [{ name, size, sha256, publisher, url }] = assets;
+  const version = /^Codewhale-(\d+\.\d+\.\d+)-x64-setup\.exe$/.exec(name)?.[1];
+  return version && url === `https://downloads.codewhale.net/desktop/${name}` ? { version, name, size, sha256, publisher, url } : null;
 }
 
 export const DESKTOP_ARCH_NAME: Record<DesktopArch, string> = { arm64: "Apple silicon", x64: "Intel" };

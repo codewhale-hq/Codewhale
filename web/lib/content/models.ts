@@ -3,7 +3,7 @@ import type { ModelFact, ProviderFact } from "../facts";
 
 export const MODELS_COPY = {
   metaTitle: { en: "Models and providers · Codewhale", zh: "模型与提供商 · Codewhale" },
-  metaDescription: { en: "Connect DeepSeek, Anthropic, OpenAI, Google, xAI or any OpenAI-compatible endpoint, then switch provider and model whenever the work changes.", zh: "连接 DeepSeek、Anthropic、OpenAI、Google、xAI 或任何兼容 OpenAI 的端点，工作变化时随时切换提供商和模型。" },
+  metaDescription: { en: "Connect DeepSeek, Anthropic, OpenAI, Google, xAI or any OpenAI-compatible endpoint, and change the provider or model at any time.", zh: "连接 DeepSeek、Anthropic、OpenAI、Google、xAI 或任何兼容 OpenAI 的端点，并随时更换提供商或模型。" },
   title: { en: "Models and providers", zh: "模型与提供商" },
   lead: { en: "Codewhale works with the model providers you already pay for, and you can change the provider or model at any point in a session.", zh: "Codewhale 使用你已有的模型提供商，会话中随时可以更换提供商或模型。" },
   latestTitle: { en: "Recently added", zh: "最近加入" },
@@ -11,17 +11,17 @@ export const MODELS_COPY = {
   latestSince: { en: "In Codewhale since {date}", zh: "{date} 起已加入 Codewhale" },
   pickerTitle: { en: "Pick a model by name", zh: "按名称挑选模型" },
   pickerLead: {
-    en: "Search the model picker, and the same model appears under every provider that offers it. These views are from the released 0.10.5 terminal and desktop app.",
-    zh: "在模型选择器中搜索，同一个模型会出现在每个提供它的提供商下。这些画面来自已发布的 0.10.5 终端版和桌面应用。",
+    en: "Search the model picker, and the same model appears under every provider that offers it.",
+    zh: "在模型选择器中搜索，同一个模型会出现在每个提供它的提供商下。",
   },
   pickerTerminalLabel: {
     en: "Codewhale in a terminal. The model picker, searched for step-5, lists step-5 from StepFun as the current model, and below it step-5 from other providers.",
     zh: "终端中的 Codewhale。在模型选择器中搜索 step-5，把 StepFun 的 step-5 列为当前模型，其下是其他提供商提供的 step-5。",
   },
-  pickerTerminalCaption: { en: "The terminal model picker.", zh: "终端中的模型选择器。" },
+  pickerTerminalCaption: { en: "The model picker in version 0.10.5 of the terminal app.", zh: "终端应用 0.10.5 版中的模型选择器。" },
   pickerDesktopAlt: {
-    en: "The desktop app's Models settings with StepFun connected by API key and ready, step-5 as the model for new sessions and the thinking level on Auto.",
-    zh: "桌面应用的 Models 设置：StepFun 已通过 API 密钥连接并就绪，新会话使用 step-5，思考级别为 Auto。",
+    en: "The Models settings in the desktop app, with the model for new sessions, the thinking level on Auto and one connected provider marked ready.",
+    zh: "桌面应用的 Models 设置：新会话使用的模型、设为 Auto 的思考级别，以及一个标记为就绪的已连接提供商。",
   },
   pickerDesktopCaption: {
     en: "The desktop app reads the model list from each connected provider.",

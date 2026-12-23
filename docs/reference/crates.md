@@ -45,7 +45,7 @@ fit together is in [Architecture](../ARCHITECTURE.md).
 | `codewhale-skills` | `crates/skills` | Skill discovery, registry, mutation and bundled skills for Codewhale |
 | `codewhale-snapshot` | `crates/snapshot` | Codewhale pre/post-turn workspace snapshots in a side git repo |
 | `codewhale-state` | `crates/state` | Session/thread persistence and recovery model for Codewhale |
-| `codewhale-telemetry` | `crates/telemetry` | Anonymous, user-disableable product usage counting for Codewhale |
+| `codewhale-telemetry` | `crates/telemetry` | User-disableable product usage counting for Codewhale |
 | `codewhale-tools` | `crates/tools` | Tool invocation lifecycle, schema validation, and scheduler parallelism for Codewhale |
 | `codewhale-tui` | `crates/tui` | Terminal UI for open-source and open-weight coding models |
 | `codewhale-tui-kit` | `crates/tui-kit` | Terminal rendering kit for Codewhale: markdown, diff, text, scrolling, paste and link helpers. |

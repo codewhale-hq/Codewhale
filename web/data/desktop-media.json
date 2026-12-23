@@ -127,6 +127,16 @@
         "width": 820,
         "height": 640
       }
+    },
+    {
+      "id": "plugins-start",
+      "source": "08-plugins-official",
+      "crop": {
+        "left": 616,
+        "top": 573,
+        "width": 692,
+        "height": 956
+      }
     }
   ],
   "outputs": {
@@ -705,6 +715,54 @@
       "height": 624,
       "bytes": 18288,
       "sha256": "0b318d09b2d5e1906f8910f73956610edd49c3280b290aab83f1491206629a3f"
+    },
+    "plugins-start-light-1600.avif": {
+      "width": 692,
+      "height": 956,
+      "bytes": 25544,
+      "sha256": "1c507b245c99721a5ed9001f20aa7689987889b088326d04850bb3ca2356b4bb"
+    },
+    "plugins-start-light-1600.webp": {
+      "width": 692,
+      "height": 956,
+      "bytes": 37098,
+      "sha256": "baaf8b29667e6cbf93d8a67a373eb4f478b8e2ce63670350ce49e914868d2011"
+    },
+    "plugins-start-light-800.avif": {
+      "width": 692,
+      "height": 956,
+      "bytes": 25544,
+      "sha256": "1c507b245c99721a5ed9001f20aa7689987889b088326d04850bb3ca2356b4bb"
+    },
+    "plugins-start-light-800.webp": {
+      "width": 692,
+      "height": 956,
+      "bytes": 37098,
+      "sha256": "baaf8b29667e6cbf93d8a67a373eb4f478b8e2ce63670350ce49e914868d2011"
+    },
+    "plugins-start-dark-1600.avif": {
+      "width": 692,
+      "height": 956,
+      "bytes": 23641,
+      "sha256": "2ffda368590fae91131348c5c76bf57bb18c6479dad8f1f6c72438d4138d337a"
+    },
+    "plugins-start-dark-1600.webp": {
+      "width": 692,
+      "height": 956,
+      "bytes": 35160,
+      "sha256": "3e7a972bdd905d26237156f47af54ddfca9682e5f503d2c3f288d71257c5450b"
+    },
+    "plugins-start-dark-800.avif": {
+      "width": 692,
+      "height": 956,
+      "bytes": 23641,
+      "sha256": "2ffda368590fae91131348c5c76bf57bb18c6479dad8f1f6c72438d4138d337a"
+    },
+    "plugins-start-dark-800.webp": {
+      "width": 692,
+      "height": 956,
+      "bytes": 35160,
+      "sha256": "3e7a972bdd905d26237156f47af54ddfca9682e5f503d2c3f288d71257c5450b"
     }
   }
 }

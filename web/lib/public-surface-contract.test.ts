@@ -510,7 +510,7 @@ done
     // The source candidate counts by default and says so. Disclosure alone
     // is never acceptance, every opt-out stays authoritative, and the
     // published release's earlier opt-in behavior is named, not blurred.
-    expect(matrix.trust.telemetry).toContain(`Codewhale ${matrix.sourceCandidate.version} counts anonymous usage by default`);
+    expect(matrix.trust.telemetry).toContain(`Codewhale ${matrix.sourceCandidate.version} counts usage by default`);
     expect(matrix.trust.telemetry).toContain("discloses it at first launch");
     expect(matrix.trust.telemetry).toContain("policy notice version 6");
     expect(matrix.trust.telemetry).toContain("policy notice version 6, naming Codewhale");

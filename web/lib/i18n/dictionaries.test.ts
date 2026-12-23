@@ -1,3 +1,4 @@
+import { DESKTOP_RELEASE } from "../desktop-release";
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
@@ -120,12 +121,18 @@ const HOME_PROSE_KEYS = [
   "installTerminalTitle",
   "heroPreferTerminal",
   "heroSurfacesAria",
-  "captionReleased",
-  "captureFrameNoPosture",
   "sectionModelHeading",
   "sectionModelBody",
+  "sectionComputerHeading",
+  "sectionComputerBody",
+  "computerLink",
   "sectionControlHeading",
   "sectionControlBody",
+  "controlCommandsLabel",
+  "controlUndo",
+  "controlReceipts",
+  "controlUndoSelect",
+  "controlLink",
   "sectionAgentsHeading",
   "sectionAgentsBody",
   "agentsRolesLabel",
@@ -133,15 +140,19 @@ const HOME_PROSE_KEYS = [
   "agentRoleImplement",
   "agentRoleReviewer",
   "agentsLink",
-  "directionShotAlt",
-  "directionShotCaption",
+  "pluginsShotAlt",
+  "pluginsShotCaption",
+  "weekHeading",
+  "weekBody",
+  "whaleShotAlt",
+  "whaleShotCaption",
   "directionShotLink",
-  "factRust",
-  "factLicense",
-  "sectionDirectionHeading",
   "sectionDirectionBody",
   "sectionOpenHeading",
   "sectionOpenBody",
+  "openFacesAlt",
+  "openContribute",
+  "openEveryone",
   "sectionStartHeading",
   "sectionStartBody",
   "terminalStartBody",
@@ -162,15 +173,10 @@ const HOME_PROSE_KEYS = [
   "mapCloudSentence",
   "mapOneSession",
   "mapOneSessionSentence",
-  "getCodewhale",
   "heroInstallAria",
   "shotPreview",
-  "frameSummaryPrompt",
-  "frameSummaryEdit",
-  "frameSummaryApproval",
-  "frameSummaryResult",
-  "frameSummaryProvider",
-  "frameSummaryReceipt",
+  "frameSummaryLaunch",
+  "frameSummaryModel",
 ] as const satisfies readonly (keyof HomeDict)[];
 
 function templateTokens(value: string): string[] {
@@ -293,6 +299,7 @@ describe("website dictionaries", () => {
   });
 
   it("holds the docs page-body dictionaries to the same contract (#5337)", () => {
+    const withoutWindows = DESKTOP_RELEASE && { ...DESKTOP_RELEASE, assets: DESKTOP_RELEASE.assets.filter(({ platform }) => platform !== "windows") };
     for (const [label, get, reference] of [
       ["docs-hooks", getDocsHooks, EN_DOCS_HOOKS],
       ["docs-troubleshooting", getDocsTroubleshooting, EN_DOCS_TROUBLESHOOTING],
@@ -305,7 +312,7 @@ describe("website dictionaries", () => {
       ["docs-pet", getDocsPet, EN_DOCS_PET],
       ["docs-auth", getDocsAuth, EN_DOCS_AUTH],
       ["docs-trust", getDocsTrust, EN_DOCS_TRUST],
-      ["docs-first-time", getDocsFirstTime, EN_DOCS_FIRST_TIME],
+      ["docs-first-time", (locale: string) => getDocsFirstTime(locale, withoutWindows), EN_DOCS_FIRST_TIME],
       ["docs-review", getDocsReview, EN_DOCS_REVIEW],
       ["docs-vocabulary", getDocsVocabulary, EN_DOCS_VOCABULARY],
       ["changelog", getChangelog, EN_CHANGELOG],

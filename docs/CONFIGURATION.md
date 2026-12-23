@@ -1712,7 +1712,7 @@ the `CODEWHALE_*` value wins.
 - `CODEWHALE_MCP_CONFIG`
 - `CODEWHALE_MEMORY` (`1|on|true|yes|y|enabled` turns user memory on)
 - `CODEWHALE_MEMORY_PATH`
-- `CODEWHALE_TELEMETRY` / `DEEPSEEK_TELEMETRY` (legacy alias) — anonymous usage
+- `CODEWHALE_TELEMETRY` / `DEEPSEEK_TELEMETRY` (legacy alias) — usage
   counting is on by default in the current source, with a disclosure
   naming Codewhale, with an easy durable opt-out. Prior explicit
   declines remain off. Accepts `0|1|true|false|yes|no|on|off|enabled|
@@ -2584,7 +2584,8 @@ deferred follow-up.
   `eval`) default to `concise` unless config/env/CLI overrides it.
   Override per process with `CODEWHALE_VERBOSITY` or the legacy
   `DEEPSEEK_VERBOSITY` alias.
-- `telemetry` (bool, optional): anonymous usage counting, **`true` by default**.
+- `telemetry` (bool, optional): usage counting, **`true` by default**. Each report
+  carries a random install id that is replaced every 90 days.
   Notice version `6` names Codewhale
   and describes the opt-out policy; no acceptance is invented for a default
   user. Existing explicit declines remain off. An explicit `false` here is the

@@ -5,7 +5,8 @@ import { DESKTOP_FIRST_STEPS, INSTALL_COMMANDS, INSTALL_COPY as I, INSTALL_PAGE_
 import { PRODUCT_MAP_STATE_KEY, PRODUCT_MAP_TEXT_KEYS, productMap } from "./content/product-map";
 import { DOC_TOPICS, REPO_DOCS_BASE, docTopicHref, getTopic, type DocTopic } from "./docs-map";
 import { BUILD_FACTS, type RepoFacts } from "./facts";
-import { DESKTOP_ARCH_NAME, DESKTOP_RELEASE, aptInstallLines, desktopDownloads, groupFingerprint, linuxDownloads, type DesktopReleaseFact } from "./desktop-release";
+import { windowsDesktopCopy } from "./content/windows-desktop";
+import { DESKTOP_ARCH_NAME, DESKTOP_RELEASE, aptInstallLines, desktopDownloads, groupFingerprint, linuxDownloads, windowsDownload, type DesktopReleaseFact } from "./desktop-release";
 import { EN_CHROME as chrome, EN_HOME as home, fill } from "./i18n/dictionaries";
 import { computerUse } from "./i18n/dictionaries/en/computer-use";
 import { DISCORD_URL, REPO_RELEASES_URL, REPO_URL } from "./i18n/links";
@@ -204,6 +205,8 @@ function desktopLines(release: DesktopReleaseFact | null): string[] {
   const downloads = desktopDownloads(release);
   if (downloads.length === 0) return [];
   const linux = linuxDownloads(release);
+  const windows = windowsDownload(release);
+  const windowsCopy = windows ? windowsDesktopCopy("en", windows) : null;
   const named = downloads.length > 1;
   const checksum = (sha: string) => `  ${chrome.downloadChecksum}: \`${sha}\``;
   return [
@@ -234,9 +237,19 @@ function desktopLines(release: DesktopReleaseFact | null): string[] {
             : []),
         ]
       : []),
+    ...(windows && windowsCopy
+      ? [
+          `### ${windowsCopy.name}`, "",
+          `- [${windowsCopy.download}](${windows.url}): ${fill(chrome.downloadVersion, { version: windows.version })} · ${windowsCopy.signed}`,
+          checksum(windows.sha256),
+          "",
+          ...windowsCopy.limits.map((limit) => `- ${limit}`),
+          "",
+        ]
+      : []),
     `### ${I.desktopNeedTitle.en}`, "",
-    I.desktopNeed.en, "",
-    I.desktopWindows.en, "",
+    windows ? I.desktopNeedWindows.en : I.desktopNeed.en, "",
+    ...(windows ? [] : [I.desktopWindows.en, ""]),
     `### ${I.desktopFirstTitle.en}`, "",
     ...DESKTOP_FIRST_STEPS.map((row, index) => `${index + 1}. ${row.en}`),
     "",
@@ -256,8 +269,8 @@ function sitePage(id: string): string {
   return `- [${topic.label.en}](${SITE_URL}${docTopicHref(topic, "en")})`;
 }
 
-function topicDescription(topic: DocTopic, hasDesktop: boolean): string {
-  return topic.id === "install" ? installMeta(hasDesktop).description.en : topic.description.en;
+function topicDescription(topic: DocTopic, hasDesktop: boolean, hasWindows: boolean): string {
+  return topic.id === "install" ? installMeta(hasDesktop, hasWindows).description.en : topic.description.en;
 }
 
 function provenance(facts: RepoFacts): string {
@@ -300,6 +313,7 @@ export function buildLlmsTxt(input: AgentTextInput = {}): string {
   const release = facts.latestPublishedRelease;
   const desktop = desktopLines(desktopRelease(surface));
   const hasDesktop = desktop.length > 0;
+  const hasWindows = hasDesktop && windowsDownload(desktopRelease(input.surface ?? {})) !== null;
   const lines = [
     `# ${SITE_NAME}`, "", `> ${home.heroTitle}`, "",
     fill(hasDesktop ? home.heroIntro : home.heroIntroTerminal, { brand: SITE_NAME }), "",
@@ -332,11 +346,11 @@ export function buildLlmsTxt(input: AgentTextInput = {}): string {
     "", "## Documentation", "",
   ];
   for (const topic of DOC_TOPICS.filter((entry) => releasedIndex.slugs.includes(entry.slug))) {
-    lines.push(`- [${topic.label.en}](${SITE_URL}/docs-markdown/${topic.slug}.md): ${topicDescription(topic, hasDesktop)}`);
+    lines.push(`- [${topic.label.en}](${SITE_URL}/docs-markdown/${topic.slug}.md): ${topicDescription(topic, hasDesktop, hasWindows)}`);
   }
   lines.push("", "## Optional", "");
   for (const topic of DOC_TOPICS) {
-    lines.push(`- [${topic.label.en} on the site](${topic.hasPage ? `${SITE_URL}${docTopicHref(topic, "en")}` : `${REPO_DOCS_BASE}/${Array.isArray(topic.repoSource) ? topic.repoSource[0] : topic.repoSource}`}): ${topicDescription(topic, hasDesktop)}`);
+    lines.push(`- [${topic.label.en} on the site](${topic.hasPage ? `${SITE_URL}${docTopicHref(topic, "en")}` : `${REPO_DOCS_BASE}/${Array.isArray(topic.repoSource) ? topic.repoSource[0] : topic.repoSource}`}): ${topicDescription(topic, hasDesktop, hasWindows)}`);
   }
   lines.push(appPage(surface));
   for (const page of EXTRA_PAGES) {

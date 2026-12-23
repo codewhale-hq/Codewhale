@@ -110,7 +110,6 @@ export const PROJECT_COPY = {
   liveHeading: projectText("meetThePeopleBuildingCodewhale"),
   liveScope: projectText("codewhaleImprovesThroughThePeopleWhoUse"),
   liveLink: projectText("allActivity"),
-  mergedHeading: projectText("justMerged"),
   mergedAge: projectText("mergedAge"),
   firstContribution: projectText("firstContribution"),
   statStars: projectText("stars"),

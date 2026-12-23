@@ -2,7 +2,7 @@ import Link from "next/link";
 import { AUTO_ROUTING_COPY } from "./faq-routing";
 import { GETTING_STARTED_STEPS } from "./getting-started";
 import { releaseView } from "../capabilities";
-import { desktopDownloads, linuxDownloads } from "../desktop-release";
+import { desktopDownloads, linuxDownloads, windowsDownload } from "../desktop-release";
 import { FACTS } from "../facts.generated";
 
 const RELEASED = releaseView(FACTS);
@@ -10,6 +10,7 @@ const ROUTES = RELEASED.counts?.providerRoutes ?? null;
 const RELEASE_TAG = FACTS.latestPublishedRelease?.tag ?? "";
 const DESKTOP = desktopDownloads().length > 0;
 const DESKTOP_LINUX = linuxDownloads() !== null;
+const DESKTOP_WINDOWS = windowsDownload() !== null;
 import { pickText } from "../i18n/dictionaries";
 
 interface FaqItem {
@@ -37,7 +38,7 @@ export const faqEn = (p: SitePath): FaqItem[] => [
       <>
         {DESKTOP && (
           <p className="mb-2">
-            On a Mac{DESKTOP_LINUX ? " or a Linux x64 computer" : ""}, download the desktop app from the <Link href={p("/install#desktop")} className="body-link">install page</Link>, or install the terminal app if you prefer it. Codewhale Desktop has no Windows download. On Windows, install the terminal app.
+            On a Mac{DESKTOP_LINUX ? " or a Linux x64 computer" : ""}, download the desktop app from the <Link href={p("/install#desktop")} className="body-link">install page</Link>, or install the terminal app if you prefer it. {DESKTOP_WINDOWS ? "The desktop app is also available for Windows 11 on x64." : "Codewhale Desktop has no Windows download. On Windows, install the terminal app."}
           </p>
         )}
         <p className="mb-2">{DESKTOP ? "The terminal app's published channels differ in timing and platform support:" : "Published channels differ in timing and platform support:"}</p>
@@ -67,12 +68,10 @@ brew install Hmbown/deepseek-tui/codewhale
     ),
   },
   {
-    q: "Is Codewhale free? Do I need an account?",
+    q: "How much does Codewhale cost?",
     a: (
       <>
-        {DESKTOP
-          ? "The agent and the terminal app are free and MIT licensed. Neither the desktop app nor the terminal app needs an account."
-          : "Codewhale is free and MIT licensed, and the terminal app needs no account."} With your own API key you pay the provider directly; a model you run yourself needs no key.
+        The agent and the terminal app are free and MIT licensed.{DESKTOP ? " The desktop app is free to download." : null} With your own API key you pay the provider directly; a model you run yourself needs no key.
         Keys you add with <code className="inline">/provider</code> stay on your machine. The footer and <code className="inline">/cost</code> show what a session has cost when the price is known, and an unknown price is shown as unknown, never as free.
       </>
     ),
@@ -91,7 +90,7 @@ brew install Hmbown/deepseek-tui/codewhale
     q: "Which operating systems does Codewhale run on?",
     a: (
       <>
-        {DESKTOP && `The desktop app is available for macOS 13 or later on Apple silicon and Intel${DESKTOP_LINUX ? ", and for Linux x64" : ""}. Codewhale Desktop has no Windows download. On Windows, install the terminal app. `}
+        {DESKTOP && `The desktop app is available for macOS 13 or later on Apple silicon and Intel${DESKTOP_LINUX ? ", and for Linux x64" : ""}. ${DESKTOP_WINDOWS ? "The desktop app is also available for Windows 11 on x64." : "Codewhale Desktop has no Windows download. On Windows, install the terminal app."} `}
         {DESKTOP ? "The terminal app's release binaries" : "Release binaries"} cover Linux, macOS and Windows on x64 and arm64; the Linux binaries are static (musl). Android arm64 / Termux is preview support.
         The OS command sandbox is Seatbelt on macOS and bubblewrap on Linux when it is installed. Windows has no OS sandbox yet, and Full Access turns the sandbox off on every platform.
         See the <Link href={p("/install")} className="body-link">install guide</Link> for each platform.
@@ -206,7 +205,9 @@ base_url = "https://your-gateway.example/v1"`}
     a: (
       <>
         The Codewhale runtime, workspace state, and audit log stay on your machine.
-        Codewhale counts anonymous usage by default and says so at first launch.
+        Codewhale counts usage by default and says so at first launch. Each report
+        carries a random install id that is replaced every 90 days, so reports are
+        not anonymous.
         Turning it off is a saved choice that later versions keep; showing the notice
         never records any acceptance on your behalf. While on, a
         session posts aggregate session, feature, and error counts
@@ -353,7 +354,7 @@ export const faqZh = (p: SitePath): FaqItem[] => [
       <>
         {DESKTOP && (
           <p className="mb-2">
-            在 Mac{DESKTOP_LINUX ? " 或 Linux x64 电脑" : " "}上，可以从<Link href={p("/install#desktop")} className="body-link">安装页面</Link>下载桌面应用；如果你更喜欢终端，也可以安装终端应用。Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。
+            在 Mac{DESKTOP_LINUX ? " 或 Linux x64 电脑" : " "}上，可以从<Link href={p("/install#desktop")} className="body-link">安装页面</Link>下载桌面应用；如果你更喜欢终端，也可以安装终端应用。{DESKTOP_WINDOWS ? "桌面应用也提供适用于 x64 的 Windows 11 版本。" : "Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。"}
           </p>
         )}
         <p className="mb-2">{DESKTOP ? "终端应用各发布渠道的更新时间与平台覆盖各不相同：" : "已发布渠道的更新时间与平台覆盖各不相同："}</p>
@@ -382,12 +383,10 @@ brew install Hmbown/deepseek-tui/codewhale
     ),
   },
   {
-    q: "Codewhale 免费吗？需要注册账号吗？",
+    q: "Codewhale 要花多少钱？",
     a: (
       <>
-        {DESKTOP
-          ? "智能体和终端应用免费，采用 MIT 许可证。桌面应用和终端应用都无需账号。"
-          : "Codewhale 免费，采用 MIT 许可证，终端应用无需账号。"}使用你自己的 API 密钥时，费用直接付给提供商；你自己运行的模型无需密钥。
+        智能体和终端应用免费，采用 MIT 许可证。{DESKTOP ? "桌面应用可免费下载。" : null}使用你自己的 API 密钥时，费用直接付给提供商；你自己运行的模型无需密钥。
         通过 <code className="inline">/provider</code> 添加的密钥只保存在你的机器上。价格已知时，页脚和 <code className="inline">/cost</code> 会显示本次会话的花费；价格未知时显示为未知，绝不显示为免费。
       </>
     ),
@@ -406,7 +405,7 @@ brew install Hmbown/deepseek-tui/codewhale
     q: "Codewhale 支持哪些操作系统？",
     a: (
       <>
-        {DESKTOP && `桌面应用支持 macOS 13 或更高版本（Apple 芯片和 Intel）${DESKTOP_LINUX ? "，以及 Linux x64" : ""}。Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。`}
+        {DESKTOP && `桌面应用支持 macOS 13 或更高版本（Apple 芯片和 Intel）${DESKTOP_LINUX ? "，以及 Linux x64" : ""}。${DESKTOP_WINDOWS ? "桌面应用也提供适用于 x64 的 Windows 11 版本。" : "Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。"}`}
         {DESKTOP ? "终端应用发布的二进制文件" : "发布的二进制文件"}覆盖 x64 和 arm64 上的 Linux、macOS 和 Windows；Linux 二进制为静态链接（musl）。Android arm64 / Termux 为预览支持。
         命令的系统沙箱在 macOS 上使用 Seatbelt，在 Linux 上安装了 bubblewrap 时使用 bubblewrap。Windows 目前没有系统沙箱，Full Access 在所有平台上都会关闭沙箱。
         各平台的安装方式见<Link href={p("/install")} className="body-link">安装指南</Link>。
@@ -519,7 +518,7 @@ base_url = "https://your-gateway.example/v1"`}
     q: "我的代码安全吗？Codewhale 使用什么沙箱机制？",
     a: (
       <>
-        Codewhale 运行时、工作区状态与审计日志保留在你的机器上。Codewhale 默认统计匿名使用量，并在首次启动时告知你。
+        Codewhale 运行时、工作区状态与审计日志保留在你的机器上。Codewhale 默认统计使用量，并在首次启动时告知你。每份报告都带有一个每 90 天更换一次的随机安装 id，因此报告并不是匿名的。
         关闭是会被后续版本保留的选择；显示告知绝不会代你记录任何同意。开启时，会话只会把聚合的会话、功能与错误计数以及封闭枚举 POST 到 telemetry.codewhale.net 上的第一方端点，
         那是一个 Cloudflare Worker，完整源码就在仓库里。
         它的存储中没有 IP、国家或地理位置列，不记录请求日志，保留期固定为三个月。

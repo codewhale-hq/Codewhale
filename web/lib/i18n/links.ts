@@ -33,10 +33,10 @@ export const SECURITY_POLICY_URL = `${REPO_URL}/blob/main/.github/SECURITY.md`;
 
 export function navLinks(locale: string, chrome: ChromeDict): ChromeLink[] {
   return [
+    { href: `/${locale}/app`, label: chrome.navDesktop },
     { href: `/${locale}/docs`, label: chrome.navDocs },
     { href: `/${locale}/models`, label: chrome.navModels },
     { href: `/${locale}/plugins`, label: chrome.navPlugins },
-    { href: `/${locale}/app`, label: chrome.navDesktop },
     { href: `/${locale}/changelog`, label: chrome.footerChangelog },
     { href: `/${locale}/contribute`, label: chrome.navContribute },
   ];

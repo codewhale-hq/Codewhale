@@ -24,6 +24,16 @@ export const computerUse: ComputerUseDict = {
   unavailableBody: "请刷新页面重试，或通过下方链接查看已发布版本。",
   releases: "已发布版本",
   receipt: "下载校验信息",
+  whatsNewTitle: "{version} 的新变化",
+  whatsNewScope: "以下变化适用于 Mac 应用。",
+  whatsNewItems: [
+    { title: "读取网页和 Electron 应用", body: "智能体第一次查看时就能看到 Chrome 和 VS Code 中的页面内容。" },
+    { title: "在更多应用中拖动", body: "例如，智能体现在可以在“国际象棋”中拖动棋子。" },
+    { title: "打开长列表中更靠下的项目", body: "智能体可以按名称打开列表可见区域以下的行，包括“系统设置”中的行。" },
+    { title: "查看最小化的窗口", body: "智能体可以查看最小化的窗口，并让它保持最小化。" },
+    { title: "在更多购买操作前询问", body: "如果购买按钮的名称只来自按钮内的文字，智能体在按下前也会先询问你。" },
+  ],
+  whatsNewLimits: "在 LibreOffice 中仍无法拖动；在 Chrome、VS Code 和类似应用中拖动需要已打开的调试端口。只有英文标签的购买按钮才能被识别。",
   setup: "设置 Computer Use",
   steps: [
     { title: "安装助手", body: "在 macOS 上，打开磁盘映像将 Codewhale Computer Use 拖入“应用程序”并启动。在 Windows 上，解压 x64 预览版 ZIP 并启动 Codewhale Computer Use.exe。" },

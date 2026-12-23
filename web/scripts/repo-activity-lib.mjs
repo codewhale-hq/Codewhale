@@ -1,4 +1,6 @@
 export const ACTIVITY_WINDOW_DAYS = 30;
+export const CONTRIBUTOR_WINDOW_DAYS = 7;
+export const COMMIT_PAGE_CAP = 20;
 export const SEARCH_RESULT_CAP = 1000;
 export const READ_DEADLINE_MS = 20_000;
 export const READ_MAX_BYTES = 2_000_000;
@@ -59,6 +61,35 @@ export function mergedPullFromSearchItem(item) {
   };
 }
 
+export function contributorFromUser(user, at) {
+  if (typeof user?.login !== "string" || !user.login) return null;
+  if (typeof user.avatar_url !== "string" || !user.avatar_url.startsWith("https://")) return null;
+  if (typeof at !== "string" || !Number.isFinite(Date.parse(at))) return null;
+  return { login: user.login, avatar: user.avatar_url, at };
+}
+
+const CO_AUTHOR = /^co-authored-by:[^<\n]*<(\d+)\+([a-z0-9-]+)@users\.noreply\.github\.com>/gim;
+
+export function contributorsFromCommit(row) {
+  const at = row?.commit?.committer?.date ?? row?.commit?.author?.date;
+  const message = typeof row?.commit?.message === "string" ? row.commit.message : "";
+  const credited = [...message.matchAll(CO_AUTHOR)].map(([, id, login]) => ({
+    login,
+    avatar_url: `https://avatars.githubusercontent.com/u/${id}?v=4`,
+  }));
+  return [row?.author, ...credited].map((user) => contributorFromUser(user, at)).filter(Boolean);
+}
+
+export function latestContributors(entries) {
+  const latest = new Map();
+  for (const entry of entries) {
+    const key = entry.login.toLowerCase();
+    const known = latest.get(key);
+    if (!known || Date.parse(entry.at) > Date.parse(known.at)) latest.set(key, entry);
+  }
+  return [...latest.values()].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || a.login.localeCompare(b.login));
+}
+
 export function versionedMilestones(rows) {
   const candidates = [];
   for (const row of Array.isArray(rows) ? rows : []) {
@@ -102,9 +133,9 @@ export async function collectRepoSnapshot({
   const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null);
 
   let lastSearch = null;
-  async function searchMerged(range) {
-    const query = encodeURIComponent(`repo:${repo} is:pr is:merged merged:${range}`);
-    const pulls = [];
+  async function search(terms) {
+    const query = encodeURIComponent(`repo:${repo} ${terms}`);
+    const found = [];
     let seen = 0;
     for (let page = 1; ; page += 1) {
       const wait = lastSearch === null ? 0 : lastSearch + (headers.authorization ? 2_200 : 7_000) - now();
@@ -113,17 +144,37 @@ export async function collectRepoSnapshot({
       const body = await read(`/search/issues?q=${query}&per_page=100&page=${page}`);
       const total = count(body.total_count);
       if (body.incomplete_results || total === null || total > SEARCH_RESULT_CAP) {
-        throw new Error(`GitHub search for merged:${range} is not complete`);
+        throw new Error(`GitHub search for ${terms} is not complete`);
       }
       const items = Array.isArray(body.items) ? body.items : [];
-      for (const item of items) {
-        const pull = mergedPullFromSearchItem(item);
-        if (pull) pulls.push(pull);
-      }
+      found.push(...items);
       seen += items.length;
-      if (seen >= total) return pulls;
-      if (items.length === 0) throw new Error(`GitHub search for merged:${range} ended early`);
+      if (seen >= total) return found;
+      if (items.length === 0) throw new Error(`GitHub search for ${terms} ended early`);
     }
+  }
+
+  async function commitsSince(start) {
+    const rows = [];
+    for (let page = 1; page <= COMMIT_PAGE_CAP; page += 1) {
+      const batch = await read(`/repos/${repo}/commits?since=${encodeURIComponent(start)}&per_page=100&page=${page}`);
+      if (!Array.isArray(batch)) throw new Error("GitHub returned an unusable commit list");
+      rows.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return rows;
+  }
+
+  async function weekContributors(merged, start) {
+    const opened = [
+      ...(await search(`is:pr is:open created:>=${start}`)),
+      ...(await search(`is:issue created:>=${start} -reason:"not planned"`)),
+    ];
+    return latestContributors([
+      ...merged.filter((pull) => Date.parse(pull.mergedAt) >= Date.parse(start)).map((pull) => ({ login: pull.login, avatar: pull.avatar, at: pull.mergedAt })),
+      ...opened.map((item) => contributorFromUser(item?.user, item?.created_at)).filter(Boolean),
+      ...(await commitsSince(start)).flatMap(contributorsFromCommit),
+    ]);
   }
 
   const readAt = new Date(now()).toISOString();
@@ -135,8 +186,13 @@ export async function collectRepoSnapshot({
   const openTotal = count(repoRow.open_issues_count);
   if (!stars || forks === null || openPulls === null || openTotal === null) throw new Error("GitHub returned an unusable repository record");
 
-  const merged = (await searchMerged(`>=${windowStart(readAt)}`)).sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt));
+  const merged = (await search(`is:pr is:merged merged:>=${windowStart(readAt)}`)).map(mergedPullFromSearchItem).filter(Boolean).sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt));
   if (merged.length === 0) throw new Error("GitHub returned no merged pull requests");
+
+  const contributors = await weekContributors(merged, windowStart(readAt, CONTRIBUTOR_WINDOW_DAYS)).catch((error) => {
+    console.warn(`This week's contributors could not be read: ${error.message}`);
+    return undefined;
+  });
 
   const milestoneRows = await read(`/repos/${repo}/milestones?state=open&per_page=100`);
   if (!Array.isArray(milestoneRows)) throw new Error("GitHub returned an unusable milestone list");
@@ -148,6 +204,6 @@ export async function collectRepoSnapshot({
     openIssues: Math.max(0, openTotal - openPulls),
     openPulls,
     readAt,
-    activity: { windowDays: ACTIVITY_WINDOW_DAYS, merged, milestones },
+    activity: { windowDays: ACTIVITY_WINDOW_DAYS, merged, ...(contributors ? { contributors } : {}), milestones },
   };
 }

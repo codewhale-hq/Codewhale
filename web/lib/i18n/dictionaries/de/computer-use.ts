@@ -25,6 +25,16 @@ export const computerUse: ComputerUseDict = {
   unavailableBody: "Lade die Seite neu, um es erneut zu versuchen, oder sieh dir unten die veröffentlichten Releases an.",
   releases: "Veröffentlichte Releases",
   receipt: "Prüfdetails zum Download",
+  whatsNewTitle: "Neu in {version}",
+  whatsNewScope: "Diese Änderungen betreffen die Mac-App.",
+  whatsNewItems: [
+    { title: "Webseiten und Electron-Apps lesen", body: "Dein Agent sieht die Seite in Chrome und VS Code schon beim ersten Blick." },
+    { title: "Elemente in mehr Apps ziehen", body: "Dein Agent kann jetzt zum Beispiel in „Schach“ eine Figur ziehen." },
+    { title: "Zeilen weiter unten in langen Listen öffnen", body: "Dein Agent öffnet Zeilen unterhalb des sichtbaren Listenbereichs über ihren Namen, auch in den Systemeinstellungen." },
+    { title: "Minimierte Fenster ansehen", body: "Dein Agent kann ein minimiertes Fenster ansehen, ohne es wiederherzustellen." },
+    { title: "Vor mehr Käufen nachfragen", body: "Dein Agent fragt auch nach, bevor er eine Kaufschaltfläche drückt, deren Name nur aus dem Text darin hervorgeht." },
+  ],
+  whatsNewLimits: "In LibreOffice funktioniert Ziehen weiterhin nicht, und in Chrome, VS Code und ähnlichen Apps muss dafür bereits ein Debugging-Port geöffnet sein. Kaufschaltflächen werden nur erkannt, wenn sie englisch beschriftet sind.",
   setup: "Computer Use einrichten",
   steps: [
     { title: "App installieren", body: "Öffne das Disk-Image und ziehe Codewhale Computer Use in den Ordner „Programme“. Öffne die App aus „Programme“ und wähle dann Computer Use über das Wal-Symbol in deiner Menüleiste. Unter Windows entpackst du das ZIP und öffnest Codewhale Computer Use.exe." },

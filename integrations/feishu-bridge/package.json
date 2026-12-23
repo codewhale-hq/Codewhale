@@ -15,7 +15,7 @@
     "@larksuiteoapi/node-sdk": "^1.52.0"
   },
   "overrides": {
-    "axios": "^1.20.0",
+    "axios": "^1.22.0",
     "qs": ">=6.17.0"
   },
   "engines": {

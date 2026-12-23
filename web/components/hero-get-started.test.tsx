@@ -144,6 +144,17 @@ describe("HeroGetStarted", () => {
     expect(html).toMatch(/<button[^>]*aria-pressed="true"[^>]*>Windows<\/button>/);
   });
 
+  it("links the Windows installer before the platform is known and leads with it on Windows", () => {
+    const href = `${BASE}/Codewhale-1.2.3-x64-setup.exe`;
+    const text = { ...props().text, windowsDownload: { href, label: "Download for Windows", note: "signed note", lang: "en" } };
+    expect(hrefs(view(null, { text }))).toContain(href);
+    expect(hrefs(view(null))).not.toContain(href);
+    expect(hrefs(view("macos", { text }))).not.toContain(href);
+    const windows = view("windows", { text });
+    expect(windows).toContain(`href="${href}" class="btn btn-lg btn-primary"`);
+    expect(windows).not.toContain("windows note");
+  });
+
   it.each(["linux-arm64", "other"] as const)("puts the terminal first on %s and links the install page, never a file", (platform) => {
     const html = view(platform);
     const links = hrefs(html);

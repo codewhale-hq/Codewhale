@@ -13,7 +13,7 @@ export const docsWeb: DocsWebDict = {
   bodyClassName: "text-ink-soft leading-relaxed",
   title: "Open the browser client",
   lede:
-    "Prefer a browser window to a terminal? Codewhale can serve its own client on your machine. It is another view of the same local session — same approvals, same sandbox, no account.",
+    "Prefer a browser window to a terminal? Codewhale can serve its own client on your machine. It shows the same local session, with the same approvals and the same sandbox.",
   sections: [
     {
       id: "start",

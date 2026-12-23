@@ -25,6 +25,16 @@ export const computerUse: ComputerUseDict = {
   unavailableBody: "페이지를 새로 고쳐 다시 시도하거나 아래의 공개 릴리스를 확인하세요.",
   releases: "공개 릴리스",
   receipt: "다운로드 검증 정보",
+  whatsNewTitle: "{version}의 새로운 기능",
+  whatsNewScope: "이 변경 사항은 Mac 앱에 적용됩니다.",
+  whatsNewItems: [
+    { title: "웹 페이지와 Electron 앱 읽기", body: "에이전트가 Chrome과 VS Code의 페이지 내용을 처음 확인할 때 바로 볼 수 있습니다." },
+    { title: "더 많은 앱에서 드래그하기", body: "예를 들어 이제 에이전트가 체스 앱에서 말을 드래그할 수 있습니다." },
+    { title: "긴 목록의 아래쪽 항목 열기", body: "에이전트가 시스템 설정을 비롯한 앱에서 목록의 보이는 영역 아래에 있는 행을 이름으로 엽니다." },
+    { title: "최소화된 윈도우 보기", body: "에이전트가 최소화된 윈도우를 최소화된 상태 그대로 볼 수 있습니다." },
+    { title: "더 많은 구매 작업 전에 묻기", body: "버튼 안의 텍스트로만 이름이 표시된 구매 버튼도 에이전트가 누르기 전에 먼저 묻습니다." },
+  ],
+  whatsNewLimits: "LibreOffice에서는 여전히 드래그할 수 없으며, Chrome, VS Code 및 유사한 앱에서 드래그하려면 디버깅 포트가 이미 열려 있어야 합니다. 구매 버튼은 레이블이 영어일 때만 인식됩니다.",
   setup: "Computer Use 설정하기",
   steps: [
     { title: "앱 설치", body: "디스크 이미지를 열고 Codewhale Computer Use를 “응용 프로그램”으로 드래그하세요. “응용 프로그램”에서 앱을 연 다음 메뉴 막대의 고래 아이콘에서 Computer Use를 선택합니다. Windows에서는 ZIP 압축을 풀고 Codewhale Computer Use.exe를 실행하세요." },

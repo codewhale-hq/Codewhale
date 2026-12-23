@@ -16,7 +16,7 @@
  * pair; commands stay locale-agnostic shell.
  */
 
-import { DESKTOP_RELEASE, desktopDownloads, type DesktopReleaseFact } from "../desktop-release";
+import { DESKTOP_RELEASE, desktopDownloads, windowsDownload, type DesktopReleaseFact } from "../desktop-release";
 import type { LocalizedText } from "./vocabulary";
 
 export interface GuideStep {
@@ -27,6 +27,7 @@ export interface GuideStep {
   /** Locale-agnostic shell commands shown for the step (may be empty). */
   commands: string[];
   prompt?: LocalizedText;
+  desktopWindows?: LocalizedText;
   optional?: boolean;
   /** Deeper-reading link; href is locale-relative. */
   link: { href: string; label: LocalizedText };
@@ -43,6 +44,10 @@ export const GETTING_STARTED_STEPS: GuideStep[] = [
     desktop: {
       en: "Download the desktop app for macOS or Linux from the install page, or install the terminal app with the command below. Codewhale Desktop has no Windows download. On Windows, install the terminal app.",
       zh: "从安装页面下载 macOS 或 Linux 版桌面应用，或用下方命令安装终端应用。Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。",
+    },
+    desktopWindows: {
+      en: "Download the desktop app for macOS, Windows or Linux from the install page, or install the terminal app. The command below is for macOS and Linux; the install page has the Windows one.",
+      zh: "从安装页面下载 macOS、Windows 或 Linux 版桌面应用，或安装终端应用。下方命令适用于 macOS 和 Linux；Windows 的命令见安装页面。",
     },
     commands: ["curl -fsSL https://codewhale.net/install.sh | sh", "codewhale --version"],
     link: {
@@ -120,7 +125,8 @@ export const GUIDE_TRACK_LABELS: { desktop: LocalizedText; terminal: LocalizedTe
 };
 
 export function desktopStepText(step: GuideStep, release: DesktopReleaseFact | null = DESKTOP_RELEASE): LocalizedText | null {
-  return step.desktop && desktopDownloads(release).length > 0 ? step.desktop : null;
+  if (!step.desktop || desktopDownloads(release).length === 0) return null;
+  return step.desktopWindows && windowsDownload(release) ? step.desktopWindows : step.desktop;
 }
 
 /**

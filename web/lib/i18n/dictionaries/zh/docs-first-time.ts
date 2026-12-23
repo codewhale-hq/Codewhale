@@ -17,7 +17,7 @@ export const docsFirstTime: DocsFirstTimeDict = {
           p: "桌面应用需要一台装有 macOS 13 或更高版本的 Mac，或一台 Linux x64 电脑。终端应用可以在 Mac、Windows x64 电脑或 Linux 电脑上运行。无论用哪一个，你都需要一个项目文件夹；要得到回答，还需要一个模型：模型提供商的 API 密钥，或在你电脑上运行的 Ollama。",
         },
         {
-          p: "桌面应用和终端应用都不需要账号。托管提供商会按你的用量直接向你收费；你自己运行的模型不需要密钥。",
+          p: "托管提供商会按你的用量直接向你收费；你自己运行的模型不需要密钥。",
         },
         {
           note: "Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。",
@@ -255,7 +255,7 @@ export const docsFirstTimeTerminal: DocsFirstTimeDict = {
           p: "你需要一台 Mac、一台 Windows x64 电脑或一台 Linux 电脑，安装时还需要联网。要得到回答，你还需要一个模型：来自 DeepSeek 等托管提供商的 API 密钥，或者用 Ollama 在你自己电脑上运行的模型。",
         },
         {
-          p: "Codewhale 免费，也不需要账号。托管提供商会按你的用量直接向你收费；你自己运行的模型不需要密钥。",
+          p: "终端应用免费且开源。托管提供商会按你的用量直接向你收费；你自己运行的模型不需要密钥。",
         },
       ],
     },

@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { InstallCodeBlock } from "@/components/install-code-block";
-import { DESKTOP_ARCH_NAME, aptInstallLines, groupFingerprint, type DesktopDownload, type LinuxDownloads } from "@/lib/desktop-release";
-import { fill, getChrome, getHome } from "@/lib/i18n/dictionaries";
+import { DESKTOP_ARCH_NAME, aptInstallLines, groupFingerprint, type DesktopDownload, type LinuxDownloads, type WindowsDownload } from "@/lib/desktop-release";
+import { windowsDesktopCopy } from "@/lib/content/windows-desktop";
+import { fill, getChrome, getHome, pickTextLocale } from "@/lib/i18n/dictionaries";
 
 function megabytes(locale: string, bytes: number) {
   return `${new Intl.NumberFormat(getChrome(locale).dateLocale, { maximumFractionDigits: 1 }).format(bytes / 1_000_000)} MB`;
@@ -85,15 +86,47 @@ export function LinuxDownloadBlock({ linux, locale }: { linux: LinuxDownloads; l
   );
 }
 
+export function WindowsDownloadBlock({ windows, locale }: { windows: WindowsDownload; locale: string }) {
+  const chrome = getChrome(locale);
+  const copyLocale = pickTextLocale(locale);
+  const copy = windowsDesktopCopy(copyLocale, windows);
+  return (
+    <div className="dl-row">
+      <div className="dl-what">
+        <h3 className="dl-name">{copy.name}</h3>
+        <ul className="dl-facts">
+          <li>{fill(chrome.downloadVersion, { version: windows.version })}</li>
+          <li>{fill(chrome.downloadSize, { size: megabytes(locale, windows.size) })}</li>
+          <li lang={copyLocale}>{copy.signed}</li>
+        </ul>
+      </div>
+      <a href={windows.url} className="btn btn-secondary btn-lg dl-get" rel="noopener" aria-label={`${chrome.downloadFile} · ${copy.name}`}>
+        {chrome.downloadFile}
+      </a>
+      <Checksum label={chrome.downloadChecksum} value={windows.sha256} />
+      <div className="dl-method" lang={copyLocale}>
+        <p className="dl-method-name">{copy.limitsTitle}</p>
+        {copy.limits.map((limit) => (
+          <p className="dl-note" key={limit}>{limit}</p>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function DesktopDownloads({
   downloads,
   linux,
+  windows,
+  windowsId,
   locale,
   linuxId,
   footer,
 }: {
   downloads: DesktopDownload[];
   linux: LinuxDownloads | null;
+  windows: WindowsDownload | null;
+  windowsId?: string;
   locale: string;
   linuxId?: string;
   footer?: ReactNode;
@@ -104,6 +137,11 @@ export function DesktopDownloads({
       {linux ? (
         <div id={linuxId} className="dl-anchor">
           <LinuxDownloadBlock linux={linux} locale={locale} />
+        </div>
+      ) : null}
+      {windows ? (
+        <div id={windowsId} className="dl-anchor">
+          <WindowsDownloadBlock windows={windows} locale={locale} />
         </div>
       ) : null}
       {footer ? <div className="dl-row dl-footer">{footer}</div> : null}

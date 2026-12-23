@@ -12,7 +12,7 @@ import { claimAvailability, runtimeCapabilityContext } from "@/lib/capabilities"
 import { INSTALL_COMMANDS, INSTALL_COPY, INSTALL_PAGE_COMMANDS as C, installMeta } from "@/lib/content/install";
 import { splitCode } from "@/lib/content/models";
 import type { LocalizedText } from "@/lib/content/vocabulary";
-import { DESKTOP_RELEASE, desktopDownloads, linuxDownloads } from "@/lib/desktop-release";
+import { DESKTOP_RELEASE, desktopDownloads, linuxDownloads, windowsDownload } from "@/lib/desktop-release";
 import { getFacts } from "@/lib/facts";
 import { fill, getHome, pickText, pickTextLocale } from "@/lib/i18n/dictionaries";
 import { buildPageMetadata, SITE_URL } from "@/lib/page-meta";
@@ -23,7 +23,7 @@ const REPO_BLOB = "https://github.com/codewhale-hq/Codewhale/blob";
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
-  const copy = installMeta(desktopDownloads(DESKTOP_RELEASE).length > 0);
+  const copy = installMeta(desktopDownloads(DESKTOP_RELEASE).length > 0, windowsDownload(DESKTOP_RELEASE) !== null);
   const meta = buildPageMetadata({
     path: "/install",
     locale,
@@ -88,6 +88,7 @@ export default async function InstallPage({ params }: { params: Promise<{ locale
   const guideRef = tag ?? "main";
   const downloads = desktopDownloads(DESKTOP_RELEASE);
   const linux = linuxDownloads(DESKTOP_RELEASE);
+  const windows = windowsDownload(DESKTOP_RELEASE);
   const lanes = downloads.length > 0;
   const level: Level = lanes ? 3 : 2;
   const english = copyLocale === "en" && locale !== "en";
@@ -300,11 +301,13 @@ export default async function InstallPage({ params }: { params: Promise<{ locale
               <DesktopDownloads
                 downloads={downloads}
                 linux={linux}
+                windows={windows}
+                windowsId="desktop-windows"
                 locale={locale}
                 linuxId="desktop-linux"
                 footer={
                   <>
-                    <p>{home.heroWindowsNote}</p>
+                    {windows ? null : <p>{home.heroWindowsNote}</p>}
                     <a href="#terminal" className="section-link">
                       {home.installTerminalTitle}
                       <Icon name="arrow-right" className="icon icon-flip" />
@@ -315,7 +318,7 @@ export default async function InstallPage({ params }: { params: Promise<{ locale
             </div>
             <EnglishRegion when={english}>
               <div lang={copyLocale} className="install-lane-head">
-                <DesktopFirstRun locale={locale} linux={linux !== null} headingLevel={3} id="desktop-first-task" />
+                <DesktopFirstRun locale={locale} linux={linux !== null} windows={windows !== null} headingLevel={3} id="desktop-first-task" />
               </div>
             </EnglishRegion>
           </section>

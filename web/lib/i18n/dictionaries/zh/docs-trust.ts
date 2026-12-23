@@ -8,7 +8,7 @@ export const docsTrust: DocsTrustDict = {
   bodyClassName: "text-ink-soft leading-[1.9] tracking-wide",
   title: "了解哪些数据会离开本机",
   lede:
-    "Codewhale 在你的电脑上运行，只与你选择的模型提供商通信。这一页按目前的实际实现，列出数据分别去了哪里、匿名用量统计包含什么，以及如何关闭它。",
+    "Codewhale 在你的电脑上运行，只与你选择的模型提供商通信。这一页按目前的实际实现，列出数据分别去了哪里、用量报告包含什么，以及如何关闭它。",
   sections: [
     {
       "id": "preview-request",
@@ -52,7 +52,7 @@ export const docsTrust: DocsTrustDict = {
       title: "了解用量统计会发送什么",
       blocks: [
         {
-          p: "Codewhale 默认开启匿名用量统计，并在你第一次启动时明确告知，写明处理方是 Codewhale。它具体包含：",
+          p: "Codewhale 默认开启用量统计，并在你第一次启动时明确告知，写明处理方是 Codewhale。每份报告都带有一个每 90 天更换一次的随机安装 id，因此报告并不是匿名的。它具体包含：",
         },
         {
           rows: [

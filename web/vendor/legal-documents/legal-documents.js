@@ -3,14 +3,12 @@
  * not approve legal text or publish a draft; approval and publication require
  * a recorded founder decision before its status can change.
  *
- * Recorded founder decision: the membership terms and the privacy revision
- * drafted with them are approved and in effect from December 17, 2026.
- * They move together: the terms name paid checkout, and so must the policy.
+ * Recorded founder decision (§335): these terms and this privacy policy are
+ * approved. They move together.
  */
 export const LEGAL_DOCUMENTS = Object.freeze({
-  terms: Object.freeze({ version: "2026-12-17", status: "effective", effectiveAt: "2026-12-17" }),
-  privacy: Object.freeze({ version: "2026-12-17", status: "effective", effectiveAt: "2026-12-17" }),
-  membership: Object.freeze({ version: "2026-12-17", status: "effective", effectiveAt: "2026-12-17" }),
+  terms: Object.freeze({ version: "2026-12-22", status: "effective", effectiveAt: "2026-12-22" }),
+  privacy: Object.freeze({ version: "2026-12-22", status: "effective", effectiveAt: "2026-12-22" }),
 });
 
 /** Render the pinned document's status; a revision date never makes a draft effective. */

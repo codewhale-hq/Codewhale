@@ -13,7 +13,7 @@ export const docsTrust: DocsTrustDict = {
   bodyClassName: "text-ink-soft leading-relaxed",
   title: "See what leaves your machine",
   lede:
-    "Codewhale runs on your computer and talks to the model provider you choose. This page lists what goes where, what the anonymous usage count contains, and how to switch it off — as built today.",
+    "Codewhale runs on your computer and talks to the model provider you choose. This page lists what goes where, what usage reports contain, and how to switch them off — as built today.",
   sections: [
     {
       "id": "preview-request",
@@ -57,7 +57,7 @@ export const docsTrust: DocsTrustDict = {
       title: "Know what usage counting sends",
       blocks: [
         {
-          p: "Codewhale counts anonymous usage by default and says so the first time you launch it, naming Codewhale. Here is exactly what it covers:",
+          p: "Codewhale counts usage by default and says so the first time you launch it, naming Codewhale. Each report carries a random install id that is replaced every 90 days, so reports are not anonymous. Here is exactly what they cover:",
         },
         {
           rows: [

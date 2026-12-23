@@ -9,6 +9,7 @@ import { buildLlmsTxt } from "./llms-txt";
 import { buildSoftwareApplicationJsonLd } from "./software-application-schema";
 import { AVAILABILITY_ROWS } from "./content/availability";
 import { APP_COPY } from "./content/app-page";
+import { stateLabel } from "./surface-states";
 import sitemap from "../app/sitemap";
 import HomePage from "../app/[locale]/page";
 import ContributePage from "../app/[locale]/contribute/page";
@@ -53,8 +54,23 @@ describe("the home page and /contribute with every GitHub call failing", () => {
 
   it("states the published release, not the source version, on the home page", async () => {
     const html = await render(HomePage as Page);
-    expect(html).toContain(`Version ${published.version} is released, and it needs no account.`);
+    expect(html).toContain(`<span>Version ${published.version} is released.</span>`);
     if (FACTS.version !== published.version) expect(html).not.toContain(`Version ${FACTS.version} is released`);
+  });
+
+  it.each(["en", "zh"])("says in %s on /features when the source version is not released yet", async (locale) => {
+    const { default: FeaturesPage } = await import("../app/[locale]/features/page");
+    const label = `v${FACTS.version} (${stateLabel("in_source", locale)})`;
+    const html = await render(FeaturesPage as Page, locale);
+    if (FACTS.version === published.version) expect(html).not.toContain(label);
+    else expect(html).toContain(label);
+  });
+
+  it("does not title the source version's changelog page as a release until it is published", async () => {
+    const { generateMetadata } = await import("../app/[locale]/changelog/[version]/page");
+    const title = async (version: string) => String((await generateMetadata({ params: Promise.resolve({ locale: "en", version }) })).title);
+    expect(await title(published.version)).toContain("release notes");
+    if (FACTS.version && FACTS.version !== published.version) expect(await title(FACTS.version)).toContain("unreleased");
   });
 });
 

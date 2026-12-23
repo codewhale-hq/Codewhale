@@ -3522,8 +3522,8 @@ files itself.
 - `GET /v1/ssh`, `GET /v1/cloud` → `{supported: false, owner:
   "codewhale-control-plane", reason}`; `POST /v1/ssh/connect` and
   `POST /v1/cloud/attach` → `501`: SSH workspace provisioning and hosted
-  cloud computers belong to the Apps control plane (ASCII Box for Managed
-  Computer), not to a second authority inside Core
+  cloud computers belong to the Apps control plane, not to a second authority
+  inside Core
 
 A remote Codewhale is an `app-server --http` runtime with a token — that is the
 whole attach model. These routes describe and probe it; they never execute

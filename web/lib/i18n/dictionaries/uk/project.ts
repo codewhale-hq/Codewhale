@@ -43,7 +43,6 @@ export const project = {
   meetThePeopleBuildingCodewhale: "Познайомтеся з творцями Codewhale",
   codewhaleImprovesThroughThePeopleWhoUse: "Codewhale поліпшується завдяки людям, які його використовують і розповідають про результати. Ось їхні останні зміни.",
   allActivity: "Уся активність",
-  justMerged: "Нещодавно об’єднано",
   mergedAge: "об’єднано {age}",
   firstContribution: "Перший внесок",
   stars: "Зірки",

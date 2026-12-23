@@ -177,21 +177,12 @@ export interface HomeDict {
   installTerminalTitle: string;
   heroPreferTerminal: string;
   heroSurfacesAria: string;
-  captionReleased: string;
-  captureFrameNoPosture: string;
-  frameLabelPrompt: string;
-  frameLabelEdit: string;
-  frameLabelApproval: string;
-  frameLabelResult: string;
+  frameLabelLaunch: string;
+  frameLabelModel: string;
   /** One accessible summary for each terminal frame the home shows. */
-  frameSummaryPrompt: string;
-  frameSummaryEdit: string;
-  frameSummaryApproval: string;
-  frameSummaryResult: string;
-  frameSummaryProvider: string;
-  frameSummaryReceipt: string;
-  /** Primary action → /install, e.g. "Get Codewhale". */
-  getCodewhale: string;
+  frameSummaryLaunch: string;
+  frameSummaryModel: string;
+  terminalShotCaption: string;
   /** Accessible name for the hero install command and its platform choice. */
   heroInstallAria: string;
   /** Accessible name for a terminal capture's region and for the frame tabs. */
@@ -202,11 +193,6 @@ export interface HomeDict {
 
   /** `{n}` is the contributor count; pick the form with `pluralText`. */
   contributorsCount: PluralForms;
-  /** Accessible name for the home's short list of facts. */
-  factsLabel: string;
-  factRust: string;
-  /** `{license}` is the licence name from the generated facts. */
-  factLicense: string;
   /** `{n}` is the provider route count of the published release. */
   factProviders: PluralForms;
   /** `{n}` is the catalog model count of the published release. */
@@ -214,8 +200,16 @@ export interface HomeDict {
 
   sectionModelHeading: string;
   sectionModelBody: string;
+  sectionComputerHeading: string;
+  sectionComputerBody: string;
+  computerLink: string;
   sectionControlHeading: string;
   sectionControlBody: string;
+  controlCommandsLabel: string;
+  controlUndo: string;
+  controlReceipts: string;
+  controlUndoSelect: string;
+  controlLink: string;
   sectionAgentsHeading: string;
   sectionAgentsBody: string;
   agentsRolesLabel: string;
@@ -223,13 +217,30 @@ export interface HomeDict {
   agentRoleImplement: string;
   agentRoleReviewer: string;
   agentsLink: string;
-  directionShotAlt: string;
-  directionShotCaption: string;
+  pluginsShotAlt: string;
+  pluginsShotCaption: string;
+  whaleShotAlt: string;
+  whaleShotCaption: string;
   directionShotLink: string;
-  sectionDirectionHeading: string;
+  appWhaleHeading: string;
+  appWhaleBody: string;
+  appWhaleLink: string;
+  whaleStepsLabel: string;
+  whaleStepRest: string;
+  whaleStepRead: string;
+  whaleStepSearch: string;
+  whaleStepEdit: string;
+  whaleStepRun: string;
+  whaleStepAgents: string;
+  holdStill: string;
   sectionDirectionBody: string;
   sectionOpenHeading: string;
   sectionOpenBody: string;
+  openFacesAlt: string;
+  weekHeading: string;
+  weekBody: string;
+  openContribute: string;
+  openEveryone: string;
   sectionStartHeading: string;
   sectionStartBody: string;
   terminalStartBody: string;
@@ -668,6 +679,10 @@ export interface ComputerUseDict {
   unavailableBody: string;
   releases: string;
   receipt: string;
+  whatsNewTitle: string;
+  whatsNewScope: string;
+  whatsNewItems: { title: string; body: string }[];
+  whatsNewLimits: string;
   setup: string;
   /** Four numbered setup steps, rendered in order. */
   steps: { title: string; body: string }[];

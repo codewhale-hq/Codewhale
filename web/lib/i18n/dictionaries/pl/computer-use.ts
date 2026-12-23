@@ -24,6 +24,16 @@ export const computerUse: ComputerUseDict = {
   unavailableBody: "Odśwież stronę, aby spróbować ponownie, albo sprawdź opublikowane wydania poniżej.",
   releases: "Opublikowane wydania",
   receipt: "Dane do weryfikacji pobranego pliku",
+  whatsNewTitle: "Co nowego w wersji {version}",
+  whatsNewScope: "Te zmiany dotyczą aplikacji na Maca.",
+  whatsNewItems: [
+    { title: "Odczytywanie stron i aplikacji Electron", body: "Agent widzi stronę w Chrome i VS Code już przy pierwszym spojrzeniu." },
+    { title: "Przeciąganie w większej liczbie aplikacji", body: "Agent może teraz na przykład przeciągnąć figurę w aplikacji Szachy." },
+    { title: "Otwieranie dalszych pozycji długich list", body: "Agent otwiera po nazwie wiersze poniżej widocznej części listy, także w Ustawieniach systemowych." },
+    { title: "Podgląd zminimalizowanych okien", body: "Agent może obejrzeć zminimalizowane okno bez jego przywracania." },
+    { title: "Pytanie przed zakupem w większej liczbie przypadków", body: "Agent pyta także przed naciśnięciem przycisku zakupu, którego nazwę określa tylko tekst w jego wnętrzu." },
+  ],
+  whatsNewLimits: "Przeciąganie nadal nie działa w LibreOffice, a w Chrome, VS Code i podobnych aplikacjach wymaga już otwartego portu debugowania. Przyciski zakupu są rozpoznawane tylko wtedy, gdy mają angielską etykietę.",
   setup: "Skonfiguruj Computer Use",
   steps: [
     { title: "Zainstaluj aplikację", body: "Otwórz obraz dysku i przeciągnij Codewhale Computer Use do folderu „Programy”. Uruchom aplikację z folderu „Programy”, a następnie wybierz Computer Use z menu pod ikoną wieloryba w pasku menu. W systemie Windows rozpakuj plik ZIP i uruchom Codewhale Computer Use.exe." },

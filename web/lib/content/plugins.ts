@@ -1,4 +1,6 @@
+import { capturedVersion, mediaForShot } from "../desktop-media";
 import { compareVersions } from "../features";
+import { fill, pickText } from "../i18n/dictionaries";
 import type { LocalizedText } from "./vocabulary";
 
 export const PLUGINS_COPY = {
@@ -29,6 +31,10 @@ export const PLUGINS_COPY = {
   desktopCaption: {
     en: "A capture of the released 0.10.5 desktop app for macOS.",
     zh: "已发布的 macOS 版 0.10.5 桌面应用的截图。",
+  },
+  desktopCaptionNext: {
+    en: "A capture of the {version} desktop app for macOS.",
+    zh: "macOS 版 {version} 桌面应用的截图。",
   },
 
   connectorsTitle: { en: "Connectors: the apps you already use", zh: "连接器：你已在用的应用" },
@@ -102,6 +108,10 @@ export const PLUGIN_KINDS = [
 ];
 
 export const PLUGINS_COMING_VERSION = "0.10.3";
+
+export function pluginsDesktopCaption(locale: string, version: string | null = capturedVersion(mediaForShot("plugins"))): string {
+  return version ? fill(pickText(PLUGINS_COPY.desktopCaptionNext, locale), { version }) : pickText(PLUGINS_COPY.desktopCaption, locale);
+}
 
 export function pluginsComingApplies(release: { version: string } | null): boolean {
   if (!release) return true;

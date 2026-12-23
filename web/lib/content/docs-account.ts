@@ -66,7 +66,7 @@ const EN: DocsPageDict = {
       title: "Use an existing account in the terminal",
       blocks: [
         {
-          p: "On 0.10.6, run `codewhale login` or type `/login` in the terminal interface. Use `codewhale login --no-open` to open the link yourself. Check the code before approving, then return to the terminal. On 0.10.5, sign in under Settings > Account in Codewhale Desktop on the same computer and profile.",
+          p: "On 0.10.5, sign in under Settings > Account in Codewhale Desktop on the same computer and profile. Signing in from the terminal is coming in 0.10.6, which is not out yet. There, run `codewhale login` or type `/login` in the terminal interface. Use `codewhale login --no-open` to open the link yourself. Check the code before approving, then return to the terminal.",
         },
         {
           p: "Run `codewhale account status` to check the session. If the service reports HTTP 503, the account service is unavailable. Try again later.",
@@ -126,10 +126,10 @@ const EN: DocsPageDict = {
       title: "Export your data or delete your account",
       blocks: [
         {
-          p: "Today you do this in one of two places. In the desktop app, open Settings, Account, Data & privacy. Press Export my data to save a copy, or Schedule account deletion to start deletion. After 30 days Codewhale can permanently delete the account, and you can cancel before deletion starts. Files on your computer stay there.",
+          p: "To save a copy of your account records, open Settings, Account, Data & privacy in the desktop app and press Export my data. If you cannot sign in, email help@codewhale.net and ask for an export.",
         },
         {
-          p: "From any surface, you can also email help@codewhale.net and ask for an export or a deletion.",
+          p: "You cannot delete your account in the app yet. To ask us to delete your account and its data, email help@codewhale.net from the address on your account. A person will confirm your request and delete your cloud computers. We cannot erase all remaining account data yet, and we will tell you when it is erased and what we must keep. Files on your computer stay there.",
         },
       ],
     },
@@ -171,7 +171,7 @@ const EN: DocsPageDict = {
           title: "Recover a terminal session",
           blocks: [
             {
-              p: "On 0.10.6, run `codewhale login` again. On 0.10.5, use Settings > Account in Codewhale Desktop with the same profile.",
+              p: "On 0.10.5, use Settings > Account in Codewhale Desktop with the same profile. In 0.10.6, which is not out yet, run `codewhale login` again.",
             },
             {
               p: "`/logout`, `codewhale logout` and `codewhale account logout` end only the account session and keep local model connections and conversations. `codewhale logout --all` removes every saved provider credential as well, and asks you to confirm first.",
@@ -249,7 +249,7 @@ const ZH: DocsPageDict = {
       title: "在终端使用已有账户",
       blocks: [
         {
-          p: "在 0.10.6 中，运行 `codewhale login`，或在终端界面输入 `/login`。如需自行打开链接，请运行 `codewhale login --no-open`。核对验证码后批准登录，再返回终端。使用 0.10.5 时，请在同一台电脑上使用相同的配置档，在桌面应用的「设置」>「账户」中登录。",
+          p: "使用 0.10.5 时，请在同一台电脑上使用相同的配置档，在桌面应用的「设置」>「账户」中登录。终端登录将在 0.10.6 中提供，该版本尚未发布。届时，运行 `codewhale login`，或在终端界面输入 `/login`。如需自行打开链接，请运行 `codewhale login --no-open`。核对验证码后批准登录，再返回终端。",
         },
         {
           p: "运行 `codewhale account status` 检查会话。如果服务返回 HTTP 503，说明账户服务暂不可用，请稍后重试。",
@@ -309,10 +309,10 @@ const ZH: DocsPageDict = {
       title: "导出数据或删除账户",
       blocks: [
         {
-          p: "目前有两个途径。在桌面应用中打开设置、账户、数据与隐私：点击导出我的数据可保存一份副本，点击安排账户删除即可开始删除。30 天后 Codewhale 可以永久删除账户，在删除开始前你可以取消。你电脑上的文件会保留。",
+          p: "要保存一份账户记录，请在桌面应用中打开设置、账户、数据与隐私，点击导出我的数据。如果无法登录，请发邮件到 help@codewhale.net 请求导出。",
         },
         {
-          p: "你也可以在任何入口发邮件到 help@codewhale.net，请求导出或删除。",
+          p: "目前还不能在应用中删除账户。如需请求删除账户及其数据，请用账户所用的邮箱地址发邮件到 help@codewhale.net。我们会由专人确认你的请求并删除你的云端计算机。目前我们还无法清除其余全部账户数据；清除完成后，我们会告知你，并说明必须保留哪些内容。你电脑上的文件会保留。",
         },
       ],
     },
@@ -354,7 +354,7 @@ const ZH: DocsPageDict = {
           title: "恢复终端会话",
           blocks: [
             {
-              p: "在 0.10.6 中，重新运行 `codewhale login`。使用 0.10.5 时，请在 Codewhale 桌面应用的「设置」中打开「账户」，使用同一配置档登录。",
+              p: "使用 0.10.5 时，请在 Codewhale 桌面应用的「设置」中打开「账户」，使用同一配置档登录。在尚未发布的 0.10.6 中，请重新运行 `codewhale login`。",
             },
             {
               p: "`/logout`、`codewhale logout` 和 `codewhale account logout` 只结束账户会话，保留本地模型连接和对话。`codewhale logout --all` 还会移除所有已保存的提供商凭据，并会先请你确认。",

@@ -41,13 +41,17 @@ export const INSTALL_COPY = {
   cargoNote: { en: "Builds from source. Requires current stable Rust and build tools. The Cargo package can lag behind GitHub releases.", zh: "从源码构建，需要当前稳定版 Rust 和构建工具。Cargo 包可能晚于 GitHub 发布。" },
   metaTitle: { en: "Download or install Codewhale", zh: "下载或安装 Codewhale" },
   metaDescription: {
-    en: "Download the Codewhale desktop app for macOS or Linux, or install the terminal app on macOS, Linux or Windows. You need no account.",
-    zh: "下载适用于 macOS 或 Linux 的 Codewhale 桌面应用，或在 macOS、Linux 或 Windows 上安装终端应用。你无需账号。",
+    en: "Download the Codewhale desktop app for macOS or Linux, or install the terminal app on macOS, Linux or Windows.",
+    zh: "下载适用于 macOS 或 Linux 的 Codewhale 桌面应用，或在 macOS、Linux 或 Windows 上安装终端应用。",
+  },
+  metaDescriptionWindows: {
+    en: "Download the Codewhale desktop app or install the terminal app on macOS, Windows or Linux.",
+    zh: "在 macOS、Windows 或 Linux 上下载 Codewhale 桌面应用或安装终端应用。",
   },
   metaTitleTerminal: { en: "Install Codewhale", zh: "安装 Codewhale" },
   metaDescriptionTerminal: {
-    en: "Install Codewhale on macOS, Linux or Windows. You need no account.",
-    zh: "在 macOS、Linux 或 Windows 上安装 Codewhale。你无需账号。",
+    en: "Install Codewhale on macOS, Linux or Windows.",
+    zh: "在 macOS、Linux 或 Windows 上安装 Codewhale。",
   },
 
   desktopTitle: { en: "Download the desktop app", zh: "下载桌面应用" },
@@ -59,6 +63,10 @@ export const INSTALL_COPY = {
   desktopNeedMac: {
     en: "To start, you need a Mac with macOS 13 or later, a project folder, and an API key from a model provider or Ollama running on your computer.",
     zh: "开始之前，你需要一台装有 macOS 13 或更高版本的 Mac，一个项目文件夹，以及模型提供商的 API 密钥或在你电脑上运行的 Ollama。",
+  },
+  desktopNeedWindows: {
+    en: "To start, you need a Mac with macOS 13 or later, a Linux x64 computer or a Windows 11 x64 PC, a project folder, and an API key from a model provider or Ollama running on your computer.",
+    zh: "开始之前，你需要一台装有 macOS 13 或更高版本的 Mac、一台 Linux x64 电脑或一台 Windows 11 x64 电脑，一个项目文件夹，以及模型提供商的 API 密钥或在你电脑上运行的 Ollama。",
   },
   desktopWindows: {
     en: "Codewhale Desktop has no Windows download. On Windows, install the terminal app.",
@@ -307,8 +315,8 @@ export const DESKTOP_FIRST_STEPS = [
   INSTALL_COPY.desktopStep5,
 ] as const;
 
-export function installMeta(hasDesktop: boolean) {
+export function installMeta(hasDesktop: boolean, hasWindows = false) {
   return hasDesktop
-    ? { title: INSTALL_COPY.metaTitle, description: INSTALL_COPY.metaDescription }
+    ? { title: INSTALL_COPY.metaTitle, description: hasWindows ? INSTALL_COPY.metaDescriptionWindows : INSTALL_COPY.metaDescription }
     : { title: INSTALL_COPY.metaTitleTerminal, description: INSTALL_COPY.metaDescriptionTerminal };
 }

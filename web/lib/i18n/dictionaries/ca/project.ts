@@ -43,7 +43,6 @@ export const project = {
   meetThePeopleBuildingCodewhale: "Coneix les persones que construeixen Codewhale",
   codewhaleImprovesThroughThePeopleWhoUse: "Codewhale millora gràcies a les persones que el fan servir i expliquen què ha passat. Aquests són els seus darrers canvis.",
   allActivity: "Tota l’activitat",
-  justMerged: "Acabat de fusionar",
   mergedAge: "fusionat {age}",
   firstContribution: "Primera contribució",
   stars: "Estrelles",

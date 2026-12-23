@@ -10,11 +10,11 @@ import type { DocsAuthDict } from "../types";
 export const docsAuth: DocsAuthDict = {
   metaTitle: "Connect a provider · Codewhale Docs",
   metaDescription:
-    "Give Codewhale a model: save a provider key, check which key is in use, or run a local model with no key. A Codewhale account is optional.",
+    "Give Codewhale a model: save a provider key, check which key is in use, or run a local model with no key.",
   bodyClassName: "text-ink-soft leading-relaxed",
   title: "Connect a provider",
   lede:
-    "Codewhale needs a model to answer. Save a key for a hosted provider, or point Codewhale at a model running on your own machine. You pay the provider directly; no Codewhale account is involved.",
+    "Codewhale needs a model to answer. Save a key for a hosted provider, or point Codewhale at a model running on your own machine. You pay the provider directly.",
   sections: [
     {
       id: "save-key",
@@ -91,7 +91,7 @@ codewhale --provider anthropic --model claude-sonnet-5-5`,
       title: "Codewhale accounts",
       blocks: [
         {
-          p: "A provider key and a Codewhale account are different things. Local use never needs an account. 0.10.6 supports sign-in for existing accounts. Cloud computers are invite-only. Provider keys stay on your machine with `codewhale auth set`.",
+          p: "A provider key and a Codewhale account are different things. Cloud computers are invite-only. Provider keys stay on your machine with `codewhale auth set`.",
         },
         {
           rows: [

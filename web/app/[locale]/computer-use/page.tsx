@@ -2,14 +2,16 @@ import Link from "next/link";
 import { Icon } from "@/components/icon";
 import { PageHeader, Section } from "@/components/page-header";
 import { Status } from "@/components/status-badge";
-import { getComputerUse, getFeatures } from "@/lib/i18n/dictionaries";
+import { fill, getComputerUse } from "@/lib/i18n/dictionaries";
 import { buildPageMetadata } from "@/lib/page-meta";
 import { COMPUTER_USE_REPO, getComputerUseRelease } from "@/lib/computer-use-release";
 import { getEnv } from "@/lib/kv";
+import { STATE_TONE, stateLabel, surfaceState } from "@/lib/surface-states";
 import { FACTS } from "@/lib/facts.generated";
 import { EnglishText, FallbackRegion } from "@/components/fallback-region";
 
 const BUNDLED_CU_CAVEAT_VERSION = "0.10.2";
+const WHATS_NEW_VERSION = "0.17.6";
 
 // Rendered per request rather than through ISR: the download state must be
 // right the moment a release is published, the page must never serve a
@@ -33,6 +35,7 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
 export default async function ComputerUsePage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
   const t = getComputerUse(locale);
+  const state = surfaceState("computer-use");
   const release = await getComputerUseRelease((await getEnv()).GITHUB_TOKEN);
   // The disk image is the human download; the archive stays for the updater.
   const primary = release.status === "ready" ? (release.dmg ?? { downloadUrl: release.downloadUrl, size: release.size }) : null;
@@ -46,7 +49,7 @@ export default async function ComputerUsePage({ params }: { params: Promise<{ lo
         pose="computer"
         meta={
           <>
-            <Status tone="attention">{getFeatures(locale).preview}</Status>
+            <Status tone={STATE_TONE[state]}>{stateLabel(state, locale)}</Status>
             <br />
             {t.requirements}
           </>
@@ -107,6 +110,26 @@ export default async function ComputerUsePage({ params }: { params: Promise<{ lo
       </PageHeader>
 
       <div className="page-body">
+        {release.status === "ready" && release.version === WHATS_NEW_VERSION ? (
+          <Section id="cu-whats-new" title={fill(t.whatsNewTitle, { version: WHATS_NEW_VERSION })} scope={t.whatsNewScope}>
+            <ul className="plugin-kinds cu-whats-new" role="list">
+              {t.whatsNewItems.map((item) => (
+                <li key={item.title}>
+                  <h3>{item.title}</h3>
+                  <p>{item.body}</p>
+                </li>
+              ))}
+            </ul>
+            <div className="stack mt-4">
+              <p className="section-scope">{t.whatsNewLimits}</p>
+              <a href={`${COMPUTER_USE_REPO}/blob/main/CHANGELOG.md`} className="section-link">
+                {t.notes}
+                <Icon name="arrow-right" className="icon icon-flip" />
+              </a>
+            </div>
+          </Section>
+        ) : null}
+
         <Section id="cu-setup" title={t.setup}>
           <ol className="steps">
             {t.steps.map((step, index) => (

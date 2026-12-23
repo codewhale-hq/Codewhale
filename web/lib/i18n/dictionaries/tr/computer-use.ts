@@ -24,6 +24,16 @@ export const computerUse: ComputerUseDict = {
   unavailableBody: "Yeniden denemek için sayfayı yenile ya da aşağıdaki yayımlanmış sürümlere bak.",
   releases: "Yayımlanmış sürümler",
   receipt: "İndirme doğrulama bilgileri",
+  whatsNewTitle: "{version} sürümündeki yenilikler",
+  whatsNewScope: "Bu değişiklikler Mac uygulaması içindir.",
+  whatsNewItems: [
+    { title: "Web sayfalarını ve Electron uygulamalarını okuma", body: "Ajanınız Chrome ve VS Code'daki sayfayı ilk bakışta görür." },
+    { title: "Daha fazla uygulamada sürükleme", body: "Örneğin ajanınız artık Satranç'ta bir taşı sürükleyebilir." },
+    { title: "Uzun listelerde daha aşağıya ulaşma", body: "Ajanınız, listenin görünen bölümünün altındaki satırları adlarıyla açar; bu, Sistem Ayarları'nda da geçerlidir." },
+    { title: "Simge durumuna küçültülmüş pencereleri görme", body: "Ajanınız küçültülmüş bir pencereye, onu geri açmadan bakabilir." },
+    { title: "Daha fazla satın alma öncesinde sorma", body: "Ajanınız, adı yalnızca içindeki metinden anlaşılan bir satın alma düğmesine basmadan önce de sorar." },
+  ],
+  whatsNewLimits: "Sürükleme LibreOffice'te hâlâ çalışmaz; Chrome, VS Code ve benzeri uygulamalarda ise hata ayıklama bağlantı noktasının önceden açık olması gerekir. Satın alma düğmeleri yalnızca etiketleri İngilizce olduğunda tanınır.",
   setup: "Computer Use'u kur",
   steps: [
     { title: "Uygulamayı kur", body: "Disk görüntüsünü aç ve Codewhale Computer Use'u Uygulamalar klasörüne sürükle. Uygulamalar'dan aç, ardından menü çubuğundaki balina simgesinden Computer Use'u seç. Windows'ta ZIP dosyasını ayıkla ve Codewhale Computer Use.exe dosyasını aç." },

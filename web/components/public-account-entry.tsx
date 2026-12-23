@@ -7,7 +7,7 @@ import { WhalePose } from "./whale-pose";
 /**
  * The public sign-in door. codewhale.net is not the signed-in app: one
  * primary action sends the reader to it and one secondary action installs
- * locally (no account needed). The whale listens.
+ * locally. The whale listens.
  */
 export function PublicAccountEntry({
   locale,

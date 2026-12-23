@@ -24,6 +24,16 @@ export const computerUse: ComputerUseDict = {
   unavailableBody: "Ricarica la pagina per riprovare, oppure consulta le release pubblicate qui sotto.",
   releases: "Release pubblicate",
   receipt: "Dettagli di verifica del download",
+  whatsNewTitle: "Novità della versione {version}",
+  whatsNewScope: "Queste modifiche riguardano l’app per Mac.",
+  whatsNewItems: [
+    { title: "Leggere pagine web e app Electron", body: "Il tuo agente vede la pagina in Chrome e VS Code fin dal primo sguardo." },
+    { title: "Trascinare elementi in più app", body: "Ora il tuo agente può trascinare un pezzo in Scacchi, per esempio." },
+    { title: "Arrivare più in basso negli elenchi lunghi", body: "Il tuo agente apre per nome le righe sotto la parte visibile di un elenco, anche in Impostazioni di Sistema." },
+    { title: "Vedere le finestre contratte", body: "Il tuo agente può guardare una finestra contratta lasciandola com’è." },
+    { title: "Chiedere prima di più acquisti", body: "Il tuo agente chiede conferma anche prima di premere un pulsante di acquisto il cui nome è dato solo dal testo al suo interno." },
+  ],
+  whatsNewLimits: "Il trascinamento non funziona ancora in LibreOffice e, in Chrome, VS Code e app simili, richiede una porta di debug già aperta. I pulsanti di acquisto vengono riconosciuti solo se l’etichetta è in inglese.",
   setup: "Configura Computer Use",
   steps: [
     { title: "Installa l’app", body: "Apri l’immagine disco e trascina Codewhale Computer Use in “Applicazioni”. Aprila da “Applicazioni”, poi scegli Computer Use dall’icona della balena nella barra dei menu. Su Windows, estrai lo ZIP e apri Codewhale Computer Use.exe." },

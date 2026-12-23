@@ -199,9 +199,8 @@ The complete list, generated from the manifests, is in
   redaction (`redact`) from `crates/sanitize`, which UI and runtime code both
   call.
 - **`crates/state`** - SQLite thread/session persistence layer.
-- **`crates/telemetry`** - Anonymous, user-disableable aggregate usage
-  counting; the only crate allowed to build or send a telemetry payload
-  (`docs/TELEMETRY.md`).
+- **`crates/telemetry`** - User-disableable aggregate usage counting; the only
+  crate allowed to build or send a telemetry payload (`docs/TELEMETRY.md`).
 - **`crates/workflow`** / **`crates/workflow-py`** - Fleet role/router primitives and the pure-Rust Monty Python sandbox for Dynamic Workflows and `execute_tools` (Code Mode).
 - **`crates/lane`** - Lane runtime: durable, attachable running instances of
   Fleet/Workflow work (`codewhale lane list/status/attach/logs/stop`).

@@ -2,7 +2,6 @@ import { PageHeader } from "@/components/page-header";
 import { InlineCode } from "@/components/route/inline-code";
 import { Status, type StatusTone } from "@/components/status-badge";
 import { BUILD_FACTS } from "@/lib/facts";
-import { desktopDownloads } from "@/lib/desktop-release";
 import { capabilityViews, runtimeCapabilityContext } from "@/lib/capabilities";
 import type { LocalizedText } from "@/lib/content/vocabulary";
 import { featureDocsHref, type FeatureStatus, type SurfaceStatus } from "@/lib/features";
@@ -52,19 +51,6 @@ const OVERVIEW_ITEMS: readonly { id: string; title: LocalizedText; body: Localiz
       zh: "在 macOS 和 Linux 上默认于系统沙箱内执行命令，并保持明确的审批姿态。",
     },
   },
-  {
-    id: "no-account",
-    title: { en: "No account required", zh: "无需账号" },
-    body: desktopDownloads().length > 0
-      ? {
-        en: "Download the desktop app or install the terminal app, then work in any repository with your own model key or a local model without signing in.",
-        zh: "下载桌面应用或安装终端应用，即可在任意仓库中使用自有模型密钥或本地模型工作，无需登录。",
-      }
-      : {
-        en: "Install Codewhale and run it in any repository using your own model key or a local model without signing in.",
-        zh: "安装 Codewhale 后即可在任意仓库中使用自有模型密钥或本地模型运行，无需登录。",
-      },
-  },
 ];
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }) {
@@ -89,6 +75,8 @@ export default async function FeaturesPage({ params }: { params: Promise<{ local
   const { locale } = await params;
   const t = getFeatures(locale);
   const views = capabilityViews(runtimeCapabilityContext(BUILD_FACTS));
+  const version = BUILD_FACTS.version ?? "?";
+  const published = BUILD_FACTS.version !== null && BUILD_FACTS.latestPublishedRelease?.version === BUILD_FACTS.version;
   return <>
     <PageHeader title={t.title} lede={t.description} actions={<a href="/features.json" className="btn btn-secondary">{t.exportJson}</a>} />
     <div className="page-body">
@@ -105,7 +93,7 @@ export default async function FeaturesPage({ params }: { params: Promise<{ local
           ))}
         </dl>
       </section>
-      <p className="muted">{fill(t.notice, { count: views.length, version: BUILD_FACTS.version ?? "?" })}</p>
+      <p className="muted">{fill(t.notice, { count: views.length, version: published ? version : `${version} (${stateLabel("in_source", locale)})` })}</p>
       <div className="feature-catalogue">
         {views.map(({ feature, availability, name, summary }) => <article key={feature.id} id={feature.id} className="feature-entry">
           <div lang="en" dir="ltr">

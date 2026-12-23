@@ -149,53 +149,6 @@ access and agents need an interactive sign-in and refuse a machine token.
 The GitHub review workflow uses a machine token; see
 [GitHub review bot](GITHUB_ACTION.md).
 
-## Hand off a Git workspace to the cloud
-
-Use `codewhale account handoff` from a Git checkout to send a task to a
-Codewhale Cloud workspace. This requires a signed-in account, a deployment
-with workspace handoff enabled, and a model connection the cloud can use.
-For an existing repository, connect its GitHub origin as the first repository
-in a cloud environment. Use `environments` to find its ID:
-
-```sh
-codewhale account handoff environments
-codewhale account handoff start local-fix 'Fix the failing build' \
-  --environment ENVIRONMENT_ID --provider deepseek --model deepseek-chat \
-  --operation-key local-fix-1 --confirm --allow-allocation
-codewhale account handoff status local-fix
-codewhale account handoff logs local-fix --follow
-codewhale account handoff export local-fix --output cloud.patch
-codewhale account handoff stop local-fix
-```
-
-- Use an existing local thread ID, or choose a stable label such as
-  `local-fix`. `start` sends the task you supply; it does not upload your
-  conversation, attachments, or untracked files. The branch's current commit
-  must be available in GitHub; the CLI does not push.
-- `--confirm` approves EU or UK cloud compute, the only place a handoff runs.
-  When your account's computers run in the United States, `start` stops before
-  sending anything; use [`codewhale dispatch`](CLOUD_DISPATCH.md) instead.
-- Omit `--allow-allocation` to refuse starting a new computer; you can still use
-  compatible running capacity. Review any tracked diff locally and pass
-  `--include-edits` to approve sending it. Patches cannot include paths with Git
-  filter attributes such as Git LFS; commit and push those changes first. For a
-  Git branch without a first commit, omit `--environment` and use
-  `--snapshot --include-edits --allow-allocation` to send staged text files only.
-- `status` (also `list`) accepts one or more known local thread IDs; the
-  service does not list all handoffs. `resume` is shorthand for `logs --follow`.
-  It reattaches without restarting a computer or starting another turn.
-  Ctrl-C exits the follower, not the cloud run. Check status after a lost
-  start reply; retry with the same operation key and unchanged input. To
-  start a new run after a stop or failure, use a new operation key.
-- Export before stopping. Export requires a committed source and the same
-  local revision and edits you sent; first snapshots cannot be exported.
-  The CLI verifies the returned patch and saves it to a new file without
-  applying it. Review it before importing any changes.
-- Use `preferences set 1.85.1` to keep a supported Rust release ready for the
-  account, or add `--project OWNER/REPO` to set it for one repository. Use
-  `preferences move-to-project OWNER/REPO` to narrow the existing account
-  preference and `preferences clear` (optionally with `--project`) to remove it.
-
 ## More account commands
 
 | Command | Use |

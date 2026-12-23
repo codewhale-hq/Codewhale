@@ -6,10 +6,11 @@ import FeaturesPage, { generateMetadata as featuresMetadata } from "../app/[loca
 import { generateMetadata as installMetadata } from "../app/[locale]/install/page";
 import { HeroSurfacePreview } from "./hero-surface-preview";
 import { SITE_URL } from "../lib/page-meta";
+import { hasDesktopShot, NEXT_MEDIA } from "../lib/desktop-media";
 import { DESKTOP_RELEASE, desktopDownloads } from "../lib/desktop-release";
 import { locales } from "../lib/i18n/config";
 import { getHome } from "../lib/i18n/dictionaries";
-import { stateLabel, surfaceState } from "../lib/surface-states";
+import { surfaceState } from "../lib/surface-states";
 
 vi.mock("next/navigation", () => ({
   redirect: vi.fn(),
@@ -86,11 +87,31 @@ describe("HeroSurfacePreview and homepage surface presentation", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 
     const html = renderToStaticMarkup(await HomePage({ params: Promise.resolve({ locale: "en" }) }));
-    const pictures = [...html.matchAll(/<picture[\s\S]*?<\/picture>/g)].map((match) => match[0]).filter((picture) => picture.includes("/app/shots/approval-"));
-    expect(pictures.length).toBeGreaterThan(0);
-    if (desktopDownloads(DESKTOP_RELEASE).length > 0) expect(pictures).toHaveLength(2);
-    for (const picture of pictures) expect(picture).toMatch(/<source media="\(max-width: 40rem\)"[^>]*approval-steps-/);
-    for (const locale of locales) expect(getHome(locale).directionShotAlt, locale).not.toMatch(/Allow|Deny/);
+    const [wide, narrow] = hasDesktopShot("working") ? ["/app/shots-0.10.6/working-", "working-close-"] : ["/app/shots/plugins-", "plugins-start-"];
+    const pictures = [...html.matchAll(/<picture[\s\S]*?<\/picture>/g)].map((match) => match[0]).filter((picture) => picture.includes(wide));
+    expect(pictures).toHaveLength(desktopDownloads(DESKTOP_RELEASE).length > 0 ? 2 : 0);
+    for (const picture of pictures) expect(picture).toMatch(new RegExp(`<source media="\\(max-width: 40rem\\)"[^>]*${narrow}`));
+    for (const locale of locales) expect(getHome(locale).pluginsShotAlt, locale).not.toBe("");
+  });
+
+  it("never shows the review panel from 0.10.6", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new Error("offline");
+    }));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.resetModules();
+    vi.doMock("../lib/launch-preview", () => ({ LAUNCH_PREVIEW: true }));
+    try {
+      const { default: NextHome } = await import("../app/[locale]/page");
+      const html = renderToStaticMarkup(await NextHome({ params: Promise.resolve({ locale: "en" }) }));
+      expect(html).toContain(getHome("en").appWhaleBody);
+      expect(html).not.toContain("Whale mode");
+      expect(html.includes("/app/shots-0.10.6/working-close-")).toBe(hasDesktopShot("working", NEXT_MEDIA));
+      expect(html).not.toMatch(/\/app\/shots[^"]*\/review-/);
+    } finally {
+      vi.doUnmock("../lib/launch-preview");
+      vi.resetModules();
+    }
   });
 
   it("falls back to the terminal-first home page without a desktop record", async () => {
@@ -118,7 +139,7 @@ describe("HeroSurfacePreview and homepage surface presentation", () => {
     }
   });
 
-  it.each(["en", "zh"])("renders hero surface availability line and switcher in %s", async (locale) => {
+  it.each(["en", "zh"])("renders the headline and the surface switcher in %s", async (locale) => {
     vi.stubGlobal("fetch", vi.fn(async () => {
       throw new Error("offline");
     }));
@@ -127,10 +148,7 @@ describe("HeroSurfacePreview and homepage surface presentation", () => {
     const element = await HomePage({ params: Promise.resolve({ locale }) });
     const html = renderToStaticMarkup(element);
 
-    const desktopLabel = stateLabel(surfaceState("desktop"), locale);
-    const cloudLabel = getHome(locale).mapStateInviteOnly;
-    expect(html).toContain(desktopLabel);
-    expect(html).toContain(cloudLabel);
+    expect(html).toContain(getHome(locale).sectionModelHeading);
     if (locale === "en") {
       expect(html).toContain("The model can be anyone&#x27;s.");
       expect(html).toContain("The agent should be yours.");
@@ -142,7 +160,7 @@ describe("HeroSurfacePreview and homepage surface presentation", () => {
 });
 
 describe("Features page capability overview", () => {
-  it.each(["en", "zh"])("renders the 5-item capability overview above the catalogue in %s", async (locale) => {
+  it.each(["en", "zh"])("renders the 4-item capability overview above the catalogue in %s", async (locale) => {
     const element = await FeaturesPage({ params: Promise.resolve({ locale }) });
     const html = renderToStaticMarkup(element);
 
@@ -151,7 +169,7 @@ describe("Features page capability overview", () => {
     expect(overviewIndex).toBeGreaterThan(-1);
     expect(catalogueIndex).toBeGreaterThan(overviewIndex);
 
-    for (const id of ["any-model", "receipts-undo", "multi-agent-fleets", "os-sandbox", "no-account"]) {
+    for (const id of ["any-model", "receipts-undo", "multi-agent-fleets", "os-sandbox"]) {
       expect(html).toContain(`id="${id}"`);
     }
     expect(html).toContain("/undo");

@@ -22,7 +22,7 @@ model-visible link resolution remain follow-up work.
 1. **Local-first.** Future persisted workroom state should live under the
    Codewhale home directory, protected by user-only filesystem permissions.
    No cloud sync and no third-party hosting. Workroom content is never a
-   telemetry subject: the anonymous usage counting in `docs/TELEMETRY.md`
+   telemetry subject: the usage counting in `docs/TELEMETRY.md`
    collects counts and closed enums only, and no workroom id, title, link, or
    body may ever be added to its schema. That telemetry now has a live ingest
    endpoint (`https://telemetry.codewhale.net/v1/telemetry`, source in
@@ -30,7 +30,7 @@ model-visible link resolution remain follow-up work.
    stated: the endpoint validates against a **closed** field set and rejects an
    entire batch carrying any key the published schema does not name, so a
    workroom field added by accident is refused at ingest rather than stored.
-   Anonymous usage counting is on by default with a clear
+   Usage counting is on by default with a clear
    disclosure and durable opt-out; earlier opt-outs stay off. Workroom content
    remains structurally absent from every accepted batch.
 

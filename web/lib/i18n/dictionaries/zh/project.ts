@@ -43,7 +43,6 @@ export const project = {
   meetThePeopleBuildingCodewhale: "认识构建 Codewhale 的人",
   codewhaleImprovesThroughThePeopleWhoUse: "Codewhale 靠使用它并说出实际情况的人而不断变好。这些是他们最近的改动。",
   allActivity: "全部动态",
-  justMerged: "刚刚合并",
   mergedAge: "{age}合并",
   firstContribution: "首次贡献",
   stars: "Star",

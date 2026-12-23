@@ -3,7 +3,7 @@ import { DesktopShot } from "@/components/desktop-shot";
 import { Icon } from "@/components/icon";
 import { PageHeader, Section } from "@/components/page-header";
 import { buildPageMetadata } from "@/lib/page-meta";
-import { PLUGINS_COPY, PLUGINS_COMING, pluginsComingApplies, PLUGIN_KINDS, FEATURED_CONNECTORS, CATALOG_FEATURED, PLUGIN_SOURCES, PLUGIN_COMMANDS, PLUGIN_COMPATIBILITY } from "@/lib/content/plugins";
+import { PLUGINS_COPY, PLUGINS_COMING, pluginsComingApplies, pluginsDesktopCaption, PLUGIN_KINDS, FEATURED_CONNECTORS, CATALOG_FEATURED, PLUGIN_SOURCES, PLUGIN_COMMANDS, PLUGIN_COMPATIBILITY } from "@/lib/content/plugins";
 import { CATALOG_PLUGINS, CONNECTORS, type ConnectorAuth } from "@/lib/content/connectors.generated";
 import type { LocalizedText } from "@/lib/content/vocabulary";
 import { getFacts } from "@/lib/facts";
@@ -72,7 +72,7 @@ export default async function PluginsPage({ params }: { params: Promise<{ locale
             <div className="figure-frame">
               <DesktopShot id="plugins" alt={t(PLUGINS_COPY.desktopAlt)} />
             </div>
-            <figcaption className="figure-caption">{t(PLUGINS_COPY.desktopCaption)}</figcaption>
+            <figcaption className="figure-caption">{pluginsDesktopCaption(locale)}</figcaption>
           </figure>
         </Section>
 

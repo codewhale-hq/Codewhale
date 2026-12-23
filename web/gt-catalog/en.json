@@ -44,7 +44,6 @@
     "meetThePeopleBuildingCodewhale": "Meet the people building Codewhale",
     "codewhaleImprovesThroughThePeopleWhoUse": "Codewhale improves through the people who use it and say what happened. These are their latest changes.",
     "allActivity": "All activity",
-    "justMerged": "Just merged",
     "mergedAge": "merged {age}",
     "firstContribution": "First contribution",
     "stars": "Stars",
@@ -327,57 +326,71 @@
     "heroIntroTerminal": "{brand} is an open-source coding agent for your terminal, written in Rust. It works with any model, can split one task across several agents, and every line of it is yours to read.",
     "metaDescriptionTerminal": "Codewhale is an open-source coding agent for your terminal, written in Rust. It works with any model, can split one task across several agents, and every line of it is yours to read.",
     "readTheCode": "Read the code",
-    "installNote": "Version {version} is released, and it needs no account.",
-    "desktopNoteMac": "Desktop {version} is signed and notarized, and it needs no account.",
-    "desktopNoteLinux": "Desktop {version} for Linux needs no account, and the apt package updates with your other packages.",
+    "installNote": "Version {version} is released.",
+    "desktopNoteMac": "Version {version}, signed and notarized.",
+    "desktopNoteLinux": "Version {version} for Linux. The apt package updates with your other packages.",
     "heroWindowsNote": "Codewhale Desktop has no Windows download. On Windows, install the terminal app.",
     "heroDesktopLink": "Download the desktop app",
     "installTerminalTitle": "Install the terminal app",
-    "heroPreferTerminal": "Prefer the terminal? Install the terminal app with one command.",
+    "heroPreferTerminal": "Or install the terminal app:",
     "heroSurfacesAria": "Codewhale in the desktop app and in the terminal",
-    "captionReleased": "A real session with a live model, step-5 through StepFun’s API: the model wrote the edit, and the edit and the test run happened as shown. Recorded on the published 0.10.5 release.",
-    "captureFrameNoPosture": "The Prompt and Result frames show the model name and the approval mode.",
-    "frameLabelPrompt": "Prompt",
-    "frameLabelEdit": "Edit",
-    "frameLabelApproval": "Approval",
-    "frameLabelResult": "Result",
-    "frameSummaryPrompt": "Codewhale in a terminal. The request “Add a --json flag to ls.py so the tests pass, then run python3 -m unittest -v test_ls.py.” has been sent, and the status line shows Accept Edits and the model step-5.",
-    "frameSummaryEdit": "Codewhale in a terminal while the model is still working. It read ls.py and test_ls.py, then updated ls.py: the diff adds a --json flag to the script.",
-    "frameSummaryApproval": "Codewhale in a terminal. The change to ls.py is shown, and the command python3 -m unittest -v test_ls.py waits for approval. The card says it is waiting for approval and offers Allow and Deny.",
-    "frameSummaryResult": "Codewhale in a terminal. After approval the command ran 2 tests and printed OK. The model, step-5, says it added --json to ls.py and that both tests passed.",
-    "frameSummaryProvider": "Codewhale in a terminal. The model picker, searched for “step-5”, lists step-5 from StepFun as the current model, and below it step-5 from other providers.",
-    "frameSummaryReceipt": "Codewhale in a terminal. The receipt of the session: the file it changed and the command it ran, approved by you; the token totals and a note that the route bills by subscription; then the edit and the approved command.",
-    "getCodewhale": "Install Codewhale",
+    "frameLabelLaunch": "Start",
+    "frameLabelModel": "Models",
+    "frameSummaryLaunch": "The Codewhale start screen in a terminal: a large whale in an ocean scene, above the box where you type a task.",
+    "frameSummaryModel": "The model picker in a terminal, listing the model step-5 from several providers.",
+    "terminalShotCaption": "The terminal app, version {version}.",
     "heroInstallAria": "Install command",
     "shotPreview": "Terminal session recording",
-    "sectionModelHeading": "Any model can work through your agent.",
-    "sectionModelBody": "Use a built-in provider, any OpenAI-compatible endpoint or a model on your own machine, and change models between turns. Codewhale runs in your repository with no account, and `codewhale web` lets you work with it in your browser on your own machine.",
-    "sectionControlHeading": "Your agent answers to you.",
-    "sectionControlBody": "You decide what Codewhale may do without asking, and its commands can run in a sandbox on macOS and Linux. Every session leaves a receipt of the files it changed, the commands it ran and who approved each step.",
-    "sectionAgentsHeading": "Several agents can share one task with you.",
-    "sectionAgentsBody": "Codewhale splits a job across agents with roles such as explorer, implementer and reviewer, and you can watch, inspect and stop each one. A Fleet keeps a ledger, so a run can pick up again after a restart.",
+    "sectionModelHeading": "Use any model",
+    "sectionModelBody": "Connect a provider, any OpenAI-compatible endpoint, or a model on your own computer. You can change models in the middle of a session.",
+    "sectionComputerHeading": "It can use your apps too",
+    "sectionComputerBody": "Codewhale can click and type in Mac and Windows apps. On a Mac, you can keep using the computer while it works. Windows support is a preview.",
+    "computerLink": "Get Computer Use",
+    "sectionControlHeading": "Let it run. Undo what you don't like.",
+    "sectionControlBody": "Turn on Auto-Review and safe steps run on their own, while riskier ones are checked by a model or blocked. In the terminal, you can also see what it did and undo its file changes.",
+    "controlCommandsLabel": "Three commands in the terminal app",
+    "controlUndo": "Takes back your last request and the file changes it recorded.",
+    "controlReceipts": "Lists the files, commands and failures in a session.",
+    "controlUndoSelect": "Lets you pick an earlier request and undo it and everything after it.",
+    "controlLink": "How Auto-Review works",
+    "sectionAgentsHeading": "Split a big job between agents",
+    "sectionAgentsBody": "Codewhale can hand parts of a task to other agents. You can see what each one is doing and stop any of them.",
     "agentsRolesLabel": "Three of the roles a sub-agent can take",
-    "agentRoleExplore": "Reads the code and maps what matters, without changing files.",
-    "agentRoleImplement": "Makes one specific change with the smallest edit.",
-    "agentRoleReviewer": "Reads a change and grades what it finds by severity, without changing files.",
-    "agentsLink": "Read how sub-agents work",
-    "directionShotAlt": "The Codewhale desktop app waiting for permission to run python3 -m unittest, with the note that it needs you to approve a command.",
-    "directionShotCaption": "The desktop app runs on the same engine. Here, running step-5 in Accept Edits, it asks before running the test command.",
+    "agentRoleExplore": "Reads the code and changes nothing.",
+    "agentRoleImplement": "Makes one specific change.",
+    "agentRoleReviewer": "Reads a change and ranks the problems it finds.",
+    "agentsLink": "How sub-agents work",
+    "pluginsShotAlt": "The desktop app's plugin catalog, with a card for each plugin and an Install button.",
+    "pluginsShotCaption": "Some of the plugins you can add in the desktop app.",
+    "whaleShotAlt": "The Codewhale desktop app with a session at work. The request is at the top, and below it the whale sits beside what the agent is doing.",
+    "whaleShotCaption": "A session at work in the desktop app.",
     "directionShotLink": "See the desktop app",
-    "sectionDirectionHeading": "Here is where your agent is going.",
-    "sectionDirectionBody": "Codewhale is becoming one environment across your terminal, a desktop app, the browser and cloud computers, all run by one engine, so your work can move between them and stay yours. Each part below says where it stands today.",
-    "sectionOpenHeading": "Codewhale is built in the open by the people who use it.",
-    "sectionOpenBody": "It began as an open-source terminal tool for one model and became a project that hundreds of people in many languages build together. You can read its code, change it, or ask it to explain itself.",
-    "sectionStartHeading": "Make your agent yours today.",
-    "sectionStartBody": "Download the desktop app or install the terminal app, then open a project with a model key you already have or a model on your own computer. Neither needs an account.",
-    "terminalStartBody": "Install Codewhale and run it in a repository with a model key you already have or a model on your own computer. You need no account, and `codewhale update` keeps it current.",
+    "appWhaleHeading": "The whale is in the app too",
+    "appWhaleBody": "In sessions on your computer, the desktop app shows the whale at the end of the conversation while your agent works. Its shape shows whether the agent is reading, searching, editing or running a command.",
+    "appWhaleLink": "What’s new in {version}",
+    "whaleStepsLabel": "Choose what the agent is doing",
+    "whaleStepRest": "At rest",
+    "whaleStepRead": "Reading",
+    "whaleStepSearch": "Searching",
+    "whaleStepEdit": "Editing",
+    "whaleStepRun": "Running a command",
+    "whaleStepAgents": "Using agents",
+    "holdStill": "Hold still",
+    "sectionDirectionBody": "One engine runs Codewhale in the terminal, the desktop app, the browser and the cloud. Each part below says whether it is released.",
+    "sectionOpenHeading": "Join the Whale Brothers",
+    "sectionOpenBody": "Everyone here wrote code for Codewhale or reported a problem in it. It is open source, so you can join them.",
+    "openFacesAlt": "The avatars of the people who built Codewhale, arranged in the shape of a whale.",
+    "weekHeading": "This week's contributors",
+    "weekBody": "Thank you to everyone who wrote code or reported a problem in the last 7 days.",
+    "openContribute": "Contribute to Codewhale",
+    "openEveryone": "See everyone by name",
+    "sectionStartHeading": "Get Codewhale",
+    "sectionStartBody": "Download the app, open a project and connect your model.",
+    "terminalStartBody": "Install Codewhale, open a project and connect your model.",
     "contributorsCount": {
       "one": "{n} contributor",
       "other": "{n} contributors"
     },
-    "factsLabel": "Codewhale at a glance",
-    "factRust": "Written in Rust",
-    "factLicense": "Open source, {license} license",
     "factProviders": {
       "one": "{n} provider route",
       "other": "{n} provider routes"
@@ -394,15 +407,15 @@
     "mapTerminal": "Terminal app",
     "mapTerminalSentence": "Install it on macOS, Linux or Windows and run `codewhale` in any repository.",
     "mapLocalBrowser": "Local browser client",
-    "mapLocalBrowserSentence": "Run `codewhale web` to read the conversation, send a task and answer approvals in your browser; it comes with the terminal and needs no account.",
+    "mapLocalBrowserSentence": "Run `codewhale web` to read the conversation, send a task and answer approvals in your browser. It comes with the terminal app.",
     "mapManyAgents": "Many agents on one task",
-    "mapManyAgentsSentence": "Sub-agents, Fleets and workflows let several agents share one task, each with its own role.",
+    "mapManyAgentsSentence": "Sub-agents, Fleets and workflows split one task between several agents.",
     "mapDesktop": "Desktop app",
     "mapDesktopSentence": "Download it and run several sessions side by side on the same engine as the terminal.",
     "mapCloud": "Cloud computers",
     "mapCloudSentence": "Cloud computers are invite-only, and we are building them so a session can keep working on a machine in the cloud.",
     "mapOneSession": "One session across them",
-    "mapOneSessionSentence": "We are building one session that goes with you from the terminal to the desktop, the browser and the cloud, and stays yours the whole way.",
+    "mapOneSessionSentence": "We are building one session that moves with you between the terminal, the desktop, the browser and the cloud.",
     "copy": "Copy",
     "copied": "Copied ✓"
   },
@@ -1986,7 +1999,7 @@
     "metaDescription": "Work with Codewhale in a browser tab on your own machine, or continue a running terminal session from the Codewhale web app with /rc.",
     "bodyClassName": "text-ink-soft leading-relaxed",
     "title": "Open the browser client",
-    "lede": "Prefer a browser window to a terminal? Codewhale can serve its own client on your machine. It is another view of the same local session — same approvals, same sandbox, no account.",
+    "lede": "Prefer a browser window to a terminal? Codewhale can serve its own client on your machine. It shows the same local session, with the same approvals and the same sandbox.",
     "sections": [
       {
         "id": "start",
@@ -2090,10 +2103,10 @@
   },
   "docs-auth": {
     "metaTitle": "Connect a provider · Codewhale Docs",
-    "metaDescription": "Give Codewhale a model: save a provider key, check which key is in use, or run a local model with no key. A Codewhale account is optional.",
+    "metaDescription": "Give Codewhale a model: save a provider key, check which key is in use, or run a local model with no key.",
     "bodyClassName": "text-ink-soft leading-relaxed",
     "title": "Connect a provider",
-    "lede": "Codewhale needs a model to answer. Save a key for a hosted provider, or point Codewhale at a model running on your own machine. You pay the provider directly; no Codewhale account is involved.",
+    "lede": "Codewhale needs a model to answer. Save a key for a hosted provider, or point Codewhale at a model running on your own machine. You pay the provider directly.",
     "sections": [
       {
         "id": "save-key",
@@ -2175,7 +2188,7 @@
         "title": "Codewhale accounts",
         "blocks": [
           {
-            "p": "A provider key and a Codewhale account are different things. Local use never needs an account. 0.10.6 supports sign-in for existing accounts. Cloud computers are invite-only. Provider keys stay on your machine with `codewhale auth set`."
+            "p": "A provider key and a Codewhale account are different things. Cloud computers are invite-only. Provider keys stay on your machine with `codewhale auth set`."
           },
           {
             "rows": [
@@ -2224,7 +2237,7 @@
     "metaDescription": "What stays local, what a model provider receives, what usage counting sends and how to turn it off, where the audit log lives, and how to report a vulnerability.",
     "bodyClassName": "text-ink-soft leading-relaxed",
     "title": "See what leaves your machine",
-    "lede": "Codewhale runs on your computer and talks to the model provider you choose. This page lists what goes where, what the anonymous usage count contains, and how to switch it off — as built today.",
+    "lede": "Codewhale runs on your computer and talks to the model provider you choose. This page lists what goes where, what usage reports contain, and how to switch them off — as built today.",
     "sections": [
       {
         "id": "preview-request",
@@ -2283,7 +2296,7 @@
         "title": "Know what usage counting sends",
         "blocks": [
           {
-            "p": "Codewhale counts anonymous usage by default and says so the first time you launch it, naming Codewhale. Here is exactly what it covers:"
+            "p": "Codewhale counts usage by default and says so the first time you launch it, naming Codewhale. Each report carries a random install id that is replaced every 90 days, so reports are not anonymous. Here is exactly what they cover:"
           },
           {
             "rows": [
@@ -2376,7 +2389,7 @@
             "p": "The desktop app needs a Mac with macOS 13 or later, or a Linux x64 computer. The terminal app runs on a Mac, a Windows x64 PC or a Linux computer. Either way you need a project folder, and to get answers you need a model: an API key from a model provider, or Ollama running on your computer."
           },
           {
-            "p": "Neither the desktop app nor the terminal app needs an account. A hosted provider bills you directly for what you use, and a model you run yourself needs no key."
+            "p": "A hosted provider bills you directly for what you use, and a model you run yourself needs no key."
           },
           {
             "note": "Codewhale Desktop has no Windows download. On Windows, install the terminal app."
@@ -2747,6 +2760,31 @@
     "unavailableBody": "Refresh this page to try again, or check the published releases below.",
     "releases": "Published releases",
     "receipt": "Download verification details",
+    "whatsNewTitle": "What's new in {version}",
+    "whatsNewScope": "These changes are for the Mac app.",
+    "whatsNewItems": [
+      {
+        "title": "Read web pages and Electron apps",
+        "body": "Your agent sees the page in Chrome and VS Code on its first look."
+      },
+      {
+        "title": "Move things by dragging in more apps",
+        "body": "Your agent can now drag a piece in Chess, for example."
+      },
+      {
+        "title": "Reach further into long lists",
+        "body": "Your agent opens rows below the visible part of a list by name, including in System Settings."
+      },
+      {
+        "title": "See minimized windows",
+        "body": "Your agent can look at a minimized window and leave it minimized."
+      },
+      {
+        "title": "Ask before more purchases",
+        "body": "Your agent also asks before pressing a purchase button named only by the text inside it."
+      }
+    ],
+    "whatsNewLimits": "Dragging still doesn't work in LibreOffice, and Chrome, VS Code and similar apps need a debugging port already open for it. Purchase buttons are recognized only when their label is in English.",
     "setup": "Set up Computer Use",
     "steps": [
       {

@@ -16,6 +16,7 @@ import {
   parseExclusions,
   readRepoActivity,
   repoActivityView,
+  weekContributors,
 } from "./repo-activity";
 
 vi.mock("next/navigation", () => ({ redirect: vi.fn(), notFound: vi.fn(), usePathname: () => "/en", useRouter: () => ({}) }));
@@ -87,7 +88,7 @@ describe("pages with every GitHub call failing", () => {
     expect(contribute).not.toContain('id="contribute-merged"');
     expect(contribute).toContain('id="milestones"');
     const home = await render(HomePage as Page, "en");
-    expect(home).not.toContain('class="home-merged"');
+    expect(home).not.toContain('class="home-week"');
     expect(home).toContain('class="home-count"');
   });
 
@@ -164,6 +165,27 @@ describe("the contributor exclusion list", () => {
     expect(repoActivityView(activity, parseExclusions({}))?.count).toBe(5);
     expect(isExcluded("Dependabot[bot]", parseExclusions(exclusionsFile))).toBe(true);
     expect(isExcluded("alice", parseExclusions(exclusionsFile))).toBe(false);
+  });
+
+  it("lists everyone from the last seven days once, newest first, without bots", () => {
+    const person = (login: string, at: string) => ({ login, avatar: avatar(login), at });
+    const activity = {
+      windowDays: 30,
+      merged: [pull(1, "old", "2026-11-01T00:00:00Z"), pull(2, "alice", "2026-11-10T00:00:00Z")],
+      contributors: [
+        person("bob", "2026-11-08T00:00:00Z"),
+        person("Alice", "2026-11-10T00:00:00Z"),
+        person("alice", "2026-11-09T00:00:00Z"),
+        person("dependabot[bot]", "2026-11-10T00:00:00Z"),
+        person("Copilot", "2026-11-10T00:00:00Z"),
+        person("old", "2026-11-01T00:00:00Z"),
+      ],
+      milestones: [],
+    };
+    const names = (raw: object) => weekContributors(readRepoActivity({ readAt: "2026-11-11T00:00:00Z", activity: raw }), parseExclusions(exclusionsFile)).map(({ login }) => login);
+    expect(names(activity)).toEqual(["Alice", "bob"]);
+    expect(names({ ...activity, contributors: undefined })).toEqual(["alice"]);
+    expect(weekContributors(null)).toEqual([]);
   });
 
   it("flips the noun from accounts to people with one switch", () => {

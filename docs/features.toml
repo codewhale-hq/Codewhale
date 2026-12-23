@@ -934,10 +934,9 @@ owner = "crates/account-cli/src/lib.rs"
 [[feature]]
 id = "account-workspace-handoff"
 name = "Account workspace handoff"
-summary = "Send an approved Git task to a cloud computer in the EU or the UK, follow the result, export a patch, or stop it."
+summary = "Send an approved Git task to a cloud computer in the EU or UK. Unavailable while Codewhale's computers run in the US."
 status = "experimental"
 surfaces = { tui = "preview" }
-docs = "docs/ACCOUNT.md"
 owner = "crates/account-cli/src/handoff.rs"
 
 [[feature]]
@@ -1014,7 +1013,7 @@ owner = "crates/tui/src/tui/work_surface/terminal.rs"
 [[feature]]
 id = "telemetry"
 name = "Telemetry"
-summary = "Anonymous aggregate usage counts, disclosed at first launch, with a saved off switch."
+summary = "Usage counts tied to a random install id that changes every 90 days. Disclosed at first launch, with a saved off switch."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/TELEMETRY.md"
