@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ThreadStore } from "../../bridge-core/src/lib.mjs";
-import { DingTalkBridge, createReplySender, readConfig } from "../src/lib.mjs";
+import { DingTalkBridge, createReplySender, incoming, readConfig } from "../src/lib.mjs";
 
 const webhook = (id) => `https://oapi.dingtalk.com/robot/sendBySession?route=${id}`;
 const confirmed = () => Response.json({ errcode: 0 });
@@ -45,7 +45,7 @@ async function fixture(t, { now = () => 1000, getAccessToken = async () => "toke
     while (bridge.tasks.size) await Promise.all(bridge.tasks.values());
     return store.listChats()[0][1].outbox;
   }
-  return { posts, receive };
+  return { posts, receive, bridge, store };
 }
 
 test("a route that expires during token lookup retries the same reply on a fresh webhook", async (t) => {
@@ -90,3 +90,51 @@ for (const [failure, rejectPost] of [
     assert.deepEqual(posts, [[webhook("old"), "POST", uncertain.chunks[0]], [webhook("fresh"), "POST", sent.chunks[0]]]);
   });
 }
+
+test("a fresh webhook drains a full outbox without acknowledging the new command", async (t) => {
+  const { posts, bridge, store } = await fixture(t, { now: () => 5000 });
+  const freshFrame = {
+    headers: { messageId: "fresh-cmd" },
+    data: JSON.stringify({
+      chatbotCorpId: "tenant", senderCorpId: "tenant", senderStaffId: "staff",
+      conversationId: "chat", conversationType: "1", msgtype: "text", msgId: "fresh-cmd",
+      text: { content: "/help" }, sessionWebhook: webhook("fresh"), sessionWebhookExpiredTime: 9000,
+    }),
+  };
+  const { chatId } = incoming(bridge.config, freshFrame, 5000);
+  const waiting = Array.from({ length: 100 }, (_, i) => ({
+    id: `reply-${i}`,
+    chunks: [`queued-${i}`],
+    index: 0,
+    status: "awaiting_route",
+  }));
+  await store.setChat(chatId, {
+    clientId: "fixture-app",
+    runtimeUrl: "http://127.0.0.1:7878",
+    identity: { botTenant: "tenant", senderTenant: "tenant", staffId: "staff", conversationId: "chat", kind: "1" },
+    actorId: "dingtalk:tenant:staff",
+    route: { url: webhook("expired"), expiresAt: 2000 },
+    inbox: [],
+    outbox: waiting,
+  });
+
+  let acks = 0;
+  await assert.rejects(
+    bridge.accept(freshFrame, () => { acks += 1; }),
+    /DingTalk durable queue is full/
+  );
+  assert.equal(acks, 0);
+  while (bridge.tasks.size) await Promise.all(bridge.tasks.values());
+
+  const drained = await store.getChat(chatId);
+  assert.equal(drained.route.url, webhook("fresh"));
+  assert.equal(drained.inbox.length, 0);
+  assert.equal(drained.outbox.every((item) => item.status === "sent"), true);
+  assert.equal(posts.length, 100);
+  assert.equal(posts.every(([url]) => url === webhook("fresh")), true);
+
+  assert.equal(await bridge.accept(freshFrame, () => { acks += 1; }), true);
+  assert.equal(acks, 1);
+  while (bridge.tasks.size) await Promise.all(bridge.tasks.values());
+  assert.equal(posts.length, 101);
+});
