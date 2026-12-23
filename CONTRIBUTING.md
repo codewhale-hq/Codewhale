@@ -196,7 +196,7 @@ three allowances above are the only ones CI and the release lane accept.
 #### Fast local loop
 
 The full gate above is what CI enforces, but you do not need it for every
-edit. `crates/tui` is a ~750k-line crate, so the loop that stays fast is
+edit. `crates/tui` is a ~500k-line crate, so the loop that stays fast is
 the one that avoids rebuilding it more than necessary (numbers and the
 reasoning are in [`docs/BUILD_PERFORMANCE.md`](docs/BUILD_PERFORMANCE.md)):
 

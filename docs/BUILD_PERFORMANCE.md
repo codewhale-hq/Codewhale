@@ -215,6 +215,11 @@ TUI-DOG-017) — left as they are.
 
 ### B3 order
 
+This list predates the Engine extraction, and its paths are as they were then.
+`client`, `core`, `fleet` and `tools` now live in `crates/engine/src`, the
+runtime `config` in `crates/runtime/src/config.rs`, and the `ApiProvider` enum
+is gone.
+
 1. `ApiProvider` + the exact-route helpers (`is_exact_*_route`) out of
    `crates/tui/src/config.rs` into codewhale-config, unblocking
    `ReasoningEffort`. **Not started, and now the critical path** — see
@@ -356,6 +361,10 @@ path today):
 | `codewhale-glyphs` | `crates/tui/src/tui/glyphs.rs` | Constant tables + pure fns; no crate-internal deps. | `crate::tui::glyphs` |
 | `codewhale-i18n` | `crates/localization/src/lib.rs` + `crates/localization/locales/*.json` | The `rust_i18n::i18n!` macro compiles all 15 packs into whichever crate hosts it; moving it out means locale-only edits no longer rebuild the TUI. `MessageId` is a plain enum. | `crate::localization` |
 | `codewhale-mcp-transport` | `crates/engine/src/mcp/{sse,stdio,external_import}.rs` | Already talks to `codewhale-mcp`; the reviewed-launch binding is the only tui coupling. | `crate::mcp` |
+
+The first two have landed: the glyphs in `crates/tui-kit/src/glyphs.rs` and the
+localization in `crates/localization`. The MCP transport files moved with the
+rest of `mcp` into `crates/engine` and are not a separate crate.
 
 Rules for the split: pure moves plus `pub use` re-exports at the old
 paths, no behavior change, one crate per PR, each PR measured with the

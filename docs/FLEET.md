@@ -720,12 +720,13 @@ and `json_path`. Specs may also declare `command`,
 `code_whale_verifier_prompt`, or `manual`; those record a partial receipt until
 an explicit verifier pass completes.
 
-### Using Role Presets
+### Using Roles
 
 Tasks can reference a semantic role name to select one unique roster member.
 Built-in role names (`smoke-runner`, `reviewer`, `builder`, `read-only`) remain
-available for compatibility, and custom roles may be defined in
-`[fleet.roles]`.
+available for compatibility. Define a custom role as a roster member in
+`[fleet.profiles]`. Existing `[fleet.roles]` tables still parse, but nothing
+reads them.
 
 ```json
 {
@@ -742,10 +743,10 @@ available for compatibility, and custom roles may be defined in
 }
 ```
 
-After identity resolution, compatibility role presets may provide tool,
-timeout, or retry defaults to the delegated coordinator. Those defaults do not
-grant authority, do not change which member was selected, and remain subject to
-Runtime clamping. A task spec may request its execution settings explicitly:
+A role sets the worker's Runtime posture, and an unrecognized role name runs
+read-only. A role supplies no tool list, timeout, or retry defaults. Set those on
+the task with `worker.tools`, `timeout_seconds`, and `retry_policy`. They do not
+grant authority and remain subject to Runtime clamping:
 
 ```json
 {
@@ -758,6 +759,7 @@ Runtime clamping. A task spec may request its execution settings explicitly:
     "capabilities": ["rust"]
   },
   "input_files": ["crates/**/*.rs"],
+  "timeout_seconds": 600,
   "budget": { "max_tokens": 32000 },
   "expected_artifacts": ["log", "report"],
   "scorer": { "kind": "regex_match", "path": ".codewhale/fleet/report.md", "pattern": "finding|all clear" }

@@ -370,9 +370,10 @@ only through `host_terminal`.
 
 ## Operational plan: assignable slices
 
-Re-measured for X2 on 2026-10-12 with `python3 scripts/split/partition_report.py` (per-module
-waves, sizes and blockers) and `--scc-edges 60` (the heaviest edges inside the
-cycle). Regenerate before assigning; the numbers below are a snapshot.
+Re-measured for X2 on 2026-10-12 with `scripts/split/partition_report.py`
+(per-module waves, sizes and blockers), which was removed in `1c064aca2c`. The
+numbers below are a snapshot. Before assigning, check the current runtime
+closure and UI references with `python3 scripts/split/module_graph.py --report`.
 
 - Before X2 the largest runtime cycle had **98 modules**; after X2 it has **82**.
   with `tools` 152k, `core` 50k, `fleet` 39k, `runtime_api` 31k, `client` 26k
@@ -403,10 +404,10 @@ part of the slice.
 | **X7 tool rules into execpolicy** | `crates/execpolicy/src/tool_rules.rs`, `core/engine/tool_catalog.rs` | S | Part of the fleet plan; `tool_denied`, `tool_matches_any_rule`, `requires_raw_shell`, `policy_tool_aliases` | none | cuts `tools -> core` and `config -> core` rule references |
 | **X8 agent-contract** | `crates/agent-contract/` (new), `fleet/role.rs`, `fleet/worker_profile.rs`, `tools/subagent/mod.rs` | M | **Corrected:** the inherent `impl FleetRole` at `tools/subagent/mod.rs:639` becomes illegal after the move; convert to free functions first; resolve the two different `ChildAuthority` types | X7 | removes `tools -> fleet` (62 refs) |
 | **X9 sandbox pilot** | `crates/sandbox/` (new), `tui/src/sandbox/` | S then M | **Superseded by S17:** sandbox and `shell_dispatcher` move together; the integration `#[path]` include is removed and the `cfg(test)` env-lock branch is preserved under the `test-support` feature. The config/oauth edges resolve through the existing `codewhale-runtime` dependency; no edge cut is needed | none | second feature leaf after `tools-web` |
-| **W0-S1 runtime residents** | `crates/runtime/` ← `features`, `logging`, `startup_trace`, `resource_telemetry`, `runtime_policy`, `lane_control` | S, landed 2026-10-10 (8aea0265c) | **Landed.** `python3 scripts/split/move-modules.py` dry run is read-only and safe | none | six fewer tui modules; no `test_support` needed |
+| **W0-S1 runtime residents** | `crates/runtime/` ← `features`, `logging`, `startup_trace`, `resource_telemetry`, `runtime_policy`, `lane_control` | S, landed 2026-10-10 (8aea0265c) | **Landed.** | none | six fewer tui modules; no `test_support` needed |
 | **W0-S2.. test-support and the rest of wave 0** | the existing `codewhale-runtime` `test-support` feature, then remaining leaves | M each | **Environment helpers moved in 0.10.2:** one process environment lock in the Runtime test-support owner; no new test-support crate | W0-S1 | the TUI shim retains its resolver fences; App fixtures live in the UI owner; remaining residents follow RS-10 |
 | **B billing/catalog** | new crate above `codewhale-runtime` ← `cost_status`, `pricing`, `route_billing`, `provider_catalog_live`, `provider_lake`, `models_dev_live`, `codex_model_cache`, `reasoning_preference` | M, 11,091 strict production lines (24,352 file-level; `partition_report.py`'s per-module figure is file-level) | **Re-measured 2026-10-31 on `1b0e51005b`.** The eight modules' only production edges into the 59-module cycle are 6 refs into `client` (`CodewhaleClient::for_catalog_refresh` in `provider_lake` and `codex_model_cache`, `client::ollama_catalog::load_model`, `client::AvailableModel`) and 1 into `provider_readiness`. 590 inbound production refs from the TUI follow the move. Tests reach out 176 times, 149 of them to `test_support`. Every module uses `codewhale_runtime::config`, so the crate depends on the runtime crate; the earlier "must not depend on the runtime tier" constraint predates `Config` moving there. Not rename-only: catalog refresh stays beside `client` (split `provider_lake`/`codex_model_cache` into store and refresh driver) | the refresh-driver split; open PRs that touch `session_manager.rs` or other `pricing`/`cost_status` callers merged first | measured, not started |
-| **S0 closure report** | `scripts/split/closure_report.py` | S (report), M (sandbox generator) | Held as a tool; deletes no edges | decide where sandbox third-party sources come from | the numbers the sandbox contract needs |
+| **S0 closure report** | `scripts/split/closure_report.py` | S (report), M (sandbox generator) | The script was removed in `1c064aca2c`; deletes no edges | decide where sandbox third-party sources come from | the numbers the sandbox contract needs |
 
 Running them in parallel:
 
@@ -421,8 +422,8 @@ Running them in parallel:
   Freeze shared compiler inputs with their owners before a build; do not
   create another checkout or target directory to bypass contention.
 - Each slice is verified by `cargo check` on both crates, the crate's own
-  tests, `python3 scripts/split/module_graph.py --check` with the counts it
-  should lower, and `python3 scripts/split/partition_report.py` before and after.
+  tests, and `python3 scripts/split/module_graph.py --check` with the counts it
+  should lower.
 
 Mapping of the open issues: RS-8 (#6935), RS-9 (#6936), RS-12 (#6939) and
 RS-13 (#6940, first sub-slice) landed; X2 completes RS-13; W0-S1 and W0-S2 replace
