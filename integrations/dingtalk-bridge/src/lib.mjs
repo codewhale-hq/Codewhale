@@ -142,18 +142,46 @@ export class DingTalkBridge {
     let message;
     try { message = incoming(this.config, frame, this.now()); } catch { message = null; }
     if (!message) { acknowledge(); return false; }
+    let refreshOnly = false;
     await this.mutate(async () => {
       const state = await this.store.getChat(message.chatId) || {};
       if (state.clientId && !this.valid(state)) throw new Error("DingTalk binding no longer matches current policy");
       const inbox = state.inbox || [];
       if (inbox.some((entry) => entry.messageKey === message.messageKey) || state.pendingAdmission?.messageKey === message.messageKey) { await this.store.save(); return; }
-      if (inbox.length >= 100 || (state.outbox || []).filter((entry) => entry.status !== "sent").length >= 100) throw new Error("DingTalk durable queue is full");
+      const outbox = state.outbox || [];
+      const pendingOutbox = outbox.filter((entry) => entry.status !== "sent");
+      if (inbox.length >= 100 || pendingOutbox.length >= 100) {
+        const needsRoute = pendingOutbox.some((entry) => entry.status === "pending" || entry.status === "awaiting_route");
+        let routeExpired = false;
+        if (state.clientId && needsRoute && message.route) {
+          try { replyRoute({ sessionWebhook: state.route?.url, sessionWebhookExpiredTime: state.route?.expiresAt }, this.now()); }
+          catch { routeExpired = true; }
+        }
+        if (routeExpired) {
+          const previousRoute = state.route;
+          try {
+            await this.store.patchChat(message.chatId, { route: message.route });
+          } catch (error) {
+            if (this.store.data?.chats?.[message.chatId]) {
+              this.store.data.chats[message.chatId].route = previousRoute;
+            }
+            throw error;
+          }
+          refreshOnly = true;
+          return;
+        }
+        throw new Error("DingTalk durable queue is full");
+      }
       await this.store.recordMessage(message.messageKey, message.chatId, {
         clientId: this.config.clientId, runtimeUrl: this.config.runtimeUrl, identity: message.identity, actorId: message.actorId,
         route: message.route, inbox: [...inbox, { messageKey: message.messageKey, text: message.text }]
       });
       await this.store.save();
     });
+    if (refreshOnly) {
+      this.spawn(`output:${message.chatId}`, () => this.flush(message.chatId));
+      throw new Error("DingTalk durable queue is full");
+    }
     acknowledge();
     this.kick(message.chatId);
     return true;
