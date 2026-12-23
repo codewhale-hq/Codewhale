@@ -413,4 +413,4 @@ Bundle patch 的语义已对照 DSH
 
 本指南回应了 [giancarlocp 在讨论 #5827 中提出的插件编写指南与 OpenCode
 转换需求](https://github.com/codewhale-hq/Codewhale/discussions/5827)。
-简体中文版本遵循 [SparkofSpike 在 issue #5482 中提出的中文文档工作方向](https://github.com/codewhale-hq/Codewhale/issues/5482)。
+简体中文版当年依据 [SparkofSpike 在 issue #5482 中提出的中文文档工作方向](https://github.com/codewhale-hq/Codewhale/issues/5482)推进；该 issue 现已关闭。

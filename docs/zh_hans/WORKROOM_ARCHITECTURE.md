@@ -1,11 +1,11 @@
 # 工作间（Workroom）架构
 
 > 英文原文：[WORKROOM_ARCHITECTURE.md](../architecture/WORKROOM_ARCHITECTURE.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-29。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 ## 目的
 
-工作间是 Codewhale 面向聊天的抽象，用来表示持久、可寻址的智能体（agent）工作线程。
+工作间是 Codewhale 面向聊天的抽象，用来表示持久、可寻址的智能体工作线程。
 它们位于 Runtime API 的临时线程模型与面向用户的表面（TUI、移动端、聊天桥）之间。
 
 这是一份草案性的 v0.9 架构说明。在 v0.8.62 中，只存在协议数据类型和链接解析器。

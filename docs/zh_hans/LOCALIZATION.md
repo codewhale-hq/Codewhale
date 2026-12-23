@@ -1,24 +1,24 @@
 # 本地化矩阵
 
 > 英文原文：[LOCALIZATION.md](../LOCALIZATION.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-29。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
-凡 Codewhale 已发布、正在构建、已排期或明确搁置的区域设置（locale），都以本文档为准。
+凡 Codewhale 已发布、正在开发、已排期或已明确搁置的区域设置（locale），都以本文档为准。
 
-> **范围说明（2026-07-12）：** 本矩阵覆盖三个层面——TUI 语言包
-> （`crates/localization/locales/`）、已翻译的 README（`docs/i18n/`），以及网站（`web/`）。
+> **范围说明（2026-07-12）：** 本矩阵覆盖三个层面：TUI 语言包 `crates/localization/locales/`、
+> 已翻译的 README `docs/i18n/`，以及网站 `web/`。
 > 三者发布节奏不同，所以同一个区域设置可能在某个层面已**发布**、在另一个层面还是
 > **已排期**；下面每个层面各有一张表，每张表只讲自己层面的事实。网站注册表是
 > `web/lib/i18n/config.ts`（`ALL_LOCALES`）：区域设置切换器和路由生成都从它派生。
 >
 > 文档翻译**不属于**区域设置层面：它们放在 `docs/zh_hans/` 和 `docs/id/` 下，
-> 状态记在 `docs/zh_hans/README.md` 和 issue #5482 里，不在本矩阵中。
+> 状态原先记在 `docs/zh_hans/README.md` 和 issue #5482 里；该 issue 已于 2026-09-29 关闭。文档翻译不属于本矩阵。
 
 面向客户的文案还要遵守 [Codewhale 语气与终端章程](./VOICE.md)；
 命令、按键名和字形仍由代码决定，本地化只动周围的文字。
 中文译名以 [中文术语表](./GLOSSARY.md) 为准；同一英文术语在一篇文档内只用一个中文译法。
 
-最后更新：2026-08-18（docs/zh_hans/ 重构；按 #5482，文档翻译状态在本矩阵之外跟踪）。
+最后更新：2026-08-18（docs/zh_hans/ 重构；文档翻译状态在本矩阵之外跟踪，见已关闭的 #5482）。
 权威 README：`README.md`（英文，#3087 之后）。
 
 ## 状态说明
@@ -81,7 +81,7 @@ JSON 交换格式（先做 `en` + 已上线的 `zh`）。`npm run i18n:gt -- exp
 导出 catalog；`check`（挂在 `check:locales` 上）要求两者一致；`import` 只把审阅过的
 JSON 写回网站的词典 TS。`translate` 一律失败关闭，除非环境里设好 BYOK 的
 `GT_API_KEY` 和 `GT_PROJECT_ID`——这两个值绝不能提交，也绝不要把这份配置指向
-`crates/localization/locales`，更不要用它包裹模型补全。`gt generate` 不使用：
+`crates/localization/locales`，更不要用它包裹模型补全。这里不使用 `gt generate`：
 它是框架的 JSX 扫描器，不是 JSON catalog 工具。参照形状：**`ChromeDict` 52 个键、
 `HomeDict` 62 个键。** 双语次级导航标签、masthead 的印章与期号行、ticker 的 live 标签，
 以及按区域设置取值的 `Intl` 日期标记，都是词典的值——
