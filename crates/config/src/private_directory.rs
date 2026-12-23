@@ -1455,7 +1455,7 @@ pub fn mark_windows_file_handle_for_deletion(file: &File) -> Result<()> {
     ) {
         return Err(error).context("marking exact private file handle for deletion");
     }
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: the disposition buffer has the documented structure and the
     // handle remains owned until after the call. Windows marks this exact file
     // object delete-pending rather than resolving the path again.
