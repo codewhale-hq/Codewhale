@@ -199,7 +199,7 @@ const fn theme_diff_deleted_bg(ui: &UiTheme) -> Color {
 }
 
 /// Returns `true` if every slot of the preset participates in the cell-level
-/// remap. For the other themes [`remap_customized_slot`] remaps only the slots
+/// remap. For the other themes `remap_customized_slot` remaps only the slots
 /// a custom theme changes, so stock Whale and System pass through. Shoreline is
 /// listed because it is a full re-ink — warm charcoal instead of the navy the
 /// direct terminal constants were tuned for — so every one of those call
