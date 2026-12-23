@@ -2354,7 +2354,7 @@ Common settings keys:
   shows cost. In every panel except `context`, rows are selectable and
   clickable and open their detail surface. `Alt+!`/`Alt+@`/`Alt+#`/`Alt+$`
   switch panels live.
-- `work_surface_top_height` (2–40) and `work_surface_side_width` (26–120):
+- `work_surface_top_height` (5–40) and `work_surface_side_width` (26–120):
   ceilings for the top/bottom strip's height and the side workbar's width. Both are
   normally persisted by dragging the divider rather than edited by hand; the
   strip still auto-fits its content below the ceiling.
