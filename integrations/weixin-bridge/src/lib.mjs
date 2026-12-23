@@ -241,10 +241,6 @@ export async function apiGet({ baseUrl, endpoint, token, timeoutMs, signal }) {
     });
     const text = await response.text();
     if (!response.ok) {
-      // 长轮询超时是正常的，不抛错
-      if (response.status === 524 || text.includes("timeout")) {
-        return text;
-      }
       throw new Error(
         `iLink API ${endpoint} failed: HTTP ${response.status} — ${text.slice(0, 200)}`
       );

@@ -10,6 +10,7 @@ import { ThreadStore } from "../../bridge-core/src/lib.mjs";
 
 import {
   activeTurnBlock,
+  apiGet,
   apiPost,
   commandAction,
   extractText,
@@ -20,7 +21,8 @@ import {
   preservedChatStateFields,
   processUpdateBatch,
   sendMessage,
-  splitMessage
+  splitMessage,
+  waitForLogin
 } from "../src/lib.mjs";
 
 test("extractText reads text and voice transcript items", () => {
@@ -222,4 +224,40 @@ test("apiPost propagates in-flight cancellation and clears its external listener
   await assert.rejects(pending, reason);
   assert.equal(requestSignal.aborted, true);
   assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+});
+
+test("QR login retries a gateway timeout before confirmation", async (t) => {
+  let polls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    polls += 1;
+    if (polls === 1) {
+      return new Response("<html><title>524: A timeout occurred</title></html>", {
+        status: 524,
+        headers: { "Content-Type": "text/html" },
+      });
+    }
+    return new Response(JSON.stringify({
+      status: "confirmed",
+      bot_token: "tok-1",
+      ilink_bot_id: "acct-1",
+      baseurl: "https://ilinkai.weixin.qq.com",
+      ilink_user_id: "user-1",
+    }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+
+  await assert.rejects(
+    apiGet({ baseUrl: "https://ilinkai.weixin.qq.com", endpoint: "ilink/bot/get_qrcode_status?qrcode=probe" }),
+    /HTTP 524/
+  );
+  polls = 0;
+
+  const result = await waitForLogin({ sessionKey: "qr-1", timeoutMs: 10_000 });
+  assert.equal(polls, 2);
+  assert.equal(result.connected, true);
+  assert.equal(result.botToken, "tok-1");
+  assert.equal(result.accountId, "acct-1");
+  assert.equal(result.userId, "user-1");
 });
