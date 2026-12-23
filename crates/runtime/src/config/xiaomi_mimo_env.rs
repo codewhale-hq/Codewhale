@@ -7,11 +7,9 @@ use super::{
     XIAOMI_MIMO_TOKEN_PLAN_SGP_BASE_URL, normalize_base_url,
 };
 
-const XIAOMI_MIMO_TOKEN_PLAN_ENV_VARS: &[&str] =
-    &["XIAOMI_MIMO_TOKEN_PLAN_API_KEY", "MIMO_TOKEN_PLAN_API_KEY"];
 const XIAOMI_MIMO_STANDARD_ENV_VARS: &[&str] =
     &["XIAOMI_MIMO_API_KEY", "XIAOMI_API_KEY", "MIMO_API_KEY"];
-const XIAOMI_MIMO_ANY_ENV_VARS: &[&str] = &[
+const XIAOMI_MIMO_TOKEN_PLAN_ENV_VARS: &[&str] = &[
     "XIAOMI_MIMO_TOKEN_PLAN_API_KEY",
     "MIMO_TOKEN_PLAN_API_KEY",
     "XIAOMI_MIMO_API_KEY",
@@ -57,7 +55,7 @@ pub fn xiaomi_mimo_env_api_key_vars(
         return XIAOMI_MIMO_TOKEN_PLAN_ENV_VARS;
     }
 
-    XIAOMI_MIMO_ANY_ENV_VARS
+    XIAOMI_MIMO_TOKEN_PLAN_ENV_VARS
 }
 
 #[must_use]
