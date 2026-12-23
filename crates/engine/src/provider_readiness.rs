@@ -468,11 +468,20 @@ fn explicit_provider_credential_present(
         .is_ok_and(|active| active == *identity)
         && codewhale_runtime::config::explicit_cli_api_key_override().is_some())
         || (!config.provider_uses_custom_endpoint(identity)
-            && provider
-                .provider()
-                .env_vars()
-                .iter()
-                .any(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty())))
+            && if provider == ProviderKind::XiaomiMimo {
+                let mode = config
+                    .provider_config_for(identity)
+                    .and_then(|entry| entry.mode.as_deref());
+                let base_url = config.base_url_for_route(identity);
+                codewhale_runtime::config::xiaomi_mimo_env_api_key_named(mode, Some(&base_url))
+                    .is_some()
+            } else {
+                provider
+                    .provider()
+                    .env_vars()
+                    .iter()
+                    .any(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()))
+            })
         || (config.config_credentials_are_bound_to_provider_endpoint(identity)
             && config.provider_config_for(identity).is_some_and(|entry| {
                 entry.api_key.as_deref().is_some_and(|value| {
@@ -2834,5 +2843,26 @@ default_text_model = "deepseek-chat"
             endpoint_checks.last_for_provider(&identity),
             Some(&LastProviderCheck::Passed)
         );
+    }
+
+    #[test]
+    fn xiaomi_mimo_pay_as_you_go_has_no_explicit_credential_from_a_token_plan_key() {
+        let _lock = codewhale_util::test_env_lock::lock_test_env();
+        let _token_plan = codewhale_util::test_env_lock::EnvVarGuard::set(
+            "MIMO_TOKEN_PLAN_API_KEY",
+            "tp-env-key",
+        );
+        let _standard = [
+            codewhale_util::test_env_lock::EnvVarGuard::remove("XIAOMI_MIMO_API_KEY"),
+            codewhale_util::test_env_lock::EnvVarGuard::remove("XIAOMI_API_KEY"),
+            codewhale_util::test_env_lock::EnvVarGuard::remove("MIMO_API_KEY"),
+        ];
+        let mut config = codewhale_runtime::config::Config::default();
+        config.provider = Some("xiaomi-mimo".to_string());
+        let identity = config.active_provider_identity().unwrap();
+        config.provider_config_for_mut(&identity).unwrap().mode = Some("pay-as-you-go".to_string());
+        assert!(!explicit_provider_credential_present(&config, &identity));
+        config.provider_config_for_mut(&identity).unwrap().mode = Some("token-plan-cn".to_string());
+        assert!(explicit_provider_credential_present(&config, &identity));
     }
 }

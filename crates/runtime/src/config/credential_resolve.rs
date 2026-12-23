@@ -181,19 +181,23 @@ pub(crate) fn resolve_credential_source_with(
 
     let skip_secret_store = config.should_skip_secret_store_for_provider(identity);
     if !skip_secret_store {
-        if let Some(var) = provider
-            .provider()
-            .env_vars()
-            .iter()
-            .find(|var| ctx.env(var).is_some())
-        {
+        let ambient_vars: &[&str] = if provider == ProviderKind::XiaomiMimo {
+            let mode = config
+                .provider_config_for(identity)
+                .and_then(|entry| entry.mode.as_deref());
+            let base_url = config.base_url_for_route(identity);
+            xiaomi_mimo_env_api_key_vars(mode, Some(&base_url))
+        } else {
+            provider.provider().env_vars()
+        };
+        if let Some(var) = ambient_vars.iter().find(|var| ctx.env(var).is_some()) {
             return CredentialResolution::found(CredentialSource::AmbientEnv {
                 var: (*var).to_string(),
             });
         }
-        if let Some(var) = provider.provider().env_vars().first() {
+        if let Some(var) = ambient_vars.first() {
             probed.push(CredentialProbe::with_fix(
-                format!("env {}", provider.provider().env_vars().join(" / ")),
+                format!("env {}", ambient_vars.join(" / ")),
                 format!("export {var}=<key>"),
             ));
         }
@@ -408,9 +412,16 @@ mod tests {
 
     use crate::test_support::EnvVarGuard;
 
+    use crate::config::test_support::EnvGuard;
+
     use crate::test_support::lock_test_env;
 
     use crate::credentials::context::MapAuthContext;
+
+    use std::env;
+    use std::fs;
+    use std::time::SystemTime;
+    use std::time::UNIX_EPOCH;
 
     fn deepseek_config() -> Config {
         Config {
@@ -543,5 +554,136 @@ mod tests {
         assert_eq!(resolution.source, CredentialSource::AuthModeNone);
         assert!(resolution.is_present());
         assert!(resolution.checked_places().is_empty());
+    }
+
+    #[test]
+    fn xiaomi_mimo_pay_as_you_go_ignores_a_token_plan_ambient_key() {
+        let _lock = lock_test_env();
+        let config = Config {
+            provider: Some("xiaomi-mimo".to_string()),
+            providers: Some(
+                toml::from_str("[xiaomi_mimo]\nmode = \"pay-as-you-go\"\n")
+                    .expect("provider table"),
+            ),
+            ..Config::default()
+        };
+        let identity = config.test_identity_for_kind(ProviderKind::XiaomiMimo);
+        let ctx = MapAuthContext::new().with_env("MIMO_TOKEN_PLAN_API_KEY", "tp-key");
+        let resolution = resolve_credential_source_with(&config, &identity, &ctx);
+        assert!(!resolution.is_present());
+        assert!(
+            !resolution
+                .checked_places()
+                .contains("MIMO_TOKEN_PLAN_API_KEY")
+        );
+
+        let mut token_plan = config.clone();
+        token_plan.providers.as_mut().unwrap().xiaomi_mimo.mode = Some("token-plan-cn".to_string());
+        let resolution = resolve_credential_source_with(&token_plan, &identity, &ctx);
+        assert_eq!(
+            resolution.source,
+            CredentialSource::AmbientEnv {
+                var: "MIMO_TOKEN_PLAN_API_KEY".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn xiaomi_mimo_pay_as_you_go_mode_never_falls_back_to_a_token_plan_key() -> anyhow::Result<()> {
+        let _lock = lock_test_env();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_root = env::temp_dir().join(format!(
+            "codewhale-tui-xiaomi-mimo-payg-no-fallback-test-{}-{}",
+            std::process::id(),
+            nanos
+        ));
+        fs::create_dir_all(&temp_root)?;
+        let _guard = EnvGuard::new(&temp_root);
+
+        // Safety: test-only environment mutation guarded by a global mutex.
+        unsafe {
+            env::set_var("DEEPSEEK_PROVIDER", "xiaomi-mimo");
+            env::set_var("XIAOMI_MIMO_MODE", "pay-as-you-go");
+            env::set_var("MIMO_TOKEN_PLAN_API_KEY", "tp-env-key");
+        }
+
+        let config = Config::load(None, None)?;
+        let identity = config.active_provider_identity().unwrap();
+        assert_eq!(identity.provider, ProviderKind::XiaomiMimo);
+        assert_eq!(
+            config.active_route_base_url(),
+            crate::config::XIAOMI_MIMO_PAY_AS_YOU_GO_BASE_URL
+        );
+        assert_eq!(active_provider_env_api_key_source(&config), None);
+        assert!(!resolve_credential_source(&config, &identity).is_present());
+        let error = config.active_route_api_key().unwrap_err().to_string();
+        assert!(error.contains("API key not found"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn xiaomi_mimo_token_plan_route_keeps_generic_key_aliases() -> anyhow::Result<()> {
+        let _lock = lock_test_env();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_root = env::temp_dir().join(format!(
+            "codewhale-tui-xiaomi-mimo-token-plan-alias-test-{}-{}",
+            std::process::id(),
+            nanos
+        ));
+        fs::create_dir_all(&temp_root)?;
+        let _guard = EnvGuard::new(&temp_root);
+
+        // Safety: test-only environment mutation guarded by a global mutex.
+        unsafe {
+            env::set_var("DEEPSEEK_PROVIDER", "xiaomi-mimo");
+            env::set_var("MIMO_API_KEY", "tp-env-key");
+        }
+
+        let config = Config::load(None, None)?;
+        let identity = config.active_provider_identity().unwrap();
+        assert_eq!(identity.provider, ProviderKind::XiaomiMimo);
+        assert!(config.active_route_base_url().contains("token-plan"));
+        assert_eq!(
+            active_provider_env_api_key_source(&config),
+            Some("MIMO_API_KEY".to_string())
+        );
+        assert_eq!(
+            resolve_credential_source(&config, &identity).source,
+            CredentialSource::AmbientEnv {
+                var: "MIMO_API_KEY".to_string()
+            }
+        );
+        assert_eq!(config.active_route_api_key()?, "tp-env-key");
+        Ok(())
+    }
+
+    #[test]
+    fn xiaomi_mimo_token_plan_prefers_dedicated_variable_over_generic_alias() {
+        let _lock = lock_test_env();
+        let config = Config {
+            provider: Some("xiaomi-mimo".to_string()),
+            providers: Some(
+                toml::from_str("[xiaomi_mimo]\nmode = \"token-plan-cn\"\n")
+                    .expect("provider table"),
+            ),
+            ..Config::default()
+        };
+        let identity = config.test_identity_for_kind(ProviderKind::XiaomiMimo);
+        let ctx = MapAuthContext::new()
+            .with_env("XIAOMI_MIMO_TOKEN_PLAN_API_KEY", "tp-dedicated")
+            .with_env("MIMO_API_KEY", "tp-generic");
+        let resolution = resolve_credential_source_with(&config, &identity, &ctx);
+        assert_eq!(
+            resolution.source,
+            CredentialSource::AmbientEnv {
+                var: "XIAOMI_MIMO_TOKEN_PLAN_API_KEY".to_string()
+            }
+        );
     }
 }

@@ -110,8 +110,8 @@ use codewhale_engine::tools::subagent::{
 pub(super) use codewhale_models::{ContentBlock, Message};
 use codewhale_protocol::fleet::{
     FleetArtifactKind, FleetEventReplay, FleetRun, FleetRunId, FleetRuntimeEvent,
-    FleetRuntimeTarget, FleetSecurityPolicy, FleetTaskSpec, FleetWorkerEventPayload,
-    FleetWorkerSpec, FleetWorkerStatus, FleetWorkflowDescriptor, FleetWorkflowKind,
+    FleetRuntimeTarget, FleetSecurityPolicy, FleetTaskSpec, FleetWorkerSpec, FleetWorkerStatus,
+    FleetWorkflowDescriptor, FleetWorkflowKind,
 };
 use codewhale_runtime::skill_state::SkillStateStore;
 
@@ -7514,7 +7514,7 @@ fn fleet_event_json(event: &codewhale_protocol::fleet::FleetWorkerEvent) -> Valu
         "worker_id": event.worker_id.clone(),
         "task_id": event.task_id.clone(),
         "timestamp": event.timestamp.clone(),
-        "label": fleet_event_label(&event.payload),
+        "label": codewhale_engine::fleet::control::event_label(&event.payload),
         "payload": event.payload.clone(),
     })
 }
@@ -7550,81 +7550,6 @@ fn artifact_kind_label(kind: &FleetArtifactKind) -> String {
         FleetArtifactKind::Checkpoint => "checkpoint".to_string(),
         FleetArtifactKind::Receipt => "receipt".to_string(),
         FleetArtifactKind::Other(value) => value.clone(),
-    }
-}
-
-/// Bound on the `Completed.summary` excerpt inside a lifecycle event label.
-const FLEET_EVENT_LABEL_SUMMARY_CHARS: usize = 160;
-
-fn fleet_event_label(payload: &FleetWorkerEventPayload) -> String {
-    match payload {
-        FleetWorkerEventPayload::Queued => "queued".to_string(),
-        FleetWorkerEventPayload::Leased { .. } => "leased".to_string(),
-        FleetWorkerEventPayload::Starting => "starting".to_string(),
-        FleetWorkerEventPayload::Running => "running".to_string(),
-        FleetWorkerEventPayload::ModelWait { model } => model
-            .as_ref()
-            .map(|model| format!("model_wait model={model}"))
-            .unwrap_or_else(|| "model_wait".to_string()),
-        FleetWorkerEventPayload::RunningTool { tool, call_id } => call_id
-            .as_ref()
-            .map(|call_id| format!("running_tool tool={tool} call_id={call_id}"))
-            .unwrap_or_else(|| format!("running_tool tool={tool}")),
-        FleetWorkerEventPayload::WorkflowEvent {
-            workflow_run_id,
-            event,
-        } => event
-            .get("type")
-            .and_then(serde_json::Value::as_str)
-            .map(|kind| format!("workflow_event run_id={workflow_run_id} type={kind}"))
-            .unwrap_or_else(|| format!("workflow_event run_id={workflow_run_id}")),
-        FleetWorkerEventPayload::Heartbeat { .. } => "heartbeat".to_string(),
-        FleetWorkerEventPayload::UsageReport {
-            input_tokens,
-            output_tokens,
-        } => format!("usage_report input={input_tokens} output={output_tokens}"),
-        FleetWorkerEventPayload::Artifact(artifact) => {
-            format!("artifact kind={}", artifact_kind_label(&artifact.kind))
-        }
-        // `summary` may carry the worker's bounded final-answer excerpt (up
-        // to a few thousand chars); the label is a one-line status surface,
-        // so it gets a short excerpt while `payload` keeps the full text.
-        FleetWorkerEventPayload::Completed { exit_code, summary } => match (
-            exit_code,
-            summary
-                .as_deref()
-                .map(|summary| truncate_text(summary, FLEET_EVENT_LABEL_SUMMARY_CHARS)),
-        ) {
-            (Some(code), Some(summary)) => format!("completed exit_code={code} {summary}"),
-            (Some(code), None) => format!("completed exit_code={code}"),
-            (None, Some(summary)) => format!("completed {summary}"),
-            (None, None) => "completed".to_string(),
-        },
-        FleetWorkerEventPayload::Failed {
-            reason,
-            recoverable,
-        } => {
-            format!("failed recoverable={recoverable} reason={reason}")
-        }
-        FleetWorkerEventPayload::Cancelled { cancelled_by } => cancelled_by
-            .as_ref()
-            .map(|by| format!("cancelled by={by}"))
-            .unwrap_or_else(|| "cancelled".to_string()),
-        FleetWorkerEventPayload::Interrupted { signal } => signal
-            .as_ref()
-            .map(|signal| format!("interrupted signal={signal}"))
-            .unwrap_or_else(|| "interrupted".to_string()),
-        FleetWorkerEventPayload::Stale { last_heartbeat_at } => last_heartbeat_at
-            .as_ref()
-            .map(|ts| format!("stale last_heartbeat_at={ts}"))
-            .unwrap_or_else(|| "stale".to_string()),
-        FleetWorkerEventPayload::Restarted { restart_count } => {
-            format!("restarted count={restart_count}")
-        }
-        FleetWorkerEventPayload::Escalated { channel, alert_id } => alert_id
-            .as_ref()
-            .map(|alert_id| format!("escalated channel={channel} alert_id={alert_id}"))
-            .unwrap_or_else(|| format!("escalated channel={channel}")),
     }
 }
 
