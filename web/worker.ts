@@ -4,6 +4,7 @@ import type { AgentEnv } from "./lib/community-agent-tasks";
 import { runFactsDrift } from "./lib/facts-drift";
 import { runLinkCheck, runSemanticDrift } from "./lib/content-watch";
 import { runRepoStatsRefresh } from "./lib/repo-snapshot";
+import { revalidatePageInBrowser } from "./lib/page-cache";
 import { fetchWithStaticInstaller } from "./lib/static-installer";
 import { applyDraftLock, type DraftLockRequest } from "./lib/draft-claim-lock";
 
@@ -19,13 +20,13 @@ export class DraftClaimLock extends DurableObject {
 }
 
 export default {
-  fetch(request, env, ctx) {
-    return fetchWithStaticInstaller(
+  async fetch(request, env, ctx) {
+    return revalidatePageInBrowser(await fetchWithStaticInstaller(
       request,
       env,
       ctx,
       (nextRequest, nextEnv, nextCtx) => handler.fetch(nextRequest, nextEnv, nextCtx),
-    );
+    ));
   },
   async scheduled(event: ScheduledEvent, env: Record<string, unknown>, ctx: ExecutionContext) {
     const expr = event.cron;
