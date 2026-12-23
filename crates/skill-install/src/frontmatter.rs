@@ -222,7 +222,7 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
     let mut maps: Vec<(usize, String)> = Vec::new();
     while i < lines.len() {
         let raw = lines[i];
-        let line = raw.trim();
+        let line = yaml_trim(raw);
         if line.is_empty() || line.starts_with('#') {
             i += 1;
             continue;
@@ -239,34 +239,35 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
             let key = maps
                 .last()
                 .map_or_else(|| key.clone(), |(_, parent)| format!("{parent}.{key}"));
-            let value = value.trim();
+            let raw_value = yaml_trim(value);
+            let (value, had_inline_comment) =
+                if raw_value.starts_with(['"', '\'', '[', '{', '&', '!']) {
+                    (raw_value, false)
+                } else {
+                    let stripped = strip_yaml_inline_comment(raw_value);
+                    (stripped, stripped.len() < raw_value.len())
+                };
             // Check for YAML block scalar indicators: > (folded), | (literal),
             // optionally with chomping: >-, >+, |-, |+
-            let is_block_scalar = matches!(value, ">" | "|" | ">-" | ">+" | "|-" | "|+");
-            if is_block_scalar {
-                let is_folded = value.starts_with('>');
-                let chomp = if value.ends_with('-') {
-                    "strip"
-                } else if value.ends_with('+') {
-                    "keep"
-                } else {
-                    "clip"
-                };
+            if let Some((is_folded, chomp, explicit_indent)) = parse_block_scalar_header(value) {
                 // Determine the base indentation from the key line
                 let base_indent = indentation(raw);
                 let mut block_lines: Vec<&str> = Vec::new();
-                let mut content_indent: Option<usize> = None;
+                let mut content_indent: Option<usize> = explicit_indent.map(|n| base_indent + n);
                 i += 1;
                 while i < lines.len() {
                     let raw_line = lines[i];
-                    if raw_line.trim().is_empty() {
+                    if yaml_trim(raw_line).is_empty() {
                         // Empty lines are part of the block
                         block_lines.push("");
                         i += 1;
                         continue;
                     }
                     let line_indent = indentation(raw_line);
-                    if line_indent > base_indent {
+                    let outdented_comment = content_indent.is_some_and(|expected| {
+                        line_indent < expected && yaml_trim(raw_line).starts_with('#')
+                    });
+                    if line_indent > base_indent && !outdented_comment {
                         // Track content indent from the first non-empty
                         // line so we strip only that one level of
                         // leading whitespace, preserving any deeper
@@ -344,28 +345,113 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
                 };
                 metadata.insert(key, description);
             } else if value.is_empty()
-                && lines
-                    .get(i + 1)
-                    .is_some_and(|next| is_block_sequence_item(next))
+                && next_non_comment_index(&lines, i + 1).is_some_and(|next_idx| {
+                    indentation(lines[next_idx]) >= indent
+                        && is_block_sequence_item(lines[next_idx])
+                })
             {
                 // A block sequence (`tools:` then `  - Read` lines) becomes
                 // one comma-separated value, the same as the flow form
                 // `tools: Read, Grep`. Dropping it would read as "no list".
                 let mut items = Vec::new();
                 i += 1;
-                while let Some(next) = lines.get(i).filter(|next| is_block_sequence_item(next)) {
-                    let item = next.trim()[1..].trim();
-                    let item = item
-                        .strip_prefix('"')
-                        .and_then(|v| v.strip_suffix('"'))
-                        .or_else(|| item.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
-                        .unwrap_or(item);
+                while let Some(next_idx) = next_non_comment_index(&lines, i) {
+                    let next = lines[next_idx];
+                    if indentation(next) < indent || !is_block_sequence_item(next) {
+                        break;
+                    }
+                    let item = yaml_trim(&yaml_trim(next)[1..]);
+                    let item = if item.starts_with(['"', '\'']) {
+                        yaml_rust2::YamlLoader::load_from_str(item)
+                            .ok()
+                            .and_then(|documents| match documents.as_slice() {
+                                [yaml_rust2::Yaml::String(text)] => Some(text.clone()),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| {
+                                item.strip_prefix('"')
+                                    .and_then(|v| v.strip_suffix('"'))
+                                    .or_else(|| {
+                                        item.strip_prefix('\'').and_then(|v| v.strip_suffix('\''))
+                                    })
+                                    .unwrap_or(item)
+                                    .to_string()
+                            })
+                    } else if item.starts_with(['&', '!']) {
+                        item.to_string()
+                    } else {
+                        strip_yaml_inline_comment(item).to_string()
+                    };
                     if !item.is_empty() {
                         items.push(item);
                     }
-                    i += 1;
+                    i = next_idx + 1;
                 }
                 metadata.insert(key, items.join(", "));
+            } else if value.is_empty()
+                && next_non_comment_index(&lines, i + 1).is_some_and(|next_idx| {
+                    let next = lines[next_idx];
+                    indentation(next) > indent && !looks_like_mapping_entry(yaml_trim(next))
+                })
+            {
+                let first_idx = next_non_comment_index(&lines, i + 1).unwrap();
+                let first_raw = yaml_trim(lines[first_idx]);
+                i = first_idx + 1;
+                if first_raw.starts_with(['"', '\'']) {
+                    let parsed = yaml_rust2::YamlLoader::load_from_str(first_raw)
+                        .ok()
+                        .and_then(|documents| match documents.as_slice() {
+                            [yaml_rust2::Yaml::String(text)] => Some(text.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| {
+                            first_raw
+                                .strip_prefix('"')
+                                .and_then(|v| v.strip_suffix('"'))
+                                .or_else(|| {
+                                    first_raw
+                                        .strip_prefix('\'')
+                                        .and_then(|v| v.strip_suffix('\''))
+                                })
+                                .unwrap_or(first_raw)
+                                .to_string()
+                        });
+                    metadata.insert(key, parsed);
+                } else {
+                    let (stripped, mut ended_by_comment) =
+                        if first_raw.starts_with(['[', '{', '&', '!']) {
+                            (first_raw, true)
+                        } else {
+                            let s = strip_yaml_inline_comment(first_raw);
+                            (s, s.len() < first_raw.len())
+                        };
+                    let mut text = stripped.to_string();
+                    if !ended_by_comment {
+                        while let Some(next) = lines.get(i) {
+                            let trimmed = yaml_trim(next);
+                            if trimmed.is_empty() || indentation(next) <= indent {
+                                break;
+                            }
+                            if !trimmed.starts_with('#') {
+                                let part = strip_yaml_inline_comment(trimmed);
+                                if !part.is_empty() {
+                                    if !text.is_empty() {
+                                        text.push(' ');
+                                    }
+                                    text.push_str(part);
+                                }
+                                if part.len() < trimmed.len() {
+                                    ended_by_comment = true;
+                                    i += 1;
+                                    break;
+                                }
+                            }
+                            i += 1;
+                        }
+                    }
+                    let _ = ended_by_comment;
+                    metadata.insert(key, text);
+                }
             } else if value.is_empty() {
                 // Child fields retain their map path. In particular,
                 // metadata.name must never replace the skill's own name.
@@ -413,14 +499,25 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
                 // Wrapped plain scalars continue at a deeper indentation.
                 // A colon in that continuation belongs to the value, not a
                 // new metadata key. Quoted/flow values retain their grammar.
-                if !value.is_empty() && !value.starts_with(['"', '\'', '[', '{']) {
+                if !value.is_empty()
+                    && !had_inline_comment
+                    && !value.starts_with(['"', '\'', '[', '{', '&', '!'])
+                {
                     while let Some(next) = lines.get(i) {
-                        if next.trim().is_empty() || indentation(next) <= indentation(raw) {
+                        let trimmed = yaml_trim(next);
+                        if trimmed.is_empty() || indentation(next) <= indentation(raw) {
                             break;
                         }
-                        if !next.trim_start().starts_with('#') {
-                            text.push(' ');
-                            text.push_str(next.trim());
+                        if !trimmed.starts_with('#') {
+                            let stripped = strip_yaml_inline_comment(trimmed);
+                            if !stripped.is_empty() {
+                                text.push(' ');
+                                text.push_str(stripped);
+                            }
+                            if stripped.len() < trimmed.len() {
+                                i += 1;
+                                break;
+                            }
                         }
                         i += 1;
                     }
@@ -435,10 +532,75 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
     Ok(Some((metadata, body)))
 }
 
+fn yaml_trim(value: &str) -> &str {
+    value.trim_matches([' ', '\t'])
+}
+
+fn yaml_trim_end(value: &str) -> &str {
+    value.trim_end_matches([' ', '\t'])
+}
+
+fn parse_block_scalar_header(value: &str) -> Option<(bool, &'static str, Option<usize>)> {
+    let mut chars = value.chars();
+    let is_folded = match chars.next()? {
+        '>' => true,
+        '|' => false,
+        _ => return None,
+    };
+    let mut chomp: Option<&'static str> = None;
+    let mut explicit_indent: Option<usize> = None;
+    for ch in chars {
+        match ch {
+            '-' if chomp.is_none() => chomp = Some("strip"),
+            '+' if chomp.is_none() => chomp = Some("keep"),
+            '1'..='9' if explicit_indent.is_none() => {
+                explicit_indent = Some((ch as u8 - b'0') as usize);
+            }
+            _ => return None,
+        }
+    }
+    Some((is_folded, chomp.unwrap_or("clip"), explicit_indent))
+}
+
+fn next_non_comment_index(lines: &[&str], mut idx: usize) -> Option<usize> {
+    while let Some(line) = lines.get(idx) {
+        let trimmed = yaml_trim(line);
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            return Some(idx);
+        }
+        idx += 1;
+    }
+    None
+}
+
+fn looks_like_mapping_entry(line: &str) -> bool {
+    if line.starts_with(['"', '\'', '[', '{', '&', '!']) {
+        return false;
+    }
+    let bytes = line.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b':' {
+            return idx + 1 == bytes.len() || matches!(bytes[idx + 1], b' ' | b'\t');
+        }
+    }
+    false
+}
+
+fn strip_yaml_inline_comment(value: &str) -> &str {
+    let mut prev_ws = true;
+    for (idx, ch) in value.char_indices() {
+        if ch == '#' && prev_ws {
+            return yaml_trim_end(&value[..idx]);
+        }
+        prev_ws = matches!(ch, ' ' | '\t');
+    }
+    value
+}
+
 /// A YAML block-sequence entry: `- item` (or a bare `-`) on its own line.
 fn is_block_sequence_item(line: &str) -> bool {
-    let line = line.trim();
-    line == "-" || line.starts_with("- ")
+    let line = yaml_trim(line);
+    line == "-" || line.starts_with("- ") || line.starts_with("-\t")
 }
 
 #[cfg(test)]
@@ -603,5 +765,85 @@ dependencies:
         for value in ["no", "off", "0", "false"] {
             assert_eq!(parse_frontmatter_bool(value), Some(false));
         }
+    }
+
+    #[test]
+    fn plain_scalars_strip_yaml_inline_comments_without_clobbering_hashes() {
+        let (metadata, _) = parse_frontmatter(
+            "---\nname: demo # skill id\ndescription: Work with C# and F# at https://example.com/docs#anchor # routing\nuser-invocable: true # show in slash menu\ndisable-model-invocation: false\t# allow auto\nmetadata: # nested map\n  short-description: First line\n    second line # trailing note\nallowed-tools: # list\n  - Read # file read\n  - \"Grep #1\" # quoted hash\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(metadata["name"], "demo");
+        assert_eq!(
+            metadata["description"],
+            "Work with C# and F# at https://example.com/docs#anchor"
+        );
+        assert_eq!(metadata["user-invocable"], "true");
+        assert_eq!(metadata["disable-model-invocation"], "false");
+        assert_eq!(
+            metadata["metadata.short-description"],
+            "First line second line"
+        );
+        assert_eq!(metadata["allowed-tools"], "Read, Grep #1");
+        let warnings =
+            validate_skill_frontmatter(Some(&metadata), None, SkillValidationMode::Strict).unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("allowed-tools"));
+    }
+
+    #[test]
+    fn block_scalar_headers_allow_inline_comments_and_keep_body_hashes() {
+        let (metadata, _) = parse_frontmatter(
+            "---\nname: demo\ndescription: >- # folded header comment\n  Keep # literal inside block\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(metadata["description"], "Keep # literal inside block");
+        assert!(
+            validate_skill_frontmatter(Some(&metadata), None, SkillValidationMode::Strict)
+                .unwrap()
+                .is_empty()
+        );
+
+        let (indented, _) = parse_frontmatter(
+            "---\nname: real\ndescription: |2- # explicit indent header\n  name: sample\n # outer comment\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(indented["name"], "real");
+        assert_eq!(indented["description"], "name: sample");
+
+        let (outdented, _) = parse_frontmatter(
+            "---\nname: real\ndescription: |- # header\n  literal\n # outer comment\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(outdented["description"], "literal");
+    }
+
+    #[test]
+    fn inline_comments_handle_next_line_scalars_sequence_comments_anchors_and_nbsp() {
+        let (next_line, _) = parse_frontmatter(
+            "---\nname: demo\ndescription: # note\n  Deploy apps\nallowed-tools: # note\n  # before first\n  - Read\n  # between\n  -\tEdit # inline\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(next_line["description"], "Deploy apps");
+        assert_eq!(next_line["allowed-tools"], "Read, Edit");
+
+        let (anchored, _) =
+            parse_frontmatter("---\nname: demo\ndescription: &d \"Issue #1\"\n---\nbody")
+                .unwrap()
+                .unwrap();
+        assert_eq!(anchored["description"], "&d \"Issue #1\"");
+
+        let (nbsp, _) = parse_frontmatter(
+            "---\nname: demo\ndescription: \u{00a0}#docs\nlicense: caf\u{00e9}\u{00a0} # note\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(nbsp["description"], "\u{00a0}#docs");
+        assert_eq!(nbsp["license"], "caf\u{00e9}\u{00a0}");
     }
 }
