@@ -131,7 +131,7 @@ regex = "1.11"
 reqwest = { workspace = true, features = ["blocking", "stream", "form", "http2"] }
 rquickjs.workspace = true
 rustls.workspace = true
-ansi-to-tui = { version = "8.0.1", default-features = false }
+ansi-to-tui = { version = "9.0.0", default-features = false }
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
 toml.workspace = true
