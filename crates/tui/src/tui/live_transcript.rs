@@ -114,6 +114,7 @@ pub struct LiveTranscriptOverlay {
     undo_selection: bool,
     /// How many times `flatten` actually rebuilt the flat line vector.
     flattens: Cell<u64>,
+    flatten_rebuilt_cells: Cell<u64>,
 }
 
 /// Key that fully determines the output of `flatten`.
@@ -127,6 +128,9 @@ struct FlatKey {
 
 struct FlatCache {
     key: FlatKey,
+    cell_keys: Vec<(CellId, u64)>,
+    cell_line_offsets: Vec<usize>,
+    highlighted_cell_idx: Option<usize>,
     flat: FlattenedTranscript,
 }
 
@@ -149,6 +153,7 @@ impl LiveTranscriptOverlay {
             cell_clones: Cell::new(0),
             undo_selection: false,
             flattens: Cell::new(0),
+            flatten_rebuilt_cells: Cell::new(0),
         }
     }
 
@@ -287,9 +292,9 @@ impl LiveTranscriptOverlay {
             let mut cache = self.flat_cache.borrow_mut();
             let stale = cache.as_ref().is_none_or(|cached| cached.key != key);
             if stale {
-                let flat = self.flatten(key.width);
+                let updated = self.flatten_incremental(cache.take(), key);
                 self.flattens.set(self.flattens.get() + 1);
-                *cache = Some(FlatCache { key, flat });
+                *cache = Some(updated);
             }
         }
         std::cell::Ref::map(self.flat_cache.borrow(), |cache| {
@@ -297,42 +302,88 @@ impl LiveTranscriptOverlay {
         })
     }
 
-    fn flatten(&self, width: u16) -> FlattenedTranscript {
-        let width = width.max(1);
-        let mut out: Vec<Line<'static>> = Vec::new();
-        let mut out_links: Vec<Vec<codewhale_tui_kit::osc8::LineLink>> = Vec::new();
-        let mut highlighted_range = None;
-
-        // Pre-compute which cell index (in `self.snapshots`) is the one
-        // the user has selected via Esc-Esc. We walk snapshots backwards
-        // counting User cells; the snapshot index whose count matches
-        // `selected_idx + 1` is the highlighted one.
-        let highlighted_cell_idx: Option<usize> = match self.mode {
+    fn resolve_highlighted_cell_idx(&self) -> Option<usize> {
+        match self.mode {
             Mode::BacktrackPreview { selected_idx } => {
                 let mut count = 0usize;
-                let mut hit = None;
                 for (idx, snap) in self.snapshots.iter().enumerate().rev() {
                     if matches!(snap.cell, HistoryCell::User { .. }) {
                         if count == selected_idx {
-                            hit = Some(idx);
-                            break;
+                            return Some(idx);
                         }
                         count += 1;
                     }
                 }
-                hit
+                None
             }
             Mode::Tail => None,
-        };
+        }
+    }
+
+    fn flatten_incremental(&self, previous: Option<FlatCache>, key: FlatKey) -> FlatCache {
+        let width = key.width.max(1);
+        let highlighted_cell_idx = self.resolve_highlighted_cell_idx();
+
+        let (mut cell_keys, mut cell_line_offsets, mut out, mut out_links, mut highlighted_range, prefix_len) =
+            match previous {
+                Some(mut prev)
+                    if prev.key.width == width && prev.key.options == key.options =>
+                {
+                    let common = prev
+                        .cell_keys
+                        .iter()
+                        .zip(self.snapshots.iter())
+                        .take_while(|(&(id, rev), snap)| id == snap.id && rev == snap.revision)
+                        .count();
+                    let mut prefix = common;
+                    if prev.highlighted_cell_idx != highlighted_cell_idx {
+                        if let Some(old_h) = prev.highlighted_cell_idx {
+                            prefix = prefix.min(old_h);
+                        }
+                        if let Some(new_h) = highlighted_cell_idx {
+                            prefix = prefix.min(new_h);
+                        }
+                    }
+                    let keep_lines = if prefix == prev.cell_line_offsets.len() {
+                        prev.flat.lines.len()
+                    } else {
+                        prev.cell_line_offsets[prefix]
+                    };
+                    prev.flat.lines.truncate(keep_lines);
+                    prev.flat.line_links.truncate(keep_lines);
+                    prev.cell_keys.truncate(prefix);
+                    prev.cell_line_offsets.truncate(prefix);
+                    let kept_highlight = if highlighted_cell_idx.is_some_and(|h| h < prefix) {
+                        prev.flat.highlighted_range
+                    } else {
+                        None
+                    };
+                    (
+                        prev.cell_keys,
+                        prev.cell_line_offsets,
+                        prev.flat.lines,
+                        prev.flat.line_links,
+                        kept_highlight,
+                        prefix,
+                    )
+                }
+                _ => (
+                    Vec::with_capacity(self.snapshots.len()),
+                    Vec::with_capacity(self.snapshots.len()),
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                    0,
+                ),
+            };
 
         let mut cache = self.cache.borrow_mut();
-        // Room for every cell plus a new revision of each, so the sweep
-        // below never evicts entries it is about to read (a 1,000-cell
-        // transcript against the old fixed 512 cap missed every lookup).
         cache.ensure_capacity(self.snapshots.len().saturating_mul(2));
-        for (cell_idx, snap) in self.snapshots.iter().enumerate() {
-            // Borrow the cached slice and clone each line (and its links)
-            // exactly once into the flattened output.
+        for (cell_idx, snap) in self.snapshots.iter().enumerate().skip(prefix_len) {
+            self.flatten_rebuilt_cells
+                .set(self.flatten_rebuilt_cells.get() + 1);
+            cell_keys.push((snap.id, snap.revision));
+            cell_line_offsets.push(out.len());
             let split = |cached: &[CachedTranscriptLine]| -> (Vec<Line<'static>>, Vec<_>) {
                 cached
                     .iter()
@@ -374,10 +425,16 @@ impl LiveTranscriptOverlay {
                 out_links.extend(line_links);
             }
         }
-        FlattenedTranscript {
-            lines: out,
-            line_links: out_links,
-            highlighted_range,
+        FlatCache {
+            key,
+            cell_keys,
+            cell_line_offsets,
+            highlighted_cell_idx,
+            flat: FlattenedTranscript {
+                lines: out,
+                line_links: out_links,
+                highlighted_range,
+            },
         }
     }
 
@@ -1284,5 +1341,77 @@ mod tests {
         let area = Rect::new(0, 0, 40, 10);
         let mut buf = Buffer::empty(area);
         v.render(area, &mut buf);
+    }
+
+    #[test]
+    fn flatten_rebuilds_only_from_first_changed_entry_and_matches_cold_output() {
+        let mut incremental = LiveTranscriptOverlay::new();
+        let initial = vec![
+            user("turn 0"),
+            assistant("answer 0", false),
+            user("turn 1"),
+            assistant("answer 1", false),
+            user("turn 2"),
+            assistant("streaming ", true),
+        ];
+        install_snapshots(&mut incremental, initial.clone());
+
+        let width = 60;
+        let _ = incremental.flattened(width);
+        assert_eq!(incremental.flatten_rebuilt_cells.get(), 6);
+
+        incremental.snapshots[5].revision += 1;
+        incremental.snapshots[5].cell = assistant("streaming more", true);
+        incremental
+            .snapshots_generation
+            .set(incremental.snapshots_generation.get() + 1);
+        let inc_tail = incremental.flattened(width);
+        assert_eq!(incremental.flatten_rebuilt_cells.get(), 7);
+
+        let mut cold = LiveTranscriptOverlay::new();
+        let mut expected_cells = initial;
+        expected_cells[5] = assistant("streaming more", true);
+        install_snapshots(&mut cold, expected_cells.clone());
+        let cold_tail = cold.flattened(width);
+        assert_eq!(inc_tail.lines, cold_tail.lines);
+        assert_eq!(inc_tail.line_links, cold_tail.line_links);
+        assert_eq!(inc_tail.highlighted_range, cold_tail.highlighted_range);
+        drop(inc_tail);
+        drop(cold_tail);
+
+        incremental.set_backtrack_preview(0);
+        let inc_preview = incremental.flattened(width);
+        assert_eq!(incremental.flatten_rebuilt_cells.get(), 9);
+        cold.set_backtrack_preview(0);
+        let cold_preview = cold.flattened(width);
+        assert_eq!(inc_preview.lines, cold_preview.lines);
+        assert_eq!(inc_preview.highlighted_range, cold_preview.highlighted_range);
+        drop(inc_preview);
+        drop(cold_preview);
+
+        incremental.snapshots.truncate(4);
+        incremental
+            .snapshots_generation
+            .set(incremental.snapshots_generation.get() + 1);
+        let inc_trunc = incremental.flattened(width);
+        assert_eq!(incremental.flatten_rebuilt_cells.get(), 11);
+        let mut cold_trunc_view = LiveTranscriptOverlay::new();
+        install_snapshots(&mut cold_trunc_view, expected_cells[..4].to_vec());
+        cold_trunc_view.set_backtrack_preview(0);
+        let cold_trunc = cold_trunc_view.flattened(width);
+        assert_eq!(inc_trunc.lines, cold_trunc.lines);
+        assert_eq!(inc_trunc.highlighted_range, cold_trunc.highlighted_range);
+        drop(inc_trunc);
+        drop(cold_trunc);
+
+        incremental.set_tail_mode();
+        let _ = incremental.flattened(width);
+        let before_tail_trunc = incremental.flatten_rebuilt_cells.get();
+        incremental.snapshots.truncate(3);
+        incremental
+            .snapshots_generation
+            .set(incremental.snapshots_generation.get() + 1);
+        let _ = incremental.flattened(width);
+        assert_eq!(incremental.flatten_rebuilt_cells.get(), before_tail_trunc);
     }
 }
