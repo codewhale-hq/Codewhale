@@ -328,6 +328,10 @@ pub(super) async fn git_status_detail(
         .map(Json)
 }
 
+pub(super) fn current_revision(workspace: &FsPath) -> Result<Option<String>, ApiError> {
+    Ok(collect_git_status_detail(workspace)?.revision)
+}
+
 fn collect_git_status_detail(workspace: &FsPath) -> Result<GitStatusDetailResponse, ApiError> {
     let status = collect_workspace_status(workspace);
     let mut detail = GitStatusDetailResponse {

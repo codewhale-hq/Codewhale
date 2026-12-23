@@ -51,6 +51,7 @@ mod constitution;
 mod notification_delivery;
 mod owner_calls;
 mod thread_reports;
+mod turn_revision;
 mod whale_soul;
 mod whales;
 use thread_reports::{close_child_outcome, list_child_outcomes, put_thread_pull_request};
@@ -1780,6 +1781,7 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         thread_graph: true,
         thread_child_outcomes: true,
         thread_child_outcome_close: true,
+        thread_turn_expected_revision: true,
         thread_pull_request_refs: true,
         thread_create_idempotency: true,
         exact_route_thread_create: true,
@@ -12700,10 +12702,11 @@ fn turn_caller_is_owner_composer(
 async fn start_thread_turn_for_caller(
     State(state): State<RuntimeApiState>,
     Path(id): Path<String>,
-    Json(value): Json<Value>,
+    Json(mut value): Json<Value>,
     owner_composer: bool,
     scope: Option<remote_pairings::RemoteSessionScope>,
 ) -> Result<(StatusCode, Json<StartTurnResponse>), ApiError> {
+    let expected_revision = turn_revision::take_expected(&mut value)?;
     if value.as_object().is_some_and(|object| {
         [
             "watch_event",
@@ -12745,6 +12748,9 @@ async fn start_thread_turn_for_caller(
         .get_thread(&id)
         .await
         .map_err(map_thread_err)?;
+    if let Some(expected) = expected_revision {
+        turn_revision::require(&state, &target.id, req.operation_key.as_deref(), expected).await?;
+    }
     req.user_command = expand_user_command(&state, &target.workspace, &req.prompt).await?;
     let user_command = req
         .user_command
@@ -12833,21 +12839,10 @@ async fn get_thread_turn_operation(
     State(state): State<RuntimeApiState>,
     Path((id, operation_key)): Path<(String, String)>,
 ) -> Result<Json<RuntimeTurnOperationReceipt>, ApiError> {
-    use codewhale_engine::runtime_threads::manager::RuntimeTurnOperationLookupError;
-    let manager = state.runtime_threads.clone();
-    let turn = codewhale_runtime::runtime_control::owner_work(move || {
-        Ok(manager.lookup_turn_operation_receipt(&id, &operation_key))
-    })
-    .await
-    .map_err(|_| ApiError::internal("Turn operation lookup unavailable"))?
-    .map_err(|error| match error {
-        RuntimeTurnOperationLookupError::InvalidRequest => ApiError::bad_request(error.to_string()),
-        RuntimeTurnOperationLookupError::Incomplete
-        | RuntimeTurnOperationLookupError::RequestMismatch => ApiError::conflict(error.to_string()),
-        RuntimeTurnOperationLookupError::Unavailable => ApiError::internal(error.to_string()),
-    })?
-    .ok_or_else(|| ApiError::not_found("Turn operation not found"))?;
-    Ok(Json(turn))
+    turn_revision::accepted_turn(&state, id, operation_key)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("Turn operation not found"))
 }
 
 #[derive(Debug, Serialize)]

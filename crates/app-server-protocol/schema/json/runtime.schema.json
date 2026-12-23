@@ -285,6 +285,10 @@
           "type": "boolean",
           "default": false
         },
+        "thread_turn_expected_revision": {
+          "type": "boolean",
+          "default": false
+        },
         "thread_pull_request_refs": {
           "type": "boolean",
           "default": false
@@ -546,6 +550,7 @@
         "thread_graph",
         "thread_child_outcomes",
         "thread_child_outcome_close",
+        "thread_turn_expected_revision",
         "thread_pull_request_refs",
         "thread_create_idempotency",
         "exact_route_thread_create",

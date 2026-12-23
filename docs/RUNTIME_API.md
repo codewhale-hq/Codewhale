@@ -1963,6 +1963,18 @@ Compaction can summarize older context; retaining the original attachment does
 not promise that every later model request includes it. Image pixels are not
 subject to text-secret redaction.
 
+When `capabilities.thread_turn_expected_revision` is `true`, a turn may carry
+`expected_revision`: the `revision` read from `GET /v1/git` for that thread. It
+covers `HEAD`, the index and the working files, so a commit or staging alone
+also counts as a change. The check runs just before the turn is admitted and is
+not atomic with it. If the files no longer match, the turn is refused with
+`409 workspace_revision_changed`; if they cannot be compared, with
+`409 workspace_revision_unavailable`. Nothing is sent in either case. Omit the
+field to send anyway. A retry of a turn already accepted under the same
+`operation_key` returns that turn, even when its own work has since changed the
+files. Only this endpoint reads the field; steer and retry ignore it, and so do
+older Runtimes, so check the capability first.
+
 `operation_key` is an optional idempotency key for clients that may lose an
 HTTP response after the Runtime accepted a turn. It is scoped to the current
 Runtime store and thread, may contain at most 128 UTF-8 bytes, and may not be

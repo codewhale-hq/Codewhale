@@ -63,6 +63,7 @@ export type RuntimeCapabilities = {
   thread_graph: boolean
   thread_child_outcomes: boolean
   thread_child_outcome_close: boolean
+  thread_turn_expected_revision: boolean
   thread_pull_request_refs: boolean
   thread_create_idempotency: boolean
   exact_route_thread_create: boolean
