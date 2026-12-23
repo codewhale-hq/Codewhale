@@ -276,7 +276,7 @@
   "crates/engine/src/tools/terminal_session.rs": {
     "path_canonicalize": 1,
     "std_fs": 1,
-    "thread_sleep": 2
+    "thread_sleep": 3
   },
   "crates/engine/src/tools/tool_result_retrieval.rs": {
     "path_canonicalize": 3,
