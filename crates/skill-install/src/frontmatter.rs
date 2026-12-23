@@ -391,42 +391,22 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
             } else if value.is_empty()
                 && next_non_comment_index(&lines, i + 1).is_some_and(|next_idx| {
                     let next = lines[next_idx];
-                    indentation(next) > indent && !looks_like_mapping_entry(yaml_trim(next))
+                    indentation(next) > indent && is_next_line_scalar(yaml_trim(next))
                 })
             {
                 let first_idx = next_non_comment_index(&lines, i + 1).unwrap();
                 let first_raw = yaml_trim(lines[first_idx]);
                 i = first_idx + 1;
                 if first_raw.starts_with(['"', '\'']) {
-                    let parsed = yaml_rust2::YamlLoader::load_from_str(first_raw)
-                        .ok()
-                        .and_then(|documents| match documents.as_slice() {
-                            [yaml_rust2::Yaml::String(text)] => Some(text.clone()),
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| {
-                            first_raw
-                                .strip_prefix('"')
-                                .and_then(|v| v.strip_suffix('"'))
-                                .or_else(|| {
-                                    first_raw
-                                        .strip_prefix('\'')
-                                        .and_then(|v| v.strip_suffix('\''))
-                                })
-                                .unwrap_or(first_raw)
-                                .to_string()
-                        });
-                    metadata.insert(key, parsed);
+                    if let Ok(documents) = yaml_rust2::YamlLoader::load_from_str(first_raw)
+                        && let [yaml_rust2::Yaml::String(parsed)] = documents.as_slice()
+                    {
+                        metadata.insert(key, parsed.clone());
+                    }
                 } else {
-                    let (stripped, mut ended_by_comment) =
-                        if first_raw.starts_with(['[', '{', '&', '!']) {
-                            (first_raw, true)
-                        } else {
-                            let s = strip_yaml_inline_comment(first_raw);
-                            (s, s.len() < first_raw.len())
-                        };
+                    let stripped = strip_yaml_inline_comment(first_raw);
                     let mut text = stripped.to_string();
-                    if !ended_by_comment {
+                    if stripped.len() == first_raw.len() {
                         while let Some(next) = lines.get(i) {
                             let trimmed = yaml_trim(next);
                             if trimmed.is_empty() || indentation(next) <= indent {
@@ -441,7 +421,6 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
                                     text.push_str(part);
                                 }
                                 if part.len() < trimmed.len() {
-                                    ended_by_comment = true;
                                     i += 1;
                                     break;
                                 }
@@ -449,7 +428,6 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
                             i += 1;
                         }
                     }
-                    let _ = ended_by_comment;
                     metadata.insert(key, text);
                 }
             } else if value.is_empty() {
@@ -573,17 +551,20 @@ fn next_non_comment_index(lines: &[&str], mut idx: usize) -> Option<usize> {
     None
 }
 
-fn looks_like_mapping_entry(line: &str) -> bool {
-    if line.starts_with(['"', '\'', '[', '{', '&', '!']) {
+fn is_next_line_scalar(line: &str) -> bool {
+    if line.starts_with(['{', '[', '&', '!']) {
         return false;
     }
-    let bytes = line.as_bytes();
-    for (idx, &b) in bytes.iter().enumerate() {
-        if b == b':' {
-            return idx + 1 == bytes.len() || matches!(bytes[idx + 1], b' ' | b'\t');
-        }
+    if line.starts_with(['"', '\'']) {
+        return matches!(
+            yaml_rust2::YamlLoader::load_from_str(line).as_deref(),
+            Ok([yaml_rust2::Yaml::String(_)])
+        );
     }
-    false
+    !strip_yaml_inline_comment(line)
+        .split(':')
+        .skip(1)
+        .any(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
 }
 
 fn strip_yaml_inline_comment(value: &str) -> &str {
@@ -845,5 +826,30 @@ dependencies:
         .unwrap();
         assert_eq!(nbsp["description"], "\u{00a0}#docs");
         assert_eq!(nbsp["license"], "caf\u{00e9}\u{00a0}");
+    }
+
+    #[test]
+    fn nested_maps_stay_nested_whatever_their_first_child_looks_like() {
+        for header in [
+            "metadata:\n  \"author\": x\n  name: evil",
+            "metadata:\n  {\n    \"openclaw\": {}\n  }\n  name: evil",
+            "metadata:\n  x:y: 1\n  name: evil",
+        ] {
+            let (metadata, _) = parse_frontmatter(&format!("---\nname: real\n{header}\n---\nbody"))
+                .unwrap()
+                .unwrap();
+            assert_eq!(metadata["name"], "real", "{header}");
+        }
+
+        let (wrapped, _) = parse_frontmatter(
+            "---\nname: real\ndescription:\n  \"first line\n  second line\"\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            !wrapped
+                .get("description")
+                .is_some_and(|d| d.starts_with('"'))
+        );
     }
 }
