@@ -708,6 +708,9 @@ pub fn session_exit_status(
 /// [`session_exit_status`].
 #[cfg(unix)]
 pub fn kill_session(session: &mut TerminalSession) -> Result<(), String> {
+    if matches!(session_exit_status(session), Ok(Some(_))) {
+        return Ok(());
+    }
     session
         .child
         .kill()
@@ -1813,9 +1816,7 @@ impl ToolSpec for TerminalResetTool {
             return tokio::task::spawn_blocking(move || {
                 let mut previous = None;
                 if let Ok(mut old) = old.lock() {
-                    if matches!(session_exit_status(&mut old), Ok(None)) {
-                        let _ = old.child.kill();
-                    }
+                    let _ = kill_session(&mut old);
                     old.durable.state = DurableTerminalState::Reset;
                     old.durable.updated_at = chrono::Utc::now().to_rfc3339();
                     let _ = persist_durable(&old.durable_path, &old.durable);
@@ -2064,6 +2065,18 @@ mod tests {
             let body = check_exit(tool, input, &context, 0, false).await;
             assert!(body["message"].as_str().unwrap().contains("not executed"));
         }
+    }
+
+    #[tokio::test]
+    async fn shell_exit_cleanup_counts_an_already_exited_shell() {
+        let workspace = DockWorkspace::new();
+        let context = exit_context(&workspace);
+        let run = json!({"command": "exit 3", "timeout_secs": 6});
+        check_exit(&TerminalRunTool, run, &context, 3, false).await;
+        assert_eq!(
+            kill_owner_sessions(workspace.path(), &context.state_namespace),
+            Ok(1)
+        );
     }
 
     #[tokio::test]

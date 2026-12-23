@@ -35,7 +35,7 @@ use codewhale_config::hooks::HooksConfig;
 mod credential_resolve;
 pub use credential_resolve::resolve_credential_source;
 mod xiaomi_mimo_env;
-use xiaomi_mimo_env::provider_env_api_key_named_for_route;
+use xiaomi_mimo_env::{provider_env_api_key_named_for_route, provider_env_vars_for_identity};
 pub use xiaomi_mimo_env::{
     provider_env_api_key_var_for_route, xiaomi_mimo_env_api_key_named, xiaomi_mimo_env_api_key_vars,
 };
@@ -6680,10 +6680,10 @@ impl Config {
                 );
             }
             ProviderKind::Anthropic | ProviderKind::Openmodel => {
-                anyhow::bail!("{}", missing_provider_api_key_message(&identity)?)
+                anyhow::bail!("{}", missing_provider_api_key_message(self, &identity)?)
             }
             ProviderKind::OpencodeZen => {
-                anyhow::bail!("{}", missing_provider_api_key_message(&identity)?)
+                anyhow::bail!("{}", missing_provider_api_key_message(self, &identity)?)
             }
             ProviderKind::OpenaiCodex => anyhow::bail!(
                 "{}",
@@ -6753,7 +6753,7 @@ impl Config {
                     ),
                 }
             }
-            _ => anyhow::bail!("{}", missing_provider_api_key_message(&identity)?),
+            _ => anyhow::bail!("{}", missing_provider_api_key_message(self, &identity)?),
         }
     }
 
@@ -12881,7 +12881,10 @@ pub fn cli_api_key_source() -> Option<String> {
     .ok()
 }
 
-fn missing_provider_api_key_message(identity: &ProviderIdentity) -> Result<String> {
+fn missing_provider_api_key_message(
+    config: &Config,
+    identity: &ProviderIdentity,
+) -> Result<String> {
     let provider = identity.provider;
     let credential_hint = provider
         .provider()
@@ -12897,7 +12900,7 @@ fn missing_provider_api_key_message(identity: &ProviderIdentity) -> Result<Strin
         label,
         credential_hint,
         identity.key,
-        provider.provider().env_vars().join(" / "),
+        provider_env_vars_for_identity(config, identity).join(" / "),
         provider_config_table_name(identity)?
     ))
 }

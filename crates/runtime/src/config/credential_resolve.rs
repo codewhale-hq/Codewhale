@@ -181,15 +181,7 @@ pub(crate) fn resolve_credential_source_with(
 
     let skip_secret_store = config.should_skip_secret_store_for_provider(identity);
     if !skip_secret_store {
-        let ambient_vars: &[&str] = if provider == ProviderKind::XiaomiMimo {
-            let mode = config
-                .provider_config_for(identity)
-                .and_then(|entry| entry.mode.as_deref());
-            let base_url = config.base_url_for_route(identity);
-            xiaomi_mimo_env_api_key_vars(mode, Some(&base_url))
-        } else {
-            provider.provider().env_vars()
-        };
+        let ambient_vars = provider_env_vars_for_identity(config, identity);
         if let Some(var) = ambient_vars.iter().find(|var| ctx.env(var).is_some()) {
             return CredentialResolution::found(CredentialSource::AmbientEnv {
                 var: (*var).to_string(),
@@ -621,6 +613,8 @@ mod tests {
         assert!(!resolve_credential_source(&config, &identity).is_present());
         let error = config.active_route_api_key().unwrap_err().to_string();
         assert!(error.contains("API key not found"), "{error}");
+        assert!(error.contains("XIAOMI_MIMO_API_KEY"), "{error}");
+        assert!(!error.contains("TOKEN_PLAN"), "{error}");
         Ok(())
     }
 

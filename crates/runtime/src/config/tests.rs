@@ -1025,9 +1025,9 @@ context_window = 0
 
 #[test]
 fn missing_provider_api_key_message_uses_provider_metadata() -> Result<()> {
-    let message = missing_provider_api_key_message(
-        &Config::default().test_identity_for_kind(ProviderKind::Zai),
-    )?;
+    let config = Config::default();
+    let identity = config.test_identity_for_kind(ProviderKind::Zai);
+    let message = missing_provider_api_key_message(&config, &identity)?;
 
     assert!(message.contains("Zhipu AI / Z.ai API key not found"));
     assert!(message.contains("https://z.ai/model-api"));
@@ -1039,9 +1039,9 @@ fn missing_provider_api_key_message_uses_provider_metadata() -> Result<()> {
 
 #[test]
 fn opencode_zen_missing_credentials_never_mentions_codex_oauth() -> Result<()> {
-    let message = missing_provider_api_key_message(
-        &Config::default().test_identity_for_kind(ProviderKind::OpencodeZen),
-    )?;
+    let config = Config::default();
+    let identity = config.test_identity_for_kind(ProviderKind::OpencodeZen);
+    let message = missing_provider_api_key_message(&config, &identity)?;
     assert!(message.contains("OpenCode Zen API key not found"));
     assert!(message.contains("OPENCODE_ZEN_API_KEY"));
     assert!(message.contains("OPENCODE_API_KEY"));

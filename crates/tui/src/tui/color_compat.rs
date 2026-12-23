@@ -474,9 +474,9 @@ pub(crate) fn adapt_cell_colors(
     detected_background: Option<ratatui::style::Color>,
 ) {
     let source_fg = cell.fg;
-    // Stage 1: community-theme remap (dark palette → preset slots). No-op
-    // for System / Whale / WhaleLight so legacy dark/light flows are
-    // untouched. Runs *before* the palette-mode remap so a light terminal
+    // Stage 1: theme remap (dark palette → theme slots). Stock System /
+    // Whale / WhaleLight keep their colors apart from the shell field; an
+    // imported or customized one remaps only the slots it changes. Runs *before* the palette-mode remap so a light terminal
     // running e.g. Catppuccin still routes the preset colors through the
     // light adaptation below (rare combo, but the sequencing is the same).
     cell.fg = palette::adapt_fg_for_theme(cell.fg, theme_id, ui_theme);

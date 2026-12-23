@@ -3,8 +3,8 @@ use codewhale_config::{
 };
 
 use super::{
-    XIAOMI_MIMO_TOKEN_PLAN_AMS_BASE_URL, XIAOMI_MIMO_TOKEN_PLAN_CN_BASE_URL,
-    XIAOMI_MIMO_TOKEN_PLAN_SGP_BASE_URL, normalize_base_url,
+    Config, ProviderIdentity, XIAOMI_MIMO_TOKEN_PLAN_AMS_BASE_URL,
+    XIAOMI_MIMO_TOKEN_PLAN_CN_BASE_URL, XIAOMI_MIMO_TOKEN_PLAN_SGP_BASE_URL, normalize_base_url,
 };
 
 const XIAOMI_MIMO_STANDARD_ENV_VARS: &[&str] =
@@ -64,6 +64,19 @@ pub fn xiaomi_mimo_env_api_key_named(
     base_url: Option<&str>,
 ) -> Option<(&'static str, String)> {
     codewhale_secrets::env_first(xiaomi_mimo_env_api_key_vars(mode, base_url))
+}
+
+pub(super) fn provider_env_vars_for_identity(
+    config: &Config,
+    identity: &ProviderIdentity,
+) -> &'static [&'static str] {
+    if identity.provider != ProviderKind::XiaomiMimo {
+        return identity.provider.provider().env_vars();
+    }
+    let mode = config
+        .provider_config_for(identity)
+        .and_then(|entry| entry.mode.as_deref());
+    xiaomi_mimo_env_api_key_vars(mode, Some(&config.base_url_for_route(identity)))
 }
 
 pub(super) fn provider_env_api_key_named_for_route(

@@ -174,8 +174,9 @@ fn adapt_bg_for_solarized_light_palette(color: Color) -> Color {
 // Tokyo Night, …) actually move the needle visually we intercept colors at
 // the backend layer (see `tui::color_compat::ColorCompatBackend`) and remap
 // every well-known dark-palette constant to the equivalent UiTheme slot for
-// the active preset. For `System`, `Whale`, and `WhaleLight` the remap is a
-// no-op — the existing dark/light pipeline handles those.
+// the active preset. Stock `System`, `Whale`, and `WhaleLight` keep their
+// constants for the existing dark/light pipeline; an imported or customized
+// theme remaps the slots it changes.
 
 /// Per-preset green accent used for things that semantically *should* stay
 /// green even after theming (diff "+" lines, user-input body). Now delegates
@@ -197,9 +198,9 @@ const fn theme_diff_deleted_bg(ui: &UiTheme) -> Color {
     ui.diff_deleted_bg
 }
 
-/// Returns `true` if the preset participates in the cell-level remap. The
-/// default Whale and System themes pass through unchanged so this whole
-/// stage compiles down to a single load+compare on the hot path. Shoreline is
+/// Returns `true` if every slot of the preset participates in the cell-level
+/// remap. For the other themes [`remap_customized_slot`] remaps only the slots
+/// a custom theme changes, so stock Whale and System pass through. Shoreline is
 /// listed because it is a full re-ink — warm charcoal instead of the navy the
 /// direct terminal constants were tuned for — so every one of those call
 /// sites has to land on the preset's slots.
