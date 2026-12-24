@@ -857,11 +857,9 @@ pub fn history_cells_from_message_in_workspace(
     if codewhale_engine::runtime_handoff::is_operate_contract_message(msg) {
         return Vec::new();
     }
-    if codewhale_models::turn_classify::is_wire_compaction_checkpoint_message(msg)
-        && let Some(ContentBlock::Text { text, .. }) = msg.content.first()
-    {
+    if let Some(text) = codewhale_models::turn_classify::compaction_checkpoint_text(msg) {
         return vec![HistoryCell::System {
-            content: text.clone(),
+            content: text.to_string(),
         }];
     }
     if let Some(display) =
