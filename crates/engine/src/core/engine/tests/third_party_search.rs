@@ -41,6 +41,7 @@ struct Scenario<'a> {
     calls: &'a [(&'a str, &'a str, &'a str)],
     unwritable_config: bool,
     specstream: Option<(&'a str, &'a str)>,
+    tinyfish: Option<(&'a str, &'a str)>,
     allowed_host: Option<&'a str>,
 }
 
@@ -57,6 +58,7 @@ impl Default for Scenario<'_> {
             calls: &SEARCH,
             unwritable_config: false,
             specstream: None,
+            tinyfish: None,
             allowed_host: None,
         }
     }
@@ -147,6 +149,13 @@ async fn run_search(scenario: Scenario<'_>) -> Run {
     };
     let _specstream_endpoint = scenario.specstream.map(|(_, endpoint)| {
         crate::tools::web_search::specstream::test_endpoint::Override::set(endpoint.to_string())
+    });
+    let _tinyfish_key = match scenario.tinyfish {
+        Some((key, _)) => EnvVarGuard::set("TINYFISH_API_KEY", key),
+        None => EnvVarGuard::remove("TINYFISH_API_KEY"),
+    };
+    let _tinyfish_endpoint = scenario.tinyfish.map(|(_, endpoint)| {
+        crate::tools::web_search::tinyfish::test_endpoint::Override::set(endpoint.to_string())
     });
     let workspace = dir.path().join("workspace");
     fs::create_dir_all(&workspace).expect("workspace");
@@ -1137,5 +1146,54 @@ async fn specstream_is_offered_on_the_card_and_contacted_only_after_allow() {
         output.content
     );
     assert_eq!(allowed.persisted.provider, Some(SearchProvider::SpecStream));
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn tinyfish_is_offered_on_the_card_and_contacted_only_after_allow() {
+    use wiremock::matchers::{header, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .and(header("x-api-key", "synthetic-tinyfish-key"))
+        .and(query_param("query", "rust let chains"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+            {"position": 1, "site_name": "example.com", "title": "Let chains", "url": "https://example.com/let", "snippet": "Stable."}
+        ]})))
+        .mount(&server)
+        .await;
+    let endpoint = format!("{}/", server.uri());
+    let scenario = |answer| Scenario {
+        answer,
+        pin_before_answer: Some(SearchProvider::TinyFish),
+        tinyfish: Some(("synthetic-tinyfish-key", endpoint.as_str())),
+        allowed_host: Some("api.search.tinyfish.ai"),
+        ..Scenario::default()
+    };
+
+    let denied = run_search(scenario(Answer::Deny)).await;
+    let last = denied.cards[0].input["third_party_search"]["providers"]
+        .as_array()
+        .and_then(|providers| providers.last().cloned())
+        .expect("provider choices");
+    assert_eq!(
+        last,
+        json!({"id": "tinyfish", "label": "TinyFish", "keyless": false})
+    );
+    declined(&denied.result);
+    assert_eq!(denied.persisted.third_party, Some(SearchThirdParty::Off));
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+
+    let allowed = run_search(scenario(Answer::Allow)).await;
+    assert_eq!(allowed.consent_cards(), 1);
+    let output = allowed.result.expect("the approved search returns results");
+    assert!(
+        output.content.contains("https://example.com/let"),
+        "{}",
+        output.content
+    );
+    assert_eq!(allowed.persisted.provider, Some(SearchProvider::TinyFish));
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
