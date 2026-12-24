@@ -34,9 +34,10 @@
 //! ## Revision counter
 //!
 //! Cells inside the active group mutate without changing pointer identity, so
-//! the transcript cache cannot rely on enum-equality for invalidation. We
-//! expose `revision()` and `bump_revision()`; the renderer combines this with
-//! `App.history_version` when computing per-cell revisions for the cache.
+//! the transcript cache cannot rely on enum-equality for invalidation. Each
+//! entry carries its own revision (`entry_revision()` / `bump_entry_revision()`)
+//! so mutating one entry leaves sibling entries cached, while `revision()` and
+//! `bump_revision()` track overall active-cell mutations.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

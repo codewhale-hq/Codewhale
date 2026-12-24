@@ -6464,10 +6464,11 @@ impl App {
 
     /// Bump the active-cell revision counter and request a redraw.
     ///
-    /// Use this whenever an entry inside `active_cell` is mutated. The
-    /// transcript cache combines this counter with `history_version` to
-    /// produce a per-cell revision so the synthetic active-cell row can be
-    /// re-rendered without invalidating committed history cells.
+    /// Use this whenever an entry inside `active_cell` is mutated or structural
+    /// active-cell state changes. Each active entry carries its own revision
+    /// counter for transcript-cache invalidation, while `active_cell_revision`
+    /// invalidates the tool-run collapse projection without disturbing
+    /// committed history rows.
     pub fn bump_active_cell_revision(&mut self) {
         self.active_cell_revision = self.active_cell_revision.wrapping_add(1);
         if let Some(active) = self.active_cell.as_mut() {

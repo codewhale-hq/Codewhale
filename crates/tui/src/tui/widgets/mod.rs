@@ -307,10 +307,9 @@ impl ChatWidget {
         // The active in-flight cell (if any) is appended as the last cell so
         // its mutations show up at the live tail. Each entry inside the
         // active cell becomes a virtual cell at index `history.len() + i`,
-        // matching `App::cell_at_virtual_index`. Active-cell entries share
-        // the same `active_cell_revision` salt so any mutation in the active
-        // cell forces only those rows to re-render — committed history rows
-        // are unaffected.
+        // matching `App::cell_at_virtual_index`. Each active-cell entry keeps
+        // its own revision counter so mutating one entry re-renders only that
+        // row while sibling active entries and committed history stay cached.
         app.resync_history_revisions();
         app.viewport.transcript_cache.set_streaming_source_receipt(
             app.streaming_source_receipt.map(|receipt| {

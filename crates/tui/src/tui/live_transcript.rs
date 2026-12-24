@@ -17,7 +17,7 @@
 //! Cache strategy: the overlay holds its own `TranscriptCache` keyed by
 //! `(CellId, width, revision)`. Revisions come from the same per-cell
 //! counters the main transcript already maintains (`App.history_revisions`
-//! and `App.active_cell_revision`). Resize invalidates the cells whose width
+//! and per-entry active-cell revisions). Resize invalidates the cells whose width
 //! key just changed; revision bumps invalidate only the cells that mutated;
 //! cells that didn't change reuse their existing wrap.
 
@@ -218,7 +218,30 @@ impl LiveTranscriptOverlay {
             self.snapshots.truncate(slot);
             changed = true;
         }
-        let options = app.transcript_render_options();
+        let mut options = app.transcript_render_options();
+        let checkpoints_valid = |cp: crate::tui::thinking_checkpoint::Checkpoints| {
+            cp == Default::default()
+                || self.snapshots.iter().any(|snap| {
+                    matches!(
+                        &snap.cell,
+                        HistoryCell::Thinking {
+                            content,
+                            streaming: true,
+                            ..
+                        } if content.get(cp.tail..).is_some()
+                            && cp.excerpts.iter().all(|slot| {
+                                slot.is_none_or(|(start, end)| content.get(start..end).is_some())
+                            })
+                    )
+                })
+        };
+        if !checkpoints_valid(options.thinking_checkpoints) {
+            options.thinking_checkpoints = if checkpoints_valid(self.options.thinking_checkpoints) {
+                self.options.thinking_checkpoints
+            } else {
+                Default::default()
+            };
+        }
         self.options.thinking_checkpoints = options.thinking_checkpoints;
         if self.options != options {
             self.options = options;

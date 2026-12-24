@@ -140,3 +140,60 @@ fn live_motion_tick_only_bumps_active_entries_with_live_motion() {
     assert_eq!(active.entry_revision(done_idx), Some(done_rev));
     assert_ne!(active.entry_revision(live_idx), Some(live_rev));
 }
+
+#[test]
+fn streaming_thinking_append_at_bumps_target_non_active_entry_and_live_overlay_keeps_valid_checkpoints()
+ {
+    use crate::tui::live_transcript::LiveTranscriptOverlay;
+
+    let mut app = test_app();
+    let active = app.active_cell.get_or_insert_with(ActiveCell::new);
+    let first_idx = active.push_thinking(HistoryCell::Thinking {
+        content: "first".to_string(),
+        streaming: true,
+        duration_secs: None,
+    });
+    let second_idx = active.push_thinking(HistoryCell::Thinking {
+        content: "second".to_string(),
+        streaming: true,
+        duration_secs: None,
+    });
+    app.streaming_thinking_active_entry = Some(second_idx);
+    let first_rev_before = app.active_cell.as_ref().unwrap().entry_revision(first_idx);
+    let second_rev_before = app.active_cell.as_ref().unwrap().entry_revision(second_idx);
+    let now = Instant::now();
+    crate::tui::streaming_thinking::append_at(&mut app, first_idx, " updated", now);
+    assert_ne!(
+        app.active_cell.as_ref().unwrap().entry_revision(first_idx),
+        first_rev_before
+    );
+    assert_eq!(
+        app.active_cell.as_ref().unwrap().entry_revision(second_idx),
+        second_rev_before
+    );
+
+    let mut overlay = LiveTranscriptOverlay::new();
+    app.viewport.last_transcript_area = Some(Rect::new(0, 0, 60, 20));
+    app.show_thinking = true;
+    app.streaming_thinking_active_entry = Some(second_idx);
+    crate::tui::streaming_thinking::append_at(
+        &mut app,
+        second_idx,
+        " passage one\n\npassage two\n\ntail",
+        now,
+    );
+    overlay.refresh_from_app(&mut app);
+    let mut settled = Buffer::empty(Rect::new(0, 0, 60, 20));
+    crate::tui::views::ModalView::render(&overlay, Rect::new(0, 0, 60, 20), &mut settled);
+
+    crate::tui::streaming_thinking::append_at(
+        &mut app,
+        second_idx,
+        "\n\npassage three\n\npassage four\n\nmore debounced tail",
+        now + std::time::Duration::from_millis(10),
+    );
+    overlay.refresh_from_app(&mut app);
+    let mut buf = Buffer::empty(Rect::new(0, 0, 60, 20));
+    crate::tui::views::ModalView::render(&overlay, Rect::new(0, 0, 60, 20), &mut buf);
+    assert_eq!(buf, settled);
+}

@@ -41,16 +41,13 @@ const THINKING_REVISION_THROTTLE: Duration = Duration::from_millis(100);
 /// [`render_owed_revision`] on a later display beat, or into the forced
 /// finalize bump, so no content is ever lost — only redundant intermediate
 /// re-wraps are dropped.
-fn bump_thinking_revision_throttled(app: &mut App, now: Instant) -> bool {
+fn bump_thinking_revision_throttled(app: &mut App, entry_idx: usize, now: Instant) -> bool {
     let due = app
         .thinking_revision_last_bump_at
         .is_none_or(|last| now.saturating_duration_since(last) >= THINKING_REVISION_THROTTLE);
     if due {
         app.thinking_revision_last_bump_at = Some(now);
-        if let (Some(entry_idx), Some(active)) = (
-            app.streaming_thinking_active_entry,
-            app.active_cell.as_mut(),
-        ) {
+        if let Some(active) = app.active_cell.as_mut() {
             active.bump_entry_revision(entry_idx);
         }
         app.bump_active_cell_revision();
@@ -60,10 +57,11 @@ fn bump_thinking_revision_throttled(app: &mut App, now: Instant) -> bool {
 }
 
 pub(super) fn render_owed_revision(app: &mut App, now: Instant) -> bool {
-    if app.streaming_thinking_active_entry.is_none() {
+    let Some(entry_idx) = app.streaming_thinking_active_entry else {
         app.thinking_revision_owed = false;
-    }
-    app.thinking_revision_owed && bump_thinking_revision_throttled(app, now)
+        return false;
+    };
+    app.thinking_revision_owed && bump_thinking_revision_throttled(app, entry_idx, now)
 }
 
 /// Ensure an in-flight Thinking entry exists in `active_cell` and return its
@@ -150,12 +148,26 @@ pub(super) fn append(app: &mut App, entry_idx: usize, text: &str) {
 /// `append` with an injectable clock so the debounce can be tested
 /// deterministically.
 pub(super) fn append_at(app: &mut App, entry_idx: usize, text: &str, now: Instant) {
-    if text.is_empty() {
+    if !push_content(app, entry_idx, text, now) {
         return;
+    }
+    if app.streaming_thinking_active_entry == Some(entry_idx) {
+        bump_thinking_revision_throttled(app, entry_idx, now);
+    } else {
+        if let Some(active) = app.active_cell.as_mut() {
+            active.bump_entry_revision(entry_idx);
+        }
+        app.bump_active_cell_revision();
+    }
+}
+
+fn push_content(app: &mut App, entry_idx: usize, text: &str, now: Instant) -> bool {
+    if text.is_empty() {
+        return false;
     }
     let following = app.viewport.transcript_scroll.is_at_tail();
     let animate = following && !app.effective_low_motion_for_status();
-    let mutated = if let Some(active) = app.active_cell.as_mut()
+    if let Some(active) = app.active_cell.as_mut()
         && let Some(HistoryCell::Thinking { content, .. }) = active.entry_mut_unbumped(entry_idx)
     {
         let start = content.len();
@@ -187,9 +199,6 @@ pub(super) fn append_at(app: &mut App, entry_idx: usize, text: &str, now: Instan
         true
     } else {
         false
-    };
-    if mutated {
-        bump_thinking_revision_throttled(app, now);
     }
 }
 
@@ -456,8 +465,8 @@ pub(super) fn finalize_active_entry(app: &mut App, duration: Option<f32>, remain
     let Some(entry_idx) = app.streaming_thinking_active_entry.take() else {
         return false;
     };
-    if !remaining.is_empty() && !app.translation_enabled {
-        append(app, entry_idx, remaining);
+    if !app.translation_enabled {
+        push_content(app, entry_idx, remaining, Instant::now());
     }
     if let Some(active) = app.active_cell.as_mut()
         && let Some(HistoryCell::Thinking {
