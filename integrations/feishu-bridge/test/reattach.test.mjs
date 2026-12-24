@@ -1173,3 +1173,263 @@ test("/resume targeting a newly created thread during its binding save preserves
   assert.equal((await store.getChat("oc_chat")).activeTurnId, null);
   assert.ok(sent.some((msg) => msg.text === "first prompt reply" && msg.options?.replyToMessageId === "om_first"));
 });
+
+test("handleIncomingMessage gates non-text messages behind group, allowlist, and deduplication checks", async (t) => {
+  const { store } = await withStore(t);
+  const sent = [];
+  const commands = [];
+  let failSend = false;
+  const config = {
+    allowlist: ["oc_allowed"],
+    allowGroups: false,
+    allowUnlisted: false,
+    requirePrefixInGroup: true,
+    groupPrefix: "/ds"
+  };
+  const { handleIncomingMessage } = loadFunctions(["handleIncomingMessage"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: store,
+    seenReplyOnlyMessages: new Set(),
+    config,
+    handleCommand: async (chatId, command) => {
+      commands.push({ chatId, command });
+    },
+    sendText: async (chatId, text, options) => {
+      if (failSend) throw new Error("delivery failed");
+      sent.push({ chatId, text, options });
+    }
+  });
+
+  await handleIncomingMessage({
+    sender: { sender_id: { open_id: "ou_group" } },
+    message: { chat_id: "oc_group", message_id: "om_g1", chat_type: "group", message_type: "image", content: "{}" }
+  });
+  assert.equal(sent.length, 0);
+
+  config.allowGroups = true;
+  await handleIncomingMessage({
+    sender: { sender_id: { open_id: "ou_group" } },
+    message: { chat_id: "oc_group", message_id: "om_g2", chat_type: "group", message_type: "image", content: "{}" }
+  });
+  assert.equal(sent.length, 0);
+
+  await handleIncomingMessage({
+    sender: { sender_id: { open_id: "ou_stranger" } },
+    message: { chat_id: "oc_stranger", message_id: "om_unauth", chat_type: "p2p", message_type: "image", content: "{}" }
+  });
+  await handleIncomingMessage({
+    sender: { sender_id: { open_id: "ou_stranger" } },
+    message: { chat_id: "oc_stranger", message_id: "om_unauth", chat_type: "p2p", message_type: "image", content: "{}" }
+  });
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /not in CODEWHALE_CHAT_ALLOWLIST/);
+  assert.deepEqual(sent[0].options, { replyToMessageId: "om_unauth" });
+
+  await handleIncomingMessage({
+    sender: { sender_id: { open_id: "ou_alice" } },
+    message: { chat_id: "oc_allowed", message_id: "om_ok_img", chat_type: "p2p", message_type: "image", content: "{}" }
+  });
+  await handleIncomingMessage({
+    sender: { sender_id: { open_id: "ou_alice" } },
+    message: { chat_id: "oc_allowed", message_id: "om_ok_img", chat_type: "p2p", message_type: "image", content: "{}" }
+  });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].text, "Only text messages are supported in this first bridge.");
+  assert.deepEqual(sent[1].options, { replyToMessageId: "om_ok_img" });
+
+  failSend = true;
+  for (let i = 0; i < 205; i += 1) {
+    await assert.rejects(
+      handleIncomingMessage({
+        sender: { sender_id: { open_id: "ou_stranger" } },
+        message: { chat_id: "oc_stranger", message_id: `om_fail_${i}`, chat_type: "p2p", message_type: "image", content: "{}" }
+      }),
+      /delivery failed/
+    );
+  }
+  failSend = false;
+  await handleIncomingMessage({
+    sender: { sender_id: { open_id: "ou_alice" } },
+    message: { chat_id: "oc_allowed", message_id: "om_status_ok", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "/status" }) }
+  });
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].chatId, "oc_allowed");
+  assert.equal(commands[0].command.name, "status");
+
+  const { store: upgradeStore } = await withStore(t, async (s) => {
+    for (let i = 0; i < 200; i += 1) {
+      s.data.inflight[`om_legacy_${i}`] = "2026-01-01T00:00:00.000Z";
+    }
+    await s.save();
+  });
+  const upgradeSent = [];
+  const upgradeCommands = [];
+  const upgradeSeen = new Set();
+  const { handleIncomingMessage: handleUpgraded } = loadFunctions(["handleIncomingMessage"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: upgradeStore,
+    seenReplyOnlyMessages: upgradeSeen,
+    config,
+    handleCommand: async (chatId, command) => {
+      upgradeCommands.push({ chatId, command });
+    },
+    sendText: async (chatId, text, options) => {
+      upgradeSent.push({ chatId, text, options });
+    }
+  });
+  await assert.rejects(
+    handleUpgraded({
+      sender: { sender_id: { open_id: "ou_alice" } },
+      message: { chat_id: "oc_allowed", message_id: "om_blocked", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "/status" }) }
+    }),
+    /Too many unfinished bridge messages/
+  );
+  await handleUpgraded({
+    sender: { sender_id: { open_id: "ou_stranger" } },
+    message: { chat_id: "oc_stranger", message_id: "om_legacy_0", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "hello" }) }
+  });
+  assert.equal(Object.hasOwn(upgradeStore.data.inflight, "om_legacy_0"), false);
+  assert.equal(upgradeStore.data.messages.includes("om_legacy_0"), true);
+  assert.equal(upgradeSent.length, 1);
+  upgradeSeen.clear();
+  await handleUpgraded({
+    sender: { sender_id: { open_id: "ou_stranger" } },
+    message: { chat_id: "oc_stranger", message_id: "om_legacy_0", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "hello" }) }
+  });
+  assert.equal(upgradeSent.length, 1);
+  await handleUpgraded({
+    sender: { sender_id: { open_id: "ou_alice" } },
+    message: { chat_id: "oc_allowed", message_id: "om_unblocked", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "/status" }) }
+  });
+  assert.equal(upgradeCommands.length, 1);
+  assert.equal(upgradeCommands[0].command.name, "status");
+});
+
+test("compactThread refuses missing threads or active turns and handles 409 conflicts cleanly", async (t) => {
+  let createCalls = 0;
+  let compactStatus = 409;
+  const runtime = await withRuntime(t, (req, res) => {
+    res.setHeader("connection", "close");
+    res.setHeader("content-type", "application/json");
+    if (req.method === "POST" && req.url === "/v1/threads") {
+      createCalls += 1;
+      res.end(JSON.stringify({ id: "thr-new" }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/threads/thr-1/compact") {
+      if (compactStatus === 409) {
+        res.statusCode = 409;
+        res.end(JSON.stringify({ error: { message: "Thread already has an active turn" } }));
+        return;
+      }
+      res.end(JSON.stringify({ turn: { id: "turn-cmp" } }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  const { store } = await withStore(t);
+  const sent = [];
+  const activeTurnTasks = new Map();
+  const { compactThread } = loadFunctions(["compactThread"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: store,
+    activeTurnTasks,
+    runtimeJson: runtime.runtimeJson,
+    sendText: async (chatId, text, options) => {
+      sent.push({ chatId, text, options });
+    }
+  });
+
+  await compactThread("oc_chat", makeIdentity("oc_chat", "om_c1"));
+  assert.equal(createCalls, 0);
+  assert.equal(sent.at(-1)?.text, "No runtime thread recorded for this chat.");
+
+  await store.recordThreadOwner("oc_chat", "thr-1");
+  await store.setChat("oc_chat", { threadId: "thr-1", activeTurnId: "turn-1", lastSeq: 1 });
+  await compactThread("oc_chat", makeIdentity("oc_chat", "om_c2"));
+  assert.match(sent.at(-1)?.text || "", /already has an active turn/);
+
+  await store.patchChat("oc_chat", { activeTurnId: null });
+  await compactThread("oc_chat", makeIdentity("oc_chat", "om_c3"));
+  assert.equal(sent.at(-1)?.text, "Thread already has an active turn. Wait for it to finish or send /interrupt.");
+
+  compactStatus = 200;
+  await compactThread("oc_chat", makeIdentity("oc_chat", "om_c4"));
+  assert.equal(sent.at(-1)?.text, "Compaction started: turn-cmp");
+});
+
+test("runPrompt reports 409 active turn conflicts cleanly and sendText skips whitespace-only chunks", async (t) => {
+  const runtime = await withRuntime(t, (req, res) => {
+    res.setHeader("connection", "close");
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/v1/threads/thr-1") {
+      res.end(JSON.stringify({ id: "thr-1", latest_seq: 0, turns: [] }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/threads/thr-1/turns") {
+      res.statusCode = 409;
+      res.end(JSON.stringify({ error: { message: "Thread already has an active command" } }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  const { store } = await withStore(t, async (s) => {
+    await s.recordThreadOwner("oc_chat", "thr-1");
+    await s.setChat("oc_chat", { threadId: "thr-1", activeTurnId: null, lastSeq: 0 });
+  });
+  const sent = [];
+  const activeTurnTasks = new Map();
+  const { runPrompt } = loadFunctions(["ensureThread", "turnActor", "runPrompt"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: store,
+    activeTurnTasks,
+    runtimeJson: runtime.runtimeJson,
+    config: { model: "auto", mode: "agent", allowShell: true, trustMode: false, autoApprove: false },
+    sendText: async (chatId, text, options) => {
+      sent.push({ chatId, text, options });
+    }
+  });
+
+  await runPrompt("oc_chat", "hello", makeIdentity("oc_chat", "om_409"));
+  assert.equal(activeTurnTasks.has("oc_chat"), false);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].text, "Thread already has an active turn. Wait for it to finish, then resend your message.");
+  assert.deepEqual(sent[0].options, { replyToMessageId: "om_409" });
+
+  const delivered = [];
+  const { sendText } = loadFunctions(["sendText"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: store,
+    config: { maxReplyChars: 10 },
+    client: {
+      im: {
+        v1: {
+          message: {
+            reply: async ({ data }) => {
+              delivered.push(JSON.parse(data.content).text);
+              return { code: 0 };
+            },
+            create: async ({ data }) => {
+              delivered.push(JSON.parse(data.content).text);
+              return { code: 0 };
+            }
+          }
+        }
+      }
+    }
+  });
+  await sendText("oc_chat", `${"a".repeat(9)}\n\n${"b".repeat(9)}`, { replyToMessageId: "om_ws" });
+  assert.ok(delivered.length >= 2);
+  for (const text of delivered) {
+    assert.ok(text.trim().length > 0, `blank chunk delivered: ${JSON.stringify(text)}`);
+  }
+});
