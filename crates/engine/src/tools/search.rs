@@ -918,6 +918,9 @@ fn matches_expanded_glob(path: &str, pattern: &str) -> bool {
         while let Some(shorter) = rest.strip_prefix("**/") {
             rest = shorter;
         }
+        if let Some(matched) = matches_middle_double_star(path, rest, true) {
+            return matched;
+        }
         if rest.contains('/') {
             return std::iter::once(path)
                 .chain(path.match_indices('/').map(|(i, _)| &path[i + 1..]))
@@ -928,14 +931,8 @@ fn matches_expanded_glob(path: &str, pattern: &str) -> bool {
         }
     }
 
-    if let Some((head, tail)) = pattern.split_once("/**/")
-        && tail.contains('/')
-        && !head.contains(['*', '?'])
-    {
-        return path
-            .strip_prefix(head)
-            .and_then(|rest| rest.strip_prefix('/'))
-            .is_some_and(|rest| matches_expanded_glob(rest, &format!("**/{tail}")));
+    if let Some(matched) = matches_middle_double_star(path, pattern, false) {
+        return matched;
     }
 
     // Handle ** for any path
@@ -949,10 +946,9 @@ fn matches_expanded_glob(path: &str, pattern: &str) -> bool {
             // `build` and `build/...`, never `build.rs` or `builders/`. A
             // prefix without one (`src/test_**`) is a plain string prefix.
             let under_prefix = if parts[0].ends_with('/') {
-                path == prefix
-                    || path
-                        .strip_prefix(prefix)
-                        .is_some_and(|rest| rest.starts_with('/'))
+                path == prefix || below_head(path, prefix, false).is_some()
+            } else if prefix.contains(['*', '?']) {
+                matches_simple_glob(path, &format!("{prefix}*"))
             } else {
                 path.starts_with(prefix)
             };
@@ -964,7 +960,7 @@ fn matches_expanded_glob(path: &str, pattern: &str) -> bool {
                     let filename = path.rsplit('/').next().unwrap_or(path);
                     return matches_simple_glob(filename, suffix);
                 }
-                return path.ends_with(suffix)
+                return (!parts[1].starts_with('/') && path.ends_with(suffix))
                     || path
                         .split('/')
                         .any(|part| matches_simple_glob(part, suffix));
@@ -987,6 +983,64 @@ fn matches_expanded_glob(path: &str, pattern: &str) -> bool {
     // Match against filename
     let filename = path.rsplit('/').next().unwrap_or(path);
     matches_simple_glob(filename, pattern)
+}
+
+fn matches_middle_double_star(path: &str, pattern: &str, at_any_depth: bool) -> Option<bool> {
+    let (head, tail) = pattern
+        .split_once("/**/")
+        .or_else(|| pattern.strip_suffix("/**").map(|head| (head, "")))?;
+    let wild_head = head.contains(['*', '?']);
+    if !wild_head && tail.is_empty() {
+        return None;
+    }
+    if head.is_empty() {
+        return Some(matches_expanded_glob(path, &format!("**/{tail}")));
+    }
+    let matched = below_head(path, head, at_any_depth)
+        .is_some_and(|below| matches_expanded_glob(below, &format!("**/{tail}")));
+    Some(
+        matched
+            || (wild_head
+                && pattern.matches("**").count() > 1
+                && (matches_simple_glob(path, pattern)
+                    || (at_any_depth && matches_simple_glob(path, &format!("*/{pattern}"))))),
+    )
+}
+
+fn below_head<'a>(path: &'a str, head: &str, at_any_depth: bool) -> Option<&'a str> {
+    if !head.contains(['*', '?']) {
+        let below = path
+            .strip_prefix(head)
+            .and_then(|rest| rest.strip_prefix('/'));
+        if below.is_some() || !at_any_depth {
+            return below;
+        }
+        return path
+            .split_once(&format!("/{head}/"))
+            .map(|(_, below)| below);
+    }
+    let head: Vec<char> = head.chars().collect();
+    let mut reached = vec![false; head.len() + 1];
+    let mut starts_here = true;
+    for (i, c) in path.char_indices() {
+        reached[0] |= starts_here;
+        for at in 0..head.len() {
+            reached[at + 1] |= reached[at] && head[at] == '*';
+        }
+        if c == '/' && reached[head.len()] {
+            return Some(&path[i + 1..]);
+        }
+        if !at_any_depth && !reached.contains(&true) {
+            return None;
+        }
+        for at in (0..=head.len()).rev() {
+            let stays = reached[at] && head.get(at) == Some(&'*');
+            let advances = at > 0 && reached[at - 1] && (head[at - 1] == '?' || head[at - 1] == c);
+            reached[at] = stays || advances;
+        }
+        starts_here = at_any_depth && c == '/';
+    }
+    None
 }
 
 fn expand_braces(pattern: &str) -> Option<Vec<String>> {
