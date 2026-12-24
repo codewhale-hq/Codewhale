@@ -554,6 +554,82 @@ fn double_star_without_a_directory_boundary_is_a_string_prefix() {
     assert!(!matches_glob("src/other.rs", "src/test_**"));
 }
 
+#[test]
+fn wildcards_before_double_star_match_directories() {
+    assert!(matches_glob("packages/web/src/b.ts", "packages/*/src/**"));
+    assert!(matches_glob(
+        "packages/web/src/b.ts",
+        "packages/*/src/**/*.ts"
+    ));
+    assert!(matches_glob(
+        "packages/web/src/a/b.ts",
+        "packages/*/src/**/*.ts"
+    ));
+    assert!(matches_glob("src1/a/file.rs", "src?/**/file.rs"));
+    assert!(matches_glob("src/test_foo.rs", "s*/test_**"));
+    assert!(matches_glob(
+        "packages/web/src/a_test.ts",
+        "packages/*/**_test.ts"
+    ));
+    assert!(matches_glob(
+        "packages/web/src/test/a.ts",
+        "packages/*/src/**/test/**"
+    ));
+    assert!(matches_glob(
+        "packages/web/src/a/test/b.ts",
+        "packages/*/src/**/test/*.ts"
+    ));
+
+    assert!(matches_glob("a.ts", "/**/*.ts"));
+    assert!(matches_glob("src/a.ts", "/**/*.ts"));
+    assert!(matches_glob("src/a.ts", "/**/src/*.ts"));
+    assert!(!matches_glob("src/a.rs", "/**/*.ts"));
+
+    assert!(!matches_glob("packages/web/src.ts", "packages/*/src/**"));
+    assert!(!matches_glob("packages/web/srcs/a.ts", "packages/*/src/**"));
+    assert!(!matches_glob("src/main.rs", "src/*/**"));
+    assert!(!matches_glob("src1/notfile.rs", "src?/**/file.rs"));
+    assert!(!matches_glob("a/x/b/y/noc", "a/*/**/b/*/**/c"));
+    assert!(!matches_glob("src/data.ts", "src/**/a.ts"));
+    assert!(!matches_glob("lib/abc/x/file.rs", "*/**/a*"));
+    assert!(!matches_glob("web/b/x.ts", "*/**/b/**/b"));
+    assert!(!matches_glob(
+        "packages/web/src/xtest/b.ts",
+        "packages/*/src/**/test/*.ts"
+    ));
+}
+
+#[tokio::test]
+async fn grep_files_applies_globs_with_a_wildcard_before_double_star() {
+    let tmp = tempdir().expect("tempdir");
+    let ctx = ToolContext::new(tmp.path().to_path_buf());
+    for dir in ["packages/web/src/ui", "packages/web/docs"] {
+        fs::create_dir_all(tmp.path().join(dir)).expect("mkdir");
+        fs::write(tmp.path().join(dir).join("a.ts"), "needle\n").expect("write");
+    }
+
+    for (filter, expected) in [
+        ("include", "packages/web/src/ui/a.ts"),
+        ("exclude", "packages/web/docs/a.ts"),
+    ] {
+        let result = GrepFilesTool
+            .execute(
+                json!({"pattern": "needle", filter: ["packages/*/src/**"]}),
+                &ctx,
+            )
+            .await
+            .expect("execute");
+        let parsed: Value = serde_json::from_str(&result.content).unwrap();
+        let matches = parsed["matches"].as_array().unwrap();
+        assert_eq!(matches.len(), 1, "{filter}: {parsed}");
+        assert_eq!(
+            matches[0]["file"].as_str().unwrap().replace('\\', "/"),
+            expected,
+            "{filter}: {parsed}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn grep_files_include_directory_glob_matches_nested_files() {
     let tmp = tempdir().expect("tempdir");
@@ -644,6 +720,20 @@ fn pathological_globs_stay_bounded() {
     let repeated = format!("{}x/b", "**/".repeat(10));
     assert!(matches_glob(&deep, &repeated));
     assert!(!matches_glob(&format!("{}x/c", "d/".repeat(30)), &repeated));
+
+    let wild_heads = format!("{}x/b", "*/**/".repeat(10));
+    assert!(matches_glob(&deep, &wild_heads));
+    assert!(!matches_glob(
+        &format!("{}x/c", "d/".repeat(30)),
+        &wild_heads
+    ));
+
+    let many_dirs = format!("{}f.ts", "dir/".repeat(300));
+    for absent in ["**/absent/**/x/y", "**/abs*t/**/x/y", "**/abs*t/**"] {
+        for (i, _) in many_dirs.match_indices('/') {
+            assert!(!matches_glob(&many_dirs[..i], absent));
+        }
+    }
 
     let deep_nesting = format!("{}x{}", "{".repeat(8000), ",y}".repeat(8000));
     assert!(!matches_glob("x", &deep_nesting));
