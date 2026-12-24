@@ -983,6 +983,76 @@ async fn test_grep_blocking_wrapper_cancels_worker_on_timeout() {
 }
 
 #[tokio::test]
+async fn grep_files_returns_the_matches_found_before_time_ran_out() {
+    const CHECKS_PER_FILE: usize = 3;
+
+    let tmp = tempdir().expect("tempdir");
+    let ctx = ToolContext::new(tmp.path().to_path_buf());
+    let names = ["a.txt", "b.txt", "c.txt"];
+    for name in names {
+        fs::write(tmp.path().join(name), "needle one\nneedle two\n").expect("write");
+    }
+    let checks_in_full_search = names.len() * CHECKS_PER_FILE;
+
+    for mode in ["matches", "files_only", "count"] {
+        for stop_at in 0..=checks_in_full_search {
+            let checks = std::cell::Cell::new(0);
+            let result = GrepFilesTool
+                .search_until(
+                    json!({"pattern": "needle", "mode": mode, "context_lines": 1}),
+                    &ctx,
+                    move |_| checks.replace(checks.get() + 1) == stop_at,
+                )
+                .await
+                .expect("running out of time must not lose the matches");
+            let parsed: Value = serde_json::from_str(&result.content).unwrap();
+            let case = format!("{mode} stopped at check {stop_at}: {parsed}");
+
+            let lines_read = stop_at - stop_at.div_ceil(CHECKS_PER_FILE);
+            let files_matched = (stop_at + 1) / CHECKS_PER_FILE;
+            let (list, listed) = match mode {
+                "matches" => ("matches", lines_read),
+                "files_only" => ("files", files_matched),
+                _ => ("counts", files_matched),
+            };
+            assert_eq!(parsed[list].as_array().unwrap().len(), listed, "{case}");
+            if mode != "files_only" {
+                assert_eq!(parsed["total_matches"], json!(lines_read), "{case}");
+            }
+            assert_eq!(
+                parsed["files_searched"],
+                json!(stop_at / CHECKS_PER_FILE),
+                "{case}"
+            );
+
+            let partial = stop_at < checks_in_full_search;
+            assert!(result.success, "{case}");
+            assert_eq!(parsed["truncated"], json!(partial), "{case}");
+            assert!(parsed.get("max_results").is_none(), "{case}");
+            assert_eq!(
+                result.content.starts_with(r#"{"partial":true,"#),
+                partial,
+                "{case}"
+            );
+            assert_eq!(
+                parsed["note"]
+                    .as_str()
+                    .is_some_and(|note| note.starts_with("timed out, partial")),
+                partial,
+                "{case}"
+            );
+            assert_eq!(
+                result.metadata,
+                partial.then(|| {
+                    json!({"partial": true, "stopped_after_secs": parsed["stopped_after_secs"]})
+                }),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn test_grep_files_clamps_oversized_max_results() {
     let tmp = tempdir().expect("tempdir");
     let ctx = ToolContext::new(tmp.path().to_path_buf());
