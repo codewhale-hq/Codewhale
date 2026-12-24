@@ -394,7 +394,7 @@ async function ensureThread(chatId, { forceNew = false, threadRequest } = {}) {
   const state = {
     ...preservedChatStateFields(existing, replacingAccount
       ? ["model", "retiredAccountStates"]
-      : ["model", "authorizedIdentity", "contextToken", "contextTokenAccountId", "pendingAdmission", "retiredAccountStates"]),
+      : ["model", "authorizedIdentity", "contextToken", "contextTokenAccountId", "pendingAdmission", "rejectedAdmissionKeys", "retiredAccountStates"]),
     threadId: thread.id,
     bindingAccountId: accountIdentity(),
     lastSeq: 0,
@@ -474,10 +474,28 @@ async function runPrompt(chatId, prompt, { messageKey } = {}) {
   startChatRecovery(chatId);
 }
 
+function isBusyTurnConflict(error) {
+  return error?.status === 409 && /has an active (?:turn|command)/i.test(String(error.message || ""));
+}
+
+async function rejectBlockedAdmission(chatId, messageKey) {
+  const current = await threadStore.getChat(chatId);
+  const existingKeys = Array.isArray(current?.rejectedAdmissionKeys) ? current.rejectedAdmissionKeys : [];
+  const rejectedAdmissionKeys = messageKey
+    ? [...existingKeys.filter((entry) => entry !== messageKey).slice(-19), messageKey]
+    : existingKeys;
+  await threadStore.patchChat(chatId, { pendingAdmission: null, rejectedAdmissionKeys });
+  await sendText(chatId, "Thread already has an active turn. Wait for it to finish, then resend your message.");
+}
+
 async function reconcileAdmission(chatId) {
   let state = await threadStore.getChat(chatId);
   let pending = state?.pendingAdmission;
   if (!pending || !ownsRecovery(chatId, state)) return;
+  if (pending.blocked === true && !pending.submitted) {
+    await rejectBlockedAdmission(chatId, pending.messageKey);
+    return;
+  }
   if (pending.threadId && !pending.submitted && !ownsThread(chatId, pending.threadId)) {
     if (ownershipPending(chatId, pending.threadId)) return;
     await threadStore.patchChat(chatId, { pendingAdmission: null });
@@ -493,14 +511,17 @@ async function reconcileAdmission(chatId) {
   if (pending.sinceSeq === null) {
     const detail = await runtimeJson(`/v1/threads/${encodeURIComponent(pending.threadId)}`);
     if (latestRunningTurn(detail)) {
-      await threadStore.patchChat(chatId, { pendingAdmission: { ...pending, blocked: true } });
+      if (!pending.submitted) {
+        await rejectBlockedAdmission(chatId, pending.messageKey);
+      }
       return;
     }
     pending = { ...pending, sinceSeq: Number(detail.latest_seq || 0), blocked: false };
     await threadStore.patchChat(chatId, { pendingAdmission: pending });
   }
+  const wasSubmitted = Boolean(pending.submitted);
   let turn;
-  if (pending.submitted) {
+  if (wasSubmitted) {
     if (!pending.operationKey || !supportsAdmissionRecovery()) return;
     try {
       turn = await runtimeJson(`/v1/threads/${encodeURIComponent(pending.threadId)}/turn-operations/${encodeURIComponent(pending.operationKey)}`);
@@ -512,8 +533,24 @@ async function reconcileAdmission(chatId) {
   if (!turn) {
     pending = { ...pending, submitted: true };
     await threadStore.patchChat(chatId, { pendingAdmission: pending });
-    const result = await runtimeJson(`/v1/threads/${encodeURIComponent(pending.threadId)}/turns`, { method: "POST", body: pending.request });
-    turn = result?.turn;
+    try {
+      const result = await runtimeJson(`/v1/threads/${encodeURIComponent(pending.threadId)}/turns`, { method: "POST", body: pending.request });
+      turn = result?.turn;
+    } catch (error) {
+      if (isBusyTurnConflict(error)) {
+        if (!wasSubmitted) {
+          await rejectBlockedAdmission(chatId, pending.messageKey);
+          return;
+        }
+        if (pending.operationKey && supportsAdmissionRecovery()) {
+          turn = await runtimeJson(`/v1/threads/${encodeURIComponent(pending.threadId)}/turn-operations/${encodeURIComponent(pending.operationKey)}`);
+        } else {
+          throw error;
+        }
+      } else {
+        throw error;
+      }
+    }
   }
   if (!turn?.id || turn.thread_id !== pending.threadId) throw new Error("Invalid Engine admission receipt");
   await threadStore.recordTurnOrigin(chatId, pending.threadId, turn.id, pending.actorId);
@@ -958,7 +995,7 @@ async function resumeThread(chatId, args) {
       `/v1/threads/${encodeURIComponent(threadId)}`
     );
     await threadStore.setChat(chatId, {
-      ...preservedChatStateFields(existing, ["model", "authorizedIdentity", "contextToken", "contextTokenAccountId", "retiredAccountStates"]),
+      ...preservedChatStateFields(existing, ["model", "authorizedIdentity", "contextToken", "contextTokenAccountId", "rejectedAdmissionKeys", "retiredAccountStates"]),
       threadId,
       bindingAccountId: accountIdentity(),
       lastSeq: Number(detail.latest_seq || 0),
@@ -978,9 +1015,7 @@ async function interruptActiveTurn(chatId) {
     return;
   }
   try {
-    const detail = await runtimeJson(
-      `/v1/threads/${encodeURIComponent(state.threadId)}`
-    );
+    if (!ownsThread(chatId, state.threadId)) throw new ThreadOwnershipError();
     const turnId = state.activeTurnId;
     if (!turnId) {
       await sendText(chatId, "No active turn recorded for this chat.");
@@ -991,18 +1026,19 @@ async function interruptActiveTurn(chatId) {
       `/v1/threads/${encodeURIComponent(state.threadId)}/turns/${encodeURIComponent(turnId)}/interrupt`,
       { method: "POST" }
     );
-    await threadStore.patchChat(chatId, {
-      activeTurnId: turnId,
-      updatedAt: new Date().toISOString(),
-    });
     await sendText(chatId, `Interrupt requested for ${turnId}`);
   } catch (error) {
-    await sendText(chatId, `Interrupt failed: ${error.message}`);
+    await sendText(chatId, error instanceof ThreadOwnershipError ? THREAD_NOT_OWNED_MESSAGE : `Interrupt failed: ${error.message}`);
   }
 }
 
 async function compactThread(chatId) {
   try {
+    const existing = await threadStore.getChat(chatId);
+    if (hasPendingWork(existing)) {
+      await sendText(chatId, "This chat still has a pending turn or retained reply. Use /status first.");
+      return;
+    }
     const state = await ensureThread(chatId);
     const result = await runtimeJson(
       `/v1/threads/${encodeURIComponent(state.threadId)}/compact`,
@@ -1277,6 +1313,8 @@ async function monitorLoop() {
           const state = await threadStore.getChat(msg.from_user_id);
           if (state?.pendingAdmission?.messageKey === key || state?.turnDelivery?.messageKey === key) {
             startChatRecovery(msg.from_user_id);
+          } else if ((state?.rejectedAdmissionKeys || []).includes(key)) {
+            return;
           } else if (commandAction(parseWeixinCommand(extractText(msg.item_list))).kind === "prompt" && !parseApprovalReply(extractText(msg.item_list))) {
             // Prompt admission always persists before side effects. No receipt
             // means this claim crashed before admission, so it can be handled.

@@ -54,6 +54,11 @@ async function fixture(t, options = {}) {
       return json(res, { id, thread: { id, workspace: foreign ? "/other/project" : dir, system_prompt: foreign ? null : WEIXIN_PROMPT }, latest_seq: state.seq, turns: state.turns, items: state.items, pending_approvals: state.approvals });
     }
     if (url.pathname.endsWith("/compact")) { state.compacts++; return json(res, { turn: { id: "turn-compact" } }); }
+    if (url.pathname.endsWith("/interrupt")) {
+      state.interrupts = (state.interrupts || 0) + 1;
+      if (options.interrupt) return options.interrupt(req, res, state, json);
+      return json(res, { ok: true });
+    }
     if (url.pathname === "/v1/threads/thread-1/turns") {
       state.posts.push(body);
       const turn = { id: "turn-1", thread_id: "thread-1", status: "in_progress" };
@@ -517,4 +522,134 @@ test("an unsent admission on a pending-ownership thread is preserved when Runtim
   assert.equal(f.sent.some((msg) => msg.item_list[0].text_item.text === NOT_OWNED), false, "must not drop pending admission as unowned");
   assert.equal(f.posts.length, 1, "retained admission posts after ownership confirms");
   assert.equal(f.posts[0].prompt, "retained");
+});
+
+test("blocked pre-submission admission clears pending state and never fires a stale prompt later", async (t) => {
+  const f = await fixture(t);
+  f.batches.push([incoming(1, "/new")]);
+  const first = f.start();
+  await until(() => f.sent.some((msg) => msg.item_list[0].text_item.text === "Created thread thread-1"), "thread not created");
+
+  f.turns = [{ id: "external-turn", thread_id: "thread-1", status: "in_progress" }];
+  f.batches.push([incoming(2, "stale prompt while busy")]);
+  await until(() => f.sent.some((msg) => msg.item_list[0].text_item.text === "Thread already has an active turn. Wait for it to finish, then resend your message."), "blocked notice missing");
+  const key2 = JSON.stringify(["bot-A", "alice", "2"]);
+  const afterBlock = await f.disk();
+  assert.equal(afterBlock.chats.alice.pendingAdmission, null);
+  assert.ok(afterBlock.chats.alice.rejectedAdmissionKeys.includes(key2));
+
+  f.turns = [{ id: "external-turn", thread_id: "thread-1", status: "completed" }];
+  await delay(1200);
+  assert.equal(f.posts.length, 0, "stale blocked prompt must not submit after the running turn finishes");
+
+  first.kill("SIGKILL");
+  await new Promise((resolve) => first.once("exit", resolve));
+  const disk = await f.disk();
+  disk.inflight[key2] = { at: "fixture" };
+  disk.chats.alice.pendingAdmission = {
+    accountId: "bot-A",
+    actorId: "weixin-account:bot-A:user:alice",
+    messageKey: JSON.stringify(["bot-A", "alice", "legacy"]),
+    request: { prompt: "legacy blocked prompt", input_summary: "legacy", model: "auto", mode: "agent", allow_shell: true, trust_mode: false, auto_approve: false },
+    operationKey: null,
+    threadId: "thread-1",
+    submitted: false,
+    sinceSeq: null,
+    blocked: true,
+  };
+  await fs.writeFile(path.join(f.dir, "thread-map.json"), JSON.stringify(disk));
+  f.batches.push([incoming(2, "stale prompt while busy")]);
+  f.start();
+  await until(async () => (await f.disk()).chats?.alice?.pendingAdmission === null, "legacy blocked admission was not cleared");
+  await delay(1200);
+  assert.equal(f.posts.length, 0, "rejected inflight replay and legacy blocked admission must not execute");
+});
+
+test("409 active-turn rejection on admission POST clears pending state even if the competing turn finishes immediately", async (t) => {
+  const f = await fixture(t, {
+    admission: (_req, res, _turn, state, json) => {
+      state.turns = [{ id: "external-turn", thread_id: "thread-1", status: "completed" }];
+      return json(res, { error: { message: "Thread already has an active turn" } }, 409);
+    },
+    lookup: (res, _state, json) => json(res, { error: { message: "Turn operation is incomplete" } }, 409),
+  });
+  f.batches.push([incoming(1, "race with active turn")]);
+  f.start();
+  await until(() => f.sent.some((msg) => msg.item_list[0].text_item.text === "Thread already has an active turn. Wait for it to finish, then resend your message."), "409 busy notice missing");
+  assert.equal((await f.disk()).chats.alice.pendingAdmission, null);
+  await delay(1200);
+  assert.equal(f.posts.length, 1, "409 busy rejection must not keep retrying POST /turns");
+});
+
+test("submitted admission whose lookup misses before an early 409 busy check recovers its own turn on re-lookup", async (t) => {
+  let lookups = 0;
+  const f = await fixture(t, {
+    lookup: (res, state, json) => {
+      lookups += 1;
+      if (lookups === 1) return json(res, { error: "not found" }, 404);
+      return json(res, state.turns[0], 200);
+    },
+    admission: (_req, res, _turn, state, json) => {
+      state.turns = [{ id: "turn-1", thread_id: "thread-1", status: "in_progress" }];
+      return json(res, { error: { message: "Thread already has an active turn" } }, 409);
+    },
+  });
+  const key = JSON.stringify(["bot-A", "alice", "1"]);
+  const request = {
+    prompt: "in flight prompt", input_summary: "in flight prompt", model: "auto", mode: "agent",
+    allow_shell: true, trust_mode: false, auto_approve: false, operation_key: "in-flight-op",
+  };
+  f.turns = [{ id: "turn-1", thread_id: "thread-1", status: "in_progress" }];
+  await fs.writeFile(path.join(f.dir, "thread-map.json"), JSON.stringify({
+    chats: {
+      alice: {
+        threadId: "thread-1", bindingAccountId: "bot-A",
+        threadBindings: [{ threadId: "thread-1", actorId: "weixin-account:bot-A:user:alice" }],
+        pendingAdmission: {
+          accountId: "bot-A", actorId: "weixin-account:bot-A:user:alice", messageKey: key, request,
+          operationKey: request.operation_key, threadId: "thread-1", submitted: true, sinceSeq: 0,
+        },
+      },
+    },
+    messages: [], inflight: {},
+  }));
+  f.start();
+  await until(() => f.streams.size > 0 && lookups === 2 && f.posts.length === 1, "re-looked-up turn stream missing");
+  f.event("item.delta", { kind: "agent_message", delta: "replayed answer" });
+  f.complete("replayed answer");
+  await until(() => f.sent.some((msg) => msg.item_list[0].text_item.text === "replayed answer"), "replayed answer not delivered");
+  assert.equal(f.sent.some((msg) => msg.item_list[0].text_item.text.includes("already has an active turn")), false);
+});
+
+test("interrupt does not resurrect cleared activeTurnId and compact refuses while a turn is active", async (t) => {
+  let releaseInterrupt;
+  const interruptStarted = new Promise((resolve) => {
+    releaseInterrupt = resolve;
+  });
+  let finishInterrupt;
+  const f = await fixture(t, {
+    interrupt: async (_req, res, _state, json) => {
+      releaseInterrupt();
+      await new Promise((resolve) => { finishInterrupt = resolve; });
+      return json(res, { ok: true });
+    },
+  });
+  f.batches.push([incoming(1, "run task")]);
+  f.start();
+  await until(() => f.streams.size, "stream missing");
+
+  f.batches.push([incoming(2, "/compact")]);
+  await until(() => f.sent.some((msg) => msg.item_list[0].text_item.text.includes("still has a pending turn")), "compact was not refused during active turn");
+  assert.equal(f.compacts, 0);
+
+  f.batches.push([incoming(3, "/interrupt")]);
+  await interruptStarted;
+
+  f.event("item.delta", { kind: "agent_message", delta: "done" });
+  f.complete("done");
+  await until(async () => (await f.disk()).chats?.alice?.activeTurnId === null, "turn did not settle");
+
+  finishInterrupt();
+  await until(() => f.sent.some((msg) => msg.item_list[0].text_item.text === "Interrupt requested for turn-1"), "interrupt reply missing");
+  assert.equal((await f.disk()).chats.alice.activeTurnId, null, "interrupt must not resurrect cleared activeTurnId");
 });
