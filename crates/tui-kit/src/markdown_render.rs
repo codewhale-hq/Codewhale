@@ -1523,6 +1523,27 @@ fn render_wrapped_code_spans_tagged(
     let mut current_width = 0usize;
 
     for span in spans {
+        if span.content.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
+            let mut rest = span.content.as_ref();
+            while !rest.is_empty() {
+                if current_width >= available {
+                    rows.push(Vec::new());
+                    current_width = 0;
+                }
+                let (fitting, after) = rest.split_at(rest.len().min(available - current_width));
+                let row = rows.last_mut().expect("code rows are never empty");
+                if let Some((text, style)) = row.last_mut()
+                    && *style == span.style
+                {
+                    text.push_str(fitting);
+                } else {
+                    row.push((fitting.to_string(), span.style));
+                }
+                current_width += fitting.len();
+                rest = after;
+            }
+            continue;
+        }
         for grapheme in span.content.graphemes(true) {
             let grapheme_width = markdown_grapheme_width(grapheme, current_width);
             if current_width + grapheme_width > available && current_width > 0 {
@@ -3588,6 +3609,59 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(ids, vec![1, 2]);
+    }
+
+    #[test]
+    fn printable_ascii_code_wraps_like_any_other_code() {
+        let bold = Style::default().bold();
+        for spans in [
+            vec![Span::raw("")],
+            vec![Span::raw("abcdefghij")],
+            vec![
+                Span::raw("ab"),
+                Span::raw("cdefg"),
+                Span::styled("hi", bold),
+            ],
+            vec![
+                Span::raw("漢a"),
+                Span::raw("bcd"),
+                Span::raw("\tz"),
+                Span::raw("~ !"),
+            ],
+            vec![
+                Span::styled("abc漢", bold),
+                Span::raw("def"),
+                Span::raw("漢"),
+            ],
+        ] {
+            for width in 1..16 {
+                let available = width.max(3) - 2;
+                let mut expected = vec![String::new()];
+                let mut column = 0;
+                for grapheme in spans.iter().flat_map(|span| span.content.graphemes(true)) {
+                    if column > 0 && column + markdown_grapheme_width(grapheme, column) > available
+                    {
+                        expected.push(String::new());
+                        column = 0;
+                    }
+                    expected.last_mut().unwrap().push_str(grapheme);
+                    column += markdown_grapheme_width(grapheme, column);
+                }
+                let rows = render_wrapped_code_spans_tagged(spans.clone(), width);
+                let text = rows
+                    .iter()
+                    .map(|row| row.line.to_string()[2..].to_string())
+                    .collect::<Vec<_>>();
+                assert_eq!(text, expected, "width {width}: {spans:?}");
+                for row in &rows {
+                    let styles = row.line.spans[1..].iter().map(|span| span.style);
+                    assert!(
+                        styles.clone().zip(styles.skip(1)).all(|(a, b)| a != b),
+                        "neighbours of one style stay one span"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
