@@ -1443,6 +1443,7 @@ dependencies = [
  "codewhale-config",
  "codewhale-runtime",
  "codewhale-util",
+ "futures-util",
  "libc",
  "reqwest",
  "serde",

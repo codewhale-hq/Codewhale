@@ -36,7 +36,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::timeout;
+use tokio::time::{timeout, timeout_at};
 
 use super::diagnostics::{Diagnostic, Severity};
 use codewhale_runtime::process_tree::{ProcessTree, spawn_contained_tokio};
@@ -102,6 +102,20 @@ pub trait LspTransport: Send + Sync {
         text: &str,
         wait: Duration,
     ) -> Result<DiagnosticPublication>;
+
+    async fn diagnostics_for_documents(
+        &self,
+        documents: &[(&Path, &str)],
+        wait: Duration,
+    ) -> Vec<Result<DiagnosticPublication>> {
+        let deadline = tokio::time::Instant::now() + wait;
+        let mut replies = Vec::with_capacity(documents.len());
+        for (path, text) in documents {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            replies.push(self.diagnostics_for(path, text, remaining).await);
+        }
+        replies
+    }
 
     /// Send a JSON-RPC request and wait up to `wait` for the reply.
     ///
@@ -172,6 +186,30 @@ impl OpenDocument {
         {
             self.rebuild_requested = None;
         }
+    }
+}
+
+fn accept_publication(
+    opened: &mut HashMap<PathBuf, OpenDocument>,
+    sent: &HashMap<&Path, i64>,
+    published: &mut HashMap<PathBuf, DiagnosticPublication>,
+    (file, diagnostic_version, items): DiagnosticMessage,
+) {
+    if let Some(doc) = opened.get_mut(&file) {
+        doc.record(diagnostic_version, &items);
+    }
+    let Some(&version) = sent.get(file.as_path()) else {
+        return;
+    };
+    if diagnostic_version.is_none_or(|published| published == version) {
+        published.insert(
+            file,
+            DiagnosticPublication {
+                items,
+                document_version: Some(version),
+                diagnostic_version,
+            },
+        );
     }
 }
 
@@ -470,47 +508,79 @@ impl LspTransport for StdioLspTransport {
         text: &str,
         wait: Duration,
     ) -> Result<DiagnosticPublication> {
+        self.diagnostics_for_documents(&[(path, text)], wait)
+            .await
+            .pop()
+            .unwrap_or_else(|| Err(anyhow!("LSP diagnostics returned no outcome")))
+    }
+
+    async fn diagnostics_for_documents(
+        &self,
+        documents: &[(&Path, &str)],
+        wait: Duration,
+    ) -> Vec<Result<DiagnosticPublication>> {
         // One receiver cannot serve concurrent polling safely: serialize the
         // open/version/send/wait transaction, including semantic ensure_open.
         let deadline = tokio::time::Instant::now() + wait;
-        let mut opened = timeout(wait, self.diagnostics_gate.lock())
-            .await
-            .map_err(|_| anyhow!("LSP diagnostics timed out waiting for another document"))?;
-        let version = timeout(
-            deadline.saturating_duration_since(tokio::time::Instant::now()),
-            self.open_or_change(&mut opened, path, text, true),
-        )
-        .await
-        .map_err(|_| anyhow!("LSP diagnostics timed out sending document"))??;
+        let Ok(mut opened) = timeout_at(deadline, self.diagnostics_gate.lock()).await else {
+            return documents
+                .iter()
+                .map(|_| {
+                    Err(anyhow!(
+                        "LSP diagnostics timed out waiting for another document"
+                    ))
+                })
+                .collect();
+        };
         let mut rx = self.diagnostics_rx.lock().await;
-        loop {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return silent_reply(opened.get(path));
-            }
-            let (file, published_version, items) = match timeout(remaining, rx.recv()).await {
-                Ok(Some(item)) => item,
-                Ok(None) => {
-                    return Err(anyhow!(
-                        "LSP diagnostics channel closed before publishDiagnostics"
-                    ));
+        let mut sent = HashMap::with_capacity(documents.len());
+        let mut unsent = HashMap::new();
+        let mut published = HashMap::with_capacity(documents.len());
+        for &(path, text) in documents {
+            match timeout_at(deadline, self.open_or_change(&mut opened, path, text, true)).await {
+                Ok(Ok(version)) => {
+                    sent.insert(path, version);
                 }
-                Err(_) => return silent_reply(opened.get(path)),
-            };
-            if let Some(doc) = opened.get_mut(&file) {
-                doc.record(published_version, &items);
+                Ok(Err(error)) => {
+                    unsent.insert(path, error);
+                }
+                Err(_) => {
+                    unsent.insert(path, anyhow!("LSP diagnostics timed out sending document"));
+                }
             }
-            if file.as_path() != path
-                || published_version.is_some_and(|published| published != version)
-            {
-                continue;
+            while let Ok(message) = rx.try_recv() {
+                accept_publication(&mut opened, &sent, &mut published, message);
             }
-            return Ok(DiagnosticPublication {
-                items,
-                document_version: Some(version),
-                diagnostic_version: published_version,
-            });
         }
+        let mut closed = false;
+        while published.len() < sent.len() {
+            match timeout_at(deadline, rx.recv()).await {
+                Ok(Some(message)) => {
+                    accept_publication(&mut opened, &sent, &mut published, message);
+                }
+                Ok(None) => {
+                    closed = true;
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        documents
+            .iter()
+            .map(|&(path, _)| {
+                if let Some(error) = unsent.remove(path) {
+                    Err(error)
+                } else if let Some(publication) = published.remove(path) {
+                    Ok(publication)
+                } else if closed {
+                    Err(anyhow!(
+                        "LSP diagnostics channel closed before publishDiagnostics"
+                    ))
+                } else {
+                    silent_reply(opened.get(path))
+                }
+            })
+            .collect()
     }
 
     async fn request_for_document(
