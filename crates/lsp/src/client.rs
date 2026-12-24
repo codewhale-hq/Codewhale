@@ -269,7 +269,7 @@ impl DiagnosticsReceiver {
 
     async fn recv(&mut self) -> Option<DiagnosticMessage> {
         loop {
-            tokio::task::consume_budget().await;
+            tokio::task::coop::consume_budget().await;
             {
                 let mut unread = self.0.unread();
                 if let Some(message) = unread.pop() {
