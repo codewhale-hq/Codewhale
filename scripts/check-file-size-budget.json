@@ -65,7 +65,6 @@
     "crates/runtime/src/config/tests.rs": 13828,
     "crates/runtime/src/oauth.rs": 9767,
     "crates/snapshot/src/repo.rs": 5233,
-    "crates/tui-kit/src/markdown_render.rs": 4811,
     "crates/tui/src/commands/config_main_host.rs": 6688,
     "crates/tui/src/commands/contract.rs": 8866,
     "crates/tui/src/lib.rs": 23859,
