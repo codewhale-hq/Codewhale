@@ -60,9 +60,7 @@ impl Engine {
             .flat_map(|(tool_name, tool_input)| edited_paths_for_tool(tool_name, tool_input))
             .map(|path| self.session.workspace.join(path))
             .collect();
-        // Use a short edit-sequence based on the existing turn counter so
-        // log output stays correlated even though we do not currently
-        // batch by sequence.
+        // The existing turn counter labels every edit in this batch.
         let seq = self.turn_counter;
         let blocks = self.lsp_manager.diagnostics_for_files(&paths, seq).await;
         let found: usize = blocks.iter().map(|block| block.items.len()).sum();

@@ -904,6 +904,107 @@ async fn post_edit_hook_shares_one_deadline_across_the_tool_call_and_its_nested_
     assert!(engine.pending_lsp_blocks.is_empty());
 }
 
+#[tokio::test]
+async fn turn_sends_a_tool_call_and_its_nested_edits_to_diagnostics_as_one_batch() {
+    use crate::llm_client::mock::{MockLlmClient, canned};
+    use crate::tools::spec::{ApprovalRequirement, ToolCapability, ToolSpec};
+    use codewhale_lsp::{Language, LspTransport, client::DiagnosticPublication};
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    struct NestedEditTool;
+
+    #[async_trait::async_trait]
+    impl ToolSpec for NestedEditTool {
+        fn name(&self) -> &str {
+            "edit_file"
+        }
+        fn description(&self) -> &str {
+            "Report nested edits beside the outer edit."
+        }
+        fn input_schema(&self) -> Value {
+            json!({"type": "object", "properties": {"path": {"type": "string"}}})
+        }
+        fn capabilities(&self) -> Vec<ToolCapability> {
+            Vec::new()
+        }
+        fn approval_requirement(&self) -> ApprovalRequirement {
+            ApprovalRequirement::Auto
+        }
+        async fn execute(&self, _: Value, _: &ToolContext) -> Result<ToolResult, ToolError> {
+            Ok(ToolResult::success("edited").with_metadata(json!({
+                "nested_edited_calls": [
+                    {"name": "write_file", "input": {"path": "b.rs"}},
+                    {"name": "edit_file", "input": {"path": "c.rs"}},
+                ]
+            })))
+        }
+    }
+
+    #[derive(Default)]
+    struct BatchTransport(Mutex<Vec<Vec<String>>>);
+
+    #[async_trait::async_trait]
+    impl LspTransport for BatchTransport {
+        async fn diagnostics_for(
+            &self,
+            _path: &Path,
+            text: &str,
+            _wait: Duration,
+        ) -> anyhow::Result<DiagnosticPublication> {
+            self.0.lock().unwrap().push(vec![text.to_string()]);
+            Ok(Vec::<codewhale_lsp::Diagnostic>::new().into())
+        }
+
+        async fn diagnostics_for_documents(
+            &self,
+            documents: &[(&Path, &str)],
+            _wait: Duration,
+        ) -> Vec<anyhow::Result<DiagnosticPublication>> {
+            let texts = documents.iter().map(|(_, text)| text.to_string());
+            self.0.lock().unwrap().push(texts.collect());
+            documents
+                .iter()
+                .map(|_| Ok(Vec::<codewhale_lsp::Diagnostic>::new().into()))
+                .collect()
+        }
+
+        async fn shutdown(&self) {}
+    }
+
+    let tmp = tempdir().expect("tempdir");
+    for name in ["a", "b", "c"] {
+        fs::write(tmp.path().join(format!("{name}.rs")), name).unwrap();
+    }
+    let mock = Arc::new(MockLlmClient::new(vec![
+        canned::tool_call_turn("call-edit", "edit_file", r#"{"path":"a.rs"}"#),
+        canned::simple_text_turn("done"),
+    ]));
+    let engine_config = EngineConfig {
+        lsp_config: Some(codewhale_lsp::LspConfig::default()),
+        ..deterministic_engine_config(tmp.path())
+    };
+    let (mut engine, _handle) =
+        Engine::new_with_model_client(engine_config, &Config::default(), mock);
+    engine.session.auto_approve = true;
+    let transport = Arc::new(BatchTransport::default());
+    engine
+        .lsp_manager
+        .install_test_transport(Language::Rust, transport.clone())
+        .await;
+    let mut registry = crate::tools::ToolRegistry::new(ToolContext::new(tmp.path()));
+    registry.register(Arc::new(NestedEditTool));
+    let tools = Some(registry.to_api_tools_with_cache(true));
+    let surface = test_tool_surface(&engine, registry, tools, AppMode::Agent);
+    let mut turn = crate::core::turn::TurnContext::new(4);
+
+    let (status, error) = engine.run_turn(&mut turn, surface, None, None).await;
+
+    assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+    assert_eq!(*transport.0.lock().unwrap(), [["a", "b", "c"]]);
+}
+
 #[test]
 fn turn_tool_context_and_surface_gate_lsp_by_config() {
     let tmp = tempdir().expect("tempdir");

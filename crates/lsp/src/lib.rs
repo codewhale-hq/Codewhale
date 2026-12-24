@@ -2101,7 +2101,6 @@ pub mod tests {
         let (first, ()) = tokio::join!(manager.diagnostics_payload(&file, None), async {
             client::tests::next_document(&mut outbound).await;
             diag.send((file.clone(), Some(1), vec![client::tests::diagnostic(3)]))
-                .await
                 .unwrap();
         });
         assert_eq!(first.unwrap()["freshness"], "verified");
@@ -2148,7 +2147,6 @@ pub mod tests {
                         Some(1),
                         vec![client::tests::diagnostic(line)],
                     ))
-                    .await
                     .unwrap();
                 }
                 sent

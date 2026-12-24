@@ -13,20 +13,21 @@
 //!   real implementation is [`StdioLspTransport`] (forks an LSP server with
 //!   `tokio::process::Command`); tests use `FakeTransport`.
 //! - [`StdioLspTransport`] runs three tokio tasks: a reader, a writer, and
-//!   the public API. Communication uses tokio mpsc channels.
+//!   the public API. Frames and replies use tokio channels; diagnostics use
+//!   a store that keeps the newest unread publications for each path.
 //! - We parse `Content-Length`-framed JSON-RPC and route inbound messages
 //!   either to a per-request response slot (for replies) or to the
-//!   diagnostics queue (for `textDocument/publishDiagnostics` notifications).
+//!   diagnostics store (for `textDocument/publishDiagnostics` notifications).
 //!
 //! The transport is one-shot per file in MVP form: the manager spawns a
 //! transport on demand for a language and reuses it. We do not implement
 //! workspace sync beyond didOpen/didChange because the goal is "post-edit
 //! diagnostics," not full IDE smartness.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
@@ -34,8 +35,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot};
 use tokio::time::{timeout, timeout_at};
 
 use super::diagnostics::{Diagnostic, Severity};
@@ -45,6 +45,7 @@ use codewhale_util::utils::spawn_supervised;
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_LSP_HEADER_BYTES: usize = 8 * 1024;
 const MAX_LSP_FRAME_BYTES: usize = 16 * 1024 * 1024;
+const MAX_UNREAD_DIAGNOSTIC_BYTES: usize = 64 * 1024 * 1024;
 
 /// A publication retains the server's document version instead of pretending
 /// that a matching URI alone proves which text was checked.
@@ -165,6 +166,136 @@ pub trait LspTransport: Send + Sync {
 
 pub(super) type DiagnosticMessage = (PathBuf, Option<i64>, Vec<Diagnostic>);
 
+struct UnreadPublication {
+    version: Option<i64>,
+    items: Vec<Diagnostic>,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct UnreadDiagnostics {
+    by_path: HashMap<PathBuf, VecDeque<UnreadPublication>>,
+    order: VecDeque<PathBuf>,
+    bytes: usize,
+    closed: bool,
+}
+
+impl UnreadDiagnostics {
+    fn insert(&mut self, (path, version, items): DiagnosticMessage) {
+        let bytes = 2 * (size_of::<PathBuf>() + path.as_os_str().len())
+            + size_of::<UnreadPublication>()
+            + items
+                .iter()
+                .map(|item| size_of::<Diagnostic>() + item.message.len())
+                .sum::<usize>();
+        if !self.by_path.contains_key(&path) {
+            self.order.push_back(path.clone());
+        }
+        let unread = self.by_path.entry(path).or_default();
+        if version.is_some() && unread.iter().any(|kept| kept.version > version) {
+            return;
+        }
+        if let Some(index) = unread
+            .iter()
+            .position(|kept| kept.version.is_some() == version.is_some())
+            && let Some(replaced) = unread.remove(index)
+        {
+            self.bytes -= replaced.bytes;
+        }
+        unread.push_back(UnreadPublication {
+            version,
+            items,
+            bytes,
+        });
+        self.bytes += bytes;
+    }
+
+    fn pop(&mut self) -> Option<DiagnosticMessage> {
+        let path = self.order.pop_front()?;
+        let unread = self.by_path.get_mut(&path)?;
+        let publication = unread.pop_front()?;
+        if unread.is_empty() {
+            self.by_path.remove(&path);
+        } else {
+            self.order.push_back(path.clone());
+        }
+        self.bytes -= publication.bytes;
+        Some((path, publication.version, publication.items))
+    }
+}
+
+struct DiagnosticsChannel {
+    unread: Mutex<UnreadDiagnostics>,
+    arrived: Notify,
+    limit: usize,
+}
+
+impl DiagnosticsChannel {
+    fn unread(&self) -> MutexGuard<'_, UnreadDiagnostics> {
+        self.unread.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+pub(super) struct DiagnosticsSender(Arc<DiagnosticsChannel>);
+
+impl DiagnosticsSender {
+    pub(super) fn send(&self, message: DiagnosticMessage) -> Result<()> {
+        let bytes = {
+            let mut unread = self.0.unread();
+            unread.insert(message);
+            unread.bytes
+        };
+        self.0.arrived.notify_one();
+        if bytes > self.0.limit {
+            return Err(anyhow!("unread LSP diagnostics exceed size limit"));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for DiagnosticsSender {
+    fn drop(&mut self) {
+        self.0.unread().closed = true;
+        self.0.arrived.notify_one();
+    }
+}
+
+struct DiagnosticsReceiver(Arc<DiagnosticsChannel>);
+
+impl DiagnosticsReceiver {
+    fn try_recv(&mut self) -> Option<DiagnosticMessage> {
+        self.0.unread().pop()
+    }
+
+    async fn recv(&mut self) -> Option<DiagnosticMessage> {
+        loop {
+            tokio::task::consume_budget().await;
+            {
+                let mut unread = self.0.unread();
+                if let Some(message) = unread.pop() {
+                    return Some(message);
+                }
+                if unread.closed {
+                    return None;
+                }
+            }
+            self.0.arrived.notified().await;
+        }
+    }
+}
+
+fn diagnostics_channel(limit: usize) -> (DiagnosticsSender, DiagnosticsReceiver) {
+    let channel = Arc::new(DiagnosticsChannel {
+        unread: Mutex::default(),
+        arrived: Notify::new(),
+        limit,
+    });
+    (
+        DiagnosticsSender(channel.clone()),
+        DiagnosticsReceiver(channel),
+    )
+}
+
 struct OpenDocument {
     version: i64,
     text_hash: String,
@@ -237,9 +368,9 @@ pub struct StdioLspTransport {
     /// Outgoing message sender to the writer task.
     tx_outbound: mpsc::Sender<Vec<u8>>,
     diagnostics_gate: AsyncMutex<HashMap<PathBuf, OpenDocument>>,
-    /// Inbound diagnostics queue. We push every `publishDiagnostics`
-    /// notification into here and the public API drains the relevant entries.
-    diagnostics_rx: AsyncMutex<mpsc::Receiver<DiagnosticMessage>>,
+    /// Unread `publishDiagnostics` notifications, coalesced by path. The
+    /// public API drains them and keeps the relevant entries.
+    diagnostics_rx: AsyncMutex<DiagnosticsReceiver>,
     /// Map of in-flight request id -> reply slot for model-facing intelligence
     /// requests (definition, references, symbols).
     pending: Arc<AsyncMutex<HashMap<i64, oneshot::Sender<Value>>>>,
@@ -308,7 +439,7 @@ impl StdioLspTransport {
 
         let (tx_outbound, rx_outbound) = mpsc::channel::<Vec<u8>>(64);
         let (tx_inbound, rx_inbound) = mpsc::channel::<Value>(64);
-        let (tx_diag, rx_diag) = mpsc::channel::<DiagnosticMessage>(64);
+        let (tx_diag, rx_diag) = diagnostics_channel(MAX_UNREAD_DIAGNOSTIC_BYTES);
 
         // Writer task: drain outbound channel, frame with Content-Length, write to stdin.
         let writer_task = spawn_supervised(
@@ -548,7 +679,7 @@ impl LspTransport for StdioLspTransport {
                     unsent.insert(path, anyhow!("LSP diagnostics timed out sending document"));
                 }
             }
-            while let Ok(message) = rx.try_recv() {
+            while let Some(message) = rx.try_recv() {
                 accept_publication(&mut opened, &sent, &mut published, message);
             }
         }
@@ -790,7 +921,7 @@ fn parse_header(buf: &[u8]) -> Result<Option<(usize, usize)>> {
 /// notifications/responses, and routes accordingly.
 async fn dispatcher_task(
     mut rx: mpsc::Receiver<Value>,
-    tx_diag: mpsc::Sender<DiagnosticMessage>,
+    tx_diag: DiagnosticsSender,
     tx_outbound: mpsc::Sender<Vec<u8>>,
     pending: Arc<AsyncMutex<HashMap<i64, oneshot::Sender<Value>>>>,
 ) {
@@ -800,9 +931,10 @@ async fn dispatcher_task(
         if method == Some("textDocument/publishDiagnostics") {
             if let Some(publication) = parse_publish_diagnostics(&value) {
                 // Do not let an unconsumed diagnostics burst prevent reply
-                // delivery or EOF cleanup. Overflow closes this transport's
-                // dispatcher, giving callers an explicit channel error.
-                if tx_diag.try_send(publication).is_err() {
+                // delivery or EOF cleanup. Exceeding the unread byte limit
+                // closes this transport's dispatcher, giving callers an
+                // explicit channel error.
+                if tx_diag.send(publication).is_err() {
                     break;
                 }
             }
@@ -829,7 +961,7 @@ async fn dispatcher_task(
             }
         }
     }
-    // Reader EOF/malformed frames and queue overflow wake every pending
+    // Reader EOF/malformed frames and diagnostics overflow wake every pending
     // request immediately instead of leaving reply slots until their timeout.
     pending.lock().await.clear();
 }
@@ -954,7 +1086,7 @@ pub(super) mod tests {
     async fn server_request_sharing_a_pending_id_is_answered_not_taken_as_the_reply() {
         let (tx_in, rx_in) = mpsc::channel(4);
         let (tx_out, mut rx_out) = mpsc::channel::<Vec<u8>>(4);
-        let (tx_diag, _rx_diag) = mpsc::channel(4);
+        let (tx_diag, _rx_diag) = diagnostics_channel(MAX_UNREAD_DIAGNOSTIC_BYTES);
         let pending = Arc::new(AsyncMutex::new(HashMap::new()));
         let (reply_tx, reply_rx) = oneshot::channel();
         pending.lock().await.insert(2, reply_tx);
@@ -985,7 +1117,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn closed_diagnostics_channel_is_an_error_not_an_empty_result() {
         let (tx_outbound, _rx_outbound) = mpsc::channel(1);
-        let (tx_diag, rx_diag) = mpsc::channel(1);
+        let (tx_diag, rx_diag) = diagnostics_channel(MAX_UNREAD_DIAGNOSTIC_BYTES);
         drop(tx_diag);
         let transport = StdioLspTransport {
             child: Arc::new(AsyncMutex::new(None)),
@@ -1017,10 +1149,10 @@ pub(super) mod tests {
     pub(crate) fn diagnostic_fixture() -> (
         StdioLspTransport,
         mpsc::Receiver<Vec<u8>>,
-        mpsc::Sender<DiagnosticMessage>,
+        DiagnosticsSender,
     ) {
         let (tx_outbound, rx_outbound) = mpsc::channel(8);
-        let (tx_diag, rx_diag) = mpsc::channel(8);
+        let (tx_diag, rx_diag) = diagnostics_channel(MAX_UNREAD_DIAGNOSTIC_BYTES);
         (
             StdioLspTransport {
                 child: Arc::new(AsyncMutex::new(None)),
@@ -1056,7 +1188,7 @@ pub(super) mod tests {
     async fn exchange(
         transport: &StdioLspTransport,
         outbound: &mut mpsc::Receiver<Vec<u8>>,
-        diag: &mpsc::Sender<DiagnosticMessage>,
+        diag: &DiagnosticsSender,
         (path, text): (&Path, &str),
         replies: Vec<DiagnosticMessage>,
     ) -> (Result<DiagnosticPublication>, Value) {
@@ -1068,7 +1200,7 @@ pub(super) mod tests {
         tokio::join!(transport.diagnostics_for(path, text, wait), async {
             let sent = next_document(outbound).await;
             for reply in replies {
-                diag.send(reply).await.unwrap();
+                diag.send(reply).unwrap();
             }
             sent
         })
@@ -1107,7 +1239,6 @@ pub(super) mod tests {
         assert_eq!(repeated.freshness(), "unverified");
 
         diag.send((path.clone(), Some(2), vec![diagnostic(7)]))
-            .await
             .unwrap();
         let (late, _) = exchange(
             &transport,
@@ -1122,7 +1253,6 @@ pub(super) mod tests {
         assert_eq!(late.freshness(), "unverified");
 
         diag.send((path.clone(), Some(3), vec![diagnostic(8)]))
-            .await
             .unwrap();
         let (changed, sent) = exchange(
             &transport,
@@ -1289,16 +1419,14 @@ pub(super) mod tests {
             let path =
                 path_from_uri(first["params"]["textDocument"]["uri"].as_str().unwrap()).unwrap();
             diag.send((path.clone(), Some(1), vec![diagnostic(1)]))
-                .await
                 .unwrap();
             let second = next_document(&mut outbound).await;
             assert_eq!(second["method"], "textDocument/didChange");
             assert_eq!(second["params"]["textDocument"]["version"], 2);
             assert_eq!(second["params"]["contentChanges"][0]["text"], "new 🐋 text");
             diag.send((path.clone(), Some(1), vec![diagnostic(99)]))
-                .await
                 .unwrap();
-            diag.send((path, Some(2), vec![])).await.unwrap();
+            diag.send((path, Some(2), vec![])).unwrap();
         });
         let path = &fixture_path("freshness.rs");
         let first = transport
@@ -1336,11 +1464,8 @@ pub(super) mod tests {
                         .unwrap();
                 let line = if path.ends_with("one.rs") { 1 } else { 2 };
                 diag.send((fixture_path("unrelated.rs"), Some(1), vec![diagnostic(99)]))
-                    .await
                     .unwrap();
-                diag.send((path, Some(1), vec![diagnostic(line)]))
-                    .await
-                    .unwrap();
+                diag.send((path, Some(1), vec![diagnostic(line)])).unwrap();
             }
         });
         let one_path = fixture_path("one.rs");
@@ -1361,7 +1486,7 @@ pub(super) mod tests {
             let request = next_document(&mut outbound).await;
             let path =
                 path_from_uri(request["params"]["textDocument"]["uri"].as_str().unwrap()).unwrap();
-            diag.send((path, None, vec![])).await.unwrap();
+            diag.send((path, None, vec![])).unwrap();
             // Keep the channels alive while the second request times out.
             let _ = next_document(&mut outbound).await;
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1451,11 +1576,10 @@ while True:
     request = read()
     if request.get('method') == 'fixture/exit':
         raise SystemExit(0)
-    if request.get('method') == 'fixture/overflow':
-        for _ in range(80):
-            send({'jsonrpc':'2.0','method':'textDocument/publishDiagnostics','params':{'uri':'file:///tmp/overflow.rs','version':1,'diagnostics':[]}})
-        time.sleep(60)
-    elif 'id' in request:
+    if request.get('method') == 'fixture/burst':
+        for index in range(200):
+            send({'jsonrpc':'2.0','method':'textDocument/publishDiagnostics','params':{'uri':'file:///tmp/burst-%d.rs' % index,'version':1,'diagnostics':[{'range':{'start':{'line':index,'character':0}},'message':'burst'}]}})
+    if 'id' in request:
         send({'jsonrpc':'2.0','id':request['id'],'result':{'ready':True}})
 "#;
 
@@ -1549,18 +1673,140 @@ while True:
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn stdio_diagnostic_overflow_fails_pending_request_and_terminates_child() {
+    async fn stdio_unread_diagnostics_burst_keeps_the_server_and_every_result() {
         let root = tempfile::tempdir().unwrap();
         let transport = spawn_stdio_fixture("ready", root.path(), Duration::from_secs(3))
             .await
             .unwrap();
-        let error = transport
-            .request("fixture/overflow", json!({}), Duration::from_secs(2))
+        let paths: Vec<PathBuf> = (0..200)
+            .map(|index| PathBuf::from(format!("/tmp/burst-{index}.rs")))
+            .collect();
+        for path in &paths {
+            transport.ensure_open(path, "text").await.unwrap();
+        }
+        let reply = transport
+            .request("fixture/burst", json!({}), Duration::from_secs(5))
             .await
-            .unwrap_err();
-        assert!(error.to_string().contains("channel closed"), "{error:#}");
-        assert!(transport.pending.lock().await.is_empty());
+            .expect("unread diagnostics must not block or close the reply path");
+        assert_eq!(reply["ready"], true);
+        assert!(transport.is_alive());
+        let documents: Vec<(&Path, &str)> =
+            paths.iter().map(|path| (path.as_path(), "text")).collect();
+        let replies = transport
+            .diagnostics_for_documents(&documents, Duration::from_secs(2))
+            .await;
+        assert_eq!(replies.len(), 200);
+        for (line, reply) in (1..).zip(replies) {
+            let reply = reply.unwrap();
+            assert_eq!(reply.items[0].line, line);
+            assert_eq!(reply.diagnostic_version, Some(1));
+        }
+        assert!(transport.is_alive());
+        transport.shutdown().await;
         assert_fixture_exited(root.path()).await;
+    }
+
+    #[tokio::test]
+    async fn unread_diagnostics_over_the_byte_limit_close_the_channel_and_pending_replies() {
+        let (tx_in, rx_in) = mpsc::channel(256);
+        let (tx_out, _rx_out) = mpsc::channel(1);
+        let (tx_diag, mut unread) = diagnostics_channel(8 * 1024);
+        let pending = Arc::new(AsyncMutex::new(HashMap::new()));
+        let (reply_tx, reply_rx) = oneshot::channel();
+        pending.lock().await.insert(1, reply_tx);
+        let publish = |name: &str| {
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/publishDiagnostics",
+                "params": { "uri": uri_from_path(&fixture_path(name)), "diagnostics": [] }
+            })
+        };
+        for _ in 0..100 {
+            tx_in.try_send(publish("same.rs")).unwrap();
+        }
+        tx_in
+            .try_send(json!({"jsonrpc":"2.0","id":1,"result":"after one busy path"}))
+            .unwrap();
+        let dispatcher = tokio::spawn(dispatcher_task(rx_in, tx_diag, tx_out, pending.clone()));
+        assert_eq!(reply_rx.await.unwrap()["result"], "after one busy path");
+
+        let (reply_tx, reply_rx) = oneshot::channel();
+        pending.lock().await.insert(2, reply_tx);
+        for index in 0..200 {
+            if tx_in
+                .send(publish(&format!("distinct-{index}.rs")))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        assert!(
+            timeout(Duration::from_secs(1), reply_rx)
+                .await
+                .unwrap()
+                .is_err()
+        );
+        dispatcher.await.unwrap();
+        assert!(pending.lock().await.is_empty());
+        let mut kept = 0;
+        while unread.recv().await.is_some() {
+            kept += 1;
+        }
+        assert!((2..200).contains(&kept), "{kept}");
+    }
+
+    #[tokio::test]
+    async fn unread_diagnostics_coalesce_by_path_without_losing_what_a_poll_accepts() {
+        let (transport, mut outbound, diag) = diagnostic_fixture();
+        let path = fixture_path("coalesced.rs");
+        let publish = |version, line| {
+            diag.send((path.clone(), version, vec![diagnostic(line)]))
+                .unwrap();
+        };
+        let (first, _) = exchange(
+            &transport,
+            &mut outbound,
+            &diag,
+            (&path, "text"),
+            vec![(path.clone(), Some(1), vec![diagnostic(1)])],
+        )
+        .await;
+        assert_eq!(first.unwrap().freshness(), "verified");
+        transport.ensure_open(&path, "text").await.unwrap();
+        next_document(&mut outbound).await;
+
+        publish(Some(2), 2);
+        publish(Some(1), 1);
+        let (silent, _) = exchange(&transport, &mut outbound, &diag, (&path, "text"), vec![]).await;
+        let silent = silent.unwrap();
+        assert_eq!(silent.items, vec![diagnostic(2)]);
+        assert_eq!(silent.diagnostic_version, Some(2));
+        assert_eq!(silent.document_version, Some(3));
+
+        publish(None, 9);
+        publish(Some(3), 3);
+        publish(Some(2), 2);
+        let (unversioned, _) =
+            exchange(&transport, &mut outbound, &diag, (&path, "text"), vec![]).await;
+        let unversioned = unversioned.unwrap();
+        assert_eq!(unversioned.items, vec![diagnostic(9)]);
+        assert_eq!(unversioned.diagnostic_version, None);
+
+        let (current, _) = exchange(
+            &transport,
+            &mut outbound,
+            &diag,
+            (&path, "new text"),
+            vec![
+                (path.clone(), Some(5), vec![diagnostic(5)]),
+                (path.clone(), Some(4), vec![diagnostic(4)]),
+            ],
+        )
+        .await;
+        let current = current.unwrap();
+        assert_eq!(current.items, vec![diagnostic(5)]);
+        assert_eq!(current.freshness(), "verified");
     }
 
     #[cfg(unix)]
@@ -1646,7 +1892,6 @@ while True:
             let change = next_document(&mut outbound).await;
             assert_eq!(change["params"]["textDocument"]["version"], 2);
             diag.send((fixture_path("semantic.rs"), Some(2), vec![]))
-                .await
                 .unwrap();
             assert_eq!(
                 diagnostics.await.unwrap().unwrap().document_version,
@@ -1736,7 +1981,7 @@ while True:
         for frame in frames {
             let (mut producer, reader) = tokio::io::duplex(MAX_LSP_HEADER_BYTES * 2);
             let (tx, rx) = mpsc::channel(8);
-            let (diag, _diagnostics) = mpsc::channel(8);
+            let (diag, _diagnostics) = diagnostics_channel(MAX_UNREAD_DIAGNOSTIC_BYTES);
             let (outbound, _outbound_rx) = mpsc::channel(8);
             let pending = Arc::new(AsyncMutex::new(HashMap::new()));
             let (reply, receiver) = oneshot::channel();
