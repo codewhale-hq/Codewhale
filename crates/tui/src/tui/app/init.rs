@@ -855,6 +855,7 @@ impl App {
             paused_goal_objective: None,
             history: Vec::new(),
             history_version: 0,
+            streaming_text_history_bumps: 0,
             transcript_identity_epoch: 0,
             history_revisions: Vec::new(),
             tool_run_cache: ToolRunCache::default(),
@@ -1349,6 +1350,17 @@ impl App {
             crate::tui::agent_view::open_from_app(&mut app);
         }
         app
+    }
+
+    #[must_use]
+    pub(crate) fn projection_history_version(&self) -> u64 {
+        self.history_version
+            .wrapping_sub(self.streaming_text_history_bumps)
+    }
+
+    pub(crate) fn bump_streaming_assistant_cell(&mut self, idx: usize) {
+        self.bump_history_cell(idx);
+        self.streaming_text_history_bumps = self.streaming_text_history_bumps.wrapping_add(1);
     }
 }
 

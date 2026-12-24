@@ -5827,23 +5827,14 @@ pub(crate) async fn run_event_loop(
         }
         let motion_policy = app.motion_policy();
         if animation_active && last_status_frame.elapsed() >= animation_interval {
-            let translation_animated = streaming_thinking::animate_pending_translation(
-                app,
-                pending_thinking_translations > 0,
-            );
+            streaming_thinking::animate_pending_translation(app, pending_thinking_translations > 0);
             if !matches!(motion_policy.mode(), MotionMode::Still)
                 && (history_has_live_motion || active_cell_has_live_motion)
                 && last_live_motion_mark.elapsed()
                     >= Duration::from_millis(UI_STATUS_ANIMATION_MS - UI_ACTIVITY_ANIMATION_MS / 2)
             {
                 last_live_motion_mark = Instant::now();
-                if translation_animated {
-                    if history_has_live_motion {
-                        app.mark_live_history_motion_updated();
-                    }
-                } else {
-                    app.mark_live_motion_updated();
-                }
+                app.mark_live_motion_updated();
             }
             // Coalesce decorative animation wakes through the shared requester.
             // Reduced/Still drop these requests; state-change redraws still set

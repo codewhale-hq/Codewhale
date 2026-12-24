@@ -2,13 +2,20 @@ pub mod agent_card;
 pub mod attachment_preview;
 pub mod key_hint;
 pub mod pending_input_preview;
+#[cfg(test)]
+mod perf_cache_tests;
 mod permission_changes;
 mod renderable;
+mod revisions;
 pub mod tool_card;
 pub(crate) mod workbar;
 pub mod workflow_panel;
 
 pub use renderable::Renderable;
+pub(crate) use revisions::active_entry_revision;
+#[cfg(test)]
+use revisions::{ACTIVE_REVISION_DOMAIN, revision_in_domain};
+use revisions::{history_entry_revision, members_summary_revision, tool_run_summary_revision};
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -316,17 +323,18 @@ impl ChatWidget {
             }),
         );
         let provisional_action_owner = app.transcript_action_owner();
-        let active_entries: &[HistoryCell] = app
-            .active_cell
-            .as_ref()
-            .map_or(&[], |active| active.entries());
+        let (active_entries, active_revisions): (&[HistoryCell], &[u64]) =
+            app.active_cell.as_ref().map_or((&[], &[]), |active| {
+                (active.entries(), active.entry_revisions())
+            });
         let history_len = app.history.len();
         // Cache the group projection, not the whole frame: filtered refs and
         // transcript bookkeeping below still walk the retained history.
         let open_tail = app.turn_fold_open_tail();
         let open_turn_user_index = app.active_turn_user_index;
         let echoed_queued_users = app.echoed_queued_user_count();
-        let cache_key_matches = app.tool_run_cache.history_version == app.history_version
+        let cache_key_matches = app.tool_run_cache.history_version
+            == app.projection_history_version()
             && app.tool_run_cache.history_len == history_len
             && app.tool_run_cache.active_cell_revision == app.active_cell_revision
             && app.tool_run_cache.active_len == active_entries.len()
@@ -390,6 +398,7 @@ impl ChatWidget {
                         turn.duration.map_or(0, |duration| duration.as_secs()),
                         &app.history_revisions,
                         history_len,
+                        active_revisions,
                         app.active_cell_revision,
                     ),
                 ));
@@ -408,6 +417,7 @@ impl ChatWidget {
                             0,
                             &app.history_revisions,
                             history_len,
+                            active_revisions,
                             app.active_cell_revision,
                         ),
                     ));
@@ -424,12 +434,14 @@ impl ChatWidget {
                         0,
                         &app.history_revisions,
                         history_len,
+                        active_revisions,
                         app.active_cell_revision,
                     );
                     fold_summaries.push((members.start, summary, revision));
                     fold_hidden.extend(members.skip(1));
                 }
             }
+            let projection_history_version = app.projection_history_version();
             let cache = &mut app.tool_run_cache;
             #[cfg(test)]
             {
@@ -459,6 +471,7 @@ impl ChatWidget {
                             run,
                             &app.history_revisions,
                             history_len,
+                            active_revisions,
                             app.active_cell_revision,
                         ),
                     ),
@@ -468,7 +481,7 @@ impl ChatWidget {
                     .extend(run.start + 1..run.start + run.count);
             }
             cache.superseded_todos = superseded_todos;
-            cache.history_version = app.history_version;
+            cache.history_version = projection_history_version;
             cache.history_len = history_len;
             cache.active_cell_revision = app.active_cell_revision;
             cache.active_len = active_entries.len();
@@ -504,12 +517,12 @@ impl ChatWidget {
                     .copied()
                     .map(history_entry_revision),
             );
-            if !active_entries.is_empty() {
-                let active_rev = app.active_cell_revision;
-                for i in 0..active_entries.len() {
-                    let salt = (i as u64).wrapping_add(1);
-                    cell_revisions.push(active_entry_revision(active_rev, salt));
-                }
+            for i in 0..active_entries.len() {
+                let entry_rev = active_revisions
+                    .get(i)
+                    .copied()
+                    .unwrap_or(app.active_cell_revision);
+                cell_revisions.push(active_entry_revision(entry_rev, (i as u64).wrapping_add(1)));
             }
             // Build identity mapping: filtered index == original index.
             // Reused across frames; identity maps are rebuilt only when the
@@ -551,8 +564,12 @@ impl ChatWidget {
                 } else {
                     let active_index = original - history_len;
                     filtered_cells.push(&active_entries[active_index]);
+                    let entry_rev = active_revisions
+                        .get(active_index)
+                        .copied()
+                        .unwrap_or(active_rev);
                     filtered_revs.push(active_entry_revision(
-                        active_rev,
+                        entry_rev,
                         (active_index as u64).wrapping_add(1),
                     ));
                 }
@@ -974,78 +991,6 @@ fn agent_line_summary_cell(
         output_summary: Some(tag),
         is_diff: false,
     }))
-}
-
-fn tool_run_summary_revision(
-    run: &ToolRun,
-    revisions: &[u64],
-    history_len: usize,
-    active_rev: u64,
-) -> u64 {
-    members_summary_revision(
-        0xA11C_EA5E_D00D_2692u64 ^ ((run.start as u64) << 32) ^ (run.count as u64),
-        run.start..run.start.saturating_add(run.count),
-        0,
-        revisions,
-        history_len,
-        active_rev,
-    )
-}
-
-fn members_summary_revision(
-    seed: u64,
-    members: impl Iterator<Item = usize>,
-    salt: u64,
-    revisions: &[u64],
-    history_len: usize,
-    active_rev: u64,
-) -> u64 {
-    let mut revision = seed ^ salt.rotate_left(17);
-    let mut extends_into_active = false;
-    for idx in members {
-        extends_into_active |= idx >= history_len;
-        let cell_revision = revisions
-            .get(idx)
-            .copied()
-            .map(history_entry_revision)
-            .unwrap_or_else(|| {
-                let active_idx = idx.saturating_sub(history_len);
-                active_entry_revision(active_rev, (active_idx as u64).wrapping_add(1))
-            });
-        revision = revision.rotate_left(7) ^ cell_revision;
-    }
-    revision_in_domain(revision, extends_into_active)
-}
-
-const ACTIVE_REVISION_DOMAIN: u64 = 1 << 63;
-
-fn revision_in_domain(revision: u64, active: bool) -> u64 {
-    // The top bit is exclusively a cache-domain tag. Clearing it means raw
-    // counters that differ only by bit 63 can theoretically alias within one
-    // domain after 2^63 updates; that lifetime is acceptable, while active and
-    // committed-history keys must never alias each other.
-    let payload = revision & !ACTIVE_REVISION_DOMAIN;
-    if active {
-        ACTIVE_REVISION_DOMAIN | payload
-    } else {
-        payload
-    }
-}
-
-fn history_entry_revision(revision: u64) -> u64 {
-    revision_in_domain(revision, false)
-}
-
-pub(crate) fn active_entry_revision(active_rev: u64, salt: u64) -> u64 {
-    // Active entries and committed history cells can occupy the same
-    // positional cache slot across `flush_active_cell`. Keep their revision
-    // domains distinct so the first active entry (`active_rev = 0`,
-    // `salt = 1`) cannot collide with the first history revision (`1`) and
-    // reuse a stale `running` render after cancellation.
-    let mixed = active_rev
-        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        .wrapping_add(salt);
-    revision_in_domain(mixed, true)
 }
 
 /// Build the pinned user-prompt header for the content at the top of the
@@ -5321,8 +5266,8 @@ mod tests {
             .collect::<Vec<_>>();
 
         let history_key =
-            tool_run_summary_revision(&run, &history_revisions, run.count, active_rev);
-        let active_key = tool_run_summary_revision(&run, &[], 0, active_rev);
+            tool_run_summary_revision(&run, &history_revisions, run.count, &[], active_rev);
+        let active_key = tool_run_summary_revision(&run, &[], 0, &[], active_rev);
 
         // Rotating by seven over 128 entries cancels the 128 identical domain
         // bits, reproducing the old untagged hash alias. The final domain tag
