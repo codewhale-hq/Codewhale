@@ -130,23 +130,30 @@ fn supported_language(filters: QueryFilters<'_>) -> Option<String> {
 }
 
 pub(super) fn locale_report(filters: QueryFilters<'_>) -> (Vec<DegradedReason>, Option<String>) {
-    if filters.locale.is_none() || supported_language(filters).is_some() {
+    let Some(locale) = filters.locale else {
         return (Vec::new(), None);
-    }
-    match filters.region() {
-        Some(region) => (
-            Vec::new(),
-            Some(format!(
-                "TinyFish received only the region {region} from the locale; it accepts two-letter language codes, so the language was not sent."
-            )),
-        ),
-        None => (
-            vec![DegradedReason::KnobIgnored {
-                knob: QueryKnob::Locale,
-            }],
-            None,
-        ),
-    }
+    };
+    let sent = match (supported_language(filters), filters.region()) {
+        (Some(_), Some(_)) if locale.split(['-', '_']).count() == 2 => return (Vec::new(), None),
+        (Some(_), None) if !locale.contains(['-', '_']) => return (Vec::new(), None),
+        (Some(language), Some(region)) => format!("language {language} and region {region}"),
+        (Some(language), None) => format!("language {language}"),
+        (None, Some(region)) => format!("region {region}"),
+        (None, None) => {
+            return (
+                vec![DegradedReason::KnobIgnored {
+                    knob: QueryKnob::Locale,
+                }],
+                None,
+            );
+        }
+    };
+    (
+        Vec::new(),
+        Some(format!(
+            "TinyFish received only the {sent} from the locale; it accepts a two-letter language and a two-letter country, so the rest was not sent."
+        )),
+    )
 }
 
 pub(super) fn query_pairs(query: &str, filters: QueryFilters<'_>) -> Vec<(String, String)> {
@@ -496,14 +503,37 @@ mod tests {
         context.third_party_search.set(ThirdPartySearch::Allowed);
 
         for (locale, sent, honored, noted) in [
-            ("fil", pairs(&[]), false, false),
-            ("fil-PH", pairs(&[("location", "PH")]), true, true),
-            ("en", pairs(&[("language", "en")]), true, false),
+            ("fil", pairs(&[]), false, None),
+            (
+                "fil-PH",
+                pairs(&[("location", "PH")]),
+                true,
+                Some("only the region PH from"),
+            ),
+            ("en", pairs(&[("language", "en")]), true, None),
+            (
+                "zh-Hant-TW",
+                pairs(&[("language", "zh")]),
+                true,
+                Some("only the language zh from"),
+            ),
+            (
+                "es-419",
+                pairs(&[("language", "es")]),
+                true,
+                Some("only the language es from"),
+            ),
+            (
+                "ca-ES-valencia",
+                pairs(&[("language", "ca"), ("location", "ES")]),
+                true,
+                Some("only the language ca and region ES from"),
+            ),
             (
                 "ja-JP",
                 pairs(&[("language", "ja"), ("location", "JP")]),
                 true,
-                false,
+                None,
             ),
         ] {
             let query = format!("balita {locale}");
@@ -541,10 +571,11 @@ mod tests {
             );
             let message = value["message"].as_str().expect("a message");
             assert_eq!(
-                message.contains("only the region PH"),
-                noted,
+                message.contains("TinyFish received only"),
+                noted.is_some(),
                 "{locale}: {message}"
             );
+            assert!(message.contains(noted.unwrap_or_default()), "{message}");
         }
     }
 
