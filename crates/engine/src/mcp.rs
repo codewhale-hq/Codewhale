@@ -10422,6 +10422,22 @@ pub fn init_config(path: &Path, force: bool) -> Result<McpWriteStatus> {
     })
 }
 
+pub fn insert_new_server(
+    cfg: &mut McpConfig,
+    path: &Path,
+    name: String,
+    server: McpServerConfig,
+) -> Result<()> {
+    if cfg.servers.contains_key(&name) {
+        anyhow::bail!(
+            "MCP server '{name}' already exists. Edit its entry in {} to change it.",
+            path.display()
+        );
+    }
+    cfg.servers.insert(name, server);
+    Ok(())
+}
+
 pub fn add_server_config(
     path: &Path,
     name: String,
@@ -10436,7 +10452,9 @@ pub fn add_server_config(
     validate_mcp_transport(transport.as_deref())?;
     ensure_server_name(&name, false)?;
     mutate_config(path, None, |cfg| {
-        cfg.servers.insert(
+        insert_new_server(
+            cfg,
+            path,
             name,
             McpServerConfig {
                 command,
@@ -10466,8 +10484,7 @@ pub fn add_server_config(
                 desktop_browser_verified: false,
                 allow_private_network: false,
             },
-        );
-        Ok(())
+        )
     })
     .map(|_| ())
 }
