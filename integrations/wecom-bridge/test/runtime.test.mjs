@@ -24,8 +24,8 @@ export class WSClient extends EventEmitter {
     const run = (${scenario});
     run({
       input: ${JSON.stringify(input)},
-      send: (msgid, content) => this.listeners("message")[0]({ body: {
-        msgid, chatid: "fixture-chat", from: { userid: "fixture-user" }, msgtype: "text", text: { content }
+      send: (msgid, content, fromUserId = "fixture-user") => this.listeners("message")[0]({ body: {
+        msgid, chatid: "fixture-chat", from: { userid: fromUserId }, msgtype: "text", text: { content }
       } }),
       sendMedia: (msgid, msgtype, payload) => this.listeners("message")[0]({ body: {
         msgid, chatid: "fixture-chat", from: { userid: "fixture-user" }, msgtype, [msgtype]: payload
@@ -66,7 +66,7 @@ export function resolve(specifier, context, nextResolve) {
 `;
 
 async function runBridge(t, handleRequest, {
-  scenario = async ({ send }) => send("message-1", "Send an example"), input = null, timeoutMs = 900_000, requestTimeoutMs = 15_000, initialThreadMap = null, threadMapPath = null
+  scenario = async ({ send }) => send("message-1", "Send an example"), input = null, timeoutMs = 900_000, requestTimeoutMs = 15_000, approvalTimeoutMs = null, allowlist = "fixture-user", initialThreadMap = null, threadMapPath = null
 } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), "codewhale-wecom #replies-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -97,13 +97,14 @@ async function runBridge(t, handleRequest, {
     env: {
       WECOM_BOT_ID: "fixture-bot",
       WECOM_BOT_SECRET: "fixture-secret",
-      WECOM_CHAT_ALLOWLIST: "fixture-user",
+      WECOM_CHAT_ALLOWLIST: allowlist,
       WECOM_THREAD_MAP_PATH: mapPath,
       CODEWHALE_RUNTIME_TOKEN: "fixture-token",
       CODEWHALE_RUNTIME_URL: `http://127.0.0.1:${server.address().port}`,
       CODEWHALE_WORKSPACE: dir,
       CODEWHALE_TURN_TIMEOUT_MS: String(timeoutMs),
       CODEWHALE_RUNTIME_REQUEST_TIMEOUT_MS: String(requestTimeoutMs),
+      ...(approvalTimeoutMs !== null ? { WECOM_APPROVAL_TIMEOUT_MS: String(approvalTimeoutMs) } : {}),
     },
   });
   const receipt = stdout.split("\n").find((line) => line.startsWith("REPLIES "));
@@ -1874,8 +1875,8 @@ test("recovery preserves claim on retryable stream.end, skips settled approvals,
       chats: { "fixture-chat": { threadId: "thread-1", lastSeq: 0, activeTurnId: null } },
       threadOwners: [{ threadId: "thread-1", chatId: "fixture-chat", scope: "" }],
       inflight: {
-        "fixture-chat:msg-retry-sse": JSON.stringify({ kind: "turn", threadId: "thread-1", operationKey: retryOpKey, sinceSeq: 0, retryable: true, at: Date.now() }),
-        "fixture-chat:msg-switch-rec": JSON.stringify({ kind: "turn", threadId: "thread-1", operationKey: switchOpKey, sinceSeq: 0, retryable: true, at: Date.now() })
+        "fixture-chat:msg-retry-sse": JSON.stringify({ kind: "turn", threadId: "thread-1", operationKey: retryOpKey, actorId: "wecom-user:fixture-user", sinceSeq: 0, retryable: true, at: Date.now() }),
+        "fixture-chat:msg-switch-rec": JSON.stringify({ kind: "turn", threadId: "thread-1", operationKey: switchOpKey, actorId: "wecom-user:fixture-user", sinceSeq: 0, retryable: true, at: Date.now() })
       },
       messages: []
     },
@@ -1983,8 +1984,8 @@ test("already-switched terminal recovery preserves claim until resume, unresolve
         { threadId: "thread-2", chatId: "fixture-chat", scope: "" }
       ],
       inflight: {
-        "fixture-chat:msg-switched-term": JSON.stringify({ kind: "turn", threadId: "thread-1", operationKey: switchedKey, sinceSeq: 3, retryable: true, at: Date.now() }),
-        "fixture-chat:msg-replay-term": JSON.stringify({ kind: "turn", threadId: "thread-1", operationKey: replayKey, sinceSeq: 5, retryable: true, at: Date.now() }),
+        "fixture-chat:msg-switched-term": JSON.stringify({ kind: "turn", threadId: "thread-1", operationKey: switchedKey, actorId: "wecom-user:fixture-user", sinceSeq: 3, retryable: true, at: Date.now() }),
+        "fixture-chat:msg-replay-term": JSON.stringify({ kind: "turn", threadId: "thread-1", operationKey: replayKey, actorId: "wecom-user:fixture-user", sinceSeq: 5, retryable: true, at: Date.now() }),
         "fixture-chat:msg-malformed-yes": JSON.stringify({ kind: "approval", approvalId: "approval-malformed", at: Date.now() })
       },
       messages: []
@@ -2060,7 +2061,7 @@ test("failed approval snapshot does not kill a healthy turn stream and retry kee
       chats: { "fixture-chat": { threadId: "thread-1", lastSeq: 0, activeTurnId: null } },
       threadOwners: [{ threadId: "thread-1", chatId: "fixture-chat", scope: "" }],
       inflight: {
-        "fixture-chat:msg-keep-cursor": JSON.stringify({ kind: "turn", threadId: "thread-1", operationKey: retryKey, sinceSeq: 5, retryable: true, at: Date.now() })
+        "fixture-chat:msg-keep-cursor": JSON.stringify({ kind: "turn", threadId: "thread-1", operationKey: retryKey, actorId: "wecom-user:fixture-user", sinceSeq: 5, retryable: true, at: Date.now() })
       },
       messages: []
     },
@@ -2205,10 +2206,11 @@ test("abrupt SSE EOF invalidates pending approval snapshot checks before redeliv
   }, {
     requestTimeoutMs: 500,
     initialThreadMap: {
-      chats: { "fixture-chat": { threadId: "thread-1", lastSeq: 0, activeTurnId: null, turnOrigins: { "turn-eof-1": { actorId: "wecom-user:fixture-user" } } } },
+      chats: { "fixture-chat": { threadId: "thread-1", lastSeq: 0, activeTurnId: null } },
+      turnOrigins: [{ chatId: "fixture-chat", threadId: "thread-1", turnId: "turn-eof-1", actorId: "wecom-user:fixture-user" }],
       threadOwners: [{ threadId: "thread-1", chatId: "fixture-chat", scope: "" }],
       inflight: {
-        "fixture-chat:msg-eof-redeliver": JSON.stringify({ kind: "turn", threadId: "thread-1", operationKey: retryKey, sinceSeq: 0, retryable: true, at: Date.now() })
+        "fixture-chat:msg-eof-redeliver": JSON.stringify({ kind: "turn", threadId: "thread-1", operationKey: retryKey, actorId: "wecom-user:fixture-user", sinceSeq: 0, retryable: true, at: Date.now() })
       },
       messages: []
     },
@@ -2232,4 +2234,269 @@ test("abrupt SSE EOF invalidates pending approval snapshot checks before redeliv
   assert.deepEqual(approvedIds, ["approval-b"]);
   assert.ok(!calls.some((call) => call.text.includes("approval_id=approval-a")));
   assert.ok(calls.some((call) => call.messageId === "msg-eof-redeliver" && call.text === "redelivered-b-ok"));
+});
+
+test("wecom: inflight turn recovery refuses cross-sender redelivery without contacting turn-operations", async (t) => {
+  const opKey = createHash("sha256").update("wecom:fixture-chat:thread-1:msg-cross-sender").digest("hex");
+  const requests = [];
+  const { calls } = await runBridge(t, (route) => {
+    requests.push(route);
+    if (route === "GET /v1/runtime/info") {
+      return { capabilities: { turn_operation_idempotency: true, turn_operation_lookup: true } };
+    }
+    if (route === "GET /v1/threads/thread-1") {
+      return { latest_seq: 0, turns: [] };
+    }
+    return undefined;
+  }, {
+    allowlist: "alice,mallory",
+    initialThreadMap: {
+      chats: { "fixture-chat": { threadId: "thread-1", lastSeq: 0, activeTurnId: null } },
+      turnOrigins: [{ chatId: "fixture-chat", threadId: "thread-1", turnId: "turn-alice", actorId: "wecom-user:alice" }],
+      threadOwners: [{ threadId: "thread-1", chatId: "fixture-chat", scope: "" }],
+      inflight: {
+        "fixture-chat:msg-cross-sender": JSON.stringify({
+          kind: "turn",
+          threadId: "thread-1",
+          operationKey: opKey,
+          actorId: "wecom-user:alice",
+          sinceSeq: 0,
+          at: Date.now()
+        })
+      },
+      messages: []
+    },
+    scenario: async ({ send }) => {
+      await send("msg-cross-sender", "replay alice prompt", "mallory");
+    }
+  });
+
+  assert.ok(!requests.some((route) => route.includes("/turn-operations/")));
+  assert.ok(calls.some((call) => /belongs to another sender/i.test(call.text)));
+});
+
+test("wecom: inflight turn recovery refuses a boundThreadId this chat no longer owns", async (t) => {
+  const opKey = createHash("sha256").update("wecom:fixture-chat:thread-other:msg-unowned").digest("hex");
+  const requests = [];
+  const { calls } = await runBridge(t, (route) => {
+    requests.push(route);
+    if (route === "GET /v1/runtime/info") {
+      return { capabilities: { turn_operation_idempotency: true, turn_operation_lookup: true } };
+    }
+    if (route === "GET /v1/threads/thread-owned") {
+      return { latest_seq: 0, turns: [] };
+    }
+    return undefined;
+  }, {
+    initialThreadMap: {
+      chats: { "fixture-chat": { threadId: "thread-owned", lastSeq: 0, activeTurnId: null } },
+      turnOrigins: [],
+      threadOwners: [{ threadId: "thread-owned", chatId: "fixture-chat", scope: "" }],
+      inflight: {
+        "fixture-chat:msg-unowned": JSON.stringify({
+          kind: "turn",
+          threadId: "thread-other",
+          operationKey: opKey,
+          actorId: "wecom-user:fixture-user",
+          sinceSeq: 0,
+          at: Date.now()
+        })
+      },
+      messages: []
+    },
+    scenario: async ({ send }) => {
+      await send("msg-unowned", "recover foreign thread");
+    }
+  });
+
+  assert.ok(!requests.some((route) => route.includes("thread-other")));
+  assert.ok(calls.some((call) => /no longer owns/i.test(call.text)));
+});
+
+test("wecom: item.delta and parallel approval.required events both deliver approval prompts", async (t) => {
+  const { calls } = await runBridge(t, (route, response) => {
+    if (route === "GET /v1/runtime/info") {
+      return { capabilities: { turn_operation_idempotency: true, turn_operation_lookup: true } };
+    }
+    if (route === "POST /v1/threads") return { id: "thread-1" };
+    if (route === "GET /v1/threads/thread-1") {
+      return {
+        latest_seq: 0,
+        turns: [],
+        pending_approvals: [
+          { id: "appr-1", turn_id: "turn-1", tool_name: "shell" },
+          { id: "appr-2", turn_id: "turn-1", tool_name: "shell" }
+        ]
+      };
+    }
+    if (route === "POST /v1/threads/thread-1/turns") return { turn: { id: "turn-1" } };
+    if (route === "GET /v1/threads/thread-1/events") {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      writeEvents(response, 1, 1, [
+        ["approval.required", { approval_id: "appr-1", tool_name: "shell" }],
+        delta("working while waiting"),
+        ["approval.required", { approval_id: "appr-2", tool_name: "shell" }],
+      ]);
+      setTimeout(() => {
+        writeEvents(response, 1, 4, [terminal("completed")]);
+        response.end();
+      }, 150);
+      return;
+    }
+    return undefined;
+  }, {
+    scenario: async ({ send }) => {
+      await send("msg-parallel-approvals", "run parallel tools");
+    }
+  });
+
+  assert.ok(calls.some((call) => call.text.includes("approval_id=appr-1")));
+  assert.ok(calls.some((call) => call.text.includes("approval_id=appr-2")));
+});
+
+test("wecom: expired persisted approval claim is cleared instead of replayed", async (t) => {
+  const requests = [];
+  await runBridge(t, (route, response) => {
+    requests.push(route);
+    if (route === "GET /v1/runtime/info") {
+      return { capabilities: { turn_operation_idempotency: true, turn_operation_lookup: true } };
+    }
+    if (route === "GET /v1/threads/thread-1") return { latest_seq: 0, turns: [] };
+    if (route === "POST /v1/threads/thread-1/turns") return { turn: { id: "turn-2" } };
+    if (route === "GET /v1/threads/thread-1/events") {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      writeEvents(response, 1, 1, [delta("treated as prompt"), terminal("completed")]);
+      response.end();
+      return;
+    }
+    return undefined;
+  }, {
+    approvalTimeoutMs: 500,
+    initialThreadMap: {
+      chats: { "fixture-chat": { threadId: "thread-1", lastSeq: 0, activeTurnId: null } },
+      turnOrigins: [{ chatId: "fixture-chat", threadId: "thread-1", turnId: "turn-1", actorId: "wecom-user:fixture-user" }],
+      threadOwners: [{ threadId: "thread-1", chatId: "fixture-chat", scope: "" }],
+      inflight: {
+        "fixture-chat:msg-stale-yes": JSON.stringify({
+          kind: "approval",
+          approvalId: "stale-approval-1",
+          decision: "allow",
+          at: Date.now() - 10_000
+        })
+      },
+      messages: []
+    },
+    scenario: async ({ send }) => {
+      await send("msg-stale-yes", "yes");
+    }
+  });
+
+  assert.ok(!requests.some((route) => route.includes("/v1/approvals/stale-approval-1")));
+});
+
+test("wecom: an expired approval redelivery never answers a newer pending approval", async (t) => {
+  const approvals = [];
+  let stream;
+  const { calls } = await runBridge(t, (route, response) => {
+    if (route.startsWith("POST /v1/approvals/")) {
+      approvals.push(route);
+      return {};
+    }
+    if (route === "GET /v1/runtime/info") {
+      return { capabilities: { turn_operation_idempotency: true, turn_operation_lookup: true } };
+    }
+    if (route === "GET /v1/threads/thread-1") {
+      return {
+        latest_seq: 0,
+        turns: stream ? [{ id: "turn-1", status: "in_progress" }] : [],
+        pending_approvals: stream ? [{ id: "appr-new", turn_id: "turn-1", tool_name: "shell" }] : []
+      };
+    }
+    if (route === "POST /v1/threads/thread-1/turns") return { turn: { id: "turn-1" } };
+    if (route === "GET /v1/threads/thread-1/events") {
+      stream = response;
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      writeEvents(response, 1, 1, [["approval.required", { approval_id: "appr-new", tool_name: "shell" }]]);
+      return;
+    }
+    if (route === "POST /fixture/finish") {
+      writeEvents(stream, 1, 2, [terminal("completed")]);
+      stream.end();
+      return {};
+    }
+    return undefined;
+  }, {
+    initialThreadMap: {
+      chats: { "fixture-chat": { threadId: "thread-1", lastSeq: 0, activeTurnId: null } },
+      turnOrigins: [],
+      threadOwners: [{ threadId: "thread-1", chatId: "fixture-chat", scope: "" }],
+      inflight: {
+        "fixture-chat:msg-stale-yes": JSON.stringify({
+          kind: "approval",
+          approvalId: "appr-old",
+          at: Date.now() - 600_000
+        })
+      },
+      messages: []
+    },
+    scenario: async ({ send, onReply, control }) => {
+      let prompted;
+      const approvalPrompt = new Promise((resolve) => { prompted = resolve; });
+      onReply(({ text }) => { if (text.includes("approval_id=appr-new")) prompted(); });
+      const turn = send("msg-new-prompt", "run a tool");
+      await approvalPrompt;
+      await send("msg-stale-yes", "yes");
+      await control("/fixture/finish");
+      await turn;
+      return {};
+    }
+  });
+
+  assert.deepEqual(approvals, []);
+  assert.ok(calls.some((call) => call.messageId === "msg-stale-yes" && /expired/i.test(call.text)));
+});
+
+test("wecom: a full claim list retires old claims as handled instead of running them again", async (t) => {
+  const inflight = {};
+  for (let index = 0; index < 500; index += 1) {
+    inflight[`fixture-chat:old-${index}`] = JSON.stringify({
+      kind: "turn",
+      threadId: "thread-1",
+      operationKey: `op-${index}`,
+      actorId: "wecom-user:fixture-user",
+      at: index + 1
+    });
+  }
+  let turns = 0;
+  await runBridge(t, (route, response) => {
+    if (route === "GET /v1/runtime/info") {
+      return { capabilities: { turn_operation_idempotency: true, turn_operation_lookup: true } };
+    }
+    if (route === "GET /v1/threads/thread-1") return { latest_seq: 0, turns: [] };
+    if (route === "POST /v1/threads/thread-1/turns") {
+      turns += 1;
+      return { turn: { id: `turn-${turns}` } };
+    }
+    if (route === "GET /v1/threads/thread-1/events") {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      writeEvents(response, 1, turns, [delta("done"), terminal("completed")]);
+      response.end();
+      return;
+    }
+    return undefined;
+  }, {
+    initialThreadMap: {
+      chats: { "fixture-chat": { threadId: "thread-1", lastSeq: 0, activeTurnId: null } },
+      turnOrigins: [],
+      threadOwners: [{ threadId: "thread-1", chatId: "fixture-chat", scope: "" }],
+      inflight,
+      messages: []
+    },
+    scenario: async ({ send }) => {
+      await send("msg-new", "one more prompt");
+      await send("old-0", "replayed prompt");
+    }
+  });
+
+  assert.equal(turns, 1);
 });

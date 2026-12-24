@@ -638,3 +638,51 @@ test("synchronous serialization failure rolls back claim before follow-up save",
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("createRuntimeClient preserves HTTP status on truncated non-2xx body and preserves AbortError on caller abort", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    const { createRuntimeClient } = await import("../src/lib.mjs");
+    const client = createRuntimeClient({
+      runtimeUrl: "http://127.0.0.1:1",
+      runtimeToken: "secret-token",
+      runtimeRequestTimeoutMs: 5000
+    });
+
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 503,
+      headers: new Headers(),
+      body: {
+        async *[Symbol.asyncIterator]() {
+          throw new Error("premature close");
+        }
+      }
+    });
+    await assert.rejects(
+      client.runtimeJson("/v1/health"),
+      (err) => err?.status === 503 && /premature close/.test(err.message)
+    );
+
+    const controller = new AbortController();
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 503,
+      headers: new Headers(),
+      body: {
+        async *[Symbol.asyncIterator]() {
+          controller.abort();
+          const abortErr = new Error("The operation was aborted");
+          abortErr.name = "AbortError";
+          throw abortErr;
+        }
+      }
+    });
+    await assert.rejects(
+      client.runtimeJson("/v1/health", { signal: controller.signal }),
+      (err) => err?.name === "AbortError"
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

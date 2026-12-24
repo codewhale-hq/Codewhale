@@ -367,7 +367,8 @@ async function runPrompt(chatId, prompt, identity) {
       await threadStore.finishObservedTurn(chatId, state.threadId, turnId);
     }
   } catch (error) {
-    if (!controller?.signal.aborted || error?.name !== "AbortError") throw error;
+    const aborted = error?.name === "AbortError" || error?.cause?.name === "AbortError";
+    if (!controller?.signal.aborted || !aborted) throw error;
   } finally {
     if (hasTasks && activeTurnTasks.get(chatId) === task) activeTurnTasks.delete(chatId);
   }
@@ -470,7 +471,8 @@ async function reattachActiveTurns(onlyThreadIds = null) {
           });
         }
       } catch (error) {
-        if (!controller?.signal.aborted || error?.name !== "AbortError") {
+        const aborted = error?.name === "AbortError" || error?.cause?.name === "AbortError";
+        if (!controller?.signal.aborted || !aborted) {
           console.error(`failed to reattach Feishu turn ${turnId} for ${chatId}`, errorText(error));
         }
       } finally {

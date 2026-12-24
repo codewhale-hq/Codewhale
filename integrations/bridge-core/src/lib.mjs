@@ -983,7 +983,12 @@ export function createRuntimeClient({ runtimeUrl, runtimeToken, runtimeRequestTi
     try {
       body = await readJsonSafe(response);
     } catch (readError) {
-      if (!response.ok) {
+      if (
+        !response.ok &&
+        !options.signal?.aborted &&
+        readError?.name !== "AbortError" &&
+        readError?.name !== "TimeoutError"
+      ) {
         const error = new Error(compactRuntimeError(response.status, readError?.message || "failed to read response body"));
         error.status = response.status;
         error.cause = readError;

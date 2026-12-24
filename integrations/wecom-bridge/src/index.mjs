@@ -49,6 +49,7 @@ const inFlightPromptMessages = new Set();
 const handledPromptMessages = new Set();
 const activeObserverTurns = new Map();
 const pendingImplicitThreadCreates = new Map();
+const MAX_UNFINISHED_CLAIMS = 500;
 
 const config = {
   botId: requiredEnv("WECOM_BOT_ID"),
@@ -381,7 +382,19 @@ async function handleCommand(chatId, command, frame) {
       // pending turn and its durable initiating human still decide authority.
       const pending = pendingApprovals.has(chatId) ? pendingApprovals.get(chatId) : null;
       const livePending = pending && Date.now() - pending.timestamp < config.approvalTimeoutMs ? pending : null;
-      const targetApprovalId = livePending?.approvalId || persistedApproval?.approvalId || null;
+      const livePersistedApproval = persistedApproval &&
+        Number.isFinite(Number(persistedApproval.at)) &&
+        Date.now() - Number(persistedApproval.at) < config.approvalTimeoutMs
+        ? persistedApproval
+        : null;
+      if (persistedApproval && !livePersistedApproval && promptDedupeKey) {
+        if (typeof threadStore?.completeMessage === "function") {
+          await threadStore.completeMessage(promptDedupeKey).catch(() => {});
+        }
+        await replyText(frame, "That approval request expired. Answer the current prompt with a new message.");
+        return;
+      }
+      const targetApprovalId = livePending?.approvalId || livePersistedApproval?.approvalId || null;
       if (!hasNonApprovalInflight && targetApprovalId) {
         const decision = isApprovalResponse(action.prompt)
           ? "allow"
@@ -392,7 +405,7 @@ async function handleCommand(chatId, command, frame) {
           let finalizeApprovalClaim = false;
           try {
             if (promptDedupeKey) {
-              if (persistedApproval && livePending && persistedApproval.approvalId !== livePending.approvalId) {
+              if (livePersistedApproval && livePending && livePersistedApproval.approvalId !== livePending.approvalId) {
                 if (typeof threadStore?.completeMessage === "function") {
                   await threadStore.completeMessage(promptDedupeKey).catch(() => {});
                 } else if (typeof threadStore?.recordMessage === "function") {
@@ -408,8 +421,11 @@ async function handleCommand(chatId, command, frame) {
                 }
                 return;
               }
-              const approvalId = persistedApproval ? persistedApproval.approvalId : targetApprovalId;
+              const approvalId = livePersistedApproval ? livePersistedApproval.approvalId : targetApprovalId;
               if (persistedInflight && typeof threadStore?.save === "function") {
+                const hadPrevious = Object.hasOwn(persistedInflight, promptDedupeKey);
+                const previousValue = hadPrevious ? persistedInflight[promptDedupeKey] : undefined;
+                const restoreRetired = hadPrevious ? () => {} : retireOldestClaims(persistedInflight);
                 persistedInflight[promptDedupeKey] = JSON.stringify({
                   kind: "approval",
                   approvalId,
@@ -419,6 +435,12 @@ async function handleCommand(chatId, command, frame) {
                 try {
                   await threadStore.save();
                 } catch {
+                  if (hadPrevious) {
+                    persistedInflight[promptDedupeKey] = previousValue;
+                  } else {
+                    delete persistedInflight[promptDedupeKey];
+                  }
+                  restoreRetired();
                   await replyText(frame, "Failed to save approval state; please retry.");
                   return;
                 }
@@ -432,7 +454,7 @@ async function handleCommand(chatId, command, frame) {
                 }
               }
             }
-            const approvalId = persistedApproval ? persistedApproval.approvalId : targetApprovalId;
+            const approvalId = livePersistedApproval ? livePersistedApproval.approvalId : targetApprovalId;
             const action2 = { kind: "approval", decision, approvalId };
             try {
               if (await decideApproval(chatId, action2, frame)) {
@@ -559,6 +581,34 @@ async function ensureThread(chatId, { forceNew = false, signal } = {}) {
   return createPromise;
 }
 
+function retireOldestClaims(inflightMap) {
+  const overflow = Object.keys(inflightMap).length - (MAX_UNFINISHED_CLAIMS - 1);
+  if (overflow <= 0) return () => {};
+  const retired = Object.entries(inflightMap)
+    .map(([key, raw]) => {
+      if (typeof raw !== "string" || !raw.startsWith("{")) {
+        return { key, raw, at: Date.parse(raw) || 0, retryable: false };
+      }
+      try {
+        const claim = JSON.parse(raw);
+        const retryable = claim?.retryable === true || claim?.kind === "approval";
+        return { key, raw, at: Number(claim?.at || 0), retryable };
+      } catch {
+        return { key, raw, at: 0, retryable: false };
+      }
+    })
+    .sort((a, b) => Number(b.retryable) - Number(a.retryable) || a.at - b.at)
+    .slice(0, overflow);
+  const keys = new Set(retired.map((claim) => claim.key));
+  for (const key of keys) delete inflightMap[key];
+  threadStore.data.messages = [...(threadStore.data.messages || []).filter((key) => !keys.has(key)), ...keys]
+    .slice(-threadStore.options.messageLimit);
+  return () => {
+    for (const claim of retired) inflightMap[claim.key] = claim.raw;
+    threadStore.data.messages = threadStore.data.messages.filter((key) => !keys.has(key));
+  };
+}
+
 function turnActor(identity) {
   return identity?.userId ? `wecom-user:${identity.userId}` : "";
 }
@@ -596,39 +646,29 @@ async function runPrompt(chatId, prompt, frame) {
         if (persistedMessages?.includes(promptDedupeKey) || Object.hasOwn(inflightMap, promptDedupeKey)) {
           return false;
         }
-        if (Object.keys(inflightMap).length >= 500 && typeof threadStore?.completeMessage === "function") {
-          const retryableEntries = [];
-          for (const [key, raw] of Object.entries(inflightMap)) {
-            if (key === promptDedupeKey || typeof raw !== "string" || !raw.startsWith("{")) continue;
-            try {
-              const parsed = JSON.parse(raw);
-              if (parsed?.retryable === true) {
-                retryableEntries.push([key, Number(parsed.at || 0)]);
-              }
-            } catch {}
-          }
-          retryableEntries.sort((a, b) => a[1] - b[1]);
-          const targetRetire = Math.max(1, Object.keys(inflightMap).length - 499);
-          for (const [oldKey] of retryableEntries.slice(0, targetRetire)) {
-            await threadStore.completeMessage(oldKey).catch(() => {});
-          }
-        }
-        if (persistedMessages?.includes(promptDedupeKey) || Object.hasOwn(inflightMap, promptDedupeKey)) {
-          return false;
-        }
-        inflightMap[promptDedupeKey] = metadata ? JSON.stringify(metadata) : new Date().toISOString();
+        const restoreRetired = retireOldestClaims(inflightMap);
+        inflightMap[promptDedupeKey] = metadata
+          ? JSON.stringify({ at: Date.now(), ...metadata })
+          : new Date().toISOString();
         try {
           await threadStore.save();
         } catch (saveError) {
           delete inflightMap[promptDedupeKey];
+          restoreRetired();
           throw saveError;
         }
         durablePrePostClaimed = true;
         return true;
       }
       if (metadata && Object.hasOwn(inflightMap, promptDedupeKey)) {
-        inflightMap[promptDedupeKey] = JSON.stringify(metadata);
-        await threadStore.save();
+        const previousValue = inflightMap[promptDedupeKey];
+        inflightMap[promptDedupeKey] = JSON.stringify({ at: Date.now(), ...metadata });
+        try {
+          await threadStore.save();
+        } catch (saveError) {
+          inflightMap[promptDedupeKey] = previousValue;
+          throw saveError;
+        }
       }
       return true;
     }
@@ -787,6 +827,20 @@ async function runPrompt(chatId, prompt, frame) {
       break admission;
     }
     if (existingInflight?.kind === "turn" && boundThreadId && boundOpKey && supportsOperationLookup) {
+      if (typeof existingInflight.actorId !== "string" || !existingInflight.actorId || existingInflight.actorId !== actorId) {
+        deferredReply = "This interrupted message belongs to another sender and cannot be recovered.";
+        break admission;
+      }
+      if (typeof threadStore?.ownershipPending === "function" && threadStore.ownershipPending(chatId, boundThreadId)) {
+        deferredReply =
+          "This message was interrupted while thread ownership is still settling; check /threads before retrying.";
+        break admission;
+      }
+      if (typeof threadStore?.ownsThread === "function" && !threadStore.ownsThread(chatId, boundThreadId)) {
+        await markPromptSubmitted();
+        deferredReply = "This message belonged to a thread this chat no longer owns.";
+        break admission;
+      }
       const recController = typeof AbortController === "function" ? new AbortController() : null;
       const recTimer = recController ? setTimeout(() => recController.abort(), Math.min(admissionTimeoutMs, 5_000)) : null;
       let recStatus = null;
@@ -825,6 +879,8 @@ async function runPrompt(chatId, prompt, frame) {
               kind: "turn",
               threadId: boundThreadId,
               operationKey: boundOpKey,
+              actorId: existingInflight.actorId,
+              originRecorded: existingInflight?.originRecorded === true,
               sinceSeq: Number.isInteger(existingInflight?.sinceSeq) && existingInflight.sinceSeq >= 0
                 ? existingInflight.sinceSeq
                 : 0,
@@ -960,7 +1016,7 @@ async function runPrompt(chatId, prompt, frame) {
       await markPromptSubmitted();
       deferredReply = `[running] forwarded to the active turn: ${prompt.slice(0, 80)}`;
     } catch (steerError) {
-      if (typeof steerError?.status !== "number" || steerError.status === 502 || steerError.status === 504) {
+      if (typeof steerError?.status !== "number" || steerError.status === 500 || steerError.status === 502 || steerError.status === 504) {
         await markPromptSubmitted();
       } else if (existingInflightRaw !== null) {
         durablePrePostClaimed = false;
@@ -1019,7 +1075,7 @@ async function runPrompt(chatId, prompt, frame) {
   );
 
   const persistedSinceSeq = hasSavedTurnClaim ? existingInflight.sinceSeq : sinceSeq;
-  if (!await claimDurablePrePost({ kind: "turn", threadId: state.threadId, operationKey, sinceSeq: persistedSinceSeq })) break admission;
+  if (!await claimDurablePrePost({ kind: "turn", threadId: state.threadId, operationKey, actorId, sinceSeq: persistedSinceSeq })) break admission;
   if (!sameBinding()) {
     await handlePrePostThreadSwitch();
     break admission;
@@ -1123,6 +1179,7 @@ async function runPrompt(chatId, prompt, frame) {
             kind: "turn",
             threadId: state.threadId,
             operationKey,
+            actorId,
             sinceSeq: hasSavedTurnClaim ? existingInflight.sinceSeq : sinceSeq,
             retryable: true,
             at: Date.now()
@@ -1167,11 +1224,11 @@ async function runPrompt(chatId, prompt, frame) {
     deferredReply = `Turn ${turnId} is already running.`;
     break admission;
   }
-  // A turn the Runtime accepted keeps streaming even when its origin cannot be
-  // recorded; its approvals then fail closed and are decided from the TUI.
+  let originRecorded = existingInflight?.originRecorded === true;
   if (!isTerminalTurn && sameBinding()) {
-    if (turnId && actorId) {
+    if (turnId && actorId && !(recoveredExistingTurn && originRecorded)) {
       await threadStore.recordTurnOrigin(chatId, state.threadId, turnId, actorId);
+      originRecorded = true;
     }
     if (sameBinding()) {
       await threadStore.patchChat(chatId, {
@@ -1189,6 +1246,8 @@ async function runPrompt(chatId, prompt, frame) {
       kind: "turn",
       threadId: state.threadId,
       operationKey: operationKey || existingInflight?.operationKey || null,
+      actorId: existingInflight?.actorId || actorId,
+      originRecorded,
       sinceSeq,
       turnId,
       accepted: true,
@@ -1325,10 +1384,14 @@ async function streamTurnEvents(chatId, frame, threadId, turnId, sinceSeq, optio
         const inspectLine = (line) => {
           if (!line.startsWith("data:")) return;
           const raw = line.slice(5).trim();
-          if (!raw || !raw.includes("approval.decided")) return;
+          if (!raw || (!raw.includes("approval.decided") && !raw.includes("approval.timeout"))) return;
           try {
             const parsed = JSON.parse(raw);
-            if (parsed?.event === "approval.decided" && (!turnId || parsed?.turn_id === turnId)) {
+            if (
+              (parsed?.event === "approval.decided" || parsed?.event === "approval.timeout") &&
+              (!parsed?.thread_id || parsed.thread_id === threadId) &&
+              (!turnId || parsed?.turn_id === turnId)
+            ) {
               const decidedId = parsed?.payload?.approval_id || parsed?.payload?.id;
               if (typeof decidedId === "string" && decidedId) {
                 decidedApprovalIds.add(decidedId);
@@ -1366,7 +1429,6 @@ async function streamTurnEvents(chatId, frame, threadId, turnId, sinceSeq, optio
     timeoutMs: config.turnTimeoutMs,
     saveCursor: (cursor) => patchTurnCursor(threadStore, chatId, threadId, turnId, cursor),
     onDelta: async (text) => {
-      latestApprovalSeq += 1;
       if (!previewLimitReached) {
         previewLimitReached = splitReply(text).length > 1;
         if (!previewLimitReached) await streamer.update(text, false).catch(() => {});
@@ -1378,20 +1440,20 @@ async function streamTurnEvents(chatId, frame, threadId, turnId, sinceSeq, optio
       const approvalId = approval.approval_id || approval.id;
       if (!approvalId || decidedApprovalIds.has(approvalId)) return;
       const myApprovalSeq = ++latestApprovalSeq;
-      const isActiveApprovalTurn = () => {
-        if (turnEnded || myApprovalSeq !== latestApprovalSeq || decidedApprovalIds.has(approvalId)) return false;
+      const isApprovalStillLive = () => {
+        if (turnEnded || decidedApprovalIds.has(approvalId)) return false;
         const current = threadStore.data?.chats?.[chatId];
         return Boolean(turnId) &&
           current?.threadId === threadId &&
           (current?.activeTurnId === undefined || current?.activeTurnId === turnId);
       };
-      if (!isActiveApprovalTurn()) return;
+      if (!isApprovalStillLive()) return;
       const check = (async () => {
         if (typeof runtimeJson === "function") {
           let pendingList = null;
           let lastError = null;
           for (let attempt = 0; attempt < 3; attempt += 1) {
-            if (!isActiveApprovalTurn()) return;
+            if (!isApprovalStillLive()) return;
             const attemptController = typeof AbortController === "function" ? new AbortController() : null;
             const onOuterAbort = () => attemptController?.abort();
             if (attemptController && approvalAbort) {
@@ -1423,7 +1485,7 @@ async function streamTurnEvents(chatId, frame, threadId, turnId, sinceSeq, optio
               break;
             } catch (error) {
               lastError = error;
-              if (attempt < 2 && isActiveApprovalTurn()) {
+              if (attempt < 2 && isApprovalStillLive()) {
                 await new Promise((resolve) => setTimeout(resolve, 50));
               }
             } finally {
@@ -1442,13 +1504,15 @@ async function streamTurnEvents(chatId, frame, threadId, turnId, sinceSeq, optio
           );
           if (!stillPending) return;
         }
-        if (!isActiveApprovalTurn()) return;
-        pendingApprovals.set(chatId, {
-          approvalId,
-          toolName: approval.tool_name || "unknown",
-          description: approval.description || "",
-          timestamp: Date.now()
-        });
+        if (!isApprovalStillLive()) return;
+        if (myApprovalSeq === latestApprovalSeq) {
+          pendingApprovals.set(chatId, {
+            approvalId,
+            toolName: approval.tool_name || "unknown",
+            description: approval.description || "",
+            timestamp: Date.now()
+          });
+        }
         await replyText(
           frame,
           [
@@ -1463,7 +1527,7 @@ async function streamTurnEvents(chatId, frame, threadId, turnId, sinceSeq, optio
           ]
             .filter(Boolean)
             .join("\n"),
-          isActiveApprovalTurn
+          isApprovalStillLive
         );
       })()
         .catch(() => {})
