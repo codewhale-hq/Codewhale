@@ -65,6 +65,7 @@ impl McpConnection {
             authority_revocation_reason: Arc::clone(&self.authority_revocation_reason),
             authority_watch: None,
             catalog_generation: self.catalog_generation,
+            connect_sequence: self.connect_sequence,
             catalog_revision: self.catalog_revision,
             catalog_fresh_until: None,
             catalog_stale: false,

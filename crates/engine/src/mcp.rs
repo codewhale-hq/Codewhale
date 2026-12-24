@@ -38,6 +38,7 @@ pub mod oauth;
 mod order;
 pub mod plugin_bearer;
 mod pool_refresh;
+pub(crate) use pool_refresh::BackgroundConnectSettlement;
 pub use pool_refresh::McpReadScope;
 pub mod process_broker;
 pub mod project_authority;
@@ -2221,6 +2222,7 @@ pub struct McpConnection {
     /// Pool catalog generation that created/last authorized this connection.
     /// Directly constructed test connections use zero until inserted.
     catalog_generation: u64,
+    connect_sequence: u64,
     /// Bumped whenever an in-place revalidation changes this catalog, so a
     /// route resolved against the previous catalog cannot execute.
     catalog_revision: u64,
@@ -2232,6 +2234,56 @@ pub struct McpConnection {
     /// connection itself, to attest a person's card decision on a call.
     decision_key: Option<[u8; 32]>,
     call_lane: Option<Arc<McpCallLane>>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+struct IdleTransport;
+
+#[cfg(any(test, feature = "test-support"))]
+#[async_trait::async_trait]
+impl McpTransport for IdleTransport {
+    async fn send(&mut self, _msg: Vec<u8>) -> Result<()> {
+        Ok(())
+    }
+    async fn recv(&mut self) -> Result<Vec<u8>> {
+        anyhow::bail!("idle test transport has no responses")
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl McpConnection {
+    fn ready_for_tests(name: &str, config: McpServerConfig) -> Self {
+        Self {
+            workspace_generation: None,
+            auth_context: process_mcp_auth_context(),
+            name: name.to_string(),
+            transport: Box::new(IdleTransport),
+            tools: Vec::new(),
+            resources: Vec::new(),
+            resource_templates: Vec::new(),
+            prompts: Vec::new(),
+            skills: Vec::new(),
+            skills_extension: false,
+            request_id: AtomicU64::new(1),
+            state: ConnectionState::Ready,
+            config,
+            runtime_registration: None,
+            server_capabilities: None,
+            instructions: None,
+            discovery_timeout: Duration::from_secs(codewhale_mcp::config::default_connect_timeout()),
+            read_timeout_secs: codewhale_mcp::config::default_read_timeout(),
+            cancel_token: tokio_util::sync::CancellationToken::new(),
+            authority_revocation_reason: Arc::new(std::sync::Mutex::new(None)),
+            authority_watch: None,
+            catalog_generation: 0,
+            connect_sequence: 0,
+            catalog_revision: 0,
+            catalog_fresh_until: None,
+            catalog_stale: false,
+            decision_key: None,
+            call_lane: None,
+        }
+    }
 }
 
 struct PendingAuthorityWatch {
@@ -2446,6 +2498,7 @@ impl McpConnection {
         if cancel_token.is_cancelled() {
             anyhow::bail!("MCP connection '{name}' was cancelled");
         }
+        let connect_sequence = pool_refresh::next_authority_sequence();
         account_connector::validate_definition(&name, &config)?;
         let authority_revocation_reason = Arc::new(std::sync::Mutex::new(None));
         if let Some(source) = config.reviewed_plugin_source() {
@@ -2585,6 +2638,7 @@ impl McpConnection {
             authority_revocation_reason,
             authority_watch,
             catalog_generation: 0,
+            connect_sequence,
             catalog_revision: 0,
             catalog_fresh_until: None,
             catalog_stale: false,
@@ -4601,12 +4655,20 @@ pub struct McpPool {
     /// [`SUPERVISOR_PARK_AFTER_CONSECUTIVE_FAILURES`] consecutive failures.
     /// A stored-ready connection or an explicit `/mcp retry` clears the park.
     supervised_parked: HashSet<String>,
-    /// Servers with a spawned connect in flight right now. `connect_all`, the session boot pass, explicit tool-selection connects,
-    /// engine `/mcp` retries, and supervisor redials all mark names here and clear them on resolution, so status surfaces never
-    /// have to infer "connecting" from "enabled but not connected yet" (#6033): an unconnected on-demand server (`lazy = true`)
-    /// is one nobody has asked for, not one mid-handshake.
+    /// Servers with a spawned connect in flight right now. `connect_all`, the
+    /// session boot pass, explicit tool-selection connects, engine `/mcp`
+    /// retries, and supervisor redials all mark names here and clear them on
+    /// resolution, so status surfaces never have to infer "connecting" from
+    /// "enabled but not connected yet" (#6033): an unconnected on-demand server
+    /// (`lazy = true`) is one nobody has asked for, not one mid-handshake.
     connecting: HashSet<String>,
     pub(crate) background_connects: tokio::task::JoinSet<()>,
+    background_cancel: tokio_util::sync::CancellationToken,
+    background_connecting: HashMap<String, u64>,
+    auth_changed: HashMap<String, u64>,
+    next_background_connect_id: u64,
+    background_settled_revision: u64,
+    supervisor_tx: Option<tokio::sync::mpsc::WeakSender<McpSupervisorUpdate>>,
     retired: bool,
 }
 
@@ -4798,6 +4860,12 @@ impl McpPool {
             supervised_parked: HashSet::new(),
             connecting: HashSet::new(),
             background_connects: tokio::task::JoinSet::new(),
+            background_cancel: tokio_util::sync::CancellationToken::new(),
+            background_connecting: HashMap::new(),
+            auth_changed: HashMap::new(),
+            next_background_connect_id: 0,
+            background_settled_revision: 0,
+            supervisor_tx: None,
             last_mtimes: Vec::new(),
             native_mcp_epoch: crate::extension_host::native_mcp::epoch(),
             dynamic_servers: Arc::new(RwLock::new(HashMap::new())),
@@ -4983,10 +5051,6 @@ impl McpPool {
         self
     }
 
-    pub fn set_network_policy(&mut self, policy: Option<NetworkPolicyDecider>) {
-        self.network_policy = policy;
-    }
-
     /// Configure the OAuth callback overrides (`mcp_oauth_callback_port` /
     /// `mcp_oauth_callback_url`) for installations whose OAuth client has a
     /// pre-registered redirect URI. The synthetic self-serve login tool must
@@ -5028,6 +5092,7 @@ impl McpPool {
         self.runtime_config_hash = identity;
         self.connections
             .retain(|_, connection| connection.runtime_registration_is_current());
+        self.abort_background_connects();
         let configured = &self.config.servers;
         self.connecting.clear();
         self.connect_backoff
@@ -5069,8 +5134,8 @@ impl McpPool {
         // next attempt re-derives it. A reload is explicit intent, so every
         // cooldown lifts with it.
         self.connect_backoff.clear();
+        self.abort_background_connects();
         self.connecting.clear();
-        self.background_connects.abort_all();
         self.needs_auth_servers.clear();
         self.needs_auth_generation = self.needs_auth_generation.wrapping_add(1);
         if self.connections.is_empty() {
@@ -5163,6 +5228,7 @@ impl McpPool {
                 .collect();
             self.connect_backoff
                 .retain(|name, _| !changed.contains(name));
+            self.abort_background_connects();
             self.connecting.retain(|name| !changed.contains(name));
             self.needs_auth_servers
                 .retain(|name| !changed.contains(name));
@@ -5478,6 +5544,7 @@ impl McpPool {
                 .ok_or_else(|| anyhow::anyhow!("MCP connection disappeared for {server_name}"));
         }
 
+        self.abort_background_connect_for(server_name);
         // Take (don't drop) the stale connection: if the reconnect attempt
         // below fails, the previous connection is restored so its last-good
         // tool catalog stays model-visible during the outage instead of
@@ -5579,6 +5646,7 @@ impl McpPool {
     fn retry_server_config(&mut self, server_name: &str) -> Result<McpServerConfig> {
         self.sync_runtime_servers();
         self.require_server(server_name)?;
+        self.abort_background_connect_for(server_name);
         // A person asked for this one by name. Clear the cooldown so the
         // attempt happens now and, if it fails again, the ladder restarts
         // from the short end rather than from wherever it had climbed to.
@@ -5621,12 +5689,6 @@ impl McpPool {
         Ok(server_config)
     }
 
-    pub fn drop_connection_for_auth_change(&mut self, server_name: &str) {
-        self.drop_connection(server_name, "authentication changed");
-        self.needs_auth_servers.remove(server_name);
-        self.connect_backoff.remove(server_name);
-    }
-
     pub fn store_ready_connection(
         &mut self,
         name: String,
@@ -5656,6 +5718,7 @@ impl McpPool {
                     ),
             "MCP configuration changed while connecting {name}; retry against the current config"
         );
+        self.ensure_connect_still_authorized(&name, &connection)?;
         connection.runtime_registration =
             (!self.config.servers.contains_key(&name)).then(|| Arc::clone(&self.dynamic_servers));
         if let Some(source) = connection.config().reviewed_plugin_source() {
@@ -7154,58 +7217,26 @@ impl McpPool {
         tools: &[&str],
         instructions: Option<&str>,
     ) {
-        struct IdleTransport;
-        #[async_trait::async_trait]
-        impl McpTransport for IdleTransport {
-            async fn send(&mut self, _msg: Vec<u8>) -> Result<()> {
-                Ok(())
-            }
-            async fn recv(&mut self) -> Result<Vec<u8>> {
-                anyhow::bail!("idle test transport has no responses")
-            }
-        }
         let config: McpServerConfig = serde_json::from_value(serde_json::json!({
             "command": "codewhale-test-idle-mcp"
         }))
         .expect("minimal server config");
-        let conn = McpConnection {
-            workspace_generation: None,
-            auth_context: Arc::clone(&self.auth_context),
-            name: server.to_string(),
-            transport: Box::new(IdleTransport),
-            tools: tools
-                .iter()
-                .map(|name| McpTool {
-                    name: (*name).to_string(),
-                    description: None,
-                    input_schema: serde_json::json!({"type": "object"}),
-                    annotations: None,
-                    meta: None,
-                })
-                .collect(),
-            resources: Vec::new(),
-            resource_templates: Vec::new(),
-            prompts: Vec::new(),
-            skills: Vec::new(),
-            skills_extension: false,
-            request_id: AtomicU64::new(1),
-            state: ConnectionState::Ready,
-            config,
-            runtime_registration: None,
-            server_capabilities: None,
-            instructions: instructions.map(str::to_string),
-            discovery_timeout: Duration::from_secs(1),
-            read_timeout_secs: 1,
-            cancel_token: tokio_util::sync::CancellationToken::new(),
-            authority_revocation_reason: Arc::new(std::sync::Mutex::new(None)),
-            authority_watch: None,
-            catalog_generation: self.current_catalog_generation(),
-            catalog_revision: 0,
-            catalog_fresh_until: None,
-            catalog_stale: false,
-            decision_key: None,
-            call_lane: None,
-        };
+        let mut conn = McpConnection::ready_for_tests(server, config);
+        conn.auth_context = Arc::clone(&self.auth_context);
+        conn.tools = tools
+            .iter()
+            .map(|name| McpTool {
+                name: (*name).to_string(),
+                description: None,
+                input_schema: serde_json::json!({"type": "object"}),
+                annotations: None,
+                meta: None,
+            })
+            .collect();
+        conn.instructions = instructions.map(str::to_string);
+        conn.discovery_timeout = Duration::from_secs(1);
+        conn.read_timeout_secs = 1;
+        conn.catalog_generation = self.current_catalog_generation();
         self.connections.insert(server.to_string(), conn);
     }
 
@@ -9022,6 +9053,7 @@ impl McpPool {
     /// This makes dynamic registration transactional: callers may retry the
     /// same deterministic name after correcting an argument or install issue.
     pub fn remove_runtime_server_config(&mut self, name: &str) {
+        self.abort_background_connect_for(name);
         self.drop_connection(name, "runtime server start rolled back");
         if self.dynamic_servers.write().remove(name).is_some() {
             self.catalog_generation.fetch_add(1, Ordering::SeqCst);
@@ -9066,56 +9098,6 @@ impl McpPool {
         names.sort();
         names.dedup();
         names
-    }
-
-    /// Compare against the freshly authorized merged configuration without
-    /// reloading or disconnecting any sibling transport.
-    pub fn config_matches(&self, config: &McpConfig) -> bool {
-        hash_mcp_config(config) == self.config_hash
-            && self.config.servers.len() == config.servers.len()
-            && config.servers.iter().all(|(name, entry)| {
-                self.config.servers.get(name).is_some_and(|prior| {
-                    prior.runtime_added == entry.runtime_added
-                        && prior.reviewed_plugin_source().map(|p| &p.authority)
-                            == entry.reviewed_plugin_source().map(|p| &p.authority)
-                })
-            })
-    }
-
-    /// Whether every configured MCP source still has the mtime this pool last
-    /// read, i.e. whether `connect_all` would find anything new.
-    ///
-    /// Stats files; never reads, parses, reloads, or drops a connection. A
-    /// pool with no configured source is trivially unchanged.
-    pub fn config_sources_unchanged(&self) -> bool {
-        if self.config_sources.is_empty() {
-            return true;
-        }
-        let current: Vec<_> = self
-            .config_sources
-            .iter()
-            .map(|path| mcp_config_mtime(path))
-            .collect();
-        current == self.last_mtimes
-    }
-
-    /// Graceful shutdown of every connection in the pool: send SIGTERM to
-    /// each stdio child and give them a short grace period before drop
-    /// fires SIGKILL. Whalescale#420.
-    ///
-    /// Call from the TUI exit path *before* dropping the pool to give
-    /// MCP servers a chance to flush state. The fallback Drop on
-    /// `StdioTransport` still sends SIGTERM if this never runs, so even
-    /// abnormal exits avoid leaking PIDs without a signal.
-    pub async fn shutdown_all(&mut self) {
-        self.background_connects.abort_all();
-        let names: Vec<String> = self.connections.keys().cloned().collect();
-        for name in names {
-            if let Some(conn) = self.connections.get_mut(&name) {
-                conn.transport.shutdown().await;
-            }
-        }
-        self.connections.clear();
     }
 
     /// Check if a tool name is an MCP tool
