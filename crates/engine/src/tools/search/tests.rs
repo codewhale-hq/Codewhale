@@ -597,6 +597,22 @@ fn wildcards_before_double_star_match_directories() {
         "packages/web/src/xtest/b.ts",
         "packages/*/src/**/test/*.ts"
     ));
+    assert!(!matches_glob(
+        "packages/web/src/ui/test/fixtures/test_data/helper.ts",
+        "packages/*/src/**/test/**/test_*.ts"
+    ));
+    assert!(!matches_glob("lib/x/y/abc/z/file.rs", "*/**/**/a*"));
+    assert!(!matches_glob(
+        "top/a/x/b/y/c_dir/foo.ts",
+        "**/a*/**/b/**/c*.ts"
+    ));
+    assert!(!matches_glob("a/x/b/y/c/d", "a*/**/b/**/c??"));
+    assert!(matches_glob("src/test_foo/a/b.rs", "src/test_**/a/b.rs"));
+    assert!(!matches_glob("src/test_foo/xa/b.rs", "src/test_**/a/b.rs"));
+    assert!(matches_glob("foo1/x/bar/baz", "foo**/bar/baz"));
+    let repeated_slashes = "/**/".repeat(8000);
+    assert!(!matches_glob("x", &format!("{repeated_slashes}y")));
+    assert!(matches_glob("x", &format!("{repeated_slashes}x")));
 }
 
 #[tokio::test]

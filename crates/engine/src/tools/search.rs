@@ -914,8 +914,14 @@ pub fn matches_glob(path: &str, pattern: &str) -> bool {
 }
 
 fn matches_expanded_glob(path: &str, pattern: &str) -> bool {
-    if let Some(mut rest) = pattern.strip_prefix("**/") {
-        while let Some(shorter) = rest.strip_prefix("**/") {
+    if let Some(mut rest) = pattern
+        .strip_prefix("**/")
+        .or_else(|| pattern.strip_prefix("/**/"))
+    {
+        while let Some(shorter) = rest
+            .strip_prefix("**/")
+            .or_else(|| rest.strip_prefix("/**/"))
+        {
             rest = shorter;
         }
         if let Some(matched) = matches_middle_double_star(path, rest, true) {
@@ -961,6 +967,7 @@ fn matches_expanded_glob(path: &str, pattern: &str) -> bool {
                     return matches_simple_glob(filename, suffix);
                 }
                 return (!parts[1].starts_with('/') && path.ends_with(suffix))
+                    || (parts[1].starts_with('/') && path.ends_with(parts[1]))
                     || path
                         .split('/')
                         .any(|part| matches_simple_glob(part, suffix));
@@ -994,16 +1001,18 @@ fn matches_middle_double_star(path: &str, pattern: &str, at_any_depth: bool) -> 
         return None;
     }
     if head.is_empty() {
-        return Some(matches_expanded_glob(path, &format!("**/{tail}")));
+        let mut rest = tail;
+        while let Some(shorter) = rest
+            .strip_prefix("**/")
+            .or_else(|| rest.strip_prefix("/**/"))
+        {
+            rest = shorter;
+        }
+        return Some(matches_expanded_glob(path, &format!("**/{rest}")));
     }
-    let matched = below_head(path, head, at_any_depth)
-        .is_some_and(|below| matches_expanded_glob(below, &format!("**/{tail}")));
     Some(
-        matched
-            || (wild_head
-                && pattern.matches("**").count() > 1
-                && (matches_simple_glob(path, pattern)
-                    || (at_any_depth && matches_simple_glob(path, &format!("*/{pattern}"))))),
+        below_head(path, head, at_any_depth)
+            .is_some_and(|below| matches_expanded_glob(below, &format!("**/{tail}"))),
     )
 }
 
