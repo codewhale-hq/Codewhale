@@ -1587,6 +1587,7 @@ a dashboard keystroke is not a whole-store read per thread. Each item includes
 `id`, `title`, `preview`, `model`, `mode`, `archived`, `updated_at`,
 `latest_turn_id`, `latest_turn_status`, `parent_thread_id` when the thread
 was forked from another (absent on threads forked before the field existed),
+`latest_turn_imported: true` when the latest turn was copied from earlier work,
 and optional `last_prompt_at` with the RFC 3339 timestamp of the latest
 recorded user prompt or accepted steer. The bounded lookup skips turns
 without indexed message items and omits the field when it cannot establish a

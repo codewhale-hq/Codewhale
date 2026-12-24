@@ -4265,7 +4265,7 @@ pub struct SubAgentManager {
     /// Root that owns the delegated-agent ledger and complete transcript
     /// artifacts. Defaults to `workspace`; embedders may
     /// isolate it without changing child execution cwd or file authority.
-    state_root: PathBuf,
+    pub(crate) state_root: PathBuf,
     state_path: Option<PathBuf>,
     state_unreachable_warned: bool,
     thread_host: Option<Arc<dyn SubAgentThreadHost>>,
@@ -4712,6 +4712,7 @@ impl SubAgentManager {
     pub fn set_worker_runtime_thread_id(&mut self, agent_id: &str, thread_id: String) {
         if let Some(record) = self.worker_records.get_mut(agent_id) {
             record.runtime_thread_id = Some(thread_id);
+            self.persist_state_best_effort();
         }
     }
 
@@ -25418,7 +25419,7 @@ fn parse_optional_worktree_request(
     }
 }
 
-fn build_assignment_prompt(
+pub(crate) fn build_assignment_prompt(
     prompt: &str,
     assignment: &SubAgentAssignment,
     agent_type: &FleetRole,
@@ -25433,11 +25434,10 @@ fn build_assignment_prompt(
         })
         .unwrap_or("default");
     format!(
-        "Assignment metadata:\n- objective: {}\n- role: {}\n- resolved_type: {}\n\nTask:\n{}",
+        "Assignment metadata:\n- objective: {}\n- role: {}\n- resolved_type: {}\n\nTask:\n{prompt}",
         assignment.objective,
         role,
-        agent_type.as_str(),
-        prompt
+        agent_type.as_str()
     )
 }
 

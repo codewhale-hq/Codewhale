@@ -1426,6 +1426,8 @@ struct ThreadSummary {
     origin: Option<codewhale_engine::runtime_threads::ThreadOrigin>,
     latest_turn_id: Option<String>,
     latest_turn_status: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    latest_turn_imported: bool,
     /// Pending approvals plus pending user-input requests in the canonical
     /// thread snapshot. Clients use this typed fact for attention grouping;
     /// lifecycle prose and turn-status strings are not an authority signal.
@@ -4724,6 +4726,7 @@ async fn list_threads_summary(
             origin: thread.origin,
             latest_turn_id: thread.latest_turn_id,
             latest_turn_status: latest_status,
+            latest_turn_imported: facts.is_some_and(|facts| facts.latest_turn_imported),
             pending_attention_count,
             last_read_item_id,
             unread,

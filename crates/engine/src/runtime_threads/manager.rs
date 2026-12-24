@@ -14,6 +14,7 @@ mod session_key_admission;
 mod session_role;
 mod thread_create;
 mod tool_receipts;
+mod worker_history;
 mod workspace_mcp;
 pub use permission_rules::{
     PermissionRuleView, PermissionRulesListing, PermissionRulesUnavailable, StalePermissionToken,
@@ -2527,6 +2528,7 @@ pub struct RunningThread {
 pub struct ThreadListFacts {
     /// Status of the thread's newest turn, `Debug`-lowercased for the wire.
     pub latest_turn_status: Option<String>,
+    pub latest_turn_imported: bool,
     /// Newest turn's `input_summary`, verbatim. The row uses it only as the
     /// title fallback for a thread that has no title of its own.
     pub latest_turn_input_summary: Option<String>,
@@ -9964,6 +9966,7 @@ impl RuntimeThreadManager {
                 ThreadListFacts {
                     latest_turn_status: latest_turn
                         .map(|turn| format!("{:?}", turn.status).to_ascii_lowercase()),
+                    latest_turn_imported: latest_turn.is_some_and(|turn| turn.imported_history),
                     latest_turn_input_summary: latest_turn.map(|turn| turn.input_summary.clone()),
                     preview,
                     pending_attention_count: pending_approvals
@@ -14378,8 +14381,10 @@ impl RuntimeThreadManager {
             history_operation,
             checkpoint_messages,
             None,
+            None,
         )
         .await
+        .map(|_| ())
     }
 
     pub async fn seed_thread_from_saved_session(
@@ -14393,8 +14398,20 @@ impl RuntimeThreadManager {
             None,
             &session.messages,
             Some(session),
+            None,
         )
         .await
+        .map(|_| ())
+    }
+
+    pub(super) async fn seed_empty_thread_from_messages(
+        &self,
+        thread_id: &str,
+        messages: &[Message],
+        title: &str,
+    ) -> Result<bool> {
+        self.seed_thread_with_checkpoint(thread_id, messages, None, messages, None, Some(title))
+            .await
     }
 
     async fn seed_thread_with_checkpoint(
@@ -14404,7 +14421,8 @@ impl RuntimeThreadManager {
         history_operation: Option<&RuntimeHistoryOperation>,
         checkpoint_messages: &[Message],
         saved_session: Option<&crate::session_manager::SavedSession>,
-    ) -> Result<()> {
+        empty_chat_title: Option<&str>,
+    ) -> Result<bool> {
         let config = self.read_config().clone();
         let secrets = receipt_secret_values(config).await?;
         let mut tool_names = HashMap::new();
@@ -14423,6 +14441,12 @@ impl RuntimeThreadManager {
             .store
             .load_thread(thread_id)
             .with_context(|| format!("Thread not found: {thread_id}"))?;
+        if let Some(title) = empty_chat_title {
+            if thread.latest_turn_id.is_some() || thread.archived {
+                return Ok(false);
+            }
+            thread.title.get_or_insert_with(|| title.to_string());
+        }
         // Seeded records are historical: their real wall-clock times are gone
         // with the provider transcript. The store's only ordering keys are
         // `TurnRecord::created_at` and `TurnItemRecord::started_at`, so
@@ -14973,10 +14997,13 @@ impl RuntimeThreadManager {
             None,
             None,
             "thread.updated",
-            json!({ "thread": thread, "reason": "session_resume" }),
+            json!({
+                "thread": thread,
+                "reason": if empty_chat_title.is_some() { "worker_history" } else { "session_resume" },
+            }),
         )
         .await?;
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn prepare_runtime_turn_operation(
@@ -18885,6 +18912,9 @@ source_usage_records: Default::default(),
         let thread_id = thread.id.clone();
         let pump = tokio::spawn(async move {
             sink.spawn_child_outcome_reconcile();
+            if let Some(manager) = weak_wake_manager() {
+                manager.spawn_worker_history_import(&thread_id, sink.manager.clone());
+            }
             'pump: loop {
                 let event = tokio::select! {
                     biased;
@@ -19006,6 +19036,9 @@ source_usage_records: Default::default(),
                     if matches!(&event, EngineEvent::AgentComplete { owner_session_id, .. } if owner_session_id == &thread_id)
                     {
                         sink.spawn_child_outcome_reconcile();
+                        if let Some(manager) = weak_wake_manager() {
+                            manager.spawn_worker_history_import(&thread_id, sink.manager.clone());
+                        }
                     }
                     let owns_origin =
                         if let (Some(origin), Some(active)) = (origin, active.upgrade()) {

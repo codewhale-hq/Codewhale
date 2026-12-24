@@ -1364,3 +1364,180 @@ async fn an_outcome_keeps_the_commit_the_worker_started_from() -> Result<()> {
     tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_finished_workers_chat_holds_its_own_history() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let manager = test_manager(dir.path().to_path_buf())?;
+    let (home, turn_id) = home_thread(&manager, true).await?;
+    let workers = ledger_workers(&home.workspace, dir.path());
+    let message = |role: Role, text: &str| Message {
+        role,
+        content: vec![ContentBlock::Text {
+            text: text.into(),
+            cache_control: None,
+        }],
+    };
+    let cases = [
+        (
+            "alpha",
+            "Check\n- role: reviewer\n- resolved_type: explore",
+            false,
+        ),
+        ("beta", "Inspect\n- resolved_type: explore", true),
+    ];
+    let mut chats = Vec::new();
+    for (id, objective, fork_context) in cases {
+        let mut spec = child_spec(id, &home.workspace);
+        spec.objective = objective.into();
+        spec.fork_context = fork_context;
+        {
+            let mut guard = workers.write().await;
+            guard.register_worker_for_session_with_origin(
+                spec,
+                &home.id,
+                None,
+                Some(turn_id.clone()),
+            );
+            guard.settle_test_worker_for_parent_outcome(
+                id,
+                home.whale_id.as_ref().map(|_| home.id.as_str()),
+                AgentWorkerStatus::Completed,
+                "done",
+            )?;
+        }
+        let chat = manager
+            .create_thread(CreateThreadRequest {
+                parent_thread_id: Some(home.id.clone()),
+                parent_edge_kind: Some(ThreadEdgeKind::Spawned),
+                origin: Some(ThreadOrigin::Subagent),
+                task_id: Some(id.into()),
+                ..Default::default()
+            })
+            .await?;
+        workers
+            .write()
+            .await
+            .set_worker_runtime_thread_id(id, chat.id.clone());
+        let assignment = crate::tools::subagent::SubAgentAssignment {
+            objective: objective.into(),
+            role: None,
+            native_preset: None,
+        };
+        crate::tools::subagent::write_subagent_transcript_artifact_for_test(
+            dir.path(),
+            id,
+            &[
+                message(Role::User, "parent question"),
+                message(Role::Assistant, "parent answer"),
+                message(
+                    Role::User,
+                    &crate::tools::subagent::build_assignment_prompt(
+                        &format!("{objective}\n\nRuntime limits: none"),
+                        &assignment,
+                        &FleetRole::Verifier,
+                    ),
+                ),
+                message(Role::Assistant, &format!("{id} first")),
+                crate::compaction::compaction_checkpoint_message(
+                    &codewhale_models::SystemPrompt::Text(format!(
+                        "{}\nsummary",
+                        codewhale_models::turn_classify::COMPACTION_SUMMARY_MARKER
+                    )),
+                ),
+                message(Role::Assistant, &format!("{id} answer")),
+            ],
+        )?;
+        manager.get_engine(&chat.id).await?;
+        chats.push(chat.id);
+    }
+    assert_eq!(
+        manager
+            .import_worker_histories(&home.id, workers.clone())
+            .await,
+        2
+    );
+    for (chat, (id, objective, _)) in chats.iter().zip(cases) {
+        let detail = manager.get_thread_detail(chat).await?;
+        assert_eq!(detail.turns.len(), 1);
+        assert!(detail.turns[0].imported_history);
+        let shown: Vec<_> = detail
+            .items
+            .iter()
+            .filter_map(|item| item.detail.clone())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                objective.to_string(),
+                format!("{id} first"),
+                format!("{id} answer")
+            ]
+        );
+        assert_eq!(detail.thread.title, Some(format!("{id} session")));
+        assert!(
+            !manager.active.lock().await.engines.contains_key(chat),
+            "an engine loaded before the history arrived must not answer without it"
+        );
+        let restored = manager.restore_thread_messages(&detail.thread)?;
+        assert!(restored.iter().any(|message| message.content.iter().any(
+            |block| matches!(block, ContentBlock::Text { text, .. } if text.contains(&format!("{id} first")))
+        )));
+    }
+    assert_eq!(
+        manager.import_worker_histories(&home.id, workers).await,
+        0,
+        "a chat that already has turns is left alone"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_interrupted_worker_keeps_its_chat_empty_until_it_finishes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let manager = test_manager(dir.path().to_path_buf())?;
+    let (home, turn_id) = home_thread(&manager, true).await?;
+    let workers = ledger_workers(&home.workspace, dir.path());
+    register_child(
+        &workers,
+        "alpha",
+        &home,
+        &turn_id,
+        AgentWorkerStatus::Interrupted,
+        "stopped",
+    )
+    .await?;
+    let chat = manager
+        .create_thread(CreateThreadRequest {
+            parent_thread_id: Some(home.id.clone()),
+            parent_edge_kind: Some(ThreadEdgeKind::Spawned),
+            origin: Some(ThreadOrigin::Subagent),
+            task_id: Some("alpha".into()),
+            ..Default::default()
+        })
+        .await?;
+    workers
+        .write()
+        .await
+        .set_worker_runtime_thread_id("alpha", chat.id.clone());
+    crate::tools::subagent::write_subagent_transcript_artifact_for_test(
+        dir.path(),
+        "alpha",
+        &[Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "partial".into(),
+                cache_control: None,
+            }],
+        }],
+    )?;
+    assert_eq!(manager.import_worker_histories(&home.id, workers).await, 0);
+    assert!(
+        manager
+            .store
+            .load_thread(&chat.id)?
+            .latest_turn_id
+            .is_none()
+    );
+    Ok(())
+}
