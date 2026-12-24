@@ -1946,7 +1946,7 @@ code_mode = true # 默认启用：由 execute_tools 组合 MCP/插件/原生调�
 | Serply | 不发送（文档未说明） | `hl` 语言，`gl` 国家 |
 | SearchApi | `time_period=last_day/last_week/last_month/last_year` | `hl` 语言，`gl` 国家 |
 | SpecStream | 不发送（没有时间窗口参数） | 两个字母的 `language`、`country` |
-| TinyFish | 按天、周、月或年发送 `recency_minutes` | 两个字母的 `language`，`location` 国家 |
+| TinyFish | 按天、周、月或年发送 `recency_minutes` | 两个字母的 `language`，`location` 国家；两者都无法发送时忽略 |
 | DeepSeek | 不发送 | 不发送（`localization` 需要 IP 地址） |
 | 提供商原生 | 拒绝；搜索回落到已配置的提供商 | 不发送 |
 
@@ -1994,6 +1994,8 @@ Codewhale 按 `score` 从高到低排序返回行，再对排序结果应用 `ma
 **TinyFish**([docs](https://docs.tinyfish.ai))使用 TinyFish 面向 Agent 的网页搜索 API TinySearch，通过 `GET https://api.search.tinyfish.ai/` 返回排序后的结果，包含标题、URL 和摘要片段。设置 `provider = "tinyfish"`（也接受 `tiny-fish`、`tiny_fish` 和 `tinysearch`），并提供 `[search] api_key` 或 `TINYFISH_API_KEY` 环境变量。结果从 `results` 读取；没有标题或 URL 的结果会被跳过。接口没有条数参数，Codewhale 只保留前 `max_results` 条。超过 2000 个字符（接口上限）的查询会在发出请求前以错误结束搜索，不会尝试其他提供商。遇到 HTTP 错误、连接失败或不是有效 JSON 的响应时，搜索会回落到 DuckDuckGo，然后是 Bing，搜索回执会记录 TinyFish 不可用；超过 1 MiB 或无法解码的成功响应会报错，不会回落。这只是搜索工具后端；它不添加 TinyFish 模型提供商。
 
 在你选择 TinyFish 之前，它不会启用；仅设置 `TINYFISH_API_KEY` 不会选中它。Codewhale 会发送搜索文本（`query`），指定时效时发送 `recency_minutes`，指定地区时发送 `language` 和 `location`；不指定地区时，结果使用 TinySearch 默认的美国英文。语言和地区只是传给接口的提示，结果仍可能是其他语言。
+
+[TinyFish 的服务条款](https://www.tinyfish.ai/terms)允许它使用你发送的内容（包括搜索查询）来训练和改进其 AI 模型。我们在 2026-12-24 查阅该条款时，没有发现退出选项。不要发送不应被这样使用的搜索内容。
 
 **DeepSeek**([docs](https://api-docs.deepseek.com/guides/search))使用 `POST https://api.deepseek.com/v1/tools/search`。设置 `provider = "deepseek"`（也接受 `deep-seek` 和 `deepseek-search`），并依次从 `[search] api_key` 或 `DEEPSEEK_API_KEY` 环境变量读取 key。此搜索后端不复用已保存的 DeepSeek 模型提供商 key。查询截断为 128 个 Unicode 字符。后端把数量限制在 1–50；共享搜索工具目前每次最多请求 10 条结果。`site:`、`lang:`、`after:`、`before:` 等查询运算符原样传递；`recency` 和 `locale` 两项被忽略。结果包含标题、URL 和摘要片段；摘要片段为空时回退到 summary。
 

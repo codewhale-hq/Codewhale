@@ -1097,7 +1097,9 @@ base_url = "https://api.deepseek.com/beta"
 #                            #             history; SpecStream states no retention period
 #                            # tinyfish:   https://docs.tinyfish.ai — TinySearch ranked web
 #                            #             results with snippets, needs api_key;
-#                            #             also falls back to the TINYFISH_API_KEY env var
+#                            #             also falls back to the TINYFISH_API_KEY env var.
+#                            #             Its terms allow training AI models on what you send,
+#                            #             including queries: https://www.tinyfish.ai/terms
 # base_url = "https://search.example/" # optional DuckDuckGo-compatible HTML endpoint;
 #                                      # required SearXNG root or /search endpoint
 # api_key = "YOUR_SEARCH_KEY" # required for tavily, bocha, metaso, baidu, volcengine, sofya, serply, deepseek, searchapi, specstream and tinyfish; optional for firecrawl (raises the keyless quota); unused by searxng

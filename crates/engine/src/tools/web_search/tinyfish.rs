@@ -5,6 +5,7 @@ use serde_json::Value;
 use super::{QueryFilters, WebSearchEntry, first_non_empty_string, host_provider, host_request};
 use crate::tools::spec::{ToolContext, ToolError};
 use crate::tools::web::adapter::{AdapterResult, read_bounded_response};
+use crate::tools::web::contract::{DegradedReason, QueryKnob};
 
 pub const ENDPOINT: &str = "https://api.search.tinyfish.ai/";
 pub const NOT_CONFIGURED: &str = "TinyFish search is not configured: it requires an API key. Set `[search] api_key` in config.toml or the TINYFISH_API_KEY env var.";
@@ -94,7 +95,6 @@ pub(super) async fn search(
     Ok(hosted.unwrap_or_else(|| parse_results(&parsed, max_results)))
 }
 
-/// The documented `recency_minutes` value for each rounded-up window.
 fn window_minutes(window: &str) -> Option<&'static str> {
     match window {
         "day" => Some("1440"),
@@ -125,12 +125,36 @@ pub(super) fn valid_plan(pairs: &[(String, String)], query: &str) -> bool {
         })
 }
 
+fn supported_language(filters: QueryFilters<'_>) -> Option<String> {
+    filters.language().filter(|language| language.len() == 2)
+}
+
+pub(super) fn locale_report(filters: QueryFilters<'_>) -> (Vec<DegradedReason>, Option<String>) {
+    if filters.locale.is_none() || supported_language(filters).is_some() {
+        return (Vec::new(), None);
+    }
+    match filters.region() {
+        Some(region) => (
+            Vec::new(),
+            Some(format!(
+                "TinyFish received only the region {region} from the locale; it accepts two-letter language codes, so the language was not sent."
+            )),
+        ),
+        None => (
+            vec![DegradedReason::KnobIgnored {
+                knob: QueryKnob::Locale,
+            }],
+            None,
+        ),
+    }
+}
+
 pub(super) fn query_pairs(query: &str, filters: QueryFilters<'_>) -> Vec<(String, String)> {
     let mut pairs = vec![("query".to_string(), query.to_string())];
     if let Some(minutes) = filters.window().and_then(window_minutes) {
         pairs.push(("recency_minutes".to_string(), minutes.to_string()));
     }
-    if let Some(language) = filters.language().filter(|language| language.len() == 2) {
+    if let Some(language) = supported_language(filters) {
         pairs.push(("language".to_string(), language));
     }
     if let Some(region) = filters.region() {
@@ -286,10 +310,12 @@ mod tests {
             tampered.push((extra.0.to_string(), extra.1.to_string()));
             assert!(!valid_plan(&tampered, "whale song"), "{extra:?}");
         }
-        // The query must come first; the order of the other keys is free.
         let mut reordered = expected.clone();
         reordered.rotate_left(1);
-        assert!(!valid_plan(&reordered, "whale song"));
+        assert!(
+            !valid_plan(&reordered, "whale song"),
+            "the query must come first"
+        );
     }
 
     #[test]
@@ -450,6 +476,76 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn the_receipt_reports_only_the_locale_parts_that_were_sent() {
+        let _lock = lock_test_env();
+        let server = MockServer::start().await;
+        let _endpoint = test_endpoint::Override::set(format!("{}/", server.uri()));
+        Mock::given(method("GET"))
+            .and(path("/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+                {"title": "Balita", "url": "https://example.com/balita", "snippet": "Ngayon."}
+            ]})))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let context = context(dir.path());
+        context.third_party_search.set(ThirdPartySearch::Allowed);
+
+        for (locale, sent, honored, noted) in [
+            ("fil", pairs(&[]), false, false),
+            ("fil-PH", pairs(&[("location", "PH")]), true, true),
+            ("en", pairs(&[("language", "en")]), true, false),
+            (
+                "ja-JP",
+                pairs(&[("language", "ja"), ("location", "JP")]),
+                true,
+                false,
+            ),
+        ] {
+            let query = format!("balita {locale}");
+            let found = WebSearchTool
+                .execute(json!({"query": query, "locale": locale}), &context)
+                .await
+                .expect("the search succeeds");
+            let value: Value = serde_json::from_str(&found.content).expect("a JSON response");
+            let requests = server.received_requests().await.expect("recorded requests");
+            let request = requests.last().expect("a request");
+            let mut expected = pairs(&[("query", query.as_str())]);
+            expected.extend(sent);
+            assert_eq!(
+                request
+                    .url
+                    .query_pairs()
+                    .into_owned()
+                    .collect::<Vec<(String, String)>>(),
+                expected
+            );
+
+            let receipt = &value["receipt"];
+            assert_eq!(receipt["backend"], "tinyfish", "{locale}");
+            assert_eq!(receipt["honored"]["locale"], honored, "{locale}");
+            let ignored = serde_json::to_value(DegradedReason::KnobIgnored {
+                knob: QueryKnob::Locale,
+            })
+            .expect("a serializable reason");
+            assert_eq!(
+                receipt["degraded"]
+                    .as_array()
+                    .is_some_and(|reasons| reasons.contains(&ignored)),
+                !honored,
+                "{locale}: {receipt}"
+            );
+            let message = value["message"].as_str().expect("a message");
+            assert_eq!(
+                message.contains("only the region PH"),
+                noted,
+                "{locale}: {message}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -4081,7 +4081,7 @@ ignored:
 | Serply | not sent (undocumented) | `hl` language, `gl` country |
 | SearchApi | `time_period=last_day/last_week/last_month/last_year` | `hl` language, `gl` country |
 | SpecStream | not sent (no time window parameter) | two-letter `language`, `country` |
-| TinyFish | `recency_minutes` for the day, week, month or year | two-letter `language`, `location` country |
+| TinyFish | `recency_minutes` for the day, week, month or year | two-letter `language`, `location` country; ignored when neither can be sent |
 | DeepSeek | not sent | not sent (`localization` takes an IP address) |
 | Provider-native | declined; the search falls through to the configured provider | not sent |
 
@@ -4215,6 +4215,11 @@ a recency is given, and `language` and `location` when a locale is given;
 without a locale, results use TinySearch's US English default. The language and
 location are hints to the API, so results in another language can still come
 back.
+
+[TinyFish's terms of service](https://www.tinyfish.ai/terms) allow it to use
+what you send, including your search queries, to train and improve its AI models.
+We found no opt-out in the terms as read on 2026-12-24. Do not send searches
+that should not be used this way.
 
 **DeepSeek** ([docs](https://api-docs.deepseek.com/guides/search)) uses
 `POST https://api.deepseek.com/v1/tools/search`. Set `provider = "deepseek"`

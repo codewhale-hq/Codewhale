@@ -53,7 +53,7 @@
     "crates/engine/src/tools/shell/tests.rs": 7450,
     "crates/engine/src/tools/subagent/mod.rs": 27757,
     "crates/engine/src/tools/subagent/tests.rs": 33200,
-    "crates/engine/src/tools/web_search.rs": 7543,
+    "crates/engine/src/tools/web_search.rs": 7476,
     "crates/engine/src/tools/workflow/mod.rs": 4550,
     "crates/execpolicy/src/command_safety.rs": 4580,
     "crates/execpolicy/src/lib.rs": 4411,
