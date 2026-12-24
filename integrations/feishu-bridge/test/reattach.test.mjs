@@ -558,3 +558,618 @@ test("sendText honors pinned replyToMessageId even after chat replyToMessageId c
   assert.deepEqual(repliedTo, ["om_orig", "om_newer"]);
   assert.deepEqual(createdFor, ["oc_chat"]);
 });
+
+test("reattach runs per-chat recoveries concurrently without head-of-line blocking", async (t) => {
+  let slowStreamOpened;
+  const slowOpened = new Promise((resolve) => {
+    slowStreamOpened = resolve;
+  });
+  let releaseSlowStream;
+  const slowGate = new Promise((resolve) => {
+    releaseSlowStream = resolve;
+  });
+  let fastDelivered;
+  const fastDone = new Promise((resolve) => {
+    fastDelivered = resolve;
+  });
+
+  const seenRequests = [];
+  const runtime = await withRuntime(t, async (req, res) => {
+    seenRequests.push(`${req.method} ${req.url}`);
+    res.setHeader("connection", "close");
+    if (req.url === "/v1/threads/thr-slow") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({
+        id: "thr-slow",
+        latest_seq: 1,
+        turns: [{ id: "turn-slow", status: "in_progress" }]
+      }));
+      return;
+    }
+    if (req.url === "/v1/threads/thr-fast") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({
+        id: "thr-fast",
+        latest_seq: 3,
+        turns: [{ id: "turn-fast", status: "completed" }]
+      }));
+      return;
+    }
+    if (req.url === "/v1/threads/thr-slow/events?since_seq=1") {
+      res.setHeader("content-type", "text/event-stream");
+      res.flushHeaders();
+      slowStreamOpened();
+      await slowGate;
+      const events = [
+        { seq: 2, thread_id: "thr-slow", turn_id: "turn-slow", event: "item.delta", payload: { kind: "agent_message", delta: "slow reply" } },
+        { seq: 3, thread_id: "thr-slow", turn_id: "turn-slow", event: "turn.completed", payload: { turn: { status: "completed" } } }
+      ];
+      res.end(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""));
+      return;
+    }
+    if (req.url === "/v1/threads/thr-fast/events?since_seq=1") {
+      res.setHeader("content-type", "text/event-stream");
+      const events = [
+        { seq: 2, thread_id: "thr-fast", turn_id: "turn-fast", event: "item.delta", payload: { kind: "agent_message", delta: "fast reply" } },
+        { seq: 3, thread_id: "thr-fast", turn_id: "turn-fast", event: "turn.completed", payload: { turn: { status: "completed" } } }
+      ];
+      res.end(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  const { store } = await withStore(t, async (s) => {
+    await s.recordThreadOwner("oc_slow", "thr-slow");
+    await s.recordThreadOwner("oc_fast", "thr-fast");
+    await s.setChat("oc_slow", {
+      threadId: "thr-slow",
+      activeTurnId: "turn-slow",
+      activeReplyToMessageId: "om_slow",
+      lastSeq: 1,
+      responseText: "",
+      authorizedIdentity: makeIdentity("oc_slow", "om_slow")
+    });
+    await s.setChat("oc_fast", {
+      threadId: "thr-fast",
+      activeTurnId: "turn-fast",
+      activeReplyToMessageId: "om_fast",
+      lastSeq: 1,
+      responseText: "",
+      authorizedIdentity: makeIdentity("oc_fast", "om_fast")
+    });
+  });
+
+  const sent = [];
+  const activeTurnTasks = new Map();
+  const { reattachActiveTurns } = loadFunctions(["reattachActiveTurns", "streamTurnEvents"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: store,
+    activeTurnTasks,
+    runtimeJson: runtime.runtimeJson,
+    authHeaders: runtime.authHeaders,
+    config: {
+      runtimeUrl: runtime.runtimeUrl,
+      allowlist: ["oc_slow", "oc_fast"],
+      allowGroups: false,
+      allowUnlisted: false,
+      maxReplyChars: 3500,
+      turnTimeoutMs: 5000
+    },
+    sendText: async (chatId, text, options) => {
+      sent.push({ chatId, text, options });
+      if (chatId === "oc_fast" && text === "fast reply") {
+        fastDelivered();
+      }
+    }
+  });
+
+  const firstRun = reattachActiveTurns();
+  try {
+    await Promise.race([
+      Promise.all([slowOpened, fastDone]),
+      new Promise((_, reject) => setTimeout(
+        () => reject(new Error("timed out waiting for fast chat delivery while slow stream stayed open")),
+        3000
+      ).unref())
+    ]);
+
+    assert.equal((await store.getChat("oc_slow")).activeTurnId, "turn-slow");
+    assert.equal(activeTurnTasks.has("oc_slow"), true);
+
+    await reattachActiveTurns();
+    assert.equal(
+      seenRequests.filter((request) => request === "GET /v1/threads/thr-slow").length,
+      1
+    );
+  } finally {
+    releaseSlowStream();
+  }
+  await firstRun;
+
+  assert.equal((await store.getChat("oc_fast")).activeTurnId, null);
+  assert.equal((await store.getChat("oc_slow")).activeTurnId, null);
+  assert.equal(activeTurnTasks.size, 0);
+  assert.ok(sent.some((msg) => msg.chatId === "oc_fast" && msg.text === "fast reply" && msg.options.replyToMessageId === "om_fast"));
+  assert.ok(sent.some((msg) => msg.chatId === "oc_slow" && msg.text === "slow reply" && msg.options.replyToMessageId === "om_slow"));
+});
+
+for (const rebindKind of ["new", "resume"]) {
+  test(`/${rebindKind} retires an in-flight recovery task so the rebound thread accepts prompts`, async (t) => {
+    let slowOpenedResolve;
+    let slowClosedResolve;
+    let releaseSlowStream;
+    let slowStreamClosedBeforeRelease = false;
+    const slowOpened = new Promise((resolve) => { slowOpenedResolve = resolve; });
+    const slowClosed = new Promise((resolve) => { slowClosedResolve = resolve; });
+    const slowHold = new Promise((resolve) => { releaseSlowStream = resolve; });
+
+    const runtime = await withRuntime(t, async (req, res) => {
+      res.setHeader("connection", "close");
+      if (req.url === "/v1/threads/thr-1") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({
+          id: "thr-1",
+          latest_seq: 1,
+          turns: [{ id: "turn-1", status: "in_progress" }]
+        }));
+        return;
+      }
+      if (req.url === "/v1/threads/thr-1/events?since_seq=1") {
+        res.setHeader("content-type", "text/event-stream");
+        res.write(": waiting\n\n");
+        req.on("close", () => {
+          if (!res.writableEnded) {
+            slowStreamClosedBeforeRelease = true;
+            slowClosedResolve();
+          }
+          releaseSlowStream();
+        });
+        slowOpenedResolve();
+        await slowHold;
+        if (!res.writableEnded) {
+          res.end();
+        }
+        return;
+      }
+      if (req.method === "POST" && req.url === "/v1/threads") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ id: "thr-2" }));
+        return;
+      }
+      if (req.url === "/v1/threads/thr-2") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ id: "thr-2", latest_seq: 0, turns: [] }));
+        return;
+      }
+      if (req.method === "POST" && req.url === "/v1/threads/thr-2/turns") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ turn: { id: "turn-2", thread_id: "thr-2" } }));
+        return;
+      }
+      if (req.url === "/v1/threads/thr-2/events?since_seq=0") {
+        res.setHeader("content-type", "text/event-stream");
+        const events = [
+          { seq: 1, thread_id: "thr-2", turn_id: "turn-2", event: "item.delta", payload: { kind: "agent_message", delta: "fresh thread reply" } },
+          { seq: 2, thread_id: "thr-2", turn_id: "turn-2", event: "turn.completed", payload: { turn: { status: "completed" } } }
+        ];
+        res.end(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""));
+        return;
+      }
+      res.statusCode = 404;
+      res.end("{}");
+    });
+
+    const { store } = await withStore(t, async (s) => {
+      await s.recordThreadOwner("oc_chat", "thr-1");
+      if (rebindKind === "resume") {
+        await s.recordThreadOwner("oc_chat", "thr-2");
+      }
+      await s.setChat("oc_chat", {
+        threadId: "thr-1",
+        activeTurnId: "turn-1",
+        activeReplyToMessageId: "om_old",
+        lastSeq: 1,
+        responseText: "",
+        authorizedIdentity: makeIdentity("oc_chat", "om_old")
+      });
+    });
+
+    const sent = [];
+    const activeTurnTasks = new Map();
+    const { reattachActiveTurns, ensureThread, resumeThread, runPrompt } = loadFunctions(
+      ["reattachActiveTurns", "streamTurnEvents", "ensureThread", "resumeThread", "runPrompt", "turnActor"],
+      {
+        ...bridgeCore,
+        ...feishuLib,
+        threadStore: store,
+        activeTurnTasks,
+        runtimeJson: runtime.runtimeJson,
+        authHeaders: runtime.authHeaders,
+        FEISHU_SYSTEM_PROMPT: "fixture prompt",
+        config: {
+          runtimeUrl: runtime.runtimeUrl,
+          allowlist: ["oc_chat"],
+          allowGroups: false,
+          allowUnlisted: false,
+          maxReplyChars: 3500,
+          turnTimeoutMs: 5000,
+          model: "auto"
+        },
+        sendText: async (chatId, text, options) => {
+          sent.push({ chatId, text, options });
+        }
+      }
+    );
+
+    const recovery = reattachActiveTurns();
+    try {
+      await Promise.race([
+        slowOpened,
+        new Promise((_, reject) => setTimeout(() => reject(new Error("timed out waiting for slow recovery stream")), 3000).unref())
+      ]);
+      assert.equal(activeTurnTasks.has("oc_chat"), true);
+
+      if (rebindKind === "new") {
+        await ensureThread("oc_chat", { forceNew: true });
+      } else {
+        await resumeThread("oc_chat", "thr-2");
+      }
+      assert.equal(activeTurnTasks.has("oc_chat"), false);
+
+      await Promise.race([
+        slowClosed,
+        new Promise((_, reject) => setTimeout(() => reject(new Error("timed out waiting for retired stream abort")), 3000).unref())
+      ]);
+      assert.equal(slowStreamClosedBeforeRelease, true);
+
+      await runPrompt("oc_chat", "hello on thr-2", makeIdentity("oc_chat", "om_new"));
+    } finally {
+      releaseSlowStream();
+    }
+    await recovery;
+
+    assert.equal((await store.getChat("oc_chat")).threadId, "thr-2");
+    assert.equal((await store.getChat("oc_chat")).activeTurnId, null);
+    assert.equal(activeTurnTasks.size, 0);
+    assert.ok(sent.some((msg) => msg.text === "fresh thread reply" && msg.options?.replyToMessageId === "om_new"));
+    assert.equal(sent.some((msg) => msg.text.includes("already has an active turn")), false);
+    assert.equal(sent.some((msg) => msg.text.includes("timed out")), false);
+  });
+}
+
+test("/resume targeting the current thread keeps its in-flight recovery and delivers the reply", async (t) => {
+  let slowOpenedResolve;
+  let releaseSlowStream;
+  const slowOpened = new Promise((resolve) => { slowOpenedResolve = resolve; });
+  const slowHold = new Promise((resolve) => { releaseSlowStream = resolve; });
+
+  const runtime = await withRuntime(t, async (req, res) => {
+    res.setHeader("connection", "close");
+    if (req.url === "/v1/threads/thr-1") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({
+        id: "thr-1",
+        latest_seq: 1,
+        turns: [{ id: "turn-1", status: "in_progress" }]
+      }));
+      return;
+    }
+    if (req.url === "/v1/threads/thr-1/events?since_seq=1") {
+      res.setHeader("content-type", "text/event-stream");
+      res.write(": waiting\n\n");
+      slowOpenedResolve();
+      await slowHold;
+      const events = [
+        { seq: 2, thread_id: "thr-1", turn_id: "turn-1", event: "item.delta", payload: { kind: "agent_message", delta: "still delivered" } },
+        { seq: 3, thread_id: "thr-1", turn_id: "turn-1", event: "turn.completed", payload: { turn: { status: "completed" } } }
+      ];
+      res.end(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  const { store } = await withStore(t, async (s) => {
+    await s.recordThreadOwner("oc_chat", "thr-1");
+    await s.setChat("oc_chat", {
+      threadId: "thr-1",
+      activeTurnId: "turn-1",
+      activeReplyToMessageId: "om_orig",
+      lastSeq: 1,
+      responseText: "",
+      authorizedIdentity: makeIdentity("oc_chat", "om_orig")
+    });
+  });
+
+  const sent = [];
+  const activeTurnTasks = new Map();
+  const { reattachActiveTurns, resumeThread } = loadFunctions(
+    ["reattachActiveTurns", "streamTurnEvents", "resumeThread"],
+    {
+      ...bridgeCore,
+      ...feishuLib,
+      threadStore: store,
+      activeTurnTasks,
+      runtimeJson: runtime.runtimeJson,
+      authHeaders: runtime.authHeaders,
+      config: {
+        runtimeUrl: runtime.runtimeUrl,
+        allowlist: ["oc_chat"],
+        allowGroups: false,
+        allowUnlisted: false,
+        maxReplyChars: 3500,
+        turnTimeoutMs: 5000
+      },
+      sendText: async (chatId, text, options) => {
+        sent.push({ chatId, text, options });
+      }
+    }
+  );
+
+  const recovery = reattachActiveTurns();
+  try {
+    await Promise.race([
+      slowOpened,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("timed out waiting for recovery stream")), 3000).unref())
+    ]);
+    await resumeThread("oc_chat", "thr-1");
+    assert.equal(activeTurnTasks.has("oc_chat"), true);
+    assert.equal((await store.getChat("oc_chat")).activeTurnId, "turn-1");
+  } finally {
+    releaseSlowStream();
+  }
+  await recovery;
+
+  assert.equal((await store.getChat("oc_chat")).activeTurnId, null);
+  assert.ok(sent.some((msg) => msg.text === "still delivered" && msg.options?.replyToMessageId === "om_orig"));
+});
+
+test("/resume targeting the current thread clears a stale cursor when no observer owns it", async (t) => {
+  const runtime = await withRuntime(t, (req, res) => {
+    res.setHeader("connection", "close");
+    if (req.url === "/v1/threads/thr-1") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({
+        id: "thr-1",
+        latest_seq: 5,
+        turns: [{ id: "turn-1", status: "completed" }]
+      }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  const { store } = await withStore(t, async (s) => {
+    await s.recordThreadOwner("oc_chat", "thr-1");
+    await s.setChat("oc_chat", {
+      threadId: "thr-1",
+      activeTurnId: "turn-1",
+      activeReplyToMessageId: "om_old",
+      lastSeq: 2,
+      responseText: "partial",
+      authorizedIdentity: makeIdentity("oc_chat", "om_old")
+    });
+  });
+
+  const sent = [];
+  const activeTurnTasks = new Map();
+  const { resumeThread } = loadFunctions(["resumeThread"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: store,
+    activeTurnTasks,
+    runtimeJson: runtime.runtimeJson,
+    sendText: async (chatId, text, options) => {
+      sent.push({ chatId, text, options });
+    }
+  });
+
+  await resumeThread("oc_chat", "thr-1");
+
+  const finalState = await store.getChat("oc_chat");
+  assert.equal(finalState.threadId, "thr-1");
+  assert.equal(finalState.activeTurnId, null);
+  assert.equal(finalState.lastSeq, 5);
+  assert.equal(finalState.responseText, "");
+  assert.deepEqual(sent, [{ chatId: "oc_chat", text: "Resumed thread thr-1", options: undefined }]);
+});
+
+for (const pauseStage of ["preflight", "submit"]) {
+  test(`/resume targeting the current thread preserves an in-flight prompt during ${pauseStage} and delivers its reply`, async (t) => {
+    let stageEnteredResolve;
+    let releaseStage;
+    let detailGets = 0;
+    const stageEntered = new Promise((resolve) => { stageEnteredResolve = resolve; });
+    const stageGate = new Promise((resolve) => { releaseStage = resolve; });
+
+    const runtime = await withRuntime(t, async (req, res) => {
+      res.setHeader("connection", "close");
+      if (req.url === "/v1/threads/thr-1") {
+        detailGets += 1;
+        if (pauseStage === "preflight" && detailGets === 1) {
+          stageEnteredResolve();
+          await stageGate;
+        }
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ id: "thr-1", latest_seq: 0, turns: [] }));
+        return;
+      }
+      if (req.method === "POST" && req.url === "/v1/threads/thr-1/turns") {
+        if (pauseStage === "submit") {
+          stageEnteredResolve();
+          await stageGate;
+        }
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ turn: { id: "turn-1", thread_id: "thr-1" } }));
+        return;
+      }
+      if (req.url === "/v1/threads/thr-1/events?since_seq=0") {
+        res.setHeader("content-type", "text/event-stream");
+        const events = [
+          { seq: 1, thread_id: "thr-1", turn_id: "turn-1", event: "item.delta", payload: { kind: "agent_message", delta: "submitted reply" } },
+          { seq: 2, thread_id: "thr-1", turn_id: "turn-1", event: "turn.completed", payload: { turn: { status: "completed" } } }
+        ];
+        res.end(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""));
+        return;
+      }
+      res.statusCode = 404;
+      res.end("{}");
+    });
+
+    const { store } = await withStore(t, async (s) => {
+      await s.recordThreadOwner("oc_chat", "thr-1");
+      await s.setChat("oc_chat", {
+        threadId: "thr-1",
+        activeTurnId: null,
+        activeReplyToMessageId: null,
+        lastSeq: 0,
+        responseText: "",
+        authorizedIdentity: makeIdentity("oc_chat", "om_submit")
+      });
+    });
+
+    const sent = [];
+    const activeTurnTasks = new Map();
+    const { runPrompt, resumeThread } = loadFunctions(
+      ["ensureThread", "turnActor", "runPrompt", "streamTurnEvents", "resumeThread"],
+      {
+        ...bridgeCore,
+        ...feishuLib,
+        threadStore: store,
+        activeTurnTasks,
+        runtimeJson: runtime.runtimeJson,
+        authHeaders: runtime.authHeaders,
+        FEISHU_SYSTEM_PROMPT: "fixture prompt",
+        config: {
+          runtimeUrl: runtime.runtimeUrl,
+          allowlist: ["oc_chat"],
+          allowGroups: false,
+          allowUnlisted: false,
+          maxReplyChars: 3500,
+          turnTimeoutMs: 5000,
+          model: "auto"
+        },
+        sendText: async (chatId, text, options) => {
+          sent.push({ chatId, text, options });
+        }
+      }
+    );
+
+    const promptRun = runPrompt("oc_chat", "submit work", makeIdentity("oc_chat", "om_submit"));
+    try {
+      await Promise.race([
+        stageEntered,
+        new Promise((_, reject) => setTimeout(() => reject(new Error(`timed out waiting for ${pauseStage}`)), 3000).unref())
+      ]);
+      await resumeThread("oc_chat", "thr-1");
+      assert.equal(activeTurnTasks.has("oc_chat"), true);
+    } finally {
+      releaseStage();
+    }
+    await promptRun;
+
+    assert.equal((await store.getChat("oc_chat")).activeTurnId, null);
+    assert.ok(sent.some((msg) => msg.text === "submitted reply" && msg.options?.replyToMessageId === "om_submit"));
+  });
+}
+
+test("/resume targeting a newly created thread during its binding save preserves the first prompt", async (t) => {
+  let setChatEnteredResolve;
+  let releaseSetChat;
+  const setChatEntered = new Promise((resolve) => { setChatEnteredResolve = resolve; });
+  const setChatGate = new Promise((resolve) => { releaseSetChat = resolve; });
+
+  const runtime = await withRuntime(t, (req, res) => {
+    res.setHeader("connection", "close");
+    if (req.method === "POST" && req.url === "/v1/threads") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ id: "thr-first" }));
+      return;
+    }
+    if (req.url === "/v1/threads/thr-first") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ id: "thr-first", latest_seq: 0, turns: [] }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/threads/thr-first/turns") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ turn: { id: "turn-first", thread_id: "thr-first" } }));
+      return;
+    }
+    if (req.url === "/v1/threads/thr-first/events?since_seq=0") {
+      res.setHeader("content-type", "text/event-stream");
+      const events = [
+        { seq: 1, thread_id: "thr-first", turn_id: "turn-first", event: "item.delta", payload: { kind: "agent_message", delta: "first prompt reply" } },
+        { seq: 2, thread_id: "thr-first", turn_id: "turn-first", event: "turn.completed", payload: { turn: { status: "completed" } } }
+      ];
+      res.end(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  const { store } = await withStore(t);
+  const originalSetChat = store.setChat.bind(store);
+  let pausedOnce = false;
+  store.setChat = async (chatId, state) => {
+    if (!pausedOnce && state?.threadId === "thr-first") {
+      pausedOnce = true;
+      store.data.chats[chatId] = state;
+      setChatEnteredResolve();
+      await setChatGate;
+      await store.save();
+      return state;
+    }
+    return originalSetChat(chatId, state);
+  };
+
+  const sent = [];
+  const activeTurnTasks = new Map();
+  const { runPrompt, resumeThread } = loadFunctions(
+    ["ensureThread", "turnActor", "runPrompt", "streamTurnEvents", "resumeThread"],
+    {
+      ...bridgeCore,
+      ...feishuLib,
+      threadStore: store,
+      activeTurnTasks,
+      runtimeJson: runtime.runtimeJson,
+      authHeaders: runtime.authHeaders,
+      FEISHU_SYSTEM_PROMPT: "fixture prompt",
+      config: {
+        runtimeUrl: runtime.runtimeUrl,
+        allowlist: ["oc_chat"],
+        allowGroups: false,
+        allowUnlisted: false,
+        maxReplyChars: 3500,
+        turnTimeoutMs: 5000,
+        model: "auto"
+      },
+      sendText: async (chatId, text, options) => {
+        sent.push({ chatId, text, options });
+      }
+    }
+  );
+
+  const promptRun = runPrompt("oc_chat", "first prompt", makeIdentity("oc_chat", "om_first"));
+  try {
+    await Promise.race([
+      setChatEntered,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("timed out waiting for binding save")), 3000).unref())
+    ]);
+    await resumeThread("oc_chat", "thr-first");
+    assert.equal(activeTurnTasks.has("oc_chat"), true);
+  } finally {
+    releaseSetChat();
+  }
+  await promptRun;
+
+  assert.equal((await store.getChat("oc_chat")).threadId, "thr-first");
+  assert.equal((await store.getChat("oc_chat")).activeTurnId, null);
+  assert.ok(sent.some((msg) => msg.text === "first prompt reply" && msg.options?.replyToMessageId === "om_first"));
+});
