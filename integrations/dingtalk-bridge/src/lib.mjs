@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  admitTurn, decideApproval, parseQuestionAnswers, questionText, readThreadEvents, splitAtCodePoint, splitMessage
+  admitTurn, decideApproval, parseQuestionAnswers, questionText, readThreadEvents, splitAtCodePoint, splitMessage,
+  turnOutcomeText, turnTerminalStatus
 } from "../../bridge-core/src/lib.mjs";
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -255,7 +256,10 @@ export class DingTalkBridge {
       await this.runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}/turns/${encodeURIComponent(state.active.turnId)}/interrupt`, { method: "POST" });
       return reply("Stop requested.");
     }
-    if (command === "answer" || (!command && state.active)) {
+    if (command === "answer" && (!state.threadId || !state.active)) {
+      return reply("That question is not pending for your current turn.");
+    }
+    if ((command === "answer" || !command) && state.threadId && state.active) {
       const detail = await this.runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}`);
       const inputId = argument.split(/\s/u)[0];
       const inputs = (detail.pending_user_inputs || []).filter((input) => input.turn_id === state.active?.turnId &&
@@ -330,8 +334,9 @@ export class DingTalkBridge {
       } catch {
         if (this.closed) return;
         const current = await this.store.getChat(chatId);
-        if (current.threadCreateSubmitted && !current.threadId) {
-          await this.enqueue(chatId, `${current.pendingAdmission.messageKey}:thread-uncertain`, "Engine thread creation is uncertain and will not be repeated. An operator must reconcile the original Engine request.");
+        if (current?.threadCreateSubmitted && !current.threadId) {
+          const id = `${current.pendingAdmission?.messageKey || "thread"}:thread-uncertain`;
+          await this.enqueue(chatId, id, "Engine thread creation is uncertain and will not be repeated. An operator must reconcile the original Engine request.");
           return;
         }
         this.report("DingTalk Engine connection interrupted; retained receipts will be reconciled");
@@ -366,8 +371,16 @@ export class DingTalkBridge {
           const inputId = payload.id || payload.input_id;
           outbox = this.output({ outbox }, id, `${questionText(payload.request)}\n${inputId ? `/answer ${inputId} followed by your answers.` : "No question ID was provided; use the Engine client."}`);
         }
-        terminal = record.event === "turn.completed" || (record.event === "turn.lifecycle" && ["failed", "canceled", "interrupted"].includes(payload.turn?.status || payload.status));
-        if (terminal) outbox = this.output({ outbox }, id, active.text || `Turn ${payload.turn?.status || payload.status || "completed"}.`);
+        const terminalStatus = turnTerminalStatus(record);
+        terminal = Boolean(terminalStatus);
+        if (terminal) {
+          const error = payload.turn?.error || payload.error || "";
+          const text = active.text.trim() ? active.text : "";
+          const outcome = terminalStatus === "completed"
+            ? (text || "Turn completed.")
+            : [text, turnOutcomeText({ status: terminalStatus, text: "", error })].filter(Boolean).join("\n\n");
+          outbox = this.output({ outbox }, id, outcome);
+        }
       }
       await this.store.patchChat(chatId, { active: terminal ? null : active, outbox });
     });
