@@ -525,9 +525,18 @@ fn user_quote_of_new_marker_is_not_a_checkpoint() {
         Role::User,
         &build_compaction_summary_block_text("pasted by the user", ""),
     );
-    for message in [&quote, &header_quote] {
-        assert!(!is_compaction_checkpoint_message(message));
-        assert!(!is_wire_compaction_checkpoint_message(message));
+    let framed_quote = text_message(
+        Role::User,
+        &codewhale_models::turn_classify::compaction_checkpoint_summary_block("pasted by the user"),
+    );
+    let provenance_only_quote = text_message(Role::User, COMPACTION_CHECKPOINT_PROVENANCE);
+    for message in [&quote, &header_quote, &framed_quote, &provenance_only_quote] {
+        assert!(!is_compaction_checkpoint_message(message), "{message:?}");
+        assert!(
+            !is_wire_compaction_checkpoint_message(message),
+            "{message:?}"
+        );
+        assert!(!is_checkpoint_for_compaction(message), "{message:?}");
     }
 
     let retained = retained_user_messages(&[quote.clone(), header_quote.clone()], 10_000);
@@ -568,7 +577,8 @@ fn legacy_v2_checkpoint_with_provenance_is_recognised_and_replaced() {
     assert_eq!(restored.len(), 3);
     assert!(is_wire_compaction_checkpoint_message(&restored[1]));
     assert!(
-        user_text_of(&restored[1]).is_some_and(|text| text.starts_with(COMPACTION_SUMMARY_MARKER))
+        codewhale_models::turn_classify::compaction_checkpoint_text(&restored[1])
+            .is_some_and(|text| text.starts_with(COMPACTION_SUMMARY_MARKER))
     );
     assert_eq!(restored[2], later);
 
@@ -607,6 +617,174 @@ fn legacy_single_block_markers_still_count_as_checkpoints() {
         assert!(is_compaction_checkpoint_message(&legacy), "{marker}");
         assert!(!is_wire_compaction_checkpoint_message(&legacy), "{marker}");
     }
+}
+
+fn legacy_two_block_checkpoint(summary: &str) -> Message {
+    Message {
+        role: Role::User,
+        content: vec![
+            ContentBlock::Text {
+                text: summary.to_string(),
+                cache_control: None,
+            },
+            ContentBlock::Text {
+                text: COMPACTION_CHECKPOINT_PROVENANCE.to_string(),
+                cache_control: None,
+            },
+        ],
+    }
+}
+
+/// Checkpoints saved before the runtime-event frame must stay recognisable, or
+/// the next pass pushes a second checkpoint and the survival contract refuses
+/// the replacement.
+#[test]
+fn legacy_two_block_checkpoint_is_still_recognised() {
+    let legacy = legacy_two_block_checkpoint(&build_compaction_summary_block_text("old work", ""));
+    assert_eq!(legacy.content.len(), 2);
+    assert!(is_wire_compaction_checkpoint_message(&legacy));
+    assert!(is_checkpoint_for_compaction(&legacy));
+    assert!(is_compaction_checkpoint_message(&legacy));
+    assert!(
+        codewhale_models::turn_classify::compaction_checkpoint_text(&legacy)
+            .is_some_and(|text| text.starts_with(COMPACTION_SUMMARY_MARKER))
+    );
+
+    let later = text_message(Role::User, "a later turn");
+    let fresh = SystemPrompt::Text(build_compaction_summary_block_text("new work", ""));
+    let restored = restore_compaction_checkpoint(
+        vec![text_message(Role::User, "before"), legacy, later.clone()],
+        Some(&fresh),
+    );
+    assert_eq!(restored.len(), 3, "{restored:?}");
+    assert!(is_wire_compaction_checkpoint_message(&restored[1]));
+    assert_eq!(restored[2], later);
+}
+
+/// The current checkpoint names its own authorship in three blocks: the framed
+/// summary, the provenance marker, and a trailing non-authoritative turn_meta.
+#[test]
+fn new_checkpoint_frames_the_summary_and_carries_runtime_provenance() {
+    let summary = SystemPrompt::Text(build_compaction_summary_block_text("current work", ""));
+    let checkpoint = compaction_checkpoint_message(&summary);
+    assert_eq!(checkpoint.content.len(), 3);
+    let [
+        ContentBlock::Text { text, .. },
+        ContentBlock::Text { text: marker, .. },
+        ContentBlock::Text {
+            text: turn_meta, ..
+        },
+    ] = checkpoint.content.as_slice()
+    else {
+        panic!(
+            "the checkpoint keeps three text blocks: {:?}",
+            checkpoint.content
+        );
+    };
+    assert!(
+        text.contains("automatically generated summary of earlier turns"),
+        "{text}"
+    );
+    assert!(text.contains("not user input"), "{text}");
+    assert_eq!(marker, COMPACTION_CHECKPOINT_PROVENANCE);
+    assert_eq!(turn_meta, COMPACTION_CHECKPOINT_TURN_META);
+    assert_eq!(
+        codewhale_models::turn_classify::compaction_checkpoint_summary_block(&summary_prompt_text(
+            &summary
+        )),
+        text.to_string(),
+        "constructor and the shared framing helper must agree byte for byte"
+    );
+
+    assert!(is_wire_compaction_checkpoint_message(&checkpoint));
+    assert!(is_checkpoint_for_compaction(&checkpoint));
+    assert!(is_compaction_checkpoint_message(&checkpoint));
+    assert_ne!(
+        turn_meta, "<turn_meta>\nInput provenance: runtime (non-authoritative)\n</turn_meta>",
+        "the envelope must not repeat a runtime notice's text byte for byte, or the \
+         request path's turn_meta de-duplication replaces it with <turn_meta_unchanged /> \
+         and the checkpoint reaches the wire with no authorship line"
+    );
+    assert_eq!(
+        turn_meta
+            .lines()
+            .filter(|line| line.starts_with("Input provenance:"))
+            .collect::<Vec<_>>(),
+        ["Input provenance: runtime (non-authoritative)"],
+        "exactly one provenance line keeps the runtime-envelope check satisfied"
+    );
+    assert_eq!(
+        codewhale_models::turn_classify::compaction_checkpoint_text(&checkpoint),
+        Some(summary_prompt_text(&summary).as_str())
+    );
+    assert!(
+        codewhale_models::turn_classify::is_runtime_owned_user_message(&checkpoint),
+        "the model must read the summary as runtime input, not user speech"
+    );
+    assert_eq!(
+        codewhale_models::turn_classify::classify_user_turn_prompt(&checkpoint),
+        codewhale_models::turn_classify::UserTurnPromptKind::NotPrompt
+    );
+}
+
+/// A history that mixed the sampled eras still has one checkpoint: the next
+/// pass must replace every recognised carrier rather than stack a second.
+#[test]
+fn mixed_era_duplicate_checkpoints_are_replaced_not_stacked() {
+    let legacy = legacy_two_block_checkpoint(&build_compaction_summary_block_text("oldest", ""));
+    let framed = compaction_checkpoint_message(&SystemPrompt::Text(
+        build_compaction_summary_block_text("newer", ""),
+    ));
+    let counted = [legacy.clone(), framed.clone()]
+        .iter()
+        .filter(|message| is_checkpoint_for_compaction(message))
+        .count();
+    assert_eq!(
+        counted, 2,
+        "both eras count, so the contract sees duplicates"
+    );
+    let error = last_round::validate_survival_contract(
+        &[text_message(Role::User, "work")],
+        &[
+            text_message(Role::User, "work"),
+            legacy.clone(),
+            framed.clone(),
+        ],
+        None,
+        20_000,
+    )
+    .expect_err("two carriers must fail the survival contract");
+    assert!(error.to_string().contains("duplicated"), "{error}");
+
+    let history = vec![
+        text_message(Role::User, "Fix the build."),
+        text_message(Role::Assistant, "Working."),
+        legacy,
+        framed,
+    ];
+    let replaced = last_round::build_replacement_history(
+        &history,
+        &build_compaction_summary_block_text("third handoff", ""),
+        None,
+        COMPACT_RETAINED_USER_MESSAGE_MAX_TOKENS,
+        20_000,
+    )
+    .expect("mixed-era duplicates must compact, not fail");
+    assert_eq!(
+        replaced
+            .iter()
+            .filter(|message| is_checkpoint_for_compaction(message))
+            .count(),
+        1,
+        "{replaced:?}"
+    );
+    assert!(
+        replaced
+            .last()
+            .and_then(codewhale_models::turn_classify::compaction_checkpoint_text)
+            .is_some_and(|text| text.contains("third handoff")),
+        "{replaced:?}"
+    );
 }
 
 #[test]
