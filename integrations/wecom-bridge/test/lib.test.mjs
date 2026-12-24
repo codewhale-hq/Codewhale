@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { ThreadStore, validateBridgeConfig, isApprovalResponse, isDenyResponse, sanitizeFilename, formatPublicError, assertWecomAck, createStreamReply } from "../src/lib.mjs";
+import { ThreadStore, patchTurnCursor, validateBridgeConfig, isApprovalResponse, isDenyResponse, sanitizeFilename, formatPublicError, assertWecomAck, createStreamReply } from "../src/lib.mjs";
 
 // ─── ThreadStore ─────────────────────────────────────────────────
 
@@ -258,4 +258,29 @@ test("assertWecomAck and createStreamReply treat resolved non-zero errcode as fa
   const streamer = createStreamReply(client, {}, { genId: () => ids.shift() });
   await streamer.update("hello", true);
   assert.deepEqual(calls.map((c) => c.id), ["s1", "s2"]);
+});
+
+test("patchTurnCursor updates only matching chatId, threadId, and activeTurnId", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "codewhale-wecom-cursor-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = await ThreadStore.open(path.join(dir, "thread-map.json"));
+  await store.setChat("chat-1", {
+    threadId: "thread-1",
+    activeTurnId: "turn-1",
+    lastSeq: 2,
+    updatedAt: "2000-01-01T00:00:00.000Z"
+  });
+
+  const updated = await patchTurnCursor(store, "chat-1", "thread-1", "turn-1", { lastSeq: 5 });
+  assert.equal(updated.lastSeq, 5);
+  assert.notEqual(updated.updatedAt, "2000-01-01T00:00:00.000Z");
+
+  assert.equal(await patchTurnCursor(store, "chat-1", "thread-2", "turn-1", { lastSeq: 9 }), null);
+  assert.equal(await patchTurnCursor(store, "chat-1", "thread-1", "turn-2", { lastSeq: 9 }), null);
+  assert.equal(await patchTurnCursor(store, "chat-1", "thread-1", "", { lastSeq: 9 }), null);
+  assert.equal((await store.getChat("chat-1")).lastSeq, 5);
+
+  await store.patchChat("chat-1", { activeTurnId: null });
+  assert.equal(await patchTurnCursor(store, "chat-1", "thread-1", "turn-1", { activeTurnId: "turn-1" }), null);
+  assert.equal((await store.getChat("chat-1")).activeTurnId, null);
 });

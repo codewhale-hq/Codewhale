@@ -979,7 +979,18 @@ export function createRuntimeClient({ runtimeUrl, runtimeToken, runtimeRequestTi
       body: options.body ? JSON.stringify(options.body) : undefined,
       signal: options.signal || (runtimeRequestTimeoutMs ? AbortSignal.timeout(runtimeRequestTimeoutMs) : undefined)
     });
-    const body = await readJsonSafe(response);
+    let body;
+    try {
+      body = await readJsonSafe(response);
+    } catch (readError) {
+      if (!response.ok) {
+        const error = new Error(compactRuntimeError(response.status, readError?.message || "failed to read response body"));
+        error.status = response.status;
+        error.cause = readError;
+        throw error;
+      }
+      throw readError;
+    }
     if (!response.ok) {
       const error = new Error(compactRuntimeError(response.status, body));
       error.status = response.status;
