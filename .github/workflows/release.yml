@@ -438,7 +438,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
         run: node repo/scripts/release/ensure-release-assets-absent.js "${GITHUB_REPOSITORY}" "${TAG}"
-      # Upload into a DRAFT: 34 sequential uploads that die halfway must leave
+      # Upload into a DRAFT: sequential uploads that die halfway must leave
       # nothing public (and nothing a rerun's immutability guard refuses).
       - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         with:
