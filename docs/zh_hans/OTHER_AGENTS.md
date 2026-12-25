@@ -1,14 +1,16 @@
 # 在 Codewhale 中运行其他智能体
 
-> [English](../OTHER_AGENTS.md)
+> 英文原文：[OTHER_AGENTS.md](../OTHER_AGENTS.md)。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 外部智能体会话由安装在 Codewhale 所在电脑上的智能体 CLI 执行。Codewhale 保存会话、对话和审批记录；
-外部智能体使用自己的账号、模型和工具执行每一轮。两者通过
-[Agent Client Protocol (ACP)](https://agentclientprotocol.com/) 连接。
+外部智能体使用自己的账号、模型和工具执行每一轮。有可用的 ACP 时，Codewhale 通过
+[Agent Client Protocol (ACP)](https://agentclientprotocol.com/) 连接；没有安装 ACP 适配器时，
+`antigravity`（命令名 `agy`）、`claude`、`codex` 和 `grok`，以及自定义 CLI 条目，都可以回退到直接的非交互 CLI 模式 `cli`。
 外部智能体不是 Codewhale 的模型提供商，也不是子智能体。如果你想让编辑器连接 **到** Codewhale，
 请参阅 [Codewhale 的 ACP 适配器](../RUNTIME_API.md#acp-stdio-adapter-codewhale-serve---acp)。
 
-交互式个人鲸鱼配置可设置 `whale.external_agent_id` 和 `whale.external_agent_transport = "acp"`。省略顶层 `model` 可使用代理的默认模型，也可以保存代理提供的模型 ID。打开或恢复会话后，Codewhale 会在第一条提示前核实模型。Fleet 工作进程需要可强制执行的委派工具权限，请为这些任务选择原生工作进程。
+交互式保存的 whale（产品代号）配置可设置 `whale.external_agent_id` 和 `whale.external_agent_transport = "acp"`。省略顶层 `model` 可使用智能体的默认模型，也可以保存智能体提供的模型 ID。打开或恢复会话后，Codewhale 会在第一条提示前核实模型。Fleet 工作进程需要可强制执行的委派工具权限，请为这些任务选择原生工作进程。
 
 ## 安装与登录
 
@@ -16,8 +18,12 @@
    [智能体注册表](../../crates/engine/src/fleet/agents.rs) 列出了可识别的智能体、最低版本和安装链接。
 2. 在智能体自己的 CLI 中登录或配置模型，例如 OpenCode 的 `opencode auth login`。
    Codewhale 不会向外部智能体传递保存在 Codewhale 中的提供商密钥。
-3. 确认服务器的 `PATH` 能找到智能体。使用 Claude Code、Codex 或 Muse Code 时，还需安装对应的 ACP
-   适配器，并让服务器的 `PATH` 能找到它。Codewhale 不会替你下载智能体或适配器。
+3. 确认服务器的 `PATH` 能找到智能体。使用 Claude Code、Codex 或 Muse Code 时，还需在 `PATH` 上安装对应的 ACP
+   适配器，才能使用完整的 ACP 传输。没有安装 ACP 适配器时，`antigravity`（`agy`）、`claude`、
+   `codex` 和 `grok` 仍可通过直接的 CLI 传输运行，无需下载适配器。Codewhale 不会下载这两种可执行文件。
+
+Google 个人账号请使用 Antigravity CLI。Gemini CLI 条目可以发现已有的、具有受支持访问权限的安装。
+[Google 账号迁移](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals)
 
 | 智能体 | 安装适配器 |
 | --- | --- |
@@ -31,12 +37,47 @@
 
 在终端界面打开 `/model`。你可以选择 Codewhale 模型，也可以在 **智能体** 下选择已安装的外部智能体。输入 `agents`、`Antigravity` 或 `Devin` 可搜索。路由列会显示检测到的 ACP 或 CLI 传输方式。请在所选智能体自己的 CLI 中登录。智能体尚未就绪时，列表会显示原因（如缺少适配器或版本过旧）和登录命令。
 
-在脚本中调用或直接启动时，可以用 `--agent <id>` 指定智能体。
+在脚本中调用或直接启动时，可以用 `--agent <id>` 指定智能体，还可以加
+`--agent-transport <acp|cli>` 来固定传输方式：
 
 ```bash
+codewhale --agent antigravity --agent-transport acp
+codewhale --agent devin --agent-transport acp
 codewhale --agent opencode
+codewhale --agent claude --agent-transport cli
 codewhale exec --agent opencode "请概述这个项目，保持所有文件原样。"
+codewhale exec --agent claude --agent-transport cli --output-format stream-json "请概述这个项目。"
 ```
+
+## 配置自定义外部智能体
+
+除了 `CODEWHALE_CUSTOM_ACP_AGENTS`，你还可以在 `config.toml` 中用 `[[external_agents]]` 声明自定义外部智能体：
+
+```toml
+[[external_agents]]
+id = "local-agent"
+name = "Local agent"
+binary = "local-agent"
+args = ["acp"]
+transport = "acp"
+website = "https://example.com/local-agent"
+```
+
+要做直接的非交互 CLI 包装，请设置 `transport = "cli"`。`CODEWHALE_CUSTOM_ACP_AGENTS` 中的条目会覆盖同 `id` 的 `[[external_agents]]` 条目。
+
+## 在 Fleet 智能体中使用外部智能体
+
+Fleet 配置（`[fleet.profiles.<name>]`）和 Fleet 任务规范（`worker`）可以固定一个外部智能体及其传输方式：
+
+```toml
+[fleet.profiles.claude-reviewer]
+slot = "reviewer"
+role = "reviewer"
+external_agent = "claude"
+external_agent_transport = "cli"
+```
+
+任务级的 `worker.external_agent` 和 `worker.external_agent_transport` 会覆盖配置级的值。外部智能体会绕过 Codewhale 原生的提供商模型目录校验（外部智能体自己拥有模型），通过 `--permission-mode plan` 遵守只读权限，并把结构化的 `stream-json` 进度和终态回执流式写回 Fleet 账本。
 
 ### 通过 Runtime API
 

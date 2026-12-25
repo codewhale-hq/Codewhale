@@ -4,7 +4,7 @@ import type { DocsTrustDict } from "../types";
 export const docsTrust: DocsTrustDict = {
   metaTitle: "了解哪些数据会离开本机 · Codewhale 文档",
   metaDescription:
-    "哪些内容留在本地、模型提供商会收到什么、用量统计发送什么以及如何关闭、审计日志在哪里，以及如何报告安全漏洞。",
+    "哪些内容留在本地、模型提供商会收到什么、使用统计发送什么以及如何关闭、审计日志在哪里，以及如何报告安全漏洞。",
   bodyClassName: "text-ink-soft leading-[1.9] tracking-wide",
   title: "了解哪些数据会离开本机",
   lede:
@@ -49,10 +49,10 @@ export const docsTrust: DocsTrustDict = {
     },
     {
       id: "telemetry",
-      title: "了解用量统计会发送什么",
+      title: "了解使用统计会发送什么",
       blocks: [
         {
-          p: "Codewhale 默认开启用量统计，并在你第一次启动时明确告知，写明处理方是 Codewhale。每份报告都带有一个每 90 天更换一次的随机安装 id，因此报告并不是匿名的。它具体包含：",
+          p: "Codewhale 默认开启使用统计，并在你第一次启动时明确告知，写明处理方是 Codewhale。每份报告都带有一个随机生成的安装 ID，该 ID 每 90 天更换一次，因此这些报告并不匿名。它具体包含：",
         },
         {
           rows: [
@@ -66,7 +66,7 @@ export const docsTrust: DocsTrustDict = {
     },
     {
       id: "turn-off",
-      title: "关闭用量统计",
+      title: "关闭使用统计",
       blocks: [
         {
           code: `codewhale config set telemetry false   # stop, and erase the local id and buffer

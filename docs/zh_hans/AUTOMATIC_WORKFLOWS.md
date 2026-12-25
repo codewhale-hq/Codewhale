@@ -1,7 +1,7 @@
 # 自动工作流
 
 > 英文原文：[AUTOMATIC_WORKFLOWS.md](../AUTOMATIC_WORKFLOWS.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-14。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 小型或单步工作直接使用工具或 `agent`；需要协调多个智能体的 Swarm 会话使用 `/fleet`；当编排适合用代码表达时
 （并行扇出、分阶段流水线、过滤、重试或候选搜索），使用 `workflow`。

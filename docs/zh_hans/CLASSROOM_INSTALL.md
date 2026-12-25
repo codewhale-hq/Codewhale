@@ -97,7 +97,7 @@ $env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + [Envir
 | 2 | 重复安装两次 | PATH 不会出现重复条目 | ☐ |
 | 3 | 在已有相似 PATH 条目（如 `C:\Tools\CodeWhale\bin-extra`）的机器上安装 | 原有相似条目保持不变 | ☐ |
 | 4 | 用新版 `CodeWhaleSetup.exe` 覆盖安装旧版进行升级 | “应用和功能”中的版本号及两条 `--version` 输出均与新版本一致 | ☐ |
-| 5 | 使用 `Uninstall.exe /S` 静默卸载 | 文件、卸载注册表项以及且仅安装程序写入的那条精确 PATH 条目被移除 | ☐ |
+| 5 | 使用 `Uninstall.exe /S` 静默卸载 | 文件、卸载注册表项被移除，且只移除安装程序写入的那一条精确 PATH 条目 | ☐ |
 
 ---
 

@@ -1,7 +1,7 @@
 # 按键绑定
 
 > 英文原文：[KEYBINDINGS.md](../KEYBINDINGS.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-29。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 这里是 TUI 所识别的每一个键盘快捷键的权威目录。
 快捷键绑定按**上下文**分组——即它们生效时所处的焦点或模态状态。列在“输入框（Composer）”下的快捷键仅在输入框获得焦点时生效；“对话记录（Transcript）”下的快捷键仅在对话记录获得焦点时生效；依此类推。
@@ -16,15 +16,16 @@
 | `F2` | 切换类型化的设置编辑器 |
 | `F3` | 打开提供商/模型选择器（等同于 `/provider`） |
 | `Ctrl-K` | 打开命令面板（斜杠命令查找器） |
-| `Ctrl-C` | 取消当前回合 / 关闭弹窗 / 先预备再确认退出 |
+| `Ctrl-C` | 取消当前回合 / 关闭弹窗 / 清空非空草稿（可恢复——参见 `Ctrl-Z`）/ 先预备再确认退出 |
 | `Ctrl-B` | 结束当前 shell 等待，使回合继续；前台命令转入 `/jobs`，后台任务继续运行。可用 `/jobs` 或 `action: "wait"` 的 `Bash` 查看输出 |
 | `Ctrl-D` | 退出（仅当输入框为空时） |
 | `Tab` | 补全斜杠命令、`@` 文件提及或输入建议。Tab 从不切换模式 |
-| `Shift+Tab` | 切换权限拨盘：Ask → Accept Edits → Plan → Auto-Review → Full Access（完全访问）→ Ask。Plan 档就是 Plan 模式；其余每一档都是带该权限姿态的 Work。无论输入框内容如何、回合是否在运行都可用（仅在打开设置以外的弹窗时被抑制）；回合中的更改（包括切入或切出 Plan）会在智能体的下一步生效 |
+| `Shift+Tab` | 切换权限拨盘：Ask → Accept Edits → Plan → Auto-Review → Full Access → Ask。Plan 这一档就是 Plan 模式；其余每一档都是带该权限姿态的 Work。无论输入框内容如何、回合是否在运行都可用，只在打开设置以外的弹窗时被抑制；回合中的更改，包括切入或切出 Plan，会在智能体的下一步生效；你已经批准的调用，只在新姿态等于或更宽时才会继续运行。模型、思考强度和提供商在回合结束前保持不变 |
 | `Ctrl-T` | 循环切换当前模型的思考强度。走与 `/model` 和 `/effort` 相同的阶梯（模型目录，或已文档化的路由方言）。始终思考的模型省略 `off`；Grok 4.6 包含 `xhigh`。 |
 | `Ctrl-Shift-T` | 切换实时对话记录覆盖层（粘性尾部自动滚动） |
 | `Ctrl-R` | 打开恢复会话选择器 |
 | `Ctrl-\` | 打开或切换智能体面板（Agent Board，`/dashboard`，别名 `/board`） |
+| `F6` | 打开或关闭智能体视图（`/view`）：所选对话旁边列出每个对话和 Fleet 智能体 |
 | `Ctrl-L` | 压缩对话上下文（状态行显示进度；压缩已在运行时不执行任何操作） |
 | `Ctrl-O` | 打开所选或当前回合的思考详情，与输入框内容无关 |
 | `Ctrl-Alt-O` | 打开整个回合的 Turn Inspector，与输入框内容无关 |
@@ -51,6 +52,7 @@
 | `Shift-Enter` / `Alt-Enter` / `Ctrl-J` | 插入换行而不发送（空闲或忙碌均可） |
 | `Ctrl-Enter` / `Cmd-Enter` | 把内容发进当前回合；空闲时正常发送（终端能区分时） |
 | `Ctrl-U` | 清空整个草稿（可恢复——参见 `Ctrl-Z`） |
+| `Ctrl-C` | 没有回合在运行时清空整个草稿（可恢复——参见 `Ctrl-Z`） |
 | `Ctrl-Z` | 恢复已清空的草稿（仅当输入框为空时） |
 | `Ctrl-W` / `Ctrl-Backspace` / `Alt-Backspace` | 删除前一个单词 |
 | `Ctrl-A` / `Home` | 移到输入开头 / 行首（readline 约定） |
@@ -95,7 +97,7 @@
 
 光标移动和删除以字素为单位：一次 `←`/`→` 步进或一次 `Backspace` 会覆盖完整的 emoji ZWJ 序列、旗帜对或组合标记簇——绝不会只处理一半。CJK 文本按预期逐字符移动和删除。
 
-**为什么全选不是 `Ctrl-A`：** 输入框遵循 readline 约定，其中 `Ctrl-A` 跳到输入开头（与 `Ctrl-E` 配对）。全选在每个平台上都是 `Ctrl-Shift-A`（与 `Ctrl-Shift-O` / `Ctrl-Shift-E` 一样，需要支持增强键盘协议的终端）。在转发 Command 键的 macOS 终端上（kitty、WezTerm、带 Command 重映射的 iTerm2），原生的 `Cmd-A` 也会全选；`Cmd-Shift-A` 在 macOS 上随处可用，因为 Cmd 会归一化为 Ctrl。
+**为什么全选不是 `Ctrl-A`：** 输入框遵循 readline 约定，`Ctrl-A` 跳到输入开头，与 `Ctrl-E` 配对。全选在每个平台上都是 `Ctrl-Shift-A`；和 `Ctrl-Shift-O` / `Ctrl-Shift-E` 一样，它需要支持增强键盘协议的终端。在转发 Command 键的 macOS 终端上，例如 kitty、WezTerm、做了 Command 重映射的 iTerm2，原生的 `Cmd-A` 也会全选；`Cmd-Shift-A` 在 macOS 上随处可用，因为 Cmd 会归一化为 Ctrl。
 
 ### Hotbar
 
@@ -112,7 +114,7 @@ Hotbar 的触发键刻意只限 `Alt-1` 到 `Alt-8`。在 macOS 键盘上，这�
 | 3 | `Alt-3` | `slash.auto` | `auto` |
 | 4 | `Alt-4` | `mode.plan` | `plan` |
 | 5 | `Alt-5` | `mode.agent` | `agent` |
-| 6 | `Alt-6` | `mode.operate` | `operate` |
+| 6 | `Alt-6` | `reasoning.cycle` | `reason` |
 | 7 | `Alt-7` | `palette.open` | `palette` |
 | 8 | `Alt-8` | `sidebar.toggle` | `side` |
 
@@ -159,7 +161,7 @@ Hotbar 的触发键刻意只限 `Alt-1` 到 `Alt-8`。在 macOS 键盘上，这�
 | `Enter` | 全屏打开获得焦点的对话记录块 |
 | 鼠标拖动 | 在 Codewhale 中选择对话记录文本 |
 | `Ctrl-C` | 复制当前 Codewhale 选区 |
-| `Cmd-click`（macOS）/ `Ctrl-click`（Linux/Windows） | 在支持的终端中打开 OSC 8 链接（由终端处理） |
+| `Cmd-click`（macOS）/ `Ctrl-click`（Linux/Windows） | 在支持的终端中打开 OSC 8 链接，由终端处理 |
 
 裸的可打印键从来不是对话记录快捷键。根据 TUI-DOG-002，可打印字符始终属于输入框——`j`、`k`、`g`、`G`、`y`、`Y`、`r`、`v` 和 `l` 在每种焦点状态下都是直接输入，包括选中对话记录时。早期版本的这张表曾把它们记为导航键；它们从未真正接线，帮助目录里有一个测试（`transcript_navigation_catalog_does_not_advertise_bare_typing_keys`）来防止它们再次出现。
 
@@ -232,6 +234,31 @@ Hotbar 的触发键刻意只限 `Alt-1` 到 `Alt-8`。在 macOS 键盘上，这�
 | `c` | 将面板的 Markdown 进度摘要复制到剪贴板 |
 | `Esc` / `q` / `Ctrl-\` | 关闭面板 |
 
+## 智能体视图（`F6` 或 `/view`）
+
+智能体视图把每个对话、子智能体、Fleet 运行和 Fleet 智能体分组列出（已固定、待你处理、进行中、未读、最近、更早），并列在所选对话旁边。等你的决定可以直接在列表里回答。
+
+| 按键 | 操作 |
+|------|------|
+| `↑` / `↓` / `j` / `k` | 移动选择；在只显示对话的布局里，滚动该对话 |
+| `J` / `K` | 在任何布局下移动选择 |
+| `Shift+↑` / `Shift+↓` | 将所选对话滚动一行 |
+| `PgUp` / `PgDn` | 将所选对话滚动一页 |
+| `Home` / `End` | 跳到第一个或最后一个对话 |
+| `Tab` / `Shift+Tab` | 循环切换布局：分栏、仅列表、仅对话 |
+| `Enter` | 打开所选对话、智能体对话记录、Fleet 面板或工作流 |
+| `a` / `d` | 批准或拒绝所选对话最早的一个待处理决定 |
+| `/` | 搜索标题、模型、分支、角色和待处理决定 |
+| `p` | 固定或取消固定（与智能体面板的固定共用） |
+| `u` | 标为已读或未读 |
+| `r` | 重命名已保存的对话 |
+| `s` | 停止运行中的子智能体，或停止本对话的当前回合 |
+| `e` | 归档未在运行的已保存对话 |
+| `n` | 向输入框插入一个新的 `/agent` 启动命令 |
+| `Esc` / `q` / `F6` / `Ctrl-\` | 关闭智能体视图 |
+
+终端宽度低于 72 列时，分栏布局回退为只显示列表。在 `/settings` 里打开 `agent_view_on_start` 可以让启动时直接进入智能体视图。
+
 ## 问题面板（`request_user_input`）
 
 当模型提出问题时，会在对话记录上方打开一个**固定在底部的面板**。对话仍然显示在它上方。面板会随问题和选项增高；如果仍然放不下，它会滚动，使高亮的选项和已输入的自定义回答始终留在屏幕上。无需调整窗口大小就能看到全部内容。
@@ -260,9 +287,13 @@ Hotbar 的触发键刻意只限 `Alt-1` 到 `Alt-8`。在 macOS 键盘上，这�
 
 | 按键 | 操作 |
 |------|------|
+| `Enter` | 执行高亮的控件；新出现的横条会高亮 Allow，因此它只允许所显示的那一个动作，且只允许一次（横条刚出现的一小段时间内不响应） |
 | `y` / `Y` | 批准一次 |
 | `a` / `A` | 全部批准（自动批准后续调用） |
-| `n` / `N` / `Esc` | 拒绝 |
+| `n` / `N` | 拒绝该动作；回合并未中断 |
+| `Esc` | 拒绝该动作并停止回合 |
+| `d` / `Tab` | 打开详情 |
+| `m` | 打开范围菜单（`1` 仅本次、`2` 本次对话、`3` 在此仓库始终允许，具体视提供的选项而定） |
 | `e` | 在运行前编辑已批准的输入 |
 
 ## 引导流程（首次运行）
@@ -277,17 +308,19 @@ Hotbar 的触发键刻意只限 `Alt-1` 到 `Alt-8`。在 macOS 键盘上，这�
 | `2` | 不信任并继续（信任步骤） |
 | `3` / `Esc` | 退出 Codewhale（信任步骤）；字母键在此不执行任何操作 |
 
-## v0.8.29 审计说明
+## 平台与终端说明
 
-- **`Shift+Enter` / `Alt+Enter` 换行现在在 Windows 上的 VSCode 中可用（#1359）。** crossterm 的 `PushKeyboardEnhancementFlags` 命令在 Windows 上无条件返回 `Unsupported`（`is_ansi_code_supported() == false`），因此 Kitty 键盘协议转义从未写入终端。没有它，VSCode 的 xterm.js 停留在传统模式，其中 `Shift+Enter` 与普通 `Enter` 无法区分，导致输入框直接发送消息而不是插入换行。修复方案直接在 Windows 上写入 push/pop 转义（`\x1b[>1u` / `\x1b[<1u`），绕过 crossterm 的能力检查。VSCode 集成终端和 Windows Terminal ≥1.17 都遵循 Kitty 键盘协议；不理解这些序列的终端会静默丢弃它们。
+- **`Shift+Enter` / `Alt+Enter` 换行在 Windows 上的 VSCode 中可用（#1359）。** Codewhale 直接在 Windows 上写入 Kitty 键盘协议的 push/pop 转义（`\x1b[>1u` / `\x1b[<1u`），绕开 crossterm 的能力检查。VSCode 集成终端和 Windows Terminal ≥1.17 都遵循 Kitty 键盘协议；不理解这些序列的终端会静默丢弃它们。
+- **Ctrl-S 是暂存，不是历史搜索。** `Alt-R` 才是历史搜索。
+- **输入框为空时，裸 Up/Down 方向键滚动对话记录。** 输入框为空时，裸方向键滚动对话记录，而不是在输入框历史里导航，这对 Cmd+Up / Alt+Up 被截获的虚拟终端很有帮助。
+- **按键绑定不从 `tui.toml` 读取。** 旧的 `~/.codewhale/tui.toml`（#437）会在加载时并入 `settings.toml`，原文件改名为 `tui.toml.migrated-<YYYYMMDD>` 保留。只有其中的 `theme` 会沿用；`[keybinds]` 和 `font_size` 没有对应设置，只会列为保留在备份中，不会生效。
 
-## v0.8.13 审计说明
+### 历史审计记录
 
-- **Ctrl-S 是暂存，不是历史搜索。** 在此修订中修复——`Alt-R` 才是历史搜索。
-- **移除了幽灵 `Alt+Up`。** “Edit last queued message”绑定曾列在 README 中，但从未存在于按键分发代码中。
-- **输入框为空时，裸 Up/Down 方向键滚动对话记录（v0.8.13）。** 以前 `should_scroll_with_arrows` 开关被硬编码为 false，意味着即使输入框为空，裸方向键也总是在输入框历史中导航。虚拟终端（Ghostty、Codex、Kitty 协议）中的用户尤其受影响，因为他们无法使用 Cmd+Up / Alt+Up 快捷键。
-- **按键绑定不会从 `tui.toml` 读取。** 旧的 `~/.codewhale/tui.toml`（#437）会在加载时并入 `settings.toml`，原文件改名为 `tui.toml.migrated-<YYYYMMDD>` 保留。只有其中的 `theme` 会沿用；`[keybinds]` 和 `font_size` 没有对应设置，只会列为保留在备份中，不会生效。
-- **未发现其他损坏的绑定。** 上面列出的每个其他组合都解析为 `crates/tui/src/tui/ui.rs`（按键事件分发）或 `crates/tui/src/tui/app.rs`（模式 + 状态转换）中的实时处理器。
+下面两条是旧版审计的细节，不在当前英文页里，保留下来供排查旧终端行为时参考。
+
+- **v0.8.29：Windows 上的 VSCode 里 `Shift+Enter` / `Alt+Enter` 换行（#1359）。** crossterm 的 `PushKeyboardEnhancementFlags` 命令在 Windows 上无条件返回 `Unsupported`，即 `is_ansi_code_supported() == false`，因此 Kitty 键盘协议转义从未写入终端。没有它，VSCode 的 xterm.js 停留在传统模式，`Shift+Enter` 与普通 `Enter` 无法区分，输入框会直接发送消息而不是插入换行。修复方案是直接在 Windows 上写入 push/pop 转义。
+- **v0.8.13：其余审计结论。** 移除了幽灵 `Alt+Up`：“Edit last queued message”绑定曾列在 README 中，但从未存在于按键分发代码里。当时没有发现其他损坏的绑定：上面列出的每个其他组合都解析为 `crates/tui/src/tui/ui.rs` 的按键事件分发，或 `crates/tui/src/tui/app.rs` 的模式与状态转换，均为实时处理器。
 
 ## 实时终端 dock
 

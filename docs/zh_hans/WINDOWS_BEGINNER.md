@@ -2,7 +2,8 @@
 
 > 本文面向**完全没接触过 AI 编程智能体、使用 Windows 系统**的初学者。命令和路径按当前实现整理；本次文档更新未重新进行 Windows 实机验证。
 >
-> 本文为中文原创文档（无对应英文版），2026-08-11 首发，2026-09-29 依据当前代码与英文文档复核并更新。
+> 英文原文：无。本文为中文原创，没有对应的英文版。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。本文 2026-08-11 首发，本次依据当前代码与其他英文文档复核。
 
 ---
 
@@ -14,7 +15,7 @@
 | 要花钱吗？ | 软件开源免费，但模型要你自己带 API key（默认 DeepSeek） |
 | 在哪干活？ | 启动文件夹是工作区；具体读写范围由权限与工具检查决定。Windows 当前不提供 OS 级命令沙箱 |
 | 第一步做什么？ | 装好后建一个空文件夹 → `cd` 进去 → 运行 `codewhale` |
-| 会不会乱动我的文件？ | 默认 Ask 会为需要审批的工具调用提问；工作区内的普通文件编辑可以直接执行并显示 diff，先提交或备份重要改动 |
+| 会不会乱动我的文件？ | 默认 Accept Edits（接受编辑）：仓库内的普通文件编辑直接执行并显示 diff；命令等需要审批的调用仍会先询问。先提交或备份重要改动 |
 | 做小工具要用哪个模式？ | Plan（先出方案）+ Work（再动手），Ask 权限，全程足够 |
 | 用哪个模型？ | `auto` 是路由策略，不是模型：默认每回合仍用你设定的默认模型；只有你配置了路由器或 `cost_saving` 才会自动换模型（见 7.2 节） |
 | 对话能导出吗？ | 能：`/export file 文件名.md` |
@@ -30,7 +31,7 @@
 | 界面停在奇怪的模式 | 按 `Shift+Tab` 切回，或输入 `/mode work` |
 | 改完配置突然连不上 | 检查 `provider` 和 `base_url` 是否被改坏，改回默认 |
 | cmd 里运行显示异常或崩溃 | 改用 Windows Terminal（见 2.5 节） |
-| GitHub 打不开/下载失败 | 需要配置系统代理后重试 |
+| GitHub 打不开/下载失败 | 需要配置系统代理服务器后重试 |
 
 ---
 
@@ -74,7 +75,7 @@ codewhale auth set --provider deepseek
 | `csdn` | CSDN | OpenAI 兼容接口 |
 | `modelstudio-token-plan` / `modelstudio-coding-plan` | 阿里云百炼（Model Studio） | Token Plan / Coding Plan 套餐；对应的 `-anthropic` ID 走 Anthropic 消息协议 |
 
-**国际提供商（可能需要代理访问）**
+**国际提供商（可能需要代理服务器访问）**
 
 | Provider ID | 提供商 | 说明 |
 |---|---|---|
@@ -118,7 +119,7 @@ codewhale auth set --provider deepseek
 | `deepseek-anthropic` | DeepSeek 走 Anthropic 消息协议（给只认 Claude 格式的工具用，模型和 API key 都不变） |
 | `minimax-anthropic` | MiniMax 走 Anthropic 消息协议（同上） |
 
-> 切换提供商：界面里用 `/provider` 命令选，或改配置文件 `provider = "提供商ID"`。国内用户最常组合：`deepseek`（省钱）、`moonshot`/`zai`（备选）、`ollama`（本地免费）。
+> 切换提供商：在界面里用 `/provider` 命令选择，或改配置文件里的 `provider` 键，值填提供商 ID。国内用户最常用的组合有三个：`deepseek` 省钱，`moonshot`/`zai` 作为备选，`ollama` 本地免费。
 
 ### 1.2.1 实战案例：切换到 Kimi（moonshot）中国区
 
@@ -241,7 +242,7 @@ https://github.com/codewhale-hq/Codewhale/releases
 
 ### 2.5 第五步：安装 Windows Terminal（不要用 cmd）
 
-Codewhale 需要在终端里运行。**建议使用 Windows Terminal（即"终端"），不要用系统自带的 cmd（命令提示符）**。Codewhale 是 TUI（终端用户界面）软件，依赖终端渲染能力——cmd 功能有限，可能出现显示异常或崩溃；Windows Terminal 支持更多颜色、Unicode 字符和 GPU 渲染，运行 Codewhale 更稳定流畅：
+Codewhale 需要在终端里运行。**建议使用 Windows Terminal，也就是系统里的"终端"，不要用系统自带的 cmd 命令提示符**。Codewhale 是 TUI 软件，也就是终端用户界面，依赖终端的渲染能力。cmd 功能有限，可能出现显示异常或崩溃；Windows Terminal 支持更多颜色、Unicode 字符和 GPU 渲染，运行 Codewhale 更稳定流畅：
 
 ```
 https://learn.microsoft.com/zh-cn/windows/terminal/install
@@ -253,7 +254,7 @@ https://learn.microsoft.com/zh-cn/windows/terminal/install
 
 ## 3. 首次启动设置
 
-首次启动只询问本次安装仍缺少的决定：无法推断语言时选择语言，没有可用路由时配置提供商（也可选择离线路由），当前文件夹需要信任决定时确认工作区信任。就绪后进入编辑器；命令行中传入的任务会保留，也可以从当前文件夹的任务建议开始。
+首次启动只问你本次安装还缺的那几个决定：推断不出语言时让你选语言，没有可用路由时让你配置提供商（也可选择离线路由），当前文件夹需要信任决定时让你确认工作区信任。就绪后进入编辑器；命令行中传入的任务会保留，也可以从当前文件夹的任务建议开始。
 
 之后可用 `/setup` 重新打开设置，用 `/constitution` 管理宪章。
 
@@ -318,7 +319,7 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 |---|---|---|
 | Ask | 每次文件编辑和需要审批的调用都会先询问 | 想逐项确认时用 |
 | **Accept Edits**（接受编辑） | git 仓库内的普通文件编辑直接执行；命令仍会先询问 | 默认档位；先保留重要文件的备份 |
-| Auto-Review | 自动审查工具调用；确定性规则判定安全的操作直接放行，其余可审查的拦截交给一次性模型复核，高风险仍会被拦下。模型仍可为需要你决定的事项提问 | 熟悉后可用 |
+| Auto-Review | 自动审核工具调用；确定性规则判定安全的操作直接放行，其余可审核的拦截交给一次性模型复核，高风险仍会被拦下。模型仍可为需要你决定的事项提问 | 熟悉后可用 |
 | Full Access（完全访问） | 工具不经询问直接运行，命令可以访问这台电脑上的任何内容 | 只用于完全信任的文件夹 |
 
 ---

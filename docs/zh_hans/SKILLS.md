@@ -1,7 +1,7 @@
 # Skills 管理器
 
 > 英文原文：[SKILLS.md](../SKILLS.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-29。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 > 2026-10-06 补齐平铺根目录、冲突优先级与 Codewhale 专用扫描范围。
 
 在终端中，`/skills` 会打开 **Plugins → Skills**。在某个 skill 上按 Enter 会打开专用管理器（也可直接用 `/skills manage` 打开），用于现有 skill 的安装、更新、移除和信任操作。`/skill <name>` 仍然用于激活 skill，显式的检查、远程、同步和建议子命令也仍然可用。
@@ -22,7 +22,7 @@ Skills 是可复用的 `SKILL.md` 指令包。Codewhale 从多个根目录发现
 项目顶层 `skills/` 默认只出现在兼容审计中；设置 `[skills] flat_workspace_root = true`
 或显式配置 `skills_dir` 后才参与加载。项目目录仍须通过工作区信任检查。
 
-前置元数据的嵌套字段保留层级，例如 `metadata.name` 不会覆盖顶层 `name`。
+前置元数据里的嵌套字段保持嵌套，例如 `metadata.name` 不会覆盖顶层 `name`。
 运行时和安装器共用验证器：运行时对缺少描述或只有 Markdown 标题的文件给出警告，
 安装则要求完整的前置元数据、非空描述和安全的目录名称。名称与所在目录不一致时会警告。
 `license`、`compatibility`、`metadata`、本地化描述与 `x-*` 字段无需警告；
@@ -119,11 +119,11 @@ Skills 是可复用的 `SKILL.md` 指令包。Codewhale 从多个根目录发现
 
 该视图从不调用安装助手，也不触碰文件系统。它发出一个变更请求；宿主运行控制器、显示回执并重建清单。
 
-## 系统入门技能
+## 系统预置技能
 
-首次安装时，Codewhale 在 `$CODEWHALE_HOME/skills/.system/` 下写入六个技能。使用 `skill-creator`、`skill-installer` 和 `plugin-creator` 扩展 Codewhale，使用 `help` 查找命令、`forget` 管理记忆、`review` 审查改动。工作流、Office、个人应用和 Cordis 技能包可从 [Codewhale 插件市场](https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/skills)单独安装。同名的用户技能和受信任的工作区技能优先。
+首次安装时，Codewhale 在 `$CODEWHALE_HOME/skills/.system/` 下写入六个技能。使用 `skill-creator`、`skill-installer` 和 `plugin-creator` 扩展 Codewhale，使用 `help` 查找命令、`forget` 管理记忆、`review` 审核改动。工作流、Office、个人应用和 Cordis 技能包可从 [Codewhale 插件市场](https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/skills)单独安装。同名的用户技能和受信任的工作区技能优先。
 
-仓库保留了[贡献者入门与反馈指南](../skills/README.md)。仓库维护和发布操作 skills 已停用。
+仓库保留了[贡献者引导与反馈指南](../skills/README.md)。仓库维护和发布操作 skills 已停用。
 
 发现过程为每个技能目录分别缓存快照。不同工作树可以复用同一用户目录。技能文件、安装来源标记或工作区边界发生变化时，会重新检查相应目录。
 
@@ -139,12 +139,12 @@ Skills 是可复用的 `SKILL.md` 指令包。Codewhale 从多个根目录发现
 
 缺失或未知的 invocation 值保留历史 `model+user` 行为。发生冲突时规范名称优先于别名。加载 skill 会报告其规范调用与别名，让回执保持可检查。
 
-在用户消息中写入 `$review` 可为当前回合加载已启用的技能。同名技能可链接到已发现的文件。`allow_implicit_invocation: false` 或 `explicit_only: true` 要求用户显式调用。也可以在 `agents/openai.yaml` 中使用 `policy.allow_implicit_invocation`。首轮技能索引与 `always_load` 独立生效，并在压缩后恢复。
+在用户消息中写入 `$review` 可为当前回合加载已启用的技能。若名称冲突，请链接已发现的技能文件。`allow_implicit_invocation: false` 或 `explicit_only: true` 要求用户显式调用。也可以在 `agents/openai.yaml` 中使用 `policy.allow_implicit_invocation`。首轮技能索引与 `always_load` 独立生效，并在压缩后恢复。
 
 使用 `read` 读取当前生效、允许模型调用的本地 `SKILL.md` 并返回内容时，工具结果会记录技能名称和隐式访问。文件读取仍遵循工作区权限，调用策略用于控制技能发现和激活。
 
 ```text
-[review](.codewhale/skills/review/SKILL.md)
+[review](../../crates/skills/assets/skills/review/SKILL.md)
 ```
 
 在 `agents/openai.yaml` 中按名称声明依赖。
@@ -158,7 +158,7 @@ dependencies:
       value: read
 ```
 
-用户提及技能时，Codewhale 可以按确切名称启动已启用、已批准的延迟加载 MCP 服务器。当前回合的工具限制仍然生效。工具名称作为使用提示显示。新服务器须通过常规 MCP 设置流程配置和批准。
+用户提及技能时，Codewhale 可以按确切名称启动已启用、已批准的延迟加载 MCP 服务器。当前回合的工具限制仍然生效。这些工具的名称会一并显示，作为提示。新服务器须通过常规 MCP 设置流程配置和批准。
 
 项目 MCP 审批只对已审核的配置内容生效。配置文件变更后，须重新审核并批准，技能才能启动该服务器。
 
@@ -174,19 +174,19 @@ JavaScript 配套脚本需要 Node.js 的同步模块钩子，该功能在 22.15
 
 ASCII 名称保留现有命令拼写。包含非 ASCII 字符的名称会获得稳定的 ASCII ID：缩短后的旧 slug 加上 32 位十六进制 SHA-256 摘要，每个 skill 名称段最多 64 个字符。摘要使用去掉两端空白、仅对 ASCII 大小写折叠后的 UTF-8；不会音译，也不会合并不同的 Unicode 规范化形式。未限定命名空间的原始名称与 ID 指向同一正文，包目录不重命名。限定名称的查找必须使用已声明的规范命名空间，仅折叠 ASCII 大小写，不折叠标点：`Team.Plugin:技能` 不会选中 `team-plugin` 的 skill。
 
-此前被 `skill`、`pdf` 等有损名称禁用的条目，会继续屏蔽所有与之对应的、改名后的 skill。显式启用一个目录 ID 只影响该身份；即使它是字面名称为 `skill` 的 ASCII skill，也不会启用原先发生冲突的其他 skill。切换请求必须使用 `GET /v1/skills` 返回的精确 ID。插件包信任仍是独立的门槛。
+此前被禁用的 `skill`、`pdf` 等有损名称，会继续压制所有与之对应的改名后技能。显式启用一个目录 ID 只影响该身份；即使它是字面名称为 `skill` 的 ASCII skill，也不会启用原先发生冲突的其他 skill。切换请求必须使用 `GET /v1/skills` 返回的精确 ID。插件包信任仍是独立的门槛。
 
 启用状态继续使用同一个 `skills_state.toml` 文件及其 `disabled` 数组。保留的 `!codewhale-skill-state:1:*` 条目在旧版本写入时保留历史禁用和精确启用选择，并复用原有锁与原子写入。列出或发现 skill 不会改写文件。未知版本或格式错误的保留条目会报错，原始内容不会被改写；现有恢复行为在无法读取策略时仍保留原生 skill，但隐藏已审核的插件 skill。
 
 这**不代表不同版本同时运行时的启用状态兼容性**。v0.10.0 读取器无法执行新身份的独立禁用，其有损或无操作切换也无法表达所有新选择。在依赖一致的控制前，请升级共享该状态目录的所有运行时。旧写入器保留标记字符串，并不意味着旧程序理解新身份语义。
 
-### 入门技能名称和别名
+### 预置技能的名称和别名
 
 `create-skill` 指向 `skill-creator`，`code-review` 指向 `review`。显式调用 `help` 可查找命令和设置。可选技能包自行声明名称和别名。
 
 ### 目录夹具矩阵（无需提供商）
 
-[`crates/skills/assets/skills-catalog-matrix.json`](../../crates/skills/assets/skills-catalog-matrix.json) 是一张**编写**的期望表，覆盖每个内置 skill：规范名称、层级、调用、别名、是否渲染为环境目录条目，以及它的哪些别名被另一个规范名称遮蔽。`crates/skills/src/catalog_matrix.rs` 中的测试断言该夹具与 `BUNDLED_SKILLS` 之间存在一一对应，因此随附包不能在没有显式夹具更新的情况下改变。
+[`crates/skills/assets/skills-catalog-matrix.json`](../../crates/skills/assets/skills-catalog-matrix.json) 是一张**编写**的期望表，覆盖每个内置 skill：规范名称、`tier`、调用、别名、是否渲染为环境目录条目，以及它的哪些别名被另一个规范名称遮蔽。`crates/skills/src/catalog_matrix.rs` 中的测试断言该夹具与 `BUNDLED_SKILLS` 之间存在一一对应，因此随附包不能在没有显式夹具更新的情况下改变。
 
 这些测试断言什么、不断言什么：
 
@@ -277,7 +277,7 @@ ASCII 名称保留现有命令拼写。包含非 ASCII 字符的名称会获得�
 
 ## 配置项
 
-父智能体和子智能体均通过 `load_skill` 按需发现技能。`/context` 和 `codewhale doctor --context-json` 会估算技能目录预览的大小，并将该预览占用的提示词 token 数记为零。`[skills] listing_max_description_chars` 设置预览中单条描述的上限（1–40,000，默认 120）。`listing_budget_fraction` 设置预览占当前路由上下文窗口的比例（大于 0 且不大于 1，默认 0.002），按每 token 四个字符估算，最低 2,400 字符，最高 40,000 字符。配置档中的两个值分别覆盖继承值。
+父智能体和子智能体均通过 `load_skill` 按需发现技能。`/context` 和 `codewhale doctor --context-json` 会估算技能目录预览的大小，并将该预览占用的提示词 token 数记为零。`[skills] listing_max_description_chars` 设置预览中单条描述的上限（1–40,000，默认 120）。`listing_budget_fraction` 设置预览占当前路由上下文窗口的比例（大于 0 且不大于 1，默认 0.002），按每 token 四个字符估算，最低 2,400 字符，最高 40,000 字符。显式配置方案中的两个值分别覆盖继承值。
 
 技能目录较大时，请同时调整这两项设置。只提高描述上限，仍可能没有足够空间容纳完整列表。例如，上限设为 `400`、比例设为 `0.05` 时，在 128,000 token 的路由上，整个索引最多可用 25,600 个字符。用 `codewhale doctor --context-json` 检查结果。完整列表超出预算时，渲染器会先为每条描述最多保留 40 个字符，再分配剩余空间。如果连这些预览也放不下，则只列出名称。自动压缩会保留最新的目录或其撤回记录。
 
@@ -325,7 +325,7 @@ explicit_only = ["review"]
 
 安装器将内容指纹和所选名称写入 `.system/.fingerprint`。`auto` 保留手动删除的选择，设置 `skills_dir` 时跳过自动安装。`all` 补装缺失的已启用技能，`none` 跳过安装。三种模式下均可继续发现技能。
 
-`selected` 为空时选择整个入门包，非空时只选择指定技能。`disabled` 优先，`explicit_only` 将调用权保留给用户。这些策略只适用于可识别的发行副本。升级旧版时，安装器核对正文和配套文件的哈希后才停用原始副本。用户编辑的副本、托管安装和含有新增文件的目录均保留。运行 `/skills inspect` 可查看所选路径和原因。
+`selected` 为空时启用整套预置技能，非空时只选择指定技能。`disabled` 优先，`explicit_only` 将调用权保留给用户。这些策略只适用于可识别的发行副本。升级旧版时，安装器核对正文和配套文件的哈希后才停用原始副本。用户编辑的副本、托管安装和含有新增文件的目录均保留。运行 `/skills inspect` 可查看所选路径和原因。
 
 ## 操作员清单
 

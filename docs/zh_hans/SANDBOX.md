@@ -1,7 +1,7 @@
 # 沙箱威胁模型
 
 > 英文原文：[SANDBOX.md](../SANDBOX.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-29。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 Codewhale 可以执行由模型提出的 shell 命令。审批策略、感知工作区的工具，
 以及操作系统层面的命令包装器，这三套是彼此独立的控制手段：一次审批不等于沙箱，
@@ -42,6 +42,10 @@ Seatbelt profile。
 探测失败，或 `sandbox-exec` 不可用时，Codewhale 会报告未启用操作系统沙箱，
 直接启动命令，不套 Seatbelt 包装器。这条回退路径上也不会打任何 Seatbelt 标记。
 
+在 `read-only` 策略下（例如智能体的 `read_only: true` 模式），shell 命令会拿到一个私有的、空的、可写的临时目录作为 `TMPDIR`，同时也设 `TMP`、`TEMP` 和 zsh 的 `TMPPREFIX`。该目录建在 Darwin 的每用户临时目录下，那里不可用时回退到 `/private/tmp`，始终位于工作目录之外；它会阻止别人 unlink 掉这个根目录本身，并在命令结束时把整个目录删掉。因此 `zsh` 的 here-doc（通过 `TMPPREFIX` 传 `<<EOF`）、`mktemp -p "$TMPDIR"` 以及遵循 `TMPDIR` 的工具都能正常工作。而在 macOS 上直接运行 `mktemp`，或在 macOS 的 `/bin/sh`、`/bin/bash` 里用 here-doc（`<<EOF`），都会忽略 `TMPDIR` 而落到共享的每用户目录或 `/var/tmp`，这类命令会被拒绝。
+
+除此之外没有任何可写位置：工作区、主目录、Git 元数据和缓存都保持只读，所以 `git fetch`（要写 `.git/FETCH_HEAD`）会被拒绝，而 `git ls-remote` 只读取远端引用、不写盘。通过系统安全服务读取钥匙串不会被阻断，所以只要本次运行有网络，`gh` 就能找到已保存的令牌。Seatbelt 在任何沙箱里都不启动 setuid 程序，因此 `ps` 和 `top` 会以 `Operation not permitted` 失败，要列进程请改用 `pgrep -lf` 和 `lsof`。信号只能到达同一沙箱内的进程。
+
 ## Linux：默认启用的 bubblewrap
 
 只要 bubblewrap 可用，Linux 下的命令沙箱默认启用。退出使用顶层配置项：
@@ -73,7 +77,9 @@ prefer_bwrap = false
 ```
 
 沙箱总会拿到私有的 `/dev`（全新的设备节点，所以 `>/dev/null` 照常可用）、
-私有的 `/proc`，以及 tmpfs 挂载的 `/tmp`（#5410）。还有两个可选的顶层配置项
+私有的 `/proc`，以及 tmpfs 挂载的 `/tmp`（#5410）。随后 `workspace-write` 策略会把
+宿主 `/tmp`（及 `TMPDIR`）绑定覆盖到这个 tmpfs 之上，除非显式排除它们，所以默认情况下
+沙箱命令与宿主共享可写的 `/tmp`，并沿用通常的 sticky bit 规则。还有两个可选的顶层配置项
 可以扩展挂载：`bwrap_ro_roots` 把额外的主机路径以只读方式 bind mount 进来，
 最后才应用，因此能够收窄策略允许写入的路径；`bwrap_dev_roots` 把主机的
 字符/块设备节点以读写方式 bind mount 进来，目录一律不予采纳。路径不存在时
@@ -104,6 +110,90 @@ bubblewrap 对两者都不做过滤。`danger-full-access` 和 `external-sandbox
 - Arch：`pacman -S bubblewrap`
 
 Codewhale 不自带 bubblewrap。
+
+### 以另一个用户运行工具
+
+如果宿主必须让工具命令碰不到引擎自己的文件（例如云电脑），
+它可以把每条沙箱化的命令都放到一个独立的 Linux 用户下运行。
+受管配置里设置一个切换用户的 argv 前缀，并在旁边固定一个沙箱化模式：
+
+```toml
+sandbox_mode = "workspace-write"
+tool_launcher = ["/usr/bin/sudo", "-n", "-u", "agent", "--", "/usr/local/bin/agent-exec"]
+```
+
+启动器放在 bubblewrap 前面，而不是里面。所有非特权隔离都会设置
+no-new-privileges，而在它下面启动的 setuid 程序无法切换用户。
+命令最终是 `<launcher...> /usr/bin/bwrap ... -- <program> <args>`，
+所以工具以另一个用户的身份运行，带着 no-new-privileges，处在与本地命令相同的
+挂载、遮蔽和网络命名空间里。`--die-with-parent` 仍然保留，
+因此取消或超时杀掉启动器时，整个沙箱也一起结束。
+
+这个键只从 `CODEWHALE_MANAGED_CONFIG_PATH` 指定的受管配置文件读取，
+或从默认受管路径读取；只在 Linux 上，且只在该文件及其所有上层目录
+都无法被引擎自身的用户改动时生效。其他位置的受管文件一律拒绝，
+例如用户配置通过 `managed_config_path` 指向的那份。
+在用户 `config.toml` 或配置方案里出现这个键，会直接变成加载错误。
+受管文件还必须自己设置 `sandbox_mode`，用户配置里的沙箱化模式不算数。
+没有这个键时，本页其余内容都不变。
+
+依赖启动器的宿主，应把受管文件放在 root 拥有的位置，
+并为引擎服务设置 `CODEWHALE_MANAGED_CONFIG_PATH` 指向它。
+这个变量的优先级高于用户配置的 `managed_config_path`。Fleet 本地智能体
+（一个子 `codewhale exec`）虽会清理环境，但仍会拿到父进程的变量，
+且智能体请求无法替换它。其他 `codewhale` 进程只有在启动时带着这个变量，
+才会看到该变量指定的文件。以 `codewhale serve --mcp` 启动的 MCP 服务器条目
+会在清理过的环境中启动，因此拿不到它。所以依赖启动器的宿主还应把文件
+留在默认受管路径，或在每个这类条目里设置该变量。变量或 `managed_config_path`
+指定的文件缺失或无法读取时，结果是加载错误，而不是“没有受管层”；
+用户配置也不能把 `managed_config_path` 从默认受管路径上已有的文件挪走。
+只有当默认路径下没有文件、且没有任何东西指向别的文件时，才表示没有受管层。
+放在另一个普通用户主目录下的文件同样能通过“引擎用户无法改动”的检查，
+所以该文件应归 root 所有。用 `GET /v1/runtime/info` 检查 `sandbox.tool_launcher`：
+该路由读取的是实时配置，而启动时做的一次检查覆盖不了之后的重新加载，
+所以重新加载后要再问一次。
+
+启动器的第一个程序以引擎用户身份运行，继承引擎的允许环境列表、
+模型选定的工作目录和 stdin，因此它必须忽略这三样东西：
+用 `sudo -n` 这类 setuid 切换程序，不要用 shell 脚本。
+
+配置了启动器之后：
+
+- **失败关闭。** 命令要么在 bubblewrap 下运行，要么根本不运行。
+  引擎在第一条命令之前探测启动器：先查它的用户与组，再跑一次带拒绝遮蔽的
+  `/bin/true` 包装。探测失败、`prefer_bwrap = false`，或策略会跳过沙箱
+  （`danger-full-access`、`external-sandbox`，含已批准的逐命令提权），
+  都会带原因拒绝该命令，什么也不执行。受管的 `sandbox_mode` 必须是
+  `workspace-write` 或 `read-only`。
+- **为另一个用户做遮蔽。** Bubblewrap 以启动器用户的身份创建每一条遮蔽，
+  所以每条命令的遮蔽与绑定都按该用户计算：它无法搜索的目录之下的被拒路径，
+  会在最高的那个目录处遮蔽；它够不到的绑定会被丢掉。内置拒绝列表保持开启，
+  它同样守护引擎自己的文件工具。
+- **私有 `/tmp`。** 每条命令拿到一个新的 tmpfs `/tmp`；宿主 `/tmp` 与 `TMPDIR`
+  都不绑定，所以工具用户无法在那里给引擎用户留文件。
+  需要跨命令存活的临时文件应放在工作区里。
+- **网络**与其他地方一样遵循策略：受管配置的 `sandbox_network_access = true`
+  会加上 `--share-net`，此后只有宿主自身针对工具用户的防火墙规则约束它。
+- **运行时信息。** `GET /v1/runtime/info` 报告 `sandbox.kind`
+  （启动器探测通过后为 `linux-bwrap`）和 `sandbox.tool_launcher`。
+
+限制：只有沙箱管理器准备的命令会走启动器，也就是 shell 命令、终端会话、
+工作区运行器、`code_execution` 和 Python 内核。进程内的文件工具、MCP 服务器、
+钩子、LSP 服务器、插件宿主、外部 ACP 智能体，以及引擎自己的 `git`、格式化器
+和诊断辅助程序，仍以引擎用户身份运行。语言服务器只会在你永久信任并为该服务器
+批准过的文件夹里启动（`/lsp approve <name>`）；批准之后，它可以运行项目的
+构建脚本、插件和工具链文件。Fleet 本地智能体自己就是一个引擎，
+所以它的 shell 命令走启动器，只是因为加载了同一份受管文件。
+`codewhale serve --mcp` 不通过启动器运行命令。它加载的受管文件设置了启动器时，
+无论自己的 `expose_tools` 列了什么，它都不暴露 `shell` 或 `exec_shell`；
+它的文件工具只用内置的读取拒绝列表。若设了 `sandbox_backend = "opensandbox"`，
+shell 命令会在查询启动器之前就发往远端后端，因此使用启动器的宿主应在受管文件里
+固定 `sandbox_backend = "none"`、`prefer_bwrap = true` 和 `sandbox_network_access`。
+项目配置里的 `tool_launcher` 会让交互式启动报错停下；`serve` 与 `exec` 不读项目配置，
+所以那里会忽略这个键。在启动器下不套用拒绝列表例外。
+搜索权限来自模式位与组成员关系，与 ACL 无关。引擎自身退出后进程继续运行，
+直到 bubblewrap 的父进程退出。
+
 
 ## Windows：不声明任何操作系统沙箱
 
@@ -152,11 +242,11 @@ sandbox_api_key = "YOUR_API_KEY"
 
 ## 策略与回退
 
-### 命名沙箱配置档
+### 命名沙箱配置
 
-Codewhale 定义了四个命名沙箱配置档（`SandboxProfile`）：
+Codewhale 定义了四个已命名的沙箱配置（`SandboxProfile`）：
 
-| 配置档 | 策略 | 默认 | 说明 |
+| 配置 | 策略 | 默认 | 说明 |
 |---|---|---|---|
 | `workspace` | `workspace-write`（无网络） | 操作系统探测成功时**默认启用** | 允许在工作区和临时目录内写入；`~/.ssh`、`~/.aws`、`.env` 和 `.env.*` 默认保持阻断 |
 | `read-only` | `read-only`（无网络） | | 阻止 shell 写入；读取仍受拒绝 glob 规则约束 |
@@ -165,7 +255,7 @@ Codewhale 定义了四个命名沙箱配置档（`SandboxProfile`）：
 
 ### 项目覆盖（`.codewhale/sandbox.toml`）
 
-工作区可以附带可选的 `.codewhale/sandbox.toml` 覆盖文件，用来自定义当前生效的沙箱配置档与内核强制规则：
+工作区可以附带可选的 `.codewhale/sandbox.toml` 覆盖文件，用来自定义当前生效的沙箱配置与内核强制规则：
 
 ```toml
 extends = "strict"           # workspace | read-only | strict | off
@@ -176,7 +266,7 @@ deny = ["secrets/*.key", "**/*.pem"]
 ```
 
 - **单调收紧：** 仓库级 `.codewhale/sandbox.toml` 只能收窄调用方当前的策略——绝不能把 `workspace` 或 `read-only` 放宽为 `off`，不能在调用方禁用网络时重新开启网络，并且将 `read_write` 严格限制在工作区内部（在 `read-only` 模式下忽略 `read_write`）。符号链接形式的 `.codewhale` 目录或 `sandbox.toml` 文件以及控制字符均会被拒绝。
-- **默认拒绝 glob：** `~/.ssh`、`~/.aws`、`.env` 和 `.env.*` 在所有沙箱化配置档中默认保持阻断（无论是否存在覆盖文件）。
+- **默认拒绝 glob：** `~/.ssh`、`~/.aws`、`.env` 和 `.env.*` 在所有沙箱化配置中默认保持阻断（无论是否存在覆盖文件）。
 - **macOS（Seatbelt）：** `read_only` 生成后匹配优先的 `(deny file-write* (subpath ...))` 规则，`deny` glob 会编译为锚定的 `(deny file-read* file-write* (regex #"..."))` 规则并由内核强制执行。
 - **Linux（bubblewrap）：** `read_only` 路径会在可写绑定之后以 `--ro-bind` 重新挂载，`deny` glob 会展开为匹配路径并用 `--tmpfs`（目录）或 `--ro-bind /dev/null`（文件）遮蔽；网络命名空间隔离（使用 `--unshare-all` 而不传 `--share-net`）仅在 Linux 上提供。
 - **Windows：** 不对外声明本地操作系统沙箱包装器；`.codewhale/sandbox.toml` 在 Windows 上不会创建操作系统级文件系统或网络隔离。
@@ -189,7 +279,7 @@ sandbox_mode = "workspace-write" # read-only | workspace-write | danger-full-acc
 
 - 只有当对应的包装器被选中且可用时，`read-only` 和 `workspace-write` 才由
   Seatbelt 或 bubblewrap 强制执行。
-- 配置值只能收窄权限模式选定的沙箱：Full Access（`yolo`）不套包装器，Ask 和
+- 配置值只能收窄权限姿态选定的沙箱：Full Access（`yolo`）不套包装器，Ask 和
   Auto-Review 使用 `workspace-write`，Plan 使用 `read-only`。因此配置的
   `danger-full-access` 或 `external-sandbox` 只在 Full Access 下生效，绝不会放宽
   Ask 或 Auto-Review。
@@ -199,6 +289,12 @@ sandbox_mode = "workspace-write" # read-only | workspace-write | danger-full-acc
 - `external-sandbox` 表示执行已经在外部隔离，因此不再套第二层本地包装器。
 - 没有选中任何包装器时，shell 命令运行时就没有 Codewhale 的操作系统隔离。
   审批规则和感知工作区的原生文件工具仍是彼此独立的控制手段。
+- 常驻的 Python 内核（`rlm` 会话、内联的 `repl` 代码块）遵循同一套策略。
+  它们经 `code_execution` 所用的启动器启动，所以收窄 Full Access 的 `sandbox_mode` 同样收窄它们；
+  没有可强制执行的包装器时，`read-only` 策略拒绝启动内核；`opensandbox` 后端不启动任何本地内核。
+  内核启动时依据的沙箱策略一旦改变，该内核会被丢弃；丢弃停止的是解释器，
+  不是它的代码之前已经启动的后台进程。它的长输入经 stdin 传输，
+  所以私有的 `/tmp` 或只读文件系统不会把它挡住。
 
 `sandbox_mode` 和外部后端都有规范的环境变量覆盖方式：
 
@@ -229,6 +325,7 @@ sandbox_mode = "workspace-write" # read-only | workspace-write | danger-full-acc
 
 ## 局限
 
+- 本地 stdio MCP 服务器以普通子进程启动，环境经过清理，外面没有操作系统沙箱包装器，Codewhale 也不拿 MCP 工具的参数去对照工作区边界、读取拒绝列表（`sandbox_denied_read_paths`）或仓库保护规则。实际起作用的是审批、按精确名称匹配的权限规则（不带 `path`），以及服务器上的 `enabled_tools`／`disabled_tools`；见 [MCP](MCP.md#安全说明)。
 - 可用性在启动前检查；选中的包装器仍可能因为主机策略、容器限制，或探测之后
   出现的竞态而失败。
 - 如果配置的可写根不存在、不是目录，或规范化之后等于 `/`，bubblewrap 会忽略它；
