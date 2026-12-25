@@ -501,15 +501,14 @@ where
     }))
 }
 
-/// Canonical model-stream and transport settings. The existing `Config`
-/// accessors own resolution; `[tui]` spellings remain read-only compatibility.
-/// Transport changes apply to newly constructed clients, not active requests.
+/// Canonical model-stream and transport settings; `Config` accessors resolve them.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StreamConfig {
     pub open_timeout_secs: Option<u64>,
     pub open_retries: Option<u32>,
     pub unknown_outcome_retries: Option<u32>,
+    pub partial_output_retries: Option<u32>,
     pub chunk_timeout_secs: Option<u64>,
     pub force_http1: Option<bool>,
     pub max_resumes: Option<u32>,
@@ -518,11 +517,9 @@ pub struct StreamConfig {
     pub max_duration_secs: Option<u64>,
     pub max_content_mb: Option<u64>,
     pub connect_timeout_secs: Option<u64>,
-    /// Omitted keeps 30 seconds; zero disables TCP keepalive.
+    /// Omitted keeps 30s; zero disables TCP keepalive.
     pub tcp_keepalive_secs: Option<u64>,
-    /// Omitted keeps 15 seconds; zero disables HTTP/2 PINGs.
     pub http2_keep_alive_interval_secs: Option<u64>,
-    /// Omitted or zero keeps the 20-second PING acknowledgement deadline.
     pub http2_keep_alive_timeout_secs: Option<u64>,
 }
 
@@ -7483,6 +7480,7 @@ impl Config {
                 .or_else(|| tui.and_then(|cfg| cfg.stream_max_errors)),
             stream.and_then(|cfg| cfg.open_retries),
             stream.and_then(|cfg| cfg.unknown_outcome_retries),
+            stream.and_then(|cfg| cfg.partial_output_retries),
         )
     }
 
@@ -7569,6 +7567,7 @@ impl Config {
             open_timeout_secs: Some(self.stream_open_timeout().as_secs()),
             open_retries: Some(limits.open_retries),
             unknown_outcome_retries: Some(limits.unknown_outcome_retries),
+            partial_output_retries: Some(limits.partial_output_retries),
             chunk_timeout_secs: Some(self.stream_chunk_timeout_secs()),
             force_http1: Some(self.force_http1()),
             max_resumes: Some(limits.max_resumes),
@@ -10273,6 +10272,7 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
                 unknown_outcome_retries: over
                     .unknown_outcome_retries
                     .or(base.unknown_outcome_retries),
+                partial_output_retries: over.partial_output_retries.or(base.partial_output_retries),
                 chunk_timeout_secs: over.chunk_timeout_secs.or(base.chunk_timeout_secs),
                 force_http1: over.force_http1.or(base.force_http1),
                 max_resumes: over.max_resumes.or(base.max_resumes),

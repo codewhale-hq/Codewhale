@@ -73,6 +73,10 @@ pub const DEFAULT_STREAM_OPEN_RETRIES: u32 = 1;
 pub const MAX_STREAM_OPEN_RETRIES: u32 = 3;
 pub const DEFAULT_STREAM_UNKNOWN_OUTCOME_RETRIES: u32 = 0;
 pub const MAX_STREAM_UNKNOWN_OUTCOME_RETRIES: u32 = 3;
+/// Default re-issues after a stream dropped mid-response. The partial output is
+/// kept as context, so this continues the answer instead of replaying it.
+pub const DEFAULT_STREAM_PARTIAL_OUTPUT_RETRIES: u32 = 2;
+pub const MAX_STREAM_PARTIAL_OUTPUT_RETRIES: u32 = 5;
 /// Historical default retained for configuration compatibility; inactive in Core.
 pub const DEFAULT_STREAM_MAX_TRANSPARENT_RETRIES: u32 = 2;
 /// Historical accepted bound for the inactive compatibility setting.
@@ -93,6 +97,8 @@ pub struct StreamRetryLimits {
     pub max_resumes: u32,
     pub open_retries: u32,
     pub unknown_outcome_retries: u32,
+    /// Retries that keep streamed output and continue from it.
+    pub partial_output_retries: u32,
     /// Inactive Core compatibility setting.
     pub max_transparent_retries: u32,
     /// Inactive Core compatibility setting; an uncertain error ends the stream.
@@ -101,7 +107,7 @@ pub struct StreamRetryLimits {
 
 impl Default for StreamRetryLimits {
     fn default() -> Self {
-        resolve_stream_retry_limits(None, None, None, None, None)
+        resolve_stream_retry_limits(None, None, None, None, None, None)
     }
 }
 
@@ -118,6 +124,7 @@ pub fn resolve_stream_retry_limits(
     max_errors: Option<u32>,
     open_retries: Option<u32>,
     unknown_outcome_retries: Option<u32>,
+    partial_output_retries: Option<u32>,
 ) -> StreamRetryLimits {
     StreamRetryLimits {
         max_resumes: max_resumes
@@ -129,6 +136,9 @@ pub fn resolve_stream_retry_limits(
         unknown_outcome_retries: unknown_outcome_retries
             .unwrap_or(DEFAULT_STREAM_UNKNOWN_OUTCOME_RETRIES)
             .min(MAX_STREAM_UNKNOWN_OUTCOME_RETRIES),
+        partial_output_retries: partial_output_retries
+            .unwrap_or(DEFAULT_STREAM_PARTIAL_OUTPUT_RETRIES)
+            .min(MAX_STREAM_PARTIAL_OUTPUT_RETRIES),
         max_transparent_retries: max_transparent_retries
             .unwrap_or(DEFAULT_STREAM_MAX_TRANSPARENT_RETRIES)
             .min(MAX_STREAM_MAX_TRANSPARENT_RETRIES),
@@ -363,19 +373,22 @@ mod tests {
 
     #[test]
     fn stream_retry_limits_default_to_historical_values_and_clamp() {
-        let defaults = resolve_stream_retry_limits(None, None, None, None, None);
+        let defaults = resolve_stream_retry_limits(None, None, None, None, None, None);
         assert_eq!(defaults, StreamRetryLimits::default());
         assert_eq!(defaults.max_resumes, 3);
         assert_eq!(defaults.open_retries, 1);
         assert_eq!(defaults.unknown_outcome_retries, 0);
+        assert_eq!(defaults.partial_output_retries, 2);
         assert_eq!(defaults.max_transparent_retries, 2);
         assert_eq!(defaults.max_errors, 5);
         assert_eq!(
-            resolve_stream_retry_limits(None, None, None, None, Some(2)).unknown_outcome_retries,
+            resolve_stream_retry_limits(None, None, None, None, Some(2), None)
+                .unknown_outcome_retries,
             2
         );
 
-        let disabled = resolve_stream_retry_limits(Some(0), Some(0), Some(0), Some(0), Some(0));
+        let disabled =
+            resolve_stream_retry_limits(Some(0), Some(0), Some(0), Some(0), Some(0), Some(0));
         assert_eq!(disabled.max_resumes, 0, "0 disables resumes");
         assert_eq!(
             disabled.open_retries, 0,
@@ -385,17 +398,22 @@ mod tests {
             disabled.unknown_outcome_retries, 0,
             "0 disables unknown-outcome retries"
         );
+        assert_eq!(
+            disabled.partial_output_retries, 0,
+            "0 disables partial-output resumes"
+        );
         assert_eq!(disabled.max_transparent_retries, 0);
         assert_eq!(
             disabled.max_errors, DEFAULT_STREAM_MAX_ERRORS,
             "0 selects the error-streak default, like the other finite stream budgets"
         );
         assert_eq!(
-            resolve_stream_retry_limits(None, None, Some(1), None, None).max_errors,
+            resolve_stream_retry_limits(None, None, Some(1), None, None, None).max_errors,
             MIN_STREAM_MAX_ERRORS
         );
 
         let huge = resolve_stream_retry_limits(
+            Some(u32::MAX),
             Some(u32::MAX),
             Some(u32::MAX),
             Some(u32::MAX),

@@ -64,6 +64,7 @@ struct TurnLoopProgress {
     stream_retry_budget: StreamRetryBudget,
     stream_open_timeout_retry_budget: StreamRetryBudget,
     stream_unknown_outcome_retry_budget: StreamRetryBudget,
+    stream_partial_output_retry_budget: StreamRetryBudget,
     image_omission_notified: bool,
     child_request_retries: crate::tools::subagent::engine::ChildRequestRetries,
 }
@@ -2035,6 +2036,8 @@ impl Engine {
             StreamRetryBudget::with_limit(self.config.stream_retry_limits.open_retries);
         let stream_unknown_outcome_retry_budget =
             StreamRetryBudget::with_limit(self.config.stream_retry_limits.unknown_outcome_retries);
+        let stream_partial_output_retry_budget =
+            StreamRetryBudget::with_limit(self.config.stream_retry_limits.partial_output_retries);
         // The user hears about images the route cannot see once per turn,
         // not once per step and not for images replayed from history.
         let image_omission_notified = false;
@@ -2063,6 +2066,7 @@ impl Engine {
             stream_retry_budget,
             stream_open_timeout_retry_budget,
             stream_unknown_outcome_retry_budget,
+            stream_partial_output_retry_budget,
             image_omission_notified,
             child_request_retries: Default::default(),
         };

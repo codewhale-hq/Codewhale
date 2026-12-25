@@ -431,6 +431,7 @@ async fn run_turn_with_stream_open_failures(
             None,
             open_retries,
             None,
+            None,
         ),
         ..deterministic_engine_config(workspace.path())
     };
@@ -1195,7 +1196,7 @@ async fn run_interactive_turn_with_flaky_network(
     let client: crate::core::model_client::SharedModelClient = model.clone();
     let config = Config::default();
     let engine_config = EngineConfig {
-        max_steps: 1,
+        max_steps: 4,
         snapshots_enabled: false,
         subagents_enabled: false,
         terminal_chrome_enabled: true,
@@ -1266,8 +1267,8 @@ async fn interactive_turn_preserves_partial_reply_and_recovers_after_network_dro
 
     assert_eq!(
         model.calls.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "an admitted dropped stream must not be replayed"
+        2,
+        "the dropped stream continues in a fresh request; it is not replayed"
     );
     let (status, error) = events
         .iter()
@@ -1278,10 +1279,16 @@ async fn interactive_turn_preserves_partial_reply_and_recovers_after_network_dro
         .expect("terminal TurnComplete");
     assert_eq!(
         *status,
-        TurnOutcomeStatus::Failed,
-        "an unknown dropped request must fail the turn: {error:?}"
+        TurnOutcomeStatus::Completed,
+        "an unattended session must continue past the drop: {error:?}"
     );
-    assert!(error.is_some(), "unknown outcome must remain visible");
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::Status { message } if message.contains("stream-partial-output 1/")
+        )),
+        "the resume must name itself: {events:?}"
+    );
     assert!(
         !events.iter().any(|event| matches!(
             event,
@@ -1835,6 +1842,7 @@ async fn run_turn_with_unknown_outcome_case(
             None,
             None,
             unknown_outcome_retries,
+            None,
         ),
         ..deterministic_engine_config(workspace.path())
     };
@@ -1932,17 +1940,23 @@ async fn unknown_outcome_retry_exhaustion_stops_at_configured_limit() {
 }
 
 #[tokio::test]
-async fn unknown_outcome_retry_never_replays_after_partial_output() {
+async fn partial_output_drop_continues_instead_of_replaying() {
     let (model, status, error, terminal, events) = run_turn_with_unknown_outcome_case(
         1,
         Some(2),
         UnknownOutcomeTestCase::StreamClosedAfterPartialOutput,
     )
     .await;
-    assert_eq!(status, TurnOutcomeStatus::Failed);
-    assert!(error.is_some());
-    assert_eq!(model.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(terminal.stream_resumes, 0);
+    // The request is not replayed from the start: the partial text is kept as
+    // context and the response continues from it. The unknown-outcome budget,
+    // which re-sends the same POST, stays untouched.
+    assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+    assert_eq!(model.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(terminal.stream_resumes, 1);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Status { message } if message.contains("stream-partial-output 1/")
+    )));
     assert!(!events.iter().any(|event| matches!(
         event,
         Event::Status { message } if message.contains("stream-unknown-outcome")
