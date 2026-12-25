@@ -23,6 +23,7 @@ use codewhale_dependencies::{ExternalTool, run_bounded_git_with_timeout};
 
 use super::nested::{add_work_tree, git_command};
 use super::paths::{ensure_snapshot_dir, snapshot_git_dir};
+use super::size::{forget_store_size, store_size_bytes};
 
 mod record;
 pub use record::RecordedSnapshot;
@@ -760,7 +761,7 @@ impl SnapshotRepo {
     /// snapshot.
     fn prune_size_pressure(&self, max_bytes: u64, target_bytes: u64) -> io::Result<usize> {
         self.with_write_lock(|| {
-            let current_bytes = dir_size_bytes(&self.git_dir)?;
+            let current_bytes = store_size_bytes(&self.git_dir)?;
             if current_bytes <= max_bytes {
                 return Ok(0);
             }
@@ -784,7 +785,7 @@ impl SnapshotRepo {
                 self.rebuild_survivor_chain(&survivors, &snapshots[0].id)?;
                 self.reclaim_unreachable();
                 removed_total = removed_total.saturating_add(snapshots.len() - survivors.len());
-                let new_size = dir_size_bytes(&self.git_dir)?;
+                let new_size = store_size_bytes(&self.git_dir)?;
                 if new_size <= target_bytes {
                     tracing::info!(
                         target: "snapshot",
@@ -1879,6 +1880,7 @@ impl SnapshotRepo {
             &self.work_tree,
             &["gc", "--prune=now", "--quiet"],
         );
+        forget_store_size(&self.git_dir);
     }
 
     /// Run `op` holding the side repo's cross-process write lock (see
@@ -2260,32 +2262,6 @@ fn write_builtin_excludes(git_dir: &Path) -> io::Result<()> {
     }
     std::fs::create_dir_all(&info_dir)?;
     codewhale_util::utils::write_atomic(&exclude, BUILTIN_EXCLUDES.as_bytes())
-}
-
-/// Recursively compute the total size of a directory in bytes.
-fn dir_size_bytes(root: &Path) -> io::Result<u64> {
-    fn walk(dir: &Path, total: &mut u64) -> io::Result<()> {
-        if !dir.is_dir() {
-            return Ok(());
-        }
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            let ft = entry.file_type()?;
-            if ft.is_symlink() {
-                continue;
-            }
-            if ft.is_dir() {
-                walk(&path, total)?;
-            } else if ft.is_file() {
-                *total = total.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
-            }
-        }
-        Ok(())
-    }
-    let mut total: u64 = 0;
-    walk(root, &mut total)?;
-    Ok(total)
 }
 
 /// Log once per workspace per process when the size-pressure prune destroys
@@ -4434,29 +4410,6 @@ pub(crate) mod tests {
         assert!(is_home_directory(&home_canonical, Some(home)));
         assert!(!is_home_directory(&workspace_canonical, Some(home)));
         assert!(!is_home_directory(&home_canonical, None));
-    }
-
-    #[test]
-    fn dir_size_bytes_measures_directory_bytes() {
-        let tmp = tempdir().unwrap();
-        let dir = tmp.path().join("sizedir");
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        // 3 bytes per file.
-        std::fs::write(dir.join("a.txt"), b"abc").unwrap();
-        std::fs::write(dir.join("sub/b.txt"), b"xyz").unwrap();
-
-        let size = dir_size_bytes(&dir).expect("dir_size_bytes");
-        assert_eq!(size, 6, "two 3-byte files should measure 6 bytes");
-
-        // Write 2 MB of data.
-        let big = dir.join("big.bin");
-        std::fs::write(&big, vec![0u8; 2 * 1024 * 1024]).unwrap();
-        let size = dir_size_bytes(&dir).expect("dir_size_bytes after big write");
-        assert_eq!(
-            size,
-            2 * 1024 * 1024 + 6,
-            "expected 2 MB + 6 bytes after writing a 2 MB file"
-        );
     }
 
     /// Regression: snapshot size cap (#1112). When the snapshot dir grows,

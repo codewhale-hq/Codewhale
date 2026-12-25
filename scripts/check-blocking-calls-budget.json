@@ -469,8 +469,11 @@
   },
   "crates/snapshot/src/repo.rs": {
     "path_canonicalize": 4,
-    "std_fs": 18,
+    "std_fs": 17,
     "thread_sleep": 2
+  },
+  "crates/snapshot/src/size.rs": {
+    "std_fs": 3
   },
   "crates/telemetry/src/buffer.rs": {
     "thread_sleep": 1

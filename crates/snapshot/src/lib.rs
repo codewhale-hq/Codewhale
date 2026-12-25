@@ -45,6 +45,7 @@ mod nested;
 pub mod paths;
 pub mod prune;
 pub mod repo;
+mod size;
 
 #[allow(unused_imports)]
 pub use paths::{snapshot_dir_for, snapshot_git_dir};
