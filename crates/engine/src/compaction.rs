@@ -11,8 +11,9 @@ use codewhale_models::Role;
 #[cfg(test)]
 use codewhale_models::turn_classify::COMPACTION_SUMMARY_MARKER;
 use codewhale_models::turn_classify::{
-    COMPACTION_CHECKPOINT_PROVENANCE, LEGACY_V2_COMPACTION_SUMMARY_MARKER,
-    is_wire_compaction_checkpoint_message,
+    COMPACTION_CHECKPOINT_PROVENANCE, COMPACTION_CHECKPOINT_TURN_META,
+    LEGACY_V2_COMPACTION_SUMMARY_MARKER, compaction_checkpoint_parts,
+    is_wire_compaction_checkpoint_message, unframed_summary_text,
 };
 use codewhale_models::{
     CacheControl, ContentBlock, Message, MessageRequest, SystemBlock, SystemPrompt, Tool, Usage,
@@ -307,12 +308,10 @@ live tool state; anything left out is gone.\n\n{}\n\n{HANDOFF_FOLD_IN_RULE}\n\n{
 /// First line of every handoff note Codewhale writes. It must describe what
 /// `last_round::replacement_messages` actually keeps (see the
 /// `summary_header_matches_what_replacement_history_keeps` test). It opens the
-/// checkpoint message, so together with [`COMPACTION_CHECKPOINT_PROVENANCE`]
-/// it is how a new-format checkpoint is recognised.
-///
-/// A history rebuilt from turn records has to recognise the checkpoint
-/// messages a document carries, so the header is crate-visible
-/// (`runtime_threads`' recovery projection tests, #6664).
+/// framed summary block, so together with the provenance and turn_meta blocks
+/// that follow it is how a new-format checkpoint is recognised. A history
+/// rebuilt from turn records must recognise those carriers, so it is
+/// crate-visible (`runtime_threads`' recovery projection tests, #6664).
 pub const SUMMARY_HEADER: &str = "Codewhale handoff note. Earlier turns of this session were \
 condensed to make room. Kept above are the current user instructions and a recent conversation \
 tail selected by token budget, including complete tool exchanges. Long tool output there is \
@@ -478,11 +477,17 @@ pub fn compaction_checkpoint_message(prompt: &SystemPrompt) -> Message {
         role: Role::User,
         content: vec![
             ContentBlock::Text {
-                text: summary_prompt_text(prompt),
+                text: codewhale_models::turn_classify::compaction_checkpoint_summary_block(
+                    &summary_prompt_text(prompt),
+                ),
                 cache_control: None,
             },
             ContentBlock::Text {
                 text: COMPACTION_CHECKPOINT_PROVENANCE.to_string(),
+                cache_control: None,
+            },
+            ContentBlock::Text {
+                text: COMPACTION_CHECKPOINT_TURN_META.to_string(),
                 cache_control: None,
             },
         ],
@@ -520,15 +525,10 @@ pub fn is_compaction_checkpoint_message_in_era(message: &Message, post_provenanc
 
 fn is_checkpoint_for_compaction(message: &Message) -> bool {
     is_wire_compaction_checkpoint_message(message)
-        || matches!(
-            message.content.as_slice(),
-            [
-                ContentBlock::Text { text, cache_control: None },
-                ContentBlock::Text { text: provenance, cache_control: None }
-            ] if message.role == Role::User
-                && provenance == COMPACTION_CHECKPOINT_PROVENANCE
-                && is_legacy_compaction_summary_text(text)
-        )
+        || compaction_checkpoint_parts(message).is_some_and(|(text, provenance)| {
+            provenance == COMPACTION_CHECKPOINT_PROVENANCE
+                && is_legacy_compaction_summary_text(unframed_summary_text(text))
+        })
 }
 
 /// Keep the checkpoint at its original historical boundary on session load.
@@ -4083,10 +4083,10 @@ mod tests {
         assert!(is_wire_compaction_checkpoint_message(
             retained.last().unwrap()
         ));
-        assert!(matches!(
-            &retained.last().unwrap().content[0],
-            ContentBlock::Text { text: checkpoint, .. } if checkpoint == text
-        ));
+        assert_eq!(
+            codewhale_models::turn_classify::compaction_checkpoint_text(retained.last().unwrap()),
+            Some(text.as_str())
+        );
         last_round::validate_retained_coverage(&messages, &retained[..retained.len() - 1], 20_000)
             .unwrap();
     }

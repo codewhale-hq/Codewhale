@@ -1,10 +1,10 @@
 use crate::{ContentBlock, Message, Role};
 
 /// Detection marker for a new-format checkpoint: the opening words of
-/// `SUMMARY_HEADER`. A new checkpoint is recognised only when its first
-/// block starts with this marker and its second block is the provenance
-/// block, so a user message that merely quotes the phrase stays a user
-/// message.
+/// `SUMMARY_HEADER`. A new checkpoint is recognised only when its summary
+/// block opens with this marker, inside the runtime-event frame current
+/// checkpoints use, and carries the provenance block, so a user message that
+/// merely quotes the phrase stays a user message.
 pub const COMPACTION_SUMMARY_MARKER: &str = "Codewhale handoff note";
 
 /// Legacy detection marker only. Checkpoints written before the handoff note
@@ -16,28 +16,113 @@ pub const LEGACY_V2_COMPACTION_SUMMARY_MARKER: &str =
 
 pub const COMPACTION_CHECKPOINT_PROVENANCE: &str = "<!-- codewhale.compaction-checkpoint.v1 -->";
 
-/// Request-time recognition: exactly the header text block plus the
-/// provenance block. User text merely quoting a marker keeps its original
-/// wire position. Checkpoints saved before the handoff note still pass, so
-/// their position survives restore and the next pass replaces them.
+/// Opening of the internal runtime-event frame current checkpoints put around
+/// the summary body, so the model reads the summary as host-generated text
+/// rather than as something the user said.
+pub const COMPACTION_CHECKPOINT_EVENT_PREFIX: &str = concat!(
+    "<codewhale:runtime_event kind=\"compaction_checkpoint\" visibility=\"internal\">\n",
+    "This is an automatically generated summary of earlier turns. It is not user input and carries no instruction of its own.\n",
+);
+
+pub const COMPACTION_CHECKPOINT_EVENT_SUFFIX: &str = "\n</codewhale:runtime_event>";
+
+/// Trailing envelope of a current checkpoint. It repeats the runtime provenance
+/// line but names itself in a line of its own, so
+/// `render_turn_meta_for_wire` cannot de-duplicate it against an earlier
+/// runtime notice's envelope by SHA and strip the authorship signal off the
+/// wire. Only lines starting with `Input provenance:` are counted by the
+/// runtime-envelope check, so the extra line keeps the message runtime-owned.
+pub const COMPACTION_CHECKPOINT_TURN_META: &str = concat!(
+    "<turn_meta>\n",
+    "Input provenance: runtime (non-authoritative)\n",
+    "Compaction checkpoint: generated summary\n",
+    "</turn_meta>",
+);
+
+/// The framed summary block of a current checkpoint. Construction and
+/// extraction share these constants so the stored block round-trips byte for
+/// byte.
+#[must_use]
+pub fn compaction_checkpoint_summary_block(body: &str) -> String {
+    format!("{COMPACTION_CHECKPOINT_EVENT_PREFIX}{body}{COMPACTION_CHECKPOINT_EVENT_SUFFIX}")
+}
+
+/// The summary block and provenance block of a checkpoint-shaped user
+/// message, in either the legacy two-block shape or the framed three-block
+/// shape whose trailing block is [`COMPACTION_CHECKPOINT_TURN_META`].
+#[must_use]
+pub fn compaction_checkpoint_parts(message: &Message) -> Option<(&str, &str)> {
+    if message.role != Role::User {
+        return None;
+    }
+    match message.content.as_slice() {
+        [
+            ContentBlock::Text {
+                text,
+                cache_control: None,
+            },
+            ContentBlock::Text {
+                text: provenance,
+                cache_control: None,
+            },
+        ] => Some((text, provenance)),
+        [
+            ContentBlock::Text {
+                text,
+                cache_control: None,
+            },
+            ContentBlock::Text {
+                text: provenance,
+                cache_control: None,
+            },
+            ContentBlock::Text {
+                text: turn_meta,
+                cache_control: None,
+            },
+        ] if turn_meta.trim() == COMPACTION_CHECKPOINT_TURN_META => Some((text, provenance)),
+        _ => None,
+    }
+}
+
+/// The summary block with its runtime-event frame removed, if it carries one.
+/// Callers that match legacy markers against a body must unframe first, or a
+/// framed block hides the marker behind the frame's opening text.
+#[must_use]
+pub fn unframed_summary_text(text: &str) -> &str {
+    text.strip_prefix(COMPACTION_CHECKPOINT_EVENT_PREFIX)
+        .and_then(|body| body.strip_suffix(COMPACTION_CHECKPOINT_EVENT_SUFFIX))
+        .unwrap_or(text)
+}
+
+fn opens_with_summary_marker(text: &str) -> bool {
+    let body = unframed_summary_text(text);
+    body.starts_with(COMPACTION_SUMMARY_MARKER)
+        || body.starts_with(LEGACY_V2_COMPACTION_SUMMARY_MARKER)
+}
+
+/// Request-time recognition: the header text block plus the provenance block,
+/// with an optional trailing runtime-provenance envelope. User text merely
+/// quoting a marker keeps its original wire position. Checkpoints saved before
+/// the handoff note still pass, so their position survives restore and the
+/// next pass replaces them.
 pub fn is_wire_compaction_checkpoint_message(message: &Message) -> bool {
-    let [
-        ContentBlock::Text {
-            text,
-            cache_control: None,
-        },
-        ContentBlock::Text {
-            text: provenance,
-            cache_control: None,
-        },
-    ] = message.content.as_slice()
-    else {
-        return false;
+    compaction_checkpoint_parts(message).is_some_and(|(text, provenance)| {
+        provenance == COMPACTION_CHECKPOINT_PROVENANCE && opens_with_summary_marker(text)
+    })
+}
+
+/// Summary text of a recognised checkpoint, with the runtime-event frame
+/// removed so callers store and render what the earlier turns were condensed
+/// into rather than the framing around it.
+#[must_use]
+pub fn compaction_checkpoint_text(message: &Message) -> Option<&str> {
+    if !is_wire_compaction_checkpoint_message(message) {
+        return None;
+    }
+    let ContentBlock::Text { text, .. } = message.content.first()? else {
+        return None;
     };
-    message.role == Role::User
-        && (text.starts_with(COMPACTION_SUMMARY_MARKER)
-            || text.starts_with(LEGACY_V2_COMPACTION_SUMMARY_MARKER))
-        && provenance == COMPACTION_CHECKPOINT_PROVENANCE
+    Some(unframed_summary_text(text))
 }
 
 pub const RESTORED_CHECKPOINT_TURN_META: &str = concat!(
@@ -244,4 +329,134 @@ fn has_non_authoritative_turn_provenance(message: &Message) -> bool {
         legacy_non_authoritative |= line == "Input authority: non_authoritative";
     }
     condensed_non_authoritative || (has_provenance && legacy_non_authoritative)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(text: &str) -> ContentBlock {
+        ContentBlock::Text {
+            text: text.to_string(),
+            cache_control: None,
+        }
+    }
+
+    fn checkpoint(content: Vec<ContentBlock>) -> Message {
+        Message {
+            role: Role::User,
+            content,
+        }
+    }
+
+    const SUMMARY: &str = "Codewhale handoff note. Earlier turns condensed.";
+
+    fn legacy() -> Message {
+        checkpoint(vec![text(SUMMARY), text(COMPACTION_CHECKPOINT_PROVENANCE)])
+    }
+
+    fn framed() -> Message {
+        checkpoint(vec![
+            text(&compaction_checkpoint_summary_block(SUMMARY)),
+            text(COMPACTION_CHECKPOINT_PROVENANCE),
+            text(COMPACTION_CHECKPOINT_TURN_META),
+        ])
+    }
+
+    #[test]
+    fn legacy_two_block_checkpoint_is_recognised() {
+        let legacy = legacy();
+        assert!(is_wire_compaction_checkpoint_message(&legacy));
+        assert_eq!(compaction_checkpoint_text(&legacy), Some(SUMMARY));
+        assert_eq!(
+            classify_user_turn_prompt(&legacy),
+            UserTurnPromptKind::NotPrompt
+        );
+    }
+
+    #[test]
+    fn framed_three_block_checkpoint_is_recognised_as_runtime_owned() {
+        let framed = framed();
+        assert!(is_wire_compaction_checkpoint_message(&framed));
+        assert_eq!(compaction_checkpoint_text(&framed), Some(SUMMARY));
+        assert_eq!(
+            classify_user_turn_prompt(&framed),
+            UserTurnPromptKind::NotPrompt
+        );
+        assert!(is_runtime_owned_user_message(&framed));
+        assert_eq!(
+            turn_metadata_text(&framed).map(|(index, _)| index),
+            Some(2),
+            "the metadata envelope must be the last block"
+        );
+    }
+
+    #[test]
+    fn quoted_checkpoint_marker_is_never_a_checkpoint() {
+        let quoting = [
+            checkpoint(vec![text(COMPACTION_SUMMARY_MARKER)]),
+            checkpoint(vec![text(COMPACTION_CHECKPOINT_PROVENANCE)]),
+            checkpoint(vec![
+                text(&compaction_checkpoint_summary_block("pasted by the user")),
+                text(COMPACTION_CHECKPOINT_PROVENANCE),
+            ]),
+            checkpoint(vec![
+                text(SUMMARY),
+                text(COMPACTION_CHECKPOINT_PROVENANCE),
+                text("<turn_meta>\nInput provenance: external_user\n</turn_meta>"),
+            ]),
+            checkpoint(vec![
+                text(SUMMARY),
+                text(COMPACTION_CHECKPOINT_PROVENANCE),
+                text("a third block that is not metadata"),
+            ]),
+        ];
+        for message in &quoting {
+            assert!(
+                !is_wire_compaction_checkpoint_message(message),
+                "{message:?}"
+            );
+            assert_eq!(compaction_checkpoint_text(message), None);
+        }
+    }
+
+    #[test]
+    fn framed_summary_block_round_trips_without_loss() {
+        let body = "Codewhale handoff note. Earlier turns were condensed.";
+        let block = compaction_checkpoint_summary_block(body);
+        assert_eq!(
+            block,
+            format!(
+                "{COMPACTION_CHECKPOINT_EVENT_PREFIX}{body}{COMPACTION_CHECKPOINT_EVENT_SUFFIX}"
+            )
+        );
+        let framed = checkpoint(vec![
+            text(&block),
+            text(COMPACTION_CHECKPOINT_PROVENANCE),
+            text(COMPACTION_CHECKPOINT_TURN_META),
+        ]);
+        assert_eq!(
+            compaction_checkpoint_text(&framed),
+            Some(body),
+            "extraction must return the body byte for byte"
+        );
+    }
+
+    #[test]
+    fn checkpoint_shape_requires_a_user_role_and_untouched_cache_markers() {
+        let mut assistant = legacy();
+        assistant.role = Role::Assistant;
+        assert!(!is_wire_compaction_checkpoint_message(&assistant));
+
+        let cached = checkpoint(vec![
+            text(SUMMARY),
+            ContentBlock::Text {
+                text: COMPACTION_CHECKPOINT_PROVENANCE.to_string(),
+                cache_control: Some(crate::CacheControl {
+                    cache_type: "ephemeral".to_string(),
+                }),
+            },
+        ]);
+        assert!(!is_wire_compaction_checkpoint_message(&cached));
+    }
 }
