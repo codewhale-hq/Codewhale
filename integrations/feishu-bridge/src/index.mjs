@@ -9,6 +9,7 @@ import {
   isAllowed,
   latestRunningTurn,
   pairingRefusalText,
+  postHasGroupPrefix,
   parseBool,
   parseCommand,
   parseList,
@@ -125,7 +126,12 @@ async function handleIncomingMessage(event) {
   const isNonText = Boolean(identity.messageType && identity.messageType !== "text");
   let scoped = null;
   if (isNonText) {
-    if (identity.chatType !== "p2p" && (!config.allowGroups || config.requirePrefixInGroup)) return;
+    if (identity.chatType !== "p2p") {
+      if (!config.allowGroups) return;
+      const hasPrefix = identity.messageType === "post" &&
+        postHasGroupPrefix(event.message?.content, config.groupPrefix);
+      if (config.requirePrefixInGroup && !hasPrefix) return;
+    }
   } else {
     const rawText = parseTextContent(event.message?.content || "");
     scoped = stripGroupPrefix(rawText, {
@@ -376,7 +382,7 @@ async function runPrompt(chatId, prompt, identity) {
         if (controller?.signal.aborted) return;
         await sendText(
           chatId,
-          "Thread already has an active turn. Wait for it to finish, then resend your message.",
+          "This thread is busy with another turn or command. Wait for it to finish, then resend your message.",
           deliveryOptions
         );
         return;
@@ -422,7 +428,7 @@ async function runPrompt(chatId, prompt, identity) {
   }
 }
 
-async function reattachActiveTurns(onlyThreadIds = null) {
+async function reattachActiveTurns(onlyThreadIds = null, noticePrefix = "Bridge restarted. ") {
   const tasks = typeof activeTurnTasks === "undefined" ? null : activeTurnTasks;
   const recoveries = [];
   for (const [chatId, state] of threadStore.listChats()) {
@@ -467,7 +473,7 @@ async function reattachActiveTurns(onlyThreadIds = null) {
         if (turns && !savedTurn) {
           await sendText(
             chatId,
-            `Bridge restarted. Recorded turn ${turnId} was not found on ${threadId}.`,
+            `${noticePrefix}Recorded turn ${turnId} was not found on ${threadId}.`,
             deliveryOptions
           );
           await patchTurnCursor(threadStore, chatId, threadId, turnId, {
@@ -483,7 +489,7 @@ async function reattachActiveTurns(onlyThreadIds = null) {
         if (isRunning) {
           await sendText(
             chatId,
-            `Bridge restarted. Reattaching to active turn ${turnId} from seq ${sinceSeq}.`,
+            `${noticePrefix}Reattaching to active turn ${turnId} from seq ${sinceSeq}.`,
             deliveryOptions
           );
           if (controller?.signal.aborted) return;
@@ -725,12 +731,37 @@ async function interruptActiveTurn(chatId) {
     await sendText(chatId, "No active turn recorded for this chat.");
     return;
   }
-  await runtimeJson(
-    `/v1/threads/${encodeURIComponent(state.threadId)}/turns/${encodeURIComponent(
-      turnId
-    )}/interrupt`,
-    { method: "POST" }
-  );
+  try {
+    await runtimeJson(
+      `/v1/threads/${encodeURIComponent(state.threadId)}/turns/${encodeURIComponent(
+        turnId
+      )}/interrupt`,
+      { method: "POST" }
+    );
+  } catch (error) {
+    if (error?.status !== 409 || !/No active turn|is not active|is not loaded/i.test(String(error.message || ""))) {
+      throw error;
+    }
+    let unconfirmed = false;
+    if (state.activeTurnId) {
+      if (!activeTurnTasks.has(chatId)) await reattachActiveTurns(new Set([state.threadId]), "");
+      const chat = await threadStore.getChat(chatId);
+      if (chat?.threadId !== state.threadId) return;
+      unconfirmed = chat.activeTurnId === turnId;
+    }
+    if (!unconfirmed) {
+      const latest = await runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}`);
+      unconfirmed = latestRunningTurn(latest)?.id === turnId;
+    }
+    await sendText(
+      chatId,
+      unconfirmed
+        ? `Turn ${turnId} could not be interrupted, and its result is not confirmed yet. Send /interrupt to try again, or /new to start over.`
+        : `Turn ${turnId} is no longer running.`,
+      { replyToMessageId: state.replyToMessageId || null }
+    );
+    return;
+  }
   await patchTurnCursor(threadStore, chatId, state.threadId, turnId, {});
   await sendText(chatId, `Interrupt requested for ${turnId}`);
 }
@@ -761,7 +792,7 @@ async function compactThread(chatId, identity = null) {
     if (error?.status === 409 && /has an active (?:turn|command)/i.test(String(error.message || ""))) {
       await sendText(
         chatId,
-        "Thread already has an active turn. Wait for it to finish or send /interrupt.",
+        "This thread is busy with another turn or command. Wait for it to finish, then send /compact again.",
         deliveryOptions
       );
       return;
