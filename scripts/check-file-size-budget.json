@@ -51,7 +51,7 @@
     "crates/engine/src/tools/file.rs": 5929,
     "crates/engine/src/tools/shell.rs": 9394,
     "crates/engine/src/tools/shell/tests.rs": 7450,
-    "crates/engine/src/tools/subagent/mod.rs": 27757,
+    "crates/engine/src/tools/subagent/mod.rs": 25981,
     "crates/engine/src/tools/subagent/tests.rs": 33200,
     "crates/engine/src/tools/web_search.rs": 7543,
     "crates/engine/src/tools/workflow/mod.rs": 4550,
