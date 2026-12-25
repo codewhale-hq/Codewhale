@@ -11,6 +11,7 @@ mod continuation;
 pub(super) use continuation::READ_EXPECTED_HASH_DESCRIPTION;
 use continuation::{READ_FIELDS, ReadContinuation, expected_read_hash, verify_read_snapshot};
 
+pub use super::credential_paths::is_codewhale_credential_path;
 use super::diff_format::make_unified_diff;
 use super::rust_format::{NORMALIZED_NOTE, normalize_edit};
 use super::spec::{
@@ -351,54 +352,6 @@ impl ActionParams {
 
 // === ReadFileTool ===
 
-fn canonical_path_for_credential_guard(path: &Path) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(path)
-    };
-    if let Ok(resolved) = fs::canonicalize(&absolute) {
-        return resolved;
-    }
-    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
-    let mut cursor = absolute.as_path();
-    while let Some(parent) = cursor.parent() {
-        if let Some(name) = cursor.file_name() {
-            suffix.push(name.to_os_string());
-        }
-        if let Ok(mut resolved) = fs::canonicalize(parent) {
-            for name in suffix.iter().rev() {
-                resolved.push(name);
-            }
-            return resolved;
-        }
-        cursor = parent;
-    }
-    absolute
-}
-
-fn config_backup_path_for_credential_guard(config_path: &Path) -> PathBuf {
-    let mut file_name = config_path
-        .file_name()
-        .map(std::ffi::OsString::from)
-        .unwrap_or_else(|| std::ffi::OsString::from(codewhale_config::CONFIG_FILE_NAME));
-    file_name.push(".bak");
-    config_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(file_name)
-}
-
-fn is_config_or_backup(candidate: &Path, config_path: &Path) -> bool {
-    let config_path = canonical_path_for_credential_guard(config_path);
-    let backup_path =
-        canonical_path_for_credential_guard(&config_backup_path_for_credential_guard(&config_path));
-    codewhale_sandbox::read_guard::paths_match(candidate, &config_path)
-        || codewhale_sandbox::read_guard::paths_match(candidate, &backup_path)
-}
-
 /// Resolve a model-supplied path for an in-process read, applying every read
 /// guard in the one safe order: the deny-list on the caller's raw spelling
 /// (so a denial never names a symlink target), then `resolve_path`, then the
@@ -542,50 +495,6 @@ fn enforce_read_denylist_with_display(
 
 pub fn working_set_read_allowed(path: &Path) -> bool {
     enforce_read_denylist(path, "working_set").is_ok()
-}
-
-/// Return whether `read_file` must refuse a CodeWhale-owned credential file.
-///
-/// This is deliberately scoped to the active config, the two conventional
-/// config locations (including one-time backups), and CodeWhale's file-backed
-/// secret-store directories. Other dotfiles remain readable. Model-bound
-/// redaction is still required because shell tools can read these files and
-/// arbitrary commands can print credentials without reading a file at all.
-pub fn is_codewhale_credential_path(path: &Path) -> bool {
-    let candidate = canonical_path_for_credential_guard(path);
-
-    if let Ok(active_config) = codewhale_config::resolve_config_path(None)
-        && is_config_or_backup(&candidate, &active_config)
-    {
-        return true;
-    }
-
-    // `CODEWHALE_HOME` relocates the *runtime* home; it is not a licence to read
-    // the user's real `~/.codewhale/config.toml`. `codewhale_home()` returns the
-    // override when one is set, so relying on it alone left the ambient store
-    // unguarded whenever that variable pointed elsewhere. Keep the ambient root
-    // in the set alongside the override, mirroring the deliberately
-    // unconditional `~/.codewhale/secrets` entry in `sandbox::read_guard`
-    // (read_guard.rs:481-487). `legacy_deepseek_home()` is already ambient by
-    // construction (paths/src/lib.rs:183-185), so it needs no counterpart.
-    let mut roots: Vec<PathBuf> = Vec::with_capacity(3);
-    roots.extend(codewhale_config::codewhale_home().ok());
-    roots.extend(codewhale_config::legacy_deepseek_home().ok());
-    roots.extend(
-        codewhale_paths::user_home().map(|home| home.join(codewhale_config::CODEWHALE_APP_DIR)),
-    );
-    for root in roots {
-        if is_config_or_backup(&candidate, &root.join(codewhale_config::CONFIG_FILE_NAME)) {
-            return true;
-        }
-
-        let secrets_dir = canonical_path_for_credential_guard(&root.join("secrets"));
-        if codewhale_sandbox::read_guard::path_is_within(&candidate, &secrets_dir) {
-            return true;
-        }
-    }
-
-    false
 }
 
 // === small-contract-compatible primitive implementation helpers ===

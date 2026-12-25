@@ -12,6 +12,7 @@ use ignore::{WalkBuilder, WalkState};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+use super::credential_paths::CredentialPaths;
 use super::file::{SEARCH_NAME_ALIASES, SEARCH_NAME_PARAMS};
 use super::spec::{
     ApprovalRequirement, ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec,
@@ -407,6 +408,9 @@ fn search_files(
     let deadline_hit = Arc::new(AtomicBool::new(false));
     let walk_deadline_hit = Arc::clone(&deadline_hit);
 
+    let credential_paths = Arc::new(CredentialPaths::resolve());
+    let walk_credential_paths = Arc::clone(&credential_paths);
+
     let mut builder = WalkBuilder::new(base_path);
     builder
         .hidden(false)
@@ -436,18 +440,10 @@ fn search_files(
             {
                 return false;
             }
-            // Sandbox read deny-list (S1). A walk rooted above a denied tree
-            // must not enumerate its names. Reject directories before descent;
-            // the explicit root refusal remains at the guard above.
-            if let Err(denial) = codewhale_sandbox::read_guard::active().check(entry.path()) {
-                tracing::debug!(
-                    target: "codewhale::sandbox::read_guard",
-                    requested = %denial.requested.display(),
-                    "sandbox read deny-list skipped an entry during file_search"
-                );
-                return false;
+            if entry.file_type().is_some_and(|kind| kind.is_file()) {
+                return true;
             }
-            !super::file::is_codewhale_credential_path(entry.path())
+            read_allowed(&walk_credential_paths, entry.path())
         });
     let match_path = |path: &Path| -> Option<FileSearchMatch> {
         let rel_path = path
@@ -488,6 +484,7 @@ fn search_files(
         let deeper = AtomicBool::new(false);
         builder.build_parallel().run(|| {
             let match_path = &match_path;
+            let credential_paths = &credential_paths;
             let ranked = &ranked;
             let total_matches = &total_matches;
             let deadline_hit = &deadline_hit;
@@ -512,7 +509,9 @@ fn search_files(
                 if !file_type.is_file() {
                     return WalkState::Continue;
                 }
-                if let Some(found) = match_path(entry.path()) {
+                if let Some(found) = match_path(entry.path())
+                    && read_allowed(credential_paths, entry.path())
+                {
                     total_matches.fetch_add(1, AtomicOrdering::Relaxed);
                     let mut results = ranked.lock().unwrap_or_else(PoisonError::into_inner);
                     insert_ranked(&mut results, found, limit);
@@ -554,6 +553,21 @@ fn search_files(
         full_total
     };
     Ok(outcome(full, total_matches, stopped))
+}
+
+// Sandbox read deny-list (S1). A walk rooted above a denied tree must not
+// enumerate its names: directories are refused before descent and files before
+// they are counted. The explicit root refusal remains in `execute`.
+fn read_allowed(credential_paths: &CredentialPaths, path: &Path) -> bool {
+    if let Err(denial) = codewhale_sandbox::read_guard::active().check(path) {
+        tracing::debug!(
+            target: "codewhale::sandbox::read_guard",
+            requested = %denial.requested.display(),
+            "sandbox read deny-list skipped an entry during file_search"
+        );
+        return false;
+    }
+    !credential_paths.contains(path)
 }
 
 fn insert_ranked(results: &mut Vec<FileSearchMatch>, found: FileSearchMatch, limit: usize) {
@@ -1206,6 +1220,9 @@ mod tests {
             "{}",
             vault_result.content
         );
+        let vault: serde_json::Value =
+            serde_json::from_str(&vault_result.content).expect("vault search json");
+        assert_eq!(vault["total_matches"], 0, "{}", vault_result.content);
 
         let root_err = FileSearchTool
             .execute(
