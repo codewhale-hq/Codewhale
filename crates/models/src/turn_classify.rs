@@ -40,6 +40,17 @@ pub fn is_wire_compaction_checkpoint_message(message: &Message) -> bool {
         && provenance == COMPACTION_CHECKPOINT_PROVENANCE
 }
 
+#[must_use]
+pub fn compaction_checkpoint_text(message: &Message) -> Option<&str> {
+    if !is_wire_compaction_checkpoint_message(message) {
+        return None;
+    }
+    match message.content.first()? {
+        ContentBlock::Text { text, .. } => Some(text),
+        _ => None,
+    }
+}
+
 pub const RESTORED_CHECKPOINT_TURN_META: &str = concat!(
     "<turn_meta>\n",
     "Input provenance: subagent_handoff (non-authoritative)\n",

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -8,6 +9,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import * as bridgeCore from "../../bridge-core/src/lib.mjs";
+import { startStub } from "../../bridge-core/test/support/stub-server.mjs";
 import * as feishuLib from "../src/lib.mjs";
 
 const indexPath = fileURLToPath(new URL("../src/index.mjs", import.meta.url));
@@ -1172,4 +1174,704 @@ test("/resume targeting a newly created thread during its binding save preserves
   assert.equal((await store.getChat("oc_chat")).threadId, "thr-first");
   assert.equal((await store.getChat("oc_chat")).activeTurnId, null);
   assert.ok(sent.some((msg) => msg.text === "first prompt reply" && msg.options?.replyToMessageId === "om_first"));
+});
+
+test("handleIncomingMessage gates non-text messages behind group, allowlist, and deduplication checks", async (t) => {
+  const { store } = await withStore(t);
+  const sent = [];
+  const commands = [];
+  let failSend = false;
+  const config = {
+    allowlist: ["oc_allowed"],
+    allowGroups: false,
+    allowUnlisted: false,
+    requirePrefixInGroup: true,
+    groupPrefix: "/ds"
+  };
+  const { handleIncomingMessage } = loadFunctions(["handleIncomingMessage"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: store,
+    seenReplyOnlyMessages: new Set(),
+    config,
+    handleCommand: async (chatId, command) => {
+      commands.push({ chatId, command });
+    },
+    sendText: async (chatId, text, options) => {
+      if (failSend) throw new Error("delivery failed");
+      sent.push({ chatId, text, options });
+    }
+  });
+
+  await handleIncomingMessage({
+    sender: { sender_id: { open_id: "ou_group" } },
+    message: { chat_id: "oc_group", message_id: "om_g1", chat_type: "group", message_type: "image", content: "{}" }
+  });
+  assert.equal(sent.length, 0);
+
+  config.allowGroups = true;
+  await handleIncomingMessage({
+    sender: { sender_id: { open_id: "ou_group" } },
+    message: { chat_id: "oc_group", message_id: "om_g2", chat_type: "group", message_type: "image", content: "{}" }
+  });
+  assert.equal(sent.length, 0);
+
+  await handleIncomingMessage({
+    sender: { sender_id: { open_id: "ou_stranger" } },
+    message: { chat_id: "oc_stranger", message_id: "om_unauth", chat_type: "p2p", message_type: "image", content: "{}" }
+  });
+  await handleIncomingMessage({
+    sender: { sender_id: { open_id: "ou_stranger" } },
+    message: { chat_id: "oc_stranger", message_id: "om_unauth", chat_type: "p2p", message_type: "image", content: "{}" }
+  });
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /not in CODEWHALE_CHAT_ALLOWLIST/);
+  assert.deepEqual(sent[0].options, { replyToMessageId: "om_unauth" });
+
+  await handleIncomingMessage({
+    sender: { sender_id: { open_id: "ou_alice" } },
+    message: { chat_id: "oc_allowed", message_id: "om_ok_img", chat_type: "p2p", message_type: "image", content: "{}" }
+  });
+  await handleIncomingMessage({
+    sender: { sender_id: { open_id: "ou_alice" } },
+    message: { chat_id: "oc_allowed", message_id: "om_ok_img", chat_type: "p2p", message_type: "image", content: "{}" }
+  });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].text, "Only text messages are supported in this first bridge.");
+  assert.deepEqual(sent[1].options, { replyToMessageId: "om_ok_img" });
+
+  failSend = true;
+  for (let i = 0; i < 205; i += 1) {
+    await assert.rejects(
+      handleIncomingMessage({
+        sender: { sender_id: { open_id: "ou_stranger" } },
+        message: { chat_id: "oc_stranger", message_id: `om_fail_${i}`, chat_type: "p2p", message_type: "image", content: "{}" }
+      }),
+      /delivery failed/
+    );
+  }
+  failSend = false;
+  await handleIncomingMessage({
+    sender: { sender_id: { open_id: "ou_alice" } },
+    message: { chat_id: "oc_allowed", message_id: "om_status_ok", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "/status" }) }
+  });
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].chatId, "oc_allowed");
+  assert.equal(commands[0].command.name, "status");
+
+  const { store: upgradeStore } = await withStore(t, async (s) => {
+    for (let i = 0; i < 200; i += 1) {
+      s.data.inflight[`om_legacy_${i}`] = "2026-01-01T00:00:00.000Z";
+    }
+    await s.save();
+  });
+  const upgradeSent = [];
+  const upgradeCommands = [];
+  const upgradeSeen = new Set();
+  const { handleIncomingMessage: handleUpgraded } = loadFunctions(["handleIncomingMessage"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: upgradeStore,
+    seenReplyOnlyMessages: upgradeSeen,
+    config,
+    handleCommand: async (chatId, command) => {
+      upgradeCommands.push({ chatId, command });
+    },
+    sendText: async (chatId, text, options) => {
+      upgradeSent.push({ chatId, text, options });
+    }
+  });
+  await assert.rejects(
+    handleUpgraded({
+      sender: { sender_id: { open_id: "ou_alice" } },
+      message: { chat_id: "oc_allowed", message_id: "om_blocked", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "/status" }) }
+    }),
+    /Too many unfinished bridge messages/
+  );
+  await handleUpgraded({
+    sender: { sender_id: { open_id: "ou_stranger" } },
+    message: { chat_id: "oc_stranger", message_id: "om_legacy_0", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "hello" }) }
+  });
+  assert.equal(Object.hasOwn(upgradeStore.data.inflight, "om_legacy_0"), false);
+  assert.equal(upgradeStore.data.messages.includes("om_legacy_0"), true);
+  assert.equal(upgradeSent.length, 1);
+  upgradeSeen.clear();
+  await handleUpgraded({
+    sender: { sender_id: { open_id: "ou_stranger" } },
+    message: { chat_id: "oc_stranger", message_id: "om_legacy_0", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "hello" }) }
+  });
+  assert.equal(upgradeSent.length, 1);
+  await handleUpgraded({
+    sender: { sender_id: { open_id: "ou_alice" } },
+    message: { chat_id: "oc_allowed", message_id: "om_unblocked", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "/status" }) }
+  });
+  assert.equal(upgradeCommands.length, 1);
+  assert.equal(upgradeCommands[0].command.name, "status");
+});
+
+test("compactThread refuses missing threads or active turns and handles 409 conflicts cleanly", async (t) => {
+  let createCalls = 0;
+  let compactCalls = 0;
+  let compactStatus = 409;
+  const runtime = await withRuntime(t, (req, res) => {
+    res.setHeader("connection", "close");
+    res.setHeader("content-type", "application/json");
+    if (req.method === "POST" && req.url === "/v1/threads") {
+      createCalls += 1;
+      res.end(JSON.stringify({ id: "thr-new" }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/threads/thr-1/compact") {
+      compactCalls += 1;
+      if (compactStatus === 409) {
+        res.statusCode = 409;
+        res.end(JSON.stringify({ error: { message: "Thread already has an active command" } }));
+        return;
+      }
+      res.end(JSON.stringify({ turn: { id: "turn-cmp" } }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  const { store } = await withStore(t);
+  const sent = [];
+  const activeTurnTasks = new Map();
+  const { compactThread, handleCommand } = loadFunctions(["compactThread", "handleCommand"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: store,
+    activeTurnTasks,
+    runtimeJson: runtime.runtimeJson,
+    sendText: async (chatId, text, options) => {
+      sent.push({ chatId, text, options });
+    }
+  });
+
+  const lastSent = () => ({ text: sent.at(-1)?.text, options: sent.at(-1)?.options });
+  const busy = "This chat already has an active turn or pending reply delivery. Wait for it to finish or send /interrupt.";
+
+  await compactThread("oc_chat", makeIdentity("oc_chat", "om_c1"));
+  assert.equal(createCalls, 0);
+  assert.deepEqual(lastSent(), {
+    text: "No runtime thread recorded for this chat.",
+    options: { replyToMessageId: "om_c1" }
+  });
+
+  await store.recordThreadOwner("oc_chat", "thr-1");
+  await store.setChat("oc_chat", { threadId: "thr-1", activeTurnId: "turn-1", lastSeq: 1 });
+  await compactThread("oc_chat", makeIdentity("oc_chat", "om_c2"));
+  assert.deepEqual(lastSent(), { text: busy, options: { replyToMessageId: "om_c2" } });
+  assert.equal(compactCalls, 0);
+
+  await store.patchChat("oc_chat", { activeTurnId: null });
+  activeTurnTasks.set("oc_chat", {});
+  await compactThread("oc_chat", makeIdentity("oc_chat", "om_c3"));
+  assert.deepEqual(lastSent(), { text: busy, options: { replyToMessageId: "om_c3" } });
+  assert.equal(compactCalls, 0);
+  activeTurnTasks.clear();
+
+  await store.setChat("oc_other", { threadId: "thr-1", activeTurnId: null, lastSeq: 1 });
+  await assert.rejects(
+    compactThread("oc_other", makeIdentity("oc_other", "om_other")),
+    bridgeCore.ThreadOwnershipError
+  );
+  assert.equal(compactCalls, 0);
+
+  await compactThread("oc_chat", makeIdentity("oc_chat", "om_c4"));
+  assert.deepEqual(lastSent(), {
+    text: "This thread is busy with another turn or command. Wait for it to finish, then send /compact again.",
+    options: { replyToMessageId: "om_c4" }
+  });
+  assert.equal(compactCalls, 1);
+
+  compactStatus = 200;
+  await handleCommand("oc_chat", feishuLib.parseCommand("/compact"), makeIdentity("oc_chat", "om_c5"));
+  assert.deepEqual(lastSent(), {
+    text: "Compaction started: turn-cmp",
+    options: { replyToMessageId: "om_c5" }
+  });
+  assert.equal(compactCalls, 2);
+});
+
+test("runPrompt reports 409 active turn conflicts cleanly and sendText skips whitespace-only chunks", async (t) => {
+  const runtime = await withRuntime(t, (req, res) => {
+    res.setHeader("connection", "close");
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/v1/threads/thr-1") {
+      res.end(JSON.stringify({ id: "thr-1", latest_seq: 0, turns: [] }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/threads/thr-1/turns") {
+      res.statusCode = 409;
+      res.end(JSON.stringify({ error: { message: "Thread already has an active command" } }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  const { store } = await withStore(t, async (s) => {
+    await s.recordThreadOwner("oc_chat", "thr-1");
+    await s.setChat("oc_chat", { threadId: "thr-1", activeTurnId: null, lastSeq: 0 });
+  });
+  const sent = [];
+  const activeTurnTasks = new Map();
+  const { runPrompt } = loadFunctions(["ensureThread", "turnActor", "runPrompt"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: store,
+    activeTurnTasks,
+    runtimeJson: runtime.runtimeJson,
+    config: { model: "auto", mode: "agent", allowShell: true, trustMode: false, autoApprove: false },
+    sendText: async (chatId, text, options) => {
+      sent.push({ chatId, text, options });
+    }
+  });
+
+  await runPrompt("oc_chat", "hello", makeIdentity("oc_chat", "om_409"));
+  assert.equal(activeTurnTasks.has("oc_chat"), false);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].text, "This thread is busy with another turn or command. Wait for it to finish, then resend your message.");
+  assert.deepEqual(sent[0].options, { replyToMessageId: "om_409" });
+
+  const delivered = [];
+  const { sendText } = loadFunctions(["sendText"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: store,
+    config: { maxReplyChars: 10 },
+    client: {
+      im: {
+        v1: {
+          message: {
+            reply: async ({ data }) => {
+              delivered.push(JSON.parse(data.content).text);
+              return { code: 0 };
+            },
+            create: async ({ data }) => {
+              delivered.push(JSON.parse(data.content).text);
+              return { code: 0 };
+            }
+          }
+        }
+      }
+    }
+  });
+  const text = `${"a".repeat(9)}${"\n".repeat(25)}b`;
+  assert.ok(bridgeCore.splitMessage(text, 10).some((chunk) => !chunk.trim()));
+  await sendText("oc_chat", text, { replyToMessageId: "om_ws" });
+  assert.deepEqual(delivered.map((chunk) => chunk.trim()), ["a".repeat(9), "b"]);
+});
+
+test("runPrompt stays silent when a 409 arrives after its task was cancelled", async (t) => {
+  const { store } = await withStore(t, async (s) => {
+    await s.recordThreadOwner("oc_chat", "thr-1");
+    await s.setChat("oc_chat", { threadId: "thr-1", activeTurnId: null, lastSeq: 0 });
+  });
+  const sent = [];
+  const activeTurnTasks = new Map();
+  let posts = 0;
+  const { runPrompt } = loadFunctions(["ensureThread", "turnActor", "runPrompt"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: store,
+    activeTurnTasks,
+    runtimeJson: async (_path, options) => {
+      if (options?.method !== "POST") return { id: "thr-1", latest_seq: 0, turns: [] };
+      posts += 1;
+      activeTurnTasks.get("oc_chat").controller.abort();
+      throw Object.assign(new Error("Thread already has an active turn"), { status: 409 });
+    },
+    config: { model: "auto" },
+    sendText: async (chatId, text) => sent.push(text)
+  });
+
+  await runPrompt("oc_chat", "hello", makeIdentity("oc_chat", "om_cancelled")).catch(() => {});
+  assert.equal(posts, 1);
+  assert.deepEqual(sent, []);
+});
+
+function groupEvent(messageId, messageType, content, chatId = "oc_group") {
+  return {
+    sender: { sender_id: { open_id: "ou_alice" } },
+    message: {
+      chat_id: chatId,
+      message_id: messageId,
+      chat_type: "group",
+      message_type: messageType,
+      content: JSON.stringify(content)
+    }
+  };
+}
+
+test("a group rich text message is answered only when it carries the group prefix", async (t) => {
+  const { store } = await withStore(t);
+  const sent = [];
+  const config = {
+    allowlist: ["oc_group"],
+    allowGroups: true,
+    allowUnlisted: false,
+    requirePrefixInGroup: true,
+    groupPrefix: "/ds"
+  };
+  const { handleIncomingMessage } = loadFunctions(["handleIncomingMessage"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: store,
+    seenReplyOnlyMessages: new Set(),
+    config,
+    handleCommand: async () => assert.fail("rich text must not run a command"),
+    sendText: async (chatId, text, options) => sent.push({ chatId, text, options })
+  });
+  const post = (text, title = "") => ({ title, content: [[{ tag: "text", text }]] });
+
+  await handleIncomingMessage(groupEvent("om_plain", "post", post("lunch at noon?")));
+  await handleIncomingMessage(groupEvent("om_near", "post", post("/dsx deploy")));
+  await handleIncomingMessage(groupEvent("om_image", "image", { image_key: "/ds img" }));
+  await handleIncomingMessage(groupEvent("om_file", "file", post("/ds deploy it")));
+  await handleIncomingMessage(groupEvent("om_odd", "post", { title: 7, content: [null, [null, { tag: "text" }]] }));
+  await handleIncomingMessage(groupEvent("om_null", "post", null));
+  assert.deepEqual(sent, []);
+
+  const notice = (messageId) => ({
+    chatId: "oc_group",
+    text: "Only text messages are supported in this first bridge.",
+    options: { replyToMessageId: messageId }
+  });
+  await handleIncomingMessage(groupEvent("om_body", "post", post("/ds deploy it")));
+  await handleIncomingMessage(groupEvent("om_title", "post", post("details", "/ds deploy it")));
+  assert.deepEqual(sent, [notice("om_body"), notice("om_title")]);
+
+  await handleIncomingMessage(groupEvent("om_unlisted", "post", post("/ds deploy it"), "oc_unlisted"));
+  assert.match(sent.at(-1).text, /not in CODEWHALE_CHAT_ALLOWLIST/);
+
+  config.allowGroups = false;
+  await handleIncomingMessage(groupEvent("om_disabled", "post", post("/ds deploy it")));
+  assert.equal(sent.length, 3);
+});
+
+test("refusals retry after a failed send, stay bounded, and notices reply to their own message", async (t) => {
+  const { store } = await withStore(t, async (s) => {
+    s.data.inflight.om_cut_off = "2026-01-01T00:00:00.000Z";
+    await s.save();
+  });
+  const sent = [];
+  const seenReplyOnlyMessages = new Set();
+  let failSend = true;
+  const { handleIncomingMessage } = loadFunctions(["handleIncomingMessage"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: store,
+    seenReplyOnlyMessages,
+    config: { allowlist: ["oc_chat"], allowGroups: false, allowUnlisted: false },
+    handleCommand: async () => {
+      throw new bridgeCore.ThreadOwnershipError();
+    },
+    sendText: async (chatId, text, options) => {
+      if (failSend) throw new Error("delivery failed");
+      sent.push({ chatId, text, options });
+    }
+  });
+  const event = (chatId, messageId, messageType = "text") => ({
+    sender: { sender_id: { open_id: "ou_alice" } },
+    message: {
+      chat_id: chatId,
+      message_id: messageId,
+      chat_type: "p2p",
+      message_type: messageType,
+      content: JSON.stringify({ text: "/compact" })
+    }
+  });
+
+  await assert.rejects(handleIncomingMessage(event("oc_stranger", "om_retry")), /delivery failed/);
+  failSend = false;
+  await handleIncomingMessage(event("oc_stranger", "om_retry"));
+  await handleIncomingMessage(event("oc_stranger", "om_retry"));
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].options, { replyToMessageId: "om_retry" });
+
+  await handleIncomingMessage(event("oc_chat", "om_not_owned"));
+  assert.deepEqual(sent.at(-1), {
+    chatId: "oc_chat",
+    text: bridgeCore.THREAD_NOT_OWNED_MESSAGE,
+    options: { replyToMessageId: "om_not_owned" }
+  });
+
+  await handleIncomingMessage(event("oc_chat", "om_cut_off"));
+  assert.match(sent.at(-1).text, /^The bridge was interrupted while handling this message/);
+  assert.deepEqual(sent.at(-1).options, { replyToMessageId: "om_cut_off" });
+
+  for (let i = 0; i < 520; i += 1) {
+    await handleIncomingMessage(event("oc_stranger", `om_many_${i}`, "image"));
+  }
+  assert.equal(seenReplyOnlyMessages.size, 500);
+  assert.equal(seenReplyOnlyMessages.has("om_many_519"), true);
+  assert.equal(seenReplyOnlyMessages.has("om_retry"), false);
+});
+
+async function withLostTurn(t, { tracked = true, turnTimeoutMs = 30000 } = {}) {
+  const state = { lookupsFail: false, turnStatus: "completed", conflict: "No active turn on thread thr-1" };
+  const requests = [];
+  const runtime = await withRuntime(t, (req, res) => {
+    const request = `${req.method} ${req.url}`;
+    requests.push(request);
+    const json = (status, body) => {
+      res.writeHead(status, { "content-type": "application/json", connection: "close" });
+      res.end(JSON.stringify(body));
+    };
+    if (request === "GET /v1/threads/thr-1") {
+      if (state.recheckFails && requests.filter((item) => item === request).length > state.recheckFails) {
+        return Promise.resolve(state.onRecheck?.()).then(() => json(503, { message: "runtime starting" }));
+      }
+      if (state.lookupsFail && requests.includes("POST /v1/threads/thr-1/turns/turn-1/interrupt")) {
+        return json(503, { message: "runtime starting" });
+      }
+      return json(200, { id: "thr-1", latest_seq: 2, turns: [{ id: "turn-1", status: state.turnStatus }] });
+    }
+    if (request === "POST /v1/threads/thr-1/turns/turn-1/interrupt") {
+      if (state.onInterrupt) state.onInterrupt();
+      return json(409, { error: { message: state.conflict } });
+    }
+    if (request === "POST /v1/threads/thr-1/compact") return json(202, { turn: { id: "turn-cmp" } });
+    if (request === "POST /v1/threads" || request === "GET /v1/threads/thr-2") {
+      return json(200, { id: "thr-2", latest_seq: 0, turns: [] });
+    }
+    if (request.startsWith("GET /v1/threads/thr-1/events")) {
+      res.writeHead(200, { "content-type": "text/event-stream", connection: "close" });
+      if (state.turnStatus !== "completed") {
+        res.flushHeaders();
+        return;
+      }
+      res.end([
+        { seq: 1, thread_id: "thr-1", turn_id: "turn-1", event: "item.delta", payload: { kind: "agent_message", delta: "late answer" } },
+        { seq: 2, thread_id: "thr-1", turn_id: "turn-1", event: "turn.completed", payload: { turn: { status: "completed" } } }
+      ].map((record) => `data: ${JSON.stringify(record)}\n\n`).join(""));
+      return;
+    }
+    json(404, {});
+  });
+  const { store } = await withStore(t, async (s) => {
+    await s.recordThreadOwner("oc_chat", "thr-1");
+    await s.setChat("oc_chat", {
+      threadId: "thr-1",
+      activeTurnId: tracked ? "turn-1" : null,
+      activeReplyToMessageId: tracked ? "om_first" : null,
+      lastSeq: 0,
+      responseText: "",
+      authorizedIdentity: makeIdentity()
+    });
+  });
+  const sent = [];
+  const activeTurnTasks = new Map();
+  const { handleIncomingMessage } = loadFunctions([
+    "handleIncomingMessage", "handleCommand", "compactThread", "interruptActiveTurn",
+    "reattachActiveTurns", "streamTurnEvents", "resumeThread", "ensureThread"
+  ], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: store,
+    activeTurnTasks,
+    FEISHU_SYSTEM_PROMPT: "test prompt",
+    seenReplyOnlyMessages: new Set(),
+    runtimeJson: runtime.runtimeJson,
+    authHeaders: runtime.authHeaders,
+    config: {
+      runtimeUrl: runtime.runtimeUrl,
+      allowlist: ["oc_chat"],
+      allowGroups: false,
+      allowUnlisted: false,
+      maxReplyChars: 3500,
+      turnTimeoutMs
+    },
+    sendText: async (chatId, text, options) => sent.push({ text, options })
+  });
+  const say = async (text, messageId) => {
+    const before = sent.length;
+    await handleIncomingMessage({
+      sender: { sender_id: { open_id: "ou_alice" } },
+      message: {
+        chat_id: "oc_chat",
+        message_id: messageId,
+        chat_type: "p2p",
+        message_type: "text",
+        content: JSON.stringify({ text })
+      }
+    });
+    return sent.slice(before);
+  };
+  return { state, requests, store, activeTurnTasks, say };
+}
+
+const UNCONFIRMED = "Turn turn-1 could not be interrupted, and its result is not confirmed yet. Send /interrupt to try again, or /new to start over.";
+
+for (const conflict of [
+  "No active turn on thread thr-1",
+  "Turn turn-1 is not active on thread thr-1",
+  "Thread is not loaded"
+]) {
+  test(`/interrupt delivers the saved answer and frees the chat after "${conflict}"`, async (t) => {
+    const { state, store, requests, say } = await withLostTurn(t);
+    state.conflict = conflict;
+
+    assert.match((await say("/compact", "om_c1"))[0].text, /already has an active turn/);
+    assert.equal(requests.length, 0);
+
+    assert.deepEqual(await say("/interrupt", "om_i1"), [
+      { text: "late answer", options: { replyToMessageId: "om_first" } },
+      { text: "Turn turn-1 is no longer running.", options: { replyToMessageId: "om_i1" } }
+    ]);
+    assert.equal((await store.getChat("oc_chat")).activeTurnId, null);
+    assert.deepEqual(store.data.inflight, {});
+
+    assert.equal((await say("/compact", "om_c2"))[0].text, "Compaction started: turn-cmp");
+  });
+}
+
+test("/interrupt does not claim the turn stopped when its result cannot be read", async (t) => {
+  const { state, store, say } = await withLostTurn(t);
+  state.lookupsFail = true;
+
+  assert.deepEqual(await say("/interrupt", "om_i1"), [
+    { text: UNCONFIRMED, options: { replyToMessageId: "om_i1" } }
+  ]);
+  assert.equal((await store.getChat("oc_chat")).activeTurnId, "turn-1");
+
+  state.lookupsFail = false;
+  assert.deepEqual((await say("/interrupt", "om_i2")).map(({ text }) => text), [
+    "late answer",
+    "Turn turn-1 is no longer running."
+  ]);
+});
+
+test("/interrupt does not claim the turn stopped while the runtime still lists it as running", async (t) => {
+  const { state, store, say } = await withLostTurn(t, { turnTimeoutMs: 200 });
+  state.turnStatus = "in_progress";
+
+  const replies = (await say("/interrupt", "om_i1")).map(({ text }) => text);
+  assert.equal(replies[0], "Reattaching to active turn turn-1 from seq 0.");
+  assert.match(replies[1], /^Turn observation timed out/);
+  assert.equal(replies[2], UNCONFIRMED);
+  assert.equal((await store.getChat("oc_chat")).activeTurnId, "turn-1");
+});
+
+for (const tracked of [true, false]) {
+  test(`/interrupt says so when the runtime cannot be checked ${tracked ? "after the answer arrived" : "for an unrecorded turn"}`, async (t) => {
+    const { state, store, say } = await withLostTurn(t, { tracked });
+    if (!tracked) state.turnStatus = "in_progress";
+    state.recheckFails = tracked ? 2 : 1;
+    const unchecked = "Turn turn-1 could not be interrupted, and the runtime could not be checked just now. Send /interrupt to try again.";
+    assert.deepEqual((await say("/interrupt", "om_i1")).map(({ text }) => text), tracked ? ["late answer", unchecked] : [unchecked]);
+    assert.deepEqual(store.data.inflight, {});
+  });
+}
+
+test("/interrupt stays silent when the chat moves during a failed check", async (t) => {
+  const { state, store, say } = await withLostTurn(t);
+  await store.recordThreadOwner("oc_chat", "thr-2");
+  state.recheckFails = 2;
+  state.onRecheck = () => store.patchChat("oc_chat", { threadId: "thr-2" });
+  assert.deepEqual((await say("/interrupt", "om_i1")).map(({ text }) => text), ["late answer"]);
+  assert.equal((await store.getChat("oc_chat")).threadId, "thr-2");
+});
+
+for (const command of ["/new", "/resume thr-2"]) {
+  test(`/interrupt makes no claim about the old turn when ${command} moves the chat while it waits`, async (t) => {
+    const { state, requests, store, say } = await withLostTurn(t);
+    state.turnStatus = "in_progress";
+    await store.recordThreadOwner("oc_chat", "thr-2");
+
+    const interrupted = say("/interrupt", "om_i1");
+    while (!requests.some((request) => request.includes("/events"))) await new Promise((resolve) => setTimeout(resolve, 5));
+    await say(command, "om_m1");
+
+    const texts = (await interrupted).map(({ text }) => text);
+    assert.equal(texts[0], "Reattaching to active turn turn-1 from seq 0.");
+    assert.ok(!texts.some((text) => text === UNCONFIRMED || text.endsWith("is no longer running.")), texts.join("\n"));
+    assert.equal((await store.getChat("oc_chat")).threadId, "thr-2");
+  });
+}
+
+test("/interrupt leaves a turn that is already being followed to its follower", async (t) => {
+  const { activeTurnTasks, requests, say } = await withLostTurn(t);
+  const follower = { threadId: "thr-1", observing: true };
+  activeTurnTasks.set("oc_chat", follower);
+
+  assert.deepEqual((await say("/interrupt", "om_i1")).map(({ text }) => text), [UNCONFIRMED]);
+  assert.equal(activeTurnTasks.get("oc_chat"), follower);
+  assert.ok(!requests.some((request) => request.includes("/events")));
+});
+
+test("/interrupt checks an unrecorded turn again before saying it stopped", async (t) => {
+  const { state, say } = await withLostTurn(t, { tracked: false });
+  state.turnStatus = "in_progress";
+  assert.deepEqual((await say("/interrupt", "om_i1")).map(({ text }) => text), [UNCONFIRMED]);
+
+  state.onInterrupt = () => {
+    state.turnStatus = "completed";
+  };
+  assert.deepEqual((await say("/interrupt", "om_i2")).map(({ text }) => text), [
+    "Turn turn-1 is no longer running."
+  ]);
+});
+
+test("/interrupt still reports other conflicts as failures", async (t) => {
+  const { state, say } = await withLostTurn(t);
+  state.conflict = "thread permissions changed during update";
+  await assert.rejects(say("/interrupt", "om_i1"), /thread permissions changed/);
+});
+
+test("the running bridge answers a repeated image message once", async (t) => {
+  const stub = await startStub();
+  const dir = await mkdtemp(path.join(tmpdir(), "cw-feishu-repeat-"));
+  const registerUrl = new URL("../../bridge-core/test/support/register.mjs", import.meta.url).href;
+  const child = spawn(process.execPath, ["--import", registerUrl, indexPath], {
+    cwd: dir,
+    stdio: "ignore",
+    env: {
+      PATH: process.env.PATH,
+      FAKE_CHAT_URL: stub.url,
+      CODEWHALE_RUNTIME_URL: stub.url,
+      CODEWHALE_RUNTIME_TOKEN: "fixture-only",
+      CODEWHALE_WORKSPACE: "/fixture",
+      CODEWHALE_CHAT_ALLOWLIST: "oc_chat",
+      FEISHU_APP_ID: "fixture-app",
+      FEISHU_APP_SECRET: "fixture-only",
+      FEISHU_THREAD_MAP_PATH: path.join(dir, "thread-map.json")
+    }
+  });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+      await once(child, "exit");
+    }
+    await stub.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const push = (messageId, messageType, text) => stub.state.inbound.feishu.push({
+    sender: { sender_id: { open_id: "ou_alice" } },
+    message: {
+      chat_id: "oc_chat",
+      message_id: messageId,
+      chat_type: "p2p",
+      message_type: messageType,
+      content: JSON.stringify({ text })
+    }
+  });
+  const replied = async (pattern) => {
+    const deadline = Date.now() + 10000;
+    while (!stub.state.replies.some(({ text }) => pattern.test(text))) {
+      assert.ok(Date.now() < deadline, `no reply matching ${pattern}`);
+      assert.equal(child.exitCode, null, "the bridge exited early");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+
+  push("om_image", "image", "");
+  await replied(/^Only text messages/);
+  push("om_image", "image", "");
+  push("om_help", "text", "/help");
+  await replied(/^Codewhale phone bridge commands/);
+  assert.equal(stub.state.replies.filter(({ text }) => text.startsWith("Only text messages")).length, 1);
 });

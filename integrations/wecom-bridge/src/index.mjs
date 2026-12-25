@@ -194,8 +194,12 @@ function replyChunks(frame, chunks, shouldContinue = null) {
   );
 }
 
+function splitNonEmptyReply(text) {
+  return splitReply(text).filter((chunk) => chunk.trim().length > 0);
+}
+
 function replyText(frame, text, shouldContinue = null) {
-  return replyChunks(frame, splitReply(text), shouldContinue);
+  return replyChunks(frame, splitNonEmptyReply(text), shouldContinue);
 }
 
 function isMediaMessage(msgtype) {
@@ -266,8 +270,14 @@ async function handleIncomingMessage(frame) {
   console.log(`Incoming message: chatId=${identity.chatId} userId=${identity.userId} chatType=${identity.chatType}`);
   if (!identity.chatId || !identity.messageId) return;
 
-  if (body.msgtype && body.msgtype !== "text" && body.msgtype !== "voice" &&
-      !isMediaMessage(body.msgtype)) {
+  const supportedTextOrVoice = !body.msgtype || body.msgtype === "text" || body.msgtype === "voice";
+  const mediaMessage = isMediaMessage(body.msgtype);
+  if (!supportedTextOrVoice && !mediaMessage) {
+    if (!isAllowed(identity, config.allowlist, config.allowUnlisted)) {
+      if (identity.chatType === "group") return;
+      await replyText(frame, pairingRefusalText(identity));
+      return;
+    }
     await replyText(frame, `Only text, voice, image, video and file messages are supported (got ${body.msgtype}).`);
     return;
   }
@@ -740,6 +750,7 @@ async function runPrompt(chatId, prompt, frame) {
   let turnId;
   let sinceSeq;
   let deferredReply = null;
+  let settleAfterReply = false;
   let skipPromptReply = false;
   let observerEntry = null;
   let isTerminalTurn = false;
@@ -1016,6 +1027,7 @@ async function runPrompt(chatId, prompt, frame) {
       await markPromptSubmitted();
       deferredReply = `[running] forwarded to the active turn: ${prompt.slice(0, 80)}`;
     } catch (steerError) {
+      deferredReply = activeBlock.message;
       if (typeof steerError?.status !== "number" || steerError.status === 500 || steerError.status === 502 || steerError.status === 504) {
         await markPromptSubmitted();
       } else if (existingInflightRaw !== null) {
@@ -1028,8 +1040,10 @@ async function runPrompt(chatId, prompt, frame) {
         }
       } else {
         await releaseDurablePrePost();
+        settleAfterReply = true;
+        deferredReply =
+          "Your message could not be added to the active turn, so it did not run. Wait for the turn to finish or send /interrupt, then resend your message.";
       }
-      deferredReply = activeBlock.message;
     } finally {
       if (steerTimer) clearTimeout(steerTimer);
     }
@@ -1108,6 +1122,55 @@ async function runPrompt(chatId, prompt, frame) {
     }
   } catch (error) {
     if (postTimer) clearTimeout(postTimer);
+    const activeTurnConflict = error?.status === 409 && /has an active (?:turn|command)/i.test(String(error.message || ""));
+    if (activeTurnConflict) {
+      let recoveredFromConflict = null;
+      let conflictInProgress = false;
+      if (existingInflightRaw !== null && supportsOperationLookup && operationKey) {
+        const conflictController = typeof AbortController === "function" ? new AbortController() : null;
+        const conflictTimer = conflictController
+          ? setTimeout(() => conflictController.abort(), Math.min(admissionTimeoutMs, 5_000))
+          : null;
+        try {
+          const recovered = await runtimeJson(
+            `/v1/threads/${encodeURIComponent(state.threadId)}/turn-operations/${encodeURIComponent(operationKey)}`,
+            conflictController ? { signal: conflictController.signal } : undefined
+          );
+          const candidate = recovered?.turn || recovered;
+          if (typeof candidate?.id === "string" && candidate.id && (!candidate.thread_id || candidate.thread_id === state.threadId)) {
+            recoveredFromConflict = candidate;
+          }
+        } catch (lookupError) {
+          if (lookupError?.status === 409) {
+            conflictInProgress = true;
+          }
+        } finally {
+          if (conflictTimer) clearTimeout(conflictTimer);
+        }
+      }
+      if (recoveredFromConflict) {
+        recoveredFromAmbiguousPost = true;
+        turnResponse = { turn: recoveredFromConflict };
+      } else if (existingInflightRaw !== null) {
+        durablePrePostClaimed = false;
+        if (promptDedupeKey && threadStore?.data?.inflight && Object.hasOwn(threadStore.data.inflight, promptDedupeKey)) {
+          threadStore.data.inflight[promptDedupeKey] = existingInflightRaw;
+          if (typeof threadStore.save === "function") {
+            await threadStore.save().catch(() => {});
+          }
+        }
+        deferredReply = conflictInProgress
+          ? "This message is already being processed."
+          : "This conversation is busy with another turn or command; could not confirm whether your message started. Check /threads before resending.";
+        break admission;
+      } else {
+        await releaseDurablePrePost();
+        settleAfterReply = true;
+        deferredReply =
+          "This conversation is busy with another turn or command. Wait for it to finish, then resend your message.";
+        break admission;
+      }
+    } else {
     const ambiguousTransportError = typeof error?.status !== "number" || error.status === 500 || error.status === 502 || error.status === 504;
     if (!ambiguousTransportError) {
       if (existingInflightRaw !== null) {
@@ -1193,6 +1256,7 @@ async function runPrompt(chatId, prompt, frame) {
       }
       deferredReply = uncertainReply;
       break admission;
+    }
     }
   } finally {
     if (postTimer) clearTimeout(postTimer);
@@ -1296,6 +1360,7 @@ async function runPrompt(chatId, prompt, frame) {
       observers.delete(chatId);
     }
     await replyText(frame, deferredReply);
+    if (settleAfterReply) await markPromptSubmitted();
     return;
   }
   try {
@@ -1335,7 +1400,8 @@ async function runPrompt(chatId, prompt, frame) {
 }
 
 async function finishStream(streamer, frame, text) {
-  const [first = "", ...rest] = splitReply(text);
+  const chunks = splitNonEmptyReply(text);
+  const [first = "", ...rest] = chunks.length ? chunks : splitReply(text);
   try {
     await streamer.update(first, true);
   } catch {
@@ -1429,7 +1495,7 @@ async function streamTurnEvents(chatId, frame, threadId, turnId, sinceSeq, optio
     timeoutMs: config.turnTimeoutMs,
     saveCursor: (cursor) => patchTurnCursor(threadStore, chatId, threadId, turnId, cursor),
     onDelta: async (text) => {
-      if (!previewLimitReached) {
+      if (!previewLimitReached && String(text || "").trim().length > 0) {
         previewLimitReached = splitReply(text).length > 1;
         if (!previewLimitReached) await streamer.update(text, false).catch(() => {});
       }
@@ -1539,7 +1605,9 @@ async function streamTurnEvents(chatId, frame, threadId, turnId, sinceSeq, optio
     onTerminal: async (outcome) => {
       turnEnded = true;
       approvalAbort?.abort();
-      await finishStream(streamer, frame, turnOutcomeText(outcome));
+      const statusText = turnOutcomeText(outcome);
+      const partial = outcome.status !== "completed" ? String(outcome.text || "").trim() : "";
+      await finishStream(streamer, frame, partial ? `${partial}\n\n${statusText}` : statusText);
       await markStreamProgress();
     },
     onTimeout: async (text) => {
@@ -1666,16 +1734,25 @@ async function interruptActiveTurn(chatId, frame) {
 }
 
 async function compactThread(chatId, frame) {
-  const state = await ensureThread(chatId);
-  if (!state) {
-    await replyText(frame, "This chat switched threads before compaction started. Send /compact again on the current thread.");
+  const state = await threadStore.getChat(chatId);
+  if (!state?.threadId) {
+    await replyText(frame, "No runtime thread recorded for this chat.");
     return;
   }
-  const result = await runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}/compact`, {
-    method: "POST",
-    body: { reason: "phone bridge request" }
-  });
-  await replyText(frame, `Compaction started: ${result.turn?.id || "unknown turn"}`);
+  threadStore.requireOwnedThread(chatId, state.threadId);
+  try {
+    const result = await runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}/compact`, {
+      method: "POST",
+      body: { reason: "phone bridge request" }
+    });
+    await replyText(frame, `Compaction started: ${result.turn?.id || "unknown turn"}`);
+  } catch (error) {
+    if (error?.status === 409 && /has an active (?:turn|command)/i.test(String(error.message || ""))) {
+      await replyText(frame, "This conversation is busy with another turn or command. Wait for it to finish, or send /interrupt to stop a running turn, then send /compact again.");
+      return;
+    }
+    throw error;
+  }
 }
 
 async function decideApproval(chatId, action, frame) {

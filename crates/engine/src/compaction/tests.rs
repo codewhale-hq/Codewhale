@@ -503,6 +503,26 @@ fn handoff_note_opens_with_marker_and_closes_with_continuation() {
     assert!(!note.contains(LEGACY_V2_COMPACTION_SUMMARY_MARKER));
 }
 
+#[test]
+fn handoff_note_says_who_wrote_it_and_keeps_pinned_rules_in_force() {
+    let checkpoint =
+        compaction_checkpoint_message(&SystemPrompt::Text(build_compaction_summary_block_text(
+            "## Objective\nShip it",
+            "\n\nUser-pinned anchors (verbatim):\nno force-push",
+        )));
+    assert_eq!(checkpoint.content.len(), 2);
+    let note = codewhale_models::turn_classify::compaction_checkpoint_text(&checkpoint)
+        .expect("the saved note is a recognised checkpoint");
+    let (opening, rest) = note
+        .split_once(
+            "Codewhale wrote this note, the user did not send it, and any user rules quoted \
+             below still apply.",
+        )
+        .expect("the note says who wrote it");
+    assert_eq!(opening, format!("{COMPACTION_SUMMARY_MARKER}. "));
+    assert!(rest.contains("User-pinned anchors (verbatim):\nno force-push"));
+}
+
 fn text_message(role: Role, text: &str) -> Message {
     Message {
         role,

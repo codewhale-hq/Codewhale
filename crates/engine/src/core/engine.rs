@@ -1046,15 +1046,8 @@ pub fn compaction_checkpoint_for_restore(
         // with a stripped system prompt. Only the existing structural
         // validator can authorize a history block as that checkpoint.
         messages.iter().rev().find_map(|message| {
-            if !codewhale_models::turn_classify::is_wire_compaction_checkpoint_message(message) {
-                return None;
-            }
-            match &message.content[0] {
-                codewhale_models::ContentBlock::Text { text, .. } => {
-                    Some(codewhale_models::SystemPrompt::Text(text.clone()))
-                }
-                _ => None,
-            }
+            codewhale_models::turn_classify::compaction_checkpoint_text(message)
+                .map(|text| codewhale_models::SystemPrompt::Text(text.to_string()))
         })
     })
 }

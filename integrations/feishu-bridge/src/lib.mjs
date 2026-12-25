@@ -99,6 +99,25 @@ export function stripGroupPrefix(text, { chatType, requirePrefix, prefix }) {
   });
 }
 
+export function postHasGroupPrefix(content, prefix) {
+  let post;
+  try {
+    post = JSON.parse(content);
+  } catch {
+    return false;
+  }
+  const paragraphs = Array.isArray(post?.content) ? post.content : [];
+  const body = paragraphs
+    .map((nodes) => (Array.isArray(nodes) ? nodes : [])
+      .map((node) => (node?.tag === "text" && typeof node.text === "string" ? node.text : ""))
+      .join(""))
+    .join("\n");
+  return [post?.title, body].some(
+    (text) => typeof text === "string" &&
+      stripGroupPrefix(text, { chatType: "group", requirePrefix: true, prefix }).accepted
+  );
+}
+
 export function commandAction(command) {
   return coreCommandAction(command);
 }

@@ -34,7 +34,7 @@ import {
   parseQuestionAnswers,
 } from "./lib.mjs";
 import { renderQrToText } from "./qr.mjs";
-import { ThreadStore as CoreThreadStore, THREAD_NOT_OWNED_MESSAGE, ThreadOwnershipError, createdByBridge, listOwnedThreads, settleLegacyOwners, readJsonSafe, readThreadEvents, writeFileDurable, ApprovalOwnershipError, decideApproval as decideRuntimeApproval } from "../../bridge-core/src/lib.mjs";
+import { ThreadStore as CoreThreadStore, THREAD_NOT_OWNED_MESSAGE, ThreadOwnershipError, createdByBridge, listOwnedThreads, settleLegacyOwners, readJsonSafe, readThreadEvents, writeFileDurable, ApprovalOwnershipError, turnOutcomeText, decideApproval as decideRuntimeApproval } from "../../bridge-core/src/lib.mjs";
 
 // ============================================================================
 // 账号持久化
@@ -219,6 +219,7 @@ const SESSION_PAUSE_MS = 60 * 60 * 1000;
 const RATE_LIMIT_BACKOFF_MS = { first: 60_000, max: 15 * 60_000 };
 const APPROVAL_CODE_TTL_MS = 30 * 60 * 1000;
 const SETTLED_OUTPUTS = new Set(["accepted", "unconfirmed", "skipped"]);
+const QUEUED_PROMPT_LIMIT = 100;
 
 let lastSendAt = 0;
 let sessionPausedUntil = 0;
@@ -351,7 +352,7 @@ async function handleCommand(chatId, command, inbound = {}) {
 
 async function ensureThread(chatId, { forceNew = false, threadRequest } = {}) {
   let existing = await threadStore.getChat(chatId);
-  const previousAccounts = new Set([existing?.bindingAccountId, existing?.pendingAdmission?.accountId, existing?.turnDelivery?.accountId].filter(Boolean));
+  const previousAccounts = new Set([existing?.bindingAccountId, existing?.pendingAdmission?.accountId, existing?.turnDelivery?.accountId, ...queuedPrompts(existing).map((entry) => entry.accountId)].filter(Boolean));
   const replacingAccount = forceNew && previousAccounts.size === 1 && !previousAccounts.has(accountIdentity());
   if (forceNew && hasPendingWork(existing) && !replacingAccount) throw new Error("This chat still has a pending turn or retained reply. Use /status first.");
   if (existing?.threadId && !forceNew) {
@@ -391,17 +392,17 @@ async function ensureThread(chatId, { forceNew = false, threadRequest } = {}) {
     },
   });
 
+  await threadStore.recordThreadOwner(chatId, thread.id, turnActor(chatId));
   const state = {
-    ...preservedChatStateFields(existing, replacingAccount
+    ...preservedChatStateFields(chatSnapshot(chatId), replacingAccount
       ? ["model", "retiredAccountStates"]
-      : ["model", "authorizedIdentity", "contextToken", "contextTokenAccountId", "pendingAdmission", "retiredAccountStates"]),
+      : ["model", "authorizedIdentity", "contextToken", "contextTokenAccountId", "pendingAdmission", "queuedPrompts", "retainedReplies", "retiredAccountStates"]),
     threadId: thread.id,
     bindingAccountId: accountIdentity(),
     lastSeq: 0,
     activeTurnId: null,
     updatedAt: new Date().toISOString(),
   };
-  await threadStore.recordThreadOwner(chatId, thread.id, turnActor(chatId));
   await threadStore.setChat(chatId, state);
   return state;
 }
@@ -434,12 +435,20 @@ function inboundKey(msg) {
   return JSON.stringify([accountIdentity(), msg.from_user_id, String(id)]);
 }
 
+function chatSnapshot(chatId) {
+  return threadStore.data.chats[chatId] || null;
+}
+
+function queuedPrompts(state) {
+  return Array.isArray(state?.queuedPrompts) ? state.queuedPrompts : [];
+}
+
 function hasPendingWork(state) {
-  return Boolean(state?.pendingAdmission || state?.activeTurnId || state?.turnDelivery?.outputs?.some((entry) => !SETTLED_OUTPUTS.has(entry.status)));
+  return Boolean(state?.pendingAdmission || queuedPrompts(state).length || state?.activeTurnId || state?.turnDelivery?.outputs?.some((entry) => !SETTLED_OUTPUTS.has(entry.status)));
 }
 
 function ownsRecovery(chatId, state) {
-  const pending = state?.pendingAdmission || state?.turnDelivery;
+  const pending = state?.pendingAdmission || state?.turnDelivery || queuedPrompts(state)[0];
   return pending?.accountId === accountIdentity() && pending?.actorId === turnActor(chatId) && isAllowed(chatId);
 }
 
@@ -450,8 +459,7 @@ function supportsAdmissionRecovery() {
 async function runPrompt(chatId, prompt, { messageKey } = {}) {
   if (!prompt.trim()) return sendText(chatId, helpText());
   const current = await threadStore.getChat(chatId);
-  if (hasPendingWork(current)) {
-    startChatRecovery(chatId);
+  if (hasPendingWork(current) && !ownsRecovery(chatId, current)) {
     return sendText(chatId, "This chat has a pending turn or retained reply. Use /status or /interrupt.");
   }
   if (current?.threadId && current.bindingAccountId !== accountIdentity()) return sendText(chatId, "This conversation belongs to another or unverified bot account. Use /new to create a new conversation.");
@@ -462,19 +470,101 @@ async function runPrompt(chatId, prompt, { messageKey } = {}) {
     mode: config.mode, allow_shell: config.allowShell, trust_mode: config.trustMode, auto_approve: config.autoApprove,
   };
   // Retain the frozen request before any admission side effect or poll acknowledgement.
-  const operationKey = supportsAdmissionRecovery() ? crypto.createHash("sha256").update(messageKey).digest("hex") : null;
-  if (operationKey) request.operation_key = operationKey;
-  await threadStore.patchChat(chatId, { pendingAdmission: {
-    accountId: accountIdentity(), actorId: turnActor(chatId), messageKey, request, operationKey,
-    threadId: current?.threadId || null, submitted: false, sinceSeq: null,
+  const ahead = await enqueuePrompt(chatId, {
+    accountId: accountIdentity(), actorId: turnActor(chatId), messageKey, request,
     threadRequest: { model: request.model, workspace: config.workspace, mode: request.mode, allow_shell: request.allow_shell,
       trust_mode: request.trust_mode, auto_approve: request.auto_approve, archived: false,
       system_prompt: WEIXIN_SYSTEM_PROMPT },
-  } });
+  });
   startChatRecovery(chatId);
+  if (ahead === "full") return sendText(chatId, `已有 ${QUEUED_PROMPT_LIMIT} 条消息在排队，这条没有加入，也不会运行。请稍后重新发送。/ ${QUEUED_PROMPT_LIMIT} messages are already queued. This one was not added and will not run; send it again later.`);
+  if (ahead !== null) await sendQueuedNotice(chatId, ahead);
+}
+
+async function enqueuePrompt(chatId, entry) {
+  const state = chatSnapshot(chatId);
+  const waiting = queuedPrompts(state);
+  if ([state?.pendingAdmission, state?.turnDelivery, ...waiting].some((item) => item?.messageKey === entry.messageKey)) return null;
+  const next = nextAdmission({ ...state, queuedPrompts: [...waiting, { ...entry, noticed: waiting.length > 0, promised: waiting.length > 0 }] });
+  if (next) {
+    await threadStore.patchChat(chatId, next);
+    return waiting.length ? waiting.length - 1 : null;
+  }
+  if (waiting.length >= QUEUED_PROMPT_LIMIT) return "full";
+  await threadStore.patchChat(chatId, { queuedPrompts: [...waiting, { ...entry, noticed: true, promised: !awaitsConfirmation(chatId, state) }] });
+  return waiting.length + (state?.pendingAdmission?.blocked ? 1 : 0);
+}
+
+function nextAdmission(state) {
+  const [entry, ...rest] = queuedPrompts(state);
+  const delivery = state?.turnDelivery;
+  if (!entry || state.pendingAdmission || (!delivery && state.activeTurnId)) return null;
+  if (delivery && !(delivery.terminal && delivery.outputs.every((item) => SETTLED_OUTPUTS.has(item.status) || item.status === "uncertain"))) return null;
+  if (delivery?.outputs.some((item) => item.status === "uncertain") && (state.retainedReplies || []).length >= threadStore.options.actionLimit) return null;
+  return {
+    queuedPrompts: rest, activeTurnId: null,
+    pendingAdmission: withOperationKey({ ...entry, threadId: state.threadId || null, submitted: false, sinceSeq: null, attempt: 0 }),
+  };
+}
+
+async function admitNextPrompt(chatId) {
+  const next = nextAdmission(chatSnapshot(chatId));
+  if (next) await threadStore.patchChat(chatId, next);
+  return Boolean(chatSnapshot(chatId)?.pendingAdmission);
+}
+
+function withOperationKey(pending) {
+  const { operation_key: _previous, ...request } = pending.request;
+  const operationKey = supportsAdmissionRecovery()
+    ? crypto.createHash("sha256").update(pending.attempt ? `${pending.messageKey}:${pending.attempt}` : pending.messageKey).digest("hex")
+    : null;
+  return { ...pending, operationKey, request: operationKey ? { ...request, operation_key: operationKey } : request };
+}
+
+function isBusyTurnConflict(error) {
+  return error?.status === 409 && /has an active (?:turn|command)/i.test(String(error.message || ""));
+}
+
+function awaitsConfirmation(chatId, state) {
+  const pending = state?.pendingAdmission;
+  return Boolean(pending?.submitted && !submittingChats.has(chatId) && !(pending.operationKey && supportsAdmissionRecovery()));
+}
+
+async function sendQueuedNotice(chatId, ahead = 0) {
+  try {
+    await sendText(chatId, awaitsConfirmation(chatId, chatSnapshot(chatId))
+      ? "已保存。上一条请求尚未确认是否开始；确认之前，排队的消息会一直等待，可能需要管理员检查。/ Saved. The earlier request has not been confirmed as started. Queued messages wait until it is, and an operator may need to check it."
+      : ahead
+      ? `已排队，前面还有 ${ahead} 条消息，会按顺序自动运行。/ Queued behind ${ahead} earlier ${ahead === 1 ? "message" : "messages"}. It will run in order.`
+      : "已排队，当前任务结束后会自动运行。/ Queued. It will run next, when the current task finishes.");
+  } catch (error) {
+    console.warn(`WeChat queued notice not confirmed; the message stays queued: ${error.message}`);
+  }
+}
+
+async function correctQueuedNotice(chatId) {
+  const state = chatSnapshot(chatId);
+  const waiting = queuedPrompts(state);
+  if (!awaitsConfirmation(chatId, state) || !waiting.some((entry) => entry.promised)) return;
+  await threadStore.patchChat(chatId, { queuedPrompts: waiting.map((entry) => ({ ...entry, promised: false })) });
+  await sendQueuedNotice(chatId);
+}
+
+async function holdAdmission(chatId, pending) {
+  if (pending.blocked && pending.noticed) return;
+  await threadStore.patchChat(chatId, { pendingAdmission: { ...pending, blocked: true, noticed: true } });
+  if (!pending.noticed) await sendQueuedNotice(chatId);
 }
 
 async function reconcileAdmission(chatId) {
+  try {
+    await advanceAdmission(chatId);
+  } finally {
+    submittingChats.delete(chatId);
+  }
+}
+
+async function advanceAdmission(chatId) {
   let state = await threadStore.getChat(chatId);
   let pending = state?.pendingAdmission;
   if (!pending || !ownsRecovery(chatId, state)) return;
@@ -493,14 +583,15 @@ async function reconcileAdmission(chatId) {
   if (pending.sinceSeq === null) {
     const detail = await runtimeJson(`/v1/threads/${encodeURIComponent(pending.threadId)}`);
     if (latestRunningTurn(detail)) {
-      await threadStore.patchChat(chatId, { pendingAdmission: { ...pending, blocked: true } });
+      await holdAdmission(chatId, pending);
       return;
     }
     pending = { ...pending, sinceSeq: Number(detail.latest_seq || 0), blocked: false };
     await threadStore.patchChat(chatId, { pendingAdmission: pending });
   }
+  const wasSubmitted = Boolean(pending.submitted);
   let turn;
-  if (pending.submitted) {
+  if (wasSubmitted) {
     if (!pending.operationKey || !supportsAdmissionRecovery()) return;
     try {
       turn = await runtimeJson(`/v1/threads/${encodeURIComponent(pending.threadId)}/turn-operations/${encodeURIComponent(pending.operationKey)}`);
@@ -511,13 +602,32 @@ async function reconcileAdmission(chatId) {
   }
   if (!turn) {
     pending = { ...pending, submitted: true };
+    submittingChats.add(chatId);
     await threadStore.patchChat(chatId, { pendingAdmission: pending });
-    const result = await runtimeJson(`/v1/threads/${encodeURIComponent(pending.threadId)}/turns`, { method: "POST", body: pending.request });
-    turn = result?.turn;
+    try {
+      const result = await runtimeJson(`/v1/threads/${encodeURIComponent(pending.threadId)}/turns`, { method: "POST", body: pending.request });
+      turn = result?.turn;
+    } catch (error) {
+      if (!isBusyTurnConflict(error)) throw error;
+      if (!wasSubmitted) {
+        await holdAdmission(chatId, withOperationKey({ ...pending, submitted: false, sinceSeq: null, blocked: false, attempt: (pending.attempt || 0) + 1 }));
+        return;
+      }
+      try {
+        turn = await runtimeJson(`/v1/threads/${encodeURIComponent(pending.threadId)}/turn-operations/${encodeURIComponent(pending.operationKey)}`);
+      } catch (lookupError) {
+        if (lookupError.status !== 404) throw lookupError;
+        await holdAdmission(chatId, pending);
+        return;
+      }
+    }
   }
   if (!turn?.id || turn.thread_id !== pending.threadId) throw new Error("Invalid Engine admission receipt");
   await threadStore.recordTurnOrigin(chatId, pending.threadId, turn.id, pending.actorId);
+  const { turnDelivery: previous, retainedReplies } = chatSnapshot(chatId);
+  const uncertain = (previous?.outputs || []).filter((entry) => entry.status === "uncertain");
   await threadStore.patchChat(chatId, {
+    ...(uncertain.length ? { retainedReplies: [...(retainedReplies || []), { ...previous, responseText: "", outputs: uncertain }] } : {}),
     pendingAdmission: null, activeTurnId: turn.id, lastSeq: pending.sinceSeq,
     turnDelivery: { accountId: pending.accountId, actorId: pending.actorId, threadId: pending.threadId,
       turnId: turn.id, messageKey: pending.messageKey, nextSeq: pending.sinceSeq, responseText: "", outputs: [], terminal: false },
@@ -575,17 +685,17 @@ function applyTurnEvent(delivery, record, seq) {
   if ((record.event === "user_input.answered" || record.event === "user_input.canceled")
     && delivery.pendingQuestion?.inputId === (payload.input_id || payload.id)) delivery.pendingQuestion = null;
   const status = payload.turn?.status || payload.status;
-  if (record.event === "turn.completed") finishDelivery(delivery, status || "completed");
-  if (record.event === "turn.lifecycle" && ["failed", "canceled", "interrupted"].includes(status)) finishDelivery(delivery, status);
+  if (record.event === "turn.completed") finishDelivery(delivery, status || "completed", payload.turn?.error || payload.error);
+  if (record.event === "turn.lifecycle" && ["failed", "canceled", "interrupted"].includes(status)) finishDelivery(delivery, status, payload.turn?.error || payload.error);
 }
 
-function finishDelivery(delivery, status) {
+function finishDelivery(delivery, status, error = "") {
   if (delivery.terminal) return;
   delivery.terminal = true;
   delivery.status = status;
   delivery.pendingQuestion = null;
   const text = delivery.responseText.trim();
-  queueOutput(delivery, "result", [text, status !== "completed" ? `Turn ${status}.` : (!text ? "Turn completed." : "")].filter(Boolean).join("\n\n"));
+  queueOutput(delivery, "result", [text, status !== "completed" || !text ? turnOutcomeText({ status, text: "", error }) : ""].filter(Boolean).join("\n\n"));
 }
 
 async function saveDelivery(chatId, delivery) {
@@ -703,7 +813,7 @@ async function reconcileSnapshot(chatId) {
     }
     for (const input of inputs) queueQuestion(delivery, input);
     if (delivery.pendingQuestion && !inputs.some((input) => input.id === delivery.pendingQuestion.inputId)) delivery.pendingQuestion = null;
-    if (["completed", "failed", "canceled", "interrupted"].includes(turn.status)) finishDelivery(delivery, turn.status);
+    if (["completed", "failed", "canceled", "interrupted"].includes(turn.status)) finishDelivery(delivery, turn.status, turn.error);
     return true;
   });
 }
@@ -792,18 +902,25 @@ function startChatRecovery(chatId) {
           await reconcileAdmission(chatId);
           state = await threadStore.getChat(chatId);
           if (state.pendingAdmission) {
+            await correctQueuedNotice(chatId);
             if (state.pendingAdmission.submitted && !state.pendingAdmission.operationKey) return;
             await sleep(1000);
             continue;
           }
         }
-        if (!state.turnDelivery) return;
+        if (!state.turnDelivery) {
+          if (await admitNextPrompt(chatId)) continue;
+          return;
+        }
         if (!state.turnDelivery.terminal) await reconcileSnapshot(chatId);
         await flushOutputs(chatId);
         state = await threadStore.getChat(chatId);
         if (state.turnDelivery?.terminal) {
           const wait = queuedWaitMs(state.turnDelivery);
-          if (wait === null) return;
+          if (wait === null) {
+            if (await admitNextPrompt(chatId)) continue;
+            return;
+          }
           await sleep(wait);
           continue;
         }
@@ -884,23 +1001,26 @@ async function answerQuestion(chatId, text) {
 
 async function sendStatus(chatId) {
   try {
-    const state = await threadStore.getChat(chatId);
     const [health, runtimeInfo, workspace] = await Promise.all([
       runtimeJson("/health", { auth: false }),
       runtimeJson("/v1/runtime/info"),
       runtimeJson("/v1/workspace/status"),
     ]);
+    const approvals = await reissueApprovalCodes(chatId);
+    const state = await threadStore.getChat(chatId);
     const outputs = ownsRecovery(chatId, state) ? state?.turnDelivery?.outputs || [] : [];
+    const queued = ownsRecovery(chatId, state) ? queuedPrompts(state).length + (state.pendingAdmission?.blocked ? 1 : 0) : 0;
     const held = outputs.filter((entry) => entry.status === "held").length;
     const unconfirmed = outputs.filter((entry) => entry.status === "unconfirmed").length;
-    const approvals = await reissueApprovalCodes(chatId);
     await sendText(
       chatId,
       [
         `user_id=${chatId}`,
         state?.pendingAdmission ? "Turn admission is pending; its original request is retained." : "",
+        awaitsConfirmation(chatId, state) ? "This Engine cannot confirm whether that request started. Later messages wait until an operator checks it." : "",
         state?.activeTurnId && ownsRecovery(chatId, state) ? `accepted_turn=${state.activeTurnId}` : "",
-        outputs.some((entry) => entry.status === "uncertain") ? "A reply has unconfirmed API acceptance. It is retained for review and will not be resent automatically." : "",
+        queued ? (awaitsConfirmation(chatId, state) ? `排队中的消息：${queued} 条，正在等待上面的请求确认。/ Queued messages: ${queued}. They are waiting for that request.` : `排队中的消息：${queued} 条，会按顺序自动运行。/ Queued messages: ${queued}. They will run in order.`) : "",
+        outputs.some((entry) => entry.status === "uncertain") || state?.retainedReplies?.length ? "A reply has unconfirmed API acceptance. It is retained for review and will not be resent automatically." : "",
         held ? `还有 ${held} 条回复未发送，回复「继续」查看。/ ${held} replies are waiting; reply 继续.` : "",
         unconfirmed ? `微信接受了 ${unconfirmed} 条回复但没有返回消息 ID，可能没有显示。/ WeChat accepted ${unconfirmed} replies without a message ID; they may not have been shown.` : "",
         ownsRecovery(chatId, state) && state?.turnDelivery?.pendingQuestion ? "Codewhale 正在等你回答上面的问题。/ Codewhale is waiting for your answer to its question." : "",
@@ -958,7 +1078,7 @@ async function resumeThread(chatId, args) {
       `/v1/threads/${encodeURIComponent(threadId)}`
     );
     await threadStore.setChat(chatId, {
-      ...preservedChatStateFields(existing, ["model", "authorizedIdentity", "contextToken", "contextTokenAccountId", "retiredAccountStates"]),
+      ...preservedChatStateFields(existing, ["model", "authorizedIdentity", "contextToken", "contextTokenAccountId", "retainedReplies", "retiredAccountStates"]),
       threadId,
       bindingAccountId: accountIdentity(),
       lastSeq: Number(detail.latest_seq || 0),
@@ -978,9 +1098,7 @@ async function interruptActiveTurn(chatId) {
     return;
   }
   try {
-    const detail = await runtimeJson(
-      `/v1/threads/${encodeURIComponent(state.threadId)}`
-    );
+    if (!ownsThread(chatId, state.threadId)) throw new ThreadOwnershipError();
     const turnId = state.activeTurnId;
     if (!turnId) {
       await sendText(chatId, "No active turn recorded for this chat.");
@@ -991,18 +1109,24 @@ async function interruptActiveTurn(chatId) {
       `/v1/threads/${encodeURIComponent(state.threadId)}/turns/${encodeURIComponent(turnId)}/interrupt`,
       { method: "POST" }
     );
-    await threadStore.patchChat(chatId, {
-      activeTurnId: turnId,
-      updatedAt: new Date().toISOString(),
-    });
-    await sendText(chatId, `Interrupt requested for ${turnId}`);
+    const queued = queuedPrompts(chatSnapshot(chatId)).length;
+    await sendText(chatId, `Interrupt requested for ${turnId}${queued ? `\n排队中的 ${queued} 条消息仍会按顺序运行。/ Queued messages: ${queued}. They will still run in order.` : ""}`);
   } catch (error) {
-    await sendText(chatId, `Interrupt failed: ${error.message}`);
+    await sendText(chatId, error instanceof ThreadOwnershipError ? THREAD_NOT_OWNED_MESSAGE : `Interrupt failed: ${error.message}`);
   }
 }
 
 async function compactThread(chatId) {
   try {
+    const existing = await threadStore.getChat(chatId);
+    if (hasPendingWork(existing)) {
+      await sendText(chatId, "This chat still has a pending turn or retained reply. Use /status first.");
+      return;
+    }
+    if (!existing?.threadId) {
+      await sendText(chatId, "No conversation to compact yet. Send a message to start one.");
+      return;
+    }
     const state = await ensureThread(chatId);
     const result = await runtimeJson(
       `/v1/threads/${encodeURIComponent(state.threadId)}/compact`,
@@ -1076,6 +1200,7 @@ let botAccount = null;
 let stopping = false;
 let threadStore;
 const recoveryTasks = new Map();
+const submittingChats = new Set();
 const recoveryControllers = new Map();
 let runtimeCapabilities = {};
 
@@ -1275,7 +1400,7 @@ async function monitorLoop() {
         interrupted: async (msg) => {
           const key = inboundKey(msg);
           const state = await threadStore.getChat(msg.from_user_id);
-          if (state?.pendingAdmission?.messageKey === key || state?.turnDelivery?.messageKey === key) {
+          if ([state?.pendingAdmission, state?.turnDelivery, ...queuedPrompts(state)].some((entry) => entry?.messageKey === key)) {
             startChatRecovery(msg.from_user_id);
           } else if (commandAction(parseWeixinCommand(extractText(msg.item_list))).kind === "prompt" && !parseApprovalReply(extractText(msg.item_list))) {
             // Prompt admission always persists before side effects. No receipt

@@ -9,6 +9,7 @@ import {
   isAllowed,
   latestRunningTurn,
   pairingRefusalText,
+  postHasGroupPrefix,
   parseBool,
   parseCommand,
   parseList,
@@ -90,6 +91,7 @@ const FEISHU_SYSTEM_PROMPT =
 
 const threadStore = await ThreadStore.open(config.threadMapPath);
 const activeTurnTasks = new Map();
+const seenReplyOnlyMessages = new Set();
 await settleLegacyOwners(
   threadStore,
   runtimeJson,
@@ -121,33 +123,67 @@ async function handleIncomingMessage(event) {
   const identity = incomingIdentity(event);
   if (!identity.chatId || !identity.messageId) return;
 
-  if (identity.messageType && identity.messageType !== "text") {
-    await sendText(identity.chatId, "Only text messages are supported in this first bridge.");
+  const isNonText = Boolean(identity.messageType && identity.messageType !== "text");
+  let scoped = null;
+  if (isNonText) {
+    if (identity.chatType !== "p2p") {
+      if (!config.allowGroups) return;
+      const hasPrefix = identity.messageType === "post" &&
+        postHasGroupPrefix(event.message?.content, config.groupPrefix);
+      if (config.requirePrefixInGroup && !hasPrefix) return;
+    }
+  } else {
+    const rawText = parseTextContent(event.message?.content || "");
+    scoped = stripGroupPrefix(rawText, {
+      chatType: identity.chatType,
+      requirePrefix: config.requirePrefixInGroup,
+      prefix: config.groupPrefix
+    });
+    if (!scoped.accepted) return;
+  }
+
+  const replyOptions = { replyToMessageId: identity.messageId };
+  const sendReplyOnly = async (text) => {
+    const legacyInflight = Boolean(
+      threadStore?.data?.inflight && Object.hasOwn(threadStore.data.inflight, identity.messageId)
+    );
+    if (!legacyInflight && threadStore?.data?.messages?.includes(identity.messageId)) return;
+    const seen = typeof seenReplyOnlyMessages !== "undefined" ? seenReplyOnlyMessages : null;
+    if (seen?.has(identity.messageId)) return;
+    seen?.add(identity.messageId);
+    if (seen && seen.size > 500) {
+      const oldest = seen.values().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
+    try {
+      await sendText(identity.chatId, text, replyOptions);
+      if (legacyInflight && typeof threadStore.completeMessage === "function") {
+        await threadStore.completeMessage(identity.messageId);
+      }
+    } catch (error) {
+      seen?.delete(identity.messageId);
+      throw error;
+    }
+  };
+
+  if (identity.chatType !== "p2p" && !config.allowGroups) {
+    await sendReplyOnly(
+      "Group chat control is disabled for this bridge. DM the bot, or set FEISHU_ALLOW_GROUPS=true and allowlist this chat."
+    );
     return;
   }
 
-  const rawText = parseTextContent(event.message?.content || "");
-  const scoped = stripGroupPrefix(rawText, {
-    chatType: identity.chatType,
-    requirePrefix: config.requirePrefixInGroup,
-    prefix: config.groupPrefix
-  });
-  if (!scoped.accepted) return;
+  if (!isAllowed(identity, config.allowlist, config.allowUnlisted)) {
+    await sendReplyOnly(pairingRefusalText(identity));
+    return;
+  }
+
+  if (isNonText) {
+    await sendReplyOnly("Only text messages are supported in this first bridge.");
+    return;
+  }
 
   await threadStore.handleMessageOnce(identity.messageId, async () => {
-    if (identity.chatType !== "p2p" && !config.allowGroups) {
-      await sendText(
-        identity.chatId,
-        "Group chat control is disabled for this bridge. DM the bot, or set FEISHU_ALLOW_GROUPS=true and allowlist this chat."
-      );
-      return;
-    }
-
-    if (!isAllowed(identity, config.allowlist, config.allowUnlisted)) {
-      await sendText(identity.chatId, pairingRefusalText(identity));
-      return;
-    }
-
     // Only an admitted sender may change delivery/recovery provenance.
     const { chatId, chatType, openId, unionId, userId } = identity;
     await threadStore.patchChat(chatId, {
@@ -161,9 +197,13 @@ async function handleIncomingMessage(event) {
       await handleCommand(identity.chatId, command, identity);
     } catch (error) {
       if (!(error instanceof ThreadOwnershipError)) throw error;
-      await sendText(identity.chatId, THREAD_NOT_OWNED_MESSAGE);
+      await sendText(identity.chatId, THREAD_NOT_OWNED_MESSAGE, replyOptions);
     }
-  }, () => sendText(identity.chatId, "The bridge was interrupted while handling this message. Check /status before sending it again."));
+  }, () => sendText(
+    identity.chatId,
+    "The bridge was interrupted while handling this message. Check /status before sending it again.",
+    replyOptions
+  ));
 }
 
 async function handleCommand(chatId, command, identity) {
@@ -190,7 +230,7 @@ async function handleCommand(chatId, command, identity) {
       await interruptActiveTurn(chatId);
       return;
     case "compact":
-      await compactThread(chatId);
+      await compactThread(chatId, identity);
       return;
     case "approval":
       await decideApproval(chatId, action, identity);
@@ -319,22 +359,36 @@ async function runPrompt(chatId, prompt, identity) {
     }
     const sinceSeq = Number(detail.latest_seq || state.lastSeq || 0);
 
-    const turnResponse = await runtimeJson(
-      `/v1/threads/${encodeURIComponent(state.threadId)}/turns`,
-      {
-        method: "POST",
-        ...(controller ? { signal: controller.signal } : {}),
-        body: {
-          prompt,
-          input_summary: prompt.slice(0, 200),
-          model: effectiveModel,
-          mode: config.mode,
-          allow_shell: config.allowShell,
-          trust_mode: config.trustMode,
-          auto_approve: config.autoApprove
+    let turnResponse;
+    try {
+      turnResponse = await runtimeJson(
+        `/v1/threads/${encodeURIComponent(state.threadId)}/turns`,
+        {
+          method: "POST",
+          ...(controller ? { signal: controller.signal } : {}),
+          body: {
+            prompt,
+            input_summary: prompt.slice(0, 200),
+            model: effectiveModel,
+            mode: config.mode,
+            allow_shell: config.allowShell,
+            trust_mode: config.trustMode,
+            auto_approve: config.autoApprove
+          }
         }
+      );
+    } catch (error) {
+      if (error?.status === 409 && /has an active (?:turn|command)/i.test(String(error.message || ""))) {
+        if (controller?.signal.aborted) return;
+        await sendText(
+          chatId,
+          "This thread is busy with another turn or command. Wait for it to finish, then resend your message.",
+          deliveryOptions
+        );
+        return;
       }
-    );
+      throw error;
+    }
 
     const turnId = turnResponse.turn?.id;
     const isCurrentTask = () =>
@@ -374,7 +428,7 @@ async function runPrompt(chatId, prompt, identity) {
   }
 }
 
-async function reattachActiveTurns(onlyThreadIds = null) {
+async function reattachActiveTurns(onlyThreadIds = null, noticePrefix = "Bridge restarted. ") {
   const tasks = typeof activeTurnTasks === "undefined" ? null : activeTurnTasks;
   const recoveries = [];
   for (const [chatId, state] of threadStore.listChats()) {
@@ -419,7 +473,7 @@ async function reattachActiveTurns(onlyThreadIds = null) {
         if (turns && !savedTurn) {
           await sendText(
             chatId,
-            `Bridge restarted. Recorded turn ${turnId} was not found on ${threadId}.`,
+            `${noticePrefix}Recorded turn ${turnId} was not found on ${threadId}.`,
             deliveryOptions
           );
           await patchTurnCursor(threadStore, chatId, threadId, turnId, {
@@ -435,7 +489,7 @@ async function reattachActiveTurns(onlyThreadIds = null) {
         if (isRunning) {
           await sendText(
             chatId,
-            `Bridge restarted. Reattaching to active turn ${turnId} from seq ${sinceSeq}.`,
+            `${noticePrefix}Reattaching to active turn ${turnId} from seq ${sinceSeq}.`,
             deliveryOptions
           );
           if (controller?.signal.aborted) return;
@@ -677,23 +731,83 @@ async function interruptActiveTurn(chatId) {
     await sendText(chatId, "No active turn recorded for this chat.");
     return;
   }
-  await runtimeJson(
-    `/v1/threads/${encodeURIComponent(state.threadId)}/turns/${encodeURIComponent(
-      turnId
-    )}/interrupt`,
-    { method: "POST" }
-  );
+  try {
+    await runtimeJson(
+      `/v1/threads/${encodeURIComponent(state.threadId)}/turns/${encodeURIComponent(
+        turnId
+      )}/interrupt`,
+      { method: "POST" }
+    );
+  } catch (error) {
+    if (error?.status !== 409 || !/No active turn|is not active|is not loaded/i.test(String(error.message || ""))) {
+      throw error;
+    }
+    let unconfirmed = false;
+    if (state.activeTurnId) {
+      if (!activeTurnTasks.has(chatId)) await reattachActiveTurns(new Set([state.threadId]), "");
+      const chat = await threadStore.getChat(chatId);
+      if (chat?.threadId !== state.threadId) return;
+      unconfirmed = chat.activeTurnId === turnId;
+    }
+    let unchecked = false;
+    if (!unconfirmed) {
+      try {
+        const latest = await runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}`);
+        unconfirmed = latestRunningTurn(latest)?.id === turnId;
+      } catch (readError) {
+        console.warn(`failed to check Feishu turn ${turnId} after an interrupt conflict`, errorText(readError));
+        unchecked = true;
+      }
+      if ((await threadStore.getChat(chatId))?.threadId !== state.threadId) return;
+    }
+    await sendText(
+      chatId,
+      unchecked
+        ? `Turn ${turnId} could not be interrupted, and the runtime could not be checked just now. Send /interrupt to try again.`
+        : unconfirmed
+        ? `Turn ${turnId} could not be interrupted, and its result is not confirmed yet. Send /interrupt to try again, or /new to start over.`
+        : `Turn ${turnId} is no longer running.`,
+      { replyToMessageId: state.replyToMessageId || null }
+    );
+    return;
+  }
   await patchTurnCursor(threadStore, chatId, state.threadId, turnId, {});
   await sendText(chatId, `Interrupt requested for ${turnId}`);
 }
 
-async function compactThread(chatId) {
-  const state = await ensureThread(chatId);
-  const result = await runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}/compact`, {
-    method: "POST",
-    body: { reason: "phone bridge request" }
-  });
-  await sendText(chatId, `Compaction started: ${result.turn?.id || "unknown turn"}`);
+async function compactThread(chatId, identity = null) {
+  const deliveryOptions = identity?.messageId ? { replyToMessageId: identity.messageId } : undefined;
+  const current = await threadStore.getChat(chatId);
+  if ((typeof activeTurnTasks !== "undefined" && activeTurnTasks.has(chatId)) || current?.activeTurnId) {
+    await sendText(
+      chatId,
+      "This chat already has an active turn or pending reply delivery. Wait for it to finish or send /interrupt.",
+      deliveryOptions
+    );
+    return;
+  }
+  if (!current?.threadId) {
+    await sendText(chatId, "No runtime thread recorded for this chat.", deliveryOptions);
+    return;
+  }
+  threadStore.requireOwnedThread(chatId, current.threadId);
+  try {
+    const result = await runtimeJson(`/v1/threads/${encodeURIComponent(current.threadId)}/compact`, {
+      method: "POST",
+      body: { reason: "phone bridge request" }
+    });
+    await sendText(chatId, `Compaction started: ${result.turn?.id || "unknown turn"}`, deliveryOptions);
+  } catch (error) {
+    if (error?.status === 409 && /has an active (?:turn|command)/i.test(String(error.message || ""))) {
+      await sendText(
+        chatId,
+        "This thread is busy with another turn or command. Wait for it to finish, then send /compact again.",
+        deliveryOptions
+      );
+      return;
+    }
+    throw error;
+  }
 }
 
 async function decideApproval(chatId, action, identity) {
@@ -759,7 +873,8 @@ async function sendText(chatId, text, options = {}) {
   }
 
   let canReply = Boolean(replyMessage);
-  for (const chunk of splitMessage(text, config.maxReplyChars)) {
+  const chunks = splitMessage(text, config.maxReplyChars).filter((chunk) => chunk.trim().length > 0);
+  for (const chunk of chunks) {
     const body = {
       msg_type: "text",
       content: JSON.stringify({ text: chunk })
