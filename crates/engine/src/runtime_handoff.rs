@@ -2450,7 +2450,7 @@ mod tests {
             EditLastTurnTarget::Editable(0)
         );
         let mut quoted_checkpoint = checkpoint;
-        quoted_checkpoint.content.truncate(1);
+        quoted_checkpoint.content.pop();
         assert_eq!(
             classify_user_turn_prompt(&quoted_checkpoint),
             UserTurnPromptKind::Editable,

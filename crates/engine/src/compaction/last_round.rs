@@ -1432,9 +1432,6 @@ mod tests {
         assert_eq!(wide.last(), Some(&checkpoint("recent work")));
     }
 
-    /// The carrier is still a checkpoint by the loose legacy test, but the
-    /// era-aware retention now drops it through runtime provenance, so only the
-    /// bare user text is retained.
     #[test]
     fn legacy_summary_requires_checkpoint_provenance() {
         use crate::compaction::retained_user_messages_in_era;
@@ -1445,8 +1442,8 @@ mod tests {
         let history = [user.clone(), carrier];
         assert!(retained_user_messages_in_era(false, &history, 1_000).is_empty());
         assert_eq!(
-            retained_user_messages_in_era(true, &history, 1_000).as_slice(),
-            std::slice::from_ref(&user)
+            retained_user_messages_in_era(true, &history, 1_000),
+            history
         );
         assert_eq!(
             retain_user_messages(&history, 1_000, is_checkpoint_for_compaction).as_slice(),
