@@ -532,6 +532,7 @@ async fn event_capacity_cancelled_parallel_tool_keeps_completed_span_and_call_wh
                 name: self.name().to_string(),
                 description: self.description().to_string(),
                 read_only: true,
+                schedule_as_read_only: false,
                 supports_parallel: true,
                 starts_detached: false,
                 approval: ApprovalRequirement::Auto,

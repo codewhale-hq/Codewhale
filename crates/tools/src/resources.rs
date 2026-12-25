@@ -16,6 +16,7 @@ pub enum ResourceClaim {
     ReadTree(PathBuf),
     WriteTree(PathBuf),
     Terminal(String),
+    McpServer(String),
     ToolCatalogWrite,
     GlobalExclusive,
 }
@@ -24,7 +25,7 @@ impl ResourceClaim {
     #[must_use]
     pub fn conflicts_with(&self, other: &Self) -> bool {
         use ResourceClaim::{
-            GlobalExclusive, ReadOnly, ReadPath, ReadTree, Terminal, ToolCatalogWrite,
+            GlobalExclusive, McpServer, ReadOnly, ReadPath, ReadTree, Terminal, ToolCatalogWrite,
             WorkspaceRead, WritePath, WriteTree,
         };
 
@@ -35,6 +36,9 @@ impl ResourceClaim {
             | (WritePath(_) | WriteTree(_), WorkspaceRead) => true,
             (ToolCatalogWrite, ToolCatalogWrite) => false,
             (Terminal(left), Terminal(right)) => left == right,
+            (McpServer(left), McpServer(right)) => left == right,
+            (McpServer(_), WritePath(_) | WriteTree(_) | Terminal(_))
+            | (WritePath(_) | WriteTree(_) | Terminal(_), McpServer(_)) => true,
             (ReadPath(_), ReadPath(_)) => false,
             (ReadPath(left), WritePath(right)) | (WritePath(right), ReadPath(left)) => {
                 left == right
@@ -179,6 +183,7 @@ mod tests {
             ResourceClaim::WorkspaceRead,
             ResourceClaim::ReadPath(PathBuf::from("src/lib.rs")),
             ResourceClaim::Terminal("shell-1".to_string()),
+            ResourceClaim::McpServer("alpha".to_string()),
             ResourceClaim::ToolCatalogWrite,
             ResourceClaim::GlobalExclusive,
         ] {
@@ -254,5 +259,38 @@ mod tests {
             ResourceClaim::WriteTree(PathBuf::from("src"))
                 .conflicts_with(&ResourceClaim::WorkspaceRead)
         );
+    }
+
+    #[test]
+    fn mcp_server_claims_parallelize_across_servers_and_block_writes_and_terminals() {
+        let alpha = ResourceClaim::McpServer("alpha".to_string());
+        let beta = ResourceClaim::McpServer("beta".to_string());
+        assert!(!alpha.conflicts_with(&beta));
+        assert!(alpha.conflicts_with(&alpha));
+        for read in [
+            ResourceClaim::ReadOnly,
+            ResourceClaim::WorkspaceRead,
+            ResourceClaim::ReadPath(PathBuf::from("a.rs")),
+            ResourceClaim::ReadTree(PathBuf::from("src")),
+            ResourceClaim::ToolCatalogWrite,
+        ] {
+            assert!(!alpha.conflicts_with(&read));
+            assert!(!read.conflicts_with(&alpha));
+        }
+        for barrier in [
+            ResourceClaim::WritePath(PathBuf::from("a.rs")),
+            ResourceClaim::WriteTree(PathBuf::from("src")),
+            ResourceClaim::Terminal("term-1".to_string()),
+            ResourceClaim::GlobalExclusive,
+        ] {
+            assert!(alpha.conflicts_with(&barrier));
+            assert!(barrier.conflicts_with(&alpha));
+        }
+        let batches = schedule_non_conflicting(vec![
+            ("alpha-1", vec![alpha.clone()]),
+            ("beta-1", vec![beta.clone()]),
+            ("alpha-2", vec![alpha]),
+        ]);
+        assert_eq!(batches, vec![vec!["alpha-1", "beta-1"], vec!["alpha-2"]]);
     }
 }

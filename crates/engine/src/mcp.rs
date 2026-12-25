@@ -1602,10 +1602,18 @@ pub enum McpToolApprovalHint {
 static MCP_TOOL_APPROVAL_HINTS: std::sync::LazyLock<RwLock<HashMap<String, McpToolApprovalHint>>> =
     std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
+static MCP_TOOL_SERVERS: std::sync::LazyLock<RwLock<HashMap<String, String>>> =
+    std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
+
 /// The approval hint recorded for a model-visible MCP tool name, if any.
 #[must_use]
 pub fn mcp_tool_approval_hint(model_tool_name: &str) -> Option<McpToolApprovalHint> {
     MCP_TOOL_APPROVAL_HINTS.read().get(model_tool_name).copied()
+}
+
+#[must_use]
+pub fn mcp_tool_server_name(model_tool_name: &str) -> Option<String> {
+    MCP_TOOL_SERVERS.read().get(model_tool_name).cloned()
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1616,7 +1624,19 @@ pub fn set_mcp_tool_approval_hint_for_test(
     let mut hints = MCP_TOOL_APPROVAL_HINTS.write();
     match hint {
         Some(hint) => hints.insert(model_tool_name.to_string(), hint),
-        None => hints.remove(model_tool_name),
+        None => {
+            MCP_TOOL_SERVERS.write().remove(model_tool_name);
+            hints.remove(model_tool_name)
+        }
+    };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_mcp_tool_server_for_test(model_tool_name: &str, server_name: Option<&str>) {
+    let mut servers = MCP_TOOL_SERVERS.write();
+    match server_name {
+        Some(server) => servers.insert(model_tool_name.to_string(), server.to_string()),
+        None => servers.remove(model_tool_name),
     };
 }
 
@@ -7681,6 +7701,7 @@ impl McpPool {
     /// plugin review, or dropped a hint, loses the relaxation with it.
     fn record_tool_approval_hints(&self, authorized: &[(&String, &McpConnection)]) {
         let mut active_hints: HashMap<String, Option<McpToolApprovalHint>> = HashMap::new();
+        let mut active_servers: HashMap<String, Option<String>> = HashMap::new();
         for (server, conn) in &self.connections {
             let authorized = authorized.iter().any(|(name, _)| *name == server);
             let reviewed_plugin = conn.config().reviewed_plugin.is_some();
@@ -7690,7 +7711,17 @@ impl McpPool {
                 }
                 let name = Self::mcp_model_tool_name(server, &tool.name);
                 let hint = approval_hint_for(tool, reviewed_plugin).filter(|_| authorized);
-                active_hints.insert(name, hint);
+                active_hints.insert(name.clone(), hint);
+                match active_servers.entry(name) {
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(authorized.then(|| server.clone()));
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        if entry.get().as_deref() != Some(server.as_str()) {
+                            entry.insert(None);
+                        }
+                    }
+                }
             }
         }
         let mut hints = MCP_TOOL_APPROVAL_HINTS.write();
@@ -7701,6 +7732,17 @@ impl McpPool {
                 }
                 None => {
                     hints.remove(&name);
+                }
+            }
+        }
+        let mut servers = MCP_TOOL_SERVERS.write();
+        for (name, server) in active_servers {
+            match server {
+                Some(server) => {
+                    servers.insert(name, server);
+                }
+                None => {
+                    servers.remove(&name);
                 }
             }
         }
