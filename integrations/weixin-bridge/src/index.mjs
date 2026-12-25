@@ -485,7 +485,7 @@ async function enqueuePrompt(chatId, entry) {
   const state = chatSnapshot(chatId);
   const waiting = queuedPrompts(state);
   if ([state?.pendingAdmission, state?.turnDelivery, ...waiting].some((item) => item?.messageKey === entry.messageKey)) return null;
-  const next = nextAdmission({ ...state, queuedPrompts: [...waiting, { ...entry, noticed: waiting.length > 0 }] });
+  const next = nextAdmission({ ...state, queuedPrompts: [...waiting, { ...entry, noticed: waiting.length > 0, promised: waiting.length > 0 }] });
   if (next) {
     await threadStore.patchChat(chatId, next);
     return waiting.length ? waiting.length - 1 : null;
@@ -533,7 +533,7 @@ function awaitsConfirmation(chatId, state) {
 async function sendQueuedNotice(chatId, ahead = 0) {
   try {
     await sendText(chatId, awaitsConfirmation(chatId, chatSnapshot(chatId))
-      ? "已保存。上一条请求尚未确认是否开始；确认之前，这条消息会一直等待，可能需要管理员检查。/ Saved. The earlier request has not been confirmed as started. This message waits until it is, and an operator may need to check it."
+      ? "已保存。上一条请求尚未确认是否开始；确认之前，排队的消息会一直等待，可能需要管理员检查。/ Saved. The earlier request has not been confirmed as started. Queued messages wait until it is, and an operator may need to check it."
       : ahead
       ? `已排队，前面还有 ${ahead} 条消息，会按顺序自动运行。/ Queued behind ${ahead} earlier ${ahead === 1 ? "message" : "messages"}. It will run in order.`
       : "已排队，当前任务结束后会自动运行。/ Queued. It will run next, when the current task finishes.");

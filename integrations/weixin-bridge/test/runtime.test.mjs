@@ -734,6 +734,28 @@ test("a prompt queued during a submission that gets lost is told once that it wa
   assert.equal(f.posts.length, 1);
 });
 
+test("a prompt that releases the queue is also told when the one ahead gets lost", async (t) => {
+  let drop;
+  const f = await fixture(t, { capabilities: {}, admission: (_req, response) => { drop = () => response.destroy(); } });
+  const saved = { accountId: "bot-A", actorId: "weixin-account:bot-A:user:alice" };
+  await fs.writeFile(path.join(f.dir, "thread-map.json"), JSON.stringify({ chats: { alice: ownedChat({
+    turnDelivery: { ...saved, threadId: "thread-1", turnId: "turn-0", messageKey: "saved-0", nextSeq: 1, responseText: "", terminal: true, status: "completed",
+      outputs: [{ key: "result:0", text: "one", status: "accepted", clientId: "a" }, { key: "result:1", text: "two", status: "held", clientId: "b" }] },
+    queuedPrompts: [{ ...saved, messageKey: "saved-1", noticed: true, promised: true, request: { prompt: "second" }, threadRequest: {} }],
+  }) }, messages: [], inflight: {} }));
+  f.batches.push([incoming(3, "third")]);
+  f.start();
+  await until(() => drop, "queued prompt did not run");
+  await until(() => queuedNotices(f).length === 1, "queued notice missing");
+  drop();
+  const corrections = () => texts(f).filter((text) => text.includes("an operator may need to check it")).length;
+  await until(corrections, "correction missing");
+  assert.equal(corrections(), 1);
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.posts[0].prompt, "second");
+  assert.deepEqual((await f.disk()).chats.alice.queuedPrompts.map(({ request }) => request.prompt), ["third"]);
+});
+
 test("/status reports a request that was accepted while the status was being read", async (t) => {
   let accept;
   let gate;
