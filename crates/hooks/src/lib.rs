@@ -113,7 +113,7 @@ fn validate_webhook_url(url: &str) -> Result<()> {
 pub const WEBHOOK_IDEMPOTENCY_KEY_HEADER: &str = "Idempotency-Key";
 
 /// HTTP transport for lifecycle outbox webhooks: POSTs a JSON payload to a
-/// remote endpoint. Transient failures (transport, 408, 429, 5xx) retry up to
+/// remote endpoint. Transient failures (transport, 408, 425, 429, 5xx) retry up to
 /// 2 times with back-off (200 ms, 400 ms); other 3xx/4xx statuses fail fast.
 #[derive(Clone)]
 pub struct WebhookHookSink {
@@ -126,6 +126,7 @@ pub struct WebhookHookSink {
 fn is_retryable_webhook_status(status: reqwest::StatusCode) -> bool {
     status.is_server_error()
         || status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status == reqwest::StatusCode::TOO_EARLY
         || status == reqwest::StatusCode::TOO_MANY_REQUESTS
 }
 
@@ -339,7 +340,7 @@ mod tests {
             }
         }
 
-        for status in [408u16, 429, 503] {
+        for status in [408u16, 425, 429, 503] {
             let server = MockServer::start().await;
             let hits = Arc::new(AtomicUsize::new(0));
             let key = format!("idem-retry-{status}");

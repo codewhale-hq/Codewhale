@@ -8,8 +8,19 @@ const SETTLED_MTIME_AGE: Duration = Duration::from_secs(2);
 
 type FanOutSizes = HashMap<PathBuf, (SystemTime, u64)>;
 
-fn known_sizes() -> &'static Mutex<HashMap<PathBuf, FanOutSizes>> {
-    static KNOWN: OnceLock<Mutex<HashMap<PathBuf, FanOutSizes>>> = OnceLock::new();
+const FULL_SCAN_INTERVAL: u8 = 32;
+#[derive(Default)]
+struct StoreSizes {
+    scans: u8,
+    entries: FanOutSizes,
+}
+
+fn entries(path: &Path) -> io::Result<std::fs::ReadDir> {
+    std::fs::read_dir(path)
+}
+
+fn known_sizes() -> &'static Mutex<HashMap<PathBuf, StoreSizes>> {
+    static KNOWN: OnceLock<Mutex<HashMap<PathBuf, StoreSizes>>> = OnceLock::new();
     KNOWN.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -18,29 +29,32 @@ pub(crate) fn store_size_bytes(git_dir: &Path) -> io::Result<u64> {
 }
 
 fn store_size_bytes_at(git_dir: &Path, now: SystemTime) -> io::Result<u64> {
-    let known = known_sizes()
+    let mut known = known_sizes()
         .lock()
         .ok()
         .and_then(|mut sizes| sizes.remove(git_dir))
         .unwrap_or_default();
+    if known.scans >= FULL_SCAN_INTERVAL {
+        known = StoreSizes::default();
+    }
     let objects = git_dir.join("objects");
     let mut settled = FanOutSizes::new();
     let mut total: u64 = 0;
-    for entry in std::fs::read_dir(git_dir)? {
+    for entry in entries(git_dir)? {
         let entry = entry?;
         if entry.path() != objects {
             total = total.saturating_add(entry_size_bytes(&entry)?);
             continue;
         }
-        for entry in std::fs::read_dir(&objects)? {
+        for entry in entries(&objects)? {
             let entry = entry?;
             if !is_fan_out_dir(&entry)? {
                 total = total.saturating_add(entry_size_bytes(&entry)?);
                 continue;
             }
             let path = entry.path();
-            let modified = std::fs::metadata(&path)?.modified()?;
-            let size = match known.get(&path) {
+            let modified = entry.metadata()?.modified()?;
+            let size = match known.entries.get(&path) {
                 Some((at, size)) if *at == modified => *size,
                 _ => dir_size_bytes(&path)?,
             };
@@ -54,7 +68,13 @@ fn store_size_bytes_at(git_dir: &Path, now: SystemTime) -> io::Result<u64> {
         }
     }
     if let Ok(mut sizes) = known_sizes().lock() {
-        sizes.insert(git_dir.to_path_buf(), settled);
+        sizes.insert(
+            git_dir.to_path_buf(),
+            StoreSizes {
+                scans: known.scans + 1,
+                entries: settled,
+            },
+        );
     }
     Ok(total)
 }
@@ -87,7 +107,7 @@ fn entry_size_bytes(entry: &std::fs::DirEntry) -> io::Result<u64> {
 /// Recursively compute the total size of a directory in bytes.
 fn dir_size_bytes(dir: &Path) -> io::Result<u64> {
     let mut total: u64 = 0;
-    for entry in std::fs::read_dir(dir)? {
+    for entry in entries(dir)? {
         total = total.saturating_add(entry_size_bytes(&entry?)?);
     }
     Ok(total)
@@ -161,6 +181,18 @@ mod tests {
 
         forget_store_size(&git_dir);
         assert_eq!(measure_later(&git_dir), (3307, 23));
+    }
+
+    #[test]
+    fn unchanged_directory_timestamps_cannot_hide_growth_indefinitely() {
+        let tmp = tempdir().unwrap();
+        write_object(tmp.path(), "0a", "object", 10);
+        assert_eq!(measure_later(tmp.path()), (10, 1));
+        write_object(tmp.path(), "0a", "object", 20);
+        for _ in 1..FULL_SCAN_INTERVAL {
+            assert_eq!(measure_later(tmp.path()), (10, 0));
+        }
+        assert_eq!(measure_later(tmp.path()), (20, 1));
     }
 
     #[test]

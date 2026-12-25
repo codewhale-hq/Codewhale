@@ -2012,6 +2012,16 @@ reasoning = "expensive"
     }
 
     #[test]
+    fn explicit_empty_or_read_only_tool_lists_import_as_explore() {
+        for tools in ["[]", "[\n]", "\n  []", "\n  [Read, Grep]"] {
+            let raw = format!("---\nname: scout\ndescription: Inspect\ntools: {tools}\n---\nLook");
+            let agent = parse_markdown_agent(Path::new("scout.md"), &raw, ProfileOrigin::ClaudeCode)
+                .expect("import");
+            assert_eq!(agent.profile.role.name, "explore", "{tools}");
+        }
+    }
+
+    #[test]
     fn claude_tools_map_to_the_closest_role_posture() {
         assert_eq!(claude_tools_role(None), "general");
         assert_eq!(claude_tools_role(Some("  ")), "general");

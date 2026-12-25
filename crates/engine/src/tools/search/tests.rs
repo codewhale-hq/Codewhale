@@ -1231,3 +1231,30 @@ fn a_walk_resolves_the_credential_paths_once() {
     assert_eq!(visited, 40);
     assert_eq!(resolved() - before, 1);
 }
+
+#[test]
+fn walk_skips_config_and_vault_but_keeps_unrelated_project_config() {
+    let _guard = crate::test_support::lock_test_env();
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = root.join("profile");
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &home);
+    let _config = crate::test_support::EnvVarGuard::remove("CODEWHALE_CONFIG_PATH");
+    let _legacy = crate::test_support::EnvVarGuard::remove("DEEPSEEK_CONFIG_PATH");
+    fs::create_dir_all(home.join("secrets")).unwrap();
+    for path in [
+        "config.toml",
+        "profile/config.toml",
+        "profile/config.toml.bak",
+        "profile/secrets/key",
+    ] {
+        fs::write(root.join(path), "needle").unwrap();
+    }
+    let mut visited = vec![];
+    super::visit_files(&root, &[], &[], None, &|| false, false, &mut |path| {
+        visited.push(path.to_owned());
+        Ok(super::WalkControl::Continue)
+    })
+    .unwrap();
+    assert_eq!(visited, [root.join("config.toml")]);
+}

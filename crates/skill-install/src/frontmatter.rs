@@ -390,6 +390,15 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
                 }
                 metadata.insert(key, items.join(", "));
             } else if value.is_empty()
+                && let Some(next) = next_non_comment_index(&lines, i + 1)
+                && line_indentation(lines[next]) > indent
+                && yaml_trim_start(lines[next]).starts_with('[')
+            {
+                let (sequence, end) =
+                    collect_flow_sequence(yaml_trim_start(lines[next]), &lines, next);
+                metadata.insert(key.clone(), parse_flow_sequence(&key, &sequence)?);
+                i = end;
+            } else if value.is_empty()
                 && let Some((parsed, next_i, _)) =
                     next_non_comment_index(&lines, i + 1).and_then(|next_idx| {
                         let next = lines[next_idx];
@@ -468,12 +477,8 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
             } else if value.starts_with('[') {
                 // Reuse the installed YAML reader for quoted flow items rather
                 // than splitting commas inside quoted tool names or aliases.
-                let (seq_raw, next_i, is_multiline) =
-                    collect_flow_sequence(raw_value_preserved, &lines, i);
-                metadata.insert(
-                    key.clone(),
-                    parse_flow_sequence(&key, &seq_raw, is_multiline)?,
-                );
+                let (seq_raw, next_i) = collect_flow_sequence(raw_value_preserved, &lines, i);
+                metadata.insert(key.clone(), parse_flow_sequence(&key, &seq_raw)?);
                 i = next_i;
             } else {
                 let (text, next_i) = if let Some((parsed, next_i, is_multiline)) =
@@ -550,7 +555,6 @@ struct FlowSequenceScanner {
     in_single: bool,
     expect_value: bool,
     after_json_key: bool,
-    has_line_break: bool,
 }
 
 impl FlowSequenceScanner {
@@ -559,9 +563,6 @@ impl FlowSequenceScanner {
         let mut prev_ws = true;
         let mut chars = line.chars().peekable();
         while let Some(ch) = chars.next() {
-            if ch == '\r' && self.depth > 0 {
-                self.has_line_break = true;
-            }
             if self.in_double {
                 if escaped {
                     escaped = false;
@@ -585,9 +586,6 @@ impl FlowSequenceScanner {
             } else if ch == '#' && prev_ws {
                 for next in chars.by_ref() {
                     if next == '\r' {
-                        if self.depth > 0 {
-                            self.has_line_break = true;
-                        }
                         prev_ws = true;
                         break;
                     }
@@ -666,27 +664,22 @@ impl FlowSequenceScanner {
     }
 }
 
-fn collect_flow_sequence(
-    first_line: &str,
-    lines: &[&str],
-    start_idx: usize,
-) -> (String, usize, bool) {
+fn collect_flow_sequence(first_line: &str, lines: &[&str], start_idx: usize) -> (String, usize) {
     let mut buf = String::from(first_line);
     let mut idx = start_idx + 1;
     let mut scanner = FlowSequenceScanner::default();
     if scanner.scan_line(first_line) {
-        return (buf, idx, scanner.has_line_break);
+        return (buf, idx);
     }
     while let Some(raw) = lines.get(idx) {
-        scanner.has_line_break = true;
         buf.push('\n');
         buf.push_str(raw);
         idx += 1;
         if scanner.scan_line(raw) {
-            return (buf, idx, scanner.has_line_break);
+            return (buf, idx);
         }
     }
-    (buf, idx, scanner.has_line_break)
+    (buf, idx)
 }
 
 fn is_boolean_frontmatter_key(key: &str) -> bool {
@@ -713,7 +706,7 @@ fn normalize_tools_scalar(value: String) -> String {
     }
 }
 
-fn parse_flow_sequence(key: &str, value: &str, is_multiline: bool) -> Result<String, String> {
+fn parse_flow_sequence(key: &str, value: &str) -> Result<String, String> {
     let documents = yaml_rust2::YamlLoader::load_from_str(value)
         .map_err(|err| format!("invalid frontmatter sequence `{key}`: {err}"))?;
     let items = documents
@@ -728,7 +721,7 @@ fn parse_flow_sequence(key: &str, value: &str, is_multiline: bool) -> Result<Str
         })
         .collect();
     let joined = values?.join(", ");
-    if key == "tools" && is_multiline && is_blank_tools_value(&joined) {
+    if key == "tools" && is_blank_tools_value(&joined) {
         return Ok("[]".to_string());
     }
     if is_boolean_frontmatter_key(key) {
@@ -1241,7 +1234,7 @@ dependencies:
             parse_frontmatter("---\nname: demo\ndescription: Routing\ntools: []\n---\nbody")
                 .unwrap()
                 .unwrap();
-        assert_eq!(single_empty_tools["tools"], "");
+        assert_eq!(single_empty_tools["tools"], "[]");
         let (blank_inline_tools, _) = parse_frontmatter(
             "---\nname: agent\ndescription: Read-only\ntools: \"\n  \"\n---\nbody",
         )
@@ -1304,7 +1297,7 @@ dependencies:
         )
         .unwrap()
         .unwrap();
-        assert_eq!(cr_trailing_empty_list["tools"], "");
+        assert_eq!(cr_trailing_empty_list["tools"], "[]");
         let (cr_trailing_empty_quote, _) = parse_frontmatter(
             "---\nname: agent\ndescription: General\ntools: \"\"\r  # comment\n---\nbody",
         )
@@ -1326,12 +1319,16 @@ dependencies:
         assert_eq!(nested_malformed["name"], "demo");
         assert_eq!(nested_malformed["metadata.name"], "other");
 
-        let (aliased_tools, _) = parse_frontmatter(
-            "---\nname: demo\ndescription: Search files\nx-read-tool: &read-tool Read\ntools:\n  [*read-tool, Glob]\n---\nbody",
+        let (indented_tools, _) = parse_frontmatter(
+            "---\nname: demo\ndescription: Search files\ntools:\n  [Read, Glob]\n---\nbody",
         )
         .unwrap()
         .unwrap();
-        assert_eq!(aliased_tools["name"], "demo");
-        assert_eq!(aliased_tools["description"], "Search files");
+        assert_eq!(indented_tools["name"], "demo");
+        assert_eq!(indented_tools["description"], "Search files");
+        assert_eq!(indented_tools["tools"], "Read, Glob");
+        assert!(
+            parse_frontmatter("---\nname: demo\ntools:\n  [*unknown, Glob]\n---\nbody").is_err()
+        );
     }
 }
