@@ -11922,7 +11922,7 @@ async fn index_saved_history(
     let runtime = Arc::clone(runtime);
     let mut indexing = std::pin::pin!(
         codewhale_engine::runtime_threads::manager::history::history_owner_work(move || {
-            runtime.warm_item_index()
+            runtime.warm_thread_indexes()
         })
     );
     let indexed = match tokio::time::timeout(Duration::from_secs(1), &mut indexing).await {

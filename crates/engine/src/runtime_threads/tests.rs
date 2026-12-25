@@ -24414,6 +24414,7 @@ async fn thread_list_facts_reads_each_preview_from_its_own_turn() -> Result<()> 
     ))?;
     manager.store.save_turn(&decoy_turn)?;
 
+    manager.warm_thread_indexes()?;
     manager.reset_whole_store_scan_file_reads();
     let facts = manager
         .thread_list_facts(std::slice::from_ref(&thread.id))
@@ -24421,12 +24422,14 @@ async fn thread_list_facts_reads_each_preview_from_its_own_turn() -> Result<()> 
     let (turn_reads, item_reads) = manager.whole_store_scan_file_reads();
 
     assert_eq!(
-        item_reads, 0,
-        "a thread list must not walk the items directory to fill a preview"
+        (turn_reads, item_reads),
+        (0, 0),
+        "a warmed summary must not walk either store directory"
     );
-    assert!(
-        turn_reads >= 2,
-        "every turn record is still read: {turn_reads}"
+    assert_eq!(
+        manager.turn_record_files_read(),
+        2,
+        "only the requested thread's two turns are opened, not the decoy's"
     );
     assert_eq!(
         facts[&thread.id].preview.as_deref(),
@@ -24604,9 +24607,8 @@ async fn thread_list_facts_falls_back_to_an_older_turn_for_a_preview() -> Result
 }
 
 /// A turn written before `item_ids` existed has no item list to read by, so the
-/// summary still reaches it through the directory scan that answered every turn
-/// before this change — one pass for the page, and the thread's walk resumes
-/// from the turn it stopped on.
+/// summary resolves it through the item index: the requested turn's own items
+/// are opened and the rest of the store is never walked.
 #[tokio::test]
 async fn thread_list_facts_still_answers_a_turn_without_item_ids() -> Result<()> {
     let dir = test_runtime_dir();
@@ -24631,17 +24633,68 @@ async fn thread_list_facts_still_answers_a_turn_without_item_ids() -> Result<()>
     manager.store.save_item(&reply)?;
     manager.store.save_turn(&turn)?;
 
+    manager.warm_thread_indexes()?;
     manager.reset_whole_store_scan_file_reads();
     let facts = manager
         .thread_list_facts(std::slice::from_ref(&thread.id))
         .await?;
-    let (_, item_reads) = manager.whole_store_scan_file_reads();
+    let (turn_reads, item_reads) = manager.whole_store_scan_file_reads();
 
-    assert!(
-        item_reads > 0,
-        "a turn with no item list can only be found by scanning"
+    assert_eq!(
+        (turn_reads, item_reads),
+        (0, 0),
+        "a legacy turn is resolved through the item index, not a directory scan"
+    );
+    assert_eq!(
+        manager.turn_record_files_read(),
+        1,
+        "only the legacy turn itself is opened"
     );
     assert_eq!(facts[&thread.id].preview.as_deref(), Some("legacy reply"));
+
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+/// Seeding a saved session writes turns through the batch path; a warmed turn
+/// index must learn those turns, or the thread would report no status, preview
+/// or item for the rest of the process.
+#[tokio::test]
+async fn thread_list_facts_sees_turns_seeded_after_the_index_is_warm() -> Result<()> {
+    let dir = test_runtime_dir();
+    let manager = test_manager(dir.clone())?;
+    let thread = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(dir.clone()),
+            ..CreateThreadRequest::default()
+        })
+        .await?;
+    manager.warm_thread_indexes()?;
+    manager.reset_whole_store_scan_file_reads();
+
+    let messages: Vec<Message> = serde_json::from_value(json!([
+        {"role":"user","content":[{"type":"text","text":"seeded prompt"}]},
+        {"role":"assistant","content":[{"type":"text","text":"seeded answer"}]}
+    ]))?;
+    manager
+        .seed_thread_from_messages(&thread.id, &messages)
+        .await?;
+    assert_eq!(
+        manager.whole_store_scan_file_reads(),
+        (0, 0),
+        "seeding must update the warmed turn and item indexes, not scan the store"
+    );
+    assert_eq!(manager.store.turn_ids_for_thread(&thread.id)?.len(), 1);
+
+    let facts = manager
+        .thread_list_facts(std::slice::from_ref(&thread.id))
+        .await?;
+    assert_eq!(
+        facts[&thread.id].latest_turn_status.as_deref(),
+        Some("completed")
+    );
+    assert_eq!(facts[&thread.id].preview.as_deref(), Some("seeded answer"));
+    assert!(facts[&thread.id].newest_item_id.is_some());
 
     let _ = std::fs::remove_dir_all(dir);
     Ok(())

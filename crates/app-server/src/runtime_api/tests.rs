@@ -13089,10 +13089,15 @@ async fn thread_summary_listing_never_walks_the_items_directory() -> Result<()> 
         "every thread must still be listed; got {listed}"
     );
     assert_eq!(
-        turn_files, total_turns,
-        "the page still reads every turn record exactly once: read {turn_files} of \
-         {total_turns} turn files, while reading one thread's detail per row would have \
-         been {per_thread_file_reads} reads in total"
+        turn_files, 0,
+        "the warmed turn index answers which turns each thread owns without walking the \
+         directory: read {turn_files} turn files"
+    );
+    assert_eq!(
+        runtime_threads.turn_record_files_read(),
+        total_turns,
+        "each row opens only its own thread's turns, once each: read {} records",
+        runtime_threads.turn_record_files_read()
     );
     assert_eq!(
         item_files, 0,
