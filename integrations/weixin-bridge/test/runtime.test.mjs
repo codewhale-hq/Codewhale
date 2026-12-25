@@ -43,6 +43,7 @@ async function fixture(t, options = {}) {
     if (url.pathname === "/v1/workspace/status") return json(res, { workspace: dir });
     if (url.pathname === "/v1/threads" && req.method === "POST") {
       state.threadRequest = body;
+      if (options.createThread) await options.createThread(state);
       return json(res, { id: `thread-${++state.threadCreates}` });
     }
     if (url.pathname === "/v1/threads/summary") { state.summaryQueries.push((url.searchParams.get("thread_ids") || "").split(",").filter(Boolean)); return json(res, options.summaries || []); }
@@ -61,7 +62,7 @@ async function fixture(t, options = {}) {
     }
     if (url.pathname === "/v1/threads/thread-1/turns") {
       state.posts.push(body);
-      const turn = { id: "turn-1", thread_id: "thread-1", status: "in_progress" };
+      const turn = { id: `turn-${state.posts.length}`, thread_id: "thread-1", status: "in_progress" };
       state.turns = [turn];
       if (options.admission) return options.admission(req, res, turn, state, json);
       return json(res, { turn }, 201);
@@ -96,13 +97,13 @@ async function fixture(t, options = {}) {
     return child;
   };
   state.disk = async () => { try { return JSON.parse(await fs.readFile(path.join(dir, "thread-map.json"), "utf8")); } catch { return {}; } };
-  state.event = (event, payload, turnId = "turn-1") => {
+  state.event = (event, payload, turnId = state.turns[0]?.id || "turn-1") => {
     state.seq++;
     const record = { event, payload, thread_id: "thread-1", turn_id: turnId, seq: state.seq };
     for (const response of state.streams) response.write(`data: ${JSON.stringify(record)}\n\n`);
   };
   state.complete = (text, status = "completed") => {
-    state.items = [{ turn_id: "turn-1", kind: "agent_message", detail: text, summary: "truncated" }];
+    state.items = [{ turn_id: state.turns[0].id, kind: "agent_message", detail: text, summary: "truncated" }];
     state.turns[0].status = status;
     state.event("turn.completed", { turn: state.turns[0] });
   };
@@ -524,61 +525,218 @@ test("an unsent admission on a pending-ownership thread is preserved when Runtim
   assert.equal(f.posts[0].prompt, "retained");
 });
 
-test("blocked pre-submission admission clears pending state and never fires a stale prompt later", async (t) => {
-  const f = await fixture(t);
-  f.batches.push([incoming(1, "/new")]);
-  const first = f.start();
-  await until(() => f.sent.some((msg) => msg.item_list[0].text_item.text === "Created thread thread-1"), "thread not created");
-
-  f.turns = [{ id: "external-turn", thread_id: "thread-1", status: "in_progress" }];
-  f.batches.push([incoming(2, "stale prompt while busy")]);
-  await until(() => f.sent.some((msg) => msg.item_list[0].text_item.text === "Thread already has an active turn. Wait for it to finish, then resend your message."), "blocked notice missing");
-  const key2 = JSON.stringify(["bot-A", "alice", "2"]);
-  const afterBlock = await f.disk();
-  assert.equal(afterBlock.chats.alice.pendingAdmission, null);
-  assert.ok(afterBlock.chats.alice.rejectedAdmissionKeys.includes(key2));
-
-  f.turns = [{ id: "external-turn", thread_id: "thread-1", status: "completed" }];
-  await delay(1200);
-  assert.equal(f.posts.length, 0, "stale blocked prompt must not submit after the running turn finishes");
-
-  first.kill("SIGKILL");
-  await new Promise((resolve) => first.once("exit", resolve));
-  const disk = await f.disk();
-  disk.inflight[key2] = { at: "fixture" };
-  disk.chats.alice.pendingAdmission = {
-    accountId: "bot-A",
-    actorId: "weixin-account:bot-A:user:alice",
-    messageKey: JSON.stringify(["bot-A", "alice", "legacy"]),
-    request: { prompt: "legacy blocked prompt", input_summary: "legacy", model: "auto", mode: "agent", allow_shell: true, trust_mode: false, auto_approve: false },
-    operationKey: null,
-    threadId: "thread-1",
-    submitted: false,
-    sinceSeq: null,
-    blocked: true,
-  };
-  await fs.writeFile(path.join(f.dir, "thread-map.json"), JSON.stringify(disk));
-  f.batches.push([incoming(2, "stale prompt while busy")]);
-  f.start();
-  await until(async () => (await f.disk()).chats?.alice?.pendingAdmission === null, "legacy blocked admission was not cleared");
-  await delay(1200);
-  assert.equal(f.posts.length, 0, "rejected inflight replay and legacy blocked admission must not execute");
+const texts = (f) => f.sent.map((msg) => msg.item_list[0].text_item.text);
+const queuedNotices = (f) => texts(f).filter((text) => /Queued\. It will run next|Queued behind/.test(text));
+const stop = async (child) => { child.kill("SIGKILL"); await new Promise((resolve) => child.once("exit", resolve)); };
+const answerTurn = (f, text, status) => { f.event("item.delta", { kind: "agent_message", delta: text }); f.complete(text, status); };
+const ownedChat = (extra = {}) => ({
+  threadId: "thread-1", bindingAccountId: "bot-A",
+  threadBindings: [{ threadId: "thread-1", actorId: "weixin-account:bot-A:user:alice" }], ...extra,
 });
 
-test("409 active-turn rejection on admission POST clears pending state even if the competing turn finishes immediately", async (t) => {
-  const f = await fixture(t, {
-    admission: (_req, res, _turn, state, json) => {
-      state.turns = [{ id: "external-turn", thread_id: "thread-1", status: "completed" }];
-      return json(res, { error: { message: "Thread already has an active turn" } }, 409);
-    },
-    lookup: (res, _state, json) => json(res, { error: { message: "Turn operation is incomplete" } }, 409),
-  });
-  f.batches.push([incoming(1, "race with active turn")]);
+test("prompts sent during a turn are queued, survive a restart and redelivery, and run once in order", async (t) => {
+  const f = await fixture(t);
+  f.batches.push([incoming(1, "first")]);
+  const child = f.start();
+  await until(() => f.streams.size, "first turn did not start");
+  f.batches.push([incoming(2, "second"), incoming(3, "third")]);
+  await until(() => queuedNotices(f).length === 2, "queued notices missing");
+  assert.match(queuedNotices(f)[0], /It will run next/);
+  assert.match(queuedNotices(f)[1], /Queued behind 1 earlier message\./);
+  f.batches.push([incoming(4, "/interrupt")]);
+  await until(() => texts(f).some((text) => /Interrupt requested for turn-1\n.*Queued messages: 2\./.test(text)), "interrupt did not mention the queue");
+  await until(async () => (await f.disk()).messages?.includes(JSON.stringify(["bot-A", "alice", "4"])), "interrupt was not completed");
+  assert.equal(f.posts.length, 1);
+
+  await stop(child);
+  const disk = await f.disk();
+  assert.deepEqual(disk.chats.alice.queuedPrompts.map((entry) => entry.request.prompt), ["second", "third"]);
+  const third = JSON.stringify(["bot-A", "alice", "3"]);
+  disk.messages = disk.messages.filter((key) => key !== third);
+  disk.inflight[third] = "interrupted";
+  await fs.writeFile(path.join(f.dir, "thread-map.json"), JSON.stringify(disk));
+  f.batches.push([incoming(2, "second"), incoming(3, "third")]);
   f.start();
-  await until(() => f.sent.some((msg) => msg.item_list[0].text_item.text === "Thread already has an active turn. Wait for it to finish, then resend your message."), "409 busy notice missing");
-  assert.equal((await f.disk()).chats.alice.pendingAdmission, null);
+  await until(async () => f.streams.size && !(await f.disk()).inflight[third], "restart did not settle the redelivery");
+
+  for (const [index, answer] of ["one", "two", "three"].entries()) {
+    await until(() => f.posts.length === index + 1 && f.streams.size === 1 && f.turns[0].id === `turn-${index + 1}`, `turn ${index + 1} missing`);
+    await until(async () => (await f.disk()).chats.alice.turnDelivery?.turnId === `turn-${index + 1}`, "turn was not recorded");
+    answerTurn(f, answer);
+    await until(() => texts(f).includes(answer), `${answer} was not delivered`);
+  }
+  await until(async () => !(await f.disk()).chats.alice.activeTurnId, "last turn did not settle");
   await delay(1200);
-  assert.equal(f.posts.length, 1, "409 busy rejection must not keep retrying POST /turns");
+  assert.deepEqual(f.posts.map((post) => post.prompt), ["first", "second", "third"]);
+  assert.equal(new Set(f.posts.map((post) => post.operation_key)).size, 3);
+  assert.equal(queuedNotices(f).length, 2, "each queued prompt gets one notice");
+  assert.deepEqual((await f.disk()).chats.alice.queuedPrompts, []);
+});
+
+for (const busy of ["another client's turn", "this chat's turn"]) {
+  for (const [name, fail] of [
+    ["rejected", (res, json) => json(res, { ret: -2 })],
+    ["answered with HTTP 500", (res, json) => json(res, {}, 500)],
+    ["dropped", (res) => res.destroy()],
+  ]) test(`a prompt queued behind ${busy} is kept and runs once when its notice is ${name}`, async (t) => {
+    let failed = 0;
+    const f = await fixture(t, { send: (res, msg, state, json) => {
+      if (/Queued\. It will run next/.test(msg.item_list[0].text_item.text)) { failed++; return fail(res, json); }
+      return json(res, { ret: 0, message_id: "x" });
+    } });
+    const own = busy === "this chat's turn";
+    f.batches.push([incoming(1, own ? "first" : "/new")]);
+    f.start();
+    if (own) await until(() => f.streams.size, "first turn did not start");
+    else {
+      await until(() => texts(f).includes("Created thread thread-1"), "thread not created");
+      f.turns = [{ id: "external-turn", thread_id: "thread-1", status: "in_progress" }];
+    }
+    f.batches.push([incoming(2, "important prompt")]);
+    await until(() => failed === 1, "notice was not attempted");
+    await delay(2200);
+    f.batches.push([incoming(3, "/status")]);
+    await until(() => texts(f).some((text) => text.includes("Queued messages: 1.")), "status does not show the queued prompt");
+    assert.equal(f.posts.length, own ? 1 : 0);
+    if (own) f.complete("first answer");
+    else f.turns[0].status = "completed";
+    await until(() => f.posts.at(-1)?.prompt === "important prompt", "the prompt was lost with its notice");
+    await delay(1200);
+    assert.equal(f.posts.length, own ? 2 : 1);
+    assert.equal(failed, 1, "a failed notice must not be resent forever");
+  });
+}
+
+for (const lookup of [true, false]) test(`a fresh busy 409 keeps the prompt unsubmitted and retries it ${lookup ? "with" : "without"} turn lookup`, async (t) => {
+  let busy = true;
+  const f = await fixture(t, {
+    capabilities: { turn_operation_idempotency: lookup, turn_operation_lookup: lookup },
+    admission: (_req, res, turn, state, json) => {
+      if (!busy) return json(res, { turn }, 201);
+      state.turns = [];
+      return json(res, { error: { message: "Thread already has an active command" } }, 409);
+    },
+    lookup: (res, _state, json) => json(res, { error: { message: "Turn operation acceptance is incomplete; retry lookup" } }, 409),
+  });
+  f.batches.push([incoming(1, "raced prompt")]);
+  const child = f.start();
+  await until(() => queuedNotices(f).length === 1, "queued notice missing");
+  await until(() => f.posts.length >= 2, "busy prompt was not retried");
+  await until(async () => {
+    const pending = (await f.disk()).chats.alice.pendingAdmission;
+    return pending?.blocked === true && pending.submitted === false;
+  }, "busy prompt was not returned to the unsubmitted, blocked state");
+  await stop(child);
+  busy = false;
+  const refused = f.posts.length;
+  f.start();
+  await until(() => f.streams.size, "prompt did not run after the restart");
+  assert.equal(f.posts.length, refused + 1);
+  assert.ok(f.posts.every((post) => post.prompt === "raced prompt"));
+  assert.equal(new Set(f.posts.map((post) => post.operation_key)).size, lookup ? f.posts.length : 1, "a refused key can stay reserved in the Engine");
+  await delay(1200);
+  assert.equal(f.posts.length, refused + 1, "the prompt ran twice");
+  assert.equal(queuedNotices(f).length, 1);
+});
+
+test("a blocked admission saved by an earlier version still runs", async (t) => {
+  const f = await fixture(t);
+  f.turns = [{ id: "external-turn", thread_id: "thread-1", status: "in_progress" }];
+  const request = { prompt: "saved prompt", input_summary: "saved prompt", model: "auto", mode: "agent", allow_shell: true, trust_mode: false, auto_approve: false };
+  await fs.writeFile(path.join(f.dir, "thread-map.json"), JSON.stringify({ chats: { alice: ownedChat({ pendingAdmission: {
+    accountId: "bot-A", actorId: "weixin-account:bot-A:user:alice", messageKey: JSON.stringify(["bot-A", "alice", "1"]),
+    request, operationKey: null, threadId: "thread-1", submitted: false, sinceSeq: null, blocked: true,
+  } }) }, messages: [], inflight: {} }));
+  f.start();
+  await until(() => queuedNotices(f).length === 1, "queued notice missing");
+  f.turns[0].status = "completed";
+  await until(() => f.streams.size, "saved prompt did not run");
+  assert.deepEqual(f.posts, [request]);
+});
+
+test("a prompt that arrives while the conversation is being created stays queued", async (t) => {
+  let release;
+  const f = await fixture(t, { createThread: () => new Promise((resolve) => { release = resolve; }) });
+  f.batches.push([incoming(1, "first")]);
+  f.start();
+  await until(() => release, "thread creation missing");
+  f.batches.push([incoming(2, "second")]);
+  await until(() => queuedNotices(f).length === 1, "queued notice missing");
+  release();
+  await until(() => f.streams.size, "first turn did not start");
+  await until(async () => (await f.disk()).chats.alice.turnDelivery, "first turn was not recorded");
+  f.complete("one");
+  await until(() => f.posts.length === 2, "second prompt was lost");
+  assert.equal(f.posts[1].prompt, "second");
+});
+
+test("an unconfirmed reply is kept for review and does not stop the queue", async (t) => {
+  const f = await fixture(t, { send: (res, msg, _state, json) => msg.item_list[0].text_item.text === "first answer" ? res.destroy() : json(res, { ret: 0, message_id: "x" }) });
+  f.batches.push([incoming(1, "first")]);
+  f.start();
+  await until(() => f.streams.size, "first turn did not start");
+  f.batches.push([incoming(2, "second")]);
+  await until(() => queuedNotices(f).length === 1, "queued notice missing");
+  answerTurn(f, "first answer");
+  await until(async () => (await f.disk()).chats.alice.turnDelivery.turnId === "turn-2", "queued prompt did not run");
+  const [kept] = (await f.disk()).chats.alice.retainedReplies;
+  assert.equal(kept.turnId, "turn-1");
+  assert.deepEqual(kept.outputs.map(({ text, status }) => [text, status]), [["first answer", "uncertain"]]);
+  f.batches.push([incoming(3, "/status")]);
+  await until(() => texts(f).some((text) => text.includes("unconfirmed API acceptance")), "status hides the retained reply");
+  assert.equal(texts(f).filter((text) => text === "first answer").length, 1);
+});
+
+test("a prompt behind an unconfirmed request is told it waits for a check", async (t) => {
+  const f = await fixture(t, { capabilities: {}, admission: (_req, response) => response.destroy() });
+  f.batches.push([incoming(1, "first")]);
+  f.start();
+  await until(async () => (await f.disk()).chats?.alice?.pendingAdmission?.submitted, "uncertain request was not retained");
+  f.batches.push([incoming(2, "second")]);
+  await until(() => texts(f).some((text) => text.includes("an operator may need to check it")), "waiting notice missing");
+  f.batches.push([incoming(3, "/status")]);
+  await until(() => texts(f).some((text) => text.includes("Queued messages: 1. They are waiting for that request.")), "status hides why the queue waits");
+  assert.ok(!texts(f).some((text) => /will run (?:next|in order)/.test(text)));
+  assert.deepEqual((await f.disk()).chats.alice.queuedPrompts.map(({ request }) => request.prompt), ["second"]);
+  assert.equal(f.posts.length, 1);
+});
+
+test("a full queue says the new prompt was not added", async (t) => {
+  const f = await fixture(t);
+  f.turns = [{ id: "external-turn", thread_id: "thread-1", status: "in_progress" }];
+  const saved = (id) => ({ accountId: "bot-A", actorId: "weixin-account:bot-A:user:alice", messageKey: `saved-${id}`, noticed: true, request: { prompt: `saved ${id}` } });
+  await fs.writeFile(path.join(f.dir, "thread-map.json"), JSON.stringify({ chats: { alice: ownedChat({
+    pendingAdmission: { ...saved(0), operationKey: null, threadId: "thread-1", submitted: false, sinceSeq: null, blocked: true },
+    queuedPrompts: Array.from({ length: 100 }, (_, index) => saved(index + 1)),
+  }) }, messages: [], inflight: {} }));
+  f.batches.push([incoming(1, "one too many")]);
+  f.start();
+  await until(() => texts(f).some((text) => text.includes("was not added and will not run")), "full queue was not reported");
+  const { queuedPrompts } = (await f.disk()).chats.alice;
+  assert.equal(queuedPrompts.length, 100);
+  assert.equal(queuedPrompts.at(-1).request.prompt, "saved 100");
+});
+
+test("compact without a conversation says so and creates none", async (t) => {
+  const f = await fixture(t);
+  f.batches.push([incoming(1, "/compact")]);
+  f.start();
+  await until(() => f.sent.length === 1, "compact was not answered");
+  assert.match(texts(f)[0], /No conversation to compact yet/);
+  assert.equal(f.threadCreates, 0);
+  assert.equal(f.compacts, 0);
+});
+
+for (const source of ["event", "snapshot"]) test(`a failed turn found by its ${source} includes the partial text and error`, async (t) => {
+  const f = await fixture(t);
+  f.batches.push([incoming(1, "work")]);
+  const child = f.start();
+  await until(() => f.streams.size, "stream missing");
+  if (source === "snapshot") await stop(child);
+  f.turns[0].error = "provider unavailable";
+  answerTurn(f, "partial answer", "failed");
+  if (source === "snapshot") f.start();
+  await until(() => texts(f).includes("partial answer\n\nTurn failed.\nprovider unavailable"), "error detail missing");
 });
 
 test("submitted admission whose lookup misses before an early 409 busy check recovers its own turn on re-lookup", async (t) => {
@@ -618,7 +776,7 @@ test("submitted admission whose lookup misses before an early 409 busy check rec
   f.event("item.delta", { kind: "agent_message", delta: "replayed answer" });
   f.complete("replayed answer");
   await until(() => f.sent.some((msg) => msg.item_list[0].text_item.text === "replayed answer"), "replayed answer not delivered");
-  assert.equal(f.sent.some((msg) => msg.item_list[0].text_item.text.includes("already has an active turn")), false);
+  assert.equal(f.sent.some((msg) => msg.item_list[0].text_item.text.includes("Queued")), false);
 });
 
 test("interrupt does not resurrect cleared activeTurnId and compact refuses while a turn is active", async (t) => {
