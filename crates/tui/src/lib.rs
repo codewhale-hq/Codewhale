@@ -1,5 +1,5 @@
 //! Codewhale TUI library — single-binary entry point.
-
+#![recursion_limit = "256"]
 #![allow(
     clippy::large_enum_variant,
     clippy::too_many_arguments,
