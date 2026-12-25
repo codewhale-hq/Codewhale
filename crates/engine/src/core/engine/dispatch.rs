@@ -324,6 +324,7 @@ pub(super) struct ToolExecutionPlan {
     pub(super) approval_force_prompt: bool,
     pub(super) supports_parallel: bool,
     pub(super) read_only: bool,
+    pub(super) schedule_as_read_only: bool,
     pub(super) detached_start: bool,
     pub(super) resources: Vec<ResourceClaim>,
     pub(super) blocked_error: Option<ToolError>,
@@ -829,7 +830,10 @@ pub(super) fn should_parallelize_tool_batch(plans: &[ToolExecutionPlan]) -> bool
 }
 
 pub(super) fn tool_plan_is_parallel_safe(plan: &ToolExecutionPlan) -> bool {
-    plan.read_only && plan.supports_parallel && !plan.approval_required && !plan.interactive
+    (plan.read_only || plan.schedule_as_read_only)
+        && plan.supports_parallel
+        && !plan.approval_required
+        && !plan.interactive
 }
 
 pub(super) fn tool_plan_can_join_parallel_batch(plan: &ToolExecutionPlan) -> bool {

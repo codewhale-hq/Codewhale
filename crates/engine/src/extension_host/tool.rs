@@ -538,6 +538,7 @@ impl ToolSpec for HostToolSpec {
             // Rust composes the card; the extension cannot supply approval text.
             description,
             read_only,
+            schedule_as_read_only: false,
             supports_parallel: false,
             starts_detached: false,
             approval,

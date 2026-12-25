@@ -2338,6 +2338,7 @@ impl Engine {
             let mut approval_force_prompt = false;
             let mut supports_parallel = false;
             let mut read_only = false;
+            let mut schedule_as_read_only = false;
             let mut detached_start = false;
             let mut resources = vec![ResourceClaim::GlobalExclusive];
             let mut blocked_error: Option<ToolError> = None;
@@ -2653,6 +2654,7 @@ impl Engine {
                 approval_description = prepared.call.description;
                 supports_parallel = prepared.call.supports_parallel;
                 read_only = prepared.call.read_only;
+                schedule_as_read_only = prepared.call.schedule_as_read_only;
                 detached_start = prepared.call.starts_detached;
                 tool_input = prepared.call.input;
                 resources = prepared.call.resources;
@@ -3589,6 +3591,7 @@ impl Engine {
                 approval_force_prompt,
                 supports_parallel,
                 read_only,
+                schedule_as_read_only,
                 detached_start,
                 resources,
                 blocked_error,
