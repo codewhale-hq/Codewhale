@@ -167,7 +167,8 @@ impl McpPool {
             })
             .collect();
         for server in &self.connecting {
-            if self.server_allowed(server)
+            if self.is_server_connecting(server)
+                && self.server_allowed(server)
                 && let Some(config) = self.server_config(server)
             {
                 previous.entry(server.clone()).or_insert_with(|| {
@@ -332,7 +333,7 @@ impl McpPool {
             .get(&name)
             .is_some_and(McpConnection::is_ready)
         {
-            self.connecting.remove(&name);
+            self.settle_connecting(&name, pool_connect::InFlightConnectState::Ready);
             return BackgroundConnectSettlement::Superseded;
         }
         let mut update = McpSupervisorUpdate::default();
@@ -354,7 +355,7 @@ impl McpPool {
         for name in remaining {
             if self.background_connecting.get(name) == Some(&token) {
                 self.background_connecting.remove(name);
-                self.connecting.remove(name);
+                self.settle_connecting(name, pool_connect::InFlightConnectState::Cancelled);
             }
         }
     }
@@ -364,14 +365,19 @@ impl McpPool {
         self.background_cancel = tokio_util::sync::CancellationToken::new();
         self.background_connects.abort_all();
         while self.background_connects.try_join_next().is_some() {}
-        for (name, _) in self.background_connecting.drain() {
-            self.connecting.remove(&name);
+        let drained: Vec<String> = self
+            .background_connecting
+            .drain()
+            .map(|(name, _)| name)
+            .collect();
+        for name in drained {
+            self.settle_connecting(&name, pool_connect::InFlightConnectState::Cancelled);
         }
     }
 
     pub(crate) fn abort_background_connect_for(&mut self, server_name: &str) {
         if self.background_connecting.remove(server_name).is_some() {
-            self.connecting.remove(server_name);
+            self.settle_connecting(server_name, pool_connect::InFlightConnectState::Cancelled);
             if self.background_connecting.is_empty() {
                 self.background_cancel.cancel();
                 self.background_cancel = tokio_util::sync::CancellationToken::new();
@@ -387,7 +393,7 @@ impl McpPool {
 
     pub fn drop_connection_for_auth_change(&mut self, server_name: &str) {
         self.abort_background_connect_for(server_name);
-        self.connecting.remove(server_name);
+        self.settle_connecting(server_name, pool_connect::InFlightConnectState::Cancelled);
         self.auth_changed
             .insert(server_name.to_string(), next_authority_sequence());
         self.drop_connection(server_name, "authentication changed");
