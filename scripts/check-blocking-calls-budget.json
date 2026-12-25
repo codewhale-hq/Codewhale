@@ -269,8 +269,11 @@
     "path_canonicalize": 5
   },
   "crates/engine/src/tools/subagent/mod.rs": {
-    "path_canonicalize": 4,
-    "std_fs": 2,
+    "path_canonicalize": 1,
+    "std_fs": 2
+  },
+  "crates/engine/src/tools/subagent/store.rs": {
+    "path_canonicalize": 3,
     "thread_sleep": 1
   },
   "crates/engine/src/tools/subagent/worktree.rs": {
