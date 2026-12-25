@@ -24,11 +24,8 @@ pub(super) struct RefreshedCatalog {
 }
 
 impl PendingCatalogRefresh {
-    pub(super) async fn run(
-        mut self,
-    ) -> (PendingCatalogRefreshMeta, Result<RefreshedCatalog>, u64) {
+    pub(super) async fn run(mut self) -> (PendingCatalogRefreshMeta, Result<RefreshedCatalog>) {
         let discovery = self.leased.connection.discover_all().await;
-        let next_request_id = self.leased.connection.request_id.load(Ordering::SeqCst);
         let outcome = discovery.map(|()| RefreshedCatalog {
             tools: std::mem::take(&mut self.leased.connection.tools),
             resources: std::mem::take(&mut self.leased.connection.resources),
@@ -39,7 +36,7 @@ impl PendingCatalogRefresh {
         });
         let meta = self.meta;
         drop(self.leased);
-        (meta, outcome, next_request_id)
+        (meta, outcome)
     }
 }
 
@@ -108,7 +105,6 @@ impl McpPool {
         &mut self,
         meta: PendingCatalogRefreshMeta,
         outcome: Result<RefreshedCatalog>,
-        next_request_id: u64,
     ) -> Result<bool> {
         let pool_generation = self.current_catalog_generation();
         let server_allowed = self.server_allowed(&meta.server_name);
@@ -118,7 +114,6 @@ impl McpPool {
         if !conn.holds_call_lane(&meta.lane) || conn.connect_sequence != meta.connect_sequence {
             return Ok(false);
         }
-        conn.request_id.fetch_max(next_request_id, Ordering::SeqCst);
         let refreshed = match outcome {
             Ok(refreshed) => refreshed,
             Err(error) => {
@@ -183,12 +178,12 @@ pub async fn revalidate_catalogs_unlocked(pool: &tokio::sync::Mutex<McpPool>) ->
     }
     let mut refreshed = Vec::new();
     while let Some(joined) = joins.join_next().await {
-        let Ok((meta, outcome, next_request_id)) = joined else {
+        let Ok((meta, outcome)) = joined else {
             continue;
         };
         let server_name = meta.server_name.clone();
         let mut guard = pool.lock().await;
-        if let Ok(true) = guard.apply_catalog_revalidation(meta, outcome, next_request_id) {
+        if let Ok(true) = guard.apply_catalog_revalidation(meta, outcome) {
             refreshed.push(server_name);
         }
     }

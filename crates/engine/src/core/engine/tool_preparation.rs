@@ -1623,9 +1623,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn declared_read_only_one_second_calls_overlap_across_servers_and_serialize_per_server() {
+    async fn declared_read_only_calls_overlap_across_servers_and_serialize_per_server() {
         use std::collections::HashMap;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
         use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, mpsc};
@@ -1639,12 +1639,13 @@ mod tests {
 
         async fn spawn_slow_read_server(
             tool_names: &'static [&'static str],
-            delay: Duration,
+            barrier: Arc<tokio::sync::Barrier>,
         ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let handle = tokio::spawn(async move {
                 while let Ok((mut socket, _)) = listener.accept().await {
+                    let barrier = Arc::clone(&barrier);
                     tokio::spawn(async move {
                         let mut request = Vec::new();
                         let mut buf = [0u8; 4096];
@@ -1707,7 +1708,7 @@ mod tests {
                             "resources/templates/list" => json!({"resourceTemplates": []}),
                             "prompts/list" => json!({"prompts": []}),
                             "tools/call" => {
-                                tokio::time::sleep(delay).await;
+                                barrier.wait().await;
                                 json!({"content": [{"type": "text", "text": "ok"}]})
                             }
                             _ => {
@@ -1733,9 +1734,10 @@ mod tests {
             (addr, handle)
         }
 
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
         let (addr_a, server_a) =
-            spawn_slow_read_server(&["fetch_a", "fetch_b"], Duration::from_secs(1)).await;
-        let (addr_b, server_b) = spawn_slow_read_server(&["fetch_a"], Duration::from_secs(1)).await;
+            spawn_slow_read_server(&["fetch_a", "fetch_b"], Arc::clone(&barrier)).await;
+        let (addr_b, server_b) = spawn_slow_read_server(&["fetch_a"], Arc::clone(&barrier)).await;
         let cfg = McpConfig {
             delegated_operations: Default::default(),
             servers: HashMap::from([
@@ -1787,7 +1789,6 @@ mod tests {
         let root = tempdir().expect("tempdir");
         let exec_lock = Arc::new(AsyncRwLock::new(()));
         let (tx, _rx) = mpsc::channel(32);
-        let started = Instant::now();
         let exec_plan = |plan: &super::super::dispatch::ToolExecutionPlan| {
             Engine::execute_tool_with_lock(
                 Arc::clone(&exec_lock),
@@ -1805,14 +1806,13 @@ mod tests {
             )
         };
         let (first_outcome, second_outcome) =
-            tokio::join!(exec_plan(&plans[0]), exec_plan(&plans[1]));
-        let elapsed = started.elapsed();
+            tokio::time::timeout(Duration::from_secs(15), async {
+                tokio::join!(exec_plan(&plans[0]), exec_plan(&plans[1]))
+            })
+            .await
+            .expect("both servers should reach the barrier");
         assert!(first_outcome.unwrap().result.success);
         assert!(second_outcome.unwrap().result.success);
-        assert!(
-            elapsed < Duration::from_millis(1800),
-            "two 1s declared read-only calls on different servers should overlap (~1s), took {elapsed:?}"
-        );
 
         let s1 = prepare_tool_call("mcp_ro_alpha_fetch_a", json!({}), None, true).unwrap();
         let s2 = prepare_tool_call("mcp_ro_alpha_fetch_b", json!({}), None, true).unwrap();

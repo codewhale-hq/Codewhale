@@ -53,7 +53,7 @@ impl McpConnection {
             prompts: Vec::new(),
             skills: Vec::new(),
             skills_extension: self.skills_extension,
-            request_id: AtomicU64::new(self.request_id.fetch_add(1, Ordering::SeqCst)),
+            request_id: Arc::clone(&self.request_id),
             state: self.state,
             config: self.config.clone(),
             runtime_registration: self.runtime_registration.clone(),

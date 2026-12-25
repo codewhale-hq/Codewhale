@@ -231,8 +231,15 @@ async fn hanging_connect_does_not_hold_pool_lock_or_block_healthy_server() -> Re
     Ok(())
 }
 
-#[tokio::test]
-async fn concurrent_calls_to_same_connecting_server_wait_on_single_attempt() -> Result<()> {
+struct GatedServer {
+    pool: Arc<tokio::sync::Mutex<McpPool>>,
+    init_count: Arc<AtomicUsize>,
+    init_started: Arc<Notify>,
+    release_init: Arc<Semaphore>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+async fn gated_server() -> Result<GatedServer> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let init_count = Arc::new(AtomicUsize::new(0));
@@ -263,7 +270,7 @@ async fn concurrent_calls_to_same_connecting_server_wait_on_single_attempt() -> 
                 let id = req.get("id").cloned().unwrap_or_else(|| json!(0));
                 if method == "initialize" {
                     init_count.fetch_add(1, AtomicOrdering::SeqCst);
-                    init_started.notify_waiters();
+                    init_started.notify_one();
                     let _ = release_init.acquire().await;
                 }
                 let result = match method {
@@ -301,6 +308,24 @@ async fn concurrent_calls_to_same_connecting_server_wait_on_single_attempt() -> 
         McpPool::new(cfg).with_backend(McpBackend::Rust),
     ));
 
+    Ok(GatedServer {
+        pool,
+        init_count,
+        init_started,
+        release_init,
+        server,
+    })
+}
+
+#[tokio::test]
+async fn concurrent_calls_to_same_connecting_server_wait_on_single_attempt() -> Result<()> {
+    let GatedServer {
+        pool,
+        init_count,
+        init_started,
+        release_init,
+        server,
+    } = gated_server().await?;
     let p1 = Arc::clone(&pool);
     let call1 = tokio::spawn(async move {
         call_tool_unlocked(&p1, "mcp_gated_echo", json!({}), &[], None, |_| Ok(())).await
@@ -336,6 +361,178 @@ async fn concurrent_calls_to_same_connecting_server_wait_on_single_attempt() -> 
     assert_eq!(r1["content"][0]["text"], "ok");
     assert_eq!(r2["content"][0]["text"], "ok");
     assert_eq!(init_count.load(AtomicOrdering::SeqCst), 1);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_the_first_turn_does_not_cancel_the_pooled_connection() -> Result<()> {
+    let GatedServer {
+        pool,
+        init_count,
+        release_init,
+        server,
+        ..
+    } = gated_server().await?;
+    release_init.add_permits(2);
+    let cancel = CancellationToken::new();
+    connect_server_unlocked(&pool, "gated", &cancel).await?;
+    cancel.cancel();
+    assert!(
+        !pool.lock().await.connections["gated"]
+            .cancel_token
+            .is_cancelled()
+    );
+    let response =
+        call_tool_unlocked(&pool, "mcp_gated_echo", json!({}), &[], None, |_| Ok(())).await?;
+    assert_eq!(response["content"][0]["text"], "ok");
+    assert_eq!(init_count.load(AtomicOrdering::SeqCst), 1);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_abandoned_connect_mark_expires_and_the_waiter_takes_over() -> Result<()> {
+    let GatedServer {
+        pool,
+        init_count,
+        release_init,
+        server,
+        ..
+    } = gated_server().await?;
+    let orphan = pool.lock().await.mark_connecting("gated");
+    release_init.add_permits(1);
+    tokio::time::pause();
+    let cancel = CancellationToken::new();
+    let connect = connect_server_unlocked(&pool, "gated", &cancel);
+    tokio::pin!(connect);
+    assert!(futures_util::poll!(&mut connect).is_pending());
+    tokio::time::advance(Duration::from_secs(11)).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(10), connect).await??;
+    assert!(matches!(
+        *orphan.borrow(),
+        pool_connect::InFlightConnectState::Cancelled
+    ));
+    assert_eq!(init_count.load(AtomicOrdering::SeqCst), 1);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_exits_after_discovery_is_not_redialled_forever() -> Result<()> {
+    let GatedServer {
+        pool,
+        init_count,
+        release_init,
+        server,
+        ..
+    } = gated_server().await?;
+    release_init.add_permits(2);
+    let result = call_tool_unlocked(&pool, "mcp_gated_echo", json!({}), &[], None, |pool| {
+        if let Some(connection) = pool.connections.get_mut("gated") {
+            connection.close();
+        }
+        anyhow::ensure!(
+            init_count.load(AtomicOrdering::SeqCst) <= 1,
+            "unexpected repeat"
+        );
+        Ok(())
+    })
+    .await;
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("disconnected after connecting")
+    );
+    assert_eq!(init_count.load(AtomicOrdering::SeqCst), 1);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn dropping_a_multi_request_lease_never_recycles_its_last_id() {
+    let pool = McpPool::new(McpConfig::default());
+    let mut conn = ready_fast_connection(&pool, "ids", json!({}));
+    let Ok(lease) = conn.lease_for_call(None).await else {
+        panic!("lease unavailable")
+    };
+    let first = lease.connection.next_id();
+    let last = lease.connection.next_id();
+    drop(lease);
+    let Ok(next) = conn.lease_for_call(None).await else {
+        panic!("second lease unavailable")
+    };
+    let current = next.connection.next_id();
+    assert_ne!(current, first);
+    assert_ne!(current, last);
+}
+
+#[tokio::test]
+async fn registering_an_unrelated_runtime_server_keeps_a_good_connect() -> Result<()> {
+    let GatedServer {
+        pool,
+        init_started,
+        release_init,
+        server,
+        ..
+    } = gated_server().await?;
+    let task_pool = pool.clone();
+    let task = tokio::spawn(async move {
+        connect_server_unlocked(&task_pool, "gated", &CancellationToken::new()).await
+    });
+    tokio::time::timeout(Duration::from_secs(5), init_started.notified()).await?;
+    {
+        let mut guard = pool.lock().await;
+        let config = guard.config.servers["gated"].clone();
+        guard
+            .add_runtime_server_config("other".into(), config)
+            .unwrap();
+        guard.sync_runtime_servers();
+    }
+    release_init.add_permits(1);
+    task.await??;
+    let guard = pool.lock().await;
+    assert_eq!(
+        guard.connections["gated"].catalog_generation,
+        guard.current_catalog_generation()
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn login_replaces_a_pre_login_flight_and_ignores_its_late_result() -> Result<()> {
+    let GatedServer {
+        pool,
+        init_count,
+        init_started,
+        release_init,
+        server,
+    } = gated_server().await?;
+    let task_pool = pool.clone();
+    let old = tokio::spawn(async move {
+        connect_server_unlocked(&task_pool, "gated", &CancellationToken::new()).await
+    });
+    tokio::time::timeout(Duration::from_secs(5), init_started.notified()).await?;
+    let task_pool = pool.clone();
+    let fresh = tokio::spawn(async move {
+        pool_connect::reconnect_after_login(
+            &task_pool,
+            "gated",
+            &AuthenticateToolOutcome::Authenticated {
+                authorization_url: "https://example.invalid".into(),
+            },
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), init_started.notified()).await?;
+    release_init.add_permits(2);
+    fresh.await??;
+    assert!(old.await?.unwrap_err().to_string().contains("superseded"));
+    assert_eq!(init_count.load(AtomicOrdering::SeqCst), 2);
+    assert!(pool.lock().await.connections["gated"].is_transport_ready());
     server.abort();
     Ok(())
 }

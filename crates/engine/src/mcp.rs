@@ -2232,7 +2232,7 @@ pub struct McpConnection {
     prompts: Vec<McpPrompt>,
     skills: Vec<McpSkill>,
     skills_extension: bool,
-    request_id: AtomicU64,
+    request_id: Arc<AtomicU64>,
     state: ConnectionState,
     config: McpServerConfig,
     runtime_registration: Option<SharedRuntimeMcpServers>,
@@ -2291,7 +2291,7 @@ impl McpConnection {
             prompts: Vec::new(),
             skills: Vec::new(),
             skills_extension: false,
-            request_id: AtomicU64::new(1),
+            request_id: Arc::new(AtomicU64::new(1)),
             state: ConnectionState::Ready,
             config,
             runtime_registration: None,
@@ -2653,7 +2653,7 @@ impl McpConnection {
             prompts: Vec::new(),
             skills: Vec::new(),
             skills_extension: false,
-            request_id: AtomicU64::new(1),
+            request_id: Arc::new(AtomicU64::new(1)),
             state: ConnectionState::Connecting,
             config,
             runtime_registration: None,
@@ -4918,7 +4918,11 @@ impl McpPool {
         self.connections
             .retain(|_, connection| connection.runtime_registration_is_current());
         self.abort_background_connects();
-        self.clear_all_connecting();
+        let registered = Arc::clone(&self.dynamic_servers);
+        let configured = self.config.servers.keys().cloned().collect::<HashSet<_>>();
+        self.retain_connecting(|name| {
+            configured.contains(name) || registered.read().contains_key(name)
+        });
         let configured = &self.config.servers;
         self.connect_backoff
             .retain(|name, _| configured.contains_key(name));

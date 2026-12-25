@@ -34,13 +34,12 @@ struct PendingUnlockedConnect {
     network_policy: Option<NetworkPolicyDecider>,
     backend: McpBackend,
     auth_context: Arc<dyn AuthContext>,
-    catalog_generation: u64,
     flight: ConnectFlightGuard,
 }
 
 enum ConnectPrep {
     Ready,
-    Wait(tokio::sync::watch::Receiver<InFlightConnectState>),
+    Wait(tokio::sync::watch::Receiver<InFlightConnectState>, Duration),
     Start(Box<PendingUnlockedConnect>),
 }
 
@@ -191,12 +190,6 @@ impl McpPool {
         if self.is_connection_ready_for_call(server_name)? {
             return Ok(ConnectPrep::Ready);
         }
-        self.prune_abandoned_connecting(server_name);
-        if self.is_server_connecting(server_name) {
-            return Ok(ConnectPrep::Wait(
-                self.subscribe_in_flight_connect(server_name),
-            ));
-        }
         let server_config = self
             .config
             .servers
@@ -207,6 +200,13 @@ impl McpPool {
         if !server_config.is_enabled() {
             anyhow::bail!("Failed to connect MCP server '{server_name}': server is disabled");
         }
+        self.prune_abandoned_connecting(server_name);
+        if self.is_server_connecting(server_name) {
+            return Ok(ConnectPrep::Wait(
+                self.subscribe_in_flight_connect(server_name),
+                Duration::from_secs(server_config.effective_connect_timeout(&self.config.timeouts)),
+            ));
+        }
         let tx = self.mark_connecting(server_name);
         Ok(ConnectPrep::Start(Box::new(PendingUnlockedConnect {
             server_name: server_name.to_string(),
@@ -215,7 +215,6 @@ impl McpPool {
             network_policy: self.network_policy.clone(),
             backend: self.backend,
             auth_context: Arc::clone(&self.auth_context),
-            catalog_generation: self.current_catalog_generation(),
             flight: ConnectFlightGuard { tx, settled: false },
         })))
     }
@@ -310,32 +309,9 @@ impl McpPool {
                 }
                 Ok(result)
             }
-            Err(error) => {
-                if matches!(outcome, AuthenticateToolOutcome::AlreadyAuthorized)
-                    && oauth::error_looks_auth_required(&error)
-                    && let Some(server) = self.server_config(server_name)
-                {
-                    match oauth::delete_oauth_tokens_for_server(server_name, &server) {
-                        Ok(true) => tracing::info!(
-                            target: "mcp",
-                            server = %server_name,
-                            "rejected stored OAuth token removed after failed AlreadyAuthorized reconnect"
-                        ),
-                        Ok(false) => {}
-                        Err(delete_err) => tracing::warn!(
-                            target: "mcp",
-                            server = %server_name,
-                            error = %delete_err,
-                            "could not remove rejected stored OAuth token"
-                        ),
-                    }
-                }
-                Err(error).with_context(|| {
-                    format!(
-                        "MCP server '{server_name}' completed OAuth login but the reconnect failed"
-                    )
-                })
-            }
+            Err(error) => Err(error).with_context(|| {
+                format!("MCP server '{server_name}' completed OAuth login but the reconnect failed")
+            }),
         }
     }
 }
@@ -345,133 +321,159 @@ pub async fn connect_server_unlocked(
     server_name: &str,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<()> {
+    let mut waits = 0;
     loop {
-        if cancel.is_cancelled() {
-            anyhow::bail!("MCP connection '{server_name}' was cancelled");
-        }
-        let prep = {
-            let mut guard = pool.lock().await;
-            guard.prepare_unlocked_connect(server_name, cancel)?
-        };
+        let prep = pool
+            .lock()
+            .await
+            .prepare_unlocked_connect(server_name, cancel)?;
         match prep {
             ConnectPrep::Ready => return Ok(()),
-            ConnectPrep::Wait(mut rx) => {
+            ConnectPrep::Start(pending) => return pending.run(pool, cancel, None).await,
+            ConnectPrep::Wait(mut rx, timeout) => {
+                anyhow::ensure!(
+                    waits < 2,
+                    "MCP connection '{server_name}' was replaced while waiting; retry"
+                );
+                waits += 1;
                 let state = tokio::select! {
                     biased;
-                    () = cancel.cancelled() => {
-                        anyhow::bail!("MCP connection '{server_name}' was cancelled");
-                    }
-                    waited = rx.wait_for(|state| !matches!(state, InFlightConnectState::Pending)) => {
-                        match waited {
-                            Ok(state) => state.clone(),
-                            Err(_) => InFlightConnectState::Cancelled,
-                        }
-                    }
+                    () = cancel.cancelled() => anyhow::bail!("MCP connection '{server_name}' was cancelled"),
+                    result = rx.wait_for(|state| !matches!(state, InFlightConnectState::Pending)) => {
+                        result.map(|state| state.clone()).unwrap_or(InFlightConnectState::Cancelled)
+                    },
+                    () = tokio::time::sleep(timeout) => InFlightConnectState::Pending,
                 };
                 match state {
                     InFlightConnectState::Ready => {
-                        let guard = pool.lock().await;
+                        let mut guard = pool.lock().await;
+                        anyhow::ensure!(
+                            guard.is_connection_ready_for_call(server_name)?,
+                            "MCP server '{server_name}' disconnected after connecting"
+                        );
+                        return Ok(());
+                    }
+                    InFlightConnectState::Failed(message) => anyhow::bail!("{message}"),
+                    InFlightConnectState::Cancelled => {}
+                    InFlightConnectState::Pending => {
+                        let mut guard = pool.lock().await;
                         if guard
-                            .connections
-                            .get(server_name)
-                            .is_some_and(McpConnection::is_transport_ready)
-                        {
-                            return Ok(());
-                        }
-                    }
-                    InFlightConnectState::Failed(message) => {
-                        anyhow::bail!("{message}");
-                    }
-                    InFlightConnectState::Cancelled | InFlightConnectState::Pending => {}
-                }
-            }
-            ConnectPrep::Start(pending) => {
-                let PendingUnlockedConnect {
-                    server_name,
-                    server_config,
-                    timeouts,
-                    network_policy,
-                    backend,
-                    auth_context,
-                    catalog_generation,
-                    mut flight,
-                } = *pending;
-                let result = McpConnection::connect_with_backend_auth_and_cancel(
-                    server_name.clone(),
-                    server_config,
-                    &timeouts,
-                    network_policy.as_ref(),
-                    backend,
-                    auth_context,
-                    cancel.clone(),
-                )
-                .await;
-                let mut guard = pool.lock().await;
-                match result {
-                    Ok(mut connection) => {
-                        connection.catalog_generation = catalog_generation;
-                        if guard.current_catalog_generation() != catalog_generation {
-                            flight.settled = true;
-                            guard.settle_connecting_matching(
-                                &server_name,
-                                &flight.tx,
-                                InFlightConnectState::Cancelled,
-                            );
-                            anyhow::bail!(
-                                "MCP configuration changed while connecting {server_name}; retry against the current config"
-                            );
-                        }
-                        let still_ours = guard
                             .in_flight_connects
-                            .get(&server_name)
-                            .is_some_and(|current| Arc::ptr_eq(current, &flight.tx));
-                        match guard.store_ready_connection(server_name.clone(), connection) {
-                            Ok(()) => {
-                                flight.settled = true;
-                                let _ = flight.tx.send_replace(InFlightConnectState::Ready);
-                                return Ok(());
-                            }
-                            Err(error) => {
-                                flight.settled = true;
-                                if still_ours {
-                                    guard.note_connect_failure(&server_name, &error);
-                                } else {
-                                    let _ = flight.tx.send_replace(InFlightConnectState::Failed(
-                                        format_mcp_error_for_display(&error),
-                                    ));
-                                }
-                                return Err(error);
-                            }
+                            .get(server_name)
+                            .is_some_and(|current| {
+                                rx.same_channel(&current.subscribe())
+                                    && matches!(*current.borrow(), InFlightConnectState::Pending)
+                            })
+                        {
+                            guard.abort_background_connect_for(server_name);
+                            guard.settle_connecting(server_name, InFlightConnectState::Cancelled);
                         }
-                    }
-                    Err(error) => {
-                        flight.settled = true;
-                        let stale = guard.current_catalog_generation() != catalog_generation;
-                        if cancel.is_cancelled() || stale {
-                            guard.settle_connecting_matching(
-                                &server_name,
-                                &flight.tx,
-                                InFlightConnectState::Cancelled,
-                            );
-                        } else {
-                            let still_ours = guard
-                                .in_flight_connects
-                                .get(&server_name)
-                                .is_some_and(|current| Arc::ptr_eq(current, &flight.tx));
-                            if still_ours {
-                                guard.note_connect_failure(&server_name, &error);
-                            } else {
-                                let _ = flight.tx.send(InFlightConnectState::Failed(
-                                    format_mcp_error_for_display(&error),
-                                ));
-                            }
-                        }
-                        return Err(error);
                     }
                 }
             }
         }
     }
+}
+
+impl PendingUnlockedConnect {
+    async fn run(
+        self,
+        pool: &tokio::sync::Mutex<McpPool>,
+        cancel: &tokio_util::sync::CancellationToken,
+        held: Option<oauth::StoredMcpOAuthTokens>,
+    ) -> Result<()> {
+        let Self {
+            server_name,
+            server_config,
+            timeouts,
+            network_policy,
+            backend,
+            auth_context,
+            mut flight,
+        } = self;
+        let result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(anyhow::anyhow!("MCP connection '{server_name}' was cancelled")),
+            result = McpConnection::connect_with_backend_and_auth_context(
+                server_name.clone(), server_config.clone(), &timeouts,
+                network_policy.as_ref(), backend, auth_context,
+            ) => result,
+        };
+        let mut guard = pool.lock().await;
+        guard.sync_runtime_servers();
+        anyhow::ensure!(
+            guard
+                .in_flight_connects
+                .get(&server_name)
+                .is_some_and(|current| Arc::ptr_eq(current, &flight.tx)),
+            "MCP connection '{server_name}' was superseded"
+        );
+        if cancel.is_cancelled() {
+            guard.settle_connecting_matching(
+                &server_name,
+                &flight.tx,
+                InFlightConnectState::Cancelled,
+            );
+            flight.settled = true;
+            anyhow::bail!("MCP connection '{server_name}' was cancelled");
+        }
+        let current = guard.server_config(&server_name);
+        anyhow::ensure!(
+            current.is_some_and(|config| config.runtime_added == server_config.runtime_added
+                && mcp_configured_server_identity(guard.config.timeouts, &server_name, &config)
+                    == mcp_configured_server_identity(timeouts, &server_name, &server_config)),
+            "MCP configuration changed while connecting {server_name}; retry against the current config"
+        );
+        if let Err(error) = &result
+            && oauth::error_looks_auth_required(error)
+            && let Some(held) = held
+            && let Err(delete_err) =
+                oauth::delete_oauth_tokens_if_held(&server_name, &held.url, &held)
+        {
+            tracing::warn!(target: "mcp", server = %server_name, error = %delete_err, "could not remove rejected stored OAuth token");
+        }
+        let result = result.and_then(|mut connection| {
+            connection.catalog_generation = guard.current_catalog_generation();
+            guard.store_ready_connection(server_name.clone(), connection)
+        });
+        if let Err(error) = &result {
+            guard.settle_connecting_matching(
+                &server_name,
+                &flight.tx,
+                InFlightConnectState::Failed(format_mcp_error_for_display(error)),
+            );
+            guard.note_connect_failure(&server_name, error);
+        }
+        flight.settled = true;
+        result
+    }
+}
+
+pub(super) async fn reconnect_after_login(
+    pool: &tokio::sync::Mutex<McpPool>,
+    server_name: &str,
+    outcome: &AuthenticateToolOutcome,
+) -> Result<()> {
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let pending = {
+        let mut guard = pool.lock().await;
+        guard.drop_connection_for_auth_change(server_name);
+        let ConnectPrep::Start(pending) = guard.prepare_unlocked_connect(server_name, &cancel)?
+        else {
+            anyhow::bail!("MCP login did not start a fresh connection for '{server_name}'");
+        };
+        pending
+    };
+    let held = if matches!(outcome, AuthenticateToolOutcome::AlreadyAuthorized)
+        && pending.server_config.reviewed_plugin.is_none()
+        && !oauth::server_has_manual_authorization(&pending.server_config)
+        && let Some(url) = pending.server_config.url.as_deref()
+    {
+        oauth::load_oauth_tokens(server_name, url)?
+    } else {
+        None
+    };
+    pending.run(pool, &cancel, held).await
 }
 
 pub async fn authenticate_tool_via_pool(
@@ -493,8 +495,7 @@ pub async fn authenticate_tool_via_pool(
             AuthenticateToolOutcome::Authenticated { authorization_url }
         }
     };
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let connect_result = connect_server_unlocked(pool, server_name, &cancel).await;
+    let connect_result = reconnect_after_login(pool, server_name, &outcome).await;
     pool.lock()
         .await
         .finish_authenticate_tool_after_connect(server_name, outcome, connect_result)
@@ -527,6 +528,7 @@ pub async fn call_tool_unlocked_with_cancel<A>(
 where
     A: FnMut(&mut McpPool) -> Result<()> + Send,
 {
+    let mut connected = false;
     let mut turn: Option<McpCallTurn> = None;
     let mut retry: Option<Box<McpToolRoute>> = None;
     let mut next: Option<McpToolCallStep> = None;
@@ -572,6 +574,12 @@ where
                 continue;
             }
             McpToolCallStep::Connect(connect) => {
+                anyhow::ensure!(
+                    !connected,
+                    "MCP server '{}' disconnected after connecting",
+                    connect.server_name
+                );
+                connected = true;
                 let McpConnectStep {
                     server_name,
                     retry: connect_retry,
@@ -596,13 +604,14 @@ where
                 continue;
             }
             McpToolCallStep::Revalidate(pending) => {
-                let (meta, outcome, next_request_id) = pending.run().await;
+                let (meta, outcome) = pending.run().await;
                 let mut guard = pool.lock().await;
-                let _ = guard.apply_catalog_revalidation(meta, outcome, next_request_id)?;
+                let _ = guard.apply_catalog_revalidation(meta, outcome)?;
                 continue;
             }
             McpToolCallStep::Call(call) => call,
         };
+        connected = false;
         let outcome = call.run(decision).await;
         if let Ok(result) = outcome.result {
             if let McpCallTarget::Helper {
@@ -633,6 +642,7 @@ pub async fn read_ui_resource_unlocked(
         ));
     }
     let cancel = tokio_util::sync::CancellationToken::new();
+    let mut connected = false;
     let mut turn: Option<McpCallTurn> = None;
     loop {
         let step = {
@@ -647,14 +657,19 @@ pub async fn read_ui_resource_unlocked(
                 turn = Some(queue.wait().await.0);
             }
             McpToolCallStep::Connect(connect) => {
+                anyhow::ensure!(
+                    !connected,
+                    "MCP server '{}' disconnected after connecting",
+                    connect.server_name
+                );
+                connected = true;
                 connect_server_unlocked(pool, &connect.server_name, &cancel).await?;
             }
             McpToolCallStep::Revalidate(pending) => {
                 let server = pending.meta.server_name.clone();
-                let (meta, outcome, next_request_id) = pending.run().await;
+                let (meta, outcome) = pending.run().await;
                 let mut guard = pool.lock().await;
-                if let Err(error) = guard.apply_catalog_revalidation(meta, outcome, next_request_id)
-                {
+                if let Err(error) = guard.apply_catalog_revalidation(meta, outcome) {
                     return Err(McpAppError::upstream(format!(
                         "Failed to refresh MCP catalog for server '{server}': {error}"
                     )));
@@ -696,6 +711,7 @@ pub async fn call_app_tool_unlocked(
         }
     };
     let cancel = tokio_util::sync::CancellationToken::new();
+    let mut connected = false;
     let mut turn: Option<McpCallTurn> = None;
     let mut retry: Option<Box<McpToolRoute>> = None;
     let mut next: Option<McpToolCallStep> = None;
@@ -720,6 +736,12 @@ pub async fn call_app_tool_unlocked(
                 continue;
             }
             McpToolCallStep::Connect(connect) => {
+                anyhow::ensure!(
+                    !connected,
+                    "MCP server '{}' disconnected after connecting",
+                    connect.server_name
+                );
+                connected = true;
                 let McpConnectStep {
                     server_name: connect_server,
                     retry: connect_retry,
@@ -745,10 +767,9 @@ pub async fn call_app_tool_unlocked(
             }
             McpToolCallStep::Revalidate(pending) => {
                 let server = pending.meta.server_name.clone();
-                let (meta, outcome, next_request_id) = pending.run().await;
+                let (meta, outcome) = pending.run().await;
                 let mut guard = pool.lock().await;
-                if let Err(error) = guard.apply_catalog_revalidation(meta, outcome, next_request_id)
-                {
+                if let Err(error) = guard.apply_catalog_revalidation(meta, outcome) {
                     return Err(McpAppError::upstream(format!(
                         "Failed to refresh MCP catalog for server '{server}': {error}"
                     )));
@@ -757,6 +778,7 @@ pub async fn call_app_tool_unlocked(
             }
             McpToolCallStep::Call(call) => call,
         };
+        connected = false;
         let outcome = call.run(None).await;
         if let Ok(result) = outcome.result {
             return Ok(result);
