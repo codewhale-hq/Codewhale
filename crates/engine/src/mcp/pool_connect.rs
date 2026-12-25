@@ -598,6 +598,16 @@ where
                         let mut guard = pool.lock().await;
                         return Err(guard.note_live_call_failure(&server_name, reconnect_err));
                     }
+                    let guard = pool.lock().await;
+                    if guard.has_app_only_tool_named(name) {
+                        anyhow::bail!("MCP tool '{name}' is restricted to app UI visibility");
+                    }
+                    if guard.error_needs_oauth_login(&server_name, &reconnect_err)
+                        && guard.needs_auth_server_for_tool_name(name).as_deref()
+                            == Some(server_name.as_str())
+                    {
+                        return Err(reconnect_err.context(guard.auth_required_hint(&server_name)));
+                    }
                     return Err(reconnect_err);
                 }
                 retry = connect_retry;
