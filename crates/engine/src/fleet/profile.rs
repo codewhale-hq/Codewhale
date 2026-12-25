@@ -2015,8 +2015,9 @@ reasoning = "expensive"
     fn explicit_empty_or_read_only_tool_lists_import_as_explore() {
         for tools in ["[]", "[\n]", "\n  []", "\n  [Read, Grep]"] {
             let raw = format!("---\nname: scout\ndescription: Inspect\ntools: {tools}\n---\nLook");
-            let agent = parse_markdown_agent(Path::new("scout.md"), &raw, ProfileOrigin::ClaudeCode)
-                .expect("import");
+            let agent =
+                parse_markdown_agent(Path::new("scout.md"), &raw, ProfileOrigin::ClaudeCode)
+                    .expect("import");
             assert_eq!(agent.profile.role.name, "explore", "{tools}");
         }
     }
