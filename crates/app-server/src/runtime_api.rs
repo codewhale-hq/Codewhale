@@ -12081,6 +12081,8 @@ fn patch_undo_workspace_files_impl(
     // Every path a dropped file-tool call declared must be one the snapshots
     // hold; otherwise its change is invisible to them and cannot be undone.
     let mut not_snapshotted = std::collections::BTreeSet::new();
+    let mut declared: std::collections::BTreeMap<PathBuf, Vec<&String>> =
+        std::collections::BTreeMap::new();
     for turn in dropped_turns.iter().filter(|turn| turn.may_change_files) {
         let receipt_writes = turn
             .snapshots
@@ -12099,18 +12101,25 @@ fn patch_undo_workspace_files_impl(
             .chain(&turn.delegated_writes)
             .chain(receipt_writes)
         {
-            let covered = match declared_write_path(workspace, raw) {
-                Some(rel) => !repo.path_is_excluded(&rel).map_err(|e| {
-                    ApiError::internal(format!(
-                        "Failed to check snapshot coverage; conversation preserved: {e}"
-                    ))
-                })?,
-                None => false,
-            };
-            if !covered {
-                not_snapshotted.insert(raw.clone());
+            match declared_write_path(workspace, raw) {
+                Some(rel) => {
+                    declared.entry(rel).or_default().push(raw);
+                }
+                None => {
+                    not_snapshotted.insert(raw.clone());
+                }
             }
         }
+    }
+    let excluded = repo
+        .excluded_paths(&declared.keys().cloned().collect::<Vec<_>>())
+        .map_err(|e| {
+            ApiError::internal(format!(
+                "Failed to check snapshot coverage; conversation preserved: {e}"
+            ))
+        })?;
+    for rel in &excluded {
+        not_snapshotted.extend(declared[rel].iter().map(|raw| raw.to_string()));
     }
     if !not_snapshotted.is_empty() {
         return Err(ApiError::conflict(format!(
@@ -12212,17 +12221,23 @@ fn patch_undo_workspace_files_impl(
     // changed since by someone else (refuse — never clobber later work).
     let mut to_restore = Vec::new();
     let mut changed_since = Vec::new();
-    for (path, (before, after)) in &plan {
-        if repo
-            .path_matches_snapshot(before, path)
-            .map_err(compare_err)?
-        {
-            continue;
-        }
-        if repo
-            .path_matches_snapshot(after, path)
-            .map_err(compare_err)?
-        {
+    let pairs: Vec<_> = plan
+        .iter()
+        .map(|(path, (before, _))| (before, path.as_path()))
+        .collect();
+    let restored = repo.paths_match_snapshots(&pairs).map_err(compare_err)?;
+    let pending: Vec<_> = plan
+        .iter()
+        .zip(restored)
+        .filter_map(|(entry, restored)| (!restored).then_some(entry))
+        .collect();
+    let pairs: Vec<_> = pending
+        .iter()
+        .map(|(path, (_, after))| (after, path.as_path()))
+        .collect();
+    let untouched = repo.paths_match_snapshots(&pairs).map_err(compare_err)?;
+    for ((path, (before, after)), untouched) in pending.into_iter().zip(untouched) {
+        if untouched {
             to_restore.push((path.clone(), before.clone(), after.clone()));
         } else {
             changed_since.push(path.display().to_string());
@@ -12281,8 +12296,14 @@ fn patch_undo_workspace_files_impl(
         .restore_path_plan(&restore_plan, &format!("pre-restore:{short}"), true, || {
             // Re-verify immediately before the first mutation, after the
             // safety snapshot: a write that landed meanwhile is refused.
-            for (path, _, after) in &to_restore {
-                if !repo.path_matches_snapshot(after, path)? {
+            let pairs: Vec<_> = to_restore
+                .iter()
+                .map(|(path, _, after)| (after, path.as_path()))
+                .collect();
+            for ((path, _, _), matches) in
+                to_restore.iter().zip(repo.paths_match_snapshots(&pairs)?)
+            {
+                if !matches {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::WouldBlock,
                         format!(
