@@ -172,7 +172,7 @@ owner = "crates/engine/src/mcp.rs"
 [[feature]]
 id = "mcp-tool-approval"
 name = "MCP tool approval rules"
-summary = "Each server keeps its own Always, Ask and Off rules. Reconnecting a tool preserves required consent."
+summary = "Global Always, Ask and Off rules apply per tool and server. Required consent still applies."
 status = "experimental"
 surfaces = { tui = "partial", api = "preview" }
 since = "0.10.3"
@@ -255,7 +255,7 @@ owner = "crates/engine/src/extension_host"
 [[feature]]
 id = "plugin-creator"
 name = "Plugin creator"
-summary = "Creator mode enables plugin_manager and its host module. The Engine still controls tool permissions."
+summary = "The plugin_creator setting enables plugin_manager and the Creator mode host. Engine permissions still apply."
 status = "experimental"
 surfaces = { tui = "preview", web = "none", api = "preview" }
 since = "0.10.3"

@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "21d0d1f3577c95dad66f7027e3f3b0dbe98f712973b708750af5c757c8f06bfe"
+    "sha256": "d266e748a839c0ab4e41adde3646fe89121fb011eb886f1a90da52771c3fa090"
   },
   "features": [
     {
@@ -181,7 +181,7 @@
     {
       "id": "mcp-tool-approval",
       "name": "MCP tool approval rules",
-      "summary": "Each server keeps its own Always, Ask and Off rules. Reconnecting a tool preserves required consent.",
+      "summary": "Global Always, Ask and Off rules apply per tool and server. Required consent still applies.",
       "status": "experimental",
       "surfaces": {
         "tui": "partial",
@@ -291,7 +291,7 @@
     {
       "id": "plugin-creator",
       "name": "Plugin creator",
-      "summary": "Creator mode enables plugin_manager and its host module. The Engine still controls tool permissions.",
+      "summary": "The plugin_creator setting enables plugin_manager and the Creator mode host. Engine permissions still apply.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",
