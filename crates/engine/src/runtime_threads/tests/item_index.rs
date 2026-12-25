@@ -101,3 +101,169 @@ async fn auto_turns_do_not_reread_every_item_in_the_store() -> Result<()> {
     assert_eq!(manager.whole_store_scan_file_reads().1, 0);
     Ok(())
 }
+
+#[test]
+fn turn_index_is_cached_and_reused_by_the_next_process() {
+    let dir = test_runtime_dir();
+    {
+        let store = RuntimeThreadStore::open(dir.clone()).expect("open store");
+        for index in 0..4 {
+            let mut turn = sample_turn(
+                &format!("thr_{}", index % 2),
+                &format!("trn_{index}"),
+                RuntimeTurnStatus::Completed,
+            );
+            turn.created_at = Utc::now() + chrono::Duration::seconds(index);
+            store.save_turn(&turn).expect("save turn");
+        }
+        store.cache_turn_index().expect("cache turn index");
+    }
+    let store = RuntimeThreadStore::open(dir.clone()).expect("reopen store");
+    store
+        .turn_dir_files_read
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    let ids = store
+        .turn_ids_for_thread("thr_0")
+        .expect("read a thread's turns");
+    assert_eq!(ids, vec!["trn_0".to_string(), "trn_2".to_string()]);
+    assert_eq!(
+        store
+            .turn_dir_files_read
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the cached turn index is reused without re-reading turn records"
+    );
+
+    // A turn saved after the index is built joins it without a directory read.
+    let mut late = sample_turn("thr_0", "trn_late", RuntimeTurnStatus::Completed);
+    late.created_at = Utc::now() + chrono::Duration::seconds(10);
+    store.save_turn(&late).expect("save late turn");
+    let ids = store
+        .turn_ids_for_thread("thr_0")
+        .expect("read a thread's turns");
+    assert_eq!(
+        ids,
+        vec![
+            "trn_0".to_string(),
+            "trn_2".to_string(),
+            "trn_late".to_string()
+        ]
+    );
+    assert_eq!(
+        store
+            .turn_dir_files_read
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn legacy_preview_opens_only_its_turn_items() {
+    let dir = test_runtime_dir();
+    let store = RuntimeThreadStore::open(dir.clone()).expect("open store");
+    let legacy_turn = "trn_legacy".to_string();
+    let mut reply = sample_item(
+        &legacy_turn,
+        "itm_legacy_reply",
+        TurnItemLifecycleStatus::Completed,
+    );
+    reply.kind = TurnItemKind::AgentMessage;
+    reply.summary = "legacy reply".to_string();
+    reply.detail = Some("legacy reply".to_string());
+    store.save_item(&reply).expect("save legacy item");
+    for index in 0..20 {
+        store
+            .save_item(&sample_item(
+                &format!("trn_other_{index}"),
+                &format!("itm_other_{index}"),
+                TurnItemLifecycleStatus::Completed,
+            ))
+            .expect("save decoy item");
+    }
+    store.cache_item_index().expect("warm the item index");
+    store
+        .item_dir_files_read
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    let found = store
+        .newest_message_text_by_turn(std::slice::from_ref(&legacy_turn))
+        .expect("legacy preview");
+    assert_eq!(
+        found.get(&legacy_turn).map(String::as_str),
+        Some("legacy reply")
+    );
+    assert_eq!(
+        store
+            .item_dir_files_read
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a legacy turn's preview must not read the store's other items"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn removing_a_turn_clears_it_from_the_turn_index() {
+    let dir = test_runtime_dir();
+    let store = RuntimeThreadStore::open(dir.clone()).expect("open store");
+    store
+        .save_turn(&sample_turn("thr_1", "trn_1", RuntimeTurnStatus::Completed))
+        .expect("save turn");
+    store.cache_turn_index().expect("cache turn index");
+    store.remove_turn("trn_1").expect("remove turn");
+    assert!(
+        store
+            .turn_ids_for_thread("thr_1")
+            .expect("read turns")
+            .is_empty()
+    );
+    assert!(
+        !store.turn_index_path().expect("path").exists(),
+        "the cached index must not name a removed turn"
+    );
+    drop(store);
+    let store = RuntimeThreadStore::open(dir.clone()).expect("reopen store");
+    assert!(
+        store
+            .turn_ids_for_thread("thr_1")
+            .expect("read turns")
+            .is_empty()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_reused_turn_id_leaves_its_old_thread_bucket() {
+    let dir = test_runtime_dir();
+    let store = RuntimeThreadStore::open(dir.clone()).expect("open store");
+    store
+        .save_turn(&sample_turn(
+            "thr_old",
+            "trn_reused",
+            RuntimeTurnStatus::Completed,
+        ))
+        .expect("save old turn");
+    store.cache_turn_index().expect("cache turn index");
+    store
+        .save_turn(&sample_turn(
+            "thr_new",
+            "trn_reused",
+            RuntimeTurnStatus::Completed,
+        ))
+        .expect("save reused turn");
+    assert!(
+        store
+            .turn_ids_for_thread("thr_old")
+            .expect("old turns")
+            .is_empty()
+    );
+    assert_eq!(
+        store.turn_ids_for_thread("thr_new").expect("new turns"),
+        vec!["trn_reused".to_string()]
+    );
+    assert!(
+        !store.turn_index_path().expect("path").exists(),
+        "the cached index must not keep naming the old owner"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

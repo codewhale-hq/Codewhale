@@ -2676,8 +2676,8 @@ pub async fn run_http_server(
     // for it. See [`RuntimeThreadStore::ensure_item_index`].
     let warm_threads = runtime_threads.clone();
     tokio::task::spawn_blocking(move || {
-        if let Err(error) = warm_threads.warm_item_index() {
-            tracing::warn!(%error, "thread item index warm-up failed");
+        if let Err(error) = warm_threads.warm_thread_indexes() {
+            tracing::warn!(%error, "thread index warm-up failed");
         }
     });
 
