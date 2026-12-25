@@ -1,9 +1,9 @@
 # Agent Fleet
 
 > 英文原文：[FLEET.md](../FLEET.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-29。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
-Agent Fleet 是面向持久化多 worker 运行的本地优先名册（roster）与成员选择层。它**不会**执行或授权任何工作。Fleet 确定谁应当参与之后，由受委派的协调者（coordinator）启动一次无头的 `codewhale exec` 运行，再由 Runtime 持久地跟踪它。关于子智能体、`exec` 与 fleet 支撑的 worker 如何汇聚到同一个运行时，请参阅 [AGENT_RUNTIME.md](./AGENT_RUNTIME.md)。在产品语言里，用户仍然可以“打开一个子智能体”；在架构语言里，持久的嵌套工作使用的是带委派运行时执行的 fleet 成员身份。
+Agent Fleet 是面向持久化多 worker 运行的本地优先名册（roster）与成员选择层。它**不会**执行或授权任何工作。Fleet 确定谁应当参与之后，本地原生（`this_computer`）worker 在各自的 Runtime 线程上就地运行（`NativeFleetExecutor`）；SSH、Tailscale 与外部 ACP/CLI worker 才启动一次无头的 `codewhale exec` 运行，由 Runtime 持久地跟踪。关于子智能体、`exec` 与 fleet 支撑的 worker 如何汇聚到同一个运行时，请参阅 [AGENT_RUNTIME.md](./AGENT_RUNTIME.md)。在产品语言里，用户仍然可以“打开一个子智能体”；在架构语言里，持久的嵌套工作使用的是 fleet 成员身份，其执行由委派运行时承担。
 
 ## 在当前对话中协调工作
 
@@ -20,11 +20,11 @@ Agent Fleet 是面向持久化多 worker 运行的本地优先名册（roster）
 | CLI | `codewhale fleet …` |
 | 斜杠命令 | `/fleet …` |
 
-凡是改名会破坏现有工作区、回执或脚本的地方，这些共用名称都是承重的，不能改：
+下面这些共用名称一旦改名就会破坏现有工作区、回执或脚本，因此不能改：
 
 - 持久账本 `.codewhale/fleet.jsonl`，以及日志目录 `.codewhale/fleet/` 和 `.codewhale/fleet-host/`；
 - 已保存的名册 `fleets/<name>.toml` 及其 `schema = "fleet"` 头部，位于 `$CODEWHALE_HOME/` 或工作区的 `.codewhale/` 下（工作区根目录 `fleets/` 中已提交的名册仍会被读取）；
-- `[fleet]` 配置表（内联的 `[fleets.*]` 表已在 0.9.14 移除；具名 fleet 存放在 `fleets/<name>.toml` 文件中）；
+- `[fleet]` 配置表（内联的 `[fleets.*]` 表已在 0.9.14 移除；已命名的 fleet 存放在 `fleets/<name>.toml` 文件中）；
 - `codewhale workflow run --fleet <name>` 标志；
 - 线路（wire）、回执和控制平面的操作 id，例如 `fleet.status`。
 
@@ -48,9 +48,45 @@ codewhale fleet resume <run-id>
 codewhale fleet stop --all
 ```
 
-`codewhale fleet resume <run-id>` 是重启恢复命令：它回放账本，对任何进行中的、其 worker 已停止心跳的租约（lease）进行对账（在任务预算内重试，否则按告警策略失败并升级），然后打印恢复后的状态。它不会启动任何新工作，并且是幂等的，因此在 manager 退出、笔记本休眠或运行时重启之后运行它都是安全的。
+`codewhale fleet resume <run-id>` 是重启恢复命令：它回放账本，对任何进行中的、其 worker 已停止心跳的租约（lease）进行对账（在任务预算内重试，否则按告警策略失败并升级），然后打印恢复后的状态。它不会启动任何新工作，而且是幂等的，因此可以在 manager 退出、笔记本休眠或运行时重启以后再安全运行。
 
 fleet 支撑的运行的协调者状态存储在工作区下的 `.codewhale/fleet.jsonl`。worker 日志与 adapter 日志存储在 `.codewhale/fleet/` 与 `.codewhale/fleet-host/` 下。
+
+## 试用合并后的构建
+
+本地 mission 完成后，在 Fleet Overview 里选择 **Build together**，再选 **Try build**。在终端中，用 `/fleet build fleet-01234567` 并换成你的 mission ID；想要自定义 ID 时用 `/fleet build --run my-demo`。`/fleet build a game` 这类普通请求仍然交给你的协调者。
+
+在 shell 中，`codewhale fleet build <run-id> --check` 会打印完整的构建 ID 和任务列表，但不打开监听端口。想打开恰好那一版时，加 `--expect <full-build-id>`。两个标志都省略，预览的是最新的合格文件。Codewhale 运行期间打开屏幕上的本地链接。选择 **Stop preview** 会为所有标签页关闭预览；在 CLI 中按 Ctrl+C 也可以。预览在 30 分钟后过期。
+
+### 恢复已保存的版本
+
+用 `codewhale fleet builds` 或 `/fleet builds` 查看本项目与本地配置保存的构建。加上完整的 mission ID 可以把列表限定在该 mission。Fleet 最多保留 12 个构建。执行下面的命令前，复制完整的 64 字符构建 ID。
+
+| Shell 命令 | 打开的内容 |
+| --- | --- |
+| `codewhale fleet compare <before-id> <after-id>` | 两份构建摘要、改动的文件，以及文本文件的有界对比。 |
+| `codewhale fleet restore <build-id>` | 已保存文件的本地预览，即使此后你改动过工作区。 |
+| `codewhale fleet reopen` | 所选 mission 上一次的终端预览；打开前会把当前文件与保存的 ID 做核对。 |
+
+在 TUI 里用 `/fleet compare`、`/fleet restore` 和 `/fleet reopen`，参数相同。`builds` 和 `compare` 都接受末尾的 `--json`，用于读取完整记录。打开已保存的版本不会改动项目文件，也不会改动当前的构建选择。
+
+Fleet 可以从共享的项目根目录提供静态站点。要为各任务分别输出，请在 workspace 中加一个 `fleet.build.json`，把每个 **task ID** 映射到它自己的文件夹。可选的 base 文件夹用于放置公共素材。
+
+```json
+{
+  "base": "site",
+  "workers": {
+    "whale-1": "out/layout",
+    "whale-2": "out/behavior"
+  }
+}
+```
+
+例如，把 `index.html` 放进 `out/layout`，把 `game.js` 放进 `out/behavior`，并在页面里用相对路径引用 `game.js`。任务可以替换预览中的一个 base 文件。如果两个任务提供同一路径，Fleet 会停下来并指出这两位所有者。项目文件不会被覆盖。
+
+- 先完成这个 workspace 里正在进行的各项工作。失败的任务、过期的尝试和未完成的检查都会挡住构建。没有配置检查的任务会被标记为需要手动测试。
+- 构建 ID 覆盖 workspace、mission、尝试次数、文件夹映射和入选的文件字节。Fleet 会在 mission 完成时尽量保存一份指纹。没有这份记录的旧 mission 显示 **Current workspace**。改动过的 workspace 需要重新构建。已经打开的预览保持原有文件，并报告变更或失败的检查。
+- 用本地静态站点：带 `index.html` 和相对引用的素材，最多 4,096 个条目、16 MiB 网页文件。源代码文件夹请分开放。`node_modules`、`dist`、`build` 和 `target` 这类隐藏与生成目录会被跳过。预览在回环地址上的沙箱 frame 中运行。它不会执行构建脚本、合并分支或启动后端。
 
 ## 项目协调与共享上下文
 
@@ -82,7 +118,7 @@ Fleet 在持久化的 `.codewhale/fleet.jsonl` 账本之外，还支持本地优
 - 一个确切的固定 model id，例如 `deepseek-v4-flash`，或其离线显示名，例如 `DeepSeek V4 Flash`；或
 - 一个确切的 `route:<provider>/<model>`。
 
-不带限定的确切成员 id 优先。其他每种匹配只有在恰好指向一个不同的名册成员时才成功。多个匹配会产生歧义错误，列出候选并要求使用 `member:<id>`；Codewhale 绝不会挑选碰巧排在最前面的匹配。用户不需要知道 `explore` 这类内部角色标签：唯一的成员名称、显示 model 或确切的 model id 同样有效。已保存的 v2 fleet 把这个可选的人类可读名称存为 `display_name`（输入别名 `name` 也被接受）；它必须是一行经过修剪的可打印文本，最长 80 个字符。
+不带限定的确切成员 id 优先。其他每种匹配只有在恰好指向一个不同的名册成员时才成功。多个匹配会产生歧义错误，列出候选并要求使用 `member:<id>`；Codewhale 绝不会挑选碰巧排在最前面的匹配。用户不需要知道 `explore` 这类内部角色标签：唯一的成员名称、显示 model 或确切的 model id 同样有效。已保存的 v2 fleet 把这个可选的人类可读名称存为 `display_name`（输入别名 `name` 也被接受）；它必须是一行去掉首尾空白、可直接打印的文本，最长 80 个字符。
 
 ### 你的 fleet 就是模型
 
@@ -100,6 +136,24 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 
 `/fleet status` 与 `codewhale fleet status` 是同一条命令在两个表面（surface）上的体现。两者都通过一份共享的控制平面契约读取工作区持久的 `.codewhale/fleet.jsonl` 账本，并报告相同的动词 id（`fleet.status`）、读/写权限、持久化范围与回执。当工作区没有账本时，它们会用带类型的理由（`no_fleet_ledger`）说明这一点，而不是渲染出看似“一切正常”的空状态——而且两者都不会因为读取而顺带创建账本。
 
+两条命令都最多列出五条最近的任务结果，最新的在前。任务可以在没有检查的情况下完成。**Finished · Unchecked** 表示 worker 已完成、验证仍未完成。失败的检查也可以与已完成的委派并存。记录的改动指当前这一次尝试。较旧的回执可能只留下一个交付物名称，甚至没有文件证据。记录的文件还可能再次变化，所以在试用构建之前要重新检查。
+
+#### 查看单个 mission
+
+在 shell 里 `codewhale fleet` 之后、或 TUI 里 `/fleet` 之后，使用同一组动词。
+
+| 命令 | 结果 |
+| --- | --- |
+| `status fleet-01234567 --details` | 查看委派、设置、尝试记录和对应的会话 ID。 |
+| `select fleet-01234567` | 在本地配置里记住这个 workspace 的该 mission。 |
+| `changes --task layout` | 读取某次委派最近记录的补丁。 |
+| `checks` | 查看已配置的检查和最新结果。 |
+| `watch` | 跟踪一个 mission，最长一分钟，遇到暂停或完成就停下。 |
+| `resources` | 查看活动的委派、记录的 token 用量、限制和可用的 worker 样本。 |
+| `reopen` | 在开始新预览之前，核对所选 mission 上一次的终端构建 ID。 |
+
+这些审核命令接受确切的 mission ID，也接受唯一前缀（如 `fleet-0123`）。在 TUI 里用 `--run my-demo` 指定自定义 ID。不提供 ID 时，已选中的 mission 优先。否则这些报告都要求只能有一个 mission。裸的 `status` 仍显示 workspace 汇总。`changes`、`checks` 和 mission 的 `status` 接受 `--task <id>` 与 `--details`。CLI 在这些报告、`resources` 和 `watch` 上接受 `--json`。用 `codewhale fleet watch --once --json` 取一次快照；持续 watch 每有一个变化的快照就打印一个 JSON 对象。重开预览不会改动工作树。如果保存的构建已过期，用完整 mission ID 运行 [`fleet build`](#试用合并后的构建) 准备新构建，或[恢复已保存的版本](#恢复已保存的版本)。
+
 当前交互会话的子智能体是**另一组**对象，现在它们有自己的名字：
 
 - `/fleet workers`（或 `/subagents`，或在 `/fleet members` 名册中按 Tab / `w`）显示附着在当前 TUI 会话上的子智能体。它不读取持久账本。
@@ -112,7 +166,7 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 
 给智能体的说明：持久的产物是下文描述的配置 TOML；逐项键的演练是面向人的交互路径。
 
-`/fleet setup`（也可以是 `/fleet setup edit` / `new`）打开一个 TUI 内向导，用于编写可复用的智能体团队配置。`/fleet board` 打开任务看板，可以选择任务并查看状态、回执与保存的会话 ID。按 `r` 刷新。`/fleet members` 及 `roster`、`roles`、`profiles` 参数会打开成员名册。`/agents` 或 `/whales` 打开已保存的智能体档案。`/fleet saved` 打开具名的已保存 fleet 选择器。`/fleet workers` 打开当前会话的 worker 视图；`/subagents` 是该视图的兼容快捷方式。要查看持久的运行历史，请使用上文描述的 `/fleet status` 或 shell 命令 `codewhale fleet status`——它们是同一条命令。
+`/fleet setup`（也可以是 `/fleet setup edit` / `new`）打开一个 TUI 内向导，用于编写可复用的智能体团队配置。`/fleet board` 打开任务看板，可以选择任务并查看状态、回执与保存的会话 ID。按 `r` 刷新。`/fleet members` 及 `roster`、`roles`、`profiles` 参数会打开成员名册。`/agents` 或 `/whales` 打开已保存的智能体档案。`/fleet saved` 打开已保存 fleet 的选择器，可从中挑选已命名的 fleet。`/fleet workers` 打开当前会话的 worker 视图；`/subagents` 是该视图的兼容快捷方式。要查看持久的运行历史，请使用上文描述的 `/fleet status` 或 shell 命令 `codewhale fleet status`——它们是同一条命令。
 
 使用 `/agents edit <id>`（或 `/whales edit <id>`）创建或编辑个人 ACP 智能体。选择已安装的 ACP 工具（例如 Antigravity 或 Devin），按 Enter 在已信任的工作区启动适配器并读取其提供的模型。可保存工具的默认模型，也可选择列表中的具体模型。适配器使用自己的身份验证。`/subagents` 显示当前会话的子智能体。
 
@@ -125,7 +179,7 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 
 对于高亮选项，该步骤会显示确切文件、保存将新建文件还是**替换现有文件**，以及对名册的优先级影响。review 步骤会在“Saves to”下重复这些事实，并按效果命名最终动作——**Save to this project**、**Save as Personal profile** 或 **Replace …**。替换现有文件需要在保存控件上再确认一次。从 `/fleet` 重新打开已保存的成员时，会从磁盘上的内容开始：它的成员身份、route 和保存范围。Thinking（`inherit`、`off`、`low`、`medium`、`high`、`max` 或 `auto`）在 review 步骤调整，但它仍是 route 的执行设置，而不是成员 fleet 身份的一部分。
 
-配置范围（profile scope）控制角色定义在何处可复用；它不会扩大正在运行的操作的权限，也不是项目信任设置。要协调几个相邻的仓库，请从它们的共享父目录启动 Codewhale，使该父目录成为工作区。项目/工作区信任、外部路径、文件系统与网络可达范围、机密、approval、沙箱和工具授权，都来自委派协调与 Runtime 策略。对于嵌套委派，Runtime 会把请求的子级权限姿态（posture）与实时的父级取交集。对于独立的 `codewhale fleet` 执行，Runtime 则使用由任务显式写入范围生成的有界工具权限范围，并结合实时配置、沙箱和平台强制措施。两条路径都不会从配置的存储范围或身份选择器读取权限。范围授予只读 shell 访问的 worker，运行的是与会话内只读智能体相同的只读命令语法，包括管道、链式命令和开头的 `cd`（见 `docs/SUBAGENTS.md` 中的“Read-only shell commands”）；被准入的 `gh` 读取还需要范围的网络授权。`npm view` 仍在只读语法之外，因为 npm 配置可以选择可执行的辅助程序；网络授权并不授权这些辅助程序。
+配置范围（profile scope）控制角色定义在何处可复用；它不会扩大正在运行的操作的权限，也不是项目信任设置。要协调几个相邻的仓库，请从它们的共享父目录启动 Codewhale，使该父目录成为工作区。项目/工作区信任、外部路径、文件系统与网络可达范围、机密、approval、沙箱和工具授权，都来自委派协调与 Runtime 策略。对于嵌套委派，Runtime 会把请求的子级权限姿态（posture）与实时的父级取交集。对于独立的 `codewhale fleet` 执行，Runtime 则使用由任务显式写入范围生成的有界工具权限范围，并结合实时配置、沙箱和平台强制措施。两条路径都不会从配置的存储范围或身份选择器读取权限。如果某个 worker 的权限范围授予了只读 shell 访问，它运行的就是与会话内只读智能体相同的只读命令语法，包括管道、链式命令和开头的 `cd`（见 `docs/SUBAGENTS.md` 中的“Read-only shell commands”）；被准入的 `gh` 读取还需要范围的网络授权。`npm view` 仍在只读语法之外，因为 npm 配置可以选择可执行的辅助程序；网络授权并不授权这些辅助程序。
 
 选择具体模型会显式固定其 provider：保存的配置同时记录 `model` 与 `provider` 字段，因此它命名的 route 不依赖于配置稍后加载时碰巧处于活动状态的 provider。在 review 步骤按 **Enter**（“start”）会在同一屏内联预览确切的首个配置 TOML；在你保存之前什么都不会写入。`provider` 字段可以是内置 provider id（如 `openrouter`），也可以是配置在 `[providers.<name>]` 下的用户命名 OpenAI 兼容 provider（如 `lm-studio`）；启动路径保留该 id，并在 provider 未配置时 fail closed。
 
@@ -160,7 +214,7 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 - **High fan-out** 是 Workflow 运行的一种行为，而不是独立系统：当一个 phase 需要同时很多 worker 时，Workflow 会把它们作为 fleet 支撑的运行（持久 worker、回执、目标再派发）派发，而不是复活仅靠提示词的子智能体扇出。
 - **Fan-in 是显式的：** 当用户需要一个合并结果时，由 owner 聚合、验证并综合各 worker 回执。独立任务可以各自完成；派发绝不等于完成。
 
-UI 指引：保持主 transcript 平静。一次 Workflow 运行应显示为紧凑的进度卡片加上任务面板行（输入框下方的条带，或侧边的任务面板），包含 phase 名、worker 数、回执，以及为子 worker 准备的嵌套缩进。鲸鱼标记（whale mark）应克制地用作活动头部/状态信号；避免为每个 worker 重复堆砌 emoji 行。
+UI 指引：保持主对话区域平静。一次 Workflow 运行应显示为紧凑的进度卡片加上任务面板行（输入框下方的条带，或侧边的任务面板），包含 phase 名、worker 数、回执，以及为子 worker 准备的嵌套缩进。鲸鱼标记（whale mark）应克制地用作活动头部/状态信号；避免为每个 worker 重复堆砌 emoji 行。
 
 ## 已保存的 fleet 与 Reasoning Router
 
@@ -228,7 +282,7 @@ Workflow 启动时对任何可以在本地判定的事情 fail closed：无法�
 
 ## Workflow on Fleet
 
-预期的高能力路径是由智能体编写的。当主智能体判定一项任务需要的持久协调超过逐回合的子智能体调用时，它会起草一份 Workflow 脚本/IR，按活动权限模式呈现运行计划，运行时再把它编译成带类型的 fleet 工作。
+预期的高能力路径是由智能体编写的。当主智能体判定一项任务需要的持久协调超过逐回合的子智能体调用时，它会起草一份 Workflow 脚本/IR，按活动权限姿态呈现运行计划，运行时再把它编译成带类型的 fleet 工作。
 
 fleet 仍然是子智能体名册与成员选择表面。它拥有成员身份、成员资格、语义角色、已保存的 provider/model 固定项或继承，以及名册状态。Workflow 拥有编排计划：branch、sequence、loop、expand、review 与 reduce 决策。受委派的协调者与 Runtime 拥有槽位准入、启动并发、执行账本，以及每一项权限决策。Workflow 脚本不会直接获得 shell、文件系统、网络、provider 机密、取消或 TUI 权限；worker 在生效的 Runtime 策略下，以 `codewhale exec` 进程的形式执行真实工作。
 
@@ -237,7 +291,7 @@ fleet 仍然是子智能体名册与成员选择表面。它拥有成员身份�
 - 每次 Workflow 运行最多 1,000 个 worker 智能体；
 - 默认同时最多 64 个存活的 worker 智能体（上限 128）；更大的群体在宿主的每次运行并发门控上排队（阻塞），直到有存活槽释放，然后经 fleet 路由；
 - Workflow IR 的结构嵌套不超过 5 层；
-- Runtime 子级委派默认 3 层，并有选择加入的硬上限 8 层，与 Workflow 文档的结构深度相互独立。
+- Runtime 子级委派默认 3 层，且没有固定深度上限（`MAX_SPAWN_DEPTH_CEILING` 为 `u32::MAX`），与 Workflow 文档的结构深度相互独立。
 
 这些是委派协调的群体上限，不是 fleet 身份，也不是要求一次全部启动。1,000 个智能体的 Workflow 仍应流经已配置的 Runtime worker 池。它们也不是模型步数预算：省略或为零的 `max_steps` 仍然表示无上限。显式的正数 `max_steps` 可以限制该任务，而墙钟超时、取消、provider 保护措施、心跳和准入控制仍各自独立。
 
@@ -273,7 +327,7 @@ worker 是可选的。如果省略，Codewhale 会创建本地 worker 槽位，�
 
 数组与单任务文件的运行名取自文件名。由于先选定形态，格式错误的规范会报告真正的问题，例如 ``JSON spec document at tasks[1] (id "review"): missing field `instructions` at line 7 column 5``。已提交的 [`docs/examples/fleet-dogfood.toml`](../examples/fleet-dogfood.toml) 与教程中的 `tasks.json` 都由测试套件解析，因此它们保持有效。
 
-任务规范在 Rust 中带类型，并保持验证数据与 worker transcript 分离。只有 `worker` 的成员/角色引用参与 fleet 身份选择。其余执行字段是成员解析之后才应用的委派协调或 Runtime 输入。一个任务可以声明：
+任务规范在 Rust 中带类型，并保持验证数据与 worker 对话记录分离。只有 `worker` 的成员/角色引用参与 fleet 身份选择。其余执行字段是成员解析之后才应用的委派协调或 Runtime 输入。一个任务可以声明：
 
 - `id`、`name`、`description`、`objective` 与 `instructions`
 - `worker` role、tool profile、tools 与必需 capabilities
@@ -472,7 +526,7 @@ Safe log excerpt: <3 lines max or "see artifact <ref>">
 Requested decision: <restart approval | verifier review | task owner review | permission decision>
 ```
 
-运行后总结应包括 run id、已检查的 workers、分类、已采取或已起草的带类型动作、预期账本影响、已审查的 artifact 引用与下一个 owner。保持总结有界；链接 artifact 引用而不是复制完整日志或 transcript。
+运行后总结应包括 run id、已检查的 workers、分类、已采取或已起草的带类型动作、预期账本影响、已审查的 artifact 引用与下一个 owner。保持总结有界；链接 artifact 引用而不是复制完整日志或对话记录。
 
 捆绑的 `fleet-manager` skill 为 manager 智能体镜像了这本运行手册。它是第一方系统 skill，在系统 skill 安装或刷新后应能通过常规 skill 注册表发现。
 
@@ -520,7 +574,7 @@ SSH worker 通过系统 `ssh` 客户端以 `BatchMode=yes` 与有界连接超时
 
 ## Runtime 策略与权限不属于 fleet 身份
 
-fleet 不定义项目/工作区信任级别、文件系统或网络可达范围、机密访问、approval 模式、沙箱、工具集或执行权限。这些都属于委派协调与 Runtime 策略。这种分离是承重的：
+fleet 不定义项目/工作区信任级别、文件系统或网络可达范围、机密访问、approval 模式、沙箱、工具集或执行权限。这些都属于委派协调与 Runtime 策略。这条分离是硬性要求，不能打破：
 
 - 成员解析只考虑成员 id/名称、语义角色、provider/model 身份和名册状态；
 - 选中的身份在评估任何权限策略之前就已冻结；

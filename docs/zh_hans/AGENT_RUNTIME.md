@@ -1,7 +1,7 @@
 # Codewhale 智能体运行时：一个持久的底座，多种熟悉的启动方式
 
 > 英文原文：[AGENT_RUNTIME.md](../AGENT_RUNTIME.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-29。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 本文说明子智能体（sub-agent）、无头 `exec` 路径、Agent Fleet 和 Runtime 之间的关系。这些概念一度漂移成了*两套*并行的 "worker" 体系。修复方式是让 **Runtime worker run（Runtime 的 worker 运行）** 成为持久的执行原语：Fleet 负责智能体的身份、成员和选择；Runtime 负责执行、授权和生命周期。"子智能体"作为嵌套角色的产品用语仍然有用，但不能因此暗示存在一个生命周期语义更弱的独立执行底座。本文也回答了 #2972 中悬而未决的方向问题（"与 Claude Code 收敛到什么程度才合适？"）。
 
@@ -67,7 +67,7 @@
 
 worker 从 `spawn_depth = 0` 起运行，只要满足 `spawn_depth + 1 ≤ max_spawn_depth` 就可以派生子级，所以预算 `N` 提供 `N` 层嵌套委派。子智能体和 Fleet 选中的 Runtime worker 共用**同一条**轴，其来源是 `codewhale_config`：
 
-Runtime 委派默认不设置产品深度上限。操作者显式设置的深度仍约束后代，子级不能扩大权限。0 禁止子级委派，但根 worker 仍可运行。内部 `u32` 表示会拒绝溢出，它不是建议的工作预算。
+Runtime 委派默认的最大生成深度为 3（`DEFAULT_SPAWN_DEPTH`）。操作者显式设置的深度可以调高或调低这个上限，子级无法把它放宽。0 禁止子级委派，但根 worker 仍可运行。内部 `u32` 表示会拒绝溢出，它不是建议的工作预算。
 
 面向模型的 `agent` schema 不提供深度控制。兼容字段 `max_depth`、`maxDepth` 和 `max_spawn_depth` 仍可解析，但模型请求不能用它们给子级设置上限；回执会注明被忽略的字段。Exact Fleet 和保存的 Runtime 权限仍然生效。
 
@@ -150,7 +150,7 @@ Codewhale 应当在**形态**上与 Claude Code 收敛，而不是在品牌上�
 - `CODEWHALE_HOME` 设为每次运行全新的目录；
 - `CODEWHALE_SECRET_BACKEND=file`；
 - `CODEWHALE_MCP_CONFIG` 指向一个为每次运行生成的 MCP JSON 文件，其中只包含 harness 提供的任务服务器（`{"mcpServers":{"task-tools":{"url":""}}}`；`mcpServers` 别名以及基于 URL 的 Streamable HTTP / SSE 传输已经存在）；
-- `CODEWHALE_MEMORY=false` 和 `CODEWHALE_TELEMETRY=false`。0.9.12 的源码默认开启用量计数，并提供退出开关。每个封闭的 harness 都要显式设置这个运行级的关闭开关，这样测试就不会从全新或复用的 home 中采集或发送数据。普通的已启用会话会把聚合计数发送到一个端点（`https://telemetry.codewhale.net/v1/telemetry`，即随发行版附带的默认值），而不是本地文件。这是一条硬底线：环境变量中显式的 "off" 优先于 `--telemetry true` 和配置里的 `telemetry = true`。如果 harness 希望已启用的 home 继续在本地缓冲、而不联系任何地方，请改为设置 `CODEWHALE_TELEMETRY_ENDPOINT=`（留空）。参见 [`docs/TELEMETRY.md`](./TELEMETRY.md)；
+- `CODEWHALE_MEMORY=false` 和 `CODEWHALE_TELEMETRY=false`。0.9.12 的源码默认开启使用统计，并提供退出开关。每个封闭的 harness 都要显式设置这个运行级的关闭开关，这样测试就不会从全新或复用的 home 中采集或发送数据。普通的已启用会话会把聚合计数发送到一个端点（`https://telemetry.codewhale.net/v1/telemetry`，即随发行版附带的默认值），而不是本地文件。这是一条硬底线：环境变量中显式的 "off" 优先于 `--telemetry true` 和配置里的 `telemetry = true`。如果 harness 希望已启用的 home 继续在本地缓冲、而不联系任何地方，请改为设置 `CODEWHALE_TELEMETRY_ENDPOINT=`（留空）。参见 [`docs/TELEMETRY.md`](./TELEMETRY.md)；
 - 仅当 harness 提供受信任的 `http://` 拦截端点时，才设置 `CODEWHALE_ALLOW_INSECURE_HTTP=1`（容器/隧道端点并不总是回环地址）；
 - 调用方提供时，再加上 `--append-system-prompt` 和 `--disallowed-tools`。
 
@@ -175,6 +175,6 @@ codewhale \
 
 ### 未来的上游清单（不在本文范围内，不要执行）
 
-真正把 Codewhale 加为内置 harness 的工作在外部的 Verifiers 仓库里进行；它所需要的、带校验和清单的公开且不可变的 Codewhale GitHub Releases，自 v0.9.1 起就已存在（最新已发布版本是 v0.9.13，发布于 2026-09-14；工作区源码版本是 0.9.13）。预计这项上游改动仅限于一个新的 `verifiers/v1/harnesses/codewhale/` 包，以及它的测试矩阵和文档注册：其中 `CodewhaleHarnessConfig` 固定目标发布版本，`setup()` 下载并校验已发布的归档，`launch()` 写入上文的临时路由/MCP 文件并调用 `runtime.run_program(...)`。
+真正把 Codewhale 加为内置 harness 的工作在外部的 Verifiers 仓库里进行；它所需要的、带校验和清单的公开且不可变的 Codewhale GitHub Releases，自 v0.9.1 起就已存在。预计这项上游改动仅限于一个新的 `verifiers/v1/harnesses/codewhale/` 包，以及它的测试矩阵和文档注册：其中 `CodewhaleHarnessConfig` 固定目标发布版本，`setup()` 下载并校验已发布的归档，`launch()` 写入上文的临时路由/MCP 文件并调用 `runtime.run_program(...)`。
 
 明确**不**由这项契约工作完成的遗留事项：打标签、发布或创建 Codewhale release；打开或提交上游 Verifiers PR；运行其需要凭据的 E2E 矩阵；以及在确切的已发布归档尚未在该上游运行时里跑过之前，宣称对该运行时/架构的支持。

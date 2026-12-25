@@ -1,13 +1,13 @@
 # 工具表面（tool surface）
 
 > 英文原文：[TOOL_SURFACE.md](../TOOL_SURFACE.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-10-17。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 > 2026-10-06 补齐本地解释器权限与后端限制；现有 MCP 有界发现段落已核对。
 
 本文描述当前面向模型的工具（tool）契约。产生它的 v0.9.1 切换记录在
 `docs/RUNTIME_SIMPLIFICATION_DESIGN.md` 中；工作区版本请从 `Cargo.toml` 读取，
 不要从本文这一处读。注册表（registry）仍比首回合（turn）目录更大，
-这样已保存的转录（transcript）可以重放，不常见的能力也能按需加载。
+这样已保存的对话记录可以重放，不常见的能力也能按需加载。
 模型对每种常见操作应当只学一个规范名称。
 
 实现来源：
@@ -84,7 +84,7 @@ UTF-8 前缀，并从下一行继续。要查看同一行的更多内容，请�
 遇到 shell 工作目录错误时，请检查消息中的路径。对于明确指定的目录，直接更正即可。如果已保存会话的工作区不存在了，
 请恢复它，或用 `/workspace <path>` 切换。
 
-工具名称在各模式中保持一致。Plan 的模型请求、工具搜索和 `execute_tools` 的发现接口隐藏 `bash` 等 shell
+工具的名字在各模式中保持一致。Plan 的模型请求、工具搜索和 `execute_tools` 的发现接口隐藏 `bash` 等 shell
 工具，执行时拒绝 shell 调用和文件修改。Work 仍会让这些调用通过审批（approval）、
 沙箱（sandbox）、受信任路径、仓库保护规则（repository law）和托管策略等门禁。
 Full Access（完全访问）会改变常规审批行为，但不会绕过硬性安全限制或仓库保护规则。
@@ -143,7 +143,7 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
 ### 代码模式（`execute_tools`）
 
 按 Python 函数体的写法编写程序，可以直接使用 `await` 和 `return`。
-如果不确定工具名称或参数，先搜索工具，再查看它的参数说明。
+如果不确定工具或参数，先搜索工具，再查看它的参数说明。
 
 ```python
 matches = await tools.search("prune_context")
@@ -179,7 +179,7 @@ return await tools.describe(["prune_context"]) if matches else []
   `truncated` 会标出原始大小以及存放完整输出的溢写文件。
 - **发现而不重新固定。** 程序内的发现从不激活工具，因此请求的工具数组和会话固定的
   前缀都不会改变。`await tools.list()` 接受可选的关键字参数 `namespace` 和 `limit`，
-  返回工具名称、命名空间和摘要。默认 200 条，最多 500 条。被截断的列表还带有 `total` 和 `truncated: true`。
+  返回工具的名字、命名空间和摘要。默认 200 条，最多 500 条。被截断的列表还带有 `total` 和 `truncated: true`。
   `await tools.search(query)` 返回带签名的排序匹配，也接受这两个可选的关键字参数。
   `tools.describe(names)` 为每个名称补上完整描述；不存在的名称会作为 `missing` 条目返回，
   并附带 `suggestions`。标有 `direct_only` 的条目存在，但不能在程序内调用。
@@ -245,7 +245,7 @@ return await tools.describe(["prune_context"]) if matches else []
 
 在模型回合之后运行 `/tools`，检查最近一次准备好的模型客户端请求中那个确切的
 工具字段的有界投影。`/tools json` 以有界的机器可读 JSON 输出同样的证据。
-两种格式都在分页器中打开；它们不会被复制进转录历史。`/tool-studio`
+两种格式都在分页器中打开；它们不会被复制进对话记录。`/tool-studio`
 仍是人类命令的兼容别名；它不是模型工具。
 
 快照把“工具字段缺失”与“存在但为空数组”区分开来。只有当测量值落在
@@ -303,7 +303,7 @@ SHA-256 摘要；更大的载荷保持不可用。提供商（provider）适配�
 
 当工作本身需要可持久化的生命周期、结构化门禁、产物、可重放时间线或稳定的
 任务 id 时，请使用 `tasks`。大型工具结果应当留在有界的句柄或产物之后，
-而不是整份复制进父级转录。
+而不是整份复制进父级对话记录。
 
 ## 并行扇出
 
@@ -352,7 +352,7 @@ RLM 的子查询批处理属于另一种更便宜的成本类别。它的 `sub_q
   （`crates/engine/src/core/engine/preview.rs`）是激活工具目录哈希的唯一定义。
   请求清单把它发布为 `ToolSurfaceFacts::active_tool_catalog_sha256`，
   而 `/tools` 对同一个准备好的请求报告相同的值；两个表面都不自己留一份哈希。
-- **什么都不猜。** 只有当真实的池把那个确切的模型工具名称归属出来时，
+- **什么都不猜。** 只有当真实的池把那个确切的模型工具归属出来时，
   才显示 MCP 服务器身份。`McpPool::mcp_model_tool_name` 是模型目录与人类归属
   共享的唯一定义，而一个有歧义的名称（两个服务器在一个模型名称上撞车）
   会解析为没有服务器。合成来源来自 `default_synthetic_catalog_tool_names`，
@@ -370,7 +370,7 @@ RLM 的子查询批处理属于另一种更便宜的成本类别。它的 `sub_q
 - **有界。** 渲染受工具数量（32）、名称、描述、schema 字节数、允许调用方数量
   以及载荷测量上限的约束，每一项都有明确的截断或省略回执。这个请求*不*携带的
   已注册工具，会以有界名称列表加确切数量的形式报告，而不是把投影展开。
-- **惰性。** 快照放在转录旁边，绝不放进 `session.messages`，因此它无法进入
+- **惰性。** 快照放在对话记录旁边，绝不放进 `session.messages`，因此它无法进入
   模型请求，也不会扰动提供商的提示前缀缓存。它从不执行工具，从不读取凭据，
   从不重排目录，也从不被注册为模型可调用的工具。
 - **绝不声称已投递。** 捕获发生在连接建立之前，所以 `delivery_status`

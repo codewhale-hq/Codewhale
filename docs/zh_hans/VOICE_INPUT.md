@@ -1,15 +1,24 @@
 # 语音输入
 
 > 英文原文：[VOICE_INPUT.md](../VOICE_INPUT.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-06。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
-用口述代替打字输入到输入框（composer）。Codewhale 会调用命令行录音工具从麦克风录音，把音频发送给一个语音转文字后端，并将识别结果插入光标位置。在你运行语音命令之前，不会进行任何录音。
+用口述代替打字，把内容说进输入框（composer）。Codewhale 用命令行录音工具从麦克风录音，把音频发给一个语音转文字后端，再把文字放到光标处。在你运行语音命令之前，不会进行任何录音。
 
-本文档介绍终端中的语音输入。关于 Codewhale 自身消息的写作规范，请参见[语气与终端章程](./VOICE.md)；语音合成与其他媒体路由见[语音、翻译与视频模型](./MEDIA_MODELS.md)。
+本文讲终端里的语音输入。Codewhale 怎样写自己的消息，见[语气与终端章程](./VOICE.md)；语音合成与其他媒体路由见[语音、翻译与视频模型](./MEDIA_MODELS.md)。
 
 ## 开始之前
 
-请先安装一个录音工具。Codewhale 会按以下顺序使用找到的第一个工具：
+运行 `codewhale voice setup`，可以看到 Engine 能用哪些语音合成（TTS）与语音转写（ASR）后端。它可以直接复用已有的提供商凭据，既不改动你的聊天提供商，也不保存任何语音专用密钥。`--print-only` 只预览，`--yes` 跳过提问直接保存。输入或输出被重定向时，setup 只打印结果，除非你传入 `--yes`。
+
+```sh
+codewhale voice setup --print-only
+codewhale voice setup --tts os --asr local-whisper --yes
+```
+
+共享配置表是 `[voice]`。`tts` 与 `asr` 的默认值都是 `"auto"`。可选的 `tts_model`、`tts_voice`、`asr_model` 用来设定后端默认值。TTS 可选 `auto`、`deepseek`、`xiaomi-mimo`、`os`；ASR 可选 `auto`、`deepseek`、`xiaomi-mimo`、`groq`、`local-whisper`。已有的显式设置会保留，除非你覆盖它们。已保存的 `auto` 设置会继续探测当前可用的后端。
+
+请安装一个录音工具。Codewhale 使用找到的第一个：
 
 | 系统 | 按顺序尝试的录音工具 |
 | --- | --- |
@@ -17,13 +26,13 @@
 | Linux | `arecord`、`sox` |
 | Windows | `sox` |
 
-如果均未安装，`/voice` 会返回 `Voice: no recording tool found. Install sox, arecord, or rec.` 且不会录音。
+如果均未安装，`/voice` 会返回 `Voice: no recording tool found. Install sox, arecord, or rec.`，且不会录音。
 
 ## 命令
 
 | 命令 | 作用 |
 | --- | --- |
-| `/voice` | 录制一次语音并将识别文字插入光标处。别名：`/yuyin`、`/语音`。 |
+| `/voice` | 录制一次口述并将文字插入光标处。别名：`/yuyin`、`/语音`。 |
 | `/voicesend` | 开启或关闭自动发送。别名：`/voice-send`、`/yuyinsend`、`/语音发送`。 |
 | `/voicecontrol` | 开启或关闭语音控制。别名：`/voice-control`、`/yuyincontrol`、`/语音控制`。 |
 
@@ -31,7 +40,7 @@
 
 ### 口述
 
-运行 `/voice` 后即可说话。状态栏会显示 `Recording... speak now · pause to finish`，说话过程中输入框里会实时出现文字预览。停顿 1 秒或录音满 10 秒后自动停止（以先到者为准），没有提前终止按键。最终识别文本会替换预览，发送前你可以继续编辑。
+运行 `/voice` 后开始说话。状态栏会显示 `Recording... speak now · pause to finish`。静音 1 秒或录满 10 秒后自动停止，以先到者为准；没有按键能提前结束。说话时不会显示文字：录音转写完成后，文字才出现在输入框里，发送前你可以继续编辑。
 
 每次 `/voice` 对应一次录音。说下一句时再次运行即可。
 
@@ -46,30 +55,36 @@
 
 ### 语音控制
 
-开启语音控制后，语音模型还会接收你当前的草稿作为转写上下文（例如你已经打好的名称和术语）。结果仍然插入到光标处，不会改写你的草稿。该功能仅适用于下文的“当前激活提供商”后端，此时使用模型 `mimo-v2.5`。本地 Whisper、Groq 和 DeepSeek 后端不会看到草稿，只返回纯转写文本。
+开启语音控制后，语音模型还会接收你当前的草稿，作为转写的上下文，例如你已经打好的名称和术语。结果仍然插入到光标处，不会改写你的草稿。该功能只适用于下文那个“当前激活提供商”后端，此时使用模型 `mimo-v2.5`。本地 Whisper、Groq 和 DeepSeek 后端不会看到草稿，只返回纯转写文本。
 
 ## 音频去向
 
 每次录音只由一个后端处理。Codewhale 按以下顺序选择后端，且不会更改你的聊天提供商：
 
-1. 已设置 `CODEWHALE_ASR_MODEL` 时，使用其中指定的后端。
-2. 当 `PATH` 中存在 `whisper`、`whisper.cpp`、`whisper-cpp` 或 `faster-whisper` 可执行文件时，使用本地 Whisper。音频留在你的本机。
-3. 已设置 `GROQ_API_KEY` 时，使用 Groq（`whisper-large-v3-turbo`）。
-4. 当当前激活提供商为 `deepseek` 或 `deepseek-anthropic` 时，使用 DeepSeek（`deepseek-asr`）。
-5. 使用当前激活提供商的端点与模型 `mimo-v2.5-asr`。
+1. 已设置 `CODEWHALE_ASR_MODEL` 时，用它指定的后端。
+2. 已显式设置 `[voice].asr` 时，用该选择。
+3. 已安装 `whisper-cli`、`whisper.cpp` 或 `whisper-cpp`，并且模型文件就绪时，用本地 whisper.cpp。音频留在你的机器上。默认读 Codewhale 主目录下的 `models/ggml-tiny.bin`；也可以把 `CODEWHALE_WHISPER_MODEL` 或 `[voice].asr_model` 设为绝对路径。
+4. 已设置 `GROQ_API_KEY` 时用 Groq，默认 `whisper-large-v3-turbo`。
+5. 先用已认证的当前激活 Xiaomi MiMo，再用 DeepSeek，最后用官方路由上的 Xiaomi MiMo。若没有可用的选择，setup 会报告缺少本地 Whisper 依赖。不会自动安装或下载任何模型。
 
 `CODEWHALE_ASR_MODEL` 接受的值如下：
 
 | 值 | 后端 |
 | --- | --- |
-| `local-whisper` | 使用 `tiny` 模型的本地 Whisper。可执行文件与模型必须已提前安装。 |
+| `local-whisper` | 本地 whisper.cpp。可执行文件与模型必须已提前安装。 |
 | `groq` | Groq。需要 `GROQ_API_KEY`。 |
-| `deepseek` | DeepSeek Tools 语音识别。需要 DeepSeek 密钥。 |
-| `mimo` | 当前激活提供商端点配合 `mimo-v2.5-asr`。 |
+| `deepseek` | DeepSeek Tools 语音识别，需要一条可用的 DeepSeek 路由及其密钥。 |
+| `mimo` | 当前激活提供商的端点，使用 `mimo-v2.5-asr`。 |
 
-其他任何值都会被忽略，并按上述默认顺序选择。该环境变量只用于选择后端，不能指定任意模型 ID，也没有对应的配置文件选项。
+未知的后端，或不兼容的覆盖设置，会在上传之前就终止口述。DeepSeek 的[语音识别](https://api-docs.deepseek.com/guides/asr/)在录音结束后接收整段录音。PCM16 WAV 或 Ogg Opus 的上限是 8 MiB、120 秒。只有转写出的文字会进入输入框。既没有流式识别，也不会把麦克风原始输入发给 DeepSeek 对话。
 
-如果选定的后端失败，Codewhale 会直接报告失败，不会把音频上传给其他后端。
+## 朗读
+
+在终端里右键点击已完成的助手回复，选择 **Read this message**。终端与 Runtime API 使用同一套 TTS 选择。自动 TTS 先复用已认证的当前激活 Xiaomi MiMo 或 DeepSeek 路由，再检查另一个受支持提供商的官方端点。没有密钥时，改用宿主机自带的语音：macOS 用 `say`，Linux 用 `espeak-ng` 或 `espeak`，Windows 用 PowerShell 与系统语音合成器。Linux 终端播放还需要 `pw-play` 或 `aplay`。选择 `--tts os` 可让回复文字留在本机。
+
+桌面端的朗读只在你请求时发送所选的回复文字。在官方 DeepSeek 路由上，[语音合成](https://api-docs.deepseek.com/guides/tts/)会边到达边播放 24 kHz 单声道 PCM。取消会停止播放并关闭请求；提供商可能已经处理了提交的文字。较旧的引擎与自定义路由仍为缓冲后播放。
+
+如果选定的后端失败，Codewhale 会报告失败，不会把音频上传给另一个后端。
 
 ## 关闭麦克风
 
@@ -87,4 +102,4 @@
 
 ## 从其他客户端使用
 
-Runtime API 在 `/v1/voice` 下暴露了相同的录音器与后端选择逻辑，并在宿主机没有麦克风时支持上传音频。完整路由列表见 [Runtime API](./RUNTIME_API.md)。
+Runtime API 在 `/v1/voice` 下暴露了相同的录音器与后端选择逻辑，并在宿主机没有麦克风时接受上传的音频。路由列在 [Runtime API](./RUNTIME_API.md)。
