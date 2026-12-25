@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "3ca1fa4e4ffdaf5e93182faad222a220dcdd755fb641740466fbe01c8024b6ec"
+    "sha256": "21d0d1f3577c95dad66f7027e3f3b0dbe98f712973b708750af5c757c8f06bfe"
   },
   "features": [
     {
@@ -99,7 +99,7 @@
     {
       "id": "subagents",
       "name": "Sub-agents",
-      "summary": "Sub-agents use the parent session’s MCP settings and their own budgets. Interactive tools need explicit grants.",
+      "summary": "Subagents share the parent’s MCP settings, keep separate budgets and need explicit grants for interactive tools.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -167,7 +167,7 @@
     {
       "id": "mcp-security-hardening",
       "name": "MCP security hardening",
-      "summary": "Project servers need approval. OAuth requires HTTPS or loopback. Codewhale filters unsafe names and metadata.",
+      "summary": "Approve project servers before use. OAuth needs HTTPS or loopback. Unsafe names and metadata are filtered.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -181,7 +181,7 @@
     {
       "id": "mcp-tool-approval",
       "name": "MCP tool approval rules",
-      "summary": "Global per-tool Always, Ask and Off rules stay bound to the current server and preserve required consent.",
+      "summary": "Each server keeps its own Always, Ask and Off rules. Reconnecting a tool preserves required consent.",
       "status": "experimental",
       "surfaces": {
         "tui": "partial",
@@ -195,7 +195,7 @@
     {
       "id": "mcp-apps",
       "name": "MCP Apps",
-      "summary": "Desktop and web show sandboxed SEP-1865 ui:// views in chat and the side panel. The model cannot see app-only tools.",
+      "summary": "Desktop and web show sandboxed MCP views in chat and the side panel. App-only tools stay hidden from the model.",
       "status": "experimental",
       "surfaces": {
         "desktop": "preview",
@@ -276,7 +276,7 @@
     {
       "id": "extension-host",
       "name": "Plugin host",
-      "summary": "Runs reviewed TypeScript/JavaScript tools, commands and bounded Git review scopes through Engine approvals in a sidecar.",
+      "summary": "Engine approvals govern sidecar tools, commands and bounded Git reviews. Extension tools run one at a time.",
       "status": "flagged",
       "surfaces": {
         "tui": "preview",
@@ -291,7 +291,7 @@
     {
       "id": "plugin-creator",
       "name": "Plugin creator",
-      "summary": "Enables the built-in plugin_manager tool and Creator mode host module while Rust retains permission gates.",
+      "summary": "Creator mode enables plugin_manager and its host module. The Engine still controls tool permissions.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",
