@@ -1611,7 +1611,7 @@ test("refusals retry after a failed send, stay bounded, and notices reply to the
   assert.equal(seenReplyOnlyMessages.has("om_retry"), false);
 });
 
-async function withLostTurn(t, { tracked = true } = {}) {
+async function withLostTurn(t, { tracked = true, turnTimeoutMs = 30000 } = {}) {
   const state = { lookupsFail: false, turnStatus: "completed", conflict: "No active turn on thread thr-1" };
   const requests = [];
   const runtime = await withRuntime(t, (req, res) => {
@@ -1622,6 +1622,9 @@ async function withLostTurn(t, { tracked = true } = {}) {
       res.end(JSON.stringify(body));
     };
     if (request === "GET /v1/threads/thr-1") {
+      if (state.recheckFails && requests.filter((item) => item === request).length > state.recheckFails) {
+        return Promise.resolve(state.onRecheck?.()).then(() => json(503, { message: "runtime starting" }));
+      }
       if (state.lookupsFail && requests.includes("POST /v1/threads/thr-1/turns/turn-1/interrupt")) {
         return json(503, { message: "runtime starting" });
       }
@@ -1680,7 +1683,7 @@ async function withLostTurn(t, { tracked = true } = {}) {
       allowGroups: false,
       allowUnlisted: false,
       maxReplyChars: 3500,
-      turnTimeoutMs: 200
+      turnTimeoutMs
     },
     sendText: async (chatId, text, options) => sent.push({ text, options })
   });
@@ -1743,7 +1746,7 @@ test("/interrupt does not claim the turn stopped when its result cannot be read"
 });
 
 test("/interrupt does not claim the turn stopped while the runtime still lists it as running", async (t) => {
-  const { state, store, say } = await withLostTurn(t);
+  const { state, store, say } = await withLostTurn(t, { turnTimeoutMs: 200 });
   state.turnStatus = "in_progress";
 
   const replies = (await say("/interrupt", "om_i1")).map(({ text }) => text);
@@ -1751,6 +1754,26 @@ test("/interrupt does not claim the turn stopped while the runtime still lists i
   assert.match(replies[1], /^Turn observation timed out/);
   assert.equal(replies[2], UNCONFIRMED);
   assert.equal((await store.getChat("oc_chat")).activeTurnId, "turn-1");
+});
+
+for (const tracked of [true, false]) {
+  test(`/interrupt says so when the runtime cannot be checked ${tracked ? "after the answer arrived" : "for an unrecorded turn"}`, async (t) => {
+    const { state, store, say } = await withLostTurn(t, { tracked });
+    if (!tracked) state.turnStatus = "in_progress";
+    state.recheckFails = tracked ? 2 : 1;
+    const unchecked = "Turn turn-1 could not be interrupted, and the runtime could not be checked just now. Send /interrupt to try again.";
+    assert.deepEqual((await say("/interrupt", "om_i1")).map(({ text }) => text), tracked ? ["late answer", unchecked] : [unchecked]);
+    assert.deepEqual(store.data.inflight, {});
+  });
+}
+
+test("/interrupt stays silent when the chat moves during a failed check", async (t) => {
+  const { state, store, say } = await withLostTurn(t);
+  await store.recordThreadOwner("oc_chat", "thr-2");
+  state.recheckFails = 2;
+  state.onRecheck = () => store.patchChat("oc_chat", { threadId: "thr-2" });
+  assert.deepEqual((await say("/interrupt", "om_i1")).map(({ text }) => text), ["late answer"]);
+  assert.equal((await store.getChat("oc_chat")).threadId, "thr-2");
 });
 
 for (const command of ["/new", "/resume thr-2"]) {

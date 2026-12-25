@@ -749,13 +749,22 @@ async function interruptActiveTurn(chatId) {
       if (chat?.threadId !== state.threadId) return;
       unconfirmed = chat.activeTurnId === turnId;
     }
+    let unchecked = false;
     if (!unconfirmed) {
-      const latest = await runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}`);
-      unconfirmed = latestRunningTurn(latest)?.id === turnId;
+      try {
+        const latest = await runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}`);
+        unconfirmed = latestRunningTurn(latest)?.id === turnId;
+      } catch (readError) {
+        console.warn(`failed to check Feishu turn ${turnId} after an interrupt conflict`, errorText(readError));
+        unchecked = true;
+      }
+      if ((await threadStore.getChat(chatId))?.threadId !== state.threadId) return;
     }
     await sendText(
       chatId,
-      unconfirmed
+      unchecked
+        ? `Turn ${turnId} could not be interrupted, and the runtime could not be checked just now. Send /interrupt to try again.`
+        : unconfirmed
         ? `Turn ${turnId} could not be interrupted, and its result is not confirmed yet. Send /interrupt to try again, or /new to start over.`
         : `Turn ${turnId} is no longer running.`,
       { replyToMessageId: state.replyToMessageId || null }
