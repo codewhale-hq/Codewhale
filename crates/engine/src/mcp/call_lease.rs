@@ -133,7 +133,7 @@ mod tests {
             final_attempt: false,
         };
         let error = pool
-            .finish_tool_call(failure, &serde_json::json!({}), None)
+            .finish_tool_call(failure)
             .await
             .err()
             .expect("retired lane");
