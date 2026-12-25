@@ -643,7 +643,7 @@ impl Engine {
                 )
                 .await;
         }
-        if let Some((envelope, reason)) = deferred_unknown_outcome_error {
+        if let Some((mut envelope, reason)) = deferred_unknown_outcome_error {
             if !steer_preempted
                 && self.rlm_host.is_none()
                 && self.child_host.is_none()
@@ -675,6 +675,20 @@ impl Engine {
                         "Retry exhaustion: stream-unknown-outcome stopped after {retried} retries; {reason}"
                     ))
                     .await;
+            }
+            if progress.stream_unknown_outcome_retry_budget.limit() == 0
+                && !steer_preempted
+                && !self.cancel_token.is_cancelled()
+                && self.rlm_host.is_none()
+                && self.child_host.is_none()
+            {
+                envelope.message = format!(
+                    "{}\n{}",
+                    envelope.message,
+                    crate::diagnostics_messages::stream_unknown_outcome_retries_off_note(
+                        &self.config.locale_tag
+                    )
+                );
             }
             let _ = self.send_stream_event(Event::error(envelope)).await;
         }
