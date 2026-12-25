@@ -3201,15 +3201,18 @@ deferred follow-up.
   can switch once to HTTP/1.1; a header stall cannot. Both inference clients
   disable redirects and reqwest protocol retries. Explicit plan-window
   exhaustion is a terminal quota error. Server failures and interrupted streams
-  after any output preserve unknown coverage and stop without automatically
-  reissuing inference. Two bounded exceptions retry before any output is
-  streamed: a response-header timeout is sent again `stream.open_retries` times
-  (default once) with a `Retry attempt: stream-open-timeout` line, and a
-  pre-output transport failure or stream closed before `[DONE]`/`finish_reason`
-  with an unknown outcome is sent again `stream.unknown_outcome_retries` times
-  (opt-in, default `0`, maximum `3`) with a
-  `Retry attempt: stream-unknown-outcome` line. Partial output is never
-  replayed, and `QuotaExhausted`, auth `4xx`, and billing/subscription/credit
+  after any output preserve unknown coverage and are not re-issued from the
+  start. Three bounded exceptions recover: a response-header timeout is sent
+  again `stream.open_retries` times (default once) with a
+  `Retry attempt: stream-open-timeout` line; a pre-output transport failure or
+  stream closed before `[DONE]`/`finish_reason` with an unknown outcome is sent
+  again `stream.unknown_outcome_retries` times (opt-in, default `0`, maximum `3`)
+  with a `Retry attempt: stream-unknown-outcome` line; and a stream that dropped
+  after visible text is continued `stream.partial_output_retries` times (default
+  `2`, maximum `5`) with a `Retry attempt: stream-partial-output` line. The
+  continuation keeps the already-streamed text as context instead of replaying
+  the request body, so no output is duplicated and no prefix is billed twice.
+  `QuotaExhausted`, auth `4xx`, and billing/subscription/credit
   errors remain terminal. The provider may have processed and billed an earlier
   unknown-outcome request, so its usage stays recorded as unknown. Read-only catalog GETs retain bounded
   retries at their actual method owner. The `[stream]` keys below bound safe
