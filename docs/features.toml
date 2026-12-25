@@ -440,7 +440,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "Coordinate workers in Fleet mode, review changes and check results, watch progress, and preview local web builds."
+summary = "Coordinate workers, review results and preview builds. Imported Claude agents with an empty tool list use the read-only explore role."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"
@@ -691,7 +691,7 @@ owner = "crates/net/src/import_claude.rs"
 [[feature]]
 id = "hooks"
 name = "Hook plugins"
-summary = "Hooks run on session and tool events and provide shell receipts. The outbox resumes after the last complete record."
+summary = "Session and tool hooks provide shell receipts. The outbox resumes after the last complete record and retries transient webhook failures."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/HOOKS.md"
@@ -709,7 +709,7 @@ owner = "crates/lsp/src"
 [[feature]]
 id = "runtime-api"
 name = "Runtime API"
-summary = "The local API serves threads, approvals, Fleet receipts, scoped MCP tools and reviewed plugin access status."
+summary = "The local API serves indexed thread summaries, approvals, Fleet receipts, scoped MCP tools and reviewed plugin access status."
 status = "stable"
 surfaces = { api = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -718,7 +718,7 @@ owner = "crates/app-server/src/runtime_api.rs"
 [[feature]]
 id = "runtime-watch-events"
 name = "Attested watch events"
-summary = "Watch events preserve source, exact replay and read-only recovery. Only the master bearer can start a watch turn."
+summary = "Watch events retain their source and support exact replay and read-only recovery. Starting a watch turn requires the master bearer."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
