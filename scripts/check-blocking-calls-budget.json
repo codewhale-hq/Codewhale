@@ -208,7 +208,10 @@
     "thread_sleep": 2
   },
   "crates/engine/src/runtime_threads/manager.rs": {
-    "path_canonicalize": 4
+    "path_canonicalize": 3
+  },
+  "crates/engine/src/runtime_threads/manager/agent_mail.rs": {
+    "path_canonicalize": 1
   },
   "crates/engine/src/runtime_threads/manager/native_fleet.rs": {
     "path_canonicalize": 3
