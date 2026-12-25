@@ -17,6 +17,10 @@ Configuration syntax that overlaps with the rest of `config.toml` lives in
 [CONFIGURATION.md](CONFIGURATION.md); this file is the event-by-event
 contract.
 
+Lifecycle outbox webhooks retry transport errors, HTTP 408, 425, 429 and
+server errors twice, after 200 ms and 400 ms. Each attempt uses the same
+`Idempotency-Key`. Other client errors fail immediately.
+
 ## Scope
 
 Hooks fire in the interactive TUI and in the engine turn loop, which the

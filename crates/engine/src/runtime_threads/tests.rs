@@ -8503,6 +8503,17 @@ fn event_append_rollback_handle_rejects_a_swapped_symlink_target() -> Result<()>
 }
 
 #[test]
+fn store_open_allows_a_new_root_but_requires_existing_store_directories() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?.join("new");
+    assert_eq!(checked_runtime_store_root(root.clone())?, root);
+    assert!(checked_existing_runtime_store_dir(&root).is_err());
+    std::fs::create_dir(&root)?;
+    assert_eq!(checked_existing_runtime_store_dir(&root)?, root);
+    Ok(())
+}
+
+#[test]
 fn store_open_rejects_root_traversal() {
     let dir = test_runtime_dir();
     let bad_root = dir.join("runtime").join("..").join("outside");

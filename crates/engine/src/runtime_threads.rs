@@ -6677,24 +6677,22 @@ pub fn checked_runtime_store_root(root: PathBuf) -> Result<PathBuf> {
             .context("failed to resolve current directory for runtime store")?
             .join(root)
     };
-    match absolute.canonicalize() {
+    resolve_runtime_store_dir(&absolute, true)
+}
+
+fn resolve_runtime_store_dir(path: &Path, allow_missing_root: bool) -> Result<PathBuf> {
+    match path.canonicalize() {
         Ok(path) => Ok(path),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            Ok(normalize_path_components(&absolute))
+        Err(err) if allow_missing_root && err.kind() == std::io::ErrorKind::NotFound => {
+            Ok(normalize_path_components(path))
         }
-        Err(err) => Err(err).with_context(|| {
-            format!(
-                "Failed to resolve runtime store root {}",
-                absolute.display()
-            )
-        }),
+        Err(err) => Err(err).with_context(|| format!("Failed to resolve {}", path.display())),
     }
 }
 
 fn checked_existing_runtime_store_dir(path: &Path) -> Result<PathBuf> {
     reject_symlinked_store_dir(path)?;
-    path.canonicalize()
-        .with_context(|| format!("Failed to resolve {}", path.display()))
+    resolve_runtime_store_dir(path, false)
 }
 
 fn normalize_path_components(path: &Path) -> PathBuf {
