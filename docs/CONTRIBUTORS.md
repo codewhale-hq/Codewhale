@@ -43,6 +43,13 @@ visible credit in commits, the changelog or release notes, and this contributor 
 
 **Contributions**
 
+- **[Anirban-Majumder](https://github.com/Anirban-Majumder)** — separated Fleet routes from the main server module ([#7971](https://github.com/codewhale-hq/Codewhale/pull/7971)).
+- **[Ciastekbatak](https://github.com/Ciastekbatak)** — sped up file search and suggestions for edits that fail to match ([#7976](https://github.com/codewhale-hq/Codewhale/pull/7976), [#7977](https://github.com/codewhale-hq/Codewhale/pull/7977)).
+- **[Cowboy9110](https://github.com/Cowboy9110)** — reduced the cost of measuring snapshot storage ([#7975](https://github.com/codewhale-hq/Codewhale/pull/7975)).
+- **[gaord](https://github.com/gaord)** — made conversation lists load faster ([#7966](https://github.com/codewhale-hq/Codewhale/pull/7966)).
+- **[NieZhuZhu](https://github.com/NieZhuZhu)** — improved webhook retries, multiline skill headers and DingTalk recovery ([#7967](https://github.com/codewhale-hq/Codewhale/pull/7967), [#7969](https://github.com/codewhale-hq/Codewhale/pull/7969), [#7970](https://github.com/codewhale-hq/Codewhale/pull/7970)).
+- **[toarchkumar](https://github.com/toarchkumar)** — kept slow MCP servers from holding up other servers ([#7968](https://github.com/codewhale-hq/Codewhale/pull/7968)).
+- **[twohappy](https://github.com/twohappy)** — separated terminal execution, subagent storage, thread updates and mail into smaller modules ([#7972](https://github.com/codewhale-hq/Codewhale/pull/7972), [#7973](https://github.com/codewhale-hq/Codewhale/pull/7973), [#7974](https://github.com/codewhale-hq/Codewhale/pull/7974)).
 - **[1RB](https://github.com/1RB)** — corrected the Fleet role guide and the stale crate paths and script names in the contributor docs, and shared one diagnostics wait across all the files a tool call edits ([#7928](https://github.com/codewhale-hq/Codewhale/pull/7928), [#7960](https://github.com/codewhale-hq/Codewhale/pull/7960), refs [#7926](https://github.com/codewhale-hq/Codewhale/issues/7926), fixes [#7906](https://github.com/codewhale-hq/Codewhale/issues/7906)).
 - **[abdelrahmanwesamgad](https://github.com/abdelrahmanwesamgad)** — made imported themes color every view ([#7933](https://github.com/codewhale-hq/Codewhale/pull/7933), fixes [#7930](https://github.com/codewhale-hq/Codewhale/issues/7930)).
 - **[akzarma](https://github.com/akzarma)** — first contribution: made `grep_files` return the matches found before its time limit ([#7963](https://github.com/codewhale-hq/Codewhale/pull/7963), refs [#7905](https://github.com/codewhale-hq/Codewhale/issues/7905)).
