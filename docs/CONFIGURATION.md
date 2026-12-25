@@ -4206,12 +4206,12 @@ ends the search with an error before any request, and no other provider is
 tried. After an HTTP error, a failed connection or a response that is not valid
 JSON, the search falls back to DuckDuckGo, then Bing, and the search receipt
 records that TinyFish was unavailable; a successful response over 1 MiB or with
-an undecodable body is an error without a fallback. This is a search-tool backend only; it does not add a TinyFish
-model provider.
+an undecodable body is an error without a fallback. This is a search-tool
+backend only; it does not add a TinyFish model provider.
 
 TinyFish is off until you choose it, and setting `TINYFISH_API_KEY` alone does
 not select it. Codewhale sends the search text (`query`), `recency_minutes` when
-a recency is given, and `language` and `location` when a locale is given;
+a recency is given, and the locale's two-letter `language` and `location`;
 without a locale, results use TinySearch's US English default. The language and
 location are hints to the API, so results in another language can still come
 back.

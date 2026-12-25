@@ -1991,9 +1991,9 @@ Codewhale 按 `score` 从高到低排序返回行，再对排序结果应用 `ma
 
 在你选择 SpecStream 之前，它不会启用；仅设置 `SPECSTREAM_API_KEY` 不会选中它。Codewhale 会发送搜索文本（`q`）、结果数量（`num`）、`speed=fast`，并在指定地区时发送 `language` 和 `country`。SpecStream 会把每次计费调用保留在你的 SpecStream 账户历史记录中，[其 API 文档](https://specstream.ai/docs/search-api.md)没有说明保留期限。具有 `finds:read` 权限的账户 API 密钥可以读取这些历史记录。不要发送不应保存在那里的搜索内容。
 
-**TinyFish**([docs](https://docs.tinyfish.ai))使用 TinyFish 面向 Agent 的网页搜索 API TinySearch，通过 `GET https://api.search.tinyfish.ai/` 返回排序后的结果，包含标题、URL 和摘要片段。设置 `provider = "tinyfish"`（也接受 `tiny-fish`、`tiny_fish` 和 `tinysearch`），并提供 `[search] api_key` 或 `TINYFISH_API_KEY` 环境变量。结果从 `results` 读取；没有标题或 URL 的结果会被跳过。接口没有条数参数，Codewhale 只保留前 `max_results` 条。超过 2000 个字符（接口上限）的查询会在发出请求前以错误结束搜索，不会尝试其他提供商。遇到 HTTP 错误、连接失败或不是有效 JSON 的响应时，搜索会回落到 DuckDuckGo，然后是 Bing，搜索回执会记录 TinyFish 不可用；超过 1 MiB 或无法解码的成功响应会报错，不会回落。这只是搜索工具后端；它不添加 TinyFish 模型提供商。
+**TinyFish**([docs](https://docs.tinyfish.ai))使用 TinyFish 面向智能体的网页搜索 API TinySearch，通过 `GET https://api.search.tinyfish.ai/` 返回排序后的结果，包含标题、URL 和摘要片段。设置 `provider = "tinyfish"`（也接受 `tiny-fish`、`tiny_fish` 和 `tinysearch`），并提供 `[search] api_key` 或 `TINYFISH_API_KEY` 环境变量。结果从 `results` 读取；没有标题或 URL 的结果会被跳过。接口没有条数参数，Codewhale 只保留前 `max_results` 条。超过 2000 个字符（接口上限）的查询会在发出请求前以错误结束搜索，不会尝试其他提供商。遇到 HTTP 错误、连接失败或不是有效 JSON 的响应时，搜索会回落到 DuckDuckGo，然后是 Bing，搜索回执会记录 TinyFish 不可用；超过 1 MiB 或无法解码的成功响应会报错，不会回落。这只是搜索工具后端；它不添加 TinyFish 模型提供商。
 
-在你选择 TinyFish 之前，它不会启用；仅设置 `TINYFISH_API_KEY` 不会选中它。Codewhale 会发送搜索文本（`query`），指定时效时发送 `recency_minutes`，指定地区时发送 `language` 和 `location`；不指定地区时，结果使用 TinySearch 默认的美国英文。语言和地区只是传给接口的提示，结果仍可能是其他语言。
+在你选择 TinyFish 之前，它不会启用；仅设置 `TINYFISH_API_KEY` 不会选中它。Codewhale 会发送搜索文本（`query`），指定时效时发送 `recency_minutes`，指定地区时发送 `language` 和 `location`；不指定地区时，结果使用 TinySearch 默认的美国英语。语言和地区只是传给接口的提示，结果仍可能是其他语言。
 
 [TinyFish 的服务条款](https://www.tinyfish.ai/terms)允许它使用你发送的内容（包括搜索查询）来训练和改进其 AI 模型。我们在 2026-12-24 查阅该条款时，没有发现退出选项。不要发送不应被这样使用的搜索内容。
 
