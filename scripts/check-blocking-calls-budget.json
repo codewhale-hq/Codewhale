@@ -25,10 +25,13 @@
     "std_fs": 3
   },
   "crates/app-server/src/runtime_api.rs": {
-    "path_canonicalize": 6
+    "path_canonicalize": 4
   },
   "crates/app-server/src/runtime_api/diagnostics.rs": {
     "std_fs": 4
+  },
+  "crates/app-server/src/runtime_api/fleet.rs": {
+    "path_canonicalize": 2
   },
   "crates/app-server/src/runtime_api/git.rs": {
     "std_fs": 8
