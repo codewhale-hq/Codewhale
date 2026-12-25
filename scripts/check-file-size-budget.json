@@ -67,7 +67,7 @@
     "crates/snapshot/src/repo.rs": 5233,
     "crates/tui/src/commands/config_main_host.rs": 6688,
     "crates/tui/src/commands/contract.rs": 8866,
-    "crates/tui/src/lib.rs": 23859,
+    "crates/tui/src/lib.rs": 23084,
     "crates/tui/src/tui/app.rs": 8870,
     "crates/tui/src/tui/app/tests.rs": 8988,
     "crates/tui/src/tui/history.rs": 4554,
