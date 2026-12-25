@@ -6901,6 +6901,7 @@ impl Engine {
                     )
                 });
                 let _ = self.send_stream_event(Event::error(envelope)).await;
+                stream_errors = stream_errors.saturating_add(1);
                 break;
             }
 
@@ -6922,6 +6923,7 @@ impl Engine {
                     )
                 });
                 let _ = self.send_stream_event(Event::error(envelope)).await;
+                stream_errors = stream_errors.saturating_add(1);
                 break;
             }
 

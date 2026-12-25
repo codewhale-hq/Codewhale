@@ -3090,5 +3090,6 @@
   "AgentViewEarlierOmitted": "已隐藏 {count} 条更早的消息",
   "CmdViewDescription": "打开智能体视图：并排查看所有对话和 Fleet 工作者",
   "ConfigLabelAgentViewOnStart": "启动时打开智能体视图",
-  "ConfigHintAgentViewOnStart": "启动时进入智能体视图，而不是单个对话"
+  "ConfigHintAgentViewOnStart": "启动时进入智能体视图，而不是单个对话",
+  "StreamUnknownOutcomeRetriesOff": "Unknown-outcome retries are off: the provider may have already received this request, so it is not re-sent by default. Set stream.unknown_outcome_retries to 1-3 (codewhale config set stream.unknown_outcome_retries 1) to re-send such a request automatically."
 }

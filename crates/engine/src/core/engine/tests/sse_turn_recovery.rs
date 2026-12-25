@@ -236,6 +236,12 @@ async fn verify_next_user_turn_after_loss(failure: Failure) {
         let mut __cw_config_init_0_value: Config = Config::default();
         __cw_config_init_0_value.provider = __cw_config_init_0_0;
         __cw_config_init_0_value.default_text_model = __cw_config_init_0_1;
+        // #5769 is about the NEXT manual turn still working; keep the
+        // partial-output resume out of it so this asserts one POST per turn.
+        __cw_config_init_0_value.stream = Some(codewhale_runtime::config::StreamConfig {
+            partial_output_retries: Some(0),
+            ..Default::default()
+        });
         __cw_config_init_0_value
     }
     .with_legacy_root(

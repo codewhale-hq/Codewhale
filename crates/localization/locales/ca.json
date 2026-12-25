@@ -3090,5 +3090,6 @@
   "AgentViewEarlierOmitted": "{count} missatges anteriors no es mostren",
   "CmdViewDescription": "Obre la vista d’agents: totes les converses i els treballadors de Fleet alhora",
   "ConfigLabelAgentViewOnStart": "Obre la vista d’agents en iniciar",
-  "ConfigHintAgentViewOnStart": "comença a la vista d’agents en lloc d’una sola conversa"
+  "ConfigHintAgentViewOnStart": "comença a la vista d’agents en lloc d’una sola conversa",
+  "StreamUnknownOutcomeRetriesOff": "Unknown-outcome retries are off: the provider may have already received this request, so it is not re-sent by default. Set stream.unknown_outcome_retries to 1-3 (codewhale config set stream.unknown_outcome_retries 1) to re-send such a request automatically."
 }

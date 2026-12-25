@@ -528,6 +528,18 @@ impl Engine {
                             .await;
                     }
                 }
+                let display_message = if unknown_outcome_open_reason.is_some()
+                    && progress.stream_unknown_outcome_retry_budget.limit() == 0
+                {
+                    format!(
+                        "{display_message}\n{}",
+                        crate::diagnostics_messages::stream_unknown_outcome_retries_off_note(
+                            &self.config.locale_tag
+                        )
+                    )
+                } else {
+                    display_message
+                };
                 // #6889: this request is not being re-issued. When the same
                 // model has now failed the same way more than once, say so
                 // and name the way out; the provider's own text stays first.

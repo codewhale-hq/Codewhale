@@ -438,7 +438,7 @@ fn run_exec(workspace: &Path, home: &Path, base_url: &str) -> std::process::Outp
     std::fs::create_dir_all(home.join(".deepseek")).expect("legacy config directory");
     std::fs::write(
         home.join(".codewhale/config.toml"),
-        "allow_shell = true\n\n[retry]\nenabled = false\n",
+        "allow_shell = true\n\n[retry]\nenabled = false\n\n[stream]\npartial_output_retries = 0\n",
     )
     .expect("headless test config");
     let mut command = Command::new(crate::binary::codewhale());

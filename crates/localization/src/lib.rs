@@ -1164,11 +1164,9 @@ pub enum MessageId {
     ClipboardSshPasteHint,
     /// Copy receipt when a native clipboard confirmed the write.
     ClipboardCopied,
-    /// Copy receipt when the text went to the terminal (OSC 52 / tmux),
-    /// which never acknowledges it.
+    /// Copy receipt when the text went to the terminal (OSC 52 / tmux), which never acknowledges it.
     ClipboardSentToTerminal,
-    /// Cut when only the terminal took the copy: the text is kept, because
-    /// the terminal never confirms it.
+    /// Cut when only the terminal took the copy: the text is kept, because the terminal never confirms it.
     ClipboardCutKeptText,
     /// Paste found nothing: the clipboard read came back empty or failed.
     ClipboardNothingToPaste,
@@ -1550,8 +1548,7 @@ pub enum MessageId {
     CtxMenuContextInspectorDesc,
     CtxMenuHelp,
     CtxMenuHelpDesc,
-    /// Right-click menu: pin/unpin the host terminal window into an
-    /// always-on-top mini window.
+    /// Right-click menu: pin/unpin the host terminal window into an always-on-top mini window.
     CtxMenuWindowPin,
     /// Right-click menu: unpin label shown while the window is pinned.
     CtxMenuWindowUnpin,
@@ -3330,6 +3327,7 @@ pub enum MessageId {
     AutomationScheduleDays,
     AutomationScheduleWeeks,
     AutomationScheduleMonthly,
+    StreamUnknownOutcomeRetriesOff,
 }
 
 pub const ALL_MESSAGE_IDS: &[MessageId] = &[
@@ -6425,6 +6423,7 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::AutomationScheduleDays,
     MessageId::AutomationScheduleWeeks,
     MessageId::AutomationScheduleMonthly,
+    MessageId::StreamUnknownOutcomeRetriesOff,
 ];
 
 pub fn tr(locale: Locale, id: MessageId) -> Cow<'static, str> {
