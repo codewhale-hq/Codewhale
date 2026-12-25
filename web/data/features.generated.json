@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "d266e748a839c0ab4e41adde3646fe89121fb011eb886f1a90da52771c3fa090"
+    "sha256": "36eec54438294f479f12d262c59ccaa0377ab9c0c72fe7b0a44cb0070907a172"
   },
   "features": [
     {
@@ -1106,7 +1106,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "15 locales cover preference sources, saved ACP agent selection, tool activity and file receipts.",
+      "summary": "15 locales cover tool activity and file receipts. Simplified Chinese also covers MCP sign-in and sign-out.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

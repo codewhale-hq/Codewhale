@@ -834,7 +834,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "15 locales cover preference sources, saved ACP agent selection, tool activity and file receipts."
+summary = "15 locales cover tool activity and file receipts. Simplified Chinese also covers MCP sign-in and sign-out."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
