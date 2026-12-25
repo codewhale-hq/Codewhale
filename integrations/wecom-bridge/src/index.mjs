@@ -273,8 +273,8 @@ async function handleIncomingMessage(frame) {
   const supportedTextOrVoice = !body.msgtype || body.msgtype === "text" || body.msgtype === "voice";
   const mediaMessage = isMediaMessage(body.msgtype);
   if (!supportedTextOrVoice && !mediaMessage) {
-    if (identity.chatType === "group") return;
     if (!isAllowed(identity, config.allowlist, config.allowUnlisted)) {
+      if (identity.chatType === "group") return;
       await replyText(frame, pairingRefusalText(identity));
       return;
     }
@@ -750,6 +750,7 @@ async function runPrompt(chatId, prompt, frame) {
   let turnId;
   let sinceSeq;
   let deferredReply = null;
+  let settleAfterReply = false;
   let skipPromptReply = false;
   let observerEntry = null;
   let isTerminalTurn = false;
@@ -1026,6 +1027,7 @@ async function runPrompt(chatId, prompt, frame) {
       await markPromptSubmitted();
       deferredReply = `[running] forwarded to the active turn: ${prompt.slice(0, 80)}`;
     } catch (steerError) {
+      deferredReply = activeBlock.message;
       if (typeof steerError?.status !== "number" || steerError.status === 500 || steerError.status === 502 || steerError.status === 504) {
         await markPromptSubmitted();
       } else if (existingInflightRaw !== null) {
@@ -1038,8 +1040,10 @@ async function runPrompt(chatId, prompt, frame) {
         }
       } else {
         await releaseDurablePrePost();
+        settleAfterReply = true;
+        deferredReply =
+          "Your message could not be added to the active turn, so it did not run. Wait for the turn to finish or send /interrupt, then resend your message.";
       }
-      deferredReply = activeBlock.message;
     } finally {
       if (steerTimer) clearTimeout(steerTimer);
     }
@@ -1157,11 +1161,13 @@ async function runPrompt(chatId, prompt, frame) {
         }
         deferredReply = conflictInProgress
           ? "This message is already being processed."
-          : "Thread already has an active turn; could not confirm whether your message started. Check /threads before resending.";
+          : "This conversation is busy with another turn or command; could not confirm whether your message started. Check /threads before resending.";
         break admission;
       } else {
         await releaseDurablePrePost();
-        deferredReply = "Thread already has an active turn. Wait for it to finish, then resend your message.";
+        settleAfterReply = true;
+        deferredReply =
+          "This conversation is busy with another turn or command. Wait for it to finish, then resend your message.";
         break admission;
       }
     } else {
@@ -1354,6 +1360,7 @@ async function runPrompt(chatId, prompt, frame) {
       observers.delete(chatId);
     }
     await replyText(frame, deferredReply);
+    if (settleAfterReply) await markPromptSubmitted();
     return;
   }
   try {
@@ -1727,11 +1734,12 @@ async function interruptActiveTurn(chatId, frame) {
 }
 
 async function compactThread(chatId, frame) {
-  const state = await ensureThread(chatId);
-  if (!state) {
-    await replyText(frame, "This chat switched threads before compaction started. Send /compact again on the current thread.");
+  const state = await threadStore.getChat(chatId);
+  if (!state?.threadId) {
+    await replyText(frame, "No runtime thread recorded for this chat.");
     return;
   }
+  threadStore.requireOwnedThread(chatId, state.threadId);
   try {
     const result = await runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}/compact`, {
       method: "POST",
@@ -1740,7 +1748,7 @@ async function compactThread(chatId, frame) {
     await replyText(frame, `Compaction started: ${result.turn?.id || "unknown turn"}`);
   } catch (error) {
     if (error?.status === 409 && /has an active (?:turn|command)/i.test(String(error.message || ""))) {
-      await replyText(frame, "Thread already has an active turn. Wait for it to finish or send /interrupt.");
+      await replyText(frame, "This conversation is busy with another turn or command. Wait for it to finish, or send /interrupt to stop a running turn, then send /compact again.");
       return;
     }
     throw error;

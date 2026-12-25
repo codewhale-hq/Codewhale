@@ -2502,7 +2502,7 @@ test("wecom: a full claim list retires old claims as handled instead of running 
   assert.equal(turns, 1);
 });
 
-test("wecom: unsupported msgtypes enforce allowlist in DM and are ignored in groups", async (t) => {
+test("wecom: unsupported msgtypes get the pairing notice in DMs and are ignored from strangers in groups", async (t) => {
   const { calls } = await runBridge(t, () => ({}), {
     scenario: async ({ sendRaw }) => {
       await sendRaw({ msgid: "grp-loc", chatid: "group-chat", chattype: "group", from: { userid: "stranger" }, msgtype: "location" });
@@ -2640,7 +2640,7 @@ test("wecom: 409 active turn conflicts reply cleanly on fresh prompts, recover i
   assert.equal(postTurnAttempts, 4);
   assert.equal(
     calls.find((call) => call.messageId === "msg-fresh")?.text,
-    "Thread already has an active turn. Wait for it to finish, then resend your message."
+    "This conversation is busy with another turn or command. Wait for it to finish, then resend your message."
   );
   assert.ok(
     calls.some((call) => call.messageId === "msg-retry" && call.finish && call.text === "recovered answer")
@@ -2648,7 +2648,7 @@ test("wecom: 409 active turn conflicts reply cleanly on fresh prompts, recover i
   const inconclusiveCalls = calls.filter((call) => call.messageId === "msg-inconclusive");
   assert.equal(
     inconclusiveCalls[0]?.text,
-    "Thread already has an active turn; could not confirm whether your message started. Check /threads before resending."
+    "This conversation is busy with another turn or command; could not confirm whether your message started. Check /threads before resending."
   );
   assert.ok(
     inconclusiveCalls.some((call) => call.finish && call.text === "recovered answer")
@@ -2656,13 +2656,121 @@ test("wecom: 409 active turn conflicts reply cleanly on fresh prompts, recover i
   const retry404Calls = calls.filter((call) => call.messageId === "msg-retry-404");
   assert.equal(
     retry404Calls[0]?.text,
-    "Thread already has an active turn; could not confirm whether your message started. Check /threads before resending."
+    "This conversation is busy with another turn or command; could not confirm whether your message started. Check /threads before resending."
   );
   assert.ok(
     retry404Calls.some((call) => call.finish && call.text === "recovered answer")
   );
   assert.equal(
     calls.find((call) => call.messageId === "msg-compact")?.text,
-    "Thread already has an active turn. Wait for it to finish or send /interrupt."
+    "This conversation is busy with another turn or command. Wait for it to finish, or send /interrupt to stop a running turn, then send /compact again."
   );
+});
+
+test("wecom: an allowlisted sender in a group is told about an unsupported message type", async (t) => {
+  const { calls } = await runBridge(t, () => ({}), {
+    scenario: async ({ sendRaw }) => {
+      const mixed = { msg_item: [{ msgtype: "text", text: { content: "/ds fix this" } }] };
+      await sendRaw({ msgid: "member", chatid: "group-chat", chattype: "group", from: { userid: "fixture-user" }, msgtype: "mixed", mixed });
+      await sendRaw({ msgid: "stranger", chatid: "group-chat", chattype: "group", from: { userid: "stranger" }, msgtype: "mixed", mixed });
+    }
+  });
+  assert.deepEqual(calls.map(({ messageId, text }) => [messageId, text]), [
+    ["member", "Only text, voice, image, video and file messages are supported (got mixed)."]
+  ]);
+});
+
+const REFUSED_TURN = "This conversation is busy with another turn or command. Wait for it to finish, then resend your message.";
+const REFUSED_STEER =
+  "Your message could not be added to the active turn, so it did not run. Wait for the turn to finish or send /interrupt, then resend your message.";
+
+async function refuseFirstPrompt(t, { via, scenario }) {
+  const prompts = [];
+  let refusals = 0;
+  const mapDir = await mkdtemp(path.join(tmpdir(), "codewhale-wecom-refused-"));
+  t.after(() => rm(mapDir, { recursive: true, force: true }));
+  const threadMapPath = path.join(mapDir, "thread-map.json");
+  const refuse = (response, message) => {
+    refusals += 1;
+    response.writeHead(409, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: { message } }));
+  };
+  const handle = async (route, response, request) => {
+    if (route === "GET /v1/runtime/info") {
+      return { capabilities: { turn_operation_idempotency: true, turn_operation_lookup: true } };
+    }
+    if (route === "POST /v1/threads") return { id: "thread-1" };
+    if (route === "GET /v1/threads/thread-1") {
+      return { latest_seq: 0, turns: via === "steer" && refusals === 0 ? [{ id: "turn-0", status: "in_progress" }] : [] };
+    }
+    if (route === "POST /v1/threads/thread-1/turns/turn-0/steer") {
+      refuse(response, "turn is not active");
+      return;
+    }
+    if (route === "POST /v1/threads/thread-1/turns") {
+      if (via === "turn" && refusals === 0) {
+        refuse(response, "Thread already has an active command");
+        return;
+      }
+      let raw = "";
+      for await (const chunk of request) raw += chunk;
+      prompts.push(JSON.parse(raw).prompt);
+      return { turn: { id: "turn-1", thread_id: "thread-1", status: "in_progress" } };
+    }
+    if (route === "GET /v1/threads/thread-1/events") {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      writeEvents(response, 1, 1, [delta("done"), terminal()]);
+      response.end();
+    }
+  };
+  const { calls } = await runBridge(t, handle, { scenario, threadMapPath });
+  const restart = (nextScenario) => runBridge(t, handle, { scenario: nextScenario, threadMapPath });
+  return { calls, prompts, restart, refusals: () => refusals };
+}
+
+for (const [via, notice] of [["turn", REFUSED_TURN], ["steer", REFUSED_STEER]]) {
+  test(`wecom: a message refused by a busy ${via} request does not run again when redelivered`, async (t) => {
+    const { calls, prompts, restart, refusals } = await refuseFirstPrompt(t, {
+      via,
+      scenario: async ({ send }) => {
+        await send("original", "original");
+        await send("resent", "resent");
+        await send("original", "original");
+      }
+    });
+    assert.equal(refusals(), 1);
+    assert.deepEqual(calls.filter(({ messageId }) => messageId === "original").map(({ text }) => text), [notice]);
+    assert.deepEqual(prompts, ["resent"]);
+    await restart(async ({ send }) => send("original", "original"));
+    assert.deepEqual(prompts, ["resent"]);
+  });
+
+  test(`wecom: a busy ${via} refusal that could not be delivered leaves the message retryable`, async (t) => {
+    const { calls, prompts, refusals } = await refuseFirstPrompt(t, {
+      via,
+      scenario: async ({ send, onReply }) => {
+        let offline = true;
+        onReply(() => { if (offline) throw new Error("socket down"); });
+        await send("original", "original");
+        offline = false;
+        await send("original", "original");
+      }
+    });
+    assert.equal(refusals(), 1);
+    assert.equal(calls[0]?.text, notice);
+    assert.deepEqual(prompts, ["original"]);
+  });
+}
+
+test("wecom: /compact in a chat with no conversation creates none", async (t) => {
+  const routes = [];
+  const { calls } = await runBridge(t, (route) => {
+    routes.push(route);
+    return {
+      "POST /v1/threads": { id: "thread-1" },
+      "POST /v1/threads/thread-1/compact": { turn: { id: "turn-compact" } }
+    }[route];
+  }, { scenario: async ({ send }) => send("compact", "/compact") });
+  assert.deepEqual(routes.filter((route) => route.startsWith("POST ")), []);
+  assert.deepEqual(calls.map(({ text }) => text), ["No runtime thread recorded for this chat."]);
 });
