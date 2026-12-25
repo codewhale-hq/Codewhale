@@ -1359,8 +1359,8 @@ async fn interactive_turn_preserves_partial_reply_and_recovers_after_network_dro
     );
     assert_eq!(
         transcript_text.matches("recovered after retry").count(),
-        0,
-        "no automatic replacement answer: {transcript_text}"
+        1,
+        "the resumed turn supplies the answer the drop cut off: {transcript_text}"
     );
 }
 
