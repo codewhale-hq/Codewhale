@@ -39,7 +39,7 @@ async function fixture(t, options = {}) {
     }
     if (url.pathname.includes("/msg/notify")) return json(res, { ret: 0 });
     if (url.pathname === "/v1/runtime/info") return json(res, { version: "fixture", capabilities: options.capabilities ?? { turn_operation_idempotency: true, turn_operation_lookup: true } });
-    if (url.pathname === "/health") return json(res, { status: "ok" });
+    if (url.pathname === "/health") { await options.health?.(); return json(res, { status: "ok" }); }
     if (url.pathname === "/v1/workspace/status") return json(res, { workspace: dir });
     if (url.pathname === "/v1/threads" && req.method === "POST") {
       state.threadRequest = body;
@@ -109,7 +109,7 @@ async function fixture(t, options = {}) {
   };
   state.dir = dir; state.account = account;
   t.after(async () => {
-    for (const child of children) child.kill("SIGKILL");
+    await Promise.all(children.map((child) => child.exitCode === null && child.signalCode === null && new Promise((resolve) => { child.once("exit", resolve); child.kill("SIGKILL"); })));
     for (const response of state.streams) response.destroy();
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
@@ -691,7 +691,8 @@ test("a prompt behind an unconfirmed request is told it waits for a check", asyn
   const f = await fixture(t, { capabilities: {}, admission: (_req, response) => response.destroy() });
   f.batches.push([incoming(1, "first")]);
   f.start();
-  await until(async () => (await f.disk()).chats?.alice?.pendingAdmission?.submitted, "uncertain request was not retained");
+  await until(() => f.posts.length === 1, "admission request missing");
+  await delay(300);
   f.batches.push([incoming(2, "second")]);
   await until(() => texts(f).some((text) => text.includes("an operator may need to check it")), "waiting notice missing");
   f.batches.push([incoming(3, "/status")]);
@@ -699,6 +700,61 @@ test("a prompt behind an unconfirmed request is told it waits for a check", asyn
   assert.ok(!texts(f).some((text) => /will run (?:next|in order)/.test(text)));
   assert.deepEqual((await f.disk()).chats.alice.queuedPrompts.map(({ request }) => request.prompt), ["second"]);
   assert.equal(f.posts.length, 1);
+});
+
+test("a prompt sent while the first is still being accepted gets the normal queued notice", async (t) => {
+  let accept;
+  const f = await fixture(t, { capabilities: {}, admission: (_req, response, turn, _state, json) => { accept = () => json(response, { turn }, 201); } });
+  f.batches.push([incoming(1, "first")]);
+  f.start();
+  await until(() => accept, "admission request missing");
+  f.batches.push([incoming(2, "second"), incoming(3, "/status")]);
+  await until(() => texts(f).some((text) => text.includes("Queued messages: 1. They will run in order.")), "status missing");
+  assert.equal(queuedNotices(f).length, 1);
+  assert.ok(!texts(f).some((text) => /operator/.test(text)));
+  accept();
+  await until(async () => (await f.disk()).chats.alice.turnDelivery?.turnId === "turn-1", "first turn was not recorded");
+});
+
+test("a prompt queued during a submission that gets lost is told once that it waits for a check", async (t) => {
+  let drop;
+  const f = await fixture(t, { capabilities: {}, admission: (_req, response) => { drop = () => response.destroy(); } });
+  f.batches.push([incoming(1, "first")]);
+  f.start();
+  await until(() => drop, "admission request missing");
+  f.batches.push([incoming(2, "second")]);
+  await until(() => queuedNotices(f).length === 1, "queued notice missing");
+  drop();
+  const corrections = () => texts(f).filter((text) => text.includes("an operator may need to check it")).length;
+  await until(corrections, "correction missing");
+  f.batches.push([incoming(3, "/status")]);
+  await until(() => texts(f).some((text) => text.includes("They are waiting for that request.")), "status missing");
+  assert.equal(corrections(), 1);
+  assert.equal(queuedNotices(f).length, 1);
+  assert.equal(f.posts.length, 1);
+});
+
+test("/status reports a request that was accepted while the status was being read", async (t) => {
+  let accept;
+  let gate;
+  let reading = false;
+  const f = await fixture(t, {
+    capabilities: {},
+    admission: (_req, response, turn, _state, json) => { accept = () => json(response, { turn }, 201); },
+    health: () => { reading = Boolean(gate); return gate; },
+  });
+  f.batches.push([incoming(1, "first")]);
+  f.start();
+  await until(() => accept, "admission request missing");
+  let release;
+  gate = new Promise((resolve) => { release = resolve; });
+  f.batches.push([incoming(2, "/status")]);
+  await until(() => reading, "status did not read the runtime");
+  accept();
+  await until(async () => (await f.disk()).chats.alice.activeTurnId === "turn-1", "first turn was not recorded");
+  release();
+  await until(() => texts(f).some((text) => text.includes("accepted_turn=turn-1")), "status missing");
+  assert.ok(!texts(f).some((text) => /cannot confirm|Turn admission is pending/.test(text)));
 });
 
 test("a full queue says the new prompt was not added", async (t) => {

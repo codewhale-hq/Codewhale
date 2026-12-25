@@ -491,7 +491,7 @@ async function enqueuePrompt(chatId, entry) {
     return waiting.length ? waiting.length - 1 : null;
   }
   if (waiting.length >= QUEUED_PROMPT_LIMIT) return "full";
-  await threadStore.patchChat(chatId, { queuedPrompts: [...waiting, { ...entry, noticed: true }] });
+  await threadStore.patchChat(chatId, { queuedPrompts: [...waiting, { ...entry, noticed: true, promised: !awaitsConfirmation(chatId, state) }] });
   return waiting.length + (state?.pendingAdmission?.blocked ? 1 : 0);
 }
 
@@ -525,14 +525,14 @@ function isBusyTurnConflict(error) {
   return error?.status === 409 && /has an active (?:turn|command)/i.test(String(error.message || ""));
 }
 
-function awaitsConfirmation(state) {
+function awaitsConfirmation(chatId, state) {
   const pending = state?.pendingAdmission;
-  return Boolean(pending?.submitted && !(pending.operationKey && supportsAdmissionRecovery()));
+  return Boolean(pending?.submitted && !submittingChats.has(chatId) && !(pending.operationKey && supportsAdmissionRecovery()));
 }
 
 async function sendQueuedNotice(chatId, ahead = 0) {
   try {
-    await sendText(chatId, awaitsConfirmation(chatSnapshot(chatId))
+    await sendText(chatId, awaitsConfirmation(chatId, chatSnapshot(chatId))
       ? "已保存。上一条请求尚未确认是否开始；确认之前，这条消息会一直等待，可能需要管理员检查。/ Saved. The earlier request has not been confirmed as started. This message waits until it is, and an operator may need to check it."
       : ahead
       ? `已排队，前面还有 ${ahead} 条消息，会按顺序自动运行。/ Queued behind ${ahead} earlier ${ahead === 1 ? "message" : "messages"}. It will run in order.`
@@ -542,6 +542,14 @@ async function sendQueuedNotice(chatId, ahead = 0) {
   }
 }
 
+async function correctQueuedNotice(chatId) {
+  const state = chatSnapshot(chatId);
+  const waiting = queuedPrompts(state);
+  if (!awaitsConfirmation(chatId, state) || !waiting.some((entry) => entry.promised)) return;
+  await threadStore.patchChat(chatId, { queuedPrompts: waiting.map((entry) => ({ ...entry, promised: false })) });
+  await sendQueuedNotice(chatId);
+}
+
 async function holdAdmission(chatId, pending) {
   if (pending.blocked && pending.noticed) return;
   await threadStore.patchChat(chatId, { pendingAdmission: { ...pending, blocked: true, noticed: true } });
@@ -549,6 +557,14 @@ async function holdAdmission(chatId, pending) {
 }
 
 async function reconcileAdmission(chatId) {
+  try {
+    await advanceAdmission(chatId);
+  } finally {
+    submittingChats.delete(chatId);
+  }
+}
+
+async function advanceAdmission(chatId) {
   let state = await threadStore.getChat(chatId);
   let pending = state?.pendingAdmission;
   if (!pending || !ownsRecovery(chatId, state)) return;
@@ -586,6 +602,7 @@ async function reconcileAdmission(chatId) {
   }
   if (!turn) {
     pending = { ...pending, submitted: true };
+    submittingChats.add(chatId);
     await threadStore.patchChat(chatId, { pendingAdmission: pending });
     try {
       const result = await runtimeJson(`/v1/threads/${encodeURIComponent(pending.threadId)}/turns`, { method: "POST", body: pending.request });
@@ -885,6 +902,7 @@ function startChatRecovery(chatId) {
           await reconcileAdmission(chatId);
           state = await threadStore.getChat(chatId);
           if (state.pendingAdmission) {
+            await correctQueuedNotice(chatId);
             if (state.pendingAdmission.submitted && !state.pendingAdmission.operationKey) return;
             await sleep(1000);
             continue;
@@ -983,25 +1001,25 @@ async function answerQuestion(chatId, text) {
 
 async function sendStatus(chatId) {
   try {
-    const state = await threadStore.getChat(chatId);
     const [health, runtimeInfo, workspace] = await Promise.all([
       runtimeJson("/health", { auth: false }),
       runtimeJson("/v1/runtime/info"),
       runtimeJson("/v1/workspace/status"),
     ]);
+    const approvals = await reissueApprovalCodes(chatId);
+    const state = await threadStore.getChat(chatId);
     const outputs = ownsRecovery(chatId, state) ? state?.turnDelivery?.outputs || [] : [];
     const queued = ownsRecovery(chatId, state) ? queuedPrompts(state).length + (state.pendingAdmission?.blocked ? 1 : 0) : 0;
     const held = outputs.filter((entry) => entry.status === "held").length;
     const unconfirmed = outputs.filter((entry) => entry.status === "unconfirmed").length;
-    const approvals = await reissueApprovalCodes(chatId);
     await sendText(
       chatId,
       [
         `user_id=${chatId}`,
         state?.pendingAdmission ? "Turn admission is pending; its original request is retained." : "",
-        awaitsConfirmation(state) ? "This Engine cannot confirm whether that request started. Later messages wait until an operator checks it." : "",
+        awaitsConfirmation(chatId, state) ? "This Engine cannot confirm whether that request started. Later messages wait until an operator checks it." : "",
         state?.activeTurnId && ownsRecovery(chatId, state) ? `accepted_turn=${state.activeTurnId}` : "",
-        queued ? (awaitsConfirmation(state) ? `排队中的消息：${queued} 条，正在等待上面的请求确认。/ Queued messages: ${queued}. They are waiting for that request.` : `排队中的消息：${queued} 条，会按顺序自动运行。/ Queued messages: ${queued}. They will run in order.`) : "",
+        queued ? (awaitsConfirmation(chatId, state) ? `排队中的消息：${queued} 条，正在等待上面的请求确认。/ Queued messages: ${queued}. They are waiting for that request.` : `排队中的消息：${queued} 条，会按顺序自动运行。/ Queued messages: ${queued}. They will run in order.`) : "",
         outputs.some((entry) => entry.status === "uncertain") || state?.retainedReplies?.length ? "A reply has unconfirmed API acceptance. It is retained for review and will not be resent automatically." : "",
         held ? `还有 ${held} 条回复未发送，回复「继续」查看。/ ${held} replies are waiting; reply 继续.` : "",
         unconfirmed ? `微信接受了 ${unconfirmed} 条回复但没有返回消息 ID，可能没有显示。/ WeChat accepted ${unconfirmed} replies without a message ID; they may not have been shown.` : "",
@@ -1182,6 +1200,7 @@ let botAccount = null;
 let stopping = false;
 let threadStore;
 const recoveryTasks = new Map();
+const submittingChats = new Set();
 const recoveryControllers = new Map();
 let runtimeCapabilities = {};
 
