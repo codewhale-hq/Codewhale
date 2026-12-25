@@ -37,8 +37,10 @@ mod names;
 pub mod oauth;
 mod order;
 pub mod plugin_bearer;
+mod pool_catalog_refresh;
 mod pool_connect;
 mod pool_refresh;
+pub use pool_catalog_refresh::revalidate_catalogs_unlocked;
 pub use pool_connect::{
     authenticate_tool_via_pool, call_app_tool_unlocked, call_tool_unlocked,
     call_tool_unlocked_with_cancel, connect_server_unlocked, read_ui_resource_unlocked,
@@ -4177,6 +4179,7 @@ enum McpToolCallStep {
     Call(Box<McpLeasedCall>),
     Wait(McpCallQueue),
     Connect(Box<pool_connect::McpConnectStep>),
+    Revalidate(Box<pool_catalog_refresh::PendingCatalogRefresh>),
 }
 
 fn mcp_call_error_retires_connection(error: &anyhow::Error) -> bool {
@@ -4275,7 +4278,7 @@ where
             McpToolCallStep::Done(result) => return Ok(result),
             McpToolCallStep::Call(call) => return call.run(None).await.result,
             McpToolCallStep::Wait(queue) => turn = Some(queue.wait().await.0),
-            McpToolCallStep::Connect(_) => {
+            McpToolCallStep::Connect(_) | McpToolCallStep::Revalidate(_) => {
                 anyhow::bail!("delegated connector is unavailable")
             }
         }
@@ -5897,7 +5900,7 @@ impl McpPool {
                 () = tx.closed() => break,
             }
             let Some(pool) = pool.upgrade() else { break };
-            let refreshed = pool.lock().await.revalidate_catalogs().await;
+            let refreshed = revalidate_catalogs_unlocked(&pool).await;
             if !refreshed.is_empty()
                 && tx
                     .send(McpSupervisorUpdate {
@@ -8178,7 +8181,7 @@ impl McpPool {
         &mut self,
         server_name: &str,
         uri: &str,
-        turn: Option<McpCallTurn>,
+        mut turn: Option<McpCallTurn>,
     ) -> Result<McpToolCallStep> {
         if !self.server_allowed(server_name) {
             return Err(McpAppError::forbidden(format!(
@@ -8196,19 +8199,18 @@ impl McpPool {
                 },
             )));
         }
+        match self
+            .take_single_catalog_refresh(server_name, &mut turn)
+            .await
+        {
+            Ok(Some(pending)) => return Ok(McpToolCallStep::Revalidate(Box::new(pending))),
+            Ok(None) => {}
+            Err(error) => return error.into_step(None),
+        }
         let conn = self
             .connections
             .get_mut(server_name)
             .ok_or_else(|| anyhow::anyhow!("MCP connection disappeared for {server_name}"))?;
-        if conn.catalog_needs_revalidation()
-            && !conn.call_lane_busy()
-            && let Err(error) = conn.revalidate_catalog().await
-        {
-            conn.state = ConnectionState::Disconnected;
-            return Err(McpAppError::upstream(format!(
-                "Failed to refresh MCP catalog for server '{server_name}': {error}"
-            )));
-        }
         if !conn.catalog_authorized() {
             return Err(McpAppError::forbidden(format!(
                 "MCP server '{server_name}' catalog is not authorized"
@@ -8254,7 +8256,7 @@ impl McpPool {
         server_name: &str,
         tool_name: &str,
         input: &serde_json::Value,
-        turn: Option<McpCallTurn>,
+        mut turn: Option<McpCallTurn>,
         retry: Option<Box<McpToolRoute>>,
     ) -> Result<McpToolCallStep> {
         if !self.server_allowed(server_name) {
@@ -8328,19 +8330,18 @@ impl McpPool {
                 },
             )));
         }
+        match self
+            .take_single_catalog_refresh(server_name, &mut turn)
+            .await
+        {
+            Ok(Some(pending)) => return Ok(McpToolCallStep::Revalidate(Box::new(pending))),
+            Ok(None) => {}
+            Err(error) => return error.into_step(None),
+        }
         let conn = self
             .connections
             .get_mut(server_name)
             .ok_or_else(|| anyhow::anyhow!("MCP connection disappeared for {server_name}"))?;
-        if conn.catalog_needs_revalidation()
-            && !conn.call_lane_busy()
-            && let Err(error) = conn.revalidate_catalog().await
-        {
-            conn.state = ConnectionState::Disconnected;
-            return Err(McpAppError::upstream(format!(
-                "Failed to refresh MCP catalog for server '{server_name}': {error}"
-            )));
-        }
         if !conn.catalog_authorized() {
             return Err(McpAppError::forbidden(format!(
                 "MCP server '{server_name}' catalog is not authorized"

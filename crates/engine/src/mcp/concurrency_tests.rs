@@ -680,3 +680,404 @@ async fn stale_session_reconnects_outside_pool_lock_and_connection_lost_does_not
     server.abort();
     Ok(())
 }
+
+struct GatedRefreshTransport {
+    pending: Mutex<VecDeque<(serde_json::Value, String)>>,
+    list_started: Arc<Notify>,
+    release_list: Arc<Semaphore>,
+    list_tools: std::result::Result<Vec<serde_json::Value>, String>,
+    call_count: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl McpTransport for GatedRefreshTransport {
+    async fn send(&mut self, msg: Vec<u8>) -> Result<()> {
+        let value: serde_json::Value = serde_json::from_slice(&msg)?;
+        let method = value
+            .get("method")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if method == "tools/call" {
+            self.call_count.fetch_add(1, AtomicOrdering::SeqCst);
+        }
+        if let Some(id) = value.get("id").cloned() {
+            self.pending.lock().unwrap().push_back((id, method));
+        }
+        Ok(())
+    }
+
+    async fn recv(&mut self) -> Result<Vec<u8>> {
+        let (id, method) = self
+            .pending
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| anyhow::anyhow!("unexpected recv with no pending request"))?;
+        if method == "tools/list" {
+            self.list_started.notify_waiters();
+            let _ = self.release_list.acquire().await;
+            match &self.list_tools {
+                Ok(tools) => {
+                    let frame = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "tools": tools },
+                    });
+                    return Ok(serde_json::to_vec(&frame)?);
+                }
+                Err(message) => anyhow::bail!("{message}"),
+            }
+        }
+        let frame = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "called": true },
+        });
+        Ok(serde_json::to_vec(&frame)?)
+    }
+}
+
+struct DynamicGrantAuth(Arc<std::sync::atomic::AtomicU64>);
+
+impl AuthContext for DynamicGrantAuth {
+    fn env(&self, _: &str) -> Option<String> {
+        None
+    }
+
+    fn mcp_bearer_generation(&self, _: &str, _: &str, _: &str) -> Option<u64> {
+        Some(self.0.load(AtomicOrdering::SeqCst))
+    }
+}
+
+fn gated_stale_connection(
+    pool: &McpPool,
+    name: &str,
+    config: McpServerConfig,
+    initial_tool: &str,
+    list_tools: std::result::Result<Vec<serde_json::Value>, String>,
+) -> (McpConnection, Arc<Notify>, Arc<Semaphore>, Arc<AtomicUsize>) {
+    let list_started = Arc::new(Notify::new());
+    let release_list = Arc::new(Semaphore::new(0));
+    let call_count = Arc::new(AtomicUsize::new(0));
+    let mut conn = McpConnection::ready_for_tests(name, config);
+    conn.transport = Box::new(GatedRefreshTransport {
+        pending: Mutex::new(VecDeque::new()),
+        list_started: Arc::clone(&list_started),
+        release_list: Arc::clone(&release_list),
+        list_tools,
+        call_count: Arc::clone(&call_count),
+    });
+    conn.server_capabilities = Some(McpServerCapabilities {
+        tools: true,
+        resources: false,
+        prompts: false,
+    });
+    conn.tools = vec![mock_tool(initial_tool)];
+    conn.catalog_generation = pool.current_catalog_generation();
+    conn.connect_sequence = 1;
+    conn.catalog_stale = true;
+    conn.auth_context = pool.auth_context();
+    (conn, list_started, release_list, call_count)
+}
+
+#[tokio::test]
+async fn slow_catalog_refresh_does_not_hold_pool_lock_or_block_healthy_server() -> Result<()> {
+    let mock_cfg: McpServerConfig = serde_json::from_value(json!({
+        "command": "mock",
+        "args": [],
+    }))?;
+    let mut pool = McpPool::new(McpConfig {
+        delegated_operations: Default::default(),
+        servers: HashMap::from([
+            ("slow".to_string(), mock_cfg.clone()),
+            ("fast".to_string(), mock_cfg.clone()),
+        ]),
+        timeouts: McpTimeouts::default(),
+    })
+    .with_backend(McpBackend::Rust);
+
+    let (slow_conn, list_started, release_list, slow_calls) = gated_stale_connection(
+        &pool,
+        "slow",
+        mock_cfg,
+        "run",
+        Ok(vec![
+            json!({"name": "run", "inputSchema": {"type": "object"}}),
+            json!({"name": "v2", "inputSchema": {"type": "object"}}),
+        ]),
+    );
+    let fast_conn = ready_fast_connection(&pool, "fast", json!({"fast": true}));
+    pool.connections.insert("slow".to_string(), slow_conn);
+    pool.connections.insert("fast".to_string(), fast_conn);
+    let pool = Arc::new(tokio::sync::Mutex::new(pool));
+
+    let refresh_pool = Arc::clone(&pool);
+    let refresh_task =
+        tokio::spawn(async move { revalidate_catalogs_unlocked(&refresh_pool).await });
+
+    tokio::time::timeout(Duration::from_secs(5), list_started.notified())
+        .await
+        .expect("refresh sent tools/list");
+
+    assert!(
+        pool.try_lock().is_ok(),
+        "pool lock must be free while catalog refresh waits on transport"
+    );
+
+    let fast = tokio::time::timeout(
+        Duration::from_secs(5),
+        call_tool_unlocked(&pool, "mcp_fast_run", json!({}), &[], None, |_| Ok(())),
+    )
+    .await
+    .expect("healthy server must not wait on catalog refresh")?;
+    assert_eq!(fast["fast"], true);
+
+    let queued_pool = Arc::clone(&pool);
+    let queued_call = tokio::spawn(async move {
+        call_tool_unlocked(&queued_pool, "mcp_slow_run", json!({}), &[], None, |_| {
+            Ok(())
+        })
+        .await
+    });
+    for _ in 0..32 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        slow_calls.load(AtomicOrdering::SeqCst),
+        0,
+        "same-server call must stay serialized behind in-flight catalog refresh"
+    );
+    assert!(pool.try_lock().is_ok());
+
+    release_list.add_permits(1);
+    let refreshed = tokio::time::timeout(Duration::from_secs(5), refresh_task)
+        .await
+        .expect("refresh finished")
+        .unwrap();
+    assert_eq!(refreshed, vec!["slow".to_string()]);
+
+    let queued_result = tokio::time::timeout(Duration::from_secs(5), queued_call)
+        .await
+        .expect("queued call finished after refresh")
+        .unwrap();
+    assert!(queued_result.is_err() || queued_result.unwrap()["called"] == true);
+
+    let guard = pool.lock().await;
+    let slow = guard.connections.get("slow").unwrap();
+    assert_eq!(slow.catalog_revision, 1);
+    assert!(slow.tools.iter().any(|tool| tool.name == "v2"));
+    assert!(!slow.catalog_stale);
+    Ok(())
+}
+
+#[tokio::test]
+async fn catalog_refresh_discards_stale_result_when_connection_generation_or_grant_changes()
+-> Result<()> {
+    let mock_cfg: McpServerConfig = serde_json::from_value(json!({
+        "command": "mock",
+        "args": [],
+    }))?;
+
+    let mut pool = McpPool::new(McpConfig {
+        delegated_operations: Default::default(),
+        servers: HashMap::from([("srv".to_string(), mock_cfg.clone())]),
+        timeouts: McpTimeouts::default(),
+    })
+    .with_backend(McpBackend::Rust);
+    let (conn, list_started, release_list, _) = gated_stale_connection(
+        &pool,
+        "srv",
+        mock_cfg.clone(),
+        "v1",
+        Ok(vec![
+            json!({"name": "stale_conn", "inputSchema": {"type": "object"}}),
+        ]),
+    );
+    pool.connections.insert("srv".to_string(), conn);
+    let pool = Arc::new(tokio::sync::Mutex::new(pool));
+    let p = Arc::clone(&pool);
+    let task = tokio::spawn(async move { revalidate_catalogs_unlocked(&p).await });
+    tokio::time::timeout(Duration::from_secs(5), list_started.notified())
+        .await
+        .expect("conn case started");
+    {
+        let mut guard = pool.lock().await;
+        let mut replacement = McpConnection::ready_for_tests("srv", mock_cfg.clone());
+        replacement.tools = vec![mock_tool("replacement")];
+        replacement.catalog_generation = guard.current_catalog_generation();
+        replacement.connect_sequence = 2;
+        replacement.auth_context = guard.auth_context();
+        guard.connections.insert("srv".to_string(), replacement);
+    }
+    release_list.add_permits(1);
+    assert!(task.await.unwrap().is_empty());
+    assert!(
+        pool.lock()
+            .await
+            .connections
+            .get("srv")
+            .unwrap()
+            .tools
+            .iter()
+            .any(|t| t.name == "replacement")
+    );
+
+    let mut pool = McpPool::new(McpConfig {
+        delegated_operations: Default::default(),
+        servers: HashMap::from([("srv".to_string(), mock_cfg.clone())]),
+        timeouts: McpTimeouts::default(),
+    })
+    .with_backend(McpBackend::Rust);
+    let (conn, list_started, release_list, _) = gated_stale_connection(
+        &pool,
+        "srv",
+        mock_cfg,
+        "v1",
+        Ok(vec![
+            json!({"name": "stale_gen", "inputSchema": {"type": "object"}}),
+        ]),
+    );
+    pool.connections.insert("srv".to_string(), conn);
+    let pool = Arc::new(tokio::sync::Mutex::new(pool));
+    let p = Arc::clone(&pool);
+    let task = tokio::spawn(async move { revalidate_catalogs_unlocked(&p).await });
+    tokio::time::timeout(Duration::from_secs(5), list_started.notified())
+        .await
+        .expect("gen case started");
+    pool.lock()
+        .await
+        .catalog_generation
+        .fetch_add(1, Ordering::SeqCst);
+    release_list.add_permits(1);
+    assert!(task.await.unwrap().is_empty());
+    assert!(
+        pool.lock()
+            .await
+            .connections
+            .get("srv")
+            .unwrap()
+            .tools
+            .iter()
+            .all(|t| t.name == "v1")
+    );
+
+    let grant_gen = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let auth: Arc<dyn AuthContext> = Arc::new(DynamicGrantAuth(Arc::clone(&grant_gen)));
+    let bearer_cfg: McpServerConfig = serde_json::from_value(json!({
+        "url": "https://fixture.example/mcp",
+        "bearer_token_env_var": "TOKEN",
+    }))?;
+    let mut pool = McpPool::new_with_auth_context(
+        McpConfig {
+            delegated_operations: Default::default(),
+            servers: HashMap::from([("srv".to_string(), bearer_cfg.clone())]),
+            timeouts: McpTimeouts::default(),
+        },
+        Arc::clone(&auth),
+    )
+    .with_backend(McpBackend::Rust);
+    let (mut conn, list_started, release_list, _) = gated_stale_connection(
+        &pool,
+        "srv",
+        bearer_cfg,
+        "v1",
+        Ok(vec![
+            json!({"name": "stale_grant", "inputSchema": {"type": "object"}}),
+        ]),
+    );
+    conn.workspace_generation = Some(1);
+    pool.connections.insert("srv".to_string(), conn);
+    let pool = Arc::new(tokio::sync::Mutex::new(pool));
+    let p = Arc::clone(&pool);
+    let task = tokio::spawn(async move { revalidate_catalogs_unlocked(&p).await });
+    tokio::time::timeout(Duration::from_secs(5), list_started.notified())
+        .await
+        .expect("grant case started");
+    grant_gen.store(2, AtomicOrdering::SeqCst);
+    release_list.add_permits(1);
+    assert!(task.await.unwrap().is_empty());
+    assert!(
+        pool.lock()
+            .await
+            .connections
+            .get("srv")
+            .unwrap()
+            .tools
+            .iter()
+            .all(|t| t.name == "v1")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_catalog_refresh_retires_matching_connection_but_not_replacement() -> Result<()> {
+    let mock_cfg: McpServerConfig = serde_json::from_value(json!({
+        "command": "mock",
+        "args": [],
+    }))?;
+
+    let mut pool = McpPool::new(McpConfig {
+        delegated_operations: Default::default(),
+        servers: HashMap::from([("srv".to_string(), mock_cfg.clone())]),
+        timeouts: McpTimeouts::default(),
+    })
+    .with_backend(McpBackend::Rust);
+    let (conn, list_started, release_list, _) = gated_stale_connection(
+        &pool,
+        "srv",
+        mock_cfg.clone(),
+        "v1",
+        Err("tools/list failed".to_string()),
+    );
+    pool.connections.insert("srv".to_string(), conn);
+    let pool = Arc::new(tokio::sync::Mutex::new(pool));
+    let p = Arc::clone(&pool);
+    let task = tokio::spawn(async move { revalidate_catalogs_unlocked(&p).await });
+    tokio::time::timeout(Duration::from_secs(5), list_started.notified())
+        .await
+        .expect("failing refresh started");
+    release_list.add_permits(1);
+    assert!(task.await.unwrap().is_empty());
+    assert_eq!(
+        pool.lock().await.connections.get("srv").unwrap().state(),
+        ConnectionState::Disconnected
+    );
+
+    let mut pool = McpPool::new(McpConfig {
+        delegated_operations: Default::default(),
+        servers: HashMap::from([("srv".to_string(), mock_cfg.clone())]),
+        timeouts: McpTimeouts::default(),
+    })
+    .with_backend(McpBackend::Rust);
+    let (conn, list_started, release_list, _) = gated_stale_connection(
+        &pool,
+        "srv",
+        mock_cfg.clone(),
+        "v1",
+        Err("old transport failed".to_string()),
+    );
+    pool.connections.insert("srv".to_string(), conn);
+    let pool = Arc::new(tokio::sync::Mutex::new(pool));
+    let p = Arc::clone(&pool);
+    let task = tokio::spawn(async move { revalidate_catalogs_unlocked(&p).await });
+    tokio::time::timeout(Duration::from_secs(5), list_started.notified())
+        .await
+        .expect("failing old refresh started");
+    {
+        let mut guard = pool.lock().await;
+        let mut replacement = McpConnection::ready_for_tests("srv", mock_cfg);
+        replacement.tools = vec![mock_tool("replacement")];
+        replacement.catalog_generation = guard.current_catalog_generation();
+        replacement.connect_sequence = 2;
+        replacement.auth_context = guard.auth_context();
+        guard.connections.insert("srv".to_string(), replacement);
+    }
+    release_list.add_permits(1);
+    assert!(task.await.unwrap().is_empty());
+    assert!(
+        pool.lock().await.connections.get("srv").unwrap().is_ready(),
+        "failed refresh on superseded connection must not retire replacement"
+    );
+    Ok(())
+}

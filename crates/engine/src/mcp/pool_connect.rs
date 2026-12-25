@@ -595,6 +595,12 @@ where
                 retry = connect_retry;
                 continue;
             }
+            McpToolCallStep::Revalidate(pending) => {
+                let (meta, outcome, next_request_id) = pending.run().await;
+                let mut guard = pool.lock().await;
+                let _ = guard.apply_catalog_revalidation(meta, outcome, next_request_id)?;
+                continue;
+            }
             McpToolCallStep::Call(call) => call,
         };
         let outcome = call.run(decision).await;
@@ -642,6 +648,17 @@ pub async fn read_ui_resource_unlocked(
             }
             McpToolCallStep::Connect(connect) => {
                 connect_server_unlocked(pool, &connect.server_name, &cancel).await?;
+            }
+            McpToolCallStep::Revalidate(pending) => {
+                let server = pending.meta.server_name.clone();
+                let (meta, outcome, next_request_id) = pending.run().await;
+                let mut guard = pool.lock().await;
+                if let Err(error) = guard.apply_catalog_revalidation(meta, outcome, next_request_id)
+                {
+                    return Err(McpAppError::upstream(format!(
+                        "Failed to refresh MCP catalog for server '{server}': {error}"
+                    )));
+                }
             }
             McpToolCallStep::Call(call) => {
                 let outcome = call.run(None).await;
@@ -724,6 +741,18 @@ pub async fn call_app_tool_unlocked(
                     return Err(reconnect_err);
                 }
                 retry = connect_retry;
+                continue;
+            }
+            McpToolCallStep::Revalidate(pending) => {
+                let server = pending.meta.server_name.clone();
+                let (meta, outcome, next_request_id) = pending.run().await;
+                let mut guard = pool.lock().await;
+                if let Err(error) = guard.apply_catalog_revalidation(meta, outcome, next_request_id)
+                {
+                    return Err(McpAppError::upstream(format!(
+                        "Failed to refresh MCP catalog for server '{server}': {error}"
+                    )));
+                }
                 continue;
             }
             McpToolCallStep::Call(call) => call,
