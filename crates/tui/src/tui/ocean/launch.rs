@@ -190,12 +190,91 @@ fn ink_contrast_floor(fg: Color, ui: &UiTheme) -> f32 {
 }
 
 fn scaled_level(level: u8, tier: u8) -> u8 {
-    match tier {
-        0 => level,
-        1 => level - level / 4,
-        2 => level / 2,
-        3 => level / 4,
-        _ => 0,
+    ((u16::from(level) * u16::from(tier) + 127) / 255) as u8
+}
+
+fn brightest_readable_tier(readable: impl Fn(u8) -> bool) -> Option<u8> {
+    if readable(255) {
+        return Some(255);
+    }
+    if !readable(0) {
+        return None;
+    }
+    let (mut dark, mut bright) = (0, 255);
+    while bright - dark > 1 {
+        let middle = dark + (bright - dark) / 2;
+        if readable(middle) {
+            dark = middle;
+        } else {
+            bright = middle;
+        }
+    }
+    Some(dark)
+}
+
+fn brighten_home_labels(
+    run: &mut [RowCellKind],
+    cells: &mut [ratatui::buffer::Cell],
+    depth: ColorDepth,
+    ui: &UiTheme,
+    water: impl Fn(usize, u8) -> Color,
+) {
+    if !run.iter().zip(cells.iter()).any(|(kind, cell)| {
+        matches!(kind, RowCellKind::Text { .. })
+            && (cell.fg == ui.text_body || cell.fg == ui.text_muted)
+    }) {
+        return;
+    }
+    let branch = cells.iter().any(|cell| {
+        matches!(cell.symbol(), "·" | "/") && [ui.text_muted, ui.text_soft].contains(&cell.fg)
+    });
+    for source in [
+        ui.text_body,
+        ui.text_muted,
+        ui.text_soft,
+        ui.accent_secondary,
+    ] {
+        if source == ui.accent_secondary && !branch {
+            continue;
+        }
+        let eligible = |cell: &ratatui::buffer::Cell| {
+            cell.fg == source && (cell.modifier - Modifier::BOLD).is_empty()
+        };
+        let mut brightest = None;
+        let mut peak = 0.0;
+        for (offset, (kind, cell)) in run.iter().zip(cells.iter()).enumerate() {
+            let RowCellKind::Text { level, ink, .. } = *kind else {
+                continue;
+            };
+            if !eligible(cell) {
+                continue;
+            }
+            let ground = water(offset, level);
+            if contrast_ratio(ink, ground).is_some_and(|ratio| ratio >= 4.5) {
+                continue;
+            }
+            if let Some(luma) = codewhale_ratatui::color::relative_luminance(ground)
+                && luma > peak
+            {
+                brightest = Some(ground);
+                peak = luma;
+            }
+        }
+        let Some(ground) = brightest else { continue };
+        let white = rgb(0xffffff);
+        let tint = if contrast_ratio(white, ground).is_some_and(|ratio| ratio >= 4.5) {
+            codewhale_palette::enforce_contrast(source, ground, 4.5)
+        } else {
+            white
+        };
+        for (kind, cell) in run.iter_mut().zip(cells.iter_mut()) {
+            if let RowCellKind::Text { ink, .. } = kind
+                && eligible(cell)
+            {
+                cell.set_fg(tint);
+                *ink = crate::tui::color_compat::project_ocean_ink(cell, cell.bg, depth, ui);
+            }
+        }
     }
 }
 
@@ -426,36 +505,53 @@ pub(super) fn paint(
                                     run_end = scan;
                                     scan += 1;
                                 }
-                                RowCellKind::OpenWater { is_space: true, .. } => {
+                                RowCellKind::OpenWater { is_space: true, .. }
+                                    if pending_spaces < 3 =>
+                                {
                                     pending_spaces += 1;
                                     scan += 1;
                                 }
                                 _ => break,
                             }
                         }
-                        let run = &row_cells[run_start..=run_end];
-                        let tier = [0u8, 1, 2, 3, 4].into_iter().find(|&tier| {
-                            run.iter().enumerate().all(|(offset, kind)| match *kind {
-                                RowCellKind::Text { level, ink, floor } => {
-                                    let x = area.left() + (run_start + offset) as u16;
-                                    let local_x = usize::from(x - viewport.x);
-                                    let ground = shade_at(local_x, scaled_level(level, tier));
-                                    contrast_ratio(ink, ground).is_some_and(|ratio| ratio >= floor)
-                                }
-                                _ => true,
-                            })
+                        let run = &mut row_cells[run_start..=run_end];
+                        let local_start = usize::from(area.left() - viewport.x) + run_start;
+                        if column.session_depth == 0 {
+                            let first = buf.index_of(area.left() + run_start as u16, y);
+                            brighten_home_labels(
+                                run,
+                                &mut buf.content[first..first + run.len()],
+                                depth,
+                                ui,
+                                |offset, level| shade_at(local_start + offset, level),
+                            );
+                        }
+                        let readable = |offset: usize, tier: u8| match run[offset] {
+                            RowCellKind::Text { level, ink, floor } => {
+                                let ground =
+                                    shade_at(local_start + offset, scaled_level(level, tier));
+                                contrast_ratio(ink, ground).is_some_and(|ratio| ratio >= floor)
+                            }
+                            _ => true,
+                        };
+                        let shared = brightest_readable_tier(|tier| {
+                            (0..run.len()).all(|offset| readable(offset, tier))
                         });
-                        if let Some(tier) = tier {
-                            for (offset, kind) in run.iter().enumerate() {
-                                let level = match *kind {
-                                    RowCellKind::Text { level, .. }
-                                    | RowCellKind::WideTail { level }
-                                    | RowCellKind::OpenWater { level, .. } => level,
-                                    RowCellKind::Ineligible => continue,
-                                };
+                        for (offset, kind) in run.iter().enumerate() {
+                            let level = match *kind {
+                                RowCellKind::Text { level, .. }
+                                | RowCellKind::WideTail { level }
+                                | RowCellKind::OpenWater { level, .. } => level,
+                                RowCellKind::Ineligible => continue,
+                            };
+                            if let Some(tier) = shared
+                                .or_else(|| brightest_readable_tier(|tier| readable(offset, tier)))
+                            {
                                 let x = area.left() + (run_start + offset) as u16;
-                                let local_x = usize::from(x - viewport.x);
-                                buf[(x, y)].set_bg(shade_at(local_x, scaled_level(level, tier)));
+                                buf[(x, y)].set_bg(shade_at(
+                                    local_start + offset,
+                                    scaled_level(level, tier),
+                                ));
                             }
                         }
                         idx = run_end + 1;
@@ -687,7 +783,7 @@ mod tests {
             let mut open = Buffer::empty(area);
             open.set_style(area, Style::new().bg(ui.surface_bg));
             let mut home = open.clone();
-            let mut muted_ref = open.clone();
+
             for y in [11u16, 12u16] {
                 for dx in 0..whale_len {
                     home[(whale_start + dx, y)]
@@ -718,16 +814,8 @@ mod tests {
 
             let line1_end = text_start + 33;
             let line2_end = text_start + 16;
-            for x in text_start..line1_end {
-                muted_ref[(x, 11)].set_char('a').set_fg(ui.text_muted);
-            }
-            for x in text_start..line2_end {
-                muted_ref[(x, 12)].set_char('a').set_fg(ui.text_muted);
-            }
-
             paint(idle(area), area, &mut open, depth, &ui, &facts);
             paint(idle(area), area, &mut home, depth, &ui, &facts);
-            paint(idle(area), area, &mut muted_ref, depth, &ui, &facts);
 
             for (y, end) in [(11u16, line1_end), (12u16, line2_end)] {
                 for x in whale_start..text_start {
@@ -739,8 +827,8 @@ mod tests {
                 for x in text_start..end {
                     assert_eq!(
                         home[(x, y)].bg,
-                        muted_ref[(x, y)].bg,
-                        "row {y} x={x} diverged from uniform run tier on {depth:?}"
+                        open[(x, y)].bg,
+                        "row {y} x={x} broke the open water on {depth:?}"
                     );
                     let cell = &home[(x, y)];
                     if symbol_needs_text_contrast(cell.symbol()) {
@@ -751,11 +839,14 @@ mod tests {
                 }
             }
             if depth == ColorDepth::TrueColor {
-                assert_ne!(home[(text_start, 11)].bg, open[(text_start, 11)].bg);
-                assert_ne!(
-                    home[(text_start + 10, 11)].bg,
-                    open[(text_start + 10, 11)].bg
-                );
+                let version = home[(text_start + 11, 11)].fg;
+                assert_ne!(version, ui.text_muted);
+                for x in text_start + 11..line1_end {
+                    if home[(x, 11)].symbol() != " " {
+                        assert_eq!(home[(x, 11)].fg, version);
+                    }
+                }
+                assert_eq!(home[(text_start, 11)].fg, ui.text_body);
             }
         }
     }
@@ -806,15 +897,15 @@ mod tests {
         );
 
         for x in 40..69 {
-            assert_ne!(
+            assert_eq!(
                 buf[(x, y)].bg,
                 open[(x, y)].bg,
-                "x={x} should share darkened run tier across literal dashes and nbsp"
+                "x={x} should preserve water across literal dashes and nbsp"
             );
         }
         assert_eq!(buf[(82, y)].bg, ui.surface_bg);
         assert_eq!(buf[(83, y)].bg, ui.surface_bg);
-        assert_ne!(buf[(84, y)].bg, open[(84, y)].bg);
+        assert_eq!(buf[(84, y)].bg, open[(84, y)].bg);
         for x in 86..92 {
             assert_eq!(
                 buf[(x, y)].bg,
@@ -857,6 +948,79 @@ mod tests {
                 );
                 assert!(contrast_ratio(ink, cell.bg).unwrap() >= 4.5);
             }
+        }
+    }
+    #[test]
+    fn letters_keep_readable_water_and_never_a_flat_box() {
+        let area = Rect::new(0, 0, 130, 36);
+        let ui = codewhale_palette::UNDERWATER_UI_THEME;
+        let facts = OceanPaintFacts::new(ui.surface_bg);
+        for depth in [ColorDepth::TrueColor, ColorDepth::Ansi256] {
+            let mut open = Buffer::empty(area);
+            open.set_style(area, Style::new().bg(ui.surface_bg));
+            let blank = open.clone();
+            paint(idle(area), area, &mut open, depth, &ui, &facts);
+            for ink in [ui.text_body, ui.text_soft, ui.text_muted] {
+                let mut text = blank.clone();
+                for cell in &mut text.content {
+                    cell.set_char('x').set_fg(ink);
+                }
+                paint(idle(area), area, &mut text, depth, &ui, &facts);
+                for (letters, water_row) in text.content.chunks(130).zip(open.content.chunks(130)) {
+                    let all_readable = letters.iter().zip(water_row).all(|(letter, water)| {
+                        let projected = crate::tui::color_compat::project_ocean_ink(
+                            letter,
+                            ui.surface_bg,
+                            depth,
+                            &ui,
+                        );
+                        contrast_ratio(projected, water.bg).unwrap() >= 4.5
+                    });
+                    for (letter, water) in letters.iter().zip(water_row) {
+                        assert_ne!(letter.bg, ui.surface_bg, "{ink:?} on {depth:?}");
+                        let mut original = letter.clone();
+                        original.set_bg(ui.surface_bg);
+                        let measured = crate::tui::color_compat::project_ocean_ink(
+                            &original,
+                            ui.surface_bg,
+                            depth,
+                            &ui,
+                        );
+                        assert!(
+                            contrast_ratio(measured, letter.bg).unwrap() >= 4.5,
+                            "{ink:?} on {:?} at {depth:?}",
+                            letter.bg
+                        );
+                        if all_readable {
+                            assert_eq!(letter.bg, water.bg, "{ink:?} at {depth:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn home_keeps_status_colors_and_leaves_wide_gaps_open() {
+        let area = Rect::new(2, 3, 130, 36);
+        let ui = codewhale_palette::UNDERWATER_UI_THEME;
+        let facts = OceanPaintFacts::new(ui.surface_bg);
+        for depth in [ColorDepth::TrueColor, ColorDepth::Ansi256] {
+            let mut open = Buffer::empty(area);
+            open.set_style(area, Style::new().bg(ui.surface_bg));
+            let mut home = open.clone();
+            home.set_string(64, 5, "file", Style::new().fg(ui.text_body));
+            home.set_string(72, 5, "warn", Style::new().fg(ui.warning));
+            home.set_string(78, 5, "edit", Style::new().fg(ui.text_muted).underlined());
+            home.set_string(84, 5, "main", Style::new().fg(ui.accent_secondary));
+            paint(idle(area), area, &mut open, depth, &ui, &facts);
+            paint(idle(area), area, &mut home, depth, &ui, &facts);
+            for x in 68..72 {
+                assert_eq!(home[(x, 5)].bg, open[(x, 5)].bg);
+            }
+            assert_eq!(home[(72, 5)].fg, ui.warning);
+            assert_eq!(home[(78, 5)].fg, ui.text_muted);
+            assert_eq!(home[(84, 5)].fg, ui.accent_secondary);
         }
     }
 }
