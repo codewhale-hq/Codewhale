@@ -109,6 +109,9 @@ codewhale-skills = { path = "../skills", version = "0.10.6" }
 codewhale-util = { path = "../util", version = "0.10.6" }
 codewhale-tui-kit = { path = "../tui-kit", version = "0.10.6" }
 codewhale-tui-persistence = { path = "../tui-persistence", version = "0.10.6" }
+codewhale-tui-clipboard = { path = "../tui-clipboard", version = "0.10.6" }
+codewhale-integrations = { path = "../integrations", version = "0.10.6" }
+codewhale-tui-support = { path = "../tui-support", version = "0.10.6" }
 codewhale-error-taxonomy = { path = "../error-taxonomy", version = "0.10.6" }
 codewhale-tools = { path = "../tools", version = "0.10.6" }
 codewhale-workflow = { path = "../workflow", version = "0.10.6" }
@@ -153,8 +156,6 @@ webbrowser = "1.0"
 shlex = "2.0.1"
 ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
-htmd = "0.5.4"
-parking_lot = "0.12"
 sha2.workspace = true
 semver.workspace = true
 codewhale-localization = { path = "../localization", version = "0.10.6" }
@@ -166,6 +167,8 @@ codewhale-build-support = { path = "../build-support", version = "0.10.6" }
 codewhale-engine = { path = "../engine", version = "0.10.6", features = ["test-support"] }
 codewhale-skills = { path = "../skills", version = "0.10.6", features = ["test-support"] }
 codewhale-tui-kit = { path = "../tui-kit", version = "0.10.6", features = ["test-support"] }
+codewhale-tui-clipboard = { path = "../tui-clipboard", version = "0.10.6", features = ["test-support"] }
+codewhale-tui-support = { path = "../tui-support", version = "0.10.6", features = ["test-support"] }
 codewhale-dependencies = { path = "../dependencies", version = "0.10.6", features = ["test-support"] }
 codewhale-error-taxonomy = { path = "../error-taxonomy", version = "0.10.6", features = ["test-support"] }
 codewhale-lsp = { path = "../lsp", version = "0.10.6", features = ["test-support"] }
@@ -203,10 +206,6 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = ["Wdk_Storage_FileSystem", "Win32_System_IO", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_SystemServices", "Win32_System_WindowsProgramming"] }
-
-
-[target.'cfg(any(target_os = "macos", target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))'.dependencies]
-arboard = { version = "3.4", features = ["wayland-data-control"] }
 
 [target.'cfg(not(target_env = "ohos"))'.dependencies]
 portable-pty = "0.9"

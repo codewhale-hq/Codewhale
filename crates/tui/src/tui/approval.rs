@@ -47,11 +47,12 @@ use codewhale_sandbox::SandboxPolicy;
 #[cfg(test)]
 use crossterm::event::KeyEvent;
 
-mod ask_rules;
 mod elevation;
 pub mod policy;
-mod previews;
 mod view;
+
+use codewhale_tui_support::approval::ask_rules;
+use codewhale_tui_support::approval::previews;
 
 pub use ask_rules::PermissionRuleSavePreview;
 #[cfg(test)]

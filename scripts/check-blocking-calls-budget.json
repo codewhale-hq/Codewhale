@@ -542,16 +542,16 @@
   "crates/tui/src/fleet_results.rs": {
     "path_canonicalize": 1
   },
-  "crates/tui/src/integrations/dsh/bundle.rs": {
+  "crates/integrations/src/dsh/bundle.rs": {
     "std_fs": 12
   },
-  "crates/tui/src/integrations/dsh/detect.rs": {
+  "crates/integrations/src/dsh/detect.rs": {
     "std_fs": 3
   },
-  "crates/tui/src/integrations/dsh/mod.rs": {
+  "crates/integrations/src/dsh/mod.rs": {
     "std_fs": 7
   },
-  "crates/tui/src/integrations/dsh/receipt.rs": {
+  "crates/integrations/src/dsh/receipt.rs": {
     "std_fs": 5
   },
   "crates/tui/src/lib.rs": {
@@ -562,13 +562,13 @@
   "crates/tui/src/tui/app/init.rs": {
     "std_fs": 1
   },
-  "crates/tui/src/tui/file_frecency.rs": {
+  "crates/tui-support/src/file_frecency.rs": {
     "std_fs": 1
   },
   "crates/tui/src/tui/file_mention.rs": {
     "std_fs": 5
   },
-  "crates/tui/src/tui/file_tree.rs": {
+  "crates/tui-support/src/file_tree.rs": {
     "std_fs": 1
   },
   "crates/tui/src/tui/history.rs": {

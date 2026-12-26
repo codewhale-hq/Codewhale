@@ -753,7 +753,7 @@ fn deliver_fleet_draft_result(
     app.needs_redraw = true;
 }
 
-// `format_*` chip/message builders moved to `tui/format_helpers.rs`.
+// `format_*` chip/message builders moved to `codewhale_tui_support::format_helpers`.
 
 fn is_work_graph_mutation_tool(name: &str) -> bool {
     matches!(

@@ -146,7 +146,7 @@ fn observation(result: CommandResult, app: &App) -> Value {
 }
 
 fn dispatch(app: &mut App, command: &str) -> Value {
-    app.clipboard = ClipboardHandler::new();
+    app.clipboard = ClipboardHandler::detected_for_test();
     let before_messages = app.api_messages.clone();
     let before_plan = app.plan_state.try_lock().unwrap().snapshot();
     let before_session = app.current_session_id.clone();
@@ -226,7 +226,7 @@ fn baseline_observations() -> Value {
             );
         }
         for (transport, clipboard) in [
-            ("native", ClipboardHandler::new()),
+            ("native", ClipboardHandler::detected_for_test()),
             ("queued", ClipboardHandler::terminal_only_for_test()),
             ("failed", ClipboardHandler::unavailable_for_test(false)),
         ] {
@@ -236,7 +236,7 @@ fn baseline_observations() -> Value {
         }
         let plan = app.plan_state.clone();
         let _guard = plan.try_lock().unwrap();
-        app.clipboard = ClipboardHandler::new();
+        app.clipboard = ClipboardHandler::detected_for_test();
         let busy = execute("/structcopy plan stdout", &mut app);
         assert!(busy.is_error);
         assert!(app.clipboard.last_written_text().is_none());
@@ -486,7 +486,7 @@ fn structcopy_public_workflow_preserves_payload_across_locales_and_transports() 
             assert_eq!(stdout["clipboard"], Value::Null);
             for (clipboard, id) in [
                 (
-                    ClipboardHandler::new(),
+                    ClipboardHandler::detected_for_test(),
                     MessageId::CmdStructcopyClipboardAccepted,
                 ),
                 (

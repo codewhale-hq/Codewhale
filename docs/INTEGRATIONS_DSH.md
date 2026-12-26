@@ -16,7 +16,7 @@ the pinned import fixture's `0.1.7-alpha.2` (commit `00102833`) is a static
 import reference only, not a launcher qualification. DSH is a developer
 preview that warns of compatibility-breaking changes.
 
-What the code enforces (`crates/tui/src/integrations/dsh/detect.rs`): an older
+What the code enforces (`crates/integrations/src/dsh/detect.rs`): an older
 `dsh`, or any `dsh` that does not advertise `--patch`, is `incompatible` and
 refused. A newer `dsh` that parses and advertises `--patch` is reported as
 `stale-version`: a connected profile still launches, unverified. The version is

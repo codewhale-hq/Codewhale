@@ -1407,6 +1407,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "codewhale-integrations"
+version = "0.10.6"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "codewhale-config",
+ "codewhale-engine",
+ "codewhale-palette",
+ "codewhale-runtime",
+ "dirs 7.0.0",
+ "ratatui",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+]
+
+[[package]]
 name = "codewhale-lane"
 version = "0.10.6"
 dependencies = [
@@ -1909,7 +1929,6 @@ version = "0.10.6"
 dependencies = [
  "ansi-to-tui",
  "anyhow",
- "arboard",
  "async-stream",
  "async-trait",
  "axum",
@@ -1930,6 +1949,7 @@ dependencies = [
  "codewhale-error-taxonomy",
  "codewhale-execpolicy",
  "codewhale-hooks",
+ "codewhale-integrations",
  "codewhale-lane",
  "codewhale-localization",
  "codewhale-lsp",
@@ -1952,8 +1972,10 @@ dependencies = [
  "codewhale-snapshot",
  "codewhale-telemetry",
  "codewhale-tools",
+ "codewhale-tui-clipboard",
  "codewhale-tui-kit",
  "codewhale-tui-persistence",
+ "codewhale-tui-support",
  "codewhale-util",
  "codewhale-workflow",
  "colored",
@@ -1963,13 +1985,11 @@ dependencies = [
  "dotenvy",
  "flate2",
  "futures-util",
- "htmd",
  "ignore",
  "image",
  "libc",
  "objc2",
  "objc2-foundation",
- "parking_lot 0.12.5",
  "portable-pty",
  "ratatui",
  "regex",
@@ -2006,6 +2026,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "codewhale-tui-clipboard"
+version = "0.10.6"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "base64 0.23.1",
+ "codewhale-engine",
+ "codewhale-paths",
+ "codewhale-runtime",
+ "codewhale-util",
+ "htmd",
+ "image",
+ "portable-pty",
+ "tempfile",
+ "tracing",
+ "wait-timeout",
+]
+
+[[package]]
 name = "codewhale-tui-kit"
 version = "0.10.6"
 dependencies = [
@@ -2033,6 +2072,37 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "codewhale-tui-support"
+version = "0.10.6"
+dependencies = [
+ "anyhow",
+ "codewhale-agent-contract",
+ "codewhale-config",
+ "codewhale-dependencies",
+ "codewhale-engine",
+ "codewhale-execpolicy",
+ "codewhale-localization",
+ "codewhale-models",
+ "codewhale-palette",
+ "codewhale-runtime",
+ "codewhale-sanitize",
+ "codewhale-tools",
+ "codewhale-tui-kit",
+ "codewhale-util",
+ "image",
+ "parking_lot 0.12.5",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "shlex 2.0.1",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

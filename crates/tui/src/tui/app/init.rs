@@ -1104,7 +1104,10 @@ impl App {
                     config,
                 )
                 .suspended_allow_warnings,
+            #[cfg(not(test))]
             clipboard: ClipboardHandler::new(),
+            #[cfg(test)]
+            clipboard: ClipboardHandler::detected_for_test(),
             approval_session_approved: HashSet::new(),
             approval_session_denied: HashSet::new(),
             approval_mode: if yolo_compat {

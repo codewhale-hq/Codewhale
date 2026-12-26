@@ -776,7 +776,7 @@ const SCREENCAPTURE_TEMP_DIR_MARKERS: [&str; 2] = ["Temporary Items", "screencap
 const SCREENCAPTURE_TEMP_DIR_COMPACT: &str = "TemporaryItems";
 
 /// Stable per-session directory for stabilized screencapture files. Follows
-/// the same home-first convention as `clipboard.rs`'s clipboard-images dir.
+/// the same home-first convention as `codewhale-tui-clipboard`'s images dir.
 pub(crate) fn screenshot_stabilization_dir(workspace: &Path) -> PathBuf {
     match codewhale_paths::user_home() {
         Some(home) => home.join(".codewhale").join("attachments"),
