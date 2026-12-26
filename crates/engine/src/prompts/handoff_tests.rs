@@ -1,4 +1,4 @@
-use super::{load_handoff_block, system_prompt_flat_text, system_prompt_for_mode_with_context};
+use super::load_handoff_block;
 use tempfile::tempdir;
 
 #[test]
@@ -17,6 +17,7 @@ fn a_regular_relay_file_loads_from_either_path() {
 #[cfg(unix)]
 #[test]
 fn relay_files_are_not_read_through_links() {
+    use super::{system_prompt_flat_text, system_prompt_for_mode_with_context};
     use std::os::unix::fs::symlink;
     for directory in [".codewhale", ".deepseek"] {
         for linked_directory in [false, true] {

@@ -4891,56 +4891,16 @@ fn killed_shell_does_not_wait_for_blocked_reader_threads() {
     let stdout_thread = std::thread::spawn(move || {
         let _ = release_rx.recv();
     });
-    let now = std::time::Instant::now();
-    let mut shell = BackgroundShell {
-        id: "killed-reader".to_string(),
-        owner_session_id: "windows-test-session".to_string(),
-        command: "test".to_string(),
-        description: None,
-        working_dir: std::path::PathBuf::from("."),
-        status: ShellStatus::Killed,
-        exit_code: None,
-        started_at: now,
-        started_at_utc: chrono::Utc::now(),
-        finished_at: Some(now),
-        finished_at_utc: Some(chrono::Utc::now()),
-        cause: Some(ShellTerminationCause::Killed),
-        background: true,
-        last_output_at: now,
-        last_observed_output_len: 0,
-        sandbox_type: SandboxType::None,
-        ownership: ShellOwnership::Managed,
-        linked_task_id: None,
-        owner_agent: None,
-        origin_tool_call_id: None,
-        origin_turn_id: None,
-        stdout_buffer: super::new_shared_raw_output(),
-        stderr_buffer: None,
-        heavy_permit: None,
-        scratch: None,
-        stdout_cursor: 0,
-        stderr_cursor: 0,
-        stdout_decoder: ShellStreamDecoder::default(),
-        stderr_decoder: ShellStreamDecoder::default(),
-        completion_reported: false,
-        bounded_output: None,
-        stdin: None,
-        pty_master: None,
-        terminal_size: None,
-        child: None,
-        windows_job: None,
-        stdout_thread: Some(stdout_thread),
-        stderr_thread: None,
-        stdout_reader_completed: Arc::new(AtomicBool::new(false)),
-        stderr_reader_completed: None,
-        work_lifecycle: None,
-        lifecycle_seq: 0,
-        last_lifecycle_status: None,
-        last_lifecycle_bytes: 0,
-        wait_failed: false,
-        terminal_exit_confirmed: false,
-        hold: None,
-    };
+    let mut shell = completed_shell_with_reader(
+        super::new_shared_raw_output(),
+        Arc::new(AtomicBool::new(false)),
+    );
+    shell.id = "killed-reader".to_string();
+    shell.owner_session_id = "windows-test-session".to_string();
+    shell.status = ShellStatus::Killed;
+    shell.exit_code = None;
+    shell.cause = Some(ShellTerminationCause::Killed);
+    shell.stdout_thread = Some(stdout_thread);
 
     let started = std::time::Instant::now();
     shell.finish_child();
