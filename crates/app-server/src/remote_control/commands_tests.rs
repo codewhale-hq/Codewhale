@@ -285,7 +285,16 @@ async fn only_messages_sent_while_it_is_on_reach_the_session() {
     let (event_tx, mut events) = mpsc::unbounded_channel();
     let worker = tokio::spawn(async move {
         let mut phase = RelayPhase::Enrolling;
-        relay_worker(start, None, worker_rx, event_tx, &mut phase, binding).await
+        relay_worker(
+            start,
+            None,
+            Default::default(),
+            worker_rx,
+            event_tx,
+            &mut phase,
+            binding,
+        )
+        .await
     });
     assert!(matches!(
         next(&mut events).await,
@@ -339,7 +348,16 @@ async fn a_dropped_connection_keeps_what_was_sent_while_it_was_on() {
     let (event_tx, mut events) = mpsc::unbounded_channel();
     let worker = tokio::spawn(async move {
         let mut phase = RelayPhase::Enrolling;
-        relay_worker(start, None, worker_rx, event_tx, &mut phase, binding).await
+        relay_worker(
+            start,
+            None,
+            Default::default(),
+            worker_rx,
+            event_tx,
+            &mut phase,
+            binding,
+        )
+        .await
     });
     assert!(matches!(
         next(&mut events).await,
@@ -415,9 +433,17 @@ async fn an_approval_from_another_account_is_not_saved() {
     let (_worker_tx, worker_rx) = mpsc::unbounded_channel();
     let (event_tx, _events) = mpsc::unbounded_channel();
     let mut phase = RelayPhase::Enrolling;
-    let error = relay_worker(start, None, worker_rx, event_tx, &mut phase, binding)
-        .await
-        .unwrap_err();
+    let error = relay_worker(
+        start,
+        None,
+        Default::default(),
+        worker_rx,
+        event_tx,
+        &mut phase,
+        binding,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(error, runner_account::STALE);
     assert!(load_persisted_enrollment().unwrap().is_none());
 }
@@ -436,9 +462,17 @@ async fn a_folder_saved_for_another_account_asks_for_approval_again() {
     let (_worker_tx, worker_rx) = mpsc::unbounded_channel();
     let (event_tx, _events) = mpsc::unbounded_channel();
     let mut phase = RelayPhase::Enrolling;
-    relay_worker(start, None, worker_rx, event_tx, &mut phase, binding)
-        .await
-        .unwrap_err();
+    relay_worker(
+        start,
+        None,
+        Default::default(),
+        worker_rx,
+        event_tx,
+        &mut phase,
+        binding,
+    )
+    .await
+    .unwrap_err();
     let paths = local
         .server
         .received_requests()
@@ -523,7 +557,16 @@ async fn unlinking_a_shared_conversation_while_connected_returns_revoked() {
     let (event_tx, mut events) = mpsc::unbounded_channel();
     let worker = tokio::spawn(async move {
         let mut phase = RelayPhase::Enrolling;
-        relay_worker(start, None, worker_rx, event_tx, &mut phase, binding).await
+        relay_worker(
+            start,
+            None,
+            Default::default(),
+            worker_rx,
+            event_tx,
+            &mut phase,
+            binding,
+        )
+        .await
     });
     assert!(matches!(
         next(&mut events).await,
@@ -567,9 +610,17 @@ async fn reconnecting_an_unlinked_shared_conversation_returns_revoked() {
     let (_worker_tx, worker_rx) = mpsc::unbounded_channel();
     let (event_tx, _events) = mpsc::unbounded_channel();
     let mut phase = RelayPhase::Enrolling;
-    let error = relay_worker(start, None, worker_rx, event_tx, &mut phase, binding)
-        .await
-        .unwrap_err();
+    let error = relay_worker(
+        start,
+        None,
+        Default::default(),
+        worker_rx,
+        event_tx,
+        &mut phase,
+        binding,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(error, runner_account::REVOKED);
     assert!(load_persisted_enrollment().unwrap().is_none());
     let paths = local
@@ -589,9 +640,17 @@ async fn reconnecting_an_unlinked_shared_conversation_returns_revoked() {
     let (_worker_tx, worker_rx) = mpsc::unbounded_channel();
     let (event_tx, _events) = mpsc::unbounded_channel();
     let mut phase = RelayPhase::Enrolling;
-    let error = relay_worker(lapsed, None, worker_rx, event_tx, &mut phase, binding)
-        .await
-        .unwrap_err();
+    let error = relay_worker(
+        lapsed,
+        None,
+        Default::default(),
+        worker_rx,
+        event_tx,
+        &mut phase,
+        binding,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(error, runner_account::REVOKED);
     assert!(load_persisted_enrollment().unwrap().is_none());
 
@@ -604,6 +663,7 @@ async fn reconnecting_an_unlinked_shared_conversation_returns_revoked() {
     let error = relay_worker(
         other_account,
         None,
+        Default::default(),
         worker_rx,
         event_tx,
         &mut phase,
@@ -619,9 +679,17 @@ async fn reconnecting_an_unlinked_shared_conversation_returns_revoked() {
     let (_worker_tx, worker_rx) = mpsc::unbounded_channel();
     let (event_tx, _events) = mpsc::unbounded_channel();
     let mut phase = RelayPhase::Enrolling;
-    relay_worker(fresh, None, worker_rx, event_tx, &mut phase, binding)
-        .await
-        .unwrap_err();
+    relay_worker(
+        fresh,
+        None,
+        Default::default(),
+        worker_rx,
+        event_tx,
+        &mut phase,
+        binding,
+    )
+    .await
+    .unwrap_err();
     let paths = local
         .server
         .received_requests()

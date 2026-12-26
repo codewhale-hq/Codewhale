@@ -699,10 +699,20 @@ impl Relay {
                 return Some(end);
             }
         }
+        if self.reconnect_at.is_none() && self.controller.status() == Status::Failed {
+            let error = self.controller.status_detail.clone();
+            if let Some(end) = self.retry(&error) {
+                return Some(end);
+            }
+        }
         if self.reconnect_at.is_some_and(|at| Instant::now() >= at) {
             self.reconnect_at = None;
             if self.controller.active_run.is_some() {
-                self.carried.clone_from(&self.current_turn);
+                let unsent = self.controller.deferred_classic_terminal.take();
+                self.carried = self
+                    .current_turn
+                    .clone()
+                    .or(unsent.map(|ending| ending.turn_id));
             }
             self.controller = RemoteControlController::default();
             self.controller.carried_turn.clone_from(&self.carried);

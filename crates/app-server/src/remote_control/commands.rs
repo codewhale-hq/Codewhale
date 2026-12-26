@@ -260,6 +260,10 @@ pub(super) fn transient(error: &str) -> bool {
             .any(|status| error.contains(&format!("rejected a request {status}")))
 }
 
+pub(super) fn worth_repolling(error: &str, patient: bool) -> bool {
+    (patient && transient(error)) || error.contains("rejected a request (429 ")
+}
+
 pub(super) async fn acknowledge(
     client: &Client,
     enrollment: &LiveEnrollment,

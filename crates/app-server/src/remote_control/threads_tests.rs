@@ -769,6 +769,44 @@ async fn a_carried_reply_that_ends_after_the_snapshot_is_still_finished() {
 }
 
 #[tokio::test]
+async fn a_failure_the_relay_never_announced_reconnects_and_carries_the_unsent_ending() {
+    let mut reconnected = Reconnected::mid_reply().await;
+    let relay = &mut reconnected.relay;
+    relay.attached_once = true;
+    relay.carried = None;
+    let journal = relay.controller.journal.as_ref().unwrap().path.clone();
+    inject_journal_persist_failures(&journal, 2);
+    relay
+        .controller
+        .upload_envelope(RUN, "session.snapshot", None, json!({ "messages": [] }));
+    assert_eq!(relay.controller.status(), Status::Failed);
+
+    assert!(relay.pump().await.is_none());
+    let shown = relay.session.status.lock().clone();
+    assert_eq!(shown.state, ThreadRemoteState::Connecting);
+    assert_eq!(shown.reason, Some(ThreadRemoteReason::Reconnecting));
+    assert!(relay.reconnect_at.is_some());
+
+    relay.controller.active_run = Some(ActiveRelayRun {
+        run_id: RUN.to_string(),
+        turn_id: reconnected.turn_id.clone(),
+    });
+    relay.controller.deferred_classic_terminal = Some(DeferredClassicTerminal {
+        run_id: RUN.to_string(),
+        turn_id: reconnected.turn_id.clone(),
+        pending_envelopes: Vec::new(),
+    });
+    std::fs::write(&relay.host.journal_dir, "not a folder").unwrap();
+    relay.reconnect_at = Some(Instant::now());
+    assert!(relay.pump().await.is_none());
+    assert_eq!(
+        relay.carried.as_deref(),
+        Some(reconnected.turn_id.as_str()),
+        "the next connection must still report how the turn ended"
+    );
+}
+
+#[tokio::test]
 async fn signing_out_or_switching_account_turns_it_off() {
     let rig = Rig::on(false).await;
     *rig.account.lock() = None;
