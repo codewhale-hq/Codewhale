@@ -21,6 +21,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
+mod replay_tail;
+
+pub use replay_tail::FleetEventReplayTail;
+#[cfg(any(test, feature = "test-support"))]
+pub use replay_tail::FleetReplayTailStats;
+
 const FLEET_DIR: &str = ".codewhale";
 const FLEET_LEDGER_FILE: &str = "fleet.jsonl";
 const FLEET_LEDGER_LOCK_FILE: &str = "fleet.lock";
@@ -1796,126 +1802,6 @@ impl FleetLedger {
         self.with_read_lock(|| self.rebuild_state_unlocked())
     }
 
-    /// Read one bounded page from the durable Fleet transition history.
-    ///
-    /// A cursor is the opaque digest of a ledger transition, not a global
-    /// worker sequence. That distinction matters because worker `seq` values
-    /// restart for each `(worker, task)` lifecycle. Recent cursors survive a
-    /// process restart and normal appends. Ledger compaction may intentionally
-    /// discard old history; in that case callers receive `CursorUnavailable`
-    /// and must reload the current run projection instead of silently skipping
-    /// an unknown gap.
-    pub fn replay_events(
-        &self,
-        run_id: &FleetRunId,
-        after: Option<&str>,
-        limit: usize,
-    ) -> std::result::Result<FleetEventReplay, FleetEventReplayError> {
-        let (run_exists, all_events, history_compacted) = self
-            .with_read_lock(|| self.scan_runtime_events_unlocked(run_id))
-            .map_err(|error| FleetEventReplayError::Storage {
-                message: error.to_string(),
-            })?;
-        if !run_exists {
-            return Err(FleetEventReplayError::UnknownRun {
-                run_id: run_id.0.clone(),
-            });
-        }
-
-        let limit = limit.clamp(1, 1_000);
-        let (events, has_more, history_truncated) = if let Some(after) = after {
-            let after = after.replacen("_tail-", "_tail_", 1);
-            let Some(position) = all_events.iter().position(|event| event.cursor == after) else {
-                return Err(FleetEventReplayError::CursorUnavailable {
-                    run_id: run_id.0.clone(),
-                });
-            };
-            let remaining = &all_events[position.saturating_add(1)..];
-            (
-                remaining.iter().take(limit).cloned().collect::<Vec<_>>(),
-                remaining.len() > limit,
-                false,
-            )
-        } else {
-            let start = all_events.len().saturating_sub(limit);
-            (
-                all_events[start..].to_vec(),
-                false,
-                start > 0 || history_compacted,
-            )
-        };
-        let next_cursor = events.last().map(|event| event.cursor.clone());
-        Ok(FleetEventReplay {
-            run_id: run_id.clone(),
-            events,
-            has_more,
-            history_truncated,
-            next_cursor,
-        })
-    }
-
-    fn scan_runtime_events_unlocked(
-        &self,
-        run_filter: &FleetRunId,
-    ) -> Result<(bool, Vec<FleetRuntimeEvent>, bool)> {
-        let mut state = FleetLedgerState::default();
-        let mut events = Vec::new();
-        let mut replay_epoch = "legacy".to_string();
-        let mut history_compacted = false;
-        let file = match self.ledger_file.open_file_shared() {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((false, events, history_compacted));
-            }
-            Err(error) => return Err(error).context("Opening Fleet ledger for replay"),
-        };
-        let reader = std::io::BufReader::new(file);
-        for (line_no, line) in reader.lines().enumerate() {
-            let line = match line {
-                Ok(line) => line,
-                Err(error) => {
-                    tracing::warn!(
-                        "fleet ledger line {} unreadable during event replay: {}",
-                        line_no + 1,
-                        error
-                    );
-                    continue;
-                }
-            };
-            if line.trim().is_empty() {
-                continue;
-            }
-            let record = match serde_json::from_str::<FleetLedgerRecord>(&line) {
-                Ok(record) => record,
-                Err(error) => {
-                    tracing::warn!(
-                        "fleet ledger line {} parse error during event replay (skipping): {}",
-                        line_no + 1,
-                        error
-                    );
-                    continue;
-                }
-            };
-            if let FleetLedgerRecord::ReplayEpoch { epoch } = &record {
-                replay_epoch.clone_from(epoch);
-                history_compacted = true;
-                apply_record(&mut state, record);
-                continue;
-            }
-            for event in runtime_events_from_record(&record, &state, line_no, &replay_epoch) {
-                if event.run_id == *run_filter {
-                    events.push(event);
-                }
-            }
-            apply_record(&mut state, record);
-        }
-        Ok((
-            state.runs.contains_key(&run_filter.0),
-            events,
-            history_compacted,
-        ))
-    }
-
     fn rebuild_state_unlocked(&self) -> Result<FleetLedgerState> {
         let mut state = FleetLedgerState::default();
         let file = match self.ledger_file.open_file_shared() {
@@ -3009,6 +2895,7 @@ mod tests {
     use std::time::Duration;
     use tempfile::TempDir;
 
+    mod incremental_replay;
     mod tail_replay;
 
     #[tokio::test]
