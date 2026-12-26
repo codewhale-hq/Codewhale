@@ -176,9 +176,11 @@ export function callbackAction(data) {
 
 const MARKDOWN_V2_SPECIALS = /([_*\[\]()~`>#+\-=|{}.!\\])/g;
 const FENCED_CODE_BLOCK = /^ {0,3}```([^\r\n`]*)\r?\n([\s\S]*?)^ {0,3}```[ \t]*$/gm;
-const BLOCK_PLACEHOLDER_PREFIX = "\u0000mdv2:block:";
-const INLINE_PLACEHOLDER_PREFIX = "\u0000mdv2:inline:";
-const PLACEHOLDER_SUFFIX = "\u0000";
+const BLOCK_PLACEHOLDER_KIND = "block";
+const INLINE_PLACEHOLDER_KIND = "inline";
+const CODE_PLACEHOLDER_KIND = "code";
+const PLACEHOLDER_OPEN = "\u0002";
+const PLACEHOLDER_CLOSE = "\u0003";
 
 export function telegramMessageBody(text, options = {}) {
   const maxChars = Math.floor(Number(options.maxChars) || 0);
@@ -198,22 +200,28 @@ export function telegramMessageBody(text, options = {}) {
 export function telegramMarkdownV2(text) {
   const placeholders = [];
   const source = String(text || "");
+  const blockPrefix = makePlaceholderPrefix(uniquePlaceholderToken(source), BLOCK_PLACEHOLDER_KIND);
   const fenced = source.replace(FENCED_CODE_BLOCK, (_match, language, body) =>
     markdownPlaceholder(
       placeholders,
       `\`\`\`${safeFenceLanguage(language)}\n${escapeMarkdownV2Code(removeClosingFenceNewline(body))}\n\`\`\``,
-      BLOCK_PLACEHOLDER_PREFIX
+      blockPrefix
     )
   );
-  return restoreMarkdownPlaceholders(renderMarkdownLines(fenced), placeholders, BLOCK_PLACEHOLDER_PREFIX);
+  return restoreMarkdownPlaceholders(renderMarkdownLines(fenced), placeholders, blockPrefix);
 }
 
 export function plainTelegramText(text) {
   const placeholders = [];
-  const fenced = String(text || "").replace(FENCED_CODE_BLOCK, (_match, _language, code) =>
-    markdownPlaceholder(placeholders, code, BLOCK_PLACEHOLDER_PREFIX)
+  const source = String(text || "");
+  const blockPrefix = makePlaceholderPrefix(
+    uniquePlaceholderToken(`${source}\n${source.replace(/[*_~`]/g, "")}`),
+    BLOCK_PLACEHOLDER_KIND
   );
-  return restoreMarkdownPlaceholders(renderPlainLines(fenced), placeholders, BLOCK_PLACEHOLDER_PREFIX);
+  const fenced = source.replace(FENCED_CODE_BLOCK, (_match, _language, code) =>
+    markdownPlaceholder(placeholders, code, blockPrefix)
+  );
+  return restoreMarkdownPlaceholders(renderPlainLines(fenced), placeholders, blockPrefix);
 }
 
 function stripPlainInlineMarkers(text) {
@@ -224,21 +232,34 @@ function stripPlainInlineMarkers(text) {
 }
 
 function renderPlainInline(text) {
-  const placeholders = [];
-  let plain = String(text || "").replace(/`([^`\n]+)`/g, (_match, code) =>
-    markdownPlaceholder(placeholders, code, INLINE_PLACEHOLDER_PREFIX)
+  const source = String(text || "");
+  const token = uniquePlaceholderToken(`${source}\n${source.replace(/[*_~`]/g, "")}`);
+  const codePrefix = makePlaceholderPrefix(token, CODE_PLACEHOLDER_KIND);
+  const inlinePrefix = makePlaceholderPrefix(token, INLINE_PLACEHOLDER_KIND);
+  const codePlaceholders = [];
+  const inlinePlaceholders = [];
+  let plain = replaceInlineCodeAndLinks(
+    source,
+    (code) => markdownPlaceholder(codePlaceholders, code, codePrefix),
+    (label, url) => {
+      const labelCode = [];
+      const cleanLabel = restoreMarkdownPlaceholders(
+        stripPlainInlineMarkers(
+          replaceInlineCodeAndLinks(
+            label,
+            (code) => markdownPlaceholder(labelCode, code, codePrefix),
+            null
+          )
+        ),
+        labelCode,
+        codePrefix
+      );
+      return markdownPlaceholder(inlinePlaceholders, `${cleanLabel} (${url})`, inlinePrefix);
+    }
   );
-  plain = replaceBalancedMarkdownLinks(plain, (label, url) => {
-    const cleanLabel = restoreMarkdownPlaceholders(
-      stripPlainInlineMarkers(label),
-      placeholders,
-      INLINE_PLACEHOLDER_PREFIX
-    );
-    const cleanUrl = restoreMarkdownPlaceholders(url, placeholders, INLINE_PLACEHOLDER_PREFIX);
-    return markdownPlaceholder(placeholders, `${cleanLabel} (${cleanUrl})`, INLINE_PLACEHOLDER_PREFIX);
-  });
   plain = stripPlainInlineMarkers(plain);
-  return restoreMarkdownPlaceholders(plain, placeholders, INLINE_PLACEHOLDER_PREFIX);
+  plain = restoreMarkdownPlaceholders(plain, inlinePlaceholders, inlinePrefix);
+  return restoreMarkdownPlaceholders(plain, codePlaceholders, codePrefix);
 }
 
 function boundedPlainTelegramText(text, maxChars) {
@@ -291,29 +312,114 @@ function renderPlainLines(text) {
 }
 
 function renderMarkdownInline(text) {
+  const source = String(text || "");
+  const token = uniquePlaceholderToken(source);
+  const inlinePrefix = makePlaceholderPrefix(token, INLINE_PLACEHOLDER_KIND);
+  const codePrefix = makePlaceholderPrefix(token, CODE_PLACEHOLDER_KIND);
   const placeholders = [];
-  let value = replaceMarkdownLinks(String(text || ""), placeholders);
-  value = value.replace(/`([^`\n]+)`/g, (_match, code) =>
-    markdownPlaceholder(placeholders, `\`${escapeMarkdownV2Code(code)}\``, INLINE_PLACEHOLDER_PREFIX)
+  const codePlaceholders = [];
+  let value = replaceInlineCodeAndLinks(
+    source,
+    (code) => markdownPlaceholder(codePlaceholders, `\`${escapeMarkdownV2Code(code)}\``, codePrefix),
+    (rawLabel, rawUrl) => {
+      const label = escapeMarkdownV2Text(rawLabel);
+      const url = escapeMarkdownV2Url(rawUrl);
+      return markdownPlaceholder(placeholders, `[${label}](${url})`, inlinePrefix);
+    }
   );
-  value = value.replace(/\*\*([^*\n]+)\*\*/g, (_match, body) =>
-    markdownPlaceholder(placeholders, `*${escapeMarkdownV2Text(body)}*`, INLINE_PLACEHOLDER_PREFIX)
+  value = value.replace(/\*\*([^*\n\r\u2028\u2029]+)\*\*/g, (_match, body) =>
+    markdownPlaceholder(
+      placeholders,
+      renderMarkdownBoldBody(body, placeholders, inlinePrefix, codePlaceholders, codePrefix),
+      inlinePrefix
+    )
   );
   value = escapeMarkdownV2Text(value);
-  return restoreMarkdownPlaceholders(value, placeholders, INLINE_PLACEHOLDER_PREFIX);
+  value = restoreMarkdownPlaceholders(value, placeholders, inlinePrefix);
+  return restoreMarkdownPlaceholders(value, codePlaceholders, codePrefix);
 }
 
-function replaceMarkdownLinks(text, placeholders) {
-  return replaceBalancedMarkdownLinks(text, (rawLabel, rawUrl) => {
-    const label = escapeMarkdownV2Text(rawLabel);
-    const url = escapeMarkdownV2Url(rawUrl);
-    return markdownPlaceholder(placeholders, `[${label}](${url})`, INLINE_PLACEHOLDER_PREFIX);
-  });
+function renderMarkdownBoldBody(body, placeholders, inlinePrefix, codePlaceholders, codePrefix) {
+  const source = String(body || "");
+  const parts =
+    codePlaceholders.length > 0
+      ? source.split(new RegExp(`(${codePrefix}\\d+${PLACEHOLDER_CLOSE})`, "g"))
+      : [source];
+  return parts
+    .map((part) => {
+      if (!part) return "";
+      if (
+        codePlaceholders.length > 0 &&
+        part.startsWith(codePrefix) &&
+        part.endsWith(PLACEHOLDER_CLOSE)
+      ) {
+        return restoreMarkdownPlaceholders(part, codePlaceholders, codePrefix);
+      }
+      let start = 0;
+      while (start < part.length && /\s/.test(part[start])) start += 1;
+      if (start === part.length) return part;
+      let end = part.length;
+      while (end > start && /\s/.test(part[end - 1])) end -= 1;
+      const lead = part.slice(0, start);
+      const core = part.slice(start, end);
+      const trail = part.slice(end);
+      const restored = restoreMarkdownPlaceholders(
+        escapeMarkdownV2Text(core),
+        placeholders,
+        inlinePrefix
+      );
+      return `${lead}*${restored}*${trail}`;
+    })
+    .join("");
 }
 
-function replaceBalancedMarkdownLinks(text, renderLink) {
-  if (!text.includes("](")) return text;
+function isLineBreak(char) {
+  return char === "\n" || char === "\r" || char === "\u2028" || char === "\u2029";
+}
 
+function indexBacktickRuns(source) {
+  const byLen = new Map();
+  let line = 0;
+  for (let i = 0; i < source.length; i += 1) {
+    if (isLineBreak(source[i])) {
+      line += 1;
+      continue;
+    }
+    if (source[i] !== "`") continue;
+    let end = i + 1;
+    while (source[end] === "`") end += 1;
+    const len = end - i;
+    let list = byLen.get(len);
+    if (!list) {
+      list = [];
+      byLen.set(len, list);
+    }
+    list.push({ start: i, end, line });
+    i = end - 1;
+  }
+  return byLen;
+}
+
+function findMatchingBacktickRun(runsByLen, len, afterIndex, line) {
+  const list = runsByLen.get(len);
+  if (!list) return null;
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (list[mid].start <= afterIndex) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  if (lo < list.length && list[lo].line === line) {
+    return list[lo];
+  }
+  return null;
+}
+
+function indexBalancedLinkClosings(text) {
   const openings = [];
   const closings = new Map();
   for (let index = 0; index < text.length; index += 1) {
@@ -328,22 +434,118 @@ function replaceBalancedMarkdownLinks(text, renderLink) {
       openings.length = 0;
     }
   }
+  return closings;
+}
 
-  let offset = 0;
-  let result = "";
-  const codeOrLink = /`[^`\n]+`|\[([^\]\n]+)\]\(/g;
-  for (let match = codeOrLink.exec(text); match; match = codeOrLink.exec(text)) {
-    if (match[1] === undefined) continue;
-    const start = match.index + match[0].length;
-    const end = closings.get(start - 1);
-    if (end === undefined || end === start) continue;
-    const url = text.slice(start, end).replace(/\\([\\()])/g, "$1");
-    result += text.slice(offset, match.index);
-    result += renderLink(match[1], url);
-    offset = end + 1;
-    codeOrLink.lastIndex = offset;
+function tryMatchLinkAt(source, openBracket, line, closings, runsByLen) {
+  let index = openBracket + 1;
+  while (index < source.length) {
+    const ch = source[index];
+    if (isLineBreak(ch)) {
+      return { failedUntil: index };
+    }
+    if (ch === "\\") {
+      let bsEnd = index + 1;
+      while (source[bsEnd] === "\\") bsEnd += 1;
+      index = (bsEnd - index) % 2 === 1 && source[bsEnd] === "`" ? bsEnd + 1 : bsEnd;
+      continue;
+    }
+    if (ch === "`") {
+      let openEnd = index + 1;
+      while (source[openEnd] === "`") openEnd += 1;
+      const closer = findMatchingBacktickRun(runsByLen, openEnd - index, openEnd, line);
+      index = closer ? closer.end : openEnd;
+      continue;
+    }
+    if (ch !== "]") {
+      index += 1;
+      continue;
+    }
+    if (index > openBracket + 1 && source[index + 1] === "(") {
+      const start = index + 2;
+      const end = closings.get(index + 1);
+      if (end !== undefined && end > start) {
+        return {
+          label: source.slice(openBracket + 1, index),
+          url: source.slice(start, end).replace(/\\([\\()])/g, "$1"),
+          end
+        };
+      }
+      return { failedUntil: index + 2 };
+    }
+    return { failedUntil: index + 1 };
   }
-  return result + text.slice(offset);
+  return { failedUntil: source.length };
+}
+
+function replaceInlineCodeAndLinks(text, renderCode, renderLink) {
+  const source = String(text || "");
+  const hasCode = source.includes("`");
+  const hasLinks = Boolean(renderLink) && source.includes("](");
+  if (!hasCode && !hasLinks) return source;
+
+  const runsByLen = hasCode ? indexBacktickRuns(source) : new Map();
+  const closings = hasLinks ? indexBalancedLinkClosings(source) : null;
+  let result = "";
+  let currentLine = 0;
+  let noLinkBracketUntil = 0;
+  for (let i = 0; i < source.length; ) {
+    const ch = source[i];
+    if (isLineBreak(ch)) {
+      result += ch;
+      currentLine += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === "\\") {
+      let bsEnd = i + 1;
+      while (source[bsEnd] === "\\") bsEnd += 1;
+      if ((bsEnd - i) % 2 === 1 && source[bsEnd] === "`") {
+        result += source.slice(i, bsEnd + 1);
+        i = bsEnd + 1;
+        continue;
+      }
+      result += source.slice(i, bsEnd);
+      i = bsEnd;
+      continue;
+    }
+    if (ch === "`" && hasCode) {
+      let openEnd = i + 1;
+      while (source[openEnd] === "`") openEnd += 1;
+      const openLen = openEnd - i;
+      const closer = findMatchingBacktickRun(runsByLen, openLen, openEnd, currentLine);
+      if (closer) {
+        let code = source.slice(openEnd, closer.start);
+        if (
+          openLen > 1 &&
+          code.length >= 2 &&
+          code[0] === " " &&
+          code[code.length - 1] === " " &&
+          /[^ ]/.test(code)
+        ) {
+          code = code.slice(1, -1);
+        }
+        result += renderCode(code);
+        i = closer.end;
+      } else {
+        result += source.slice(i, openEnd);
+        i = openEnd;
+      }
+      continue;
+    }
+    if (ch === "[" && closings && i >= noLinkBracketUntil) {
+      const matched = tryMatchLinkAt(source, i, currentLine, closings, runsByLen);
+      if (matched.end !== undefined) {
+        result += renderLink(matched.label, matched.url);
+        i = matched.end + 1;
+        continue;
+      }
+      noLinkBracketUntil = matched.failedUntil;
+    }
+    result += ch;
+    i += 1;
+  }
+  return result;
 }
 
 function renderMarkdownTable(lines, startIndex) {
@@ -436,15 +638,31 @@ function removeClosingFenceNewline(text) {
   return String(text || "").replace(/\n$/, "");
 }
 
+function uniquePlaceholderToken(text) {
+  if (!text.includes("mdv2")) return "mdv2";
+  const used = new Set();
+  for (const match of text.matchAll(/mdv2x(\d+)/g)) {
+    used.add(match[1]);
+  }
+  let attempt = 1;
+  while (used.has(String(attempt))) attempt += 1;
+  return `mdv2x${attempt}`;
+}
+
+function makePlaceholderPrefix(token, kind) {
+  return `${PLACEHOLDER_OPEN}${token}:${kind}:`;
+}
+
 function markdownPlaceholder(placeholders, rendered, prefix) {
   const index = placeholders.push(rendered) - 1;
-  return `${prefix}${index}${PLACEHOLDER_SUFFIX}`;
+  return `${prefix}${index}${PLACEHOLDER_CLOSE}`;
 }
 
 function restoreMarkdownPlaceholders(text, placeholders, prefix) {
+  if (!placeholders.length) return String(text || "");
   return String(text || "").replace(
-    new RegExp(`${prefix}(\\d+)${PLACEHOLDER_SUFFIX}`, "g"),
-    (_match, index) => placeholders[Number(index)] || ""
+    new RegExp(`${prefix}(\\d+)${PLACEHOLDER_CLOSE}`, "g"),
+    (_match, index) => placeholders[Number(index)] ?? ""
   );
 }
 
