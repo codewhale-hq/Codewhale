@@ -1148,6 +1148,13 @@ pub(crate) fn restore_queued_or_draft_message(
         return;
     }
     match recovery {
+        DispatchRecovery::Draft
+            if app.queued_draft.is_some()
+                && message.fleet_coordination
+                && message.fleet_mission.is_some() =>
+        {
+            app.restore_unsent_message(message);
+        }
         DispatchRecovery::Draft => {
             app.stash_typed_draft_before_restore();
             app.input.clone_from(&message.display);
@@ -1516,11 +1523,24 @@ pub(crate) async fn switch_workspace(
     );
 }
 
-/// A message submitted with no usable key (#6566). Nothing reached a model:
-/// the caller has already rolled back the optimistic echo, so the text goes
-/// back into the composer — not lost, and sent once when the person presses
-/// Enter after connecting, not doubled. One transcript notice says what
-/// happened and the provider picker opens.
+pub(super) fn restore_with_connection_notice(
+    app: &mut App,
+    message: Option<QueuedMessage>,
+    mut notice: crate::tui::history::NoticeCell,
+) {
+    if let Some(message) = message {
+        let before = app.held_restored_queue;
+        app.restore_unsent_message(message);
+        if app.held_restored_queue > before {
+            notice.body = app.tr(MessageId::ToastCouldNotSendIntoTurn).into_owned();
+        }
+    }
+    app.add_message(HistoryCell::Notice(notice));
+}
+
+/// A message submitted with no usable key (#6566). The caller has already
+/// rolled back the optimistic echo. Restore the input or hold the Fleet task
+/// in the queue, show one transcript notice and open the provider picker.
 ///
 /// A new user never chose a provider, so the line does not name the built-in
 /// default's key or print its help page. A returning user whose saved route
@@ -1533,18 +1553,15 @@ pub(crate) fn keep_unsent_message_for_connect(app: &mut App, message: QueuedMess
     }
     tracing::warn!(
         error = %error,
-        "user message not sent: no usable credential; restored to composer"
+        "user message not sent: no usable credential"
     );
-    app.restore_unsent_message(message);
-
     let new_user = !app.route_was_chosen();
     let save_command = error
         .lines()
         .map(str::trim)
         .find(|line| !new_user && line.starts_with("codewhale auth set"));
-    app.add_message(HistoryCell::Notice(
-        crate::tui::notices::no_model_connected(app.ui_locale, save_command),
-    ));
+    let notice = crate::tui::notices::no_model_connected(app.ui_locale, save_command);
+    restore_with_connection_notice(app, Some(message), notice);
     app.onboarding_needs_api_key = true;
     // From the composer, the saved route is the one missing its key: this is
     // missing-key recovery, as after `/logout`, so Esc returns to the
@@ -1616,16 +1633,27 @@ pub(crate) fn restore_failed_immediate_submit(
     }
     tracing::warn!(
         error = %error,
-        "immediate user message dispatch failed; restored composer"
+        "immediate user message dispatch failed"
     );
-    app.stash_typed_draft_before_restore();
-    app.fleet_board.keep_unsent(message.fleet_mission);
-    app.input = message.authored_text().to_owned();
-    app.cursor_position = app.input.chars().count();
-    app.active_skill = message.skill_instruction;
-    app.active_skill_provenance = message.skill_provenance;
-    let status = tr(app.ui_locale, MessageId::ComposerDispatchFailedRestored)
-        .replace("{error}", &error.to_string());
+    let held = if message.fleet_coordination && message.fleet_mission.is_some() {
+        let before = app.held_restored_queue;
+        app.restore_unsent_message(message);
+        app.held_restored_queue > before
+    } else {
+        app.stash_typed_draft_before_restore();
+        app.input = message.authored_text().to_owned();
+        app.cursor_position = app.input.chars().count();
+        app.active_skill = message.skill_instruction;
+        app.active_skill_provenance = message.skill_provenance;
+        false
+    };
+    let status = if held {
+        tr(app.ui_locale, MessageId::DispatchFailedQueued)
+            .replace("{count}", &app.queued_message_count().to_string())
+    } else {
+        tr(app.ui_locale, MessageId::ComposerDispatchFailedRestored).into_owned()
+    }
+    .replace("{error}", &error.to_string());
     app.set_sticky_status(
         status,
         StatusToastLevel::Error,

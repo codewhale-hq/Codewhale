@@ -3040,6 +3040,7 @@
   "ModelPickerExternalAgentBlockedNotice": "{agent} ist nicht bereit: {reason}",
   "ExternalAgentSessionStarted": "Sitzung mit {agent} (ACP) gestartet. Codewhale behält Thread, Verlauf und Freigaben.",
   "ExternalAgentSessionSwitchedBack": "Zurück zu Codewhale ({model}) gewechselt.",
+  "ExternalAgentSessionContext": "Mit deiner nächsten Nachricht wird der bisherige Codewhale-Chat mitgesendet, auch an einen anderen Anbieter. Mit /new startest du ohne ihn.",
   "ExternalAgentSwitchBusy": "Warte, bis der aktuelle Zug abgeschlossen ist, bevor du den Agenten wechselst.",
   "ModelPickerExternalAgentNotReady": "nicht bereit",
   "ExternalAgentThinkingStatus": "{agent} denkt nach...",

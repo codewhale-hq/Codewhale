@@ -21,7 +21,9 @@ use codewhale_localization::MessageId;
 use codewhale_runtime::config::Config;
 use codewhale_runtime::runtime_policy::approval_wire;
 
-use crate::tui::app::{App, OnboardingState, QueuedMessage, SidebarRowAction, StatusToastLevel};
+use crate::tui::app::{
+    App, NativeTranscript, OnboardingState, QueuedMessage, SidebarRowAction, StatusToastLevel,
+};
 use crate::tui::approval::{ApprovalRequest, ApprovalView, ReviewDecision};
 use crate::tui::context_menu::ContextMenuEntry;
 use crate::tui::external_sign_in::{self, SignInState, TurnStartFailure};
@@ -48,6 +50,7 @@ pub struct ExternalAgentSession {
     pub transport: Option<String>,
     pub model_reply_rx: Option<tokio::sync::oneshot::Receiver<AgentModelReply>>,
     pub model_switch_pending: bool,
+    pub(crate) native_transcript: Option<Box<NativeTranscript>>,
     model_list_draft: String,
     announced_titles: HashMap<String, String>,
 }
@@ -314,6 +317,7 @@ async fn open_agent_thread(
         transport: resolved_transport,
         model_reply_rx: None,
         model_switch_pending: false,
+        native_transcript: None,
         model_list_draft: String::new(),
         announced_titles: HashMap::new(),
     })
@@ -384,20 +388,19 @@ pub(crate) fn refuse_while_agent_busy(app: &mut App) -> bool {
 }
 
 pub(crate) fn leave_external_agent(app: &mut App, model: &str) {
-    if app.external_agent.is_none() {
+    let Some(session) = app.external_agent.as_mut() else {
         return;
-    }
+    };
+    let native = session.native_transcript.take();
     clear_external_agent(app);
-    if !app.history.is_empty() {
-        app.history.clear();
-        app.submit_rewrites_by_cell.clear();
-        app.streaming_message_index = None;
-        app.streaming_thinking_active_entry = None;
-        app.mark_history_updated();
-    }
-    let content = app
+    NativeTranscript::restore(app, native);
+    let mut content = app
         .tr(MessageId::ExternalAgentSessionSwitchedBack)
         .replace("{model}", model);
+    if !app.api_messages.is_empty() {
+        content.push(' ');
+        content.push_str(&app.tr(MessageId::ExternalAgentSessionContext));
+    }
     app.add_message(HistoryCell::System { content });
 }
 
@@ -412,7 +415,11 @@ pub(crate) async fn switch_to_external_agent(
     let keep_session = !new_session && current.is_some_and(|session| session.agent_id == agent_id);
     let unsettled = current.is_some_and(ExternalAgentSession::unsettled);
     let open_runtime = current.map(|session| Arc::clone(&session.runtime));
-    if app.is_loading || app.dispatch_in_flight || (unsettled && !keep_session) {
+    if app.is_loading
+        || app.dispatch_in_flight
+        || (unsettled && !keep_session)
+        || (current.is_none() && app.session_transition_blocked())
+    {
         let message = app.tr(MessageId::ExternalAgentSwitchBusy).into_owned();
         app.push_status_toast(message, StatusToastLevel::Warning, Some(6_000));
         return false;
@@ -449,20 +456,24 @@ pub(crate) async fn switch_to_external_agent(
             .await
         }
     };
-    let session = match opened {
+    let mut session = match opened {
         Ok(session) => session,
         Err(error) => {
             app.push_status_toast(error.to_string(), StatusToastLevel::Error, Some(10_000));
             return false;
         }
     };
-    if let Some(previous) = app.external_agent.take() {
+    let transcript = NativeTranscript::park(app);
+    if let Some(mut previous) = app.external_agent.take() {
+        session.native_transcript = previous.native_transcript.take();
         tokio::spawn(async move {
             let _ = previous
                 .runtime
                 .stop_external_agent(&previous.thread_id)
                 .await;
         });
+    } else {
+        session.native_transcript = Some(transcript);
     }
     app.runtime_turn_status = None;
     app.runtime_turn_id = None;
@@ -471,15 +482,6 @@ pub(crate) async fn switch_to_external_agent(
     app.turn_started_at = None;
     app.turn_last_activity_at = None;
     app.suppress_stream_events_until_turn_complete = false;
-    if !app.history.is_empty() {
-        app.history.clear();
-        app.submit_rewrites_by_cell.clear();
-        app.streaming_message_index = None;
-        app.streaming_thinking_active_entry = None;
-        app.current_session_id = None;
-        app.session_title = None;
-        app.mark_history_updated();
-    }
     let notice = app
         .tr(MessageId::ExternalAgentSessionStarted)
         .replace("{agent}", &session.agent_name);

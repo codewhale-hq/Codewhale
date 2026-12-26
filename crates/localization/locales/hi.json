@@ -3040,6 +3040,7 @@
   "ModelPickerExternalAgentBlockedNotice": "{agent} तैयार नहीं है: {reason}",
   "ExternalAgentSessionStarted": "{agent} (ACP) के साथ सत्र शुरू हुआ। Codewhale थ्रेड, ट्रांसक्रिप्ट और स्वीकृतियाँ रखता है।",
   "ExternalAgentSessionSwitchedBack": "Codewhale ({model}) पर वापस स्विच किया गया।",
+  "ExternalAgentSessionContext": "आपके अगले संदेश के साथ Codewhale की पिछली बातचीत भी भेजी जाएगी, भले ही आपने प्रदाता बदल दिया हो। पिछली बातचीत के बिना शुरू करने के लिए /new इस्तेमाल करें।",
   "ExternalAgentSwitchBusy": "एजेंट बदलने से पहले वर्तमान टर्न पूरा होने की प्रतीक्षा करें।",
   "ModelPickerExternalAgentNotReady": "तैयार नहीं",
   "ExternalAgentThinkingStatus": "{agent} सोच रहा है...",

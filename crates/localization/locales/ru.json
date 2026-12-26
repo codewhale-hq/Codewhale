@@ -3040,6 +3040,7 @@
   "ModelPickerExternalAgentBlockedNotice": "{agent} не готов: {reason}",
   "ExternalAgentSessionStarted": "Сессия начата с {agent} (ACP). Codewhale сохраняет тред, историю и подтверждения.",
   "ExternalAgentSessionSwitchedBack": "Возврат к Codewhale ({model}).",
+  "ExternalAgentSessionContext": "Вместе со следующим сообщением будет отправлена предыдущая переписка в Codewhale, даже если вы сменили провайдера. Чтобы начать без неё, используйте /new.",
   "ExternalAgentSwitchBusy": "Дождитесь завершения текущего хода перед сменой агента.",
   "ModelPickerExternalAgentNotReady": "не готов",
   "ExternalAgentThinkingStatus": "{agent} думает...",

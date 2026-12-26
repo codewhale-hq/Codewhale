@@ -12,7 +12,7 @@ pub struct LiveFleetBoardState {
     started_after_post: u64,
     pending_mission: Option<u64>,
     pending_starts_fleet: bool,
-    unsent_mission: Option<u64>,
+    cleared_through: u64,
     hidden: Option<Box<LiveFleetBoardState>>,
     pub plan: Option<FleetPlan>,
     pub posts: VecDeque<FleetBoardPost>,
@@ -26,20 +26,18 @@ impl LiveFleetBoardState {
     }
 
     pub fn clear(&mut self) {
-        *self = Self::default();
-    }
-
-    pub(crate) fn keep_unsent(&mut self, mission: Option<u64>) {
-        self.unsent_mission = mission.filter(|mission| *mission != self.mission);
-    }
-
-    pub(crate) fn take_unsent(&mut self) -> Option<u64> {
-        self.unsent_mission.take()
+        *self = Self {
+            cleared_through: self
+                .cleared_through
+                .max(self.mission)
+                .max(self.pending_mission.unwrap_or(0)),
+            ..Self::default()
+        };
     }
 
     #[must_use]
-    pub(crate) fn unsent_mission(&self) -> Option<u64> {
-        self.unsent_mission
+    pub(crate) fn needs_fresh_mission(&self, mission: u64) -> bool {
+        mission < self.mission || mission <= self.cleared_through
     }
 
     #[must_use]
@@ -47,9 +45,11 @@ impl LiveFleetBoardState {
         self.mission
     }
 
-    pub(crate) fn request_mission(&mut self, live_session: bool) {
+    pub(crate) fn request_mission(&mut self, live_session: bool, waiting: Option<u64>) {
         let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
         let requested = now
+            .max(waiting.map_or(0, |id| id.saturating_add(1)))
+            .max(self.cleared_through.saturating_add(1))
             .max(self.mission.saturating_add(1))
             .max(self.pending_mission.map_or(0, |id| id.saturating_add(1)));
         self.await_mission(requested, live_session);
@@ -58,7 +58,7 @@ impl LiveFleetBoardState {
     pub(crate) fn await_mission(&mut self, requested: u64, live_session: bool) {
         let mut shown = std::mem::take(self);
         shown.pending_mission = None;
-        shown.unsent_mission = None;
+        self.cleared_through = shown.cleared_through;
         self.mission = shown.mission;
         self.pending_mission = Some(requested);
         let hidden = shown.hidden.take();
@@ -86,7 +86,6 @@ impl LiveFleetBoardState {
     pub(crate) fn withdraw_mission(&mut self) {
         self.pending_mission = None;
         self.pending_starts_fleet = false;
-        self.unsent_mission = None;
         if let Some(hidden) = self.hidden.take() {
             *self = *hidden;
         }
@@ -95,12 +94,12 @@ impl LiveFleetBoardState {
     pub(crate) fn engine_replaced(&mut self) {
         let empty = Self {
             mission: self.mission,
+            cleared_through: self.cleared_through,
             ..Self::default()
         };
         *self = Self {
             pending_mission: self.pending_mission,
             pending_starts_fleet: self.pending_starts_fleet,
-            unsent_mission: self.unsent_mission,
             hidden: self.hidden.is_some().then(|| Box::new(empty.clone())),
             ..empty
         };
@@ -116,7 +115,6 @@ impl LiveFleetBoardState {
             return;
         }
         let pending = self.pending_mission.filter(|id| *id > mission);
-        let unsent = self.unsent_mission.filter(|id| *id != mission);
         let mut board = self
             .hidden
             .take()
@@ -135,7 +133,6 @@ impl LiveFleetBoardState {
         board.started_after_post = after_seq;
         board.pending_mission = pending;
         board.pending_starts_fleet = false;
-        board.unsent_mission = unsent;
         *self = board;
     }
 
@@ -196,14 +193,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dropping_a_newer_task_does_not_bring_back_discarded_text() {
+    fn clearing_the_view_keeps_the_mission_floor_after_a_withdrawal_and_restart() {
         let mut view = LiveFleetBoardState::default();
-        view.start_mission(1, 10, 0);
-        view.keep_unsent(Some(5));
-        view.request_mission(true);
+        let previous = u64::MAX - 100;
+        view.start_mission(1, previous, 0);
+        view.clear();
+        view.clear();
+        view.request_mission(true, None);
         view.withdraw_mission();
-        assert_eq!(view.mission(), 10);
-        assert_eq!(view.unsent_mission(), None);
+        view.engine_replaced();
+        assert_eq!(view.mission(), 0);
+        assert!(view.needs_fresh_mission(previous));
+        view.request_mission(true, None);
+        let next = view.pending_mission().unwrap();
+        assert!(next > previous);
+        view.start_mission(1, next, 0);
+        assert!(!view.needs_fresh_mission(next));
     }
 
     #[test]
@@ -272,7 +277,7 @@ mod tests {
         view.apply_post(say(&mut source, "old"));
         view.apply_member_at(1, row("old"));
         view.apply_plan_at(2, FleetPlan::default());
-        view.request_mission(true);
+        view.request_mission(true, None);
         let mission = view.pending_mission().unwrap();
         assert!(view.is_empty());
 
@@ -327,10 +332,10 @@ mod tests {
         view.apply_post(post(1));
         view.apply_member_at(2, member("reader"));
         view.apply_plan_at(3, FleetPlan::default());
-        view.request_mission(true);
+        view.request_mission(true, None);
         let first = view.pending_mission().unwrap();
         view.apply_post(post(2));
-        view.request_mission(true);
+        view.request_mission(true, None);
         assert!(view.pending_mission().unwrap() > first);
         assert!(view.is_empty());
         view.withdraw_mission();
@@ -352,7 +357,7 @@ mod tests {
         view.apply_post(post(1));
         assert!(view.posts.iter().map(|post| post.seq).eq([1]));
 
-        view.request_mission(true);
+        view.request_mission(true, None);
         let mission = view.pending_mission().unwrap();
         view.engine_replaced();
         assert_eq!(view.pending_mission(), Some(mission));

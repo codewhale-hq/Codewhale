@@ -3371,6 +3371,7 @@ pub enum MessageId {
     ModelPickerExternalAgentNotReady,
     ExternalAgentSessionStarted,
     ExternalAgentSessionSwitchedBack,
+    ExternalAgentSessionContext,
     ExternalAgentSwitchBusy,
     ExternalAgentThinkingStatus,
     ExternalAgentToolCallFallback,

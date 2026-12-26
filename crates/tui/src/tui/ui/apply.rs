@@ -282,13 +282,11 @@ pub(crate) fn apply_engine_error_to_app(
         // the person with the one next step, instead of an error with no way
         // forward and a message they must retype. The whole message comes
         // back, a skill it invoked included.
-        let restored = unsent_message.is_some_and(|message| {
-            let returns_to_composer = message.extension_command.is_none();
-            app.restore_unsent_message(message);
-            returns_to_composer
-        });
+        let restored = unsent_message
+            .as_ref()
+            .is_some_and(|message| message.extension_command.is_none());
         let notice = crate::tui::notices::key_rejected(app.ui_locale, restored);
-        app.add_message(HistoryCell::Notice(notice));
+        restore_with_connection_notice(app, unsent_message, notice);
     }
     if matches!(
         envelope.category,

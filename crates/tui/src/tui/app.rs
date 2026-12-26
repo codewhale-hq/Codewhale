@@ -62,6 +62,7 @@ mod composer;
 mod fleet_board;
 mod init;
 mod launch_recent;
+mod native_transcript;
 mod route_label;
 mod status;
 mod types;
@@ -74,6 +75,7 @@ pub(crate) use composer::{
     MAX_SUBMITTED_INPUT_CHARS, next_grapheme_boundary, prev_grapheme_boundary,
 };
 pub use fleet_board::LiveFleetBoardState;
+pub(crate) use native_transcript::NativeTranscript;
 pub(crate) use status::StatusToastKind;
 pub use status::{StatusToast, StatusToastLevel, WorkProjectionPublish};
 
@@ -5898,6 +5900,9 @@ impl App {
     /// Clear the history and its session-scoped side indexes. Used by /clear,
     /// session reset, and other "wipe and reload" flows.
     pub fn clear_history(&mut self) {
+        if let Some(agent) = self.external_agent.as_mut() {
+            agent.native_transcript = None;
+        }
         self.view_stack.remove_owned_evidence_pagers();
         self.history.clear();
         self.history_revisions.clear();

@@ -18,17 +18,17 @@ section="$(awk -v version="${version}" '
   in_section { print }
 ' "${changelog}")"
 
-contributors="$(printf '%s\n' "${section}" | awk '
+contributors="$(awk '
   /^### Contributors[[:space:]]*$/ { in_contributors = 1; next }
   in_contributors && /^### / { exit }
   in_contributors { print }
-')"
+' <<<"${section}")"
 
-upgrade_notes="$(printf '%s\n' "${section}" | awk '
+upgrade_notes="$(awk '
   /^### Upgrade notes[[:space:]]*$/ { in_upgrade = 1; next }
   in_upgrade && /^### / { exit }
   in_upgrade { print }
-' | sed '/./,$!d')"
+' <<<"${section}" | sed '/./,$!d')"
 notes="$(printf '%s\n' "${section}" | awk '
   /^### (Contributors|Upgrade notes)[[:space:]]*$/ { in_contributors = 1; next }
   in_contributors && /^### / { in_contributors = 0 }
@@ -41,6 +41,7 @@ if [[ "${summary}" != *[![:space:]]* ]]; then
   summary="${notes}"
   details=""
 fi
+known_issues=""
 
 render_body() {
 printf "## What's in %s\n\n" "${tag}"
@@ -51,6 +52,9 @@ if [[ -n "${summary}" ]]; then
   printf '%s\n' "${summary}"
 else
   printf '%s\n' "See the changelog link below for this release's notes."
+fi
+if [[ -n "${known_issues}" ]]; then
+  printf '\n%s\n' "${known_issues}"
 fi
 
 cat <<EOF
@@ -198,11 +202,15 @@ if (( ${#body} >= 125000 )); then
   if [[ -z "${details}" ]]; then
     summary=""
   fi
+  known_issues="$(printf '%s\n' "${section}" | awk '
+    /^### / { in_issues = /^### Known issues[[:space:]]*$/ }
+    in_issues { print }
+  ')"
   details="The full notes exceed GitHub's release-description limit. Read the [complete changelog for ${tag}](https://github.com/codewhale-hq/Codewhale/blob/${tag}/CHANGELOG.md)."
   body="$(render_body)"
 fi
 if (( ${#body} >= 125000 )); then
-  echo "Release summary, installation instructions and contributor credits exceed GitHub's 125000-character limit." >&2
+  echo "Release summary, known issues, installation instructions and contributor credits exceed GitHub's 125000-character limit." >&2
   exit 1
 fi
 printf '%s\n' "${body}"

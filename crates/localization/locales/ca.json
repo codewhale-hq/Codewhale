@@ -3040,6 +3040,7 @@
   "ModelPickerExternalAgentBlockedNotice": "{agent} no està preparat: {reason}",
   "ExternalAgentSessionStarted": "Sessió iniciada amb {agent} (ACP). Codewhale conserva el fil, la transcripció i les aprovacions.",
   "ExternalAgentSessionSwitchedBack": "S'ha tornat a Codewhale ({model}).",
+  "ExternalAgentSessionContext": "El missatge següent inclourà la conversa anterior de Codewhale, encara que canviïs de proveïdor. Fes servir /new per començar sense aquest historial.",
   "ExternalAgentSwitchBusy": "Espera que acabi el torn actual abans de canviar d'agent.",
   "ModelPickerExternalAgentNotReady": "no està preparat",
   "ExternalAgentThinkingStatus": "{agent} pensant...",

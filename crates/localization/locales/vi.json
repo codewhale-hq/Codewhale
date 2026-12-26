@@ -3040,6 +3040,7 @@
   "ModelPickerExternalAgentBlockedNotice": "{agent} chưa sẵn sàng: {reason}",
   "ExternalAgentSessionStarted": "Đã bắt đầu phiên với {agent} (ACP). Codewhale giữ luồng, bản ghi và phê duyệt.",
   "ExternalAgentSessionSwitchedBack": "Đã chuyển lại sang Codewhale ({model}).",
+  "ExternalAgentSessionContext": "Tin nhắn tiếp theo sẽ kèm theo cuộc trò chuyện trước đó trên Codewhale, ngay cả khi bạn đổi nhà cung cấp. Dùng /new để bắt đầu mà không gửi kèm lịch sử này.",
   "ExternalAgentSwitchBusy": "Chờ lượt hiện tại hoàn tất trước khi chuyển tác nhân.",
   "ModelPickerExternalAgentNotReady": "chưa sẵn sàng",
   "ExternalAgentThinkingStatus": "{agent} đang suy nghĩ...",

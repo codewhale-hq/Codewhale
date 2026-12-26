@@ -3040,6 +3040,7 @@
   "ModelPickerExternalAgentBlockedNotice": "{agent} belum siap: {reason}",
   "ExternalAgentSessionStarted": "Sesi dimulai dengan {agent} (ACP). Codewhale menyimpan utas, transkrip, dan persetujuan.",
   "ExternalAgentSessionSwitchedBack": "Kembali ke Codewhale ({model}).",
+  "ExternalAgentSessionContext": "Pesan berikutnya akan menyertakan percakapan Codewhale sebelumnya, meski Anda berganti penyedia. Gunakan /new untuk memulai tanpa riwayat itu.",
   "ExternalAgentSwitchBusy": "Tunggu giliran saat ini selesai sebelum mengganti agen.",
   "ModelPickerExternalAgentNotReady": "belum siap",
   "ExternalAgentThinkingStatus": "{agent} sedang berpikir...",

@@ -1158,3 +1158,75 @@ async fn a_remote_start_keeps_the_shell_rule_of_the_loaded_settings() {
     assert!(!thread.allow_shell);
     rig.off().await;
 }
+
+#[test]
+fn computer_thread_keys_keep_short_identities_and_bound_long_ones() {
+    use codewhale_engine::runtime_threads::MAX_RUNTIME_TURN_OPERATION_KEY_BYTES;
+
+    let limit = COMPUTER_THREAD_KEY_PLAIN_BYTES;
+    assert!(limit <= MAX_RUNTIME_TURN_OPERATION_KEY_BYTES);
+    let enrollment = "enrollment_11111111-2222-3333-4444-555555555555";
+    let run = "22222222-3333-4444-5555-666666666666";
+    let rest = format!("remote-computer::{enrollment}:{run}");
+    let longest_plain = "a".repeat(limit - rest.len());
+    assert_eq!(
+        computer_thread_key(&longest_plain, enrollment, run),
+        format!("remote-computer:{longest_plain}:{enrollment}:{run}")
+    );
+    let account = "user_11111111222233334444555555555555";
+    assert_eq!(
+        format!("remote-computer:{account}:{enrollment}:{run}").len(),
+        138
+    );
+    let key = computer_thread_key(account, enrollment, run);
+    assert_eq!(
+        key,
+        "remote-computer:4c7f5d6221290f02911074c59b6a3f99b78657846c9af42b75539af8a0f91508"
+    );
+    assert_ne!(
+        key,
+        computer_thread_key(&format!("{account}x"), enrollment, run)
+    );
+    assert_ne!(
+        key,
+        computer_thread_key(account, &format!("{enrollment}x"), run)
+    );
+    assert_ne!(
+        key,
+        computer_thread_key(account, enrollment, &format!("{run}x"))
+    );
+    assert_ne!(
+        computer_thread_key("a\0b", "c", &"r".repeat(120)),
+        computer_thread_key("a", "b\0c", &"r".repeat(120))
+    );
+    assert_ne!(
+        computer_thread_key("1", "2:x", &"r".repeat(120)),
+        computer_thread_key("12:x", "", &"r".repeat(120))
+    );
+}
+
+#[tokio::test]
+async fn a_remote_start_with_a_long_identity_reuses_the_reserved_thread() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let _env = codewhale_engine::test_support::lock_test_env();
+    let rig = Rig::new().await;
+    let folder = rig.folder("notes");
+    let status = rig.on(vec![folder.clone()]).await;
+    let run = "r".repeat(100);
+    let key = computer_thread_key("account_fixture", "enrollment_fixture", &run);
+    let reserved = rig
+        .runtime
+        .manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(folder),
+            operation_key: Some(key),
+            ..CreateThreadRequest::default()
+        })
+        .await
+        .unwrap();
+    let resumed = rig.session(&run, &status.folders[0].id).await;
+    assert_eq!(resumed, reserved.id);
+    rig.off().await;
+}

@@ -160,6 +160,10 @@ Codewhale v0.10.6 makes setup and model choice simpler, and makes it easier to f
 
 ### Fixed
 
+- Returning from an external agent restores your Codewhale conversation on screen. If there is earlier context to send, the terminal tells you before your next message.
+- A linked computer can start a session for accounts with longer IDs. Retrying the same start reuses the session.
+- Fleet keeps separate team boards when you send tasks in quick succession, switch conversations with a task queued or retry a failed send. An extra mission waits in the queue for its own turn.
+- GitHub release notes keep the known issues visible even when the full changelog is too long to display.
 - Changing a setting such as the permission mode in Desktop, or switching provider there, no longer resets your saved thinking level to an older one from `config.toml`. A level you choose in Desktop now replaces the saved one.
 - Website and telemetry ingestion tests now use the patched Vite 8.3.8 development dependency.
 - Cargo installs now include the image the terminal interface needs to compile.
@@ -505,8 +509,7 @@ Codewhale v0.10.6 makes setup and model choice simpler, and makes it easier to f
 - Android support remains a [Termux preview](https://github.com/codewhale-hq/Codewhale/blob/main/docs/TERMUX.md). Windows 10 version 1607 and native Windows ARM64 still need runtime checks for this build (#7756).
 - The stream deadline fix addresses a pending read. Other causes of long session stalls remain under investigation (#6184). By default the catalog still shortens each skill description to 120 characters (#7432).
 - Remote Control (`/rc`) works from another device only once the Codewhale service accepts 0.10.6. Until then, `/rc` says that the service does not accept this build.
-- When you return to a Codewhale model after using an external agent such as Mistral Vibe, Codex or Claude Agent, the screen looks empty but your earlier Codewhale chat is still sent with your next message, including to a provider you have just connected. Use `/new` to start without it.
-- Fleet tasks can share a team board when you steer two of them in at nearly the same moment, switch conversations while one is queued, or send something else before retrying one that failed to send. Your messages are kept.
+- When you return from any external agent, such as Mistral Vibe, Codex or Claude Agent, your next message includes your earlier Codewhale conversation, even if you changed providers. Use `/new` before sending to start without that history.
 
 ### Contributors
 

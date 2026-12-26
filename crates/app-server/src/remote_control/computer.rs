@@ -1208,9 +1208,10 @@ impl Supervisor {
         }
         let request = CreateThreadRequest {
             workspace: Some(expected),
-            operation_key: Some(format!(
-                "remote-computer:{}:{}:{run_id}",
-                saved.account, saved.enrollment
+            operation_key: Some(computer_thread_key(
+                &saved.account,
+                &saved.enrollment,
+                run_id,
             )),
             ..CreateThreadRequest::default()
         };
@@ -1379,6 +1380,23 @@ async fn computer_runs(link: &Link) -> Result<Vec<Listed>, String> {
                 .ok_or_else(invalid)
         })
         .collect()
+}
+
+const COMPUTER_THREAD_KEY_PLAIN_BYTES: usize = 128;
+
+fn computer_thread_key(account: &str, enrollment: &str, run_id: &str) -> String {
+    let key = format!("remote-computer:{account}:{enrollment}:{run_id}");
+    if key.len() <= COMPUTER_THREAD_KEY_PLAIN_BYTES {
+        return key;
+    }
+    let identity = format!(
+        "{}:{account}{}:{enrollment}{}:{run_id}",
+        account.len(),
+        enrollment.len(),
+        run_id.len()
+    );
+    let digest = bytes_to_hex(&Sha256::digest(identity.as_bytes()));
+    format!("remote-computer:{digest}")
 }
 
 #[cfg(test)]

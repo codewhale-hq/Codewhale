@@ -20,6 +20,10 @@ Release summary and highlights.
 
 - A release fix.
 
+### Known issues
+
+- Earlier messages may be sent again.
+
 ### Contributors
 
 - [@example](https://github.com/example) — report and implementation.
@@ -35,13 +39,15 @@ body="$("${repo_root}/scripts/release/generate-release-body.sh" v1.2.3 "${tmp_di
 [[ "$(grep -c -- '- Run the required migration once.' <<<"${body}")" == 1 ]]
 grep -Fq -- '<summary>Full release notes</summary>' <<<"${body}"
 grep -Fq -- "- A release fix." <<<"${body}"
+[[ "$(grep -Fxc -- '### Known issues' <<<"${body}")" == 1 ]]
+[[ "$(grep -Fxc -- '- Earlier messages may be sent again.' <<<"${body}")" == 1 ]]
 grep -Fq -- "## Contributors" <<<"${body}"
 grep -Fq -- "[@example](https://github.com/example)" <<<"${body}"
 grep -Fq -- 'codewhale-home:/home/codewhale/.codewhale' <<<"${body}"
 grep -Fq -- 'codewhale-android-arm64.tar.gz' <<<"${body}"
 grep -Fq -- 'codewhale-windows-arm64.zip' <<<"${body}"
 grep -Fq -- 'codewhale.bat' <<<"${body}"
-grep -Fq -- 'The image exposes the same runtime as both `codewhale` and `codew`.' <<<"${body}"
+grep -Fq -- "The image exposes the same runtime as both \`codewhale\` and \`codew\`." <<<"${body}"
 grep -Fq -- '### Recommended — official GitHub release' <<<"${body}"
 grep -Fq -- 'curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION="v1.2.3" sh' <<<"${body}"
 grep -Fq -- '### Secondary packaging — npm and Cargo' <<<"${body}"
@@ -72,6 +78,7 @@ awk 'BEGIN {
   print "## [Unreleased]\n"
   print "## [2.0.0] - 2026-11-18\n"
   for (i = 0; i < 2200; i++) printf "Summary paragraph with spaces and CJK text. "
+  print "\n\n### Known issues\n\n- Earlier messages may be sent again.\n- Remote Control needs a server update."
   print "\n\n### Fixed\n"
   for (i = 0; i < 1200; i++) printf "- Detailed release fix bullet with context. "
   print "\n\n### Contributors\n\n- [@large](https://github.com/large) — stress fixture.\n"
@@ -84,6 +91,15 @@ awk 'BEGIN {
   print "\n\n### Contributors\n\n- [@flat](https://github.com/flat) — fixture."
 }' >"${tmp_dir}/FLAT_LARGE_CHANGELOG.md"
 
+awk 'BEGIN {
+  print "## [2.0.2] - 2026-11-18\n"
+  print "### Upgrade notes\n\n- Upgrade once.\n"
+  print "### Contributors\n\n- [@early](https://github.com/early)\n"
+  print "### Fixed\n"
+  for (i = 0; i < 4000; i++) print "- A detailed release fix with context."
+  print "\n### Known issues\n\n- Check before upgrading."
+}' >"${tmp_dir}/NO_SUMMARY_CHANGELOG.md"
+
 shells=("${BASH}")
 if [[ -x /bin/bash && "${BASH}" != "/bin/bash" ]]; then
   shells+=("/bin/bash")
@@ -94,6 +110,9 @@ for shell_bin in "${shells[@]}"; do
   large_body="$("${shell_bin}" "${repo_root}/scripts/release/generate-release-body.sh" v2.0.0 "${tmp_dir}/LARGE_CHANGELOG.md")"
   (( SECONDS < 5 ))
   grep -Fq -- "Summary paragraph with spaces" <<<"${large_body}"
+  [[ "$(grep -Fxc -- '### Known issues' <<<"${large_body}")" == 1 ]]
+  [[ "${large_body%%## Install*}" == *$'### Known issues\n\n- Earlier messages may be sent again.\n- Remote Control needs a server update.'* ]]
+  [[ "${large_body}" != *"Detailed release fix bullet"* ]]
   grep -Fq -- "The full notes exceed GitHub's release-description limit." <<<"${large_body}"
   grep -Fq -- "[@large](https://github.com/large)" <<<"${large_body}"
   (( ${#large_body} < 125000 ))
@@ -104,6 +123,12 @@ for shell_bin in "${shells[@]}"; do
   grep -Fq -- "The full notes exceed GitHub's release-description limit." <<<"${flat_body}"
   grep -Fq -- "[@flat](https://github.com/flat)" <<<"${flat_body}"
   (( ${#flat_body} < 125000 ))
+
+  no_summary_body="$("${shell_bin}" "${repo_root}/scripts/release/generate-release-body.sh" v2.0.2 "${tmp_dir}/NO_SUMMARY_CHANGELOG.md")"
+  grep -Fq -- "- Upgrade once." <<<"${no_summary_body}"
+  grep -Fq -- "[@early](https://github.com/early)" <<<"${no_summary_body}"
+  [[ "$(grep -Fxc -- '- Check before upgrading.' <<<"${no_summary_body}")" == 1 ]]
+  (( ${#no_summary_body} < 125000 ))
 done
 
 echo "generate-release-body tests passed"

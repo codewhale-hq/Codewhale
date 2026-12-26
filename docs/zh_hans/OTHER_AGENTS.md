@@ -34,7 +34,7 @@ Google 个人账号请使用 Antigravity CLI。Gemini CLI 条目可以发现已�
 
 ### 在 Codewhale 中登录
 
-如果 ACP 智能体因为你尚未登录而拒绝创建会话，并且通过 ACP 提供了自己的登录方式，终端界面会询问你想怎样登录。
+如果发送消息或使用 `/model` 时需要登录，且智能体通过 ACP 提供了登录方式，终端界面会询问你想怎样登录。
 在你选择之前，不会启动任何登录。
 
 - **由智能体登录：** 智能体运行自己的登录流程，通常是在运行 Codewhale 的电脑上打开浏览器页面。
@@ -53,6 +53,8 @@ Google 个人账号请使用 Antigravity CLI。Gemini CLI 条目可以发现已�
 
 在终端界面打开 `/model`。你可以选择 Codewhale 模型，也可以在 **智能体** 下选择已安装的外部智能体。输入 `agents`、`Antigravity` 或 `Devin` 可搜索。路由列会显示检测到的 ACP 或 CLI 传输方式。请在所选智能体自己的 CLI 中登录；如果智能体支持，也可以[在 Codewhale 中登录](#在-codewhale-中登录)。智能体尚未就绪时，列表会显示原因（如缺少适配器或版本过旧）和登录命令。
 
+切回 Codewhale 模型后，终端会重新显示之前的 Codewhale 对话。即使更换了提供商，发送下一条消息时也会一并发送之前的对话。要开始新对话，请先用 `/new`。
+
 在脚本中调用或直接启动时，可以用 `--agent <id>` 指定智能体，还可以加
 `--agent-transport <acp|cli>` 来固定传输方式：
 
@@ -64,6 +66,10 @@ codewhale --agent claude --agent-transport cli
 codewhale exec --agent opencode "请概述这个项目，保持所有文件原样。"
 codewhale exec --agent claude --agent-transport cli --output-format stream-json "请概述这个项目。"
 ```
+
+用 `--model` 指定智能体提供的模型，例如 `codewhale --agent mistral-vibe --model mistral-5-0-nano`。省略这个选项时使用智能体的默认模型。进入会话后，用 `/model` 查看可用模型，用 `/model <name>` 切换模型。
+
+通过 CLI 直连的智能体不提供模型列表。`/model <name>` 会把模型名传给智能体，`/model auto` 则恢复默认模型。自定义命令行智能体使用自身设置中指定的模型。
 
 ## 配置自定义外部智能体
 

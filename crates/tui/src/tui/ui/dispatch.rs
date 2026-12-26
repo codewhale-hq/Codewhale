@@ -351,7 +351,7 @@ pub(crate) fn activate_fleet(app: &mut App, new_task: bool) {
         let waiting = queued_missions(app).filter(|id| *id > current).max();
         match waiting.filter(|_| !new_task) {
             Some(waiting) => app.fleet_board.await_mission(waiting, live_session),
-            None => app.fleet_board.request_mission(live_session),
+            None => app.fleet_board.request_mission(live_session, waiting),
         }
         app.fleet_board.mark_pending_starts_fleet(starts_fleet);
     }
@@ -375,24 +375,17 @@ fn queued_missions(app: &App) -> impl Iterator<Item = u64> + '_ {
             app.sending_mission
                 .filter(|_| app.dispatch_in_flight || app.is_loading),
         )
-        .chain(app.fleet_board.unsent_mission())
 }
 
 fn renew_passed_mission(app: &mut App, message: &mut QueuedMessage) {
-    let handed_over = app
-        .inflight_steers
-        .iter()
-        .filter_map(|steer| steer.message.fleet_mission)
-        .max()
-        .unwrap_or(0)
-        .max(app.fleet_board.mission());
     if message.fleet_coordination
         && message
             .fleet_mission
-            .is_some_and(|mission| mission < handed_over)
+            .is_some_and(|mission| app.fleet_board.needs_fresh_mission(mission))
     {
         let live_session = app.current_session_id.is_some();
-        app.fleet_board.request_mission(live_session);
+        let waiting = queued_missions(app).max();
+        app.fleet_board.request_mission(live_session, waiting);
         message.fleet_mission = app.fleet_board.pending_mission();
         refresh_fleet_board_view(app);
     }
@@ -424,6 +417,15 @@ pub(crate) fn apply_inline_fleet_trigger(app: &mut App, input: &str) -> InlineFl
     apply_inline_fleet_trigger_with_external(app, input, external)
 }
 
+fn block_external_fleet(app: &mut App) {
+    app.fleet_coordination_mode = false;
+    app.show_command_result(
+        app.tr(MessageId::FleetCoordinationExternalUnavailable)
+            .into_owned(),
+        StatusToastLevel::Error,
+    );
+}
+
 pub(crate) fn apply_inline_fleet_trigger_with_external(
     app: &mut App,
     input: &str,
@@ -433,12 +435,7 @@ pub(crate) fn apply_inline_fleet_trigger_with_external(
         return InlineFleetTrigger::NotPresent;
     }
     if external_agent_active {
-        app.fleet_coordination_mode = false;
-        app.show_command_result(
-            app.tr(MessageId::FleetCoordinationExternalUnavailable)
-                .into_owned(),
-            StatusToastLevel::Error,
-        );
+        block_external_fleet(app);
         return InlineFleetTrigger::BlockedExternal;
     }
     if !app.fleet_coordination_mode {
@@ -452,13 +449,38 @@ fn prepare_queued_fleet(
     mut message: QueuedMessage,
     recovery: DispatchRecovery,
 ) -> Option<QueuedMessage> {
+    if app.external_agent.is_some()
+        && (message.fleet_coordination || message.fleet_mission.is_some())
+    {
+        match recovery {
+            DispatchRecovery::Queued {
+                restore_index,
+                was_held,
+            } => restore_queued_message(
+                app,
+                Some(restore_index.unwrap_or(0)),
+                was_held || restore_index.is_none(),
+                message,
+            ),
+            DispatchRecovery::Draft => {
+                restore_queued_or_draft_message(app, recovery, message);
+                app.queued_draft_was_held = true;
+            }
+            DispatchRecovery::Immediate | DispatchRecovery::Initial => {
+                restore_queued_message(app, Some(0), true, message);
+            }
+        }
+        persist_offline_queue_state(app);
+        block_external_fleet(app);
+        return None;
+    }
     if let DispatchRecovery::Queued {
         restore_index,
         was_held,
     } = recovery
         && message.owner_input
         && message.extension_command.is_none()
-        && (!message.fleet_coordination || app.external_agent.is_some())
+        && !message.fleet_coordination
     {
         match apply_inline_fleet_trigger(app, &message.display) {
             InlineFleetTrigger::NotPresent => {}
@@ -467,7 +489,12 @@ fn prepare_queued_fleet(
                 message.fleet_mission = message.fleet_mission.or(unclaimed_mission(app));
             }
             InlineFleetTrigger::BlockedExternal => {
-                restore_queued_message(app, Some(restore_index.unwrap_or(0)), was_held, message);
+                restore_queued_message(
+                    app,
+                    Some(restore_index.unwrap_or(0)),
+                    was_held || restore_index.is_none(),
+                    message,
+                );
                 return None;
             }
         }
@@ -504,8 +531,7 @@ pub(crate) fn build_queued_message(app: &mut App, input: String) -> QueuedMessag
     let mut message =
         QueuedMessage::new(input, skill_instruction).with_skill_provenance(skill_provenance);
     message.fleet_coordination = app.fleet_coordination_mode;
-    let unsent = app.fleet_board.take_unsent();
-    message.fleet_mission = unclaimed_mission(app).or(unsent);
+    message.fleet_mission = unclaimed_mission(app);
     message
 }
 
@@ -581,6 +607,11 @@ pub(crate) fn message_from_submitted_input(
     if let Some(mut draft) = app.queued_draft.take() {
         app.queued_draft_was_held = false;
         draft.display = input;
+        if app.external_agent.is_some()
+            && (draft.fleet_coordination || draft.fleet_mission.is_some())
+        {
+            return (draft, DispatchRecovery::Draft);
+        }
         draft.fleet_coordination = app.fleet_coordination_mode;
         draft.fleet_mission = draft
             .fleet_mission
@@ -2025,6 +2056,33 @@ pub(crate) fn attempt_steer_with_queue_fallback(
     let Some(message) = prepare_queued_fleet(app, message, recovery) else {
         return false;
     };
+    if message.fleet_coordination
+        && message.fleet_mission.is_some()
+        && (app.sending_mission.is_some()
+            || app
+                .preparing_steers
+                .iter()
+                .any(|steer| steer.message.fleet_mission.is_some()))
+    {
+        if let DispatchRecovery::Queued {
+            restore_index,
+            was_held,
+        } = recovery
+        {
+            restore_queued_message(app, restore_index, was_held, message);
+        } else {
+            app.queue_message(message);
+        }
+        persist_offline_queue_state(app);
+        let receipt = if app.held_restored_queue > 0 {
+            app.tr(MessageId::AgentRailQueuedCount)
+                .replace("{count}", &app.queued_message_count().to_string())
+        } else {
+            queued_follow_up_toast(app)
+        };
+        app.show_command_result(receipt, StatusToastLevel::Info);
+        return false;
+    }
     let mentions = MentionContext::capture(app, &message, std::env::current_dir().ok());
     let hook = app
         .hooks
@@ -2129,6 +2187,9 @@ fn commit_prepared_steer(
     };
 
     permit.send_chat_input(content.clone(), person_text, Some(message.fleet_turn()));
+    if message.fleet_mission.is_some() {
+        app.sending_mission = message.fleet_mission;
+    }
     app.last_submitted_prompt = Some(message.display.clone());
 
     // #6190: the steer channel accepting the text is not the turn accepting
@@ -2635,12 +2696,11 @@ mod fleet_mission_tests {
             .expect("hook timed out")
             .expect("mailbox closed");
         settle(&mut app, &engine.handle, &config).unwrap();
-        assert_eq!(app.input, "task B");
-        app.is_loading = true;
-        assert_eq!(
-            build_queued_message(&mut app, "task B".into()).fleet_mission,
-            mission
-        );
+        assert_eq!(app.held_restored_queue, 1);
+        assert!(app.pop_queued_message().is_none());
+        assert_eq!(app.queued_messages[0].display, "task B");
+        assert_eq!(app.queued_messages[0].fleet_mission, mission);
+        assert_eq!(app.queued_messages[1].fleet_mission, newer_mission);
         assert_eq!(app.fleet_board.pending_mission(), newer_mission);
         assert_eq!(
             build_queued_message(&mut app, "follow up".into()).fleet_mission,
@@ -2672,7 +2732,12 @@ mod fleet_mission_tests {
                 release_dropped_mission(&mut app, newer);
                 assert_eq!(app.fleet_board.pending_mission(), mission);
             }
-            let mut retried = build_queued_message(&mut app, "task B".into());
+            assert_eq!(
+                build_queued_message(&mut app, "a different message".into()).fleet_mission,
+                None
+            );
+            let (mut retried, _) = take_next_queued_message(&mut app).unwrap();
+            assert_eq!(retried.display, "task B");
             assert_eq!(retried.fleet_mission, mission);
             renew_passed_mission(&mut app, &mut retried);
             if start_newer {
@@ -2684,7 +2749,7 @@ mod fleet_mission_tests {
     }
 
     #[tokio::test]
-    async fn steering_an_older_task_after_a_newer_one_gives_it_its_own_mission() {
+    async fn only_one_mission_can_steer_into_a_turn_even_before_the_first_is_accepted() {
         let mut app = app();
         app.is_loading = true;
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
@@ -2696,29 +2761,185 @@ mod fleet_mission_tests {
             activate_fleet(&mut app, true);
             tasks.push(build_queued_message(&mut app, text.into()));
         }
-        let newer = tasks[1].fleet_mission;
-        while let Some(task) = tasks.pop() {
-            assert!(attempt_steer_with_queue_fallback(
-                &mut app,
-                &config,
-                &engine.handle,
-                task,
-                DispatchRecovery::Immediate,
-            ));
-            let settle = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
-                .await
-                .expect("steer timed out")
-                .expect("mailbox closed");
-            settle(&mut app, &engine.handle, &config).unwrap();
+        let newer = tasks.pop().unwrap();
+        let started = newer.fleet_mission.unwrap();
+        assert!(attempt_steer_with_queue_fallback(
+            &mut app,
+            &config,
+            &engine.handle,
+            newer,
+            DispatchRecovery::Immediate,
+        ));
+        let older = tasks.pop().unwrap();
+        assert!(!attempt_steer_with_queue_fallback(
+            &mut app,
+            &config,
+            &engine.handle,
+            older.clone(),
+            DispatchRecovery::Immediate,
+        ));
+        assert_eq!(app.preparing_steers.len(), 1);
+        assert_eq!(app.queued_messages.front(), Some(&older));
+        let settle = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+            .await
+            .expect("steer timed out")
+            .expect("mailbox closed");
+        settle(&mut app, &engine.handle, &config).unwrap();
+        assert_eq!(app.inflight_steers.len(), 1);
+        assert_eq!(app.sending_mission, Some(started));
+        app.held_restored_queue = 1;
+        send_next_queued_message_now(&mut app, &config, &engine.handle)
+            .await
+            .unwrap();
+        assert_eq!(app.held_restored_queue, 1);
+        assert_eq!(app.queued_messages.front(), Some(&older));
+        assert!(app.preparing_steers.is_empty());
+        app.fleet_board.start_mission(1, started, 0);
+        let (mut deferred, _) = take_next_queued_message(&mut app).unwrap();
+        renew_passed_mission(&mut app, &mut deferred);
+        assert!(deferred.fleet_mission > Some(started));
+    }
+
+    #[test]
+    fn failed_mission_stays_held_when_sending_an_unrelated_message() {
+        let mut app = app();
+        activate_fleet(&mut app, true);
+        let task = build_queued_message(&mut app, "first".into());
+        let mission = task.fleet_mission;
+        app.input = "unrelated".into();
+        restore_failed_immediate_submit(&mut app, task, &anyhow::anyhow!("offline"));
+        assert_eq!(app.input, "unrelated");
+        assert_eq!(app.held_restored_queue, 1);
+        assert_eq!(
+            build_queued_message(&mut app, "unrelated".into()).fleet_mission,
+            None
+        );
+        assert_eq!(app.queued_messages[0].fleet_mission, mission);
+        assert_eq!(app.queued_messages[0].display, "first");
+        let dropped = app.remove_queued_message(0).unwrap();
+        release_dropped_mission(&mut app, dropped.fleet_mission);
+        activate_fleet(&mut app, true);
+        app.fleet_board.withdraw_mission();
+        assert!(app.queued_messages.is_empty());
+        assert_eq!(
+            build_queued_message(&mut app, "other".into()).fleet_mission,
+            None
+        );
+    }
+
+    #[test]
+    fn a_running_mission_keeps_a_newer_task_queued_without_lending_its_id() {
+        let mut app = app();
+        activate_fleet(&mut app, true);
+        let first = build_queued_message(&mut app, "first".into());
+        app.sending_mission = first.fleet_mission;
+        app.is_loading = true;
+        activate_fleet(&mut app, true);
+        let second = build_queued_message(&mut app, "second".into());
+        let waiting = second.fleet_mission;
+        app.queue_message(second);
+        app.fleet_board
+            .start_mission(1, first.fleet_mission.unwrap(), 0);
+        assert_eq!(app.fleet_board.pending_mission(), waiting);
+        assert_eq!(app.sending_mission, first.fleet_mission);
+        assert_eq!(app.queued_messages[0].fleet_mission, waiting);
+        assert_eq!(
+            build_queued_message(&mut app, "more".into()).fleet_mission,
+            None
+        );
+        settle_unaccepted_steers_at_turn_end(&mut app);
+        assert_eq!(app.sending_mission, None);
+        assert_eq!(app.fleet_board.pending_mission(), waiting);
+    }
+
+    #[test]
+    fn a_new_task_advances_past_a_future_dated_restored_queue() {
+        let mut app = app();
+        let mut waiting = QueuedMessage::new("later".into(), None);
+        waiting.fleet_coordination = true;
+        waiting.fleet_mission = Some(u64::MAX - 50);
+        app.queue_message(waiting);
+        activate_fleet(&mut app, true);
+        let fresh = build_queued_message(&mut app, "fresh".into());
+        assert!(fresh.fleet_mission > app.queued_messages[0].fleet_mission);
+    }
+
+    #[test]
+    fn a_failed_mission_keeps_an_active_queue_edit_even_at_capacity() {
+        let mut app = app();
+        activate_fleet(&mut app, true);
+        let failed = build_queued_message(&mut app, "retry".into());
+        let failed_id = failed.fleet_mission;
+        activate_fleet(&mut app, true);
+        let edited = build_queued_message(&mut app, "original".into());
+        assert_ne!(failed_id, edited.fleet_mission);
+        app.queue_message(edited.clone());
+        assert!(app.pop_last_queued_into_draft());
+        app.input = "editing".into();
+        for index in 0..crate::tui::app::MAX_QUEUED_MESSAGES {
+            app.queue_message(QueuedMessage::new(index.to_string(), None));
         }
-        let sent: Vec<_> = app
-            .inflight_steers
-            .iter()
-            .map(|steer| steer.message.fleet_mission)
-            .collect();
-        assert_eq!(sent.len(), 2);
-        assert_eq!(sent[0], newer);
-        assert!(sent[1] > newer);
+        assert!(app.follow_up_queue_full());
+        app.restore_unsent_message(failed);
+        assert_eq!(app.input, "editing");
+        assert_eq!(app.queued_draft.as_ref(), Some(&edited));
+        assert_eq!(app.held_restored_queue, 1);
+        assert_eq!(app.queued_messages[0].fleet_mission, failed_id);
+        let (messages, draft) = offline_queue_projection(&app);
+        assert_eq!(messages[0].fleet_mission, failed_id);
+        let draft = draft.unwrap();
+        assert_eq!(draft.display, "editing");
+        assert_eq!(draft.fleet_mission, edited.fleet_mission);
+        assert!(app.pop_queued_message().is_none());
+    }
+
+    #[test]
+    fn missing_and_rejected_keys_report_the_held_mission_in_the_queue() {
+        for rejected in [false, true] {
+            let mut app = app();
+            activate_fleet(&mut app, true);
+            let message = build_queued_message(&mut app, "keep this".into());
+            let mission = message.fleet_mission;
+            if rejected {
+                app.is_loading = true;
+                app.add_message(HistoryCell::User {
+                    content: message.display.clone(),
+                });
+                app.unanswered_submission = Some(crate::tui::app::UnansweredSubmission {
+                    message,
+                    history_cell: app.history.len() - 1,
+                });
+                let mut error = codewhale_error_taxonomy::ErrorEnvelope::fatal_auth("rejected");
+                error.code = codewhale_error_taxonomy::CREDENTIAL_REJECTED_UNSENT_CODE.to_string();
+                apply_engine_error_to_app(&mut app, error);
+            } else {
+                keep_unsent_message_for_connect(&mut app, message, "no key");
+            }
+            assert_eq!(app.held_restored_queue, 1);
+            assert_eq!(app.queued_messages[0].fleet_mission, mission);
+            assert!(app.history.iter().any(|cell| matches!(
+                cell,
+                HistoryCell::Notice(notice) if notice.body == app.tr(MessageId::ToastCouldNotSendIntoTurn)
+            )));
+        }
+    }
+
+    #[test]
+    fn switching_away_and_back_renews_a_queued_task_older_than_the_running_board() {
+        let mut app = app();
+        app.set_current_session_id(Some("original".into()));
+        activate_fleet(&mut app, true);
+        let older = build_queued_message(&mut app, "first".into());
+        let saved = queued_ui_to_session(&older).unwrap();
+        activate_fleet(&mut app, true);
+        let newer = app.fleet_board.pending_mission().unwrap();
+        app.fleet_board.start_mission(1, newer, 0);
+        app.set_current_session_id(Some("other".into()));
+        app.set_current_session_id(Some("original".into()));
+        let mut restored = queued_session_to_ui(saved);
+        renew_passed_mission(&mut app, &mut restored);
+        assert!(restored.fleet_mission > Some(newer));
+        assert_eq!(app.fleet_board.pending_mission(), restored.fleet_mission);
     }
 
     #[test]

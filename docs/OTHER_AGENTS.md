@@ -65,6 +65,10 @@ agent that keeps its login only in memory will ask again in the next session.
 
 Open `/model` in the TUI to choose either a Codewhale model or an installed agent under **Agents**. Type `agents`, `Antigravity`, or `Devin` to find one. The route column shows ACP or direct CLI when discovery reports a transport. Sign in through the chosen agent’s own CLI, or [from Codewhale](#sign-in-from-codewhale) when the agent offers it. Agents that are installed but not ready show why (for example, a missing adapter or older version) alongside their sign-in command.
 
+When you return to a Codewhale model, the terminal shows your earlier Codewhale
+conversation again. Your next message includes that context, even if you
+changed providers. Use `/new` before sending to start without that history.
+
 For scripts or direct launch, pass `--agent <id>` (and optionally
 `--agent-transport <acp|cli>` to pin the transport):
 

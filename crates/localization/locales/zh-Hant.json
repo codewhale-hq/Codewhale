@@ -3040,6 +3040,7 @@
   "ModelPickerExternalAgentBlockedNotice": "{agent} 尚未就緒: {reason}",
   "ExternalAgentSessionStarted": "已使用 {agent} (ACP) 開始工作階段。Codewhale 保留執行緒、紀錄和核准。",
   "ExternalAgentSessionSwitchedBack": "已切換回 Codewhale ({model})。",
+  "ExternalAgentSessionContext": "即使更換了供應商，傳送下一則訊息時也會一併傳送先前的 Codewhale 對話。若要開始新對話，請先使用 /new。",
   "ExternalAgentSwitchBusy": "請等待目前回合完成後再切換代理。",
   "ModelPickerExternalAgentNotReady": "尚未就緒",
   "ExternalAgentThinkingStatus": "{agent} 正在思考...",

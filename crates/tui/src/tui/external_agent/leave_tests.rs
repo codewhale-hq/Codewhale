@@ -449,3 +449,189 @@ async fn starting_an_agent_closes_the_model_picker_left_underneath() {
     }
     session.close().await;
 }
+
+#[test]
+fn returning_through_another_agent_restores_the_chat_before_the_next_send() {
+    on_a_large_stack(|| async {
+        let mut session = Session::open().await;
+        session.app.external_agent = None;
+        session
+            .runtime
+            .shutdown_and_wait()
+            .await
+            .expect("stop initial agent");
+        drop(session.runtime);
+        session.app.clear_history();
+        session.app.current_session_id = Some("native-chat".into());
+        session.app.session_title = Some("Earlier chat".into());
+        session.app.push_api_message(codewhale_models::Message {
+            role: "user".into(),
+            content: vec![codewhale_models::ContentBlock::Text {
+                text: "prior question".into(),
+                cache_control: None,
+            }],
+        });
+        session.app.add_message(HistoryCell::User {
+            content: "prior question".into(),
+        });
+        session
+            .app
+            .submit_rewrites_by_cell
+            .insert(0, "prior rewrite".into());
+        for turn in 0..2 {
+            assert!(
+                Box::pin(switch_to_external_agent(
+                    &mut session.app,
+                    &session.config,
+                    "fake-agent".into(),
+                    "Fake Agent".into(),
+                    true,
+                ))
+                .await,
+                "switch {turn} failed: {:?}",
+                session.app.status_toasts.back().map(|toast| &toast.text)
+            );
+            assert_eq!(
+                session.app.current_session_id.as_deref(),
+                Some("native-chat")
+            );
+            assert!(session.app.submit_rewrites_by_cell.is_empty());
+            assert!(
+                !session
+                    .app
+                    .history
+                    .iter()
+                    .any(|cell| matches!(cell, HistoryCell::User { .. }))
+            );
+            session.app.add_message(HistoryCell::User {
+                content: format!("external {turn}"),
+            });
+        }
+        session.runtime = Arc::clone(&session.app.external_agent.as_ref().unwrap().runtime);
+        assert!(session.confirm_mistral_key(None).await);
+        session.assert_left();
+        assert_eq!(
+            session.app.current_session_id.as_deref(),
+            Some("native-chat")
+        );
+        assert_eq!(session.app.session_title.as_deref(), Some("Earlier chat"));
+        assert_eq!(session.app.submit_rewrites_by_cell[&0], "prior rewrite");
+        let questions = session
+            .app
+            .history
+            .iter()
+            .filter_map(|cell| match cell {
+                HistoryCell::User { content } => Some(content.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(questions, ["prior question"]);
+        assert_eq!(session.app.api_messages.len(), 1);
+        assert!(session.transcript().contains("different provider"));
+        assert!(session.transcript().contains("/new"));
+        session.close().await;
+    });
+}
+
+#[test]
+fn a_changed_native_owner_keeps_its_own_transcript_and_identity() {
+    on_a_large_stack(|| async {
+        let mut session = Session::open().await;
+        session.app.current_session_id = Some("old".into());
+        let native = NativeTranscript::park(&mut session.app);
+        session
+            .app
+            .external_agent
+            .as_mut()
+            .unwrap()
+            .native_transcript = Some(native);
+        session
+            .app
+            .set_current_session_id(Some("replacement".into()));
+        session.app.session_title = Some("Replacement".into());
+        session.app.push_api_message(codewhale_models::Message {
+            role: "user".into(),
+            content: vec![codewhale_models::ContentBlock::Text {
+                text: "current owner".into(),
+                cache_control: None,
+            }],
+        });
+        leave_external_agent(&mut session.app, "new-model");
+        session.assert_left();
+        assert_eq!(
+            session.app.current_session_id.as_deref(),
+            Some("replacement")
+        );
+        assert_eq!(session.app.session_title.as_deref(), Some("Replacement"));
+        assert!(session.app.history.iter().any(
+            |cell| matches!(cell, HistoryCell::User { content } if content == "current owner")
+        ));
+        session.close().await;
+    });
+}
+
+#[test]
+fn clearing_a_chat_while_using_an_agent_discards_the_parked_transcript() {
+    on_a_large_stack(|| async {
+        let mut session = Session::open().await;
+        session.app.current_session_id = Some("before".into());
+        let native = NativeTranscript::park(&mut session.app);
+        session
+            .app
+            .external_agent
+            .as_mut()
+            .unwrap()
+            .native_transcript = Some(native);
+        session.app.clear_history();
+        session.app.current_session_id = Some("fresh".into());
+        leave_external_agent(&mut session.app, "new-model");
+        session.assert_left();
+        assert_eq!(session.app.current_session_id.as_deref(), Some("fresh"));
+        assert!(!session.transcript().contains("/new"));
+        session.close().await;
+    });
+}
+
+#[test]
+fn queued_fleet_tasks_and_edits_stay_native_after_switching_to_an_agent() {
+    use crate::tui::ui::{
+        dispatch_user_message_with_recovery, message_from_submitted_input,
+        send_queued_message_at_index_now,
+    };
+    on_a_large_stack(|| async {
+        let mut session = Session::open().await;
+        let app = &mut session.app;
+        let mut task = QueuedMessage::new("sensitive native task".into(), None);
+        task.fleet_coordination = true;
+        task.fleet_mission = Some(29);
+        app.queue_message(QueuedMessage::new("earlier".into(), None));
+        app.queue_message(task.clone());
+        app.held_restored_queue = 2;
+        send_queued_message_at_index_now(app, &session.config, &session.engine.handle, 1)
+            .await
+            .unwrap();
+        assert_eq!(app.held_restored_queue, 2);
+        assert_eq!(app.queued_messages[1], task);
+        assert!(app.pop_last_queued_into_draft());
+        app.input.clear();
+        let (draft, recovery) = message_from_submitted_input(app, "edited task".into());
+        assert_eq!(draft.fleet_mission, task.fleet_mission);
+        assert!(draft.fleet_coordination);
+        dispatch_user_message_with_recovery(
+            app,
+            &session.config,
+            &session.engine.handle,
+            draft,
+            recovery,
+        )
+        .await
+        .unwrap();
+        assert!(app.queued_draft_was_held);
+        assert_eq!(app.input, "edited task");
+        assert_eq!(app.queued_draft.as_ref().unwrap().fleet_mission, Some(29));
+        let agent = app.external_agent.as_ref().unwrap();
+        assert!(agent.turn_start_rx.is_none());
+        assert!(agent.active_turn_id.is_none());
+        session.close().await;
+    });
+}

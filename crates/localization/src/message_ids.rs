@@ -3239,6 +3239,7 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::ModelPickerExternalAgentNotReady,
     MessageId::ExternalAgentSessionStarted,
     MessageId::ExternalAgentSessionSwitchedBack,
+    MessageId::ExternalAgentSessionContext,
     MessageId::ExternalAgentSwitchBusy,
     MessageId::ExternalAgentThinkingStatus,
     MessageId::ExternalAgentToolCallFallback,

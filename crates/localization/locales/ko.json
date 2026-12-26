@@ -3040,6 +3040,7 @@
   "ModelPickerExternalAgentBlockedNotice": "{agent} 준비되지 않음: {reason}",
   "ExternalAgentSessionStarted": "{agent} (ACP)로 세션을 시작했습니다. Codewhale이 스레드, 기록 및 승인을 보관합니다.",
   "ExternalAgentSessionSwitchedBack": "Codewhale({model})로 다시 전환했습니다.",
+  "ExternalAgentSessionContext": "제공자를 바꿔도 다음 메시지와 함께 이전 Codewhale 대화가 전송됩니다. 이전 대화 없이 시작하려면 /new 명령을 사용하세요.",
   "ExternalAgentSwitchBusy": "에이전트를 전환하기 전에 현재 턴이 끝날 때까지 기다려 주세요.",
   "ModelPickerExternalAgentNotReady": "준비되지 않음",
   "ExternalAgentThinkingStatus": "{agent} 생각 중...",

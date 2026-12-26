@@ -1824,7 +1824,7 @@ impl App {
         Some(input)
     }
 
-    /// Restore unsent user input to the composer; keep command-generated prompts
+    /// Hold unsent Fleet tasks in the queue and other input in the composer. Keep command prompts
     /// as receipts that require invoking their original command again.
     pub fn restore_unsent_message(&mut self, message: QueuedMessage) {
         let message = message.into_authored();
@@ -1838,8 +1838,22 @@ impl App {
             self.needs_redraw = true;
             return;
         }
+        if message.fleet_coordination && message.fleet_mission.is_some() {
+            if !self.follow_up_queue_full() || self.queued_draft.is_some() {
+                self.queued_messages.push_front(message);
+                self.held_restored_queue += 1;
+                let mut shifted = 0;
+                for pending in self.preparing_steers.iter_mut().rev() {
+                    shifted = pending.shift_for_queue_insert(shifted);
+                }
+                crate::tui::ui::persist_offline_queue_state(self);
+                self.needs_redraw = true;
+                return;
+            }
+            self.queued_draft = Some(message.clone());
+            self.queued_draft_was_held = true;
+        }
         self.stash_typed_draft_before_restore();
-        self.fleet_board.keep_unsent(message.fleet_mission);
         self.input = message.display;
         self.resync_command_line_claim();
         self.cursor_position = char_count(&self.input);

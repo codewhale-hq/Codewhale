@@ -3040,6 +3040,7 @@
   "ModelPickerExternalAgentBlockedNotice": "{agent} no está listo: {reason}",
   "ExternalAgentSessionStarted": "Sesión iniciada con {agent} (ACP). Codewhale conserva el hilo, la transcripción y las aprobaciones.",
   "ExternalAgentSessionSwitchedBack": "Se volvió a Codewhale ({model}).",
+  "ExternalAgentSessionContext": "Tu próximo mensaje incluirá tu conversación anterior de Codewhale, incluso si cambias de proveedor. Usa /new para empezar sin ese historial.",
   "ExternalAgentSwitchBusy": "Espera a que termine el turno actual antes de cambiar de agente.",
   "ModelPickerExternalAgentNotReady": "no está listo",
   "ExternalAgentThinkingStatus": "{agent} pensando...",
