@@ -3921,14 +3921,11 @@ impl Config {
                     tracing::warn!("{msg}");
                 }
                 if let Ok(document) = toml::from_str::<toml::Value>(&contents) {
-                    if let Some(table) = document.as_table() {
-                        for (key, value) in table {
-                            if let Some(warning) =
-                                crate::config_keys::config_typo_warning(key, value)
-                            {
-                                tracing::warn!("{warning}");
-                            }
-                        }
+                    use crate::config_keys::{config_typo_warning, unread_fleet_roles_warning};
+                    let typos = document.as_table().into_iter().flatten();
+                    let typos = typos.filter_map(|(key, value)| config_typo_warning(key, value));
+                    for warning in typos.chain(unread_fleet_roles_warning(parsed.fleet.as_ref())) {
+                        tracing::warn!("{warning}");
                     }
                     parsed.record_removable_preference_values(&document, profile);
                     codewhale_config::reject_unmanaged_tool_launcher(&document, path)?;

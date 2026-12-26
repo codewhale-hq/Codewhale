@@ -1,6 +1,7 @@
 #![allow(clippy::uninlined_format_args)]
 
 mod config_bundles;
+mod config_warnings;
 mod credential_handoff;
 mod docs_manifest;
 #[cfg(not(target_env = "ohos"))]
@@ -16,6 +17,7 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::config_warnings::config_file_warnings;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use clap_complete::{Shell, generate};
@@ -2650,11 +2652,9 @@ fn run() -> Result<()> {
         }
     };
     if matches!(command, None | Some(Commands::Exec(_) | Commands::Fleet(_))) {
-        for warning in
-            permission_rule_warnings(&store).chain(store.config.extras.iter().filter_map(
-                |(key, value)| codewhale_runtime::config_keys::config_typo_warning(key, value),
-            ))
-        {
+        for warning in config_file_warnings(&store).chain(store.config.extras.iter().filter_map(
+            |(key, value)| codewhale_runtime::config_keys::config_typo_warning(key, value),
+        )) {
             eprintln!("warning: {warning}");
         }
     }
@@ -6649,16 +6649,6 @@ fn apply_per_run_overrides(store: &mut ConfigStore, specs: &[String]) -> Result<
     Ok(())
 }
 
-fn permission_rule_warnings(store: &ConfigStore) -> impl Iterator<Item = String> + '_ {
-    store.permissions().rule_warnings().map(|warning| {
-        format!(
-            "unreachable permissions.toml rule #{}: {}",
-            warning.rule_index + 1,
-            warning.message
-        )
-    })
-}
-
 /// Read-only runtime-schema, credential, and endpoint check, plus a report of config.toml
 /// keys nothing reads (#6563). Unread keys are warnings: they are preserved
 /// on save and never fail the check. Never prints a credential — presence
@@ -6698,7 +6688,7 @@ fn run_config_doctor(store: &ConfigStore) -> Result<()> {
             }
         }
     }
-    for warning in permission_rule_warnings(store) {
+    for warning in config_file_warnings(store) {
         println!("warning: {warning}");
     }
     if let Some(diagnostic) =
@@ -8750,7 +8740,7 @@ action = "deny"
 "#,
         );
         let store = ConfigStore::load(Some(path)).unwrap();
-        let warnings: Vec<_> = permission_rule_warnings(&store).collect();
+        let warnings: Vec<_> = config_file_warnings(&store).collect();
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("permissions.toml rule #2"));
         assert!(warnings[0].contains("never match"));
