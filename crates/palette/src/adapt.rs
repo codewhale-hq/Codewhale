@@ -866,7 +866,7 @@ pub(crate) fn nearest_ansi16(r: u8, g: u8, b: u8) -> Color {
         return if bright { Color::Gray } else { Color::DarkGray };
     }
     if r >= g && r >= b {
-        if g > b + 24 {
+        if g > b.saturating_add(24) {
             if bright {
                 Color::LightYellow
             } else {
@@ -884,7 +884,7 @@ pub(crate) fn nearest_ansi16(r: u8, g: u8, b: u8) -> Color {
             Color::Red
         }
     } else if g >= r && g >= b {
-        if b > r + 24 {
+        if b > r.saturating_add(24) {
             if bright {
                 Color::LightCyan
             } else {
@@ -895,13 +895,13 @@ pub(crate) fn nearest_ansi16(r: u8, g: u8, b: u8) -> Color {
         } else {
             Color::Green
         }
-    } else if r.saturating_add(48) >= b && r > g + 24 {
+    } else if r.saturating_add(48) >= b && r > g.saturating_add(24) {
         if bright {
             Color::LightMagenta
         } else {
             Color::Magenta
         }
-    } else if g.saturating_add(48) >= b && g > r + 24 {
+    } else if g.saturating_add(48) >= b && g > r.saturating_add(24) {
         if bright {
             Color::LightCyan
         } else {
