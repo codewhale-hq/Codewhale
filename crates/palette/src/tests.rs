@@ -11,8 +11,8 @@ use super::ids::{SELECTABLE_THEMES, ThemeId, normalize_hex_rgb_color, normalize_
 use super::rgb::*;
 use super::themes::{
     CATPPUCCIN_MOCHA_UI_THEME, GRAYSCALE_UI_THEME, LIGHT_UI_THEME, MATRIX_UI_THEME,
-    SOLARIZED_LIGHT_UI_THEME, TERMINAL_UI_THEME, TOKYO_NIGHT_UI_THEME, UI_THEME, UiTheme,
-    parse_hex_rgb_color, theme_label_for_mode, ui_theme_from_settings,
+    SOLARIZED_LIGHT_UI_THEME, TERMINAL_UI_THEME, TOKYO_NIGHT_UI_THEME, UI_THEME, UWU_UI_THEME,
+    UiTheme, parse_hex_rgb_color, theme_label_for_mode, ui_theme_from_settings,
 };
 use super::tokens::{
     ACCENT_REASONING_LIVE, DIFF_ADDED, DIFF_ADDED_BG, DIFF_DELETED_BG, GRAYSCALE_BORDER,
@@ -1340,4 +1340,26 @@ fn a_customized_theme_remaps_only_the_colors_it_changes() {
         adapt_fg_for_theme(TEXT_BODY, ThemeId::Whale, &UI_THEME),
         TEXT_BODY
     );
+}
+
+#[test]
+fn nearest_ansi16_handles_high_channel_pastels_without_overflow() {
+    assert_eq!(
+        adapt_fg_for_depth(
+            UI_THEME.error_text,
+            UI_THEME.error_text,
+            ColorDepth::Ansi16,
+            &UI_THEME
+        ),
+        Color::LightMagenta
+    );
+    assert_eq!(
+        adapt_color(UWU_UI_THEME.mode_plan, ColorDepth::Ansi16),
+        Color::LightMagenta
+    );
+    assert_eq!(nearest_ansi16(255, 219, 232), Color::LightMagenta);
+    assert_eq!(nearest_ansi16(232, 250, 180), Color::LightGreen);
+    assert_eq!(nearest_ansi16(200, 232, 250), Color::LightCyan);
+    assert_eq!(nearest_ansi16(210, 232, 250), Color::LightBlue);
+    assert_eq!(nearest_ansi16(232, 210, 250), Color::LightBlue);
 }
