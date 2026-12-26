@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "d84b4f4b9417f254fe06c937a605a6013a4d01bfdcd94728f893a3d99a2f0cc1"
+    "sha256": "2539000460522feba7fa082d6e95a34c667638ea4809e9cc7ce9e6eaf16bda45"
   },
   "features": [
     {
@@ -113,7 +113,7 @@
     {
       "id": "web-search",
       "name": "Web search",
-      "summary": "Searches and fetches the web, including DeepSeek Search and optional SpecStream (web.run, with the web_search alias).",
+      "summary": "Searches and fetches the web, including DeepSeek Search and optional SpecStream and Olostep (web.run, with the web_search alias).",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

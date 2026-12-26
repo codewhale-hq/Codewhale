@@ -20,6 +20,7 @@ for(const [backend,parsed,expected] of [
  ['serply',{results:[{...a,link:a.url,description:' description '}]},{title:' A ',url:' web-url-0 ',snippet:'description'}],
  ['searchapi',{organic_results:[{...a,link:a.url,snippet:' snippet '}],search_metadata:{status:'Success'}},{title:' A ',url:' web-url-0 ',snippet:'snippet'}],
  ['specstream',{data:{request_id:'req_test',sources:[{...a,snippet:' snippet ',site:'example.com'}]}},{title:'A',url:'web-url-0',snippet:'snippet'}],
+ ['olostep',{id:'search_test',result:{json_hosted_url:'https://example.com/hosted.json',links:[{...a,description:' description '}]}},{title:'A',url:'web-url-0',snippet:'description'}],
  ['volcengine',{output:[{type:'message',content:[{text:'```json\n'+JSON.stringify({results:[{...a,snippet:' source '}]})+'\n```'}]}]},{title:'A',url:'web-url-0',snippet:'source'}],
 ])test(`${backend} exact aliases, whitespace and candidate order`,()=>assert.deepEqual(decode(backend,parsed).entries[0],expected))
 test('present null/wrong fields suppress fallback only for the correct providers',()=>{
@@ -50,8 +51,8 @@ test('Volcengine missing text, null error, latest message and invalid inner JSON
  assert.deepEqual(decode('volcengine',{output:[{type:'message',content:[{text:'not JSON'}]}]}).entries,[])
  assert.deepEqual(decode('volcengine',{output:[{type:'message',content:[{text:'{"results":[{"title":"old","url":"u"}]}'}]},{type:'message',content:[{text:'{"results":[]}'}]}]}).entries,[])
 })
-test('all thirteen providers use keyless plans without endpoint, model or credential authority',()=>{
- for(const backend of ['firecrawl','tavily','bocha','metaso','sofya','baidu','volcengine','serply','searchapi','specstream','searxng','bing','duckduckgo']){
+test('all fourteen providers use keyless plans without endpoint, model or credential authority',()=>{
+ for(const backend of ['firecrawl','tavily','bocha','metaso','sofya','baidu','volcengine','serply','searchapi','specstream','olostep','searxng','bing','duckduckgo']){
   const plan=transform('web_request',{backend,query:'authorized query',max_results:5,filters:transform('web_filters',{recency_days:10,locale:' de_DE '}),locale:'de_DE'})
   assert.equal(plan.kind,'web_request');assert.equal(JSON.stringify(plan).includes('api_key'),false);assert.equal(JSON.stringify(plan).includes('Authorization'),false)
  }
@@ -61,6 +62,18 @@ test('all thirteen providers use keyless plans without endpoint, model or creden
  assert.deepEqual(transform('web_request',{backend:'specstream',query:'q',max_results:5,filters:transform('web_filters',{locale:'zh-CN',recency_days:3})}),{kind:'web_request',payload:null,pairs:[['q','q'],['num','5'],['speed','fast'],['language','zh'],['country','CN']]})
  assert.deepEqual(transform('web_request',{backend:'specstream',query:'q',max_results:5,filters:transform('web_filters',{locale:'fil-PH',recency_days:null})}).pairs,[['q','q'],['num','5'],['speed','fast'],['country','PH']])
  assert.deepEqual(transform('web_request',{backend:'specstream',query:'q',max_results:10,filters:transform('web_filters',{locale:null,recency_days:null})}).pairs,[['q','q'],['num','10'],['speed','fast']])
+ assert.deepEqual(transform('web_request',{backend:'olostep',query:'q',max_results:5,filters:transform('web_filters',{locale:'zh-CN',recency_days:3})}),{kind:'web_request',payload:{query:'q',limit:5,zero_data_retention:true},pairs:[]})
+})
+test('Olostep reads result links, caps long descriptions and ignores rows without a url',()=>{
+ const long='word '.repeat(400)
+ const parsed={id:'search_test',credits_consumed:15,result:{links:[{url:' web-url-0 ',title:' Ratatui ',description:' Terminal UIs. '},{url:'web-url-1',title:'Long',description:long},{title:'no url',description:'dropped'},'not an object',{url:'web-url-2',title:'Bare',description:null}]}}
+ const entries=decode('olostep',parsed).entries
+ assert.deepEqual(entries[0],{title:'Ratatui',url:'web-url-0',snippet:'Terminal UIs.'})
+ assert.equal([...entries[1].snippet].length,1000)
+ assert.deepEqual(entries[2],{title:'Bare',url:'web-url-2'})
+ assert.equal(entries.length,3)
+ assert.deepEqual(decode('olostep',{links:[{url:'u',title:'t'}]}),{kind:'web_provider',entries:[],error:null})
+ assert.deepEqual(decode('olostep',{result:null}),{kind:'web_provider',entries:[],error:null})
 })
 test('SpecStream reads the data envelope, falls back to highlights and ignores rows without a url',()=>{
  const parsed={data:{request_id:'req_test',took_ms:412,price_usd:0.001,sources:[{url:'web-url-0',title:'Ratatui',snippet:' Terminal UIs. ',published:'2026-11-30',highlights:['unused']},{url:'web-url-1',title:'Highlights',snippet:'',highlights:[' first ','',7,'second']},{title:'no url',snippet:'dropped'},'not an object',{url:'web-url-2',title:'Bare'}]}}

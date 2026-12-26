@@ -16,11 +16,11 @@ use codewhale_runtime::config::SearchProvider;
 const SEARCH_BACKEND_CONFIGURATION_HINT: &str = concat!(
     "Check network access, or configure `[search] provider` and `[search] api_key` in ",
     "config.toml. Keyed providers include tavily, bocha, metaso, baidu, volcengine, serply, deepseek, ",
-    "searchapi, specstream, and sofya; metaso also accepts METASO_API_KEY, tavily accepts TAVILY_API_KEY, baidu ",
+    "searchapi, specstream, olostep, and sofya; metaso also accepts METASO_API_KEY, tavily accepts TAVILY_API_KEY, baidu ",
     "accepts BAIDU_SEARCH_API_KEY, volcengine accepts VOLCENGINE_API_KEY / ",
     "VOLCENGINE_ARK_API_KEY / ARK_API_KEY, serply accepts SERPLY_API_KEY, deepseek accepts ",
     "DEEPSEEK_API_KEY, searchapi accepts SEARCHAPI_API_KEY, specstream accepts ",
-    "SPECSTREAM_API_KEY, and sofya ",
+    "SPECSTREAM_API_KEY, olostep accepts OLOSTEP_API_KEY, and sofya ",
     "accepts SOFYA_API_KEY. SearXNG needs a trusted self-hosted `[search] base_url`. For a ",
     "keyless route, use the default `[search] provider = \"firecrawl\"` or ",
     "`[search] provider = \"bing\"`."
@@ -58,6 +58,7 @@ pub enum ConfiguredSearchBackend<'a> {
     DeepSeek(BackendContext<'a>),
     SearchApi(BackendContext<'a>),
     SpecStream(BackendContext<'a>),
+    Olostep(BackendContext<'a>),
 }
 
 #[derive(Clone, Copy)]
@@ -87,6 +88,7 @@ impl<'a> ConfiguredSearchBackend<'a> {
             SearchProvider::DeepSeek => Self::DeepSeek(backend),
             SearchProvider::SearchApi => Self::SearchApi(backend),
             SearchProvider::SpecStream => Self::SpecStream(backend),
+            SearchProvider::Olostep => Self::Olostep(backend),
         }
     }
 
@@ -107,6 +109,7 @@ impl<'a> ConfiguredSearchBackend<'a> {
             Self::DeepSeek(_) => SearchProvider::DeepSeek,
             Self::SearchApi(_) => SearchProvider::SearchApi,
             Self::SpecStream(_) => SearchProvider::SpecStream,
+            Self::Olostep(_) => SearchProvider::Olostep,
         }
     }
 
@@ -126,7 +129,8 @@ impl<'a> ConfiguredSearchBackend<'a> {
             | Self::Serply(context)
             | Self::DeepSeek(context)
             | Self::SearchApi(context)
-            | Self::SpecStream(context) => context,
+            | Self::SpecStream(context)
+            | Self::Olostep(context) => context,
         }
     }
 }
@@ -352,6 +356,7 @@ impl SearchBackend for ConfiguredSearchBackend<'_> {
             SearchProvider::DeepSeek => BackendId::DeepSeek,
             SearchProvider::SearchApi => BackendId::SearchApi,
             SearchProvider::SpecStream => BackendId::SpecStream,
+            SearchProvider::Olostep => BackendId::Olostep,
         }
     }
 
@@ -759,6 +764,7 @@ mod tests {
             (SearchProvider::DeepSeek, BackendId::DeepSeek),
             (SearchProvider::SearchApi, BackendId::SearchApi),
             (SearchProvider::SpecStream, BackendId::SpecStream),
+            (SearchProvider::Olostep, BackendId::Olostep),
         ];
 
         for (provider, expected) in cases {
@@ -797,6 +803,7 @@ mod tests {
             (SearchProvider::DeepSeek, QueryCapabilityState::Unsupported),
             (SearchProvider::SearchApi, QueryCapabilityState::Supported),
             (SearchProvider::SpecStream, QueryCapabilityState::Supported),
+            (SearchProvider::Olostep, QueryCapabilityState::Unsupported),
         ];
         for (provider, expected_locale) in cases {
             let mut context = ToolContext::new(std::path::PathBuf::from("."));
@@ -1108,6 +1115,7 @@ mod tests {
             "deepseek",
             "searchapi",
             "specstream",
+            "olostep",
             "sofya",
         ] {
             assert!(
@@ -1128,6 +1136,7 @@ mod tests {
         assert!(message.contains("DEEPSEEK_API_KEY"));
         assert!(message.contains("SEARCHAPI_API_KEY"));
         assert!(message.contains("SPECSTREAM_API_KEY"));
+        assert!(message.contains("OLOSTEP_API_KEY"));
         assert!(message.contains("SOFYA_API_KEY"));
         assert!(message.contains("[search] base_url"));
         assert!(message.contains("provider = \"firecrawl\""));
