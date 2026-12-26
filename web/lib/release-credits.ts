@@ -34,6 +34,7 @@ export const RELEASE_CONTRIBUTORS: string[] = [
   "@Cowboy9110",
   "@founden-bot",
   "@gaord",
+  "@KeithZhai",
   "@ksuvar",
   "@kwy404",
   "@laozidabo",

@@ -2056,6 +2056,7 @@ code_mode = true # 默认启用：由 execute_tools 组合 MCP/插件/原生调�
 | Serply | 不发送（文档未说明） | `hl` 语言，`gl` 国家 |
 | SearchApi | `time_period=last_day/last_week/last_month/last_year` | `hl` 语言，`gl` 国家 |
 | SpecStream | 不发送（没有时间窗口参数） | 两个字母的 `language`、`country` |
+| TinyFish | 按天、周、月或年发送 `recency_minutes` | 两个字母的 `language`，`location` 国家；两者都无法发送时忽略 |
 | DeepSeek | 不发送 | 不发送（`localization` 需要 IP 地址） |
 | 提供商原生 | 拒绝；搜索回落到已配置的提供商 | 不发送 |
 
@@ -2100,13 +2101,19 @@ Codewhale 按 `score` 从高到低排序返回行，再对排序结果应用 `ma
 
 在你选择 SpecStream 之前，它不会启用；仅设置 `SPECSTREAM_API_KEY` 不会选中它。Codewhale 会发送搜索文本（`q`）、结果数量（`num`）、`speed=fast`，并在指定地区时发送 `language` 和 `country`。SpecStream 会把每次计费调用保留在你的 SpecStream 账号历史记录中，[其 API 文档](https://specstream.ai/docs/search-api.md)没有说明保留期限。具有 `finds:read` 权限的账号 API 密钥可以读取这些历史记录。不要发送不应保存在那里的搜索内容。
 
+**TinyFish**([docs](https://docs.tinyfish.ai))使用 TinyFish 面向智能体的网页搜索 API TinySearch，通过 `GET https://api.search.tinyfish.ai/` 返回排序后的结果，包含标题、URL 和摘要片段。设置 `provider = "tinyfish"`（也接受 `tiny-fish`、`tiny_fish` 和 `tinysearch`），并提供 `[search] api_key` 或 `TINYFISH_API_KEY` 环境变量。结果从 `results` 读取；没有标题或 URL 的结果会被跳过。接口没有条数参数，Codewhale 只保留前 `max_results` 条。如果查询超过 2000 个字符，Codewhale 会在本地拒绝该查询，不会将其发送给 TinyFish 或尝试备用提供商。遇到 HTTP 错误、连接失败或不是有效 JSON 的响应时，搜索会回落到 DuckDuckGo，然后是 Bing，搜索回执会记录 TinyFish 不可用；超过 1 MiB 或无法解码的成功响应会报错，不会回落。这只是搜索工具后端；它不添加 TinyFish 模型提供商。
+
+在你选择 TinyFish 之前，它不会启用；仅设置 `TINYFISH_API_KEY` 不会选中它。Codewhale 会发送搜索文本（`query`），指定时效时发送 `recency_minutes`，并从语言区域设置中提取可用的两字母语言代码和国家代码，分别通过 `language` 和 `location` 发送。未指定语言区域时，TinySearch 默认使用美国英语。语言和地区只是传给接口的提示，结果仍可能是其他语言。
+
+[TinyFish 的服务条款](https://www.tinyfish.ai/terms)允许它使用你发送的内容（包括搜索查询）来训练和改进其 AI 模型。我们在 2026-12-24 查阅该条款时，没有发现退出选项。不要发送不应被这样使用的搜索内容。
+
 **DeepSeek**([docs](https://api-docs.deepseek.com/guides/search))使用 `POST https://api.deepseek.com/v1/tools/search`。设置 `provider = "deepseek"`（也接受 `deep-seek` 和 `deepseek-search`），并依次从 `[search] api_key` 或 `DEEPSEEK_API_KEY` 环境变量读取 key。此搜索后端不复用已保存的 DeepSeek 模型提供商 key。查询截断为 128 个 Unicode 字符。后端把数量限制在 1–50；共享搜索工具目前每次最多请求 10 条结果。`site:`、`lang:`、`after:`、`before:` 等查询运算符原样传递；`recency` 和 `locale` 两项被忽略。结果包含标题、URL 和摘要片段；摘要片段为空时回退到 summary。
 
 **Tavily**([tavily.com](https://tavily.com))在存在 Tavily key 且没有固定提供商时自动选中：设置了 `TAVILY_API_KEY`，或 `[search] api_key` / `CODEWHALE_SEARCH_API_KEY` 属于 `tvly-` 家族。doctor 会把这种情况报告为 `source: tavily key`。自动检测只在运行时生效——Codewhale 不会为它写入 `[search] provider`，也不会把 `TAVILY_API_KEY` 合并进 `[search] api_key`。显式的 `[search] provider` 或 `CODEWHALE_SEARCH_PROVIDER` 始终优先，所以即使环境里有 Tavily key，`provider = "firecrawl"` 仍然是 Firecrawl。固定为 `tavily` 时接受任何非空的 `[search] api_key`，由该 key 或 `TAVILY_API_KEY` 提供配置；两者都为空时直接失败关闭。
 
 ```toml
 [search]
-provider = "firecrawl" # 也 duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream
+provider = "firecrawl" # 也 duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish
 # base_url = "https://search.example/" # provider = "duckduckgo" 时可选;"searxng" 时必填
 # api_key = "YOUR_KEY" # firecrawl 可选;其他 API 提供商必填
 # native = false # provider 原生搜索:不设置 = 仅在未配置 provider 时使用

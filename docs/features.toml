@@ -120,7 +120,7 @@ owner = "crates/engine/src/tools/subagent"
 [[feature]]
 id = "web-search"
 name = "Web search"
-summary = "Searches and fetches the web, including DeepSeek Search and optional SpecStream (web.run, with the web_search alias)."
+summary = "Searches and fetches the web, with DeepSeek Search and optional SpecStream and TinyFish (web.run, alias web_search)."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.1.0"

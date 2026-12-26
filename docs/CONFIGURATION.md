@@ -4081,6 +4081,7 @@ ignored:
 | Serply | not sent (undocumented) | `hl` language, `gl` country |
 | SearchApi | `time_period=last_day/last_week/last_month/last_year` | `hl` language, `gl` country |
 | SpecStream | not sent (no time window parameter) | two-letter `language`, `country` |
+| TinyFish | `recency_minutes` for the day, week, month or year | two-letter `language`, `location` country; ignored when neither can be sent |
 | DeepSeek | not sent | not sent (`localization` takes an IP address) |
 | Provider-native | declined; the search falls through to the configured provider | not sent |
 
@@ -4194,6 +4195,32 @@ SpecStream keeps every charged call in your SpecStream account's history, and
 retention period. An account API key with `finds:read` can read that history
 back. Do not send searches that should not be stored there.
 
+**TinyFish** ([docs](https://docs.tinyfish.ai)) uses TinySearch, TinyFish's web
+search API for agents, and returns ranked results with title, URL, and snippet
+from `GET https://api.search.tinyfish.ai/`. Set `provider = "tinyfish"`
+(`tiny-fish`, `tiny_fish` and `tinysearch` are also accepted) and supply `[search] api_key`
+or the `TINYFISH_API_KEY` env var. Results are read from `results`; a result
+without a title or URL is skipped. The API has no count parameter, so Codewhale
+keeps the first `max_results`. Codewhale rejects queries over 2,000 characters
+locally before contacting TinyFish, without trying a fallback provider.
+After an HTTP error, a failed connection or a response that is not valid
+JSON, the search falls back to DuckDuckGo, then Bing, and the search receipt
+records that TinyFish was unavailable; a successful response over 1 MiB or with
+an undecodable body is an error without a fallback. This is a search-tool
+backend only; it does not add a TinyFish model provider.
+
+TinyFish is off until you choose it, and setting `TINYFISH_API_KEY` alone does
+not select it. Codewhale sends the search text (`query`) and, when you specify a
+time window, `recency_minutes`. It sends any two-letter language and country
+codes it can extract from the locale as `language` and `location`, respectively.
+Without a locale, TinySearch defaults to US English. These codes are hints, so
+results can still appear in another language.
+
+[TinyFish's terms of service](https://www.tinyfish.ai/terms) allow it to use
+what you send, including your search queries, to train and improve its AI models.
+We found no opt-out in the terms as read on 2026-12-24. Do not send searches
+that should not be used this way.
+
 **DeepSeek** ([docs](https://api-docs.deepseek.com/guides/search)) uses
 `POST https://api.deepseek.com/v1/tools/search`. Set `provider = "deepseek"`
 (`deep-seek` and `deepseek-search` are also accepted) and supply `[search] api_key`
@@ -4218,7 +4245,7 @@ any non-empty `[search] api_key` and is configured by that key or
 
 ```toml
 [search]
-provider = "firecrawl" # also duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream
+provider = "firecrawl" # also duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish
 # base_url = "https://search.example/" # optional with provider = "duckduckgo"; required with "searxng"
 # api_key = "YOUR_KEY" # optional for firecrawl; required by the other API providers
 # native = false # provider-native search: unset = only when no provider is configured

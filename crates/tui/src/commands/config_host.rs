@@ -243,6 +243,7 @@ fn to_search_provider(provider: CommandSearchProvider) -> SearchProvider {
         CommandSearchProvider::DeepSeek => SearchProvider::DeepSeek,
         CommandSearchProvider::SearchApi => SearchProvider::SearchApi,
         CommandSearchProvider::SpecStream => SearchProvider::SpecStream,
+        CommandSearchProvider::TinyFish => SearchProvider::TinyFish,
     }
 }
 
@@ -263,6 +264,7 @@ fn from_search_provider(provider: SearchProvider) -> CommandSearchProvider {
         SearchProvider::DeepSeek => CommandSearchProvider::DeepSeek,
         SearchProvider::SearchApi => CommandSearchProvider::SearchApi,
         SearchProvider::SpecStream => CommandSearchProvider::SpecStream,
+        SearchProvider::TinyFish => CommandSearchProvider::TinyFish,
     }
 }
 

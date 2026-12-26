@@ -367,6 +367,7 @@ fn workspace_dotenv_credential_allowlist_excludes_control_plane_names() {
     for key in [
         "FIRECRAWL_API_KEY",
         "SPECSTREAM_API_KEY",
+        "TINYFISH_API_KEY",
         "TAVILY_API_KEY",
         "SERPLY_API_KEY",
     ] {

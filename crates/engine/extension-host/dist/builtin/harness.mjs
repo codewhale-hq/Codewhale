@@ -345,6 +345,10 @@ function provider(input) {
       snippetKeys = ["snippet"];
       break;
     }
+    case "tinyfish":
+      items = array(parsed.results);
+      snippetKeys = ["snippet"];
+      break;
     case "volcengine": {
       if (own(parsed, "error")) {
         const value = parsed.error && typeof parsed.error === "object" && !Array.isArray(parsed.error) ? row(parsed.error) : {};
@@ -470,6 +474,11 @@ Schema: {"results":[{"title":"...","url":"https://...","snippet":"..."}]}
     case "specstream":
       pairs = [["q", query], ["num", String(max)], ["speed", "fast"], ...language === void 0 || language.length !== 2 ? [] : [["language", language]], ...region === void 0 ? [] : [["country", region]]];
       break;
+    case "tinyfish": {
+      const minutes = window === void 0 ? void 0 : { day: "1440", week: "10080", month: "44640", year: "525600" }[window];
+      pairs = [["query", query], ...minutes === void 0 ? [] : [["recency_minutes", minutes]], ...language === void 0 || language.length !== 2 ? [] : [["language", language]], ...region === void 0 ? [] : [["location", region]]];
+      break;
+    }
     case "searchapi":
       pairs = [["q", query], ["engine", "google"], ["num", String(max)], ...window === void 0 ? [] : [["time_period", `last_${window}`]], ...language === void 0 ? [] : [["hl", language]], ...region === void 0 ? [] : [["gl", region.toLowerCase()]]];
       break;
