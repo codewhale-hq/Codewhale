@@ -3706,7 +3706,15 @@ impl RuntimeThreadStore {
         if self.persist_caches && path.exists() {
             self.drop_persisted_item_index();
         }
-        remove_file_if_exists(&path)
+        remove_file_if_exists(&path)?;
+        let mut index = self.item_index.write();
+        index.pending.retain(|(_, id)| id != item_id);
+        if let Some(by_turn) = index.by_turn.as_mut() {
+            for ids in by_turn.values_mut() {
+                ids.retain(|id| id != item_id);
+            }
+        }
+        Ok(())
     }
 
     pub fn rebuild_thread_from_event_log(&self, thread_id: &str) -> Result<Option<ThreadRecord>> {
@@ -4291,9 +4299,7 @@ impl RuntimeThreadStore {
     ///
     /// The write belongs to a caller that has decided to pay for it — the
     /// server's startup warm-up or a terminal resume — and not to the reads it
-    /// saves. A cache cannot be wrong here, only absent: every id in the file is
-    /// checked against the directory listing before it is used, so a stale entry
-    /// costs a record read and nothing else.
+    /// saves.
     pub fn cache_item_index(&self) -> Result<()> {
         self.build_item_index(true)?;
         if !self.persist_caches {
@@ -4392,6 +4398,8 @@ impl RuntimeThreadStore {
     /// [`TurnItemRecord`] allocates every one of them to answer a question
     /// about an id.
     fn load_item_turn_id(&self, item_id: &str) -> Result<String> {
+        #[cfg(test)]
+        OWNER_READS.set(OWNER_READS.get() + 1);
         let path = self.item_path(item_id)?;
         let raw = read_store_file(&path).with_context(|| {
             RuntimeStoreRecordFailure::new(
@@ -4415,16 +4423,20 @@ impl RuntimeThreadStore {
     /// Drop what the cache says about item ownership if this write moves an
     /// item to another turn.
     ///
-    /// An item's filename is its id, so a record written again under a second
-    /// turn is indistinguishable from the outside: the listing sees the same
-    /// name, and a cache built before the write keeps answering for the turn
-    /// that lost it. Ownership is therefore checked at the one place it can
-    /// change — the write — and the cache is dropped rather than patched. A
-    /// missing cache costs the next process one full read, which is the safe
-    /// side of this trade; a wrong owner is a turn that silently lists an item
-    /// it no longer has and a turn that cannot find one it does.
+    /// A warm index already identifies repeated writes within a turn.
+    /// Other writes check the previous record before replacing it.
     fn forget_cached_item_ownership(&self, item: &TurnItemRecord) {
         if !self.persist_caches {
+            return;
+        }
+        if self
+            .item_index
+            .read()
+            .by_turn
+            .as_ref()
+            .and_then(|by_turn| by_turn.get(&item.turn_id))
+            .is_some_and(|ids| ids.contains(&item.id))
+        {
             return;
         }
         let Some(cache) = self.item_index_path() else {
@@ -7077,6 +7089,11 @@ pub use turn_artifacts::{
     FileChangeKind, TurnArtifactKind, TurnArtifactRef, TurnWorkspaceArtifacts, TurnWorkspaceReason,
     TurnWorkspaceState,
 };
+
+#[cfg(test)]
+thread_local! {
+    static OWNER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 mod tests;
