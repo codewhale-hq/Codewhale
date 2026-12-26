@@ -1201,7 +1201,7 @@ impl PrivateDirectory {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error).with_context(|| {
                 format!(
-                    "opening Codewhale-owned xAI OAuth path {}",
+                    "opening Codewhale private path {}",
                     crate::quote_os_path(&path)
                 )
             }),
@@ -1244,7 +1244,7 @@ impl PrivateDirectory {
                 Err(error) => {
                     return Err(error).with_context(|| {
                         format!(
-                            "creating Codewhale-owned xAI OAuth lifecycle lock {}",
+                            "creating Codewhale private lifecycle lock {}",
                             crate::quote_os_path(&path)
                         )
                     });
@@ -1383,7 +1383,7 @@ impl PrivateDirectory {
         let file = match options.open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error).context("opening xAI OAuth file for exact deletion"),
+            Err(error) => return Err(error).context("opening private file for exact deletion"),
         };
         validate_windows_owned_file_handle(&file, &path)?;
         mark_windows_file_handle_for_deletion(&file)?;
@@ -1455,7 +1455,7 @@ pub fn mark_windows_file_handle_for_deletion(file: &File) -> Result<()> {
     ) {
         return Err(error).context("marking exact private file handle for deletion");
     }
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: the disposition buffer has the documented structure and the
     // handle remains owned until after the call. Windows marks this exact file
     // object delete-pending rather than resolving the path again.
@@ -1526,7 +1526,7 @@ pub(crate) fn validate_owned_file_handle(
 fn validate_windows_owned_file_handle(file: &File, path: &Path) -> Result<fs::Metadata> {
     let metadata = validate_windows_file_shape(file, path)?;
     verify_windows_owner_only_handle(file)
-        .context("Codewhale-owned xAI OAuth file is not current-user-only")?;
+        .context("Codewhale private file is not current-user-only")?;
     Ok(metadata)
 }
 
@@ -1541,12 +1541,11 @@ pub(crate) fn validate_windows_file_shape(file: &File, path: &Path) -> Result<fs
     let mut information = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: both pointers remain valid for the duration of the call.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
-        return Err(std::io::Error::last_os_error())
-            .context("inspecting xAI OAuth file link count");
+        return Err(std::io::Error::last_os_error()).context("inspecting private file link count");
     }
     anyhow::ensure!(
         information.nNumberOfLinks == 1,
-        "xAI OAuth file must not have multiple filesystem links"
+        "private file must not have multiple filesystem links"
     );
     Ok(metadata)
 }
@@ -1568,7 +1567,7 @@ fn validate_windows_handle_path(
     })?;
     anyhow::ensure!(
         metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-        "Codewhale-owned xAI OAuth path must not be a reparse point"
+        "Codewhale private path must not be a reparse point"
     );
     anyhow::ensure!(
         if expect_directory {
@@ -1576,7 +1575,7 @@ fn validate_windows_handle_path(
         } else {
             metadata.is_file()
         },
-        "Codewhale-owned xAI OAuth path has the wrong filesystem type"
+        "Codewhale private path has the wrong filesystem type"
     );
 
     // Compare the current selection to the captured object, not its lexical
@@ -1593,7 +1592,7 @@ fn validate_windows_handle_path(
         windows_file_identity(file)? == windows_file_identity(selected)?
             && normalize_windows_path_for_comparison(&windows_final_handle_path(file)?)?
                 == normalize_windows_path_for_comparison(&windows_final_handle_path(selected)?)?,
-        "Codewhale-owned xAI OAuth path was redirected while opening"
+        "Codewhale private path was redirected while opening"
     );
     Ok(metadata)
 }
@@ -1633,7 +1632,7 @@ fn open_windows_selected_components(expected: &Path, expect_directory: bool) -> 
                 let metadata = handle.metadata()?;
                 anyhow::ensure!(
                     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-                    "Codewhale-owned xAI OAuth path must not be a reparse point"
+                    "Codewhale private path must not be a reparse point"
                 );
                 anyhow::ensure!(
                     if directory {
@@ -1641,7 +1640,7 @@ fn open_windows_selected_components(expected: &Path, expect_directory: bool) -> 
                     } else {
                         metadata.is_file()
                     },
-                    "Codewhale-owned xAI OAuth path has the wrong filesystem type"
+                    "Codewhale private path has the wrong filesystem type"
                 );
                 handles.push(handle);
             }
@@ -1672,7 +1671,7 @@ fn windows_final_handle_path(file: &File) -> Result<PathBuf> {
     let needed = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, flags) };
     if needed == 0 {
         return Err(std::io::Error::last_os_error())
-            .context("resolving Codewhale-owned xAI OAuth handle path");
+            .context("resolving Codewhale private handle path");
     }
     let mut buffer = vec![0u16; needed as usize + 1];
     // SAFETY: the buffer is writable and the handle remains valid.
@@ -1681,7 +1680,7 @@ fn windows_final_handle_path(file: &File) -> Result<PathBuf> {
     };
     if written == 0 || written as usize >= buffer.len() {
         return Err(std::io::Error::last_os_error())
-            .context("resolving Codewhale-owned xAI OAuth handle path");
+            .context("resolving Codewhale private handle path");
     }
     Ok(PathBuf::from(OsString::from_wide(
         &buffer[..written as usize],
@@ -1696,6 +1695,43 @@ mod windows_tests {
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
         FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
+
+    #[test]
+    fn delegated_lock_accepts_inherited_and_explicit_owner_grants_but_no_other_principal()
+    -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("state");
+        let store = PrivateDirectory::open_trusting_mount(&directory)?;
+        let name = "subagents.v3.transaction.lock";
+        let path = directory.join(name);
+        fs::write(&path, [])?;
+        let owner = CurrentWindowsUser::open()?.sid_string()?;
+        let set_acl = |args: &[&str]| -> Result<()> {
+            let output = std::process::Command::new("icacls")
+                .arg(&path)
+                .args(args)
+                .output()?;
+            anyhow::ensure!(
+                output.status.success(),
+                "icacls {args:?} failed: {output:?}"
+            );
+            Ok(())
+        };
+        set_acl(&["/setowner", &format!("*{owner}")])?;
+        drop(store.open_internal_file(name)?);
+        set_acl(&["/grant:r", &format!("*{owner}:R")])?;
+        drop(store.open_internal_file(name)?);
+        set_acl(&["/grant", "*S-1-1-0:R"])?;
+        let error = store
+            .open_internal_file(name)
+            .expect_err("another principal");
+        assert!(!format!("{error:#}").contains("xAI"));
+        assert!(format!("{error:#}").contains("another user or group"));
+        set_acl(&["/remove:g", "*S-1-1-0"])?;
+        set_acl(&["/inheritance:r", "/grant:r", &format!("*{owner}:M")])?;
+        assert!(store.open_internal_file(name).is_err());
+        Ok(())
+    }
 
     #[test]
     fn selected_path_alias_keeps_identity_and_replacement_is_refused() {
@@ -2032,7 +2068,7 @@ mod windows_tests {
 pub(crate) fn normalize_windows_path_for_comparison(path: &Path) -> Result<String> {
     let text = path.to_str().ok_or_else(|| {
         anyhow::anyhow!(
-            "xAI OAuth path {} contains invalid Unicode and cannot be compared safely",
+            "private path {} contains invalid Unicode and cannot be compared safely",
             crate::quote_os_path(path)
         )
     })?;
@@ -2122,27 +2158,36 @@ fn secure_windows_owner_only_handle(
     };
     if result != ERROR_SUCCESS {
         return Err(std::io::Error::from_raw_os_error(result as i32))
-            .context("applying a current-user-only DACL to Codewhale-owned xAI OAuth storage");
+            .context("applying a current-user-only DACL to Codewhale private storage");
     }
     Ok(())
 }
 
 #[cfg(windows)]
 pub(crate) fn verify_windows_owner_only_handle(file: &File) -> Result<()> {
-    use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
-
-    verify_windows_owner_only_handle_access(file, FILE_ALL_ACCESS)
+    verify_windows_storage_access(file, WindowsStorageAccess::OwnerOnly)
 }
 
 #[cfg(windows)]
 pub fn verify_windows_finalized_read_only_handle(file: &File) -> Result<()> {
+    verify_windows_storage_access(file, WindowsStorageAccess::FinalizedReadOnly)
+}
+
+#[cfg(windows)]
+enum WindowsStorageAccess {
+    OwnerOnly,
+    FinalizedReadOnly,
+}
+
+#[cfg(windows)]
+fn verify_windows_storage_access(file: &File, policy: WindowsStorageAccess) -> Result<()> {
     use std::os::windows::io::AsRawHandle as _;
     use windows_sys::Win32::Foundation::{
         ERROR_SUCCESS, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, GENERIC_WRITE,
     };
     use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
     use windows_sys::Win32::Security::{
-        ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
         GetSecurityDescriptorControl, GetSidIdentifierAuthority, GetSidSubAuthority,
         GetSidSubAuthorityCount, IsValidSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
         PSID, SE_DACL_PROTECTED,
@@ -2176,29 +2221,29 @@ pub fn verify_windows_finalized_read_only_handle(file: &File) -> Result<()> {
     };
     if result != ERROR_SUCCESS {
         return Err(std::io::Error::from_raw_os_error(result as i32))
-            .context("reading Codewhale-owned read-only storage security descriptor");
+            .context("reading Codewhale storage security descriptor");
     }
     let _descriptor = WindowsLocalAllocation(descriptor.cast());
-    let mut control = 0;
-    let mut revision = 0;
-    // SAFETY: `descriptor` is the live descriptor returned above.
-    if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
-        return Err(std::io::Error::last_os_error())
-            .context("reading Codewhale-owned storage DACL protection");
+    let finalized = matches!(policy, WindowsStorageAccess::FinalizedReadOnly);
+    if finalized {
+        let mut control = 0;
+        let mut revision = 0;
+        // SAFETY: `descriptor` is the live descriptor returned above.
+        if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
+            return Err(std::io::Error::last_os_error())
+                .context("reading Codewhale-owned storage DACL protection");
+        }
+        anyhow::ensure!(
+            control & SE_DACL_PROTECTED != 0,
+            "Codewhale-owned storage DACL is not protected"
+        );
     }
-    anyhow::ensure!(
-        control & SE_DACL_PROTECTED != 0,
-        "Codewhale-owned storage DACL is not protected"
-    );
     // SAFETY: `owner` is non-null; `user.sid()` is owned by `user`.
     anyhow::ensure!(
         !owner.is_null() && unsafe { EqualSid(owner, user.sid()) } != 0,
-        "Codewhale-owned read-only storage owner is not the current user"
+        "Codewhale storage owner is not the current user"
     );
-    anyhow::ensure!(
-        !dacl.is_null(),
-        "Codewhale-owned read-only storage must have a DACL"
-    );
+    anyhow::ensure!(!dacl.is_null(), "Codewhale storage must have a DACL");
     let normalized_access = |access: u32| {
         let mut normalized =
             access & !(GENERIC_ALL | GENERIC_EXECUTE | GENERIC_READ | GENERIC_WRITE);
@@ -2222,25 +2267,29 @@ pub fn verify_windows_finalized_read_only_handle(file: &File) -> Result<()> {
         // SAFETY: `index` is below the ACL's own ACE count.
         if unsafe { GetAce(dacl, index, &mut raw) } == 0 || raw.is_null() {
             return Err(std::io::Error::last_os_error())
-                .context("reading Codewhale-owned read-only storage DACL entry");
+                .context("reading Codewhale storage DACL entry");
         }
         // SAFETY: every ACE begins with ACE_HEADER, which ACCESS_ALLOWED_ACE
         // starts with; the type is checked before the SID is read.
-        let ace = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
+        let header = unsafe { &*raw.cast::<ACE_HEADER>() };
+        let sid_bytes = usize::from(header.AceSize)
+            .saturating_sub(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart));
         anyhow::ensure!(
-            ace.Header.AceType == ACCESS_ALLOWED_ACE_TYPE,
-            "Codewhale-owned read-only storage DACL holds an unexpected entry type"
+            header.AceType == ACCESS_ALLOWED_ACE_TYPE && sid_bytes >= 8,
+            "Codewhale storage DACL holds an unexpected entry type"
         );
+        let ace = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
         let sid: PSID = std::ptr::addr_of!(ace.SidStart).cast_mut().cast();
         // SAFETY: an access-allowed ACE stores its SID at `SidStart`.
         anyhow::ensure!(
-            unsafe { IsValidSid(sid) } != 0,
-            "Codewhale-owned read-only storage DACL holds an invalid SID"
+            sid_bytes >= 8 + 4 * usize::from(unsafe { *sid.cast::<u8>().add(1) })
+                && unsafe { IsValidSid(sid) } != 0,
+            "Codewhale storage DACL holds an invalid SID"
         );
         let access = normalized_access(ace.Mask);
         anyhow::ensure!(
-            access & !READ_EXECUTE == 0,
-            "Codewhale-owned read-only storage DACL grants more than read and execute"
+            !finalized || access & !READ_EXECUTE == 0,
+            "Codewhale storage DACL grants more than read and execute"
         );
         // SAFETY: `sid` was validated above; `user.sid()` is owned by `user`.
         if unsafe { EqualSid(sid, user.sid()) } != 0 {
@@ -2249,6 +2298,10 @@ pub fn verify_windows_finalized_read_only_handle(file: &File) -> Result<()> {
             }
             continue;
         }
+        anyhow::ensure!(
+            finalized,
+            "Codewhale private storage grants access to another user or group"
+        );
         // SAFETY: `sid` was validated above, so its authority, count and
         // first sub-authority are readable.
         let is_app_container = unsafe {
@@ -2258,105 +2311,17 @@ pub fn verify_windows_finalized_read_only_handle(file: &File) -> Result<()> {
         };
         anyhow::ensure!(
             is_app_container,
-            "Codewhale-owned read-only storage DACL grants another user"
+            "Codewhale storage DACL grants another user"
         );
     }
+    let required = if finalized {
+        READ_EXECUTE
+    } else {
+        FILE_ALL_ACCESS
+    };
     anyhow::ensure!(
-        user_access == READ_EXECUTE,
-        "Codewhale-owned read-only storage DACL does not grant the current user read and execute"
-    );
-    Ok(())
-}
-
-#[cfg(windows)]
-fn verify_windows_owner_only_handle_access(file: &File, expected_access: u32) -> Result<()> {
-    use std::os::windows::io::AsRawHandle as _;
-    use windows_sys::Win32::Foundation::{
-        ERROR_SUCCESS, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, GENERIC_WRITE,
-    };
-    use windows_sys::Win32::Security::Authorization::{
-        EXPLICIT_ACCESS_W, GRANT_ACCESS, GetExplicitEntriesFromAclW, GetSecurityInfo,
-        SE_FILE_OBJECT, SET_ACCESS, TRUSTEE_IS_SID,
-    };
-    use windows_sys::Win32::Security::{
-        ACL, DACL_SECURITY_INFORMATION, EqualSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-        PSID,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-    };
-
-    let user = CurrentWindowsUser::open()?;
-    let mut owner: PSID = std::ptr::null_mut();
-    let mut dacl: *mut ACL = std::ptr::null_mut();
-    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    // SAFETY: the handle remains valid and all output pointers are writable.
-    let result = unsafe {
-        GetSecurityInfo(
-            file.as_raw_handle(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            &mut owner,
-            std::ptr::null_mut(),
-            &mut dacl,
-            std::ptr::null_mut(),
-            &mut descriptor,
-        )
-    };
-    if result != ERROR_SUCCESS {
-        return Err(std::io::Error::from_raw_os_error(result as i32))
-            .context("reading Codewhale-owned xAI OAuth security descriptor");
-    }
-    let _descriptor = WindowsLocalAllocation(descriptor.cast());
-    // SAFETY: `owner` is non-null; `user.sid()` is owned by `user`.
-    anyhow::ensure!(
-        !owner.is_null() && unsafe { EqualSid(owner, user.sid()) } != 0,
-        "Codewhale-owned xAI OAuth storage owner is not the current user"
-    );
-    anyhow::ensure!(
-        !dacl.is_null(),
-        "Codewhale-owned xAI OAuth storage must have an owner-only DACL"
-    );
-    let mut count = 0;
-    let mut entries: *mut EXPLICIT_ACCESS_W = std::ptr::null_mut();
-    // SAFETY: `dacl` belongs to the live descriptor; Windows allocates the
-    // returned entry array, released by the guard below.
-    let result = unsafe { GetExplicitEntriesFromAclW(dacl, &mut count, &mut entries) };
-    if result != ERROR_SUCCESS {
-        return Err(std::io::Error::from_raw_os_error(result as i32))
-            .context("reading Codewhale-owned xAI OAuth DACL entries");
-    }
-    let _entries = WindowsLocalAllocation(entries.cast());
-    anyhow::ensure!(
-        count == 1 && !entries.is_null(),
-        "Codewhale-owned xAI OAuth DACL must grant only one user"
-    );
-    // SAFETY: `count == 1` proves the first returned entry is initialized.
-    let entry = unsafe { &*entries };
-    let trustee_sid: PSID = entry.Trustee.ptstrName.cast();
-    let normalized_access = |access: u32| {
-        let mut normalized =
-            access & !(GENERIC_ALL | GENERIC_EXECUTE | GENERIC_READ | GENERIC_WRITE);
-        for (generic, specific) in [
-            (GENERIC_ALL, FILE_ALL_ACCESS),
-            (GENERIC_EXECUTE, FILE_GENERIC_EXECUTE),
-            (GENERIC_READ, FILE_GENERIC_READ),
-            (GENERIC_WRITE, FILE_GENERIC_WRITE),
-        ] {
-            if access & generic != 0 {
-                normalized |= specific;
-            }
-        }
-        normalized
-    };
-    // SAFETY: form and null checked in this expression; sid owned by `user`.
-    anyhow::ensure!(
-        entry.Trustee.TrusteeForm == TRUSTEE_IS_SID
-            && !trustee_sid.is_null()
-            && unsafe { EqualSid(trustee_sid, user.sid()) } != 0
-            && matches!(entry.grfAccessMode, SET_ACCESS | GRANT_ACCESS)
-            && normalized_access(entry.grfAccessPermissions) == normalized_access(expected_access),
-        "Codewhale-owned xAI OAuth DACL is not current-user-only"
+        user_access == required,
+        "Codewhale storage does not grant the current user the required access"
     );
     Ok(())
 }
@@ -2439,7 +2404,7 @@ pub(crate) fn validate_owned_file_handle(
     _guard: PrivateGuard,
 ) -> Result<fs::Metadata> {
     let metadata = file.metadata()?;
-    anyhow::ensure!(metadata.is_file(), "xAI OAuth path must be a regular file");
+    anyhow::ensure!(metadata.is_file(), "private path must be a regular file");
     Ok(metadata)
 }
 

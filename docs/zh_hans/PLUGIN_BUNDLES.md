@@ -2,16 +2,17 @@
 
 > 英文原文：[PLUGIN_BUNDLES.md](../PLUGIN_BUNDLES.md)。
 > 最后与英文同步日期（last synced with English revision）：2026-09-29。
+> 2026-12-23 定点更正：入口术语、权限姿态、已命名组件与目录档位；未做全文重译。
 
 Codewhale 的插件包边界刻意划得很小。这条边界在 v0.9.1 划下，v0.9.10 又审慎扩展：
 插件包可以借助 Codewhale 已有的引擎，贡献声明式的 Skills、MCP 配置、Commands、
-Agent profiles 和 Hooks。遇到不支持的声明，它只把这些声明记入清单，不会因此禁用
+Agent profiles 和 Hooks。遇到不支持的声明，也只是把它们登记在案，不会因此禁用
 整个插件包——混合插件包依然可用。发现（discovery）本身从不执行、启用、信任、
 下载、更新或安装任何东西。
 
 本文负责插件包的格式、发现、校验，以及信任/启用/运行时契约。
 [PLUGINS.md](./PLUGINS.md) 负责文件怎么写入磁盘、怎么删除，也就是 v0.9.4（#5182）
-加入的 `/plugin install`、`update`、`uninstall`、`suggest` 上手入口。
+加入的 `/plugin install`、`update`、`uninstall`、`suggest` 入口。
 兼容的 Claude Code 插件包使用同一套原生适配器，其支持子集见
 [CLAUDE_PLUGIN_COMPAT.md](./CLAUDE_PLUGIN_COMPAT.md)。
 可运行的原生示例，以及 OpenCode/DSH 数据如何显式转换，见
@@ -31,7 +32,7 @@ Codewhale 只扫描自己的目录，在每个 `<name>/` 目录里查找以下�
 一个插件包若发布了多种格式，依次读 `plugin.json`、`kimi.plugin.json`、
 旧版 `plugin.toml`，最后是 `.claude-plugin/plugin.json`。
 Computer Use 通过官方插件目录安装为普通用户级插件，独立于 Engine 更新；
-安装后须审查并启用。Mac 原生助手单独安装，负责系统权限设置和电脑控制指示器。
+安装后须审查并启用。Mac 原生助手单独安装，负责系统权限配置和电脑控制指示器。
 详见 [Computer Use 指南](https://github.com/codewhale-hq/codewhale-cu-plugin)。
 
 在 shell 中也可以审查和更改插件状态：`codew plugins trust <name> [--json]` 显示与
@@ -44,16 +45,16 @@ Computer Use 通过官方插件目录安装为普通用户级插件，独立于 
 
 每次信任都会记录批准者，`plugins status` 会显示。agent 运行的每条命令（shell 命令、持久终端、
 验证与测试运行、Python 内核里运行的代码、它用 `start_mcp_server` 启动的 MCP 服务器）都带有 agent 标记
-`CODEWHALE_AGENT_PROJECT`，值为会话所在项目，与沙箱和权限模式无关；在 Auto-Review 下的
+`CODEWHALE_AGENT_PROJECT`，值为会话所在项目，与沙箱和权限姿态无关；在 Auto-Review 下的
 shell 与验证器命令还会设置 `CODEWHALE_AGENT_POSTURE=auto_review` 及
 `CODEWHALE_AGENT_THREAD_ID`、`CODEWHALE_AGENT_TURN_ID` 与 `CODEWHALE_AGENT_TOOL_CALL_ID`，
 使记录显示为 Auto-Review 下的 agent 并保留来源信息，而不是普通命令行；钩子、配置文件中的 MCP
 服务器和终端应用里的 `/plugin trust` 不带标记。带有标记时，信任和
 `enable` 都记为该 agent，仅限该项目，即使提示是通过终端回答的也一样，绝不记为本人；agent
 只能信任它从该项目内的文件夹用 `codewhale install` 安装的插件（依据 `.installed-from` 记录，
-它说明文件从哪里来，而不是谁编写的），否则拒绝并交给本人。没有标记时，`--yes` 记为命令行，
+这条记录只说明文件来自哪里，不说明是谁写的），否则拒绝并交给本人。没有标记时，`--yes` 记为命令行，
 不授予任何宿主服务；在本人终端里回答提示记为本人。agent 运行这两个命令的 shell 命令和其他
-shell 命令一样经过会话审批：Ask 询问本人，Auto-Review 由审查模型判断，Full Access 直接运行，
+shell 命令一样经过会话审批：Ask 询问本人，Auto-Review 由审核模型判断，Full Access 直接运行，
 所以 Full Access 下的 agent 可以为它自己的项目信任并启用它编写的插件。这个标记只是标签而
 不是锁：在 Full Access 下 agent 可以把它去掉。在适用操作系统沙箱的地方，
 插件状态是只读的，沙箱内的信任会在写入时失败。`disable` 和 `revoke` 从不需要本人批准。
@@ -201,7 +202,7 @@ lifecycle_mutation = true
 接受也好，拒绝也好，都刻意做得显眼，绝不静默：
 
 - 兼容性按组件判定：所有声明的组件面都有适配器时是 `full`（空插件包也算）；
-  受支持组件能与具名的未生效组件面并存、照常激活时是 `partial`；插件包只声明了
+  受支持组件能与已命名的未生效组件面并存、照常激活时是 `partial`；插件包只声明了
   Codewhale 暂时还无法激活的组件面时是 `unsupported`。同一套带版本号的激活策略（v3）
   驱动这些标签、运行时适配器和能力哈希。将来某个 Codewhale 版本开始执行 LSP
   或原生代码时，必须修改该策略；策略一变，能力哈希随之改变，就会强制重新审查。
@@ -242,7 +243,9 @@ lifecycle_mutation = true
 
 ### 带有 Codewhale 自有类型的 DeepSeek Harness 包
 
-当本地目录包含 DeepSeek Harness 的 `package.json`（声明了 `dsh.bundle`）时，新的本地安装和预览会进入 DSH 导入流程，即使旁边同时存在 `plugin.json`。此时旁边的 `plugin.json` 只能声明 Codewhale 自有的声明式类型（`extensions["net.codewhale"]` 下的 `commands`、`agents` 与 `hooks`）以及标准根元数据字段；其中的描述性字段会被忽略（以 `package.json` 为准），并在 `CONVERSION.md` 与诊断信息中留下一行说明。
+当本地目录包含 DeepSeek Harness 的 `package.json`（声明了 `dsh.bundle`）时，新的本地安装和预览会进入 DSH 导入流程，即使旁边同时存在 `plugin.json`。
+此时旁边的 `plugin.json` 只能声明 Codewhale 自有的声明式类型，即 `extensions["net.codewhale"]` 下的 `commands`、`agents` 与 `hooks`，再加上标准根元数据字段。
+这些描述性字段会被忽略，以 `package.json` 为准，并在 `CONVERSION.md` 与诊断信息中留下一行说明。
 
 - **名称与版本：** `plugin.json` 的 `name` 必须等于从 `package.json` 推导出的插件名；若两份文件都提供了 `version`，两者必须一致。
 - **禁止重名或越界声明：** 拒绝在 `plugin.json` 中声明 `skills`、`native`、`lsp`、`providers`、`capabilities`、`when`、`display_name`、`icon`，拒绝与 `plugin.json` 同级的 `mcp.json`、未在 DSH patch 行中声明的根目录 `skills/`，以及任何其他清单文件名（`kimi.plugin.json`、`plugin.toml`、`.claude-plugin/plugin.json`、`.plugin/plugin.json`、`.github/plugin/plugin.json`）。同时在 DSH patch 的 hook 桥接行与 `plugin.json` 的 `hooks` 中声明 hooks 也会被拒绝。
@@ -382,7 +385,7 @@ LSP 适配器和 MCP 订阅适配器；除实验性的 `extension_host` 开关�
 
 - `add` 从不拉取任何东西：它读取一个本地 JSON 文件（≤4 MiB，只接受普通文件，
   拒绝符号链接），并把解析结果存放在插件状态文件旁边。
-- 目录层级和来源标记（`official`、`curated` 等）**仅用于显示**——
+- 目录档位和来源标记（`official`、`curated` 等）**仅用于显示**——
   它们从不授予信任、启用或安装。
 - 外部策略会被显式忽略：Codex 的 `INSTALLED_BY_DEFAULT` 条目会列出来，
   但带 `NO_AUTO_INSTALL` 警告，在操作者运行安装命令之前不会安装任何东西。

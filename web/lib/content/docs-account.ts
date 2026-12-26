@@ -186,18 +186,18 @@ const EN: DocsPageDict = {
 const ZH: DocsPageDict = {
   metaTitle: "登录 Codewhale · Codewhale 文档",
   metaDescription:
-    "使用已有的 Codewhale 账户登录，恢复终端共享会话，退出登录，以及查找导出和删除数据的入口。",
+    "使用已有的 Codewhale 账号登录，恢复终端共享会话，退出登录，以及查找导出和删除数据的入口。",
   bodyClassName: "text-ink-soft leading-[1.9] tracking-wide",
   title: "登录 Codewhale",
   lede:
-    "在本机工作无需账户。已有账户的用户可以在桌面应用登录，并在终端使用同一配置档。云端计算机仅限受邀使用。",
+    "在本机工作无需账号。已有账号的用户可以在桌面应用登录，并在终端使用同一配置档。云端计算机仅限受邀使用。",
   sections: [
     {
       id: "no-account",
-      title: "哪些用法不需要账户",
+      title: "哪些用法不需要账号",
       blocks: [
         {
-          p: "现在不登录任何账户也可以使用 Codewhale。下面这些入口都在你的机器上运行，使用你自己的提供商密钥或本地模型：",
+          p: "现在不登录任何账号也可以使用 Codewhale。下面这些入口都在你的机器上运行，使用你自己的提供商密钥或本地模型：",
         },
         {
           list: [
@@ -207,7 +207,7 @@ const ZH: DocsPageDict = {
           ],
         },
         {
-          p: "提供商密钥和 Codewhale 账户是两回事。要连接模型，请看[连接模型提供商](/docs/auth)。",
+          p: "提供商密钥和 Codewhale 账号是两回事。要连接模型，请看[连接模型提供商](/docs/auth)。",
         },
       ],
     },
@@ -216,7 +216,7 @@ const ZH: DocsPageDict = {
       title: "在网页登录",
       blocks: [
         {
-          p: "已有账户时，打开 `app.codewhale.net/login`，选择登录方式：使用 GitHub 继续、使用 Google 继续，或使用邮箱继续。选择邮箱时，Codewhale 会根据登录的设置向你的地址发送验证码或链接，按提示完成即可。该页面需要 JavaScript。",
+          p: "已有账号时，打开 `app.codewhale.net/login`，选择登录方式：使用 GitHub 继续、使用 Google 继续，或使用邮箱继续。选择邮箱时，Codewhale 会根据登录的设置向你的地址发送验证码或链接，按提示完成即可。该页面需要 JavaScript。",
         },
         {
           note: "托管的浏览器应用尚未开放。你仍可在网页登录页批准从桌面应用发起的登录请求。",
@@ -232,9 +232,9 @@ const ZH: DocsPageDict = {
         },
         {
           steps: [
-            "在应用中点击登录。它出现在设置的账户页，也出现在需要账户的功能旁边。",
+            "在应用中点击登录。它出现在设置的账号页，也出现在需要账号的功能旁边。",
             "浏览器会打开 Codewhale 的批准页面。",
-            "阅读标题为“登录 Codewhale 应用？”的页面。它会列出应用、设备和账户。",
+            "阅读标题为“登录 Codewhale 应用？”的页面。它会列出应用、设备和账号。",
             "只有在你刚刚从应用里发起了登录时才继续，然后点击“登录应用”。如果不是你发起的，请点击取消。",
             "页面提示已登录后，回到应用即可。",
           ],
@@ -246,18 +246,18 @@ const ZH: DocsPageDict = {
     },
     {
       id: "terminal",
-      title: "在终端使用已有账户",
+      title: "在终端使用已有账号",
       blocks: [
         {
-          p: "使用 0.10.5 时，请在同一台电脑上使用相同的配置档，在桌面应用的「设置」>「账户」中登录。终端登录将在 0.10.6 中提供，该版本尚未发布。届时，运行 `codewhale login`，或在终端界面输入 `/login`。如需自行打开链接，请运行 `codewhale login --no-open`。核对验证码后批准登录，再返回终端。",
+          p: "使用 0.10.5 时，请在同一台电脑上使用相同的配置档，在桌面应用的「设置」>「账号」中登录。终端登录将在 0.10.6 中提供，该版本尚未发布。届时，运行 `codewhale login`，或在终端界面输入 `/login`。如需自行打开链接，请运行 `codewhale login --no-open`。核对验证码后批准登录，再返回终端。",
         },
         {
-          p: "运行 `codewhale account status` 检查会话。如果服务返回 HTTP 503，说明账户服务暂不可用，请稍后重试。",
+          p: "运行 `codewhale account status` 检查会话。如果服务返回 HTTP 503，说明账号服务暂不可用，请稍后重试。",
         },
         {
           rows: [
-            ["codewhale account status", "显示这个配置档登录的是哪个账户，或说明尚未登录。"],
-            ["codewhale account logout", "移除这个配置档的账户会话。"],
+            ["codewhale account status", "显示这个配置档登录的是哪个账号，或说明尚未登录。"],
+            ["codewhale account logout", "移除这个配置档的账号会话。"],
           ],
           codeTerms: true,
         },
@@ -271,7 +271,7 @@ const ZH: DocsPageDict = {
       title: "在没有浏览器的机器上使用",
       blocks: [
         {
-          p: "在服务器或 CI 中无法用浏览器批准登录。请改用账户 API 密钥：把 `CODEWHALE_API_KEY` 设为以 `cwc_key_` 开头的密钥。你可以在已登录的终端里用 `codewhale account api-keys create --name <name>` 创建它。",
+          p: "在服务器或 CI 中无法用浏览器批准登录。请改用账号 API 密钥：把 `CODEWHALE_API_KEY` 设为以 `cwc_key_` 开头的密钥。你可以在已登录的终端里用 `codewhale account api-keys create --name <name>` 创建它。",
         },
         {
           p: "云端项目和智能体需要已登录的配置档。使用该配置档前，请先取消设置 `CODEWHALE_API_KEY`。",
@@ -291,28 +291,28 @@ const ZH: DocsPageDict = {
       id: "sign-out",
       title: "退出登录",
       blocks: [
-        { p: "桌面应用和终端在使用同一台电脑上的相同配置档和服务时共享账户会话。退出登录会结束该共享会话。你的文件夹、对话和模型密钥仍保留在这台电脑上。" },
+        { p: "桌面应用和终端在使用同一台电脑上的相同配置档和服务时共享账号会话。退出登录会结束该共享会话。你的文件夹、对话和模型密钥仍保留在这台电脑上。" },
         {
           rows: [
-            ["桌面应用", "在设置的账户页点击退出登录，或点击侧边栏底部你的名字并选择退出登录。"],
+            ["桌面应用", "在设置的账号页点击退出登录，或点击侧边栏底部你的名字并选择退出登录。"],
             ["终端", "运行 `codewhale account logout`。"],
-            ["网页", "在已登录页面点击使用其他账户。"],
+            ["网页", "在已登录页面点击使用其他账号。"],
           ],
         },
         {
-          note: "要结束账户会话，请使用 `codewhale account logout`。只有在确定还要删除所有已保存的提供商凭据时，才使用 `codewhale logout --all`。",
+          note: "要结束账号会话，请使用 `codewhale account logout`。只有在确定还要删除所有已保存的提供商凭据时，才使用 `codewhale logout --all`。",
         },
       ],
     },
     {
       id: "data",
-      title: "导出数据或删除账户",
+      title: "导出数据或删除账号",
       blocks: [
         {
-          p: "要保存一份账户记录，请在桌面应用中打开设置、账户、数据与隐私，点击导出我的数据。如果无法登录，请发邮件到 help@codewhale.net 请求导出。",
+          p: "要保存一份账号记录，请在桌面应用中打开设置、账号、数据与隐私，点击导出我的数据。如果无法登录，请发邮件到 help@codewhale.net 请求导出。",
         },
         {
-          p: "目前还不能在应用中删除账户。如需请求删除账户及其数据，请用账户所用的邮箱地址发邮件到 help@codewhale.net。我们会由专人确认你的请求并删除你的云端计算机。目前我们还无法清除其余全部账户数据；清除完成后，我们会告知你，并说明必须保留哪些内容。你电脑上的文件会保留。",
+          p: "目前还不能在应用中删除账号。如需请求删除账号及其数据，请用账号所用的邮箱地址发邮件到 help@codewhale.net。我们会由专人确认你的请求并删除你的云端计算机。目前我们还无法清除其余全部账号数据；清除完成后，我们会告知你，并说明必须保留哪些内容。你电脑上的文件会保留。",
         },
       ],
     },
@@ -335,16 +335,16 @@ const ZH: DocsPageDict = {
     {
       href: "/docs/web",
       label: "打开浏览器客户端",
-      note: "在你自己机器的浏览器标签页中使用 Codewhale，无需账户。",
+      note: "在你自己机器的浏览器标签页中使用 Codewhale，无需账号。",
     },
     {
       href: "/docs/trust",
       label: "了解哪些数据会离开本机",
-      note: "哪些留在本地、提供商会收到什么，以及如何关闭用量统计。",
+      note: "哪些留在本地、提供商会收到什么，以及如何关闭使用统计。",
     },
   ],
   sourceNote:
-    "来源：已发布版本标签下的 crates/cli（login、account status、account logout、logout）、桌面应用的登录流程与设置中的账户页 · 修改时请同步 docs-map.ts。",
+    "来源：已发布版本标签下的 crates/cli（login、account status、account logout、logout）、桌面应用的登录流程与设置中的账号页 · 修改时请同步 docs-map.ts。",
   sourceGroups: [
     {
       claim: { feature: "account-login", describesCurrentRow: true },
@@ -354,10 +354,10 @@ const ZH: DocsPageDict = {
           title: "恢复终端会话",
           blocks: [
             {
-              p: "使用 0.10.5 时，请在 Codewhale 桌面应用的「设置」中打开「账户」，使用同一配置档登录。在尚未发布的 0.10.6 中，请重新运行 `codewhale login`。",
+              p: "使用 0.10.5 时，请在 Codewhale 桌面应用的「设置」中打开「账号」，使用同一配置档登录。在尚未发布的 0.10.6 中，请重新运行 `codewhale login`。",
             },
             {
-              p: "`/logout`、`codewhale logout` 和 `codewhale account logout` 只结束账户会话，保留本地模型连接和对话。`codewhale logout --all` 还会移除所有已保存的提供商凭据，并会先请你确认。",
+              p: "`/logout`、`codewhale logout` 和 `codewhale account logout` 只结束账号会话，保留本地模型连接和对话。`codewhale logout --all` 还会移除所有已保存的提供商凭据，并会先请你确认。",
             },
           ],
         },

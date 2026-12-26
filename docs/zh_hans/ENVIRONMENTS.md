@@ -1,7 +1,7 @@
 # 特定环境的注意事项
 
 > 英文原文：[ENVIRONMENTS.md](../ENVIRONMENTS.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-29。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 标准的构建/测试/运行命令放在 `AGENTS.md` 和 `CONTRIBUTING.md`。本文件只记录
 特定环境里那些不明显的怪癖，免得在永远碰不到它们的机器上占用上下文。
@@ -100,6 +100,8 @@ GetProcAddress 解析每一对导入，并上传记录模块路径与哈希的�
 的导入加入基线，在其验收记录中写明运行、运行器系统版本、程序 SHA256 与数量，然后重新
 运行候选版本。该探测只做静态导出解析，不启动程序。
 
+### 记录到的 0.10.2 候选证据
+
 2026-10-13 的候选源代码为
 [`cf7199b52e`](https://github.com/codewhale-hq/Codewhale/commit/cf7199b52ecb9147e4670ae7874924ffc30a6a67)。
 在 Windows 11 ARM64 内部版本 26300 上，默认功能 debug 程序的 SHA256 为
@@ -122,19 +124,21 @@ DLL 的身份一致，[该 API 的文档前提是 Vista](https://learn.microsoft
 已加入。随后冻结的 0.10.2 源代码 `14683c9983` 上的发布候选 38899652987 在所有 Windows
 目标上通过导入检查：ARM64 445 个，x64（含安装器内程序）453 个，x86 安装程序 163 个。
 
+### 记录到的 0.10.3 候选证据
+
 2026-11-07，源 `549ff01ebb` 的发布候选运行 42381818665 在两个 64 位目标上停止于导入检查：x64 12 对、ARM64 10 对，均来自基线已列出的 DLL。
 探测运行 42389141087（Windows 11 ARM64 内部版本 26200.9725）解析了该候选 ARM64 程序的全部 444 个导入，新增的 10 对已加入基线。
-x64 没有导出探测，因此这 12 对作为低于 14393 下限的微软文档 API 契约单独记录，与 #6953 报告者实测导出分开标注；x64 允许列表现为 468 对。
+x64 没有导出探测，因此这 12 对作为低于 14393 下限的微软文档 API 契约单独记录，与 #6953 报告者实测导出分开标注；x64 配置（profile）现在允许 468 对。
 候选仍须以最终可执行文件通过导入检查，两项新增都不是 14393 或安装器运行。
 
 源 `f5a3dda975` 的发布候选运行 43186389246 随后在两个 64 位目标上又停止于三对导入：advapi32.dll 的 `GetSidIdentifierAuthority`、`GetSidSubAuthority` 和 `GetSidSubAuthorityCount`。
 探测运行 43197611105（Windows 11 ARM64 内部版本 26200.9725）解析了该候选 ARM64 程序的全部 447 个导入，新增的 3 对已加入基线。
-x64 的这 3 对作为微软文档 API 契约记录（各函数参考页的最低客户端为 Windows XP），与 #6953 报告者实测导出分开标注；x64 允许列表现为 471 对，ARM64 为 473 对。
+x64 的这 3 对作为微软文档 API 契约记录（各函数参考页的最低客户端为 Windows XP），与 #6953 报告者实测导出分开标注；x64 配置（profile）现在允许 471 对，ARM64 配置允许 473 对。
 限制不变：候选仍须以最终可执行文件通过导入检查，两项新增都不是 14393 或安装器运行。
 
-候选运行 43320217667 在稳定工具链升级到 Rust 1.100.0 后，又在 kernel32.dll 的 `GetLogicalDrives` 与 `QueryDosDeviceW` 两对上停止；它们来自 Rust 1.100.0 标准库的 Windows 文件系统代码。探测运行 43330905781（Windows 11 ARM64 build 26200.9725）解析了该候选 ARM64 可执行文件的全部 449 个导入。x64 的这 2 对作为微软文档 API 契约记录（各函数参考页的最低客户端为 Windows XP）；x64 允许列表现为 473 对，ARM64 为 475 对，限制同上。
+候选运行 43320217667 在稳定工具链升级到 Rust 1.100.0 后，又在 kernel32.dll 的 `GetLogicalDrives` 与 `QueryDosDeviceW` 两对上停止；它们来自 Rust 1.100.0 标准库的 Windows 文件系统代码。探测运行 43330905781（Windows 11 ARM64 build 26200.9725）解析了该候选 ARM64 可执行文件的全部 449 个导入。x64 的这 2 对作为微软文档 API 契约记录（各函数参考页的最低客户端为 Windows XP）；x64 配置（profile）现在允许 473 对，ARM64 配置允许 475 对，限制同上。
 
-源 `7616799f09` 的发布候选运行 44379943827 在两个 64 位目标上停止于 `api-ms-win-crt-math-l1-1-0.dll!cosf`（来自 5.4.0 实时动效中的 `f32::cos()`），并在 x64 上额外停止于 `kernel32.dll!IsProcessorFeaturePresent`（来自 `windows-2025-vs2026` 运行器的 MSVC 14.52 CRT/工具链更新，该符号此前已在 ARM64 上通过验收）。探测运行 44417404125（Windows 11 ARM64 内部版本 26200.9974）解析了该候选 ARM64 可执行文件的全部 449 个导入，`cosf` 已加入基线。x64 的这 2 对作为微软文档 API 契约记录（`cosf` 为 10.0.10240 UCRT API 集最低版本，`IsProcessorFeaturePresent` 为 Windows 2000 Professional 最低客户端）；x64 允许列表现为 475 对，ARM64 为 476 对，限制同上。
+源 `7616799f09` 的发布候选运行 44379943827 在两个 64 位目标上停止于 `api-ms-win-crt-math-l1-1-0.dll!cosf`（来自 5.4.0 实时动效中的 `f32::cos()`），并在 x64 上额外停止于 `kernel32.dll!IsProcessorFeaturePresent`（来自 `windows-2025-vs2026` 运行器的 MSVC 14.52 CRT/工具链更新，该符号此前已在 ARM64 上通过验收）。探测运行 44417404125（Windows 11 ARM64 内部版本 26200.9974）解析了该候选 ARM64 可执行文件的全部 449 个导入，`cosf` 已加入基线。x64 的这 2 对作为微软文档 API 契约记录（`cosf` 为 10.0.10240 UCRT API 集最低版本，`IsProcessorFeaturePresent` 为 Windows 2000 Professional 最低客户端）；x64 配置（profile）现在允许 475 对，ARM64 配置允许 476 对，限制同上。
 
 此快照中，最终发布文件在真实 1607 上启动/安装及候选程序生成的卸载器仍未验收。
 最终冻结源码、发布导入记录、各安装途径、打包/原生应用崩溃恢复和最低 OS 回执应
@@ -166,3 +170,139 @@ PowerShell 的拒绝信息会作为该命令的错误返回；Codewhale 不会�
 当前的 `codewhale` 二进制在进程内运行 TUI。发布安装器会把同样的字节复制到
 可选的 `codew` 短命令；不需要另外的 `codewhale-tui` 可执行文件。
 `DEEPSEEK_TUI_BIN` 仍是遗留的回放/迁移设置，不是当前安装所必需的。
+
+## 环境感知的 Fleet 放置（预览）
+
+Fleet 任务可以声明它能在哪里运行。管理器和调度器在选择智能体时使用同一套放置决策。
+需求是硬约束；`prefer` 只给合格的候选环境排序。忙碌或不合格的智能体不会阻止
+后续排队的任务改用另一个合格的智能体。`max_workers` 限制整份名册的并发数，
+而不是把选择限定在前几个条目。
+
+运行时接受任务上的 `workspace.placement`，以及已配置智能体上的 `environment`。
+同一份任务契约会流入现有的子智能体启动清单，选中的环境会成为记录在案的任务上下文。
+这复用现有的引擎、Fleet 账本、权限检查和执行器。显式环境种类独立于传输方式
+描述操作员的环境：云虚拟机里的引擎可以在声明为 `cloud` 的环境里运行 `local` 子进程。
+显式环境 ID 不能在同一份文档里指向不同的主机。当任务必须留在某台特定主机上时，
+请使用显式 ID。
+
+| 任务字段 | 含义 |
+| --- | --- |
+| `environments` | 允许的环境 ID；留空则允许任何已配置的候选 |
+| `kinds` | 允许的 `local`、`remote` 或 `cloud` 种类 |
+| `capabilities` | 每个已命名能力都必须由该环境声明 |
+| `data` | 每个已命名数据句柄都必须已声明在那里可用 |
+| `resources.cpu_cores`、`memory_mib`、`gpus` | 最低声明容量；缺少容量则需求不满足 |
+| `persistent` | 要求持久或临时存储；未知时任一显式要求都不满足 |
+| `max_cost_per_hour_microusd` | 声明的小时算力费率上限；未知时需求不满足 |
+| `prefer` | 全部需求通过之后的优选环境 ID 顺序 |
+
+这些声明只在已配置的执行目标之间做选择。它们不授予工具、网络访问、机密、
+文件系统访问、云资源分配或支出。它们是操作员声明，不是实时硬件测量、资源预留、
+OS 配额或计费报价。数据句柄不会复制文件或凭据。远程工作目录必须已经包含预期的数据。
+小时费率匹配不替代任务预算或平台的支出门禁。
+
+CLI 调用时使用 `codewhale fleet run tasks.json --require-placement`
+（加上 `--check` 则只校验而不创建运行）。支持该语义的引擎总是强制执行放置；
+这个标志让旧版本二进制拒绝该调用，而不是默默忽略新字段。API 客户端必须
+检查 `GET /v1/targets` 的 `placement.version == 1`，再依赖这些语义。
+不要把带放置约束的 spec 发给没有该门禁的旧引擎。
+
+不带放置约束的 spec 在受支持的可用主机之间保留原有智能体顺序。若没有任何
+已配置环境能满足一次新运行，创建会在记录运行或启动智能体之前失败。
+`fleet run --check` 同样不会创建账本。
+准备启动清单时会重新检查选中的智能体。忙碌但合格的智能体会让任务继续排队。
+放置从不默默放宽硬需求，也不调配另一台机器。
+
+### 预览与回执
+
+`POST /v1/fleet/placement` 接受与 `fleet run` 相同的 JSON 文档，返回
+`execution: "preview"`、`grants_execution: false`，以及每个任务一条决策。
+预览请求限制在 256 KiB 和 64 个任务。每条决策包含选中的智能体/环境、
+选择理由，以及对每个被拒候选的类型化拒绝理由。它不做实时负载、连通性或
+权限探测，也不创建任何东西。省略智能体列表时，预览的是这台电脑，资源为未知。
+
+每次初始租约都通过现有的 Fleet 产物流发布一份带校验和的 `environment_placement`
+JSON 回执。它包含运行、尝试、候选、由持久任务 spec 表示的需求，以及选中的智能体。
+重启尝试保留该环境，并在派发前重新检查选中的智能体；恢复不会默默挪动任务。
+证据标记为 `operator_declared`。运行时现有的智能体、产物和事件端点会暴露该回执。
+
+### Tailscale 与 WhaleNet
+
+`GET /v1/tailnet` 读取已连接的本地 Tailscale 客户端。它返回节点 ID、名称、OS、
+地址和在线状态，不注册设备，也不改动 tailnet 策略。该请求有五秒期限和有界输出。
+Tailscale 缺失或未连接时返回 `tailnet_unavailable`。
+`GET /v1/targets` 同时公布清单路由和放置预览路由。
+这些路由使用运行时 API 现有的认证边界。
+
+操作员编写的 Fleet 智能体可以使用这份主机声明：
+
+```json
+{
+  "id": "builder-slot",
+  "name": "Private builder",
+  "host": {
+    "kind": "tailscale",
+    "node_id": "NODE_ID_FROM_INVENTORY",
+    "user": "worker",
+    "working_directory": "/srv/example",
+    "codewhale_binary": "/usr/local/bin/codewhale"
+  },
+  "environment": {
+    "id": "builder",
+    "kind": "cloud",
+    "resources": { "cpu_cores": 8, "memory_mib": 32768, "gpus": 0 },
+    "capabilities": ["rust"],
+    "data": ["repo:example"],
+    "persistent": true,
+    "cost_per_hour_microusd": 2000000
+  }
+}
+```
+
+对应的任务可以这样要求：
+
+```json
+{
+  "id": "review",
+  "name": "Review the source",
+  "instructions": "Inspect the repository and return concrete findings. Do not change files.",
+  "worker": { "role": "reviewer" },
+  "workspace": {
+    "placement": {
+      "kinds": ["local", "cloud"],
+      "capabilities": ["rust"],
+      "data": ["repo:example"],
+      "resources": { "memory_mib": 8192 },
+      "max_cost_per_hour_microusd": 3000000,
+      "prefer": ["builder"]
+    }
+  },
+  "budget": { "max_steps": 20, "max_seconds": 600 }
+}
+```
+
+上面的费率与硬件是示例声明，不是报盘。把智能体和任务分别放进文档的 `workers`
+和 `tasks` 数组。一个只声明 4096 MiB 的本地候选，即使排在第一位，也会因这个任务被拒绝。
+
+在每个派发批次之前，Codewhale 会在阻塞池上刷新清单，所以缓慢的 Tailscale 客户端
+不会阻塞异步运行时。启动时它会从该快照重新解析确切的节点 ID，并拒绝早于 30 秒的快照。
+它要求对端在线并公布 Tailscale SSH 主机密钥，把这些密钥固定到私有临时 known-hosts
+文件，并通过 `tailscale nc` 使用 OpenSSH。它为这条传输方式禁用 SSH 配置别名和
+其他主机密钥信任来源。节点缺失、密钥缺失或名称陈旧时，绝不回退到另一个地址或
+普通公网 SSH。目的端仍会执行自己的 tailnet 与 SSH 规则。一份带校验和的节点身份
+回执在 SSH 开始前记录选中的节点、地址、OS 用户和检查时间；它明确不声称认证或任务
+已成功，那部分证据由正常的智能体结果提供。就地重启 Tailscale 主机会被拒绝；
+新的 Fleet 尝试会重新做一次身份检查。
+
+这对已纳管的、兼容 Tailscale 的网络有效，包括 WhaleNet 现有的网络基础——只要它的
+节点公布了 Tailscale SSH。现有 SSH 远程进程清理的限制仍然适用：本地连接丢失
+不能证明远程进程已停止。远程任务应保持有界。
+
+这次预览不把某个智能体注册为独立节点，不实现应用逐机同意流程，不分配云计算机，
+不同步工作区，也不在受管 Fleet API 中启用远程自定义智能体。这些权属与生命周期
+路径仍由各自现有的运行时/平台面拥有。它是该集成所需的放置与连通性基础。
+ShannonNet 保持独立并暂缓。
+
+传输参考：[Tailscale SSH](https://tailscale.com/docs/features/tailscale-ssh)、
+[Tailscale CLI](https://tailscale.com/docs/reference/tailscale-cli) 和
+[上游 SSH 包装器](https://github.com/tailscale/tailscale/blob/main/cmd/tailscale/cli/ssh.go)。

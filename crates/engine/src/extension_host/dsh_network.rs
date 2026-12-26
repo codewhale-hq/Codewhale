@@ -723,6 +723,7 @@ impl ToolSpec for SendConsent {
                 asked.url.trim_end_matches('/')
             ),
             read_only: false,
+            schedule_as_read_only: false,
             supports_parallel: true,
             starts_detached: false,
             approval: ApprovalRequirement::Required,

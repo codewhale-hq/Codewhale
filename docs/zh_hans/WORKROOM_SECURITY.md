@@ -1,7 +1,7 @@
 # 工作间（Workroom）安全模型
 
 > 英文原文：[WORKROOM_SECURITY.md](../WORKROOM_SECURITY.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-29。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 ## 范围
 
@@ -20,7 +20,7 @@
 
 1. **本地优先。** 将来持久化的工作间状态应当放在 Codewhale 主目录之下，
    由仅限用户本人的文件系统权限保护。不进行云同步，也不做第三方托管。
-   工作间内容永远不是遥测对象：`docs/TELEMETRY.md` 里的匿名使用计数
+   工作间内容永远不是遥测对象：`docs/TELEMETRY.md` 里的使用统计
    只收集计数和封闭枚举，任何工作间的 id、标题、链接或正文都不得加入其 schema。
    该遥测现在有一个已上线的摄取端点
    （`https://telemetry.codewhale.net/v1/telemetry`，源码在 `telemetry-ingest/`），
@@ -28,7 +28,7 @@
    只要某一批里带有已发布 schema 未点名的键，整批都会被拒绝，
    所以意外加入的工作间字段会在摄取时被拒，而不是被存储。
    在当前 0.9.12 源码中，计数默认开启，并配有明确的告知和可持久的退出机制；
-   此前的退出设置保持为关闭。工作间内容在每一个被接受的批次里都在结构上缺席。
+   此前的退出选择继续有效。工作间内容在每一个被接受的批次里都在结构上缺席。
 
 2. **链接里不放机密。** `codewhale://workroom/wr_...` URL 只包含不透明的 UUID。
    它们不携带 API key、bearer 令牌、密码或文件路径。

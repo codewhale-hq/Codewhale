@@ -2055,12 +2055,15 @@ impl ToolSpec for McpToolAdapter {
                 Err(error) => Err(ToolError::permission_denied(error.to_string())),
             };
         }
-        let result = crate::mcp::call_tool_unlocked(
+        let fallback_cancel = tokio_util::sync::CancellationToken::new();
+        let cancel = context.cancel_token.as_ref().unwrap_or(&fallback_cancel);
+        let result = crate::mcp::call_tool_unlocked_with_cancel(
             &self.pool,
             &self.name,
             input,
             &context.disallowed_tools,
             context.human_decision.as_ref(),
+            cancel,
             admit,
         )
         .await;

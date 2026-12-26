@@ -2080,6 +2080,7 @@ pub trait ToolSpec: Send + Sync {
             name: self.name().to_string(),
             description: self.description().to_string(),
             read_only: self.is_read_only_for(&input),
+            schedule_as_read_only: false,
             supports_parallel: self.supports_parallel_for(&input),
             starts_detached: self.starts_detached_for(&input),
             approval: self.approval_requirement_for(&input),

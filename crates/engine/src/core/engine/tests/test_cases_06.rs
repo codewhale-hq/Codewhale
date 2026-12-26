@@ -629,6 +629,7 @@ fn make_plan_at(
         approval_force_prompt: false,
         supports_parallel,
         read_only,
+        schedule_as_read_only: false,
         detached_start: false,
         resources: vec![ResourceClaim::ReadPath(PathBuf::from(format!(
             "src-{index}.rs"

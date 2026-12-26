@@ -1836,6 +1836,16 @@ pub struct RuntimeThreadStore {
     /// Set when the index this process built differs from the cached one, so a
     /// later [`Self::cache_item_index`] knows there is something to write.
     item_index_differs_from_cache: Arc<std::sync::atomic::AtomicBool>,
+    /// Thread id -> turns, filled by one turns-directory read and kept current
+    /// by [`Self::save_turn`]; see [`Self::turn_ids_for_thread`].
+    turn_index: Arc<parking_lot::RwLock<TurnIndex>>,
+    /// Serializes the one turns-directory read that fills `turn_index`. Held
+    /// across the whole read, so a caller that arrives while it runs waits for
+    /// its result instead of repeating it — and so a turn writer can tell
+    /// whether a read is running by probing it.
+    turn_index_seed: Arc<parking_lot::Mutex<()>>,
+    /// Set when this process's turn index differs from the cached one.
+    turn_index_differs_from_cache: Arc<std::sync::atomic::AtomicBool>,
     thread_progress: Arc<parking_lot::Mutex<HashMap<String, DateTime<Utc>>>>,
     /// Files read by whole-directory turn scans (`list_all_turns`). Shared
     /// across store clones so a `spawn_blocking` snapshot still counts against
@@ -1846,6 +1856,10 @@ pub struct RuntimeThreadStore {
     /// `list_items_for_turns_map`).
     #[cfg(any(test, feature = "test-support"))]
     item_dir_files_read: Arc<std::sync::atomic::AtomicU64>,
+    /// Turn records opened by [`Self::load_turn`] one at a time, so a test can
+    /// tell a per-thread read from a whole-directory scan.
+    #[cfg(any(test, feature = "test-support"))]
+    turn_record_files_read: Arc<std::sync::atomic::AtomicU64>,
 }
 
 #[derive(Debug)]
@@ -1917,6 +1931,61 @@ struct ItemTurnReference {
     turn_id: String,
 }
 
+/// One turn's owning thread and creation time.
+///
+/// The thread summary needs a thread's newest turns, but a turn filename names
+/// the turn id and nothing else: the only way to learn which thread a turn
+/// belongs to is to open every turn record. This is the answer, grouped per
+/// thread and cached for the next process, the same way the item index answers
+/// which items a turn owns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TurnIndexEntry {
+    turn_id: String,
+    created_at: DateTime<Utc>,
+}
+
+/// Every turn the store holds, grouped by owning thread.
+#[derive(Debug, Default)]
+struct TurnIndex {
+    /// `None` until the turns directory has been read once.
+    by_thread: Option<HashMap<String, Vec<TurnIndexEntry>>>,
+    /// Turn id -> owning thread, kept beside `by_thread` so a write can find
+    /// and retire an entry a reused id used to own.
+    by_turn: Option<HashMap<String, String>>,
+    /// Turn writes that landed while the directory read was running and may
+    /// therefore have been missed by it. Drained into `by_thread` when it is
+    /// published.
+    pending: Vec<(String, TurnIndexEntry)>,
+}
+
+/// The turn index as it is kept between processes: turn id -> owning thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PersistedTurnIndexEntry {
+    thread_id: String,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedTurnIndex {
+    schema_version: u32,
+    /// Turn id -> owning thread and creation time.
+    by_turn: HashMap<String, PersistedTurnIndexEntry>,
+}
+
+/// Bumped only if the shape of [`PersistedTurnIndex`] changes.
+const TURN_INDEX_SCHEMA_VERSION: u32 = 1;
+
+/// The cached turn index, beside the directories it describes.
+const TURN_INDEX_CACHE_FILE: &str = "turn-index.json";
+
+/// The fields a whole-directory turns read needs to build the index, without
+/// materializing the rest of a potentially large turn record.
+#[derive(Debug, Deserialize)]
+struct TurnIndexReference {
+    thread_id: String,
+    created_at: DateTime<Utc>,
+}
+
 impl RuntimeThreadStore {
     pub fn open(root: PathBuf) -> Result<Self> {
         let root = checked_runtime_store_root(root)?;
@@ -1966,11 +2035,16 @@ impl RuntimeThreadStore {
             item_index_seed: Arc::new(parking_lot::Mutex::new(())),
             persist_caches: true,
             item_index_differs_from_cache: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            turn_index: Arc::new(parking_lot::RwLock::new(TurnIndex::default())),
+            turn_index_seed: Arc::new(parking_lot::Mutex::new(())),
+            turn_index_differs_from_cache: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             thread_progress: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             #[cfg(any(test, feature = "test-support"))]
             turn_dir_files_read: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(any(test, feature = "test-support"))]
             item_dir_files_read: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(any(test, feature = "test-support"))]
+            turn_record_files_read: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         store.with_event_transaction(EVENT_TRANSACTION_LOCK_TIMEOUT, || {
             repair_torn_event_log_tails(&store.events_dir)?;
@@ -2026,11 +2100,16 @@ impl RuntimeThreadStore {
             item_index_seed: Arc::new(parking_lot::Mutex::new(())),
             persist_caches: false,
             item_index_differs_from_cache: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            turn_index: Arc::new(parking_lot::RwLock::new(TurnIndex::default())),
+            turn_index_seed: Arc::new(parking_lot::Mutex::new(())),
+            turn_index_differs_from_cache: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             thread_progress: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             #[cfg(any(test, feature = "test-support"))]
             turn_dir_files_read: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(any(test, feature = "test-support"))]
             item_dir_files_read: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(any(test, feature = "test-support"))]
+            turn_record_files_read: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }))
     }
 
@@ -2801,7 +2880,9 @@ impl RuntimeThreadStore {
                 &turn.id,
                 &path,
             )
-        })
+        })?;
+        self.note_turn_in_index(turn);
+        Ok(())
     }
 
     fn turn_storage_value(turn: &TurnRecord) -> Result<Value> {
@@ -2849,6 +2930,9 @@ impl RuntimeThreadStore {
             false,
         )?
         .sync_parent()?;
+        for turn in turns {
+            self.note_turn_in_index(turn);
+        }
         Ok(())
     }
 
@@ -3596,7 +3680,14 @@ impl RuntimeThreadStore {
     }
 
     fn remove_turn(&self, turn_id: &str) -> Result<()> {
-        remove_file_if_exists(&self.turn_path(turn_id)?)
+        let path = self.turn_path(turn_id)?;
+        // An id that disappears can come back under another thread, and the
+        // cached index would still name the one it left.
+        if self.persist_caches && path.exists() {
+            self.drop_persisted_turn_index();
+        }
+        self.forget_turn_in_index(turn_id);
+        remove_file_if_exists(&path)
     }
 
     fn remove_thread(&self, thread_id: &str) -> Result<()> {
@@ -3733,6 +3824,9 @@ impl RuntimeThreadStore {
     }
 
     pub fn load_turn(&self, turn_id: &str) -> Result<TurnRecord> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.turn_record_files_read
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = self.turn_path(turn_id)?;
         let raw = read_store_file(&path).with_context(|| {
             RuntimeStoreRecordFailure::new(
@@ -4411,77 +4505,6 @@ impl RuntimeThreadStore {
         }
     }
 
-    /// The newest message text for each row of the thread list, read from the
-    /// thread's own newest turn.
-    ///
-    /// A row shows the newest message of the newest turn that has one. That
-    /// used to be answered by [`Self::newest_message_text_by_turn`] over every
-    /// turn of every listed thread, and that call walks the whole items
-    /// directory — an item filename carries only the item id, never its turn.
-    /// A page of 100 threads out of a 140-thread store therefore read all
-    /// 58,048 item records to fill 100 previews: ~1.4s per summary, on every
-    /// summary, measured 2026-09-26 against the 658MB store, which is the
-    /// wait the rail's spinner was covering.
-    ///
-    /// A turn record carries its own `item_ids`, so one turn's newest message
-    /// can be read directly, and the walk below stops at the first thread turn
-    /// that yields one. The page measured above resolves all 100 previews from
-    /// 165 item files — it reads the tail of each row's newest turn and
-    /// nothing else.
-    ///
-    /// The choice of turn is the one the batch read made: newest first, an
-    /// older turn only when the newer ones hold no message text at all.
-    fn newest_message_text_by_thread(
-        &self,
-        turns_by_thread: &HashMap<String, Vec<TurnRecord>>,
-    ) -> Result<HashMap<String, String>> {
-        let mut previews: HashMap<String, String> = HashMap::new();
-        // A turn written before `item_ids` existed cannot be read by id: only a
-        // scan of the items directory can find it. Those turns are collected
-        // so the scan runs once for the page rather than once per turn, and the
-        // thread's walk resumes from the turn it stopped on.
-        let mut legacy_turn_ids: Vec<String> = Vec::new();
-        let mut legacy_stops: Vec<(&str, usize)> = Vec::new();
-
-        for (thread_id, turns) in turns_by_thread {
-            let mut walked = turns.len();
-            while walked > 0 {
-                walked -= 1;
-                let turn = &turns[walked];
-                if turn.item_ids.is_empty() {
-                    // This turn and every turn older than it are legacy, and
-                    // both need the same directory scan: hand them all over at
-                    // once instead of scanning per turn.
-                    for turn in &turns[..=walked] {
-                        legacy_turn_ids.push(turn.id.clone());
-                    }
-                    legacy_stops.push((thread_id.as_str(), walked));
-                    break;
-                }
-                if let Some(text) = self.newest_message_text_in_turn(turn)? {
-                    previews.insert(thread_id.clone(), text);
-                    break;
-                }
-            }
-        }
-
-        if !legacy_turn_ids.is_empty() {
-            let legacy = self.newest_message_text_by_turn(&legacy_turn_ids)?;
-            for (thread_id, walked) in legacy_stops {
-                let turns = &turns_by_thread[thread_id];
-                if let Some(text) = turns[..=walked]
-                    .iter()
-                    .rev()
-                    .find_map(|turn| legacy.get(&turn.id).cloned())
-                {
-                    previews.insert(thread_id.to_string(), text);
-                }
-            }
-        }
-
-        Ok(previews)
-    }
-
     /// The newest message text `turn` appended, read from the turn's own item
     /// list instead of from a scan of the items directory.
     ///
@@ -4542,79 +4565,65 @@ impl RuntimeThreadStore {
         Ok(None)
     }
 
-    fn latest_prompt_at(
+    /// The completed user-prompt time one turn contributes, charging the
+    /// per-page item budget the same way a page-wide walk would.
+    fn latest_prompt_at_in_turn(
         &self,
-        turns: &[TurnRecord],
-        mut remaining_items: usize,
-    ) -> Option<DateTime<Utc>> {
-        const MAX_TURNS: usize = 32;
-        for turn in turns.iter().rev().take(MAX_TURNS) {
-            if turn.routing_settlement
-                || runtime_usage_partition_parent(turn).is_some()
-                || turn.mode.is_none()
-            {
+        turn: &TurnRecord,
+        remaining_items: &mut usize,
+    ) -> Result<Option<DateTime<Utc>>> {
+        if turn.routing_settlement
+            || runtime_usage_partition_parent(turn).is_some()
+            || turn.mode.is_none()
+        {
+            return Ok(None);
+        }
+        let Some(first_item_id) = turn.item_ids.first() else {
+            return Ok(None);
+        };
+        let item_ids = if turn.steer_count == 0 {
+            std::slice::from_ref(first_item_id)
+        } else {
+            turn.item_ids.as_slice()
+        };
+        for item_id in item_ids.iter().rev() {
+            *remaining_items = (*remaining_items)
+                .checked_sub(1)
+                .context("prompt item budget exhausted")?;
+            if !self.item_path(item_id)?.exists() {
                 continue;
             }
-            let Some(first_item_id) = turn.item_ids.first() else {
-                continue;
-            };
-            let item_ids = if turn.steer_count == 0 {
-                std::slice::from_ref(first_item_id)
-            } else {
-                turn.item_ids.as_slice()
-            };
-            for item_id in item_ids.iter().rev() {
-                remaining_items = remaining_items.checked_sub(1)?;
-                if !self.item_path(item_id).ok()?.exists() {
-                    continue;
+            let item = self.load_item(item_id)?;
+            if item.turn_id == turn.id
+                && item.kind == TurnItemKind::UserMessage
+                && item.status == TurnItemLifecycleStatus::Completed
+                && item.metadata.as_ref().is_none_or(|metadata| {
+                    metadata.is_object() && metadata.get("input_provenance").is_none()
+                })
+            {
+                return if item_id == first_item_id {
+                    item.started_at
+                } else {
+                    item.ended_at
                 }
-                let item = self.load_item(item_id).ok()?;
-                if item.turn_id == turn.id
-                    && item.kind == TurnItemKind::UserMessage
-                    && item.status == TurnItemLifecycleStatus::Completed
-                    && item.metadata.as_ref().is_none_or(|metadata| {
-                        metadata.is_object() && metadata.get("input_provenance").is_none()
-                    })
-                {
-                    return if item_id == first_item_id {
-                        item.started_at
-                    } else {
-                        item.ended_at
-                    };
-                }
+                .context("prompt has no timestamp")
+                .map(Some);
             }
         }
-        None
+        Ok(None)
     }
 
-    /// The newest agent/user message text in each requested turn, in one pass.
+    /// The newest agent/user message text in each requested turn, using the
+    /// item index to open only those turns' items.
     ///
-    /// This is the directory-scan fallback: the thread summary reads previews
-    /// through [`Self::newest_message_text_by_thread`], and reaches this call
-    /// only for turns whose record predates `item_ids`.
-    ///
-    /// [`Self::list_items_for_turns_map`] materializes every item of every
-    /// requested turn. The thread summary needs only the last user/agent
-    /// message per turn, and one page can span most of the store, so retaining
-    /// that whole projection for a page held every item it covered in memory
-    /// at once — a page's peak that grew with the page instead of with one
-    /// thread. This holds at most two message texts per requested turn — the
-    /// newest dated one and the last undated one read — and nothing else:
-    /// tool calls, results and artifacts are read and dropped, and an older
-    /// dated message is dropped the moment a newer one is read.
-    ///
-    /// The winner is the message [`sort_turn_items_by_start`] would place
-    /// last: that comparator reads only `started_at`, substitutes one "now"
-    /// for a missing timestamp once everything has been read, and is stable,
-    /// so the later-read message wins a tie. The choice between the dated
-    /// and the undated candidate is therefore made after the scan, against a
-    /// "now" taken then: a message persisted mid-scan with a timestamp later
-    /// than a "now" taken up front would otherwise outrank an undated one
-    /// the sort would have placed last.
-    ///
-    /// Known limitation: peak memory is still up to two texts per turn of
-    /// the page, untruncated, because the caller decides which turn's text
-    /// becomes the row's preview and how much of it to show.
+    /// This is the fallback for turns whose record predates `item_ids`; the
+    /// thread summary reads every other turn through its own `item_ids`. It
+    /// used to walk the whole items directory — every item record in the store
+    /// — on each summary that included such a turn, which turned a store with
+    /// a few hundred thousand items into a minute-long request. The item index
+    /// already knows which items each turn owns (see
+    /// [`Self::item_ids_for_turns`]), so the scan below is bounded by the
+    /// requested turns instead of the store.
     pub fn newest_message_text_by_turn(
         &self,
         turn_ids: &[String],
@@ -4636,77 +4645,48 @@ impl RuntimeThreadStore {
             undated: Option<String>,
         }
         let mut per_turn: HashMap<String, Candidates> = HashMap::new();
-        let items_dir = checked_existing_runtime_store_dir(&self.items_dir)?;
-        for entry in fs::read_dir(&items_dir)
-            .with_context(|| format!("Failed to read {}", items_dir.display()))?
-        {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().is_none_or(|ext| ext != "json") {
+        // The item index already knows which items each turn owns, so only the
+        // requested turns' items are opened. Walking the whole items directory
+        // here — one record read per item in the store — is what turned a
+        // summary that included a single pre-`item_ids` turn into a minute-long
+        // scan once a store held a few hundred thousand items.
+        let items_by_turn = self.item_ids_for_turns(&wanted)?;
+        for turn_id in turn_ids {
+            let Some(item_ids) = items_by_turn.get(turn_id) else {
                 continue;
-            }
-            let item_id = path
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let raw = read_store_file(&path).with_context(|| {
-                RuntimeStoreRecordFailure::new(
-                    RuntimeStoreOperation::Read,
-                    RuntimeStoreRecordKind::Item,
-                    &item_id,
-                    &path,
-                )
-            })?;
-            #[cfg(any(test, feature = "test-support"))]
-            self.item_dir_files_read
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let item: TurnItemRecord = serde_json::from_str(&raw).with_context(|| {
-                RuntimeStoreRecordFailure::new(
-                    RuntimeStoreOperation::Parse,
-                    RuntimeStoreRecordKind::Item,
-                    &item_id,
-                    &path,
-                )
-            })?;
-            if item.schema_version > MAX_SUPPORTED_RUNTIME_SCHEMA_VERSION {
-                bail!(
-                    "Item schema v{} is newer than supported v{}",
-                    item.schema_version,
-                    MAX_SUPPORTED_RUNTIME_SCHEMA_VERSION
-                );
-            }
-            if !wanted.contains(item.turn_id.as_str()) {
-                continue;
-            }
-            if !matches!(
-                item.kind,
-                TurnItemKind::AgentMessage | TurnItemKind::UserMessage
-            ) {
-                continue;
-            }
-            if matches!(
-                item.schema_version,
-                IMAGE_RUNTIME_SCHEMA_VERSION | OUTPUT_LIMIT_RUNTIME_SCHEMA_VERSION
-            ) && item.kind == TurnItemKind::UserMessage
-            {
-                item.user_content()?;
-            }
-            let text = item.detail.unwrap_or(item.summary);
-            if text.trim().is_empty() {
-                continue;
-            }
-            let slot = per_turn.entry(item.turn_id).or_default();
-            match item.started_at {
-                Some(started_at) => {
-                    if slot
-                        .dated
-                        .as_ref()
-                        .is_none_or(|(held, _)| *held <= started_at)
-                    {
-                        slot.dated = Some((started_at, text));
-                    }
+            };
+            for item_id in item_ids {
+                if !self.item_path(item_id)?.exists() {
+                    continue;
                 }
-                None => slot.undated = Some(text),
+                let item = match self.load_item(item_id) {
+                    Ok(item) => item,
+                    Err(error) if store_record_missing(&error) => continue,
+                    Err(error) => return Err(error),
+                };
+                if !matches!(
+                    item.kind,
+                    TurnItemKind::AgentMessage | TurnItemKind::UserMessage
+                ) {
+                    continue;
+                }
+                let text = item.detail.unwrap_or(item.summary);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let slot = per_turn.entry(item.turn_id).or_default();
+                match item.started_at {
+                    Some(started_at) => {
+                        if slot
+                            .dated
+                            .as_ref()
+                            .is_none_or(|(held, _)| *held <= started_at)
+                        {
+                            slot.dated = Some((started_at, text));
+                        }
+                    }
+                    None => slot.undated = Some(text),
+                }
             }
         }
 
@@ -6665,7 +6645,7 @@ enum SeedJournalVerdict {
 }
 
 /// True when a store read failed only because the record file is absent.
-fn store_record_missing(error: &anyhow::Error) -> bool {
+pub(super) fn store_record_missing(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<io::Error>()
         .is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
@@ -6697,24 +6677,22 @@ pub fn checked_runtime_store_root(root: PathBuf) -> Result<PathBuf> {
             .context("failed to resolve current directory for runtime store")?
             .join(root)
     };
-    match absolute.canonicalize() {
+    resolve_runtime_store_dir(&absolute, true)
+}
+
+fn resolve_runtime_store_dir(path: &Path, allow_missing_root: bool) -> Result<PathBuf> {
+    match path.canonicalize() {
         Ok(path) => Ok(path),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            Ok(normalize_path_components(&absolute))
+        Err(err) if allow_missing_root && err.kind() == std::io::ErrorKind::NotFound => {
+            Ok(normalize_path_components(path))
         }
-        Err(err) => Err(err).with_context(|| {
-            format!(
-                "Failed to resolve runtime store root {}",
-                absolute.display()
-            )
-        }),
+        Err(err) => Err(err).with_context(|| format!("Failed to resolve {}", path.display())),
     }
 }
 
 fn checked_existing_runtime_store_dir(path: &Path) -> Result<PathBuf> {
     reject_symlinked_store_dir(path)?;
-    path.canonicalize()
-        .with_context(|| format!("Failed to resolve {}", path.display()))
+    resolve_runtime_store_dir(path, false)
 }
 
 fn normalize_path_components(path: &Path) -> PathBuf {
@@ -7108,6 +7086,7 @@ pub mod manager;
 mod pull_request;
 pub mod thread_graph;
 mod turn_artifacts;
+mod turn_index;
 pub use pull_request::{ThreadPullRequestRef, ThreadPullRequestState};
 pub use turn_artifacts::{
     FileChangeKind, TurnArtifactKind, TurnArtifactRef, TurnWorkspaceArtifacts, TurnWorkspaceReason,

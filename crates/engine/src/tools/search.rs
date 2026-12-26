@@ -3,6 +3,7 @@
 //! These tools provide powerful code search capabilities within the workspace,
 //! similar to ripgrep/grep functionality.
 
+use super::credential_paths::CredentialPaths;
 use super::file::{SEARCH_CONTENT_ALIASES, SEARCH_CONTENT_PARAMS};
 use super::spec::{
     ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec, optional_bool, optional_str,
@@ -792,9 +793,11 @@ fn visit_files(
         visited_dirs.insert(canonical_root);
     }
 
+    let credential_paths = CredentialPaths::resolve();
     visit_files_recursive(
         root,
         root,
+        &credential_paths,
         include_patterns,
         exclude_patterns,
         cancel_token,
@@ -811,6 +814,7 @@ fn visit_files(
 fn visit_files_recursive(
     root: &Path,
     current: &Path,
+    credential_paths: &CredentialPaths,
     include_patterns: &[String],
     exclude_patterns: &[String],
     cancel_token: Option<&CancellationToken>,
@@ -892,7 +896,7 @@ fn visit_files_recursive(
             if codewhale_sandbox::read_guard::active()
                 .check(&path)
                 .is_err()
-                || crate::tools::file::is_codewhale_credential_path(&path)
+                || credential_paths.contains(&path)
             {
                 continue;
             }
@@ -904,7 +908,7 @@ fn visit_files_recursive(
                 if codewhale_sandbox::read_guard::active()
                     .check(&canonical_dir)
                     .is_err()
-                    || crate::tools::file::is_codewhale_credential_path(&canonical_dir)
+                    || credential_paths.contains(&canonical_dir)
                 {
                     continue;
                 }
@@ -915,6 +919,7 @@ fn visit_files_recursive(
             if let WalkControl::Stop = visit_files_recursive(
                 root,
                 &path,
+                credential_paths,
                 include_patterns,
                 exclude_patterns,
                 cancel_token,
@@ -939,7 +944,7 @@ fn visit_files_recursive(
                 );
                 continue;
             }
-            if crate::tools::file::is_codewhale_credential_path(&path) {
+            if credential_paths.contains(&path) {
                 continue;
             }
             if let WalkControl::Stop = visit(&path)? {

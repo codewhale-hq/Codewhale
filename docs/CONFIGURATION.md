@@ -2354,7 +2354,7 @@ Common settings keys:
   shows cost. In every panel except `context`, rows are selectable and
   clickable and open their detail surface. `Alt+!`/`Alt+@`/`Alt+#`/`Alt+$`
   switch panels live.
-- `work_surface_top_height` (2–40) and `work_surface_side_width` (26–120):
+- `work_surface_top_height` (5–40) and `work_surface_side_width` (26–120):
   ceilings for the top/bottom strip's height and the side workbar's width. Both are
   normally persisted by dragging the divider rather than edited by hand; the
   strip still auto-fits its content below the ceiling.
@@ -3004,8 +3004,8 @@ deferred follow-up.
   top-level `max_subagents` and is also clamped to `1..=128`. `[subagents]
   max_admitted` (aliases: `max_total`, `admission_limit`) is the bounded total
   of queued plus running sub-agents; it defaults to `1024`
-  (`MAX_SUBAGENT_ADMISSION`, `crates/tui/src/config/subagent_limits.rs:21`,
-  applied at `config.rs:6400`) so high-fanout turns can queue and drain while
+  (`MAX_SUBAGENT_ADMISSION`, `crates/runtime/src/config/subagent_limits.rs:21`,
+  applied at `crates/runtime/src/config.rs`) so high-fanout turns can queue and drain while
   runtime launch pressure remains bounded, and is clamped to
   `max_concurrent..=1024`. `[subagents]
   launch_concurrency` sets how many direct children start at once before the

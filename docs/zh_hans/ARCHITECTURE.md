@@ -1,7 +1,7 @@
 # Codewhale 架构
 
 > 英文原文：[ARCHITECTURE.md](../ARCHITECTURE.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-29。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 > 2026-10-06 补齐单一回合循环的私有阶段与 ACP 投影边界。
 
 Codewhale Engine 是现有 Rust 执行运行时。[Runtime API](RUNTIME_API.md) 是客户端
@@ -94,7 +94,7 @@ Codewhale Engine 是现有 Rust 执行运行时。[Runtime API](RUNTIME_API.md) 
     （`model_step.rs`）、有序续接（`continuation.rs`）、内联 REPL 编排
     （`inline_repl.rs`）及直接模型工具批次（`tool_batch.rs`）。它们借用同一个
     Engine 与 TurnContext，不引入第二个运行时、会话、提示词、审批、事件或持久化
-    权威。重试、循环终止与立即返回仍不同，只有现有有效工作路径推进步骤。
+    权威。重试、循环终止与立即返回仍各自独立，只有现有有效工作路径会推进步骤。
   - `session.rs` - 会话状态管理
   - `turn.rs` - 基于回合的对话处理
   - `events.rs` - 用于 UI 更新的事件系统
@@ -125,7 +125,7 @@ Codewhale Engine 是现有 Rust 执行运行时。[Runtime API](RUNTIME_API.md) 
 - **`crates/core`** - 提供商中立的请求构造（`request.rs`）、有界上下文片段、
   工具调用解析器，以及线程/会话类型。它**不**拥有智能体循环：现行回合循环是
   `crates/engine/src/core/engine/turn_loop.rs` 里的 `Engine::run_turn`，而
-  `crates/engine/src/core/` 是 TUI crate 内部的模块，不是这个 crate 的。这里曾有一棵
+  `crates/engine/src/core/` 属于 Engine crate，不是 TUI crate 的。这里曾有一棵
   占位的 `engine/` 目录树让人误解——它没有任何调用方，还会在不接触模型的情况下
   发出 `TurnComplete`——已在 v0.9.11 移除。源码守卫跟踪已解析的本地阶段调用，
   仍拒绝未登记的循环 owner。ACP stdio 投影现有 Runtime manager 与 Engine，
@@ -161,13 +161,23 @@ Codewhale Engine 是现有 Rust 执行运行时。[Runtime API](RUNTIME_API.md) 
 - **`crates/secrets`** - API key 存储用的 OS 密钥环集成，外加 UI 与运行时代码共用的
   输出净化器（`sanitize`）和脱敏（`redact`）。
 - **`crates/state`** - SQLite 线程/会话持久化层。
-- **`crates/telemetry`** - 匿名、用户可关闭的聚合使用计数；唯一被允许构建或发送
+- **`crates/telemetry`** - 用户可关闭的聚合使用统计；唯一被允许构建或发送
   遥测载荷的 crate（`docs/TELEMETRY.md`）。
 - **`crates/workflow`** / **`crates/workflow-js`** - 工作流（workflow）引擎及其
   QuickJS 脚本层（由 whaleflow 系列 crate 更名而来）。
 - **`crates/lane`** - Lane 运行时：Fleet/Workflow 工作的持久化、可挂接运行实例
   （`codewhale lane list/status/attach/logs/stop`）。
 - **`crates/release`** / **`crates/build-support`** - 发布检查与构建链路。
+
+### 内嵌宿主如何确认回合结束
+
+`TurnComplete` 才是权威的终端事件，`Error` 只属提示性质。引擎和协议投影都保留操作的原始身份：
+
+- 模型回合在完成、失败和中断时，回显实际的 `TurnStarted.turn_id` 与提交时的 `submission_id`。运行时自行启动的回合不携带宿主的提交令牌。
+- 路由安装失败，或在 `TurnStarted` 之前的 `edit_last_turn` 被拒绝，此时只发出带被拒 `submission_id`、不带 `turn_id` 的失败终端事件。它不会声称自己属于前一个回合。`handle_send_message` 里对图片和宪章的拒绝仍然只发出 `Error`。
+- 手动压缩的终端事件只带自己的 `compaction_id`，路由拒绝和取消也一样。自动压缩仍属于它所属的那个模型回合。清理（purge）操作不携带上述任何身份。
+
+线格式里的这些字段都是可选的，对接旧版的发送方默认不出现。内嵌宿主必须匹配到一笔归属于自己的回执，才能关闭一个挂起的操作。不要把提示性错误、缺失的 ID 或“当前正忙的那个请求”当成归属依据。宿主还需要一个自己的引擎世代围栏：这些 ID 不能授权已被淘汰的运行时去修改它的继任实例。这项契约不新增任何模型提示词/上下文贡献者，也不新增第二个回合循环。
 
 ### LLM 集成
 
@@ -262,7 +272,7 @@ Chat Completions 驱动回合。
 - **`utils.rs`** - 通用工具
 - **`logging.rs`** - 日志基础设施
 - **`compaction.rs`** - 长对话的上下文压缩
-- **`purge.rs`** - 智能体驱动的上下文清除（精确移除/改写个别消息）
+- **`purge.rs`** - 智能体驱动的上下文清理（精确移除/改写个别消息）
 - **`pricing.rs`** - 成本估算
 - **`prompts.rs`** - 系统提示词模板
 - **`runtime_api.rs`** - HTTP/SSE 运行时 API（`codewhale app-server --http`）

@@ -56,6 +56,11 @@ export const UNRELEASED_CONTRIBUTORS: string[] = [
   "@SparkofSpike",
   "@Walternater",
   "@yunshu0909",
+  "@Anirban-Majumder",
+  "@Cowboy9110",
+  "@gaord",
+  "@toarchkumar",
+  "@twohappy",
 ];
 
 /**

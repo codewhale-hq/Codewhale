@@ -54,7 +54,7 @@ codewhale review init --provider deepseek --model deepseek-chat --with-guideline
    使用 `--action-ref FULL_COMMIT_SHA`。`--max-output-tokens N` 用于修改这一显式
    输出额度。推理模型可能在写出发现项之前就耗尽较小的自动额度。生成的工作流使用
    `reasoning-effort: off`：已发布的 v0.10.2 二进制文件对小型审查有一个 4000 token
-   的内部上限，这部分额度可能被隐藏的推理过程全部耗光。`--reasoning-effort auto`
+   的内部上限，这部分额度可能全被隐藏的推理过程耗光。`--reasoning-effort auto`
    恢复引擎默认值；也可以使用其他显式的思考强度。Action 只会把这一项非机密设置
    写入它隔离的运行配置。提高 Action 的额度并不能突破已发布 CLI 更小的内部上限。
    发布之前仍然需要一次已完成的审查。生成的工作流文件是
@@ -178,7 +178,7 @@ action 一起使用。
 当 GitHub 提供了包含该行的完整有效补丁（patch），且引擎把归属（authorship）记录为由本次变更引入
 （introduced）时，发现项才会锚定为行内评论。一条发现项必须具有
 `reproduced` 或 `traced` 证据等级，且细节不为空，才会出现在审查中。证据缺失、
-为空或仅为疑似（suspected）的发现项留在分析产物里；审查只报告被暂扣的数量。这里
+为空或仅为疑似（suspected）的发现项留在分析产物里；审查只报告这类被暂扣发现项的数量。这里
 检查的是证据记录，而不是该论断是否属实。针对既有代码的发现项出现在一个折叠区块
 中；无法锚定的发现项和未记录归属的发现项出现在正文里。最多 50 条符合条件的
 发现项还会以行内评论发布；每一条保留下来的发现项都会留在摘要中。审查正文过大时，
@@ -209,7 +209,7 @@ PR 中的测试，也不检查任意未改动的调用方。“Reviewed clean”
 | `published` | 发布作业已确认在捕获的 head 上发布了一条 `COMMENT` 审查 |
 | `already_published` | 配置的发布者名下已存在匹配的审查或发现项 |
 | `configuration_missing` | 检查发行版/模型、密钥、上限、产物和工作流身份 |
-| `failed` | 没有完整的分析/发布回执；查看安全的原因码 |
+| `failed` | 没有完整的分析/发布回执；查看脱敏后的原因码 |
 | `incomplete` | 覆盖不完整；调整审查范围或上限 |
 | `publication_uncertain` | 重试前先检查 PR；写入可能已经成功 |
 | `superseded` | base 或 head 已变化；请分析当前修订版本 |
