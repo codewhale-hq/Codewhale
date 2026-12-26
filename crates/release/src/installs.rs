@@ -491,7 +491,7 @@ pub fn file_sha256(path: &Path) -> Result<String> {
 }
 
 pub fn reader_sha256(mut reader: impl Read) -> std::io::Result<String> {
-    let mut hasher = Sha256::new();
+    let mut hasher = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buffer = vec![0u8; 1 << 20];
     loop {
         let read = match reader.read(&mut buffer) {
@@ -502,7 +502,7 @@ pub fn reader_sha256(mut reader: impl Read) -> std::io::Result<String> {
         };
         hasher.update(&buffer[..read]);
     }
-    Ok(hex(&hasher.finalize()[..]))
+    Ok(hex(hasher.finish().as_ref()))
 }
 
 #[must_use]
@@ -1567,6 +1567,42 @@ pub fn directory_is_private(directory: &Path) -> bool {
 #[must_use]
 pub fn directory_is_private(_directory: &Path) -> bool {
     true
+}
+
+#[cfg(test)]
+mod inventory_digest_tests {
+    use super::*;
+
+    #[test]
+    fn streamed_digest_matches_receipts_across_buffer_boundaries() {
+        let mut bytes = vec![0x31; (1 << 20) + 17];
+        bytes[1 << 20] = 0x42;
+        for len in [0, 3, (1 << 20) - 1, 1 << 20, bytes.len()] {
+            let input = &bytes[..len];
+            assert_eq!(reader_sha256(input).unwrap(), sha256_hex(input));
+        }
+    }
+
+    #[test]
+    fn a_same_size_replacement_does_not_match_the_running_copy_or_receipt() {
+        let temp = tempfile::tempdir().unwrap();
+        let name = format!("codewhale{}", std::env::consts::EXE_SUFFIX);
+        let path = temp.path().join(&name);
+        fs::write(&path, b"first").unwrap();
+        let digest = file_sha256(&path).unwrap();
+        fs::write(
+            temp.path().join(RECEIPT_FILE),
+            format!("{digest}  {name}\n"),
+        )
+        .unwrap();
+        assert!(receipt_owns(&path, &name).unwrap());
+        fs::write(&path, b"other").unwrap();
+        assert!(!receipt_owns(&path, &name).unwrap());
+        assert!(matches!(
+            classify(&path, &name, None, Some(&digest)),
+            Some(InstallClass::NotOurs(_))
+        ));
+    }
 }
 
 #[cfg(test)]
