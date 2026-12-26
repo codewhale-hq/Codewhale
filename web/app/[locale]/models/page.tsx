@@ -1,9 +1,13 @@
 import Link from "next/link";
 import { releaseView } from "@/lib/capabilities";
 import { getFacts } from "@/lib/facts";
+import { currentModels } from "@/lib/current-models";
+import { MODEL_LIST_PATH } from "@/lib/model-list-rules.mjs";
 import { buildPageMetadata } from "@/lib/page-meta";
 import {
   MODELS_COPY,
+  DIRECTORY_COPY,
+  type DirectoryCopy,
   formatModelDate,
   formatModelTokens,
   latestFirstPartyModels,
@@ -15,6 +19,7 @@ import { Icon } from "@/components/icon";
 import { TerminalCapture } from "@/components/terminal-capture";
 import { RELEASED_CAPTURE_FRAMES } from "@/lib/released-capture.generated";
 import { ModelBadge, ModelsCatalog } from "@/components/models-catalog";
+import { ModelBrowser } from "@/components/model-browser";
 import { PageHeader, Section } from "@/components/page-header";
 import type { LocalizedText } from "@/lib/content/vocabulary";
 import { fill, pickText } from "@/lib/i18n/dictionaries";
@@ -36,7 +41,7 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
 
 export default async function ModelsPage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
-  const facts = await getFacts();
+  const [facts, current] = await Promise.all([getFacts(), currentModels()]);
   const released = releaseView(facts);
   const t = (copy: LocalizedText) => fill(pickText(copy, locale), {
     version: facts.latestPublishedRelease?.version ?? "—", model: facts.defaultModel ?? "—", count: released.models.length,
@@ -44,6 +49,7 @@ export default async function ModelsPage({ params }: { params: Promise<{ locale:
   const dateLocale = bodyDateLocale("/models", locale);
   const latest = latestFirstPartyModels(released.models);
   const providers = sortProvidersFirstPartyFirst(released.providers);
+  const copy = Object.fromEntries(Object.entries(DIRECTORY_COPY).map(([key, value]) => [key, t(value)])) as DirectoryCopy;
 
   return (
     <FallbackRegion path="/models" locale={locale}>
@@ -55,7 +61,17 @@ export default async function ModelsPage({ params }: { params: Promise<{ locale:
       />
 
       <div className="page-body">
-        {latest.length > 0 ? (
+        {current ? (
+          <Section id="models-latest" title={t(MODELS_COPY.directoryTitle)} scope={t(MODELS_COPY.directoryLead)}
+            link={<a className="section-link" href={MODEL_LIST_PATH}>{t(MODELS_COPY.directoryDownload)} <Icon name="arrow-right" className="icon" /></a>}>
+            <ModelBrowser directory={current.directory} copy={copy} dateLocale={dateLocale}
+              checked={fill(t(current.delayed ? MODELS_COPY.directoryDelayed : MODELS_COPY.directoryChecked), {
+                time: new Intl.DateTimeFormat(dateLocale, {
+                  dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
+                }).format(new Date(current.directory.updated)),
+              })} />
+          </Section>
+        ) : latest.length > 0 ? (
           <Section id="models-latest" title={t(MODELS_COPY.latestTitle)} scope={t(MODELS_COPY.latestLead)}>
             <ul className="models-latest">
               {latest.map(({ key, label, model }) => (

@@ -21,12 +21,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use codewhale_dependencies::{ExternalTool, run_bounded_git_with_timeout};
 
+use super::batch::regular_file_blob;
 use super::nested::{add_work_tree, git_command};
 use super::paths::{ensure_snapshot_dir, snapshot_git_dir};
+use super::size::forget_store_size;
 
 mod record;
 pub use record::RecordedSnapshot;
-mod size_pressure;
 pub(crate) mod size_state;
 
 /// Identifier for a snapshot — the underlying git commit id.
@@ -749,6 +750,59 @@ impl SnapshotRepo {
         }
         (Some(sid.to_string()), plain.to_string())
     }
+    /// Size-pressure prune (#1112): if the side repo exceeds `max_bytes`,
+    /// drop the oldest half of the snapshots, repeatedly, until the store is
+    /// at or under `target_bytes` or only the protected restore points are
+    /// left. Returns the number of snapshots destroyed, so the caller can
+    /// tell the user their undo history shrank (S5).
+    ///
+    /// The prune goes oldest first by count and always keeps the newest
+    /// snapshot plus each session's newest `pre-turn:` and `post-turn:`
+    /// boundaries, so every session's running turn (and the one before it)
+    /// stays restorable. It used to
+    /// prune by age starting at one second, which on the first pass dropped
+    /// every snapshot older than a second and then wiped the rest: a workspace
+    /// whose side repo sat above the cap lost all undo history on every
+    /// snapshot.
+    fn prune_size_pressure(&self, max_bytes: u64, target_bytes: u64) -> io::Result<usize> {
+        self.with_write_lock(|| {
+            let current_bytes = self.measure_store_size()?;
+            if current_bytes <= max_bytes {
+                return Ok(0);
+            }
+            tracing::warn!(
+                target: "snapshot",
+                current_mb = current_bytes / BYTES_PER_MB,
+                limit_mb = max_bytes / BYTES_PER_MB,
+                "snapshot storage over limit — pruning the oldest snapshots"
+            );
+            let mut removed_total: usize = 0;
+            loop {
+                let snapshots = self.list(usize::MAX)?;
+                let mut survivors = size_pressure_survivors(&snapshots, snapshots.len() / 2);
+                if survivors.len() >= snapshots.len() {
+                    // Halving kept only protected points: cut to those alone.
+                    survivors = size_pressure_survivors(&snapshots, 0);
+                }
+                if survivors.is_empty() || survivors.len() >= snapshots.len() {
+                    break;
+                }
+                self.rebuild_survivor_chain(&survivors, &snapshots[0].id)?;
+                self.reclaim_unreachable();
+                removed_total = removed_total.saturating_add(snapshots.len() - survivors.len());
+                let new_size = self.measure_store_size()?;
+                if new_size <= target_bytes {
+                    tracing::info!(
+                        target: "snapshot",
+                        new_size_mb = new_size / BYTES_PER_MB,
+                        "pruned snapshot storage back under limit"
+                    );
+                    break;
+                }
+            }
+            Ok(removed_total)
+        })
+    }
 
     /// Restore the workspace to the state at `id`.
     ///
@@ -881,15 +935,15 @@ impl SnapshotRepo {
         Ok(true)
     }
 
-    fn snapshot_contains_regular_file(&self, id: &SnapshotId, rel: &Path) -> io::Result<bool> {
-        self.snapshot_file_blob(id, rel).map(|blob| blob.is_some())
-    }
-
     /// The blob id `rel` holds in snapshot (commit or tree) `id`, or `None`
     /// when the snapshot does not contain it. Anything other than a regular
     /// file is `InvalidInput`: file-scoped restores never write symlinks or
     /// directories.
-    fn snapshot_file_blob(&self, id: &SnapshotId, rel: &Path) -> io::Result<Option<String>> {
+    pub(crate) fn snapshot_file_blob(
+        &self,
+        id: &SnapshotId,
+        rel: &Path,
+    ) -> io::Result<Option<String>> {
         let entry = run_git(
             &self.git_dir,
             &self.work_tree,
@@ -913,19 +967,7 @@ impl SnapshotRepo {
         if entry.stdout.is_empty() {
             return Ok(None);
         }
-        let line = String::from_utf8_lossy(&entry.stdout);
-        let blob = line
-            .strip_prefix("100644 blob ")
-            .or_else(|| line.strip_prefix("100755 blob "))
-            .and_then(|rest| rest.split('\t').next())
-            .filter(|sha| SnapshotId::is_well_formed(sha))
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "snapshot path is not a regular file",
-                )
-            })?;
-        Ok(Some(blob.to_string()))
+        regular_file_blob(&entry.stdout).map(Some)
     }
 
     /// Whether the working-tree bytes of `rel` are exactly what snapshot `id`
@@ -936,41 +978,7 @@ impl SnapshotRepo {
     /// against a commit reports a path the index lost as deleted even when
     /// the file is on disk.
     pub fn path_matches_snapshot(&self, id: &SnapshotId, rel: &Path) -> io::Result<bool> {
-        let in_work = self.validate_restore_file(rel)?;
-        match (self.snapshot_file_blob(id, rel)?, in_work) {
-            (None, false) => Ok(true),
-            (None, true) | (Some(_), false) => Ok(false),
-            (Some(blob), true) => {
-                let rel_str = rel
-                    .to_str()
-                    .ok_or_else(|| io_other("restore path must be UTF-8"))?;
-                let abs = self.work_tree.join(rel);
-                let abs = abs
-                    .to_str()
-                    .ok_or_else(|| io_other("restore path must be UTF-8"))?;
-                // Git for Windows cannot open the `\\?\` verbatim form that
-                // `canonicalize` gives the work tree.
-                let abs = match abs.strip_prefix(r"\\?\") {
-                    Some(rest) => match rest.strip_prefix(r"UNC\") {
-                        Some(unc) => format!(r"\\{unc}"),
-                        None => rest.to_string(),
-                    },
-                    None => abs.to_string(),
-                };
-                let hashed = run_git(
-                    &self.git_dir,
-                    &self.work_tree,
-                    &["hash-object", &format!("--path={rel_str}"), "--", &abs],
-                )?;
-                if !hashed.status.success() {
-                    return Err(io_other(format!(
-                        "git hash-object failed: {}",
-                        String::from_utf8_lossy(&hashed.stderr).trim()
-                    )));
-                }
-                Ok(String::from_utf8_lossy(&hashed.stdout).trim() == blob)
-            }
-        }
+        Ok(self.paths_match_snapshots(&[(id, rel)])? == [true])
     }
 
     /// Paths whose content differs between snapshots `from` and `to` (commit
@@ -1026,7 +1034,7 @@ impl SnapshotRepo {
     /// working tree does not differ.
     pub fn path_differs_from_snapshot(&self, id: &SnapshotId, rel: &Path) -> io::Result<bool> {
         let in_work = self.validate_restore_file(rel)?;
-        let in_target = self.snapshot_contains_regular_file(id, rel)?;
+        let in_target = self.snapshot_file_blob(id, rel)?.is_some();
         match (in_target, in_work) {
             // Neither side has it: nothing to restore and nothing to remove.
             (false, false) => Ok(false),
@@ -1155,18 +1163,30 @@ impl SnapshotRepo {
         }
         // Validate the entire request before any mutation or backup. A snapshot
         // directory entry must not turn a file action into recursive checkout.
+        let in_work = plan
+            .iter()
+            .map(|(rel, _)| self.validate_restore_file(rel))
+            .collect::<io::Result<Vec<_>>>()?;
+        let targets: Vec<_> = plan.iter().map(|(rel, id)| (id, rel.as_path())).collect();
         let mut pre_state = Vec::with_capacity(plan.len());
-        for (rel, id) in plan {
-            let in_work = self.validate_restore_file(rel)?;
-            let in_target = self.snapshot_contains_regular_file(id, rel)?;
-            pre_state.push((rel.clone(), id.clone(), in_target, in_work));
+        for (((rel, id), in_work), blob) in plan
+            .iter()
+            .zip(in_work)
+            .zip(self.snapshot_file_blobs(&targets)?)
+        {
+            pre_state.push((rel.clone(), id.clone(), blob.is_some(), in_work));
         }
 
         // A durable backup is required for this destructive API. Ignored
         // files cannot be removed/overwritten if the snapshot cannot retain them.
         let backup = self.snapshot_with_session(backup_label, None)?;
-        for (rel, _, _, in_work) in &pre_state {
-            let in_backup = self.snapshot_contains_regular_file(&backup, rel)?;
+        let backed_up: Vec<_> = plan
+            .iter()
+            .map(|(rel, _)| (&backup, rel.as_path()))
+            .collect();
+        let backed_up = self.snapshot_file_blobs(&backed_up)?;
+        for ((rel, _, _, in_work), blob) in pre_state.iter().zip(backed_up) {
+            let in_backup = blob.is_some();
             if *in_work && !in_backup {
                 return Err(io_other(
                     "File was excluded from the safety snapshot; nothing was restored",
@@ -1272,24 +1292,6 @@ impl SnapshotRepo {
             }
         }
         Ok(outcomes)
-    }
-
-    fn checkout_snapshot_paths(&self, id: &SnapshotId, paths: &[&Path]) -> io::Result<()> {
-        let mut args = vec!["--literal-pathspecs", "checkout", id.as_str(), "--"];
-        for rel in paths {
-            args.push(
-                rel.to_str()
-                    .ok_or_else(|| io_other("restore path must be UTF-8"))?,
-            );
-        }
-        let checkout = run_git(&self.git_dir, &self.work_tree, &args)?;
-        if !checkout.status.success() {
-            return Err(io_other(format!(
-                "git checkout failed: {}",
-                String::from_utf8_lossy(&checkout.stderr).trim()
-            )));
-        }
-        Ok(())
     }
 
     fn remove_restore_file(&self, rel: &Path) -> io::Result<()> {
@@ -1831,6 +1833,7 @@ impl SnapshotRepo {
             &self.work_tree,
             &["gc", "--prune=now", "--quiet"],
         );
+        forget_store_size(&self.git_dir);
     }
 
     /// Run `op` holding the side repo's cross-process write lock (see
@@ -2214,32 +2217,6 @@ fn write_builtin_excludes(git_dir: &Path) -> io::Result<()> {
     }
     std::fs::create_dir_all(&info_dir)?;
     codewhale_util::utils::write_atomic(&exclude, BUILTIN_EXCLUDES.as_bytes())
-}
-
-/// Recursively compute the total size of a directory in bytes.
-fn dir_size_bytes(root: &Path) -> io::Result<u64> {
-    fn walk(dir: &Path, total: &mut u64) -> io::Result<()> {
-        if !dir.is_dir() {
-            return Ok(());
-        }
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            let ft = entry.file_type()?;
-            if ft.is_symlink() {
-                continue;
-            }
-            if ft.is_dir() {
-                walk(&path, total)?;
-            } else if ft.is_file() {
-                *total = total.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
-            }
-        }
-        Ok(())
-    }
-    let mut total: u64 = 0;
-    walk(root, &mut total)?;
-    Ok(total)
 }
 
 /// Log once per workspace per process when the size-pressure prune destroys
@@ -4390,29 +4367,6 @@ pub(crate) mod tests {
         assert!(is_home_directory(&home_canonical, Some(home)));
         assert!(!is_home_directory(&workspace_canonical, Some(home)));
         assert!(!is_home_directory(&home_canonical, None));
-    }
-
-    #[test]
-    fn dir_size_bytes_measures_directory_bytes() {
-        let tmp = tempdir().unwrap();
-        let dir = tmp.path().join("sizedir");
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        // 3 bytes per file.
-        std::fs::write(dir.join("a.txt"), b"abc").unwrap();
-        std::fs::write(dir.join("sub/b.txt"), b"xyz").unwrap();
-
-        let size = dir_size_bytes(&dir).expect("dir_size_bytes");
-        assert_eq!(size, 6, "two 3-byte files should measure 6 bytes");
-
-        // Write 2 MB of data.
-        let big = dir.join("big.bin");
-        std::fs::write(&big, vec![0u8; 2 * 1024 * 1024]).unwrap();
-        let size = dir_size_bytes(&dir).expect("dir_size_bytes after big write");
-        assert_eq!(
-            size,
-            2 * 1024 * 1024 + 6,
-            "expected 2 MB + 6 bytes after writing a 2 MB file"
-        );
     }
 
     /// Regression: snapshot size cap (#1112). When the snapshot dir grows,

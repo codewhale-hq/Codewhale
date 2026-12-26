@@ -1,7 +1,6 @@
 use super::*;
 
 use crate::test_support::EnvVarGuard;
-
 use crate::test_support::env_scope_ticket;
 
 use crate::test_support::join_env_scope;
@@ -13825,4 +13824,5 @@ fn bundled_descriptor_resolves_in_runtime_config_without_provider_table() -> Res
     Ok(())
 }
 
+mod cloud_facts;
 mod voice_layering;

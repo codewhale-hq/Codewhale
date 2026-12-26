@@ -40,11 +40,13 @@
 //! `max_workspace_gb = 0` to disable the size gate). Scoped snapshot roots are
 //! not yet a first-class config; the practical opt-in today is the cap override.
 
+mod batch;
 pub mod delta;
 mod nested;
 pub mod paths;
 pub mod prune;
 pub mod repo;
+mod size;
 
 #[allow(unused_imports)]
 pub use paths::{snapshot_dir_for, snapshot_git_dir};

@@ -1,7 +1,7 @@
 # Termux / Android arm64 支持
 
 > 英文原文：[TERMUX.md](../TERMUX.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-26。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 Codewhale 为 [Termux](https://termux.dev) 提供 Android arm64 的构建与发布归档。
 在 #4236 和 #4242 跟踪的真机运行时 QA 完成之前，Termux 支持都算是预览。
@@ -71,7 +71,7 @@ Codewhale 的 Termux/原生构建没有受支持的操作系统密钥环后端
 [Android Keystore](https://developer.android.com/privacy-and-security/keystore)）。
 所以它回退到**基于文件的密钥存储**：`~/.codewhale/secrets/`（Termux 主目录）下的
 明文 JSON 文件，只靠 `0600` 文件权限保护——它们**落盘时不加密**。
-在单用户 Termux 上，这与 `~/.ssh` 私钥的 Unix 权限模式相同；落盘同样不加密。
+在单用户 Termux 上，这与 `~/.ssh` 私钥的 Unix 文件权限相同；落盘同样不加密。
 
 - 通过设置向导、`/provider` 或 `codewhale auth set` 保存的密钥会写进
   `~/.codewhale/config.toml`，并镜像到 `~/.codewhale/secrets/secrets.json`。

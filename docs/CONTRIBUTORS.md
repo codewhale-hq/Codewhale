@@ -39,27 +39,27 @@ visible credit in commits, the changelog or release notes, and this contributor 
 ## Contributors by time
 
 <details open>
-<summary><strong>Unreleased</strong></summary>
+<summary><strong>v0.10.6 — Session recovery, Fleet and provider fixes</strong></summary>
 
 **Contributions**
 
+- **[Anirban-Majumder](https://github.com/Anirban-Majumder)** — separated Fleet routes from the main server module ([#7971](https://github.com/codewhale-hq/Codewhale/pull/7971)).
+- **[Ciastekbatak](https://github.com/Ciastekbatak)** — sped up file search and suggestions for edits that fail to match ([#7976](https://github.com/codewhale-hq/Codewhale/pull/7976), [#7977](https://github.com/codewhale-hq/Codewhale/pull/7977)).
+- **[Cowboy9110](https://github.com/Cowboy9110)** — reduced the cost of measuring snapshot storage ([#7975](https://github.com/codewhale-hq/Codewhale/pull/7975)).
+- **[gaord](https://github.com/gaord)** — made conversation lists load faster ([#7966](https://github.com/codewhale-hq/Codewhale/pull/7966)).
+- **[NieZhuZhu](https://github.com/NieZhuZhu)** — improved webhook retries, multiline skill headers and DingTalk recovery ([#7967](https://github.com/codewhale-hq/Codewhale/pull/7967), [#7969](https://github.com/codewhale-hq/Codewhale/pull/7969), [#7970](https://github.com/codewhale-hq/Codewhale/pull/7970)).
+- **[toarchkumar](https://github.com/toarchkumar)** — kept slow MCP servers from holding up other servers ([#7968](https://github.com/codewhale-hq/Codewhale/pull/7968)).
+- **[twohappy](https://github.com/twohappy)** — separated terminal execution, subagent storage, thread updates and mail into smaller modules ([#7972](https://github.com/codewhale-hq/Codewhale/pull/7972), [#7973](https://github.com/codewhale-hq/Codewhale/pull/7973), [#7974](https://github.com/codewhale-hq/Codewhale/pull/7974)).
 - **[1RB](https://github.com/1RB)** — corrected the Fleet role guide and the stale crate paths and script names in the contributor docs, and shared one diagnostics wait across all the files a tool call edits ([#7928](https://github.com/codewhale-hq/Codewhale/pull/7928), [#7960](https://github.com/codewhale-hq/Codewhale/pull/7960), refs [#7926](https://github.com/codewhale-hq/Codewhale/issues/7926), fixes [#7906](https://github.com/codewhale-hq/Codewhale/issues/7906)).
 - **[abdelrahmanwesamgad](https://github.com/abdelrahmanwesamgad)** — made imported themes color every view ([#7933](https://github.com/codewhale-hq/Codewhale/pull/7933), fixes [#7930](https://github.com/codewhale-hq/Codewhale/issues/7930)).
 - **[akzarma](https://github.com/akzarma)** — first contribution: made `grep_files` return the matches found before its time limit ([#7963](https://github.com/codewhale-hq/Codewhale/pull/7963), refs [#7905](https://github.com/codewhale-hq/Codewhale/issues/7905)).
 - **[Ciastekbatak](https://github.com/Ciastekbatak)** — first contribution: made long code blocks re-wrap faster ([#7957](https://github.com/codewhale-hq/Codewhale/pull/7957), refs [#7908](https://github.com/codewhale-hq/Codewhale/issues/7908)).
 - **[ksuvar](https://github.com/ksuvar)** — first contribution: fixed `grep_files` globs that combine a wildcard prefix with `**` ([#7948](https://github.com/codewhale-hq/Codewhale/pull/7948)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — fixed WeChat QR login retries, a full DingTalk reply queue, failed chat bridge message claims, slow lifecycle webhooks, inline comments in skill headers, Feishu concurrent startup recovery, WeCom turn admission and approval verification, terminal transcript rendering caches, failed-turn text in the DingTalk, Telegram and WeCom bridges, and messages sent to busy Feishu, WeCom and WeChat chats ([#7937](https://github.com/codewhale-hq/Codewhale/pull/7937), [#7938](https://github.com/codewhale-hq/Codewhale/pull/7938), [#7939](https://github.com/codewhale-hq/Codewhale/pull/7939), [#7940](https://github.com/codewhale-hq/Codewhale/pull/7940), [#7941](https://github.com/codewhale-hq/Codewhale/pull/7941), [#7943](https://github.com/codewhale-hq/Codewhale/pull/7943), [#7946](https://github.com/codewhale-hq/Codewhale/pull/7946), [#7947](https://github.com/codewhale-hq/Codewhale/pull/7947), [#7951](https://github.com/codewhale-hq/Codewhale/pull/7951), [#7955](https://github.com/codewhale-hq/Codewhale/pull/7955), [#7952](https://github.com/codewhale-hq/Codewhale/pull/7952), [#7964](https://github.com/codewhale-hq/Codewhale/pull/7964), [#7965](https://github.com/codewhale-hq/Codewhale/pull/7965), fixes [#7908](https://github.com/codewhale-hq/Codewhale/issues/7908)).
+- **[SparkofSpike](https://github.com/SparkofSpike)** — updated the Simplified Chinese guides, glossary and website text about accounts and usage reports ([#7944](https://github.com/codewhale-hq/Codewhale/pull/7944), refs [#7927](https://github.com/codewhale-hq/Codewhale/issues/7927)).
 - **[SparkofSpike](https://github.com/SparkofSpike)** — resolved Markdown link-checker targets as Git paths so Windows link checks stay accurate, and made the note left by a condensed session say that Codewhale wrote it ([#7945](https://github.com/codewhale-hq/Codewhale/pull/7945), [#7959](https://github.com/codewhale-hq/Codewhale/pull/7959), refs [#7956](https://github.com/codewhale-hq/Codewhale/issues/7956)).
 - **[Walternater](https://github.com/Walternater)** — kept slow explicitly selected MCP connects running in the background after the 5-second turn wait ([#7942](https://github.com/codewhale-hq/Codewhale/pull/7942), fixes [#7909](https://github.com/codewhale-hq/Codewhale/issues/7909)).
 - **[yunshu0909](https://github.com/yunshu0909)** — made the persistent terminal tools report a shell exit at once instead of waiting for the timeout ([#7934](https://github.com/codewhale-hq/Codewhale/pull/7934), refs [#7914](https://github.com/codewhale-hq/Codewhale/issues/7914)).
-
-</details>
-
-<details>
-<summary><strong>v0.10.6 — Session recovery, Fleet and provider fixes</strong></summary>
-
-**Contributions**
-
 - **[Walternater](https://github.com/Walternater)** — first contribution: made `/purge` show every message it would remove, shorten or archive before it changes anything ([#7865](https://github.com/codewhale-hq/Codewhale/pull/7865)).
 - **[AdityaVG13](https://github.com/AdityaVG13)** — supplied the guarded read continuation adapted from [#6393](https://github.com/codewhale-hq/Codewhale/pull/6393): reading a long file in parts stops when the file changes in between.
 - **[axobase001](https://github.com/axobase001)** — prototyped the evolution search workflow adapted from [#7262](https://github.com/codewhale-hq/Codewhale/pull/7262), which improves a code change over two or three tested rounds.
@@ -118,7 +118,6 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[thejayjetson](https://github.com/thejayjetson)** — measured how saved sessions fell behind checkpoints ([#7769](https://github.com/codewhale-hq/Codewhale/issues/7769)) and isolated the `prune_context` dispatch failure with tool-loading receipts ([#7770](https://github.com/codewhale-hq/Codewhale/issues/7770)).
 - **[wjq2026](https://github.com/wjq2026)** — traced stale To-do lists through long tool runs and proposed preserving the current list during compaction ([#7788](https://github.com/codewhale-hq/Codewhale/issues/7788)).
 - **[Stephen Xu @wlon](https://github.com/wlon)** and **[JD Stark @jdstark4](https://github.com/jdstark4)** — documented the misspelled DeepSeek endpoint in [#1079](https://github.com/codewhale-hq/Codewhale/issues/1079) and [#5564](https://github.com/codewhale-hq/Codewhale/issues/5564), cited in [#7776](https://github.com/codewhale-hq/Codewhale/pull/7776).
-
 </details>
 
 <details open>

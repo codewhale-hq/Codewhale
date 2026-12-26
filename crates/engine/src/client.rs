@@ -4796,8 +4796,8 @@ impl CodewhaleClient {
     /// Best-effort background refresh of the active provider's own `/v1/models`
     /// catalog, replacing that provider's exact lake partition (#3385).
     ///
-    /// Unlike `models_dev_live::spawn_background_refresh` (which fetches the
-    /// cross-provider Models.dev catalog), this calls the provider's own
+    /// Unlike `models_dev_live::spawn_background_refresh_if_enabled` (which fetches
+    /// the cross-provider public model list), this calls the provider's own
     /// `/v1/models` endpoint and merges the results into the existing live
     /// snapshot via `provider_catalog_live`, preserving other providers while
     /// allowing this provider's successful roster to retire removed ids.

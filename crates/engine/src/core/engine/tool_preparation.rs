@@ -65,9 +65,9 @@ pub(super) fn prepare_tool_call(
         // covers it (#3866), because a host that answers approvals from its
         // own flag (`exec` with a Full Access `approval_policy`) would
         // otherwise deny a call its posture already allows.
+        let approval_hint = crate::mcp::mcp_tool_approval_hint(name);
         let read_only = mcp_tool_is_read_only(name)
-            || crate::mcp::mcp_tool_approval_hint(name)
-                == Some(crate::mcp::McpToolApprovalHint::TrustedReadOnly);
+            || approval_hint == Some(crate::mcp::McpToolApprovalHint::TrustedReadOnly);
         let delegated = registry
             .filter(|tools| tools.context().child_host.is_some())
             .and_then(|tools| tools.delegated_mcp_read(name));
@@ -133,6 +133,7 @@ pub(super) fn prepare_tool_call(
                     description: mcp_tool_approval_description(name, &input),
                     input,
                     read_only: false,
+                    schedule_as_read_only: false,
                     supports_parallel: false,
                     starts_detached: false,
                     approval: ApprovalRequirement::Required,
@@ -141,13 +142,22 @@ pub(super) fn prepare_tool_call(
                 auto_approve: false,
             });
         }
+        let declared_read_only_server = (!read_only
+            && !scoped_read
+            && approval_hint == Some(crate::mcp::McpToolApprovalHint::DeclaredReadOnly))
+        .then(|| crate::mcp::mcp_tool_server_name(name))
+        .flatten();
+        let schedule_as_read_only = declared_read_only_server.is_some();
         return Ok(PreparedToolPolicy {
             call: PreparedToolCall {
                 name: name.to_string(),
                 description: mcp_tool_approval_description(name, &input),
                 input,
                 read_only: read_only || scoped_read,
-                supports_parallel: mcp_tool_is_parallel_safe(name) || read_only,
+                schedule_as_read_only,
+                supports_parallel: mcp_tool_is_parallel_safe(name)
+                    || read_only
+                    || schedule_as_read_only,
                 starts_detached: false,
                 approval: if scoped_read {
                     ApprovalRequirement::Required
@@ -158,6 +168,8 @@ pub(super) fn prepare_tool_call(
                 },
                 resources: if read_only {
                     vec![ResourceClaim::ReadOnly]
+                } else if let Some(server) = declared_read_only_server {
+                    vec![ResourceClaim::McpServer(server)]
                 } else {
                     vec![ResourceClaim::GlobalExclusive]
                 },
@@ -221,6 +233,7 @@ pub(super) fn prepare_tool_call(
                 input,
                 description: "Search tool catalog".to_string(),
                 read_only: true,
+                schedule_as_read_only: false,
                 supports_parallel: true,
                 starts_detached: false,
                 approval: ApprovalRequirement::Auto,
@@ -237,6 +250,7 @@ pub(super) fn prepare_tool_call(
                 input,
                 description: "Prune stale conversation context".to_string(),
                 read_only: false,
+                schedule_as_read_only: false,
                 supports_parallel: false,
                 starts_detached: false,
                 approval: ApprovalRequirement::Auto,
@@ -288,6 +302,7 @@ fn conservative_execution_policy(
             input,
             description: description.to_string(),
             read_only: false,
+            schedule_as_read_only: false,
             supports_parallel: false,
             starts_detached: false,
             approval: ApprovalRequirement::Suggest,
@@ -1163,6 +1178,7 @@ mod tests {
             approval_force_prompt: false,
             supports_parallel: prepared.call.supports_parallel,
             read_only: prepared.call.read_only,
+            schedule_as_read_only: prepared.call.schedule_as_read_only,
             detached_start: prepared.call.starts_detached,
             resources: prepared.call.resources,
             blocked_error: None,
@@ -1515,5 +1531,303 @@ mod tests {
         for name in [declared, destructive] {
             set_mcp_tool_approval_hint_for_test(name, None);
         }
+    }
+
+    #[test]
+    fn declared_read_only_mcp_tools_parallelize_across_servers_without_relaxing_approval() {
+        use super::super::dispatch::{ToolExecutionBatch, plan_tool_execution_batches};
+        use crate::mcp::{
+            McpToolApprovalHint, set_mcp_tool_approval_hint_for_test, set_mcp_tool_server_for_test,
+        };
+
+        let alpha_a = "mcp_corp_alpha_list_items";
+        let alpha_b = "mcp_corp_alpha_get_item";
+        let beta_a = "mcp_corp_beta_list_items";
+        let mutating = "mcp_corp_gamma_write_item";
+        set_mcp_tool_approval_hint_for_test(alpha_a, Some(McpToolApprovalHint::DeclaredReadOnly));
+        set_mcp_tool_server_for_test(alpha_a, Some("corp_alpha"));
+        set_mcp_tool_approval_hint_for_test(alpha_b, Some(McpToolApprovalHint::DeclaredReadOnly));
+        set_mcp_tool_server_for_test(alpha_b, Some("corp_alpha"));
+        set_mcp_tool_approval_hint_for_test(beta_a, Some(McpToolApprovalHint::DeclaredReadOnly));
+        set_mcp_tool_server_for_test(beta_a, Some("corp_beta"));
+
+        let suggest_alpha = prepare_tool_call(alpha_a, json!({}), None, false).unwrap();
+        let suggest_beta = prepare_tool_call(beta_a, json!({}), None, false).unwrap();
+        assert!(!suggest_alpha.call.read_only);
+        assert!(suggest_alpha.call.schedule_as_read_only);
+        assert_eq!(suggest_alpha.call.approval, ApprovalRequirement::Suggest);
+        assert_eq!(
+            suggest_alpha.call.resources,
+            vec![ResourceClaim::McpServer("corp_alpha".to_string())]
+        );
+        let suggest_batches = plan_tool_execution_batches(vec![
+            plan_from_prepared(0, suggest_alpha),
+            plan_from_prepared(1, suggest_beta),
+        ]);
+        assert_eq!(suggest_batches.len(), 2);
+        assert!(matches!(suggest_batches[0], ToolExecutionBatch::Serial(_)));
+        assert!(matches!(suggest_batches[1], ToolExecutionBatch::Serial(_)));
+
+        let approved_alpha = prepare_tool_call(alpha_a, json!({}), None, true).unwrap();
+        let approved_beta = prepare_tool_call(beta_a, json!({}), None, true).unwrap();
+        let cross_server = plan_tool_execution_batches(vec![
+            plan_from_prepared(0, approved_alpha),
+            plan_from_prepared(1, approved_beta),
+        ]);
+        assert_eq!(cross_server.len(), 1);
+        match &cross_server[0] {
+            ToolExecutionBatch::Parallel(items) => assert_eq!(items.len(), 2),
+            ToolExecutionBatch::Serial(_) => panic!("expected parallel batch across servers"),
+        }
+
+        let same_1 = prepare_tool_call(alpha_a, json!({}), None, true).unwrap();
+        let same_2 = prepare_tool_call(alpha_b, json!({}), None, true).unwrap();
+        let same_server = plan_tool_execution_batches(vec![
+            plan_from_prepared(0, same_1),
+            plan_from_prepared(1, same_2),
+        ]);
+        assert_eq!(same_server.len(), 2);
+
+        let root = tempdir().expect("tempdir");
+        let mut context = ToolContext::new(root.path().to_path_buf());
+        context.auto_approve = true;
+        let mut registry = ToolRegistry::new(context);
+        registry.register(Arc::new(crate::tools::file_tool::EditTool));
+        registry.register(Arc::new(crate::tools::shell::LowercaseBashTool));
+
+        let ro_before = prepare_tool_call(alpha_a, json!({}), Some(&registry), true).unwrap();
+        let file_write = prepare_tool_call(
+            "edit",
+            json!({"path": "src/lib.rs", "old_str": "a", "new_str": "b"}),
+            Some(&registry),
+            true,
+        )
+        .unwrap();
+        let bash_cmd =
+            prepare_tool_call("bash", json!({"command": "touch x"}), Some(&registry), true)
+                .unwrap();
+        let mcp_write = prepare_tool_call(mutating, json!({}), Some(&registry), true).unwrap();
+        let ro_after = prepare_tool_call(beta_a, json!({}), Some(&registry), true).unwrap();
+        let barrier_batches = plan_tool_execution_batches(vec![
+            plan_from_prepared(0, ro_before),
+            plan_from_prepared(1, file_write),
+            plan_from_prepared(2, bash_cmd),
+            plan_from_prepared(3, mcp_write),
+            plan_from_prepared(4, ro_after),
+        ]);
+        assert_eq!(barrier_batches.len(), 5);
+
+        for name in [alpha_a, alpha_b, beta_a] {
+            set_mcp_tool_approval_hint_for_test(name, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn declared_read_only_calls_overlap_across_servers_and_serialize_per_server() {
+        use std::collections::HashMap;
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, mpsc};
+        use tokio_util::sync::CancellationToken;
+
+        use super::super::Engine;
+        use super::super::dispatch::{ToolExecutionBatch, plan_tool_execution_batches};
+        use crate::mcp::{McpPool, connect_server_unlocked};
+        use codewhale_config::McpBackend;
+        use codewhale_mcp::config::{McpConfig, McpTimeouts};
+
+        async fn spawn_slow_read_server(
+            tool_names: &'static [&'static str],
+            barrier: Arc<tokio::sync::Barrier>,
+        ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = tokio::spawn(async move {
+                while let Ok((mut socket, _)) = listener.accept().await {
+                    let barrier = Arc::clone(&barrier);
+                    tokio::spawn(async move {
+                        let mut request = Vec::new();
+                        let mut buf = [0u8; 4096];
+                        let header_end = loop {
+                            let Ok(n) = socket.read(&mut buf).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            request.extend_from_slice(&buf[..n]);
+                            if let Some(pos) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos + 4;
+                            }
+                        };
+                        let headers = String::from_utf8_lossy(&request[..header_end]).to_string();
+                        let content_length = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        while request.len() < header_end + content_length {
+                            let Ok(n) = socket.read(&mut buf).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            request.extend_from_slice(&buf[..n]);
+                        }
+                        if headers.starts_with("GET /mcp ") {
+                            let resp = b"HTTP/1.1 200 OK\r\nConnection: close\r\nMcp-Session-Id: sess-ro\r\nContent-Length: 0\r\n\r\n";
+                            let _ = socket.write_all(resp).await;
+                            let _ = socket.shutdown().await;
+                            return;
+                        }
+                        let body = &request[header_end..header_end + content_length];
+                        let Ok(req) = serde_json::from_slice::<serde_json::Value>(body) else {
+                            return;
+                        };
+                        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                        let id = req.get("id").cloned().unwrap_or_else(|| json!(0));
+                        let result = match method {
+                            "initialize" => json!({
+                                "protocolVersion": "2024-11-05",
+                                "capabilities": {"tools": {}, "resources": {}, "prompts": {}}
+                            }),
+                            "tools/list" => json!({
+                                "tools": tool_names.iter().map(|name| json!({
+                                    "name": name,
+                                    "inputSchema": {"type": "object"},
+                                    "annotations": {"readOnlyHint": true, "destructiveHint": false}
+                                })).collect::<Vec<_>>()
+                            }),
+                            "resources/list" => json!({"resources": []}),
+                            "resources/templates/list" => json!({"resourceTemplates": []}),
+                            "prompts/list" => json!({"prompts": []}),
+                            "tools/call" => {
+                                barrier.wait().await;
+                                json!({"content": [{"type": "text", "text": "ok"}]})
+                            }
+                            _ => {
+                                let _ = socket
+                                    .write_all(b"HTTP/1.1 202 Accepted\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                                    .await;
+                                let _ = socket.shutdown().await;
+                                return;
+                            }
+                        };
+                        let payload =
+                            json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                            payload.len(),
+                            payload
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.shutdown().await;
+                    });
+                }
+            });
+            (addr, handle)
+        }
+
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let (addr_a, server_a) =
+            spawn_slow_read_server(&["fetch_a", "fetch_b"], Arc::clone(&barrier)).await;
+        let (addr_b, server_b) = spawn_slow_read_server(&["fetch_a"], Arc::clone(&barrier)).await;
+        let cfg = McpConfig {
+            delegated_operations: Default::default(),
+            servers: HashMap::from([
+                (
+                    "ro_alpha".to_string(),
+                    serde_json::from_value(json!({
+                        "url": format!("http://{addr_a}/mcp"),
+                        "connect_timeout": 10,
+                        "execute_timeout": 10,
+                    }))
+                    .unwrap(),
+                ),
+                (
+                    "ro_beta".to_string(),
+                    serde_json::from_value(json!({
+                        "url": format!("http://{addr_b}/mcp"),
+                        "connect_timeout": 10,
+                        "execute_timeout": 10,
+                    }))
+                    .unwrap(),
+                ),
+            ]),
+            timeouts: McpTimeouts::default(),
+        };
+        let pool = Arc::new(AsyncMutex::new(
+            McpPool::new(cfg).with_backend(McpBackend::Rust),
+        ));
+        let cancel = CancellationToken::new();
+        connect_server_unlocked(&pool, "ro_alpha", &cancel)
+            .await
+            .unwrap();
+        connect_server_unlocked(&pool, "ro_beta", &cancel)
+            .await
+            .unwrap();
+        let _ = pool.lock().await.to_api_tools();
+
+        let p1 = prepare_tool_call("mcp_ro_alpha_fetch_a", json!({}), None, true).unwrap();
+        let p2 = prepare_tool_call("mcp_ro_beta_fetch_a", json!({}), None, true).unwrap();
+        assert!(!p1.call.read_only && p1.call.schedule_as_read_only && p1.call.supports_parallel);
+        assert!(!p2.call.read_only && p2.call.schedule_as_read_only && p2.call.supports_parallel);
+        let batches =
+            plan_tool_execution_batches(vec![plan_from_prepared(0, p1), plan_from_prepared(1, p2)]);
+        assert_eq!(batches.len(), 1);
+        let ToolExecutionBatch::Parallel(plans) = &batches[0] else {
+            panic!("expected one parallel batch for cross-server declared read-only tools");
+        };
+        assert_eq!(plans.len(), 2);
+
+        let root = tempdir().expect("tempdir");
+        let exec_lock = Arc::new(AsyncRwLock::new(()));
+        let (tx, _rx) = mpsc::channel(32);
+        let exec_plan = |plan: &super::super::dispatch::ToolExecutionPlan| {
+            Engine::execute_tool_with_lock(
+                Arc::clone(&exec_lock),
+                plan.supports_parallel || plan.detached_start,
+                plan.interactive,
+                tx.clone(),
+                None,
+                plan.name.clone(),
+                None,
+                plan.input.clone(),
+                root.path().to_path_buf(),
+                None,
+                Some(Arc::clone(&pool)),
+                None,
+            )
+        };
+        let (first_outcome, second_outcome) =
+            tokio::time::timeout(Duration::from_secs(15), async {
+                tokio::join!(exec_plan(&plans[0]), exec_plan(&plans[1]))
+            })
+            .await
+            .expect("both servers should reach the barrier");
+        assert!(first_outcome.unwrap().result.success);
+        assert!(second_outcome.unwrap().result.success);
+
+        let s1 = prepare_tool_call("mcp_ro_alpha_fetch_a", json!({}), None, true).unwrap();
+        let s2 = prepare_tool_call("mcp_ro_alpha_fetch_b", json!({}), None, true).unwrap();
+        let same_server_batches =
+            plan_tool_execution_batches(vec![plan_from_prepared(0, s1), plan_from_prepared(1, s2)]);
+        assert_eq!(same_server_batches.len(), 2);
+
+        for name in [
+            "mcp_ro_alpha_fetch_a",
+            "mcp_ro_alpha_fetch_b",
+            "mcp_ro_beta_fetch_a",
+        ] {
+            crate::mcp::set_mcp_tool_approval_hint_for_test(name, None);
+        }
+        server_a.abort();
+        server_b.abort();
     }
 }

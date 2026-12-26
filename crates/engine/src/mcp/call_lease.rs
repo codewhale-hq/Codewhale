@@ -53,7 +53,7 @@ impl McpConnection {
             prompts: Vec::new(),
             skills: Vec::new(),
             skills_extension: self.skills_extension,
-            request_id: AtomicU64::new(self.request_id.fetch_add(1, Ordering::SeqCst)),
+            request_id: Arc::clone(&self.request_id),
             state: self.state,
             config: self.config.clone(),
             runtime_registration: self.runtime_registration.clone(),
@@ -133,7 +133,7 @@ mod tests {
             final_attempt: false,
         };
         let error = pool
-            .finish_tool_call(failure, &serde_json::json!({}), None)
+            .finish_tool_call(failure)
             .await
             .err()
             .expect("retired lane");

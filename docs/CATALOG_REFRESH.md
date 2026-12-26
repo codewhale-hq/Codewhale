@@ -18,7 +18,7 @@ owner for model-ID resolution, per-provider `models` naming rules, signed
 | Question | Answer |
 |---|---|
 | Do users need a special model just to refresh models? | **No.** |
-| Does Codewhale auto-update the public model catalog? | **Yes, at runtime**, from [Models.dev](https://models.dev/catalog.json), ~24 h TTL. |
+| Does Codewhale auto-update the public model catalog? | **Yes.** Codewhale checks [its website](https://codewhale.net/api/models/catalog.json) about once an hour. [Models.dev](https://models.dev/catalog.json) provides a fallback. |
 | Is the offline bundled seed refreshed automatically? | **Yes, by pull request.** `.github/workflows/catalog-refresh.yml` runs daily, regenerates the seed and opens one PR; a maintainer reviews and merges it. Nothing is pushed to `main`. CI still fails a hand edit (`seed render --check`) and a pin nobody re-locked (`seed age --max-days 30`). |
 | Should an LLM rewrite catalog JSON? | **No.** Ingest is deterministic public JSON. An LLM can *review* a PR, not own the source of truth. |
 
@@ -90,23 +90,25 @@ Key code:
 
 ## What already auto-updates (runtime)
 
-When the TUI/runtime starts (and is not disabled):
+The picker starts from saved data or the bundled seed. It checks
+`https://codewhale.net/api/models/catalog.json` in the background on startup
+and about hourly thereafter. Opening the picker can trigger a check after
+15 minutes. Checks use a public GET with a 15-second timeout and the ETag
+of that source’s cached response. After a failed attempt, automatic checks
+back off for 15 minutes, or one minute when the picker opens.
 
-1. Seed pickers from the **on-disk cache** if present (even if stale).
-2. If the cache is missing or older than **24 hours**, **background-fetch**
-   Models.dev (15 s timeout, explicit Codewhale user-agent, **no credentials**).
-3. On success: atomic write to
-   `~/.codewhale/catalog/models-dev-catalog.json` and publish rows into
-   ProviderLake as `CatalogSource::ModelsDevLive` — layer 10, carrying no
-   endpoint fingerprint. Models.dev is a public catalog describing a model, so
-   a refreshed row is treated exactly like the layer-0 seed it supersedes and
-   stays correctable by layer 15. `CatalogSource::Live` is reserved for a
-   provider's own credential-scoped `/models` answer at layer 20.
-4. On failure: keep prior cache or fall back to the **bundled** seed. Model
-   selection never hard-fails because Models.dev is down.
-5. While the runtime remains open, recheck every 15 minutes. A successful
-   snapshot stays current for the existing 24-hour TTL; a failed network
-   attempt has a short retry backoff, and an explicit refresh bypasses both.
+If Codewhale’s website is unreachable, returns invalid data or has gone
+24 hours without a successful refresh, the app can ask Models.dev directly.
+The website copy stays preferred for six hours from its last refresh.
+After that, the newer valid copy wins. A failed download leaves saved models
+available. A model listing never changes the user’s selection.
+
+Both sources enter the compiler at layer 10. Corrections, verified overlays,
+provider rosters and explicit selections keep their priority. Signed
+[provider updates](CLOUD_FACTS.md#model-and-provider-registry-registryjson)
+run separately. Set `auto_refresh = false` under `[catalog]` to disable
+automatic model checks. Set `enabled = false` under `[cloud_facts]` to turn
+off provider downloads too.
 
 ### Manual force refresh
 
@@ -116,11 +118,9 @@ In the TUI:
 /model refresh
 ```
 
-That dispatches `AppAction::RefreshModelsDevCatalog` (async; does not block
-the composer). When admitted cloud-facts settings are enabled, it also requests
-a cloud refresh; hard-disable and trust-key checks still apply. Implementation lives under
-`crates/tui/src/commands/groups/core/core.rs` and
-`crates/engine/src/models_dev_live.rs`.
+The terminal requests the latest model list and the signed provider list.
+Explicit opt-outs and signature checks still apply. If other cloud facts are
+enabled, the terminal also requests those updates.
 
 Runtime clients use the existing route-scoped endpoint:
 
@@ -159,10 +159,9 @@ metadata cannot grant access or invent a new provider protocol.
 
 Defaults:
 
-- Catalog URL: `https://models.dev/catalog.json`
-- TTL: `24 * 60 * 60` seconds (`DEFAULT_MODELS_DEV_TTL_SECS`)
-- Cache file name: `models-dev-catalog.json` under the Codewhale `catalog`
-  state dir
+- Codewhale stores its list in `catalog/codewhale-models.json`.
+- The direct fallback uses `catalog/models-dev-catalog.json`.
+- The stale threshold is 24 hours. Each source keeps its own ETag.
 
 Freshness values exposed for UI / status chips: `bundled` | `live` | `stale` |
 `failed`.
@@ -239,6 +238,74 @@ Two default wire IDs missing from the 2026-10-12 upstream snapshot remain as
 explicitly dated curated compatibility rows in the seed spec, with their prior
 snapshot receipts. They do not establish present account availability or a
 renamed wire ID. Other removed non-default rows are no longer seeded.
+
+## The codewhale.net model list
+
+The website has a separate refresh job for `/api/models/catalog.json`.
+It checks Models.dev every four hours. The website checks
+`web/data/early-models.json` on the main branch every 15 minutes so a
+verified launch can appear sooner. Older clients that only check Models.dev
+need an Engine update to use the website.
+
+The website's Models page searches names, provider IDs and exact model IDs
+from this same snapshot. Expand a result to compare the context and maximum
+output on each provider. The directory includes text chat models from known
+providers and compatible provider templates. The download includes broader
+catalog metadata. Neither list proves access on a particular account.
+The page labels the time of the last successful upstream check, flags delays
+after five hours and falls back to the published release when no directory
+is available. Release counts stay tied to the release.
+
+### Add a launch early
+
+From `web/`, use the exact provider and case-sensitive model ID. For example,
+to prepare a local change for DeepInfra, compare the proposed fields with
+[the provider's listing](https://deepinfra.com/inclusionAI/Ling-3.3-flash).
+
+```sh
+npm run early-model -- add deepinfra/inclusionAI/Ling-3.3-flash \
+  --like inclusionAI/Ling-3.2-flash --name "Ant Ling 3.3 Flash" \
+  --released 2026-12-25 --context 262144 \
+  --source https://deepinfra.com/inclusionAI/Ling-3.3-flash
+npm run early-model -- check deepinfra/inclusionAI/Ling-3.3-flash
+```
+
+Review the proposed row before landing it. The example copies a related
+model's capabilities and limits. Remove any unconfirmed fields, especially
+the output limit. Prices are omitted unless requested explicitly. Add an
+entry for each provider that lists the model. If Models.dev already has the
+ID, the command requests an immediate refresh. Once upstream has listed an
+exact provider and ID, its details take precedence and the early row stays
+retired even if upstream later withdraws it.
+
+Use `npm run early-model -- remove <provider>/<model>` to withdraw an early
+entry, or `npm run early-model -- refresh-now` to request a check. Each command
+edits only the local JSON file. After review and publication, allow time for
+the next check and the five-minute caches. The `check` command compares the
+public endpoint with the local entries and the upstream catalog.
+
+### Storage and validation
+
+The Worker writes the validated upstream copy, compressed public file,
+derived search index and refresh state under the `model-list:` prefix in
+`CURATED_KV`. The state is written last so interrupted writes are retried.
+GET and HEAD support conditional requests with an ETag and return
+`x-codewhale-models-updated` even on a 304. Before the first good snapshot
+the endpoint returns 503. A failed upstream check retains the previous
+timestamp even if an early entry changes.
+
+The job refuses upstream files over 24 MiB, downloads below 200 providers,
+5,000 offerings or 400 base models, and output above the client's 32 MiB
+limit. A loss above 10% of any total, loss of a known provider, or loss of
+more than 75% of a known provider's ten or more rows also stops replacement.
+If an upstream removal is intentional, `npm run early-model -- accept-large-change`
+shows the difference and prepares a one-use exception to those relative
+limits for 24 hours. Review the losses before landing that change.
+
+The unsigned file strips connection settings and defaults. A per-model
+`provider.npm` value can only select formats already built into the client.
+The signed [provider registry](CLOUD_FACTS.md#website-transport) is managed
+separately. An early model cannot create a provider.
 
 ## Maintainer tooling (no LLM)
 

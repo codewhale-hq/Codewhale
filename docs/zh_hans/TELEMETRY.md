@@ -1,7 +1,7 @@
 # Codewhale 产品遥测
 
 > 英文原文：[TELEMETRY.md](../TELEMETRY.md)（schema v4 / 告知版本 6）。
-> 最后与英文同步日期（last synced with English revision）：2026-12-20。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 **当前源码默认开启使用统计，可随时退出。** 首次交互启动显示本地化、非阻塞告知，列明 **Codewhale**，并提供关闭入口。第 `6` 版告知说明这一默认开启政策以及 schema v4 的聚合内容；显示告知不等于代替用户记录同意。新安装缺少旧同意记录时仍默认开启；此前明确退出的选择继续有效，隐私状态不可读时保持关闭。环境和命令行关闭开关仍然优先。
 
@@ -9,7 +9,7 @@ PostHog 转发是可选的，在采集服务的运维方明确配置项目令牌
 
 可用 `codewhale config telemetry` 阅读告知。通过 `/settings` 或 `codewhale config set telemetry false` 关闭统计。在 Settings 中明确重新开启，或执行 `codewhale config set telemetry true`，会更新现有偏好和隐私记录，供新会话使用。兼容命令 `codewhale config telemetry --accept-notice 6` 仍可使用，但新安装无需执行该命令。采集内容从不包含工作内容、自定义/私有模型名称或凭据。
 
-Codewhale 不会收集对话、代码、提示词、文件、文件/仓库/分支名称、自定义/私有模型名称或凭据。它不发送任何按回合或按工具的时间线。它只发送封闭的聚合 schema v4：版本和平台类别、会话时长/结果、内置提供商 ID、`model_usage`（仅限内置公开目录中的模型 ID，自定义/私有/本地模型映射为 `"other"`，以及汇总 token 数量与回合耗时分桶）、`tool_usage`（封闭列表中的内置工具名或 `"mcp"`/`"other"` 及调用/错误计数；`Git`、`Run`、`Web`、`tasks`、`automation`、`github` 等操作族调用按具体操作名上报，例如 `git_status` 或 `task_gate_run`）、功能/错误计数器，以及一个每 90 天轮换一次的随机安装 id。完整字段定义见英文原文 [TELEMETRY.md](../TELEMETRY.md)。
+Codewhale 不会收集对话、代码、提示词、文件、文件/仓库/分支名称、自定义/私有模型名称或凭据。它不发送任何按回合或按工具的时间线。它只发送封闭的聚合 schema v4：版本和平台类别、会话时长/结果、内置提供商 ID、`model_usage`（仅限内置公开目录中的模型 ID，自定义/私有/本地模型映射为 `"other"`，以及汇总 token 数量与回合耗时分桶）、`tool_usage`（封闭列表中的内置工具名或 `"mcp"`/`"other"` 及调用/错误计数；`Git`、`Run`、`Web`、`tasks`、`automation`、`github` 等操作族调用按具体操作名上报，例如 `git_status` 或 `task_gate_run`）、功能/错误计数器，以及一个每 90 天轮换一次的随机安装 ID。完整字段定义见英文原文 [TELEMETRY.md](../TELEMETRY.md)。
 
 **现在有了一个真实的端点。** 已启用的会话会将其批次发送到第一方采集服务 `https://telemetry.codewhale.net/v1/telemetry`，这也是 `telemetry_endpoint` 的出厂默认值。该服务是什么、存储什么、结构上不可能存储什么，都在下面的"端点做什么"一节中说明。
 
@@ -29,9 +29,9 @@ CODEWHALE_TELEMETRY=0 codewhale          # 终止开关：停止采集，不擦�
 codewhale --telemetry false              # 同样的终止开关，仅对单条命令生效
 ```
 
-**配置文件中的 `telemetry = false` 就是选择退出。** 它是一个底线：`--telemetry true` 和 `CODEWHALE_TELEMETRY=1` 都会输给它，因为一个可能被包装脚本意外撤销的设置算不上设置。它会删除随机安装 id，截断每个已缓冲事件和每条 dry-run 记录，并写入一个 tombstone。追加、身份/状态写入和投递共享同一次擦除的排序锁，因此一旦选择退出返回，就不会有任何退出前写入或 POST 仍在进行中。如果擦除的任何部分失败，tombstone 依然存在，缓冲区无法再排空——擦除失败即按失败即关闭（fail closed）处理。只要该设置仍然生效，每一次后续运行都会重新断言同一个 tombstone，因此它能一直存活；重新开启需要在 `/settings` 中明确修改偏好并更新现有两个隐私记录；之后的新启动才能清除 tombstone。此前缓冲的任何内容都永远不会被发送。
+**配置文件中的 `telemetry = false` 就是选择退出。** 它是一个底线：`--telemetry true` 和 `CODEWHALE_TELEMETRY=1` 都会输给它，因为一个可能被包装脚本意外撤销的设置算不上设置。它会删除随机安装 ID，截断每个已缓冲事件和每条 dry-run 记录，并写入一个 tombstone。追加、身份/状态写入和投递共享同一次擦除的排序锁，因此一旦选择退出返回，就不会有任何退出前写入或 POST 仍在进行中。如果擦除的任何部分失败，tombstone 依然存在，缓冲区无法再排空——擦除失败即按失败即关闭（fail closed）处理。只要该设置仍然生效，每一次后续运行都会重新断言同一个 tombstone，因此它能一直存活；重新开启需要在 `/settings` 中明确修改偏好并更新现有两个隐私记录；之后的新启动才能清除 tombstone。此前缓冲的任何内容都永远不会被发送。
 
-**环境变量和 flag 是终止开关，不是选择退出。** 本次运行期间遥测关闭，不写入任何内容，不发送任何内容——磁盘上也什么都不触碰、不删除。这是刻意的：一个为某条命令设置 `CODEWHALE_TELEMETRY=0` 的 harness 或 agent，绝不能悄悄丢弃机器所有者的安装 id 和 dry-run 记录。如果你想要会擦除的那种，请使用配置文件。
+**环境变量和 flag 是终止开关，不是选择退出。** 本次运行期间遥测关闭，不写入任何内容，不发送任何内容——磁盘上也什么都不触碰、不删除。这是刻意的：一个为某条命令设置 `CODEWHALE_TELEMETRY=0` 的 harness 或 agent，绝不能悄悄丢弃机器所有者的安装 ID 和 dry-run 记录。如果你想要会擦除的那种，请使用配置文件。
 
 `CODEWHALE_TELEMETRY`（及其别名 `DEEPSEEK_TELEMETRY`）接受 `0`、`1`、`true`、`false`、`yes`、`no`、`on`、`off`、`enabled`、`disabled`。无法识别的值也会解析为 off——终止开关里的拼写错误绝不能解析为"on"。
 
@@ -51,12 +51,12 @@ codewhale --telemetry false              # 同样的终止开关，仅对单条�
 | `buffer.jsonl.lock` | 兄弟排序锁，写入、投递、启动和擦除共享 |
 | `dryrun.jsonl` | 端点配置为空时批次的去向 |
 | `state.json` | 上次看到的应用版本和上次的 flush 尝试 |
-| `install_id.json` | 随机安装 id 及其生成时间 |
+| `install_id.json` | 随机安装 ID 及其生成时间 |
 | `disabled` | tombstone；存在即表示不会追加或发送任何内容 |
 
 文件名中的随机数仅用于本机，不会发送。每个进程的暂存文件和 `dryrun.jsonl` 各自最多保存 512 条记录（含首行）或 256 KiB，达到任一上限就丢弃最旧的事件。因此磁盘占用上限是每个运行中的进程 256 KiB，另加 `dryrun.jsonl` 的 256 KiB。每次启动 TUI、`exec` 或 `serve` 后，最多保留四个已结束进程的暂存文件，此外还有几百字节的元数据。
 
-安装 id 是一个随机的 v4 UUID。它绝不从你的主机名、MAC 地址、`machine-id`、主目录、用户名或可执行文件路径派生——派生的 id 就是设备指纹，重装后依然存在，并在你自己选择退出之后重新识别你。每当 `$CODEWHALE_HOME/telemetry/` 被清空时它都会重新生成（选择退出会自动清空），并且在任何情况下每 90 天轮换一次。
+安装 ID 是一个随机的 v4 UUID。它绝不从你的主机名、MAC 地址、`machine-id`、主目录、用户名或可执行文件路径派生——派生的 id 就是设备指纹，重装后依然存在，并在你自己选择退出之后重新识别你。每当 `$CODEWHALE_HOME/telemetry/` 被清空时它都会重新生成（选择退出会自动清空），并且在任何情况下每 90 天轮换一次。
 
 Codewhale 没有恢复出厂设置命令，因此本文档也不会声称有。
 
@@ -78,14 +78,14 @@ Codewhale 没有恢复出厂设置命令，因此本文档也不会声称有。
 
 ## 事件 schema
 
-`SCHEMA_VERSION = 3`，`notice_version = 5` 表示已公开说明的默认开启政策，不表示用户已同意或已看到告知。保留 v2 的封闭格式及 `consent_version = 4` 原有明确同意含义，各版本字段不能混用。schema 4、5、6 及 v1 批次仍只写入第一方 Analytics Engine，绝不转发到 PostHog；v1 也不接受新字段、新界面或 product_usage 事件。除恰好三个有界字符串（`app_version`、`git_sha`、`panic_site`）外，每个字段都是整数、布尔值或**封闭枚举字符串**。这三个字符串各自都有成文规则和一个钉住该规则的测试。**该 schema 中没有自由格式字符串类型，也没有开放键映射。** 正是这一性质使红线 3 可强制执行，而不是停留在愿望层面。
+`SCHEMA_VERSION = 4`，`notice_version = 6` 标识已公开说明的默认开启政策，不表示用户已同意或已看到告知。schema 4 新增 `model_usage` 与 `tool_usage` 两个事件，以及 `ci` 会话来源。schema 3 批次配 `notice_version = 5` 仍会被接受，只是不带这些新增项——网站与桌面控制面的中继发送的就是这种批次。封闭的 v2 契约仍只接受 `consent_version = 4`，保留其原有「明确选择加入」的含义。各版本字段不能混用。schema 4、5、6 与未改动的 v1 契约仍只写入第一方；v1 还会拒绝新字段、新界面与 `product_usage` 事件。除恰好四个有界字符串（`app_version`、`git_sha`、`panic_site`、`model_usage.model`）外，每个字段都是整数、布尔值或**封闭枚举字符串**。这四个字符串各自都有成文规则和一个钉住该规则的测试。**该 schema 中没有自由格式字符串类型，也没有开放键映射。** 正是这一性质使红线 3 可强制执行，而不是停留在愿望层面。
 
 ### 批次信封——每次 POST 都会发送
 
 ```jsonc
 {
-  "schema_version": 3,
-  "notice_version": 5,
+  "schema_version": 4,
+  "notice_version": 6,
   "sent_at":     "2026-08-03T18:04:11Z",   // RFC3339 UTC，秒级精度
   "install_id":  "3f2a…",                  // uuid v4，每 90 天轮换
   "app_version": "0.9.12",
@@ -102,7 +102,7 @@ Codewhale 没有恢复出厂设置命令，因此本文档也不会声称有。
 | 字段 | 类型 | 来源锚点 | 规则 |
 |---|---|---|---|
 | `schema_version` | `u32` | `crates/telemetry/src/event.rs` 中的常量 | 任何字段新增/删除/改型时递增。绝不复用。由 golden snapshot 测试钉住。 |
-| `notice_version` | `u32` | `crates/telemetry/src/event.rs` 中的政策常量 | 固定为 `5`；标识已公开说明的可退出政策，不是用户同意记录。 |
+| `notice_version` | `u32` | `crates/telemetry/src/event.rs` 中的政策常量 | schema 4 下固定为 `6`；标识已公开说明的可退出政策，不是用户同意记录。 |
 | `sent_at` | RFC3339 | `chrono::Utc::now()` | 秒级精度。仅按**批次**——事件本身完全不携带时间戳。 |
 | `install_id` | uuid v4 | `crates/telemetry/src/envelope.rs` | 随机、绝不派生，每 90 天轮换。见上文"数据存放位置"。 |
 | `app_version` | string | `env!("CARGO_PKG_VERSION")`，即 `crates/telemetry/src/lib.rs:112` 处 | 必须匹配 `^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$`。 |
@@ -112,7 +112,7 @@ Codewhale 没有恢复出厂设置命令，因此本文档也不会声称有。
 | `arch` | enum | `std::env::consts::ARCH` | `x86_64 \| aarch64 \| other`。 |
 | `libc` | enum | `cfg!(target_env)`——**编译期** | `gnu \| musl \| none`。运行时检测会读取发行版厂商字符串；编译期免费且不泄露任何内容。 |
 | `tty` | bool | `std::io::IsTerminal`，即 `crates/telemetry/src/envelope.rs:196` 处 | `stdin().is_terminal() && stdout().is_terminal()`。 |
-| `events` | array | 被排空的缓冲区 | 每个元素都只能是下面六种事件之一，没有其他。每批次上限为 200 个事件或 64 KiB；超出任一上限的批次会把剩余部分留到下一次 flush。 |
+| `events` | array | 被排空的缓冲区 | 每个元素都只能是下面六种事件之一，没有其他。每批次上限为 200 个事件或 64 KiB；超出任一上限的事件会随该批缓冲一起丢弃，绝不带到后续 flush。 |
 
 **`os_major` 不会被收集。** 读取它需要两个平台上的不安全 FFI 外加第三个平台上的文件解析器，而这正是那个以"小到足以审计"为全部价值的 crate——而 `os`、`arch`、`libc` 是免费的，并且能回答平台问题。如果存储的数据将来显示 OS 版本切分正是分诊所缺的，可以重新考虑；光凭直觉不是那样的证据。
 
@@ -180,7 +180,7 @@ Codewhale 没有恢复出厂设置命令，因此本文档也不会声称有。
 }
 ```
 
-**`counters` 和 `errors` 是 `#[derive(Serialize)]` 的具名 `u32` 字段结构体，不是映射。** 每个字段都会被序列化，包括零值。键集合由编译器封闭：新增计数器需要编辑 `crates/telemetry/src/event.rs`，文档匹配测试就在那里。
+**`counters` 和 `errors` 是 `#[derive(Serialize)]` 的已命名 `u32` 字段结构体，不是映射。** 每个字段都会被序列化，包括零值。键集合由编译器封闭：新增计数器需要编辑 `crates/telemetry/src/event.rs`，文档匹配测试就在那里。
 
 **`duration_bucket`** ——来自 `app.session_started_at`（`crates/tui/src/tui/app.rs:1889`）的 `chrono` 差值。半开区间，单位秒：`lt_1m`（`d < 60`）、`1m_10m`（`60 ≤ d < 600`）、`10m_60m`（`600 ≤ d < 3600`）、`gt_60m`（`d ≥ 3600`）。
 
@@ -275,6 +275,62 @@ Codewhale 没有恢复出厂设置命令，因此本文档也不会声称有。
 }
 ```
 
+### 事件：model_usage
+
+会话每用过一对提供商与模型，就发送一个事件，随 `session_end` 一并发出。Codewhale 用它决定先支持哪些提供商和模型、把哪些设为默认，以及提示词缓存是否确实生效。
+
+```jsonc
+{
+  "event": "model_usage",
+  "provider": "deepseek",
+  "model": "deepseek-v4-flash",
+  "counters": {
+    "turns_ok": 12,
+    "turns_failed": 1,
+    "turns_interrupted": 0,
+    "input_tokens": 418230,
+    "output_tokens": 9120,
+    "cache_read_tokens": 380001,
+    "cache_write_tokens": 0
+  },
+  "turn_wall": { "lt_5s": 3, "5_30s": 8, "30_120s": 2, "gte_120s": 0 }
+}
+```
+
+`provider` 沿用 `session_end` 的 `providers` 规则。只有当模型 id 出现在 Codewhale 随附的公开模型目录中时，`model` 才发送小写后的模型 id。其他任何名称都发送为 `other`，包括自定义、本地、微调或私有模型，以及 `[providers.<name>]` 路由。token 数量取提供商自己对主对话的用量：`input_tokens` 含缓存读取。回合计数按结果分类，`turn_wall` 按 `session_end` 的方式给每个回合的实际耗时分桶。一个会话最多上报 16 对提供商与模型，超出的配对计入 `other`。不发送任何按回合的时间线。
+
+### 事件：tool_usage
+
+会话每调用一个工具，就发送一个事件，随 `session_end` 一并发出。Codewhale 用它决定投入、修复或停用哪些内置工具。
+
+```jsonc
+{ "event": "tool_usage", "tool": "read_file", "calls": 41, "errors": 2 }
+```
+
+`tool` 取自下面这份封闭清单的第一方工具名；任何 MCP 服务器工具记为 `mcp`，其他工具（插件和配置的工具）记为 `other`：
+`agent`、`apply_patch`、`authenticate`、`automation_adopt`、`automation_create`、
+`automation_delete`、`automation_list`、`automation_pause`、`automation_read`、
+`automation_resume`、`automation_run`、`automation_update`、`bash`、
+`code_execution`、`context_archive_search`、`create_goal`、`edit`、
+`edit_file`、`exec_shell`、`execute_tools`、`fetch_url`、`file_search`、
+`fim_edit`、`get_goal`、`git_blame`、`git_commit_plan`、`git_diff`、`git_fetch`、
+`git_log`、`git_merge_tree`、`git_review_scope`、`git_show`、`git_status`、
+`github_close_issue`、`github_close_pr`、`github_comment`、
+`github_issue_context`、`github_pr_context`、`github_report_draft`、
+`github_report_read`、`grep_files`、`handle_read`、`image_ocr`、
+`list_dir`、`load_skill`、`lsp`、`memory_search`、`notify`、
+`pandoc_convert`、`pr_attempt_list`、`pr_attempt_preflight`、`pr_attempt_read`、
+`pr_attempt_record`、`present`、`read`、`read_file`、
+`read_media`、`remember`、`request_plugin_install`、`request_user_input`、
+`retrieve_tool_result`、`revert_turn`、`review`、`rlm`、`run_tests`、
+`run_verifiers`、`send_later`、`session_search`、`show_data`、`speech`、
+`start_mcp_server`、`task_cancel`、`task_create`、`task_gate_run`、`task_list`、
+`task_read`、`task_shell_wait`、`terminal_cancel`、`terminal_reset`、
+`terminal_run`、`terminal_send`、`terminal_wait`、`todo_write`、`tool_search`、
+`tui_help`、`update_goal`、`validate_data`、`wait_for_dev_server`、
+`web.run`、`web_search`、`workflow`、`write`、`write_file`。
+操作族调用（`Git`、`Run`、`Web`、`tasks`、`automation`、`github`）按具体操作名上报，例如 `git_status` 或 `task_gate_run`。`errors` 统计返回错误的调用次数，绝不统计错误文本或参数。
+
 ### 端点做什么——发布门槛，而非脚注
 
 本节曾是配置任何非回环端点的门槛。端点现在默认已配置，因此这是对已存在服务的描述，而不是对可能存在的服务的承诺。
@@ -289,10 +345,10 @@ Codewhale 没有恢复出厂设置命令，因此本文档也不会声称有。
 - 它从不触碰请求的 `cf` 属性，因此国家、colo、城市、地区、ASN、时区、坐标永远不在范围内。
 - 构建每一存储行的函数根本看不到请求；它的输入类型是校验过的批次主体。
 - 什么都不记日志。`invocation_logs` 在 `wrangler.jsonc` 中是关闭的——Cloudflare 将这类日志描述为"在调用上下文中携带 Cloudflare 可用的信息增强"，而这正是本服务不会保留的那类自动按请求记录——源码中也没有任何 `console.*` 调用。
-- 限流以校验过主体中的 `install_id` 为键，绝不基于网络地址。按 IP 键控的限流器意味着这个 Worker 要处理 IP。它是更弱的限流器，也是正确的取舍。
+- 限流以校验过主体中的 `install_id` 为键，绝不基于网络地址。按 IP 键控的限流器意味着这个 Worker 要处理 IP。以 `install_id` 为键的限流器确实比按 IP 键控更弱，但这是正确的取舍。
 - `telemetry-ingest/test/no-ip.test.ts` 将已发布的源码作为文本读取，如果出现任何地址或地理名称、读取的头集合增长到两个以上、新增 `console.*` 调用，或构造带主体的 `Response`，构建就会失败。
 
-**保留期：三个月。** 这是 Analytics Engine 的固定窗口，不可配置，因此它是上限而非策略——没有任何设置能让它更长。与只写的采集 Worker 分开，所有者运行一个受 Cloudflare Access 保护的私有统计页面，直接从 Analytics Engine 读取并只展示聚合图表（绝不显示安装 id），另有每日汇总任务把不含安装 id 的每日总数保存在我们自己的 Cloudflare 存储中、超过三个月，而原始行仍在三个月后过期。
+**保留期：三个月。** 这是 Analytics Engine 的固定窗口，不可配置，因此它是上限而非策略——没有任何设置能让它更长。与只写的采集 Worker 分开，所有者运行一个受 Cloudflare Access 保护的私有统计页面，直接从 Analytics Engine 读取并只展示聚合图表（绝不显示安装 ID），另有每日汇总任务把不含安装 ID 的每日总数保存在我们自己的 Cloudflare 存储中、超过三个月，而原始行仍在三个月后过期。
 
 **可选 PostHog 数据处理方。** 第一方存储完成后，明确配置的采集服务可把已验证的 schema-v3 / notice-v5 批次及保留原有含义的 schema-v2 / consent-v4 批次发往 [PostHog 批量采集 API](https://posthog.com/docs/api/capture)。只允许 `https://us.i.posthog.com` 和 `https://eu.i.posthog.com`；schema 4、5、6 与 v1 批次永不进入此路径。PostHog 接收相同的有限字段，以批次时间作为事件时间，以 `codewhale:<install_id>` 作为匿名 `distinct_id`；事件名分别为 `codewhale_install_or_upgrade`、`codewhale_session_start`、`codewhale_session_end`、`codewhale_panic`、`codewhale_product_usage` 或 `codewhale_operations_summary`。固定设置 `$process_person_profile = false`、`$geoip_disable = true`、`$ip = null`。不转发请求元数据、身份识别、自动采集、会话回放、广告或工作内容，不添加 SDK。全新的服务端请求不携带用户 cookie 或身份验证头，不跟随重定向，限时 1.5 秒，不重试、不记录日志；处理方失败不改变已成功的第一方响应。
 
@@ -304,11 +360,11 @@ PostHog 项目的保留期限和隐私设置是单独的部署配置，启用前
 
 `install_id` 每 90 天在客户端轮换（`install_id.json` 中的 `rotated_at`），因此没有任何单一标识符跨越很长的历史。这牺牲了纵向准确性，文档也如实说明：**任何由 `install_id` 推导出的计数都不是用户数。** 它是某个窗口内不同机器安装数的下界，并且会在一次轮换中少算一个回访用户。
 
-**关闭它会删除本地保留的内容，而不是已经发送的内容。** `codewhale config set telemetry false` 会擦除你机器上的安装 id、缓冲区和 dry-run 记录，并停止后续一切。端点已经接受的行只由现在已消失的轮换随机 id 键控；其中第一方的行随三个月窗口一起过期。如果启用了 PostHog 处理，已投递给处理方的记录遵循该项目自行配置的保留期限。客户端没有远程删除 API，也不声称本地退出统计会擦除已投递的记录。
+**关闭它会删除本地保留的内容，而不是已经发送的内容。** `codewhale config set telemetry false` 会擦除你机器上的安装 ID、缓冲区和 dry-run 记录，并停止后续一切。端点已经接受的行只由现在已消失的轮换随机 id 键控；其中第一方的行随三个月窗口一起过期。如果启用了 PostHog 处理，已投递给处理方的记录遵循该项目自行配置的保留期限。客户端没有远程删除 API，也不声称本地退出统计会擦除已投递的记录。
 
 ### 所有者回读的内容——观察到的活跃安装数
 
-从这些数据推导出的首要产品指标是**观察到的活跃安装数（observed active installs）**：在一个 UTC 日内产生 `session_start` 事件的不同轮换匿名安装 id 的数量。这就是该指标的全部定义。它不是人数、不是账号数、也不是安装总数——id 按安装存在，每 90 天轮换，选择退出时被删除，因此任何由它推导出的数字都不可能是这些。私有统计页还会绘制按版本、界面（surface）和操作系统（OS）划分的活跃安装数和会话数，聚合的回合数与工具调用数，按工具统计的工具调用数与错误数，按提供商和目录模型统计的模型回合与令牌，以及原生与网站漏斗；见 [`telemetry-stats/README.md`](../../telemetry-stats/README.md)。
+从这些数据推导出的首要产品指标是**观察到的活跃安装数（observed active installs）**：在一个 UTC 日内产生 `session_start` 事件的不同轮换匿名安装 ID 的数量。这就是该指标的全部定义。它不是人数、不是账号数、也不是安装总数——id 按安装存在，每 90 天轮换，选择退出时被删除，因此任何由它推导出的数字都不可能是这些。私有统计页还会绘制按版本、界面（surface）和操作系统（OS）划分的活跃安装数和会话数，聚合的回合数与工具调用数，按工具统计的工具调用数与错误数，按提供商和目录模型统计的模型回合与令牌，以及原生与网站漏斗；见 [`telemetry-stats/README.md`](../../telemetry-stats/README.md)。
 
 所有者的确切命令已签入仓库，因此例行查询是可审阅的代码，而不是从聊天里粘贴的 SQL：
 
@@ -317,13 +373,13 @@ cd telemetry-ingest
 CF_ACCOUNT_ID=... CF_API_TOKEN=... npm run report:active-installs
 ```
 
-它打印每日序列、完整 UTC 日上的 7 天趋势、最新摄入事件的时效性，以及——连同数字，在文本和 `--json` 输出中都有的——覆盖率注意事项：比遥测功能更老的客户端、选择退出的安装、不发送的环境（终止开关、fleet worker、离线关机、被丢弃的 flush）都是不可见的，因此每个计数都是下界；又因为 id 会轮换，周与周的比较不是留存指标。报告的读取路径本身也经过测试：安装 id 只出现在聚合内部，不选择任何 payload 列，措辞也绝不会漂移成把结果称为用户。（`npm run report:dau` 仍是同一报告的兼容别名。）
+它打印每日序列、完整 UTC 日上的 7 天趋势、最新摄入事件的时效性，以及——连同数字，在文本和 `--json` 输出中都有的——覆盖率注意事项：比遥测功能更老的客户端、选择退出的安装、不发送的环境（终止开关、fleet worker、离线关机、被丢弃的 flush）都是不可见的，因此每个计数都是下界；又因为 id 会轮换，周与周的比较不是留存指标。报告的读取路径本身也经过测试：安装 ID 只出现在聚合内部，不选择任何 payload 列，措辞也绝不会漂移成把结果称为用户。（`npm run report:dau` 仍是同一报告的兼容别名。）
 
 ### 绝不收集的内容——公开红线清单
 
 提示词；补全；工具参数；diff；补丁；文件内容；文件名；绝对或相对路径；git remote；仓库名；分支名；工作区提交 SHA；记忆条目；聊天历史；API 密钥、令牌、cookie 或 `Authorization` 头（包括任何断言密钥存在的布尔值）；任何种类的模型 id；自定义提供商表名；MCP 服务器名、命令或 URL；审批规则文本；错误消息主体；panic 消息文本；按事件的时间戳；按键；剪贴板；截图；麦克风；摄像头；位置；以及任何第三方广告或分析 SDK——运行时二进制中没有，也不得添加。
 
-给实现者的两个具名陷阱。`crates/state/src/lib.rs` 在线程表上持久化 `git_sha`、`git_branch`、`git_origin_url`、`cwd` 和 `path`（`:93, :399, :653`）：一个接受 `Thread` 或 `ThreadMeta` 并 `derive(Serialize)` 的 payload 构建器一行就违反契约。**绝不在现有状态类型上派生 `Serialize`**——从零开始、用显式字段构建每个遥测结构体。而 `crates/core/src/lib.rs:1389-1398` 是整棵树中 `telemetry` 一词与 `prompt`、`base_url`、`has_api_key` 同处一个 JSON 对象的唯一位置。它是某人会复制的那一个对象。不要复制。
+给实现者的两处已命名的陷阱。`crates/state/src/lib.rs` 在线程表上持久化 `git_sha`、`git_branch`、`git_origin_url`、`cwd` 和 `path`（`:93, :399, :653`）：一个接受 `Thread` 或 `ThreadMeta` 并 `derive(Serialize)` 的 payload 构建器一行就违反契约。**绝不在现有状态类型上派生 `Serialize`**——从零开始、用显式字段构建每个遥测结构体。而 `crates/core/src/lib.rs:1389-1398` 是整棵树中 `telemetry` 一词与 `prompt`、`base_url`、`has_api_key` 同处一个 JSON 对象的唯一位置。它是某人会复制的那一个对象。不要复制。
 
 ---
 

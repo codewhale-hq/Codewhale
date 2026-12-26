@@ -313,3 +313,97 @@ fn pin_and_fleet_hints_hide_when_no_catalog_route_is_highlighted() {
     let events = app_custom.view_stack.handle_key(ctrl('p'));
     assert!(events.is_empty(), "{events:?}");
 }
+
+fn publish_new_model(model: &str) {
+    let list = serde_json::json!({
+        "models": {},
+        "providers": { "deepseek": { "id": "deepseek", "models": { model: {
+            "id": model,
+            "modalities": { "input": ["text"], "output": ["text"] }
+        }}}}
+    });
+    codewhale_engine::provider_lake::set_live_snapshot(
+        codewhale_config::catalog::CatalogSnapshot {
+            offerings: codewhale_engine::models_dev_live::offerings_from_json_for_test(
+                &list.to_string(),
+            )
+            .expect("model list"),
+        },
+        codewhale_engine::provider_lake::LiveSource::ModelsDev,
+    );
+}
+
+#[test]
+fn an_open_picker_gains_a_new_model_and_keeps_the_highlight_and_session_model() {
+    let _lock = crate::test_support::lock_test_env();
+    let _live = codewhale_engine::provider_lake::lock_live_snapshot();
+    codewhale_engine::provider_lake::clear_live_snapshot();
+    let root = tempfile::tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("home"));
+    let _offline = crate::test_support::EnvVarGuard::set(
+        codewhale_engine::models_dev_live::ENV_DISABLE_FETCH,
+        "1",
+    );
+    let (mut app, config) = app_with_open_picker(root.path());
+    let mut revision = None;
+    let session_model = app.model.clone();
+    let new_model = "deepseek-fixture-99";
+    type_query(&mut app, new_model);
+    assert!(
+        app.view_stack.handle_key(ctrl('p')).is_empty(),
+        "an unlisted id has no catalog route to pin"
+    );
+    assert!(!poll_open_model_picker(&mut app, &config, &mut revision));
+    assert!(!poll_open_model_picker(&mut app, &config, &mut revision));
+
+    publish_new_model(new_model);
+
+    assert!(poll_open_model_picker(&mut app, &config, &mut revision));
+    assert!(!poll_open_model_picker(&mut app, &config, &mut revision));
+    let events = app.view_stack.handle_key(ctrl('p'));
+    assert!(
+        matches!(
+            events.as_slice(),
+            [ViewEvent::ModelPickerTogglePin { model, .. }] if model == new_model
+        ),
+        "the typed id must now be the highlighted catalog row, got {events:?}"
+    );
+    assert_eq!(app.model, session_model);
+    codewhale_engine::provider_lake::clear_live_snapshot();
+}
+
+#[test]
+fn a_model_list_update_leaves_an_untouched_picker_on_the_session_model() {
+    let _lock = crate::test_support::lock_test_env();
+    let _live = codewhale_engine::provider_lake::lock_live_snapshot();
+    codewhale_engine::provider_lake::clear_live_snapshot();
+    let root = tempfile::tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("home"));
+    let _offline = crate::test_support::EnvVarGuard::set(
+        codewhale_engine::models_dev_live::ENV_DISABLE_FETCH,
+        "1",
+    );
+    let (mut app, config) = app_with_open_picker(root.path());
+    let mut revision = None;
+    let session_model = app.model.clone();
+    let identity = config.test_identity_for_kind(ProviderKind::Deepseek);
+    let highlighted = |app: &mut App| {
+        let mut view = app.view_stack.pop().unwrap();
+        let model = view
+            .as_any_mut()
+            .downcast_mut::<ModelPickerView>()
+            .unwrap()
+            .intended_model(&identity);
+        app.view_stack.push_boxed(view);
+        model
+    };
+    let before = highlighted(&mut app);
+    poll_open_model_picker(&mut app, &config, &mut revision);
+
+    publish_new_model("deepseek-fixture-99");
+
+    assert!(poll_open_model_picker(&mut app, &config, &mut revision));
+    assert_eq!(highlighted(&mut app), before);
+    assert_eq!(app.model, session_model);
+    codewhale_engine::provider_lake::clear_live_snapshot();
+}

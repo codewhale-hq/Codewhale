@@ -1583,7 +1583,10 @@ Engine's environment adds a `fixture` agent for end-to-end proofs.
 Agent View. `search` matches thread `id`, `title`, and `model` (and, when the
 title is unset, the latest turn's input summary — the displayed title). It
 does not scan turn or item bodies: `preview` is filled only after a match, so
-a dashboard keystroke is not a whole-store read per thread. Each item includes
+a dashboard keystroke is not a whole-store read per thread. After the indexes
+warm up, the API looks up the turns for each matching thread directly. If the
+latest completed prompt lacks a timestamp, its time stays unknown even when an
+older prompt has a timestamp. Each item includes
 `id`, `title`, `preview`, `model`, `mode`, `archived`, `updated_at`,
 `latest_turn_id`, `latest_turn_status`, `parent_thread_id` when the thread
 was forked from another (absent on threads forked before the field existed),
@@ -3648,6 +3651,12 @@ client probed `/v1/models`, `/v1/runtime/models`, and `/v1/runtime/providers`
 (all correctly 404) and concluded the capability did not exist.
 
 ### `GET /v1/providers`
+
+The response includes `catalog_revision` and `public_catalog`. When the
+revision changes, reload the provider names and the model pages for each
+connected route. The Engine checks codewhale.net for new model listings
+and verifies signed provider updates separately. Use `id` and
+`model_provider_id` for selection even if a display name changes.
 
 ```json
 {

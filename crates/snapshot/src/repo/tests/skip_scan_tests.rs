@@ -77,21 +77,15 @@ fn measurement_error_does_not_abort_the_snapshot() {
     let workspace = repo.work_tree().to_path_buf();
     std::fs::write(workspace.join("f.txt"), b"v0").unwrap();
     repo.snapshot("pre-turn:1").unwrap();
-    let known_tree = repo.list(10).unwrap()[0].tree.clone();
-
     crate::repo::size_state::FAIL_MEASUREMENT.store(true, Ordering::SeqCst);
     let recorded = repo
         .snapshot("post-tool:1")
         .expect("a measurement error must not abort the full snapshot");
     assert_eq!(repo.list(10).unwrap()[0].id.as_str(), recorded.as_str());
 
-    let skip_recorded = repo
-        .record_snapshot_on_tree("tool:2", None, &known_tree, 1000)
-        .expect("the skip path must also survive a measurement error");
-    assert_eq!(skip_recorded.taken.tree, known_tree);
     let tree = repo.list(10).unwrap()[0].tree.clone();
     let skip_recorded = repo
-        .record_snapshot_on_tree("tool:3", None, &tree, 1000)
+        .record_snapshot_on_tree("tool:2", None, &tree, 1000)
         .expect("the skip path must survive a measurement error");
     assert_eq!(skip_recorded.taken.tree, tree);
 

@@ -1,7 +1,7 @@
 # 回执
 
 > 英文原文：[RECEIPTS.md](../RECEIPTS.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-11-14。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 回执（receipt）用 Codewhale 已经保存的记录回答“这个会话做了什么？”。它按顺序列出改动的文件、运行的命令、Web 与 MCP 调用、启动的智能体、审批（以及每一项由谁决定）和失败，并在顶部给出汇总。它还会统计哪些操作未经询问就运行了，并写明放行它们的权限姿态。汇总下方还会给出提供商报告的 token 数；终端会话的回执另有 `/cost` 打印的同一条费用说明，Runtime 线程的回执只给 token 数（见[Token 与费用](#token-与费用)）。
 
@@ -23,7 +23,7 @@ Not recorded:
 - Shell file changes: a Runtime thread's workspace snapshots are not tagged with the thread, so files a command changed are not itemized; only file tools are.
 ```
 
-上面的示例是 Runtime 线程的形式。终端会话的回执没有整文件写入的行数，通过的调用只显示通过或失败而不显示退出码，也没有逐次调用的时间戳；它的“Not recorded”列表会说明这些（见[未记录的内容](#未记录的内容)）。
+上面的示例是 Runtime 线程的形式。终端会话的回执没有整文件写入的行数，对已经通过的调用，只显示通过而不显示退出码，也没有逐次调用的时间戳；它的“Not recorded”列表会说明这些（见[未记录的内容](#未记录的内容)）。
 
 终端会话的回执还会根据该回合自己的工作区快照，列出命令改动的文件：
 
@@ -227,7 +227,7 @@ JSON 中同一部分是 `usage`，费用是一个对象：
 
 回执刻意不包含原始 diff 内容。改动 diff 之后，请重新运行 `codewhale review --write-receipt`；审查者在 PR 交接中复用回执之前，应先比对 `diff_fingerprint`。
 
-`codewhale review --check-receipt` 是本地的推送前门禁。它不调用模型；它把当前 diff 指纹与提供的回执（`--receipt-path <path>`）或最新匹配的本地回执进行比较。当 diff 不再匹配、回执 schema 不受支持、回执存在未解决的风险，或某项附加检查未通过时，检查以非零状态退出。普通 diff 的回执如果没有记录回复可以读取（例如 0.10.6 之前写入的回执），检查也会失败：请重新运行 `--write-receipt`。
+`codewhale review --check-receipt` 是本地的推送前门禁。它不调用模型；它把当前 diff 指纹与提供的回执（`--receipt-path <path>`）或最新匹配的本地回执进行比较。当 diff 不再匹配、回执 schema 不受支持、回执存在未解决的风险，或某项附加检查未通过时，检查以非零状态退出。普通 diff 的回执，如果其中没有写明它的回复是可读的（例如 0.10.6 之前写入的回执），检查也会失败：请重新运行 `--write-receipt`。
 
 默认情况下，如果一个 PR 需要不止一轮 `--max-chars`，回执生成会在调用模型之前拒绝它。显式指定 `--max-passes N` 时，最多接受 N 个完整且有序的 PR 轮次；任何缺失、格式错误、顺序错乱或过期的轮次都会阻止生成回执。回执检查不需要提供商，它校验存储的确切清单，而不授权再次运行。两种模式都不会对截断后的前缀做指纹。`review --base <base-sha> --path <path>` 的回执只覆盖已检出版本中选定的那个路径；校验时请使用相同的 base、路径和输入上限。它不覆盖拉取请求的其余部分，也不能证明分别审查的改动能够协同工作。使用 `--base` 时，审查者还会读取 `base..HEAD` 的提交信息（不含合并提交，上限 16,000 个字符），作为作者陈述的意图；回执对 diff 做指纹，而不对这些提交信息做指纹。
 

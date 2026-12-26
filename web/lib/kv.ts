@@ -30,6 +30,7 @@ export async function readBoundedKvJson(kv: KVStreamNamespace | undefined, key: 
 }
 
 interface CloudflareEnv extends MerchEnv {
+  PROVIDER_REGISTRY_SOURCE?: string;
   DRAFT_CLAIM_LOCK?: DraftClaimLockNamespace;
   CURATED_KV?: KVNamespace & KVStreamNamespace;
   ADMIN_LOGIN_LIMITER?: { limit(options: { key: string }): Promise<{ success: boolean }> };
@@ -48,6 +49,7 @@ interface CloudflareEnv extends MerchEnv {
 
 function envFromProcess(): CloudflareEnv {
   return {
+    PROVIDER_REGISTRY_SOURCE: process.env.PROVIDER_REGISTRY_SOURCE,
     MERCH_CONFIG_JSON: process.env.MERCH_CONFIG_JSON,
     MERCH_INTEREST_SITE_ORIGIN: process.env.MERCH_INTEREST_SITE_ORIGIN,
     MERCH_STRIPE_KEY: process.env.MERCH_STRIPE_KEY,

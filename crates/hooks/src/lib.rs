@@ -113,14 +113,21 @@ fn validate_webhook_url(url: &str) -> Result<()> {
 pub const WEBHOOK_IDEMPOTENCY_KEY_HEADER: &str = "Idempotency-Key";
 
 /// HTTP transport for lifecycle outbox webhooks: POSTs a JSON payload to a
-/// remote endpoint. Failed requests are retried up to 2 times with exponential
-/// back-off (200 ms, 400 ms). After exhausting retries the error is propagated.
+/// remote endpoint. Transient failures (transport, 408, 425, 429, 5xx) retry up to
+/// 2 times with back-off (200 ms, 400 ms); other 3xx/4xx statuses fail fast.
 #[derive(Clone)]
 pub struct WebhookHookSink {
     url: String,
     /// Optional bearer token sent as `Authorization: Bearer <token>`.
     bearer_token: Option<String>,
     client: reqwest::Client,
+}
+
+fn is_retryable_webhook_status(status: reqwest::StatusCode) -> bool {
+    status.is_server_error()
+        || status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status == reqwest::StatusCode::TOO_EARLY
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
 }
 
 impl WebhookHookSink {
@@ -168,8 +175,9 @@ impl WebhookHookSink {
             match resp {
                 Ok(response) if response.status().is_success() => return Ok(()),
                 Ok(response) => {
-                    if retries >= 2 {
-                        anyhow::bail!("webhook returned non-success status {}", response.status());
+                    let status = response.status();
+                    if !is_retryable_webhook_status(status) || retries >= 2 {
+                        anyhow::bail!("webhook returned non-success status {status}");
                     }
                 }
                 Err(err) => {
@@ -258,5 +266,103 @@ mod tests {
             .await
             .expect_err("cleartext non-loopback http webhook must be rejected");
         assert!(err.to_string().contains("https://"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn webhook_fails_fast_on_non_retryable_statuses() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+        struct CountingStatus {
+            status: u16,
+            hits: Arc<AtomicUsize>,
+        }
+
+        impl Respond for CountingStatus {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                self.hits.fetch_add(1, Ordering::SeqCst);
+                let mut template = ResponseTemplate::new(self.status);
+                if (300..400).contains(&self.status) {
+                    template = template.insert_header("location", "https://example.invalid/other");
+                }
+                template
+            }
+        }
+
+        for status in [302u16, 400, 401, 403, 404, 422] {
+            let server = MockServer::start().await;
+            let hits = Arc::new(AtomicUsize::new(0));
+            Mock::given(method("POST"))
+                .and(path("/hook"))
+                .respond_with(CountingStatus {
+                    status,
+                    hits: Arc::clone(&hits),
+                })
+                .mount(&server)
+                .await;
+
+            let sink = WebhookHookSink::new_with_token(format!("{}/hook", server.uri()), None);
+            let err = sink
+                .post_payload(serde_json::json!({"event": "test"}), "idem-fail-fast")
+                .await
+                .expect_err("permanent status must fail");
+            assert!(err.to_string().contains(&status.to_string()), "{err}");
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                1,
+                "status {status} must not be retried"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn webhook_retries_transient_statuses_with_same_idempotency_key() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+        struct TransientThenOk {
+            status: u16,
+            hits: Arc<AtomicUsize>,
+        }
+
+        impl Respond for TransientThenOk {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                let attempt = self.hits.fetch_add(1, Ordering::SeqCst);
+                if attempt == 0 {
+                    ResponseTemplate::new(self.status)
+                } else {
+                    ResponseTemplate::new(200)
+                }
+            }
+        }
+
+        for status in [408u16, 425, 429, 503] {
+            let server = MockServer::start().await;
+            let hits = Arc::new(AtomicUsize::new(0));
+            let key = format!("idem-retry-{status}");
+            Mock::given(method("POST"))
+                .and(path("/hook"))
+                .and(header(WEBHOOK_IDEMPOTENCY_KEY_HEADER, key.as_str()))
+                .respond_with(TransientThenOk {
+                    status,
+                    hits: Arc::clone(&hits),
+                })
+                .mount(&server)
+                .await;
+
+            let sink = WebhookHookSink::new_with_token(format!("{}/hook", server.uri()), None);
+            sink.post_payload(serde_json::json!({"event": "test"}), &key)
+                .await
+                .expect("transient status should succeed on retry");
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                2,
+                "status {status} should retry once and succeed"
+            );
+        }
     }
 }

@@ -268,12 +268,15 @@ config overrides) is documented in [Catalog refresh](CATALOG_REFRESH.md#layers-l
 
 ## 4. Signed `registry.json` (`codewhale.registry.v1`) updates
 
-When `[cloud_facts]` is enabled (`enabled = false` by default; overridden by
-`CODEWHALE_CLOUD_FACTS=1|0` and hard-disabled by
-`CODEWHALE_DISABLE_CLOUD_FACTS=1`), Codewhale can pull signed updates to the
-models-and-providers registry without waiting for a binary release
-(`crates/config/src/cloud_facts/registry.rs`,
-`crates/cloud-facts/src/registry.rs`).
+Codewhale checks the signed provider registry in the background about
+once an hour. Built-in providers and templates can receive display names
+from their exact signed entries. Provider labels do not authorize a new
+endpoint, change a secret slot or replace an explicit selection.
+
+Omit `[cloud_facts].enabled` for registry-only updates, set it to `false`
+to disable the registry and other cloud facts, or set it to `true` to enable
+both. `CODEWHALE_CLOUD_FACTS=1|0` overrides the setting.
+`CODEWHALE_DISABLE_CLOUD_FACTS=1` disables both channels.
 
 ### Channel, endpoint and cache
 
@@ -322,10 +325,8 @@ When active in `crates/config/src/cloud_facts/overlay.rs`, verified pulled
 models, offerings, built-in `models.aliases` / `wire_slugs` updates and admitted
 pulled providers take precedence over bundled seed rows in `resolve_model`,
 `RouteResolver`, catalog lookups and provider discovery, and the config-crate
-resolvers revert to the seed when `overlay::clear()` runs. The Engine's
-process-wide catalog snapshot (`BUNDLED_SNAPSHOT` in
-`crates/engine/src/provider_lake.rs`) is still built once, on first use, so
-the Engine picker and route catalog keep whatever registry was active then.
+resolvers revert to the seed when `overlay::clear()` runs. The Engine refreshes its catalog snapshot when
+the verified registry changes, expires or is cleared.
 
 ### Key roles: `automation` vs `founder`
 

@@ -5,11 +5,9 @@
 //! process-wide overlay. Modeled on the TUI's `models_dev_live` producer.
 //!
 //! Guarantees:
-//! - Never a startup dependency: [`maybe_load_persisted_cache`] is a bounded
-//!   synchronous disk read; all network happens in [`spawn_background_refresh`].
-//! - Off by default (`[cloud_facts].enabled = false`); `CODEWHALE_CLOUD_FACTS=1`
-//!   flips it, `CODEWHALE_DISABLE_CLOUD_FACTS=1` beats everything, CI markers
-//!   suppress the fetch.
+//! - Startup schedules cache checks and refreshes in the background.
+//! - The app enables the signed provider registry by default. Other channels
+//!   require opt-in. Explicit disable covers both, and CI suppresses the network.
 //! - The disk cache is re-verified on every load; untrusted bytes are cleared while the rollback floor is retained.
 //! - The fetch sends only a fixed user agent and `If-None-Match`; no
 //!   identifiers, cookies, or query parameters (PRD §5).
@@ -62,19 +60,23 @@ pub const ENV_CHANNEL: &str = "CODEWHALE_CLOUD_FACTS_CHANNEL";
 pub const ENV_PATH: &str = "CODEWHALE_CLOUD_FACTS_PATH";
 const CI_MARKERS: &[&str] = &[
     "CI",
+    "CONTINUOUS_INTEGRATION",
     "GITHUB_ACTIONS",
     "GITLAB_CI",
     "BUILDKITE",
     "CIRCLECI",
     "JENKINS_URL",
+    "TRAVIS",
     "TEAMCITY_VERSION",
     "TF_BUILD",
+    "CODEBUILD_BUILD_ID",
 ];
 
 /// Resolved runtime settings (config + env).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub enabled: bool,
+    pub registry_enabled: bool,
     pub channel: String,
     pub url: Option<String>,
     pub ttl_secs: u64,
@@ -88,6 +90,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: false,
+            registry_enabled: false,
             channel: "stable".to_string(),
             url: None,
             ttl_secs: DEFAULT_TTL_SECS,
@@ -112,6 +115,7 @@ impl Settings {
     pub fn resolve(mut self) -> Self {
         if let Some(enabled) = env_truthy(ENV_ENABLED) {
             self.enabled = enabled;
+            self.registry_enabled = enabled;
         }
         if let Ok(channel) = std::env::var(ENV_CHANNEL) {
             let channel = channel.trim();
@@ -133,6 +137,7 @@ impl Settings {
         }
         if hard_disabled() {
             self.enabled = false;
+            self.registry_enabled = false;
         }
         self.ttl_secs = self.ttl_secs.max(60);
         self
@@ -244,6 +249,15 @@ fn source_identity(settings: &Settings, keys: &[TrustedKey]) -> Result<String, R
     ))
 }
 
+fn overlay_identity(settings: &Settings, keys: &[TrustedKey]) -> Result<String, RefreshError> {
+    let registry = RegistrySettings::from_facts(settings);
+    Ok(format!(
+        "{}\n{}\n{registry:?}",
+        source_identity(settings, keys)?,
+        settings.enabled
+    ))
+}
+
 /// Publish admitted settings synchronously, before spawning work. Refreshing
 /// an old Settings value can never re-enable or change this authority.
 pub fn configure(settings: &Settings) {
@@ -251,27 +265,31 @@ pub fn configure(settings: &Settings) {
 }
 
 fn configure_with_keys(settings: &Settings, keys: &[TrustedKey]) {
-    if !settings.enabled || hard_disabled() {
+    if !(settings.enabled || settings.registry_enabled) || hard_disabled() {
         overlay::configure(false, "");
         return;
     }
-    let identity = match source_identity(settings, keys) {
+    let identity = match overlay_identity(settings, keys) {
         Ok(identity) => identity,
         Err(_) => {
             overlay::configure(false, "");
             return;
         }
     };
-    if let Some(ticket) = overlay::configure(true, &identity)
-        && !keys
-            .iter()
-            .any(|key| key.status == codewhale_config::cloud_facts::KeyStatus::Active)
+    let Some(ticket) = overlay::configure(true, &identity) else {
+        return;
+    };
+    if !keys
+        .iter()
+        .any(|key| key.status == codewhale_config::cloud_facts::KeyStatus::Active)
     {
         overlay::publish(
             &ticket,
             None,
             state_status(CloudFactsState::Inert, None, ""),
         );
+    } else if !settings.enabled && overlay::status().state != CloudFactsState::Off {
+        overlay::publish(&ticket, None, CloudFactsStatus::default());
     }
 }
 
@@ -279,7 +297,7 @@ fn ticket(
     settings: &Settings,
     keys: &[TrustedKey],
 ) -> Result<overlay::OverlayTicket, RefreshError> {
-    if !settings.enabled || hard_disabled() {
+    if !(settings.enabled || settings.registry_enabled) || hard_disabled() {
         return Err(RefreshError::Disabled);
     }
     if !keys
@@ -288,7 +306,7 @@ fn ticket(
     {
         return Err(RefreshError::Inert);
     }
-    overlay::current_ticket(&source_identity(settings, keys)?).ok_or(RefreshError::Superseded)
+    overlay::current_ticket(&overlay_identity(settings, keys)?).ok_or(RefreshError::Superseded)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -464,7 +482,7 @@ impl std::fmt::Display for RefreshError {
         match self {
             Self::Disabled => write!(f, "cloud facts disabled"),
             Self::Inert => write!(f, "no active trusted key"),
-            Self::Suppressed => write!(f, "production network fetch suppressed by CI"),
+            Self::Suppressed => write!(f, "network downloads disabled by the environment"),
             Self::Superseded => write!(f, "facts settings changed before publication"),
             Self::InvalidSettings(e) => write!(f, "invalid settings: {e}"),
             Self::BackingOff { until } => write!(f, "backing off until {until}"),
@@ -614,6 +632,17 @@ pub fn maybe_load_persisted_cache(settings: &Settings) -> Option<u64> {
 fn maybe_load_persisted_cache_with_keys(settings: &Settings, keys: &[TrustedKey]) -> Option<u64> {
     let ticket = ticket(settings, keys).ok()?;
     registry::load_cached_registry(&RegistrySettings::from_facts(settings), &ticket, keys);
+    load_cached_facts(settings, &ticket, keys)
+}
+
+fn load_cached_facts(
+    settings: &Settings,
+    ticket: &overlay::OverlayTicket,
+    keys: &[TrustedKey],
+) -> Option<u64> {
+    if !settings.enabled || !overlay::is_current(ticket) {
+        return None;
+    }
     let cache = cache_for(settings, keys).ok()?;
     if cache.envelope.is_empty() {
         return None;
@@ -628,15 +657,7 @@ fn maybe_load_persisted_cache_with_keys(settings: &Settings, keys: &[TrustedKey]
     ) {
         Ok(mut verified) => {
             verified.stale |= now.saturating_sub(cache.fetched_at) >= settings.ttl_secs;
-            publish_verified(
-                &ticket,
-                &verified,
-                FactsOrigin::DiskCache,
-                &cache,
-                None,
-                now,
-            )
-            .ok()
+            publish_verified(ticket, &verified, FactsOrigin::DiskCache, &cache, None, now).ok()
         }
         Err(reason) => {
             // Retain the channel's rollback floor, replacing the rejected body
@@ -645,7 +666,7 @@ fn maybe_load_persisted_cache_with_keys(settings: &Settings, keys: &[TrustedKey]
             rejected.envelope.clear();
             rejected.etag = None;
             overlay::publish_with(
-                &ticket,
+                ticket,
                 None,
                 state_status(
                     CloudFactsState::Rejected {
@@ -738,10 +759,28 @@ async fn fetch_limited(
 
 /// Uses only admitted settings; callers must configure synchronously first.
 pub async fn refresh(settings: &Settings, force: bool) -> Result<RefreshOutcome, RefreshError> {
-    if let Ok(admitted) = ticket(settings, codewhale_config::cloud_facts::TRUSTED_KEYS) {
-        registry::spawn_registry_refresh(RegistrySettings::from_facts(settings), admitted, None);
+    if !settings.enabled {
+        return Err(RefreshError::Disabled);
     }
-    refresh_with_keys(settings, force, codewhale_config::cloud_facts::TRUSTED_KEYS).await
+    let (facts, registry) = tokio::join!(
+        refresh_with_keys(settings, force, codewhale_config::cloud_facts::TRUSTED_KEYS),
+        refresh_registry(settings),
+    );
+    tracing::debug!(target: "cloud_facts", ?registry, "registry refresh settled");
+    facts
+}
+
+pub async fn refresh_registry(settings: &Settings) -> Result<Option<u64>, RefreshError> {
+    let keys = codewhale_config::cloud_facts::TRUSTED_KEYS;
+    let admitted = ticket(settings, keys)?;
+    registry::refresh_registry_using(
+        &RegistrySettings::from_facts(settings),
+        &admitted,
+        keys,
+        registry::network_suppressed() || !registry::remote_allowed(settings),
+        fetch_limited,
+    )
+    .await
 }
 async fn refresh_with_keys(
     settings: &Settings,
@@ -765,6 +804,9 @@ where
     F: FnOnce(String, Option<String>) -> Fut,
     Fut: std::future::Future<Output = Result<Fetched, RefreshError>>,
 {
+    if !settings.enabled {
+        return Err(RefreshError::Disabled);
+    }
     let ticket = admitted.map(Ok).unwrap_or_else(|| ticket(settings, keys))?;
     let _ = self::ticket(settings, keys)?;
     if !overlay::is_current(&ticket) {
@@ -989,19 +1031,44 @@ pub fn spawn_background_refresh(
     settings: Settings,
     on_update: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
+    spawn_background_refresh_if_enabled(settings, on_update, true);
+}
+
+pub fn spawn_background_refresh_if_enabled(
+    settings: Settings,
+    on_update: Option<Arc<dyn Fn() + Send + Sync>>,
+    automatic: bool,
+) {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
     let Ok(admitted) = ticket(&settings, codewhale_config::cloud_facts::TRUSTED_KEYS) else {
         return;
     };
-    registry::spawn_registry_refresh(
+    registry::spawn_registry_worker(
         RegistrySettings::from_facts(&settings),
         admitted.clone(),
         on_update.clone(),
+        automatic && registry::remote_allowed(&settings),
     );
-    if settings.local_path.is_none() && fetch_suppressed() {
+    if !settings.enabled {
         return;
     }
     tokio::spawn(async move {
         let before = overlay::snapshot().generation;
+        let cached = settings.clone();
+        let source = admitted.clone();
+        if let Err(err) = off_runtime(move || {
+            Ok(load_cached_facts(
+                &cached,
+                &source,
+                codewhale_config::cloud_facts::TRUSTED_KEYS,
+            ))
+        })
+        .await
+        {
+            tracing::debug!(target: "cloud_facts", %err, "cloud facts cache unavailable");
+        }
         let outcome = refresh_using(
             &settings,
             false,

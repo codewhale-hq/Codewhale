@@ -18,3 +18,16 @@ pub(super) fn record_work_tree_scan() {
 pub fn work_tree_scans() -> usize {
     WORK_TREE_SCANS.load(Ordering::SeqCst)
 }
+
+impl crate::repo::SnapshotRepo {
+    pub(super) fn measure_store_size(&self) -> std::io::Result<u64> {
+        #[cfg(test)]
+        if FAIL_MEASUREMENT.load(Ordering::SeqCst) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "simulated store size measurement failure",
+            ));
+        }
+        super::super::size::store_size_bytes(&self.git_dir)
+    }
+}

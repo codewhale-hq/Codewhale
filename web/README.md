@@ -115,6 +115,7 @@ web/
 │       ├── github/feed/route.ts   cached JSON endpoint
 │       └── admin/                 login, logout, post (MAINTAINER_TOKEN-gated)
 ├── data/
+│   ├── early-models.json       models we list before Models.dev does; edit with `npm run early-model`
 │   └── latest-published-release.json  manually advanced only after publication
 ├── components/
 │   ├── native-terminal-gallery.tsx  six captured native terminal views
@@ -133,6 +134,7 @@ web/
 │   ├── install-guide.generated.ts GENERATED at build/test time, untracked
 │   ├── facts-drift.ts          runtime re-derivation for the drift cron
 │   ├── community-agent.ts      digest cron task and draft store
+│   ├── model-list.ts           /api/models/catalog.json and its refresh job (docs/CATALOG_REFRESH.md)
 │   └── kv.ts                   Cloudflare KV access via OpenNext bindings
 ├── scripts/
 │   ├── derive-facts.mjs        prebuild: repo sources → lib/facts.generated.ts

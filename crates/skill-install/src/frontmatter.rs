@@ -216,19 +216,19 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
     let body = &rest[end + 3..];
 
     let mut metadata = HashMap::new();
-    let indentation = |line: &str| line.chars().take_while(|ch| ch.is_whitespace()).count();
     let lines: Vec<&str> = frontmatter.lines().collect();
     let mut i = 0;
     let mut maps: Vec<(usize, String)> = Vec::new();
     while i < lines.len() {
         let raw = lines[i];
-        let line = yaml_trim(raw);
+        let raw_leading = yaml_trim_start(raw);
+        let line = yaml_trim_end(raw_leading);
         if line.is_empty() || line.starts_with('#') {
             i += 1;
             continue;
         }
-        if let Some((key, value)) = line.split_once(':') {
-            let indent = indentation(raw);
+        if let Some((key, raw_after_colon)) = raw_leading.split_once(':') {
+            let indent = line_indentation(raw);
             while maps
                 .last()
                 .is_some_and(|(parent_indent, _)| *parent_indent >= indent)
@@ -239,7 +239,8 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
             let key = maps
                 .last()
                 .map_or_else(|| key.clone(), |(_, parent)| format!("{parent}.{key}"));
-            let raw_value = yaml_trim(value);
+            let raw_value_preserved = yaml_trim_start(raw_after_colon);
+            let raw_value = yaml_trim_end(raw_value_preserved);
             let (value, had_inline_comment) =
                 if raw_value.starts_with(['"', '\'', '[', '{', '&', '!']) {
                     (raw_value, false)
@@ -251,7 +252,7 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
             // optionally with chomping: >-, >+, |-, |+
             if let Some((is_folded, chomp, explicit_indent)) = parse_block_scalar_header(value) {
                 // Determine the base indentation from the key line
-                let base_indent = indentation(raw);
+                let base_indent = line_indentation(raw);
                 let mut block_lines: Vec<&str> = Vec::new();
                 let mut content_indent: Option<usize> = explicit_indent.map(|n| base_indent + n);
                 i += 1;
@@ -263,7 +264,7 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
                         i += 1;
                         continue;
                     }
-                    let line_indent = indentation(raw_line);
+                    let line_indent = line_indentation(raw_line);
                     let outdented_comment = content_indent.is_some_and(|expected| {
                         line_indent < expected && yaml_trim(raw_line).starts_with('#')
                     });
@@ -290,7 +291,7 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
                         if raw.is_empty() {
                             ""
                         } else {
-                            let indent = indentation(raw);
+                            let indent = line_indentation(raw);
                             let strip = std::cmp::min(indent, content_indent);
                             let byte = raw.char_indices().nth(strip).map_or(raw.len(), |(i, _)| i);
                             &raw[byte..]
@@ -346,7 +347,7 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
                 metadata.insert(key, description);
             } else if value.is_empty()
                 && next_non_comment_index(&lines, i + 1).is_some_and(|next_idx| {
-                    indentation(lines[next_idx]) >= indent
+                    line_indentation(lines[next_idx]) >= indent
                         && is_block_sequence_item(lines[next_idx])
                 })
             {
@@ -357,7 +358,7 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
                 i += 1;
                 while let Some(next_idx) = next_non_comment_index(&lines, i) {
                     let next = lines[next_idx];
-                    if indentation(next) < indent || !is_block_sequence_item(next) {
+                    if line_indentation(next) < indent || !is_block_sequence_item(next) {
                         break;
                     }
                     let item = yaml_trim(&yaml_trim(next)[1..]);
@@ -389,9 +390,46 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
                 }
                 metadata.insert(key, items.join(", "));
             } else if value.is_empty()
+                && let Some(next) = next_non_comment_index(&lines, i + 1)
+                && line_indentation(lines[next]) > indent
+                && yaml_trim_start(lines[next]).starts_with('[')
+            {
+                let (sequence, end) =
+                    collect_flow_sequence(yaml_trim_start(lines[next]), &lines, next);
+                metadata.insert(key.clone(), parse_flow_sequence(&key, &sequence)?);
+                i = end;
+            } else if value.is_empty()
+                && let Some((parsed, next_i, _)) =
+                    next_non_comment_index(&lines, i + 1).and_then(|next_idx| {
+                        let next = lines[next_idx];
+                        (line_indentation(next) > indent)
+                            .then(|| {
+                                parse_quoted_scalar(
+                                    yaml_trim_start(next),
+                                    &lines,
+                                    next_idx + 1,
+                                    indent,
+                                )
+                            })
+                            .flatten()
+                            .filter(|(_, after_i, is_multiline)| {
+                                *is_multiline
+                                    && !next_non_comment_index(&lines, *after_i)
+                                        .is_some_and(|idx| line_indentation(lines[idx]) > indent)
+                            })
+                    })
+            {
+                let parsed = if key == "tools" {
+                    normalize_tools_scalar(parsed)
+                } else {
+                    parsed
+                };
+                metadata.insert(key, parsed);
+                i = next_i;
+            } else if value.is_empty()
                 && next_non_comment_index(&lines, i + 1).is_some_and(|next_idx| {
                     let next = lines[next_idx];
-                    indentation(next) > indent && is_next_line_scalar(yaml_trim(next))
+                    line_indentation(next) > indent && is_next_line_scalar(yaml_trim(next))
                 })
             {
                 let first_idx = next_non_comment_index(&lines, i + 1).unwrap();
@@ -409,7 +447,7 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
                     if stripped.len() == first_raw.len() {
                         while let Some(next) = lines.get(i) {
                             let trimmed = yaml_trim(next);
-                            if trimmed.is_empty() || indentation(next) <= indent {
+                            if trimmed.is_empty() || line_indentation(next) <= indent {
                                 break;
                             }
                             if !trimmed.starts_with('#') {
@@ -439,41 +477,37 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
             } else if value.starts_with('[') {
                 // Reuse the installed YAML reader for quoted flow items rather
                 // than splitting commas inside quoted tool names or aliases.
-                let documents = yaml_rust2::YamlLoader::load_from_str(value)
-                    .map_err(|err| format!("invalid frontmatter sequence `{key}`: {err}"))?;
-                let items = documents
-                    .first()
-                    .and_then(yaml_rust2::Yaml::as_vec)
-                    .ok_or_else(|| format!("frontmatter `{key}` must be a flow sequence"))?;
-                let values: Result<Vec<_>, _> = items
-                    .iter()
-                    .map(|item| {
-                        item.as_str().ok_or_else(|| {
-                            format!("frontmatter `{key}` sequence items must be strings")
-                        })
-                    })
-                    .collect();
-                metadata.insert(key, values?.join(", "));
-                i += 1;
+                let (seq_raw, next_i) = collect_flow_sequence(raw_value_preserved, &lines, i);
+                metadata.insert(key.clone(), parse_flow_sequence(&key, &seq_raw)?);
+                i = next_i;
             } else {
-                let quoted = value
-                    .starts_with(['"', '\''])
-                    .then(|| yaml_rust2::YamlLoader::load_from_str(value).ok())
-                    .flatten()
-                    .and_then(|documents| match documents.as_slice() {
-                        [yaml_rust2::Yaml::String(text)] => Some(text.clone()),
-                        _ => None,
-                    });
-                let unquoted = match value {
-                    v if (v.starts_with('"') && v.ends_with('"') && v.len() >= 2)
-                        || (v.starts_with('\'') && v.ends_with('\'') && v.len() >= 2) =>
-                    {
-                        &v[1..v.len() - 1]
-                    }
-                    _ => value,
+                let (text, next_i) = if let Some((parsed, next_i, is_multiline)) =
+                    parse_quoted_scalar(raw_value_preserved, &lines, i + 1, indent).filter(
+                        |(_, after_i, _)| {
+                            *after_i == i + 1
+                                || !next_non_comment_index(&lines, *after_i)
+                                    .is_some_and(|idx| line_indentation(lines[idx]) > indent)
+                        },
+                    ) {
+                    let parsed = if key == "tools" && is_multiline {
+                        normalize_tools_scalar(parsed)
+                    } else {
+                        parsed
+                    };
+                    (parsed, next_i)
+                } else {
+                    let unquoted = match value {
+                        v if (v.starts_with('"') && v.ends_with('"') && v.len() >= 2)
+                            || (v.starts_with('\'') && v.ends_with('\'') && v.len() >= 2) =>
+                        {
+                            &v[1..v.len() - 1]
+                        }
+                        _ => value,
+                    };
+                    (unquoted.to_string(), i + 1)
                 };
-                i += 1;
-                let mut text = quoted.unwrap_or_else(|| unquoted.to_string());
+                i = next_i;
+                let mut text = text;
                 // Wrapped plain scalars continue at a deeper indentation.
                 // A colon in that continuation belongs to the value, not a
                 // new metadata key. Quoted/flow values retain their grammar.
@@ -483,7 +517,7 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
                 {
                     while let Some(next) = lines.get(i) {
                         let trimmed = yaml_trim(next);
-                        if trimmed.is_empty() || indentation(next) <= indentation(raw) {
+                        if trimmed.is_empty() || line_indentation(next) <= line_indentation(raw) {
                             break;
                         }
                         if !trimmed.starts_with('#') {
@@ -510,8 +544,259 @@ pub fn parse_frontmatter(content: &str) -> std::result::Result<Option<Frontmatte
     Ok(Some((metadata, body)))
 }
 
+fn line_indentation(line: &str) -> usize {
+    line.chars().take_while(|ch| ch.is_whitespace()).count()
+}
+
+#[derive(Default)]
+struct FlowSequenceScanner {
+    depth: usize,
+    in_double: bool,
+    in_single: bool,
+    expect_value: bool,
+    after_json_key: bool,
+}
+
+impl FlowSequenceScanner {
+    fn scan_line(&mut self, line: &str) -> bool {
+        let mut escaped = false;
+        let mut prev_ws = true;
+        let mut chars = line.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if self.in_double {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    self.in_double = false;
+                    self.after_json_key = true;
+                    prev_ws = false;
+                }
+            } else if self.in_single {
+                if ch == '\'' {
+                    if chars.peek() == Some(&'\'') {
+                        chars.next();
+                    } else {
+                        self.in_single = false;
+                        self.after_json_key = true;
+                        prev_ws = false;
+                    }
+                }
+            } else if ch == '#' && prev_ws {
+                for next in chars.by_ref() {
+                    if next == '\r' {
+                        prev_ws = true;
+                        break;
+                    }
+                }
+            } else if matches!(ch, ' ' | '\t' | '\r') {
+                prev_ws = true;
+            } else if self.expect_value && ch == '"' {
+                self.in_double = true;
+                self.expect_value = false;
+                self.after_json_key = false;
+            } else if self.expect_value && ch == '\'' {
+                self.in_single = true;
+                self.expect_value = false;
+                self.after_json_key = false;
+            } else if self.expect_value && matches!(ch, '&' | '!') {
+                if ch == '!' && chars.peek() == Some(&'<') {
+                    chars.next();
+                    while let Some(&next) = chars.peek() {
+                        if matches!(next, ' ' | '\t' | '\r') {
+                            break;
+                        }
+                        chars.next();
+                        if next == '>' {
+                            break;
+                        }
+                    }
+                } else {
+                    while let Some(&next) = chars.peek() {
+                        if matches!(next, ' ' | '\t' | '\r' | ',' | '[' | ']' | '{' | '}') {
+                            break;
+                        }
+                        chars.next();
+                    }
+                }
+                self.after_json_key = false;
+                prev_ws = false;
+            } else if ch == '[' {
+                self.depth += 1;
+                self.expect_value = true;
+                self.after_json_key = false;
+                prev_ws = false;
+            } else if ch == ']' {
+                self.depth = self.depth.saturating_sub(1);
+                self.expect_value = false;
+                self.after_json_key = true;
+                prev_ws = false;
+                if self.depth == 0 {
+                    return true;
+                }
+            } else if ch == '}' {
+                self.expect_value = false;
+                self.after_json_key = true;
+                prev_ws = false;
+            } else if matches!(ch, ',' | '{')
+                || (ch == ':'
+                    && (self.after_json_key
+                        || chars.peek().is_none_or(|next| {
+                            matches!(next, ' ' | '\t' | '\r' | ',' | ']' | '}')
+                        })))
+                || (ch == '?'
+                    && self.expect_value
+                    && chars
+                        .peek()
+                        .is_none_or(|next| matches!(next, ' ' | '\t' | '\r')))
+            {
+                self.expect_value = true;
+                self.after_json_key = false;
+                prev_ws = false;
+            } else {
+                self.expect_value = false;
+                self.after_json_key = false;
+                prev_ws = false;
+            }
+        }
+        false
+    }
+}
+
+fn collect_flow_sequence(first_line: &str, lines: &[&str], start_idx: usize) -> (String, usize) {
+    let mut buf = String::from(first_line);
+    let mut idx = start_idx + 1;
+    let mut scanner = FlowSequenceScanner::default();
+    if scanner.scan_line(first_line) {
+        return (buf, idx);
+    }
+    while let Some(raw) = lines.get(idx) {
+        buf.push('\n');
+        buf.push_str(raw);
+        idx += 1;
+        if scanner.scan_line(raw) {
+            return (buf, idx);
+        }
+    }
+    (buf, idx)
+}
+
+fn is_boolean_frontmatter_key(key: &str) -> bool {
+    matches!(
+        key,
+        "disable-model-invocation"
+            | "user-invocable"
+            | "allow_implicit_invocation"
+            | "explicit_only"
+    )
+}
+
+fn is_blank_tools_value(value: &str) -> bool {
+    value
+        .split([',', ' ', '\t', '\n', '\r'])
+        .all(|tool| tool.trim().trim_matches(['[', ']', '"', '\'']).is_empty())
+}
+
+fn normalize_tools_scalar(value: String) -> String {
+    if is_blank_tools_value(&value) {
+        "[]".to_string()
+    } else {
+        value.replace(['\r', '\n'], " ")
+    }
+}
+
+fn parse_flow_sequence(key: &str, value: &str) -> Result<String, String> {
+    let documents = yaml_rust2::YamlLoader::load_from_str(value)
+        .map_err(|err| format!("invalid frontmatter sequence `{key}`: {err}"))?;
+    let items = documents
+        .first()
+        .and_then(yaml_rust2::Yaml::as_vec)
+        .ok_or_else(|| format!("frontmatter `{key}` must be a flow sequence"))?;
+    let values: Result<Vec<_>, _> = items
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .ok_or_else(|| format!("frontmatter `{key}` sequence items must be strings"))
+        })
+        .collect();
+    let joined = values?.join(", ");
+    if key == "tools" && is_blank_tools_value(&joined) {
+        return Ok("[]".to_string());
+    }
+    if is_boolean_frontmatter_key(key) {
+        return Ok(String::new());
+    }
+    Ok(joined)
+}
+
+fn find_quoted_scalar_close(line: &str, quote: char) -> (bool, bool) {
+    let mut chars = line.chars().peekable();
+    let mut escaped = false;
+    let mut saw_cr = false;
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            saw_cr = true;
+        }
+        if quote == '"' {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                return (true, saw_cr);
+            }
+        } else if ch == '\'' {
+            if chars.peek() == Some(&'\'') {
+                chars.next();
+            } else {
+                return (true, saw_cr);
+            }
+        }
+    }
+    (false, saw_cr)
+}
+
+fn parse_quoted_scalar(
+    first_line: &str,
+    lines: &[&str],
+    next_idx: usize,
+    key_indent: usize,
+) -> Option<(String, usize, bool)> {
+    let quote = first_line.chars().next()?;
+    if !matches!(quote, '"' | '\'') {
+        return None;
+    }
+    let mut buf = String::from(first_line);
+    let mut idx = next_idx;
+    let (mut closed, mut has_line_break) =
+        find_quoted_scalar_close(&first_line[quote.len_utf8()..], quote);
+    while !closed {
+        let raw = lines.get(idx)?;
+        let trimmed = yaml_trim(raw);
+        if !trimmed.is_empty() && line_indentation(raw) <= key_indent {
+            return None;
+        }
+        has_line_break = true;
+        buf.push('\n');
+        buf.push_str(raw);
+        idx += 1;
+        let (now_closed, saw_cr) = find_quoted_scalar_close(raw, quote);
+        closed = now_closed;
+        has_line_break |= saw_cr;
+    }
+    match yaml_rust2::YamlLoader::load_from_str(&buf).as_deref() {
+        Ok([yaml_rust2::Yaml::String(text)]) => Some((text.clone(), idx, has_line_break)),
+        _ => None,
+    }
+}
+
 fn yaml_trim(value: &str) -> &str {
     value.trim_matches([' ', '\t'])
+}
+
+fn yaml_trim_start(value: &str) -> &str {
+    value.trim_start_matches([' ', '\t'])
 }
 
 fn yaml_trim_end(value: &str) -> &str {
@@ -846,10 +1131,204 @@ dependencies:
         )
         .unwrap()
         .unwrap();
+        assert_eq!(wrapped["description"], "first line second line");
+    }
+
+    #[test]
+    fn multiline_flow_sequences_and_quoted_scalars_parse_cleanly() {
+        let (metadata, _) = parse_frontmatter(
+            "---\nname: demo\ndescription: \"Use when:\n  reviewing pull requests\n\n  with \\\"strict\\\" checks\" # trailing\nargument-hint: 'line one\n  ''quoted'' two'\nallowed-tools: [\n  \"Read\", # read files\n  'Bash(ls *)',\n  \"Grep, [Glob]\"\n] # end\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            metadata["description"],
+            "Use when: reviewing pull requests\nwith \"strict\" checks"
+        );
+        assert_eq!(metadata["argument-hint"], "line one 'quoted' two");
+        assert_eq!(metadata["allowed-tools"], "Read, Bash(ls *), Grep, [Glob]");
+
+        let (nested, _) = parse_frontmatter(
+            "---\nname: real\nmetadata:\n  \"multi\n  key\": \"1\"\n  name: evil\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(nested["name"], "real");
+
+        let (unclosed, _) =
+            parse_frontmatter("---\ndescription: \"unclosed\nname: real\n---\nbody")
+                .unwrap()
+                .unwrap();
+        assert_eq!(unclosed["name"], "real");
+
+        assert!(parse_frontmatter("---\nname: demo\nallowed-tools: [\n  Read\n---\nbody").is_err());
+
+        let (escaped_space, _) = parse_frontmatter(
+            "---\nname: demo\naliases-for: \"alpha\\ \n  beta\"\ndescription:\n  \"gamma\\ \n  delta\"\nlicense: \"one\\\n  two\"\nallowed-tools: [\n  C#, # comment with ] bracket\n  F#\n]\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(escaped_space["aliases-for"], "alpha  beta");
+        assert_eq!(escaped_space["description"], "gamma  delta");
+        assert_eq!(escaped_space["license"], "onetwo");
+        assert_eq!(escaped_space["allowed-tools"], "C#, F#");
+
+        let (plain_quotes, _) = parse_frontmatter(
+            "---\nallowed-tools: [Bash(echo it's-ready), Bash(echo \"ok\"), \"Grep, [Glob]\"]\nname: demo\ndescription: A valid skill\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plain_quotes["name"], "demo");
+        assert_eq!(plain_quotes["description"], "A valid skill");
+        assert_eq!(
+            plain_quotes["allowed-tools"],
+            "Bash(echo it's-ready), Bash(echo \"ok\"), Grep, [Glob]"
+        );
+
+        let (anchored_flow, _) = parse_frontmatter(
+            "---\nallowed-tools: [&search \"Grep [Glob\", !!str 'Read [Write', !<tag:yaml.org,2002:str> \"Edit [View\", *search]\nname: demo\ndescription: A valid skill\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(anchored_flow["name"], "demo");
+        assert_eq!(anchored_flow["description"], "A valid skill");
+        assert_eq!(
+            anchored_flow["allowed-tools"],
+            "Grep [Glob, Read [Write, Edit [View, Grep [Glob"
+        );
+
+        let (bool_seq, _) = parse_frontmatter(
+            "---\nname: demo\ndescription: Routing\ndisable-model-invocation: [\n  \"false\"\n]\nuser-invocable: [\n  \"true\"\n]\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            parse_frontmatter_bool(&bool_seq["disable-model-invocation"]),
+            None
+        );
+        assert_eq!(parse_frontmatter_bool(&bool_seq["user-invocable"]), None);
         assert!(
-            !wrapped
-                .get("description")
-                .is_some_and(|d| d.starts_with('"'))
+            validate_skill_frontmatter(Some(&bool_seq), None, SkillValidationMode::Strict).is_err()
+        );
+
+        let (comment_only_tools, _) = parse_frontmatter(
+            "---\nname: agent\ndescription: Read-only\ntools: [\n  # No tools\n]\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(comment_only_tools["tools"], "[]");
+        let (blank_item_tools, _) = parse_frontmatter(
+            "---\nname: agent\ndescription: Read-only\ntools: [\n  \"\"\n]\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(blank_item_tools["tools"], "[]");
+        let (inline_nested_malformed, _) = parse_frontmatter(
+            "---\nname: demo\ndescription: \"Review\n  metadata: # \"\n    name: other\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(inline_nested_malformed["name"], "demo");
+        assert_eq!(inline_nested_malformed["metadata.name"], "other");
+        let (single_empty_tools, _) =
+            parse_frontmatter("---\nname: demo\ndescription: Routing\ntools: []\n---\nbody")
+                .unwrap()
+                .unwrap();
+        assert_eq!(single_empty_tools["tools"], "[]");
+        let (blank_inline_tools, _) = parse_frontmatter(
+            "---\nname: agent\ndescription: Read-only\ntools: \"\n  \"\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(blank_inline_tools["tools"], "[]");
+        let (blank_next_tools, _) = parse_frontmatter(
+            "---\nname: agent\ndescription: Read-only\ntools:\n  \"\n  \"\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(blank_next_tools["tools"], "[]");
+        let (multiline_read_tools, _) = parse_frontmatter(
+            "---\nname: agent\ndescription: Read-only\ntools: \"Read\n\n  Grep\"\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(multiline_read_tools["tools"], "Read Grep");
+        let (single_next_empty_tools, _) = parse_frontmatter(
+            "---\nname: agent\ndescription: Read-only\ntools:\n  \"\"\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(single_next_empty_tools["tools"], "");
+        let (quoted_then_opt_out, _) = parse_frontmatter(
+            "---\nname: demo\ndescription:\n  \"Review\"\n  disable-model-invocation: true\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(quoted_then_opt_out["description"], "Review");
+        assert_eq!(quoted_then_opt_out["disable-model-invocation"], "true");
+        assert!(
+            parse_frontmatter(
+                "---\nname: demo\ndescription: Review\nallowed-tools: [Read,# note ]\n  Grep]\n---\nbody",
+            )
+            .is_err()
+        );
+        let (cr_comment_seq, _) = parse_frontmatter(
+            "---\nallowed-tools: [Read, # note\rGrep]\nname: demo\ndescription: Review\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(cr_comment_seq["allowed-tools"], "Read, Grep");
+        assert_eq!(cr_comment_seq["name"], "demo");
+        let (cr_anchor_seq, _) = parse_frontmatter(
+            "---\nallowed-tools: [&tool\r\"Read [Write\"]\nname: demo\ndescription: Review\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(cr_anchor_seq["allowed-tools"], "Read [Write");
+        assert_eq!(cr_anchor_seq["name"], "demo");
+        let (cr_empty_tools, _) = parse_frontmatter(
+            "---\nname: agent\ndescription: Read-only\ntools: [\r  # No tools\r]\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(cr_empty_tools["tools"], "[]");
+        let (cr_trailing_empty_list, _) = parse_frontmatter(
+            "---\nname: agent\ndescription: General\ntools: []\r  # comment\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(cr_trailing_empty_list["tools"], "[]");
+        let (cr_trailing_empty_quote, _) = parse_frontmatter(
+            "---\nname: agent\ndescription: General\ntools: \"\"\r  # comment\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(cr_trailing_empty_quote["tools"], "");
+        let (cr_next_line_blank, _) = parse_frontmatter(
+            "---\nname: agent\ndescription: Read-only\ntools:\n  \"\r  \"\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(cr_next_line_blank["tools"], "[]");
+
+        let (nested_malformed, _) = parse_frontmatter(
+            "---\nname: demo\ndescription: Routing\nmetadata:\n  \"first\n  second\"\n  name: other\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(nested_malformed["name"], "demo");
+        assert_eq!(nested_malformed["metadata.name"], "other");
+
+        let (indented_tools, _) = parse_frontmatter(
+            "---\nname: demo\ndescription: Search files\ntools:\n  [Read, Glob]\n---\nbody",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(indented_tools["name"], "demo");
+        assert_eq!(indented_tools["description"], "Search files");
+        assert_eq!(indented_tools["tools"], "Read, Glob");
+        assert!(
+            parse_frontmatter("---\nname: demo\ntools:\n  [*unknown, Glob]\n---\nbody").is_err()
         );
     }
 }

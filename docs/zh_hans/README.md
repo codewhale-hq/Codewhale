@@ -1,5 +1,8 @@
 # Codewhale 简体中文文档阅读指南
 
+> 英文原文：[README.md](../README.md)。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
+
 > 这里是简体中文用户阅读 Codewhale 文档的入口。英文原版文档在文档根目录 [`docs/`](../)下，英文入口见 [docs/README.md](../README.md)。
 > 本文档按经验水平组织阅读路径，并跟踪各文档的翻译状态。
 > 下文的阅读顺序建议仅代表文档维护者的个人看法，与 Codewhale 官方立场无关。
@@ -30,7 +33,7 @@
 7. [ACCESSIBILITY.md](./ACCESSIBILITY.md) —— 无障碍与低动态模式、对比度与屏幕阅读器
 8. [PET_MODE.md](./PET_MODE.md) —— 鲸鱼视图：`/whale` 让每个终端显示一头鲸鱼，一眼看清工作中、等你、完成或失败，按需查看回复与智能体
 9. [RECEIPTS.md](./RECEIPTS.md) —— 回执：查看一个会话改了哪些文件、运行了哪些命令、谁批准了什么，以及哪些操作未经询问就运行
-10. [AUTO_REVIEW.md](./AUTO_REVIEW.md) —— Auto-Review：让 Codewhale 自己审查工具调用，安全的直接运行、危险的带理由阻断、拿不准的交给第二个模型
+10. [AUTO_REVIEW.md](./AUTO_REVIEW.md) —— Auto-Review：让 Codewhale 自己审核工具调用，安全的直接运行、危险的带理由阻断、拿不准的交给第二个模型
 
 ## 三、进阶用户（已经有充足了解，追求效率、安全与定制）
 
@@ -89,13 +92,31 @@
 21. [TOOL_LIFECYCLE.md](./TOOL_LIFECYCLE.md) —— 工具面生命周期策略（v0.8.53，历史设计记录，非当前运行时文档）
 22. [GITHUB_ACTION.md](./GITHUB_ACTION.md) —— GitHub PR 审查机器人：用 Action 在自己的仓库里搭建代码审查工作流
 
-> 我们强烈建议，成为 Codewhale 贡献者之前，您需要具备一定的英语阅读能力。如果您在英语方面较为薄弱，当然可以使用 LLM 来翻译。但是在 LLM 翻译完原文之后，建议您强忍着看不懂外文的不适，即使皱着眉头，也要审查一遍 LLM 翻译后的语义是否与你的原文语义相同。LLM 幻觉是会把事情搞砸的。
+> 成为 Codewhale 贡献者之前，最好具备一定的英语阅读能力。
+> 英语薄弱也没关系，可以用 LLM 翻译。
+> 但 LLM 翻译完之后，要忍着看不懂外文的不适，把它的译文和原文逐段核对一遍语义是否一致。
+> LLM 幻觉会把事情搞砸。
 
 ---
 
+## 五、其他文档
+
+下面几页不在上面的阅读路径里，按需查阅。
+
+1. [MODELS_AND_PROVIDERS.md](./MODELS_AND_PROVIDERS.md) —— 提供商与模型的权威说明：数据存放在哪、模型 ID 如何解析、能力与价格如何生效
+2. [LOCAL_MODEL_REASONING.md](./LOCAL_MODEL_REASONING.md) —— 本地模型的思考强度控制与旧取值映射
+3. [CREATOR_MODE.md](./CREATOR_MODE.md) —— 创作者模式：为编写和测试插件而开的对话模式
+4. [EXTENSIONS.md](./EXTENSIONS.md) —— 实验性的 TypeScript 插件宿主：编写插件工具或命令
+5. [PLUGIN_MARKETPLACE.md](./PLUGIN_MARKETPLACE.md) —— 第一方插件市场与离线快照
+6. [SKILL_EVALUATION.md](./SKILL_EVALUATION.md) —— 如何评估一次技能改动
+7. [READ_MEDIA.md](./READ_MEDIA.md) —— `read_media` 操作指南
+8. [VOICE_INPUT.md](./VOICE_INPUT.md) —— 语音输入：用口述代替打字
+9. [NATIVE_RUNTIME.md](./NATIVE_RUNTIME.md) —— 原生运行时（Native Runtime）接入
+10. [CLASSROOM_INSTALL.md](./CLASSROOM_INSTALL.md) —— 面向 IT 管理员的教室 / 机房安装检查清单
+
 ## 翻译状态
 
-若想问询文档的翻译排期与逐篇状态，可在 [issue #5482](https://github.com/codewhale-hq/Codewhale/issues/5482) 跟踪。
+文档的翻译排期与逐篇状态原先在 [issue #5482](https://github.com/codewhale-hq/Codewhale/issues/5482) 跟踪，该 issue 已于 2026-09-29 关闭。
 
 截至 2026-09-29，本目录已收录上文列出的全部中文译文。译文可能落后于英文原版：请以各篇顶部的 `last synced with English revision` 日期为准，并对照英文原版核对命令、参数与配置项。
 
@@ -107,5 +128,5 @@
 - 中文文档会链接回英文原版，并标注 "last synced with English revision" 日期，让过期一目了然。
 - 旧位置的 `.zh-CN.md` 文件保留为重定向占位页，保留一个发布周期后移除。
 
-本文档更新于 2026 年 12 月 14 日
-Last Updated on December 14, 2026
+本文档更新于 2026 年 12 月 23 日
+Last Updated on December 23, 2026

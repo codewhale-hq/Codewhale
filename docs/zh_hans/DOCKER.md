@@ -1,7 +1,7 @@
 # Docker
 
 > 英文原文：[DOCKER.md](../DOCKER.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-09。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 Codewhale 每次发布都会把一个多架构的 Linux 镜像推到 GitHub Container
 Registry。
@@ -113,7 +113,7 @@ SSH 材料和本地 CA 证书的可选只读挂载；除非项目确实需要，
 
 ## 多个独立项目
 
-每个项目用一个具名状态卷，这样会话、配置、技能、记忆和离线队列就不会跨工作区
+每个项目用一个命名卷，这样会话、配置、技能、记忆和离线队列就不会跨工作区
 互相污染：
 
 ```bash
@@ -156,9 +156,9 @@ docker run --rm -it \
 
 需要 `sudo` 的引导脚本请用工具箱镜像。默认镜像不会提权。
 
-## 自定义 CA 证书与代理
+## 自定义 CA 证书与代理服务器
 
-企业代理、dev-sidecar、自签名内部服务这类场景，最好把受信任的 CA 证书固化进
+企业代理服务器、dev-sidecar、自签名内部服务这类场景，最好把受信任的 CA 证书固化进
 自定义工具箱镜像：
 
 ```dockerfile
@@ -220,7 +220,7 @@ docker run --rm -it \
 
 挂载 `/home/codewhale/.codewhale`，让会话、配置、技能、记忆和离线队列在容器
 重启后依然保留。镜像里也保留 `/home/codewhale/.deepseek` 以兼容旧版本。
-Docker 管理的具名卷是最稳妥的默认选择，因为 Docker 创建它时，会把属主设成
+Docker 管理的命名卷是最稳妥的默认选择，因为 Docker 创建它时，会把属主设成
 容器能写入的那个用户：
 
 ```bash
@@ -231,7 +231,7 @@ Docker 管理的具名卷是最稳妥的默认选择，因为 Docker 创建它�
 
 如果改为绑定挂载主机上已有的目录，镜像会以非 root 的 `codewhale` 用户运行，
 UID/GID 为 `1000:1000`。挂载的目录必须对该用户可写，否则启动时创建
-`.codewhale/tasks` 下的运行时目录可能会失败。在 Linux 主机上，要么用上面的具名卷，
+`.codewhale/tasks` 下的运行时目录可能会失败。在 Linux 主机上，要么用上面的命名卷，
 要么显式准备好绑定挂载：
 
 ```bash
@@ -245,7 +245,7 @@ docker run --rm -it \
 ```
 
 这条 `chown` 会改变主机上 `~/.codewhale` 目录的属主。如果不想让容器里的 UID
-拥有你的本地配置，就跳过它，改用具名卷。
+拥有你的本地配置，就跳过它，改用命名卷。
 
 ## 非交互 / 流水线用法
 
@@ -276,7 +276,7 @@ docker buildx build --platform linux/amd64,linux/arm64 -t codewhale .
 需要的 DBus 开发头文件。首次打开会运行 `cargo build --locked`，并安装
 rust-analyzer 和其他编辑器扩展。
 
-源码检出仍从主机挂载。Codewhale 状态和 Cargo 构建产物改用 Docker 具名卷。
+源码检出仍从主机挂载。Codewhale 状态和 Cargo 构建产物改用 Docker 命名卷。
 这样一来，就算 VS Code 提供不了 POSIX 风格的 `HOME` 变量（Windows 上尤其
 如此），这套配置照样能用，构建也不会经由 Windows 绑定挂载写入数千个小
 文件。改动 Dev Container 配置后要重建容器。

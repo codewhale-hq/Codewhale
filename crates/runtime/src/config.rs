@@ -1523,15 +1523,12 @@ fn default_cloud_facts_ttl_hours() -> u64 {
     codewhale_cloud_facts::DEFAULT_TTL_SECS / 3600
 }
 
-/// Cloud facts overlay (`[cloud_facts]` table in config.toml). Off by default;
-/// see `docs/CLOUD_FACTS.md`. Env: `CODEWHALE_CLOUD_FACTS=1|0` overrides
-/// `enabled`, `CODEWHALE_DISABLE_CLOUD_FACTS=1` is a hard kill switch.
+/// Signed provider downloads are on by default. Other cloud facts are opt-in.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct CloudFactsConfig {
-    /// When false (default), no cloud facts are read or fetched; the binary
-    /// behaves exactly as it ships.
+    /// Explicit false disables both channels.
     #[serde(default)]
-    pub enabled: bool,
+    pub enabled: Option<bool>,
     /// Channel slug (`stable` / `beta`).
     #[serde(default = "default_cloud_facts_channel")]
     pub channel: String,
@@ -1546,7 +1543,7 @@ pub struct CloudFactsConfig {
 impl Default for CloudFactsConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: None,
             channel: default_cloud_facts_channel(),
             url: None,
             ttl_hours: default_cloud_facts_ttl_hours(),
@@ -1560,7 +1557,8 @@ impl CloudFactsConfig {
     pub fn settings(&self) -> codewhale_cloud_facts::Settings {
         let channel = self.channel.trim();
         codewhale_cloud_facts::Settings {
-            enabled: self.enabled,
+            enabled: self.enabled.unwrap_or(false),
+            registry_enabled: self.enabled.unwrap_or(true),
             channel: if codewhale_cloud_facts::valid_channel(channel) {
                 channel.to_string()
             } else {
@@ -2076,7 +2074,7 @@ pub struct Config {
     #[serde(default)]
     pub update: Option<UpdateConfig>,
 
-    /// Cloud facts overlay (`[cloud_facts]`). Absent/false = off.
+    /// Cloud facts overlay (`[cloud_facts]`). Absent enables only signed providers.
     #[serde(default)]
     pub cloud_facts: Option<CloudFactsConfig>,
 
@@ -7806,7 +7804,7 @@ impl Config {
         self.update.clone().unwrap_or_default()
     }
 
-    /// Resolve cloud facts settings with defaults applied (off by default).
+    /// Resolve cloud facts settings with defaults applied.
     #[must_use]
     pub fn cloud_facts_config(&self) -> CloudFactsConfig {
         self.cloud_facts.clone().unwrap_or_default()
@@ -7955,10 +7953,8 @@ pub use paths::{
 pub fn initialize_cloud_facts(config: &Config) {
     let settings = config.cloud_facts_config().settings();
     codewhale_cloud_facts::configure(&settings);
-    codewhale_cloud_facts::maybe_load_persisted_cache(&settings);
-    if tokio::runtime::Handle::try_current().is_ok() {
-        codewhale_cloud_facts::spawn_background_refresh(settings, None);
-    }
+    let automatic = config.catalog_auto_refresh_enabled();
+    codewhale_cloud_facts::spawn_background_refresh_if_enabled(settings, None, automatic);
 }
 
 pub fn workspace_trust_config_candidate_paths() -> Vec<PathBuf> {
@@ -10144,6 +10140,10 @@ fn apply_profile(mut config: ConfigFile, profile: Option<&str>) -> Result<Config
 }
 
 fn merge_config(base: Config, override_cfg: Config) -> Config {
+    let mut cloud_facts = override_cfg.cloud_facts;
+    if let (Some(over), Some(base)) = (&mut cloud_facts, &base.cloud_facts) {
+        over.enabled = over.enabled.or(base.enabled);
+    }
     Config {
         model_http_policy: override_cfg.model_http_policy.or(base.model_http_policy),
         custom_models: override_cfg.custom_models.or(base.custom_models),
@@ -10327,7 +10327,7 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         auto: override_cfg.auto.or(base.auto),
         hotbar: override_cfg.hotbar.or(base.hotbar),
         update: override_cfg.update.or(base.update),
-        cloud_facts: override_cfg.cloud_facts.or(base.cloud_facts),
+        cloud_facts: cloud_facts.or(base.cloud_facts),
         lsp: override_cfg.lsp.or(base.lsp),
         context: ContextConfig {
             project_pack: override_cfg

@@ -1209,3 +1209,52 @@ async fn grep_files_skips_codewhale_credential_files_and_refuses_hardlink_and_sw
         }
     }
 }
+
+#[test]
+fn a_walk_resolves_the_credential_paths_once() {
+    let tmp = tempdir().expect("tempdir");
+    for dir in 0..4 {
+        let dir = tmp.path().join(format!("dir{dir}"));
+        fs::create_dir(&dir).expect("mkdir");
+        for file in 0..10 {
+            fs::write(dir.join(format!("{file}.txt")), "needle\n").expect("write");
+        }
+    }
+    let resolved = || super::super::credential_paths::RESOLVED.with(std::cell::Cell::get);
+    let before = resolved();
+    let mut visited = 0;
+    super::visit_files(tmp.path(), &[], &[], None, &|| false, false, &mut |_| {
+        visited += 1;
+        Ok(super::WalkControl::Continue)
+    })
+    .expect("walk");
+    assert_eq!(visited, 40);
+    assert_eq!(resolved() - before, 1);
+}
+
+#[test]
+fn walk_skips_config_and_vault_but_keeps_unrelated_project_config() {
+    let _guard = crate::test_support::lock_test_env();
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = root.join("profile");
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &home);
+    let _config = crate::test_support::EnvVarGuard::remove("CODEWHALE_CONFIG_PATH");
+    let _legacy = crate::test_support::EnvVarGuard::remove("DEEPSEEK_CONFIG_PATH");
+    fs::create_dir_all(home.join("secrets")).unwrap();
+    for path in [
+        "config.toml",
+        "profile/config.toml",
+        "profile/config.toml.bak",
+        "profile/secrets/key",
+    ] {
+        fs::write(root.join(path), "needle").unwrap();
+    }
+    let mut visited = vec![];
+    super::visit_files(&root, &[], &[], None, &|| false, false, &mut |path| {
+        visited.push(path.to_owned());
+        Ok(super::WalkControl::Continue)
+    })
+    .unwrap();
+    assert_eq!(visited, [root.join("config.toml")]);
+}

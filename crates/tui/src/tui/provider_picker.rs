@@ -735,8 +735,8 @@ impl ProviderDashboardRow {
         };
         let is_active = active.as_ref() == Some(&identity);
         let display_name = model_connection_name(provider, &provider_id)
-            .or_else(|| identity.compatibility().map(|row| row.label))
             .map(str::to_string)
+            .or_else(|| identity.compatibility().map(|row| row.display_label()))
             .unwrap_or_else(|| format!("{provider_id} (custom)"));
         // Capture product presentation without activating an inactive row.
         let billing_presentation = codewhale_engine::route_billing::for_route(config, &identity);

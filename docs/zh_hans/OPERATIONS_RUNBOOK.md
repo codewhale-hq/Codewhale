@@ -1,5 +1,8 @@
 # Codewhale 运维手册
 
+> 英文原文：[OPERATIONS_RUNBOOK.md](../OPERATIONS_RUNBOOK.md)。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
+
 本手册介绍本地 CLI/TUI。下方命令依据当前源码编写；请先运行
 `codewhale --version`，并对照已发布版本标签下的文档，不要假定候选版本的控制方式
 已经包含在已发布版本中。

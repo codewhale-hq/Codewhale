@@ -1,9 +1,9 @@
 # 模型目录刷新
 
 > 英文原文：[CATALOG_REFRESH.md](../CATALOG_REFRESH.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-29。
-> 2026-10-06 补齐 reviewed 元数据的唯一 owner 与退役缓存边界。
-> 2026-11-06 补齐运行期间刷新、Runtime API 和模型选择器更新路径。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
+> 2026-10-06 曾补齐 reviewed 元数据的唯一 owner 与退役缓存边界。
+> 2026-11-06 曾补齐运行期间刷新、Runtime API 和模型选择器更新路径。
 
 Codewhale 如何让模型元数据保持最新：哪些部分已经自动更新，哪些要人工维护，
 以及定时目录任务该做什么、不该做什么。
@@ -18,7 +18,7 @@ RFC [`rfcs/UNIFIED_PROVIDER_LOGIN.md`](../rfcs/UNIFIED_PROVIDER_LOGIN.md)。
 | 问题 | 回答 |
 |---|---|
 | 用户想刷新模型，需要一个专门的模型吗？ | **不需要。** |
-| Codewhale 会自动更新公开的模型目录吗？ | **会，在运行时更新**，数据来自 [Models.dev](https://models.dev/catalog.json)，TTL 约 24 小时。 |
+| Codewhale 会自动更新公开的模型目录吗？ | **会，在运行时更新**，大约每小时检查 [Codewhale 网站](https://codewhale.net/api/models/catalog.json)，必要时直接从 [Models.dev](https://models.dev/catalog.json) 读取。 |
 | 离线内置种子会自动刷新吗？ | **会，通过 PR。** `.github/workflows/catalog-refresh.yml` 每天运行，重新生成种子并打开一个 PR，由维护者审阅合并，不会直接推送到 `main`。手工改动仍会被 CI 拒绝（`seed render --check`）。 |
 | 应该让 LLM 重写目录 JSON 吗？ | **不要。** 数据摄取是确定性的公开 JSON。LLM 能*审阅* PR，不能当事实来源。 |
 
@@ -83,20 +83,14 @@ Models.dev 数据上——离线种子和实时刷新都一样——所以修正
 
 ## 已经自动更新的部分（运行时）
 
-TUI/运行时启动时（且未被禁用）：
+启动时先使用已保存的目录或内置数据，无需等候网络。应用在后台大约每小时检查一次
+Codewhale 网站。打开模型选择器时，如果距上次检查已超过 15 分钟，也会检查更新。
+请求使用各自缓存的 ETag，不携带凭据。
 
-1. 若**磁盘缓存**存在，先用它预填模型选择器（哪怕缓存已过期）。
-2. 缓存缺失或超过 **24 小时**时，在**后台抓取** Models.dev
-   （15 秒超时、显式的 Codewhale user-agent、**不带任何凭据**）。
-3. 成功时：原子写入 `~/.codewhale/catalog/models-dev-catalog.json`，
-   并把结果行以 `CatalogSource::ModelsDevLive` 发布到 ProviderLake——第 10 层，
-   不带端点指纹。Models.dev 是描述模型的公开目录，所以刷新出来的行，和它
-   取代的第 0 层种子一视同仁，仍然可以被第 15 层修正。`CatalogSource::Live`
-   保留给提供商自己、按凭据范围返回的 `/models` 应答，位于第 20 层。
-4. 失败时：保留原有缓存，或退回**内置**种子。Models.dev 宕机
-   绝不会让模型选择直接失败。
-5. 运行时保持打开期间，每 15 分钟重新检查一次。成功快照仍遵守原有的
-   24 小时 TTL；网络刷新失败后会短暂退避，显式刷新可跳过 TTL 和退避。
+网站无法访问、返回的数据无效或超过 24 小时没有刷新时，应用可以直接请求 Models.dev。
+网站列表在刷新后的六小时内优先，此后采用时间较新的有效副本。下载失败时保留已有模型。
+刷新不会改变当前选择。签名的提供商列表单独验证。在 `[catalog]` 中设置
+`auto_refresh = false` 可停止自动检查。
 
 ### 手动强制刷新
 
@@ -144,9 +138,9 @@ POST /v1/providers/{id}/models/refresh?force_catalog=true
 
 默认值：
 
-- 目录 URL：`https://models.dev/catalog.json`
-- TTL：`24 * 60 * 60` 秒（`DEFAULT_MODELS_DEV_TTL_SECS`）
-- 缓存文件名：Codewhale `catalog` 状态目录下的 `models-dev-catalog.json`
+- 网站列表和 Models.dev 备用列表分别保存在 `catalog/codewhale-models.json` 和
+  `catalog/models-dev-catalog.json`，各自保留 ETag。
+- 数据超过 24 小时后标为过期。
 
 暴露给界面 / 状态标签的新鲜度取值：`bundled` | `live` | `stale` | `failed`。
 
@@ -154,7 +148,7 @@ POST /v1/providers/{id}/models/refresh?force_catalog=true
 
 ## 不会自动更新的部分（仓库 / 发布）
 
-在定时 PR 落地之前，以下内容仍需人工维护，或走发布流程：
+以下内容**始终**需人工维护，或属于发布流程的工作；下文那个定时 PR 只重生成种子并增加新模型，别的都不碰：
 
 | 表面 | 为什么会漂移 |
 |---|---|
@@ -168,7 +162,60 @@ POST /v1/providers/{id}/models/refresh?force_catalog=true
 Models.dev 的新行；离线的新克隆、CI 的封闭运行，以及没有缓存的首次启动，
 仍然依赖种子。
 
+### 这个守卫防的是什么：悄悄停止存在的默认值
+
+账号名册可能在到手写的默认值脚下轮换。2026-10-23 观察到：ChatGPT 套餐名册
+只提供七个 id（`gpt-6.1-sol`、`gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、
+`gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna`），没有裸的 `gpt-5.6`，而
+`openai-codex` 描述符的默认值正是它。新名册会把默认值重定向
+（`CodexModelRoster::preferred_model_id`），所以活跃账号避开了这个问题；
+而陈旧、过期或缺失的名册则回落到 `gpt-5.6`，请求失败。
+
+默认值才是陈旧风险里危险的一半，因为陈旧的*价格*只会静默报出错误金额，陈旧的*默认值*
+却会让请求直接失败。现在有两项机制承担这项职责：
+
+- **密封漂移守卫。** `seed lock` 和 `seed render` 将每个描述符的
+  `default_model` 与种子默认值比较，不一致时拒绝写入（`--descriptors`
+  指向另一个资产）。有意且已说明的不一致写进
+  `scripts/catalog/catalog_models_dev.py` 的 `SEED_DEFAULT_EXCEPTIONS`；
+  未说明的不一致会让本次运行失败。
+- **审核时的新鲜度报告。** `seed lock --dry-run` 会打印哪些提供商的
+  上游 id 比种子默认值更新，以及 lock 中已不再被 spec 引用的行。
+  离线环境无从得知某个模型已发布，所以这份报告是审核步骤，不是门禁。
+- **发布时的默认值审计。** `defaults audit` 重读一份 models.dev 负载
+  （抓取到的快照，或 `--snapshot PATH`），列出每个被自己命名空间里
+  更新的稳定行超越的默认值。未记录的一项会让本次运行失败；有意保留的
+  会在 `DEFAULT_AUDIT_REASONS` 中连同理由一并记录；精挑细选或市场路由
+  只作建议。
+
+诚实的限制：密封守卫捕捉的是描述符与种子之间的不一致，`seed age` 捕捉的是
+无人重新固定的 pin：一旦 `source.fetched_at` 早于 CI 强制的期限（30 天）就会
+失败。两者都无法得知厂商在某天发布了某个模型，所以上面那份报告仍是捕捉
+全新发布的那一步。
+
 ---
+
+## codewhale.net 模型列表
+
+网站部署后，定时任务每四小时从 Models.dev 刷新一次
+`/api/models/catalog.json`，每 15 分钟检查一次主分支的
+`web/data/early-models.json`。只支持 Models.dev 的旧客户端需要更新引擎。
+
+网站模型页可按模型名称、模型 ID 和提供商搜索。展开结果即可比较各提供商列出的
+上下文和最大输出限制。页面显示已知提供商及兼容提供商模板中的文本对话模型。
+下载的 JSON 还包含其他模型元数据。实际访问权限取决于你的账户。
+上游检查延迟超过五小时时，页面会显示提示。没有可用索引时，页面显示已发布版本的目录。
+
+维护者可在 `web/` 中运行
+`npm run early-model -- add <provider>/<model> --like <model> --source <https-url>`
+准备提前收录的模型。模型 ID 区分大小写。请对照提供商资料逐项核实能力和限制，
+删除未经证实的字段。上游收录同一提供商的相同 ID 后，手动条目会自动停用。
+用 `npm run early-model -- check` 对比线上列表，用 `remove <provider>/<model>`
+撤回提前收录的条目，或用 `refresh-now` 请求刷新。文件改动须经审核和发布后才生效。
+
+上游数据异常、过大或数量骤减时，网站保留上次通过检查的目录。未签名的模型列表
+不能新增提供商、修改连接设置或指定默认模型。提供商注册表另行签名并验证。
+详细步骤见[英文维护说明](../CATALOG_REFRESH.md#the-codewhalenet-model-list)。
 
 ## 维护者工具（不涉及 LLM）
 
@@ -317,7 +364,7 @@ stepfun。符合条件的行需要有 `release_date`、上下文上限、工具�
 | 决定是否上调产品默认模型 | 人，或智能体（agent）在 PR 上*审阅* |
 | 接入全新的提供商类型 / 方言 | 人工 PR + 测试 |
 
-LLM 至多是目录 PR 的可选**审阅者**，不适合当目录 JSON 的**事实来源**。
+LLM 至多是目录 PR 的可选**审查者**，不适合当目录 JSON 的**事实来源**。
 
 ---
 
@@ -363,3 +410,28 @@ Codewhale 的 Anthropic 路由在推理时仍**基于 API 密钥**（`ANTHROPIC_
 直连/会员路由限制保持不同。未知能力及名称后缀推断的预算明确未验证。
 网站模型日期表示源码支持日期，旧已证实日期保留在同一 reviewed owner 中；
 它们不声明厂商发布日期或当前 API 可用性。
+
+## PR 7368 固定种子恢复
+
+这次发布恢复只使用提交 `f252419bd33b8fb2bb6e1c0f00519082d61fee6a`、Git blob
+`7ccbc152c4f080da9cb6541a1df06948fcecc274` 里的 lock 字节，配合当前种子 spec
+与修正。现有的 `seed render` 推导会重新生成内置资产；PR 里较旧的修正和生成
+的网页事实不会拷贝过来。Neon 的厂商审核、来源回执、参考价格与提供商列表保持
+不变，其他所有路由也一样。
+
+lock 记录的是 `https://models.dev/catalog.json`，抓取于
+`2026-11-20T05:19:54Z`，上游 SHA-256 为
+`d178146b38f5687ea10d945730a7b714c890ba85a09b45fed7a6e74c9ecea9a0`。
+相对于携带的 11 月 18 日 lock，仅有的行变更是下列 OpenRouter 参考成本
+（美元/百万 token）：
+
+| 模型 | 输入 | 输出 | 缓存读取 |
+|---|---:|---:|---:|
+| `deepseek/deepseek-v4-pro` | 0.9（不变） | 1.5（不变） | 0.25 → 0.2 |
+| `z-ai/glm-5.2` | 0.007 → 0.62 | 6.8 → 2.42 | 0.006 → 0.14 |
+
+证据限制：这些值由确切的固定 Git blob 支撑，而不是靠它更晚的时间戳。该提交
+没有内嵌签名。完整的上游响应字节已无法重新哈希，因此记录的上游 SHA-256 是
+保留的来源信息，不是新验证过的负载摘要。这两行变动价格在这里都没有得到
+签名目录或提供商原始响应的独立支撑。这次本地恢复不对当前端点/账号计费作出
+任何声明，也不执行推理或付费调用。
