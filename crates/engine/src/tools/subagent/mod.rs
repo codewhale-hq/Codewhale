@@ -111,7 +111,6 @@ mod store;
 #[cfg(test)]
 use store::{
     DurableSubAgentStore, MAX_SUBAGENT_STATE_BYTES, serialize_durable_store, write_json_atomic,
-    write_state_gitignore,
 };
 use store::{
     SUBAGENT_STORE_SIZE_LIMIT_MARKER, SubAgentStoreAuthority, append_private_subagent_transcript,

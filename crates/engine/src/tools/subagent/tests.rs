@@ -13582,7 +13582,7 @@ fn symlinked_workspace_admits_store_and_refuses_symlinked_gitignore() {
     std::fs::remove_file(&gitignore).expect("remove generated gitignore");
     std::os::unix::fs::symlink(&outside_target, &gitignore).expect("symlink gitignore");
     assert!(
-        write_state_gitignore(&linked_workspace, &state_path).is_err(),
+        store::write_state_gitignore(&linked_workspace, &state_path).is_err(),
         "write_state_gitignore must refuse a symlinked .gitignore"
     );
     assert_eq!(
