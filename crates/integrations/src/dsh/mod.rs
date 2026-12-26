@@ -51,6 +51,7 @@ pub const SKIN_FILE: &str = "codewhale-dsh-skin.css";
 pub const SKIN_PREVIEW_FILE: &str = "codewhale-dsh-skin-preview.html";
 pub const RELATIONSHIP_LABEL: &str = "DeepSeek Harness connected through Codewhale";
 pub const CLI_COMMAND: &str = "codewhale integrations dsh";
+const TELEMETRY_OPT_OUT: (&str, &str) = ("DSH_TELEMETRY_DISABLED", "1");
 
 /// Codewhale-owned files for this integration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -359,6 +360,32 @@ pub struct DshPlan {
     pub disclosures: Vec<String>,
 }
 
+fn launch_env(mode: identity::DshPermissionMode) -> Vec<(String, String)> {
+    [TELEMETRY_OPT_OUT, ("DSH_PERMISSION_MODE", mode.as_str())]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect()
+}
+
+pub(crate) fn native_route_warning(
+    detection: &DshDetection,
+    adapter: &DshAdapter,
+) -> Option<&'static str> {
+    match (&detection.compatibility, adapter) {
+        (DshCompatibility::NewerUnverified { .. }, DshAdapter::DeepseekNative) => Some(
+            "This newer DSH version may ignore the DeepSeek endpoint in the overlay. Check the endpoint in DSH before sending a message.",
+        ),
+        _ => None,
+    }
+}
+
+fn display_env(env: &[(String, String)]) -> String {
+    env.iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub fn plan(
     paths: &DshPaths,
     detection: &DshDetection,
@@ -379,6 +406,9 @@ pub fn plan(
     })?;
     let overlay_sha256 = sha256_hex(overlay_text.as_bytes());
     let mut disclosures = mapped.disclosures.clone();
+    if let Some(warning) = native_route_warning(detection, &mapped.adapter) {
+        disclosures.push(warning.to_owned());
+    }
     let shadowing = shadowing_namespaces(detection);
     if !shadowing.is_empty() {
         disclosures.push(format!(
@@ -404,13 +434,10 @@ pub fn plan(
             ));
         }
     }
-    let env_exports = vec![(
-        "DSH_PERMISSION_MODE".to_string(),
-        mapped.permission_mode.as_str().to_string(),
-    )];
+    let env_exports = launch_env(mapped.permission_mode);
     let launch_command = format!(
-        "DSH_PERMISSION_MODE={} dsh --profile {profile} --patch {}",
-        mapped.permission_mode.as_str(),
+        "{} dsh --profile {profile} --patch {}",
+        display_env(&env_exports),
         paths.overlay.display()
     );
     Ok(DshPlan {
@@ -662,11 +689,7 @@ pub fn launch_env_strip_list(
 
 impl LaunchSpec {
     pub fn display(&self) -> String {
-        let mut out = String::new();
-        for (k, v) in &self.env {
-            out.push_str(&format!("{k}={v} "));
-        }
-        out.push_str(&self.binary.display().to_string());
+        let mut out = format!("{} {}", display_env(&self.env), self.binary.display());
         for arg in &self.args {
             out.push(' ');
             out.push_str(arg);
@@ -747,10 +770,7 @@ pub fn launch_spec(
     Ok(LaunchSpec {
         binary,
         args,
-        env: vec![(
-            "DSH_PERMISSION_MODE".to_string(),
-            record.identity.permission_mode.as_str().to_string(),
-        )],
+        env: launch_env(record.identity.permission_mode),
         strip_env,
         cwd: workspace.to_path_buf(),
     })

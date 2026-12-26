@@ -143,7 +143,7 @@ impl DshRunner for ProcessRunner {
             .args(args)
             // Belt and braces: the launcher help/version paths do not send
             // telemetry, but the harness honors this as a hard opt-out.
-            .env("DSH_TELEMETRY_DISABLED", "1")
+            .envs([super::TELEMETRY_OPT_OUT])
             .stdin(std::process::Stdio::null())
             .output()?;
         let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -159,12 +159,15 @@ pub fn resolve_dsh_home(env: &DetectEnv) -> (PathBuf, bool) {
         let text = raw.to_string_lossy();
         let trimmed = text.trim();
         if !trimmed.is_empty() {
-            if let Some(rest) = trimmed.strip_prefix("~/") {
-                if let Some(home) = env.home.as_ref() {
-                    return (home.join(rest), true);
-                }
-            } else if trimmed != "~" {
-                return (PathBuf::from(trimmed), true);
+            let relative = match trimmed {
+                "~" => "",
+                path => match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+                    Some(rest) => rest.trim_start_matches(std::path::is_separator),
+                    None => return (PathBuf::from(path), true),
+                },
+            };
+            if let Some(home) = &env.home {
+                return (home.join(relative), true);
             }
         }
     }

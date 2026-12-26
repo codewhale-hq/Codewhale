@@ -45,6 +45,7 @@ Codewhale uses only DSH's documented seams:
 | `$DSH_HOME` (or `~/.dsh`) | read-only inventory: profile names, `settings.yaml` top-level namespaces, whether `.credentials.yaml` exists and is `0600`. Values are never read. |
 | `--patch <file>` overlay | Codewhale writes **one** overlay under its own home and passes it at launch |
 | `DSH_PERMISSION_MODE` env | mirrors the Codewhale permission posture |
+| `DSH_TELEMETRY_DISABLED=1` env | requests that DSH disable product analytics and feedback uploads for this launch |
 | `--profile web` / `--profile headless` | the two shipped DSH profiles; DSH initializes them itself on first launch (its own documented behavior) |
 
 Codewhale writes **only** under `$CODEWHALE_HOME/integrations/dsh/` (plus,
@@ -115,12 +116,20 @@ codewhale integrations dsh remove-bundle [--yes]
 `connect`, `update`, and `remove` print the exact plan (files, identity,
 permission mode, disclosures, and the overlay text) and require confirmation
 (`--yes` when stdin is not a terminal). `launch` runs
-`DSH_PERMISSION_MODE=<mode> dsh --profile <p> --patch <overlay> …` in the
+`DSH_TELEMETRY_DISABLED=1 DSH_PERMISSION_MODE=<mode> dsh --profile <p> --patch <overlay> …` in the
 Codewhale workspace with the user's own `$DSH_HOME`, so their credentials,
 sessions, and profiles remain theirs.
 
+The telemetry opt-out also applies to the dedicated bundle profile. DSH
+versions that honor this setting give it priority over an inherited
+`DSH_TELEMETRY_MODE`. Running `dsh` directly still uses your own settings.
+
 ### Disclosures the plan makes
 
+- Newer DSH versions can use a different plugin for the native DeepSeek
+  route. DSH skips a patch when the plugin name differs. Check the active
+  endpoint in DSH before sending a message. The plan and launch both warn
+  when this route uses a newer, unverified version.
 - DSH layers the user's `settings.yaml` sections (`agent-default-model`,
   `llm-deepseek`, `llm-pi-ai`) over the overlay per field. If those sections
   exist, DSH's saved selection can shadow the pinned identity until it is

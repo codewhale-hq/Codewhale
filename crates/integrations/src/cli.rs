@@ -370,6 +370,12 @@ fn run_dsh(config: &Config, workspace: &Path, command: DshIntegrationCommand) ->
         } => {
             let (_paths, report) = status_report(config, workspace, false)?;
             let spec = dsh::launch_spec(&report, profile.as_deref(), &args, workspace)?;
+            if let Some(record) = &report.record
+                && let Some(warning) =
+                    dsh::native_route_warning(&report.detection, &record.identity.adapter)
+            {
+                eprintln!("warning: {warning}");
+            }
             println!("{RELATIONSHIP_LABEL}: {}", spec.display());
             if dry_run {
                 return Ok(());

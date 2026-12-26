@@ -116,6 +116,25 @@ fn version_classification_is_exact_about_the_verified_line() {
 }
 
 #[test]
+fn dsh_home_matches_the_launchers_home_shortcuts() {
+    let (dir, mut env) = lab_env(false);
+    for (raw, expected) in [
+        ("~", dir.path().to_path_buf()),
+        ("~/profiles", dir.path().join("profiles")),
+        (r"~\profiles", dir.path().join("profiles")),
+        ("~local", PathBuf::from("~local")),
+    ] {
+        env.dsh_home = Some(raw.into());
+        assert_eq!(detect::resolve_dsh_home(&env), (expected, true));
+    }
+    env.dsh_home = Some("  ".into());
+    assert_eq!(
+        detect::resolve_dsh_home(&env),
+        (dir.path().join(".dsh"), false)
+    );
+}
+
+#[test]
 fn real_dsh_prerelease_versions_parse_and_classify_as_unverified() {
     // Version strings taken from upstream DSH tags (`dsh-v0.1.7-alpha.2`, ...)
     // and the commander `--version` output (a bare version, no prefix).
@@ -627,12 +646,20 @@ fn connect_update_disable_enable_remove_lifecycle_writes_only_owned_files() {
     assert_eq!(spec.args[2], "--patch");
     assert!(spec.args[3].ends_with(OVERLAY_FILE));
     assert_eq!(spec.args[4..], ["--port", "0"]);
+    assert_eq!(spec.env, plan.env_exports);
+    assert!(
+        spec.display()
+            .starts_with("DSH_TELEMETRY_DISABLED=1 DSH_PERMISSION_MODE=workspace-write ")
+    );
     assert_eq!(
         spec.env,
-        vec![(
-            "DSH_PERMISSION_MODE".to_string(),
-            "workspace-write".to_string()
-        )]
+        vec![
+            ("DSH_TELEMETRY_DISABLED".to_string(), "1".to_string()),
+            (
+                "DSH_PERMISSION_MODE".to_string(),
+                "workspace-write".to_string()
+            )
+        ]
     );
 
     // Route drift → stale-config, launch refused.
@@ -739,8 +766,16 @@ fn newer_dsh_reports_stale_version_but_stays_launchable() {
     );
     let plan = super::plan(&paths, &detection, &id, "headless", false, false, true).unwrap();
     apply_plan(&paths, &detection, &plan, DshReceiptEvent::Connect).unwrap();
-    detection.version = Some("0.1.0-rc.9".to_string());
-    detection.compatibility = classify_version("0.1.0-rc.9", true);
+    assert!(native_route_warning(&detection, &plan.mapped.adapter).is_none());
+    detection.version = Some("0.4.0-rc.1".to_string());
+    detection.compatibility = classify_version("0.4.0-rc.1", true);
+    let next = super::plan(&paths, &detection, &id, "headless", false, false, true).unwrap();
+    let warning = native_route_warning(&detection, &plan.mapped.adapter).unwrap();
+    assert!(next.disclosures.iter().any(|line| line == warning));
+    assert_eq!(next.overlay_sha256, plan.overlay_sha256);
+    let mut other = id.clone();
+    other.protocol = WireProtocol::Responses;
+    assert!(native_route_warning(&detection, &map_identity(&other, false).adapter).is_none());
     let report = compute_status(&paths, detection, Ok(id), false, avail()).unwrap();
     assert!(matches!(
         report.state,
@@ -749,6 +784,7 @@ fn newer_dsh_reports_stale_version_but_stays_launchable() {
     assert!(report.state.launchable());
     let spec = launch_spec(&report, None, &[], std::path::Path::new("/ws")).unwrap();
     assert_eq!(spec.args[1], "headless");
+    assert_eq!(spec.env, next.env_exports);
 }
 
 #[test]
@@ -789,10 +825,9 @@ fn plan_discloses_shadowing_settings_namespaces() {
     let plan = super::plan(&paths, &detection, &id, "web", false, false, true).unwrap();
     assert_eq!(plan.shadowing_namespaces, vec!["agent-default-model"]);
     assert!(plan.disclosures.iter().any(|d| d.contains("shadow")));
-    assert!(
-        plan.launch_command
-            .contains("DSH_PERMISSION_MODE=workspace-write dsh --profile web --patch")
-    );
+    assert!(plan.launch_command.starts_with(
+        "DSH_TELEMETRY_DISABLED=1 DSH_PERMISSION_MODE=workspace-write dsh --profile web --patch"
+    ));
 }
 
 #[test]
@@ -1263,6 +1298,7 @@ fn install_update_remove_bundle_lifecycle_uses_documented_plugin_commands() {
     );
     let spec = launch_spec(&report, None, &[], std::path::Path::new("/ws")).unwrap();
     assert_eq!(spec.args, ["--profile", "codewhale"]);
+    assert_eq!(spec.env, plan.env_exports);
     let spec = launch_spec(&report, Some("web"), &[], std::path::Path::new("/ws")).unwrap();
     assert_eq!(spec.args[0..3], ["--profile", "web", "--patch"]);
     assert!(status_line(&report).contains("bundle in profile `codewhale`"));
