@@ -3985,7 +3985,7 @@ impl Engine {
         mode: &mut AppMode,
         nested_gate_env: &mut NestedGateEnv<'_>,
     ) -> (Vec<Option<ToolExecOutcome>>, bool) {
-        let mut authority_changed = false;
+        let mut authority_changed = self.begin_tool_batch();
         // Every plan below was classified under this posture. A narrowing
         // applied mid-batch (for example while an earlier call waited on its
         // approval) must still stop later plans that assumed the old grant.
@@ -4861,11 +4861,11 @@ impl Engine {
                         )
                     {
                         tool_restore_point = self
-                            .take_restore_point(
-                                codewhale_snapshot::WorkspaceSnapshotKind::Tool,
+                            .take_tool_restore_point(
                                 format!("tool:{tool_id}"),
                                 Some(tool_id.as_str()),
                                 super::file_write_tool_target_paths(&tool_name, &tool_input),
+                                approval_stamp.is_some() || consent_due,
                             )
                             .await;
                         self.emit_pending_snapshot_notices().await;

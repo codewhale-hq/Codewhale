@@ -1245,6 +1245,7 @@ pub struct Engine {
     /// accounted for is reported as unknown rather than folded into the next.
     restore_point_since: Option<codewhale_snapshot::SnapshotId>,
     restore_point_landing: Option<tokio::sync::oneshot::Receiver<()>>,
+    restore_point_batch: Option<restore_point_batch::RestorePointBatchMarker>,
     /// Post-edit LSP diagnostics injection (#136). Populated unconditionally
     /// — when LSP is disabled in config, this is an inert manager that
     /// always returns `None` from `diagnostics_for`.
@@ -3059,6 +3060,7 @@ impl Engine {
             turn_counter: 0,
             restore_point_since: None,
             restore_point_landing: None,
+            restore_point_batch: None,
             lsp_manager,
             pending_lsp_blocks: Vec::new(),
             sandbox_backend,
@@ -3397,6 +3399,18 @@ impl Engine {
         tool_call_id: Option<&str>,
         write_paths: Option<Vec<String>>,
     ) -> bool {
+        self.take_restore_point_with_known_tree(kind, label, tool_call_id, write_paths, None)
+            .await
+    }
+
+    pub(in crate::core) async fn take_restore_point_with_known_tree(
+        &mut self,
+        kind: WorkspaceSnapshotKind,
+        label: String,
+        tool_call_id: Option<&str>,
+        write_paths: Option<Vec<String>>,
+        known_tree: Option<codewhale_snapshot::SnapshotId>,
+    ) -> bool {
         if !self.config.snapshots_enabled {
             return false;
         }
@@ -3433,13 +3447,31 @@ impl Engine {
                     std::thread::sleep(Duration::from_millis(25));
                 }
             }
-            let taken = super::turn::restore_point_snapshot(
-                &workspace,
-                &label,
-                cap,
-                Some(&sid),
-                since.as_ref(),
-            );
+            let taken = match known_tree {
+                Some(tree) => match super::turn::restore_point_snapshot_on_tree(
+                    &workspace,
+                    &label,
+                    cap,
+                    Some(&sid),
+                    &tree,
+                ) {
+                    Some(taken) => Some((taken, Some(Vec::new()))),
+                    None => super::turn::restore_point_snapshot(
+                        &workspace,
+                        &label,
+                        cap,
+                        Some(&sid),
+                        since.as_ref(),
+                    ),
+                },
+                None => super::turn::restore_point_snapshot(
+                    &workspace,
+                    &label,
+                    cap,
+                    Some(&sid),
+                    since.as_ref(),
+                ),
+            };
             drop(pending);
             drop(landed);
             taken
@@ -3474,6 +3506,7 @@ impl Engine {
         if record {
             self.restore_point_since = Some(taken.tree.clone());
         }
+        self.refresh_restore_point_batch_marker(&taken, kind).await;
         let mut snapshot = WorkspaceSnapshotRef::new(kind, &taken, &self.session.id, tool_call_id);
         snapshot.write_paths = write_paths;
         snapshot.changed_paths = changed.map(|paths| {
@@ -12947,6 +12980,7 @@ mod compaction;
 mod context;
 mod purge;
 mod recorded_guidance;
+mod restore_point_batch;
 mod search_consent;
 pub(crate) use context::offers_retrieval;
 pub mod handle;

@@ -96,6 +96,7 @@ use coord::{
 };
 
 mod action_keys;
+mod activity;
 pub mod advisor;
 pub mod board;
 pub mod budget_handback;
@@ -4268,6 +4269,7 @@ pub struct SubAgentManager {
     agents: HashMap<String, SubAgent>,
     worker_records: HashMap<String, AgentWorkerRecord>,
     worker_event_seq: u64,
+    activity_generation: u64,
     persist_sequence: std::sync::atomic::AtomicU64,
     store_authority: Option<Arc<SubAgentStoreAuthority>>,
     foreign_live_owners: HashSet<String>,
@@ -4976,6 +4978,7 @@ impl SubAgentManager {
             agents: HashMap::new(),
             worker_records: HashMap::new(),
             worker_event_seq: 0,
+            activity_generation: 0,
             persist_sequence: std::sync::atomic::AtomicU64::new(0),
             store_authority: None,
             foreign_live_owners: HashSet::new(),
@@ -6628,6 +6631,7 @@ impl SubAgentManager {
             if !owned.contains(&persisted.id) {
                 let agent = self.restore_persisted_agent(persisted.clone());
                 self.agents.insert(agent.id.clone(), agent);
+                self.activity_generation = self.activity_generation.wrapping_add(1);
                 if !worker_ids.contains(&persisted.id)
                     && !image
                         .record_writers
@@ -7205,6 +7209,7 @@ impl SubAgentManager {
         for persisted in state.agents {
             let agent = self.restore_persisted_agent(persisted);
             self.agents.insert(agent.id.clone(), agent);
+            self.activity_generation = self.activity_generation.wrapping_add(1);
         }
         for worker in state.workers {
             let worker = normalize_worker_record(worker);
@@ -10620,20 +10625,6 @@ impl SubAgentManager {
         self.insert_test_running_agent_with_input(name, workspace).0
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn assign_test_session_owner(&mut self, agent_id: &str, owner_session_id: &str) {
-        self.agents
-            .get_mut(agent_id)
-            .expect("test agent")
-            .owner_session_id = owner_session_id.to_string();
-        if let Some(record) = self.worker_records.get_mut(agent_id) {
-            record.owner_session_id = owner_session_id.to_string();
-        }
-        if let Some(origin) = self.worker_origins.get_mut(agent_id) {
-            origin.owner_session_id = owner_session_id.to_string();
-        }
-    }
-
     /// Test helper exposing the receiving side so delivery and provenance can
     /// be verified rather than inferred from a still-present sender handle.
     #[cfg(any(test, feature = "test-support"))]
@@ -10657,6 +10648,7 @@ impl SubAgentManager {
             self.current_session_boot_id.clone(),
         );
         agent.session_name = name.to_string();
+        self.activity_generation = self.activity_generation.wrapping_add(1);
         agent.status = SubAgentStatus::Running;
         // `ToolContext::new` uses this deterministic namespace in unit tests.
         // Tests exercising real conversation boundaries override it through
@@ -11776,6 +11768,7 @@ impl SubAgentManager {
         );
         agent.task_handle = Some(handle);
         self.agents.insert(agent_id.clone(), agent);
+        self.activity_generation = self.activity_generation.wrapping_add(1);
         self.prune_worker_records();
         Ok(PreparedChild {
             identity,
@@ -12975,6 +12968,7 @@ impl SubAgentManager {
             .agents
             .get(agent_id)
             .and_then(|agent| agent.terminal_delivery.clone());
+        self.activity_generation = self.activity_generation.wrapping_add(1);
         if let Some((_, sequence)) = &worker {
             self.worker_event_seq = self.worker_event_seq.max(*sequence);
         }
